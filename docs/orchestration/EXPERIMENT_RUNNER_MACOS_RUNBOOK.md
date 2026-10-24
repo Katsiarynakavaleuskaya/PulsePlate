@@ -5,7 +5,7 @@ promotion, merge, release, GitHub App, or Slack authority.
 
 ## Current local qualification boundary
 
-`LOCAL-ORACLE-RUNNER-QUALIFICATION-1/v2` is in progress. The source recipe now
+`LOCAL-ORACLE-RUNNER-QUALIFICATION-1/v3` is in progress. The source recipe now
 preserves the original builder and uses ordinary runtime-preparation for exact
 pip, pip-api, pip-tools, pip-audit, virtualenv and pre-commit retirement, with pip
 last. Its final venv excludes those tools and eight launchers; the final system
@@ -21,6 +21,11 @@ have been retained; every other dependency tuple is unchanged. These selected
 Python floors do not invent advisory ranges from the wheels' Cargo components.
 Ast remains owned by dev/aggregate, with no pure runtime/Docker/CI-lite addition.
 Every unaffected native payload and all original twelve outcomes remain required.
+The direct owner-approved v3 exception applies only to the measured original
+builder81 → current builder550 pre-prune comparison: the frozen 6,649 retained
+`.pyc` files differ only at raw offsets 8–10, and 15 exact native directory
+size/nlink tuples differ. Final builder550 → runtime retained bytes remain exact;
+this exception grants no image, ABI, Oracle, or outcome pass.
 
 Before any actual pruning build, the operator must capture the original builder's
 selected AND every retained native RECORD/payload/version/type/mode/link/cache,
@@ -340,7 +345,13 @@ The scan must consume the exact OCI layout cryptographically traversed from
 that Apple image digest; a mutable tag, bare repository-context scan, or
 unverified PATH Trivy binary is not evidence. Download the official Trivy
 0.74.0 macOS ARM64 asset and its official release checksums, verify the asset
-before execution, refresh its vulnerability database, and run:
+before execution, refresh its vulnerability database, and run. Before each
+separately admitted attempt, the operator must explicitly set and record one
+fresh 32-character lowercase hexadecimal `RUNNER_ATTEMPT_ID`. The same value
+names its evidence directory and capability probe file. A partial or failed
+attempt remains in place; an occupied ID fails rather than resuming, deleting,
+or silently selecting another ID. A new ID selects an unused evidence slot,
+not permission to retry or a qualification result.
 
 ```bash
 set -euo pipefail
@@ -348,8 +359,11 @@ umask 077
 
 RUNNER_IMAGE_REF='pulseplate/experiment-runner:mac-local@sha256:<digest>'
 RUNNER_IMAGE_DIGEST="${RUNNER_IMAGE_REF##*@}"
+# Set this explicitly once per admitted attempt; never reuse or regenerate it
+# automatically after a partial or failed attempt.
+: "${RUNNER_ATTEMPT_ID:?Set a fresh explicit 32-character lowercase hex attempt ID}"
 RUNNER_EVIDENCE_PARENT='artifacts/orchestration/security'
-RUNNER_EVIDENCE_DIR="${RUNNER_EVIDENCE_PARENT}/runner-${RUNNER_IMAGE_DIGEST#sha256:}"
+RUNNER_EVIDENCE_DIR="${RUNNER_EVIDENCE_PARENT}/runner-${RUNNER_IMAGE_DIGEST#sha256:}-${RUNNER_ATTEMPT_ID}"
 RUNNER_INSPECT_JSON="${RUNNER_EVIDENCE_DIR}/apple-image-inspect.json"
 RUNNER_OCI_ARCHIVE="${RUNNER_EVIDENCE_DIR}/runner.oci.tar"
 RUNNER_OCI_LAYOUT="${RUNNER_EVIDENCE_DIR}/oci-layout"
@@ -358,7 +372,7 @@ RUNNER_TRIVY_DIR="${RUNNER_EVIDENCE_DIR}/trivy-0.74.0"
 RUNNER_RUNTIME_REPORT="${RUNNER_EVIDENCE_DIR}/runtime-contract.stdout"
 RUNNER_PROBE_STDOUT="${RUNNER_EVIDENCE_DIR}/apple-probe.stdout"
 RUNNER_STATUS_REPORT="${RUNNER_EVIDENCE_DIR}/admission-exit-statuses.txt"
-RUNNER_PROBE_ARTIFACT="mac-strict-capability-${RUNNER_IMAGE_DIGEST#sha256:}.json"
+RUNNER_PROBE_ARTIFACT="mac-strict-capability-${RUNNER_IMAGE_DIGEST#sha256:}-${RUNNER_ATTEMPT_ID}.json"
 TRIVY_VERSION='0.74.0'
 TRIVY_ASSET="trivy_${TRIVY_VERSION}_macOS-ARM64.tar.gz"
 TRIVY_CHECKSUMS="trivy_${TRIVY_VERSION}_checksums.txt"
@@ -386,6 +400,9 @@ test -x "${WC_BIN}"
 test -x "${RUNNER_PYTHON}"
 printf '%s\n' "${RUNNER_IMAGE_DIGEST}" | \
   "${GREP_BIN}" -Eq '^sha256:[0-9a-f]{64}$'
+test "${#RUNNER_ATTEMPT_ID}" -eq 32
+printf '%s\n' "${RUNNER_ATTEMPT_ID}" | \
+  "${GREP_BIN}" -Eq '^[0-9a-f]{32}$'
 mkdir -p "${RUNNER_EVIDENCE_PARENT}"
 mkdir "${RUNNER_EVIDENCE_DIR}"
 mkdir "${RUNNER_OCI_LAYOUT}"

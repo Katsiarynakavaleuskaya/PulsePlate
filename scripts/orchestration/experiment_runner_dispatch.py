@@ -1308,13 +1308,22 @@ def _reject_symlink_components(path: Path) -> None:
                 raise ValueError("Artifact paths must not contain symlinked components.")
 
 
-def _resolve_local_output(raw: str, *, root: Path, suffix: str = ".json") -> Path:
+def _resolve_local_output(
+    raw: str, *, root: Path, suffix: str = ".json", preserve_lexical_leaf: bool = False
+) -> Path:
     candidate = Path(raw)
     if candidate.is_absolute() or candidate.name != raw or not raw.endswith(suffix):
         raise ValueError(f"Output must be a local {suffix} filename without path separators.")
     _reject_symlink_components(root)
     root.mkdir(parents=True, exist_ok=True)
     _reject_symlink_components(root)
+    if preserve_lexical_leaf:
+        # Probe publication must test the requested directory entry itself.
+        # Resolving the final leaf would redirect a same-root or dangling link.
+        lexical = root.resolve() / candidate.name
+        if os.path.lexists(lexical):
+            raise ValueError("Probe artifact output slot is occupied.")
+        return lexical
     resolved = (root / candidate).resolve()
     if resolved.parent != root.resolve() or resolved.is_symlink():
         raise ValueError("Output path escaped the canonical local artifact directory.")
@@ -1396,10 +1405,12 @@ def _extract_candidate_mutated_paths(patch_text: str) -> list[str]:
     return sorted(mutated_paths)
 
 
-def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+def _atomic_write_json(path: Path, payload: dict[str, Any], *, no_replace: bool = False) -> None:
     _reject_symlink_components(path.parent)
     path.parent.mkdir(parents=True, exist_ok=True)
     _reject_symlink_components(path.parent)
+    if no_replace and os.path.lexists(path):
+        raise ValueError("Probe artifact output slot is occupied.")
     if path.is_symlink():
         raise ValueError("Refusing to write through a symlinked artifact path.")
     fd, raw_temp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
@@ -1410,7 +1421,13 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp_path, path)
+        if no_replace:
+            # The same-parent staging file is complete before this commit point.
+            # A competing regular file, link (including dangling), or directory
+            # makes link(2) fail without replacing either entry.
+            os.link(temp_path, path)
+        else:
+            os.replace(temp_path, path)
     finally:
         temp_path.unlink(missing_ok=True)
 
@@ -2825,13 +2842,15 @@ def main(argv: list[str] | None = None) -> int:
         args = _parse_args(argv)
         if args.command == "probe":
             image = parse_image_reference(args.image)
+            output = _resolve_local_output(
+                args.output, root=CAPABILITY_ARTIFACT_DIR, preserve_lexical_leaf=True
+            )
             if args.backend == "auto":
                 selected, attempts = select_backend("auto", image)
                 probe = selected or attempts[-1]
             else:
                 probe = probe_backend(args.backend, image)
-            output = _resolve_local_output(args.output, root=CAPABILITY_ARTIFACT_DIR)
-            _atomic_write_json(output, probe.to_artifact())
+            _atomic_write_json(output, probe.to_artifact(), no_replace=True)
             print(
                 json.dumps(
                     {"artifact": output.name, "strict_isolation": probe.strict}, sort_keys=True

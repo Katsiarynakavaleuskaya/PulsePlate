@@ -1627,37 +1627,38 @@ def test_trivy_admission_report_requires_exact_os_and_python_coverage(tmp_path: 
 
 
 @pytest.mark.parametrize(
-    "case",
+    ("case", "diagnostic"),
     (
-        "report_not_object",
-        "empty_object",
-        "wrong_schema",
-        "missing_metadata",
-        "missing_os_metadata",
-        "missing_results",
-        "empty_results",
-        "os_only",
-        "python_only",
-        "duplicate_os_result",
-        "duplicate_python_result",
-        "results_not_list",
-        "wrong_artifact_type",
-        "wrong_os_identity",
-        "result_not_object",
-        "missing_result_identity",
-        "wrong_os_package_count",
-        "wrong_python_package_count",
-        "packages_not_list",
-        "package_not_object",
-        "malformed_package",
-        "duplicate_package",
-        "vulnerabilities_not_list",
-        "malformed_vulnerability",
-        "selected_finding",
+        ("report_not_object", "report_shape"),
+        ("empty_object", "schema_version"),
+        ("wrong_schema", "schema_version"),
+        ("missing_metadata", "metadata"),
+        ("missing_os_metadata", "os_metadata"),
+        ("missing_results", "results"),
+        ("empty_results", "results"),
+        ("os_only", "python_coverage"),
+        ("python_only", "os_coverage"),
+        ("duplicate_os_result", "os_coverage"),
+        ("duplicate_python_result", "python_coverage"),
+        ("results_not_list", "results"),
+        ("wrong_artifact_type", "artifact_type"),
+        ("wrong_os_identity", "os_identity"),
+        ("result_not_object", "result_shape"),
+        ("missing_result_identity", "result_identity"),
+        ("wrong_os_package_count", "os_package_count"),
+        ("wrong_python_package_count", "python_package_count"),
+        ("packages_not_list", "packages"),
+        ("package_not_object", "package_shape"),
+        ("malformed_package", "package_identity"),
+        ("duplicate_package", "duplicate_package"),
+        ("vulnerabilities_not_list", "vulnerabilities"),
+        ("malformed_vulnerability", "vulnerability_shape"),
+        ("selected_finding", "selected_findings"),
     ),
 )
 def test_trivy_admission_report_rejects_incomplete_or_unsafe_shapes(
     case: str,
+    diagnostic: str,
     tmp_path: Path,
 ) -> None:
     completed = _run_trivy_coverage_validator(
@@ -1665,15 +1666,17 @@ def test_trivy_admission_report_rejects_incomplete_or_unsafe_shapes(
         tmp_path=tmp_path,
     )
 
-    assert completed.returncode != 0
+    assert completed.returncode == 1
     assert completed.stdout == ""
+    assert completed.stderr.strip() == "trivy_admission_report_invalid:" + diagnostic
 
 
 def test_trivy_admission_report_rejects_invalid_json(tmp_path: Path) -> None:
     completed = _run_trivy_coverage_validator("not-json\n", tmp_path=tmp_path)
 
-    assert completed.returncode != 0
+    assert completed.returncode == 1
     assert completed.stdout == ""
+    assert completed.stderr.strip() == "trivy_admission_report_invalid:vuln_read"
 
 
 @pytest.mark.parametrize(
@@ -4563,6 +4566,297 @@ def test_artifact_root_rejects_symlinked_components(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="symlinked components"):
         dispatch._resolve_local_output("result.json", root=linked)
+
+
+@pytest.mark.parametrize(
+    "kind", ("regular", "directory", "same_root_link", "dangling_link", "outside_link")
+)
+def test_public_probe_preserves_occupied_requested_leaf(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    kind: str,
+) -> None:
+    root = tmp_path / "capabilities"
+    root.mkdir()
+    requested = root / "requested.json"
+    inside = root / "sibling.json"
+    outside = tmp_path / "outside.json"
+    if kind == "regular":
+        requested.write_text("prior evidence", encoding="utf-8")
+    elif kind == "directory":
+        requested.mkdir()
+    elif kind == "same_root_link":
+        inside.write_text("sibling evidence", encoding="utf-8")
+        requested.symlink_to(inside.name)
+    elif kind == "dangling_link":
+        requested.symlink_to(inside.name)
+    else:
+        outside.write_text("outside evidence", encoding="utf-8")
+        requested.symlink_to(outside)
+    before = requested.lstat()
+    link_text = os.readlink(requested) if requested.is_symlink() else None
+    inside_before = inside.read_bytes() if inside.exists() else None
+    outside_before = outside.read_bytes() if outside.exists() else None
+    probe_calls: list[str] = []
+
+    def probe_backend(backend: str, _image: dispatch.ImageReference) -> dispatch.BackendProbe:
+        probe_calls.append(backend)
+        return _probe("apple-container", strict=True)
+
+    monkeypatch.setattr(dispatch, "CAPABILITY_ARTIFACT_DIR", root)
+    monkeypatch.setattr(dispatch, "probe_backend", probe_backend)
+
+    code = dispatch.main(
+        [
+            "probe",
+            "--backend",
+            "apple-container",
+            "--image",
+            "test/runner@" + _DIGEST,
+            "--output",
+            requested.name,
+        ]
+    )
+
+    assert code == 2
+    assert probe_calls == []
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "experiment_runner_dispatch: Probe artifact output slot is occupied.\n"
+    after = requested.lstat()
+    assert (after.st_dev, after.st_ino, after.st_mode) == (
+        before.st_dev,
+        before.st_ino,
+        before.st_mode,
+    )
+    if link_text is not None:
+        assert os.readlink(requested) == link_text
+    elif kind == "regular":
+        assert requested.read_text(encoding="utf-8") == "prior evidence"
+    assert (inside.read_bytes() if inside.exists() else None) == inside_before
+    assert (outside.read_bytes() if outside.exists() else None) == outside_before
+
+
+@pytest.mark.parametrize("winner_kind", ("regular", "symlink", "dangling_link"))
+def test_probe_atomic_publication_loses_commit_race_without_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, winner_kind: str
+) -> None:
+    final = tmp_path / "probe.json"
+    sibling = tmp_path / "sibling.json"
+    if winner_kind == "symlink":
+        sibling.write_text("winner target", encoding="utf-8")
+    native_link = os.link
+    observed: dict[str, os.stat_result] = {}
+
+    def competing_link(source: str | os.PathLike[str], destination: str | os.PathLike[str]) -> None:
+        assert Path(source).parent == final.parent
+        assert Path(destination) == final
+        if winner_kind == "regular":
+            final.write_text("winner evidence", encoding="utf-8")
+        else:
+            final.symlink_to(sibling.name)
+        observed["winner"] = final.lstat()
+        native_link(source, destination)
+
+    monkeypatch.setattr(dispatch.os, "link", competing_link)
+    with pytest.raises(FileExistsError):
+        dispatch._atomic_write_json(final, {"attempt": "loser"}, no_replace=True)
+    after = final.lstat()
+    winner = observed["winner"]
+    assert (after.st_dev, after.st_ino, after.st_mode) == (
+        winner.st_dev,
+        winner.st_ino,
+        winner.st_mode,
+    )
+    if winner_kind == "regular":
+        assert final.read_text(encoding="utf-8") == "winner evidence"
+    else:
+        assert os.readlink(final) == sibling.name
+        assert (sibling.read_text(encoding="utf-8") if sibling.exists() else None) == (
+            "winner target" if winner_kind == "symlink" else None
+        )
+    assert sorted(path.name for path in tmp_path.iterdir()) == (
+        ["probe.json"]
+        if winner_kind == "regular"
+        else ["probe.json", "sibling.json"] if winner_kind == "symlink" else ["probe.json"]
+    )
+
+
+@pytest.mark.parametrize("failure", ("serialize", "write", "flush", "fsync", "link"))
+def test_probe_publication_failure_never_exposes_partial_final(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    final = tmp_path / "probe.json"
+    if failure == "serialize":
+        payload: dict[str, Any] = {"unsupported": object()}
+    else:
+        payload = {"complete": True}
+    if failure in {"write", "flush"}:
+        native_fdopen = os.fdopen
+
+        class FailingHandle:
+            def __init__(self, handle: Any) -> None:
+                self.handle = handle
+
+            def __enter__(self) -> FailingHandle:
+                self.handle.__enter__()
+                return self
+
+            def __exit__(self, *args: object) -> object:
+                return self.handle.__exit__(*args)
+
+            def write(self, value: str) -> int:
+                if failure == "write":
+                    raise OSError("synthetic write failure")
+                return self.handle.write(value)
+
+            def flush(self) -> None:
+                if failure == "flush":
+                    raise OSError("synthetic flush failure")
+                self.handle.flush()
+
+            def fileno(self) -> int:
+                return self.handle.fileno()
+
+        monkeypatch.setattr(
+            dispatch.os, "fdopen", lambda *a, **kw: FailingHandle(native_fdopen(*a, **kw))
+        )
+    elif failure == "fsync":
+        monkeypatch.setattr(
+            dispatch.os, "fsync", lambda _fd: (_ for _ in ()).throw(OSError("synthetic fsync"))
+        )
+    elif failure == "link":
+        monkeypatch.setattr(
+            dispatch.os, "link", lambda *_a: (_ for _ in ()).throw(OSError("unsupported link"))
+        )
+    with pytest.raises((OSError, TypeError)):
+        dispatch._atomic_write_json(final, payload, no_replace=True)
+    assert not final.exists() and not final.is_symlink()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_probe_postcommit_cleanup_failure_preserves_complete_final(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    final = tmp_path / "probe.json"
+    native_unlink = Path.unlink
+
+    def fail_staging_unlink(path: Path, *args: Any, **kwargs: Any) -> None:
+        if path.name.startswith(".probe.json."):
+            raise OSError("synthetic postcommit cleanup failure")
+        native_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(dispatch.Path, "unlink", fail_staging_unlink)
+    monkeypatch.setattr(dispatch, "CAPABILITY_ARTIFACT_DIR", tmp_path)
+    monkeypatch.setattr(
+        dispatch, "probe_backend", lambda *_args: _probe("apple-container", strict=True)
+    )
+    code = dispatch.main(
+        [
+            "probe",
+            "--backend",
+            "apple-container",
+            "--image",
+            "test/runner@" + _DIGEST,
+            "--output",
+            final.name,
+        ]
+    )
+    assert code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "experiment_runner_dispatch: synthetic postcommit cleanup failure\n"
+    assert json.loads(final.read_text(encoding="utf-8"))["strict_isolation"] is True
+    assert len(list(tmp_path.glob(".probe.json.*"))) == 1
+
+
+def test_nonprobe_atomic_writer_keeps_existing_replace_behavior(tmp_path: Path) -> None:
+    final = tmp_path / "result.json"
+    final.write_text("prior", encoding="utf-8")
+    dispatch._atomic_write_json(final, {"new": True})
+    assert json.loads(final.read_text(encoding="utf-8")) == {"new": True}
+
+
+def test_runbook_one_explicit_attempt_id_binds_both_names_and_preserves_partial(
+    tmp_path: Path,
+) -> None:
+    runbook = _runner_doc_text(_RUNNER_RUNBOOK)
+    lines = runbook.splitlines()
+    bindings = [
+        next(line for line in lines if line.startswith(prefix))
+        for prefix in (
+            'RUNNER_IMAGE_DIGEST="',
+            ': "${RUNNER_ATTEMPT_ID:',
+            "RUNNER_EVIDENCE_PARENT=",
+            'RUNNER_EVIDENCE_DIR="',
+            'RUNNER_PROBE_ARTIFACT="',
+        )
+    ]
+    check = (
+        'test "${#RUNNER_ATTEMPT_ID}" -eq 32\n'
+        "printf '%s\\n' \"${RUNNER_ATTEMPT_ID}\" | \\\n"
+        "  \"${GREP_BIN}\" -Eq '^[0-9a-f]{32}$'"
+    )
+    assert check in runbook
+    assert runbook.index(check) < runbook.index('mkdir "${RUNNER_EVIDENCE_DIR}"')
+    shell = shutil.which("bash")
+    grep = shutil.which("grep")
+    assert shell is not None and grep is not None
+    script = (
+        "\n".join(bindings)
+        + "\n"
+        + check
+        + ('\nprintf \'%s\\n%s\\n\' "${RUNNER_EVIDENCE_DIR}" "${RUNNER_PROBE_ARTIFACT}"\n')
+    )
+
+    def names(attempt_id: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [shell, "-eu", "-c", script],
+            env={
+                "PATH": os.environ.get("PATH", ""),
+                "RUNNER_IMAGE_REF": "test/runner@" + _DIGEST,
+                "RUNNER_ATTEMPT_ID": attempt_id,
+                "GREP_BIN": grep,
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+
+    first_id, second_id = "a" * 32, "b" * 32
+    first, second = names(first_id), names(second_id)
+    assert first.returncode == second.returncode == 0
+    first_dir, first_probe = first.stdout.splitlines()
+    second_dir, second_probe = second.stdout.splitlines()
+    assert first_dir != second_dir and first_probe != second_probe
+    assert first_id in first_dir and first_id in first_probe
+    assert second_id in second_dir and second_id in second_probe
+    old = tmp_path / Path(first_dir).name
+    old.mkdir()
+    (old / "partial.json").write_text("failed attempt evidence", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        old.mkdir()
+    (tmp_path / Path(second_dir).name).mkdir()
+    assert (old / "partial.json").read_text(encoding="utf-8") == "failed attempt evidence"
+    for invalid in (
+        "",
+        "A" * 32,
+        "a" * 31,
+        "a" * 33,
+        "a" * 31 + "/",
+        "a" * 31 + ".",
+        "\n" + first_id,
+        first_id + "\n",
+        first_id + "\njunk",
+        "a" * 16 + "\n" + "a" * 16,
+        first_id + "\r",
+        "a" * 31 + "\t",
+        "a" * 31 + "é",
+    ):
+        rejected = names(invalid)
+        assert rejected.returncode != 0 and rejected.stdout == ""
 
 
 def test_recursive_result_redaction_removes_paths_and_secret_values(

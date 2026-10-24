@@ -532,6 +532,13 @@ or claim that passing this probe validates the application on Python 3.14.
   agent/runtime sockets, persist raw runtime output, or treat capability/result
   artifacts as readiness or promotion authority. Missing strict isolation is
   `capability_mismatch`, not `infra_flake`.
+- Its capability probe must preserve the requested lexical output leaf and
+  publish a complete JSON artifact without replacing an occupied entry,
+  including a dangling symlink. Use the same explicitly validated attempt ID
+  for the runbook's evidence directory and probe filename; an occupied or
+  partial attempt remains evidence, not automatic retry permission. Non-probe
+  result/observation writers retain their existing behavior. See
+  `docs/orchestration/EXPERIMENT_RUNNER_MACOS_RUNBOOK.md`.
 - On macOS, `oracle_only_governance_reviewer` is stricter than the general
   backend order: `run` requires explicit `--backend apple-container`. `auto`,
   `docker`, and `native-linux` are rejected before any runtime probe or result

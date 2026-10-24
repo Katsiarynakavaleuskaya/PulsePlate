@@ -15,7 +15,7 @@ the known inherited seed before removing it and the complete ensurepip tree.
 Source: `deploy/experiment-runner/Containerfile` runtime-preparation and
 RETIRE_SEED_PY; owning tests: `tests/test_experiment_runner_dispatch.py`.
 
-The active criteria are `LOCAL-ORACLE-RUNNER-QUALIFICATION-1/v2`. The direct
+The active criteria are `LOCAL-ORACLE-RUNNER-QUALIFICATION-1/v3`. The direct
 owner amendment additionally admits exactly five Python distribution changes:
 ast-serialize 0.6.0 to 0.7.0, Pydantic 2.13.4 to 2.14.1,
 pydantic-core 2.46.4 to 2.50.1, typing-extensions 4.15.0 to 4.16.0 and
@@ -23,6 +23,12 @@ typing-inspection 0.4.2 to 0.4.4. This is a one-off preservation exception,
 not general batch authority or a claim that every lower Python version has
 the embedded Cargo advisory. Ast remains dev/aggregate-owned. Preserve every
 unaffected dependency tuple and native payload plus healthy build/default plugins.
+The later direct owner-approved v3 preservation exception is narrower than a
+general payload waiver: only the measured original builder81 → current builder550
+pre-prune comparison admits 6,649 frozen retained `.pyc` files differing at raw
+offsets 8–10 and 15 exact native directory size/nlink tuples. Final builder550
+→ runtime retained bytes remain exact. All other v2 requirements, native
+checks, scanners and Oracle outcomes remain hard and incomplete.
 
 The genuine runtime-first normal commit is
 `59bf4d15a4a341a9e327d9d737f4065c9fbfddf0`. It precedes the six successful
