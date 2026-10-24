@@ -1697,7 +1697,7 @@ def test_ds3_mypy_hook_remains_isolated_changed_file_pre_push_guard() -> None:
     assert pydantic_runtime_versions == {"2.14.1"}
     assert types_pyyaml_dev_versions == {"6.0.12.20260815"}
     assert mypy_hook["additional_dependencies"] == [
-        "pydantic==2.13.4",
+        "pydantic==2.14.1",
         "types-PyYAML==6.0.12.20260815",
     ]
 
