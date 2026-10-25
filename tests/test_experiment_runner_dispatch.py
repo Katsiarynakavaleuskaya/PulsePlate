@@ -7911,3 +7911,220 @@ def test_runner_sdk_phase_barrier_prevents_external_loader_activation_with_crede
     assert "COPY sdk-inputs/" not in final
     assert "COPY --from=builder /usr/local/lib/ /usr/local/lib/" in final
     assert "COPY --from=builder /usr/local/share/doc/pulseplate-native/" in final
+
+
+def test_native_nonzero_diagnostic_redacts_before_truncation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for key in list(os.environ):
+        if any(part in key.upper() for part in ("TOKEN", "SECRET", "PASSWORD", "SALT", "KEY")):
+            monkeypatch.delenv(key, raising=False)
+    sample = "LEAK_SENTINEL_" + "z" * 300
+    monkeypatch.setenv("RUNNER_DIAGNOSTIC_SECRET", sample)
+    argv = ["/usr/local/bin/container", "run", "ARGUMENT_SENTINEL"]
+    native_stderr = "native cause\n" + "p" * 238 + sample + "x" * 400
+    process = subprocess.CompletedProcess(argv, 47, "STDOUT_SENTINEL", native_stderr)
+    observed: dict[str, Any] = {}
+
+    def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        observed.update(args=args, kwargs=kwargs)
+        return process
+
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+    actual = dispatch._run(argv, cwd=tmp_path)
+    captured = capsys.readouterr()
+    assert actual is process
+    assert actual.returncode == 47
+    assert actual.stdout == "STDOUT_SENTINEL"
+    assert actual.stderr == native_stderr
+    assert observed == {
+        "args": argv,
+        "kwargs": {
+            "cwd": str(tmp_path),
+            "env": dispatch._safe_env(),
+            "capture_output": True,
+            "text": True,
+            "check": False,
+            "timeout": 30,
+            "input": None,
+        },
+    }
+    assert captured.out == ""
+    assert len(captured.err.splitlines()) == 1
+    assert len(captured.err.encode("ascii")) <= 4096
+    assert "STDOUT_SENTINEL" not in captured.err
+    assert "ARGUMENT_SENTINEL" not in captured.err
+    assert "LEAK_" not in captured.err
+    payload = json.loads(captured.err.removeprefix("experiment_runner_native_nonzero: "))
+    assert payload["returncode"] == 47
+    assert "native cause" in payload["stderr"]
+    assert len(payload["stderr"]) <= 256
+    assert payload["stderr_truncated"] is True
+
+
+def test_native_nonzero_diagnostic_redacts_paths_and_escapes_controls(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    native_stderr = f"native {dispatch.REPO_ROOT} {Path.home()} {tmp_path}\n\x1b" + "😀" * 300
+    process = subprocess.CompletedProcess(["/usr/local/bin/container"], 9, "", native_stderr)
+
+    def fake_run(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return process
+
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+    assert dispatch._run(["/usr/local/bin/container"], cwd=tmp_path) is process
+    captured = capsys.readouterr()
+    assert len(captured.err.splitlines()) == 1
+    assert len(captured.err.encode("ascii")) <= 4096
+    assert "\x1b" not in captured.err
+    assert "😀" not in captured.err
+    payload = json.loads(captured.err.removeprefix("experiment_runner_native_nonzero: "))
+    assert "<repo>" in payload["stderr"]
+    assert "<home>" in payload["stderr"]
+    assert str(tmp_path) not in payload["stderr"]
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        {"secret_env_keys": ("TEST_NATIVE_SECRET",)},
+        {"env_override": {}},
+        {"input_text": ""},
+    ],
+)
+def test_native_nonzero_diagnostic_suppresses_sensitive_contexts(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    context: dict[str, Any],
+) -> None:
+    monkeypatch.setenv("TEST_NATIVE_SECRET", "synthetic-hidden-native-secret")
+    process = subprocess.CompletedProcess(["/usr/local/bin/container"], 19, "", "private context")
+
+    def fake_run(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return process
+
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+    assert dispatch._run(["/usr/local/bin/container"], cwd=tmp_path, **context) is process
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == ""
+
+
+def test_native_success_diagnostic_is_silent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    process = subprocess.CompletedProcess(
+        ["/usr/local/bin/container"], 0, "stdout", "native warning"
+    )
+
+    def fake_run(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return process
+
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+    assert dispatch._run(["/usr/local/bin/container"], cwd=tmp_path) is process
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == ""
+
+
+@pytest.mark.parametrize(
+    "native_error",
+    [OSError("synthetic native launch error"), subprocess.TimeoutExpired(["/native/tool"], 3)],
+)
+def test_native_diagnostic_preserves_subprocess_exception_mapping(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    native_error: Exception,
+) -> None:
+    def fake_run(*_args: Any, **_kwargs: Any) -> NoReturn:
+        raise native_error
+
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+    with pytest.raises(dispatch.DispatchError, match="probe_execution_failed") as raised:
+        dispatch._run(["/usr/local/bin/container"], cwd=tmp_path)
+    assert raised.value.__cause__ is native_error
+    assert capsys.readouterr().err == ""
+
+
+def test_native_primary_diagnostic_survives_cleanup_failure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fake_run(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args[1] == "run":
+            return subprocess.CompletedProcess(args, 47, "", "native init original cause")
+        if args[1] == "delete":
+            return subprocess.CompletedProcess(args, 9, "", "native delete original cause")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+    with pytest.raises(dispatch.DispatchError, match="container_cleanup_failed"):
+        dispatch._initialize_result_volume(
+            cli="/usr/local/bin/container",
+            backend="apple-container",
+            image_ref=_image().runtime_ref("apple-container"),
+            volume="synthetic-result",
+            apple_network="synthetic-network",
+        )
+    lines = capsys.readouterr().err.splitlines()
+    payloads = [
+        json.loads(line.removeprefix("experiment_runner_native_nonzero: ")) for line in lines
+    ]
+    assert [payload["returncode"] for payload in payloads] == [47, 9]
+    assert payloads[0]["stderr"] == "native init original cause"
+    assert payloads[1]["stderr"] == "native delete original cause"
+
+
+def test_native_diagnostic_redaction_failure_preserves_result(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    process = subprocess.CompletedProcess(["/usr/local/bin/container"], 7, "", "no raw fallback")
+
+    def fake_run(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return process
+
+    def unavailable(_value: Any) -> NoReturn:
+        raise ValueError("optional redaction unavailable")
+
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+    monkeypatch.setattr(dispatch, "_redact_result_value", unavailable)
+    assert dispatch._run(["/usr/local/bin/container"], cwd=tmp_path) is process
+    assert capsys.readouterr().err == ""
+
+
+def test_native_diagnostic_write_failure_preserves_result(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    process = subprocess.CompletedProcess(["/usr/local/bin/container"], 7, "", "no raw fallback")
+
+    def fake_run(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return process
+
+    class UnavailableStderr:
+        def write(self, _text: str) -> NoReturn:
+            raise OSError("optional display unavailable")
+
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+    with monkeypatch.context() as display:
+        display.setattr(dispatch.sys, "stderr", UnavailableStderr())
+        actual = dispatch._run(["/usr/local/bin/container"], cwd=tmp_path)
+    assert actual is process
+    assert capsys.readouterr().err == ""
+
+
+def test_native_diagnostic_does_not_mask_interrupt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    process = subprocess.CompletedProcess(["/usr/local/bin/container"], 7, "", "native detail")
+
+    def fake_run(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return process
+
+    def interrupted(_value: Any) -> NoReturn:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+    monkeypatch.setattr(dispatch, "_redact_result_value", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        dispatch._run(["/usr/local/bin/container"], cwd=tmp_path)
