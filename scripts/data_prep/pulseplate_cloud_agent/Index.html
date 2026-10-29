@@ -1,0 +1,482 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PulsePlate — исследование продуктов</title>
+  <style>
+    body { font: 16px/1.5 system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; color: #172337; }
+    label { display: block; font-weight: 600; margin-top: 1rem; }
+    input, textarea, select { box-sizing: border-box; width: 100%; padding: .6rem; font: inherit; }
+    input[type=checkbox] { width: auto; }
+    textarea { min-height: 7rem; } button { margin: 1rem .5rem 0 0; padding: .6rem 1rem; }
+    .note { color: #445268; } #status { white-space: pre-wrap; } a { color: #174b8a; }
+  </style>
+</head>
+<body>
+  <h1>Исследование продуктов</h1>
+  <p class="note">Выберите CSV на Drive и задайте вопрос. Пилот ожидает 14 наблюдавшихся заголовков экспорта USDA; другие схемы пока не поддержаны. Результат — черновик для проверки человеком.</p>
+  <p class="note">Не включайте в CSV и вопрос персональные сведения, пароли или ключи. Файлы попадут в существующую общую папку.</p>
+  <details>
+    <summary>Подтверждение условий API владельцем</summary>
+    <p class="note">Владелец сверяет выбранные организацию и проект с панелью OpenAI, имеющийся баланс и выключенное автопополнение. Наблюдение действует пять минут; другие расходы и задержка биллинга могут изменить остаток. Остановка prepaid-расходов может задержаться, а баланс стать отрицательным. Лимит сессии действует по принципу best-effort и не является абсолютным денежным потолком.</p>
+    <button type="button" id="account-setup">Показать настроенные аккаунты</button>
+    <p id="account-info" class="note"></p>
+    <label for="account">Аккаунт</label>
+    <select id="account"><option value="account1">Аккаунт 1</option><option value="account2">Аккаунт 2</option></select>
+    <label for="balance">Наблюдаемый остаток API-кредитов, USD</label>
+    <input id="balance" type="text" inputmode="decimal" placeholder="Например 12.34">
+    <label><input type="checkbox" id="confirmed"> Я сверила организацию, проект и остаток в панели владельца.</label>
+    <label><input type="checkbox" id="full-balance"> Это полный баланс всех имеющихся API-кредитов аккаунта.</label>
+    <label><input type="checkbox" id="recharge-off"> Я подтвердила, что автопополнение выключено.</label>
+    <label><input type="checkbox" id="prepaid-only"> Я проверила подходящий prepaid-режим без postpaid-счёта.</label>
+    <button type="button" id="attest">Сохранить ручное наблюдение</button>
+  </details>
+  <details>
+    <summary>Ручная сверка расходов отдельной сессии</summary>
+    <p class="note">После локального завершения задания владелец заново сверяет полный баланс. По независимым данным остановка сессии и учёт всех начислений должны состояться не позднее именно этого наблюдения баланса. Локальная отметка завершения сама не доказывает остановку hosted sandbox. Укажите подтверждённую верхнюю границу всех расходов: дроби цента сервер округлит вверх. Показатель consumed приблизителен и округляется вниз, поэтому сам по себе не подтверждает верхнюю границу или состав всех расходов. Если граница неизвестна, сохраните резерв.</p>
+    <button type="button" id="reconcile-setup">Показать сессию задания из поля восстановления</button>
+    <p id="reconcile-info" class="note"></p>
+    <label for="reconcile-reference">Несекретный идентификатор подтверждающей записи</label>
+    <input id="reconcile-reference" autocomplete="off" placeholder="8–120 латинских букв, цифр, точек, дефисов или _">
+    <label for="reconcile-charge">Подтверждённая верхняя граница всех начислений сессии, USD</label>
+    <input id="reconcile-charge" type="text" inputmode="decimal">
+    <label><input type="checkbox" id="reconcile-stopped"> По отдельному источнику подтверждено: сессия и вычисления остановились не позднее указанного наблюдения баланса.</label>
+    <label><input type="checkbox" id="reconcile-included"> Все окончательные начисления этой сессии были включены в полный баланс не позднее указанного наблюдения.</label>
+    <label><input type="checkbox" id="reconcile-evidence"> Я проверила источники и указанную запись для этой конкретной сессии.</label>
+    <label><input type="checkbox" id="reconcile-upper"> Эта сумма — проверенная верхняя граница, а не округлённое вниз значение consumed.</label>
+    <label><input type="checkbox" id="reconcile-complete"> Граница включает все начисления за сессию; состав расходов и точность подтверждены.</label>
+    <button type="button" id="reconcile-save">Записать ручную сверку</button>
+  </details>
+  <details>
+    <summary>Отдельно подтверждённый новый грант API-кредитов</summary>
+    <p class="note">Новый учётный период возможен только для действительно нового, уже предоставленного гранта после начала предыдущего периода. Новое чтение баланса не создаёт грант. Долг и неизвестные сессии не исчезают; их резервы переносятся. Покупки и пополнение не выполняются.</p>
+    <button type="button" id="cycle-setup">Показать учёт выбранного аккаунта</button>
+    <p id="cycle-info" class="note"></p>
+    <label for="cycle-reference">Несекретный идентификатор подтверждения нового гранта</label>
+    <input id="cycle-reference" autocomplete="off" placeholder="8–120 латинских букв, цифр, точек, дефисов или _">
+    <label for="cycle-amount">Размер нового гранта, USD</label>
+    <input id="cycle-amount" type="text" inputmode="decimal">
+    <label for="cycle-date">Дата предоставления гранта, UTC (например 2026-10-29T12:00:00.000Z)</label>
+    <input id="cycle-date" type="text">
+    <label><input type="checkbox" id="cycle-new"> Это новый грант, не учитывавшийся в предыдущем периоде.</label>
+    <label><input type="checkbox" id="cycle-no-purchase"> Кредиты уже предоставлены; покупка или оплата не требуются.</label>
+    <label><input type="checkbox" id="cycle-evidence"> Я проверила источник, дату, сумму и выбранную организацию.</label>
+    <button type="button" id="cycle-save">Записать новый период</button>
+  </details>
+  <details>
+    <summary>Ручная проверка контекста проекта</summary>
+    <p class="note">Сверьте показанные ID, версии и отпечатки с подготовленными источниками Space. Подтверждение действует 30 минут и не обнаруживает последующие изменения автоматически.</p>
+    <button type="button" id="oracle-metadata">Показать текущую версию документа оракула</button>
+    <p id="oracle-info" class="note"></p>
+    <button type="button" id="context-setup">Показать версии источников</button>
+    <pre id="context-info"></pre>
+    <label><input type="checkbox" id="context-confirmed"> Я вручную сверила показанные версии и отпечатки.</label>
+    <button type="button" id="context-attest">Подтвердить контекст</button>
+  </details>
+  <form id="form">
+    <label for="source">Источник CSV</label>
+    <select id="source"><option value="pilot">Экспорт продуктов USDA — пилот</option><option value="manual">Другой файл по ID</option></select>
+    <label for="file">ID другого файла CSV на Google Drive</label>
+    <input id="file" autocomplete="off" placeholder="ID существующего CSV">
+    <label for="separator">Разделитель CSV</label>
+    <select id="separator"><option value=",">Запятая</option><option value=";">Точка с запятой</option></select>
+    <label for="question">Вопрос</label>
+    <textarea id="question" maxlength="2000" required></textarea>
+    <p class="note">Поддерживаются пустые отметки, пропущенные нутриенты, минимум, максимум и топ до 20 значений. Интерпретация вопроса моделью требует вашей проверки.</p>
+    <button type="submit" id="start">Запустить</button>
+    <button type="button" id="new-job" disabled>Начать новое задание</button>
+  </form>
+  <p id="previous-job" class="note"></p>
+  <label for="recovery">ID задания для восстановления или копирования</label>
+  <input id="recovery" autocomplete="off" placeholder="ID задания">
+  <button type="button" id="refresh">Проверить состояние по ID</button>
+  <details>
+    <summary>Владелец: отметить открытие PDF и PNG</summary>
+    <p class="note">После фактического открытия обоих файлов владелец может записать это как ручное наблюдение на 30 минут. Оно относится к текущим наблюдавшимся файлам и не является машинной проверкой формата, безопасности или научной достоверности.</p>
+    <button type="button" id="output-setup">Показать файлы задания из поля восстановления</button>
+    <p id="output-info" class="note"></p>
+    <label><input type="checkbox" id="output-pdf-opened"> Я открыла указанный PDF.</label>
+    <label><input type="checkbox" id="output-png-opened"> Я открыла указанный PNG.</label>
+    <button type="button" id="output-attest">Записать ручное наблюдение</button>
+  </details>
+  <p id="status" role="status" aria-live="polite"></p>
+  <div id="result"></div>
+  <script>
+    const PILOT_FILE = ['14GHuWbU6h', 'GDfBvmCfGP', 'cVv82gN2zq', 'rAY'].join('');
+    let jobId = null;
+    let accountTickets = {};
+    let contextDigest = null;
+    let reconciliationTicket = null;
+    let cycleTicket = null;
+    let outputTicket = null;
+    const form = document.getElementById('form');
+    const status = document.getElementById('status');
+    const result = document.getElementById('result');
+    const start = document.getElementById('start');
+    const recovery = document.getElementById('recovery');
+    const newJob = document.getElementById('new-job');
+    let terminalId = null;
+    function saveJobId(id) {
+      jobId = id; recovery.value = id || '';
+      try { if (id) sessionStorage.setItem('pulseplate_job_id', id); else sessionStorage.removeItem('pulseplate_job_id'); } catch (_) {}
+    }
+    try {
+      const saved = sessionStorage.getItem('pulseplate_job_id');
+      if (saved && /^[a-f0-9-]{36}$/.test(saved)) { saveJobId(saved); start.disabled = true; }
+      const previous = sessionStorage.getItem('pulseplate_previous_job_id');
+      if (previous && /^[a-f0-9-]{36}$/.test(previous)) document.getElementById('previous-job').textContent = 'Предыдущее задание: ' + previous;
+    } catch (_) {}
+    function errorText(code) {
+      const messages = {
+        CONTEXT_UNAVAILABLE: 'Не удалось подтвердить контекст Space.',
+        CONTEXT_STALE: 'Срок ручной проверки контекста истёк или его состав изменился.',
+        CONTEXT_CHANGED: 'Версия источника контекста изменилась; требуется отдельная проверка.',
+        BILLING_VERIFICATION_UNAVAILABLE: 'Нет актуального ручного наблюдения API-аккаунта.',
+        ACCOUNT_UNAVAILABLE: 'Условия аккаунта или лимит сессии не подтверждены.',
+        ACCESS_UNVERIFIED: 'Не подтверждён доступ выбранного ключа к просмотру сессий или модели; создание сессии не выполнялось.',
+        UNAUTHORIZED: 'Этот Google-аккаунт не подтверждён для операции.',
+        MISSING_SCOPE: 'Не предоставлены необходимые разрешения Google.',
+        DISABLED: 'Запуск агента выключен.', NOT_CONFIGURED: 'Настройка агента неполна.',
+        SOURCE_UNAVAILABLE: 'CSV недоступен или имеет неподдерживаемый формат.',
+        SOURCE_CHANGED: 'CSV изменился во время чтения или подготовки результата.',
+        QUOTA_EXHAUSTED: 'Достигнут месячный лимит запросов.', RATE_LIMITED: 'Слишком много запусков за минуту.',
+        RESERVATION_INSUFFICIENT: 'Наблюдаемого баланса недостаточно с учётом ранее удержанных резервов.',
+        ENVELOPE_EXHAUSTED: 'Начальный кредитный конверт исчерпан; новое чтение баланса его не увеличивает.',
+        RESERVATION_UNKNOWN: 'Состояние резерва неизвестно; новые расходы остановлены.',
+        RECONCILIATION_UNAVAILABLE: 'Для ручной сверки нужны локальная отметка этой сессии и новое наблюдение баланса после неё; остановка и учёт расходов требуют отдельного подтверждения.',
+        CYCLE_UNAVAILABLE: 'Новый кредитный период не подтверждён или доступные резервы неизвестны.',
+        OUTPUT_OBSERVATION_UNAVAILABLE: 'Файлы недоступны, изменились или ручное подтверждение истекло.',
+        NEGATIVE_BALANCE: 'Отрицательный баланс выбранного аккаунта не является доступным кредитом.',
+        WORK_UNRESOLVED: 'Такое же задание ещё выполняется или его результат неизвестен.',
+        INVALID_CSV_HEADERS: 'Заголовки CSV не соответствуют 14 ожидаемым полям USDA или повторяются.',
+        INVALID_CSV_QUOTE: 'В CSV нарушены кавычки. Проверьте разделитель и оформление полей.',
+        INVALID_CSV_LINE_END: 'В CSV обнаружен неподдерживаемый перенос строки.',
+        INVALID_CSV_COLUMNS: 'Число полей в строке CSV не совпадает с заголовком.',
+        INVALID_NUTRIENT: 'Питательное значение должно быть неотрицательным числом или пустым.',
+        INVALID_FDC_ID: 'FDC ID должен содержать только цифры или быть пустым.',
+        DUPLICATE_PRODUCT_ID: 'В CSV повторяется ID продукта.',
+        DUPLICATE_SOURCE_ID: 'В CSV повторяется одна и та же запись источника и состояния.',
+        MISSING_PRODUCT_ID: 'В строке CSV отсутствует ID или название продукта.',
+        INVALID_CSV_SIZE: 'CSV пуст или превышает допустимый размер.',
+        INVALID_UTF8: 'CSV должен быть в корректной кодировке UTF-8.',
+        INVALID_DIALECT: 'Выберите допустимый разделитель CSV.',
+        CSV_LIMIT: 'В CSV слишком много строк, столбцов или слишком длинное поле.',
+        EMPTY_CSV: 'CSV не содержит строк с продуктами.',
+        INVALID_REQUEST: 'Проверьте введённые данные.', JOB_NOT_FOUND: 'Задание не найдено для этого аккаунта.'
+      };
+      return messages[code] || 'Не удалось подтвердить состояние. Не повторяйте неопределённый запуск.';
+    }
+    function money(cents) {
+      const value = Math.abs(cents);
+      return (cents < 0 ? '-' : '') + Math.floor(value / 100) + '.' + String(value % 100).padStart(2, '0');
+    }
+    function nonnegativeCents(value) {
+      const match = /^(\d{1,7})(?:[.,](\d{1,2}))?$/.exec(value.trim());
+      if (!match) return null;
+      const cents = Number(match[1]) * 100 + Number((match[2] || '').padEnd(2, '0'));
+      return Number.isSafeInteger(cents) && cents <= 100000000 ? cents : null;
+    }
+    function failure(error) {
+      const message = error && typeof error.message === 'string' ? error.message : '';
+      const code = ['UNAUTHORIZED', 'MISSING_SCOPE', 'JOB_NOT_FOUND', 'RECONCILIATION_UNAVAILABLE',
+        'CYCLE_UNAVAILABLE', 'OUTPUT_OBSERVATION_UNAVAILABLE', 'BILLING_VERIFICATION_UNAVAILABLE', 'RESERVATION_UNKNOWN'].find((key) => message.includes(key));
+      status.textContent = errorText(code);
+    }
+    function render(job) {
+      result.replaceChildren();
+      if (job && job.status === 'REJECTED' && job.submission === 'NOT_SENT') {
+        status.textContent = errorText(job.reason) + ' Задание не отправлено; можно исправить данные и попробовать снова.';
+        saveJobId(null); start.disabled = false; return;
+      }
+      if (!job || typeof job.id !== 'string') { failure(null); return; }
+      saveJobId(job.id);
+      terminalId = ['OUTPUTS_SAVED', 'FAILED', 'STOPPED'].includes(job.status) ? job.id : null;
+      newJob.disabled = !terminalId;
+      status.textContent = 'Состояние: ' + job.status + (job.reason ? ' (' + job.reason + ')' : '') +
+        '\nСтрок: ' + job.rowCount + '; пустых отметок источника: ' + job.blankSourceFlags + '.';
+      if (job.sessionId) {
+        status.textContent += '\nID облачной сессии: ' + job.sessionId +
+          '. Сессия автоматически не удаляется; владелец может проверить её и закрыть после сохранения результатов.';
+      }
+      if (job.turnId) status.textContent += '\nID проверенного корневого turn: ' + job.turnId + '.';
+      if (job.status === 'OUTPUTS_SAVED') {
+        status.textContent += '\nФайлы сохранены. Корректность формата PDF и PNG неизвестна; проверка байтов не является декодированием.';
+        if (job.outputObservation && job.outputObservation.state === 'OWNER_REPORTED_OPENED_AS_OF') {
+          status.textContent += '\nВладелец сообщил об открытии обоих файлов на ' + job.outputObservation.checkedAt +
+            ', запись действует до ' + job.outputObservation.expiresAt + '. Это ручное сообщение, не машинная проверка.';
+        } else if (job.outputObservation && job.outputObservation.state === 'EXPIRED') {
+          status.textContent += '\nСрок ручной отметки об открытии истёк.';
+        }
+      }
+      if (job.status === 'STOPPED') {
+        status.textContent += '\nНастройки или лимит созданной сессии не подтверждены. Вопрос не отправлен; проверьте сессию и её расходы.';
+      }
+      if (job.status === 'WAITING_CONTEXT') {
+        status.textContent += '\nПовторно сверьте тот же контекст и нажмите проверку состояния: задача продолжится в существующей сессии без повторной отправки вопроса.';
+      } else if (job.status === 'WAITING_SOURCE' || job.status === 'WAITING_CONVERSION') {
+        status.textContent += '\nИсточник или создание отчёта временно недоступны. После восстановления проверьте состояние; вопрос повторно не отправляется.';
+      } else if (job.status === 'REVIEW_REQUIRED') {
+        status.textContent += '\nИсточник изменился или результат не прошёл проверку. Нужен разбор человеком; автоматического повтора нет.';
+      } else if (job.reason === 'PUBLICATION_UNCERTAIN') {
+        status.textContent += '\nСоздание одного из файлов неопределённо. Проверьте существующие файлы; автоматического повторного создания нет.';
+      }
+      if (job.accountFreshness === 'MANUAL_AS_OF') {
+        status.textContent += '\nБаланс и автопополнение проверены владельцем вручную на ' + job.accountCheckedAt +
+          ', срок до ' + job.accountExpiresAt + '. Лимит сессии: ' + job.sessionLimitCents +
+          ' центов (best-effort, не абсолютный потолок); другие расходы и задержки могли изменить состояние.';
+      }
+      if (job.reservationState === 'UNKNOWN_HELD') {
+        status.textContent += '\nСостояние резерва неизвестно; он не считается освобождённым.';
+      } else if (job.reservationState === 'OWNER_RECONCILED_AS_OF') {
+        status.textContent += '\nВладелец вручную подтвердил остановку и учёт этой сессии на ' +
+          job.reconciliationCheckedAt + '; это ручное наблюдение, не автоматическая проверка поставщика.';
+      } else if (job.reservationState) {
+        status.textContent += '\nДенежный резерв: ' + job.reservedCents + ' центов; всего при допуске: ' +
+          job.aggregateReservedCents + '. Резерв удерживается до надёжной сверки и не является гарантией расходов.';
+      }
+      if (job.accountSelection === 'ACCOUNT1_FULL_BALANCE_ZERO_MANUAL_AS_OF') {
+        status.textContent += '\nПереход к аккаунту 2 основан на ручном наблюдении полного нулевого баланса аккаунта 1 на ' + job.account1CheckedAt + '.';
+      }
+      if (job.accountSelection === 'ACCOUNT1_FULL_BALANCE_NEGATIVE_MANUAL_AS_OF') {
+        status.textContent += '\nПереход к аккаунту 2 основан на ручном наблюдении долга аккаунта 1: ' +
+          money(job.account1ObservedCents) + ' USD на ' + job.account1CheckedAt + '; долг не оплачивается автоматически.';
+      }
+      if (job.contextFreshness === 'MANUAL_AS_OF') {
+        status.textContent += '\nКонтекст проверен вручную на ' + job.contextCheckedAt + '; автоматическое обнаружение изменений недоступно.';
+      }
+      if (job.integrity === 'CHANGED' || job.integrity === 'UNKNOWN') {
+        status.textContent += '\nФайлы изменились или их целостность сейчас не подтверждена. Не переносите их в общую таблицу.';
+      }
+      if (job.findings && typeof job.findings.summary === 'string') {
+        const heading = document.createElement('h2'); heading.textContent = 'Выводы для проверки'; result.appendChild(heading);
+        const body = document.createElement('p'); body.textContent = job.findings.summary; result.appendChild(body);
+        const operationNames = {blank_verification: 'Пустая исходная отметка', missing_nutrients: 'Отсутствующие питательные поля',
+          min: 'Минимум', max: 'Максимум', top: 'Наибольшие значения', unsupported: 'Нужна ручная интерпретация'};
+        if (Object.prototype.hasOwnProperty.call(operationNames, job.findings.operation)) {
+          const operation = document.createElement('p');
+          operation.textContent = 'Неподтверждённая интерпретация модели: ' + operationNames[job.findings.operation] +
+            (typeof job.findings.field === 'string' ? '; поле: ' + job.findings.field : '') +
+            (job.findings.operation === 'top' ? '; верхних позиций: ' + job.findings.limit : '') +
+            '. Совпало строк: ' + job.findings.resultCount +
+            (['min', 'max', 'top'].includes(job.findings.operation) ? '; неизвестных значений исключено из сравнения: ' + job.findings.excludedUnknown : '') +
+            '. График: ' + job.findings.chartShown + ' из ' + job.findings.chartTotal + '.' +
+            (job.findings.noKnown ? ' Все значения неизвестны; числового ответа нет.' : '');
+          result.appendChild(operation);
+        }
+        if (Number.isSafeInteger(job.findings.rowsIncluded) && Number.isSafeInteger(job.findings.rowsTotal) &&
+            Number.isSafeInteger(job.findings.rowsOmitted) && Number.isSafeInteger(job.findings.blankIncluded) &&
+            Number.isSafeInteger(job.findings.blankTotal) && Number.isSafeInteger(job.findings.blankOmitted)) {
+          const coverage = document.createElement('p');
+          coverage.textContent = 'В PDF показано ' + job.findings.rowsIncluded + ' из ' + job.findings.rowsTotal +
+            ' выбранных строк; пропущено ' + job.findings.rowsOmitted + '. Пустых отметок среди выбранных показано ' + job.findings.blankIncluded +
+            ' из ' + job.findings.blankTotal + '; пропущено ' + job.findings.blankOmitted +
+            '. Полный черновик CSV доступен среди файлов задания.';
+          result.appendChild(coverage);
+        }
+        if (job.findings.proposalStatus === 'PROPOSAL_REJECTED') {
+          const partial = document.createElement('p');
+          partial.textContent = 'Предложение модели не прошло проверку или превысило предел; показан только безопасный частичный отчёт по CSV.';
+          result.appendChild(partial);
+        }
+        if (job.findings.draftStatus === 'DRAFT_REJECTED') {
+          const draftNotice = document.createElement('p');
+          draftNotice.textContent = 'Черновик модели не совпал с исходным CSV; файл черновика сформирован сервером из исходных данных.';
+          result.appendChild(draftNotice);
+        }
+        const state = document.createElement('p'); state.textContent = 'Исходная отметка сохранена в CSV. Независимая сверка: неизвестно. Решение человека: ожидается.'; result.appendChild(state);
+        (job.findings.sources || []).forEach((source) => {
+          if (!/^https:\/\/(?:[a-z0-9.-]+)(?:\/[^\s]*)?$/i.test(source.url)) return;
+          const link = document.createElement('a'); link.href = source.url; link.textContent = source.title; link.rel = 'noopener noreferrer';
+          const item = document.createElement('p'); item.appendChild(link); result.appendChild(item);
+        });
+      }
+      (job.outputs || []).forEach((output) => {
+        if (!/^https:\/\/drive\.google\.com\/file\/d\/[A-Za-z0-9_-]+\/view$/.test(output.url)) return;
+        const link = document.createElement('a'); link.href = output.url; link.textContent = output.name; link.rel = 'noopener noreferrer';
+        const item = document.createElement('p'); item.appendChild(link); result.appendChild(item);
+      });
+      if (job.outputs && job.outputs.length) {
+        const note = document.createElement('p');
+        note.textContent = 'Файлы доступны для проверки и могут быть изменены владельцами доступа по ссылке.';
+        result.appendChild(note);
+      }
+    }
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (!globalThis.crypto || !crypto.randomUUID) { status.textContent = 'Браузер не поддерживает безопасный идентификатор запроса.'; return; }
+      const requestId = crypto.randomUUID(); saveJobId(requestId); start.disabled = true;
+      const choice = document.getElementById('source').value;
+      const request = {requestId: requestId, fileId: choice === 'pilot' ? PILOT_FILE : document.getElementById('file').value.trim(),
+        delimiter: document.getElementById('separator').value, question: document.getElementById('question').value};
+      status.textContent = 'Проверяем вход и условия запуска…';
+      google.script.run.withSuccessHandler(render).withFailureHandler(failure).startJob(request);
+    });
+    newJob.addEventListener('click', () => {
+      if (!terminalId) return;
+      const previous = terminalId;
+      try { sessionStorage.setItem('pulseplate_previous_job_id', previous); } catch (_) {}
+      document.getElementById('previous-job').textContent = 'Предыдущее задание: ' + previous;
+      terminalId = null; newJob.disabled = true; start.disabled = false;
+      status.textContent = 'Можно начать новое задание. Предыдущая облачная сессия могла остаться платной; проверьте её закрытие. Прежний резерв сохраняется.';
+    });
+    document.getElementById('refresh').addEventListener('click', () => {
+      const value = recovery.value.trim();
+      if (!/^[a-f0-9-]{36}$/.test(value)) { status.textContent = 'Введите ID задания.'; return; }
+      saveJobId(value); start.disabled = true;
+      google.script.run.withSuccessHandler(render).withFailureHandler(failure).getJobStatus(value);
+    });
+    document.getElementById('output-setup').addEventListener('click', () => {
+      outputTicket = null;
+      document.getElementById('output-pdf-opened').checked = false;
+      document.getElementById('output-png-opened').checked = false;
+      google.script.run.withSuccessHandler((info) => {
+        outputTicket = info;
+        document.getElementById('output-info').textContent = 'Задание ' + info.jobId + ', PDF ' + info.pdfId + ', PNG ' + info.pngId + '.';
+      }).withFailureHandler(failure).getOutputObservationSetup(recovery.value.trim());
+    });
+    document.getElementById('output-attest').addEventListener('click', () => {
+      if (!outputTicket || !document.getElementById('output-pdf-opened').checked ||
+          !document.getElementById('output-png-opened').checked) {
+        status.textContent = 'Сначала проверьте файлы и подтвердите открытие обоих.'; return;
+      }
+      google.script.run.withSuccessHandler((observation) => {
+        outputTicket = null;
+        document.getElementById('output-pdf-opened').checked = false;
+        document.getElementById('output-png-opened').checked = false;
+        status.textContent = 'Владелец сообщил об открытии на ' + observation.checkedAt +
+          '; формат по-прежнему не проверен машинным декодером.';
+      }).withFailureHandler(failure).recordOutputObservation({ticket: outputTicket.ticket, jobId: outputTicket.jobId,
+        pdfId: outputTicket.pdfId, pngId: outputTicket.pngId, pdfOpened: true, pngOpened: true});
+    });
+    document.getElementById('account-setup').addEventListener('click', () => {
+      google.script.run.withSuccessHandler((accounts) => {
+        accountTickets = {};
+        document.getElementById('confirmed').checked = false;
+        document.getElementById('full-balance').checked = false;
+        document.getElementById('recharge-off').checked = false;
+        document.getElementById('prepaid-only').checked = false;
+        accounts.forEach((account) => { if (account.configured) accountTickets[account.account] = account.ticket; });
+        document.getElementById('account-info').textContent = accounts.map((a) => a.configured ?
+          a.account + ': организация ' + a.organization + ', проект ' + a.project : a.account + ': не настроен').join('\n');
+      }).withFailureHandler(failure).getAccountSetup();
+    });
+    document.getElementById('reconcile-setup').addEventListener('click', () => {
+      reconciliationTicket = null;
+      google.script.run.withSuccessHandler((info) => {
+        reconciliationTicket = info;
+        document.getElementById('reconcile-info').textContent = 'Задание ' + info.jobId + ', сессия ' + info.sessionId +
+          ', состояние ' + info.status + ', организация ' + info.organization + ', проект ' + info.project +
+          '. Локальное завершение: ' + info.terminalObservedAt + '. Ручное наблюдение баланса: ' + info.balanceCheckedAt + '.';
+      }).withFailureHandler(failure).getReconciliationSetup(recovery.value.trim());
+    });
+    document.getElementById('reconcile-save').addEventListener('click', () => {
+      const amount = document.getElementById('reconcile-charge').value.trim();
+      const reference = document.getElementById('reconcile-reference').value.trim();
+      if (!reconciliationTicket || !/^\d{1,7}(?:[.,]\d{1,6})?$/.test(amount) || !/^[A-Za-z0-9._-]{8,120}$/.test(reference) ||
+          !document.getElementById('reconcile-stopped').checked || !document.getElementById('reconcile-included').checked ||
+          !document.getElementById('reconcile-evidence').checked || !document.getElementById('reconcile-upper').checked ||
+          !document.getElementById('reconcile-complete').checked) {
+        status.textContent = 'Сначала покажите сессию и подтвердите отдельные доказательства её остановки и расчёта.'; return;
+      }
+      google.script.run.withSuccessHandler((receipt) => {
+        reconciliationTicket = null; document.getElementById('reconcile-reference').value = '';
+        status.textContent = 'Ручная сверка ' + receipt.jobId + ' записана на ' + receipt.checkedAt +
+          '. Это не автоматическое подтверждение поставщика.';
+      }).withFailureHandler(failure).recordReconciliation({jobId: reconciliationTicket.jobId,
+        ticket: reconciliationTicket.ticket, reference: reference, finalChargeDecimal: amount,
+        hostedStopped: true, finalChargeIncluded: true, evidenceConfirmed: true,
+        upperBoundConfirmed: true, completeCostsConfirmed: true, closedAtOrBeforeBalance: true});
+    });
+    document.getElementById('cycle-setup').addEventListener('click', () => {
+      cycleTicket = null;
+      google.script.run.withSuccessHandler((info) => {
+        cycleTicket = info;
+        document.getElementById('cycle-info').textContent = info.account + ', организация ' + info.organization +
+          ', проект ' + info.project + ', период ' + info.cycle + ': конверт ' + money(info.openingCents) +
+          ' USD, зарезервировано ' + money(info.committedCents) + ', не сверено ' + money(info.outstandingCents) +
+          '. Ручной остаток ' + money(info.balanceCents) + ' на ' + info.balanceCheckedAt + '.';
+      }).withFailureHandler(failure).getCreditCycleSetup(document.getElementById('account').value);
+    });
+    document.getElementById('cycle-save').addEventListener('click', () => {
+      const amount = nonnegativeCents(document.getElementById('cycle-amount').value);
+      const reference = document.getElementById('cycle-reference').value.trim();
+      const grantedAt = document.getElementById('cycle-date').value.trim();
+      if (!cycleTicket || !amount || !/^[A-Za-z0-9._-]{8,120}$/.test(reference) ||
+          !document.getElementById('cycle-new').checked || !document.getElementById('cycle-no-purchase').checked ||
+          !document.getElementById('cycle-evidence').checked) {
+        status.textContent = 'Покажите учёт и подтвердите данные отдельного нового гранта.'; return;
+      }
+      google.script.run.withSuccessHandler((receipt) => {
+        cycleTicket = null; document.getElementById('cycle-reference').value = '';
+        status.textContent = 'Ручное подтверждение периода ' + receipt.cycle + ' на ' + receipt.checkedAt +
+          '; перенесено ' + money(receipt.carriedCents) + ' USD неизвестных обязательств.';
+      }).withFailureHandler(failure).recordCreditCycle({account: cycleTicket.account, ticket: cycleTicket.ticket,
+        reference: reference, grantCents: amount, grantedAt: grantedAt,
+        newGrantConfirmed: true, noPurchaseConfirmed: true, evidenceConfirmed: true});
+    });
+    document.getElementById('account').addEventListener('change', () => {
+      document.getElementById('confirmed').checked = false;
+      document.getElementById('full-balance').checked = false;
+      document.getElementById('recharge-off').checked = false;
+      document.getElementById('prepaid-only').checked = false;
+      document.getElementById('balance').value = '';
+    });
+    document.getElementById('attest').addEventListener('click', () => {
+      const balance = document.getElementById('balance').value.trim();
+      const match = /^(-?)(\d{1,7})(?:[.,](\d{1,2}))?$/.exec(balance);
+      if (!match || !document.getElementById('confirmed').checked || !document.getElementById('full-balance').checked ||
+          !document.getElementById('recharge-off').checked || !document.getElementById('prepaid-only').checked) {
+        status.textContent = 'Введите остаток и подтвердите все проверки.'; return;
+      }
+      const selected = document.getElementById('account').value;
+      if (!accountTickets[selected]) { status.textContent = 'Сначала покажите и проверьте выбранную организацию и проект.'; return; }
+      const cents = (match[1] ? -1 : 1) * (Number(match[2]) * 100 + Number((match[3] || '').padEnd(2, '0')));
+      google.script.run.withSuccessHandler((observation) => {
+        delete accountTickets[selected];
+        document.getElementById('confirmed').checked = false;
+        document.getElementById('full-balance').checked = false;
+        document.getElementById('recharge-off').checked = false;
+        document.getElementById('prepaid-only').checked = false;
+        status.textContent = 'Ручное наблюдение ' + observation.account + ': ' + money(observation.balanceCents) +
+          ' USD на ' + observation.checkedAt + ', срок до ' + observation.expiresAt +
+          '. Остаток не является гарантированным текущим балансом.';
+        if (observation.balanceCents < 0) {
+          status.textContent += observation.account === 'account1' ?
+            ' Отрицательный баланс — долг, не доступный кредит; новая задача возможна на отдельно проверенном аккаунте 2 без оплаты долга.' :
+            ' Отрицательный баланс аккаунта 2 не является доступным кредитом; запуск на нём остановлен.';
+        }
+      }).withFailureHandler(failure).recordAccountObservation({account: selected, ticket: accountTickets[selected],
+        balanceCents: cents, dashboardConfirmed: true, fullBalanceConfirmed: true,
+        autoRechargeOff: true, prepaidOnlyConfirmed: true});
+    });
+    document.getElementById('context-setup').addEventListener('click', () => {
+      google.script.run.withSuccessHandler((pack) => {
+        contextDigest = pack.snapshotSha256;
+        document.getElementById('context-confirmed').checked = false;
+        document.getElementById('context-info').textContent = 'Версия: ' + pack.version + '\n' +
+          pack.sources.map((source) => source.title + ' · ' + source.id + ' · ' + source.sequence + ' · ' + source.sha256).join('\n') +
+          '\n' + pack.oracleDoc.title + ' · ' + pack.oracleDoc.id + ' · версия ' + pack.oracleDoc.version + ' · ' + pack.oracleDoc.modifiedTime +
+          '\n\nТочный отправляемый контекст:\n' + pack.curatedText;
+      }).withFailureHandler(failure).getContextSetup();
+    });
+    document.getElementById('oracle-metadata').addEventListener('click', () => {
+      google.script.run.withSuccessHandler((doc) => {
+        document.getElementById('oracle-info').textContent = doc.id + ' · версия ' + doc.version + ' · ' + doc.modifiedTime;
+      }).withFailureHandler(failure).getOracleDocumentMetadata();
+    });
+    document.getElementById('context-attest').addEventListener('click', () => {
+      if (!contextDigest || !document.getElementById('context-confirmed').checked) {
+        status.textContent = 'Сначала покажите и вручную сверьте версии источников.'; return;
+      }
+      google.script.run.withSuccessHandler((observation) => {
+        contextDigest = null;
+        document.getElementById('context-confirmed').checked = false;
+        status.textContent = 'Контекст проверен вручную на ' + observation.checkedAt +
+          ', срок до ' + observation.expiresAt + '; автоматическая проверка изменений недоступна.';
+      }).withFailureHandler(failure).recordContextObservation({confirmed: true, snapshotSha256: contextDigest});
+    });
+  </script>
+</body>
+</html>
