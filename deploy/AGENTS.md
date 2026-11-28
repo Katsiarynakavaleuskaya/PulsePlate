@@ -51,6 +51,16 @@ PRODUCTION_DOMAIN=example.com STAGING_FALLBACK_DOMAIN=staging.example.com \
 
 ### Caddy CI retained candidate and temporary risk boundary
 
+- Under the direct owner decision of 2026-10-30, PR #2497 permits one final
+  fourth CI build after the required gates and publication. The three original
+  starts remain spent. Keep exact failed P (`40809053754` / `123234862421`), Q
+  (`40874768112` / `123450755201`) and R (`40971831227` / `123790320307`)
+  permanently charged, each attempt 1, with all three source ancestries checked.
+  Only one fresh first-attempt S on corrected published source,
+  created strictly after R's job completed at `2026-10-29T23:19:41Z`, may fill
+  the fourth slot. Any S start spends it; there is no fifth. Reuse requires the
+  unique successful S and every unchanged source/artifact/runtime/security/date
+  check. Failed predecessors, unknown history and caches never supply a slot.
 - Run the frontend `caddy-contract` producer and consumers on `ubuntu-24.04`.
   A runner or image-store change requires native requalification under the
   unchanged compiler/config, archive-import and report identity checks; the
@@ -71,6 +81,14 @@ PRODUCTION_DOMAIN=example.com STAGING_FALLBACK_DOMAIN=staging.example.com \
   unfiltered native report and require successful strict/D native controls; an
   error is never proof of policy rejection. Native runtime evidence is bounded to
   its actual immutable config, process and listeners, not deployed reachability.
+- Mocked Caddy observer outputs prove branch behavior, not native compatibility.
+  Bind only the required HOME/TMPDIR properties through the pinned serving
+  process's existing static-response placeholders and exact loopback response.
+  Keep literal placeholders in the immutable config; configured values alone,
+  a separate exec process or startup logs cannot supply actual-process proof.
+  Preserve raw CR/LF, private tmpfs and final same-instance checks. Do not model
+  the complete runtime environment or retain unexpected values in diagnostics;
+  phase/predicate/length/hash notes do not establish native acceptance.
 - Follow the individual owner/review/expiry/removal contract in
   [the CVE owner](../docs/security/CVE-2026-116587-caddy-go-jose.md).
   The original suppression-free CD/release outcome remains open; permanent v3/CD
@@ -222,7 +240,7 @@ PRODUCTION_DOMAIN=example.com STAGING_FALLBACK_DOMAIN=staging.example.com \
 
 - The sole repository image record is
   `deploy/postgres-pgvector/image-manifest.json`. It binds the exact DHI
-  PostgreSQL 15.19 Alpine 3.23 runtime/dev platform manifests, pgvector 0.8.6
+  PostgreSQL 15.20 Alpine 3.23 runtime/dev platform manifests, pgvector 0.8.6
   source commit/archive hash, exact APK build closure and acquisition record,
   supplier-signed index, pinned Buildx/BuildKit inputs, reproducible build
   epoch, Containerfile hash, derived GHCR platform/config digests, and Trivy
@@ -245,12 +263,22 @@ PRODUCTION_DOMAIN=example.com STAGING_FALLBACK_DOMAIN=staging.example.com \
   `/usr/libexec/postgresql15/pg_config`, `make -j1`, empty `OPTFLAGS`, and the
   closed artifact inventory. Do not add curl, git, floating APK packages, a
   second source path, or a host build toolchain.
-- Native pre-publication proof must reach each affected image consumer. Trivy
-  0.74 consumes the already verified OCI layout directory; a Docker tar archive
-  and an OCI tar archive are not interchangeable scanner inputs. Retain exact
-  scanner/database and subject identity, and keep newly revealed blocking
-  findings open until remediated. Matching build digests do not prove a current
-  clean scan or the later trusted publication path.
+- Native pre-publication proof must reach each affected image consumer. The
+  existing PG publisher owns a 240-minute job budget and env-defined scan,
+  process, pull and inspect budgets. Collect all four exact subjects against
+  one frozen Trivy 0.74 database, retaining later available observations after
+  a finding or tool failure, then reject any failed aggregate. Full collection
+  exit zero is not acceptance: retain the separate native HIGH/CRITICAL gate.
+  Keep full raw JSON/stdout/stderr private outside every upload root. Publish
+  only byte-identical Docker-image reports admitted by the existing structural
+  image owner and empty/omitted Secrets projection; this is not a universal
+  sanitizer. Final verified OCI layout reports stay private, with only bounded
+  status/hash/size and the existing proven subject digest public. Do not pass
+  OCI paths to the Docker report helper or rewrite native reports. Always-upload
+  includes only the explicit public directory. Private hosted-runner files have
+  no presumed durable retrieval channel; retain complete originals in the OWN
+  qualified environment for owner consumption. Matching build digests, partial
+  public reports or collection success do not prove full security acceptance.
 - Native PostgreSQL directory admission requires successful native `find`
   completion before consuming empty output, a count, sorted paths, or a hash-bound
   inventory. Capture output in a standalone assignment under the existing
@@ -418,7 +446,8 @@ PRODUCTION_DOMAIN=example.com STAGING_FALLBACK_DOMAIN=staging.example.com \
   platform/config/labels, and remove credentials. An existing self-hosted
   transition then captures container/image/volume identity, quiesces worker,
   Caddy, and app, and requires the closed predecessor/current image identity,
-  UID 70, exact PGDATA, PostgreSQL 15.19, stable runtime identity, and a
+  UID 70, exact PGDATA, PostgreSQL 15.19 for a predecessor or 15.20 for the
+  selected current image, stable runtime identity, and a
   mode-0600 custom dump accepted by `pg_restore --list` from the still-running
   old database before stopping it. Only then may the candidate use
   `--pull never`; orphan or ambiguous identities/volumes fail closed. Hosts
