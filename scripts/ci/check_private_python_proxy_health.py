@@ -75,8 +75,12 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-class _IncompleteProjectPage(Exception):
+class _IncompleteProjectPage(OSError):
     """The decoded project body could not be established as complete."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__("Incomplete private proxy project page")
+        self.status = status
 
 
 @dataclass(frozen=True)
@@ -767,6 +771,8 @@ def fetch_project_page(
     request = Request(url, headers=headers)
     with opener.open(request, timeout=timeout_seconds) as response:
         status = response.getcode()
+        if status == 206:
+            raise _IncompleteProjectPage(status)
         if status != 200:
             return status, b""
         response_headers = response.headers
@@ -774,21 +780,21 @@ def fetch_project_page(
         transfer = response_headers.get_all("Transfer-Encoding", [])
         expected_length = None
         if response_headers.get_all("Content-Range"):
-            raise _IncompleteProjectPage()
+            raise _IncompleteProjectPage(status)
         if transfer:
             if lengths or [value.strip().lower() for value in transfer] != ["chunked"]:
-                raise _IncompleteProjectPage()
+                raise _IncompleteProjectPage(status)
         else:
             if len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0].strip()):
-                raise _IncompleteProjectPage()
+                raise _IncompleteProjectPage(status)
             expected_length = lengths[0].strip().lstrip("0") or "0"
         try:
             body = response.read(max_bytes + 1)
         except (HTTPException, ValueError):
-            raise _IncompleteProjectPage() from None
+            raise _IncompleteProjectPage(status) from None
         if expected_length is not None and len(body) <= max_bytes:
             if str(len(body)) != expected_length:
-                raise _IncompleteProjectPage()
+                raise _IncompleteProjectPage(status)
     return status, body
 
 
@@ -828,7 +834,7 @@ def probe_project(
                 status=exc.code,
                 detail=f"HTTP {exc.code}",
             )
-        except _IncompleteProjectPage:
+        except _IncompleteProjectPage as exc:
             return ProbeResult(
                 project=project,
                 normalized_project=normalized_project,
@@ -836,7 +842,7 @@ def probe_project(
                 expected_version=expected_version,
                 ok=False,
                 reason="simple_page_incomplete",
-                status=200,
+                status=exc.status,
             )
         except (TimeoutError, socket.timeout) as exc:
             last_detail = f"attempt {attempt}/{attempts}: {exc}"

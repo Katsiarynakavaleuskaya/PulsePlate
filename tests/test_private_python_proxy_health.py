@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 import html
 from http.client import HTTPResponse
 from io import BytesIO
@@ -7,6 +8,7 @@ from pathlib import Path
 import socket
 from unittest.mock import Mock
 from urllib.error import HTTPError
+from urllib.request import Request
 
 import pytest
 
@@ -885,14 +887,9 @@ def test_project_page_requires_complete_decoded_http_body(
         "other-transfer": (b"Transfer-Encoding: gzip, chunked\r\n", body),
     }
     headers, payload = responses[framing]
-    wire_socket = Mock(spec=socket.socket)
-    wire_socket.makefile.return_value = BytesIO(
+    opener = _native_response_opener(
         f"HTTP/1.1 {status} Test\r\nConnection: close\r\n".encode() + headers + b"\r\n" + payload
     )
-    response = HTTPResponse(wire_socket)
-    response.begin()
-    opener = Mock()
-    opener.open.return_value = response
     build_opener = Mock(return_value=opener)
     monkeypatch.setattr(checker, "build_opener", build_opener)
 
@@ -909,6 +906,76 @@ def test_project_page_requires_complete_decoded_http_body(
     assert result.reason == reason
     assert result.status == status
     build_opener.assert_called_once_with(checker.NoRedirect)
+
+
+def _native_response_opener(wire: bytes) -> Mock:
+    def open_response(request: Request, *, timeout: float) -> HTTPResponse:
+        wire_socket = Mock(spec=socket.socket)
+        wire_socket.makefile.return_value = BytesIO(wire)
+        response = HTTPResponse(wire_socket)
+        response.begin()
+        return response
+
+    opener = Mock()
+    opener.open.side_effect = open_response
+    return opener
+
+
+@pytest.mark.parametrize("partial_status", [False, True])
+def test_incomplete_project_page_preserves_shared_consumer_failure_paths(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, partial_status: bool
+) -> None:
+    from scripts.ci import check_emergency_wheel_mirror_parity as parity
+    from scripts.ci import compile_locked_python_requirements as compiler
+
+    digest = "a" * 64
+    filename = "aiosqlite-0.22.1-py3-none-any.whl"
+    path = f"../../+f/abc/{filename}#sha256={digest}"
+    body = f'<html><body><a href="{path}">{filename}</a></body></html>'.encode()
+    status = 206 if partial_status else 200
+    length = len(body) if partial_status else len(body) + 1
+    opener = _native_response_opener(
+        f"HTTP/1.1 {status} Test\r\nContent-Length: {length}\r\n\r\n".encode() + body
+    )
+    monkeypatch.setattr(checker, "build_opener", Mock(return_value=opener))
+
+    with pytest.raises(
+        RuntimeError,
+        match=(
+            f"^aiosqlite==0.22.1: private proxy artifact-admission request failed after "
+            f"{compiler.ARTIFACT_ADMISSION_ATTEMPTS} attempts: Incomplete private proxy project page$"
+        ),
+    ):
+        compiler._collect_private_proxy_artifact_hashes(
+            expected_artifacts=frozenset({("aiosqlite", "0.22.1")}),
+            child_env={"HOME": str(tmp_path), "PIP_INDEX_URL": APPROVED_INDEX},
+        )
+    assert opener.open.call_count == compiler.ARTIFACT_ADMISSION_ATTEMPTS
+
+    artifact = parity.EmergencyWheelArtifact(
+        package="aiosqlite",
+        normalized_package="aiosqlite",
+        version="0.22.1",
+        filename=filename,
+        url=f"https://files.pythonhosted.org/packages/fixture/{filename}",
+        sha256=digest,
+        expires_at=date(2027, 1, 1),
+    )
+    cache: parity.ProjectPageCache = {}
+    for _ in range(2):
+        result = parity.probe_artifact(
+            artifact=artifact,
+            index_url=APPROVED_INDEX,
+            timeout_seconds=1,
+            max_bytes=4096,
+            authorization_header=None,
+            target_python_versions=["3.13"],
+            page_cache=cache,
+        )
+        assert result.ok is False
+        assert result.reason == "origin_unhealthy"
+        assert result.detail == "Incomplete private proxy project page"
+    assert opener.open.call_count == compiler.ARTIFACT_ADMISSION_ATTEMPTS + 1
 
 
 def test_fetch_project_page_rejects_unbounded_negative_read(
