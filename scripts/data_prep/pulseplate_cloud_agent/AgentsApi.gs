@@ -239,7 +239,7 @@ function artifactBytes_(account, sessionId, turnId) {
     const matches = artifacts.filter((a) => a.session_id === sessionId && a.turn_id === turnId && a.path === path);
     if (matches.length !== 1 || !Number.isSafeInteger(matches[0].size_bytes) ||
         matches[0].size_bytes < 1) throw new Error('PROVIDER_INVALID');
-    const max = path.endsWith('findings.json') ? 131072 : MAX_CSV_BYTES_;
+    const max = path.endsWith('findings.json') ? 131072 : MAX_PROJECTED_CSV_BYTES_;
     if (matches[0].size_bytes > max) { results[path] = null; return; }
     const bytes = agentFetch_(account, base + '/artifacts/' + safeSegment_(matches[0].id) + '/content', 'get', null).getBlob().getBytes();
     if (bytes.length !== matches[0].size_bytes) throw new Error('PROVIDER_INVALID');

@@ -120,7 +120,23 @@
     const recovery = document.getElementById('recovery');
     const newJob = document.getElementById('new-job');
     let terminalId = null, activeRequest = null, busyRequest = null, callbackGeneration = 0;
-    let reconcileGeneration = 0, cycleGeneration = 0;
+    let reconcileGeneration = 0, cycleGeneration = 0, startRpcPending = false;
+    function setupQueue() {
+      let running = false, next = null;
+      function dispatch() {
+        const task = next; next = null; running = true;
+        function settle(handler, value) {
+          try { handler(value); }
+          finally { running = false; if (next) dispatch(); }
+        }
+        task.issue((value) => settle(task.accept,value), (error) => settle(task.reject,error));
+      }
+      return (issue, accept, reject) => {
+        next = {issue,accept,reject};
+        if (!running) dispatch();
+      };
+    }
+    const issueReconciliation = setupQueue(), issueCycle = setupQueue();
     function clearChecks(ids) { ids.forEach((id) => { document.getElementById(id).checked = false; }); }
     function clearValues(ids) { ids.forEach((id) => { document.getElementById(id).value = ''; }); }
     function resetReconciliation() {
@@ -167,14 +183,17 @@
     recovery.addEventListener('input',resetReconciliation);
     function sendRequest(request) {
       const generation = ++callbackGeneration;
-      activeRequest = request.requestId; busyRequest = null; start.disabled = true; saveJobId(request.requestId);
+      startRpcPending = true; activeRequest = request.requestId; busyRequest = null; start.disabled = true; saveJobId(request.requestId);
       google.script.run.withSuccessHandler((job) => {
         if (generation !== callbackGeneration || activeRequest !== request.requestId) return;
+        startRpcPending = false;
         if (job && job.status === 'ADMISSION_BUSY' && job.id === request.requestId) {
           busyRequest = request; start.disabled = false; status.textContent = 'Попробуйте ещё раз с тем же запросом.'; return;
         }
         activeRequest = null; render(job);
-      }).withFailureHandler((error) => { if (generation === callbackGeneration) failure(error); }).startJob(request);
+      }).withFailureHandler((error) => {
+        if (generation === callbackGeneration) { startRpcPending = false; failure(error); }
+      }).startJob(request);
     }
     let unresolvedWork = false;
     const unresolvedSummary = 'Новый запрос не отправлен. Сервер не сообщил ни ID, ни статус прежнего задания.';
@@ -447,6 +466,9 @@
       if ((activeRequest && value !== activeRequest) || (jobId && !terminalId && value !== jobId)) {
         recovery.value = activeRequest || jobId; status.textContent = 'Сначала проверьте текущее задание.'; return;
       }
+      if (startRpcPending) {
+        status.textContent = 'Запрос запуска ещё выполняется. Сохраните этот ID.'; return;
+      }
       const generation = ++callbackGeneration;
       // Keep an unconfirmed manual lookup out of the persistent submission hold.
       google.script.run.withSuccessHandler((job) => {
@@ -499,7 +521,8 @@
     });
     document.getElementById('reconcile-setup').addEventListener('click', () => {
       resetReconciliation(); const generation = reconcileGeneration, id = recovery.value.trim();
-      google.script.run.withSuccessHandler((info) => {
+      issueReconciliation((accept,reject) => google.script.run.withSuccessHandler(accept).withFailureHandler(reject)
+        .getReconciliationSetup(id), (info) => {
         if (generation !== reconcileGeneration || id !== recovery.value.trim() || info.jobId !== id) return;
         resetReconciliation(); reconciliationTicket = info;
         document.getElementById('reconcile-no-session-label').hidden = info.sessionId !== null;
@@ -507,7 +530,7 @@
         document.getElementById('reconcile-info').textContent = 'Задание ' + info.jobId + ', сессия ' + info.sessionId +
           ', состояние ' + info.status + ', организация ' + info.organization + ', проект ' + info.project +
           '. Локальное завершение: ' + info.terminalObservedAt + '. Ручное наблюдение баланса: ' + info.balanceCheckedAt + '.';
-      }).withFailureHandler(failure).getReconciliationSetup(recovery.value.trim());
+      }, (error) => { if (generation === reconcileGeneration) failure(error); });
     });
     document.getElementById('reconcile-save').addEventListener('click', () => {
       const amount = document.getElementById('reconcile-charge').value.trim();
@@ -529,14 +552,15 @@
     });
     document.getElementById('cycle-setup').addEventListener('click', () => {
       resetCycle(); const generation = cycleGeneration, account = document.getElementById('account').value;
-      google.script.run.withSuccessHandler((info) => {
+      issueCycle((accept,reject) => google.script.run.withSuccessHandler(accept).withFailureHandler(reject)
+        .getCreditCycleSetup(account), (info) => {
         if (generation !== cycleGeneration || account !== document.getElementById('account').value || info.account !== account) return;
         resetCycle(); cycleTicket = info; document.getElementById('cycle-save').disabled = !cycleValid();
         document.getElementById('cycle-info').textContent = info.account + ', организация ' + info.organization +
           ', проект ' + info.project + ', период ' + info.cycle + ': конверт ' + money(info.openingCents) +
           ' USD, зарезервировано ' + money(info.committedCents) + ', не сверено ' + money(info.outstandingCents) +
           '. Ручной остаток ' + money(info.balanceCents) + ' на ' + info.balanceCheckedAt + '.';
-      }).withFailureHandler(failure).getCreditCycleSetup(document.getElementById('account').value);
+      }, (error) => { if (generation === cycleGeneration) failure(error); });
     });
     document.getElementById('cycle-save').addEventListener('click', () => {
       const amount = nonnegativeCents(document.getElementById('cycle-amount').value);

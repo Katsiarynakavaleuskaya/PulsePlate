@@ -26,7 +26,7 @@ function validatedFindings_(bytes) {
   return {operation: value.operation, field: value.field, limit: value.limit, sourceIds: value.sourceIds};
 }
 function validDraftProposal_(bytes, original) {
-  const draft = parseFoodCsv_(bytes, ',');
+  const draft = parseFoodCsv_(bytes, ',', MAX_PROJECTED_CSV_BYTES_);
   if (draft.records.length !== original.records.length) throw new Error('PROVIDER_INVALID');
   const byId = new Map(original.records.map((row) => [row.fields['ID продукта'].trim(), row]));
   draft.records.forEach((candidate) => {
@@ -218,7 +218,7 @@ function validateOutputs_(output, snapshot, record) {
   let draftStatus = 'VALIDATED_FORMAT';
   try { proposal = validatedFindings_(output['/workspace/outputs/findings.json']); }
   catch (_) { proposalStatus = 'PROPOSAL_REJECTED'; }
-  try { validDraftProposal_(output['/workspace/outputs/draft.csv'], parseFoodCsv_(stringBytes_(privateAnalysisCsv_(original)), ',')); }
+  try { validDraftProposal_(output['/workspace/outputs/draft.csv'], parseFoodCsv_(stringBytes_(privateAnalysisCsv_(original)), ',', MAX_PROJECTED_CSV_BYTES_)); }
   catch (_) { draftStatus = 'DRAFT_REJECTED'; }
   if (proposalStatus === 'PROPOSAL_REJECTED') proposal = {operation: 'unsupported', field: null, limit: null, sourceIds: []};
   const sources = proposal.sourceIds.map((id) => APPROVED_REFERENCE_LINKS_[id]);
@@ -294,7 +294,9 @@ function updateClaim_(id, principal, token, fn) {
     const job = loadJob_(id, principal);
     if (!job.lease || job.lease.token !== token || !Number.isSafeInteger(job.lease.expiresAt) ||
         (job.status !== 'PUBLISHING' && job.lease.expiresAt <= Date.now())) throw new Error('CLAIM_LOST');
-    fn(job); saveJob_(job); return job;
+    fn(job);
+    try { saveJob_(job); } catch (_) { throw new Error('CLAIM_STORAGE_UNCERTAIN'); }
+    return job;
   });
 }
 function publishFile_(jobId, principal, token, output, turnId, findings) {
@@ -365,6 +367,11 @@ function outputIntegrity_(job) {
     ordered.sort((a, b) => a[0].localeCompare(b[0]));
     return {state: 'OBSERVED_MATCH', digest: sha256_(stringBytes_(JSON.stringify([job.id, ordered])))};
   } catch (_) { return {state: 'UNKNOWN'}; }
+}
+function finishObservedPublication_(job) {
+  if (job.pendingPath || !validId_(job.turnId) || !Array.isArray(job.outputs) || job.outputs.length !== 3 ||
+      outputIntegrity_(Object.assign({},job,{status:'OUTPUTS_SAVED'})).state !== 'OBSERVED_MATCH') return false;
+  markTerminal_(job,'OUTPUTS_SAVED','PARTIAL_ANSWER'); job.lease = null; return true;
 }
 function observedOutputState_(job, integrity) {
   const observation = job.outputObservation;
@@ -443,31 +450,31 @@ function recoverableJob_(job) {
   if (job.status === 'COLLECTING') return !!job.lease && Number.isSafeInteger(job.lease.expiresAt) && job.lease.expiresAt <= Date.now();
   if (job.status === 'MESSAGE_INTENT') return Number.isSafeInteger(job.messageIntentAt) && Date.now() - job.messageIntentAt > 360000;
   return ['RUNNING', 'WAITING_CONTEXT', 'WAITING_SOURCE', 'WAITING_CONVERSION'].includes(job.status) ||
-    (job.status === 'UNKNOWN' && ['SUBMISSION_UNKNOWN', 'BALANCE_EXHAUSTED_SUBMISSION_UNKNOWN','SESSION_BUDGET_REACHED','SESSION_REQUIRES_ACTION','SESSION_STATE_UNKNOWN'].includes(job.reason));
+    (job.status === 'UNKNOWN' && ['CLAIM_STORAGE_UNCERTAIN','SUBMISSION_UNKNOWN', 'BALANCE_EXHAUSTED_SUBMISSION_UNKNOWN','SESSION_BUDGET_REACHED','SESSION_REQUIRES_ACTION','SESSION_STATE_UNKNOWN'].includes(job.reason));
 }
 function contextFailure_(job) {
   try {
     const pack = contextPack_().pack, doc = oracleMetadata_();
-    if (contextSnapshotDigest_(pack) !== job.contextDigest || doc.modifiedTime !== pack.oracleDoc.modifiedTime ||
+    if (sha256_(stringBytes_(curatedContextText_(pack))) !== job.contextDigest || doc.modifiedTime !== pack.oracleDoc.modifiedTime ||
         doc.version !== pack.oracleDoc.version) return 'CONTEXT_CHANGED';
     return 'CONTEXT_CONFIRMATION_REQUIRED';
   } catch (_) { return 'CONTEXT_UNAVAILABLE'; }
 }
-function finishClaim_(id, principal, token, error, completedTurnId) {
+function finishClaim_(id, principal, token, error, completedTurnId, stoppedTurnId) {
   return withLock_(() => {
     const job = loadJob_(id, principal);
     if (!job.lease || job.lease.token !== token) return job;
     if (job.status === 'COLLECTING' && job.lease.expiresAt <= Date.now()) return job;
     if (job.status === 'PUBLISHING') {
-      if (!job.pendingPath && job.outputs.length === 3 &&
-          outputIntegrity_(Object.assign({},job,{status:'OUTPUTS_SAVED'})).state === 'OBSERVED_MATCH') {
-        markTerminal_(job,'OUTPUTS_SAVED','PARTIAL_ANSWER'); job.lease = null;
-      } else { job.status = 'UNKNOWN'; job.reason = 'PUBLICATION_UNCERTAIN'; }
+      if (!finishObservedPublication_(job)) { job.status = 'UNKNOWN'; job.reason = 'PUBLICATION_UNCERTAIN'; }
     } else if (job.status === 'COLLECTING') {
       const code = error && error.message;
       const completed = validId_(completedTurnId) && job.turnId === completedTurnId &&
         !job.pendingPath && Array.isArray(job.outputs) && job.outputs.length === 0;
-      if (code === 'SESSION_FAILED') {
+      if (code === 'CLAIM_STORAGE_UNCERTAIN') {
+        if (validId_(stoppedTurnId) && job.turnId == null) job.turnId = stoppedTurnId;
+        job.status = 'UNKNOWN'; job.reason = code;
+      } else if (code === 'SESSION_FAILED') {
         markTerminal_(job,'STOPPED',code);
       } else if (['SESSION_BUDGET_REACHED','SESSION_REQUIRES_ACTION','SESSION_STATE_UNKNOWN'].includes(code)) {
         job.status = 'UNKNOWN'; job.reason = code;
@@ -501,7 +508,7 @@ function refreshJob_(job, principal) {
   if (!claim) return loadJob_(job.id, principal);
   job = claim.job;
   const token = claim.token;
-  let completedTurnId = null;
+  let completedTurnId = null, stoppedTurnId = null;
   try {
     const account = recoveryAccount_(job);
     const turn = observedRootOutcome_(account, job);
@@ -510,10 +517,11 @@ function refreshJob_(job, principal) {
       current.status = claim.priorStatus === 'RUNNING' ? 'RUNNING' : 'UNKNOWN';
       current.reason = current.status === 'RUNNING' ? '' : 'SUBMISSION_UNKNOWN'; current.lease = null;
     });
+    if (['failed','cancelled'].includes(turn.status)) stoppedTurnId = turn.id;
     const bound = updateClaim_(job.id, principal, token, (current) => {
       if (current.status !== 'COLLECTING' || (current.turnId != null && current.turnId !== turn.id)) throw new Error('PROVIDER_INVALID');
       current.turnId = turn.id;
-      if (['failed','cancelled'].includes(turn.status)) {
+      if (stoppedTurnId) {
         markTerminal_(current,'STOPPED','TURN_STOPPED'); current.lease = null;
       }
     });
@@ -527,9 +535,11 @@ function refreshJob_(job, principal) {
     validated.files.forEach((output) => { publishFile_(job.id, principal, token, output, turn.id, validated.findings); });
     return updateClaim_(job.id, principal, token, (current) => {
       if (current.status !== 'PUBLISHING' || current.pendingPath || current.outputs.length !== 3) throw new Error('CLAIM_LOST');
-      markTerminal_(current, 'OUTPUTS_SAVED', 'PARTIAL_ANSWER'); current.lease = null;
+      if (!finishObservedPublication_(current)) {
+        current.status = 'UNKNOWN'; current.reason = 'PUBLICATION_UNCERTAIN'; current.lease = null;
+      }
     });
   } catch (error) {
-    return finishClaim_(job.id, principal, token, error, completedTurnId);
+    return finishClaim_(job.id, principal, token, error, completedTurnId, stoppedTurnId);
   }
 }

@@ -10,8 +10,12 @@ const FOOD_NUMERIC_ = Object.freeze([
 ]);
 const MAX_CSV_BYTES_ = 524288;
 
-function utf8Text_(bytes) {
-  if (!Array.isArray(bytes) || !bytes.length || bytes.length > MAX_CSV_BYTES_) {
+// A projected row has at most 6 x 65 numeric characters, two row handles, a 7-byte
+// flag, 28 quotes, 13 separators and CRLF. 2,000 such rows plus headers fit in 1 MiB.
+const MAX_PROJECTED_CSV_BYTES_ = 1048576;
+
+function utf8Text_(bytes, maxBytes = MAX_CSV_BYTES_) {
+  if (!Array.isArray(bytes) || !bytes.length || bytes.length > maxBytes) {
     throw new Error('INVALID_CSV_SIZE');
   }
   let body = bytes.slice();
@@ -93,8 +97,8 @@ function compareDecimals_(left, right) {
   const af = (a[1] || '').padEnd(size, '0'), bf = (b[1] || '').padEnd(size, '0');
   return af === bf ? 0 : af < bf ? -1 : 1;
 }
-function parseFoodCsv_(bytes, delimiter) {
-  const rows = csvRows_(utf8Text_(bytes), delimiter);
+function parseFoodCsv_(bytes, delimiter, maxBytes = MAX_CSV_BYTES_) {
+  const rows = csvRows_(utf8Text_(bytes,maxBytes), delimiter);
   const headers = rows.shift();
   if (!headers || headers.length !== FOOD_COLUMNS_.length ||
       new Set(headers).size !== headers.length ||

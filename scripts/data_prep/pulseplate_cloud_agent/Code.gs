@@ -27,8 +27,7 @@ function privateBindings_() {
   return Object.assign({}, binding, {digest: sha256_(stringBytes_(JSON.stringify(
     ['pp-private-bindings-v1',binding.owner,binding.writer].concat(ids))))});
 }
-function checkedFolder_() {
-  const binding = privateBindings_();
+function checkedFolder_(binding = privateBindings_()) {
   let folder;
   try { folder = Drive.Files.get(binding.folder, {fields:
     'id,mimeType,trashed,inheritedPermissionsDisabled,permissions(emailAddress,type,role,view,deleted,permissionDetails/inherited)'}); }
@@ -173,7 +172,7 @@ function getContextSetup() {
       sequence: source.sequence, sha256: source.sha256, title: labels.get(source.id)})),
       oracleDoc: {id: pack.oracleDoc.id, version: pack.oracleDoc.version, modifiedTime: pack.oracleDoc.modifiedTime,
         title: 'Эталонные источники и будущие оракулы'},
-      curatedText: curatedContextText_(pack), snapshotSha256: contextSnapshotDigest_(pack)};
+      curatedText: curatedContextText_(pack), snapshotSha256: contextSnapshotDigest_(pack,binding)};
   });
 }
 function curatedContextText_(pack) {
@@ -199,8 +198,9 @@ function curatedContextText_(pack) {
     oracleDoc: {id: pack.oracleDoc.id, version: pack.oracleDoc.version, modifiedTime: pack.oracleDoc.modifiedTime},
     sources: pack.sources.map((source) => ({id: source.id, sequence: source.sequence, sha256: source.sha256}))});
 }
-function contextSnapshotDigest_(pack) {
-  return sha256_(stringBytes_(curatedContextText_(pack)));
+function contextSnapshotDigest_(pack, binding = privateBindings_()) {
+  const roles = Object.keys(CONTEXT_ROLE_LABELS_).map((role) => [role,binding.sources[role]]);
+  return sha256_(stringBytes_(JSON.stringify(['manual-source-roles-v1',curatedContextText_(pack),roles])));
 }
 function recordContextObservation(input) {
   return publicly_(() => {
@@ -957,10 +957,12 @@ function preventReplay_(jobs, account, snapshot, delimiter, digest) {
     throw new Error('WORK_UNRESOLVED');
   });
 }
-function prepareReservation_(request, principal, snapshot, context, account) {
+function prepareReservation_(request, principal, snapshot, context, account, binding) {
     const props = properties_();
     if (props.getProperty('PP_ENABLED') !== 'true') throw new Error('DISABLED');
-    const destination = checkedFolder_(), bindingsDigest = privateBindings_().digest;
+    const bindingsDigest = binding.digest;
+    if (privateBindings_().digest !== bindingsDigest) throw new Error('NOT_CONFIGURED');
+    const destination = checkedFolder_(binding);
     const jobs = allJobs_(props);
     if (jobs.length >= 1000) throw new Error('RESERVATION_UNKNOWN');
     const workDigest = replayDigest_(snapshot.digest, request.delimiter, request.question);
@@ -1053,17 +1055,18 @@ function admit_(request, principal) {
         throw new Error('INVALID_REQUEST');
       }
       if (request.publicTopic !== undefined && request.publicTopic !== 'none' && (typeof request.publicTopic !== 'string' || !Object.prototype.hasOwnProperty.call(PUBLIC_FOOD_TOPICS_,request.publicTopic))) throw new Error('INVALID_REQUEST');
-      snapshot = snapshotCsv_(request.fileId === 'PILOT' ? privateBindings_().pilot : request.fileId, request.delimiter);
+      const binding = privateBindings_();
+      snapshot = snapshotCsv_(request.fileId === 'PILOT' ? binding.pilot : request.fileId, request.delimiter);
       context = freshContext_();
       account = eligibleAccount_();
       rejectKnownSecrets_(request.question);
       rejectKnownSecrets_(utf8Text_(snapshot.bytes));
       rejectKnownSecrets_(context.text);
-      prepared = prepareReservation_(request, principal, snapshot, context, account);
+      prepared = prepareReservation_(request, principal, snapshot, context, account, binding);
       if (fences.length >= 32) throw new Error('RESERVATION_UNKNOWN');
       precreateAccess_(account, request.requestId);
-      const checked = prepareReservation_(request, principal, snapshot, context, account);
-      if (checked.job.bindingsDigest !== prepared.job.bindingsDigest) throw new Error('NOT_CONFIGURED');
+      const checked = prepareReservation_(request, principal, snapshot, context, account, binding);
+      if (privateBindings_().digest !== binding.digest) throw new Error('NOT_CONFIGURED');
       prepared = checked;
       if (props.getProperty('PP_ENABLED') !== 'true') throw new Error('DISABLED');
     } catch (error) {
@@ -1237,9 +1240,7 @@ function getJobStatus(id) {
     if (['PUBLISHING','UNKNOWN'].includes(job.status) && !job.pendingPath && validId_(job.turnId) &&
         Array.isArray(job.outputs) && job.outputs.length === 3) {
       job = updateJob_(id,principal,(value) => {
-        if (!['PUBLISHING','UNKNOWN'].includes(value.status) || value.pendingPath || !validId_(value.turnId) ||
-            outputIntegrity_(Object.assign({},value,{status:'OUTPUTS_SAVED'})).state !== 'OBSERVED_MATCH') return;
-        markTerminal_(value,'OUTPUTS_SAVED','PARTIAL_ANSWER'); value.lease = null;
+        if (['PUBLISHING','UNKNOWN'].includes(value.status)) finishObservedPublication_(value);
       });
     }
     if (savedOutputState_(job.status)) return resultWithIntegrity_(job);

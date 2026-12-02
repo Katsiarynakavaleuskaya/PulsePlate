@@ -309,6 +309,16 @@ function laterObservation(h, job) {
     observe(h,account,current.balanceCents);
   }
 }
+function fixtureScript(html) {
+  const lines=html.split('\n');
+  const opening='  <script>', closing='  </script>';
+  const first=lines.indexOf(opening), last=lines.indexOf(closing);
+  assert.ok(first>=0 && last>first && lines.lastIndexOf(opening)===first &&
+    lines.lastIndexOf(closing)===last,'expected one ordered fixture script');
+  const body=lines.slice(first+1,last).join('\n');
+  assert.ok(body.trim(),'empty fixture script');
+  return body;
+}
 function uiHarness(existingStorage) {
   const state = {calls: [], behavior:'reject', storage:existingStorage || new Map()};
   const elements = new Map();
@@ -365,13 +375,18 @@ function uiHarness(existingStorage) {
       removeItem:(key) => state.storage.delete(key)}, google:{script:{run:runner}},
     crypto:{randomUUID:() => state.requestId || '11111111-1111-4111-8111-111111111111'}});
   const html=fs.readFileSync(path.join(__dirname,'Index.html'),'utf8');
-  const script=/<script>([\s\S]*?)<\/script>/.exec(html);
-  assert.ok(script); vm.runInContext(script[1],context,{filename:'Index.html'});
+  vm.runInContext(fixtureScript(html),context,{filename:'Index.html'});
   return {elements,state};
 }
 
 const scenarios = {
   ui_authority() {
+    const open='  <script>', close='  </script>';
+    assert.equal(fixtureScript([open,'safeFixture()',close].join('\n')),'safeFixture()');
+    for (const lines of [[close],[open],[close,'code',open],[open,open,'code',close],[open,'code',close,close]]) {
+      assert.throws(() => fixtureScript(lines.join('\n')),/expected one ordered fixture script/);
+    }
+    assert.throws(() => fixtureScript([open,'  ',close].join('\n')),/empty fixture script/);
     for (const reload of [false,true]) {
       const first=uiHarness(), typo=jobId(91), correct=jobId(92);
       first.elements.get('recovery').value=typo; first.elements.get('refresh').listeners.click();
@@ -390,13 +405,17 @@ const scenarios = {
     el('form').listeners.submit({preventDefault() {}});
     el('recovery').value=jobId(1); click('refresh'); assert.equal(t.state.calls.length,1);
     assert.equal(t.state.storage.get('pulseplate_job_id'),jobId(2));
+    el('recovery').value=jobId(2); click('refresh'); assert.equal(t.state.calls.length,1);
     t.state.startReply({id:jobId(2),status:'ADMISSION_BUSY',reason:'BUSY'});
+    click('refresh'); assert.equal(t.state.calls.at(-1).method,'getJobStatus');
+    assert.equal(el('start').disabled,false);
     t.state.delayStart=false; el('question').value='different';
     el('form').listeners.submit({preventDefault() {}});
-    assert.equal(t.state.calls[1].request,t.state.calls[0].request);
+    assert.equal(t.state.calls.at(-1).request,t.state.calls[0].request);
     t.state.delayReconcile=true; el('recovery').value=jobId(1); click('reconcile-setup');
     el('recovery').value=jobId(2); el('recovery').listeners.input(); click('reconcile-setup');
-    t.state.reconcileReplies[1]('new'); t.state.reconcileReplies[0]('old');
+    assert.equal(t.state.reconcileReplies.length,1); t.state.reconcileReplies[0]('old');
+    assert.equal(t.state.reconcileReplies.length,2); t.state.reconcileReplies[1]('new');
     el('reconcile-charge').value='0'; el('reconcile-reference').value='proof_123';
     for (const key of ['stopped','included','evidence','upper','complete']) el('reconcile-'+key).checked=true;
     el('reconcile-complete').listeners.input();
@@ -406,10 +425,23 @@ const scenarios = {
     el('account').value='account1'; t.state.delayCycle=true; click('cycle-setup');
     el('cycle-new').checked=true; el('cycle-amount').value='9.00';
     el('account').value='account2'; el('account').listeners.change(); click('cycle-setup');
-    t.state.cycleReplies[1](); t.state.cycleReplies[0](); assert.equal(el('cycle-new').checked,false);
+    assert.equal(t.state.cycleReplies.length,1); t.state.cycleReplies[0]();
+    assert.equal(t.state.cycleReplies.length,2); t.state.cycleReplies[1](); assert.equal(el('cycle-new').checked,false);
     assert.equal(el('cycle-amount').value,''); assert.ok(el('cycle-info').textContent.includes('account2'));
   },
   private_destination() {
+    const racing=harness(); const raceRequest=racing.request(); raceRequest.fileId='PILOT';
+    const nativeGet=racing.ctx.Drive.Files.get;
+    racing.ctx.Drive.Files.get=(id,options) => {
+      if (id==='input_1') {
+        const changed=JSON.parse(racing.props.get('PP_PRIVATE_BINDINGS')); changed.pilot='input_2';
+        racing.props.set('PP_PRIVATE_BINDINGS',JSON.stringify(changed));
+      }
+      return nativeGet(id,options);
+    };
+    const rejected=racing.ctx.startJob(raceRequest); assert.equal(rejected.reason,'NOT_CONFIGURED');
+    assert.equal(rejected.submission,'NOT_SENT'); assert.equal(racing.state.calls.length,0);
+    assert.ok(!racing.props.has('PP_JOB_'+raceRequest.requestId)); assert.ok(!racing.props.has('PP_ADMISSION_STATE'));
     const h=harness(), binding=JSON.parse(h.props.get('PP_PRIVATE_BINDINGS'));
     const folder={id:binding.folder,mimeType:'application/vnd.google-apps.folder',trashed:false,inheritedPermissionsDisabled:true,
       permissions:[{type:'user',role:'owner',emailAddress:binding.owner},{type:'user',role:'writer',emailAddress:binding.writer}]};
@@ -434,6 +466,20 @@ const scenarios = {
     assert.notEqual(pilot.ctx.getJobStatus(job.id).status,'OUTPUTS_SAVED'); assert.equal(pilot.state.created.length,0);
   },
   privacy_records() {
+    const large=harness(), nutrient='9'.repeat(64);
+    const header=large.originalCsv().split('\r\n')[0];
+    const rows=Array.from({length:1250},(_,i)=>['p'+i,'x','',...Array(6).fill(nutrient),'','','','',''].join(';'));
+    large.state.csv=Array.from(Buffer.from([header,...rows].join('\r\n')));
+    const driveLimit=512*1024, projectedLimit=1024*1024;
+    assert.ok(large.state.csv.length<driveLimit); large.readyOutputs();
+    const draft=large.state.binary.art_3; assert.ok(draft.length>driveLimit && draft.length<projectedLimit);
+    assert.throws(() => large.ctx.parseFoodCsv_(Array.from(draft),','),/INVALID_CSV_SIZE/);
+    const accepted=large.ctx.startJob(large.request()), savedLarge=large.ctx.getJobStatus(accepted.id);
+    assert.equal(savedLarge.status,'OUTPUTS_SAVED'); assert.equal(savedLarge.findings.draftStatus,'VALIDATED_FORMAT');
+    const parsedDraft=large.ctx.parseFoodCsv_(Array.from(draft),',',projectedLimit);
+    const modified=draft.toString('utf8').replace(nutrient,'8'.repeat(64));
+    assert.throws(() => large.ctx.validDraftProposal_(Array.from(Buffer.from(modified)),parsedDraft),/PROVIDER_INVALID/);
+    assert.throws(() => large.ctx.parseFoodCsv_(new Array(projectedLimit+1),',',projectedLimit),/INVALID_CSV_SIZE/);
     function run(topic, marker, enabled=true) {
       const h=harness(); h.state.csv=Array.from(Buffer.from(h.originalCsv().replace('Овсянка; цельная',marker)));
       const request=h.request(); request.question='Какое поле нужно проверить? '+marker;
@@ -569,6 +615,37 @@ const scenarios = {
     }
   },
   lifecycle_recovery() {
+    for (const failure of ['before','after']) {
+      const t=harness(); t.readyOutputs(); const start=t.ctx.startJob(t.request()); t.state.turns[0].status='cancelled';
+      let injected=false;
+      t.state.failSet=(name,text) => {
+        if (!injected && name==='PP_JOB_'+start.id && JSON.parse(text).reason==='TURN_STOPPED') {
+          injected=true; return failure;
+        }
+      };
+      const initial=t.ctx.getJobStatus(start.id); assert.ok(injected);
+      assert.equal(initial.reservationState,'HELD_UNRECONCILED'); assert.equal(initial.turnId,'turn_1');
+      assert.equal(initial.status,failure==='before'?'UNKNOWN':'STOPPED');
+      if (failure==='before') assert.equal(initial.reason,'CLAIM_STORAGE_UNCERTAIN');
+      const terminal=t.ctx.getJobStatus(start.id); assert.equal(terminal.status,'STOPPED');
+      assert.equal(terminal.reason,'TURN_STOPPED'); assert.equal(terminal.reservationState,'HELD_UNRECONCILED');
+      assert.equal(t.state.calls.filter((call) => call.options.method==='post').length,2); assert.equal(t.state.createAttempts,0);
+    }
+    const changed=harness(); changed.readyOutputs(); const submitted=changed.ctx.startJob(changed.request());
+    let before=null;
+    changed.state.onSet=(key) => {
+      if (before || key!=='PP_JOB_'+submitted.id) return;
+      const job=JSON.parse(changed.props.get(key)); if (job.status!=='PUBLISHING' || job.outputs.length!==3) return;
+      const pdf=changed.state.outputs.get(job.outputs[0].id); before=pdf.bytes.slice(); pdf.bytes=[1,2,3];
+    };
+    const held=changed.ctx.getJobStatus(submitted.id); assert.ok(before);
+    assert.equal(held.status,'UNKNOWN'); assert.equal(held.reason,'PUBLICATION_UNCERTAIN'); assert.equal(held.outputs.length,3);
+    assert.equal(held.reservationState,'HELD_UNRECONCILED'); assert.equal(changed.state.createAttempts,3);
+    assert.throws(() => changed.ctx.getReconciliationSetup(held.id),/RECONCILIATION_UNAVAILABLE/);
+    assert.equal(changed.ctx.getJobStatus(held.id).status,'UNKNOWN');
+    const receipts=JSON.parse(changed.props.get('PP_JOB_'+held.id)).outputs;
+    changed.state.outputs.get(receipts[0].id).bytes=before;
+    assert.equal(changed.ctx.getJobStatus(held.id).status,'OUTPUTS_SAVED'); assert.equal(changed.state.createAttempts,3);
     const switching=harness(); observe(switching,'account1',0);
     const key='PP_ACCOUNT_OBSERVATION_account1', first=JSON.parse(switching.props.get(key));
     switching.state.onProbe=(name) => {
@@ -771,10 +848,22 @@ const scenarios = {
     h.ctx.readSpaceReference_ = h.space;
     assert.throws(() => h.ctx.freshContext_(), /CONTEXT_UNAVAILABLE/);
     const setup=h.ctx.getContextSetup();
-    assert.equal(setup.snapshotSha256,h.ctx.sha256_(h.ctx.stringBytes_(setup.curatedText)));
+    const roleMap=JSON.parse(h.props.get('PP_PRIVATE_BINDINGS')).sources;
+    const roles=['nutrition','productGoals','projectAssistant','foodDatabase','literature','menuCalculations'];
+    const expected=JSON.stringify(['manual-source-roles-v1',setup.curatedText,roles.map((role) => [role,roleMap[role]])]);
+    assert.equal(setup.snapshotSha256,crypto.createHash('sha256').update(expected).digest('hex'));
     h.ctx.recordContextObservation({confirmed:true,snapshotSha256:setup.snapshotSha256});
     const observed=h.ctx.freshContext_(); assert.equal(observed.freshness,'MANUAL_AS_OF');
     assert.ok(!observed.text.includes('owner@example.test'));
+    const swapped=harness(); swapped.ctx.readSpaceReference_=swapped.space;
+    const initial=swapped.ctx.getContextSetup(); swapped.ctx.recordContextObservation({confirmed:true,snapshotSha256:initial.snapshotSha256});
+    const binding=JSON.parse(swapped.props.get('PP_PRIVATE_BINDINGS'));
+    [binding.sources.nutrition,binding.sources.literature]=[binding.sources.literature,binding.sources.nutrition];
+    swapped.props.set('PP_PRIVATE_BINDINGS',JSON.stringify(binding));
+    assert.throws(() => swapped.ctx.freshContext_(),/CONTEXT_STALE/);
+    const remapped=swapped.ctx.getContextSetup(); assert.notEqual(remapped.snapshotSha256,initial.snapshotSha256);
+    swapped.ctx.recordContextObservation({confirmed:true,snapshotSha256:remapped.snapshotSha256});
+    assert.equal(swapped.ctx.freshContext_().freshness,'MANUAL_AS_OF');
     const future=harness({curatedVersion:'pp-food-research-v3'});
     future.props.set('PP_CONTEXT_PACK',h.props.get('PP_CONTEXT_PACK')); future.ctx.readSpaceReference_=future.space;
     assert.throws(() => future.ctx.freshContext_(), /CONTEXT_STALE/);
@@ -791,8 +880,12 @@ const scenarios = {
       t.ctx.recordContextObservation({confirmed:true,snapshotSha256:reference.snapshotSha256});
       const observedPack=JSON.parse(t.props.get('PP_CONTEXT_PACK'));
       if (change==='signer') observedPack.observation.by='other@example.test';
-      if (change==='owner') { t.props.set('PP_OWNER_EMAIL','other@example.test');
-        t.props.set('PP_ALLOWED_USERS',JSON.stringify(['other@example.test'])); }
+      if (change==='owner') {
+        t.props.set('PP_OWNER_EMAIL','other@example.test'); t.props.set('PP_ALLOWED_USERS',JSON.stringify(['other@example.test']));
+        const binding=JSON.parse(t.props.get('PP_PRIVATE_BINDINGS')); binding.owner='other@example.test';
+        t.props.set('PP_PRIVATE_BINDINGS',JSON.stringify(binding));
+        assert.equal(t.ctx.privateBindings_().owner,'other@example.test');
+      }
       if (change==='future') {
         observedPack.observation.checkedAt=new Date(t.state.now+1).toISOString();
         observedPack.observation.expiresAt=new Date(t.state.now+60000).toISOString();
@@ -801,7 +894,8 @@ const scenarios = {
       if (change==='digest') observedPack.observation.snapshotSha256='0'.repeat(64);
       if (change==='unavailable') t.state.oracleUnavailable=true;
       t.props.set('PP_CONTEXT_PACK',JSON.stringify(observedPack));
-      assert.throws(() => t.ctx.freshContext_(),/CONTEXT_UNAVAILABLE|CONTEXT_STALE|NOT_CONFIGURED/,change);
+      const diagnostic=['signer','owner','unavailable'].includes(change) ? /^CONTEXT_UNAVAILABLE$/ : /^CONTEXT_STALE$/;
+      assert.throws(() => t.ctx.freshContext_(),(error) => diagnostic.test(error.message),change);
     }
     const doc=harness(); doc.state.oracleVersion='8'; assert.throws(() => doc.ctx.freshContext_(), /CONTEXT_CHANGED/);
     doc.state.oracleUnavailable=true; assert.throws(() => doc.ctx.freshContext_(), /CONTEXT_UNAVAILABLE/);
