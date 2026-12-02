@@ -284,6 +284,8 @@ function claimCollection_(id, principal) {
     const job = loadJob_(id, principal), now = Date.now();
     if (!recoverableJob_(job) || job.pendingPath || !Array.isArray(job.outputs) || job.outputs.length) return null;
     const token = Utilities.getUuid(), priorStatus = job.status;
+    // Preserve the positive send outcome of a previously stored RUNNING job when leaving that state.
+    if (priorStatus === 'RUNNING' && Number.isSafeInteger(job.messageIntentAt)) job.messageAcknowledged = true;
     job.status = 'COLLECTING'; job.lease = {token: token, expiresAt: now + 60000};
     saveJob_(job);
     return {job: job, token: token, priorStatus: priorStatus};
@@ -460,7 +462,7 @@ function contextFailure_(job) {
     return 'CONTEXT_CONFIRMATION_REQUIRED';
   } catch (_) { return 'CONTEXT_UNAVAILABLE'; }
 }
-function finishClaim_(id, principal, token, error, completedTurnId, stoppedTurnId, priorStatus) {
+function finishClaim_(id, principal, token, error, completedTurnId, stoppedTurnId) {
   return withLock_(() => {
     const job = loadJob_(id, principal);
     if (!job.lease || job.lease.token !== token) return job;
@@ -477,7 +479,6 @@ function finishClaim_(id, principal, token, error, completedTurnId, stoppedTurnI
       } else if (code === 'SESSION_FAILED') {
         markTerminal_(job,'STOPPED',code);
       } else if (['SESSION_BUDGET_REACHED','SESSION_REQUIRES_ACTION','SESSION_STATE_UNKNOWN'].includes(code)) {
-        if (code === 'SESSION_BUDGET_REACHED' && priorStatus === 'RUNNING') job.observedAcknowledgedPause = true;
         job.status = 'UNKNOWN'; job.reason = code;
       } else if (code === 'CONTEXT_STALE') {
         job.reason = contextFailure_(job);
@@ -541,6 +542,6 @@ function refreshJob_(job, principal) {
       }
     });
   } catch (error) {
-    return finishClaim_(job.id, principal, token, error, completedTurnId, stoppedTurnId, claim.priorStatus);
+    return finishClaim_(job.id, principal, token, error, completedTurnId, stoppedTurnId);
   }
 }

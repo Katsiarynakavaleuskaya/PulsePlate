@@ -898,7 +898,7 @@ function publicJob_(job) {
     outputObservation: savedOutputState_(job.status) ? {state: 'UNKNOWN'} : null,
     mayStopBudgetPause: job.status === 'UNKNOWN' && job.reason === 'SESSION_BUDGET_REACHED' && !job.lease &&
       !job.pendingPath && validId_(job.sessionId) && Array.isArray(job.outputs) && !job.outputs.length &&
-      (job.messageIntentAt === undefined || job.observedAcknowledgedPause === true),
+      (job.messageIntentAt === undefined || job.messageAcknowledged === true || job.observedAcknowledgedPause === true),
     reason: job.status === 'PUBLISHING' && job.lease && job.lease.expiresAt <= Date.now()
       ? 'PUBLICATION_UNCERTAIN' : job.reason || '', pendingOutput: job.pendingPath && job.destination ? job.id + '-' + job.pendingPath : null, sessionId: job.sessionId || null,
     turnId: validId_(job.turnId) ? job.turnId : null,
@@ -927,7 +927,7 @@ function ensureJobCapacity_(job) {
   const worst = Object.assign({}, job, {status: 'OUTPUTS_SAVED', reason: 'CONTEXT_CONFIRMATION_REQUIRED',
     sessionId: maxId, sessionCreatedAt: maxTime, messageIntentAt: maxTime, turnId: maxId,
     publicRecord: {fdcId:999999999, topic:'chicken', checkedAt:'9999-12-31T23:59:59.999Z'},
-    lease: {token: maxId, expiresAt: maxTime}, pendingPath: 'report.pdf',
+    messageAcknowledged: true, lease: {token: maxId, expiresAt: maxTime}, pendingPath: 'report.pdf',
     findings: {sourceIds: Object.keys(APPROVED_REFERENCE_LINKS_), proposalStatus: 'PROPOSAL_REJECTED', draftStatus: 'DRAFT_REJECTED',
       operation: 'missing_nutrients', field: 'Натрий мг / 100 г', limit: null,
       resultCount: 2000, excludedUnknown: 2000, noKnown: false, chartShown: 20, chartTotal: 2000,
@@ -976,6 +976,12 @@ function preventReplay_(jobs, account, snapshot, delimiter, digest) {
     throw new Error('WORK_UNRESOLVED');
   });
 }
+function fundingSelectionStillCurrent_(account) {
+  const current = eligibleAccount_();
+  return ['name','organization','project','keyDigest','checkedAt','expiresAt','observationId','balanceCents',
+    'limitCents','selectionEvidence','account1ObservedCents','account1ObservationId','account1CheckedAt',
+    'account1Organization','account1Project','account1KeyDigest'].every((field) => current[field] === account[field]);
+}
 function prepareReservation_(request, principal, snapshot, context, account, binding) {
     const props = properties_();
     if (props.getProperty('PP_ENABLED') !== 'true') throw new Error('DISABLED');
@@ -988,16 +994,7 @@ function prepareReservation_(request, principal, snapshot, context, account, bin
     if (pendingReservation_(props,null,jobs)) throw new Error('RESERVATION_UNKNOWN');
     const maximum = Number(props.getProperty('PP_MONTHLY_REQUEST_LIMIT'));
     if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 1000) throw new Error('NOT_CONFIGURED');
-    const current = eligibleAccount_();
-    if (current.name !== account.name || current.project !== account.project ||
-        current.organization !== account.organization || current.keyDigest !== account.keyDigest ||
-        current.checkedAt !== account.checkedAt || current.observationId !== account.observationId ||
-        current.balanceCents !== account.balanceCents || current.limitCents !== account.limitCents ||
-        current.selectionEvidence !== account.selectionEvidence || current.account1ObservedCents !== account.account1ObservedCents ||
-        current.account1ObservationId !== account.account1ObservationId || current.account1CheckedAt !== account.account1CheckedAt || current.account1Organization !== account.account1Organization ||
-        current.account1Project !== account.account1Project || current.account1KeyDigest !== account.account1KeyDigest) {
-      throw new Error('ACCOUNT_UNAVAILABLE');
-    }
+    if (!fundingSelectionStillCurrent_(account)) throw new Error('ACCOUNT_UNAVAILABLE');
     if (sha256_(stringBytes_(props.getProperty('PP_CONTEXT_PACK') || 'null')) !== context.packDigest ||
         (context.expiresAt && Date.parse(context.expiresAt) <= Date.now())) throw new Error('CONTEXT_STALE');
     const month = new Date().toISOString().slice(0, 7);
@@ -1082,30 +1079,51 @@ function commitReservation_(account, prepared) {
     admissionBefore:props.getProperty('PP_ADMISSION_STATE'),admissionAfter:JSON.stringify({month:prepared.month,
       count:prepared.count + 1,timestamps:prepared.recent.concat(prepared.now)})};
   intent.digest = reserveIntentDigest_(job,intent); job.reserveIntent = intent;
-  const after = props.getProperties();
-  after['PP_JOB_' + job.id] = JSON.stringify(job);
-  after[exposureKey_(account.organization)] = intent.exposureAfter;
-  after.PP_ADMISSION_STATE = intent.admissionAfter;
-  const storedByteCount = (text) => /^[\x00-\x7f]*$/.test(text) ? text.length : stringBytes_(text).length;
-  if (Object.entries(after).reduce((size,[key,value]) => size + storedByteCount(key) + storedByteCount(value),0) > 500 * 1024) {
-    throw new Error('RESERVATION_UNKNOWN');
+  if (!reserveWritesFit_(props,job)) {
+    return {result:{id:job.id,status:'REJECTED',submission:'NOT_SENT',reason:'RESERVATION_CAPACITY'}};
   }
-  saveJob_(job); return job;
+  saveJob_(job); return {job:job};
 }
 function recoverBeforeCreate_(props, job) {
   finishReserveAccounting_(props,job);
-  job.closedReserve = job.reserveIntent; delete job.reserveIntent;
-  job.status = 'STOPPED'; job.reason = 'RESERVATION_RECOVERED_NO_CREATE'; job.terminal = [Date.now(),null,'STOPPED'];
-  saveJob_(job); return job;
+  const closed = closedBeforeCreate_(job,Date.now());
+  saveJob_(closed); return closed;
 }
-function claimOriginalCreate_(job, principal) {
+function closedBeforeCreate_(job, endedAt) {
+  const closed = Object.assign({},job,{closedReserve:job.reserveIntent,status:'STOPPED',
+    reason:'RESERVATION_RECOVERED_NO_CREATE',terminal:[endedAt,null,'STOPPED']});
+  delete closed.reserveIntent;
+  return closed;
+}
+function reserveWritesFit_(props, job) {
+  const intent = job.reserveIntent, jobKey = 'PP_JOB_' + job.id, ledgerKey = exposureKey_(job.reservation.organization);
+  const quotaKey = 'PP_ADMISSION_STATE', values = props.getProperties();
+  const size = (text) => /^[\x00-\x7f]*$/.test(text) ? text.length : stringBytes_(text).length;
+  let used = Object.entries(values).reduce((total,[key,value]) => total + size(key) + size(value),0);
+  function fits(key,value) {
+    const bytes = size(value);
+    used += bytes + (Object.prototype.hasOwnProperty.call(values,key) ? -size(values[key]) : size(key));
+    values[key] = value;
+    return bytes <= 8000 && used <= 500 * 1024;
+  }
+  return fits(jobKey,JSON.stringify(job)) && fits(ledgerKey,intent.exposureAfter) && fits(quotaKey,intent.admissionAfter) &&
+    fits(jobKey,JSON.stringify(closedBeforeCreate_(job,Number.MAX_SAFE_INTEGER)));
+}
+function claimOriginalCreate_(job, principal, account) {
   return withLock_(() => {
     const current = loadJob_(job.id,principal);
     if (current.status !== 'BEFORE_CREATE') return {existing:current};
     if (JSON.stringify(current) !== JSON.stringify(job)) throw new Error('RESERVATION_UNKNOWN');
     const props = properties_();
-    if (props.getProperty('PP_ENABLED') !== 'true') return {existing:recoverBeforeCreate_(props,current)};
     finishReserveAccounting_(props,current);
+    let authorized = false;
+    try {
+      authorized = props.getProperty('PP_ENABLED') === 'true' && privateBindings_().digest === current.bindingsDigest &&
+        fundingSelectionStillCurrent_(account);
+    } catch (_) { /* No paid dispatch without the original authorization. */ }
+    if (!authorized) {
+      const closed = closedBeforeCreate_(current,Date.now()); saveJob_(closed); return {existing:closed};
+    }
     delete current.reserveIntent; current.status = 'SUBMITTING'; saveJob_(current);
     return {claimed:current};
   });
@@ -1165,7 +1183,10 @@ function admit_(request, principal) {
     } catch (error) {
       return {result: rejectUnderLock_(props, fences, request.requestId, principal, error)};
     }
-    try { return {job: commitReservation_(account, prepared), snapshot: snapshot, context: context, account: account}; }
+    try {
+      const reservation = commitReservation_(account,prepared);
+      return reservation.result ? reservation : {job:reservation.job,snapshot:snapshot,context:context,account:account};
+    }
     catch (_) {
       return {result: {id: request.requestId, status: 'UNKNOWN', reason: 'RESERVATION_UNKNOWN', reservationState: 'UNKNOWN_HELD'}};
     }
@@ -1205,7 +1226,7 @@ function startJob(request) {
     const snapshot = admitted.snapshot, context = admitted.context, account = admitted.account;
     let job = admitted.job;
     let claim;
-    try { claim = claimOriginalCreate_(job,principal); }
+    try { claim = claimOriginalCreate_(job,principal,account); }
     catch (_) { return {id:job.id,status:'UNKNOWN',reason:'RESERVATION_UNKNOWN',reservationState:'UNKNOWN_HELD'}; }
     if (claim.existing) return publicJob_(claim.existing);
     job = claim.claimed;
@@ -1261,7 +1282,7 @@ function startJob(request) {
       });
       job = updateJob_(job.id, principal, (value) => {
         if (value.status !== 'MESSAGE_INTENT') throw new Error('OPERATION_FAILED');
-        value.status = 'RUNNING';
+        value.status = 'RUNNING'; value.messageAcknowledged = true;
       });
     } catch (error) {
       if (phase === 'CREATE_WITHOUT_INPUT' && error && error.message === 'CREDIT_BALANCE_EXHAUSTED') {
@@ -1303,7 +1324,7 @@ function stopPausedJob(input) {
       if (job.sessionId !== input.sessionId) throw new Error('INVALID_REQUEST');
       if (job.status === 'STOPPED' && job.reason === 'OWNER_STOPPED_LOCAL_PROCESSING') return publicJob_(job);
       if (job.status !== 'UNKNOWN' || job.reason !== 'SESSION_BUDGET_REACHED' || job.lease ||
-          (job.messageIntentAt !== undefined && job.observedAcknowledgedPause !== true) ||
+          (job.messageIntentAt !== undefined && job.messageAcknowledged !== true && job.observedAcknowledgedPause !== true) ||
           job.pendingPath || !Array.isArray(job.outputs) || job.outputs.length || job.reconciliation ||
           pendingReservation_(props) || publicReservation_(job).state !== 'HELD_UNRECONCILED') {
         throw new Error('WORK_UNRESOLVED');

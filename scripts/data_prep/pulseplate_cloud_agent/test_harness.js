@@ -46,7 +46,7 @@ function harness(options = {}) {
     version: '8', oracleVersion:'7', oracleModified:'2026-09-30T20:56:29.749Z',
     outputs: new Map(), nextFile: 1, csv: null, mode: 'ok', artifacts: [],
     turns: [], items: [], created: [], createAttempts: 0, probes: [], timeline: [], reports: [], chartRows: [],
-    nextTicket: 1, nextSession: 1, now: Date.now(), noReadback: false,
+    nextTicket: 1, nextSession: 1, now: options.now ?? Date.now(), noReadback: false,
     propertyWrites: 0, driveReads: 0, htmlOutputs: 0, missingScopes: [], authorizationRequests: []};
   class MockDate extends Date {
     constructor(...args) { super(...(args.length ? args : [state.now])); }
@@ -527,6 +527,21 @@ const scenarios = {
     assert.throws(() => hostile.ctx.utf8Text_([65,0]),/INVALID_UTF8/);
   },
   session_policy() {
+    const legacy=harness(); legacy.readyOutputs(); const priorJob=legacy.ctx.startJob(legacy.request());
+    legacy.ctx.updateJob_(priorJob.id,'owner@example.test',(row) => { delete row.messageAcknowledged; });
+    legacy.state.csvUnavailable=true;
+    assert.equal(legacy.ctx.getJobStatus(priorJob.id).status,'WAITING_SOURCE');
+    legacy.state.sessions[priorJob.sessionId].status='budget_reached';
+    assert.equal(legacy.ctx.getJobStatus(priorJob.id).mayStopBudgetPause,true);
+    const delayed=harness(); delayed.readyOutputs(); const acknowledged=delayed.ctx.startJob(delayed.request());
+    delayed.state.csvUnavailable=true; assert.equal(delayed.ctx.getJobStatus(acknowledged.id).status,'WAITING_SOURCE');
+    delayed.state.sessions[acknowledged.sessionId].status='budget_reached'; delayed.state.turns[0].status='waiting';
+    const pausedAfterWaiting=delayed.ctx.getJobStatus(acknowledged.id);
+    assert.equal(pausedAfterWaiting.mayStopBudgetPause,true); assert.equal(pausedAfterWaiting.turnId,'turn_1');
+    const postCount=delayed.state.calls.filter((call) => call.options.method==='post').length;
+    const ownerStopped=delayed.ctx.stopPausedJob({jobId:acknowledged.id,sessionId:acknowledged.sessionId,confirmed:true});
+    assert.equal(ownerStopped.reason,'OWNER_STOPPED_LOCAL_PROCESSING'); assert.equal(ownerStopped.reservationState,'HELD_UNRECONCILED');
+    assert.equal(delayed.state.calls.filter((call) => call.options.method==='post').length,postCount);
     for (const beforeMessage of [true,false]) {
       const t=harness(); if (beforeMessage) t.state.createStatus='budget_reached';
       const request=t.request(), started=t.ctx.startJob(request), session=t.state.sessions[started.sessionId];
@@ -654,6 +669,40 @@ const scenarios = {
     }
   },
   lifecycle_recovery() {
+    for (const change of ['none','account1_id','account2_id','replenished','expired','rotated','limit','binding','disabled']) {
+      const t=harness(); observe(t,'account1',0);
+      const first=JSON.parse(t.props.get('PP_ACCOUNT_OBSERVATION_account1'));
+      const original=t.ctx.admit_;
+      t.ctx.admit_=(request,principal) => {
+        const admitted=original(request,principal);
+        assert.equal(admitted.job.status,'BEFORE_CREATE'); assert.equal(admitted.account.name,'account2');
+        if (change==='account1_id'||change==='replenished') {
+          observe(t,'account1',change==='replenished'?500:0);
+          const current=JSON.parse(t.props.get('PP_ACCOUNT_OBSERVATION_account1'));
+          assert.equal(current.checkedAt,first.checkedAt); assert.notEqual(current.observationId,first.observationId);
+        }
+        if (change==='account2_id') observe(t,'account2',admitted.account.balanceCents);
+        if (change==='expired') t.state.now+=300001;
+        if (change==='rotated') t.props.set('PP_ACCOUNT2_KEY','replacement-synthetic');
+        if (change==='limit') t.props.set('PP_SESSION_LIMIT_CENTS','30');
+        if (change==='disabled') t.props.set('PP_ENABLED','false');
+        if (change==='binding') {
+          const binding=JSON.parse(t.props.get('PP_PRIVATE_BINDINGS')); binding.pilot='input_2';
+          t.props.set('PP_PRIVATE_BINDINGS',JSON.stringify(binding));
+        }
+        return admitted;
+      };
+      const start=t.ctx.startJob(t.request());
+      const originalLedger=JSON.parse(t.props.get(t.ctx.exposureKey_('org_two')));
+      assert.equal(originalLedger.committedCents,25); assert.equal(originalLedger.count,1);
+      assert.equal(JSON.parse(t.props.get('PP_ADMISSION_STATE')).count,1); assert.equal(t.props.has(t.ctx.exposureKey_('org_one')),false);
+      if (change==='none') {
+        assert.equal(start.status,'RUNNING'); assert.equal(t.state.calls.filter((c) => c.options.method==='post').length,2);
+      } else {
+        assert.equal(start.reason,'RESERVATION_RECOVERED_NO_CREATE',change); assert.equal(start.sessionId,null);
+        assert.equal(start.reservationState,'HELD_UNRECONCILED'); assert.equal(t.state.calls.length,0,change);
+      }
+    }
     for (const failure of ['before','after']) {
       const t=harness(); t.readyOutputs(); const start=t.ctx.startJob(t.request()); t.state.turns[0].status='cancelled';
       let injected=false;
@@ -1037,6 +1086,48 @@ const scenarios = {
     assert.equal(burst.ctx.startJob(third).reason,'RATE_LIMITED');
   },
   reservation() {
+    function reserveSize(entries) {
+      return [...entries].reduce((size,[key,value]) => size+Buffer.byteLength(key)+Buffer.byteLength(value),0);
+    }
+    const template=harness(), fixedTime=template.state.now, seed=template.ctx.admit_(template.request(),'owner@example.test').job;
+    const key='PP_JOB_'+seed.id, ledger=template.ctx.exposureKey_('org_one'), plan=seed.reserveIntent;
+    const successors=new Map(template.props);
+    successors.set(ledger,plan.exposureAfter); successors.set('PP_ADMISSION_STATE',plan.admissionAfter);
+    const inertTotal=reserveSize(successors);
+    const closed=JSON.parse(JSON.stringify(seed)); delete closed.reserveIntent;
+    closed.closedReserve=plan; closed.status='STOPPED'; closed.reason='RESERVATION_RECOVERED_NO_CREATE';
+    closed.terminal=[Number.MAX_SAFE_INTEGER,null,'STOPPED']; successors.set(key,JSON.stringify(closed));
+    const closeGrowth=reserveSize(successors)-inertTotal; assert.ok(closeGrowth>12);
+    for (const [projectedInert,admitted] of [[511988,false],[512000-closeGrowth,true],[512001-closeGrowth,false]]) {
+      const t=harness({now:fixedTime});
+      let remaining=projectedInert-inertTotal;
+      for (let i=0;remaining>0;i++) {
+        const filler='fixture_filler_'+i, count=Math.min(7000,remaining-filler.length);
+        assert.ok(count>=0); t.props.set(filler,'x'.repeat(count)); remaining-=filler.length+count;
+      }
+      const beforeWrites=t.state.propertyWrites;
+      t.state.failSet=(name) => name===ledger ? 'before' : null;
+      const launch=t.ctx.startJob(t.request()); t.state.failSet=null;
+      assert.equal(t.state.calls.length,0);
+      if (admitted) {
+        assert.equal(launch.status,'UNKNOWN');
+        const result=t.ctx.getJobStatus(seed.id); assert.equal(result.reason,'RESERVATION_RECOVERED_NO_CREATE');
+        assert.equal(result.reservationState,'HELD_UNRECONCILED');
+        assert.equal(JSON.parse(t.props.get(ledger)).committedCents,25); assert.equal(JSON.parse(t.props.get('PP_ADMISSION_STATE')).count,1);
+        assert.equal(t.ctx.getJobStatus(seed.id).reason,result.reason); assert.equal(t.ctx.pendingReservation_(t.ctx.properties_()),false);
+      } else {
+        if (launch.submission!=='NOT_SENT') {
+          const states=[];
+          for (let i=0;i<2;i++) {
+            try { states.push(t.ctx.getJobStatus(seed.id).status); } catch (error) { states.push(error.message); }
+          }
+          assert.fail('projected inert '+projectedInert+' should refuse before storage; recovery '+states.join(','));
+        }
+        assert.equal(launch.reason,'RESERVATION_CAPACITY');
+        assert.equal(t.state.propertyWrites,beforeWrites);
+        for (const name of [key,ledger,'PP_ADMISSION_STATE']) assert.equal(t.props.has(name),false);
+      }
+    }
     const h=harness(); observe(h,'account1',30);
     const first=h.ctx.startJob(h.request()); assert.equal(first.status,'RUNNING');
     assert.equal(first.reservedCents,25); const calls=h.state.calls.length;
@@ -1123,8 +1214,11 @@ const scenarios = {
     }
     const full=harness();
     for (let i=0;i<64;i++) full.props.set('FILLER_'+i,'x'.repeat(8000));
-    try { assert.equal(full.ctx.startJob(full.request()).status,'UNKNOWN'); }
-    catch (error) { assert.match(error.message,/RESERVATION_UNKNOWN|OPERATION_FAILED/); }
+    const atCapacity=full.ctx.startJob(full.request()); assert.equal(atCapacity.reason,'RESERVATION_CAPACITY');
+    assert.equal(atCapacity.submission,'NOT_SENT');
+    const page=uiHarness(); page.state.backendStart=() => atCapacity;
+    page.elements.get('form').listeners.submit({preventDefault() {}});
+    assert.match(page.elements.get('status').textContent,/Резерв не создавался/);
     assert.equal(full.state.calls.length,0);
     for (const phase of ['inert','ledger','quota','create_intent']) {
       for (const failure of ['before','after']) {
