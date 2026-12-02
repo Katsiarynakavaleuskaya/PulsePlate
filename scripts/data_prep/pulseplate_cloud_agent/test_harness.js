@@ -46,13 +46,14 @@ function harness(options = {}) {
     version: '8', oracleVersion:'7', oracleModified:'2026-09-30T20:56:29.749Z',
     outputs: new Map(), nextFile: 1, csv: null, mode: 'ok', artifacts: [],
     turns: [], items: [], created: [], createAttempts: 0, probes: [], timeline: [], reports: [], chartRows: [],
-    nextTicket: 1, nextSession: 1, now: Date.now(), noReadback: false};
+    nextTicket: 1, nextSession: 1, now: Date.now(), noReadback: false,
+    propertyWrites: 0, driveReads: 0, htmlOutputs: 0, missingScopes: [], authorizationRequests: []};
   class MockDate extends Date {
     constructor(...args) { super(...(args.length ? args : [state.now])); }
     static now() { return state.now; }
   }
   const props = new Map([
-    ['PP_ALLOWED_USERS', JSON.stringify(['owner@example.test', 'other@example.test'])],
+    ['PP_ALLOWED_USERS', JSON.stringify(['owner@example.test'])],
     ['PP_OWNER_EMAIL', 'owner@example.test'], ['PP_ENABLED', 'true'], ['PP_MONTHLY_REQUEST_LIMIT', '10'],
     ['PP_SESSION_LIMIT_CENTS', '25'],
     ['PP_ACCOUNT1_ORG', 'org_one'], ['PP_ACCOUNT1_PROJECT', 'proj_one'],
@@ -61,6 +62,7 @@ function harness(options = {}) {
   ]);
   const store = {getProperty: (key) => props.get(key) || null,
     setProperty: (key, value) => {
+      state.propertyWrites++;
       const failure=state.failSet && state.failSet(key,String(value));
       if (failure==='before') throw Error('synthetic storage failure');
       const entries=new Map(props); entries.set(key,String(value));
@@ -71,6 +73,7 @@ function harness(options = {}) {
       if (state.onSet) state.onSet(key);
     },
     deleteProperty: (key) => {
+      state.propertyWrites++;
       const failure=state.failDelete && state.failDelete(key);
       if (failure==='before') throw Error('synthetic delete failure');
       props.delete(key);
@@ -90,10 +93,11 @@ function harness(options = {}) {
   const mock = {
     Buffer, Date: MockDate,
     PropertiesService: {getScriptProperties: () => store},
-    Session: {getActiveUser: () => ({getEmail: () => state.principal})},
+    Session: {getActiveUser: () => ({getEmail: () => { if (state.sessionUnavailable) throw Error('unavailable'); return state.principal; }})},
     ScriptApp: {AuthMode: {FULL:'FULL'}, AuthorizationStatus: {NOT_REQUIRED:'NOT_REQUIRED'},
-      getAuthorizationInfo: () => ({getAuthorizationStatus: () => state.scope ? 'NOT_REQUIRED' : 'REQUIRED'})},
-    HtmlService: {createHtmlOutputFromFile: (name) => 'HTML:' + name,
+      getAuthorizationInfo: (mode, scopes) => { state.authorizationRequests.push({mode, scopes:[...scopes]});
+        return {getAuthorizationStatus: () => state.scope && !state.missingScopes.some((scope) => scopes.includes(scope)) ? 'NOT_REQUIRED' : 'REQUIRED'}; }},
+    HtmlService: {createHtmlOutputFromFile: (name) => { state.htmlOutputs++; return 'HTML:' + name; },
       createHtmlOutput: (html) => { state.reports.push(html); return {getAs: () => {
         if (state.conversionMode==='throw') throw Error('conversion unavailable');
         const bytes=state.conversionMode==='bad_pdf'?PDF_FIXTURE.subarray(0,100):
@@ -118,6 +122,7 @@ function harness(options = {}) {
     LockService: {getScriptLock: () => ({tryLock: () => { if (state.locked) return false; state.locked = true; return true; },
       releaseLock: () => { state.locked = false; }})},
     Drive: {Files: {get: (id) => {
+      state.driveReads++;
       if (id === ORACLE_DOC_ID) {
         if (state.oracleUnavailable) throw Error('not available');
         return {id, mimeType:'application/vnd.google-apps.document', version:state.oracleVersion,
@@ -129,6 +134,7 @@ function harness(options = {}) {
     }}},
     DriveApp: {
       getFileById: (id) => {
+        state.driveReads++;
         if (['input_1','input_2'].includes(id)) return {getBlob: () => blob(state.csv)};
         const output = state.outputs.get(id);
         if (!output) throw Error('missing');
@@ -136,7 +142,7 @@ function harness(options = {}) {
           getMimeType: () => output.mime,
           getParents: () => { let done=false; return {hasNext: () => !done, next: () => { done=true; return {getId: () => state.wrongParent?'other_folder':output.folder}; }}; }};
       },
-      getFolderById: (id) => ({getId: () => state.wrongFolder?'other_folder':id, createFile: (content) => {
+      getFolderById: (id) => { state.driveReads++; return {getId: () => state.wrongFolder?'other_folder':id, createFile: (content) => {
         state.createAttempts++;
         if (state.mode === 'drive_unknown' || state.failCreateAt === state.nextFile) throw Error('ambiguous creation');
         const fileId = 'file_' + state.nextFile++;
@@ -144,7 +150,7 @@ function harness(options = {}) {
         state.created.push(fileId);
         if (state.failCreateAfter) throw Error('ambiguous creation after write');
         return {getId: () => fileId};
-      }})
+      }}; }
     },
     UrlFetchApp: {fetch: (url, options) => {
       state.timeline.push({url,method:options.method});
@@ -292,7 +298,8 @@ function uiHarness(existingStorage) {
   elements.get('new-job').disabled=true;
   const runner={withSuccessHandler(fn) { this.success=fn; return this; }, withFailureHandler(fn) { this.failure=fn; return this; },
     startJob(request) { state.calls.push({method:'startJob',request});
-      if (state.behavior==='reject') this.success({status:'REJECTED',submission:'NOT_SENT',reason:'INVALID_CSV_HEADERS'});
+      if (state.backendStart) { state.actualResponse=state.backendStart(request); this.success(state.actualResponse); }
+      else if (state.behavior==='reject') this.success({status:'REJECTED',submission:'NOT_SENT',reason:'INVALID_CSV_HEADERS'});
       else this.failure({message:'network error'}); },
     getJobStatus(id) { state.calls.push({method:'getJobStatus',id});
       if (state.lookupJob) this.success(state.lookupJob); else this.failure({message:'JOB_NOT_FOUND'}); },
@@ -312,7 +319,7 @@ function uiHarness(existingStorage) {
   const context=vm.createContext({document:{getElementById:(id) => elements.get(id),createElement:element},
     sessionStorage:{getItem:(key) => state.storage.get(key) || null,setItem:(key,value) => state.storage.set(key,value),
       removeItem:(key) => state.storage.delete(key)}, google:{script:{run:runner}},
-    crypto:{randomUUID:() => '11111111-1111-4111-8111-111111111111'}});
+    crypto:{randomUUID:() => state.requestId || '11111111-1111-4111-8111-111111111111'}});
   const html=fs.readFileSync(path.join(__dirname,'Index.html'),'utf8');
   const script=/<script>([\s\S]*?)<\/script>/.exec(html);
   assert.ok(script); vm.runInContext(script[1],context,{filename:'Index.html'});
@@ -322,52 +329,90 @@ function uiHarness(existingStorage) {
 const scenarios = {
   auth() {
     const h=harness();
-    for (const [index, person] of ['owner@example.test','other@example.test'].entries()) {
-      h.state.principal=person;
-      assert.equal(h.ctx.doGet(), 'HTML:Index');
-      h.props.set('PP_ENABLED','false');
-      const request=h.request(index === 0 ? undefined : '22222222-2222-4222-8222-222222222222');
-      assert.equal(h.ctx.startJob(request).reason, 'DISABLED');
-      assert.throws(() => h.ctx.getJobStatus(request.requestId),/JOB_NOT_FOUND/);
-      assert.throws(() => h.ctx.getJobResult(request.requestId),/JOB_NOT_FOUND/);
+    const handlers=(t) => [() => t.ctx.doGet(), () => t.ctx.startJob(t.request()),
+      () => t.ctx.getJobStatus(t.request().requestId), () => t.ctx.getJobResult(t.request().requestId),
+      () => t.ctx.getAccountSetup(), () => t.ctx.recordAccountObservation({}),
+      () => t.ctx.getContextSetup(), () => t.ctx.recordContextObservation({}),
+      () => t.ctx.getOracleDocumentMetadata(), () => t.ctx.getReconciliationSetup(t.request().requestId),
+      () => t.ctx.recordReconciliation({}), () => t.ctx.getCreditCycleSetup('account1'),
+      () => t.ctx.recordCreditCycle({}), () => t.ctx.getOutputObservationSetup(t.request().requestId),
+      () => t.ctx.recordOutputObservation({})];
+    function deniesWithoutEffects(t, expected, label, expectScope=false) {
+      const scopesBefore=t.state.authorizationRequests.length;
+      const before=JSON.stringify([...t.props]), writes=t.state.propertyWrites, reads=t.state.driveReads;
+      const calls=t.state.calls.length, probes=t.state.probes.length, creations=t.state.createAttempts;
+      const html=t.state.htmlOutputs;
+      for (const handler of handlers(t)) assert.throws(handler, expected, label);
+      assert.equal(JSON.stringify([...t.props]),before,label);
+      assert.equal(t.state.propertyWrites,writes,label); assert.equal(t.state.driveReads,reads,label);
+      assert.equal(t.state.calls.length,calls,label); assert.equal(t.state.probes.length,probes,label);
+      assert.equal(t.state.createAttempts,creations,label); assert.equal(t.state.htmlOutputs,html,label);
+      assert.equal(t.state.authorizationRequests.length,scopesBefore+(expectScope ? handlers(t).length : 0),label);
     }
-    for (const person of ['', 'stranger@example.test']) {
-      h.state.principal=person;
-      for (const f of [() => h.ctx.doGet(), () => h.ctx.startJob(h.request()),
-        () => h.ctx.getJobStatus(h.request().requestId), () => h.ctx.getJobResult(h.request().requestId),
-        () => h.ctx.getAccountSetup(), () => h.ctx.recordAccountObservation({}),
-        () => h.ctx.getContextSetup(), () => h.ctx.recordContextObservation({}),
-        () => h.ctx.getOracleDocumentMetadata(), () => h.ctx.getReconciliationSetup(h.request().requestId),
-        () => h.ctx.recordReconciliation({}), () => h.ctx.getCreditCycleSetup('account1'),
-        () => h.ctx.recordCreditCycle({}), () => h.ctx.getOutputObservationSetup(h.request().requestId),
-        () => h.ctx.recordOutputObservation({})]) assert.throws(f, /UNAUTHORIZED/);
+    assert.equal(h.ctx.doGet(),'HTML:Index');
+    h.state.principal='OWNER@EXAMPLE.TEST';
+    h.props.set('PP_ALLOWED_USERS',JSON.stringify(['OwNeR@Example.Test']));
+    h.props.set('PP_OWNER_EMAIL','OWNER@EXAMPLE.TEST');
+    assert.equal(h.ctx.doGet(),'HTML:Index');
+    const setup=h.ctx.getContextSetup(); assert.equal(setup.version,'v1');
+    h.ctx.readSpaceReference_=h.space;
+    h.ctx.recordContextObservation({confirmed:true,snapshotSha256:setup.snapshotSha256});
+    assert.equal(h.ctx.freshContext_().freshness,'MANUAL_AS_OF');
+    h.state.principal='owner@example.test'; h.props.set('PP_ENABLED','false');
+    assert.equal(h.ctx.startJob(h.request()).reason,'DISABLED');
+    assert.throws(() => h.ctx.getJobStatus(h.request().requestId),/JOB_NOT_FOUND/);
+    assert.throws(() => h.ctx.getJobResult(h.request().requestId),/JOB_NOT_FOUND/);
+
+    for (const person of [null, '', ' ', 'owner@example.test ', 'owner@', 'other@example.test', 'stranger@example.test']) {
+      const t=harness(); t.state.principal=person;
+      deniesWithoutEffects(t,/UNAUTHORIZED/,'principal '+String(person));
     }
-    h.state.principal='other@example.test';
-    assert.throws(() => h.ctx.getAccountSetup(), /UNAUTHORIZED/);
-    assert.throws(() => h.ctx.recordAccountObservation({account:'account1',balanceCents:1000,
-      dashboardConfirmed:true,fullBalanceConfirmed:true,autoRechargeOff:true,prepaidOnlyConfirmed:true}), /UNAUTHORIZED/);
-    assert.throws(() => h.ctx.getContextSetup(), /UNAUTHORIZED/);
-    assert.throws(() => h.ctx.recordContextObservation({}), /UNAUTHORIZED/);
-    assert.throws(() => h.ctx.getOracleDocumentMetadata(), /UNAUTHORIZED/);
-    for (const f of [() => h.ctx.getReconciliationSetup(h.request().requestId), () => h.ctx.recordReconciliation({}),
-      () => h.ctx.getCreditCycleSetup('account1'), () => h.ctx.recordCreditCycle({}),
-      () => h.ctx.getOutputObservationSetup(h.request().requestId), () => h.ctx.recordOutputObservation({})]) assert.throws(f,/UNAUTHORIZED/);
-    h.state.principal='owner@example.test'; h.state.scope=false;
-    for (const f of [() => h.ctx.doGet(), () => h.ctx.startJob(h.request()),
-      () => h.ctx.getJobStatus(h.request().requestId), () => h.ctx.getJobResult(h.request().requestId),
-      () => h.ctx.getAccountSetup(), () => h.ctx.recordAccountObservation({}),
-      () => h.ctx.getContextSetup(), () => h.ctx.recordContextObservation({}),
-      () => h.ctx.getOracleDocumentMetadata(), () => h.ctx.getReconciliationSetup(h.request().requestId),
-      () => h.ctx.recordReconciliation({}), () => h.ctx.getCreditCycleSetup('account1'),
-      () => h.ctx.recordCreditCycle({}), () => h.ctx.getOutputObservationSetup(h.request().requestId),
-      () => h.ctx.recordOutputObservation({})]) assert.throws(f, /MISSING_SCOPE/);
-    assert.equal(h.state.calls.length,0);
-    assert.equal(h.props.has('PP_ADMISSION_STATE'),false);
-    h.state.scope=true; h.props.set('PP_ENABLED','true');
-    const secretRequest=h.request('33333333-3333-4333-8333-333333333333'); secretRequest.question='synthetic-credential-one';
-    assert.equal(h.ctx.startJob(secretRequest).reason,'INVALID_REQUEST');
-    assert.equal(h.state.calls.length,0);
-    assert.equal(h.props.has('PP_ADMISSION_STATE'),false);
+    const noPrincipal=harness(); noPrincipal.state.sessionUnavailable=true;
+    deniesWithoutEffects(noPrincipal,/UNAUTHORIZED/,'unavailable principal');
+    const requiredScopes=['https://www.googleapis.com/auth/userinfo.email','https://www.googleapis.com/auth/drive',
+      'https://www.googleapis.com/auth/script.external_request'];
+    for (const scope of requiredScopes) {
+      const t=harness(); t.state.missingScopes=[scope];
+      const first=t.state.authorizationRequests.length;
+      deniesWithoutEffects(t,/MISSING_SCOPE/,'missing '+scope,true);
+      for (const query of t.state.authorizationRequests.slice(first)) {
+        assert.equal(query.mode,'FULL'); assert.deepEqual(query.scopes,requiredScopes);
+      }
+    }
+    const cases=[
+      ['absent allowed',null,'owner@example.test'], ['bad JSON','[','owner@example.test'],
+      ['empty array','[]','owner@example.test'], ['not array','"owner@example.test"','owner@example.test'],
+      ['null entry','[null]','owner@example.test'], ['empty entry','[""]','owner@example.test'],
+      ['blank entry','["   "]','owner@example.test'], ['entry whitespace','[" owner@example.test"]','owner@example.test'],
+      ['entry newline','["owner@example.test\\n"]','owner@example.test'],
+      ['invalid local','["owner..x@example.test"]','owner@example.test'],
+      ['invalid domain','["owner@example"]','owner@example.test'],
+      ['two users','["owner@example.test","other@example.test"]','owner@example.test'],
+      ['duplicate users','["owner@example.test","OWNER@example.test"]','owner@example.test'],
+      ['absent owner','["owner@example.test"]',null], ['empty owner','["owner@example.test"]',''],
+      ['blank owner','["owner@example.test"]',' '], ['owner whitespace','["owner@example.test"]','owner@example.test '],
+      ['invalid owner','["owner@example.test"]','owner@'],
+      ['mismatch','["other@example.test"]','owner@example.test']
+    ];
+    for (const [label, allowed, owner] of cases) {
+      const t=harness();
+      if (allowed===null) t.props.delete('PP_ALLOWED_USERS'); else t.props.set('PP_ALLOWED_USERS',allowed);
+      if (owner===null) t.props.delete('PP_OWNER_EMAIL'); else t.props.set('PP_OWNER_EMAIL',owner);
+      deniesWithoutEffects(t,/NOT_CONFIGURED/,label);
+    }
+    for (const length of [64,65]) {
+      const t=harness(), address='a'.repeat(length)+'@example.test';
+      t.props.set('PP_ALLOWED_USERS',JSON.stringify([address])); t.props.set('PP_OWNER_EMAIL',address);
+      t.state.principal=address;
+      if (length===64) assert.equal(t.ctx.doGet(),'HTML:Index');
+      else deniesWithoutEffects(t,/NOT_CONFIGURED/,'local part too long');
+    }
+    const tagged=harness(), address='owner+pilot@example.test';
+    tagged.props.set('PP_ALLOWED_USERS',JSON.stringify([address])); tagged.props.set('PP_OWNER_EMAIL',address);
+    tagged.state.principal='OWNER+PILOT@EXAMPLE.TEST'; assert.equal(tagged.ctx.doGet(),'HTML:Index');
+    const secret=harness(), secretRequest=secret.request(jobId(3)); secretRequest.question='synthetic-credential-one';
+    assert.equal(secret.ctx.startJob(secretRequest).reason,'INVALID_REQUEST');
+    assert.equal(secret.state.calls.length,0); assert.equal(secret.props.has('PP_ADMISSION_STATE'),false);
   },
   csv() {
     const h=harness(), result=h.ctx.parseFoodCsv_(h.state.csv,';');
@@ -414,6 +459,24 @@ const scenarios = {
     h.props.set('PP_CONTEXT_PACK',JSON.stringify(pack));
     assert.throws(() => h.ctx.freshContext_(), /CONTEXT_STALE/);
     assert.throws(() => h.ctx.recordContextObservation({confirmed:true,snapshotSha256:setup.snapshotSha256}), /CONTEXT_STALE/);
+    for (const change of ['signer','owner','future','expiry','digest','unavailable']) {
+      const t=harness(); t.ctx.readSpaceReference_=t.space;
+      const reference=t.ctx.getContextSetup();
+      t.ctx.recordContextObservation({confirmed:true,snapshotSha256:reference.snapshotSha256});
+      const observedPack=JSON.parse(t.props.get('PP_CONTEXT_PACK'));
+      if (change==='signer') observedPack.observation.by='other@example.test';
+      if (change==='owner') { t.props.set('PP_OWNER_EMAIL','other@example.test');
+        t.props.set('PP_ALLOWED_USERS',JSON.stringify(['other@example.test'])); }
+      if (change==='future') {
+        observedPack.observation.checkedAt=new Date(t.state.now+1).toISOString();
+        observedPack.observation.expiresAt=new Date(t.state.now+60000).toISOString();
+      }
+      if (change==='expiry') observedPack.observation.expiresAt=observedPack.observation.checkedAt;
+      if (change==='digest') observedPack.observation.snapshotSha256='0'.repeat(64);
+      if (change==='unavailable') t.state.oracleUnavailable=true;
+      t.props.set('PP_CONTEXT_PACK',JSON.stringify(observedPack));
+      assert.throws(() => t.ctx.freshContext_(),/CONTEXT_UNAVAILABLE|CONTEXT_STALE/,change);
+    }
     const doc=harness(); doc.state.oracleVersion='8'; assert.throws(() => doc.ctx.freshContext_(), /CONTEXT_CHANGED/);
     doc.state.oracleUnavailable=true; assert.throws(() => doc.ctx.freshContext_(), /CONTEXT_UNAVAILABLE/);
   },
@@ -518,7 +581,6 @@ const scenarios = {
     const h=harness(); observe(h,'account1',30);
     const first=h.ctx.startJob(h.request()); assert.equal(first.status,'RUNNING');
     assert.equal(first.reservedCents,25); const calls=h.state.calls.length;
-    h.state.principal='other@example.test';
     const second=h.request('22222222-2222-4222-8222-222222222222'); second.question='Другой вопрос';
     const denied=h.ctx.startJob(second); assert.equal(denied.reason,'RESERVATION_INSUFFICIENT');
     assert.equal(denied.submission,'NOT_SENT'); assert.equal(h.state.calls.length,calls);
@@ -534,18 +596,16 @@ const scenarios = {
     const one=race.request(), two=race.request('22222222-2222-4222-8222-222222222222'); two.question='second';
     let contended=false; race.state.onSet=(key) => {
       if (key.startsWith('PP_EXPOSURE_') && !contended) {
-        contended=true; race.state.principal='other@example.test';
-        assert.throws(() => race.ctx.startJob(two), /BUSY/); race.state.principal='owner@example.test';
+        contended=true; assert.throws(() => race.ctx.startJob(two), /BUSY/);
       }
     };
     assert.equal(race.ctx.startJob(one).status,'RUNNING'); race.state.onSet=null;
-    race.state.principal='other@example.test';
     assert.equal(race.ctx.startJob(two).reason,'RESERVATION_INSUFFICIENT');
 
     for (const balance of [0,-1]) {
       const unresolved=harness(); unresolved.state.mode='timeout';
       const previous=unresolved.ctx.startJob(unresolved.request()); assert.equal(previous.status,'UNKNOWN');
-      observe(unresolved,'account1',balance); unresolved.state.principal='other@example.test'; unresolved.state.mode='ok';
+      observe(unresolved,'account1',balance); unresolved.state.mode='ok';
       const same=unresolved.ctx.startJob(unresolved.request('22222222-2222-4222-8222-222222222222'));
       assert.equal(same.reason,'WORK_UNRESOLVED'); assert.equal(unresolved.state.calls.length,1);
     }
@@ -968,7 +1028,12 @@ const scenarios = {
     assert.equal(first.state.calls[0].request.fileId,['14GHuWbU6', 'hGDfBvmCfG', 'PcVv82gN2', 'zqrAY'].join(''));
     assert.equal(first.elements.get('start').disabled,false);
     assert.match(first.elements.get('status').textContent,/Заголовки CSV/);
+    assert.match(first.elements.get('status').textContent,/исправить данные и попробовать снова/);
     assert.equal(first.state.storage.size,0);
+    const nonInput=uiHarness(); nonInput.state.backendStart=() =>
+      ({status:'REJECTED',submission:'NOT_SENT',reason:'RESERVATION_UNKNOWN'});
+    nonInput.elements.get('form').listeners.submit({preventDefault() {}});
+    assert.doesNotMatch(nonInput.elements.get('status').textContent,/исправить данные|попробовать снова/);
     first.state.behavior='unknown'; first.elements.get('form').listeners.submit({preventDefault() {}});
     assert.equal(first.elements.get('start').disabled,true);
     assert.equal(first.state.storage.get('pulseplate_job_id'),'11111111-1111-4111-8111-111111111111');
@@ -1000,6 +1065,72 @@ const scenarios = {
     unknown.elements.get('refresh').listeners.click();
     assert.equal(unknown.elements.get('new-job').disabled,true);
     assert.equal(unknown.elements.get('start').disabled,true);
+    assert.match(unknown.elements.get('status').textContent,/Не повторяйте ту же работу/);
+    assert.match(unknown.elements.get('status').textContent,/не распознаёт все перефразирования/);
+    // Run the actual server rejection through the page after an uncertain account-1 submit.
+    const server=harness(); server.state.mode='timeout';
+    const earlier=server.ctx.startJob(server.request()); assert.equal(earlier.status,'UNKNOWN');
+    observe(server,'account1',0); server.state.mode='ok';
+    assert.equal(server.ctx.eligibleAccount_().name,'account2');
+    const callsBefore=server.state.calls.length, probesBefore=server.state.probes.length;
+    const refusal=uiHarness(); refusal.state.backendStart=(request) => server.ctx.startJob(request);
+    const rejectedId=jobId(82); refusal.state.requestId=rejectedId;
+    refusal.elements.get('source').value='manual'; refusal.elements.get('file').value='input_1';
+    refusal.elements.get('separator').value=';'; refusal.elements.get('question').value=server.request().question;
+    refusal.elements.get('form').listeners.submit({preventDefault() {}});
+    assert.deepEqual(JSON.parse(JSON.stringify(refusal.state.actualResponse)),
+      {status:'REJECTED',submission:'NOT_SENT',reason:'WORK_UNRESOLVED'});
+    const expected='Новый запрос не отправлен. Предыдущая работа выполняется или её результат неизвестен. ' +
+      'Сервер не сообщил ID прежнего задания; если вы его знаете, введите его в поле восстановления и проверьте состояние. ' +
+      'Не повторяйте ту же работу, даже перефразируя вопрос: проверка точного повтора не распознаёт все перефразирования. ' +
+      'Для другой задачи выберите «Подготовить другую задачу».';
+    assert.equal(refusal.elements.get('status').textContent,expected);
+    assert.doesNotMatch(refusal.elements.get('status').textContent,/исправить данные|попробовать снова/);
+    assert.ok(!refusal.elements.get('status').textContent.includes(earlier.id));
+    assert.ok(!refusal.elements.get('status').textContent.includes(rejectedId));
+    assert.equal(refusal.elements.get('recovery').value,'');
+    assert.equal(refusal.state.storage.has('pulseplate_job_id'),false);
+    assert.equal(refusal.state.storage.get('pulseplate_unresolved_work'),'true');
+    assert.equal(refusal.elements.get('start').disabled,true);
+    assert.equal(refusal.elements.get('new-job').disabled,false);
+    assert.equal(server.state.calls.length,callsBefore); assert.equal(server.state.probes.length,probesBefore);
+    refusal.elements.get('question').value+=' ';
+    refusal.elements.get('form').listeners.submit({preventDefault() {}});
+    assert.equal(refusal.state.calls.length,1); assert.equal(server.state.calls.length,callsBefore);
+
+    const guarded=uiHarness(refusal.state.storage);
+    assert.equal(guarded.elements.get('status').textContent,expected);
+    assert.equal(guarded.elements.get('start').disabled,true);
+    assert.equal(guarded.elements.get('new-job').disabled,false);
+    assert.equal(guarded.elements.get('recovery').value,'');
+    guarded.elements.get('form').listeners.submit({preventDefault() {}});
+    assert.equal(guarded.state.calls.length,0); assert.equal(server.state.calls.length,callsBefore);
+    const unknownId=uiHarness(new Map(refusal.state.storage));
+    unknownId.elements.get('recovery').value=jobId(99); unknownId.elements.get('refresh').listeners.click();
+    assert.match(unknownId.elements.get('status').textContent,/не найдено/);
+    assert.match(unknownId.elements.get('status').textContent,/Не повторяйте ту же работу/);
+    assert.equal(unknownId.elements.get('start').disabled,true);
+    assert.equal(unknownId.elements.get('new-job').disabled,false);
+    guarded.elements.get('recovery').value=earlier.id;
+    guarded.state.lookupJob=server.ctx.getJobStatus(earlier.id);
+    guarded.elements.get('refresh').listeners.click();
+    assert.equal(guarded.state.calls[0].id,earlier.id);
+    assert.match(guarded.elements.get('status').textContent,/Не повторяйте ту же работу/);
+    assert.equal(guarded.elements.get('start').disabled,true);
+    assert.equal(guarded.elements.get('new-job').disabled,false);
+    const beforeTransition=guarded.state.calls.length;
+    guarded.elements.get('new-job').listeners.click();
+    assert.equal(guarded.elements.get('start').disabled,false);
+    assert.equal(guarded.elements.get('new-job').disabled,true);
+    assert.equal(guarded.elements.get('recovery').value,earlier.id);
+    assert.equal(guarded.state.storage.has('pulseplate_unresolved_work'),false);
+    assert.equal(guarded.state.storage.has('pulseplate_job_id'),false);
+    assert.match(guarded.elements.get('status').textContent,/другую задачу/);
+    assert.match(guarded.elements.get('status').textContent,/Не повторяйте/);
+    assert.equal(guarded.state.calls.length,beforeTransition);
+    assert.equal(server.state.calls.length,callsBefore); assert.equal(server.state.probes.length,probesBefore);
+    const resumed=uiHarness(guarded.state.storage); assert.equal(resumed.elements.get('start').disabled,false);
+
     const partial=uiHarness(first.state.storage);
     partial.state.lookupJob={id:'11111111-1111-4111-8111-111111111111',status:'OUTPUTS_SAVED',
       rowCount:130,blankSourceFlags:110,outputs:[],findings:{summary:'Частичный отчёт',sources:[],
@@ -1259,11 +1390,10 @@ const scenarios = {
       observe(h,'account1',0); h.state.mode='ok';
       return {h,original,stored};
     }
-    for (const variant of ['version','file','principal','context','all']) {
+    for (const variant of ['version','file','context','all']) {
       const {h,stored}=uncertain(), next=h.request(jobId(2));
       if (['version','all'].includes(variant)) h.state.version='9';
       if (['file','all'].includes(variant)) next.fileId='input_2';
-      if (['principal','all'].includes(variant)) h.state.principal='other@example.test';
       if (['context','all'].includes(variant)) {
         const pack=JSON.parse(h.props.get('PP_CONTEXT_PACK')); pack.version='v2';
         h.props.set('PP_CONTEXT_PACK',JSON.stringify(pack));
@@ -1357,16 +1487,63 @@ const scenarios = {
     const race=harness(); race.state.mode='timeout'; let contested=false;
     race.state.onSet=(name) => {
       if (!contested && name.startsWith('PP_JOB_')) {
-        contested=true; race.state.principal='other@example.test';
-        assert.throws(() => race.ctx.startJob(race.request(jobId(14))),/BUSY/); race.state.principal='owner@example.test';
+        contested=true; assert.throws(() => race.ctx.startJob(race.request(jobId(14))),/BUSY/);
       }
     };
     assert.equal(race.ctx.startJob(race.request()).status,'UNKNOWN'); race.state.onSet=null;
-    observe(race,'account1',0); race.state.principal='other@example.test';
+    observe(race,'account1',0);
     assert.equal(race.ctx.startJob(race.request(jobId(14))).reason,'WORK_UNRESOLVED');
     race.state.principal='stranger@example.test'; const probes=race.state.probes.length;
     assert.throws(() => race.ctx.startJob(race.request(jobId(15))),/UNAUTHORIZED/);
     assert.equal(race.state.probes.length,probes);
+  },
+  historical_owner() {
+    for (const mode of ['timeout','event_timeout']) {
+      const h=harness(); h.state.mode=mode;
+      const original=h.ctx.startJob(h.request()); assert.equal(original.status,'UNKNOWN',mode);
+      const key='PP_JOB_'+original.id, seeded=JSON.parse(h.props.get(key));
+      assert.equal(seeded.reservation.account,'account1'); assert.equal(seeded.reservation.amountCents,25);
+      if (mode==='event_timeout') assert.ok(seeded.sessionId);
+      // Create the legacy fixture with its former principal; the application must not migrate it.
+      seeded.principal='other@example.test'; h.props.set(key,JSON.stringify(seeded));
+      const originalRecord=h.props.get(key), exposureKey=[...h.props.keys()].find((v) => v.startsWith('PP_EXPOSURE_'));
+      const originalExposure=h.props.get(exposureKey);
+      h.state.principal='other@example.test';
+      assert.throws(() => h.ctx.startJob(h.request(jobId(40))),/UNAUTHORIZED/);
+      assert.throws(() => h.ctx.getJobStatus(original.id),/UNAUTHORIZED/);
+      assert.throws(() => h.ctx.getJobResult(original.id),/UNAUTHORIZED/);
+      h.state.principal='owner@example.test';
+      assert.throws(() => h.ctx.getJobStatus(original.id),/JOB_NOT_FOUND/);
+      assert.throws(() => h.ctx.getJobResult(original.id),/JOB_NOT_FOUND/);
+      assert.throws(() => h.ctx.startJob(h.request(original.id)),/REQUEST_CONFLICT/);
+      observe(h,'account1',0); assert.equal(h.ctx.eligibleAccount_().name,'account2'); h.state.mode='ok';
+      for (const [index,variant] of ['unchanged','version','file','context','all'].entries()) {
+        h.state.version='8'; const pack=JSON.parse(h.props.get('PP_CONTEXT_PACK')); pack.version='v1';
+        h.props.set('PP_CONTEXT_PACK',JSON.stringify(pack));
+        const next=h.request(jobId(50+index));
+        if (variant==='version' || variant==='all') h.state.version='9';
+        if (variant==='file' || variant==='all') next.fileId='input_2';
+        if (variant==='context' || variant==='all') {
+          const changed=JSON.parse(h.props.get('PP_CONTEXT_PACK')); changed.version='v2';
+          h.props.set('PP_CONTEXT_PACK',JSON.stringify(changed));
+        }
+        const calls=h.state.calls.length, probes=h.state.probes.length;
+        assert.equal(h.ctx.startJob(next).reason,'WORK_UNRESOLVED',mode+' '+variant);
+        assert.equal(h.state.calls.length,calls,variant); assert.equal(h.state.probes.length,probes,variant);
+        assert.equal(h.props.get(key),originalRecord,variant); assert.equal(h.props.get(exposureKey),originalExposure,variant);
+      }
+    }
+    const terminal=harness(); terminal.state.mode='missing_budget';
+    const stopped=terminal.ctx.startJob(terminal.request()); assert.equal(stopped.status,'STOPPED');
+    const key='PP_JOB_'+stopped.id, historical=JSON.parse(terminal.props.get(key));
+    historical.principal='other@example.test'; terminal.props.set(key,JSON.stringify(historical));
+    laterObservation(terminal,stopped);
+    const ticket=terminal.ctx.getReconciliationSetup(stopped.id);
+    assert.equal(terminal.ctx.recordReconciliation({ticket:ticket.ticket,jobId:stopped.id,
+      reference:'historic_receipt',finalChargeDecimal:'0.25',hostedStopped:true,finalChargeIncluded:true,
+      evidenceConfirmed:true,upperBoundConfirmed:true,completeCostsConfirmed:true,closedAtOrBeforeBalance:true}).state,'MANUAL_AS_OF');
+    assert.equal(JSON.parse(terminal.props.get(key)).principal,'other@example.test');
+    assert.throws(() => terminal.ctx.getJobStatus(stopped.id),/JOB_NOT_FOUND/);
   },
   reconciliation_chronology() {
     const h=harness(); observe(h,'account1',30); const initial=JSON.parse(h.props.get('PP_ACCOUNT_OBSERVATION_account1')).checkedAt;
@@ -1499,10 +1676,10 @@ const scenarios = {
       assert.equal(h.state.calls.some((call) => call.url.endsWith('/artifacts/art_4/content')),length===131072);
     }
     const capacity=harness();
-    const oversizedActor='😀'.repeat(1500)+'@example.test';
-    capacity.props.set('PP_ALLOWED_USERS',JSON.stringify(['owner@example.test',oversizedActor]));
-    capacity.state.principal=oversizedActor;
-    assert.equal(capacity.ctx.startJob(capacity.request()).reason,'INVALID_REQUEST');
+    const oversizedActor='a'.repeat(1500)+'@example.test';
+    capacity.props.set('PP_ALLOWED_USERS',JSON.stringify([oversizedActor]));
+    capacity.props.set('PP_OWNER_EMAIL',oversizedActor); capacity.state.principal=oversizedActor;
+    assert.throws(() => capacity.ctx.startJob(capacity.request()),/NOT_CONFIGURED/);
     assert.equal(capacity.state.probes.length,0); assert.equal(capacity.state.calls.length,0);
     for (const mode of ['throw','bad_pdf','pdf_mime','bad_png','corrupt_png','png_mime']) {
       const h=harness(); h.readyOutputs(); h.state.conversionMode=mode;
@@ -1724,14 +1901,20 @@ const scenarios = {
     assert.throws(() => partial.ctx.getOutputObservationSetup(failed.id),/OUTPUT_OBSERVATION_UNAVAILABLE/);
     partial.ctx.getJobStatus(failed.id); assert.equal(partial.state.createAttempts,attempts);
 
-    const collaborator=harness(); collaborator.state.principal='other@example.test'; collaborator.readyOutputs();
-    const theirJob=collaborator.ctx.startJob(collaborator.request()), theirResult=collaborator.ctx.getJobStatus(theirJob.id);
+    const collaborator=harness(); collaborator.readyOutputs();
+    const theirJob=collaborator.ctx.startJob(collaborator.request());
+    const theirResult=collaborator.ctx.getJobStatus(theirJob.id);
     assert.equal(theirResult.status,'OUTPUTS_SAVED'); assert.equal(theirResult.outputs.length,3);
-    collaborator.state.principal='owner@example.test'; const ownerTicket=collaborator.ctx.getOutputObservationSetup(theirJob.id);
+    // Seed an already-saved historical record under the former principal; runtime never relabels it.
+    const historical=JSON.parse(collaborator.props.get('PP_JOB_'+theirJob.id));
+    historical.principal='other@example.test'; collaborator.props.set('PP_JOB_'+theirJob.id,JSON.stringify(historical));
+    assert.throws(() => collaborator.ctx.getJobResult(theirJob.id),/JOB_NOT_FOUND/);
+    const ownerTicket=collaborator.ctx.getOutputObservationSetup(theirJob.id);
     assert.equal(collaborator.ctx.recordOutputObservation({ticket:ownerTicket.ticket,jobId:theirJob.id,
       pdfId:ownerTicket.pdfId,pngId:ownerTicket.pngId,pdfOpened:true,pngOpened:true}).state,'OWNER_REPORTED_OPENED_AS_OF');
+    assert.equal(JSON.parse(collaborator.props.get('PP_JOB_'+theirJob.id)).principal,'other@example.test');
     collaborator.state.principal='other@example.test';
-    assert.equal(collaborator.ctx.getJobResult(theirJob.id).outputObservation.state,'OWNER_REPORTED_OPENED_AS_OF');
+    assert.throws(() => collaborator.ctx.getJobResult(theirJob.id),/UNAUTHORIZED/);
 
     const legacy=harness(); legacy.readyOutputs(); const legacyStart=legacy.ctx.startJob(legacy.request());
     const legacySaved=legacy.ctx.getJobStatus(legacyStart.id);

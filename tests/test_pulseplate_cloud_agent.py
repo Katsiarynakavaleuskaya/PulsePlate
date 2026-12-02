@@ -41,6 +41,7 @@ PACKAGE = ROOT / "scripts" / "data_prep" / "pulseplate_cloud_agent"
         "format_observation",
         "question_analysis",
         "replay_boundary",
+        "historical_owner",
         "reconciliation_chronology",
     ],
 )

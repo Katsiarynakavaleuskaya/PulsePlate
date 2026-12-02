@@ -3,12 +3,12 @@
 This standalone Google Apps Script project accepts an existing Drive CSV and a
 question. It produces advisory findings, a PDF, a chart and a separate draft for
 human review. It does not write to the shared sheet or product database. Dot may
-prepare the CSV and question; an authorized human starts the job.
+prepare the CSV and question; the authorized owner starts the job.
 
 ## Current verification boundary
 
 The implementation has been exercised only with synthetic service doubles. Real
-Google identity and consent for both users, the actual API project and model access,
+Google owner identity and consent, the actual API project and model access,
 current balances, provider spend-control behavior, Drive publication and human
 acceptance remain unobserved. No deployment or paid run is implied by these files.
 The feature is disabled unless `PP_ENABLED` is explicitly set to `true`.
@@ -24,13 +24,19 @@ balance, and a positive but insufficient balance do not establish exhaustion.
 An owner-confirmed negative account-1 balance is displayed as debt, not available
 credit; a separately verified account 2 may be used for a new task without paying
 that debt. A negative account-2 balance cannot fund a run.
-An uncertain or partially accepted task is never replayed on the other account,
-including with a different request ID for the same bound work. The protected,
+The app blocks an exact bound replay of an uncertain or partially accepted task
+on the other account, including under a different request ID. The protected,
 versioned replay identity uses the exact captured CSV bytes, declared UTF-8 and
 delimiter, and exact question; file ID, Drive version, actor, account and context
 are provenance rather than permission to repeat it. This detects byte-identical
-inputs only, not paraphrases or alternative encodings. A prior unresolved legacy
-job without this identity blocks new admission because its original question
+inputs only, not paraphrases or alternative encodings. Do not repeat known
+uncertain work by rephrasing it. On `WORK_UNRESOLVED`, the current browser tab
+holds the start control, including after reload when session storage is available.
+The response does not identify the blocking job: enter a previously known ID to
+inspect it, or explicitly choose to prepare a different task. This tab-level
+control does not determine semantic equivalence and cannot prevent a repeat in
+other tabs or clients; the server's exact replay guard remains separate. A prior
+unresolved legacy job without this identity blocks new admission because its original question
 cannot be reconstructed. A saved job counts as finished only with a bound root
 turn, three complete output receipts and matching readback; the same work is
 never automatically repeated on another account.
@@ -95,8 +101,14 @@ a hash of its identifier is stored. If the provider cannot supply sufficient
 session-specific closure and accounting evidence, reconciliation is unavailable
 and the full reservation remains held. This is an owner statement, not an
 automatic or independently verified provider result. UNKNOWN, running and partial
-publication jobs cannot be reconciled by this flow. The attested upper bound
-replaces the original session cap in the envelope and is not subtracted again
+publication jobs cannot be reconciled by this flow. If a historical RUNNING or
+UNKNOWN job belongs to a former Google principal, its original principal and
+reservation remain intact; the current owner cannot access its ordinary status or
+result. Reconciliation has no supported path until the required terminal state
+exists. Keep affected actions on hold and use a separately review-approved
+recovery; do not reassign the job or release its reservation to proceed. No actual
+historical job or deployed cutover is established by the offline tests. The
+attested upper bound replaces the original session cap in the envelope and is not subtracted again
 from a later balance confirmed to include it. A charge may exceed its cap; it
 is retained at the attested amount and blocks new admissions if it exhausts the
 envelope. Receipt and ledger updates use a pending write: an interrupted update
@@ -136,8 +148,12 @@ outside the existing link-writable sports folder. The manifest selects
 active Google user and scopes. Set the following private Script Properties in a
 project controlled by the owner:
 
-- `PP_ALLOWED_USERS`: JSON array of exactly two distinct owner-confirmed Google
-  email addresses; `PP_OWNER_EMAIL` identifies the one allowed to attest billing.
+- `PP_ALLOWED_USERS`: JSON array containing exactly one owner-confirmed Google
+  email address. `PP_OWNER_EMAIL` must contain the same address, compared without
+  case sensitivity. Use ASCII addresses without whitespace, with alphanumeric
+  local-part groups separated by `.`, `_`, `%`, `+`, or `-`, and a dot-separated
+  domain; an old two-user list is rejected. Independently verify that both values
+  name the actual owner before live use: matching properties alone do not prove identity.
 - `PP_ACCOUNT1_ORG`, `PP_ACCOUNT1_PROJECT` and the existing `PP_ACCOUNT1_KEY`.
   Configure the corresponding `PP_ACCOUNT2_*` values separately before its use.
   Provision existing keys through an owner-controlled secure flow; do not commit,
@@ -152,11 +168,12 @@ organization and project, checks the corresponding dashboard, then records the
 observed balance and confirms auto-recharge is off. The server derives the actual
 Google principal, timestamp, expiry and key binding; it does not accept a caller's
 email or timestamp. Repeat after expiry or a key, organization or project change.
-The second Google user can launch but cannot record the owner's billing observation.
+Only the configured Google owner may launch or attest observations. The two
+OpenAI API accounts are separate from this single Google identity.
 
 Script Properties are shared by the web app, and project editors may have access
 to its code or secrets. A standalone project alone does not prove key containment.
-Both actual identities, the chosen deployment mode, project editors, file and
+The actual owner identity, chosen deployment mode, project editors, file and
 folder access and all consent scopes require independent verification.
 
 The manifest requests `userinfo.email` for caller identity, `drive` to read an
@@ -164,9 +181,13 @@ existing selected CSV and create/read back outputs, and `script.external_request
 for the fixed OpenAI endpoint. Google's `drive` scope is broad; the fixed output
 folder limits this code's destination, not the permission Google grants. A
 `drive.file` scope does not establish access to an arbitrary existing CSV in the
-current ID-entry flow. Real consent for either user remains unverified.
+current ID-entry flow. Real owner consent remains unverified.
 
 ## Context and data
+
+A CSV in the Mac's Google Drive folder is accessible to this agent only after it
+has synchronized to the owner's online Drive. The agent does not automatically
+read unsynchronized files on the Mac.
 
 `PP_CONTEXT_PACK` is private JSON containing a version, six exact Space source
 IDs with observed sequence and SHA-256, and `oracleDoc` with its exact Google Doc
@@ -304,10 +325,13 @@ conversion failures can be retried against the same session after their conditio
 are restored; changed input or context requires human review. An event intent is
 persisted before message submission and is never automatically re-sent.
 
-The page stores only a nonsecret job ID in session storage and permits manual ID
-recovery. A known session may be observed again; an uncertain create or message
-is never automatically submitted again. A deterministic server rejection before
-submission permits correcting the input. A browser exception or `JOB_NOT_FOUND`
+The page stores a nonsecret job ID, a previously viewed ID and an unresolved-work
+hold marker in per-tab session storage and permits manual ID recovery. A known
+session may be observed again; an uncertain create or message is never automatically
+submitted again. For a rejected, unsubmitted request,
+correctable input errors can be fixed before a new attempt. `WORK_UNRESOLVED`
+requires investigating the earlier work and must not be repeated by rephrasing.
+A browser exception or `JOB_NOT_FOUND`
 after a possible submission does not prove non-submission. Set `PP_ENABLED` to
 false to disable new launches; existing files and permissions remain unchanged.
 The owner may use the job ID as the session metadata filter during investigation;

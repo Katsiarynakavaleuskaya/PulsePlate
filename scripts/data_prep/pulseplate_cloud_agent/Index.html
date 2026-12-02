@@ -118,6 +118,16 @@
     const recovery = document.getElementById('recovery');
     const newJob = document.getElementById('new-job');
     let terminalId = null;
+    let unresolvedWork = false;
+    const unresolvedNotice = 'Новый запрос не отправлен. Предыдущая работа выполняется или её результат неизвестен. ' +
+      'Сервер не сообщил ID прежнего задания; если вы его знаете, введите его в поле восстановления и проверьте состояние. ' +
+      'Не повторяйте ту же работу, даже перефразируя вопрос: проверка точного повтора не распознаёт все перефразирования. ' +
+      'Для другой задачи выберите «Подготовить другую задачу».';
+    function saveUnresolved(value) {
+      unresolvedWork = value;
+      try { if (value) sessionStorage.setItem('pulseplate_unresolved_work', 'true');
+        else sessionStorage.removeItem('pulseplate_unresolved_work'); } catch (_) {}
+    }
     function saveJobId(id) {
       jobId = id; recovery.value = id || '';
       try { if (id) sessionStorage.setItem('pulseplate_job_id', id); else sessionStorage.removeItem('pulseplate_job_id'); } catch (_) {}
@@ -126,7 +136,12 @@
       const saved = sessionStorage.getItem('pulseplate_job_id');
       if (saved && /^[a-f0-9-]{36}$/.test(saved)) { saveJobId(saved); start.disabled = true; }
       const previous = sessionStorage.getItem('pulseplate_previous_job_id');
-      if (previous && /^[a-f0-9-]{36}$/.test(previous)) document.getElementById('previous-job').textContent = 'Предыдущее задание: ' + previous;
+      if (previous && /^[a-f0-9-]{36}$/.test(previous)) document.getElementById('previous-job').textContent =
+        'Ранее открывавшийся ID (его связь с отказом не подтверждена): ' + previous;
+      if (sessionStorage.getItem('pulseplate_unresolved_work') === 'true') {
+        unresolvedWork = true; start.disabled = true; newJob.disabled = false;
+        newJob.textContent = 'Подготовить другую задачу'; status.textContent = unresolvedNotice;
+      }
     } catch (_) {}
     function errorText(code) {
       const messages = {
@@ -183,19 +198,32 @@
       const code = ['UNAUTHORIZED', 'MISSING_SCOPE', 'JOB_NOT_FOUND', 'RECONCILIATION_UNAVAILABLE',
         'CYCLE_UNAVAILABLE', 'OUTPUT_OBSERVATION_UNAVAILABLE', 'BILLING_VERIFICATION_UNAVAILABLE', 'RESERVATION_UNKNOWN'].find((key) => message.includes(key));
       status.textContent = errorText(code);
+      if (unresolvedWork) status.textContent += '\n' + unresolvedNotice;
     }
     function render(job) {
       result.replaceChildren();
       if (job && job.status === 'REJECTED' && job.submission === 'NOT_SENT') {
-        status.textContent = errorText(job.reason) + ' Задание не отправлено; можно исправить данные и попробовать снова.';
-        saveJobId(null); start.disabled = false; return;
+        saveJobId(null);
+        if (job.reason === 'WORK_UNRESOLVED') {
+          terminalId = null; saveUnresolved(true); start.disabled = true; newJob.disabled = false;
+          newJob.textContent = 'Подготовить другую задачу'; status.textContent = unresolvedNotice; return;
+        }
+        const correctableInput = ['INVALID_REQUEST', 'INVALID_CSV_HEADERS', 'INVALID_CSV_QUOTE',
+          'INVALID_CSV_LINE_END', 'INVALID_CSV_COLUMNS', 'INVALID_NUTRIENT', 'INVALID_FDC_ID',
+          'DUPLICATE_PRODUCT_ID', 'DUPLICATE_SOURCE_ID', 'MISSING_PRODUCT_ID', 'INVALID_CSV_SIZE',
+          'INVALID_UTF8', 'INVALID_DIALECT', 'CSV_LIMIT', 'EMPTY_CSV'].includes(job.reason);
+        status.textContent = errorText(job.reason) + ' Задание не отправлено.' +
+          (correctableInput ? ' Можно исправить данные и попробовать снова.' : '');
+        if (unresolvedWork) status.textContent += '\n' + unresolvedNotice;
+        start.disabled = unresolvedWork; return;
       }
       if (!job || typeof job.id !== 'string') { failure(null); return; }
       saveJobId(job.id);
       terminalId = ['OUTPUTS_SAVED', 'FAILED', 'STOPPED'].includes(job.status) ? job.id : null;
-      newJob.disabled = !terminalId;
+      newJob.disabled = !terminalId && !unresolvedWork;
       status.textContent = 'Состояние: ' + job.status + (job.reason ? ' (' + job.reason + ')' : '') +
         '\nСтрок: ' + job.rowCount + '; пустых отметок источника: ' + job.blankSourceFlags + '.';
+      if (unresolvedWork) status.textContent += '\n' + unresolvedNotice;
       if (job.sessionId) {
         status.textContent += '\nID облачной сессии: ' + job.sessionId +
           '. Сессия автоматически не удаляется; владелец может проверить её и закрыть после сохранения результатов.';
@@ -209,6 +237,9 @@
         } else if (job.outputObservation && job.outputObservation.state === 'EXPIRED') {
           status.textContent += '\nСрок ручной отметки об открытии истёк.';
         }
+      }
+      if (job.status === 'UNKNOWN') {
+        status.textContent += '\nЗадание могло быть принято частично. Не повторяйте ту же работу, меняя формулировку: проверка точного повтора не распознаёт все перефразирования.';
       }
       if (job.status === 'STOPPED') {
         status.textContent += '\nНастройки или лимит созданной сессии не подтверждены. Вопрос не отправлен; проверьте сессию и её расходы.';
@@ -305,6 +336,7 @@
     }
     form.addEventListener('submit', (event) => {
       event.preventDefault();
+      if (start.disabled || unresolvedWork) return;
       if (!globalThis.crypto || !crypto.randomUUID) { status.textContent = 'Браузер не поддерживает безопасный идентификатор запроса.'; return; }
       const requestId = crypto.randomUUID(); saveJobId(requestId); start.disabled = true;
       const choice = document.getElementById('source').value;
@@ -314,10 +346,17 @@
       google.script.run.withSuccessHandler(render).withFailureHandler(failure).startJob(request);
     });
     newJob.addEventListener('click', () => {
+      if (unresolvedWork) {
+        saveUnresolved(false);
+        const knownId = recovery.value; saveJobId(null); recovery.value = knownId;
+        terminalId = null; newJob.disabled = true; newJob.textContent = 'Начать новое задание'; start.disabled = false;
+        status.textContent = 'Можно подготовить другую задачу. Не повторяйте известную неопределённую работу, даже с другой формулировкой. Автоматической отправки нет.';
+        return;
+      }
       if (!terminalId) return;
       const previous = terminalId;
       try { sessionStorage.setItem('pulseplate_previous_job_id', previous); } catch (_) {}
-      document.getElementById('previous-job').textContent = 'Предыдущее задание: ' + previous;
+      document.getElementById('previous-job').textContent = 'Ранее открывавшийся ID (его связь с отказом не подтверждена): ' + previous;
       terminalId = null; newJob.disabled = true; start.disabled = false;
       status.textContent = 'Можно начать новое задание. Предыдущая облачная сессия могла остаться платной; проверьте её закрытие. Прежний резерв сохраняется.';
     });

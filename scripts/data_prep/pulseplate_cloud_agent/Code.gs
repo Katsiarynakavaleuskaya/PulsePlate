@@ -42,15 +42,25 @@ function publicly_(fn) {
 }
 function properties_() { return PropertiesService.getScriptProperties(); }
 function authorize_() {
-  const principal = Session.getActiveUser().getEmail();
-  if (typeof principal !== 'string' || !principal) throw new Error('UNAUTHORIZED');
+  // This bounded ASCII grammar rejects ambiguous/whitespace configuration; it
+  // does not prove that the configured address is the human-confirmed owner.
+  const validEmail = (value) => typeof value === 'string' && value.length <= 254 && !/\s/.test(value) &&
+    /^[A-Za-z0-9]+(?:[._%+-][A-Za-z0-9]+)*@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/.test(value) &&
+    value.indexOf('@') <= 64;
+  const props = properties_(), owner = props.getProperty('PP_OWNER_EMAIL');
   let allowed;
-  try { allowed = JSON.parse(properties_().getProperty('PP_ALLOWED_USERS') || 'null'); }
+  try { allowed = JSON.parse(props.getProperty('PP_ALLOWED_USERS') || 'null'); }
   catch (_) { throw new Error('NOT_CONFIGURED'); }
-  if (!Array.isArray(allowed) || allowed.length !== 2 ||
-      allowed.some((v) => typeof v !== 'string' || !v || v !== v.trim()) ||
-      new Set(allowed.map((v) => v.toLowerCase())).size !== 2) throw new Error('NOT_CONFIGURED');
-  if (!allowed.some((v) => v.toLowerCase() === principal.toLowerCase())) throw new Error('UNAUTHORIZED');
+  if (!validEmail(owner) || !Array.isArray(allowed) || allowed.length !== 1 ||
+      !validEmail(allowed[0]) || allowed[0].toLowerCase() !== owner.toLowerCase()) {
+    throw new Error('NOT_CONFIGURED');
+  }
+  let principal;
+  try { principal = Session.getActiveUser().getEmail(); }
+  catch (_) { throw new Error('UNAUTHORIZED'); }
+  if (!validEmail(principal) || principal.toLowerCase() !== owner.toLowerCase()) {
+    throw new Error('UNAUTHORIZED');
+  }
   const info = ScriptApp.getAuthorizationInfo(ScriptApp.AuthMode.FULL, [
     'https://www.googleapis.com/auth/userinfo.email', 'https://www.googleapis.com/auth/drive',
     'https://www.googleapis.com/auth/script.external_request'
