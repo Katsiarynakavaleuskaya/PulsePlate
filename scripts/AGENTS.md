@@ -286,6 +286,18 @@ fingerprints and multiplicity. The hook can update line positions and its
 timestamp. It can retire the two old public deploy checksum fingerprints
 when the checked wrappers replace exactly those base-helper pins.
 
+For the frozen RDEV #2491 repair, verify the existing published source, its
+direct dependency correction, the technical commit, and its instructions-only
+child K. Keep the original mapping in the complete landed path inventory.
+On the technical commit both executable deploy wrappers change only their
+Alertmanager helper checksum to the digest of its reviewed bytes. The two
+workflow pins move together on K's direct child W. Before any ref update that
+exposes the technical commit or either descendant, have the owner independently
+inspect the frozen technical commit, K, W, both callers and the Frontend code
+that receives the job token. Record the owner's designation of K/W. Updating
+this open PR can start those workflows automatically. Read back the published
+objects before the separate manual Frontend operation.
+
 Use the existing Frontend CI manual action on the exact published W. The
 authorized operator supplies `candidate-D` and the technical
 `caddy_source_sha` operand `repair-v1:<W>:<binding SHA-256>`. Derive the
