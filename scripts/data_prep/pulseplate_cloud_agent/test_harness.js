@@ -1080,8 +1080,8 @@ const scenarios = {
     refusal.elements.get('form').listeners.submit({preventDefault() {}});
     assert.deepEqual(JSON.parse(JSON.stringify(refusal.state.actualResponse)),
       {status:'REJECTED',submission:'NOT_SENT',reason:'WORK_UNRESOLVED'});
-    const expected='Новый запрос не отправлен. Предыдущая работа выполняется или её результат неизвестен. ' +
-      'Сервер не сообщил ID прежнего задания; если вы его знаете, введите его в поле восстановления и проверьте состояние. ' +
+    const expected='Новый запрос не отправлен. Сервер не сообщил ни ID, ни статус прежнего задания. ' +
+      'Если вы знаете ID, введите его в поле восстановления и проверьте состояние. ' +
       'Не повторяйте ту же работу, даже перефразируя вопрос: проверка точного повтора не распознаёт все перефразирования. ' +
       'Для другой задачи выберите «Подготовить другую задачу».';
     assert.equal(refusal.elements.get('status').textContent,expected);
@@ -1432,9 +1432,38 @@ const scenarios = {
     const same=finished.request(jobId(5));
     assert.equal(finished.ctx.startJob(same).status,'RUNNING');
     const finishedOther=harness(); finishedOther.readyOutputs(); const completed=finishedOther.ctx.startJob(finishedOther.request());
+    assert.equal(finishedOther.state.calls[0].options.headers['OpenAI-Project'],'proj_one');
     assert.equal(finishedOther.ctx.getJobStatus(completed.id).status,'OUTPUTS_SAVED');
-    observe(finishedOther,'account1',0); const cross=finishedOther.request(jobId(6)), count=finishedOther.state.calls.length;
-    assert.equal(finishedOther.ctx.startJob(cross).reason,'WORK_UNRESOLVED'); assert.equal(finishedOther.state.calls.length,count);
+    observe(finishedOther,'account1',0);
+    assert.equal(finishedOther.ctx.eligibleAccount_().name,'account2');
+    const cross=finishedOther.request(jobId(6));
+    const callsBefore=finishedOther.state.calls.length, probesBefore=finishedOther.state.probes.length;
+    const refusal=uiHarness();
+    refusal.state.backendStart=(request) => finishedOther.ctx.startJob(request);
+    refusal.state.requestId=cross.requestId;
+    refusal.elements.get('source').value='manual';
+    refusal.elements.get('file').value=cross.fileId;
+    refusal.elements.get('separator').value=cross.delimiter;
+    refusal.elements.get('question').value=cross.question;
+    assert.equal(refusal.state.calls.length,0);
+    refusal.elements.get('form').listeners.submit({preventDefault() {}});
+    assert.deepEqual(JSON.parse(JSON.stringify(refusal.state.actualResponse)),
+      {status:'REJECTED',submission:'NOT_SENT',reason:'WORK_UNRESOLVED'});
+    const notice=refusal.elements.get('status').textContent;
+    assert.match(notice,/^Новый запрос не отправлен\. Сервер не сообщил ни ID, ни статус прежнего задания\./);
+    assert.doesNotMatch(notice,/выполняется|результат неизвестен|OUTPUTS_SAVED/);
+    assert.ok(!notice.includes(completed.id));
+    assert.equal(refusal.elements.get('recovery').value,'');
+    assert.equal(refusal.elements.get('start').disabled,true);
+    assert.equal(refusal.elements.get('new-job').disabled,false);
+    assert.equal(finishedOther.state.calls.length,callsBefore);
+    assert.equal(finishedOther.state.probes.length,probesBefore);
+    refusal.elements.get('new-job').listeners.click();
+    assert.equal(refusal.elements.get('start').disabled,false);
+    assert.equal(refusal.state.calls.length,1);
+    assert.match(refusal.elements.get('status').textContent,/Не повторяйте ту же работу/);
+    assert.equal(finishedOther.state.calls.length,callsBefore);
+    assert.equal(finishedOther.state.probes.length,probesBefore);
     const genuinelyNew=finishedOther.request(jobId(60)); genuinelyNew.question='Другая точная задача';
     assert.equal(finishedOther.ctx.startJob(genuinelyNew).status,'RUNNING');
     const incomplete=harness(); incomplete.readyOutputs(); const bad=incomplete.ctx.startJob(incomplete.request());

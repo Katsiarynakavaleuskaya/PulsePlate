@@ -119,8 +119,9 @@
     const newJob = document.getElementById('new-job');
     let terminalId = null;
     let unresolvedWork = false;
-    const unresolvedNotice = 'Новый запрос не отправлен. Предыдущая работа выполняется или её результат неизвестен. ' +
-      'Сервер не сообщил ID прежнего задания; если вы его знаете, введите его в поле восстановления и проверьте состояние. ' +
+    const unresolvedSummary = 'Новый запрос не отправлен. Сервер не сообщил ни ID, ни статус прежнего задания.';
+    const unresolvedNotice = unresolvedSummary +
+      ' Если вы знаете ID, введите его в поле восстановления и проверьте состояние. ' +
       'Не повторяйте ту же работу, даже перефразируя вопрос: проверка точного повтора не распознаёт все перефразирования. ' +
       'Для другой задачи выберите «Подготовить другую задачу».';
     function saveUnresolved(value) {
@@ -164,7 +165,7 @@
         CYCLE_UNAVAILABLE: 'Новый кредитный период не подтверждён или доступные резервы неизвестны.',
         OUTPUT_OBSERVATION_UNAVAILABLE: 'Файлы недоступны, изменились или ручное подтверждение истекло.',
         NEGATIVE_BALANCE: 'Отрицательный баланс выбранного аккаунта не является доступным кредитом.',
-        WORK_UNRESOLVED: 'Такое же задание ещё выполняется или его результат неизвестен.',
+        WORK_UNRESOLVED: unresolvedSummary,
         INVALID_CSV_HEADERS: 'Заголовки CSV не соответствуют 14 ожидаемым полям USDA или повторяются.',
         INVALID_CSV_QUOTE: 'В CSV нарушены кавычки. Проверьте разделитель и оформление полей.',
         INVALID_CSV_LINE_END: 'В CSV обнаружен неподдерживаемый перенос строки.',
@@ -350,7 +351,7 @@
         saveUnresolved(false);
         const knownId = recovery.value; saveJobId(null); recovery.value = knownId;
         terminalId = null; newJob.disabled = true; newJob.textContent = 'Начать новое задание'; start.disabled = false;
-        status.textContent = 'Можно подготовить другую задачу. Не повторяйте известную неопределённую работу, даже с другой формулировкой. Автоматической отправки нет.';
+        status.textContent = 'Можно подготовить другую задачу. Не повторяйте ту же работу, даже с другой формулировкой. Автоматической отправки нет.';
         return;
       }
       if (!terminalId) return;
