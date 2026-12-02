@@ -782,7 +782,12 @@ def fetch_project_page(
         if response_headers.get_all("Content-Range"):
             raise _IncompleteProjectPage(status)
         if transfer:
-            if lengths or [value.strip().lower() for value in transfer] != ["chunked"]:
+            # HTTPResponse must have selected its chunk decoder for this representation.
+            if (
+                lengths
+                or [value.strip().lower() for value in transfer] != ["chunked"]
+                or response.chunked is not True
+            ):
                 raise _IncompleteProjectPage(status)
         else:
             if len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0].strip()):

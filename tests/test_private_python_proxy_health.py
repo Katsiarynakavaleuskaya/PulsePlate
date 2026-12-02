@@ -854,6 +854,7 @@ def test_probe_project_rejects_truncated_page_when_exact_pin_is_already_seen(
     [
         (200, "length", "ok"),
         (200, "chunked", "ok"),
+        (200, "chunk-decoder-inactive", "simple_page_incomplete"),
         (206, "length", "simple_page_incomplete"),
         (200, "range", "simple_page_incomplete"),
         (200, "short", "simple_page_incomplete"),
@@ -875,6 +876,7 @@ def test_project_page_requires_complete_decoded_http_body(
     chunk_head = f"{len(body):x}\r\n".encode()
     responses = {
         "length": (length, body),
+        "chunk-decoder-inactive": (b"Transfer-Encoding: chunked \r\n", b""),
         "chunked": (chunked, chunk_head + body + b"\r\n0\r\n\r\n"),
         "range": (length + b"Content-Range: bytes 0-99/1000\r\n", body),
         "short": (f"Content-Length: {len(body) + 1}\r\n".encode(), body),
