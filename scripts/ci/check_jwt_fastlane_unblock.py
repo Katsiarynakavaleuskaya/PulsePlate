@@ -10,9 +10,10 @@ line.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
-import subprocess  # nosec B404: Bundler subprocess is required for fixed local resolver inspection (remove-by: 2026-11-30, ref: ledger-p1-jwt-fastlane-bundler-subprocess-nosec-review)
+import subprocess  # nosec B404: Bundler subprocess is required for fixed local resolver inspection (remove-by: 2027-01-01, ref: ledger-p1-jwt-fastlane-bundler-subprocess-nosec-review)
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -260,32 +261,55 @@ def trivy_suppression_present(
 
 
 def _run_bundler(ios_dir: Path) -> str:
-    bundle_path = shutil.which("bundle")
-    if bundle_path is None:
-        raise RuntimeError("Bundler executable `bundle` was not found on PATH.")
-
-    result = subprocess.run(  # nosec B603: argv uses resolved Bundler path and fixed lockfile inspection args only (remove-by: 2026-11-30, ref: ledger-p1-jwt-fastlane-bundler-subprocess-nosec-review)
-        [
-            bundle_path,
-            "lock",
-            "--update",
-            "fastlane",
-            "jwt",
-            "googleauth",
-            "signet",
-            "--print",
-        ],
-        cwd=ios_dir,
-        check=False,
-        capture_output=True,
-        text=True,
+    # A relative executable can select a different program after changing to ios_dir.
+    search_path = os.pathsep.join(
+        entry for entry in os.get_exec_path() if Path(entry).is_absolute()
     )
-    if result.returncode != 0:
-        raise RuntimeError(
-            "Bundler resolver check failed.\n"
-            f"stdout:\n{result.stdout}\n"
-            f"stderr:\n{result.stderr}"
+    bundle_path = shutil.which("bundle", path=search_path) if search_path else None
+    if bundle_path is None:
+        raise RuntimeError("Bundler executable `bundle` was not found on an absolute PATH entry.")
+
+    # Keep the trusted Ruby toolchain, transport and credentials for the two Gemfile origins.
+    inherited = {
+        "HOME",
+        "USERPROFILE",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "SYSTEMROOT",
+        "LANG",
+        "LC_ALL",
+        "GEM_HOME",
+        "GEM_PATH",
+        "BUNDLE_PATH",
+        "BUNDLE_USER_HOME",
+        "BUNDLE_RUBYGEMS__ORG",
+        "BUNDLE_GITHUB__COM",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+    }
+    environment = {key: value for key, value in os.environ.items() if key.upper() in inherited}
+    environment.update(PATH=search_path, GIT_TERMINAL_PROMPT="0")
+    try:
+        result = subprocess.run(  # nosec B603: fixed resolver argv uses absolute Bundler and source-scoped child configuration (remove-by: 2027-01-01, ref: ledger-p1-jwt-fastlane-bundler-subprocess-nosec-review)
+            [bundle_path, "lock", "--update", "fastlane", "jwt", "googleauth", "signet", "--print"],
+            cwd=ios_dir,
+            env=environment,
+            shell=False,
+            stdin=subprocess.DEVNULL,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=300,
         )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("Bundler resolver check exceeded 300 seconds.") from None
+    if result.returncode != 0:
+        raise RuntimeError(f"Bundler resolver check failed with exit code {result.returncode}.")
     return result.stdout
 
 
