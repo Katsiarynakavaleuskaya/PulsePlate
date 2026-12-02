@@ -371,10 +371,11 @@ does not permit a retry. See <https://developers.openai.com/api/reference/resour
 `tests/test_pulseplate_cloud_agent.py` executes the actual `.gs` functions in a
 Node harness with synthetic service doubles. Every environment collecting
 the module (local hooks, bare pytest, hosted matrix and Linux containers)
-requires Node.js with built-in ES module support, and Poppler `pdfinfo` on PATH.
-Use the repo-qualified Node runtime. Provision Poppler through `poppler-utils`
-on Debian/Ubuntu or `poppler` on macOS before running the suite. The suite
-checks the actual parser on a positive PDF and requires a PDF-specific rejection
-for the malformed control. Missing tools fail the gate. It does not call Google or OpenAI.
+requires the repo-supported Node.js runtime on PATH to execute the Apps Script.
+The ordinary Python profiles already include pinned Pillow. Its independent PDF
+parser follows the cross-reference table, catalog and page tree, then decodes
+the single fixture page's content stream. A malformed trailer must produce the
+specific PDF parse error. The PNG controls independently check chunk CRCs and
+decompression. These tests use synthetic services and make no live API calls.
 Focused mocks do not establish real identity, billing correctness, API access,
 source verification, scientific validity, hosted artifacts or human acceptance.

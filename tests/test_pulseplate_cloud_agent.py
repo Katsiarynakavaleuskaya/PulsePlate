@@ -12,6 +12,7 @@ import subprocess
 import zlib
 
 import pytest
+from PIL.PdfParser import PdfFormatError, PdfParser, PdfStream
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "scripts" / "data_prep" / "pulseplate_cloud_agent"
@@ -83,11 +84,10 @@ def test_deployment_contract_is_explicit() -> None:
     ]
 
 
-def test_google_conversion_doubles_produce_decodable_artifacts(tmp_path: Path) -> None:
+def test_google_conversion_doubles_produce_decodable_artifacts() -> None:
     """Independent parsers validate fixtures passed through the real publication flow."""
-    node, pdfinfo = shutil.which("node"), shutil.which("pdfinfo")
+    node = shutil.which("node")
     assert node is not None, "Node.js is required on PATH for the Apps Script behavior tests"
-    assert pdfinfo is not None, "Poppler pdfinfo is required on PATH for independent PDF parsing"
     env = {"PATH": os.defpath, "LANG": "C.UTF-8"}
     result = subprocess.run(
         [node, str(PACKAGE / "test_harness.js"), "emit_fixtures"],
@@ -100,13 +100,16 @@ def test_google_conversion_doubles_produce_decodable_artifacts(tmp_path: Path) -
     )
     assert result.returncode == 0, result.stderr
     files = json.loads(result.stdout)
-    pdf = tmp_path / "report.pdf"
-    pdf.write_bytes(base64.b64decode(files["pdf"], validate=True))
-    parsed = subprocess.run(
-        [pdfinfo, str(pdf)], env=env, capture_output=True, text=True, timeout=10, check=False
-    )
-    assert parsed.returncode == 0, parsed.stderr
-    assert "Pages:           1" in parsed.stdout
+    pdf_bytes = base64.b64decode(files["pdf"], validate=True)
+    with PdfParser(buf=pdf_bytes) as pdf:
+        assert pdf.root[b"Type"] == b"Catalog"
+        assert pdf.page_tree_root[b"Count"] == 1
+        assert len(pdf.pages) == 1
+        page = pdf.read_indirect(pdf.pages[0])
+        assert page[b"Type"] == b"Page"
+        contents = pdf.read_indirect(page[b"Contents"])
+        assert isinstance(contents, PdfStream)
+        assert b"(Report) Tj" in contents.decode()
     png = base64.b64decode(files["png"], validate=True)
     assert png[:8] == b"\x89PNG\r\n\x1a\n"
     offset, image_data, seen_end = 8, bytearray(), False
@@ -128,11 +131,10 @@ def test_google_conversion_doubles_produce_decodable_artifacts(tmp_path: Path) -
     assert zlib.decompress(image_data) == b"\x00\xff\x00\x00\xff"
 
 
-def test_structural_counterexamples_are_not_decodable(tmp_path: Path) -> None:
+def test_structural_counterexamples_are_not_decodable() -> None:
     """The published-byte doubles expose limits of the bounded structural checks."""
-    node, pdfinfo = shutil.which("node"), shutil.which("pdfinfo")
+    node = shutil.which("node")
     assert node is not None, "Node.js is required on PATH for the Apps Script behavior tests"
-    assert pdfinfo is not None, "Poppler pdfinfo is required on PATH for independent PDF parsing"
     env = {"PATH": os.defpath, "LANG": "C.UTF-8"}
     result = subprocess.run(
         [node, str(PACKAGE / "test_harness.js"), "emit_counterexamples"],
@@ -148,13 +150,8 @@ def test_structural_counterexamples_are_not_decodable(tmp_path: Path) -> None:
     pdf_bytes = base64.b64decode(files["pdf"], validate=True)
     png = base64.b64decode(files["png"], validate=True)
     assert len(pdf_bytes) == 250 and len(png) == 62
-    pdf = tmp_path / "invalid.pdf"
-    pdf.write_bytes(pdf_bytes)
-    parsed = subprocess.run(
-        [pdfinfo, str(pdf)], env=env, capture_output=True, text=True, timeout=10, check=False
-    )
-    assert parsed.returncode == 1, parsed.stderr
-    assert "Syntax Error:" in parsed.stderr and "trailer dictionary" in parsed.stderr, parsed.stderr
+    with pytest.raises(PdfFormatError, match=r"^trailer end not found$"):
+        PdfParser(buf=pdf_bytes)
     offset, image_data = 8, bytearray()
     while offset < len(png):
         length = struct.unpack_from(">I", png, offset)[0]
