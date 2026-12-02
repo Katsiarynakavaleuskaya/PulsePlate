@@ -2138,14 +2138,13 @@ def test_caddy_reuse_input_inventory_binds_all_caller_enumerated_files(
         "frontend/package-lock.json",
         "frontend/.dockerignore",
         "frontend/src/main.tsx",
-        ".github/workflows/frontend-ci.yml",
-        "deploy/Caddyfile",
-        "deploy/Caddyfile.production",
-        "scripts/ci/check_docker_runtime_dependency_surface.py",
-        "scripts/ci/prometheus_source_image.py",
-        "scripts/ci/check_trivy_ignore_policy_expiry.py",
-        "trivy/ignore-policy.rego",
+        *sorted(runtime_surface.CADDY_CI_FIXED_SOURCES),
     ]
+    compiler_files = {name for name in paths if name.startswith("scripts/ci/caddy_compiler/")}
+    assert compiler_files == {
+        f"scripts/ci/caddy_compiler/{name}"
+        for name in ("Dockerfile", "payload.pinned", "produce.sh", "repair.sh", "retained.py")
+    }
     for name in paths:
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -3441,7 +3440,7 @@ def test_caddy062_current_generated_metadata_bindings_match_exact_observed_DATA(
     )
     recipe = Path(__file__).resolve().parents[1] / "frontend/Dockerfile.caddy-spa"
     assert hashlib.sha256(recipe.read_bytes()).hexdigest() == (
-        "5c3425b7d668dd4a768ddca65f4b483b97c3dfdf8735bfb2a0520b711e68540c"
+        "13c4de2900ce1f9cbc1142c22e52a4732b2c3654f0b52276a8c1f482d9d46071"  # pragma: allowlist secret - public Dockerfile checksum
     )
 
 
@@ -3683,7 +3682,7 @@ def test_caddy062_charge_step_requires_independently_reviewed_same_run_outputs(
         "run_attempt": 1,
         "recipe_sha256": inputs["frontend/Dockerfile.caddy-spa"]["sha256"],
         "compiler_platform": {
-            "digest": "sha256:6fa4e6dc2fc42920e53eb6b6a7e928155dc68282060f0901ec3cdd134c3a0eb5"
+            "digest": "sha256:ab4ed51017cf6e1a81329ec8a25a60cc860c50eaaed48e618f9b518e7e886c92"
         },
         "compiler_go_version_sha256": "3008ffc50874cac169bf0446997798346d244c5c1ff94af771a02191f465a4b1",
         "compiler_scan": {"Secrets_fields_absent": 1},
@@ -3962,21 +3961,14 @@ def test_caddy_metadata_native_identity_delegates_without_config_ID_alias() -> N
         Path(__file__).resolve().parents[1] / ".github/workflows/frontend-ci.yml"
     ).read_text()
     assert (
-        "image_relation = native_go_identity(observed, raw, platform_raw, expected_source=compiler)"
+        'image_relation = native_retained_caddy_compiler_identity(observed, retained / "compiler.oci.tar", manifest_raw, deadline=native.deadline)'
         in workflow
     )
-    assert (
-        "native_container_image_identity(inspected, image_relation, expected_source=compiler)"
-        in workflow
-    )
-    assert (
-        "native_container_image_identity(terminal, image_relation, expected_source=compiler)"
-        in workflow
-    )
-    assert (
-        "native_container_image_identity(actual, image_relation, expected_source=compiler)"
-        in workflow
-    )
+    for observation in ("inspected", "terminal", "actual", "version_after", "stopped"):
+        assert (
+            f"native_container_image_identity({observation}, image_relation, "
+            "expected_source=CADDY_RETAINED_COMPILER_SOURCE)" in workflow
+        )
     assert 'inspected["Id"] == container_id' in workflow
     assert (
         "validate_caddy_metadata_custody(version_before, version_after, started_id=version_id)"
@@ -3989,9 +3981,10 @@ def test_caddy_metadata_native_identity_delegates_without_config_ID_alias() -> N
         "validate_caddy_metadata_custody(owned_profiles[name], actual, started_id=started_id)"
         in workflow
     )
-    assert 'version_before["Config"]["Cmd"] == ["version"]' in workflow
+    assert "def validate_version_prestart(actual, version_id):" in workflow
+    assert 'actual["Config"]["Cmd"] == ["version"]' in workflow
     assert 'inspected["Config"]["Cmd"] == ["-c", script]' in workflow
-    assert 'json.loads(platform_raw)["config"]["digest"] == observed["Id"]' not in workflow
+    assert 'observed["Id"] == descriptor["config"]["digest"]' not in workflow
     assert (
         "CADDY_METADATA_BINDING: ${{ steps.caddy-metadata.outputs.prebuild_binding }}" in workflow
     )
@@ -4638,8 +4631,9 @@ def test_delegated_caddy_dispatch_live_and_terminal(
     monkeypatch.setattr(runtime_surface, "_publisher_repair_material", lambda *a: None)
 
     def accepted_source(
-        _read: Any, _b: str, _k: str, _w: str, horizons: list[datetime]
+        _read: Any, _b: str, _k: str, _w: str, horizons: list[datetime], *, number: int
     ) -> dict[str, str]:
+        assert number == pr["number"]
         horizons.extend([runtime_surface._publisher_time("2099-01-01T00:00:00Z")] * 3)
         return subject
 
@@ -5244,6 +5238,7 @@ def test_prebuild_covers_usable_output_before_absolute_expiry(
     after_build = "\n".join(step.get("run", "") for step in job["steps"][build_idx + 1 :])
     for phase in ("SOURCE16", "FINAL_SUBJECT"):
         assert f'caddy_ci_phase("{phase}")' in after_build
+    assert 'caddy_ci_charge_action("COMPILER_UPLOAD")' in after_build
 
     finished = {
         "SETUP",
@@ -6646,3 +6641,226 @@ def test_rdev_rejects_unbound_material(
     read, pr, _, _, _ = _rdev_fixture(monkeypatch, fault)
     with pytest.raises((ValueError, QualificationError), match=f"^{diagnostic}$"):
         runtime_surface.publisher_repair_dispatch(read, pr, historical=True)
+
+
+def test_regular_publisher_inputs_preserve_merge_controller_on_same_base(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read, pr, material = _prometheus_repair_git_fixture(monkeypatch, "ambiguous-controller")
+    base, controller, callers = (material[key] for key in ("base", "controller", "callers"))
+    assert pr["number"] != runtime_surface._RDEV_PR
+    assert len(read("/git/commits/" + controller)["parents"]) == 2
+    monkeypatch.setattr(runtime_surface, "_RDEV_BASE", base)
+    monkeypatch.setattr(runtime_surface, "_RDEV_COMPILER_TECHNICAL", callers)
+    actual = runtime_surface._publisher_input_source(
+        read, base, controller, callers, number=pr["number"]
+    )
+    assert actual == _repair_subject_fixture()[0]
+
+
+@pytest.mark.parametrize("path", sorted(runtime_surface._RDEV_COMPILER_CALLERS))
+def test_rdev_compiler_renders_only_existing_caller_operands(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    previous = b"previous compiler\n"
+    current = b"corrected compiler\n"
+    old = runtime_surface._PROM_REPAIR_SOURCE.encode()
+    owner, controller = "a" * 40, "f" * 40
+
+    def blob(raw: bytes) -> bytes:
+        header = b"blob " + str(len(raw)).encode() + b"\0"
+        return hashlib.sha1(header + raw, usedforsecurity=False).hexdigest().encode()
+
+    monkeypatch.setitem(
+        runtime_surface._PROM_REPAIR_SOURCE_BLOBS,
+        runtime_surface._PROM_SOURCE,
+        blob(previous).decode(),
+    )
+
+    def caller(revision: bytes, am: str, code: bytes) -> bytes:
+        if path == ".github/workflows/nightly-tests.yml":
+            return b"          CONTROLLER_SHA: " + revision + b" # fixed test prefetch\n"
+        checkout = b"          ref: "
+        if path == ".github/workflows/ci.yml":
+            checkout += b"&prometheus_test_revision "
+        verified = (
+            b'if revision.stderr or revision.stdout != b"'
+            + revision
+            + b'"\n'
+            + b'if object_row.stderr or object_row.stdout != b"100644 blob '
+            + blob(code)
+            + rb'\tscripts/ci/prometheus_source_image.py\0":'
+            + b"\n"
+            + f'if len(raw) != {len(code)} or hashlib.sha256(raw).hexdigest() != "'.encode()
+            + hashlib.sha256(code).hexdigest().encode()
+            + b'":\n'
+        )
+        return (
+            b"  ALERTMANAGER_CONTROLLER_SOURCE: '"
+            + am.encode()
+            + b"'\n"
+            + checkout
+            + revision
+            + b" # source\n"
+            + verified * 3
+        )
+
+    before = caller(old, owner, previous)
+    render = runtime_surface.rdev_compiler_caller_bytes
+    expected = caller(controller.encode(), controller, current)
+    assert render(path, owner, controller, before, previous, current) == expected
+    with pytest.raises(QualificationError, match="publisher_rdev_compiler_caller_operands"):
+        render(path, owner, controller, before + before, previous, current)
+    with pytest.raises(QualificationError, match="publisher_rdev_compiler_caller_operands"):
+        render(path, owner, controller, before, b"wrong previous source", current)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "",
+        "extra-controller-code",
+        "undeclared-caller",
+        "unlisted-candidate",
+        "final-material",
+        "extra-hook-file",
+        "hook-policy-change",
+        "hook-new-finding",
+        "technical-baseline-edit",
+        "omitted-hook",
+    ],
+)
+def test_rdev_compiler_material_binds_frozen_parent_and_only_its_pin_edit(
+    monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    api, blob, node = _publisher_fixture_objects(None)
+    checker = "scripts/ci/check_docker_runtime_dependency_surface.py"
+    instructions = "scripts/AGENTS.md"
+    mapping = runtime_surface._RDEV_MAPPING
+
+    def file(contents: bytes) -> tuple[str, bytes]:
+        return "100644", contents
+
+    baseline = ".secrets.baseline"
+    original_baseline = b'{"generated_at":"2026-01-01T00:00:00Z","results":{}}'
+    generated_baseline = original_baseline.replace(b"01-01", b"01-02")
+    expected = runtime_surface._publisher_baseline_projection(
+        api.__getitem__, blob(generated_baseline)
+    )
+    monkeypatch.setattr(
+        runtime_surface, "_RDEV_COMPILER_BASELINE_SHA256", hashlib.sha256(expected).hexdigest()
+    )
+    base_files = {
+        baseline: file(original_baseline),
+        checker: file(b"original"),
+        instructions: file(b"procedure"),
+        **{p: file(b"original caller") for p in runtime_surface._RDEV_COMPILER_CALLERS},
+    }
+    base = node(None, base_files, "base")
+    first_files = {**base_files, mapping: file(b"existing mapping")}
+    first = node(base, first_files, "previous designated callers")
+    raw = b'# source candidate\n_RDEV_COMPILER_TECHNICAL = ""  # pragma: allowlist secret\n'
+    baseline_bytes = generated_baseline
+    if fault == "hook-policy-change":
+        baseline_bytes = generated_baseline.replace(b'"results"', b'"new_policy":true,"results"')
+    elif fault == "hook-new-finding":
+        baseline_bytes = generated_baseline.replace(
+            b'"results":{}', b'"results":{"x":[{"filename":"x","line_number":1}]}'
+        )
+    hook_files = {**first_files, baseline: file(baseline_bytes)}
+    if fault == "extra-hook-file":
+        hook_files["unrelated"] = file(b"unrelated")
+    hook = node(first, hook_files, "generated baseline only")
+    technical_files = {
+        **hook_files,
+        checker: file(raw),
+        "scripts/ci/caddy_compiler/repair.sh": file(b"repair"),
+    }
+    if fault == "technical-baseline-edit":
+        technical_files[baseline] = file(baseline_bytes.replace(b"01-02", b"01-03"))
+    technical = node(
+        first if fault == "omitted-hook" else hook, technical_files, "technical correction"
+    )
+    pinned = raw.replace(b'""', b'"' + technical.encode() + b'"')
+    if fault == "extra-controller-code":
+        pinned += b"another change\n"
+    pin_files = {**technical_files, checker: file(pinned)}
+    pin_commit = node(technical, pin_files, "bind technical commit")
+    controller_files = {**pin_files, instructions: file(b"updated procedure")}
+    controller = node(pin_commit, controller_files, "instructions only")
+    changed = {p for p in controller_files if base_files.get(p) != controller_files[p]}
+    api[f"/compare/{base}...{controller}"] = {
+        "base_commit": {"sha": base},
+        "merge_base_commit": {"sha": base},
+        "status": "ahead",
+        "files": [
+            {"filename": p} for p in changed if fault != "unlisted-candidate" or p != checker
+        ],
+    }
+    caller_files = {
+        **controller_files,
+        **{p: file(b"updated caller") for p in runtime_surface._RDEV_COMPILER_CALLERS},
+    }
+    if fault == "undeclared-caller":
+        caller_files["unexpected"] = file(b"other")
+    callers = node(controller, caller_files, "joint caller pins")
+    final_files = {**caller_files, mapping: file(b"sealed mapping")}
+    if fault == "final-material":
+        final_files[checker] = file(b"another code revision")
+    final = node(callers, final_files, "closeout")
+    monkeypatch.setattr(runtime_surface, "_RDEV_COMPILER_TECHNICAL", technical)
+    monkeypatch.setattr(runtime_surface, "_RDEV_BASE", base)
+    monkeypatch.setattr(runtime_surface, "_RDEV_FIRST_CALLERS", first)
+    read = api.__getitem__
+    if fault == "omitted-hook":
+        assert not runtime_surface._rdev_compiler_controller(read, base, controller)
+        return
+    assert runtime_surface._rdev_compiler_controller(read, base, controller)
+    assert not runtime_surface._rdev_compiler_controller(read, base, callers)
+    if fault:
+        with pytest.raises(
+            QualificationError,
+            match=(
+                "publisher_rdev_compiler_designation_bytes|publisher_repair_complete_maintenance_delta"
+                "|publisher_rdev_compiler_hook_baseline"
+            ),
+        ):
+            runtime_surface._rdev_compiler_material(read, base, controller, callers, final)
+    else:
+        assert runtime_surface._rdev_compiler_material(read, base, controller, callers, final) == (
+            changed,
+            changed | runtime_surface._RDEV_COMPILER_CALLERS,
+        )
+        repo = {"id": 1043311030, "full_name": runtime_surface.CADDY_REPOSITORY}
+        pr = {
+            "number": 2491,
+            "head": {"ref": runtime_surface._RDEV_BRANCH, "sha": callers, "repo": repo},
+            "base": {"ref": "main", "sha": base, "repo": repo},
+            "state": "open",
+            "merged": False,
+        }
+        api["/git/ref/heads/main"] = {
+            "ref": "refs/heads/main",
+            "object": {"type": "commit", "sha": base},
+        }
+        record = api["/git/commits/" + callers]
+        listed = [
+            {"filename": path, "status": "modified"}
+            for path in sorted(runtime_surface._RDEV_COMPILER_CALLERS)
+        ]
+        endpoint = f"/commits/{callers}?per_page=100&page=1"
+        api[endpoint] = {**record, "files": listed}
+        assert runtime_surface.publisher_repair_head(read, pr, historical=False) == (
+            base,
+            controller,
+            callers,
+        )
+        api[endpoint]["files"] = [
+            row for row in listed if row["filename"] != runtime_surface._PROM_NIGHTLY
+        ]
+        with pytest.raises(QualificationError, match="^publisher_repair_exact_direct_delta$"):
+            runtime_surface.publisher_repair_head(read, pr, historical=False)

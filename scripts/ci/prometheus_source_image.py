@@ -3585,9 +3585,89 @@ def native_base_identity(image: dict[str, Any], *, current: bool = True) -> dict
     }
 
 
+# The directly addressed amd64 manifest from the two identical PR 2491 OCI builds.
+CADDY_COMPILER_SOURCE = (
+    IMAGE_REPOSITORY + "@sha256:ab4ed51017cf6e1a81329ec8a25a60cc860c50eaaed48e618f9b518e7e886c92"
+)
+
+
+# A retained OCI load has a distinct archive, local name and native source relation.
+CADDY_RETAINED_COMPILER_SOURCE = (
+    "sha256:81b7af78bcd7592b7d830774e1f5b16cf9f029e1b4e73141376e50d326948d1e"
+)
+CADDY_RETAINED_COMPILER_BYTES = 74647552
+CADDY_RETAINED_COMPILER_TAG = "pp2491-compiler-feas:201735"
+_CADDY_COMPILER_MANIFEST = CADDY_COMPILER_SOURCE.partition("@")[2]
+_CADDY_COMPILER_CONFIG = "sha256:562adb144d70571bcbdcb75f614159d858e209938324d5d5ef489e970d608037"
+_CADDY_COMPILER_REPAIR_DIFF_ID = (
+    "sha256:80eb11da994fb45e0a3680529bcaaeb841c923306e04d62b1a23b952a3d3361e"
+)
+_CADDY_RETAINED_ANNOTATIONS = {
+    "io.containerd.image.name": "docker.io/library/" + CADDY_RETAINED_COMPILER_TAG,
+    "org.opencontainers.image.created": "2026-12-02T00:00:00Z",
+    "org.opencontainers.image.ref.name": "201735",
+}
+
+
+def caddy_compiler_manifest(raw: bytes) -> dict[str, Any]:
+    """Bind the raw direct manifest, including the config and all six ordered layer descriptors."""
+    require(type(raw) is bytes and len(raw) == 1517, "caddy_compiler_direct_manifest_size")
+    digest = "sha256:" + sha(raw)
+    require(
+        IMAGE_REPOSITORY + "@" + digest == CADDY_COMPILER_SOURCE, "caddy_compiler_manifest_digest"
+    )
+    return {"mediaType": OCI_MANIFEST, "digest": digest, "size": len(raw)}
+
+
+def _retained_caddy_relation() -> dict[str, Any]:
+    return {
+        "profile": "caddy-compiler-retained-oci",
+        "representation": "manifest",
+        "engine_id": _CADDY_COMPILER_MANIFEST,
+        "operand": _CADDY_COMPILER_MANIFEST,
+        "config_digest": _CADDY_COMPILER_CONFIG,
+        "requested_root": CADDY_RETAINED_COMPILER_SOURCE,
+        "manifest": {"mediaType": OCI_MANIFEST, "digest": _CADDY_COMPILER_MANIFEST, "size": 1517},
+    }
+
+
+def native_retained_caddy_compiler_identity(
+    image: dict[str, Any],
+    archive_path: Path,
+    manifest_raw: bytes,
+    *,
+    deadline: float | None = None,
+) -> dict[str, Any]:
+    """Bind the exact retained OCI archive, direct manifest and imported local Docker image."""
+    require(
+        archive_path.lstat().st_size == CADDY_RETAINED_COMPILER_BYTES
+        and "sha256:"
+        + file_hash(archive_path, deadline, maximum_bytes=CADDY_RETAINED_COMPILER_BYTES)
+        == CADDY_RETAINED_COMPILER_SOURCE,
+        "caddy_compiler_retained_archive",
+    )
+    descriptor = caddy_compiler_manifest(manifest_raw)
+    require(type(image) is dict, "caddy_compiler_retained_image")
+    exact_data([image.get("Os"), image.get("Architecture")], ["linux", "amd64"])
+    exact_data(image.get("Id"), descriptor["digest"])
+    exact_data(image.get("RepoTags"), [CADDY_RETAINED_COMPILER_TAG])
+    repository = CADDY_RETAINED_COMPILER_TAG.partition(":")[0]
+    exact_data(image.get("RepoDigests"), [repository + "@" + descriptor["digest"]])
+    exact_data(image.get("Config"), _CURRENT_NATIVE_GO_CONFIG_FIELDS)
+    exact_data(
+        image.get("RootFS"),
+        {
+            "Type": "layers",
+            "Layers": [*_CURRENT_NATIVE_GO_DIFF_IDS, _CADDY_COMPILER_REPAIR_DIFF_ID],
+        },
+    )
+    exact_data(image.get("Descriptor"), {**descriptor, "annotations": _CADDY_RETAINED_ANNOTATIONS})
+    return _retained_caddy_relation()
+
+
 def native_go_identity(
     image: dict[str, Any],
-    index_raw: bytes,
+    index_raw: bytes | None,
     manifest_raw: bytes,
     *,
     indexed: bool = False,
@@ -3597,6 +3677,13 @@ def native_go_identity(
     require(
         expected_source is None or type(expected_source) is str, "native_Go_expected_source_type"
     )
+    if expected_source == CADDY_COMPILER_SOURCE:
+        require(index_raw is None and indexed is False, "caddy_compiler_direct_manifest_role")
+        caddy_compiler_manifest(manifest_raw)
+        # OCI import provides content evidence only. Registry pull/create is a separate profile.
+        raise QualificationError("caddy_compiler_registry_image_profile_unqualified")
+    if index_raw is None:
+        raise QualificationError("native_Go_index_required")
     if expected_source == _CURRENT_NATIVE_GO_SOURCE:
         require(type(indexed) is bool and not indexed, "native_Go_current_operand_role")
         require(
@@ -3774,6 +3861,24 @@ def native_container_image_identity(
     require(
         expected_source is None or type(expected_source) is str, "native_Go_expected_source_type"
     )
+    if expected_source == CADDY_RETAINED_COMPILER_SOURCE:
+        expected = _retained_caddy_relation()
+        exact_data(relation, expected)
+        require(
+            type(actual) is dict and type(actual.get("Config")) is dict,
+            "caddy_compiler_retained_container",
+        )
+        exact_data(actual.get("Image"), expected["operand"])
+        exact_data(actual["Config"].get("Image"), expected["operand"])
+        exact_data(
+            actual.get("ImageManifestDescriptor"),
+            {
+                **expected["manifest"],
+                "annotations": _CADDY_RETAINED_ANNOTATIONS,
+                "platform": {"architecture": "amd64", "os": "linux"},
+            },
+        )
+        return
     if relation.get("profile") == "go12611-platform":
         require(
             expected_source == _CURRENT_NATIVE_GO_SOURCE, "native_container_current_source_join"

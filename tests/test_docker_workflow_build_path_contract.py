@@ -14713,8 +14713,26 @@ def test_current_source_tuple_rejects_crossed_metadata(
 ) -> None:
     manifest = json.loads((REPO_ROOT / "scripts/ci/docker_source_artifacts.json").read_text())
     row = next(row for row in manifest["artifacts"] if row["name"] == name)
-    row[field] = ["0" * 64] if field.endswith("_parts") else row[field] + "other"
-    with pytest.raises(RuntimeError):
+    diagnostic = f"{name} source does not match its exact reviewed identity"
+    if field == "url":
+        directory, leaf = row[field].rsplit("/", 1)
+        other_initial = "b" if leaf.startswith("a") else "a"
+        row[field] = f"{directory}/{other_initial}{leaf[1:]}"
+        diagnostic = f"{name} source URL does not match its exact reviewed identity"
+    elif field.endswith("_parts"):
+        parts = row[field]
+        other_digit = "1" if parts[0].startswith("0") else "0"
+        parts[0] = other_digit + parts[0][1:]
+        if field == "sha256_parts":
+            diagnostic = (
+                "Alertmanager SHA256 identity differs"
+                if name.startswith("alertmanager")
+                else f"{name} SHA256 metadata differs from its reviewed identity"
+            )
+    else:
+        row[field] += "other"
+
+    with pytest.raises(RuntimeError, match=f"^{diagnostic}[.]$"):
         docker_sources.load_manifest(
             _write_docker_source_manifest(tmp_path, manifest),
             today=date(2026, 10, 31),

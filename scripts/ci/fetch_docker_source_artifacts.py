@@ -12213,6 +12213,7 @@ def _alertmanager_publisher_history(
     from scripts.ci.prometheus_source_image import require
     from scripts.ci.check_docker_runtime_dependency_surface import (
         publisher_repair_dispatch,
+        rdev_compiler_pinned_callers,
         require_dispatched_publisher_repair_paths,
     )
 
@@ -12407,6 +12408,18 @@ def _alertmanager_publisher_history(
         require_dispatched_publisher_repair_paths(
             read, pr["number"], grant, full_delta, historical=True
         )
+        joint = rdev_compiler_pinned_callers(read, pr["number"], grant)
+        if joint:
+            for path, expected in joint.items():
+                require(
+                    query("cat-file", "blob", sha + ":" + path) == expected,
+                    "AM_history_regular_exact_caller_pins",
+                )
+            for path in _ALERT_CALLERS:
+                pin = f"  ALERTMANAGER_CONTROLLER_SOURCE: '{controller}'".encode()
+                require(before[path].count(pin) == 1, "AM_history_regular_exact_caller_pins")
+            controller = grant["controller"]
+            continue
         # The shared verifier has bound K to the exact authorized base and complete tree.
         import base64
 
@@ -12722,10 +12735,6 @@ def _alertmanager_transition_successor(
             "AM_transition_closeout_only",
         )
         successor = predecessor
-    require(
-        paths(controller, successor) == [p.encode() for p in sorted(_ALERT_CALLERS)] + [b""],
-        "AM_transition_only_two_callers",
-    )
     for name in (
         *(("scripts/ci/check_docker_runtime_dependency_surface.py",) if grant is not None else ()),
         "scripts/ci/prometheus_source_image.py",
@@ -12747,8 +12756,10 @@ def _alertmanager_transition_successor(
             "AM_transition_actual_native_fixture_closure",
         )
     query("merge-base", "--is-ancestor", base, controller)
+    joint: dict[str, bytes] = {}
     if grant is not None:
         from scripts.ci.check_docker_runtime_dependency_surface import (
+            rdev_compiler_pinned_callers,
             require_dispatched_publisher_repair_paths,
         )
 
@@ -12774,6 +12785,20 @@ def _alertmanager_transition_successor(
             and query("rev-parse", "--is-shallow-repository") == b"false\n",
             "AM_repair_exact_controller_and_callers",
         )
+        joint = rdev_compiler_pinned_callers(_alertmanager_repair_reader(api), number, grant)
+    caller_paths = sorted(joint or _ALERT_CALLERS)
+    require(
+        paths(controller, successor) == [p.encode() for p in caller_paths] + [b""],
+        "AM_transition_only_two_callers" if not joint else "AM_transition_exact_compiler_callers",
+    )
+    if joint:
+        for path, expected_bytes in joint.items():
+            require(
+                query("cat-file", "blob", successor + ":" + path) == expected_bytes,
+                "AM_transition_exact_caller_pin",
+            )
+        return
+
     prior_pins: set[str] = set()
     for path in _ALERT_CALLERS:
         if grant is not None:

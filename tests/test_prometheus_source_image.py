@@ -12559,6 +12559,236 @@ def test_compiler_tuple_manifest_cannot_choose_its_historical_expectation(tmp_pa
         source.read_image_manifest(path, compiler_artifact=source.RETAINED_GO)
 
 
+def _corrected_caddy_compiler_manifest() -> bytes:
+    # Keep the native BuildKit field order and whitespace; the digest covers the raw bytes.
+    return json.dumps(
+        {
+            "schemaVersion": 2,
+            "mediaType": source.OCI_MANIFEST,
+            "config": {
+                "mediaType": source.OCI_CONFIG,
+                "digest": "sha256:562adb144d70571bcbdcb75f614159d858e209938324d5d5ef489e970d608037",
+                "size": 2560,
+            },
+            "layers": [
+                *source._CURRENT_NATIVE_GO_LAYERS,
+                {
+                    "mediaType": source.OCI_LAYER,
+                    "digest": "sha256:47a2d7869b1f45d5af4e3953e728efd0f11c26e34b158315d0016fe7d0de4097",
+                    "size": 3116644,
+                    "annotations": {"buildkit/rewritten-timestamp": "1796169600"},
+                },
+            ],
+        },
+        indent=2,
+    ).encode()
+
+
+def test_caddy_compiler_manifest_binds_buildkit_output_and_registry_source() -> None:
+    raw = _corrected_caddy_compiler_manifest()
+    digest = "sha256:ab4ed51017cf6e1a81329ec8a25a60cc860c50eaaed48e618f9b518e7e886c92"
+    assert source.caddy_compiler_manifest(raw) == {
+        "mediaType": source.OCI_MANIFEST,
+        "digest": digest,
+        "size": 1517,
+    }
+    assert source.CADDY_COMPILER_SOURCE == "ghcr.io/katsiarynakavaleuskaya/pulseplate@" + digest
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        (b'"size": 2560', b'"size": 2650'),
+        (b"sha256:562adb", b"sha256:062adb"),
+        (b"sha256:74c614", b"sha256:04c614"),
+        (b"sha256:47a2d7", b"sha256:07a2d7"),
+        (b"1796169600", b"1796169601"),
+        (b"\n  ", b" \n "),
+    ],
+)
+def test_caddy_compiler_manifest_rejects_changed_raw_bytes(
+    original: bytes, replacement: bytes
+) -> None:
+    raw = _corrected_caddy_compiler_manifest()
+    assert original in raw
+    with pytest.raises(source.QualificationError, match="^caddy_compiler_manifest_digest$"):
+        source.caddy_compiler_manifest(raw.replace(original, replacement, 1))
+
+
+def test_caddy_compiler_manifest_rejects_layout_index_or_truncated_body() -> None:
+    raw = _corrected_caddy_compiler_manifest()
+    for body in (b'{"schemaVersion":2,"manifests":[]}', raw[:-1], raw + b"\n"):
+        with pytest.raises(
+            source.QualificationError, match="^caddy_compiler_direct_manifest_size$"
+        ):
+            source.caddy_compiler_manifest(body)
+
+
+def test_caddy_compiler_oci_content_cannot_authorize_a_native_engine_or_child() -> None:
+    manifest = _corrected_caddy_compiler_manifest()
+    expected = source.CADDY_COMPILER_SOURCE
+    descriptor = source.caddy_compiler_manifest(manifest)
+    image = {"Id": descriptor["digest"], "Descriptor": descriptor, "RepoDigests": [expected]}
+    with pytest.raises(
+        source.QualificationError, match="^caddy_compiler_registry_image_profile_unqualified$"
+    ):
+        source.native_go_identity(image, None, manifest, expected_source=expected)
+    with pytest.raises(source.QualificationError, match="^caddy_compiler_direct_manifest_role$"):
+        source.native_go_identity(image, manifest, manifest, expected_source=expected)
+    with pytest.raises(source.QualificationError, match="^caddy_compiler_direct_manifest_role$"):
+        source.native_go_identity(image, None, manifest, indexed=True, expected_source=expected)
+    with pytest.raises(source.QualificationError, match="^caddy_compiler_manifest_digest$"):
+        source.native_go_identity(image, None, manifest[::-1], expected_source=expected)
+    with pytest.raises(source.QualificationError, match="^native_Go_index_required$"):
+        source.native_go_identity(image, None, manifest)
+    with pytest.raises(source.QualificationError, match="^native_container_expected_source_join$"):
+        source.native_container_image_identity(
+            {}, {"manifest": descriptor}, expected_source=expected
+        )
+
+
+def _retained_compiler_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, bytes, dict[str, Any]]:
+    archive = tmp_path / "retained.oci.tar"
+    archive.write_bytes(b"synthetic archived image for the native storage projection")
+    monkeypatch.setattr(source, "CADDY_RETAINED_COMPILER_BYTES", archive.stat().st_size)
+    monkeypatch.setattr(
+        source,
+        "CADDY_RETAINED_COMPILER_SOURCE",
+        "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest(),
+    )
+    raw = _corrected_caddy_compiler_manifest()
+    descriptor = source.caddy_compiler_manifest(raw)
+    image = {
+        "Id": descriptor["digest"],
+        "Os": "linux",
+        "Architecture": "amd64",
+        "RepoTags": ["pp2491-compiler-feas:201735"],
+        "RepoDigests": ["pp2491-compiler-feas@" + descriptor["digest"]],
+        "Config": copy.deepcopy(source._CURRENT_NATIVE_GO_CONFIG_FIELDS),
+        "RootFS": {
+            "Type": "layers",
+            "Layers": [
+                *source._CURRENT_NATIVE_GO_DIFF_IDS,
+                "sha256:80eb11da994fb45e0a3680529bcaaeb841c923306e04d62b1a23b952a3d3361e",
+            ],
+        },
+        "Descriptor": {
+            **descriptor,
+            "annotations": {
+                "io.containerd.image.name": "docker.io/library/pp2491-compiler-feas:201735",
+                "org.opencontainers.image.created": "2026-12-02T00:00:00Z",
+                "org.opencontainers.image.ref.name": "201735",
+            },
+        },
+    }
+    return archive, raw, image
+
+
+def test_retained_caddy_compiler_source_is_the_archive() -> None:
+    assert source.CADDY_RETAINED_COMPILER_BYTES == 74647552
+    assert source.CADDY_RETAINED_COMPILER_SOURCE == (
+        "sha256:81b7af78bcd7592b7d830774e1f5b16cf9f029e1b4e73141376e50d326948d1e"
+    )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "archive-size",
+        "archive-digest",
+        "manifest",
+        "tag",
+        "registry",
+        "config-id",
+        "platform",
+        "diff-ids",
+        "env",
+        "descriptor-annotations",
+    ],
+)
+def test_retained_caddy_compiler_requires_original_archive_and_load_projection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    archive, raw, image = _retained_compiler_fixture(tmp_path, monkeypatch)
+    if fault == "archive-size":
+        archive.write_bytes(b"")
+    elif fault == "archive-digest":
+        archive.write_bytes(b"x" * archive.stat().st_size)
+    elif fault == "manifest":
+        raw = raw[::-1]
+    elif fault == "tag":
+        image["RepoTags"].append("extra")
+    elif fault == "registry":
+        image["RepoDigests"] = [source.CADDY_COMPILER_SOURCE]
+    elif fault == "config-id":
+        image["Id"] = source._CADDY_COMPILER_CONFIG
+    elif fault == "platform":
+        image["Architecture"] = "arm64"
+    elif fault == "diff-ids":
+        image["RootFS"]["Layers"].reverse()
+    elif fault == "env":
+        image["Config"]["Env"].append("GOTOOLCHAIN=auto")
+    else:
+        del image["Descriptor"]["annotations"]
+    with pytest.raises(source.QualificationError):
+        source.native_retained_caddy_compiler_identity(image, archive, raw)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "registry",
+        "relation",
+        "config",
+        "image",
+        "config-image",
+        "descriptor",
+        "annotation",
+        "platform",
+    ],
+)
+def test_retained_caddy_compiler_child_requires_loaded_operand_and_archive_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None
+) -> None:
+    archive, raw, image = _retained_compiler_fixture(tmp_path, monkeypatch)
+    relation = source.native_retained_caddy_compiler_identity(image, archive, raw)
+    expected = source.CADDY_RETAINED_COMPILER_SOURCE
+    assert relation["operand"] == image["Id"] == relation["engine_id"]
+    assert relation["requested_root"] == expected
+    actual = {
+        "Image": image["Id"],
+        "Config": {"Image": image["Id"]},
+        "ImageManifestDescriptor": {
+            **image["Descriptor"],
+            "platform": {"architecture": "amd64", "os": "linux"},
+        },
+    }
+    if fault is None:
+        source.native_container_image_identity(actual, relation, expected_source=expected)
+        return
+    if fault == "registry":
+        expected = source.CADDY_COMPILER_SOURCE
+    elif fault == "relation":
+        relation["requested_root"] = source.CADDY_COMPILER_SOURCE
+    elif fault == "config":
+        del actual["Config"]
+    elif fault == "image":
+        actual["Image"] = relation["config_digest"]
+    elif fault == "config-image":
+        actual["Config"]["Image"] = source.CADDY_RETAINED_COMPILER_TAG
+    elif fault == "descriptor":
+        del actual["ImageManifestDescriptor"]
+    elif fault == "annotation":
+        del actual["ImageManifestDescriptor"]["annotations"]
+    else:
+        actual["ImageManifestDescriptor"]["platform"]["architecture"] = "arm64"
+    with pytest.raises(source.QualificationError):
+        source.native_container_image_identity(actual, relation, expected_source=expected)
+
+
 def _native_current_go_inputs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[dict[str, Any], bytes, bytes, str]:

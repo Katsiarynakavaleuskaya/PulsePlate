@@ -24,6 +24,14 @@ Root [AGENTS.md](../../AGENTS.md) owns policy and validation budgets. Follow
 coordinator/packet/role sequence. Host and container execution are explicit;
 this runbook introduces no command router or product authority.
 
+A future Mac with enough resources can use the repository's Docker and
+devcontainer configuration once the owner selects that host for the task.
+Check the guest platform, SDK, locks and available memory before starting.
+The retained Caddy compiler was qualified for linux/amd64. An Apple Silicon
+host would also need to qualify its selected Linux guest or emulation path.
+On the current MacBook, send Linux builds to the development VPS and keep
+Xcode and Simulator local. Close the Apple tools after the check finishes.
+
 ## Agent/operator quick path
 
 Apply the execution-placement rule in root [AGENTS.md](../../AGENTS.md#-hard-gates-non-negotiable)
@@ -1276,9 +1284,15 @@ status snapshots while preserving their evidence and unsuccessful attempts.
 | RD01-09 | Own local/CI/Oracle/review/mapping gates on current material | Exact input-view/selection/terminal proof plus committed/current-head gates and separate merge approval | pending until exact-material publication, current-head CI, final review/mapping and strict readiness are verified. |
 | RD01-10 | Runbook/ledger/PR body/existing Drive/Tracker/capsule agree | Same-ID updates preserving history/ACL/parents/unrelated content and raw readback | pending final same-ID reconciliation and verified readback across all records. |
 
-For RD01-05, the original refusal-only probe outcome and App04's late-carrier
-exit 1 remain in their dated records. Refused and unanswered probes remain
-distinct. A connected service probe fails the current rule.
+For RD01-05, record the actual TCP outcome for each address and port.
+`Connection refused` means the connection attempt received an active refusal.
+A closed listener and a firewall configured to reject can both produce that
+result. A timeout means the probe received no answer within its deadline.
+If the Mac has no IPv6 route, record the IPv6 path as untested from that Mac.
+For the accepted run, use the control connections, six probe results and VPS
+listener and port-binding evidence in the table above. The original
+refusal-only probe and App04's late-carrier exit 1 remain in their dated
+records. A connected service probe fails the current rule.
 
 For RD01-07, both arms used Node 24.22.1 and eight focused tests, Xcode 27.2
 with the iOS Simulator 27.2 SDK, the same seven Swift sources and equivalent

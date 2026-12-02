@@ -1230,6 +1230,204 @@ _RDEV_CALLERS = frozenset({".github/workflows/ci.yml", ".github/workflows/cd.yml
 _RDEV_MAPPING = "docs/review/PR_2491_FIXED_MAPPING.md"
 
 
+_RDEV_FIRST_CALLERS = (
+    "8817bced2eb3a994dd6d00a69d40b3483882cbae"  # pragma: allowlist secret - public Git commit
+)
+# The pin-only commit names its technical parent. The instructions-only controller follows.
+_RDEV_COMPILER_TECHNICAL = ""  # pragma: allowlist secret
+_RDEV_COMPILER_CALLERS = _RDEV_CALLERS | {_PROM_NIGHTLY}
+# Complete W1 baseline projection after retiring its two public recipe rows and Go index row.
+_RDEV_COMPILER_BASELINE_SHA256 = "09568f62a44db451f95deb5dfdd9f6d05e32bf825b549a4862c1139f2a30bb63"  # pragma: allowlist secret - public baseline digest
+
+
+def rdev_compiler_caller_bytes(
+    path: str,
+    incumbent: str,
+    controller: str,
+    original: bytes,
+    previous_prometheus: bytes,
+    prometheus: bytes,
+) -> bytes:
+    """Render one whole W2 caller from its reviewed K2 prototype and actual regular P blobs."""
+    from scripts.ci.prometheus_source_image import require
+
+    diagnostic = "publisher_rdev_compiler_caller_operands"
+    require(
+        path in _RDEV_COMPILER_CALLERS
+        and re.fullmatch(_REPAIR_SHA, controller) is not None
+        and re.fullmatch(_REPAIR_SHA, incumbent) is not None
+        and controller not in (incumbent, _PROM_REPAIR_SOURCE)
+        and previous_prometheus != prometheus,
+        diagnostic,
+    )
+
+    def git_blob(raw: bytes) -> bytes:
+        return (
+            hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw, usedforsecurity=False)
+            .hexdigest()
+            .encode()
+        )
+
+    old_blob, new_blob = git_blob(previous_prometheus), git_blob(prometheus)
+    require(old_blob == _PROM_REPAIR_SOURCE_BLOBS[_PROM_SOURCE].encode(), diagnostic)
+    old, new = _PROM_REPAIR_SOURCE.encode(), controller.encode()
+    changes: list[tuple[bytes, bytes, int]] = []
+    if path == _PROM_NIGHTLY:
+        prefix = b"          CONTROLLER_SHA: "
+        changes.append((prefix + old + b" #", prefix + new + b" #", 1))
+    else:
+        am = b"  ALERTMANAGER_CONTROLLER_SOURCE: '"
+        checkout = b"          ref: "
+        if path == ".github/workflows/ci.yml":
+            checkout += b"&prometheus_test_revision "
+        revision = b'if revision.stderr or revision.stdout != b"'
+        obj = b'if object_row.stderr or object_row.stdout != b"100644 blob '
+        suffix = rb'\tscripts/ci/prometheus_source_image.py\0":'
+
+        def size_digest(raw: bytes) -> bytes:
+            return (
+                f"if len(raw) != {len(raw)} or hashlib.sha256(raw).hexdigest() != "
+                f'"{hashlib.sha256(raw).hexdigest()}":'
+            ).encode()
+
+        changes.extend(
+            (
+                (am + incumbent.encode() + b"'", am + new + b"'", 1),
+                (checkout + old + b" #", checkout + new + b" #", 1),
+                (revision + old + b'"', revision + new + b'"', 3),
+                (obj + old_blob + suffix, obj + new_blob + suffix, 3),
+                (size_digest(previous_prometheus), size_digest(prometheus), 3),
+            )
+        )
+    result = original
+    for before, after, count in changes:
+        require(original.count(before) == count, diagnostic)
+        result = result.replace(before, after)
+    return result
+
+
+def _rdev_compiler_controller(read: Callable[[str], Any], base: str, controller: str) -> bool:
+    """Select the sole W1 → baseline → frozen technical → pin → instructions topology."""
+    if base != _RDEV_BASE or re.fullmatch(_REPAIR_SHA, _RDEV_COMPILER_TECHNICAL) is None:
+        return False
+    pinned = _publisher_repair_parent(read, controller)
+    technical = _publisher_repair_parent(read, pinned)
+    return (
+        technical == _RDEV_COMPILER_TECHNICAL
+        and _publisher_repair_parent(read, _publisher_repair_parent(read, technical))
+        == _RDEV_FIRST_CALLERS
+    )
+
+
+def rdev_compiler_pinned_callers(
+    read: Callable[[str], Any], number: int, grant: dict[str, str]
+) -> dict[str, bytes]:
+    """Return the authenticated W2 callers after checking every substitution against K2."""
+    from functools import cache
+
+    if number != _RDEV_PR or grant["pr"] != str(number):
+        return {}
+    cached = cache(read)
+    base, controller, callers = grant["base"], grant["controller"], grant["callers"]
+    if not _rdev_compiler_controller(cached, base, controller):
+        return {}
+    _publisher_git_inputs(cached, base, controller, callers, number=number)
+    return _publisher_source_files(cached, callers, tuple(sorted(_RDEV_COMPILER_CALLERS)))
+
+
+def _rdev_original_paths(read: Callable[[str], Any], base: str, head: str) -> set[str]:
+    """Use the compare response as path hints; verify both complete Git trees."""
+    from scripts.ci.prometheus_source_image import require
+
+    comparison = read(f"/compare/{base}...{head}")
+    require(
+        comparison["base_commit"]["sha"] == comparison["merge_base_commit"]["sha"] == base
+        and comparison["status"] == "ahead"
+        and type(comparison["files"]) is list
+        and 0 < len(comparison["files"]) < 300,
+        "publisher_rdev_frozen_inventory",
+    )
+    paths = {row["filename"] for row in comparison["files"]}
+    paths.update(
+        row["previous_filename"] for row in comparison["files"] if "previous_filename" in row
+    )
+    require(
+        set(_publisher_tree_delta(read, base, head, paths)) == paths,
+        "publisher_rdev_frozen_inventory",
+    )
+    return paths
+
+
+def _rdev_compiler_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str, final: str
+) -> tuple[set[str], set[str]]:
+    """Bind the one frozen technical commit and exact object-pin edit on its direct successor."""
+    from scripts.ci.prometheus_source_image import require
+
+    technical = _RDEV_COMPILER_TECHNICAL
+    baseline = ".secrets.baseline"
+    hook = _publisher_repair_parent(read, technical)
+    changed = _publisher_tree_delta(read, _RDEV_FIRST_CALLERS, hook, {baseline})
+    original, updated = changed.get(baseline, (None, None))
+    if original is None or updated is None or original[0] != "100644" or updated[0] != "100644":
+        raise ValueError("publisher_rdev_compiler_hook_baseline")
+    baseline_oid = updated[1]
+    require(
+        hashlib.sha256(_publisher_baseline_projection(read, baseline_oid)).hexdigest()
+        == _RDEV_COMPILER_BASELINE_SHA256
+        and _publisher_source_files(read, technical, (baseline,))[baseline]
+        == _publisher_git_blob(read, baseline_oid),
+        "publisher_rdev_compiler_hook_baseline",
+    )
+    checker = "scripts/ci/check_docker_runtime_dependency_surface.py"
+    instructions = "scripts/AGENTS.md"
+    pinned = _publisher_repair_parent(read, controller)
+    delta = _publisher_tree_delta(read, technical, pinned, {checker})
+    docs = _publisher_tree_delta(read, pinned, controller, {instructions})
+    require(
+        set(delta) == {checker} and set(docs) == {instructions},
+        "publisher_rdev_compiler_designation_files",
+    )
+    for previous, current in (*delta.values(), *docs.values()):
+        require(
+            previous is not None and current is not None and previous[0] == current[0] == "100644",
+            "publisher_rdev_compiler_designation_files",
+        )
+    prior, successor = delta[checker]
+    if prior is None or successor is None:
+        raise ValueError("publisher_rdev_compiler_designation_files")
+    raw = _publisher_git_blob(read, prior[1])
+    declaration = b'\n_RDEV_COMPILER_TECHNICAL = "'
+    suffix = b'"  # pragma: allowlist secret\n'
+    before = declaration + suffix
+    after = declaration + technical.encode("ascii") + suffix
+    require(
+        raw.count(before) == 1
+        and raw.replace(before, after, 1) == _publisher_git_blob(read, successor[1]),
+        "publisher_rdev_compiler_designation_bytes",
+    )
+    require(
+        _publisher_repair_parent(read, callers) == controller
+        and set(_publisher_tree_delta(read, controller, callers, _RDEV_COMPILER_CALLERS))
+        == _RDEV_COMPILER_CALLERS,
+        "publisher_rdev_direct_callers",
+    )
+    if final != callers:
+        require(
+            _publisher_repair_parent(read, final) == callers
+            and set(_publisher_tree_delta(read, callers, final, {_RDEV_MAPPING}))
+            == {_RDEV_MAPPING},
+            "publisher_rdev_mapping_only",
+        )
+    candidate = _rdev_original_paths(read, base, controller)
+    landed = set(_publisher_tree_delta(read, base, final, candidate | _RDEV_COMPILER_CALLERS))
+    require(
+        _RDEV_MAPPING in candidate and landed == candidate | _RDEV_COMPILER_CALLERS,
+        "publisher_rdev_complete_landed_inventory",
+    )
+    return candidate, landed
+
+
 def _rdev_repair_material(
     read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
 ) -> tuple[set[str], set[str]]:
@@ -1240,6 +1438,8 @@ def _rdev_repair_material(
     if pr["number"] != _RDEV_PR or pr["head"]["ref"] != _RDEV_BRANCH:
         raise ValueError("publisher_rdev_designated_PR")
     require(base == _RDEV_BASE, "publisher_rdev_designated_base")
+    if _rdev_compiler_controller(read, base, controller):
+        return _rdev_compiler_material(read, base, controller, callers, pr["head"]["sha"])
     technical = _publisher_repair_parent(read, controller)
     require(
         _publisher_repair_parent(read, lock) == _RDEV_PRIOR
@@ -1469,7 +1669,7 @@ def publisher_repair_head(
             and isinstance(parents[0]["sha"], str)
             and re.fullmatch(_REPAIR_SHA, parents[0]["sha"]) is not None
             and type(files) is list
-            and 1 <= len(files) <= 2,
+            and 1 <= len(files) <= (3 if number == _RDEV_PR else 2),
             "publisher_repair_exact_direct_delta",
         )
         return dict(record), str(parents[0]["sha"]), files
@@ -1503,10 +1703,16 @@ def publisher_repair_head(
         callers = parent
         _, parent, files = direct(callers)
     controller = parent
+    allowed = _RDEV_CALLERS
+    if (
+        number == _RDEV_PR
+        and pr["head"]["ref"] == _RDEV_BRANCH
+        and _rdev_compiler_controller(read, _RDEV_BASE, controller)
+    ):
+        allowed = _RDEV_COMPILER_CALLERS
     require(
-        len(files) == 2
-        and {row["filename"] for row in files}
-        == {".github/workflows/ci.yml", ".github/workflows/cd.yml"}
+        len(files) == len(allowed)
+        and {row["filename"] for row in files} == allowed
         and all(row["status"] == "modified" for row in files),
         "publisher_repair_exact_direct_delta",
     )
@@ -1571,7 +1777,7 @@ def _publisher_source_files(
 
 
 def _publisher_git_inputs(
-    read: Callable[[str], Any], b: str, k: str, w: str
+    read: Callable[[str], Any], b: str, k: str, w: str, *, number: int | None = None
 ) -> tuple[dict[str, Any], dict[str, set[tuple[str, str, str]]]]:
     """Bind complete caller substitutions, original Q/S/C coordinates and BASE Compose/producer bytes."""
     import ast
@@ -1584,9 +1790,11 @@ def _publisher_git_inputs(
         "deploy/docker-compose.production.selfhosted.yaml",
     )
     helper = "scripts/ci/fetch_docker_source_artifacts.py"
-    base = _publisher_source_files(read, b, callers + compose + (helper,))
-    control = _publisher_source_files(read, k, callers + (helper,))
-    successor = _publisher_source_files(read, w, callers)
+    joint = number == _RDEV_PR and _rdev_compiler_controller(read, b, k)
+    extra = (_PROM_NIGHTLY, _PROM_SOURCE) if joint else ()
+    base = _publisher_source_files(read, b, callers + compose + (helper,) + extra)
+    control = _publisher_source_files(read, k, callers + (helper,) + extra)
+    successor = _publisher_source_files(read, w, callers + ((_PROM_NIGHTLY,) if joint else ()))
     pin = rb"^  ALERTMANAGER_CONTROLLER_SOURCE: '([0-9a-f]{40})'(?=[ \t]*(?:#.*)?$)"
     slots: dict[str, set[tuple[str, str, str]]] = {}
     incumbents = set()
@@ -1599,9 +1807,14 @@ def _publisher_git_inputs(
         incumbents.add(old[0])
         before = b"  ALERTMANAGER_CONTROLLER_SOURCE: '" + old[0] + b"'"
         after = b"  ALERTMANAGER_CONTROLLER_SOURCE: '" + k.encode() + b"'"
+        if joint:
+            expected = rdev_compiler_caller_bytes(
+                path, old[0].decode(), k, control[path], base[_PROM_SOURCE], control[_PROM_SOURCE]
+            )
+        else:
+            expected = control[path].replace(before, after, 1)
         require(
-            control[path].count(before) == 1
-            and control[path].replace(before, after, 1) == successor[path],
+            control[path].count(before) == 1 and expected == successor[path],
             "publisher_repair_exact_caller_pin_bytes",
         )
         for kind in ("qualification", "support", "candidate"):
@@ -1626,6 +1839,21 @@ def _publisher_git_inputs(
         len(incumbents) == 1 and all(len(rows) == 1 for rows in slots.values()),
         "publisher_repair_original_caller_coordinates",
     )
+
+    if joint:
+        require(
+            base[_PROM_NIGHTLY] == control[_PROM_NIGHTLY]
+            and rdev_compiler_caller_bytes(
+                _PROM_NIGHTLY,
+                next(iter(incumbents)).decode(),
+                k,
+                control[_PROM_NIGHTLY],
+                base[_PROM_SOURCE],
+                control[_PROM_SOURCE],
+            )
+            == successor[_PROM_NIGHTLY],
+            "publisher_repair_exact_caller_pin_bytes",
+        )
 
     # Read the accepted producer declaration as data from independently authenticated B.
     # Existing AM execution separately applies its full accepted-producer and native archive checks.
@@ -1668,12 +1896,18 @@ def _publisher_git_inputs(
 
 
 def _publisher_input_source(
-    read: Callable[[str], Any], b: str, k: str, w: str, horizons: list[datetime] | None = None
+    read: Callable[[str], Any],
+    b: str,
+    k: str,
+    w: str,
+    horizons: list[datetime] | None = None,
+    *,
+    number: int | None = None,
 ) -> dict[str, str]:
     """Verify original service records for the current material's immutable Git inputs."""
     from scripts.ci.prometheus_source_image import require
 
-    accepted, slots = _publisher_git_inputs(read, b, k, w)
+    accepted, slots = _publisher_git_inputs(read, b, k, w, number=number)
     image = accepted["graph"]["manifest"]["digest"]
     names = {
         "qualification": ("q", "alertmanager-module-qualification"),
@@ -2752,7 +2986,9 @@ def publisher_repair_dispatch(
     base, controller, callers = publisher_repair_head(read, pr, historical=historical)
     _publisher_repair_material(read, base, controller, callers, pr)
     horizons: list[datetime] = []
-    accepted = _publisher_input_source(read, base, controller, callers, horizons)
+    accepted = _publisher_input_source(
+        read, base, controller, callers, horizons, number=pr["number"]
+    )
     require(len(horizons) == 3, "publisher_repair_source_horizon")
     horizon = _publisher_utc(min(horizons))
     require(subject is None or subject == accepted, "publisher_repair_independent_AM_subject")
@@ -3615,11 +3851,12 @@ def validate_caddy_prebuild(
     }
     exact_data({key: report[key] for key in expected_report}, expected_report)
     if (
-        recipe != "5c3425b7d668dd4a768ddca65f4b483b97c3dfdf8735bfb2a0520b711e68540c"
+        recipe
+        != "13c4de2900ce1f9cbc1142c22e52a4732b2c3654f0b52276a8c1f482d9d46071"  # pragma: allowlist secret - public Dockerfile checksum
         or report.get("cleanup_failure") is not None
         or set(report["derivations"]) != {"a", "b"}
         or report["compiler_platform"]["digest"]
-        != "sha256:6fa4e6dc2fc42920e53eb6b6a7e928155dc68282060f0901ec3cdd134c3a0eb5"
+        != "sha256:ab4ed51017cf6e1a81329ec8a25a60cc860c50eaaed48e618f9b518e7e886c92"
         or report["compiler_go_version_sha256"]
         != "3008ffc50874cac169bf0446997798346d244c5c1ff94af771a02191f465a4b1"
         or type(report["compiler_scan"]["Secrets_fields_absent"]) is not int
@@ -3885,6 +4122,11 @@ CADDY_CI_FIXED_SOURCES = {
     "deploy/Caddyfile.production",
     "scripts/ci/check_docker_runtime_dependency_surface.py",
     "scripts/ci/prometheus_source_image.py",
+    "scripts/ci/caddy_compiler/Dockerfile",
+    "scripts/ci/caddy_compiler/payload.pinned",
+    "scripts/ci/caddy_compiler/produce.sh",
+    "scripts/ci/caddy_compiler/repair.sh",
+    "scripts/ci/caddy_compiler/retained.py",
     "scripts/ci/check_trivy_ignore_policy_expiry.py",
     "trivy/ignore-policy.rego",
 }
@@ -5284,6 +5526,7 @@ def require_caddy_build_window(state: dict[str, Any]) -> None:
         "CONVERSION",
         "CONTROL_CLEANUP",
         "RETENTION",
+        "COMPILER_UPLOAD",
         "UPLOAD",
         "SAFETY",
     )

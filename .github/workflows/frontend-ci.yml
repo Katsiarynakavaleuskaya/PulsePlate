@@ -59,6 +59,8 @@ on:
       - 'scripts/QUICK_FIX_PRODUCTION.sh'
       - 'tests/test_caddy_deploy_provenance.py'
       - 'scripts/ci/check_docker_runtime_dependency_surface.py'
+      - 'scripts/ci/prometheus_source_image.py'
+      - 'scripts/ci/caddy_compiler/**'
       - 'tests/test_cd_attestation_workflow_contract.py'
       - '.github/workflows/cd.yml'
       - '.github/workflows/frontend-ci.yml'
@@ -106,6 +108,8 @@ on:
       - 'scripts/QUICK_FIX_PRODUCTION.sh'
       - 'tests/test_caddy_deploy_provenance.py'
       - 'scripts/ci/check_docker_runtime_dependency_surface.py'
+      - 'scripts/ci/prometheus_source_image.py'
+      - 'scripts/ci/caddy_compiler/**'
       - 'tests/test_cd_attestation_workflow_contract.py'
       - '.github/workflows/cd.yml'
       - '.github/workflows/frontend-ci.yml'
@@ -152,6 +156,8 @@ jobs:
               - 'scripts/QUICK_FIX_PRODUCTION.sh'
               - 'tests/test_caddy_deploy_provenance.py'
               - 'scripts/ci/check_docker_runtime_dependency_surface.py'
+              - 'scripts/ci/prometheus_source_image.py'
+              - 'scripts/ci/caddy_compiler/**'
               - 'tests/test_cd_attestation_workflow_contract.py'
               - '.github/workflows/cd.yml'
               - '.github/workflows/frontend-ci.yml'
@@ -722,16 +728,19 @@ jobs:
       CADDY_API_CALL_SECONDS: '30'
       CADDY_API_CLEANUP_SECONDS: '10'
       CADDY_FULL_SCAN_TIMEOUT_SECONDS: '300'
+      CADDY_ENGINE_SETUP_SECONDS: '60'
       CADDY_CHECKOUT_SECONDS: '120'
       CADDY_REUSE_TIMEOUT_SECONDS: '840'
       CADDY_REUSE_DOWNLOAD_SECONDS: '300'
+      CADDY_COMPILER_DOWNLOAD_SECONDS: '120'
       CADDY_CONFIGURED_JOB_MINUTES: ${{ vars.CADDY_CONTRACT_TIMEOUT_MINUTES }}
       CADDY_SCAN_TERM_SECONDS: '10'
       CADDY_SCAN_KILL_SECONDS: '10'
       CADDY_SCAN_BOOKKEEPING_SECONDS: '10'
       CADDY_PHASE_SETUP: '300'
       CADDY_PHASE_ADMISSION: '900'
-      CADDY_PHASE_COMPILER_BOOTSTRAP: '600'
+      CADDY_PHASE_COMPILER_BOOTSTRAP: '480'
+      CADDY_PHASE_COMPILER_UPLOAD: '120'
       CADDY_PHASE_COMPILER_WORK: '1200'
       CADDY_PHASE_COMPILER_CLEANUP: '120'
       CADDY_PHASE_METADATA_UPLOAD: '180'
@@ -773,7 +782,7 @@ jobs:
           import json, math, os, time
           from pathlib import Path
           caps = {key.removeprefix("CADDY_PHASE_"): int(value) for key, value in os.environ.items() if key.startswith("CADDY_PHASE_")}
-          expected_phases = {'SAFETY', 'FINAL_SUBJECT', 'FIXTURE', 'METADATA_UPLOAD', 'SOURCE16', 'COMPILER_WORK', 'CONVERSION', 'PROCESSING', 'BUILD', 'SETUP', 'CAPTURE', 'COMPILER_BOOTSTRAP', 'ADMISSION', 'CONTROL_CLEANUP', 'RUNTIME_CONFIG', 'SCANNER_BOOTSTRAP', 'RUNTIME', 'OFFICIAL_PULL', 'RETENTION', 'COMPILER_CLEANUP', 'SCANS', 'UPLOAD', 'REPORT_BINDINGS'}
+          expected_phases = {'SAFETY', 'FINAL_SUBJECT', 'FIXTURE', 'METADATA_UPLOAD', 'SOURCE16', 'COMPILER_WORK', 'CONVERSION', 'PROCESSING', 'BUILD', 'SETUP', 'CAPTURE', 'COMPILER_BOOTSTRAP', 'COMPILER_UPLOAD', 'ADMISSION', 'CONTROL_CLEANUP', 'RUNTIME_CONFIG', 'SCANNER_BOOTSTRAP', 'RUNTIME', 'OFFICIAL_PULL', 'RETENTION', 'COMPILER_CLEANUP', 'SCANS', 'UPLOAD', 'REPORT_BINDINGS'}
           if set(caps) != expected_phases:
               raise ValueError("Caddy closed phase inventory differs")
           total = sum(caps.values())
@@ -792,16 +801,22 @@ jobs:
               for phase, seconds in caps.items():
                   output.write("CADDY_ACTION_" + phase + "_MINUTES=" + str(math.ceil(seconds / 60)) + "\n")
               checkout = int(os.environ["CADDY_CHECKOUT_SECONDS"])
-              if not 0 < checkout < caps["SETUP"]:
+              engine_setup = int(os.environ["CADDY_ENGINE_SETUP_SECONDS"])
+              if engine_setup <= 0 or engine_setup % 60 or not 0 < checkout < caps["SETUP"] - engine_setup:
                   raise ValueError("Caddy setup split")
               verification = int(os.environ["CADDY_REPAIR_UPLOAD_VERIFY_SECONDS"])
               if not 0 < verification < caps["UPLOAD"] or verification % 60 or caps["UPLOAD"] % 60:
                   raise ValueError("Caddy upload/readback budget split")
               output.write("CADDY_ACTION_REPAIR_UPLOAD_MINUTES=" + str((caps["UPLOAD"]-verification)//60) + "\n")
               output.write("CADDY_ACTION_REPAIR_VERIFY_MINUTES=" + str(verification//60) + "\n")
+              compiler_download = int(os.environ["CADDY_COMPILER_DOWNLOAD_SECONDS"])
+              if not 0 < compiler_download < caps["COMPILER_WORK"] or compiler_download % 60:
+                  raise ValueError("Caddy compiler download budget split")
+              output.write("CADDY_ACTION_COMPILER_DOWNLOAD_MINUTES=" + str(compiler_download // 60) + "\n")
               output.write("CADDY_ACTION_REUSE_DOWNLOAD_MINUTES=" + str(math.ceil(int(os.environ["CADDY_REUSE_DOWNLOAD_SECONDS"]) / 60)) + "\n")
               output.write("CADDY_ACTION_CHECKOUT_MINUTES=" + str(math.ceil(checkout / 60)) + "\n")
-              output.write("CADDY_ACTION_BUILDX_MINUTES=" + str(math.ceil((caps["SETUP"] - checkout) / 60)) + "\n")
+              output.write(f"CADDY_ACTION_ENGINE_MINUTES={engine_setup // 60}\n")
+              output.write("CADDY_ACTION_BUILDX_MINUTES=" + str(math.ceil((caps["SETUP"] - checkout - engine_setup) / 60)) + "\n")
               output.write("CADDY_METADATA_TIMEOUT_SECONDS=" + str(caps["COMPILER_WORK"]) + "\n")
               output.write("CADDY_METADATA_CLEANUP_SECONDS=" + str(caps["COMPILER_CLEANUP"]) + "\n")
               output.write("CADDY_ACTION_METADATA_MINUTES=" + str(math.ceil((caps["COMPILER_WORK"] + caps["COMPILER_CLEANUP"]) / 60)) + "\n")
@@ -812,6 +827,32 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Enable OCI archive loading on the hosted Caddy runner
+        timeout-minutes: ${{ fromJSON(env.CADDY_ACTION_ENGINE_MINUTES) }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = X64
+          driver_status() { docker info --format '{{json .DriverStatus}}'; }
+          snapshotter() { jq -e 'any(.[]; . == ["driver-type", "io.containerd.snapshotter.v1"])' >/dev/null; }
+          status="$(driver_status)"
+          if ! snapshotter <<<"$status"; then
+            test "$(docker info --format '{{.Driver}}')" = overlay2
+            containers="$(docker ps --all --quiet)"
+            test -z "$containers"
+            candidate="$RUNNER_TEMP/caddy-daemon.json"
+            if test -e /etc/docker/daemon.json; then
+              sudo cat /etc/docker/daemon.json | jq -e '.features["containerd-snapshotter"] = true' > "$candidate"
+            else
+              printf '%s\n' '{"features":{"containerd-snapshotter":true}}' > "$candidate"
+            fi
+            sudo dockerd --validate --config-file "$candidate"
+            sudo install -m 0644 "$candidate" /etc/docker/daemon.json
+            sudo systemctl restart docker
+          fi
+          driver_status | snapshotter
 
       - name: Set up Docker Buildx
         timeout-minutes: ${{ fromJSON(env.CADDY_ACTION_BUILDX_MINUTES) }}
@@ -836,7 +877,9 @@ jobs:
               import re
               import shutil
               import subprocess
+              from datetime import datetime, timezone
               from typing import Any
+              from scripts.ci.prometheus_source_image import CADDY_RETAINED_COMPILER_BYTES
               from scripts.ci.check_docker_runtime_dependency_surface import caddy_ci_checkout_inventory
 
               root = Path.cwd()
@@ -881,11 +924,18 @@ jobs:
               pr = caddy_bound_pr(api, selected)
               number = pr["number"]
               owner_build = action == "candidate-D" and number != 2494
+              metadata = action == "xnet062-metadata"
               if owner_build:
                   if pr.get("publisher_repair"):
                       caddy_owner_dispatch(selected, repair_branch=pr["head"]["ref"], repair_input=pr["publisher_repair"]["input"])
                   else:
                       caddy_owner_dispatch(selected)
+              if metadata and number == 2494:
+                  sender = event["sender"]
+                  if (os.environ["GITHUB_RUN_ATTEMPT"] != "1" or sender["type"] != "User"
+                          or sender["login"] != repo.split("/")[0] or sender["login"] != os.environ["GITHUB_ACTOR"]
+                          or str(positive_id(sender["id"])) != os.environ["GITHUB_ACTOR_ID"]):
+                      raise ValueError("Caddy standalone metadata requires the owner's first dispatch")
               state_dir = Path(os.environ["RUNNER_TEMP"]) / "caddy-admission"
               budget = json.loads((state_dir / "admission.json").read_bytes())["budget"]
               state = {"source_branch": pr["head"]["ref"], "source_pr": number, "pr_head": pr["head"]["sha"], "current_head": selected, "current_run_id": positive_id(int(os.environ["GITHUB_RUN_ID"])),
@@ -976,7 +1026,7 @@ jobs:
                           or any(positive_id(run[key]["id"]) != 1043311030 or run[key]["full_name"] != repo
                                  for key in ("repository", "head_repository"))):
                       raise ValueError("Caddy current native run identity differs")
-                  if owner_build:
+                  if owner_build or (metadata and number == 2494):
                       sender = event["sender"]
                       for key in ("actor", "triggering_actor"):
                           exact_data([run[key][field] for field in ("login", "id", "type")],
@@ -1032,7 +1082,7 @@ jobs:
                   raise ValueError("Caddy build requires actual current PR manual invocation")
               if fresh_build and owner_build and any(row["branch"] == branch and row["source"] == selected for row in spent):
                   raise ValueError("Caddy candidate build already started on this frozen source")
-              if action == "xnet062-metadata":
+              if metadata:
                   if number != 2494:
                       raise ValueError("Caddy standalone metadata is outside this PR qualification")
                   state["mode"] = "metadata"
@@ -1109,6 +1159,30 @@ jobs:
                       raw_repair = bound_repair and bool(transport_steps)
                       if raw_repair and (len(transport_steps) != 1 or transport_steps[0]["status"] != "completed" or transport_steps[0]["conclusion"] != "success"):
                           raise ValueError("Caddy original repair transport check failed")
+                      compiler_name = f"caddy-compiler-{run['id']}-1"
+                      compiler_upload = [s for s in job["steps"] if s["name"] == "Retain qualified Caddy compiler"]
+                      compiler_artifacts = [a for a in artifacts if a["name"] == compiler_name]
+                      if not compiler_artifacts:
+                          unavailable_artifact = True
+                          continue
+                      if len(compiler_upload) != 1 or len(compiler_artifacts) != 1:
+                          raise ValueError("Caddy compiler producer upload is ambiguous")
+                      compiler_step, compiler_artifact = compiler_upload[0], compiler_artifacts[0]
+                      if compiler_step["status"] != "completed" or compiler_step["conclusion"] != "success":
+                          raise ValueError("Caddy compiler producer upload did not succeed")
+                      compiler_created = _publisher_time(compiler_artifact["created_at"])
+                      compiler_expires = _publisher_time(compiler_artifact["expires_at"])
+                      compiler_size = positive_id(compiler_artifact["size_in_bytes"])
+                      if compiler_artifact["expired"] is True or compiler_expires <= datetime.now(timezone.utc):
+                          unavailable_artifact = True
+                          continue
+                      if (compiler_artifact["expired"] is not False
+                              or not _publisher_time(compiler_step["started_at"]) <= compiler_created <= _publisher_time(compiler_step["completed_at"])
+                              or not compiler_created < compiler_expires
+                              or not CADDY_RETAINED_COMPILER_BYTES < compiler_size <= CADDY_RETAINED_COMPILER_BYTES + 1024**2
+                              or re.fullmatch(r"sha256:[0-9a-f]{64}", compiler_artifact.get("digest", "")) is None):
+                          raise ValueError("Caddy retained compiler artifact identity differs")
+                      compiler_id = positive_id(compiler_artifact["id"])
                       artifact_name = "caddy-contract-evidence.zip" if raw_repair else "caddy-contract-evidence"
                       artifacts = [a for a in artifacts if a["name"] == artifact_name]
                       if raw_repair:
@@ -1124,8 +1198,11 @@ jobs:
                           raise ValueError("Caddy original producer artifact ambiguous or invalid")
                       if re.fullmatch(r"sha256:[0-9a-f]{64}", artifacts[0].get("digest", "")) is None:
                           raise ValueError("Caddy native artifact digest unavailable")
+                      if compiler_id == positive_id(artifacts[0]["id"]):
+                          raise ValueError("Caddy compiler and candidate transports share an artifact")
                       qualified.append({"run_id": run["id"], "run_attempt": 1,
-                          "head": run["head_sha"], "job_id": job["id"], "artifact": artifacts[0], "git_inputs": original_inputs})
+                          "head": run["head_sha"], "job_id": job["id"], "artifact": artifacts[0],
+                          "compiler_artifact": compiler_artifact, "git_inputs": original_inputs})
                   if fresh_build:
                       if qualified:
                           raise ValueError("Caddy qualifying same-PR source already exists; use contract")
@@ -1146,6 +1223,7 @@ jobs:
                   output.write("repair_dispatch=true\n")
               if state["mode"] == "reuse":
                   output.write("producer_run=" + str(state["producer"]["run_id"]) + "\nartifact_id=" + str(state["producer"]["artifact"]["id"]) + "\n")
+                  output.write("compiler_artifact_id=" + str(state["producer"]["compiler_artifact"]["id"]) + "\n")
           PY
 
       - name: Verify delegated publisher repair input
@@ -1181,6 +1259,27 @@ jobs:
           run-id: ${{ steps.caddy-admission.outputs.producer_run }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/caddy-original-producer
+
+      - name: Charge Download retained Caddy compiler budget
+        if: ${{ steps.caddy-admission.outputs.mode == 'reuse' }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from scripts.ci.check_docker_runtime_dependency_surface import caddy_ci_charge_action
+          caddy_ci_charge_action("COMPILER_WORK", int(os.environ["CADDY_COMPILER_DOWNLOAD_SECONDS"]))
+          PY
+
+      - name: Download retained Caddy compiler from original producer
+        timeout-minutes: ${{ fromJSON(env.CADDY_ACTION_COMPILER_DOWNLOAD_MINUTES) }}
+        if: ${{ steps.caddy-admission.outputs.mode == 'reuse' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1 / Node 24
+        with:
+          artifact-ids: ${{ steps.caddy-admission.outputs.compiler_artifact_id }}
+          run-id: ${{ steps.caddy-admission.outputs.producer_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/caddy-original-compiler
+          skip-decompress: true
+          digest-mismatch: error
 
       - name: Import and bind exact retained Caddy candidate
         if: ${{ steps.caddy-admission.outputs.mode == 'reuse' }}
@@ -1245,6 +1344,80 @@ jobs:
           test "$GITHUB_REPOSITORY_ID" = '1043311030'
           test "$GITHUB_RUN_ATTEMPT" = '1'
 
+      - name: Prepare the retained Caddy compiler
+        id: caddy-compiler
+        if: ${{ steps.caddy-admission.outputs.mode == 'build' || steps.caddy-admission.outputs.mode == 'metadata' || steps.caddy-admission.outputs.mode == 'reuse' }}
+        timeout-minutes: ${{ fromJSON(env.CADDY_ACTION_COMPILER_WORK_MINUTES) }}
+        env:
+          CADDY_ACTION: ${{ inputs.caddy_action }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import shutil
+          import stat
+          import subprocess
+          from pathlib import Path
+          from scripts.ci.check_docker_runtime_dependency_surface import caddy_ci_phase
+          from scripts.ci.caddy_compiler.retained import ZIP_LIMIT, compiler_member
+          from scripts.ci.prometheus_source_image import (
+              CADDY_COMPILER_SOURCE, CADDY_RETAINED_COMPILER_TAG,
+              native_one_image, native_retained_caddy_compiler_identity,
+          )
+          temp = Path(os.environ["RUNNER_TEMP"])
+          output = temp / "caddy-retained-compiler"
+          state = json.loads((temp / "caddy-admission/admission.json").read_bytes())
+          shell = shutil.which("bash")
+          docker = shutil.which("docker")
+          if shell is None or docker is None:
+              raise RuntimeError("Compiler construction tools unavailable")
+          producer = [shell, str(Path("scripts/ci/caddy_compiler/produce.sh").resolve(strict=True))]
+          clean = {"PATH": "/usr/bin:/bin", "HOME": str(temp), "LANG": "C.UTF-8"}
+          with caddy_ci_phase("COMPILER_WORK") as remaining:
+              if state["mode"] in ("build", "metadata"):
+                  mode = state["mode"]
+                  action = "candidate-D" if mode == "build" else "xnet062-metadata"
+                  if (os.environ["GITHUB_EVENT_NAME"] != "workflow_dispatch"
+                          or os.environ["CADDY_ACTION"] != action or os.environ["GITHUB_RUN_ATTEMPT"] != "1"
+                          or state["current_run_attempt"] != 1 or state["current_head"] != os.environ["GITHUB_SHA"]
+                          or state["producer"] is not None or (mode == "metadata" and state["source_pr"] != 2494)):
+                      raise ValueError("Compiler construction requires the admitted first dispatch")
+                  subprocess.run([*producer, "build", str(output)], check=True, env=clean, timeout=remaining(float("inf")))
+              elif state["mode"] == "reuse":
+                  artifact = state["producer"]["compiler_artifact"]
+                  files = list((temp / "caddy-original-compiler").iterdir())
+                  if len(files) != 1:
+                      raise ValueError("Compiler download requires one archive")
+                  info = files[0].lstat()
+                  if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= ZIP_LIMIT:
+                      raise ValueError("Compiler download is not a bounded regular file")
+                  retained = temp / "original-caddy-compiler.oci.tar"
+                  with retained.open("xb") as stream:
+                      stream.write(compiler_member(files[0].read_bytes(), artifact))
+                  subprocess.run([*producer, "materialize", str(output), str(retained)],
+                                 env=clean, check=True, timeout=remaining(float("inf")))
+              else:
+                  raise ValueError("Caddy compiler source requires a qualified candidate or its original producer")
+              archive = output / "compiler.oci.tar"
+              manifest_digest = CADDY_COMPILER_SOURCE.partition("@sha256:")[2]
+              manifest = (output / "layout/blobs/sha256" / manifest_digest).read_bytes()
+              config = output / "engine-client"
+              config.mkdir(mode=0o700)
+              engine = [docker, "--config", str(config)]
+              images = subprocess.check_output([*engine, "image", "ls", "--no-trunc", "--digests",
+                                                "--format", "{{.Repository}}:{{.Tag}} {{.ID}} {{.Digest}}"],
+                                               env=clean, timeout=remaining(60)).decode().splitlines()
+              protected = {CADDY_RETAINED_COMPILER_TAG, "sha256:" + manifest_digest, json.loads(manifest)["config"]["digest"]}
+              if any(protected.intersection(row.split()) for row in images):
+                  raise ValueError("Compiler import would reuse an existing image or tag")
+              subprocess.run([*engine, "load", "--input", str(archive)], check=True, env=clean, timeout=remaining(120))
+              image = native_one_image(subprocess.check_output([*engine, "image", "inspect", CADDY_RETAINED_COMPILER_TAG],
+                                                               env=clean, timeout=remaining(60)))
+              relation = native_retained_caddy_compiler_identity(image, archive, manifest)
+              with Path(os.environ["GITHUB_OUTPUT"]).open("a") as stream:
+                  print(f"layout={output / 'layout'}", f"archive={archive}", f"engine_id={relation['engine_id']}", sep="\n", file=stream)
+          PY
+
       - name: Charge Install pinned compiler metadata scanner and DB budget
         if: ${{ steps.caddy-admission.outputs.mode == 'metadata' || steps.caddy-admission.outputs.mode == 'build' }}
         run: |
@@ -1260,12 +1433,13 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0 / Node 24 cache path
         with:
           version: v0.74.0
-          image-ref: golang:1.26.11-alpine3.23@sha256:db99415e2625ce0ee03eed09edf7f32ae8c58dc399f28cc602a87fe7238119e4
+          input: ${{ steps.caddy-compiler.outputs.layout }}@sha256:ab4ed51017cf6e1a81329ec8a25a60cc860c50eaaed48e618f9b518e7e886c92
           format: table
           vuln-type: os,library
           severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
           exit-code: '0'
           cache-dir: /tmp/trivy-cache-caddy-metadata
+          cache: false
 
       - name: Qualify Caddy compiler and two independent root derivations
         timeout-minutes: ${{ fromJSON(env.CADDY_ACTION_METADATA_MINUTES) }}
@@ -1292,8 +1466,9 @@ jobs:
           import urllib.request
           from scripts.ci.prometheus_source_image import (
               MAX_COMPILE_OUTPUT_BYTES, Native, canonical_data, check_deadline,
-              fresh_directory, native_container_image_identity, native_go_identity,
-              native_one_image, one_object, require, tree_inventory,
+              fresh_directory, native_container_image_identity, native_retained_caddy_compiler_identity,
+              CADDY_RETAINED_COMPILER_SOURCE, CADDY_RETAINED_COMPILER_TAG,
+              caddy_compiler_manifest, native_one_image, require, tree_inventory,
           )
 
           require(os.environ.get("GITHUB_ACTIONS") == "true" and platform.system() == "Linux"
@@ -1311,7 +1486,7 @@ jobs:
           config = work / "docker-config"
           fresh_directory(config)
           environment = {"PATH": "/usr/bin:/bin", "HOME": str(work), "DOCKER_CONFIG": str(config), "LANG": "C.UTF-8"}
-          compiler = "golang:1.26.11-alpine3.23@sha256:db99415e2625ce0ee03eed09edf7f32ae8c58dc399f28cc602a87fe7238119e4"
+          compiler = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:ab4ed51017cf6e1a81329ec8a25a60cc860c50eaaed48e618f9b518e7e886c92"
           recipe = (root / "frontend/Dockerfile.caddy-spa").read_bytes()
           require(recipe.splitlines().count(("FROM " + compiler + " AS caddy-build").encode()) == 1, "compiler_authenticated_recipe_source")
           gets = re.findall(rb"^    go get ([^;]+);", recipe, re.MULTILINE)
@@ -1319,7 +1494,7 @@ jobs:
           baseline_gets += [b"github.com/go-jose/go-jose/v4@v4.1.6"]
           require(gets == baseline_gets + [b"github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.9", b"golang.org/x/net@v0.62.0"], "caddy_selected_incumbent_then_xnet_get")
           report = {"purpose": "Retained incumbent then sole xnet062 metadata action; no compiled candidate or output-profile adoption",
-                    "compiler_index": compiler, "recipe_sha256": hashlib.sha256(recipe).hexdigest(),
+                    "compiler_source": compiler, "recipe_sha256": hashlib.sha256(recipe).hexdigest(),
                     "counterfactual_seed_gets": [value.decode() for value in baseline_gets],
                     "selected_recipe_gets": [value.decode() for value in gets],
                     "authored_action": "golang.org/x/net@v0.62.0",
@@ -1386,25 +1561,40 @@ jobs:
               require(not path.exists() and not path.is_symlink(), "caddy_metadata_phase_cache_survives")
               check_deadline(native.deadline)
 
+          def validate_version_prestart(actual, version_id):
+              native_container_image_identity(actual, image_relation, expected_source=CADDY_RETAINED_COMPILER_SOURCE)
+              require(actual["Id"] == version_id and actual["Name"] == "/" + version_name
+                      and actual["Config"]["Labels"].get("pulseplate.caddy-metadata") == os.environ["GITHUB_RUN_ID"]
+                      and actual["Config"]["Entrypoint"] == ["/usr/local/go/bin/go"]
+                      and actual["Config"]["Cmd"] == ["version"] and actual["Mounts"] == [], "compiler_version_command")
+              version_env = dict(value.split("=", 1) for value in observed["Config"]["Env"])
+              version_env.update(GOTOOLCHAIN="local", GOENV="off", GOWORK="off")
+              version_host = actual["HostConfig"]
+              require(actual["Config"]["User"] == "65532:65532"
+                      and dict(value.split("=", 1) for value in actual["Config"]["Env"]) == version_env
+                      and version_host["NetworkMode"] == "none" and version_host["ReadonlyRootfs"] is True
+                      and version_host["Privileged"] is False and version_host["CapDrop"] == ["ALL"]
+                      and version_host.get("CapAdd") in (None, [])
+                      and version_host["SecurityOpt"] in (["no-new-privileges"], ["no-new-privileges:true"])
+                      and version_host["NanoCpus"] == 2000000000 and version_host["Memory"] == 2147483648
+                      and version_host["PidsLimit"] == 128, "compiler_version_isolation")
+              validate_caddy_metadata_custody(actual, actual, started_id=None)
+
+          version_name = "pulseplate-caddy-compiler-version-" + os.environ["GITHUB_RUN_ID"]
+          uninspected_version_id = None
           primary_error = None
           try:
               with caddy_ci_phase("COMPILER_WORK") as remaining:
                   native.deadline = min(native.deadline, time.monotonic() + remaining(float("inf")))
-                  raw = native.run([docker, "--config", str(config), "buildx", "imagetools", "inspect", "--raw", compiler], "compiler-index", environment, cwd=work)
-                  require(hashlib.sha256(raw).hexdigest() == compiler.split("sha256:")[1], "compiler_raw_index_digest")
-                  index = one_object(raw)
-                  targets = [row for row in index["manifests"] if row.get("platform") == {"architecture": "amd64", "os": "linux"}]
-                  require(len(targets) == 1 and re.fullmatch(r"sha256:[0-9a-f]{64}", targets[0]["digest"]) is not None, "compiler_exact_platform")
-                  selected = "golang@" + targets[0]["digest"]
-                  native.run([docker, "--config", str(config), "pull", "--platform", "linux/amd64", selected], "compiler-pull", environment, cwd=work)
-                  observed = native_one_image(native.run([docker, "--config", str(config), "image", "inspect", selected], "compiler-config", environment, cwd=work))
-                  require((observed["Os"], observed["Architecture"]) == ("linux", "amd64"), "compiler_native_platform")
-                  platform_raw = native.run([docker, "--config", str(config), "buildx", "imagetools", "inspect", "--raw", selected], "compiler-platform-raw", environment, cwd=work)
-                  image_relation = native_go_identity(observed, raw, platform_raw, expected_source=compiler)
+                  retained = Path(os.environ["RUNNER_TEMP"]) / "caddy-retained-compiler"
+                  manifest_raw = (retained / "layout/blobs/sha256" / compiler.partition("@sha256:")[2]).read_bytes()
+                  descriptor = caddy_compiler_manifest(manifest_raw)
+                  observed = native_one_image(native.run([docker, "--config", str(config), "image", "inspect", CADDY_RETAINED_COMPILER_TAG], "compiler-config", environment, cwd=work))
+                  image_relation = native_retained_caddy_compiler_identity(observed, retained / "compiler.oci.tar", manifest_raw, deadline=native.deadline)
                   require(image_relation["operand"] == observed["Id"], "compiler_bound_native_operand")
-                  report["compiler_platform"] = targets[0]
+                  report["compiler_platform"] = descriptor
                   report["compiler_config"] = observed
-                  version_name = "pulseplate-caddy-compiler-version-" + os.environ["GITHUB_RUN_ID"]
+                  version_baseline = container_inventory("compiler-version-precreate-inventory")
                   owned[version_name] = None
                   version_id = native.run([docker, "--config", str(config), "create", "--pull", "never", "--name", version_name,
                       "--label", "pulseplate.caddy-metadata=" + os.environ["GITHUB_RUN_ID"],
@@ -1414,29 +1604,16 @@ jobs:
                       "--entrypoint", "/usr/local/go/bin/go", observed["Id"], "version"], "compiler-version-create", environment, cwd=work).decode("ascii").strip()
                   require(re.fullmatch(r"[0-9a-f]{64}", version_id) is not None, "compiler_version_full_ID")
                   owned[version_name] = version_id
-                  version_before = native_one_image(native.run([docker, "--config", str(config), "inspect", version_id], "compiler-version-prestart", environment, cwd=work))
-                  native_container_image_identity(version_before, image_relation, expected_source=compiler)
-                  require(version_before["Id"] == version_id and version_before["Name"] == "/" + version_name
-                          and version_before["Config"]["Labels"].get("pulseplate.caddy-metadata") == os.environ["GITHUB_RUN_ID"]
-                          and version_before["Config"]["Entrypoint"] == ["/usr/local/go/bin/go"]
-                          and version_before["Config"]["Cmd"] == ["version"] and version_before["Mounts"] == [], "compiler_version_command")
-                  version_env = dict(value.split("=", 1) for value in observed["Config"]["Env"])
-                  version_env.update(GOTOOLCHAIN="local", GOENV="off", GOWORK="off")
-                  version_host = version_before["HostConfig"]
-                  require(version_before["Config"]["User"] == "65532:65532"
-                          and dict(value.split("=", 1) for value in version_before["Config"]["Env"]) == version_env
-                          and version_host["NetworkMode"] == "none" and version_host["ReadonlyRootfs"] is True
-                          and version_host["Privileged"] is False and version_host["CapDrop"] == ["ALL"]
-                          and version_host.get("CapAdd") in (None, [])
-                          and version_host["SecurityOpt"] in (["no-new-privileges"], ["no-new-privileges:true"])
-                          and version_host["NanoCpus"] == 2000000000 and version_host["Memory"] == 2147483648
-                          and version_host["PidsLimit"] == 128, "compiler_version_isolation")
-                  validate_caddy_metadata_custody(version_before, version_before, started_id=None)
+                  uninspected_version_id = version_id
+                  version_raw = native.run([docker, "--config", str(config), "inspect", version_id], "compiler-version-prestart", environment, cwd=work)
+                  uninspected_version_id = None
+                  version_before = native_one_image(version_raw)
+                  validate_version_prestart(version_before, version_id)
                   owned_profiles[version_name] = version_before
                   start_attempts.add(version_id)
                   go_version = native.run([docker, "--config", str(config), "start", "--attach", version_id], "compiler-native-version", environment, cwd=work)
                   version_after = native_one_image(native.run([docker, "--config", str(config), "inspect", version_id], "compiler-version-terminal", environment, cwd=work))
-                  native_container_image_identity(version_after, image_relation, expected_source=compiler)
+                  native_container_image_identity(version_after, image_relation, expected_source=CADDY_RETAINED_COMPILER_SOURCE)
                   validate_caddy_metadata_custody(version_before, version_after, started_id=version_id)
                   require(version_after["State"]["Status"] == "exited" and version_after["State"]["Running"] is False
                           and type(version_after["State"]["ExitCode"]) is int and version_after["State"]["ExitCode"] == 0
@@ -1567,7 +1744,7 @@ jobs:
                               require(re.fullmatch(r"[0-9a-f]{64}", container_id) is not None, "caddy_metadata_full_ID")
                               owned[name] = container_id
                               inspected = native_one_image(native.run([docker, "--config", str(config), "inspect", container_id], label + "-" + suffix + "-inspect", environment, cwd=work))
-                              native_container_image_identity(inspected, image_relation, expected_source=compiler)
+                              native_container_image_identity(inspected, image_relation, expected_source=CADDY_RETAINED_COMPILER_SOURCE)
                               require(inspected["Id"] == container_id and inspected["Name"] == "/" + name, "caddy_metadata_full_identity")
                               require(inspected["Config"]["User"] == str(os.getuid()) + ":" + str(os.getgid())
                                       and inspected["HostConfig"]["ReadonlyRootfs"] is True
@@ -1593,7 +1770,7 @@ jobs:
                               native.run([docker, "--config", str(config), "start", "--attach", container_id],
                                          label + "-" + suffix + "-native", environment, cwd=work, watched_output=lane)
                               terminal = native_one_image(native.run([docker, "--config", str(config), "inspect", container_id], label + "-" + suffix + "-terminal", environment, cwd=work))
-                              native_container_image_identity(terminal, image_relation, expected_source=compiler)
+                              native_container_image_identity(terminal, image_relation, expected_source=CADDY_RETAINED_COMPILER_SOURCE)
                               validate_caddy_metadata_custody(inspected, terminal, started_id=container_id)
                               require(terminal["State"]["Status"] == "exited" and terminal["State"]["Running"] is False
                                       and type(terminal["State"]["ExitCode"]) is int and terminal["State"]["ExitCode"] == 0
@@ -1633,10 +1810,21 @@ jobs:
                           if cid not in inventory:
                               require_absent(inventory, cid, name)
                               continue
-                          require(cid not in removed and inventory[cid] == name and name in owned_profiles,
-                                  "caddy_cleanup_full_custody")
+                          require(cid not in removed and inventory[cid] == name, "caddy_cleanup_full_custody")
+                          recover_version = (name == version_name and cid == uninspected_version_id
+                                             and cid not in start_attempts and len(owned) == 1)
+                          if recover_version:
+                              require(cid not in version_baseline and name not in version_baseline.values()
+                                      and inventory == {**version_baseline, cid: name},
+                                      "caddy_cleanup_version_census")
+                          else:
+                              require(name in owned_profiles, "caddy_cleanup_full_custody")
                           actual = native_one_image(native.run([docker, "--config", str(config), "inspect", cid], name + "-cleanup-inspect", environment, cwd=work, cleaning=True))
-                          native_container_image_identity(actual, image_relation, expected_source=compiler)
+                          if recover_version:
+                              validate_version_prestart(actual, cid)
+                              remove_owned(cid, name, cleaning=True)
+                              continue
+                          native_container_image_identity(actual, image_relation, expected_source=CADDY_RETAINED_COMPILER_SOURCE)
                           started_id = cid if cid in start_attempts else None
                           validate_caddy_metadata_custody(owned_profiles[name], actual, started_id=started_id)
                           require(actual["Config"]["Labels"].get("pulseplate.caddy-metadata") == os.environ["GITHUB_RUN_ID"], "caddy_cleanup_ownership")
@@ -1645,7 +1833,7 @@ jobs:
                                          name + "-cleanup-stop", environment, cwd=work, cleaning=True, maximum_seconds=20)
                               stopped = native_one_image(native.run([docker, "--config", str(config), "inspect", cid],
                                   name + "-cleanup-terminal", environment, cwd=work, cleaning=True))
-                              native_container_image_identity(stopped, image_relation, expected_source=compiler)
+                              native_container_image_identity(stopped, image_relation, expected_source=CADDY_RETAINED_COMPILER_SOURCE)
                               validate_caddy_metadata_custody(owned_profiles[name], stopped, started_id=started_id)
                               require(stopped["State"]["Status"] == "exited" and stopped["State"]["Running"] is False
                                       and stopped["State"]["StartedAt"] == actual["State"]["StartedAt"],
@@ -1699,6 +1887,7 @@ jobs:
             ${{ runner.temp }}/caddy-xnet062-metadata/evidence
             ${{ runner.temp }}/caddy-xnet062-metadata/a/output
             ${{ runner.temp }}/caddy-xnet062-metadata/b/output
+            ${{ runner.temp }}/caddy-retained-compiler/context/repo/x86_64
           if-no-files-found: error
           retention-days: 30
 
@@ -1761,6 +1950,8 @@ jobs:
         with:
           context: ${{ steps.caddy-build-budget.outputs.context }}
           file: ${{ steps.caddy-build-budget.outputs.context }}/Dockerfile.caddy-spa
+          build-contexts: |
+            ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:ab4ed51017cf6e1a81329ec8a25a60cc860c50eaaed48e618f9b518e7e886c92=oci-layout://${{ steps.caddy-compiler.outputs.layout }}@sha256:ab4ed51017cf6e1a81329ec8a25a60cc860c50eaaed48e618f9b518e7e886c92
           platforms: linux/amd64
           load: true
           push: false
@@ -2041,8 +2232,7 @@ jobs:
           home.mkdir(mode=0o700)
           environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(home), "LANG": "C.UTF-8"}
           with caddy_ci_phase("OFFICIAL_PULL") as remaining:
-              for role, image in (("release", release_ref), ("scanner", scanner_ref),
-                                  ("reader", "golang:1.26.11-alpine3.23@sha256:db99415e2625ce0ee03eed09edf7f32ae8c58dc399f28cc602a87fe7238119e4")):
+              for role, image in (("release", release_ref), ("scanner", scanner_ref)):
                   result = subprocess.run([subject["docker"], "pull", "--platform", "linux/amd64", image],
                       env=environment, capture_output=True, timeout=remaining(300), check=False)
                   if result.returncode:
@@ -2443,7 +2633,11 @@ jobs:
                   raise ValueError("Caddy stopped static binary is not a bounded regular file")
               binary.chmod(0o444)
               binary_hash = digest(binary)
-              reader = inspect("golang:1.26.11-alpine3.23@sha256:db99415e2625ce0ee03eed09edf7f32ae8c58dc399f28cc602a87fe7238119e4", "metadata-reader-image")
+              from scripts.ci.prometheus_source_image import CADDY_COMPILER_SOURCE, CADDY_RETAINED_COMPILER_TAG, native_retained_caddy_compiler_identity
+              reader = inspect(CADDY_RETAINED_COMPILER_TAG, "metadata-reader-image")
+              retained = Path(os.environ["RUNNER_TEMP"]) / "caddy-retained-compiler"
+              raw_manifest = (retained / "layout/blobs/sha256" / CADDY_COMPILER_SOURCE.partition("@sha256:")[2]).read_bytes()
+              native_retained_caddy_compiler_identity(reader, retained / "compiler.oci.tar", raw_manifest)
               if (reader["Os"], reader["Architecture"]) != ("linux", "amd64") or reader["Id"] in control["subjects"].values():
                   raise ValueError("Caddy static reader subject differs")
               control["reader_image"] = reader["Id"]
@@ -2921,6 +3115,26 @@ jobs:
                   control["cleanup"] = True
                   path.write_text(json.dumps(subject, sort_keys=True))
           PY
+
+      - name: Charge retained Caddy compiler upload budget
+        id: caddy-compiler-upload-budget
+        if: ${{ steps.caddy-admission.outputs.mode == 'build' && steps.caddy-source-decision.outcome == 'success' }}
+        run: |
+          python3 - <<'PY'
+          from scripts.ci.check_docker_runtime_dependency_surface import caddy_ci_charge_action
+          caddy_ci_charge_action("COMPILER_UPLOAD")
+          PY
+
+      - name: Retain qualified Caddy compiler
+        if: ${{ steps.caddy-compiler-upload-budget.outcome == 'success' }}
+        timeout-minutes: ${{ fromJSON(env.CADDY_ACTION_COMPILER_UPLOAD_MINUTES) }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1 / Node 24
+        with:
+          name: caddy-compiler-${{ github.run_id }}-1
+          path: ${{ steps.caddy-compiler.outputs.archive }}
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: ${{ env.CADDY_REPAIR_RETENTION_DAYS }}
 
       - name: Charge Upload Caddy contract evidence budget
         id: caddy-upload-budget

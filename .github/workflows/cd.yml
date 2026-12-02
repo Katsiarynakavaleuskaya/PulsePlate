@@ -104,7 +104,7 @@ env:
   IMAGE_NAME: ${{ github.repository }}
   # Phase values are workflow-owned. Code validates ceilings without fallback values.
   # ROOT creates C, independently reviews/designates it, then pins C before one normal C,H push.
-  ALERTMANAGER_CONTROLLER_SOURCE: '50f8998823783b3f46055ae0538553319778d102' # pragma: allowlist secret - public immutable controller commit
+  ALERTMANAGER_CONTROLLER_SOURCE: '7ac70b7c8097695a4049b50a5bf1eb9afa58b752' # pragma: allowlist secret - public immutable controller commit
   ALERTMANAGER_PREPARATION_MINUTES: '14'
   ALERTMANAGER_NATIVE_STEP_MINUTES: '42'
   ALERTMANAGER_LIVE_SECURITY_MINUTES: '32'
@@ -5312,6 +5312,14 @@ jobs:
           docker pull --platform linux/amd64 "$image_ref"
           revision="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image_ref")"
           test "$revision" = "$EXPECTED_REVISION"
+
+      - name: Promote or verify the retained Caddy compiler
+        timeout-minutes: 18
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CADDY_COMPILER_PUBLICATION_SECONDS: '900'
+          CADDY_COMPILER_CLEANUP_SECONDS: '60'
+        run: python3 -B -E -s -m scripts.ci.caddy_compiler.promote
 
       - name: Build & Push Caddy image (staging)
         id: build-caddy

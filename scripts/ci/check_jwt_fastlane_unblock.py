@@ -13,7 +13,7 @@ import argparse
 import os
 import re
 import shutil
-import subprocess  # nosec B404: Bundler subprocess is required for fixed local resolver inspection (remove-by: 2027-01-01, ref: ledger-p1-jwt-fastlane-bundler-subprocess-nosec-review)
+import subprocess  # nosec B404: Bundler subprocess is required for fixed local resolver inspection (remove-by: 2027-01-01, ref: PR-2491)
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -295,7 +295,7 @@ def _run_bundler(ios_dir: Path) -> str:
     environment = {key: value for key, value in os.environ.items() if key.upper() in inherited}
     environment.update(PATH=search_path, GIT_TERMINAL_PROMPT="0")
     try:
-        result = subprocess.run(  # nosec B603: fixed resolver argv uses absolute Bundler and source-scoped child configuration (remove-by: 2027-01-01, ref: ledger-p1-jwt-fastlane-bundler-subprocess-nosec-review)
+        result = subprocess.run(  # nosec B603: fixed resolver argv uses absolute Bundler and source-scoped child configuration (remove-by: 2027-01-01, ref: PR-2491)
             [bundle_path, "lock", "--update", "fastlane", "jwt", "googleauth", "signet", "--print"],
             cwd=ios_dir,
             env=environment,
