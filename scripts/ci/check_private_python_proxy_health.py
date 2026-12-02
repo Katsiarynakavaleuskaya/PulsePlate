@@ -7,6 +7,7 @@ import argparse
 import base64
 from dataclasses import dataclass
 from html.parser import HTMLParser
+from http.client import HTTPException
 import json
 import netrc
 import os
@@ -24,6 +25,8 @@ INDEX_ENV_VAR = "PULSEPLATE_PYTHON_INDEX_URL"
 NETRC_ENV_VAR = "PULSEPLATE_PYTHON_NETRC"
 DEFAULT_PACKAGES_HOST = "packages.pulseplate.app"
 DEFAULT_SIMPLE_ROOT_PATH = "/root/pulseplate/+simple/"
+# Coverage and Hypothesis already exceed two MiB on the canonical mirror.
+DEFAULT_MAX_PROJECT_PAGE_BYTES = 4 * 1024 * 1024
 BLOCKED_PUBLIC_HOSTS = frozenset(
     {
         "pypi.org",
@@ -70,6 +73,10 @@ class NoRedirect(HTTPRedirectHandler):
         newurl: str,
     ) -> None:
         return None
+
+
+class _IncompleteProjectPage(Exception):
+    """The decoded project body could not be established as complete."""
 
 
 @dataclass(frozen=True)
@@ -751,14 +758,37 @@ def fetch_project_page(
     authorization_header: str | None = None,
 ) -> tuple[int, bytes]:
     """Fetch a project page with redirects disabled and bounded reads."""
+    if max_bytes <= 0:
+        raise ValueError("Maximum project page bytes must be positive")
     opener = build_opener(NoRedirect)
     headers = {"User-Agent": "PulsePlate-private-proxy-health/1"}
     if authorization_header:
         headers["Authorization"] = authorization_header
     request = Request(url, headers=headers)
     with opener.open(request, timeout=timeout_seconds) as response:
-        status = int(getattr(response, "status", response.getcode()))
-        body = response.read(max_bytes + 1)
+        status = response.getcode()
+        if status != 200:
+            return status, b""
+        response_headers = response.headers
+        lengths = response_headers.get_all("Content-Length", [])
+        transfer = response_headers.get_all("Transfer-Encoding", [])
+        expected_length = None
+        if response_headers.get_all("Content-Range"):
+            raise _IncompleteProjectPage()
+        if transfer:
+            if lengths or [value.strip().lower() for value in transfer] != ["chunked"]:
+                raise _IncompleteProjectPage()
+        else:
+            if len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0].strip()):
+                raise _IncompleteProjectPage()
+            expected_length = lengths[0].strip().lstrip("0") or "0"
+        try:
+            body = response.read(max_bytes + 1)
+        except (HTTPException, ValueError):
+            raise _IncompleteProjectPage() from None
+        if expected_length is not None and len(body) <= max_bytes:
+            if str(len(body)) != expected_length:
+                raise _IncompleteProjectPage()
     return status, body
 
 
@@ -797,6 +827,16 @@ def probe_project(
                 reason=reason,
                 status=exc.code,
                 detail=f"HTTP {exc.code}",
+            )
+        except _IncompleteProjectPage:
+            return ProbeResult(
+                project=project,
+                normalized_project=normalized_project,
+                project_url=url,
+                expected_version=expected_version,
+                ok=False,
+                reason="simple_page_incomplete",
+                status=200,
             )
         except (TimeoutError, socket.timeout) as exc:
             last_detail = f"attempt {attempt}/{attempts}: {exc}"
@@ -837,14 +877,25 @@ def probe_project(
                 status=status,
                 bytes_read=len(body),
             )
-        if status < 200 or status >= 300:
+        if status != 200:
             return ProbeResult(
                 project=project,
                 normalized_project=normalized_project,
                 project_url=url,
                 expected_version=expected_version,
                 ok=False,
-                reason="http_error",
+                reason="simple_page_incomplete" if status == 206 else "http_error",
+                status=status,
+                bytes_read=len(body),
+            )
+        if len(body) > max_bytes:
+            return ProbeResult(
+                project=project,
+                normalized_project=normalized_project,
+                project_url=url,
+                expected_version=expected_version,
+                ok=False,
+                reason="simple_page_truncated",
                 status=status,
                 bytes_read=len(body),
             )
@@ -905,8 +956,6 @@ def probe_project(
             try:
                 if not set(source_targets) <= {"cp311", "cp312", "cp313"}:
                     raise RuntimeError("unsupported interpreter for the exact source operation")
-                if len(body) > max_bytes:
-                    raise RuntimeError("truncated source project page")
                 admitted_psycopg_source_url(body=body, project_url=url)
             except (RuntimeError, ValueError):
                 return ProbeResult(
@@ -937,17 +986,6 @@ def probe_project(
             allowed_netloc=urlparse(url).netloc,
         )
         if not exact_wheels:
-            if len(body) > max_bytes:
-                return ProbeResult(
-                    project=project,
-                    normalized_project=normalized_project,
-                    project_url=url,
-                    expected_version=expected_version,
-                    ok=False,
-                    reason="simple_page_truncated",
-                    status=status,
-                    bytes_read=len(body),
-                )
             return ProbeResult(
                 project=project,
                 normalized_project=normalized_project,
@@ -1096,7 +1134,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--retries", type=int, default=1, help="Bounded retry count after the first attempt."
     )
     parser.add_argument(
-        "--max-bytes", type=int, default=1_000_000, help="Maximum project page bytes to inspect."
+        "--max-bytes",
+        type=int,
+        default=DEFAULT_MAX_PROJECT_PAGE_BYTES,
+        help="Maximum complete project page size in bytes.",
     )
     parser.add_argument(
         "--format",

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import html
+from http.client import HTTPResponse
+from io import BytesIO
 from pathlib import Path
 import socket
+from unittest.mock import Mock
 from urllib.error import HTTPError
 
 import pytest
@@ -635,6 +638,7 @@ def test_main_default_projects_exclude_large_pydantic_core_probe(
     ) -> checker.HealthSummary:
         captured_projects.extend(projects)
         assert target_python_versions == []
+        assert max_bytes == 4 * 1024 * 1024
         return checker.HealthSummary(
             ok=True,
             index_url=APPROVED_INDEX,
@@ -808,10 +812,15 @@ def test_probe_project_requires_compatible_exact_pinned_wheel(
     assert "cp311,cp312,cp313" in result.detail
 
 
-def test_probe_project_accepts_truncated_page_when_exact_pin_is_already_seen(
+@pytest.mark.parametrize(
+    ("project", "version"), [("pydantic-core", "2.41.5"), ("psycopg-c", "3.3.4")]
+)
+def test_probe_project_rejects_truncated_page_when_exact_pin_is_already_seen(
     monkeypatch: pytest.MonkeyPatch,
+    project: str,
+    version: str,
 ) -> None:
-    body = simple_page("pydantic_core", "2.41.5") + b"x" * 10
+    body = simple_page(project.replace("-", "_"), version) + b"x" * 10
 
     def fake_fetch_project_page(
         url: str,
@@ -826,15 +835,92 @@ def test_probe_project_accepts_truncated_page_when_exact_pin_is_already_seen(
 
     result = checker.probe_project(
         index_url=APPROVED_INDEX,
-        project="pydantic-core",
-        expected_version="2.41.5",
+        project=project,
+        expected_version=version,
         timeout_seconds=1,
         max_bytes=len(body) - 1,
         retries=0,
     )
 
-    assert result.ok is True
-    assert result.reason == "ok"
+    assert result.ok is False
+    assert result.reason == "simple_page_truncated"
+    assert result.bytes_read == len(body)
+
+
+@pytest.mark.parametrize(
+    ("status", "framing", "reason"),
+    [
+        (200, "length", "ok"),
+        (200, "chunked", "ok"),
+        (206, "length", "simple_page_incomplete"),
+        (200, "range", "simple_page_incomplete"),
+        (200, "short", "simple_page_incomplete"),
+        (200, "chunk-cut", "simple_page_incomplete"),
+        (200, "chunk-no-end", "simple_page_incomplete"),
+        (200, "chunk-and-length", "simple_page_incomplete"),
+        (200, "duplicate-length", "simple_page_incomplete"),
+        (200, "bad-length", "simple_page_incomplete"),
+        (200, "no-framing", "simple_page_incomplete"),
+        (200, "other-transfer", "simple_page_incomplete"),
+    ],
+)
+def test_project_page_requires_complete_decoded_http_body(
+    monkeypatch: pytest.MonkeyPatch, status: int, framing: str, reason: str
+) -> None:
+    body = simple_page("aiosqlite", "0.22.1")
+    length = f"Content-Length: {len(body)}\r\n".encode()
+    chunked = b"Transfer-Encoding: chunked\r\n"
+    chunk_head = f"{len(body):x}\r\n".encode()
+    responses = {
+        "length": (length, body),
+        "chunked": (chunked, chunk_head + body + b"\r\n0\r\n\r\n"),
+        "range": (length + b"Content-Range: bytes 0-99/1000\r\n", body),
+        "short": (f"Content-Length: {len(body) + 1}\r\n".encode(), body),
+        "chunk-cut": (chunked, chunk_head + body[:-1]),
+        "chunk-no-end": (chunked, chunk_head + body + b"\r\n"),
+        "chunk-and-length": (chunked + length, chunk_head + body + b"\r\n0\r\n\r\n"),
+        "duplicate-length": (length + length, body),
+        "bad-length": (b"Content-Length: +999\r\n", body),
+        "no-framing": (b"", body),
+        "other-transfer": (b"Transfer-Encoding: gzip, chunked\r\n", body),
+    }
+    headers, payload = responses[framing]
+    wire_socket = Mock(spec=socket.socket)
+    wire_socket.makefile.return_value = BytesIO(
+        f"HTTP/1.1 {status} Test\r\nConnection: close\r\n".encode() + headers + b"\r\n" + payload
+    )
+    response = HTTPResponse(wire_socket)
+    response.begin()
+    opener = Mock()
+    opener.open.return_value = response
+    build_opener = Mock(return_value=opener)
+    monkeypatch.setattr(checker, "build_opener", build_opener)
+
+    result = checker.probe_project(
+        index_url=APPROVED_INDEX,
+        project="aiosqlite",
+        expected_version="0.22.1",
+        timeout_seconds=1,
+        max_bytes=len(body),
+        retries=0,
+    )
+
+    assert result.ok is (reason == "ok")
+    assert result.reason == reason
+    assert result.status == status
+    build_opener.assert_called_once_with(checker.NoRedirect)
+
+
+def test_fetch_project_page_rejects_unbounded_negative_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opener = Mock()
+    monkeypatch.setattr(checker, "build_opener", opener)
+
+    with pytest.raises(ValueError, match="Maximum project page bytes must be positive"):
+        checker.fetch_project_page(APPROVED_INDEX, timeout_seconds=1, max_bytes=-2)
+
+    opener.assert_not_called()
 
 
 @pytest.mark.parametrize(
