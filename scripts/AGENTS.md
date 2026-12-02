@@ -1469,6 +1469,12 @@ actual pytest arguments, and discovery/test failures must stop the real
 `make validate-changed` target before its completion message. Do not treat exit
 zero alone as proof that tests ran or let cleanup overwrite an earlier error.
 
+A change to any of the four cloud food agent Apps Script files, its Index.html,
+appsscript.json, or test_harness.js selects tests/test_pulseplate_cloud_agent.py
+in the backend hook and enables backend-blocking CI through the existing risk
+profile. Keep this finite set aligned in both selectors. A package README or a
+new neighboring file alone does not select the pilot test module.
+
 First-class repo wrappers:
 
 - `make validate-changed` is the supported repo-root command for this diff-based path and runs the script with the repo `.venv` on `PATH`.

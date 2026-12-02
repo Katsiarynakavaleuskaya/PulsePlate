@@ -3502,3 +3502,69 @@ def test_required_hook_range_errors_cannot_establish_an_empty_success(
     assert result.returncode != 0
     assert not calls.exists()
     assert "No Python or cross-surface" not in result.stdout
+
+
+@pytest.mark.parametrize("mode", ("staged", "hosted", "branch"))
+@pytest.mark.parametrize(
+    ("leaves", "selected"),
+    (
+        (("AgentsApi.gs",), True),
+        (("Code.gs",), True),
+        (("Csv.gs",), True),
+        (("DriveOutputs.gs",), True),
+        (("Index.html",), True),
+        (("appsscript.json",), True),
+        (("test_harness.js",), True),
+        (("README.md",), False),
+        (("Code.gs.bak",), False),
+        (("nested/Index.html",), False),
+        (("Other.gs",), False),
+        (("Csv.gs", "Code.gs"), True),
+    ),
+)
+def test_cloud_food_agent_hook_selection(
+    tmp_path: Path, backend_shell: str, mode: str, leaves: tuple[str, ...], selected: bool
+) -> None:
+    repo = _prepare_dependabot_policy_hook_repo(tmp_path)
+    target = "tests/test_pulseplate_cloud_agent.py"
+    (repo / target).write_text("def test_pilot():\n    pass\n", encoding="utf-8")
+    _git(repo, "add", target)
+    _git(repo, "commit", "--quiet", "-m", "seed pilot test")
+    base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _git(repo, "switch", "--quiet", "-c", "pilot")
+    for leaf in leaves:
+        changed = repo / "scripts" / "data_prep" / "pulseplate_cloud_agent" / leaf
+        changed.parent.mkdir(parents=True, exist_ok=True)
+        changed.write_text("changed\n", encoding="utf-8")
+        _git(repo, "add", str(changed))
+    mixed = len(leaves) > 1
+    if mixed:
+        (repo / target).write_text("def test_pilot():\n    assert True\n", encoding="utf-8")
+        _git(repo, "add", target)
+    env, calls = _backend_selection_env(tmp_path, backend_shell, pytest_exit=1 if mixed else 0)
+    if mode != "staged":
+        _git(repo, "commit", "--quiet", "-m", "change pilot inputs")
+    if mode == "hosted":
+        env.update(
+            PRE_COMMIT="1",
+            BACKEND_HOOK_CI_EVENT="pull_request",
+            BACKEND_HOOK_CI_BASE=base,
+            BACKEND_HOOK_CI_HEAD=_git(repo, "rev-parse", "HEAD").stdout.strip(),
+        )
+    else:
+        env["PRE_COMMIT" if mode == "staged" else "BRANCH_DIFF_MODE"] = "1"
+    result = subprocess.run(
+        [backend_shell, "scripts/run-backend-tests-pre-commit.sh"],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == (1 if mixed else 0), result.stdout + result.stderr
+    if selected:
+        assert [arg for arg in _recorded_pytest_arguments(calls) if arg.startswith("tests/")] == [
+            target
+        ]
+    else:
+        assert not calls.exists()

@@ -404,6 +404,15 @@ add_extra_tests_for_changed_files() {
                 EXTRA_TEST_FILES+=("tests/test_pgvector_compat.py::test_cd_exact_pgvector_image_proves_fresh_and_legacy_volume_contracts")
                 EXTRA_TEST_FILES+=("tests/test_pgvector_attestations.py::test_pg_scan_loop_retains_later_available_subjects_and_rejects_aggregate")
                 ;;
+            scripts/data_prep/pulseplate_cloud_agent/AgentsApi.gs | \
+            scripts/data_prep/pulseplate_cloud_agent/Code.gs | \
+            scripts/data_prep/pulseplate_cloud_agent/Csv.gs | \
+            scripts/data_prep/pulseplate_cloud_agent/DriveOutputs.gs | \
+            scripts/data_prep/pulseplate_cloud_agent/Index.html | \
+            scripts/data_prep/pulseplate_cloud_agent/appsscript.json | \
+            scripts/data_prep/pulseplate_cloud_agent/test_harness.js)
+                EXTRA_TEST_FILES+=("tests/test_pulseplate_cloud_agent.py")
+                ;;
             scripts/run-backend-tests-pre-commit.sh)
                 EXTRA_TEST_FILES+=("tests/test_pre_commit_hook_python_resolver.py")
                 ;;
