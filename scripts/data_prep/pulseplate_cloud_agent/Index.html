@@ -42,12 +42,14 @@
     <input id="reconcile-reference" autocomplete="off" placeholder="8–120 латинских букв, цифр, точек, дефисов или _">
     <label for="reconcile-charge">Подтверждённая верхняя граница всех начислений сессии, USD</label>
     <input id="reconcile-charge" type="text" inputmode="decimal">
-    <label id="reconcile-no-session-label" hidden><input type="checkbox" id="reconcile-no-session"> Я независимо проверила отсутствие созданной сессии и всех начислений по этому запросу.</label>
+    <label id="reconcile-no-session-label" hidden><input type="checkbox" id="reconcile-no-session"> Я независимо подтвердила отсутствие сессии и нулевые начисления по этому запросу на момент указанного наблюдения баланса.</label>
+    <div id="reconcile-known-session" hidden>
     <label><input type="checkbox" id="reconcile-stopped"> По отдельному источнику подтверждено: сессия и вычисления остановились не позднее указанного наблюдения баланса.</label>
     <label><input type="checkbox" id="reconcile-included"> Все окончательные начисления этой сессии были включены в полный баланс не позднее указанного наблюдения.</label>
-    <label><input type="checkbox" id="reconcile-evidence"> Я проверила источники и указанную запись для этой конкретной сессии.</label>
     <label><input type="checkbox" id="reconcile-upper"> Эта сумма — проверенная верхняя граница, а не округлённое вниз значение consumed.</label>
     <label><input type="checkbox" id="reconcile-complete"> Граница включает все начисления за сессию; состав расходов и точность подтверждены.</label>
+    </div>
+    <label><input type="checkbox" id="reconcile-evidence"> Я проверила независимую запись о расходах именно по этому заданию и указанный более поздний полный баланс.</label>
     <button type="button" id="reconcile-save" disabled>Записать ручную сверку</button>
   </details>
   <details>
@@ -123,6 +125,7 @@
     const start = document.getElementById('start');
     const recovery = document.getElementById('recovery');
     const newJob = document.getElementById('new-job');
+    let pausedSelection = null;
     let terminalId = null, activeRequest = null, busyRequest = null, callbackGeneration = 0;
     let reconcileGeneration = 0, cycleGeneration = 0, startRpcPending = false;
     function setupQueue() {
@@ -146,6 +149,7 @@
     function resetReconciliation() {
       reconcileGeneration++; reconciliationTicket = null;
       document.getElementById('reconcile-no-session-label').hidden = true;
+      document.getElementById('reconcile-known-session').hidden = true;
       clearChecks(['reconcile-no-session','reconcile-stopped','reconcile-included','reconcile-evidence','reconcile-upper','reconcile-complete']);
       clearValues(['reconcile-reference','reconcile-charge']);
       document.getElementById('reconcile-save').disabled = true;
@@ -159,11 +163,14 @@
     function reconciliationValid() {
       const amount = document.getElementById('reconcile-charge').value.trim();
       const reference = document.getElementById('reconcile-reference').value.trim();
-      const checks = ['reconcile-stopped','reconcile-included','reconcile-evidence','reconcile-upper','reconcile-complete'];
-      return !!reconciliationTicket && reconciliationTicket.jobId === recovery.value.trim() &&
-        (reconciliationTicket.sessionId !== null || document.getElementById('reconcile-no-session').checked) &&
-        /^\d{1,7}(?:[.,]\d{1,6})?$/.test(amount) && /^[A-Za-z0-9._-]{8,120}$/.test(reference) &&
-        checks.every((id) => document.getElementById(id).checked);
+      if (!reconciliationTicket || reconciliationTicket.jobId !== recovery.value.trim() ||
+          !document.getElementById('reconcile-evidence').checked || !/^[A-Za-z0-9._-]{8,120}$/.test(reference)) return false;
+      if (reconciliationTicket.sessionId === null) {
+        return /^0{1,7}(?:[.,]0{1,6})?$/.test(amount) && document.getElementById('reconcile-no-session').checked;
+      }
+      return /^\d{1,7}(?:[.,]\d{1,6})?$/.test(amount) &&
+        ['reconcile-stopped','reconcile-included','reconcile-upper','reconcile-complete'].every((id) =>
+          document.getElementById(id).checked);
     }
     function cycleValid() {
       const amount = nonnegativeCents(document.getElementById('cycle-amount').value);
@@ -185,7 +192,13 @@
       });
     }
     recovery.addEventListener('input',resetReconciliation);
+    function clearPausedSelection() {
+      pausedSelection = null;
+      document.getElementById('paused-options').hidden = true;
+      document.getElementById('paused-confirm').checked = false;
+    }
     function sendRequest(request) {
+      clearPausedSelection();
       const generation = ++callbackGeneration;
       startRpcPending = true; activeRequest = request.requestId; busyRequest = null; start.disabled = true; saveJobId(request.requestId);
       google.script.run.withSuccessHandler((job) => {
@@ -284,7 +297,6 @@
       status.textContent = errorText(code);
       if (unresolvedWork) status.textContent += '\n' + unresolvedNotice;
     }
-    let pausedSelection = null;
     function render(job) {
       pausedSelection = job && job.mayStopBudgetPause === true && job.sessionId
         ? {jobId:job.id,sessionId:job.sessionId} : null;
@@ -462,6 +474,8 @@
       sendRequest(request);
     });
     newJob.addEventListener('click', () => {
+      if (startRpcPending) return;
+      clearPausedSelection();
       if (unresolvedWork) {
         saveUnresolved(false);
         const knownId = recovery.value; saveJobId(null); recovery.value = knownId;
@@ -495,11 +509,13 @@
     });
     document.getElementById('paused-stop').addEventListener('click', () => {
       const selected = pausedSelection;
-      if (!selected || selected.jobId !== recovery.value.trim() || !document.getElementById('paused-confirm').checked) return;
+      if (startRpcPending || activeRequest || !selected || selected.jobId !== jobId ||
+          selected.jobId !== recovery.value.trim() || !document.getElementById('paused-confirm').checked) return;
       document.getElementById('paused-confirm').checked = false;
       const generation = ++callbackGeneration;
       google.script.run.withSuccessHandler((job) => {
-        if (generation === callbackGeneration && job && job.id === selected.jobId) render(job);
+        if (generation === callbackGeneration && pausedSelection === selected && !startRpcPending && !activeRequest &&
+            jobId === selected.jobId && recovery.value.trim() === selected.jobId && job && job.id === selected.jobId) render(job);
       }).withFailureHandler((error) => { if (generation === callbackGeneration) failure(error); })
         .stopPausedJob({jobId:selected.jobId,sessionId:selected.sessionId,confirmed:true});
     });
@@ -552,8 +568,9 @@
         if (generation !== reconcileGeneration || id !== recovery.value.trim() || info.jobId !== id) return;
         resetReconciliation(); reconciliationTicket = info;
         document.getElementById('reconcile-no-session-label').hidden = info.sessionId !== null;
+        document.getElementById('reconcile-known-session').hidden = info.sessionId === null;
         document.getElementById('reconcile-save').disabled = !reconciliationValid();
-        document.getElementById('reconcile-info').textContent = 'Задание ' + info.jobId + ', сессия ' + info.sessionId +
+        document.getElementById('reconcile-info').textContent = 'Задание ' + info.jobId + (info.sessionId === null ? ', без сессии' : ', сессия ' + info.sessionId) +
           ', состояние ' + info.status + ', организация ' + info.organization + ', проект ' + info.project +
           '. Локальное завершение: ' + info.terminalObservedAt + '. Ручное наблюдение баланса: ' + info.balanceCheckedAt + '.';
       }, (error) => { if (generation === reconcileGeneration) failure(error); });
@@ -570,11 +587,10 @@
         resetReconciliation();
         status.textContent = 'Ручная сверка ' + receipt.jobId + ' записана на ' + receipt.checkedAt +
           '. Это не автоматическое подтверждение поставщика.';
-      }).withFailureHandler(failure).recordReconciliation({jobId: reconciliationTicket.jobId,
-        noSessionConfirmed: reconciliationTicket.sessionId === null && document.getElementById('reconcile-no-session').checked,
-        ticket: reconciliationTicket.ticket, reference: reference, finalChargeDecimal: amount,
-        hostedStopped: true, finalChargeIncluded: true, evidenceConfirmed: true,
-        upperBoundConfirmed: true, completeCostsConfirmed: true, closedAtOrBeforeBalance: true});
+      }).withFailureHandler(failure).recordReconciliation(Object.assign({jobId:signed.jobId,ticket:signed.ticket,
+        reference:reference,finalChargeDecimal:amount,evidenceConfirmed:true}, signed.sessionId === null ?
+        {noSessionConfirmed:true} : {hostedStopped:true,finalChargeIncluded:true,upperBoundConfirmed:true,
+          completeCostsConfirmed:true,closedAtOrBeforeBalance:true}));
     });
     document.getElementById('cycle-setup').addEventListener('click', () => {
       resetCycle(); const generation = cycleGeneration, account = document.getElementById('account').value;

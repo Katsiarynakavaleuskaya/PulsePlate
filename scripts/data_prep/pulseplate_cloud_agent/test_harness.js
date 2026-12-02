@@ -187,6 +187,7 @@ function harness(options = {}) {
         return response(200,{object:'model',id:state.probeMode==='model_mismatch'?'other':'gpt-6.1-terra',created:1,owned_by:'openai'});
       }
       if (url.startsWith('https://api.nal.usda.gov/fdc/v1/')) {
+        if (state.onPublicLookup) state.onPublicLookup();
         (state.usdaCalls ||= []).push({url,options});
         if (state.usdaUnavailable) return response(429,{});
         return url.includes('foods/search?') ? response(200,{foods:[{fdcId:987654,dataType:'Foundation'}]}) :
@@ -330,7 +331,7 @@ function uiHarness(existingStorage) {
   for (const id of ['form','status','result','start','recovery','source','file','separator','question',
     'public-topic','refresh','paused-options','paused-confirm','paused-stop','account-setup','account-info','attest','account','balance','confirmed','full-balance','recharge-off','prepaid-only',
     'context-setup','context-info','context-confirmed','context-attest','new-job','previous-job',
-    'oracle-metadata','oracle-info','reconcile-setup','reconcile-info','reconcile-no-session','reconcile-no-session-label','reconcile-reference','reconcile-charge',
+    'oracle-metadata','oracle-info','reconcile-setup','reconcile-info','reconcile-no-session','reconcile-no-session-label','reconcile-known-session','reconcile-reference','reconcile-charge',
     'reconcile-stopped','reconcile-included','reconcile-evidence','reconcile-upper','reconcile-complete','reconcile-save','cycle-setup','cycle-info',
     'cycle-reference','cycle-amount','cycle-date','cycle-new','cycle-no-purchase','cycle-evidence','cycle-save',
     'output-setup','output-info','output-pdf-opened','output-png-opened','output-attest']) elements.set(id,element());
@@ -343,6 +344,7 @@ function uiHarness(existingStorage) {
       else if (state.behavior==='reject') this.success({status:'REJECTED',submission:'NOT_SENT',reason:'INVALID_CSV_HEADERS'});
       else this.failure({message:'network error'}); },
     stopPausedJob(input) { state.calls.push({method:'stopPausedJob',input});
+      if (state.delayStop) { state.stopReply=this.success; return; }
       this.success({id:input.jobId,sessionId:input.sessionId,status:'STOPPED',reason:'OWNER_STOPPED_LOCAL_PROCESSING',outputs:[]}); },
     getJobStatus(id) { state.calls.push({method:'getJobStatus',id});
       if (state.lookupJob) this.success(state.lookupJob); else this.failure({message:'JOB_NOT_FOUND'}); },
@@ -362,6 +364,7 @@ function uiHarness(existingStorage) {
     },
     recordCreditCycle(input) { state.calls.push({method:'recordCreditCycle',input}); this.success({cycle:2,carriedCents:0}); },
     getReconciliationSetup(id) {
+      if (state.reconcileSetup) { this.success({...state.reconcileSetup,jobId:id}); return; }
       if (state.delayReconcile) {
         const callback=this.success; (state.reconcileReplies ||= []).push((ticket) =>
           callback({ticket,jobId:id,sessionId:'sess_'+id,organization:'org',project:'proj',status:'STOPPED'}));
@@ -383,6 +386,29 @@ function uiHarness(existingStorage) {
 
 const scenarios = {
   ui_authority() {
+    const noSession=uiHarness(), ns=(id) => noSession.elements.get(id);
+    noSession.state.reconcileSetup={ticket:'signed-no-session',sessionId:null,status:'STOPPED'};
+    ns('recovery').value=jobId(51); ns('reconcile-setup').listeners.click();
+    assert.equal(ns('reconcile-known-session').hidden,true); assert.equal(ns('reconcile-no-session-label').hidden,false);
+    ns('reconcile-reference').value='independent_record'; ns('reconcile-charge').value='0.00';
+    ns('reconcile-no-session').checked=true; ns('reconcile-evidence').checked=true;
+    ns('reconcile-evidence').listeners.input(); assert.equal(ns('reconcile-save').disabled,false);
+    ns('reconcile-save').listeners.click(); const attested=noSession.state.calls.at(-1).input;
+    assert.equal(attested.noSessionConfirmed,true); assert.equal(attested.hostedStopped,undefined);
+    assert.equal(attested.completeCostsConfirmed,undefined); assert.equal(attested.finalChargeDecimal,'0.00');
+    for (const delayed of [false,true]) {
+      const tab=uiHarness(), el=(id) => tab.elements.get(id), a=jobId(44), b=jobId(45);
+      tab.state.lookupJob={id:a,sessionId:'sess_a',status:'UNKNOWN',reason:'SESSION_BUDGET_REACHED',mayStopBudgetPause:true,outputs:[]};
+      el('recovery').value=a; el('refresh').listeners.click(); assert.equal(el('paused-options').hidden,false);
+      if (delayed) { tab.state.delayStop=true; el('paused-confirm').checked=true; el('paused-stop').listeners.click(); }
+      tab.state.requestId=b; tab.state.delayStart=true; el('start').disabled=false; el('form').listeners.submit({preventDefault() {}});
+      assert.equal(el('paused-options').hidden,true); el('recovery').value=a; el('paused-confirm').checked=true; el('paused-stop').listeners.click();
+      if (delayed) tab.state.stopReply({id:a,sessionId:'sess_a',status:'STOPPED',outputs:[]});
+      assert.equal(tab.state.calls.filter((c) => c.method==='stopPausedJob').length,delayed?1:0);
+      assert.equal(tab.state.storage.get('pulseplate_job_id'),b);
+      tab.state.startReply({id:b,sessionId:'sess_b',status:'RUNNING',outputs:[]});
+      assert.equal(el('recovery').value,b); assert.equal(tab.state.storage.get('pulseplate_job_id'),b);
+    }
     const open='  <script>', close='  </script>';
     assert.equal(fixtureScript([open,'safeFixture()',close].join('\n')),'safeFixture()');
     for (const lines of [[close],[open],[close,'code',open],[open,open,'code',close],[open,'code',close,close]]) {
@@ -669,6 +695,22 @@ const scenarios = {
     }
   },
   lifecycle_recovery() {
+    for (const drift of ['none','expiry','replenished']) {
+      const t=harness(); observe(t,'account1',0);
+      t.state.onPublicLookup=() => {
+        t.state.onPublicLookup=null;
+        if (drift==='expiry') t.state.now+=300001;
+        if (drift==='replenished') observe(t,'account1',900);
+      };
+      const req=t.request(); req.publicTopic='rice'; const started=t.ctx.startJob(req);
+      assert.equal(t.state.usdaCalls.length,2);
+      if (drift==='none') {
+        assert.equal(started.status,'RUNNING'); assert.equal(t.state.calls[0].options.headers['OpenAI-Project'],'proj_two');
+      } else {
+        assert.equal(started.reason,'RESERVATION_RECOVERED_NO_CREATE'); assert.equal(started.reservationState,'HELD_UNRECONCILED');
+        assert.equal(t.state.calls.length,0); assert.equal(t.props.has(t.ctx.exposureKey_('org_one')),false);
+      }
+    }
     for (const change of ['none','account1_id','account2_id','replenished','expired','rotated','limit','binding','disabled']) {
       const t=harness(); observe(t,'account1',0);
       const first=JSON.parse(t.props.get('PP_ACCOUNT_OBSERVATION_account1'));
@@ -813,7 +855,8 @@ const scenarios = {
     const input={jobId:refused.id,ticket:ticket.ticket,reference:'zero_external_record',finalChargeDecimal:'0',hostedStopped:true,
       finalChargeIncluded:true,evidenceConfirmed:true,upperBoundConfirmed:true,completeCostsConfirmed:true,closedAtOrBeforeBalance:true};
     assert.throws(() => reject.ctx.recordReconciliation(input),/RECONCILIATION_UNAVAILABLE/);
-    reject.ctx.recordReconciliation({...input,noSessionConfirmed:true}); reject.state.mode='ok';
+    reject.ctx.recordReconciliation({jobId:refused.id,ticket:ticket.ticket,reference:'zero_external_record',
+      finalChargeDecimal:'0',noSessionConfirmed:true,evidenceConfirmed:true}); reject.state.mode='ok';
     assert.equal(reject.ctx.startJob(reject.request(jobId(2))).status,'RUNNING');
   },
   auth() {
@@ -1097,8 +1140,9 @@ const scenarios = {
     const closed=JSON.parse(JSON.stringify(seed)); delete closed.reserveIntent;
     closed.closedReserve=plan; closed.status='STOPPED'; closed.reason='RESERVATION_RECOVERED_NO_CREATE';
     closed.terminal=[Number.MAX_SAFE_INTEGER,null,'STOPPED']; successors.set(key,JSON.stringify(closed));
-    const closeGrowth=reserveSize(successors)-inertTotal; assert.ok(closeGrowth>12);
-    for (const [projectedInert,admitted] of [[511988,false],[512000-closeGrowth,true],[512001-closeGrowth,false]]) {
+    delete closed.recoveryRoom; successors.set(key,JSON.stringify(closed));
+    assert.ok(reserveSize(successors)<=inertTotal,'terminal recovery fits the durable journal');
+    for (const [projectedInert,admitted] of [[511988,true],[512000,true],[512001,false]]) {
       const t=harness({now:fixedTime});
       let remaining=projectedInert-inertTotal;
       for (let i=0;remaining>0;i++) {
@@ -1124,8 +1168,11 @@ const scenarios = {
           assert.fail('projected inert '+projectedInert+' should refuse before storage; recovery '+states.join(','));
         }
         assert.equal(launch.reason,'RESERVATION_CAPACITY');
-        assert.equal(t.state.propertyWrites,beforeWrites);
         for (const name of [key,ledger,'PP_ADMISSION_STATE']) assert.equal(t.props.has(name),false);
+        assert.equal(t.state.propertyWrites,beforeWrites+1); assert.equal(t.ctx.getJobStatus(seed.id).submission,'NOT_SENT');
+        for (const name of t.props.keys()) if (name.startsWith('fixture_filler_')) t.props.delete(name);
+        assert.equal(t.ctx.startJob(t.request()).submission,'NOT_SENT');
+        assert.equal(t.ctx.startJob(t.request(jobId(990))).status,'RUNNING');
       }
     }
     const h=harness(); observe(h,'account1',30);
@@ -1212,13 +1259,59 @@ const scenarios = {
       catch (error) { assert.match(error.message,/RESERVATION_UNKNOWN|OPERATION_FAILED/,corruption); }
       assert.equal(t.state.calls.length,count,corruption);
     }
+    function padTo(t,total) {
+      let left=total-reserveSize(t.props);
+      for (let i=0;left>0;i++) {
+        const name='test_space_'+i, count=Math.min(7000,left-name.length);
+        assert.ok(count>=0); t.props.set(name,'x'.repeat(count)); left-=name.length+count;
+      }
+    }
+    for (const fault of ['before','after']) {
+      const t=harness({now:fixedTime}), request=t.request();
+      padTo(t,reserveSize(t.props)+512001-inertTotal);
+      t.state.failSet=(name) => name==='PP_REJECTION_FENCES'?fault:null;
+      const uncertain=t.ctx.startJob(request); assert.equal(uncertain.status,'UNKNOWN');
+      assert.equal(uncertain.id,request.requestId); assert.equal(uncertain.submission,undefined);
+      assert.equal(t.props.has(key),false); assert.equal(t.state.calls.length,0);
+      t.state.failSet=null;
+      if (fault==='after') assert.equal(t.ctx.getJobStatus(request.requestId).submission,'NOT_SENT');
+      else assert.throws(() => t.ctx.getJobStatus(request.requestId),/JOB_NOT_FOUND/);
+    }
+    const probe=harness({now:fixedTime}); const previous=reserveSize(probe.props);
+    probe.ctx.getAccountSetup(); const ticketsGrowth=reserveSize(probe.props)-previous; assert.ok(ticketsGrowth>0);
+    const pressured=harness({now:fixedTime}); const id=pressured.request().requestId;
+    padTo(pressured,reserveSize(pressured.props)+512000-inertTotal-ticketsGrowth);
+    pressured.state.failSet=(name,json) => name==='PP_JOB_'+id && JSON.parse(json).status==='SUBMITTING'?'before':null;
+    const interrupted=pressured.ctx.startJob(pressured.request()); assert.equal(interrupted.status,'UNKNOWN');
+    pressured.state.failSet=null; assert.equal(pressured.ctx.getAccountSetup().length,2);
+    assert.equal(reserveSize(pressured.props),512000);
+    const closedAfterTicket=pressured.ctx.getJobStatus(id); assert.equal(closedAfterTicket.reason,'RESERVATION_RECOVERED_NO_CREATE');
+    assert.equal(closedAfterTicket.reservationState,'HELD_UNRECONCILED'); assert.equal(pressured.state.calls.length,0);
+    assert.equal(JSON.parse(pressured.props.get(ledger)).committedCents,25);
+    assert.equal(JSON.parse(pressured.props.get('PP_ADMISSION_STATE')).count,1);
+    // If either aggregate is still pending, other setters can only consume genuinely free bytes.
+    const early=harness({now:fixedTime}); padTo(early,reserveSize(early.props)+512000-inertTotal);
+    early.state.failSet=(name) => name===ledger?'before':null;
+    assert.equal(early.ctx.startJob(early.request()).status,'UNKNOWN'); early.state.failSet=null;
+    assert.throws(() => early.ctx.getAccountSetup(),/RESERVATION_CAPACITY/);
+    assert.equal(early.ctx.getJobStatus(id).reason,'RESERVATION_RECOVERED_NO_CREATE'); assert.equal(early.state.calls.length,0);
+    const midnight=Date.UTC(2026,11,1), rollover=harness({now:midnight-1});
+    rollover.props.set('PP_ADMISSION_STATE',JSON.stringify({month:'2026-11',count:4,timestamps:[midnight-70000]}));
+    const prop=rollover.ctx.properties_(), read=prop.getProperty; let reads=0;
+    prop.getProperty=(key) => {
+      if (key==='PP_ADMISSION_STATE' && ++reads===2) rollover.state.now=midnight;
+      return read(key);
+    };
+    const atMidnight=rollover.ctx.startJob(rollover.request());
+    assert.equal(atMidnight.status,'RUNNING'); assert.equal(JSON.parse(rollover.props.get('PP_JOB_'+atMidnight.id)).submittedAt,midnight);
+    assert.deepEqual(JSON.parse(rollover.props.get('PP_ADMISSION_STATE')),{month:'2026-12',count:1,timestamps:[midnight]});
     const full=harness();
     for (let i=0;i<64;i++) full.props.set('FILLER_'+i,'x'.repeat(8000));
-    const atCapacity=full.ctx.startJob(full.request()); assert.equal(atCapacity.reason,'RESERVATION_CAPACITY');
-    assert.equal(atCapacity.submission,'NOT_SENT');
+    const atCapacity=full.ctx.startJob(full.request()); assert.equal(atCapacity.status,'UNKNOWN');
+    assert.equal(atCapacity.id,full.request().requestId); assert.equal(atCapacity.reservationState,'UNKNOWN_HELD');
     const page=uiHarness(); page.state.backendStart=() => atCapacity;
     page.elements.get('form').listeners.submit({preventDefault() {}});
-    assert.match(page.elements.get('status').textContent,/Резерв не создавался/);
+    assert.equal(page.state.storage.get('pulseplate_job_id'),atCapacity.id);
     assert.equal(full.state.calls.length,0);
     for (const phase of ['inert','ledger','quota','create_intent']) {
       for (const failure of ['before','after']) {
@@ -1263,7 +1356,9 @@ const scenarios = {
           hostedStopped:true,finalChargeIncluded:true,evidenceConfirmed:true,upperBoundConfirmed:true,
           completeCostsConfirmed:true,closedAtOrBeforeBalance:true};
         assert.throws(() => t.ctx.recordReconciliation(settle),/RECONCILIATION_UNAVAILABLE/);
-        t.ctx.recordReconciliation({...settle,noSessionConfirmed:true});
+        assert.throws(() => t.ctx.recordReconciliation({...settle,noSessionConfirmed:true,finalChargeDecimal:'1'}),/RECONCILIATION_UNAVAILABLE/);
+        t.ctx.recordReconciliation({jobId:recovered.id,ticket:setup.ticket,reference:'independent_zero_evidence',
+          finalChargeDecimal:'0',noSessionConfirmed:true,evidenceConfirmed:true});
         assert.equal(t.ctx.getJobStatus(recovered.id).reservationState,'OWNER_RECONCILED_AS_OF');
       }
     }

@@ -55,7 +55,7 @@ const PUBLIC_ERRORS_ = Object.freeze([
   'INVALID_FDC_ID', 'DUPLICATE_SOURCE_ID', 'INVALID_NUTRIENT', 'SOURCE_CHANGED',
   'SOURCE_UNAVAILABLE', 'CONTEXT_UNAVAILABLE', 'CONTEXT_STALE', 'CONTEXT_CHANGED',
   'BILLING_VERIFICATION_UNAVAILABLE', 'ACCOUNT_UNAVAILABLE', 'ACCESS_UNVERIFIED', 'QUOTA_EXHAUSTED', 'RATE_LIMITED',
-  'BUSY', 'JOB_NOT_FOUND', 'REQUEST_CONFLICT', 'RESERVATION_UNKNOWN', 'RESERVATION_INSUFFICIENT', 'ENVELOPE_EXHAUSTED',
+  'BUSY', 'JOB_NOT_FOUND', 'REQUEST_CONFLICT', 'RESERVATION_CAPACITY', 'RESERVATION_UNKNOWN', 'RESERVATION_INSUFFICIENT', 'ENVELOPE_EXHAUSTED',
   'RECONCILIATION_UNAVAILABLE', 'CYCLE_UNAVAILABLE', 'OUTPUT_OBSERVATION_UNAVAILABLE', 'NEGATIVE_BALANCE',
   'WORK_UNRESOLVED', 'OPERATION_FAILED'
 ]);
@@ -214,7 +214,7 @@ function recordContextObservation(input) {
       pack.observation = {method: 'manual', by: principal, checkedAt: new Date(checked).toISOString(),
         expiresAt: new Date(checked + 1800000).toISOString(),
         snapshotSha256: digest};
-      properties_().setProperty('PP_CONTEXT_PACK', JSON.stringify(pack));
+      putVerified_(properties_(),'PP_CONTEXT_PACK',pack);
       return {freshness: 'MANUAL_AS_OF', checkedAt: pack.observation.checkedAt,
         expiresAt: pack.observation.expiresAt};
     });
@@ -305,9 +305,9 @@ function getAccountSetup() {
       let account;
       try { account = configuredAccount_(name); } catch (_) { return {account: name, configured: false}; }
       const ticket = Utilities.getUuid(), now = Date.now();
-      properties_().setProperty('PP_ACCOUNT_TICKET_' + name, JSON.stringify({ticket: ticket, signer: principal,
+      putVerified_(properties_(),'PP_ACCOUNT_TICKET_' + name,{ticket: ticket, signer: principal,
         organization: account.organization, project: account.project, keyDigest: account.keyDigest,
-        checkedAt: now, expiresAt: now + 300000}));
+        checkedAt: now, expiresAt: now + 300000});
       return {account: name, configured: true, organization: account.organization, project: account.project, ticket: ticket};
     }));
   });
@@ -336,7 +336,7 @@ function recordAccountObservation(input) {
         observationId: Utilities.getUuid(),
         balanceCents: input.balanceCents, autoRechargeOff: true, fullBalanceConfirmed: true, prepaidOnlyConfirmed: true,
         checkedAt: checked, expiresAt: checked + 300000};
-      properties_().setProperty('PP_ACCOUNT_OBSERVATION_' + account.name, JSON.stringify(evidence));
+      putVerified_(properties_(),'PP_ACCOUNT_OBSERVATION_' + account.name,evidence);
       properties_().deleteProperty('PP_ACCOUNT_TICKET_' + account.name);
       return {account: account.name, freshness: 'MANUAL_AS_OF', checkedAt: new Date(checked).toISOString(),
         expiresAt: new Date(evidence.expiresAt).toISOString(), balanceCents: evidence.balanceCents};
@@ -368,11 +368,11 @@ function recordExhaustion_(account) {
   if (account.name !== 'account1') return;
   withLock_(() => {
     const now = Date.now();
-    properties_().setProperty('PP_ACCOUNT1_EXHAUSTION', JSON.stringify({account: account.name,
+    putVerified_(properties_(),'PP_ACCOUNT1_EXHAUSTION',{account: account.name,
       organization: account.organization, project: account.project, keyDigest: account.keyDigest,
       observationId: account.observationId, observationAt: account.checkedAt,
       code: 'credit_balance_exhausted', stage: 'CREATE_WITHOUT_INPUT', messageSent: false,
-      checkedAt: now, expiresAt: now + 300000}));
+      checkedAt: now, expiresAt: now + 300000});
   });
 }
 function exhaustionObserved_(account) {
@@ -421,9 +421,25 @@ function loadJob_(id, principal) {
   if (!job || job.id !== id || job.principal !== principal) throw new Error('JOB_NOT_FOUND');
   return job;
 }
+// All property growth controlled by this script uses the same ScriptLock. Keep the remaining
+// aggregate-write space available even if another job or setup ticket is written between retries.
+function protectPendingReserveSpace_(props,key,text) {
+  const previous = props.getProperty(key);
+  if (previous !== null && text.length <= previous.length && /^[\x00-\x7f]*$/.test(text)) return;
+  const values = props.getProperties();
+  for (const name of Object.keys(values)) {
+    if (!name.startsWith('PP_JOB_') || !values[name].includes('"reserveIntent":')) continue;
+    const pending = JSON.parse(values[name]);
+    if (pending.status !== 'BEFORE_CREATE' || !pending.reserveIntent) continue;
+    if (key === name || key === 'PP_ADMISSION_STATE' || key === exposureKey_(pending.reservation.organization)) continue;
+    const proposed = Object.assign({},values,{[key]:text});
+    if (!reserveWritesFit_(props,pending,proposed)) throw new Error('RESERVATION_CAPACITY');
+  }
+}
 function putVerified_(props, key, value) {
   const text = JSON.stringify(value);
   if (stringBytes_(text).length > 8000) throw new Error('RESERVATION_UNKNOWN');
+  protectPendingReserveSpace_(props,key,text);
   props.setProperty(key, text);
   if (props.getProperty(key) !== text) throw new Error('RESERVATION_UNKNOWN');
 }
@@ -674,18 +690,13 @@ function getReconciliationSetup(id) {
 function recordReconciliation(input) {
   return publicly_(() => {
     const principal = owner_(authorize_());
-    if (!input || !validJobId_(input.jobId) || input.hostedStopped !== true ||
-        input.finalChargeIncluded !== true || input.evidenceConfirmed !== true ||
-        input.upperBoundConfirmed !== true || input.completeCostsConfirmed !== true || input.closedAtOrBeforeBalance !== true ||
+    if (!input || !validJobId_(input.jobId) || input.evidenceConfirmed !== true ||
         typeof input.reference !== 'string' || !/^[A-Za-z0-9._-]{8,120}$/.test(input.reference) ||
         typeof input.finalChargeDecimal !== 'string') throw new Error('INVALID_REQUEST');
     const upperBound = upperBoundCents_(input.finalChargeDecimal);
     return withLock_(() => {
       const props = properties_(), jobs = allJobs_(props), job = reconciliationJob_(input.jobId, jobs);
       if (pendingReservation_(props,null,jobs)) throw new Error('RESERVATION_UNKNOWN');
-      if (noSessionTerminal_(job) && (input.noSessionConfirmed !== true || upperBound !== 0)) {
-        throw new Error('RECONCILIATION_UNAVAILABLE');
-      }
       const account = readAccountEvidence_(job.reservation.account);
       const terminalAt = terminalAt_(job);
       let ticket;
@@ -702,6 +713,12 @@ function recordReconciliation(input) {
           ticket.checkedAt > now || ticket.expiresAt <= now || ticket.expiresAt - ticket.checkedAt !== 300000) {
         throw new Error('RECONCILIATION_UNAVAILABLE');
       }
+      if (ticket.sessionId === null) {
+        if (!noSessionTerminal_(job) || input.noSessionConfirmed !== true || upperBound !== 0) {
+          throw new Error('RECONCILIATION_UNAVAILABLE');
+        }
+      } else if (input.hostedStopped !== true || input.finalChargeIncluded !== true || input.upperBoundConfirmed !== true ||
+          input.completeCostsConfirmed !== true || input.closedAtOrBeforeBalance !== true) throw new Error('INVALID_REQUEST');
       const exposure = exposure_(props, account.organization, jobs, account);
       const referenceDigest = sha256_(stringBytes_('reconciliation:' + account.organization + ':' + input.reference));
       if (jobs.some((old) => old.reservation && old.reservation.organization === account.organization &&
@@ -997,16 +1014,15 @@ function prepareReservation_(request, principal, snapshot, context, account, bin
     if (!fundingSelectionStillCurrent_(account)) throw new Error('ACCOUNT_UNAVAILABLE');
     if (sha256_(stringBytes_(props.getProperty('PP_CONTEXT_PACK') || 'null')) !== context.packDigest ||
         (context.expiresAt && Date.parse(context.expiresAt) <= Date.now())) throw new Error('CONTEXT_STALE');
-    const month = new Date().toISOString().slice(0, 7);
     let admission;
     try { admission = JSON.parse(props.getProperty('PP_ADMISSION_STATE') || 'null'); }
     catch (_) { throw new Error('NOT_CONFIGURED'); }
+    const now = Date.now(), month = new Date(now).toISOString().slice(0,7);
     if (admission && (Object.keys(admission).sort().join(',') !== 'count,month,timestamps' || typeof admission.month !== 'string' || !/^\d{4}-\d{2}$/.test(admission.month) || !Number.isSafeInteger(admission.count) ||
         admission.count < 0 || !Array.isArray(admission.timestamps) ||
-        admission.timestamps.length > 2 || admission.timestamps.some((time) => !Number.isSafeInteger(time) || time < 0 || time > Date.now()))) {
+        admission.timestamps.length > 2 || admission.timestamps.some((time) => !Number.isSafeInteger(time) || time < 0 || time > now))) {
       throw new Error('NOT_CONFIGURED');
     }
-    const now = Date.now();
     const count = admission && admission.month === month ? admission.count : 0;
     const recent = admission ? admission.timestamps.filter((time) => now - time < 60000) : [];
     if (count >= maximum) throw new Error('QUOTA_EXHAUSTED');
@@ -1036,7 +1052,7 @@ function prepareReservation_(request, principal, snapshot, context, account, bin
 // The job itself is the write-ahead record. The script lock serializes all cooperating writers.
 // Both aggregate images remain exact original property strings, including first-use absence.
 function reserveIntentDigest_(job, intent) {
-  const inert = Object.assign({},job); delete inert.reserveIntent;
+  const inert = Object.assign({},job); delete inert.reserveIntent; delete inert.recoveryRoom;
   return sha256_(stringBytes_(JSON.stringify([inert,intent.exposureBefore,intent.exposureAfter,
     intent.admissionBefore,intent.admissionAfter])));
 }
@@ -1071,16 +1087,21 @@ function finishReserveAccounting_(props, job) {
   if (ledger === intent.exposureBefore) putVerified_(props,key,expected);
   if (quota === intent.admissionBefore) putVerified_(props,quotaKey,afterQuota);
 }
-function commitReservation_(account, prepared) {
+function commitReservation_(account, prepared, fences) {
   const props = properties_(), job = prepared.job, prior = prepared.exposure;
   job.status = 'BEFORE_CREATE';
   const intent = {exposureBefore:props.getProperty(exposureKey_(account.organization)),
     exposureAfter:JSON.stringify(Object.assign({},prior,{committedCents:prepared.total,count:prior.count + 1})),
     admissionBefore:props.getProperty('PP_ADMISSION_STATE'),admissionAfter:JSON.stringify({month:prepared.month,
       count:prepared.count + 1,timestamps:prepared.recent.concat(prepared.now)})};
+  // Reserve the longest no-create terminal representation inside this durable record.
+  // The digest binds work/authority, not storage padding; old unpadded records remain readable.
   intent.digest = reserveIntentDigest_(job,intent); job.reserveIntent = intent;
+  const closedBytes = stringBytes_(JSON.stringify(closedBeforeCreate_(job,Number.MAX_SAFE_INTEGER))).length;
+  const inertBytes = stringBytes_(JSON.stringify(job)).length;
+  job.recoveryRoom = ' '.repeat(Math.max(0,closedBytes - inertBytes));
   if (!reserveWritesFit_(props,job)) {
-    return {result:{id:job.id,status:'REJECTED',submission:'NOT_SENT',reason:'RESERVATION_CAPACITY'}};
+    return {result:rejectUnderLock_(props,fences,job.id,job.principal,new Error('RESERVATION_CAPACITY'))};
   }
   saveJob_(job); return {job:job};
 }
@@ -1092,12 +1113,12 @@ function recoverBeforeCreate_(props, job) {
 function closedBeforeCreate_(job, endedAt) {
   const closed = Object.assign({},job,{closedReserve:job.reserveIntent,status:'STOPPED',
     reason:'RESERVATION_RECOVERED_NO_CREATE',terminal:[endedAt,null,'STOPPED']});
-  delete closed.reserveIntent;
+  delete closed.reserveIntent; delete closed.recoveryRoom;
   return closed;
 }
-function reserveWritesFit_(props, job) {
+function reserveWritesFit_(props, job, values = props.getProperties()) {
   const intent = job.reserveIntent, jobKey = 'PP_JOB_' + job.id, ledgerKey = exposureKey_(job.reservation.organization);
-  const quotaKey = 'PP_ADMISSION_STATE', values = props.getProperties();
+  const quotaKey = 'PP_ADMISSION_STATE';
   const size = (text) => /^[\x00-\x7f]*$/.test(text) ? text.length : stringBytes_(text).length;
   let used = Object.entries(values).reduce((total,[key,value]) => total + size(key) + size(value),0);
   function fits(key,value) {
@@ -1124,7 +1145,7 @@ function claimOriginalCreate_(job, principal, account) {
     if (!authorized) {
       const closed = closedBeforeCreate_(current,Date.now()); saveJob_(closed); return {existing:closed};
     }
-    delete current.reserveIntent; current.status = 'SUBMITTING'; saveJob_(current);
+    delete current.reserveIntent; delete current.recoveryRoom; current.status = 'SUBMITTING'; saveJob_(current);
     return {claimed:current};
   });
 }
@@ -1184,7 +1205,7 @@ function admit_(request, principal) {
       return {result: rejectUnderLock_(props, fences, request.requestId, principal, error)};
     }
     try {
-      const reservation = commitReservation_(account,prepared);
+      const reservation = commitReservation_(account,prepared,fences);
       return reservation.result ? reservation : {job:reservation.job,snapshot:snapshot,context:context,account:account};
     }
     catch (_) {
@@ -1225,6 +1246,7 @@ function startJob(request) {
     if (admitted.result) return admitted.result;
     const snapshot = admitted.snapshot, context = admitted.context, account = admitted.account;
     let job = admitted.job;
+    const record = publicFoodRecord_(request.publicTopic || 'none');
     let claim;
     try { claim = claimOriginalCreate_(job,principal,account); }
     catch (_) { return {id:job.id,status:'UNKNOWN',reason:'RESERVATION_UNKNOWN',reservationState:'UNKNOWN_HELD'}; }
@@ -1232,7 +1254,6 @@ function startJob(request) {
     job = claim.claimed;
     let phase = 'CREATE_WITHOUT_INPUT', returnedId = null;
     try {
-      const record = publicFoodRecord_(request.publicTopic || 'none');
       const session = createSession_(account, job.id);
       returnedId = session.id; phase = 'SESSION_BIND';
       job = updateJob_(job.id, principal, (value) => {

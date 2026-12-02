@@ -128,7 +128,13 @@ and their intended successors. If a write is interrupted, enter the same job ID
 and check its status. Under the script lock the app can finish this one original
 reservation, stop the never-dispatched job and retain its full reserve. The
 normal owner's no-session reconciliation requires separate evidence and a later
-balance before changing that amount. A durable create intent can already have
+balance before changing that amount. The journal retains room for its terminal record and both original
+aggregate writes. A capacity refusal is definitive only after storing the
+same-owner, same-request rejection fence. If that fence cannot be persisted,
+keep the original ID and inspect status before any further launch. No-session
+settlement asks the owner to attest independent evidence of an absent session
+and zero charges against the later balance. Only a known session uses the
+session-closure and charge-completeness attestations. A durable create intent can already have
 crossed the dispatch boundary and follows the existing uncertain-session path.
 An older isolated pending marker without a job cannot prove the original facts.
 The owner sees a legacy-proof diagnostic; the marker and exposure stay held.
