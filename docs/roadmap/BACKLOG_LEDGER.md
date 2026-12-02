@@ -7951,6 +7951,11 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
   - Target PR: PR #2247
   - Status: In progress in replacement PR #2247; fixed dependency material and exact
     suppression deletion are selected, exact-head Trivy confirmation is pending
+  - Successor checkpoint (EN, 2026-12-02): In PR #2491, Trivy analysis `2296851614`
+    reports three HIGH findings on `react-router@7.18.2`. Two exact-base npm
+    replays select the paired 7.18.5 release. All six base-applicable advisories,
+    the full 26-entry snapshot, and scanner verification are in the
+    [React Router evidence owner](../security/GHSA-qwww-vcr4-c8h2-react-router.md#december-2-2026-successor-in-pr-2491).
   - Area: security / frontend dependency / Trivy policy
   - Finding Type: application dependency vulnerability remediation
   - Reason: Docker Build and Push run `31258531222`, security job `93106014446`,
