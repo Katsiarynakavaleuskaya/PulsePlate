@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import lru_cache
 import hashlib
 import json
@@ -5633,18 +5634,11 @@ def _fixture_git_object_id(kind: str, contents: bytes) -> str:
     return _fixture_git(root, "hash-object", "-t", kind, "--stdin", data=contents).decode().strip()
 
 
-def _prometheus_repair_git_fixture(
-    monkeypatch: pytest.MonkeyPatch,
-    fault: str | None,
-    *,
-    historical: bool = False,
-    repository: Path | None = None,
-    dispatched: bool = False,
-) -> tuple[Any, dict[str, Any], dict[str, str]]:
-    """Closed immutable Git-response fixture, using real blob content addressing and original Q/S/C."""
+def _publisher_fixture_objects(
+    repository: Path | None,
+) -> tuple[dict[str, Any], Callable[[bytes], str], Callable[..., str]]:
+    """Native Git object records shared by the two designated publisher fixtures."""
     import base64
-
-    from scripts.ci import prometheus_source_image as prom
 
     if repository is not None:
         repository.mkdir()
@@ -5661,9 +5655,6 @@ def _prometheus_repair_git_fixture(
             stored.add(oid)
         return oid
 
-    incumbent = "a" * 40
-    subject, accepted = _repair_subject_fixture()
-    repo = {"id": 1043311030, "full_name": runtime_surface.CADDY_REPOSITORY}
     endpoints: dict[str, Any] = {}
 
     def blob(raw: bytes) -> str:
@@ -5724,6 +5715,138 @@ def _prometheus_repair_git_fixture(
             "tree": {"sha": tree_oid},
         }
         return oid
+
+    return endpoints, blob, node
+
+
+def _publisher_native_checkout(
+    endpoints: dict[str, Any],
+    blob: Callable[[bytes], str],
+    final: dict[str, tuple[str, bytes]],
+    pr: dict[str, Any],
+    k: str,
+    w: str,
+    squash: str,
+    repository: Path | None,
+    historical: bool,
+) -> None:
+    for path in runtime_surface._RDEV_CALLERS:
+        oid = blob(final[path][1])
+        endpoints[f"/contents/{path}?ref={k}"] = {
+            **endpoints["/git/blobs/" + oid],
+            "type": "file",
+            "path": path,
+        }
+    root_tree = endpoints["/git/commits/" + k]["tree"]["sha"]
+    endpoints["/git/trees/" + root_tree + "?recursive=1"] = {
+        "sha": root_tree,
+        "truncated": False,
+        "tree": [
+            {"path": path, "mode": mode, "type": "blob", "sha": blob(raw)}
+            for path, (mode, raw) in final.items()
+        ],
+    }
+    endpoints[f"/commits/{squash}/pulls?per_page=2"] = [{"number": pr["number"]}]
+    if repository is not None:
+        _fixture_git(repository, "checkout", "--detach", "-q", squash if historical else w)
+
+
+def _publisher_native_reads(
+    monkeypatch: pytest.MonkeyPatch,
+    endpoints: dict[str, Any],
+    native: _DispatchNativeFixture,
+    pr: dict[str, Any],
+    w: str,
+    close: str,
+    historical: bool,
+    fault: str | None,
+) -> None:
+    repo = pr["head"]["repo"]
+    from datetime import datetime, timezone
+
+    class FixtureClock(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return cls(2026, 1, 1, 1, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(runtime_surface, "datetime", FixtureClock)
+    if fault != "prior-W-only":
+        native.add(native.projection(started="2026-01-01T00:00:00Z"))
+        if historical:
+            for run_number, ((workflow, jobname), steps) in enumerate(
+                runtime_surface._REPAIR_NATIVE_STEPS.items(), 22
+            ):
+                flow_id = 123 if workflow == "cd.yml" else 124
+                workflow_path = ".github/workflows/" + workflow
+                endpoints["/actions/workflows/" + workflow] = {"id": flow_id, "path": workflow_path}
+                row = {
+                    "id": run_number,
+                    "run_attempt": 1,
+                    "event": "pull_request",
+                    "head_sha": w,
+                    "workflow_id": flow_id,
+                    "repository": repo,
+                    "head_repository": repo,
+                    "path": workflow_path,
+                    "head_branch": pr["head"]["ref"],
+                    "pull_requests": [{**pr, "head": {**pr["head"], "sha": w}}],
+                    "created_at": "2026-01-01T01:00:00Z",
+                    "run_started_at": "2026-01-01T01:00:05Z",
+                    "status": "completed",
+                    "conclusion": "success",
+                }
+                for at, rows in ((w, [row]), (close, [])):
+                    endpoints[
+                        f"/actions/workflows/{workflow}/runs?event=pull_request&head_sha={at}&per_page=100&page=1"
+                    ] = {"total_count": len(rows), "workflow_runs": rows}
+                endpoints[f"/actions/runs/{run_number}/attempts/1"] = row
+                endpoints[f"/actions/runs/{run_number}/attempts/1/jobs?per_page=100&page=1"] = {
+                    "total_count": 1,
+                    "jobs": [
+                        {
+                            "id": run_number + 100,
+                            "name": jobname,
+                            "run_id": run_number,
+                            "run_attempt": 1,
+                            "head_sha": w,
+                            "started_at": "2026-01-01T01:01:00Z",
+                            "completed_at": "2026-01-01T01:30:00Z",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "steps": [
+                                {
+                                    "name": step,
+                                    "started_at": "2026-01-01T01:02:00Z",
+                                    "completed_at": "2026-01-01T01:15:00Z",
+                                    "status": "completed",
+                                    "conclusion": (
+                                        "skipped"
+                                        if fault == "missing-CI" and workflow == "ci.yml"
+                                        else "success"
+                                    ),
+                                }
+                                for step in steps
+                            ],
+                        }
+                    ],
+                }
+
+
+def _prometheus_repair_git_fixture(
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str | None,
+    *,
+    historical: bool = False,
+    repository: Path | None = None,
+    dispatched: bool = False,
+) -> tuple[Any, dict[str, Any], dict[str, str]]:
+    """Closed immutable Git-response fixture, using real blob content addressing and original Q/S/C."""
+    from scripts.ci import prometheus_source_image as prom
+
+    endpoints, blob, node = _publisher_fixture_objects(repository)
+    incumbent = "a" * 40
+    subject, accepted = _repair_subject_fixture()
+    repo = {"id": 1043311030, "full_name": runtime_surface.CADDY_REPOSITORY}
 
     ci = ".github/workflows/ci.yml"
     old_prom = "b" * 40
@@ -6069,25 +6192,7 @@ def _prometheus_repair_git_fixture(
     }
     native = _DispatchNativeFixture(pr, material, fault)
 
-    for path in caller_names:
-        oid = blob(final[path][1])
-        endpoints[f"/contents/{path}?ref={k}"] = {
-            **endpoints["/git/blobs/" + oid],
-            "type": "file",
-            "path": path,
-        }
-    root_tree = endpoints["/git/commits/" + k]["tree"]["sha"]
-    endpoints["/git/trees/" + root_tree + "?recursive=1"] = {
-        "sha": root_tree,
-        "truncated": False,
-        "tree": [
-            {"path": path, "mode": mode, "type": "blob", "sha": blob(raw)}
-            for path, (mode, raw) in final.items()
-        ],
-    }
-    endpoints[f"/commits/{squash}/pulls?per_page=2"] = [{"number": 81}]
-    if repository is not None:
-        _fixture_git(repository, "checkout", "--detach", "-q", squash if historical else w)
+    _publisher_native_checkout(endpoints, blob, final, pr, k, w, squash, repository, historical)
     if fault == "prior-W-only":
         old = _DispatchNativeFixture(pr, {**material, "controller": k1, "callers": w1})
         old.add(old.projection(run=74, producer=74))
@@ -6099,74 +6204,7 @@ def _prometheus_repair_git_fixture(
             == 1
         )
     if dispatched:
-        from datetime import datetime, timezone
-
-        class FixtureClock(datetime):
-            @classmethod
-            def now(cls, tz: Any = None) -> datetime:
-                return cls(2026, 1, 1, 1, tzinfo=timezone.utc)
-
-        monkeypatch.setattr(runtime_surface, "datetime", FixtureClock)
-    if dispatched and fault != "prior-W-only":
-        native.add(native.projection(started="2026-01-01T00:00:00Z"))
-        if historical:
-            for run_number, ((workflow, jobname), steps) in enumerate(
-                runtime_surface._REPAIR_NATIVE_STEPS.items(), 22
-            ):
-                flow_id = 123 if workflow == "cd.yml" else 124
-                workflow_path = ".github/workflows/" + workflow
-                endpoints["/actions/workflows/" + workflow] = {"id": flow_id, "path": workflow_path}
-                row = {
-                    "id": run_number,
-                    "run_attempt": 1,
-                    "event": "pull_request",
-                    "head_sha": w,
-                    "workflow_id": flow_id,
-                    "repository": repo,
-                    "head_repository": repo,
-                    "path": workflow_path,
-                    "head_branch": pr["head"]["ref"],
-                    "pull_requests": [{**pr, "head": {**pr["head"], "sha": w}}],
-                    "created_at": "2026-01-01T01:00:00Z",
-                    "run_started_at": "2026-01-01T01:00:05Z",
-                    "status": "completed",
-                    "conclusion": "success",
-                }
-                for at, rows in ((w, [row]), (close, [])):
-                    endpoints[
-                        f"/actions/workflows/{workflow}/runs?event=pull_request&head_sha={at}&per_page=100&page=1"
-                    ] = {"total_count": len(rows), "workflow_runs": rows}
-                endpoints[f"/actions/runs/{run_number}/attempts/1"] = row
-                endpoints[f"/actions/runs/{run_number}/attempts/1/jobs?per_page=100&page=1"] = {
-                    "total_count": 1,
-                    "jobs": [
-                        {
-                            "id": run_number + 100,
-                            "name": jobname,
-                            "run_id": run_number,
-                            "run_attempt": 1,
-                            "head_sha": w,
-                            "started_at": "2026-01-01T01:01:00Z",
-                            "completed_at": "2026-01-01T01:30:00Z",
-                            "status": "completed",
-                            "conclusion": "success",
-                            "steps": [
-                                {
-                                    "name": step,
-                                    "started_at": "2026-01-01T01:02:00Z",
-                                    "completed_at": "2026-01-01T01:15:00Z",
-                                    "status": "completed",
-                                    "conclusion": (
-                                        "skipped"
-                                        if fault == "missing-CI" and workflow == "ci.yml"
-                                        else "success"
-                                    ),
-                                }
-                                for step in steps
-                            ],
-                        }
-                    ],
-                }
+        _publisher_native_reads(monkeypatch, endpoints, native, pr, w, close, historical, fault)
 
     def read(path: str) -> Any:
         if fault == "prior-W-only" and "/runs?" in path and f"head_sha={w1}&" in path:
@@ -6325,3 +6363,286 @@ def test_corrected_controller_requires_implementation_or_regression_delta(
     grant = runtime_surface.publisher_repair_dispatch(read, pr)
     assert grant is not None
     assert (grant["controller"], grant["callers"]) == (material["controller"], material["callers"])
+
+
+def _rdev_fixture(
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str = "",
+    *,
+    closeout: bool = True,
+    repository: Path | None = None,
+    dispatched: bool = False,
+    mapping_head: bool = False,
+) -> tuple[Callable[[str], Any], dict[str, Any], dict[str, str], set[str], set[str]]:
+    endpoints, blob, node = _publisher_fixture_objects(repository)
+    controller = runtime_surface
+    wrappers, callers = controller._RDEV_WRAPPERS, controller._RDEV_CALLERS
+    helper, mapping = controller._RDEV_HELPER, controller._RDEV_MAPPING
+    subject, accepted = _repair_subject_fixture()
+    base_helper = ("_ALERT_ACCEPTED_CANDIDATE: dict = " + repr(accepted) + "\n").encode()
+    prior_helper = base_helper + b"# prior correction\n"
+    end_helper = prior_helper + b"# preserve complete landed diff\n"
+    digest = hashlib.sha256(base_helper).hexdigest().encode()
+    pin = b'ALERTMANAGER_CONTRACT_HELPER_SHA256="' + digest + b'"'
+    caller = b"  ALERTMANAGER_CONTROLLER_SOURCE: '" + b"a" * 40 + b"'\n"
+    for kind, slot in (("qualification", "q"), ("support", "s"), ("candidate", "c")):
+        run, artifact = subject[slot].split("/")
+        caller += (
+            f"--alertmanager-{kind}-run {run} --alertmanager-{kind}-artifact {artifact} "
+            + chr(92)
+            + f"\n  --alertmanager-{kind}-source {subject['source']}\n"
+        ).encode()
+    composes = (
+        "deploy/docker-compose.staging.yaml",
+        "deploy/docker-compose.production.yaml",
+        "deploy/docker-compose.production.selfhosted.yaml",
+    )
+    image = accepted["graph"]["manifest"]["digest"]
+    original = {path: ("100644", path.encode()) for path in controller._RDEV_TECHNICAL}
+    original.update({path: ("100755", b"#!/bin/sh\n" + pin + b"\n") for path in wrappers})
+    original.update({path: ("100644", caller) for path in callers})
+    original.update(
+        {
+            path: (
+                "100644",
+                f"  alertmanager:\n    image: ghcr.io/katsiarynakavaleuskaya/pulseplate@{image}\n".encode(),
+            )
+            for path in composes
+        }
+    )
+    original[helper] = ("100644", base_helper)
+    original["scripts/AGENTS.md"] = ("100644", b"original")
+    original[".secrets.baseline"] = (
+        "100644",
+        b'{"generated_at":"2026-01-01T00:00:00Z","results":{}}',
+    )
+    for path in (
+        "scripts/ci/prometheus_source_image.py",
+        "scripts/ops/notify_premium_alias_checkpoint_failure.py",
+        "tests/__init__.py",
+        "tests/test_notify_premium_alias_checkpoint_failure.py",
+    ):
+        original[path] = ("100644", path.encode())
+    b = node(None, original, "B")
+    prior = {
+        **original,
+        helper: ("100644", prior_helper),
+        mapping: ("100644", b"existing mapping"),
+        "Dockerfile": ("100644", b"prior frozen source"),
+    }
+    prior[controller._RDEV_BUILD_TEST] = ("100644", b"prior frozen build contract")
+    p = node(b, prior, "P")
+    locked = {**prior, "frontend/package-lock.json": ("100644", b"reviewed lock")}
+    lock = node(p, locked, "L")
+    for key, value in (
+        ("_RDEV_BASE", b),
+        ("_RDEV_PRIOR", p),
+        ("_RDEV_LOCK", lock),
+        ("_RDEV_HELPER_BLOB", blob(end_helper)),
+        ("_RDEV_BUILD_TEST_BLOB", blob(locked[controller._RDEV_BUILD_TEST][1] + b"\ncorrection\n")),
+    ):
+        monkeypatch.setattr(controller, key, value)
+    fixed = dict(locked)
+    for path in controller._RDEV_TECHNICAL:
+        mode, raw = fixed[path]
+        if path in wrappers:
+            after = raw.replace(digest, hashlib.sha256(end_helper).hexdigest().encode())
+        elif path == helper:
+            after = end_helper
+        else:
+            after = raw + b"\ncorrection\n"
+        fixed[path] = (mode, after)
+    if fault in (
+        "wrapper-byte",
+        "wrapper-mode",
+        "missing-wrapper",
+        "duplicate-pin",
+        "rename-wrapper",
+    ):
+        path = "scripts/deploy_production.sh"
+        mode, raw = fixed[path]
+        if fault == "wrapper-byte":
+            fixed[path] = (mode, raw + b"# extra")
+        elif fault == "wrapper-mode":
+            fixed[path] = ("100644", raw)
+        elif fault == "missing-wrapper":
+            fixed[path] = locked[path]
+        elif fault == "duplicate-pin":
+            fixed[path] = (mode, raw + raw)
+        else:
+            fixed["scripts/renamed.sh"] = fixed.pop(path)
+    elif fault == "frozen-source":
+        fixed["Dockerfile"] = ("100644", b"substituted")
+    elif fault == "rewritten-build-test":
+        fixed[controller._RDEV_BUILD_TEST] = ("100644", b"replaced frozen regression inventory")
+    elif fault == "deleted-technical":
+        del fixed["tests/test_docker_runtime_dependency_surface.py"]
+    elif fault == "unreviewed-helper":
+        fixed[helper] = ("100644", end_helper + b"extra")
+    elif fault == "baseline" or fault == "baseline-offset":
+        fixed[".secrets.baseline"] = (
+            "100644",
+            b'{"generated_at":"2026-01-02T00:00:00Z","results":{}'
+            + (b',"changed":true' if fault == "baseline" else b"")
+            + b"}",
+        )
+    j = node(p if fault == "wrong-L" else lock, fixed, "J")
+    docs = {**fixed, "scripts/AGENTS.md": ("100644", b"reviewed designation procedure")}
+    if fault == "extra-K":
+        docs["docs/extra.md"] = ("100644", b"outside scope")
+    k = node(j, docs, "K")
+    published = {
+        **docs,
+        **{path: ("100644", caller.replace(b"a" * 40, k.encode())) for path in callers},
+    }
+    if fault in ("bad-CI", "bad-CD"):
+        name = ".github/workflows/" + ("ci.yml" if fault == "bad-CI" else "cd.yml")
+        published[name] = ("100644", published[name][1] + b"extra caller bytes")
+    if fault == "extra-W":
+        published["outside"] = ("100644", b"extra")
+    w = node(k, published, "W")
+    mapped = {**published, mapping: ("100644", b"current mapping")}
+    if fault == "extra-R":
+        mapped["outside"] = ("100644", b"extra")
+    r = node(w, mapped, "R") if closeout or mapping_head else w
+    landed = mapped if closeout or mapping_head else published
+    if fault == "altered-squash":
+        landed = {**landed, "Dockerfile": ("100644", b"independent landing drift")}
+    squash = node(b, landed, "squash")
+    repo = {"id": 1043311030, "full_name": controller.CADDY_REPOSITORY}
+    pr = {
+        "number": 2491,
+        "head": {
+            "sha": r,
+            "ref": "unrelated" if fault == "wrong-ref" else controller._RDEV_BRANCH,
+            "repo": repo,
+        },
+        "base": {"sha": b, "ref": "main", "repo": repo},
+        "state": "closed" if closeout else "open",
+        "merged": closeout,
+        "merge_commit_sha": squash,
+        "created_at": "2025-12-01T00:00:00Z",
+        "merged_at": "2026-01-02T00:00:00Z",
+    }
+    endpoints["/git/ref/heads/main"] = {
+        "ref": "refs/heads/main",
+        "object": {"type": "commit", "sha": b},
+    }
+    endpoints["/pulls/2491"] = pr
+    endpoints[f"/commits/{w}?per_page=100&page=1"] = {
+        **endpoints["/git/commits/" + w],
+        "files": [{"filename": name, "status": "modified"} for name in callers],
+    }
+    if r != w:
+        endpoints[f"/commits/{r}?per_page=100&page=1"] = {
+            **endpoints["/git/commits/" + r],
+            "commit": {"tree": endpoints["/git/commits/" + r]["tree"]},
+            "files": [{"filename": mapping, "status": "modified", "sha": blob(b"current mapping")}],
+        }
+
+    def different(
+        left: dict[str, tuple[str, bytes]], right: dict[str, tuple[str, bytes]]
+    ) -> set[str]:
+        return {name for name in left.keys() | right.keys() if left.get(name) != right.get(name)}
+
+    frozen = different(original, locked)
+    for rev, chain in ((lock, [p, lock]), (k, [p, lock, j, k])):
+        endpoints[f"/compare/{b}...{rev}"] = {
+            "status": "ahead",
+            "base_commit": {"sha": b},
+            "merge_base_commit": {"sha": b},
+            "behind_by": 0,
+            "ahead_by": len(chain),
+            "total_commits": len(chain),
+            "commits": [endpoints["/git/commits/" + i] for i in chain],
+            "files": [
+                {"filename": name}
+                for name in frozen
+                if not (fault == "missing-frozen-path" and name == mapping)
+            ],
+        }
+    grant = {"pr": "2491", "base": b, "controller": k, "callers": w}
+    evidence = _DispatchNativeFixture(pr, {**grant, **subject}, fault)
+    if repository is not None:
+        _publisher_native_checkout(endpoints, blob, docs, pr, k, w, squash, repository, closeout)
+    if dispatched:
+        _publisher_native_reads(monkeypatch, endpoints, evidence, pr, w, r, closeout, fault)
+
+    def read(path: str) -> Any:
+        return endpoints[path] if path in endpoints else evidence.read(path)
+
+    return (
+        read,
+        pr,
+        grant,
+        different(original, docs),
+        different(original, landed),
+    )
+
+
+@pytest.mark.parametrize("historical", [False, True])
+@pytest.mark.parametrize("fault", ["", "baseline-offset"])
+def test_rdev_exact_graph_and_full_local_paths(
+    monkeypatch: pytest.MonkeyPatch, historical: bool, fault: str
+) -> None:
+    read, pr, grant, candidate, landed = _rdev_fixture(monkeypatch, fault, closeout=historical)
+    coordinates = runtime_surface.publisher_repair_head(read, pr, historical=historical)
+    runtime_surface._publisher_repair_material(read, *coordinates, pr)
+    runtime_surface._publisher_git_inputs(read, *coordinates)
+    assert runtime_surface.publisher_repair_dispatch(read, pr, historical=historical) is None
+    actual = landed if historical else candidate
+    for path in (runtime_surface._RDEV_MAPPING, *runtime_surface._RDEV_WRAPPERS):
+        assert path in actual
+    assert runtime_surface._RDEV_CALLERS <= landed and runtime_surface._RDEV_CALLERS.isdisjoint(
+        candidate
+    )
+    runtime_surface.require_dispatched_publisher_repair_paths(
+        read, 2491, grant, actual, historical=historical
+    )
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    for wrong in (actual - {runtime_surface._RDEV_MAPPING}, actual | {"unreviewed"}):
+        with pytest.raises(QualificationError, match="publisher_rdev_local_paths"):
+            runtime_surface.require_dispatched_publisher_repair_paths(
+                read, 2491, grant, wrong, historical=historical
+            )
+    with pytest.raises(QualificationError, match="publisher_rdev_grant_coordinates"):
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            read, 2491, {**grant, "controller": grant["callers"]}, actual, historical=historical
+        )
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("wrapper-byte", "publisher_rdev_wrapper_pin"),
+        ("wrapper-mode", "publisher_repair_complete_maintenance_delta"),
+        ("missing-wrapper", "publisher_rdev_technical_inventory"),
+        ("duplicate-pin", "publisher_rdev_wrapper_pin"),
+        ("rename-wrapper", "publisher_repair_complete_maintenance_delta"),
+        ("frozen-source", "publisher_repair_complete_maintenance_delta"),
+        ("unreviewed-helper", "publisher_rdev_reviewed_helper"),
+        ("baseline", "publisher_rdev_baseline"),
+        ("wrong-L", "publisher_rdev_designated_topology"),
+        ("wrong-ref", "publisher_rdev_designated_PR"),
+        ("deleted-technical", "publisher_rdev_existing_regular_file"),
+        ("rewritten-build-test", "publisher_rdev_reviewed_build_test"),
+        ("extra-K", "publisher_repair_complete_maintenance_delta"),
+        ("bad-CI", "publisher_repair_exact_caller_pin_bytes"),
+        ("bad-CD", "publisher_repair_exact_caller_pin_bytes"),
+        ("extra-W", "publisher_repair_complete_maintenance_delta"),
+        ("extra-R", "publisher_repair_complete_maintenance_delta"),
+        ("missing-frozen-path", "publisher_repair_complete_maintenance_delta"),
+        ("wrong-original-Q", "publisher_repair_original_artifact"),
+        ("wrong-original-S", "publisher_repair_original_artifact"),
+        ("wrong-original-C", "publisher_repair_original_candidate_zip"),
+    ],
+)
+def test_rdev_rejects_unbound_material(
+    monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    read, pr, _, _, _ = _rdev_fixture(monkeypatch, fault)
+    with pytest.raises((ValueError, QualificationError), match=f"^{diagnostic}$"):
+        runtime_surface.publisher_repair_dispatch(read, pr, historical=True)

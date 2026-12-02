@@ -18640,6 +18640,33 @@ def test_publisher_repair_routes_only_the_designated_read(
         assert route()["mode"] == "ordinary_published_PR"
 
 
+def _publisher_native_api(tmp_path: Path, read: Any) -> Any:
+    from scripts.ci.check_docker_runtime_dependency_surface import CADDY_REPOSITORY
+
+    prefix = "/repos/" + CADDY_REPOSITORY
+
+    class API:
+        private = tmp_path
+
+        def json(self, path: str) -> Any:
+            assert path.startswith(prefix)
+            return read(path.removeprefix(prefix))
+
+        def raw(self, path: str, *, maximum: int) -> bytes:
+            assert path.startswith(prefix)
+            data = read(path.removeprefix(prefix))
+            assert type(data) is bytes and len(data) <= maximum
+            return data
+
+        def _capture(self, argv: list[str], maximum: int, *, environment: dict[str, str]) -> bytes:
+            assert argv[0] == shutil.which("git")
+            data = subprocess.run(argv, env=environment, capture_output=True, check=True).stdout
+            assert len(data) <= maximum
+            return data
+
+    return API()
+
+
 @pytest.mark.parametrize(
     "historical,fault",
     [
@@ -18669,28 +18696,7 @@ def test_prometheus_transition_binds_caddy_grant_to_am_native_git(
     read, pr, material = _prometheus_repair_git_fixture(
         monkeypatch, fault, historical=historical, repository=root, dispatched=fault != "no-grant"
     )
-    prefix = "/repos/" + authority.CADDY_REPOSITORY
-
-    class API:
-        private = tmp_path
-
-        def json(self, path: str) -> Any:
-            assert path.startswith(prefix)
-            return read(path.removeprefix(prefix))
-
-        def raw(self, path: str, *, maximum: int) -> bytes:
-            assert path.startswith(prefix)
-            data = read(path.removeprefix(prefix))
-            assert type(data) is bytes and len(data) <= maximum
-            return data
-
-        def _capture(self, argv: list[str], maximum: int, *, environment: dict[str, str]) -> bytes:
-            assert argv[0] == shutil.which("git")
-            data = subprocess.run(argv, env=environment, capture_output=True, check=True).stdout
-            assert len(data) <= maximum
-            return data
-
-    api = API()
+    api = _publisher_native_api(tmp_path, read)
     if historical:
 
         def run() -> str:
@@ -18749,3 +18755,64 @@ def test_prometheus_same_pr_corrected_controller_uses_new_grant(
     grant = authority.publisher_repair_dispatch(read, pr)
     assert grant is not None
     assert (grant["controller"], grant["callers"]) == (material["controller"], material["callers"])
+
+
+@pytest.mark.parametrize(
+    ("historical", "fault", "workflow", "mapping_head"),
+    [
+        (False, "", "ci.yml", False),
+        (False, "", "cd.yml", True),
+        (True, "", "ci.yml", False),
+        (True, "altered-squash", "ci.yml", False),
+        (True, "missing-CI", "ci.yml", False),
+    ],
+)
+def test_rdev_transition_uses_complete_native_git_path_inventory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    historical: bool,
+    fault: str,
+    workflow: str,
+    mapping_head: bool,
+) -> None:
+    from scripts.ci import check_docker_runtime_dependency_surface as authority
+    from scripts.ci import prometheus_source_image as prom
+    from tests.test_docker_runtime_dependency_surface import _rdev_fixture
+
+    root = tmp_path / "repository"
+    read, pr, material, _, _ = _rdev_fixture(
+        monkeypatch,
+        fault,
+        closeout=historical,
+        repository=root,
+        dispatched=True,
+        mapping_head=mapping_head,
+    )
+    api = _publisher_native_api(tmp_path, read)
+    if historical:
+
+        def replay() -> str:
+            return docker_sources._alertmanager_publisher_history(
+                api, root, material["base"], pr["merge_commit_sha"], "a" * 40
+            )
+
+        if fault:
+            expected = {
+                "altered-squash": "publisher_repair_exact_squash",
+                "missing-CI": "publisher_repair_missing_authorized_native_lint",
+            }
+            with pytest.raises(prom.QualificationError, match="^" + expected[fault] + "$"):
+                replay()
+        else:
+            assert replay() == material["controller"]
+        return
+    grant = authority.publisher_repair_dispatch(read, pr)
+    assert grant is not None
+    monkeypatch.setenv(
+        "GITHUB_WORKFLOW_REF",
+        authority.CADDY_REPOSITORY + f"/.github/workflows/{workflow}@refs/pull/2491/merge",
+    )
+    monkeypatch.setenv("GITHUB_WORKFLOW_SHA", pr["head"]["sha"])
+    docker_sources._alertmanager_transition_successor(
+        api, root, pr["head"]["sha"], material["controller"], 2491, grant=grant
+    )

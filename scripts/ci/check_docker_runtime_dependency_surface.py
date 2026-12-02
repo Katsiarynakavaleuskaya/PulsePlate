@@ -919,7 +919,7 @@ def _publisher_tree_delta(
     return delta
 
 
-def _prometheus_repair_parent(read: Callable[[str], Any], revision: str) -> str:
+def _publisher_repair_parent(read: Callable[[str], Any], revision: str) -> str:
     from scripts.ci.prometheus_source_image import require
 
     node = read("/git/commits/" + revision)
@@ -1010,8 +1010,8 @@ def _prometheus_repair_material(
     h, p = _PROM_REPAIR_HOOK, _PROM_REPAIR_SOURCE
     require(
         base == _PROM_REPAIR_BASE
-        and _prometheus_repair_parent(read, h) == base
-        and _prometheus_repair_parent(read, p) == h,
+        and _publisher_repair_parent(read, h) == base
+        and _publisher_repair_parent(read, p) == h,
         "publisher_prometheus_designated_topology",
     )
     hook = _publisher_tree_delta(read, base, h, {".secrets.baseline"})
@@ -1046,7 +1046,7 @@ def _prometheus_repair_material(
     while current != p:
         require(current in ancestors and current != h, "publisher_prometheus_source_ancestry")
         ancestors.remove(current)
-        parent = _prometheus_repair_parent(read, current)
+        parent = _publisher_repair_parent(read, current)
         edges.append((parent, current))
         current = parent
     require(ancestors == {h, p}, "publisher_prometheus_source_ancestry")
@@ -1077,7 +1077,7 @@ def _prometheus_repair_material(
 
     caller_paths = {".github/workflows/ci.yml", ".github/workflows/cd.yml"}
     require(
-        _prometheus_repair_parent(read, callers) == controller
+        _publisher_repair_parent(read, callers) == controller
         and set(_publisher_tree_delta(read, controller, callers, caller_paths)) == caller_paths,
         "publisher_prometheus_direct_callers",
     )
@@ -1085,7 +1085,7 @@ def _prometheus_repair_material(
     if final != callers:
         mapping = f"docs/review/PR_{pr['number']}_FIXED_MAPPING.md"
         require(
-            _prometheus_repair_parent(read, final) == callers
+            _publisher_repair_parent(read, final) == callers
             and set(_publisher_tree_delta(read, callers, final, {mapping})) == {mapping},
             "publisher_prometheus_mapping_only",
         )
@@ -1201,6 +1201,151 @@ def _prometheus_repair_edges(
     )
 
 
+# Public Git objects independently inspected for the existing RDEV PR.
+_RDEV_PR = 2491
+_RDEV_BRANCH = "codex/rdev-01-remote-development"
+_RDEV_BASE = (
+    "828b282673a6ecb12c64c7bbc02881f38c8d7453"  # pragma: allowlist secret - public Git commit
+)
+_RDEV_PRIOR = (
+    "8dcd1cb14d625b3b4083d14ff276451b6fc42ade"  # pragma: allowlist secret - public Git commit
+)
+_RDEV_LOCK = (
+    "80b682eeee5431d4112c841185aa01f49ec7a911"  # pragma: allowlist secret - public Git commit
+)
+_RDEV_HELPER = "scripts/ci/fetch_docker_source_artifacts.py"
+_RDEV_HELPER_BLOB = (
+    "cc034cce744a1c6b68f2fe6b910969de4e7b3e47"  # pragma: allowlist secret - public Git blob
+)
+_RDEV_BUILD_TEST = "tests/test_docker_workflow_build_path_contract.py"
+_RDEV_BUILD_TEST_BLOB = "2f77b73b9872a4a778de17663152984c0930945d"  # pragma: allowlist secret - reviewed public Git blob
+_RDEV_WRAPPERS = frozenset({"scripts/deploy.sh", "scripts/deploy_production.sh"})
+_RDEV_TECHNICAL = _RDEV_WRAPPERS | {
+    _RDEV_HELPER,
+    "scripts/ci/check_docker_runtime_dependency_surface.py",
+    _RDEV_BUILD_TEST,
+    "tests/test_docker_runtime_dependency_surface.py",
+}
+_RDEV_CALLERS = frozenset({".github/workflows/ci.yml", ".github/workflows/cd.yml"})
+_RDEV_MAPPING = "docs/review/PR_2491_FIXED_MAPPING.md"
+
+
+def _rdev_repair_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
+) -> tuple[set[str], set[str]]:
+    """Bind the finite source and return full candidate/landed path inventories. No grant is issued."""
+    from scripts.ci.prometheus_source_image import require
+
+    lock = _RDEV_LOCK
+    if pr["number"] != _RDEV_PR or pr["head"]["ref"] != _RDEV_BRANCH:
+        raise ValueError("publisher_rdev_designated_PR")
+    require(base == _RDEV_BASE, "publisher_rdev_designated_base")
+    technical = _publisher_repair_parent(read, controller)
+    require(
+        _publisher_repair_parent(read, lock) == _RDEV_PRIOR
+        and _publisher_repair_parent(read, technical) == lock
+        and _publisher_repair_parent(read, callers) == controller,
+        "publisher_rdev_designated_topology",
+    )
+    # Compare filenames are traversal hints for the two immutable endpoints only.
+    # The complete native trees independently reject a missing path or rename endpoint.
+    comparison = read(f"/compare/{base}...{lock}")
+    require(
+        comparison["base_commit"]["sha"] == comparison["merge_base_commit"]["sha"] == base
+        and comparison["status"] == "ahead"
+        and type(comparison["files"]) is list
+        and 0 < len(comparison["files"]) < 300,
+        "publisher_rdev_frozen_inventory",
+    )
+    names = {item["filename"] for item in comparison["files"]}
+    names.update(
+        item["previous_filename"] for item in comparison["files"] if "previous_filename" in item
+    )
+    frozen = _publisher_tree_delta(read, base, lock, names)
+    require(
+        set(frozen) == names
+        and _RDEV_MAPPING in frozen
+        and _RDEV_HELPER in frozen
+        and _RDEV_CALLERS.isdisjoint(frozen)
+        and _RDEV_WRAPPERS.isdisjoint(frozen),
+        "publisher_rdev_frozen_inventory",
+    )
+    baseline = ".secrets.baseline"
+    changes = _publisher_tree_delta(read, lock, technical, _RDEV_TECHNICAL | {baseline})
+    require(set(changes) - {baseline} == _RDEV_TECHNICAL, "publisher_rdev_technical_inventory")
+    blobs: dict[str, tuple[str, str]] = {}
+    for path, (old, new) in changes.items():
+        mode = "100755" if path in _RDEV_WRAPPERS else "100644"
+        if old is None or new is None or old[0] != mode or new[0] != mode:
+            raise ValueError("publisher_rdev_existing_regular_file")
+        blobs[path] = (old[1], new[1])
+    require(
+        blobs[_RDEV_BUILD_TEST][1] == _RDEV_BUILD_TEST_BLOB, "publisher_rdev_reviewed_build_test"
+    )
+    old_helper = frozen[_RDEV_HELPER][0]
+    if (
+        old_helper is None
+        or old_helper[0] != "100644"
+        or blobs[_RDEV_HELPER][1] != _RDEV_HELPER_BLOB
+    ):
+        raise ValueError("publisher_rdev_reviewed_helper")
+
+    def pin(oid: str) -> bytes:
+        digest = hashlib.sha256(_publisher_git_blob(read, oid)).hexdigest()
+        return f'ALERTMANAGER_CONTRACT_HELPER_SHA256="{digest}"'.encode("ascii")
+
+    old_pin, new_pin = pin(old_helper[1]), pin(_RDEV_HELPER_BLOB)
+    require(old_pin != new_pin, "publisher_rdev_distinct_helper")
+    for path in _RDEV_WRAPPERS:
+        before, after = blobs[path]
+        raw = _publisher_git_blob(read, before)
+        require(
+            raw.count(old_pin) == 1
+            and raw.replace(old_pin, new_pin, 1) == _publisher_git_blob(read, after),
+            "publisher_rdev_wrapper_pin",
+        )
+    if baseline in blobs:
+        before, after = blobs[baseline]
+        require(
+            _publisher_baseline_projection(read, before)
+            == _publisher_baseline_projection(read, after),
+            "publisher_rdev_baseline",
+        )
+    docs = {"scripts/AGENTS.md"}
+    instructions = _publisher_tree_delta(read, technical, controller, docs)
+    old_entry, new_entry = instructions.get("scripts/AGENTS.md", (None, None))
+    require(
+        old_entry is not None
+        and new_entry is not None
+        and old_entry[0] == new_entry[0] == "100644",
+        "publisher_rdev_docs_only",
+    )
+    candidate = _publisher_tree_delta(read, base, controller, names | set(changes) | docs)
+    require(
+        set(candidate) == names | set(changes) | docs
+        and all(candidate[path] == row for path, row in frozen.items() if path not in changes),
+        "publisher_rdev_inherited_bytes",
+    )
+    require(
+        set(_publisher_tree_delta(read, controller, callers, _RDEV_CALLERS)) == _RDEV_CALLERS,
+        "publisher_rdev_direct_callers",
+    )
+    final = pr["head"]["sha"]
+    if final != callers:
+        require(
+            _publisher_repair_parent(read, final) == callers
+            and set(_publisher_tree_delta(read, callers, final, {_RDEV_MAPPING}))
+            == {_RDEV_MAPPING},
+            "publisher_rdev_mapping_only",
+        )
+    # The head recognizer independently binds the landed squash tree to final.
+    landed = _publisher_tree_delta(read, base, final, set(candidate) | _RDEV_CALLERS)
+    require(
+        set(landed) == set(candidate) | _RDEV_CALLERS, "publisher_rdev_complete_landed_inventory"
+    )
+    return set(candidate), set(landed)
+
+
 def _publisher_repair_material(
     read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
 ) -> None:
@@ -1210,12 +1355,16 @@ def _publisher_repair_material(
     from scripts.ci.prometheus_source_image import GitHubRead, require_native_ancestor
 
     special = pr["head"]["ref"] == _PROM_REPAIR_BRANCH
-    if special:
+    rdev = pr.get("number") == _RDEV_PR
+    if special or rdev:
         # Only immutable Git data is cached within this material check.
         read = cache(read)
     prefix = "/repos/" + CADDY_REPOSITORY
     proof = SimpleNamespace(json=lambda path: read(path.removeprefix(prefix)))
     require_native_ancestor(cast(GitHubRead, proof), base, controller)
+    if rdev:
+        _rdev_repair_material(read, base, controller, callers, pr)
+        return
     if special:
         rows = read(f"/compare/{base}...{controller}")["commits"]
         _prometheus_repair_material(
@@ -1246,6 +1395,20 @@ def require_dispatched_publisher_repair_paths(
     """Cross-check AM's local full path set against the same authenticated B/K/W coordinates."""
     from scripts.ci.prometheus_source_image import require
 
+    if number == _RDEV_PR:
+        from functools import cache
+
+        pr = read(f"/pulls/{number}")
+        coordinates = publisher_repair_head(read, pr, historical=historical)
+        require(
+            pr["number"] == number
+            and grant["pr"] == str(number)
+            and coordinates == (grant["base"], grant["controller"], grant["callers"]),
+            "publisher_rdev_grant_coordinates",
+        )
+        candidate, landed = _rdev_repair_material(cache(read), *coordinates, pr)
+        require(changed == (landed if historical else candidate), "publisher_rdev_local_paths")
+        return
     if grant["base"] == _PROM_REPAIR_BASE:
         pr = read(f"/pulls/{number}")
         if pr["head"]["ref"] == _PROM_REPAIR_BRANCH:

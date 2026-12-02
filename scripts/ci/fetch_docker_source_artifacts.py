@@ -12401,7 +12401,8 @@ def _alertmanager_publisher_history(
         )
         require(full.endswith(b"\0"), "AM_repair_complete_squash_paths")
         full_delta = {path.decode() for path in full[:-1].split(b"\0")}
-        if pr["head"]["sha"] != grant["callers"]:
+        # RDEV already added its mapping in the frozen source before controller repair.
+        if pr["number"] != 2491 and pr["head"]["sha"] != grant["callers"]:
             full_delta.discard(f"docs/review/PR_{pr['number']}_FIXED_MAPPING.md")
         require_dispatched_publisher_repair_paths(
             read, pr["number"], grant, full_delta, historical=True
