@@ -250,6 +250,35 @@ function recoveryAccount_(job) {
       account.keyDigest !== job.reservation.keyDigest) throw new Error('ACCOUNT_UNAVAILABLE');
   return account;
 }
+function pausedBeforeMessage_(job) {
+  return !!job.bindingsDigest && job.status === 'UNKNOWN' && validId_(job.sessionId) &&
+    job.messageIntentAt === undefined && !job.pendingPath && Array.isArray(job.outputs) && !job.outputs.length &&
+    ['SESSION_BUDGET_REACHED','SESSION_REQUIRES_ACTION','SESSION_STATE_UNKNOWN'].includes(job.reason);
+}
+function observePreMessagePause_(job, principal) {
+  let account, reason, turnId = null;
+  try {
+    account = recoveryAccount_(job);
+    const session = readBoundSession_(account,job);
+    if (session.status === 'failed') {
+      if (job.turnId == null || readRootTurn_(account,job)) reason = 'SESSION_FAILED';
+    }
+    else if (session.status === 'idle') {
+      const root = readRootTurn_(account,job);
+      if (root && ['failed','cancelled'].includes(root.status)) { reason = 'TURN_STOPPED'; turnId = root.id; }
+    }
+  } catch (_) { /* Unavailable or contradictory evidence leaves the reservation held. */ }
+  if (!reason) return loadJob_(job.id,principal);
+  return withLock_(() => {
+    const current = loadJob_(job.id,principal);
+    if (!pausedBeforeMessage_(current) || current.sessionId !== job.sessionId || current.turnId !== job.turnId ||
+        current.bindingsDigest !== job.bindingsDigest || current.workDigest !== job.workDigest ||
+        current.reservation?.account !== account.name || current.reservation.project !== account.project ||
+        current.reservation.organization !== account.organization || current.reservation.keyDigest !== account.keyDigest) return current;
+    if (turnId) current.turnId = turnId;
+    markTerminal_(current,'STOPPED',reason); saveJob_(current); return current;
+  });
+}
 function claimCollection_(id, principal) {
   return withLock_(() => {
     const job = loadJob_(id, principal), now = Date.now();
@@ -438,7 +467,7 @@ function finishClaim_(id, principal, token, error, completedTurnId) {
       const code = error && error.message;
       const completed = validId_(completedTurnId) && job.turnId === completedTurnId &&
         !job.pendingPath && Array.isArray(job.outputs) && job.outputs.length === 0;
-      if (['SESSION_FAILED','TURN_STOPPED'].includes(code)) {
+      if (code === 'SESSION_FAILED') {
         markTerminal_(job,'STOPPED',code);
       } else if (['SESSION_BUDGET_REACHED','SESSION_REQUIRES_ACTION','SESSION_STATE_UNKNOWN'].includes(code)) {
         job.status = 'UNKNOWN'; job.reason = code;
@@ -475,16 +504,20 @@ function refreshJob_(job, principal) {
   let completedTurnId = null;
   try {
     const account = recoveryAccount_(job);
-    const turn = completedRootTurn_(account, job.sessionId, job);
+    const turn = observedRootOutcome_(account, job);
     if (!turn) return updateClaim_(job.id, principal, token, (current) => {
       if (current.status !== 'COLLECTING') throw new Error('CLAIM_LOST');
       current.status = claim.priorStatus === 'RUNNING' ? 'RUNNING' : 'UNKNOWN';
       current.reason = current.status === 'RUNNING' ? '' : 'SUBMISSION_UNKNOWN'; current.lease = null;
     });
-    updateClaim_(job.id, principal, token, (current) => {
-      if (current.status !== 'COLLECTING' || (current.turnId && current.turnId !== turn.id)) throw new Error('PROVIDER_INVALID');
+    const bound = updateClaim_(job.id, principal, token, (current) => {
+      if (current.status !== 'COLLECTING' || (current.turnId != null && current.turnId !== turn.id)) throw new Error('PROVIDER_INVALID');
       current.turnId = turn.id;
+      if (['failed','cancelled'].includes(turn.status)) {
+        markTerminal_(current,'STOPPED','TURN_STOPPED'); current.lease = null;
+      }
     });
+    if (bound.status === 'STOPPED') return bound;
     completedTurnId = turn.id;
     const input = snapshotCsv_(job.sourceId, job.delimiter);
     if (input.version !== job.sourceVersion || input.digest !== job.sourceDigest) throw new Error('SOURCE_CHANGED');

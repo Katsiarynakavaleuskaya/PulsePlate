@@ -405,7 +405,7 @@ function eligibleAccount_() {
     throw new Error('ACCOUNT_UNAVAILABLE');
   }
   return Object.assign({}, evidence, {limitCents: limit, selectionEvidence: selection,
-    account1ObservedCents: first.balanceCents, account1CheckedAt: first.checkedAt,
+    account1ObservedCents: first.balanceCents, account1CheckedAt: first.checkedAt, account1ObservationId: first.observationId,
     account1Organization: first.organization, account1Project: first.project, account1KeyDigest: first.keyDigest});
 }
 function withLock_(fn) {
@@ -1131,15 +1131,18 @@ function startJob(request) {
       }
       const observed = session.status === undefined ? jsonResponse_(agentFetch_(account,
         '/sessions/' + safeSegment_(session.id), 'get', null)) : session;
-      if (observed && observed.id === session.id && ['budget_reached','requires_action'].includes(observed.status)) {
+      const bound = sessionMatchesJob_(observed,job);
+      if (observed && ['budget_reached','requires_action','failed'].includes(observed.status)) {
         job = updateJob_(job.id, principal, (value) => {
           if (value.status !== 'SESSION_CREATED' || value.sessionId !== returnedId) return;
-          value.status = 'UNKNOWN'; value.reason = observed.status === 'budget_reached' ? 'SESSION_BUDGET_REACHED' : 'SESSION_REQUIRES_ACTION';
+          if (bound && observed.status === 'failed') { markTerminal_(value,'STOPPED','SESSION_FAILED'); return; }
+          value.status = 'UNKNOWN';
+          value.reason = !bound ? 'SESSION_STATE_UNKNOWN' :
+            observed.status === 'budget_reached' ? 'SESSION_BUDGET_REACHED' : 'SESSION_REQUIRES_ACTION';
         });
         return publicJob_(job);
       }
-      if (!observed || observed.id !== session.id || !observed.metadata || observed.metadata.pulseplate_job_id !== job.id ||
-          observed.status !== 'idle' || !sessionConfigurationMatches_(observed, account.limitCents)) {
+      if (!bound || observed.status !== 'idle') {
         job = updateJob_(job.id, principal, (value) => {
           if (value.status !== 'SESSION_CREATED' || value.sessionId !== returnedId) return;
           markTerminal_(value, 'STOPPED', 'SESSION_CONFIGURATION_UNVERIFIED');
@@ -1240,6 +1243,7 @@ function getJobStatus(id) {
       });
     }
     if (savedOutputState_(job.status)) return resultWithIntegrity_(job);
+    if (pausedBeforeMessage_(job)) return publicJob_(observePreMessagePause_(job,principal));
     if (!recoverableJob_(job) || !job.sessionId) return publicJob_(job);
     const refreshed = refreshJob_(job, principal);
     return savedOutputState_(refreshed.status) ? resultWithIntegrity_(refreshed) : publicJob_(refreshed);

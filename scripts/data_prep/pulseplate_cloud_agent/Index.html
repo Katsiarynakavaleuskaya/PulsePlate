@@ -448,10 +448,11 @@
         recovery.value = activeRequest || jobId; status.textContent = 'Сначала проверьте текущее задание.'; return;
       }
       const generation = ++callbackGeneration;
-      saveJobId(value); start.disabled = true;
+      // Keep an unconfirmed manual lookup out of the persistent submission hold.
       google.script.run.withSuccessHandler((job) => {
         if (generation !== callbackGeneration) return;
-        activeRequest = null; busyRequest = null; render(job);
+        if (!job || job.id !== value) { failure(null); return; }
+        activeRequest = null; busyRequest = null; start.disabled = true; render(job);
       }).withFailureHandler((error) => { if (generation === callbackGeneration) failure(error); }).getJobStatus(value);
     });
     let outputGeneration = 0;

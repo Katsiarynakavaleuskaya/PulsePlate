@@ -161,23 +161,38 @@ function agentList_(account, path) {
   }
   throw new Error('PROVIDER_INVALID');
 }
-function completedRootTurn_(account, sessionId, job) {
-  const base = '/sessions/' + safeSegment_(sessionId);
-  const session = jsonResponse_(agentFetch_(account, base, 'get', null));
-  if (!session || session.id !== sessionId || !session.metadata || session.metadata.pulseplate_job_id !== job.id ||
-      !sessionConfigurationMatches_(session,job.reservation.amountCents)) throw new Error('PROVIDER_INVALID');
+function sessionMatchesJob_(session, job) {
+  return !!session && session.id === job.sessionId && !!session.metadata &&
+    session.metadata.pulseplate_job_id === job.id &&
+    sessionConfigurationMatches_(session, job.reservation.amountCents);
+}
+function readBoundSession_(account, job) {
+  const session = jsonResponse_(agentFetch_(account, '/sessions/' + safeSegment_(job.sessionId), 'get', null));
+  if (!sessionMatchesJob_(session, job)) throw new Error('PROVIDER_INVALID');
+  return session;
+}
+function readRootTurn_(account, job) {
+  const turns = agentList_(account, '/sessions/' + safeSegment_(job.sessionId) + '/turns');
+  if (!turns.length) return null;
+  const turn = turns[0];
+  if (turns.length !== 1 || turn.subagent_id !== null || turn.session_id !== job.sessionId ||
+      (job.turnId != null && job.turnId !== turn.id)) throw new Error('PROVIDER_INVALID');
+  return turn;
+}
+function observedRootOutcome_(account, job) {
+  const session = readBoundSession_(account, job);
   if (session.status === 'budget_reached') throw new Error('SESSION_BUDGET_REACHED');
   if (session.status === 'requires_action') throw new Error('SESSION_REQUIRES_ACTION');
-  if (session.status === 'failed') throw new Error('SESSION_FAILED');
+  if (session.status === 'failed') {
+    if (job.turnId != null && !readRootTurn_(account,job)) throw new Error('PROVIDER_INVALID');
+    throw new Error('SESSION_FAILED');
+  }
   if (session.status === 'in_progress') return null;
   if (session.status !== 'idle') throw new Error('SESSION_STATE_UNKNOWN');
-  const turns = agentList_(account, base + '/turns');
-  if (!turns.length) return null;
-  const roots = turns.filter((turn) => turn.subagent_id === null);
-  if (turns.length !== 1 || roots.length !== 1 || roots[0].session_id !== sessionId) throw new Error('PROVIDER_INVALID');
-  const turn = roots[0];
-  if (['queued', 'in_progress', 'waiting'].includes(turn.status)) return null;
-  if (['failed','cancelled'].includes(turn.status)) throw new Error('TURN_STOPPED');
+  const turn = readRootTurn_(account, job);
+  if (!turn || ['queued', 'in_progress', 'waiting'].includes(turn.status)) return null;
+  if (['failed','cancelled'].includes(turn.status)) return turn;
+  const base = '/sessions/' + safeSegment_(job.sessionId);
   if (turn.status !== 'completed' || turn.error !== null) throw new Error('PROVIDER_INVALID');
   const items = agentList_(account, base + '/turns/' + safeSegment_(turn.id) + '/items');
   let finalMessage = false;

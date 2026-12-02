@@ -207,7 +207,7 @@ function harness(options = {}) {
         if (state.mode === 'missing_budget') delete session.spend_control;
         if (state.mode === 'mismatch_budget') session.spend_control.limit++;
         if (state.mode === 'unsupported_budget') return response(400, {error:{code:'invalid_request_error'}});
-        if (state.beforeCreateReply) state.beforeCreateReply();
+        if (state.beforeCreateReply) state.beforeCreateReply(session);
         (state.sessions ||= {})[session.id]=session;
         if (state.lostCreate) throw Error('lost response after creation');
         if (state.omitCreateStatus) { const partial={...session}; delete partial.status; return response(200,partial); }
@@ -372,6 +372,19 @@ function uiHarness(existingStorage) {
 
 const scenarios = {
   ui_authority() {
+    for (const reload of [false,true]) {
+      const first=uiHarness(), typo=jobId(91), correct=jobId(92);
+      first.elements.get('recovery').value=typo; first.elements.get('refresh').listeners.click();
+      assert.equal(first.state.calls.length,1); assert.equal(first.state.calls[0].method,'getJobStatus');
+      assert.equal(first.state.storage.has('pulseplate_job_id'),false);
+      assert.equal(first.elements.get('start').disabled,false);
+      const next=reload ? uiHarness(first.state.storage) : first;
+      next.state.lookupJob={id:correct,status:'STOPPED',reason:'MESSAGE_NOT_SENT',outputs:[]};
+      next.elements.get('recovery').value=correct; next.elements.get('refresh').listeners.click();
+      assert.equal(next.state.calls.at(-1).id,correct);
+      assert.equal(next.state.storage.get('pulseplate_job_id'),correct);
+      assert.ok(next.state.calls.every((call) => call.method==='getJobStatus'));
+    }
     const t=uiHarness(), el=(id) => t.elements.get(id), click=(id) => el(id).listeners.click();
     t.state.delayStart=true; t.state.requestId=jobId(2);
     el('form').listeners.submit({preventDefault() {}});
@@ -458,11 +471,75 @@ const scenarios = {
     const hostile=harness(), request=hostile.request(); request.publicTopic='https://example.test/?secret';
     assert.equal(hostile.ctx.startJob(request).submission,'NOT_SENT'); assert.equal(hostile.state.usdaCalls,undefined);
     assert.equal(hostile.ctx.observedLinks_({fdcId:'12?x=secret',topic:'rice',checkedAt:new Date().toISOString()}).length,0);
-    const valid=Array.from(Buffer.from('a\\uFFFDb')); assert.equal(hostile.ctx.utf8Text_(valid),'a\\uFFFDb');
+    const replacementBytes=[0x61,0xef,0xbf,0xbd,0x62];
+    const decoded=hostile.ctx.utf8Text_(replacementBytes);
+    assert.deepEqual(Array.from(decoded,(char) => char.codePointAt(0)),[97,65533,98]);
+    assert.deepEqual(Array.from(Buffer.from(decoded,'utf8')),replacementBytes);
     assert.throws(() => hostile.ctx.utf8Text_([0xc3,0x28]),/INVALID_UTF8/);
     assert.throws(() => hostile.ctx.utf8Text_([65,0]),/INVALID_UTF8/);
   },
   session_policy() {
+    for (const pause of ['budget_reached','requires_action']) {
+      const h=harness(); h.state.createStatus=pause; const job=h.ctx.startJob(h.request());
+      const session=h.state.sessions[job.sessionId], created=h.state.calls.length;
+      for (const status of [pause,'in_progress','idle','unknown']) {
+        session.status=status;
+        const held=h.ctx.getJobStatus(job.id); assert.equal(held.status,'UNKNOWN');
+        assert.equal(held.reservationState,'HELD_UNRECONCILED');
+        assert.throws(() => h.ctx.getReconciliationSetup(job.id),/RECONCILIATION_UNAVAILABLE/);
+      }
+      session.status='failed'; session.metadata.pulseplate_job_id=jobId(91);
+      assert.equal(h.ctx.getJobStatus(job.id).status,'UNKNOWN');
+      session.metadata.pulseplate_job_id=job.id; session.agent.tools=[{type:'web_search'}];
+      assert.equal(h.ctx.getJobStatus(job.id).status,'UNKNOWN');
+      session.agent.tools=[]; const original=h.props.get('PP_ACCOUNT1_KEY');
+      h.props.set('PP_ACCOUNT1_KEY','rotated-synthetic'); assert.equal(h.ctx.getJobStatus(job.id).status,'UNKNOWN');
+      h.props.set('PP_ACCOUNT1_KEY',original); const closed=h.ctx.getJobStatus(job.id);
+      assert.equal(closed.status,'STOPPED'); assert.equal(closed.reason,'SESSION_FAILED');
+      assert.equal(closed.reservationState,'HELD_UNRECONCILED'); assert.equal(closed.turnId,null);
+      assert.throws(() => h.ctx.getReconciliationSetup(job.id),/RECONCILIATION_UNAVAILABLE/);
+      laterObservation(h,closed); assert.equal(h.ctx.getReconciliationSetup(job.id).sessionId,job.sessionId);
+      assert.ok(h.state.calls.length>created); assert.ok(h.state.calls.slice(created).every((call) =>
+        call.options.method==='get' && call.options.headers['OpenAI-Project']==='proj_one'));
+      assert.equal(h.state.created.length,0);
+    }
+    for (const bad of ['metadata','tools','vault']) {
+      const h=harness(); h.state.createStatus='requires_action';
+      h.state.beforeCreateReply=(session) => {
+        if (bad==='metadata') session.metadata.pulseplate_job_id=jobId(93);
+        else if (bad==='tools') session.agent.tools=[{type:'web_search'}];
+        else session.vault_ids=['unexpected_vault'];
+      };
+      const held=h.ctx.startJob(h.request()); assert.equal(held.status,'UNKNOWN');
+      assert.equal(held.reason,'SESSION_STATE_UNKNOWN'); assert.equal(held.reservationState,'HELD_UNRECONCILED');
+      assert.equal(h.state.calls.filter((call) => call.url.endsWith('/events')).length,0);
+    }
+    const paused=harness(); paused.state.createStatus='requires_action'; const pausedJob=paused.ctx.startJob(paused.request());
+    paused.readyOutputs(pausedJob.sessionId); paused.state.sessions[pausedJob.sessionId].status='idle';
+    paused.state.turns[0].status='cancelled'; const cancelled=paused.ctx.getJobStatus(pausedJob.id);
+    assert.equal(cancelled.status,'STOPPED'); assert.equal(cancelled.reason,'TURN_STOPPED'); assert.equal(cancelled.turnId,'turn_1');
+    assert.equal(cancelled.reservationState,'HELD_UNRECONCILED'); assert.equal(paused.state.created.length,0);
+    assert.equal(paused.state.calls.filter((call) => call.options.method==='post').length,1);
+    for (const outcome of ['failed','cancelled']) {
+      for (const changed of [false,true]) {
+        const h=harness(); h.readyOutputs(); const job=h.ctx.startJob(h.request());
+        h.state.csvUnavailable=true; assert.equal(h.ctx.getJobStatus(job.id).status,'WAITING_SOURCE');
+        h.state.turns[0].status=outcome; if (changed) h.state.turns[0].id='different_root';
+        const next=h.ctx.getJobStatus(job.id); assert.equal(next.turnId,'turn_1');
+        assert.equal(next.reservationState,'HELD_UNRECONCILED');
+        if (changed) {
+          assert.notEqual(next.status,'STOPPED');
+          assert.throws(() => h.ctx.getReconciliationSetup(job.id),/RECONCILIATION_UNAVAILABLE/);
+        } else {
+          assert.equal(next.reason,'TURN_STOPPED'); assert.equal(next.status,'STOPPED');
+          laterObservation(h,next); assert.equal(h.ctx.getReconciliationSetup(job.id).sessionId,job.sessionId);
+        }
+        assert.equal(h.state.created.length,0);
+      }
+      const first=harness(); first.readyOutputs(); const job=first.ctx.startJob(first.request());
+      first.state.turns[0].status=outcome;
+      const result=first.ctx.getJobStatus(job.id); assert.equal(result.reason,'TURN_STOPPED'); assert.equal(result.turnId,'turn_1');
+    }
     for (const status of ['budget_reached','requires_action','failed','bad','in_progress']) {
       const h=harness(); h.state.createStatus=status; const job=h.ctx.startJob(h.request());
       assert.ok(job.sessionId); assert.equal(h.state.calls.filter((c) => c.url.endsWith('/events')).length,0);
@@ -492,6 +569,15 @@ const scenarios = {
     }
   },
   lifecycle_recovery() {
+    const switching=harness(); observe(switching,'account1',0);
+    const key='PP_ACCOUNT_OBSERVATION_account1', first=JSON.parse(switching.props.get(key));
+    switching.state.onProbe=(name) => {
+      if (name==='model') switching.props.set(key,JSON.stringify({...first,observationId:'replacement_observation'}));
+    };
+    const refusedSwitch=switching.ctx.startJob(switching.request());
+    assert.equal(refusedSwitch.reason,'ACCOUNT_UNAVAILABLE'); assert.equal(refusedSwitch.submission,'NOT_SENT');
+    assert.ok(!switching.props.has('PP_ADMISSION_STATE')); assert.ok(!switching.props.has('PP_JOB_'+switching.request().requestId));
+    assert.equal(switching.state.calls.length,0);
     for (const variant of ['lost','expired','incomplete','ambiguous']) {
       const h=harness(); h.state.lostCreate=true; const job=h.ctx.startJob(h.request()); assert.equal(job.sessionId,null);
       if (variant==='expired') {
