@@ -855,3 +855,25 @@ def test_ops_context_exact_routing_preserves_unrelated_docs_and_tools(changed_fi
     assert profile.workflow_privileged is False
     assert profile.run_main_ci_diagnostic is False
     assert profile.contract_risk_groups == ()
+
+
+@pytest.mark.parametrize(
+    ("leaf", "selected"),
+    (
+        ("AgentsApi.gs", True),
+        ("Code.gs", True),
+        ("Csv.gs", True),
+        ("DriveOutputs.gs", True),
+        ("Index.html", True),
+        ("appsscript.json", True),
+        ("test_harness.js", True),
+        ("README.md", False),
+        ("Code.gs.bak", False),
+        ("nested/Index.html", False),
+        ("Other.gs", False),
+    ),
+)
+def test_cloud_food_agent_backend_blocking(leaf: str, selected: bool) -> None:
+    profile = risk_profile.build_risk_profile([f"scripts/data_prep/pulseplate_cloud_agent/{leaf}"])
+    assert profile.backend_shared is selected
+    assert profile.run_backend_blocking is selected

@@ -328,7 +328,7 @@ function uiHarness(existingStorage) {
       appendChild(child) { this.children.push(child); }, replaceChildren() { this.children=[]; }};
   }
   for (const id of ['form','status','result','start','recovery','source','file','separator','question',
-    'public-topic','refresh','account-setup','account-info','attest','account','balance','confirmed','full-balance','recharge-off','prepaid-only',
+    'public-topic','refresh','paused-options','paused-confirm','paused-stop','account-setup','account-info','attest','account','balance','confirmed','full-balance','recharge-off','prepaid-only',
     'context-setup','context-info','context-confirmed','context-attest','new-job','previous-job',
     'oracle-metadata','oracle-info','reconcile-setup','reconcile-info','reconcile-no-session','reconcile-no-session-label','reconcile-reference','reconcile-charge',
     'reconcile-stopped','reconcile-included','reconcile-evidence','reconcile-upper','reconcile-complete','reconcile-save','cycle-setup','cycle-info',
@@ -342,6 +342,8 @@ function uiHarness(existingStorage) {
       if (state.backendStart) { state.actualResponse=state.backendStart(request); this.success(state.actualResponse); }
       else if (state.behavior==='reject') this.success({status:'REJECTED',submission:'NOT_SENT',reason:'INVALID_CSV_HEADERS'});
       else this.failure({message:'network error'}); },
+    stopPausedJob(input) { state.calls.push({method:'stopPausedJob',input});
+      this.success({id:input.jobId,sessionId:input.sessionId,status:'STOPPED',reason:'OWNER_STOPPED_LOCAL_PROCESSING',outputs:[]}); },
     getJobStatus(id) { state.calls.push({method:'getJobStatus',id});
       if (state.lookupJob) this.success(state.lookupJob); else this.failure({message:'JOB_NOT_FOUND'}); },
     getAccountSetup() { this.success([{account:'account1',configured:true,organization:'org',project:'proj',ticket:'ticket'}]); },
@@ -525,6 +527,43 @@ const scenarios = {
     assert.throws(() => hostile.ctx.utf8Text_([65,0]),/INVALID_UTF8/);
   },
   session_policy() {
+    for (const beforeMessage of [true,false]) {
+      const t=harness(); if (beforeMessage) t.state.createStatus='budget_reached';
+      const request=t.request(), started=t.ctx.startJob(request), session=t.state.sessions[started.sessionId];
+      session.status='budget_reached'; const paused=t.ctx.getJobStatus(started.id);
+      assert.equal(paused.reason,'SESSION_BUDGET_REACHED');
+      const input={jobId:started.id,sessionId:started.sessionId,confirmed:true};
+      const posts=t.state.calls.filter((call) => call.options.method==='post').length;
+      assert.throws(() => t.ctx.stopPausedJob({...input,confirmed:false}),/INVALID_REQUEST/);
+      assert.throws(() => t.ctx.stopPausedJob({...input,sessionId:'different'}),/INVALID_REQUEST/);
+      t.state.principal='intruder@example.test'; assert.throws(() => t.ctx.stopPausedJob(input),/UNAUTHORIZED/); t.state.principal='owner@example.test';
+      session.status='idle'; assert.throws(() => t.ctx.stopPausedJob(input),/WORK_UNRESOLVED/);
+      session.status='budget_reached'; const closed=t.ctx.stopPausedJob(input);
+      assert.equal(closed.reason,'OWNER_STOPPED_LOCAL_PROCESSING'); assert.equal(closed.reservationState,'HELD_UNRECONCILED');
+      assert.throws(() => t.ctx.getReconciliationSetup(closed.id),/RECONCILIATION_UNAVAILABLE/);
+      const calls=t.state.calls.length; assert.equal(t.ctx.stopPausedJob(input).status,'STOPPED'); t.ctx.getJobStatus(closed.id);
+      assert.equal(t.state.calls.length,calls); assert.equal(t.state.calls.filter((call) => call.options.method==='post').length,posts);
+      assert.equal(t.state.createAttempts,0); laterObservation(t,closed); const ticket=t.ctx.getReconciliationSetup(closed.id);
+      assert.ok(ticket.ticket); assert.equal(t.ctx.getJobStatus(closed.id).reservationState,'HELD_UNRECONCILED');
+      assert.equal(reconcile(t,closed,'verified_final_charge',12).state,'MANUAL_AS_OF');
+      assert.equal(t.ctx.getJobStatus(closed.id).reservationState,'OWNER_RECONCILED_AS_OF');
+    }
+    const ended=harness(); ended.readyOutputs(); const capped=ended.ctx.startJob(ended.request());
+    ended.state.sessions[capped.sessionId].status='budget_reached'; ended.state.turns[0].status='cancelled';
+    const terminalRoot=ended.ctx.getJobStatus(capped.id); assert.equal(terminalRoot.reason,'TURN_STOPPED');
+    assert.equal(terminalRoot.turnId,'turn_1'); assert.equal(terminalRoot.reservationState,'HELD_UNRECONCILED');
+    const uncertain=harness(); uncertain.state.mode='event_timeout';
+    const sent=uncertain.ctx.startJob(uncertain.request()); uncertain.state.sessions[sent.sessionId].status='budget_reached';
+    const outstanding=uncertain.ctx.getJobStatus(sent.id);
+    assert.equal(outstanding.reason,'SESSION_BUDGET_REACHED'); assert.equal(outstanding.mayStopBudgetPause,false);
+    assert.throws(() => uncertain.ctx.stopPausedJob({jobId:sent.id,sessionId:sent.sessionId,confirmed:true}),/WORK_UNRESOLVED/);
+    assert.equal(uncertain.ctx.getJobStatus(sent.id).reservationState,'HELD_UNRECONCILED');
+    const gui=uiHarness(); gui.state.lookupJob={mayStopBudgetPause:true,id:jobId(23),sessionId:'sess_1',status:'UNKNOWN',reason:'SESSION_BUDGET_REACHED',outputs:[]};
+    gui.elements.get('recovery').value=jobId(23); gui.elements.get('refresh').listeners.click();
+    assert.equal(gui.elements.get('paused-options').hidden,false); gui.elements.get('paused-stop').listeners.click();
+    assert.equal(gui.state.calls.length,1); gui.elements.get('paused-confirm').checked=true; gui.elements.get('paused-stop').listeners.click();
+    assert.equal(gui.state.calls.at(-1).method,'stopPausedJob'); assert.equal(gui.elements.get('paused-options').hidden,true);
+    assert.match(gui.elements.get('status').textContent,/Локальная обработка остановлена владельцем/);
     for (const pause of ['budget_reached','requires_action']) {
       const h=harness(); h.state.createStatus=pause; const job=h.ctx.startJob(h.request());
       const session=h.state.sessions[job.sessionId], created=h.state.calls.length;
@@ -731,7 +770,7 @@ const scenarios = {
   auth() {
     const h=harness();
     const handlers=(t) => [() => t.ctx.doGet(), () => t.ctx.startJob(t.request()),
-      () => t.ctx.getJobStatus(t.request().requestId), () => t.ctx.getJobResult(t.request().requestId),
+      () => t.ctx.stopPausedJob({}), () => t.ctx.getJobStatus(t.request().requestId), () => t.ctx.getJobResult(t.request().requestId),
       () => t.ctx.getAccountSetup(), () => t.ctx.recordAccountObservation({}),
       () => t.ctx.getContextSetup(), () => t.ctx.recordContextObservation({}),
       () => t.ctx.getOracleDocumentMetadata(), () => t.ctx.getReconciliationSetup(t.request().requestId),
@@ -1087,26 +1126,105 @@ const scenarios = {
     try { assert.equal(full.ctx.startJob(full.request()).status,'UNKNOWN'); }
     catch (error) { assert.match(error.message,/RESERVATION_UNKNOWN|OPERATION_FAILED/); }
     assert.equal(full.state.calls.length,0);
-    for (const failure of ['exposure_before','exposure_after','job_before','job_after','quota_before','quota_after','clear_before','clear_after']) {
-      const t=harness(); let fired=false;
-      t.state.failSet=(key,value) => {
-        if (fired) return null;
-        let match=false, kind='after';
-        if (failure==='exposure_before' || failure==='exposure_after') { match=key.startsWith('PP_EXPOSURE_') && JSON.parse(value).pending !== null; kind=failure.endsWith('before')?'before':'after'; }
-        if (failure==='job_before' || failure==='job_after') { match=key.startsWith('PP_JOB_') && JSON.parse(value).status==='SUBMITTING'; kind=failure.endsWith('before')?'before':'after'; }
-        if (failure.startsWith('quota_')) { match=key==='PP_ADMISSION_STATE'; kind=failure.endsWith('before')?'before':'after'; }
-        if (failure.startsWith('clear_')) { match=key.startsWith('PP_EXPOSURE_') && JSON.parse(value).pending===null; kind=failure.endsWith('before')?'before':'after'; }
-        if (match) { fired=true; return kind; }
-        return null;
-      };
-      const outcome=t.ctx.startJob(t.request()); t.state.failSet=null;
-      assert.ok(['UNKNOWN','REJECTED'].includes(outcome.status),failure); assert.equal(t.state.calls.length,0,failure);
-      if (failure!=='exposure_before') assert.equal(outcome.status,'UNKNOWN',failure);
-      if (failure!=='exposure_before') {
-        try { t.ctx.startJob(t.request('22222222-2222-4222-8222-222222222222')); } catch (_) {}
-        assert.equal(t.state.calls.length,0,failure);
+    for (const phase of ['inert','ledger','quota','create_intent']) {
+      for (const failure of ['before','after']) {
+        const t=harness(), request=t.request(), key='PP_JOB_'+request.requestId;
+        const orgKey=t.ctx.exposureKey_('org_one'), quotaKey='PP_ADMISSION_STATE';
+        let fired=false;
+        t.state.failSet=(name,value) => {
+          if (fired) return null;
+          const state=JSON.parse(value);
+          if ((phase==='inert' && name===key && state.status==='BEFORE_CREATE') ||
+              (phase==='ledger' && name===orgKey) || (phase==='quota' && name===quotaKey) ||
+              (phase==='create_intent' && name===key && state.status==='SUBMITTING')) {
+            fired=true; return failure;
+          }
+        };
+        const failed=t.ctx.startJob(request); t.state.failSet=null;
+        assert.ok(fired,phase); assert.equal(failed.status,'UNKNOWN'); assert.equal(t.state.calls.length,0);
+        if (phase==='inert' && failure==='before') {
+          assert.ok(!t.props.has(key) && !t.props.has(orgKey) && !t.props.has(quotaKey));
+          assert.throws(() => t.ctx.getJobStatus(request.requestId),/JOB_NOT_FOUND/); continue;
+        }
+        const original=JSON.parse(t.props.get(key)), observedMonth=new Date(original.submittedAt).toISOString().slice(0,7);
+        t.state.now+=35*86400000; t.props.set('PP_ENABLED','false');
+        if (phase==='create_intent' && failure==='after') {
+          assert.equal(original.status,'SUBMITTING'); assert.equal(original.reserveIntent,undefined);
+          assert.equal(t.ctx.getJobStatus(request.requestId).status,'UNKNOWN');
+          assert.equal(t.ctx.getJobStatus(request.requestId).reservationState,'HELD_UNRECONCILED'); continue;
+        }
+        assert.equal(original.status,'BEFORE_CREATE'); assert.ok(original.reserveIntent);
+        const recoveryCalls=t.state.calls.length, recoveryProbes=t.state.probes.length;
+        const recovered=t.ctx.getJobStatus(request.requestId);
+        assert.equal(recovered.status,'STOPPED'); assert.equal(recovered.reason,'RESERVATION_RECOVERED_NO_CREATE');
+        assert.equal(recovered.sessionId,null); assert.equal(recovered.reservationState,'HELD_UNRECONCILED');
+        assert.equal(JSON.parse(t.props.get(orgKey)).committedCents,25); assert.equal(JSON.parse(t.props.get(orgKey)).count,1);
+        assert.deepEqual(JSON.parse(t.props.get(quotaKey)),{month:observedMonth,count:1,timestamps:[original.submittedAt]});
+        const snapshot=JSON.stringify([...t.props]); assert.equal(t.ctx.getJobStatus(recovered.id).status,'STOPPED');
+        assert.equal(t.ctx.startJob(request).status,'STOPPED'); assert.equal(JSON.stringify([...t.props]),snapshot);
+        assert.equal(t.state.calls.length,recoveryCalls); assert.equal(t.state.probes.length,recoveryProbes);
+        assert.equal(t.ctx.pendingReservation_(t.ctx.properties_()),false);
+        laterObservation(t,recovered); const setup=t.ctx.getReconciliationSetup(recovered.id);
+        const settle={jobId:recovered.id,ticket:setup.ticket,finalChargeDecimal:'0',reference:'independent_zero_evidence',
+          hostedStopped:true,finalChargeIncluded:true,evidenceConfirmed:true,upperBoundConfirmed:true,
+          completeCostsConfirmed:true,closedAtOrBeforeBalance:true};
+        assert.throws(() => t.ctx.recordReconciliation(settle),/RECONCILIATION_UNAVAILABLE/);
+        t.ctx.recordReconciliation({...settle,noSessionConfirmed:true});
+        assert.equal(t.ctx.getJobStatus(recovered.id).reservationState,'OWNER_RECONCILED_AS_OF');
       }
     }
+    for (const failure of ['before','after']) {
+      const t=harness(), request=t.request();
+      t.state.failSet=(name) => name==='PP_ADMISSION_STATE' ? 'before' : null;
+      assert.equal(t.ctx.startJob(request).status,'UNKNOWN');
+      let interrupted=false;
+      t.state.failSet=(key,text) => {
+        if (!interrupted && key==='PP_JOB_'+request.requestId && JSON.parse(text).reason==='RESERVATION_RECOVERED_NO_CREATE') {
+          interrupted=true; return failure;
+        }
+      };
+      assert.throws(() => t.ctx.getJobStatus(request.requestId),/OPERATION_FAILED|RESERVATION_UNKNOWN/);
+      assert.ok(interrupted); t.state.failSet=null;
+      const stopped=t.ctx.getJobStatus(request.requestId); assert.equal(stopped.reservationState,'HELD_UNRECONCILED');
+      assert.equal(t.state.calls.length,0); assert.equal(JSON.parse(t.props.get('PP_ADMISSION_STATE')).count,1);
+    }
+    const nonempty=harness(), org=nonempty.ctx.exposureKey_('org_one');
+    assert.equal(nonempty.ctx.startJob(nonempty.request()).status,'RUNNING');
+    const originalLedger=nonempty.props.get(org), originalQuota=nonempty.props.get('PP_ADMISSION_STATE');
+    const interruptedRequest=nonempty.request(jobId(225)); interruptedRequest.question='another distinct question';
+    nonempty.state.failSet=(name) => name==='PP_ADMISSION_STATE' ? 'before' : null;
+    assert.equal(nonempty.ctx.startJob(interruptedRequest).status,'UNKNOWN'); nonempty.state.failSet=null;
+    const journal=JSON.parse(nonempty.props.get('PP_JOB_'+interruptedRequest.requestId)).reserveIntent;
+    assert.equal(journal.exposureBefore,originalLedger); assert.equal(journal.admissionBefore,originalQuota);
+    const network=nonempty.state.calls.length; nonempty.state.now+=61001;
+    assert.equal(nonempty.ctx.getJobStatus(interruptedRequest.requestId).reason,'RESERVATION_RECOVERED_NO_CREATE');
+    assert.equal(nonempty.props.get(org),journal.exposureAfter); assert.equal(nonempty.props.get('PP_ADMISSION_STATE'),journal.admissionAfter);
+    assert.equal(nonempty.state.calls.length,network);
+    const followingRequest=nonempty.request(jobId(226)); followingRequest.question='third independent request';
+    assert.equal(nonempty.ctx.startJob(followingRequest).status,'RUNNING');
+    assert.equal(JSON.parse(nonempty.props.get(org)).committedCents,75); assert.equal(JSON.parse(nonempty.props.get(org)).count,3);
+    const raceStop=harness(), orig=raceStop.ctx.admit_;
+    raceStop.ctx.admit_=(request,principal) => {
+      const admitted=orig(request,principal);
+      assert.equal(raceStop.ctx.getJobStatus(request.requestId).reason,'RESERVATION_RECOVERED_NO_CREATE'); return admitted;
+    };
+    assert.equal(raceStop.ctx.startJob(raceStop.request()).status,'STOPPED'); assert.equal(raceStop.state.calls.length,0);
+    const conflict=harness(), req=conflict.request(), orgKey=conflict.ctx.exposureKey_('org_one');
+    conflict.state.failSet=(key) => key===orgKey ? 'before' : null;
+    assert.equal(conflict.ctx.startJob(req).status,'UNKNOWN');
+    assert.throws(() => conflict.ctx.getJobStatus(req.requestId),/OPERATION_FAILED|RESERVATION_UNKNOWN/);
+    conflict.state.failSet=null;
+    const initial=JSON.stringify([...conflict.props]);
+    conflict.props.set('PP_ADMISSION_STATE',JSON.stringify({month:'2099-01',count:99,timestamps:[]}));
+    const contaminated=JSON.stringify([...conflict.props]); assert.throws(() => conflict.ctx.getJobStatus(req.requestId),/RESERVATION_UNKNOWN/);
+    assert.equal(JSON.stringify([...conflict.props]),contaminated); conflict.props.delete('PP_ADMISSION_STATE');
+    assert.equal(JSON.stringify([...conflict.props]),initial); assert.equal(conflict.ctx.getJobStatus(req.requestId).status,'STOPPED');
+    const legacy=harness(), missing=legacy.request();
+    legacy.props.set(legacy.ctx.exposureKey_('org_one'),JSON.stringify({schema:2,organization:'org_one',pending:{
+      kind:'RESERVATION',id:missing.requestId,workDigest:'a'.repeat(64),amountCents:25}}));
+    const before=JSON.stringify([...legacy.props]); assert.equal(legacy.ctx.getJobStatus(missing.requestId).reason,'LEGACY_RESERVATION_PROOF_MISSING');
+    assert.equal(legacy.ctx.startJob(legacy.request(jobId(100))).reservationState,'UNKNOWN_HELD');
+    assert.equal(JSON.stringify([...legacy.props]),before); assert.equal(legacy.state.calls.length,0);
   },
   accounting() {
     const h=harness(); h.props.set('PP_MONTHLY_REQUEST_LIMIT','1000'); h.props.set('PP_SESSION_LIMIT_CENTS','100');

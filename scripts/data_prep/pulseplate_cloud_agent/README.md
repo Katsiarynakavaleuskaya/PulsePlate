@@ -122,9 +122,24 @@ a hashed grant identifier to reject reuse, and carries all unreconciled session
 limits into the new envelope. A balance refresh alone cannot start a cycle.
 Actual grant provenance still needs independent human inspection; the software
 does not retrieve the grant document or prove that it is authentic. If evidence
-is unavailable, the cycle remains blocked. A failed multi-property write can
-leave a pending/orphan reservation or cycle transition and requires reviewed
-recovery; do not clear it manually to make a later launch pass.
+is unavailable, the cycle remains blocked. For new reservations the private job is saved before accounting or any
+create attempt. It records the exact original exposure and quota/rate states
+and their intended successors. If a write is interrupted, enter the same job ID
+and check its status. Under the script lock the app can finish this one original
+reservation, stop the never-dispatched job and retain its full reserve. The
+normal owner's no-session reconciliation requires separate evidence and a later
+balance before changing that amount. A durable create intent can already have
+crossed the dispatch boundary and follows the existing uncertain-session path.
+An older isolated pending marker without a job cannot prove the original facts.
+The owner sees a legacy-proof diagnostic; the marker and exposure stay held.
+Do not clear historical reservations, interrupted settlements or cycle records by hand.
+
+When a known session remains paused at its budget, refresh its status and choose
+the explicit local-stop action if further local processing is unwanted. The app
+checks the exact paused session again. This action does not raise a limit,
+resume, delete or remotely terminate the session or release any credit. Only
+separate owner-confirmed evidence of provider cessation, final costs and a
+later matching balance can settle the hold through normal reconciliation.
 
 Admission serializes the existing-ID check, bounded source/context/account
 validation, fixed read probes and reservation under a real script lock. No

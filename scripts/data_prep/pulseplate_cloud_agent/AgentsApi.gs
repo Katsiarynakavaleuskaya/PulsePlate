@@ -181,7 +181,11 @@ function readRootTurn_(account, job) {
 }
 function observedRootOutcome_(account, job) {
   const session = readBoundSession_(account, job);
-  if (session.status === 'budget_reached') throw new Error('SESSION_BUDGET_REACHED');
+  if (session.status === 'budget_reached') {
+    const pausedRoot = readRootTurn_(account,job);
+    if (pausedRoot && ['failed','cancelled'].includes(pausedRoot.status)) return pausedRoot;
+    throw new Error('SESSION_BUDGET_REACHED');
+  }
   if (session.status === 'requires_action') throw new Error('SESSION_REQUIRES_ACTION');
   if (session.status === 'failed') {
     if (job.turnId != null && !readRootTurn_(account,job)) throw new Error('PROVIDER_INVALID');

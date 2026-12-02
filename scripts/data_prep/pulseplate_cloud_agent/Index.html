@@ -42,7 +42,7 @@
     <input id="reconcile-reference" autocomplete="off" placeholder="8–120 латинских букв, цифр, точек, дефисов или _">
     <label for="reconcile-charge">Подтверждённая верхняя граница всех начислений сессии, USD</label>
     <input id="reconcile-charge" type="text" inputmode="decimal">
-    <label id="reconcile-no-session-label" hidden><input type="checkbox" id="reconcile-no-session"> Я независимо проверила отсутствие созданной сессии и всех начислений по этому отклонённому запросу.</label>
+    <label id="reconcile-no-session-label" hidden><input type="checkbox" id="reconcile-no-session"> Я независимо проверила отсутствие созданной сессии и всех начислений по этому запросу.</label>
     <label><input type="checkbox" id="reconcile-stopped"> По отдельному источнику подтверждено: сессия и вычисления остановились не позднее указанного наблюдения баланса.</label>
     <label><input type="checkbox" id="reconcile-included"> Все окончательные начисления этой сессии были включены в полный баланс не позднее указанного наблюдения.</label>
     <label><input type="checkbox" id="reconcile-evidence"> Я проверила источники и указанную запись для этой конкретной сессии.</label>
@@ -95,6 +95,10 @@
   <label for="recovery">ID задания для восстановления или копирования</label>
   <input id="recovery" autocomplete="off" placeholder="ID задания">
   <button type="button" id="refresh">Проверить состояние по ID</button>
+  <div id="paused-options" hidden>
+    <label><input type="checkbox" id="paused-confirm"> Завершить локальную обработку этого задания. Резерв сохранится до отдельной сверки расходов.</label>
+    <button type="button" id="paused-stop">Остановить локальную обработку</button>
+  </div>
   <details>
     <summary>Владелец: отметить открытие PDF и PNG</summary>
     <p class="note">После фактического открытия обоих файлов владелец может записать это как ручное наблюдение на 30 минут. Оно относится к текущим наблюдавшимся файлам и не является машинной проверкой формата, безопасности или научной достоверности.</p>
@@ -279,7 +283,12 @@
       status.textContent = errorText(code);
       if (unresolvedWork) status.textContent += '\n' + unresolvedNotice;
     }
+    let pausedSelection = null;
     function render(job) {
+      pausedSelection = job && job.mayStopBudgetPause === true && job.sessionId
+        ? {jobId:job.id,sessionId:job.sessionId} : null;
+      document.getElementById('paused-options').hidden = !pausedSelection;
+      document.getElementById('paused-confirm').checked = false;
       result.replaceChildren();
       if (job && job.status === 'REJECTED' && job.submission === 'NOT_SENT') {
         activeRequest = null; busyRequest = null; saveJobId(null);
@@ -324,6 +333,12 @@
       if (job.reason === 'SESSION_BUDGET_REACHED') status.textContent += '\nОблачная сессия приостановлена на лимите; резерв сохранён.';
       if (job.status === 'STOPPED' && ['SESSION_FAILED','TURN_STOPPED','CONTEXT_CHANGED','SOURCE_CHANGED','OUTPUT_VALIDATION_FAILED'].includes(job.reason)) {
         status.textContent += '\nВыполнение остановлено. Перед сверкой расходов проверьте состояние у поставщика.';
+      } else if (job.reason === 'OWNER_STOPPED_LOCAL_PROCESSING') {
+        status.textContent += '\nЛокальная обработка остановлена владельцем. Состояние сессии у поставщика и окончательные расходы проверьте отдельно; резерв сохраняется до сверки.';
+      } else if (job.reason === 'RESERVATION_RECOVERED_NO_CREATE') {
+        status.textContent += '\nУчёт восстановлен по исходной записи. Запрос создания не отправлялся. Резерв сохранён до отдельной сверки.';
+      } else if (job.reason === 'LEGACY_RESERVATION_PROOF_MISSING') {
+        status.textContent += '\nСтарая запись резервирования неполна. Требуется отдельное расследование владельцем; автоматическое восстановление недоступно.';
       } else if (job.reason === 'CREATE_CREDIT_REJECTED') {
         status.textContent += '\nСоздание отклонено до отправки вопроса. Для сверки подтвердите отсутствие сессии и расходов.';
       } else if (job.status === 'STOPPED') {
@@ -476,6 +491,16 @@
         if (!job || job.id !== value) { failure(null); return; }
         activeRequest = null; busyRequest = null; start.disabled = true; render(job);
       }).withFailureHandler((error) => { if (generation === callbackGeneration) failure(error); }).getJobStatus(value);
+    });
+    document.getElementById('paused-stop').addEventListener('click', () => {
+      const selected = pausedSelection;
+      if (!selected || selected.jobId !== recovery.value.trim() || !document.getElementById('paused-confirm').checked) return;
+      document.getElementById('paused-confirm').checked = false;
+      const generation = ++callbackGeneration;
+      google.script.run.withSuccessHandler((job) => {
+        if (generation === callbackGeneration && job && job.id === selected.jobId) render(job);
+      }).withFailureHandler((error) => { if (generation === callbackGeneration) failure(error); })
+        .stopPausedJob({jobId:selected.jobId,sessionId:selected.sessionId,confirmed:true});
     });
     let outputGeneration = 0;
     function resetOutput() {

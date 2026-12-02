@@ -263,7 +263,7 @@ function observePreMessagePause_(job, principal) {
     if (session.status === 'failed') {
       if (job.turnId == null || readRootTurn_(account,job)) reason = 'SESSION_FAILED';
     }
-    else if (session.status === 'idle') {
+    else if (['idle','budget_reached'].includes(session.status)) {
       const root = readRootTurn_(account,job);
       if (root && ['failed','cancelled'].includes(root.status)) { reason = 'TURN_STOPPED'; turnId = root.id; }
     }
@@ -460,7 +460,7 @@ function contextFailure_(job) {
     return 'CONTEXT_CONFIRMATION_REQUIRED';
   } catch (_) { return 'CONTEXT_UNAVAILABLE'; }
 }
-function finishClaim_(id, principal, token, error, completedTurnId, stoppedTurnId) {
+function finishClaim_(id, principal, token, error, completedTurnId, stoppedTurnId, priorStatus) {
   return withLock_(() => {
     const job = loadJob_(id, principal);
     if (!job.lease || job.lease.token !== token) return job;
@@ -477,6 +477,7 @@ function finishClaim_(id, principal, token, error, completedTurnId, stoppedTurnI
       } else if (code === 'SESSION_FAILED') {
         markTerminal_(job,'STOPPED',code);
       } else if (['SESSION_BUDGET_REACHED','SESSION_REQUIRES_ACTION','SESSION_STATE_UNKNOWN'].includes(code)) {
+        if (code === 'SESSION_BUDGET_REACHED' && priorStatus === 'RUNNING') job.observedAcknowledgedPause = true;
         job.status = 'UNKNOWN'; job.reason = code;
       } else if (code === 'CONTEXT_STALE') {
         job.reason = contextFailure_(job);
@@ -540,6 +541,6 @@ function refreshJob_(job, principal) {
       }
     });
   } catch (error) {
-    return finishClaim_(job.id, principal, token, error, completedTurnId, stoppedTurnId);
+    return finishClaim_(job.id, principal, token, error, completedTurnId, stoppedTurnId, claim.priorStatus);
   }
 }
