@@ -424,7 +424,7 @@ function contextFailure_(job) {
     return 'CONTEXT_CONFIRMATION_REQUIRED';
   } catch (_) { return 'CONTEXT_UNAVAILABLE'; }
 }
-function finishClaim_(id, principal, token, error) {
+function finishClaim_(id, principal, token, error, completedTurnId) {
   return withLock_(() => {
     const job = loadJob_(id, principal);
     if (!job.lease || job.lease.token !== token) return job;
@@ -436,15 +436,18 @@ function finishClaim_(id, principal, token, error) {
       } else { job.status = 'UNKNOWN'; job.reason = 'PUBLICATION_UNCERTAIN'; }
     } else if (job.status === 'COLLECTING') {
       const code = error && error.message;
+      const completed = validId_(completedTurnId) && job.turnId === completedTurnId &&
+        !job.pendingPath && Array.isArray(job.outputs) && job.outputs.length === 0;
       if (['SESSION_FAILED','TURN_STOPPED'].includes(code)) {
         markTerminal_(job,'STOPPED',code);
       } else if (['SESSION_BUDGET_REACHED','SESSION_REQUIRES_ACTION','SESSION_STATE_UNKNOWN'].includes(code)) {
         job.status = 'UNKNOWN'; job.reason = code;
       } else if (code === 'CONTEXT_STALE') {
         job.reason = contextFailure_(job);
-        job.status = job.reason === 'CONTEXT_CHANGED' ? 'REVIEW_REQUIRED' : 'WAITING_CONTEXT';
+        if (job.reason === 'CONTEXT_CHANGED' && completed) markTerminal_(job,'STOPPED',job.reason);
+        else job.status = job.reason === 'CONTEXT_CHANGED' ? 'REVIEW_REQUIRED' : 'WAITING_CONTEXT';
       } else if (code === 'CONTEXT_CHANGED' || code === 'SOURCE_CHANGED') {
-        if (validId_(job.turnId)) markTerminal_(job,'STOPPED',code);
+        if (completed) markTerminal_(job,'STOPPED',code);
         else { job.status = 'REVIEW_REQUIRED'; job.reason = code; }
       } else if (code === 'CONTEXT_UNAVAILABLE') {
         job.status = 'WAITING_CONTEXT'; job.reason = code;
@@ -454,6 +457,8 @@ function finishClaim_(id, principal, token, error) {
         job.status = 'WAITING_CONVERSION'; job.reason = code;
       } else if (code === 'PROVIDER_UNKNOWN' || code === 'ACCOUNT_UNAVAILABLE') {
         job.status = 'UNKNOWN'; job.reason = 'SUBMISSION_UNKNOWN';
+      } else if (code === 'PROVIDER_INVALID' && completed) {
+        markTerminal_(job,'STOPPED','OUTPUT_VALIDATION_FAILED');
       } else {
         job.status = 'REVIEW_REQUIRED'; job.reason = 'VALIDATION_FAILED';
       }
@@ -467,6 +472,7 @@ function refreshJob_(job, principal) {
   if (!claim) return loadJob_(job.id, principal);
   job = claim.job;
   const token = claim.token;
+  let completedTurnId = null;
   try {
     const account = recoveryAccount_(job);
     const turn = completedRootTurn_(account, job.sessionId, job);
@@ -479,6 +485,7 @@ function refreshJob_(job, principal) {
       if (current.status !== 'COLLECTING' || (current.turnId && current.turnId !== turn.id)) throw new Error('PROVIDER_INVALID');
       current.turnId = turn.id;
     });
+    completedTurnId = turn.id;
     const input = snapshotCsv_(job.sourceId, job.delimiter);
     if (input.version !== job.sourceVersion || input.digest !== job.sourceDigest) throw new Error('SOURCE_CHANGED');
     const context = freshContext_();
@@ -490,6 +497,6 @@ function refreshJob_(job, principal) {
       markTerminal_(current, 'OUTPUTS_SAVED', 'PARTIAL_ANSWER'); current.lease = null;
     });
   } catch (error) {
-    return finishClaim_(job.id, principal, token, error);
+    return finishClaim_(job.id, principal, token, error, completedTurnId);
   }
 }

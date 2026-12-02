@@ -207,6 +207,7 @@ function harness(options = {}) {
         if (state.mode === 'missing_budget') delete session.spend_control;
         if (state.mode === 'mismatch_budget') session.spend_control.limit++;
         if (state.mode === 'unsupported_budget') return response(400, {error:{code:'invalid_request_error'}});
+        if (state.beforeCreateReply) state.beforeCreateReply();
         (state.sessions ||= {})[session.id]=session;
         if (state.lostCreate) throw Error('lost response after creation');
         if (state.omitCreateStatus) { const partial={...session}; delete partial.status; return response(200,partial); }
@@ -511,6 +512,37 @@ const scenarios = {
       const j=h.ctx.startJob(h.request()); assert.equal(j.sessionId,'sess_1'); assert.equal(j.reservationState,'HELD_UNRECONCILED');
       assert.equal(h.state.calls.filter((c) => c.url.endsWith('/events')).length,0);
     }
+    for (const lostAck of [false,true]) {
+      const late=harness(); let observed=false, lost=false;
+      late.state.beforeCreateReply=() => {
+        late.state.now+=360001;
+        const prior=late.ctx.getJobStatus(late.request().requestId); assert.equal(prior.status,'UNKNOWN');
+        assert.equal(prior.sessionId,null); observed=true;
+      };
+      late.state.failSet=(name,value) => {
+        if (lostAck && !lost && name.startsWith('PP_JOB_') && JSON.parse(value).status==='STOPPED') {
+          lost=true; return 'before';
+        }
+      };
+      const recovered=late.ctx.startJob(late.request()); assert.ok(observed); assert.equal(lost,lostAck);
+      assert.equal(recovered.status,'STOPPED'); assert.equal(recovered.reason,'MESSAGE_NOT_SENT');
+      assert.equal(recovered.sessionId,'sess_1'); assert.equal(recovered.reservationState,'HELD_UNRECONCILED');
+      assert.equal(late.state.calls.filter((c) => c.options.method==='post').length,1);
+    }
+    const invalid=harness(); invalid.readyOutputs(); const started=invalid.ctx.startJob(invalid.request());
+    invalid.state.artifacts=invalid.state.artifacts.filter((artifact) => !artifact.path.endsWith('draft.csv'));
+    const closed=invalid.ctx.getJobStatus(started.id); assert.equal(closed.status,'STOPPED');
+    assert.equal(closed.reason,'OUTPUT_VALIDATION_FAILED'); assert.equal(closed.turnId,'turn_1');
+    assert.equal(closed.outputs.length,0); assert.equal(closed.reservationState,'HELD_UNRECONCILED');
+    assert.throws(() => invalid.ctx.getReconciliationSetup(closed.id),/RECONCILIATION_UNAVAILABLE/);
+    laterObservation(invalid,closed);
+    assert.equal(invalid.ctx.getReconciliationSetup(closed.id).sessionId,closed.sessionId);
+    assert.equal(invalid.ctx.getJobStatus(closed.id).reservationState,'HELD_UNRECONCILED');
+    const stale=harness(); const staleJob=stale.ctx.startJob(stale.request()); stale.readyOutputs();
+    stale.ctx.updateJob_(staleJob.id,'owner@example.test',(j) => { j.turnId='turn_1'; });
+    stale.state.sessions.sess_1.agent.tools=[{type:'web_search'}];
+    const unbound=stale.ctx.getJobStatus(staleJob.id); assert.equal(unbound.status,'REVIEW_REQUIRED');
+    assert.throws(() => stale.ctx.getReconciliationSetup(staleJob.id),/RECONCILIATION_UNAVAILABLE/);
     const h=harness(); h.readyOutputs(); h.state.onEvent=() => {
       h.state.now+=360001; h.state.onEvent=null; assert.equal(h.ctx.getJobStatus(h.request().requestId).status,'OUTPUTS_SAVED');
       throw Error('late response');
@@ -1384,7 +1416,7 @@ const scenarios = {
       const after=h.ctx.getJobStatus(first.id);
       const expected=mutation==='pending'?'RUNNING': ['oversize','invented_zero','changed_state','changed_flag'].includes(mutation)?'OUTPUTS_SAVED':
         ['drive_unknown','readback','partial_drive'].includes(mutation)?'UNKNOWN':
-        ['doc_missing','doc_no_version'].includes(mutation)?'WAITING_CONTEXT':mutation==='bad_pdf'?'WAITING_CONVERSION':['failed','cancelled','source_changed','doc_changed'].includes(mutation)?'STOPPED':'REVIEW_REQUIRED';
+        ['doc_missing','doc_no_version'].includes(mutation)?'WAITING_CONTEXT':mutation==='bad_pdf'?'WAITING_CONVERSION':['failed','cancelled','source_changed','doc_changed','wrong_session','wrong_turn','wrong_path','duplicate','page_missing'].includes(mutation)?'STOPPED':'REVIEW_REQUIRED';
       assert.equal(after.status,expected,mutation);
       if (['oversize','invented_zero','changed_state','changed_flag'].includes(mutation)) {
         if (mutation==='oversize') assert.equal(after.findings.proposalStatus,'PROPOSAL_REJECTED');

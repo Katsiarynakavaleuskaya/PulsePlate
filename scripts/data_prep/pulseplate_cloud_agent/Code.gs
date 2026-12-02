@@ -1083,6 +1083,16 @@ function updateJob_(id, principal, update) {
     return job;
   });
 }
+function interruptedCreate_(current, admitted) {
+  const reservation = current.reservation, original = admitted.reservation;
+  return current.status === 'UNKNOWN' && current.reason === 'SUBMISSION_UNKNOWN' &&
+    current.id === admitted.id && current.principal === admitted.principal && current.workDigest === admitted.workDigest &&
+    current.submittedAt === admitted.submittedAt && current.bindingsDigest === admitted.bindingsDigest &&
+    !current.sessionId && current.sessionCreatedAt === undefined && current.messageIntentAt === undefined &&
+    !current.turnId && !current.lease && !current.pendingPath && Array.isArray(current.outputs) && !current.outputs.length &&
+    !!reservation && !!original && ['account','organization','project','keyDigest','observationId','cycle','observedAt','amountCents']
+      .every((key) => reservation[key] === original[key]);
+}
 function startJob(request) {
   return publicly_(() => {
     const principal = authorize_();
@@ -1104,9 +1114,14 @@ function startJob(request) {
       const session = createSession_(account, job.id);
       returnedId = session.id; phase = 'SESSION_BIND';
       job = updateJob_(job.id, principal, (value) => {
+        if (interruptedCreate_(value,admitted.job)) {
+          value.sessionId = session.id; value.sessionCreatedAt = Date.now();
+          markTerminal_(value,'STOPPED','MESSAGE_NOT_SENT'); return;
+        }
         if (value.status !== 'SUBMITTING' || value.sessionId) throw new Error('OPERATION_FAILED');
         value.publicRecord = record; value.sessionId = session.id; value.status = 'SESSION_CREATED'; value.sessionCreatedAt = Date.now();
       });
+      if (job.status === 'STOPPED') return publicJob_(job);
       if (publicReservation_(job).state !== 'HELD_UNRECONCILED') {
         job = updateJob_(job.id, principal, (value) => {
           if (value.status !== 'SESSION_CREATED' || value.sessionId !== returnedId) return;
@@ -1152,6 +1167,10 @@ function startJob(request) {
         const value = loadJob_(job.id,principal);
         const allowed = phase === 'CREATE_WITHOUT_INPUT' ? ['SUBMITTING'] :
           phase === 'SESSION_BIND' ? ['SUBMITTING','SESSION_CREATED'] : ['SESSION_CREATED','MESSAGE_INTENT'];
+        if (phase === 'SESSION_BIND' && returnedId && interruptedCreate_(value,admitted.job)) {
+          value.sessionId = returnedId; value.sessionCreatedAt = Date.now();
+          markTerminal_(value,'STOPPED','MESSAGE_NOT_SENT'); saveJob_(value); return value;
+        }
         if (!allowed.includes(value.status) || (value.sessionId && value.sessionId !== returnedId)) return value;
         if (returnedId && !value.sessionId) { value.sessionId = returnedId; value.sessionCreatedAt = Date.now(); }
         if (phase === 'CREATE_WITHOUT_INPUT' && error && error.message === 'CREDIT_BALANCE_EXHAUSTED') {

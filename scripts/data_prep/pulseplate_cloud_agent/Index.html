@@ -303,7 +303,7 @@
         status.textContent += '\nЗадание могло быть принято частично. Не повторяйте ту же работу, меняя формулировку: проверка точного повтора не распознаёт все перефразирования.';
       }
       if (job.reason === 'SESSION_BUDGET_REACHED') status.textContent += '\nОблачная сессия приостановлена на лимите; резерв сохранён.';
-      if (job.status === 'STOPPED' && ['SESSION_FAILED','TURN_STOPPED','CONTEXT_CHANGED','SOURCE_CHANGED'].includes(job.reason)) {
+      if (job.status === 'STOPPED' && ['SESSION_FAILED','TURN_STOPPED','CONTEXT_CHANGED','SOURCE_CHANGED','OUTPUT_VALIDATION_FAILED'].includes(job.reason)) {
         status.textContent += '\nВыполнение остановлено. Перед сверкой расходов проверьте состояние у поставщика.';
       } else if (job.reason === 'CREATE_CREDIT_REJECTED') {
         status.textContent += '\nСоздание отклонено до отправки вопроса. Для сверки подтвердите отсутствие сессии и расходов.';
