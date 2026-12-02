@@ -117,7 +117,7 @@ function reportRow_(record, numericField, position) {
     (missing.length ? missing.map(htmlEscape_).join(', ') : 'нет') +
     '</td>' + numeric + '</tr>'};
 }
-function reportHtml_(parsed, sources, analysis) {
+function reportHtml_(parsed, sources, analysis, observed) {
   const numericField = ['min', 'max', 'top'].includes(analysis.operation) ? analysis.field : null;
   const ordered = analysis.rows.map((row, index) => reportRow_(row, numericField, index + 1));
   const blankTotal = ordered.filter((row) => row.blank).length;
@@ -133,6 +133,9 @@ function reportHtml_(parsed, sources, analysis) {
     (numericField ? '<th>Точное значение, ' + htmlEscape_(nutrientUnit_(numericField)) + '</th><th>Номер результата</th>' : '') + '</tr>';
   const tail = '</table><p>Полный черновик CSV с нейтрализацией формул доступен отдельно в файлах задания. ' +
     'Ссылки не подтверждают доступность или совпадение значений.</p>' +
+    '<p>Записи USDA, прочитанные через публичный API: ' + ((observed || []).map((source) =>
+      '<a href="' + htmlEscape_(source.url) + '">' + htmlEscape_(source.title) + '</a>').join(', ') || 'нет доступных записей') +
+    '. Соответствие строке CSV требует сверки.</p>' +
     '<p>Предложенные справочники без подтверждения совпадения: ' + sources.map((source) =>
       '<a href="' + htmlEscape_(source.url) + '">' + htmlEscape_(source.title) + '</a>').join(', ') + '.</p></body></html>';
   const reserve = stringBytes_(head + tableHead + tail).length + 2048;
@@ -209,18 +212,18 @@ function generatedBytes_(blob, mime) {
       (mime === 'image/png' && !pngStructure_(bytes))) throw new Error('CONVERSION_UNAVAILABLE');
   return bytes;
 }
-function validateOutputs_(output, snapshot) {
+function validateOutputs_(output, snapshot, record) {
   const original = snapshot.parsed;
   let proposal = {operation: 'unsupported', field: null, limit: null, sourceIds: []}, proposalStatus = 'VALIDATED_FORMAT';
   let draftStatus = 'VALIDATED_FORMAT';
   try { proposal = validatedFindings_(output['/workspace/outputs/findings.json']); }
   catch (_) { proposalStatus = 'PROPOSAL_REJECTED'; }
-  try { validDraftProposal_(output['/workspace/outputs/draft.csv'], original); }
+  try { validDraftProposal_(output['/workspace/outputs/draft.csv'], parseFoodCsv_(stringBytes_(privateAnalysisCsv_(original)), ',')); }
   catch (_) { draftStatus = 'DRAFT_REJECTED'; }
   if (proposalStatus === 'PROPOSAL_REJECTED') proposal = {operation: 'unsupported', field: null, limit: null, sourceIds: []};
   const sources = proposal.sourceIds.map((id) => APPROVED_REFERENCE_LINKS_[id]);
   const analysis = analyzeQuestion_(original, proposal);
-  const report = reportHtml_(original, sources, analysis);
+  const report = reportHtml_(original, sources, analysis, observedLinks_(record));
   const findings = {sourceIds: proposal.sourceIds, proposalStatus: proposalStatus, draftStatus: draftStatus,
     operation: analysis.operation, field: analysis.field, limit: analysis.limit, resultCount: analysis.resultCount,
     excludedUnknown: analysis.excludedUnknown, noKnown: analysis.noKnown,
@@ -261,7 +264,7 @@ function updateClaim_(id, principal, token, fn) {
   return withLock_(() => {
     const job = loadJob_(id, principal);
     if (!job.lease || job.lease.token !== token || !Number.isSafeInteger(job.lease.expiresAt) ||
-        job.lease.expiresAt <= Date.now()) throw new Error('CLAIM_LOST');
+        (job.status !== 'PUBLISHING' && job.lease.expiresAt <= Date.now())) throw new Error('CLAIM_LOST');
     fn(job); saveJob_(job); return job;
   });
 }
@@ -277,19 +280,25 @@ function publishFile_(jobId, principal, token, output, turnId, findings) {
       job.findings = findings;
       job.status = 'PUBLISHING';
     } else if (job.status !== 'PUBLISHING' || job.pendingPath) throw new Error('CLAIM_LOST');
+    if (job.bindingsDigest !== privateBindings_().digest || checkedFolder_() !== job.destination) {
+      throw new Error('NOT_CONFIGURED');
+    }
     job.pendingPath = output.name;
   });
   let file;
   try {
-    const folder = DriveApp.getFolderById(SPORTS_FOLDER_ID_);
-    if (folder.getId() !== SPORTS_FOLDER_ID_) throw new Error('OUTPUT_UNKNOWN');
-    file = folder.createFile(Utilities.newBlob(output.bytes, output.mime, output.name));
+    const bound = loadJob_(jobId,principal);
+    const destination = checkedFolder_();
+    if (destination !== bound.destination || privateBindings_().digest !== bound.bindingsDigest) throw new Error('OUTPUT_UNKNOWN');
+    const folder = DriveApp.getFolderById(destination);
+    if (folder.getId() !== destination) throw new Error('OUTPUT_UNKNOWN');
+    file = folder.createFile(Utilities.newBlob(output.bytes, output.mime, jobId + '-' + output.name));
     const id = file.getId();
     if (!validId_(id)) throw new Error('OUTPUT_UNKNOWN');
     const actual = DriveApp.getFileById(id);
     const parents = actual.getParents();
     let destinationFound = false;
-    while (parents.hasNext()) { if (parents.next().getId() === SPORTS_FOLDER_ID_) destinationFound = true; }
+    while (parents.hasNext()) { if (parents.next().getId() === destination) destinationFound = true; }
     const readback = actual.getBlob().getBytes();
     if (!destinationFound || actual.getMimeType() !== output.mime || readback.length !== output.bytes.length ||
         sha256_(readback) !== sha256_(output.bytes)) throw new Error('OUTPUT_UNKNOWN');
@@ -314,10 +323,12 @@ function outputIntegrity_(job) {
       names.add(saved.name); ids.add(saved.id);
       const file = DriveApp.getFileById(saved.id);
       if (!file || file.getId() !== saved.id) return {state: 'UNKNOWN'};
+      if (job.bindingsDigest && (job.bindingsDigest !== privateBindings_().digest || job.destination !== checkedFolder_() ||
+          file.getName() !== job.id + '-' + saved.name)) return {state:'CHANGED'};
       const bytes = file.getBlob().getBytes();
       const parents = file.getParents();
       let destinationFound = false, parentCount = 0;
-      while (parents.hasNext()) { parentCount++; if (parents.next().getId() === SPORTS_FOLDER_ID_) destinationFound = true; }
+      while (parents.hasNext()) { parentCount++; if (parents.next().getId() === privateBindings_().folder) destinationFound = true; }
       if (!destinationFound || parentCount !== 1 || file.getMimeType() !== expected[saved.name] ||
           !Array.isArray(bytes) || bytes.length > 2097152 || sha256_(bytes) !== saved.sha256) return {state: 'CHANGED'};
       ordered.push([saved.name, saved.id, saved.sha256]);
@@ -398,11 +409,12 @@ function recordOutputObservation(input) {
   });
 }
 function recoverableJob_(job) {
+  if (job.bindingsDigest && !Number.isSafeInteger(job.messageIntentAt)) return false;
   if (job.pendingPath || !Array.isArray(job.outputs) || job.outputs.length) return false;
   if (job.status === 'COLLECTING') return !!job.lease && Number.isSafeInteger(job.lease.expiresAt) && job.lease.expiresAt <= Date.now();
   if (job.status === 'MESSAGE_INTENT') return Number.isSafeInteger(job.messageIntentAt) && Date.now() - job.messageIntentAt > 360000;
   return ['RUNNING', 'WAITING_CONTEXT', 'WAITING_SOURCE', 'WAITING_CONVERSION'].includes(job.status) ||
-    (job.status === 'UNKNOWN' && ['SUBMISSION_UNKNOWN', 'BALANCE_EXHAUSTED_SUBMISSION_UNKNOWN'].includes(job.reason));
+    (job.status === 'UNKNOWN' && ['SUBMISSION_UNKNOWN', 'BALANCE_EXHAUSTED_SUBMISSION_UNKNOWN','SESSION_BUDGET_REACHED','SESSION_REQUIRES_ACTION','SESSION_STATE_UNKNOWN'].includes(job.reason));
 }
 function contextFailure_(job) {
   try {
@@ -418,14 +430,22 @@ function finishClaim_(id, principal, token, error) {
     if (!job.lease || job.lease.token !== token) return job;
     if (job.status === 'COLLECTING' && job.lease.expiresAt <= Date.now()) return job;
     if (job.status === 'PUBLISHING') {
-      job.status = 'UNKNOWN'; job.reason = 'PUBLICATION_UNCERTAIN';
+      if (!job.pendingPath && job.outputs.length === 3 &&
+          outputIntegrity_(Object.assign({},job,{status:'OUTPUTS_SAVED'})).state === 'OBSERVED_MATCH') {
+        markTerminal_(job,'OUTPUTS_SAVED','PARTIAL_ANSWER'); job.lease = null;
+      } else { job.status = 'UNKNOWN'; job.reason = 'PUBLICATION_UNCERTAIN'; }
     } else if (job.status === 'COLLECTING') {
       const code = error && error.message;
-      if (code === 'CONTEXT_STALE') {
+      if (['SESSION_FAILED','TURN_STOPPED'].includes(code)) {
+        markTerminal_(job,'STOPPED',code);
+      } else if (['SESSION_BUDGET_REACHED','SESSION_REQUIRES_ACTION','SESSION_STATE_UNKNOWN'].includes(code)) {
+        job.status = 'UNKNOWN'; job.reason = code;
+      } else if (code === 'CONTEXT_STALE') {
         job.reason = contextFailure_(job);
         job.status = job.reason === 'CONTEXT_CHANGED' ? 'REVIEW_REQUIRED' : 'WAITING_CONTEXT';
       } else if (code === 'CONTEXT_CHANGED' || code === 'SOURCE_CHANGED') {
-        job.status = 'REVIEW_REQUIRED'; job.reason = code;
+        if (validId_(job.turnId)) markTerminal_(job,'STOPPED',code);
+        else { job.status = 'REVIEW_REQUIRED'; job.reason = code; }
       } else if (code === 'CONTEXT_UNAVAILABLE') {
         job.status = 'WAITING_CONTEXT'; job.reason = code;
       } else if (code === 'SOURCE_UNAVAILABLE') {
@@ -449,7 +469,7 @@ function refreshJob_(job, principal) {
   const token = claim.token;
   try {
     const account = recoveryAccount_(job);
-    const turn = completedRootTurn_(account, job.sessionId);
+    const turn = completedRootTurn_(account, job.sessionId, job);
     if (!turn) return updateClaim_(job.id, principal, token, (current) => {
       if (current.status !== 'COLLECTING') throw new Error('CLAIM_LOST');
       current.status = claim.priorStatus === 'RUNNING' ? 'RUNNING' : 'UNKNOWN';
@@ -463,7 +483,7 @@ function refreshJob_(job, principal) {
     if (input.version !== job.sourceVersion || input.digest !== job.sourceDigest) throw new Error('SOURCE_CHANGED');
     const context = freshContext_();
     if (context.digest !== job.contextDigest) throw new Error('CONTEXT_CHANGED');
-    const validated = validateOutputs_(artifactBytes_(account, job.sessionId, turn.id), input);
+    const validated = validateOutputs_(artifactBytes_(account, job.sessionId, turn.id), input, job.publicRecord);
     validated.files.forEach((output) => { publishFile_(job.id, principal, token, output, turn.id, validated.findings); });
     return updateClaim_(job.id, principal, token, (current) => {
       if (current.status !== 'PUBLISHING' || current.pendingPath || current.outputs.length !== 3) throw new Error('CLAIM_LOST');

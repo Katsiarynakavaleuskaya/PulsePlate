@@ -143,7 +143,7 @@ fail-closed and may occur before the 1000-job census bound:
 ## Private setup
 
 Keep the standalone script project, its properties, credentials and job receipts
-outside the existing link-writable sports folder. The manifest selects
+outside the existing restricted sports folder. The manifest selects
 `USER_ACCESSING` and a signed-in audience; every exposed handler checks the
 active Google user and scopes. Set the following private Script Properties in a
 project controlled by the owner:
@@ -160,6 +160,17 @@ project controlled by the owner:
   display, log, or give them to the model.
 - `PP_MONTHLY_REQUEST_LIMIT`: positive integer; `PP_SESSION_LIMIT_CENTS`: positive
   integer cents for a single session. These limits do not establish a monetary cap.
+- `PP_PRIVATE_BINDINGS` contains lowercase named `owner` and `writer` emails,
+  the four distinct Drive IDs `folder`, `pilot`, `oracleDoc`, `sportsSheet`,
+  and `sources` with the six approved Space IDs under `nutrition`, `productGoals`,
+  `projectAssistant`, `foodDatabase`, `literature` and `menuCalculations`.
+  Populate these from the owner's independently confirmed private inventory.
+  The owner who uses Dot is the same Google principal. The private properties
+  and their editors are the trust boundary. Admission binds a digest of these
+  fields to the job. The native Drive folder must have limited access, exactly
+  the named owner and writer for content, and no other content reader. Inherited
+  metadata-only readers can see the folder name while its contents stay restricted.
+  No handler writes permissions on folders, source files or receipts.
 - `PP_CONTEXT_PACK`: the private versioned metadata snapshot described below.
 - `PP_ENABLED`: `true` only when the owner intends to allow launches.
 
@@ -178,7 +189,7 @@ folder access and all consent scopes require independent verification.
 
 The manifest requests `userinfo.email` for caller identity, `drive` to read an
 existing selected CSV and create/read back outputs, and `script.external_request`
-for the fixed OpenAI endpoint. Google's `drive` scope is broad; the fixed output
+for the fixed OpenAI endpoints and USDA FoodData Central API. Google's `drive` scope is broad; the fixed output
 folder limits this code's destination, not the permission Google grants. A
 `drive.file` scope does not establish access to an arbitrary existing CSV in the
 current ID-entry flow. Real owner consent remains unverified.
@@ -210,7 +221,7 @@ must not confirm it. Separately compare the displayed curated text with the
 reviewed references. A source change requires refreshing the metadata and
 reviewing and confirming the exact curated text again. Do not put full Space
 pages, books, personal data or private receipts in the
-repository, model context or public output folder.
+repository, model context or restricted output folder.
 
 The curated model context contains only planning-first wellness, menu/recipe and
 sport constraints, the roles and limitations of USDA, Canadian Nutrient File and
@@ -238,8 +249,24 @@ the random nonsecret job ID in session metadata, then sends
 one message using a per-request idempotency key only after validating the returned
 session configuration and limit. Session creation itself may incur cost and proves
 neither a completed turn nor scientific validity. Sandbox network is explicitly
-disabled; the independently configured web-search tool has a finite domain list.
-Search can disclose queries. Input, sources and model output are untrusted; prompt
+disabled and the private agent has an empty tool list. The original question
+and a normalized CSV with numeric values, blank indicators and surrogate row
+handles go to the verified idle session. Original row text, Drive and Space
+locators, and raw source content stay outside the model input. The owner types
+the question and should include only content intended for the private model.
+
+Separately, the owner may select a public food topic in the form. The default
+performs no public lookup. Apps Script sends only the selected literal from the
+seven published choices to the USDA Foundation Foods search endpoint, then gets
+the exact numeric record returned by USDA. Each report can cite one observed
+record with its UTC observation time. The link opens the corresponding FDC
+record; a human must check whether it supports a particular CSV row. A directory
+suggested by the model has a separate label. A failed or empty public lookup
+is shown as unavailable, and cannot invent a visited record. The USDA requests
+use the public `DEMO_KEY` for pilot use (30 calls/hour and 50 calls/day per IP)
+and carry no OpenAI or Google authorization. [USDA API Guide](https://fdc.nal.usda.gov/api-guide/).
+
+ Input, sources and model output are untrusted; prompt
 rules do not prove universal resistance to injection. The model receives neither
 Google credentials nor a Drive write tool. Review Agents API privacy and retention
 before use: <https://developers.openai.com/api/docs/guides/agents-api/overview>.
@@ -296,8 +323,7 @@ Google. Rejection of every malformed PDF or PNG has not been established:
 <https://developers.google.com/apps-script/reference/html/html-output>,
 <https://developers.google.com/apps-script/reference/charts/charts>.
 Files are written only to the existing sports
-folder and read back; private receipts bind observed IDs and hashes. The inherited
-link-writer access remains unchanged, so files may later be modified. Recheck the
+folder and read back; private receipts bind observed IDs and hashes. Physical filenames have the job ID as a prefix. Named editors may later modify files. Recheck the
 reviewed bytes and current sheet before any separately authorized transfer.
 
 Every saved-output status or result lookup re-reads the three IDs, parent, MIME
@@ -311,8 +337,10 @@ If bytes or parents change, the current statement is not presented as matching.
 This observation never changes the job's saved state or financial settlement.
 
 The app retains and displays a known session ID before checking the returned
-configuration. A `STOPPED` session has not received the question, but its sandbox
-may exist and incur costs. Saved-output sessions are not deleted automatically;
+configuration. A stopped job records the local reason. A failed turn may already have consumed
+credit. Following an exact creation rejection without a session, reconciliation
+requires an independent owner observation of no hosted session or charge,
+zero final cost, and a balance observation later than the recorded rejection. Saved-output sessions are not deleted automatically;
 after preserving and reviewing artifacts, the owner can inspect or deliberately
 delete the session using the documented lifecycle. A `409` or uncertain deletion
 is not proof of cleanup: <https://developers.openai.com/api/docs/guides/agents-api/sessions/manage>.
@@ -341,6 +369,12 @@ does not permit a retry. See <https://developers.openai.com/api/reference/resour
 ## Offline checks
 
 `tests/test_pulseplate_cloud_agent.py` executes the actual `.gs` functions in a
-Node harness with synthetic service doubles. It does not call Google or OpenAI.
+Node harness with synthetic service doubles. Every environment collecting
+the module (local hooks, bare pytest, hosted matrix and Linux containers)
+requires Node.js with built-in ES module support, and Poppler `pdfinfo` on PATH.
+Use the repo-qualified Node runtime. Provision Poppler through `poppler-utils`
+on Debian/Ubuntu or `poppler` on macOS before running the suite. The suite
+checks the actual parser on a positive PDF and requires a PDF-specific rejection
+for the malformed control. Missing tools fail the gate. It does not call Google or OpenAI.
 Focused mocks do not establish real identity, billing correctness, API access,
 source verification, scientific validity, hosted artifacts or human acceptance.

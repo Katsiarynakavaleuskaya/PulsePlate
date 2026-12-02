@@ -20,7 +20,7 @@ function utf8Text_(bytes) {
   }
   const value = Utilities.newBlob(body).getDataAsString('UTF-8');
   const roundtrip = Utilities.newBlob(value).getBytes();
-  if (value.indexOf('\uFFFD') !== -1 || value.indexOf('\u0000') !== -1 ||
+  if (value.indexOf('\u0000') !== -1 ||
       roundtrip.length !== body.length || roundtrip.some((b, i) => (b & 255) !== (body[i] & 255))) {
     throw new Error('INVALID_UTF8');
   }
@@ -147,6 +147,20 @@ function safeDraftCsv_(parsed) {
       return csvQuote_(csvSafeText_(record.fields[name]));
     });
     lines.push(cells.join(','));
+  });
+  return lines.join('\r\n') + '\r\n';
+}
+
+function privateAnalysisCsv_(parsed) {
+  const lines = [FOOD_COLUMNS_.map(csvQuote_).join(',')];
+  parsed.records.forEach((record, index) => {
+    const row = FOOD_COLUMNS_.map((name) => {
+      if (FOOD_NUMERIC_.includes(name)) return record.decimals[name] === null ? '' : record.decimals[name];
+      if (name === 'ID продукта' || name === 'Продукт') return 'row_' + (index + 1);
+      if (name === 'Проверено') return record.fields[name].trim() ? 'present' : '';
+      return '';
+    });
+    lines.push(row.map(csvQuote_).join(','));
   });
   return lines.join('\r\n') + '\r\n';
 }

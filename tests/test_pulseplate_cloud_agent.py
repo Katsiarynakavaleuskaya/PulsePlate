@@ -21,6 +21,11 @@ PACKAGE = ROOT / "scripts" / "data_prep" / "pulseplate_cloud_agent"
     "scenario",
     [
         "auth",
+        "ui_authority",
+        "private_destination",
+        "privacy_records",
+        "session_policy",
+        "lifecycle_recovery",
         "csv",
         "context",
         "budget",
@@ -72,6 +77,7 @@ def test_deployment_contract_is_explicit() -> None:
         "https://www.googleapis.com/auth/script.external_request",
     }
     assert manifest["urlFetchWhitelist"] == [
+        "https://api.nal.usda.gov/fdc/v1/",
         "https://api.openai.com/v1/agents/",
         "https://api.openai.com/v1/models/gpt-6.1-terra",
     ]
@@ -80,7 +86,8 @@ def test_deployment_contract_is_explicit() -> None:
 def test_google_conversion_doubles_produce_decodable_artifacts(tmp_path: Path) -> None:
     """Independent parsers validate fixtures passed through the real publication flow."""
     node, pdfinfo = shutil.which("node"), shutil.which("pdfinfo")
-    assert node is not None and pdfinfo is not None
+    assert node is not None, "Node.js is required on PATH for the Apps Script behavior tests"
+    assert pdfinfo is not None, "Poppler pdfinfo is required on PATH for independent PDF parsing"
     env = {"PATH": os.defpath, "LANG": "C.UTF-8"}
     result = subprocess.run(
         [node, str(PACKAGE / "test_harness.js"), "emit_fixtures"],
@@ -124,7 +131,8 @@ def test_google_conversion_doubles_produce_decodable_artifacts(tmp_path: Path) -
 def test_structural_counterexamples_are_not_decodable(tmp_path: Path) -> None:
     """The published-byte doubles expose limits of the bounded structural checks."""
     node, pdfinfo = shutil.which("node"), shutil.which("pdfinfo")
-    assert node is not None and pdfinfo is not None
+    assert node is not None, "Node.js is required on PATH for the Apps Script behavior tests"
+    assert pdfinfo is not None, "Poppler pdfinfo is required on PATH for independent PDF parsing"
     env = {"PATH": os.defpath, "LANG": "C.UTF-8"}
     result = subprocess.run(
         [node, str(PACKAGE / "test_harness.js"), "emit_counterexamples"],
@@ -145,7 +153,8 @@ def test_structural_counterexamples_are_not_decodable(tmp_path: Path) -> None:
     parsed = subprocess.run(
         [pdfinfo, str(pdf)], env=env, capture_output=True, text=True, timeout=10, check=False
     )
-    assert parsed.returncode != 0
+    assert parsed.returncode == 1, parsed.stderr
+    assert "Syntax Error:" in parsed.stderr and "trailer dictionary" in parsed.stderr, parsed.stderr
     offset, image_data = 8, bytearray()
     while offset < len(png):
         length = struct.unpack_from(">I", png, offset)[0]

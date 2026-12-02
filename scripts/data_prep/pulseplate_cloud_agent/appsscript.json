@@ -12,6 +12,6 @@
     "https://www.googleapis.com/auth/drive",
     "https://www.googleapis.com/auth/script.external_request"
   ],
-  "urlFetchWhitelist": ["https://api.openai.com/v1/agents/", "https://api.openai.com/v1/models/gpt-6.1-terra"],
+  "urlFetchWhitelist": ["https://api.nal.usda.gov/fdc/v1/", "https://api.openai.com/v1/agents/", "https://api.openai.com/v1/models/gpt-6.1-terra"],
   "webapp": {"access": "ANYONE", "executeAs": "USER_ACCESSING"}
 }

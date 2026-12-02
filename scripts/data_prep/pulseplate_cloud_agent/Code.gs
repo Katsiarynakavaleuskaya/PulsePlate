@@ -1,23 +1,53 @@
 /* Private standalone Apps Script control plane. All exposed handlers authenticate. */
-const SPORTS_FOLDER_ID_ = '1Wz8z8ny2zl3nI0tPX_cTmByQ8djl8rVN';
-const CONTEXT_IDS_ = Object.freeze([
-  'page_6adfac0ed3208191b0c8cc2e89e9033a',
-  'page_bb6e3061489c819196fe32d274ef56d1',
-  'page_66fee2d309a48191beea9b5dd851b4a4',
-  'page_aedb54e24a4481919c6260dc175671af',
-  'page_3d226110618c8191a4bca68e47fdb041',
-  'page_ed70d567811c81918e0bbfa872403bca'
-]);
-const CONTEXT_LABELS_ = Object.freeze({
-  page_6adfac0ed3208191b0c8cc2e89e9033a: 'Питание · PulsePlate',
-  page_bb6e3061489c819196fe32d274ef56d1: 'Продукт и цели PulsePlate',
-  page_66fee2d309a48191beea9b5dd851b4a4: 'Помощник проекта · PulsePlate',
-  page_aedb54e24a4481919c6260dc175671af: 'Food Database · продукты и источники',
-  page_3d226110618c8191a4bca68e47fdb041: 'Литература по питанию · папки и разборы',
-  page_ed70d567811c81918e0bbfa872403bca: 'Меню и расчёты · PulsePlate'
+const CONTEXT_ROLE_LABELS_ = Object.freeze({
+  nutrition: 'Питание · PulsePlate',
+  productGoals: 'Продукт и цели PulsePlate',
+  projectAssistant: 'Помощник проекта · PulsePlate',
+  foodDatabase: 'Food Database · продукты и источники',
+  literature: 'Литература по питанию · папки и разборы',
+  menuCalculations: 'Меню и расчёты · PulsePlate'
 });
+function privateBindings_() {
+  let binding;
+  try { binding = JSON.parse(properties_().getProperty('PP_PRIVATE_BINDINGS')); }
+  catch (_) { throw new Error('NOT_CONFIGURED'); }
+  const fields = ['owner','folder','pilot','oracleDoc','sportsSheet','writer'];
+  const roles = Object.keys(CONTEXT_ROLE_LABELS_);
+  if (!binding || Object.keys(binding).sort().join(',') !== fields.concat(['sources']).sort().join(',') ||
+      typeof binding.owner !== 'string' || binding.owner !== String(properties_().getProperty('PP_OWNER_EMAIL') || '').toLowerCase() ||
+      typeof binding.writer !== 'string' || binding.writer === binding.owner ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(binding.writer) || binding.writer !== binding.writer.toLowerCase() ||
+      !binding.sources || Object.keys(binding.sources).sort().join(',') !== roles.slice().sort().join(',')) {
+    throw new Error('NOT_CONFIGURED');
+  }
+  const ids = fields.slice(1,5).map((field) => binding[field]).concat(roles.map((role) => binding.sources[role]));
+  if (!ids.every(validId_) || new Set(ids).size !== ids.length) {
+    throw new Error('NOT_CONFIGURED');
+  }
+  return Object.assign({}, binding, {digest: sha256_(stringBytes_(JSON.stringify(
+    ['pp-private-bindings-v1',binding.owner,binding.writer].concat(ids))))});
+}
+function checkedFolder_() {
+  const binding = privateBindings_();
+  let folder;
+  try { folder = Drive.Files.get(binding.folder, {fields:
+    'id,mimeType,trashed,inheritedPermissionsDisabled,permissions(emailAddress,type,role,view,deleted,permissionDetails/inherited)'}); }
+  catch (_) { throw new Error('NOT_CONFIGURED'); }
+  const permissions = folder && folder.permissions;
+  const expected = new Map([[binding.owner,'owner'],[binding.writer,'writer']]);
+  const content = Array.isArray(permissions) && permissions.filter((entry) =>
+    !(entry && entry.view === 'metadata' && entry.role === 'reader' && Array.isArray(entry.permissionDetails) &&
+      entry.permissionDetails.length && entry.permissionDetails.every((detail) => detail && detail.inherited === true)));
+  if (!folder || folder.id !== binding.folder || folder.mimeType !== 'application/vnd.google-apps.folder' ||
+      folder.trashed !== false || folder.inheritedPermissionsDisabled !== true || !Array.isArray(permissions) ||
+      content.length !== expected.size ||
+      content.some((entry) => !entry || entry.view || entry.type !== 'user' || entry.deleted === true ||
+        typeof entry.emailAddress !== 'string' || !expected.has(entry.emailAddress.toLowerCase()) ||
+        expected.get(entry.emailAddress.toLowerCase()) !== entry.role) ||
+      new Set(content.map((entry) => entry.emailAddress.toLowerCase())).size !== expected.size) throw new Error('NOT_CONFIGURED');
+  return binding.folder;
+}
 const CURATED_PACK_VERSION_ = 'pp-food-research-v2';
-const ORACLE_DOC_ID_ = '1KxldXBAH36jrm5dnRa4d7b-a9-3UgDDT74V1dD94OHM';
 const PUBLIC_ERRORS_ = Object.freeze([
   'UNAUTHORIZED', 'MISSING_SCOPE', 'NOT_CONFIGURED', 'DISABLED', 'INVALID_REQUEST',
   'INVALID_CSV_SIZE', 'INVALID_UTF8', 'INVALID_DIALECT', 'EMPTY_CSV', 'CSV_LIMIT',
@@ -55,6 +85,7 @@ function authorize_() {
       !validEmail(allowed[0]) || allowed[0].toLowerCase() !== owner.toLowerCase()) {
     throw new Error('NOT_CONFIGURED');
   }
+  privateBindings_();
   let principal;
   try { principal = Session.getActiveUser().getEmail(); }
   catch (_) { throw new Error('UNAUTHORIZED'); }
@@ -110,10 +141,11 @@ function contextPack_() {
   const raw = properties_().getProperty('PP_CONTEXT_PACK') || 'null';
   let pack;
   try { pack = JSON.parse(raw); } catch (_) { throw new Error('CONTEXT_UNAVAILABLE'); }
+  const binding = privateBindings_(), sourceIds = Object.values(binding.sources);
   if (!pack || typeof pack.version !== 'string' || !/^[A-Za-z0-9._-]{1,80}$/.test(pack.version) ||
-      !Array.isArray(pack.sources) || pack.sources.length !== CONTEXT_IDS_.length ||
+      !Array.isArray(pack.sources) || pack.sources.length !== sourceIds.length ||
       Object.keys(pack).some((key) => !['version', 'sources', 'oracleDoc', 'observation'].includes(key)) ||
-      !pack.oracleDoc || pack.oracleDoc.id !== ORACLE_DOC_ID_ ||
+      !pack.oracleDoc || pack.oracleDoc.id !== privateBindings_().oracleDoc ||
       Object.keys(pack.oracleDoc).sort().join(',') !== 'id,modifiedTime,version' ||
       typeof pack.oracleDoc.version !== 'string' || !/^\d+$/.test(pack.oracleDoc.version) ||
       typeof pack.oracleDoc.modifiedTime !== 'string' ||
@@ -123,21 +155,22 @@ function contextPack_() {
   }
   const seen = new Set();
   pack.sources.forEach((source) => {
-    if (!source || !CONTEXT_IDS_.includes(source.id) || seen.has(source.id) ||
+    if (!source || !sourceIds.includes(source.id) || seen.has(source.id) ||
         !Number.isSafeInteger(source.sequence) || source.sequence < 0 ||
         Object.keys(source).sort().join(',') !== 'id,sequence,sha256' ||
         !/^[a-f0-9]{64}$/.test(source.sha256 || '')) throw new Error('CONTEXT_UNAVAILABLE');
     seen.add(source.id);
   });
-  if (seen.size !== CONTEXT_IDS_.length) throw new Error('CONTEXT_UNAVAILABLE');
+  if (seen.size !== sourceIds.length) throw new Error('CONTEXT_UNAVAILABLE');
   return {pack: pack, raw: raw};
 }
 function getContextSetup() {
   return publicly_(() => {
     owner_(authorize_());
-    const pack = contextPack_().pack;
+    const pack = contextPack_().pack, binding = privateBindings_();
+    const labels = new Map(Object.entries(binding.sources).map(([role,id]) => [id,CONTEXT_ROLE_LABELS_[role]]));
     return {version: pack.version, sources: pack.sources.map((source) => ({id: source.id,
-      sequence: source.sequence, sha256: source.sha256, title: CONTEXT_LABELS_[source.id]})),
+      sequence: source.sequence, sha256: source.sha256, title: labels.get(source.id)})),
       oracleDoc: {id: pack.oracleDoc.id, version: pack.oracleDoc.version, modifiedTime: pack.oracleDoc.modifiedTime,
         title: 'Эталонные источники и будущие оракулы'},
       curatedText: curatedContextText_(pack), snapshotSha256: contextSnapshotDigest_(pack)};
@@ -211,9 +244,9 @@ function manualContextObservation_(pack) {
 }
 function oracleMetadata_() {
   let doc;
-  try { doc = Drive.Files.get(ORACLE_DOC_ID_, {fields: 'id,mimeType,modifiedTime,version'}); }
+  try { doc = Drive.Files.get(privateBindings_().oracleDoc, {fields: 'id,mimeType,modifiedTime,version'}); }
   catch (_) { throw new Error('CONTEXT_UNAVAILABLE'); }
-  if (!doc || doc.id !== ORACLE_DOC_ID_ || doc.mimeType !== 'application/vnd.google-apps.document' ||
+  if (!doc || doc.id !== privateBindings_().oracleDoc || doc.mimeType !== 'application/vnd.google-apps.document' ||
       typeof doc.modifiedTime !== 'string' || typeof doc.version !== 'string' || !/^\d+$/.test(doc.version)) {
     throw new Error('CONTEXT_UNAVAILABLE');
   }
@@ -337,6 +370,7 @@ function recordExhaustion_(account) {
     const now = Date.now();
     properties_().setProperty('PP_ACCOUNT1_EXHAUSTION', JSON.stringify({account: account.name,
       organization: account.organization, project: account.project, keyDigest: account.keyDigest,
+      observationId: account.observationId, observationAt: account.checkedAt,
       code: 'credit_balance_exhausted', stage: 'CREATE_WITHOUT_INPUT', messageSent: false,
       checkedAt: now, expiresAt: now + 300000}));
   });
@@ -348,6 +382,7 @@ function exhaustionObserved_(account) {
   const now = Date.now();
   return !!proof && proof.account === 'account1' && proof.organization === account.organization &&
     proof.project === account.project && proof.keyDigest === account.keyDigest &&
+    proof.observationId === account.observationId && proof.observationAt === account.checkedAt &&
     proof.code === 'credit_balance_exhausted' && proof.stage === 'CREATE_WITHOUT_INPUT' &&
     proof.messageSent === false && Number.isSafeInteger(proof.checkedAt) &&
     Number.isSafeInteger(proof.expiresAt) && proof.checkedAt >= account.checkedAt &&
@@ -454,6 +489,14 @@ function receiptBinding_(receipt, job) {
     receipt.finalChargeCents, receipt.referenceDigest])));
 }
 /* This is a local observed terminal transition, not proof that hosted compute stopped. */
+function noSessionRejection_(job) {
+  return job.status === 'STOPPED' && job.reason === 'CREATE_CREDIT_REJECTED' &&
+    job.sessionId === null && job.messageIntentAt === undefined && job.sessionCreatedAt === undefined &&
+    job.createRejection && job.createRejection.code === 'credit_balance_exhausted' &&
+    job.createRejection.observationId === job.reservation.observationId && validId_(job.createRejection.observationId) &&
+    Number.isSafeInteger(job.createRejection.checkedAt) && Number.isSafeInteger(job.submittedAt) &&
+    job.createRejection.checkedAt >= job.submittedAt && job.createRejection.checkedAt <= Date.now();
+}
 function markTerminal_(job, status, reason) {
   const now = Date.now();
   if (!['STOPPED', 'OUTPUTS_SAVED'].includes(status) || !validJobId_(job.id) || !validId_(job.sessionId) ||
@@ -464,6 +507,8 @@ function markTerminal_(job, status, reason) {
 }
 function terminalAt_(job) {
   const marker = job.terminal;
+  if (noSessionRejection_(job) && Array.isArray(marker) && marker.length === 3 &&
+      marker[0] === job.createRejection.checkedAt && marker[1] === null && marker[2] === 'STOPPED') return marker[0];
   if (!Array.isArray(marker) || marker.length !== 3 || !Number.isSafeInteger(marker[0]) ||
       !job.reservation || !Number.isSafeInteger(job.reservation.observedAt) ||
       !Number.isSafeInteger(job.sessionCreatedAt) || marker[0] < job.reservation.observedAt ||
@@ -579,7 +624,7 @@ function exposure_(props, organization, jobs, observation) {
 }
 function reconciliationJob_(id, jobs) {
   const job = jobs.find((value) => value.id === id);
-  if (!job || !job.reservation || !validId_(job.sessionId) || job.reconciliation !== undefined ||
+  if (!job || !job.reservation || (!validId_(job.sessionId) && !noSessionRejection_(job)) || job.reconciliation !== undefined ||
       !['COMPLETE', 'OUTPUTS_SAVED', 'FAILED', 'STOPPED'].includes(job.status) || job.pendingPath ||
       !Array.isArray(job.outputs) || (savedOutputState_(job.status) ? job.outputs.length !== 3 : job.outputs.length !== 0)) {
     throw new Error('RECONCILIATION_UNAVAILABLE');
@@ -594,7 +639,7 @@ function getReconciliationSetup(id) {
       const props = properties_(), jobs = allJobs_(props), job = reconciliationJob_(id, jobs);
       if (pendingReservation_(props)) throw new Error('RESERVATION_UNKNOWN');
       const account = readAccountEvidence_(job.reservation.account);
-      if (account.organization !== job.reservation.organization || account.project !== job.reservation.project) {
+      if (account.keyDigest !== job.reservation.keyDigest || account.organization !== job.reservation.organization || account.project !== job.reservation.project) {
         throw new Error('RECONCILIATION_UNAVAILABLE');
       }
       const terminalAt = terminalAt_(job);
@@ -624,6 +669,9 @@ function recordReconciliation(input) {
     return withLock_(() => {
       const props = properties_(), jobs = allJobs_(props), job = reconciliationJob_(input.jobId, jobs);
       if (pendingReservation_(props)) throw new Error('RESERVATION_UNKNOWN');
+      if (noSessionRejection_(job) && (input.noSessionConfirmed !== true || upperBound !== 0)) {
+        throw new Error('RECONCILIATION_UNAVAILABLE');
+      }
       const account = readAccountEvidence_(job.reservation.account);
       const terminalAt = terminalAt_(job);
       let ticket;
@@ -635,7 +683,7 @@ function recordReconciliation(input) {
           ticket.organization !== account.organization || ticket.project !== account.project ||
           ticket.keyDigest !== account.keyDigest || ticket.observationId !== account.observationId ||
           ticket.terminalAt !== terminalAt || account.checkedAt <= terminalAt ||
-          account.organization !== job.reservation.organization || account.project !== job.reservation.project ||
+          account.keyDigest !== job.reservation.keyDigest || account.organization !== job.reservation.organization || account.project !== job.reservation.project ||
           !Number.isSafeInteger(ticket.checkedAt) || !Number.isSafeInteger(ticket.expiresAt) ||
           ticket.checkedAt > now || ticket.expiresAt <= now || ticket.expiresAt - ticket.checkedAt !== 300000) {
         throw new Error('RECONCILIATION_UNAVAILABLE');
@@ -819,7 +867,7 @@ function publicFindings_(job) {
   return Object.assign({summary: value.operation === 'unsupported' ?
     'Для этого вопроса требуется ручная интерпретация; проверенный ответ не получен.' :
     'Интерпретация модели не подтверждена; значения вычислены по CSV и требуют проверки человеком.',
-    sources: value.sourceIds.map((id) => APPROVED_REFERENCE_LINKS_[id]), sourceVerification: 'unknown',
+    observedSources: observedLinks_(job.publicRecord), sources: value.sourceIds.map((id) => APPROVED_REFERENCE_LINKS_[id]), sourceVerification: 'unknown',
     humanReview: 'pending', answerStatus: 'PARTIAL', interpretation: 'MODEL_PROPOSED_UNCONFIRMED'},
     {proposalStatus: value.proposalStatus, draftStatus: value.draftStatus, rowsIncluded: value.rowsIncluded, rowsTotal: value.rowsTotal,
       rowsOmitted: value.rowsOmitted, blankIncluded: value.blankIncluded,
@@ -832,7 +880,8 @@ function publicJob_(job) {
   return {id: job.id, status: savedOutputState_(job.status) ? 'OUTPUTS_SAVED' : job.status,
     formatValidity: savedOutputState_(job.status) ? {pdf: 'UNKNOWN', png: 'UNKNOWN'} : null,
     outputObservation: savedOutputState_(job.status) ? {state: 'UNKNOWN'} : null,
-    reason: job.reason || '', sessionId: job.sessionId || null,
+    reason: job.status === 'PUBLISHING' && job.lease && job.lease.expiresAt <= Date.now()
+      ? 'PUBLICATION_UNCERTAIN' : job.reason || '', pendingOutput: job.pendingPath && job.destination ? job.id + '-' + job.pendingPath : null, sessionId: job.sessionId || null,
     turnId: validId_(job.turnId) ? job.turnId : null,
     submission: job.status === 'REJECTED' ? job.submission : null,
     reservedCents: job.reservation ? job.reservation.amountCents : 0,
@@ -858,6 +907,7 @@ function ensureJobCapacity_(job) {
   if (typeof owner !== 'string' || !owner) throw new Error('NOT_CONFIGURED');
   const worst = Object.assign({}, job, {status: 'OUTPUTS_SAVED', reason: 'CONTEXT_CONFIRMATION_REQUIRED',
     sessionId: maxId, sessionCreatedAt: maxTime, messageIntentAt: maxTime, turnId: maxId,
+    publicRecord: {fdcId:999999999, topic:'chicken', checkedAt:'9999-12-31T23:59:59.999Z'},
     lease: {token: maxId, expiresAt: maxTime}, pendingPath: 'report.pdf',
     findings: {sourceIds: Object.keys(APPROVED_REFERENCE_LINKS_), proposalStatus: 'PROPOSAL_REJECTED', draftStatus: 'DRAFT_REJECTED',
       operation: 'missing_nutrients', field: 'Натрий мг / 100 г', limit: null,
@@ -902,13 +952,15 @@ function preventReplay_(jobs, account, snapshot, delimiter, digest) {
       if (!sameAccount && !definitelyDifferentBytes && !definitelyDifferentDialect) throw new Error('WORK_UNRESOLVED');
       return;
     }
-    if (old.workDigest !== digest) return;
+    if (old.workDigest !== digest || (noSessionRejection_(old) && validatedReceipt_(old)?.finalChargeCents === 0)) return;
     if (sameAccount && definitelyFinished_(old)) return;
     throw new Error('WORK_UNRESOLVED');
   });
 }
 function prepareReservation_(request, principal, snapshot, context, account) {
     const props = properties_();
+    if (props.getProperty('PP_ENABLED') !== 'true') throw new Error('DISABLED');
+    const destination = checkedFolder_(), bindingsDigest = privateBindings_().digest;
     const jobs = allJobs_(props);
     if (jobs.length >= 1000) throw new Error('RESERVATION_UNKNOWN');
     const workDigest = replayDigest_(snapshot.digest, request.delimiter, request.question);
@@ -921,7 +973,7 @@ function prepareReservation_(request, principal, snapshot, context, account) {
         current.checkedAt !== account.checkedAt || current.observationId !== account.observationId ||
         current.balanceCents !== account.balanceCents || current.limitCents !== account.limitCents ||
         current.selectionEvidence !== account.selectionEvidence || current.account1ObservedCents !== account.account1ObservedCents ||
-        current.account1CheckedAt !== account.account1CheckedAt || current.account1Organization !== account.account1Organization ||
+        current.account1ObservationId !== account.account1ObservationId || current.account1CheckedAt !== account.account1CheckedAt || current.account1Organization !== account.account1Organization ||
         current.account1Project !== account.account1Project || current.account1KeyDigest !== account.account1KeyDigest) {
       throw new Error('ACCOUNT_UNAVAILABLE');
     }
@@ -948,11 +1000,11 @@ function prepareReservation_(request, principal, snapshot, context, account) {
     if (outstanding > account.balanceCents) throw new Error('RESERVATION_INSUFFICIENT');
     if (total > exposure.openingCents) throw new Error('ENVELOPE_EXHAUSTED');
     const job = {id: request.requestId, principal: principal, status: 'SUBMITTING',
-      reason: '',
+      reason: '', bindingsDigest: bindingsDigest, destination: destination, submittedAt: now,
       workDigest: workDigest, replayVersion: REPLAY_VERSION_, accountSelection: account.selectionEvidence, account1ObservedCents: account.account1ObservedCents,
       account1CheckedAt: new Date(account.account1CheckedAt).toISOString(),
       reservation: {account: account.name, organization: account.organization, project: account.project,
-        keyDigest: account.keyDigest, amountCents: account.limitCents, observedAt: account.checkedAt,
+        keyDigest: account.keyDigest, amountCents: account.limitCents, observedAt: account.checkedAt, observationId: account.observationId,
         cycle: exposure.cycle},
       aggregateReservedCents: total,
       sourceId: snapshot.id, sourceVersion: snapshot.version, sourceDigest: snapshot.digest,
@@ -1000,7 +1052,8 @@ function admit_(request, principal) {
           typeof request.question !== 'string' || !request.question.trim() || request.question.length > 2000) {
         throw new Error('INVALID_REQUEST');
       }
-      snapshot = snapshotCsv_(request.fileId, request.delimiter);
+      if (request.publicTopic !== undefined && request.publicTopic !== 'none' && (typeof request.publicTopic !== 'string' || !Object.prototype.hasOwnProperty.call(PUBLIC_FOOD_TOPICS_,request.publicTopic))) throw new Error('INVALID_REQUEST');
+      snapshot = snapshotCsv_(request.fileId === 'PILOT' ? privateBindings_().pilot : request.fileId, request.delimiter);
       context = freshContext_();
       account = eligibleAccount_();
       rejectKnownSecrets_(request.question);
@@ -1009,7 +1062,10 @@ function admit_(request, principal) {
       prepared = prepareReservation_(request, principal, snapshot, context, account);
       if (fences.length >= 32) throw new Error('RESERVATION_UNKNOWN');
       precreateAccess_(account, request.requestId);
-      prepared = prepareReservation_(request, principal, snapshot, context, account);
+      const checked = prepareReservation_(request, principal, snapshot, context, account);
+      if (checked.job.bindingsDigest !== prepared.job.bindingsDigest) throw new Error('NOT_CONFIGURED');
+      prepared = checked;
+      if (props.getProperty('PP_ENABLED') !== 'true') throw new Error('DISABLED');
     } catch (error) {
       return {result: rejectUnderLock_(props, fences, request.requestId, principal, error)};
     }
@@ -1033,24 +1089,44 @@ function startJob(request) {
     if (!request || !validJobId_(request.requestId)) {
       return {status: 'REJECTED', submission: 'NOT_SENT', reason: 'INVALID_REQUEST'};
     }
-    const admitted = admit_(request, principal);
+    let admitted;
+    try { admitted = admit_(request, principal); }
+    catch (error) {
+      if (error && error.message === 'BUSY') return {id:request.requestId,status:'ADMISSION_BUSY',reason:'BUSY'};
+      throw error;
+    }
     if (admitted.result) return admitted.result;
     const snapshot = admitted.snapshot, context = admitted.context, account = admitted.account;
     let job = admitted.job;
-    let phase = 'CREATE_WITHOUT_INPUT';
+    let phase = 'CREATE_WITHOUT_INPUT', returnedId = null;
     try {
-      const session = createSession_(account, snapshot.bytes, context.text, job.id);
+      const record = publicFoodRecord_(request.publicTopic || 'none');
+      const session = createSession_(account, job.id);
+      returnedId = session.id; phase = 'SESSION_BIND';
       job = updateJob_(job.id, principal, (value) => {
-        value.sessionId = session.id; value.status = 'SESSION_CREATED'; value.sessionCreatedAt = Date.now();
+        if (value.status !== 'SUBMITTING' || value.sessionId) throw new Error('OPERATION_FAILED');
+        value.publicRecord = record; value.sessionId = session.id; value.status = 'SESSION_CREATED'; value.sessionCreatedAt = Date.now();
       });
       if (publicReservation_(job).state !== 'HELD_UNRECONCILED') {
         job = updateJob_(job.id, principal, (value) => {
+          if (value.status !== 'SESSION_CREATED' || value.sessionId !== returnedId) return;
           markTerminal_(value, 'STOPPED', 'RESERVATION_UNKNOWN');
         });
         return publicJob_(job);
       }
-      if (!sessionConfigurationMatches_(session, account.limitCents)) {
+      const observed = session.status === undefined ? jsonResponse_(agentFetch_(account,
+        '/sessions/' + safeSegment_(session.id), 'get', null)) : session;
+      if (observed && observed.id === session.id && ['budget_reached','requires_action'].includes(observed.status)) {
         job = updateJob_(job.id, principal, (value) => {
+          if (value.status !== 'SESSION_CREATED' || value.sessionId !== returnedId) return;
+          value.status = 'UNKNOWN'; value.reason = observed.status === 'budget_reached' ? 'SESSION_BUDGET_REACHED' : 'SESSION_REQUIRES_ACTION';
+        });
+        return publicJob_(job);
+      }
+      if (!observed || observed.id !== session.id || !observed.metadata || observed.metadata.pulseplate_job_id !== job.id ||
+          observed.status !== 'idle' || !sessionConfigurationMatches_(observed, account.limitCents)) {
+        job = updateJob_(job.id, principal, (value) => {
+          if (value.status !== 'SESSION_CREATED' || value.sessionId !== returnedId) return;
           markTerminal_(value, 'STOPPED', 'SESSION_CONFIGURATION_UNVERIFIED');
         });
         return publicJob_(job);
@@ -1060,7 +1136,10 @@ function startJob(request) {
         if (value.status !== 'SESSION_CREATED') throw new Error('OPERATION_FAILED');
         value.status = 'MESSAGE_INTENT'; value.messageIntentAt = Date.now();
       });
-      submitMessage_(account, session.id, request.question, request.requestId);
+      submitMessage_(account, session.id, request.question, request.requestId, {
+        csv:privateAnalysisCsv_(snapshot.parsed), rules:JSON.parse(context.text).rules,
+        observedPublicRecords:observedLinks_(record)
+      });
       job = updateJob_(job.id, principal, (value) => {
         if (value.status !== 'MESSAGE_INTENT') throw new Error('OPERATION_FAILED');
         value.status = 'RUNNING';
@@ -1069,9 +1148,22 @@ function startJob(request) {
       if (phase === 'CREATE_WITHOUT_INPUT' && error && error.message === 'CREDIT_BALANCE_EXHAUSTED') {
         try { recordExhaustion_(account); } catch (_) { /* Absence of proof prevents future switching. */ }
       }
-      const reason = error && error.message === 'CREDIT_BALANCE_EXHAUSTED'
-        ? 'BALANCE_EXHAUSTED_SUBMISSION_UNKNOWN' : 'SUBMISSION_UNKNOWN';
-      job = updateJob_(job.id, principal, (value) => { value.status = 'UNKNOWN'; value.reason = reason; });
+      job = withLock_(() => {
+        const value = loadJob_(job.id,principal);
+        const allowed = phase === 'CREATE_WITHOUT_INPUT' ? ['SUBMITTING'] :
+          phase === 'SESSION_BIND' ? ['SUBMITTING','SESSION_CREATED'] : ['SESSION_CREATED','MESSAGE_INTENT'];
+        if (!allowed.includes(value.status) || (value.sessionId && value.sessionId !== returnedId)) return value;
+        if (returnedId && !value.sessionId) { value.sessionId = returnedId; value.sessionCreatedAt = Date.now(); }
+        if (phase === 'CREATE_WITHOUT_INPUT' && error && error.message === 'CREDIT_BALANCE_EXHAUSTED') {
+          const now = Date.now();
+          value.createRejection = {code:'credit_balance_exhausted',observationId:account.observationId,checkedAt:now};
+          value.status = 'STOPPED'; value.reason = 'CREATE_CREDIT_REJECTED'; value.terminal = [now,null,'STOPPED'];
+        } else {
+          value.status = 'UNKNOWN'; value.reason = error && error.message === 'CREDIT_BALANCE_EXHAUSTED' ?
+            'BALANCE_EXHAUSTED_SUBMISSION_UNKNOWN' : 'SUBMISSION_UNKNOWN';
+        }
+        saveJob_(value); return value;
+      });
     }
     return publicJob_(job);
   });
@@ -1079,7 +1171,39 @@ function startJob(request) {
 function getJobStatus(id) {
   return publicly_(() => {
     const principal = authorize_();
-    let job = loadJob_(id, principal);
+    if (!validJobId_(id)) throw new Error('INVALID_REQUEST');
+    let job = withLock_(() => {
+      const props = properties_();
+      if (!props.getProperty('PP_JOB_' + id) && !pendingReservation_(props)) {
+        const fence = rejectionFences_(props).find((item) => item.id === id && item.principal === principal);
+        if (fence) return {id:id,status:'REJECTED',submission:'NOT_SENT',reason:fence.reason};
+      }
+      return loadJob_(id, principal);
+    });
+    if (job.status === 'REJECTED') return publicJob_(job);
+    if (!job.sessionId && (job.status === 'UNKNOWN' || (job.status === 'SUBMITTING' && Number.isSafeInteger(job.submittedAt) &&
+        Date.now() - job.submittedAt > 360000))) {
+      let found = null;
+      try { found = recoverSessionByMetadata_(recoveryAccount_(job),job); } catch (_) { /* Keep the original exposure. */ }
+      job = updateJob_(id,principal,(value) => {
+        if (value.sessionId || !['UNKNOWN','SUBMITTING'].includes(value.status)) return;
+        value.status = 'UNKNOWN'; value.reason = 'SUBMISSION_UNKNOWN';
+        if (found) {
+          value.sessionId = found; value.sessionCreatedAt = Date.now();
+          // Every sender first commits MESSAGE_INTENT; this lock now fences the original creator.
+          if (value.messageIntentAt === undefined) markTerminal_(value,'STOPPED','MESSAGE_NOT_SENT');
+        }
+      });
+    }
+    if (job.bindingsDigest && job.status === 'UNKNOWN' && job.reason === 'SUBMISSION_UNKNOWN' &&
+        validId_(job.sessionId) && job.messageIntentAt === undefined && Number.isSafeInteger(job.sessionCreatedAt) &&
+        Date.now() - job.sessionCreatedAt > 360000) {
+      job = updateJob_(id,principal,(value) => {
+        if (value.status === 'UNKNOWN' && value.reason === 'SUBMISSION_UNKNOWN' && value.messageIntentAt === undefined) {
+          markTerminal_(value,'STOPPED','MESSAGE_NOT_SENT');
+        }
+      });
+    }
     if (job.status === 'SESSION_CREATED') {
       job = updateJob_(id, principal, (value) => {
         if (value.status === 'SESSION_CREATED' && Number.isSafeInteger(value.sessionCreatedAt) &&
@@ -1088,17 +1212,16 @@ function getJobStatus(id) {
         }
       });
     }
-    if (job.status === 'PUBLISHING' && job.lease && Number.isSafeInteger(job.lease.expiresAt) &&
-        job.lease.expiresAt <= Date.now()) {
-      job = updateJob_(id, principal, (value) => {
-        if (value.status === 'PUBLISHING' && value.lease && value.lease.expiresAt <= Date.now()) {
-          value.status = 'UNKNOWN'; value.reason = 'PUBLICATION_UNCERTAIN';
-        }
+    if (['PUBLISHING','UNKNOWN'].includes(job.status) && !job.pendingPath && validId_(job.turnId) &&
+        Array.isArray(job.outputs) && job.outputs.length === 3) {
+      job = updateJob_(id,principal,(value) => {
+        if (!['PUBLISHING','UNKNOWN'].includes(value.status) || value.pendingPath || !validId_(value.turnId) ||
+            outputIntegrity_(Object.assign({},value,{status:'OUTPUTS_SAVED'})).state !== 'OBSERVED_MATCH') return;
+        markTerminal_(value,'OUTPUTS_SAVED','PARTIAL_ANSWER'); value.lease = null;
       });
     }
     if (savedOutputState_(job.status)) return resultWithIntegrity_(job);
-    if (!recoverableJob_(job) || !job.sessionId ||
-        properties_().getProperty('PP_ENABLED') !== 'true') return publicJob_(job);
+    if (!recoverableJob_(job) || !job.sessionId) return publicJob_(job);
     const refreshed = refreshJob_(job, principal);
     return savedOutputState_(refreshed.status) ? resultWithIntegrity_(refreshed) : publicJob_(refreshed);
   });
