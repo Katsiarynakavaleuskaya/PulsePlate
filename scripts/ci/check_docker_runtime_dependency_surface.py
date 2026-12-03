@@ -1239,7 +1239,7 @@ _RDEV_SECOND_CALLERS = (
     "670f3e9b87e8b18ffa0a18cef83a767b07bdd3fb"  # pragma: allowlist secret - published Git commit
 )
 _RDEV_SECOND_BASELINE = "3a069c5d9f7cba050a42cac658aabb84d8550500"  # pragma: allowlist secret - published baseline Git blob
-_RDEV_REVIEW_TECHNICAL = ""  # pragma: allowlist secret
+_RDEV_REVIEW_TECHNICAL = "14734cfe5f69fd6b03c2fda116388be242aa88f8"  # pragma: allowlist secret
 _RDEV_COMPILER_CALLERS = _RDEV_CALLERS | {_PROM_NIGHTLY}
 _RDEV_REVIEW_PATHS = _RDEV_COMPILER_CALLERS | {
     ".github/workflows/frontend-ci.yml",
