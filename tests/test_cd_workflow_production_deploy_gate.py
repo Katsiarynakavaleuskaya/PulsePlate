@@ -143,12 +143,18 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
     metadata_step = next(
         step for step in source_steps if step["name"] == "Qualify Prometheus package metadata only"
     )
+    source_input = "${{ inputs.prometheus_source_sha }}"
+    dispatch_inputs = {
+        "PROMETHEUS_SOURCE_SHA": source_input,
+        "PROMETHEUS_DISPATCH_MODE": "${{ inputs.mode }}",
+        "PROMETHEUS_MODULE_ACTION": "${{ inputs.prometheus_module_action }}",
+        "TOOL_PREFETCH_PREDECESSOR": "${{ inputs.tool_prefetch_predecessor }}",
+    }
     assert metadata_step["env"] == {
+        **dispatch_inputs,
         "GH_TOKEN": (
             "${{ inputs.prometheus_module_action == 'xnet062-replay' && secrets.GITHUB_TOKEN || '' }}"
         ),
-        "PROMETHEUS_MODULE_ACTION": "${{ inputs.prometheus_module_action }}",
-        "PROMETHEUS_SOURCE_SHA": "${{ inputs.prometheus_source_sha }}",
     }
     assert all(
         str(step).count("secrets.") == (1 if step is metadata_step else 0) for step in source_steps
@@ -157,10 +163,9 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
     package = next(step for step in package_steps if step.get("id") == "package")
     assert package["env"] == {
         "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
-        "PROMETHEUS_SOURCE_SHA": "${{ inputs.prometheus_source_sha }}",
+        **dispatch_inputs,
     }
     assert "--qualify-existing-ghcr-package" in package["run"]
-    source_input = "${{ inputs.prometheus_source_sha }}"
     guard_name = "Check Prometheus source selector before checkout"
     parsed_guards = []
     for job in (
@@ -172,12 +177,7 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
         steps = jobs[job]["steps"]
         assert steps[1]["name"] == guard_name
         assert steps[2]["uses"].startswith("actions/checkout@")
-        assert steps[1]["env"] == {
-            "PROMETHEUS_SOURCE_SHA": source_input,
-            "PROMETHEUS_DISPATCH_MODE": "${{ inputs.mode }}",
-            "PROMETHEUS_MODULE_ACTION": "${{ inputs.prometheus_module_action }}",
-            "TOOL_PREFETCH_PREDECESSOR": "${{ inputs.tool_prefetch_predecessor }}",
-        }
+        assert steps[1]["env"] == dispatch_inputs
         assert set(steps[1]) == {"name", "shell", "env", "run"} and steps[1]["shell"] == "bash"
         parsed_guards.append(steps[1])
     assert all(guard == parsed_guards[0] for guard in parsed_guards)

@@ -1078,6 +1078,8 @@ jobs:
           GH_TOKEN: ${{ inputs.prometheus_module_action == 'xnet062-replay' && secrets.GITHUB_TOKEN || '' }}
           PROMETHEUS_MODULE_ACTION: ${{ inputs.prometheus_module_action }}
           PROMETHEUS_SOURCE_SHA: ${{ inputs.prometheus_source_sha }}
+          PROMETHEUS_DISPATCH_MODE: ${{ inputs.mode }}
+          TOOL_PREFETCH_PREDECESSOR: ${{ inputs.tool_prefetch_predecessor }}
         run: |
           set -euo pipefail
           : "${RUNNER_TEMP:?RUNNER_TEMP is required}"
@@ -1142,6 +1144,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PROMETHEUS_SOURCE_SHA: ${{ inputs.prometheus_source_sha }}
+          PROMETHEUS_DISPATCH_MODE: ${{ inputs.mode }}
+          PROMETHEUS_MODULE_ACTION: ${{ inputs.prometheus_module_action }}
+          TOOL_PREFETCH_PREDECESSOR: ${{ inputs.tool_prefetch_predecessor }}
         run: |
           set -euo pipefail
           : "${RUNNER_TEMP:?RUNNER_TEMP is required}"
@@ -1425,6 +1430,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TOOL_PREFETCH_PREDECESSOR: ${{ inputs.tool_prefetch_predecessor }}
           PROMETHEUS_SOURCE_SHA: ${{ inputs.prometheus_source_sha }}
+          PROMETHEUS_DISPATCH_MODE: ${{ inputs.mode }}
+          PROMETHEUS_MODULE_ACTION: ${{ inputs.prometheus_module_action }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -1470,6 +1477,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TOOL_PREFETCH_PREDECESSOR: ${{ inputs.tool_prefetch_predecessor }}
           PROMETHEUS_SOURCE_SHA: ${{ inputs.prometheus_source_sha }}
+          PROMETHEUS_DISPATCH_MODE: ${{ inputs.mode }}
+          PROMETHEUS_MODULE_ACTION: ${{ inputs.prometheus_module_action }}
         run: |
           set -euo pipefail
           python_bin="$(command -v python)"
@@ -1527,6 +1536,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PROMETHEUS_SOURCE_SHA: ${{ inputs.prometheus_source_sha }}
+          PROMETHEUS_DISPATCH_MODE: ${{ inputs.mode }}
+          PROMETHEUS_MODULE_ACTION: ${{ inputs.prometheus_module_action }}
+          TOOL_PREFETCH_PREDECESSOR: ${{ inputs.tool_prefetch_predecessor }}
         run: |
           set -euo pipefail
           python_bin="$(command -v python)"

@@ -470,9 +470,17 @@ The direct mapping-only successor is eligible under the same source checks.
 - For the separately authorized PR #2491 source qualification, freeze the complete
   Build workflow, Prometheus helper and Containerfile before releasing the tool
   build. Use the open RDEV topic on base `828b2826` and the actual inspected
-  P0 commit above `764ff5c7`. Supply that full commit as
-  `prometheus_source_sha` on the original owner-account tool dispatch.
-  P0 is `source_prepared` with null retained tool, selection and candidate.
+  correction of published P0 `3d3d46f9` with its ordinary stock baseline
+  companion only when generated. Preserve failed original run `47119631691`,
+  attempt 1, job `144299882445`, including the skipped scanner and compiler,
+  failed retention and empty artifact inventory. Release the corrected source
+  only after checking the complete native history and independently inspecting
+  its exact commit. Supply its full SHA as `prometheus_source_sha` on the
+  owner-account dispatch. At early and native admission require all four
+  declared workflow input projections, including the explicit empty legacy
+  predecessor, together with the raw sender, branch and repository. Keep the
+  early 90-second admission and 30-second cleanup limits. Corrected P0 is
+  `source_prepared` with null retained tool, selection and candidate.
   Select the actual original tool at P1. Recheck that its complete producer
   sources and output-excluded tool projection match P0. Use that same published
   P1 SHA for source qualification with `xnet062-replay`, its read-only

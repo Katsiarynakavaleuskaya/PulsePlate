@@ -3880,6 +3880,8 @@ def test_prometheus_metadata_mode_is_explicit_and_independent() -> None:
     assert step["env"] == {
         "PROMETHEUS_MODULE_ACTION": "${{ inputs.prometheus_module_action }}",
         "PROMETHEUS_SOURCE_SHA": "${{ inputs.prometheus_source_sha }}",
+        "PROMETHEUS_DISPATCH_MODE": "${{ inputs.mode }}",
+        "TOOL_PREFETCH_PREDECESSOR": "${{ inputs.tool_prefetch_predecessor }}",
         "GH_TOKEN": "${{ inputs.prometheus_module_action == 'xnet062-replay' && secrets.GITHUB_TOKEN || '' }}",
     }
     assert 'case "$PROMETHEUS_MODULE_ACTION" in' in command
@@ -3982,16 +3984,47 @@ def test_manual_oras_prefetch_selector_is_data_and_preserves_compile_budget() ->
         "GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
         "TOOL_PREFETCH_PREDECESSOR": "${{ inputs.tool_prefetch_predecessor }}",
         "PROMETHEUS_SOURCE_SHA": "${{ inputs.prometheus_source_sha }}",
+        "PROMETHEUS_DISPATCH_MODE": "${{ inputs.mode }}",
+        "PROMETHEUS_MODULE_ACTION": "${{ inputs.prometheus_module_action }}",
     }
     assert "predecessor=()" in step["run"]
     assert 'predecessor=(--tool-prefetch-predecessor "$TOOL_PREFETCH_PREDECESSOR")' in step["run"]
     assert '"${predecessor[@]}"' in step["run"]
     assert step["run"].count("--operation tool") == 1
     pair = workflow["jobs"]["prometheus-source-build-pair"]
-    assert "tool_prefetch_predecessor" not in str(
-        _step_by_name(pair, "Execute exactly two serial source-image builds")
+    assert (
+        "--tool-prefetch-predecessor"
+        not in _step_by_name(pair, "Execute exactly two serial source-image builds")["run"]
     )
     assert not any("continue-on-error" in value for value in job["steps"])
+
+
+@pytest.mark.parametrize(
+    ("job_name", "step_name"),
+    [
+        ("prometheus-source-qualification", "Qualify Prometheus package metadata only"),
+        ("prometheus-ghcr-package-qualification", "Observe existing package identity only"),
+        (
+            "prometheus-oras-qualification",
+            "Admit exact tool source and once-only history before scanner",
+        ),
+        ("prometheus-oras-qualification", "Compile one ORAS tool and qualify native format"),
+        ("prometheus-source-build-pair", "Execute exactly two serial source-image builds"),
+    ],
+)
+def test_rdev_protected_prometheus_steps_bind_all_declared_dispatch_inputs(
+    job_name: str, step_name: str
+) -> None:
+    workflow = _load_workflow(WORKFLOWS_DIR / "build.yml")
+    step = _step_by_name(workflow["jobs"][job_name], step_name)
+    declared = {
+        "PROMETHEUS_DISPATCH_MODE": "${{ inputs.mode }}",
+        "PROMETHEUS_MODULE_ACTION": "${{ inputs.prometheus_module_action }}",
+        "TOOL_PREFETCH_PREDECESSOR": "${{ inputs.tool_prefetch_predecessor }}",
+        "PROMETHEUS_SOURCE_SHA": "${{ inputs.prometheus_source_sha }}",
+    }
+    assert {name: step["env"].get(name) for name in declared} == declared
+    assert not any(binding in step["run"] for binding in declared.values())
 
 
 def test_alertmanager_catalog_selector_preserves_incumbent_default_inputs() -> None:

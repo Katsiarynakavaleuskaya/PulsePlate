@@ -5730,7 +5730,7 @@ def test_promote_known_writer_order_has_frozen_acyclic_workflow() -> None:
     assert (
         hashlib.sha256(raw).hexdigest()
         # Complete reviewed #2491 producer workflow, including its read-only dispatch admission.
-        == "58b4088b0c537accda4b00e03cdd5e898b71eb138ea76f6911e6d6ad243b0f09"  # pragma: allowlist secret - verified Git workflow SHA-256
+        == "4b666966a339f417cdc06e12e2e54edbad935df2def9f460bf50a7d70a2bcccb"  # pragma: allowlist secret - verified Git workflow SHA-256
     )
     jobs = yaml.safe_load(raw)["jobs"]
     assert jobs["publish"]["needs"] == ["build", "security-scan"]
@@ -6287,17 +6287,15 @@ def test_GHCR_observation_job_has_only_read_permission_and_exact_public_artifact
     assert checkout["with"] == {"persist-credentials": False, "ref": "${{ github.sha }}"}
     assert "\"$GITHUB_RUN_ATTEMPT\" != '1'" in by_name[first_name]["run"]
     source_input = "${{ inputs.prometheus_source_sha }}"
+    declared_inputs = {
+        "PROMETHEUS_SOURCE_SHA": source_input,
+        "PROMETHEUS_DISPATCH_MODE": "${{ inputs.mode }}",
+        "PROMETHEUS_MODULE_ACTION": "${{ inputs.prometheus_module_action }}",
+        "TOOL_PREFETCH_PREDECESSOR": "${{ inputs.tool_prefetch_predecessor }}",
+    }
     assert {step["name"]: step["env"] for step in steps if "env" in step} == {
-        selector_name: {
-            "PROMETHEUS_SOURCE_SHA": source_input,
-            "PROMETHEUS_DISPATCH_MODE": "${{ inputs.mode }}",
-            "PROMETHEUS_MODULE_ACTION": "${{ inputs.prometheus_module_action }}",
-            "TOOL_PREFETCH_PREDECESSOR": "${{ inputs.tool_prefetch_predecessor }}",
-        },
-        observe_name: {
-            "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
-            "PROMETHEUS_SOURCE_SHA": source_input,
-        },
+        selector_name: declared_inputs,
+        observe_name: {**declared_inputs, "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}"},
     }
     assert [step["name"] for step in steps if "secrets." in json.dumps(step)] == [observe_name]
     observe, retain = by_name[observe_name], by_name[retain_name]
@@ -12380,6 +12378,144 @@ def _rdev_stock_source_fixture(
     return w3, b0
 
 
+_RDEV_FAILED_TOOL_SOURCE = "3d3d46f93f54b8efb059480e8da3c3a12d4d9af6"  # pragma: allowlist secret - original public Git source
+_RDEV_FAILED_TOOL_RUN = 47119631691
+_RDEV_FAILED_TOOL_JOB = 144299882445
+
+
+def _rdev_original_tool_attempt() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Finite projection of original attempt 1 and its complete native job census."""
+    run = {
+        "id": _RDEV_FAILED_TOOL_RUN,
+        "event": "workflow_dispatch",
+        "head_sha": _RDEV_FAILED_TOOL_SOURCE,
+        "run_attempt": 1,
+        "status": "completed",
+        "conclusion": "failure",
+        "created_at": "2026-12-03T13:48:38Z",
+        "updated_at": "2026-12-03T13:49:08Z",
+        "head_branch": _RDEV_ISSUER_BRANCH,
+        "path": _RDEV_ISSUER_WORKFLOW,
+        "workflow_id": 199904435,
+        "repository": dict(_RDEV_ISSUER_REPOSITORY),
+        "head_repository": dict(_RDEV_ISSUER_REPOSITORY),
+        "actor": dict(_RDEV_ISSUER_OWNER),
+        "triggering_actor": dict(_RDEV_ISSUER_OWNER),
+    }
+    steps = (
+        (1, "Set up job", "success", "48:44", "48:48"),
+        (2, "Require first explicit tool attempt", "success", "48:48", "48:48"),
+        (3, "Check Prometheus source selector before checkout", "success", "48:48", "48:48"),
+        (4, "Checkout exact tool producer", "success", "48:48", "48:57"),
+        (5, "Set up producer Python", "success", "48:57", "49:05"),
+        (
+            6,
+            "Admit exact tool source and once-only history before scanner",
+            "failure",
+            "49:05",
+            "49:05",
+        ),
+        (7, "Install pinned tool scanner and acquire DB", "skipped", "49:05", "49:05"),
+        (8, "Compile one ORAS tool and qualify native format", "skipped", "49:05", "49:05"),
+        (9, "Retain tool source and native observations", "failure", "49:05", "49:05"),
+        (17, "Post Set up producer Python", "skipped", "49:05", "49:05"),
+        (18, "Post Checkout exact tool producer", "success", "49:05", "49:06"),
+        (19, "Complete job", "success", "49:06", "49:06"),
+    )
+    skipped = (
+        (144299884399, "prometheus-source-qualification", "48:40"),
+        (144299885191, "build", "48:40"),
+        (144299885252, "prometheus-ghcr-package-qualification", "48:40"),
+        (144299885283, "prometheus-source-build-pair", "48:40"),
+        (144299885450, "security-scan", "48:40"),
+        (144299885552, "backend-arm-sdk-qualification", "48:40"),
+        (144299885780, "publish", "48:41"),
+        (144299885975, "prometheus-publish", "48:41"),
+    )
+    jobs = [
+        {
+            "id": _RDEV_FAILED_TOOL_JOB,
+            "name": "prometheus-oras-qualification",
+            "conclusion": "failure",
+            "started_at": "2026-12-03T13:48:44Z",
+            "completed_at": "2026-12-03T13:49:07Z",
+            "steps": [
+                {
+                    "number": number,
+                    "name": name,
+                    "status": "completed",
+                    "conclusion": outcome,
+                    "started_at": f"2026-12-03T13:{start}Z",
+                    "completed_at": f"2026-12-03T13:{end}Z",
+                }
+                for number, name, outcome, start, end in steps
+            ],
+        },
+        *[
+            {
+                "id": job_id,
+                "name": name,
+                "conclusion": "skipped",
+                "started_at": f"2026-12-03T13:{start}Z",
+                "completed_at": "2026-12-03T13:48:40Z",
+                "steps": [],
+            }
+            for job_id, name, start in skipped
+        ],
+    ]
+    for job in jobs:
+        job.update(
+            run_id=_RDEV_FAILED_TOOL_RUN,
+            run_attempt=1,
+            head_sha=_RDEV_FAILED_TOOL_SOURCE,
+            head_branch=_RDEV_ISSUER_BRANCH,
+            status="completed",
+        )
+    return run, jobs
+
+
+def _rdev_corrected_git_fixture(
+    api: Any, old: dict[str, bytes], current: dict[str, bytes], p0: dict[str, bytes]
+) -> dict[str, bytes]:
+    """Create an original prepared anchor, the measured line-only companion, and a corrected T root."""
+    helper = source.PRODUCER_FILES[0]
+    marker = b"# nosec "
+    old[helper] += b"".join(marker + f"B603 - reviewed site {i}\n".encode() for i in range(5))
+    sites = [i for i, line in enumerate(old[helper].splitlines(), 1) if marker in line]
+    assert len(sites) == 5
+    old["tests/guards/fixtures/nosec_policy_allowlist.txt"] = b"".join(
+        f"{helper}:{i} remove-by=2026-12-13 ref=PR-2494\n".encode() for i in sites
+    )
+    prior_pin = f'PROMETHEUS_CONTRACT_HELPER_SHA256="{source.sha(old[helper])}"'.encode()
+    for path in _RDEV_EXECUTABLE_WRAPPERS:
+        old[path] += prior_pin + b"\n"
+    p0.update(old)
+    for path in (
+        helper,
+        source.PRODUCER_FILES[1],
+        "scripts/AGENTS.md",
+        "tests/test_docker_workflow_build_path_contract.py",
+        "tests/test_cd_workflow_production_deploy_gate.py",
+    ):
+        p0[path] += b"# reviewed correction\n"
+    marked = "tests/test_prometheus_source_image.py"
+    p0[marked] = b"# corrected contract tests\n" + old[marked]
+    new_pin = f'PROMETHEUS_CONTRACT_HELPER_SHA256="{source.sha(p0[helper])}"'.encode()
+    for path in _RDEV_EXECUTABLE_WRAPPERS:
+        p0[path] = old[path].replace(prior_pin, new_pin)
+    baseline = ".secrets.baseline"
+    record = json.loads(old[baseline])
+    record["generated_at"] = "2026-12-04T00:00:00Z"
+    for row in record["results"][marked]:
+        row["line_number"] += 1
+    p0[baseline] = source.canonical_data(record)
+    if current is not p0:
+        for path, raw in p0.items():
+            if path != source.MANIFEST_PATH:
+                current[path] = raw
+    return {**old, baseline: p0[baseline]}
+
+
 def _rdev_issuer_fixture(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, purpose: str
 ) -> tuple[Any, Path, Path]:
@@ -12424,6 +12560,9 @@ def _rdev_issuer_fixture(
         "GITHUB_TRIGGERING_ACTOR": _RDEV_ISSUER_OWNER["login"],
         "GITHUB_JOB": job_name,
         "PROMETHEUS_SOURCE_SHA": head,
+        "PROMETHEUS_DISPATCH_MODE": mode,
+        "PROMETHEUS_MODULE_ACTION": module_action,
+        "TOOL_PREFETCH_PREDECESSOR": "",
     }.items():
         monkeypatch.setenv(key, value)
     api.pr.update(
@@ -12464,6 +12603,20 @@ def _rdev_issuer_fixture(
             updated_at=api.jobs[run_id][0]["completed_at"] or api.jobs[run_id][0]["started_at"],
         )
 
+    original, original_jobs = _rdev_original_tool_attempt()
+    api.runs[original["id"]] = original
+    api.jobs[original["id"]] = original_jobs
+    api.original_attempt = copy.deepcopy(original)
+    api.original_artifacts = {"total_count": 0, "artifacts": []}
+    if purpose != "tool":
+        tool = api.jobs[501][0]
+        timestamp = tool["started_at"]
+        tool["steps"] = [
+            {**step, "conclusion": "success", "started_at": timestamp, "completed_at": timestamp}
+            for step in original_jobs[0]["steps"]
+            if step["number"] in (3, 6, 7, 8, 9)
+        ]
+
     api.refs = {"refs/heads/main": _RDEV_ISSUER_BASE, topic: head}
     api.edge_files = {
         "a"
@@ -12492,11 +12645,26 @@ def _rdev_issuer_fixture(
     original_json = api.json
     p0_files = api.files if purpose == "tool" else api.originals
     w3, baseline = _rdev_stock_source_fixture(p0_files, api.files, api.edge_files["a" * 40])
-    for name in (*source.PRODUCER_FILES, source.MANIFEST_PATH):
-        (root / name).write_bytes(api.files[name])
+    historical = dict(p0_files)
+    old_baseline = source.RDEV_FIRST_BASELINE
+    old_source = source.RDEV_FIRST_PRECOMPILE_SOURCE
+    correction_baseline = _rdev_corrected_git_fixture(api, historical, api.files, p0_files)
+    api.graph[1:1] = [
+        {"sha": old_baseline, "parents": [{"sha": _RDEV_ISSUER_W3}]},
+        {"sha": old_source, "parents": [{"sha": old_baseline}]},
+    ]
+    next(row for row in api.graph if row["sha"] == baseline_head)["parents"] = [{"sha": old_source}]
+    api.pr["commits"] = len(api.graph)
+    for name, raw in api.files.items():
+        dest = root / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(raw)
+        dest.chmod(0o755 if name in _RDEV_EXECUTABLE_WRAPPERS else 0o644)
     api.native_files = {
         _RDEV_ISSUER_W3: w3,
-        baseline_head: baseline,
+        old_baseline: baseline,
+        old_source: historical,
+        baseline_head: correction_baseline,
         "a" * 40: p0_files,
         "b" * 40: api.files,
     }
@@ -12572,6 +12740,9 @@ def _rdev_issuer_fixture(
         prefix = "/repos/" + _RDEV_ISSUER_REPOSITORY["full_name"]
         assert endpoint.startswith(prefix + "/"), endpoint
         path = endpoint.removeprefix(prefix)
+        if path == "/actions/workflows/build.yml/runs?event=workflow_dispatch&per_page=100&page=1":
+            rows = copy.deepcopy(list(api.runs.values()))
+            return {"total_count": len(rows), "workflow_runs": rows}
         if path == "/pulls/2491":
             return copy.deepcopy(api.pr)
         if path.startswith("/git/ref/"):
@@ -12622,10 +12793,15 @@ def _rdev_issuer_fixture(
         if path.endswith("/jobs?filter=all&per_page=100&page=1"):
             jobs = api.jobs[int(path.split("/")[3])]
             return {"total_count": len(jobs), "jobs": copy.deepcopy(jobs)}
+        if path == f"/actions/runs/{_RDEV_FAILED_TOOL_RUN}/attempts/1":
+            return copy.deepcopy(api.original_attempt)
+        if path == f"/actions/runs/{_RDEV_FAILED_TOOL_RUN}/artifacts?per_page=100&page=1":
+            return copy.deepcopy(api.original_artifacts)
         if path.endswith("/attempts/1"):
             return copy.deepcopy(api.runs[int(path.split("/")[3])])
         return original_json(endpoint)
 
+    monkeypatch.setattr(source, "RDEV_FIRST_TREE", git_tree(old_source)["sha"])
     api.json = json_response
     api._capture = capture_checkout
     api.source_files = lambda revision, paths: source.GitHubRead.source_files(api, revision, paths)
@@ -12641,15 +12817,25 @@ def _rdev_issuer_fixture(
         ("pair", None, None),
         ("tool", "sender-type", "rdev_prometheus_owner"),
         ("tool", "actor-id", "rdev_prometheus_owner"),
-        ("tool", "event-repo-id", "rdev_prometheus_dispatch_inputs"),
-        ("package", "numeric-repo-id-type", "rdev_prometheus_dispatch_inputs"),
-        ("tool", "event-ref", "rdev_prometheus_dispatch_inputs"),
+        ("tool", "event-repo-id", "rdev_prometheus_event_repository"),
+        ("package", "numeric-repo-id-type", "rdev_prometheus_event_repository"),
+        ("tool", "event-ref", "rdev_prometheus_event_ref"),
         ("tool", "not-manual-event", "rdev_prometheus_dispatch_source"),
         ("tool", "workflow-sha", "rdev_prometheus_dispatch_source"),
         ("tool", "operand-sha", "rdev_prometheus_dispatch_source"),
-        ("qualification", "wrong-module-action", "rdev_prometheus_dispatch_inputs"),
-        ("pair", "input-type", "rdev_prometheus_dispatch_inputs"),
-        ("tool", "prefetch", "rdev_prometheus_dispatch_inputs"),
+        (
+            "qualification",
+            "wrong-module-action",
+            "rdev_prometheus_declared_prometheus_module_action",
+        ),
+        ("pair", "missing-mode", "rdev_prometheus_declared_mode"),
+        ("pair", "wrong-mode", "rdev_prometheus_declared_mode"),
+        ("tool", "missing-prefetch", "rdev_prometheus_declared_tool_prefetch_predecessor"),
+        ("tool", "prefetch", "rdev_prometheus_declared_tool_prefetch_predecessor"),
+        ("tool", "omitted-raw-optional", None),
+        ("tool", "null-raw-optional", None),
+        ("qualification", "provider-metadata", None),
+        ("pair", "missing-raw-map", None),
     ],
 )
 def test_rdev_prometheus_issuer_selects_only_exact_owner_event(
@@ -12686,15 +12872,30 @@ def test_rdev_prometheus_issuer_selects_only_exact_owner_event(
     elif fault == "operand-sha":
         monkeypatch.setenv("PROMETHEUS_SOURCE_SHA", "d" * 40)
     elif fault == "wrong-module-action":
-        event["inputs"]["prometheus_module_action"] = "unchanged"
-    elif fault == "input-type":
-        event["inputs"]["prometheus_source_sha"] = ["b" * 40]
+        monkeypatch.setenv("PROMETHEUS_MODULE_ACTION", "unchanged")
+    elif fault == "missing-mode":
+        monkeypatch.delenv("PROMETHEUS_DISPATCH_MODE")
+    elif fault == "wrong-mode":
+        monkeypatch.setenv("PROMETHEUS_DISPATCH_MODE", "normal")
+    elif fault == "missing-prefetch":
+        monkeypatch.delenv("TOOL_PREFETCH_PREDECESSOR")
+    elif fault == "prefetch":
+        monkeypatch.setenv("TOOL_PREFETCH_PREDECESSOR", "legacy-predecessor")
+    elif fault == "omitted-raw-optional":
+        del event["inputs"]["tool_prefetch_predecessor"]
+    elif fault == "null-raw-optional":
+        event["inputs"]["tool_prefetch_predecessor"] = None
+    elif fault == "provider-metadata":
+        event["inputs"]["provider_metadata"] = {"opaque": ["unused"]}
     else:
-        assert fault == "prefetch"
-        event["inputs"]["tool_prefetch_predecessor"] = "legacy-predecessor"
+        assert fault == "missing-raw-map"
+        del event["inputs"]
     event_path.write_bytes(source.canonical_data(event))
-    with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
-        source.prometheus_dispatch_source(purpose)
+    if diagnostic is None:
+        assert source.prometheus_dispatch_source(purpose) is None
+    else:
+        with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
+            source.prometheus_dispatch_source(purpose)
 
 
 @pytest.mark.parametrize(
@@ -12716,8 +12917,8 @@ def test_rdev_prometheus_issuer_selects_only_exact_owner_event(
         ("qualification", "prior-rerun", "rdev_prometheus_attempt_inventory"),
         ("tool", "extra-start", "p062_nonrenewable_stage_prefix"),
         ("tool", "foreign-start", "rdev_prometheus_attempt_inventory"),
-        ("tool", "w3-not-ancestor", "native_ancestor_relation"),
-        ("tool", "incomplete-P0-producer-delta", "rdev_prometheus_P0_ancestry"),
+        ("tool", "w3-not-ancestor", "rdev_prometheus_corrected_source"),
+        ("tool", "incomplete-P0-producer-delta", "rdev_prometheus_corrected_source"),
         ("qualification", "changed-P1-raw", "rdev_selection_edge"),
         ("pair", "PG-not-terminal-before-B", "p062_companion_precedes_pair"),
     ],
@@ -12793,7 +12994,9 @@ def test_rdev_prometheus_issuer_preserves_attempt_history_and_raw_source(
             }
         ]
     elif fault == "w3-not-ancestor":
-        api.w3_ancestor = False
+        next(r for r in api.graph if r["sha"] == source.RDEV_FIRST_BASELINE)["parents"] = [
+            {"sha": "f" * 40}
+        ]
     elif fault == "incomplete-P0-producer-delta":
         path = "scripts/AGENTS.md"
         api.native_files["a" * 40][path] = api.native_files[api.baseline_head][path]
@@ -12811,14 +13014,254 @@ def test_rdev_prometheus_issuer_preserves_attempt_history_and_raw_source(
 @pytest.mark.parametrize(
     ("fault", "diagnostic"),
     [
-        ("no-B0", "rdev_prometheus_P0_ancestry"),
-        ("extra-P0-path", "rdev_prometheus_P0_ancestry"),
-        ("B0-extra-technical-change", "rdev_prometheus_P0_ancestry"),
-        ("B0-executable-baseline", "rdev_prometheus_P0_ancestry"),
-        ("wrong-original-wrapper-mode", "rdev_prometheus_P0_ancestry"),
-        ("wrong-P0-wrapper-mode", "rdev_prometheus_P0_ancestry"),
+        ("missing-run", "rdev_prometheus_original_precompile_cardinality"),
+        ("new-attempt", "rdev_prometheus_attempt_inventory"),
+        ("wrong-actor", "rdev_prometheus_owner"),
+        ("missing-tool", "rdev_prometheus_original_precompile_stop"),
+        ("wrong-job-id", "declared_data_value"),
+        ("scanner-started", "declared_data_value"),
+        ("compiler-started", "declared_data_value"),
+        ("changed-chronology", "rdev_prometheus_original_precompile_stop"),
+        ("missing-skipped-sibling", "rdev_prometheus_original_precompile_stop"),
+        ("second-failed-job", "rdev_prometheus_original_precompile_stop"),
+        ("duplicate-job", "rdev_prometheus_attempt_inventory"),
+        ("unexpected-artifact", "declared_data_value"),
+    ],
+)
+def test_rdev_prometheus_issuer_preserves_the_exact_failed_original_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
+) -> None:
+    api, root, _ = _rdev_issuer_fixture(tmp_path, monkeypatch, "tool")
+    admission = source.manual_hosted_admission(api, "tool", producer_root=root)
+    assert admission["budget"] == 1
+    assert admission["actual_prior_invocations"] == []
+
+    jobs = api.jobs[_RDEV_FAILED_TOOL_RUN]
+    tool = next(row for row in jobs if row["id"] == _RDEV_FAILED_TOOL_JOB)
+    if fault == "missing-run":
+        del api.runs[_RDEV_FAILED_TOOL_RUN]
+    elif fault == "new-attempt":
+        api.original_attempt["run_attempt"] = 2
+    elif fault == "wrong-actor":
+        api.original_attempt["triggering_actor"]["id"] += 1
+    elif fault == "missing-tool":
+        jobs.remove(tool)
+    elif fault == "wrong-job-id":
+        tool["id"] += 1
+    elif fault in ("scanner-started", "compiler-started", "changed-chronology"):
+        step = next(
+            s for s in tool["steps"] if s["number"] == (8 if fault == "compiler-started" else 7)
+        )
+        if fault == "changed-chronology":
+            step["completed_at"] = "2026-12-03T13:49:06Z"
+        else:
+            step["conclusion"] = "success"
+    elif fault == "missing-skipped-sibling":
+        jobs.pop()
+    elif fault == "second-failed-job":
+        jobs[-1]["conclusion"] = "failure"
+    elif fault == "duplicate-job":
+        jobs.append(copy.deepcopy(tool))
+    else:
+        assert fault == "unexpected-artifact"
+        api.original_artifacts.update(total_count=1, artifacts=[{"id": 1}])
+    with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
+        source.manual_hosted_admission(api, "tool", producer_root=root)
+
+
+@pytest.mark.parametrize(
+    ("purpose", "fault", "diagnostic"),
+    [
+        ("qualification", "compiler-skipped", "declared_data_value"),
+        ("pair", "missing-retention", "declared_data_length"),
+        ("pair", "later-step-before-prior", "rdev_prometheus_original_T_step_order"),
+    ],
+)
+def test_rdev_prometheus_issuer_requires_positive_tool_step_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    purpose: str,
+    fault: str,
+    diagnostic: str,
+) -> None:
+    api, root, _ = _rdev_issuer_fixture(tmp_path, monkeypatch, purpose)
+    accepted = source.manual_hosted_admission(api, purpose, producer_root=root)
+    assert any(row["job_id"] == 701 for row in accepted["actual_prior_invocations"])
+
+    steps = api.jobs[501][0]["steps"]
+    if fault == "compiler-skipped":
+        next(s for s in steps if s["number"] == 8)["conclusion"] = "skipped"
+    elif fault == "missing-retention":
+        steps.pop()
+    else:
+        assert fault == "later-step-before-prior"
+        steps[-1]["started_at"] = "2026-12-03T00:59:59Z"
+    with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
+        source.manual_hosted_admission(api, purpose, producer_root=root)
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("normal-success", None),
+        ("normal-build-failure", None),
+        ("normal-scan-failure", None),
+        ("missing-protected-job", "rdev_prometheus_ordinary_build_inventory"),
+        ("empty-census", "rdev_prometheus_attempt_inventory"),
+        ("unknown-job", "rdev_prometheus_ordinary_build_inventory"),
+        ("no-ordinary-checkout", "rdev_prometheus_ordinary_build_inventory"),
+        ("wrong-job-head", "declared_data_value"),
+        ("cancelled", "rdev_prometheus_ordinary_build_inventory"),
+        ("mixed-producer", "rdev_prometheus_mixed_operations"),
+        ("wrong-workflow-bytes", "rdev_prometheus_ordinary_build_inventory"),
+        ("ordinary-jobs-skipped", "rdev_prometheus_ordinary_build_inventory"),
+        ("missing-skipped-steps", "declared_data_type"),
+        ("contradictory-skipped-steps", "declared_data_length"),
+    ],
+)
+def test_rdev_prometheus_issuer_excludes_only_positively_ordinary_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str | None
+) -> None:
+    api, root, _ = _rdev_issuer_fixture(tmp_path, monkeypatch, "tool")
+    baseline = source.manual_hosted_admission(api, "tool", producer_root=root)
+    assert baseline["actual_prior_invocations"] == []
+
+    run, jobs = _rdev_original_tool_attempt()
+    run_id = 504
+    head = source.os.environ["GITHUB_SHA"]
+    run.update(id=run_id, head_sha=head, conclusion="success")
+    for index, job in enumerate(jobs):
+        job.update(
+            id=1000 + index,
+            run_id=run_id,
+            head_sha=head,
+            conclusion=(
+                "success" if job["name"] in {"build", "security-scan", "publish"} else "skipped"
+            ),
+            steps=[],
+        )
+    by_name = {job["name"]: job for job in jobs}
+    by_name["build"]["steps"] = [
+        {"name": "Checkout repository", "status": "completed", "conclusion": "success"}
+    ]
+    api.runs[run_id], api.jobs[run_id] = run, jobs
+    assert source.manual_hosted_admission(api, "tool", producer_root=root) == baseline
+
+    if fault == "normal-build-failure":
+        run["conclusion"] = by_name["build"]["conclusion"] = "failure"
+        by_name["security-scan"]["conclusion"] = by_name["publish"]["conclusion"] = "skipped"
+    elif fault == "normal-scan-failure":
+        run["conclusion"] = by_name["security-scan"]["conclusion"] = "failure"
+        by_name["publish"]["conclusion"] = "skipped"
+    elif fault == "missing-protected-job":
+        jobs.remove(by_name["prometheus-ghcr-package-qualification"])
+    elif fault == "empty-census":
+        jobs.clear()
+    elif fault == "unknown-job":
+        by_name["prometheus-ghcr-package-qualification"]["name"] = "unknown-job"
+    elif fault == "no-ordinary-checkout":
+        by_name["build"]["steps"] = []
+    elif fault == "wrong-job-head":
+        by_name["publish"]["head_sha"] = "f" * 40
+    elif fault == "cancelled":
+        run["conclusion"] = by_name["build"]["conclusion"] = "cancelled"
+    elif fault == "mixed-producer":
+        by_name["prometheus-oras-qualification"]["conclusion"] = "success"
+    elif fault == "wrong-workflow-bytes":
+        different_head = "f" * 40
+        run["head_sha"] = different_head
+        for job in jobs:
+            job["head_sha"] = different_head
+        api.main_commits[different_head] = {"sha": different_head, "parents": []}
+        api.native_files[different_head] = {
+            **api.native_files[head],
+            _RDEV_ISSUER_WORKFLOW: b"unreviewed workflow bytes\n",
+        }
+    elif fault == "ordinary-jobs-skipped":
+        for name in ("build", "security-scan", "publish"):
+            by_name[name].update(conclusion="skipped", steps=[])
+    elif fault == "missing-skipped-steps":
+        del by_name["prometheus-ghcr-package-qualification"]["steps"]
+    elif fault == "contradictory-skipped-steps":
+        by_name["prometheus-oras-qualification"]["steps"] = [
+            {
+                "name": "Compile one ORAS tool and qualify native format",
+                "status": "completed",
+                "conclusion": "success",
+            }
+        ]
+    else:
+        assert fault == "normal-success"
+        return
+
+    if diagnostic is None:
+        assert source.manual_hosted_admission(api, "tool", producer_root=root) == baseline
+    else:
+        with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
+            source.manual_hosted_admission(api, "tool", producer_root=root)
+
+
+def test_rdev_corrected_source_retains_explicit_historical_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api, _, _ = _rdev_issuer_fixture(tmp_path, monkeypatch, "tool")
+    original = source.RDEV_FIRST_PRECOMPILE_SOURCE
+    # The full original W3/B0/source check remains available exclusively as history.
+    files = source._rdev_p0_source(api, original, historical=True)
+    assert files[source.MANIFEST_PATH] == api.native_files[original][source.MANIFEST_PATH]
+    with pytest.raises(source.QualificationError, match="^rdev_prometheus_original_source$"):
+        source._rdev_p0_source(api, "a" * 40, historical=True)
+    with pytest.raises(source.QualificationError, match="^rdev_prometheus_original_source_spent$"):
+        source._rdev_p0_source(api, original)
+
+
+@pytest.mark.parametrize(
+    "fault", ["", "missing", "duplicate", "wrong-count", "overflow", "changed-first"]
+)
+def test_rdev_complete_run_page_usage(fault: str) -> None:
+    from types import SimpleNamespace
+
+    rows = [{"id": i + 1} for i in range(101 if fault in ("overflow", "changed-first") else 3)]
+    first = {"total_count": len(rows), "workflow_runs": copy.deepcopy(rows[:100])}
+    if fault == "missing":
+        first["workflow_runs"].pop()
+    if fault == "duplicate":
+        first["workflow_runs"][-1] = {"id": 1}
+    if fault == "wrong-count":
+        first["total_count"] = True
+    if fault == "changed-first":
+        first["workflow_runs"][0]["id"] = 500
+    calls = []
+
+    def pages(endpoint: str, key: str, count: int) -> list[dict[str, int]]:
+        calls.append((endpoint, key, count))
+        return rows
+
+    api: Any = SimpleNamespace(pages=pages)
+    if fault in ("", "overflow"):
+        assert source._rdev_dispatch_runs(api, "/fixed", first) == rows
+        assert len(calls) == int(fault == "overflow")
+    else:
+        with pytest.raises(source.QualificationError):
+            source._rdev_dispatch_runs(api, "/fixed", first)
+        assert len(calls) == int(fault == "changed-first")
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("no-B0", "rdev_prometheus_corrected_source"),
+        ("extra-P0-path", "rdev_prometheus_corrected_source"),
+        ("B0-extra-technical-change", "rdev_prometheus_corrected_source"),
+        ("B0-executable-baseline", "rdev_prometheus_corrected_source"),
+        ("wrong-original-wrapper-mode", "declared_data_value"),
+        ("wrong-P0-wrapper-mode", "rdev_prometheus_corrected_source"),
+        ("stale-positive-origin", "rdev_prometheus_original_source_spent"),
+        ("direct-no-movement", ""),
+        ("wrong-helper-fingerprint", "rdev_prometheus_corrected_wrapper"),
+        ("wrong-NoSec-site", "rdev_prometheus_corrected_nosec"),
         ("B0-policy", "declared_data_value"),
-        ("B0-line-provenance", "rdev_p0_baseline"),
+        ("B0-line-provenance", "declared_data_value"),
     ],
 )
 def test_rdev_prometheus_issuer_binds_stock_baseline_and_exact_P0_tree(
@@ -12830,7 +13273,39 @@ def test_rdev_prometheus_issuer_binds_stock_baseline_and_exact_P0_tree(
     wrapper = "scripts/deploy.sh"
     assert source.manual_hosted_admission(api, "tool", producer_root=root)["head"] == p0
 
-    if fault == "no-B0":
+    if fault == "stale-positive-origin":
+        with pytest.raises(
+            source.QualificationError, match="^rdev_prometheus_original_source_spent$"
+        ):
+            source._rdev_p0_source(api, source.RDEV_FIRST_PRECOMPILE_SOURCE)
+        return
+    if fault == "wrong-helper-fingerprint":
+        api.native_files[p0][wrapper] += b"other\n"
+    elif fault == "wrong-NoSec-site":
+        # Keep the helper's three wrapper hashes aligned and violate only the existing NoSec location.
+        name = source.PRODUCER_FILES[0]
+        before = api.native_files[p0][name]
+        site = next(line for line in before.splitlines() if line.endswith(b"reviewed site 0"))
+        after = before.replace(site, b"# other annotation", 1)
+        assert after != before
+        api.native_files[p0][name] = after
+        for path in _RDEV_EXECUTABLE_WRAPPERS:
+            api.native_files[p0][path] = api.native_files[p0][path].replace(
+                source.sha(before).encode(), source.sha(after).encode()
+            )
+    elif fault == "direct-no-movement":
+        marked = "tests/test_prometheus_source_image.py"
+        technical = api.native_files[p0]
+        technical[marked] = (
+            api.native_files[source.RDEV_FIRST_PRECOMPILE_SOURCE][marked] + b"# changed at end\n"
+        )
+        technical[baseline] = api.native_files[source.RDEV_FIRST_PRECOMPILE_SOURCE][baseline]
+        api.graph[-1]["parents"] = [{"sha": source.RDEV_FIRST_PRECOMPILE_SOURCE}]
+        assert (
+            source._rdev_p0_source(api, p0)[source.MANIFEST_PATH] == technical[source.MANIFEST_PATH]
+        )
+        return
+    elif fault == "no-B0":
         api.graph[-1]["parents"] = [{"sha": _RDEV_ISSUER_W3}]
     elif fault == "extra-P0-path":
         api.native_files[p0]["outside-reviewed-scope.md"] = b"unexpected material\n"
@@ -12839,7 +13314,7 @@ def test_rdev_prometheus_issuer_binds_stock_baseline_and_exact_P0_tree(
     elif fault == "B0-executable-baseline":
         api.native_modes[api.baseline_head, baseline] = "100755"
     elif fault == "wrong-original-wrapper-mode":
-        api.native_modes[_RDEV_ISSUER_W3, wrapper] = "100644"
+        api.native_modes[source.RDEV_FIRST_PRECOMPILE_SOURCE, wrapper] = "100644"
         api.native_modes[api.baseline_head, wrapper] = "100644"
     elif fault == "wrong-P0-wrapper-mode":
         api.native_modes[p0, wrapper] = "100644"
@@ -12854,7 +13329,7 @@ def test_rdev_prometheus_issuer_binds_stock_baseline_and_exact_P0_tree(
         api.native_files[api.baseline_head][baseline] = altered
         api.native_files[p0][baseline] = altered
     with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
-        source.manual_hosted_admission(api, "tool", producer_root=root)
+        source._rdev_p0_source(api, p0)
 
 
 @pytest.mark.parametrize(
@@ -14235,8 +14710,9 @@ def test_rdev_selected_generation_uses_actual_pair_and_selection(
         edges.append((parent, child))
         source.require((parent, child) in {(p0, p1), (p1, p2)}, "rdev_prometheus_selection_edge")
 
-    def anchor(_api: Any, head: str) -> None:
+    def anchor(_api: Any, head: str) -> dict[str, bytes]:
         source.require(head == p0, "rdev_prometheus_P0_ancestry")
+        return files(p0, (*source.PRODUCER_FILES, source.MANIFEST_PATH))
 
     def ancestor(_api: Any, start: str, end: str) -> None:
         assert (start, end) == (p1, final)
@@ -14262,19 +14738,28 @@ def test_rdev_selected_generation_uses_actual_pair_and_selection(
 
 
 @pytest.mark.parametrize(
-    "fault",
+    ("fault", "diagnostic"),
     [
-        "",
-        "missing-PG-job",
-        "wrong-artifact",
-        "missing-member",
-        "wrong-source",
-        "private-package",
-        "late-observation",
+        ("baseline", None),
+        ("missing-PG-job", "rdev_prometheus_package_artifact"),
+        ("wrong-artifact", "rdev_prometheus_package_artifact"),
+        ("missing-member", "rdev_prometheus_package_artifact"),
+        ("wrong-source", "declared_data_value"),
+        ("private-package", "declared_data_value"),
+        ("terminal-second", None),
+        ("terminal-millisecond", None),
+        ("late-observation", "rdev_prometheus_package_observation_time"),
+        ("late-millisecond", "rdev_prometheus_package_observation_time"),
+        ("early-observation", "rdev_prometheus_package_observation_time"),
+        ("naive-observation", "rdev_prometheus_package_observation_time"),
+        ("non-utc-observation", "rdev_prometheus_package_observation_time"),
+        ("untyped-observation", "rdev_prometheus_package_observation_time"),
+        ("invalid-observation-date", "rdev_prometheus_package_observation_time"),
+        ("naive-terminal", "rdev_prometheus_package_observation_time"),
     ],
 )
 def test_rdev_pair_joins_original_qualified_package_artifact(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str | None
 ) -> None:
     head = "b" * 40
     actor = {"id": 169792616, "login": source.GHCR_OWNER, "type": "User"}
@@ -14304,7 +14789,7 @@ def test_rdev_pair_joins_original_qualified_package_artifact(
         "size_in_bytes": 1024,
         "digest": "sha256:" + "c" * 64,
     }
-    report = {
+    report: dict[str, Any] = {
         "purpose": "One existing GHCR package identity observation only",
         "qualified": True,
         "source_head": head,
@@ -14321,15 +14806,13 @@ def test_rdev_pair_joins_original_qualified_package_artifact(
             "id": 64,
             "name": source.GHCR_PACKAGE,
             "package_type": "container",
-            "visibility": "private" if fault == "private-package" else "public",
+            "visibility": "public",
             "source_repository_id": 1043311030,
         },
-        "observed_utc": (
-            "2026-01-01T01:00:12Z" if fault == "late-observation" else "2026-01-01T00:00:12Z"
-        ),
+        "observed_utc": "2026-01-01T00:00:12.123456+00:00",
     }
-    if fault == "wrong-source":
-        report["source_head"] = "wrong head"
+    verified = dict(artifact)
+    member_name = "qualification.json"
 
     def acquire(_api: Any, ident: int, destination: Path, **kwargs: Any) -> dict[str, Any]:
         assert ident == 84 and kwargs == {
@@ -14338,32 +14821,54 @@ def test_rdev_pair_joins_original_qualified_package_artifact(
             "expected_head": head,
         }
         with zipfile.ZipFile(destination, "x") as archive:
-            archive.writestr(
-                "unrelated" if fault == "missing-member" else "qualification.json",
-                source.canonical_data(report),
-            )
-        verified = {**artifact}
-        if fault == "wrong-artifact":
-            verified["digest"] = "sha256:" + "a" * 64
+            archive.writestr(member_name, source.canonical_data(report))
         return {"artifact": verified, "job": pg}
 
     monkeypatch.setattr(source, "authenticated_artifact", acquire)
     prior = [{"run_id": 23, "job_id": j["id"], "job": j["name"], "head": head} for j in (q, pg)]
-    arguments = (
-        None,
-        artifact,
-        {"run": run, "job": q},
-        {
-            "head": head,
-            "actual_prior_invocations": prior[:1] if fault == "missing-PG-job" else prior,
-        },
-        tmp_path / "pg.zip",
-    )
-    if fault:
-        with pytest.raises(
-            source.QualificationError,
-            match="^(rdev_prometheus_package_artifact|declared_data_value)$",
-        ):
-            source._rdev_package_artifact(*arguments)
+
+    def validate(destination: Path) -> None:
+        source._rdev_package_artifact(
+            None,
+            artifact,
+            {"run": run, "job": q},
+            {"head": head, "actual_prior_invocations": prior},
+            destination,
+        )
+
+    validate(tmp_path / "pg-baseline.zip")
+    if fault == "baseline":
+        return
+
+    if fault == "missing-PG-job":
+        prior.pop()
+    elif fault == "wrong-artifact":
+        verified["digest"] = "sha256:" + "a" * 64
+    elif fault == "missing-member":
+        member_name = "unrelated"
+    elif fault == "wrong-source":
+        report["source_head"] = "wrong head"
+    elif fault == "private-package":
+        report["package"]["visibility"] = "private"
+    elif fault == "naive-terminal":
+        pg["completed_at"] = "2026-01-01T00:01:00"
     else:
-        source._rdev_package_artifact(*arguments)
+        if fault in ("terminal-millisecond", "late-millisecond"):
+            pg["completed_at"] = "2026-01-01T00:01:00.561Z"
+            validate(tmp_path / "pg-fractional-bound.zip")
+        report["observed_utc"] = {
+            "terminal-second": "2026-01-01T00:01:00.980104+00:00",
+            "terminal-millisecond": "2026-01-01T00:01:00.561999+00:00",
+            "late-observation": "2026-01-01T00:01:01.000001+00:00",
+            "late-millisecond": "2026-01-01T00:01:00.562000+00:00",
+            "early-observation": "2025-12-31T23:59:59.999999+00:00",
+            "naive-observation": "2026-01-01T00:00:12.123456",
+            "non-utc-observation": "2026-01-01T01:00:12.123456+01:00",
+            "untyped-observation": None,
+            "invalid-observation-date": "2026-02-31T00:00:12Z",
+        }[fault]
+    if diagnostic is None:
+        validate(tmp_path / "pg-mutant.zip")
+    else:
+        with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
+            validate(tmp_path / "pg-mutant.zip")
