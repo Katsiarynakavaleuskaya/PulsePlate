@@ -659,16 +659,58 @@ def test_ordinary_main_after_251_commits_does_not_read_expired_pr_artifacts(
                 publisher.first_compiler_push(repo, event, evidence, time.monotonic() + 12)
 
 
+def prepared_compiler_manifest() -> dict[str, Any]:
+    native = publisher.native
+    return {
+        "schema": native.IMAGE_SCHEMA,
+        "phase": "source_prepared",
+        "inputs": native.declared_inputs(),
+        "selection": None,
+        "candidate": None,
+    }
+
+
+def selected_copier_coordinates() -> dict[str, Any]:
+    # The historical publisher pins this artifact ID and binary digest. All other
+    # coordinates belong to this test and never identify a new producer run.
+    return {
+        "source_head": "a" * 40,
+        "run_id": 17,
+        "artifact_id": 14354572705,
+        "artifact_name": "prometheus-oras-17-1",
+        "artifact_digest": "sha256:" + publisher.native.sha(b"fixture copier archive"),
+        "binary_sha256": "fd0f289bb157b3bc2daf79af5387ad0ff5100c41aee4c521aa90e4c9939fdb61",  # pragma: allowlist secret - public historical ORAS SHA256
+        "binary_bytes": len(b"local synthetic copier"),
+        "input_digest": "sha256:" + publisher.native.sha(b"fixture input projection"),
+    }
+
+
+def test_prepared_manifest_has_no_consumable_copier(tmp_path: Path) -> None:
+    from typing import cast
+
+    native = publisher.native
+    path = tmp_path / native.MANIFEST_PATH
+    path.parent.mkdir(parents=True)
+    path.write_bytes(native.canonical_data(prepared_compiler_manifest()))
+    prepared = native.read_image_manifest(path, preparation=True)
+    assert prepared["inputs"]["oras"]["retained"] is None
+    assert prepared["selection"] is None and prepared["candidate"] is None
+    with pytest.raises(native.QualificationError, match=r"^source_prepared_not_consumable$"):
+        native.read_image_manifest(path)
+    with pytest.raises(native.QualificationError, match=r"^qualified_retained_tool_not_selected$"):
+        native.retained_tool(cast(native.GitHubRead, object()), tmp_path, tmp_path)
+    assert not (tmp_path / "tool-input.zip").exists()
+
+
 @pytest.mark.parametrize("fault", ["", "altered-source", "wrong-tool"])
 def test_copier_recomputes_qualified_historical_input_projection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
-    from copy import deepcopy
     from types import SimpleNamespace
     from typing import cast
 
     native = publisher.native
-    selected = native.read_image_manifest(Path.cwd() / native.MANIFEST_PATH, preparation=True)
+    selected = prepared_compiler_manifest()
     root = tmp_path / "main"
     historical = tmp_path / "recorded"
     work = tmp_path / "work"
@@ -680,13 +722,11 @@ def test_copier_recomputes_qualified_historical_input_projection(
         path = historical / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(raw)
-    prior = deepcopy(selected)
-    prior.update(phase="source_prepared", selection=None, candidate=None)
-    prior["inputs"]["oras"]["retained"] = None
     source_manifest = historical / native.MANIFEST_PATH
     source_manifest.parent.mkdir(parents=True, exist_ok=True)
-    source_manifest.write_bytes(native.canonical_data(prior))
-    coordinates = selected["inputs"]["oras"]["retained"]
+    source_manifest.write_bytes(native.canonical_data(selected))
+    coordinates = selected_copier_coordinates()
+    selected["inputs"]["oras"]["retained"] = coordinates
     coordinates["input_digest"] = "sha256:" + native.sha(
         native.canonical_data(native.tool_input_projection(historical))
     )

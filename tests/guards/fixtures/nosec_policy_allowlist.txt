@@ -17,6 +17,6 @@ scripts/ci/check_trivy_ignore_policy_native.py:13 remove-by=2026-12-13 ref=PR-24
 scripts/ci/check_trivy_ignore_policy_native.py:77 remove-by=2026-12-13 ref=PR-2494
 scripts/ci/prometheus_source_image.py:30 remove-by=2026-12-13 ref=PR-2494
 scripts/ci/prometheus_source_image.py:1153 remove-by=2026-12-13 ref=PR-2494
-scripts/ci/prometheus_source_image.py:2973 remove-by=2026-12-13 ref=PR-2494
-scripts/ci/prometheus_source_image.py:3202 remove-by=2026-12-13 ref=PR-2494
-scripts/ci/prometheus_source_image.py:5395 remove-by=2026-12-13 ref=PR-2494
+scripts/ci/prometheus_source_image.py:2977 remove-by=2026-12-13 ref=PR-2494
+scripts/ci/prometheus_source_image.py:3207 remove-by=2026-12-13 ref=PR-2494
+scripts/ci/prometheus_source_image.py:5405 remove-by=2026-12-13 ref=PR-2494

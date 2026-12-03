@@ -467,6 +467,21 @@ The direct mapping-only successor is eligible under the same source checks.
   full scanner inventory and synthetic native format before tool selection.
   Never substitute the affected upstream prebuilt binary or rebuild the tool
   during a Prometheus pair or promotion.
+- For the separately authorized PR #2491 source qualification, freeze the complete
+  Build workflow, Prometheus helper and Containerfile before releasing the tool
+  build. Use the open RDEV topic on base `828b2826` and the actual inspected
+  P0 commit above `764ff5c7`. Supply that full commit as
+  `prometheus_source_sha` on the original owner-account tool dispatch.
+  P0 is `source_prepared` with null retained tool, selection and candidate.
+  Select the actual original tool at P1. Recheck that its complete producer
+  sources and output-excluded tool projection match P0. Use that same published
+  P1 SHA for source qualification with `xnet062-replay`, its read-only
+  package companion, and then the single pair after both original jobs and
+  artifacts have been verified. Keep the existing two-image/four-compile budget.
+  Select only the pair's actual output at P2. Keep every raw producer byte
+  frozen through the final PR head and actual main squash. The existing main
+  publisher owns registry publication and pullback. Preserve every spent or
+  uncertain attempt and all evidence on failure.
 - The finite PR #2494 x/net 0.62 successor is `P0 -> T -> P1 -> Q -> B -> P2`.
   Complete all helper/workflow/recipe inputs at prepared P0, with retained tool,
   selection and candidate null. T is one separately released tool operation.

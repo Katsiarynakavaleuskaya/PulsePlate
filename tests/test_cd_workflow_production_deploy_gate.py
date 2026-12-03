@@ -68,6 +68,12 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
             "default": "unchanged",
             "options": ["unchanged", "xnet060-replay", "xnet062-replay"],
         },
+        "prometheus_source_sha": {
+            "description": "Exact reviewed #2491 Prometheus qualification source commit",
+            "type": "string",
+            "required": False,
+            "default": "",
+        },
         "tool_prefetch_predecessor": {
             "description": "Exact failed precompile run:artifact evidence selector; no dispatch authorization",
             "type": "string",
@@ -142,14 +148,69 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
             "${{ inputs.prometheus_module_action == 'xnet062-replay' && secrets.GITHUB_TOKEN || '' }}"
         ),
         "PROMETHEUS_MODULE_ACTION": "${{ inputs.prometheus_module_action }}",
+        "PROMETHEUS_SOURCE_SHA": "${{ inputs.prometheus_source_sha }}",
     }
     assert all(
         str(step).count("secrets.") == (1 if step is metadata_step else 0) for step in source_steps
     )
     package_steps = jobs["prometheus-ghcr-package-qualification"]["steps"]
     package = next(step for step in package_steps if step.get("id") == "package")
-    assert package["env"] == {"GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}"}
+    assert package["env"] == {
+        "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+        "PROMETHEUS_SOURCE_SHA": "${{ inputs.prometheus_source_sha }}",
+    }
     assert "--qualify-existing-ghcr-package" in package["run"]
+    source_input = "${{ inputs.prometheus_source_sha }}"
+    guard_name = "Check Prometheus source selector before checkout"
+    parsed_guards = []
+    for job in (
+        "prometheus-source-qualification",
+        "prometheus-ghcr-package-qualification",
+        "prometheus-oras-qualification",
+        "prometheus-source-build-pair",
+    ):
+        steps = jobs[job]["steps"]
+        assert steps[1]["name"] == guard_name
+        assert steps[2]["uses"].startswith("actions/checkout@")
+        assert steps[1]["env"] == {
+            "PROMETHEUS_SOURCE_SHA": source_input,
+            "PROMETHEUS_DISPATCH_MODE": "${{ inputs.mode }}",
+            "PROMETHEUS_MODULE_ACTION": "${{ inputs.prometheus_module_action }}",
+            "TOOL_PREFETCH_PREDECESSOR": "${{ inputs.tool_prefetch_predecessor }}",
+        }
+        assert set(steps[1]) == {"name", "shell", "env", "run"} and steps[1]["shell"] == "bash"
+        parsed_guards.append(steps[1])
+    assert all(guard == parsed_guards[0] for guard in parsed_guards)
+    assert {
+        (job, step["name"]): step["env"]["PROMETHEUS_SOURCE_SHA"]
+        for job, spec in jobs.items()
+        for step in spec["steps"]
+        if step.get("name") != guard_name and "PROMETHEUS_SOURCE_SHA" in step.get("env", {})
+    } == {
+        (
+            "prometheus-source-qualification",
+            "Qualify Prometheus package metadata only",
+        ): source_input,
+        (
+            "prometheus-ghcr-package-qualification",
+            "Observe existing package identity only",
+        ): source_input,
+        (
+            "prometheus-oras-qualification",
+            "Admit exact tool source and once-only history before scanner",
+        ): source_input,
+        (
+            "prometheus-oras-qualification",
+            "Compile one ORAS tool and qualify native format",
+        ): source_input,
+        (
+            "prometheus-source-build-pair",
+            "Execute exactly two serial source-image builds",
+        ): source_input,
+    }
+    assert all(
+        source_input not in step.get("run", "") for job in jobs.values() for step in job["steps"]
+    )
     upload = package_steps[-1]
     assert upload["if"] == "${{ success() && steps.package.outputs.qualified == 'true' }}"
     assert upload["with"]["path"] == (
@@ -157,6 +218,91 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
     )
     listener = (REPO_ROOT / ".github/workflows/cd-test.yml").read_text()
     assert "github.event.workflow_run.event == 'push'" in listener
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({}, ""),
+        (
+            {
+                "PROMETHEUS_DISPATCH_MODE": "prometheus-source-qualify",
+                "PROMETHEUS_MODULE_ACTION": "xnet062-replay",
+            },
+            "",
+        ),
+        ({"PROMETHEUS_DISPATCH_MODE": "prometheus-source-pair"}, ""),
+        (
+            {
+                "GITHUB_REF": "refs/heads/codex/dependency-alertmanager-remediation",
+                "PROMETHEUS_SOURCE_SHA": "",
+            },
+            "",
+        ),
+        ({"GITHUB_REF": "refs/heads/other", "PROMETHEUS_SOURCE_SHA": ""}, ""),
+        (
+            {"GITHUB_REF": "refs/heads/codex/dependency-alertmanager-remediation"},
+            "requires the reviewed RDEV PR branch",
+        ),
+        (
+            {"GITHUB_REF": "refs/heads/codex/rdev-01-remote-development-extra"},
+            "requires the reviewed RDEV PR branch",
+        ),
+        ({"GITHUB_REF": "refs/heads/main"}, "requires the reviewed RDEV PR branch"),
+        (
+            {"PROMETHEUS_SOURCE_SHA": ""},
+            "Select the exact reviewed Prometheus workflow and checkout SHA",
+        ),
+        (
+            {"PROMETHEUS_SOURCE_SHA": "A" * 40},
+            "Select the exact reviewed Prometheus workflow and checkout SHA",
+        ),
+        (
+            {"GITHUB_SHA": "b" * 40},
+            "Select the exact reviewed Prometheus workflow and checkout SHA",
+        ),
+        (
+            {"GITHUB_WORKFLOW_SHA": "b" * 40},
+            "Select the exact reviewed Prometheus workflow and checkout SHA",
+        ),
+        (
+            {"PROMETHEUS_MODULE_ACTION": "xnet060-replay"},
+            "requires the exact mode and module action",
+        ),
+        ({"PROMETHEUS_DISPATCH_MODE": "normal"}, "requires the exact mode and module action"),
+        ({"TOOL_PREFETCH_PREDECESSOR": "unexpected"}, "does not accept a legacy prefetch selector"),
+    ],
+)
+def test_prometheus_source_selector_runs_without_checkout_or_credentials(
+    tmp_path: Path, changes: dict[str, str], message: str
+) -> None:
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/build.yml").read_text())
+    guard = workflow["jobs"]["prometheus-oras-qualification"]["steps"][1]
+    assert guard["name"] == "Check Prometheus source selector before checkout"
+    bash = shutil.which("bash")
+    assert bash is not None and Path(bash).is_absolute()
+    sha = "a" * 40
+    env = {
+        "PATH": os.defpath,
+        "GITHUB_SHA": sha,
+        "GITHUB_WORKFLOW_SHA": sha,
+        "GITHUB_REF": "refs/heads/codex/rdev-01-remote-development",
+        "PROMETHEUS_SOURCE_SHA": sha,
+        "PROMETHEUS_DISPATCH_MODE": "prometheus-oras-qualify",
+        "PROMETHEUS_MODULE_ACTION": "unchanged",
+        "TOOL_PREFETCH_PREDECESSOR": "",
+        **changes,
+    }
+    result = subprocess.run(
+        [bash, "-c", guard["run"]], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=5
+    )
+    assert result.returncode == bool(message), result.stderr
+    assert result.stderr == ""
+    if message:
+        assert result.stdout.startswith("::error::") and message in result.stdout
+    else:
+        assert result.stdout == ""
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize(

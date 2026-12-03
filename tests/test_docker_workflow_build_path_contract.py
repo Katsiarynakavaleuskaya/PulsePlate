@@ -3879,6 +3879,7 @@ def test_prometheus_metadata_mode_is_explicit_and_independent() -> None:
     step = _step_by_name(qualification, "Qualify Prometheus package metadata only")
     assert step["env"] == {
         "PROMETHEUS_MODULE_ACTION": "${{ inputs.prometheus_module_action }}",
+        "PROMETHEUS_SOURCE_SHA": "${{ inputs.prometheus_source_sha }}",
         "GH_TOKEN": "${{ inputs.prometheus_module_action == 'xnet062-replay' && secrets.GITHUB_TOKEN || '' }}",
     }
     assert 'case "$PROMETHEUS_MODULE_ACTION" in' in command
@@ -3980,13 +3981,16 @@ def test_manual_oras_prefetch_selector_is_data_and_preserves_compile_budget() ->
         "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
         "GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
         "TOOL_PREFETCH_PREDECESSOR": "${{ inputs.tool_prefetch_predecessor }}",
+        "PROMETHEUS_SOURCE_SHA": "${{ inputs.prometheus_source_sha }}",
     }
     assert "predecessor=()" in step["run"]
     assert 'predecessor=(--tool-prefetch-predecessor "$TOOL_PREFETCH_PREDECESSOR")' in step["run"]
     assert '"${predecessor[@]}"' in step["run"]
     assert step["run"].count("--operation tool") == 1
     pair = workflow["jobs"]["prometheus-source-build-pair"]
-    assert "tool_prefetch_predecessor" not in str(pair)
+    assert "tool_prefetch_predecessor" not in str(
+        _step_by_name(pair, "Execute exactly two serial source-image builds")
+    )
     assert not any("continue-on-error" in value for value in job["steps"])
 
 
@@ -18026,8 +18030,14 @@ def test_p062_early_tool_caller_executes_shared_admission_and_closes_before_scan
         job, "Compile one ORAS tool and qualify native format"
     )
     assert job["timeout-minutes"] == 35 and early["timeout-minutes"] == 2
-    assert (
-        early["if"] == "${{ github.ref == 'refs/heads/codex/dependency-alertmanager-remediation' }}"
+    assert early["if"] == (
+        "success() && "
+        "(github.ref == 'refs/heads/codex/dependency-alertmanager-remediation' || "
+        "github.ref == 'refs/heads/codex/rdev-01-remote-development')"
+    )
+    assert early["env"]["PROMETHEUS_SOURCE_SHA"] == "${{ inputs.prometheus_source_sha }}"
+    assert early["run"].index('prometheus_dispatch_source("tool")') < early["run"].index(
+        "api = GitHubRead("
     )
     assert (
         'prefetch_predecessor=os.environ.get("TOOL_PREFETCH_PREDECESSOR") or None' in early["run"]
@@ -18048,6 +18058,7 @@ def test_p062_early_tool_caller_executes_shared_admission_and_closes_before_scan
     monkeypatch.chdir(root)
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.delenv("TOOL_PREFETCH_PREDECESSOR", raising=False)
+    monkeypatch.delenv("PROMETHEUS_SOURCE_SHA", raising=False)
     monkeypatch.setenv("PROMETHEUS_ADMISSION_SECONDS", early["env"]["PROMETHEUS_ADMISSION_SECONDS"])
     monkeypatch.setenv(
         "PROMETHEUS_ADMISSION_CLEANUP_SECONDS", early["env"]["PROMETHEUS_ADMISSION_CLEANUP_SECONDS"]

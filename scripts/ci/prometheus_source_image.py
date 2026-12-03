@@ -2039,9 +2039,12 @@ def _xnet062_json_bytes(value: Any, deadline: float | None) -> bytes:
     return bytes(result)
 
 
-def _xnet062_member(evidence: Path, name: str, deadline: float | None) -> bytes:
+def _xnet062_member(
+    evidence: Path, name: str, deadline: float | None, *, maximum: int | None = None
+) -> bytes:
     """Read only a producer-enumerated leaf, not a descriptor-selected path."""
     require(name not in ("", ".", "..") and Path(name).name == name, "xnet062_member_name")
+    bound = MAX_NATIVE_OUTPUT if maximum is None else min(maximum, MAX_NATIVE_OUTPUT)
     real_directory(evidence)
     path = evidence / name
     leaf = path.lstat()
@@ -2056,18 +2059,18 @@ def _xnet062_member(evidence: Path, name: str, deadline: float | None) -> bytes:
             stat.S_ISREG(before.st_mode)
             and before.st_nlink == 1
             and (before.st_dev, before.st_ino) == (leaf.st_dev, leaf.st_ino)
-            and 0 <= before.st_size <= MAX_NATIVE_OUTPUT,
+            and 0 <= before.st_size <= bound,
             "xnet062_member_identity_or_size",
         )
         result = bytearray()
         with os.fdopen(descriptor, "rb", closefd=False) as stream:
             while True:
                 check_deadline(deadline)
-                chunk = stream.read(min(1024**2, MAX_NATIVE_OUTPUT + 1 - len(result)))
+                chunk = stream.read(min(1024**2, bound + 1 - len(result)))
                 if not chunk:
                     break
                 result.extend(chunk)
-                require(len(result) <= MAX_NATIVE_OUTPUT, "xnet062_member_size")
+                require(len(result) <= bound, "xnet062_member_size")
         after, current = os.fstat(descriptor), path.lstat()
         fields = (
             "st_dev",
@@ -2506,7 +2509,8 @@ def qualify(
     primary_error: BaseException | None = None
     compact_report: dict[str, Any] | None = None
     try:
-        if os.environ.get("GITHUB_REF") == P062_REF:
+        prometheus_dispatch_source("qualification")
+        if os.environ.get("GITHUB_REF") in (P062_REF, RDEV_REF):
             require(derive_xnet062, "p062_Q_exact_selector")
             stage = "authenticated_P1_and_retained_T"
             root = producer_paths()[0].parents[2]
@@ -3115,6 +3119,7 @@ def qualify_existing_ghcr_package(
 ) -> dict[str, Any]:
     """Exactly one auth status and two fixed API commands, with memory-first output capture."""
     global CLEANING
+    prometheus_dispatch_source("package")
     require(not INTERRUPTIONS, "GHCR_interrupted")
     require(
         type(seconds) is int and 0 < seconds <= 90 and type(cleanup) is int and 0 < cleanup <= 30,
@@ -3653,7 +3658,12 @@ def native_retained_caddy_compiler_identity(
     exact_data(image.get("RepoTags"), [CADDY_RETAINED_COMPILER_TAG])
     repository = CADDY_RETAINED_COMPILER_TAG.partition(":")[0]
     exact_data(image.get("RepoDigests"), [repository + "@" + descriptor["digest"]])
-    exact_data(image.get("Config"), _CURRENT_NATIVE_GO_CONFIG_FIELDS)
+    # Engine 28.0.4 expands the OCI config into container.Config on its containerd store.
+    config = image.get("Config")
+    expected_config: dict[str, object] = dict(_CURRENT_NATIVE_GO_CONFIG_FIELDS)
+    if isinstance(config, dict) and config.keys() & _CURRENT_NATIVE_GO_CLASSIC_DEFAULTS.keys():
+        expected_config = {**expected_config, **_CURRENT_NATIVE_GO_CLASSIC_DEFAULTS}
+    exact_data(config, expected_config)
     exact_data(
         image.get("RootFS"),
         {
@@ -5673,6 +5683,396 @@ PRODUCER_FILES = (
 MANIFEST_PATH = "deploy/prometheus/image-manifest.json"
 
 
+def _rdev_git_tree(
+    api: GitHubRead, revision: str, diagnostic: str
+) -> tuple[list[str], dict[str, tuple[str, str]]]:
+    prefix = f"/repos/{GHCR_REPOSITORY}/git"
+    modes = {
+        "040000": "tree",
+        "100644": "blob",
+        "100755": "blob",
+        "120000": "blob",
+        "160000": "commit",
+    }
+
+    require(re.fullmatch(r"[0-9a-f]{40}", revision) is not None, diagnostic)
+    commit = api.json(f"{prefix}/commits/{revision}")
+    oid, parents = commit.get("tree", {}).get("sha"), commit.get("parents")
+    require(
+        commit.get("sha") == revision
+        and type(oid) is str
+        and re.fullmatch(r"[0-9a-f]{40}", oid) is not None
+        and type(parents) is list
+        and all(
+            type(row) is dict
+            and type(row.get("sha")) is str
+            and re.fullmatch(r"[0-9a-f]{40}", row["sha"]) is not None
+            for row in parents
+        ),
+        diagnostic,
+    )
+    tree = api.json(f"{prefix}/trees/{oid}?recursive=1")
+    rows = tree.get("tree")
+    require(
+        tree.get("sha") == oid
+        and tree.get("truncated") is False
+        and type(rows) is list
+        and 0 < len(rows) <= 25000,
+        diagnostic,
+    )
+    entries: dict[str, tuple[str, str]] = {}
+    for row in rows:
+        require(type(row) is dict, diagnostic)
+        name, mode, blob = row.get("path"), row.get("mode"), row.get("sha")
+        require(
+            type(name) is str
+            and name not in entries
+            and "\\" not in name
+            and "\0" not in name
+            and all(part not in ("", ".", "..") for part in name.split("/"))
+            and type(mode) is str
+            and mode in modes
+            and row.get("type") == modes[mode]
+            and type(blob) is str
+            and re.fullmatch(r"[0-9a-f]{40}", blob) is not None,
+            diagnostic,
+        )
+        entries[name] = (mode, blob)
+    return [row["sha"] for row in parents], entries
+
+
+def _rdev_exact_tree_delta(
+    before: dict[str, tuple[str, str]],
+    after: dict[str, tuple[str, str]],
+    changes: dict[str, str],
+    diagnostic: str,
+) -> None:
+    require(
+        {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
+        == changes.keys()
+        and all(
+            before.get(name, (None, ""))[0] == after.get(name, (None, ""))[0] == mode
+            for name, mode in changes.items()
+        ),
+        diagnostic,
+    )
+
+
+def _rdev_git_blob(
+    api: GitHubRead, entries: dict[str, tuple[str, str]], path: str, limit: int, diagnostic: str
+) -> bytes:
+    prefix = f"/repos/{GHCR_REPOSITORY}/git"
+    mode, oid = entries[path]
+    blob = api.json(f"{prefix}/blobs/{oid}")
+    require(
+        mode == "100644"
+        and blob.get("sha") == oid
+        and blob.get("encoding") == "base64"
+        and type(blob.get("content")) is str
+        and type(blob.get("size")) is int
+        and 0 < blob["size"] <= limit,
+        diagnostic,
+    )
+    raw = base64.b64decode(blob["content"].replace("\n", ""), validate=True)
+    require(
+        len(raw) == blob["size"]
+        and hashlib.sha1(
+            b"blob " + str(len(raw)).encode() + b"\0" + raw, usedforsecurity=False
+        ).hexdigest()
+        == oid,
+        diagnostic,
+    )
+    return raw
+
+
+def _rdev_selection_edge(api: GitHubRead, previous: str, selected: str) -> None:
+    """Check one selection edge, with at most its manifest-bound stock baseline companion."""
+    baseline = ".secrets.baseline"
+    diagnostic = "rdev_selection_edge"
+    _, before = _rdev_git_tree(api, previous, diagnostic)
+    parents, after = _rdev_git_tree(api, selected, diagnostic)
+    require(len(parents) == 1, diagnostic)
+    companion = parents[0] != previous
+    middle = before
+    if companion:
+        intermediates, middle = _rdev_git_tree(api, parents[0], diagnostic)
+        require(intermediates == [previous], diagnostic)
+        _rdev_exact_tree_delta(before, middle, {baseline: "100644"}, diagnostic)
+    _rdev_exact_tree_delta(
+        middle,
+        after,
+        {"deploy": "040000", "deploy/prometheus": "040000", MANIFEST_PATH: "100644"},
+        diagnostic,
+    )
+
+    old_raw = _rdev_git_blob(api, before, MANIFEST_PATH, 64 * 1024, diagnostic)
+    new_raw = _rdev_git_blob(api, after, MANIFEST_PATH, 64 * 1024, diagnostic)
+    old, new = one_object(old_raw), one_object(new_raw)
+    require(
+        old.get("schema") == IMAGE_SCHEMA
+        and old.get("phase") == "source_prepared"
+        and old.get("selection") is None
+        and old.get("candidate") is None,
+        diagnostic,
+    )
+    expected = copy.deepcopy(old)
+    if old["inputs"]["oras"]["retained"] is None:
+        tool = new["inputs"]["oras"]["retained"]
+        validate_tool_coordinates(tool)
+        require(tool["source_head"] == previous, diagnostic)
+        expected["inputs"]["oras"]["retained"] = tool
+        public = {("source_head", previous), ("binary_sha256", tool["binary_sha256"])}
+    else:
+        validate_tool_coordinates(old["inputs"]["oras"]["retained"])
+        selection, candidate = new["selection"], new["candidate"]
+        validate_selection(selection)
+        validate_candidate_coordinates(candidate)
+        producer = candidate["producer"]
+        require(producer["source_head"] == previous, diagnostic)
+        expected.update(phase="candidate_selected", selection=selection, candidate=candidate)
+        public = {
+            ("source_head", previous),
+            ("ui_inventory_sha256", selection["ui_inventory_sha256"]),
+            ("input_projection_sha256", producer["input_projection_sha256"]),
+            ("archive_sha256", candidate["artifact"]["archive_sha256"]),
+            *(("sha256", item["sha256"]) for item in selection["binaries"].values()),
+            *(("sha256", item["sha256"]) for item in producer["raw_producer"].values()),
+            *candidate["outputs"].items(),
+        }
+    exact_data(new, expected)
+    if companion:
+        _rdev_selection_baseline(
+            _rdev_git_blob(api, before, baseline, 1024**2, diagnostic),
+            _rdev_git_blob(api, middle, baseline, 1024**2, diagnostic),
+            old_raw,
+            new_raw,
+            public,
+        )
+
+
+def _rdev_selection_baseline(
+    old_raw: bytes,
+    new_raw: bytes,
+    old_manifest: bytes,
+    new_manifest: bytes,
+    public: set[tuple[str, str]],
+) -> None:
+    """Bind all changed manifest findings to their actual quoted stock-scanner operands."""
+    diagnostic = "rdev_selection_baseline"
+
+    def rows_at(raw: bytes, manifest: bytes) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+        data = one_object(raw)
+        updated = data.pop("generated_at", None)
+        require(
+            type(updated) is str
+            and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", updated)
+            is not None
+            and type(data.get("results")) is dict,
+            diagnostic,
+        )
+        rows = data["results"].pop(MANIFEST_PATH, None)
+        lines = manifest.decode("utf-8").splitlines()
+        require(type(rows) is list and bool(rows), diagnostic)
+        findings: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            require(type(row) is dict, diagnostic)
+            fingerprint, line = row.get("hashed_secret"), row.get("line_number")
+            require(
+                row.get("type") == "Hex High Entropy String"
+                and row.get("filename") == MANIFEST_PATH
+                and type(row.get("is_verified")) is bool
+                and ("is_secret" not in row or type(row["is_secret"]) is bool)
+                and type(fingerprint) is str
+                and fingerprint not in findings
+                and type(line) is int
+                and 0 < line <= len(lines),
+                diagnostic,
+            )
+            matches = re.findall(r'"([0-9a-f]{40}|[0-9a-f]{64})"', lines[line - 1])
+            require(
+                sum(
+                    hashlib.sha1(value.encode(), usedforsecurity=False).hexdigest() == fingerprint
+                    for value in matches
+                )
+                == 1,
+                diagnostic,
+            )
+            findings[fingerprint] = row
+        return data, findings
+
+    previous_data, previous = rows_at(old_raw, old_manifest)
+    selected_data, selected = rows_at(new_raw, new_manifest)
+    exact_data(previous_data, selected_data)
+    require(previous.keys() <= selected.keys() and previous != selected, diagnostic)
+    for fingerprint, row in previous.items():
+        exact_data(row, {**selected[fingerprint], "line_number": row["line_number"]})
+
+    lines = new_manifest.decode("utf-8").splitlines()
+    public_line = re.compile(r'\s*"([a-z0-9_]+)"\s*:\s*"([0-9a-f]{40}|[0-9a-f]{64})",?\s*')
+    matched = [public_line.fullmatch(line) for line in lines]
+    fields = [None if match is None else match.groups() for match in matched]
+    for fingerprint in selected.keys() - previous.keys():
+        row = selected[fingerprint]
+        field = fields[row["line_number"] - 1]
+        require(field is not None and field in public and fields.count(field) == 1, diagnostic)
+        exact_data(
+            row,
+            {
+                "type": "Hex High Entropy String",
+                "filename": MANIFEST_PATH,
+                "hashed_secret": fingerprint,
+                "is_verified": False,
+                "line_number": row["line_number"],
+            },
+        )
+
+
+def _rdev_p0_baseline(
+    old_raw: bytes,
+    new_raw: bytes,
+    w3_manifest: bytes,
+    p0_manifest: bytes,
+    new_sources: dict[str, bytes],
+    old_sources: dict[str, bytes],
+) -> None:
+    """Check the one observed W3-to-P0 baseline retirement against actual source bytes."""
+    diagnostic = "rdev_p0_baseline"
+    workflow = ".github/workflows/build.yml"
+    producer_test = "tests/test_prometheus_source_image.py"
+    bound_sources = {
+        "scripts/ci/prometheus_source_image.py",
+        "tests/test_docker_workflow_build_path_contract.py",
+        producer_test,
+    }
+    require(old_sources.keys() == new_sources.keys() == bound_sources | {workflow}, diagnostic)
+
+    w3, prepared = one_object(w3_manifest), one_object(p0_manifest)
+    require(
+        w3.get("schema") == IMAGE_SCHEMA and w3.get("phase") == "candidate_selected", diagnostic
+    )
+    tool, selection, candidate = w3["inputs"]["oras"]["retained"], w3["selection"], w3["candidate"]
+    validate_tool_coordinates(tool)
+    validate_selection(selection)
+    validate_candidate_coordinates(candidate)
+    expected = copy.deepcopy(w3)
+    expected.update(phase="source_prepared", selection=None, candidate=None)
+    expected["inputs"]["oras"]["retained"] = None
+    exact_data(prepared, expected)
+
+    producer = candidate["producer"]
+    workflow_sha = sha(old_sources[workflow])
+    require(workflow_sha == producer["raw_producer"][workflow]["sha256"], diagnostic)
+    old_workflow_token = f'"{workflow_sha}"'.encode()
+    workflow_changed = old_sources[workflow] != new_sources[workflow]
+    old_assert = b"== " + old_workflow_token
+    if workflow_changed:
+        new_assert = (
+            f'== "{sha(new_sources[workflow])}"'
+            "  # pragma: allowlist secret - verified Git workflow SHA-256"
+        ).encode()
+        require(
+            sum(line.strip() == old_assert for line in old_sources[producer_test].splitlines()) == 1
+            and sum(line.strip() == new_assert for line in new_sources[producer_test].splitlines())
+            == 1
+            and old_workflow_token not in new_sources[producer_test],
+            diagnostic,
+        )
+
+    retired_fields = {
+        ("source_head", tool["source_head"]),
+        ("binary_sha256", tool["binary_sha256"]),
+        ("source_head", producer["source_head"]),
+        ("ui_inventory_sha256", selection["ui_inventory_sha256"]),
+        ("input_projection_sha256", producer["input_projection_sha256"]),
+        ("archive_sha256", candidate["artifact"]["archive_sha256"]),
+        *(("sha256", entry["sha256"]) for entry in selection["binaries"].values()),
+        *(("sha256", entry["sha256"]) for entry in producer["raw_producer"].values()),
+        *candidate["outputs"].items(),
+    }
+    # Quoted values remaining elsewhere in P0 still require their existing finding.
+    retired_lines = {
+        f'"{key}": "{value}"'.encode(): value.encode()
+        for key, value in retired_fields
+        if f'"{value}"'.encode() not in p0_manifest
+    }
+
+    def inventory(raw: bytes) -> dict[str, Any]:
+        data = one_object(raw)
+        stamp = data.pop("generated_at", None)
+        require(
+            type(stamp) is str
+            and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", stamp)
+            is not None
+            and type(data.get("results")) is dict,
+            diagnostic,
+        )
+        return data
+
+    def findings(rows: Any, path: str, lines: list[bytes]) -> dict[tuple[str, str], dict[str, Any]]:
+        require(type(rows) is list and bool(rows), diagnostic)
+        by_identity: dict[tuple[str, str], dict[str, Any]] = {}
+        for row in rows:
+            require(type(row) is dict, diagnostic)
+            kind, digest, line = row.get("type"), row.get("hashed_secret"), row.get("line_number")
+            require(
+                type(kind) is str
+                and bool(kind)
+                and type(digest) is str
+                and re.fullmatch(r"[0-9a-f]{40}", digest) is not None
+                and type(line) is int
+                and 0 < line <= len(lines)
+                and row.get("filename") == path
+                and type(row.get("is_verified")) is bool
+                and ("is_secret" not in row or type(row["is_secret"]) is bool)
+                and (kind, digest) not in by_identity,
+                diagnostic,
+            )
+            by_identity[(kind, digest)] = row
+        return by_identity
+
+    old_data, new_data = inventory(old_raw), inventory(new_raw)
+    sources = {**old_sources, MANIFEST_PATH: w3_manifest}
+    selected = {**new_sources, MANIFEST_PATH: p0_manifest}
+    for path in sorted(bound_sources | {MANIFEST_PATH}):
+        old_lines, new_lines = sources[path].splitlines(), selected[path].splitlines()
+        old = findings(old_data["results"].pop(path, None), path, old_lines)
+        new = findings(new_data["results"].pop(path, None), path, new_lines)
+        retained = {}
+        for identity, row in old.items():
+            old_line = row["line_number"]
+            line = old_lines[old_line - 1]
+            value = None
+            if path == MANIFEST_PATH:
+                value = retired_lines.get(line.strip().removesuffix(b","))
+            elif path == producer_test and workflow_changed and line.strip() == old_assert:
+                value = workflow_sha.encode()
+            if value is not None:
+                require(
+                    identity
+                    == (
+                        "Hex High Entropy String",
+                        hashlib.sha1(value, usedforsecurity=False).hexdigest(),
+                    )
+                    and row["is_verified"] is False
+                    and set(row)
+                    == {"type", "filename", "hashed_secret", "is_verified", "line_number"},
+                    diagnostic,
+                )
+                continue
+            require(identity in new, diagnostic)
+            new_line = new[identity]["line_number"]
+            require(
+                line == new_lines[new_line - 1]
+                and old_lines.count(line) == new_lines.count(line)
+                and old_lines[:old_line].count(line) == new_lines[:new_line].count(line),
+                diagnostic,
+            )
+            retained[identity] = {**row, "line_number": new_line}
+        require(list(retained) == list(new), diagnostic)
+        exact_data(retained, new)
+    exact_data(old_data, new_data)
+
+
 def authenticate_pr_source(
     api: GitHubRead, number: object, source: str, final: str, source_ref: str
 ) -> dict[str, Any]:
@@ -5922,6 +6322,57 @@ def candidate_source_root(
     return destination
 
 
+def _rdev_selected_generation(
+    api: GitHubRead, manifest: dict[str, Any], final: str, base: str
+) -> None:
+    """Rejoin the actual T source, pair source and manifest-only output selection."""
+    producer = manifest["candidate"]["producer"]
+    p1 = producer["source_head"]
+    p0 = manifest["inputs"]["oras"]["retained"]["source_head"]
+    require(
+        base == RDEV_BASE
+        and producer["pr_number"] == 2491
+        and producer["source_ref"] == RDEV_REF
+        and len({p0, p1, final}) == 3,
+        "rdev_prometheus_selected_source",
+    )
+    _rdev_p0_source(api, p0)
+    _rdev_selection_edge(api, p0, p1)
+    require_native_ancestor(api, p1, final)
+    governed = (*PRODUCER_FILES, MANIFEST_PATH)
+    material = api.source_files(p1, governed)
+    first = api.source_files(p0, governed)
+    selected = api.source_files(final, governed)
+    require(
+        all(first[f] == material[f] == selected[f] for f in PRODUCER_FILES),
+        "rdev_prometheus_selected_source",
+    )
+    prepared = copy.deepcopy(manifest)
+    prepared.update(phase="source_prepared", selection=None, candidate=None)
+    exact_data(one_object(material[MANIFEST_PATH]), prepared)
+    prepared["inputs"]["oras"]["retained"] = None
+    exact_data(one_object(first[MANIFEST_PATH]), prepared)
+    exact_data(one_object(selected[MANIFEST_PATH]), manifest)
+    # The first manifest edit back from the final PR head must be P2. Later
+    # material and mapping commits cannot replace or temporarily alter a raw input.
+    cursor = final
+    parents, current_tree = _rdev_git_tree(api, cursor, "rdev_prometheus_selected_source")
+    for _ in range(250):  # same bound as the authenticated complete PR graph
+        require(len(parents) == 1, "rdev_prometheus_selected_source")
+        parent = parents[0]
+        parents, prior_tree = _rdev_git_tree(api, parent, "rdev_prometheus_selected_source")
+        require(
+            all(prior_tree[name] == current_tree[name] for name in PRODUCER_FILES),
+            "rdev_prometheus_selected_source",
+        )
+        if prior_tree[MANIFEST_PATH] != current_tree[MANIFEST_PATH]:
+            _rdev_selection_edge(api, p1, cursor)
+            return
+        cursor, current_tree = parent, prior_tree
+        require(cursor != p1, "rdev_prometheus_selected_source")
+    raise QualificationError("rdev_prometheus_selected_source")
+
+
 def event_admission(
     api: GitHubRead, root: Path, event: dict[str, Any], event_name: str, head: str
 ) -> dict[str, Any]:
@@ -5981,13 +6432,16 @@ def event_admission(
         authenticate_pr_source(api, number, producer["source_head"], head, producer["source_ref"])
         authenticate_producer_inputs(api, root, producer["source_head"])
         if manifest["inputs"]["source"]["derived_locks"] == DERIVED_LOCKS:
-            require(
-                number == 2494
-                and producer["source_ref"] == P062_REF
-                and head != producer["source_head"],
-                "p062_P2_distinct_actual_output_descendant",
-            )
-            require_native_ancestor(api, producer["source_head"], head)
+            if number == 2491:
+                _rdev_selected_generation(api, manifest, head, base)
+            else:
+                require(
+                    number == 2494
+                    and producer["source_ref"] == P062_REF
+                    and head != producer["source_head"],
+                    "p062_P2_distinct_actual_output_descendant",
+                )
+                require_native_ancestor(api, producer["source_head"], head)
         return {"mode": "changed_pr_candidate", "head": head, "publisher_head": None}
     require(event_name in ("push", "schedule", "workflow_dispatch"), "consumer_event_table")
     if (
@@ -6047,6 +6501,18 @@ def event_admission(
                 and pr.get("merge_commit_sha") == head,
                 "new_selection_actual_squash",
             )
+            if producer["pr_number"] == 2491:
+                _rdev_selected_generation(api, manifest, pr["head"]["sha"], before)
+                squash = api.json(f"/repos/{GHCR_REPOSITORY}/git/commits/{head}")
+                final_head = pr["head"]["sha"]
+                original = api.json(f"/repos/{GHCR_REPOSITORY}/git/commits/{final_head}")
+                require(
+                    squash.get("sha") == head
+                    and original.get("sha") == final_head
+                    and [row["sha"] for row in squash["parents"]] == [before]
+                    and squash["tree"]["sha"] == original["tree"]["sha"],
+                    "rdev_prometheus_selected_squash",
+                )
             authenticate_producer_inputs(api, root, producer["source_head"])
             return {
                 "mode": "new_main_selection",
@@ -6363,6 +6829,92 @@ def _zip_members(path: Path) -> dict[str, bytes]:
     return result
 
 
+def _rdev_package_artifact(
+    api: GitHubRead,
+    artifact: dict[str, Any],
+    qualification: dict[str, Any],
+    admission: dict[str, Any],
+    destination: Path,
+) -> None:
+    run = qualification["run"]
+    _rdev_run_identity(run)
+    require(
+        run.get("id") == artifact.get("workflow_run", {}).get("id")
+        and artifact.get("name") == f"prometheus-ghcr-package-{run['id']}-1"
+        and type(artifact.get("size_in_bytes")) is int
+        and 0 < artifact["size_in_bytes"] <= 65536,
+        "rdev_prometheus_package_artifact",
+    )
+    result = authenticated_artifact(
+        api,
+        artifact["id"],
+        destination,
+        expected_run=run["id"],
+        expected_job=P062_COMPANION,
+        expected_head=admission["head"],
+    )
+    for job in (qualification["job"], result["job"]):
+        require(
+            {
+                "run_id": run["id"],
+                "job_id": job["id"],
+                "job": job["name"],
+                "head": admission["head"],
+            }
+            in admission["actual_prior_invocations"],
+            "rdev_prometheus_package_artifact",
+        )
+    require(
+        result["artifact"]["digest"] == artifact["digest"]
+        and result["artifact"]["name"] == artifact["name"],
+        "rdev_prometheus_package_artifact",
+    )
+    with zipfile.ZipFile(destination) as archive:
+        members = archive.infolist()
+        require(
+            len(members) == 1
+            and members[0].filename == "qualification.json"
+            and 0 < members[0].file_size <= 16384,
+            "rdev_prometheus_package_artifact",
+        )
+    files = _zip_members(destination)
+    pg = one_object(files["qualification.json"])
+    expected = {
+        "purpose": "One existing GHCR package identity observation only",
+        "qualified": True,
+        "source_head": admission["head"],
+        "run_id": run["id"],
+        "run_attempt": 1,
+        "job": P062_COMPANION,
+        "native_auth_exit": 0,
+        "requests": [
+            {"path": path, "native_exit": 0, "HTTP_status": 200} for path in GHCR_REQUESTS
+        ],
+        "repository": {"id": 1043311030, "full_name": GHCR_REPOSITORY},
+        "owner": {"id": 169792616, "login": GHCR_OWNER},
+    }
+    for key, value in expected.items():
+        exact_data(pg.get(key), value)
+    package = pg["package"]
+    require(
+        type(package.get("id")) is int and package["id"] > 0, "rdev_prometheus_package_artifact"
+    )
+    exact_data(
+        package,
+        {
+            "id": package["id"],
+            "name": GHCR_PACKAGE,
+            "package_type": "container",
+            "visibility": "public",
+            "source_repository_id": 1043311030,
+        },
+    )
+    when = datetime.fromisoformat(pg["observed_utc"])
+    start = datetime.fromisoformat(result["job"]["started_at"])
+    end = datetime.fromisoformat(result["job"]["completed_at"])
+    require(start <= when <= end, "rdev_prometheus_package_artifact")
+
+
 def _current_qualification_artifact(
     api: GitHubRead, root: Path, admission: dict[str, Any], destination: Path
 ) -> dict[str, Any]:
@@ -6371,7 +6923,7 @@ def _current_qualification_artifact(
     require(
         admission.get("ref")
         == (
-            P062_REF
+            (RDEV_REF if admission.get("pr_number") == 2491 else P062_REF)
             if admission.get("producer_epoch") == "xnet062"
             else "refs/heads/codex/python-setup-security-stabilization"
         ),
@@ -6417,7 +6969,16 @@ def _current_qualification_artifact(
             if row.get("name") == f'prometheus-source-qualification-{run["id"]}-1'
         ]
         require(len(matching) == 1, "stabilization_qualification_artifact_unique")
-        candidates.append({"run": run, "artifact": matching[0]})
+        candidate = {"run": run, "artifact": matching[0]}
+        if admission.get("pr_number") == 2491:
+            companion = [
+                row
+                for row in artifacts
+                if row.get("name") == f"prometheus-ghcr-package-{run['id']}-1"
+            ]
+            require(len(companion) == 1, "rdev_prometheus_package_artifact")
+            candidate["package"] = companion[0]
+        candidates.append(candidate)
     require(len(candidates) == 1, "stabilization_qualification_unique")
     chosen = candidates[0]
     result = authenticated_artifact(
@@ -6428,6 +6989,14 @@ def _current_qualification_artifact(
         expected_job="prometheus-source-qualification",
         expected_head=head,
     )
+    if admission.get("pr_number") == 2491:
+        _rdev_package_artifact(
+            api,
+            chosen["package"],
+            result,
+            admission,
+            destination.with_name("ghcr-package-qualification.zip"),
+        )
     authenticate_producer_inputs(api, root, head)
     return result
 
@@ -6454,7 +7023,7 @@ def _qualification_xnet062(
     report = one_object(files["qualification.json"])
     qrun = qualified["run"]
     require(
-        qrun["head_branch"] == P062_REF[11:]
+        qrun["head_branch"] in (P062_REF[11:], RDEV_REF[11:])
         and qrun["run_attempt"] == 1
         and qrun["conclusion"] == "success"
         and qrun["status"] == "completed",
@@ -6483,11 +7052,11 @@ def _qualification_xnet062(
     expected_admission = {
         "run_id": qrun["id"],
         "head": qrun["head_sha"],
-        "ref": P062_REF,
+        "ref": "refs/heads/" + qrun["head_branch"],
         "job": P062_JOB_NAMES["qualification"],
         "workflow_id": 199904435,
         "job_id": qualified["job"]["id"],
-        "pr_number": 2494,
+        "pr_number": 2491 if qrun["head_branch"] == RDEV_REF[11:] else 2494,
         "producer_epoch": "xnet062",
     }
     admission = report.get("admission")
@@ -7732,11 +8301,255 @@ P062_EXHAUSTED_CLOCK_CYCLE = (
 )
 
 
+# Published source and original jobs of the completed #2494 generation.
+RDEV_REF = "refs/heads/codex/rdev-01-remote-development"
+RDEV_BASE = (
+    "828b282673a6ecb12c64c7bbc02881f38c8d7453"  # pragma: allowlist secret - public Git commit
+)
+RDEV_W3 = "764ff5c7b84b12e907e48805ee9fbce30a910b1d"  # pragma: allowlist secret - public Git commit
+RDEV_ORIGINAL_P062_JOBS = (
+    (
+        44141651971,
+        134245750804,
+        "prometheus-oras-qualification",
+        "47f18515a13136bb5ae4d6836f237735dcdd6498",  # pragma: allowlist secret - public original producer Git SHA
+        "codex/dependency-alertmanager-remediation",
+        1,
+        "completed",
+        "success",
+        "completed",
+        "success",
+        "2026-11-17T17:52:07Z",
+        "2026-11-17T17:54:49Z",
+    ),
+    (
+        44263494130,
+        134662268524,
+        "prometheus-source-qualification",
+        "fa06fb96157b358f06056a3555b7aa21b56a5f6c",  # pragma: allowlist secret - public original producer Git SHA
+        "codex/dependency-alertmanager-remediation",
+        1,
+        "completed",
+        "success",
+        "completed",
+        "success",
+        "2026-11-18T08:01:47Z",
+        "2026-11-18T08:12:29Z",
+    ),
+    (
+        44263494130,
+        134662268951,
+        "prometheus-ghcr-package-qualification",
+        "fa06fb96157b358f06056a3555b7aa21b56a5f6c",  # pragma: allowlist secret - public original producer Git SHA
+        "codex/dependency-alertmanager-remediation",
+        1,
+        "completed",
+        "success",
+        "completed",
+        "success",
+        "2026-11-18T08:01:47Z",
+        "2026-11-18T08:02:08Z",
+    ),
+    (
+        44266270718,
+        134671470932,
+        "prometheus-source-build-pair",
+        "fa06fb96157b358f06056a3555b7aa21b56a5f6c",  # pragma: allowlist secret - public original producer Git SHA
+        "codex/dependency-alertmanager-remediation",
+        1,
+        "completed",
+        "success",
+        "completed",
+        "success",
+        "2026-11-18T08:21:30Z",
+        "2026-11-18T08:40:30Z",
+    ),
+)
+
+
+def _rdev_dispatch_owner(actor: Any) -> bool:
+    return (
+        type(actor) is dict
+        and type(actor.get("id")) is int
+        and (actor.get("id"), actor.get("type"), actor.get("login"))
+        == (169792616, "User", GHCR_REPOSITORY.split("/")[0])
+    )
+
+
+def prometheus_dispatch_source(purpose: str) -> None:
+    """Bind the selected #2491 object before any producer or package operation."""
+    env = os.environ
+    operand = env.get("PROMETHEUS_SOURCE_SHA", "")
+    if env.get("GITHUB_REF") != RDEV_REF:
+        require(not operand, "rdev_prometheus_dispatch_source")
+        return
+    modes = {
+        "tool": "prometheus-oras-qualify",
+        "qualification": "prometheus-source-qualify",
+        "package": "prometheus-source-qualify",
+        "pair": "prometheus-source-pair",
+    }
+    require(
+        purpose in modes
+        and re.fullmatch(r"[0-9a-f]{40}", operand) is not None
+        and operand == env.get("GITHUB_SHA") == env.get("GITHUB_WORKFLOW_SHA")
+        and env.get("GITHUB_WORKFLOW_REF")
+        == GHCR_REPOSITORY + "/.github/workflows/build.yml@" + RDEV_REF
+        and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+        and env.get("GITHUB_ACTIONS") == "true"
+        and env.get("GITHUB_RUN_ATTEMPT") == "1"
+        and re.fullmatch(r"[1-9][0-9]{0,18}", env.get("GITHUB_RUN_ID", "")) is not None
+        and env.get("GITHUB_JOB")
+        == (P062_COMPANION if purpose == "package" else P062_JOB_NAMES[purpose])
+        and env.get("GITHUB_REPOSITORY") == GHCR_REPOSITORY
+        and env.get("GITHUB_REPOSITORY_ID") == "1043311030",
+        "rdev_prometheus_dispatch_source",
+    )
+    event_path = Path(env["GITHUB_EVENT_PATH"])
+    event = one_object(_xnet062_member(event_path.parent, event_path.name, None, maximum=1024**2))
+    repository = event.get("repository")
+    owner = GHCR_REPOSITORY.split("/")[0]
+    require(
+        env.get("GITHUB_ACTOR") == env.get("GITHUB_TRIGGERING_ACTOR") == owner
+        and env.get("GITHUB_ACTOR_ID") == "169792616"
+        and _rdev_dispatch_owner(event.get("sender")),
+        "rdev_prometheus_owner",
+    )
+    require(
+        event.get("ref") in (RDEV_REF, RDEV_REF[11:])
+        and type(repository) is dict
+        and type(repository.get("id")) is int
+        and repository["id"] == 1043311030
+        and repository.get("full_name") == GHCR_REPOSITORY
+        and event.get("inputs")
+        == {
+            "mode": modes[purpose],
+            "prometheus_module_action": (
+                "xnet062-replay" if purpose in ("qualification", "package") else "unchanged"
+            ),
+            "tool_prefetch_predecessor": "",
+            "prometheus_source_sha": operand,
+        },
+        "rdev_prometheus_dispatch_inputs",
+    )
+
+
+def _rdev_live_source(api: GitHubRead, root: Path, head: str, pr: dict[str, Any]) -> None:
+    prefix = "/repos/" + GHCR_REPOSITORY
+    require(pr["base"]["sha"] == RDEV_BASE, "rdev_prometheus_live_source")
+    for ref, expected in ((RDEV_REF, head), ("refs/heads/main", RDEV_BASE)):
+        bound = api.json(prefix + "/git/ref/" + ref.removeprefix("refs/"))
+        require(
+            bound.get("ref") == ref
+            and bound.get("object", {}).get("type") == "commit"
+            and bound["object"].get("sha") == expected,
+            "rdev_prometheus_live_source",
+        )
+    git = shutil.which("git")
+    require(git is not None and Path(git).is_absolute(), "rdev_prometheus_live_source")
+    actual = api._capture(
+        [
+            cast(str, git),
+            "--no-replace-objects",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=" + os.devnull,
+            "-C",
+            str(root),
+            "rev-parse",
+            "--verify",
+            "HEAD^{commit}",
+        ],
+        1024,
+        environment={
+            "PATH": "/usr/bin:/bin",
+            "LANG": "C",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+        },
+    )
+    require(actual == (head + "\n").encode(), "rdev_prometheus_live_source")
+
+
+def _rdev_p0_source(api: GitHubRead, head: str) -> None:
+    """P0 has one technical commit and at most its separately generated stock baseline."""
+    diagnostic = "rdev_prometheus_P0_ancestry"
+    require_native_ancestor(api, RDEV_W3, head)
+    _, before = _rdev_git_tree(api, RDEV_W3, diagnostic)
+    parents, after = _rdev_git_tree(api, head, diagnostic)
+    require(len(parents) == 1 and parents[0] != RDEV_W3, diagnostic)
+    original, middle = _rdev_git_tree(api, parents[0], diagnostic)
+    require(original == [RDEV_W3], diagnostic)
+    baseline = ".secrets.baseline"
+    _rdev_exact_tree_delta(before, middle, {baseline: "100644"}, diagnostic)
+    reviewed = {
+        PRODUCER_FILES[0],
+        PRODUCER_FILES[1],
+        MANIFEST_PATH,
+        "scripts/AGENTS.md",
+        "scripts/deploy.sh",
+        "scripts/deploy_production.sh",
+        "scripts/QUICK_FIX_PRODUCTION.sh",
+        "tests/guards/fixtures/nosec_policy_allowlist.txt",
+        "tests/test_prometheus_source_image.py",
+        "tests/test_caddy_compiler_promotion.py",
+        "tests/test_cd_workflow_production_deploy_gate.py",
+        "tests/test_docker_workflow_build_path_contract.py",
+    }
+    executable = {
+        "scripts/QUICK_FIX_PRODUCTION.sh",
+        "scripts/deploy.sh",
+        "scripts/deploy_production.sh",
+    }
+    changes = {path: "100755" if path in executable else "100644" for path in reviewed}
+    for path in reviewed:
+        for directory in PurePosixPath(path).parents:
+            if directory != PurePosixPath("."):
+                changes[str(directory)] = "040000"
+    _rdev_exact_tree_delta(middle, after, changes, diagnostic)
+    evidence = (
+        PRODUCER_FILES[0],
+        PRODUCER_FILES[1],
+        "tests/test_prometheus_source_image.py",
+        "tests/test_docker_workflow_build_path_contract.py",
+    )
+    _rdev_p0_baseline(
+        _rdev_git_blob(api, before, baseline, 1024**2, diagnostic),
+        _rdev_git_blob(api, middle, baseline, 1024**2, diagnostic),
+        _rdev_git_blob(api, before, MANIFEST_PATH, 64 * 1024, diagnostic),
+        _rdev_git_blob(api, after, MANIFEST_PATH, 64 * 1024, diagnostic),
+        {path: _rdev_git_blob(api, after, path, 1024**2, diagnostic) for path in evidence},
+        {path: _rdev_git_blob(api, before, path, 1024**2, diagnostic) for path in evidence},
+    )
+
+
+def _rdev_run_identity(run: dict[str, Any]) -> None:
+    require(
+        run.get("event") == "workflow_dispatch"
+        and run.get("path") == ".github/workflows/build.yml"
+        and run.get("workflow_id") == 199904435
+        and run.get("head_branch") == RDEV_REF[11:]
+        and type(run.get("run_attempt")) is int
+        and run["run_attempt"] == 1
+        and all(
+            run.get(side, {}).get("id") == 1043311030 for side in ("repository", "head_repository")
+        ),
+        "rdev_prometheus_attempt_inventory",
+    )
+    require(
+        all(_rdev_dispatch_owner(run.get(k)) for k in ("actor", "triggering_actor")),
+        "rdev_prometheus_owner",
+    )
+
+
 def _p062_stage_admission(api: GitHubRead, root: Path, purpose: str) -> dict[str, Any]:
     """One fixed PR2494 successor; caller release is separate from this observation."""
+    rdev = os.environ.get("GITHUB_REF") == RDEV_REF
+    ref, number = (RDEV_REF, 2491) if rdev else (P062_REF, 2494)
     require(
         purpose in P062_JOB_NAMES
-        and os.environ.get("GITHUB_REF") == P062_REF
+        and os.environ.get("GITHUB_REF") == ref
         and os.environ.get("GITHUB_ACTIONS") == "true"
         and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
         and os.environ.get("GITHUB_REPOSITORY") == GHCR_REPOSITORY
@@ -7761,8 +8574,13 @@ def _p062_stage_admission(api: GitHubRead, root: Path, purpose: str) -> dict[str
         {key: workflow.get(key) for key in ("id", "path")},
         {"id": 199904435, "path": ".github/workflows/build.yml"},
     )
-    pr = authenticate_pr_source(api, 2494, head, head, P062_REF)
+    pr = authenticate_pr_source(api, number, head, head, ref)
     require(pr.get("state") == "open" and pr.get("merged") is False, "p062_open_own_PR")
+    if rdev:
+        _rdev_run_identity(current)
+        _rdev_live_source(api, root, head, pr)
+        if purpose == "tool":
+            _rdev_p0_source(api, head)
     source_files = api.source_files(head, (*PRODUCER_FILES, MANIFEST_PATH))
     authenticate_material_files(root, source_files, api.deadline)
     manifest = read_image_manifest(root / MANIFEST_PATH, preparation=True)
@@ -7800,7 +8618,7 @@ def _p062_stage_admission(api: GitHubRead, root: Path, purpose: str) -> dict[str
         exact_data(bound_current.get(key), current.get(key))
     require(
         current.get("head_sha") == head
-        and current.get("head_branch") == P062_REF[11:]
+        and current.get("head_branch") == ref[11:]
         and current.get("status") == "in_progress"
         and current.get("conclusion") is None,
         "p062_current_run_identity",
@@ -7809,7 +8627,9 @@ def _p062_stage_admission(api: GitHubRead, root: Path, purpose: str) -> dict[str
     successors: list[tuple[dict[str, Any], dict[str, Any]]] = []
     current_jobs: list[dict[str, Any]] = []
     names = set(P062_JOB_NAMES.values()) | {P062_COMPANION}
-    expected_history = P062_SPENT_HISTORY + P062_EXHAUSTED_CLOCK_CYCLE
+    expected_history: tuple[tuple[Any, ...], ...] = P062_SPENT_HISTORY + P062_EXHAUSTED_CLOCK_CYCLE
+    if rdev:
+        expected_history += RDEV_ORIGINAL_P062_JOBS
     historical_ids = {row[0] for row in expected_history}
     zero_job_runs = 0
     seen_jobs: set[int] = set()
@@ -7817,7 +8637,19 @@ def _p062_stage_admission(api: GitHubRead, root: Path, purpose: str) -> dict[str
         require(type(run.get("id")) is int and run["id"] > 0, "p062_run_ID_type")
         jobs_endpoint = prefix + f'/actions/runs/{run["id"]}/jobs?filter=all'
         jp = api.json(jobs_endpoint + "&per_page=100&page=1")
-        jobs = api.pages(jobs_endpoint, "jobs", jp["total_count"])
+        count = jp["total_count"]
+        if rdev and type(count) is int and 0 <= count <= 100:
+            # The original complete native page is sufficient for these historical jobs.
+            jobs = jp.get("jobs")
+            require(
+                type(jobs) is list
+                and len(jobs) == count
+                and all(type(j) is dict and type(j.get("id")) is int for j in jobs)
+                and len({j["id"] for j in jobs}) == count,
+                "rdev_prometheus_attempt_inventory",
+            )
+        else:
+            jobs = api.pages(jobs_endpoint, "jobs", count)
         relevant = [j for j in jobs if j.get("name") in names and j.get("conclusion") != "skipped"]
         if run["id"] == P062_ZERO_JOB_HISTORY[0]:
             for key, expected in {
@@ -7838,6 +8670,15 @@ def _p062_stage_admission(api: GitHubRead, root: Path, purpose: str) -> dict[str
                 exact_data(run[key].get("id"), 1043311030)
             require(not jobs, "p062_zero_job_history_changed")
             zero_job_runs += 1
+        if rdev and (
+            run.get("head_branch") == ref[11:]
+            or run.get("head_sha") == head
+            or (coordinates is not None and run.get("head_sha") == coordinates["source_head"])
+        ):
+            _rdev_run_identity(run)
+            require(bool(relevant), "rdev_prometheus_attempt_inventory")
+        if rdev and run.get("head_branch") != ref[11:]:
+            require(run.get("status") == "completed", "rdev_prometheus_attempt_inventory")
         if not relevant:
             require(run.get("id") != run_id, "p062_current_job_missing")
             continue
@@ -7879,7 +8720,7 @@ def _p062_stage_admission(api: GitHubRead, root: Path, purpose: str) -> dict[str
                 )
             else:
                 require(
-                    run.get("head_branch") == P062_REF[11:]
+                    run.get("head_branch") == ref[11:]
                     and run.get("status") == "completed"
                     and run.get("conclusion") == "success"
                     and job.get("status") == "completed"
@@ -7919,7 +8760,10 @@ def _p062_stage_admission(api: GitHubRead, root: Path, purpose: str) -> dict[str
             and tool_run["head_sha"] != head,
             "p062_actual_T_source_join",
         )
-        authenticate_pr_source(api, 2494, tool_run["head_sha"], head, P062_REF)
+        authenticate_pr_source(api, number, tool_run["head_sha"], head, ref)
+        if rdev:
+            _rdev_p0_source(api, tool_run["head_sha"])
+            _rdev_selection_edge(api, tool_run["head_sha"], head)
         require_native_ancestor(api, tool_run["head_sha"], head)
         original = api.source_files(tool_run["head_sha"], (*PRODUCER_FILES, MANIFEST_PATH))
         require(
@@ -7971,14 +8815,36 @@ def _p062_stage_admission(api: GitHubRead, root: Path, purpose: str) -> dict[str
                 < datetime.fromisoformat(start.replace("Z", "+00:00")),
                 "p062_stage_chronology",
             )
+    if rdev:
+        later = api.json(endpoint + "&per_page=100&page=1")
+        after = api.pages(endpoint, "workflow_runs", later["total_count"])
+        keys = ("id", "run_attempt", "head_sha", "head_branch", "status", "conclusion")
+        exact_data(
+            [{k: row.get(k) for k in keys} for row in runs],
+            [{k: row.get(k) for k in keys} for row in after],
+        )
+        fresh = api.json(prefix + "/pulls/2491")
+        require(
+            fresh.get("number") == 2491
+            and fresh.get("state") == "open"
+            and fresh.get("merged") is False
+            and all(
+                fresh[side]["sha"] == pr[side]["sha"]
+                and fresh[side]["ref"] == pr[side]["ref"]
+                and fresh[side]["repo"]["id"] == 1043311030
+                for side in ("head", "base")
+            ),
+            "rdev_prometheus_live_source",
+        )
+        _rdev_live_source(api, root, head, fresh)
     return {
         "run_id": run_id,
         "head": head,
-        "ref": P062_REF,
+        "ref": ref,
         "workflow_id": 199904435,
         "job": P062_JOB_NAMES[purpose],
         "job_id": selected["id"],
-        "pr_number": 2494,
+        "pr_number": number,
         "producer_epoch": "xnet062",
         "budget": 2 if purpose == "pair" else 1,
         "actual_prior_invocations": [
@@ -7995,7 +8861,8 @@ def manual_hosted_admission(
     prefetch_predecessor: str | None = None,
     producer_root: Path | None = None,
 ) -> dict[str, Any]:
-    if os.environ.get("GITHUB_REF") == P062_REF:
+    prometheus_dispatch_source(purpose)
+    if os.environ.get("GITHUB_REF") in (P062_REF, RDEV_REF):
         require(
             producer_root is not None and prefetch_predecessor is None,
             "p062_explicit_owner_no_retry_selector",
@@ -10817,6 +11684,24 @@ def retained_tool(
         "retained_tool_payload",
     )
     report = one_object(files["tool.json"])
+    if (manifest.get("candidate") or {}).get("producer", {}).get("pr_number") == 2491 or (
+        manifest["phase"] == "source_prepared" and os.environ.get("GITHUB_REF") == RDEV_REF
+    ):
+        _rdev_run_identity(authenticated["run"])
+        _rdev_p0_source(api, coordinates["source_head"])
+        for key, expected in {
+            "pr_number": 2491,
+            "ref": RDEV_REF,
+            "head": coordinates["source_head"],
+            "run_id": coordinates["run_id"],
+            "job": P062_JOB_NAMES["tool"],
+            "job_id": authenticated["job"]["id"],
+            "workflow_id": 199904435,
+            "budget": 1,
+            "producer_epoch": "xnet062",
+            "actual_prior_invocations": [],
+        }.items():
+            exact_data(report.get("admission", {}).get(key), expected)
     projection = tool_input_projection(root, compiler_artifact=compiler_artifact)
     require(
         report.get("status") == "observed_tool_and_synthetic_format_only"
@@ -11373,6 +12258,17 @@ def candidate_payload(api: GitHubRead, root: Path, work: Path) -> dict[str, Any]
         and type(report.get("automatic_retries")) is int,
         "candidate_exact_pair_outcome",
     )
+    if producer.get("pr_number") == 2491:
+        _rdev_run_identity(authenticated["run"])
+        for key, expected in {
+            "pr_number": 2491,
+            "ref": RDEV_REF,
+            "job_id": authenticated["job"]["id"],
+            "job": P062_JOB_NAMES["pair"],
+            "budget": 2,
+            "producer_epoch": "xnet062",
+        }.items():
+            exact_data(report.get("admission", {}).get(key), expected)
     exact_data(report.get("selection"), selection)
     exact_data(report.get("raw_producer"), producer["raw_producer"])
     projection = report.get("input_projection")
