@@ -151,23 +151,23 @@ def test_compiler_archive_requires_one_exact_member(
 
 
 @pytest.mark.parametrize(
-    "fault",
+    ("fault", "diagnostic"),
     [
-        "",
-        "no-grant",
-        "wrong-base",
-        "wrong-job",
-        "missing-scan",
-        "wrong-order",
-        "multiple",
-        "expired",
-        "wrong-run",
-        "moved-upload",
-        "api-drift",
+        ("", None),
+        ("no-grant", "compiler_original_candidate_required"),
+        ("wrong-base", "compiler_original_candidate_required"),
+        ("wrong-job", "compiler_original_job_missing"),
+        ("missing-scan", "compiler_original_qualification_or_upload"),
+        ("wrong-order", "compiler_upload_before_qualification"),
+        ("multiple", "compiler_unique_original_artifact"),
+        ("expired", "compiler_native_artifact_binding"),
+        ("wrong-run", "compiler_native_artifact_binding"),
+        ("moved-upload", "compiler_native_artifact_binding"),
+        ("api-drift", "declared_data_value"),
     ],
 )
 def test_publisher_requires_the_original_qualified_artifact(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fault: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fault: str, diagnostic: str | None
 ) -> None:
     from types import SimpleNamespace
     from typing import cast
@@ -246,9 +246,10 @@ def test_publisher_requires_the_original_qualified_artifact(
         return raw
 
     api = cast(publisher.native.GitHubRead, SimpleNamespace(deadline=float("inf"), raw=download))
-    if fault:
-        with pytest.raises(publisher.native.QualificationError):
+    if diagnostic is not None:
+        with pytest.raises(publisher.native.QualificationError) as caught:
             publisher.uploaded_compiler(api, read, {"number": 2491}, base, tmp_path)
+        assert str(caught.value) == diagnostic
         assert not downloads and not list(tmp_path.iterdir())
     else:
         path, receipt = publisher.uploaded_compiler(api, read, {"number": 2491}, base, tmp_path)

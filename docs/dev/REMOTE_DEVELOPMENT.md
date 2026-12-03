@@ -32,6 +32,28 @@ host would also need to qualify its selected Linux guest or emulation path.
 On the current MacBook, send Linux builds to the development VPS and keep
 Xcode and Simulator local. Close the Apple tools after the check finishes.
 
+## Caddy compiler first publication for PR #2491
+
+Before merging, verify custody of a window in which the introducing push can
+stay at the tip of `main` through the first compiler publication and digest
+pullback. Coordinate other merges with their owners. Check the successor's
+original successful Caddy build and compiler upload, their artifact IDs and
+expiry times, the remaining original qualification/support/candidate artifact
+horizon, and the staging prerequisites. Reserve enough time for the bounded
+staging operation. If the window or the artifacts cannot be verified, hold
+the merge. Workflow concurrency alone cannot reserve this window.
+
+The trusted-main staging job owns first publication. Record its run, attempt,
+job, write step and digest pullback. After an interruption, use the existing
+retry only when the original write was affirmatively skipped and the tag is
+absent. Hold on an uncertain write, an intervening main update before first
+publication, or unavailable original compiler evidence. Preserve those
+observations for a separately authorized recovery. A metadata artifact,
+orphaned Caddy evidence ZIP or existing tag cannot establish a successful
+original compiler upload. After verified publication, ordinary later staging
+uses the immutable Dockerfile digest. The Prometheus retention cycle applies
+to its own artifacts.
+
 ## Agent/operator quick path
 
 Apply the execution-placement rule in root [AGENTS.md](../../AGENTS.md#-hard-gates-non-negotiable)

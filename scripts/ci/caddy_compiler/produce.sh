@@ -72,7 +72,7 @@ while read -r digest name; do
     }
     install -m 0644 "$retained/$name" "$target"
   else
-    env -i PATH=/usr/bin:/bin curl --disable --fail --silent --show-error \
+    /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/curl --disable --fail --silent --show-error \
       --proto '=https' --tlsv1.2 --max-time 45 --max-filesize 2097152 --output "$target" "$repo/$name"
   fi
   verify_file "$digest" "$target"

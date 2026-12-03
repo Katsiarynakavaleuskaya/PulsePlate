@@ -3366,6 +3366,70 @@ def test_caddy_counterfactual_metadata_owns_no_compiler_or_final_recipe_mutation
 
 
 @pytest.mark.parametrize(
+    "case", ["later", "original", "missing", "duplicate", "nonnumeric", "other-change"]
+)
+def test_caddy_compiler_freezes_only_the_generated_klogd_day(tmp_path: Path, case: str) -> None:
+    repair = (REPO_ROOT / "scripts/ci/caddy_compiler/repair.sh").read_text(encoding="utf-8")
+    start = "build_day=$((SOURCE_DATE_EPOCH / 86400))"
+    assert repair.count(start) == 1
+    normalization = start + repair.split(start, 1)[1]
+    # Redirect the real shell operation into the synthetic root and bind its own expected bytes.
+    approved = "2d860daee2b439f4ee3398871721dbb2140846410d0550ae4f7d1ff9b96e5a26"  # pragma: allowlist secret - public compiler image file SHA-256
+    expected = b"other:!:20000::::::\nklogd:!:20789::::::\n"
+    assert normalization.count(approved) == 1
+    assert normalization.count("/etc/shadow") == 2
+    normalization = normalization.replace(approved, hashlib.sha256(expected).hexdigest())
+    normalization = normalization.replace("/etc/shadow", '"$1"')
+    shadow = tmp_path / "synthetic-accounts"
+    later = expected.replace(b"20789", b"20790")
+    material = {
+        "later": later,
+        "original": expected,
+        "missing": b"other:!:20000::::::\n",
+        "duplicate": later + b"klogd:!:20791::::::\n",
+        "nonnumeric": later.replace(b"20790", b"invalid"),
+        "other-change": later.replace(b"20000", b"20222"),
+    }[case]
+    shadow.write_bytes(material)
+    shadow.chmod(0o640)
+    inode = shadow.stat().st_ino
+    checksum = shutil.which("sha256sum")
+    if checksum is None:
+        shasum = shutil.which("shasum")
+        assert shasum is not None
+        normalization = normalization.replace(
+            "sha256sum -c -", shlex.quote(shasum) + " -a 256 -c -"
+        )
+    else:
+        normalization = normalization.replace("sha256sum -c -", shlex.quote(checksum) + " -c -")
+    shell = shutil.which("sh")
+    assert shell is not None
+    result = subprocess.run(
+        [shell, "-eu", "-c", normalization, "repair", str(shadow)],
+        env={"PATH": "/usr/bin:/bin", "SOURCE_DATE_EPOCH": "1796169600", "TMPDIR": str(tmp_path)},
+        capture_output=True,
+        check=False,
+    )
+    if case in ("later", "original"):
+        assert result.returncode == 0, result.stderr
+        assert shadow.read_bytes() == expected
+    else:
+        assert result.returncode != 0
+        assert shadow.read_bytes() == material
+    assert shadow.stat().st_ino == inode
+    assert stat.S_IMODE(shadow.stat().st_mode) == 0o640
+
+
+def test_caddy_compiler_fetches_pinned_inputs_with_absolute_curl() -> None:
+    producer = (REPO_ROOT / "scripts/ci/caddy_compiler/produce.sh").read_text(encoding="utf-8")
+    commands = producer.replace("\\\n", " ").splitlines()
+    fetch_prefixes = [shlex.split(line)[:5] for line in commands if "--max-filesize" in line]
+    assert fetch_prefixes == [
+        ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "/usr/bin/curl", "--disable"]
+    ]
+
+
+@pytest.mark.parametrize(
     ("mode", "action", "number", "event", "attempt", "accepted"),
     [
         ("build", "candidate-D", 2491, "workflow_dispatch", "1", True),
@@ -9664,14 +9728,18 @@ def test_caddy_engine_setup_is_limited_to_empty_hosted_runner(
     docker.write_text("""#!/bin/sh
 set -eu
 case "$*" in
-  *DriverStatus*)
+  'info --format {{json .DriverStatus}}')
     if [ "$SCENARIO" = already-enabled ] || [ -f "$RUNNER_TEMP/restarted" ]; then
-      echo '[["driver-type","io.containerd.snapshotter.v1"]]'
-    else echo '[["Backing Filesystem","extfs"]]'; fi ;;
-  *'.Driver}}'*) if [ "$SCENARIO" = unknown-driver ]; then echo unknown; else echo overlay2; fi ;;
-  'ps --all --quiet') if [ "$SCENARIO" = containers-present ]; then echo synthetic-id; fi ;;
+      observed='[["driver-type","io.containerd.snapshotter.v1"]]'
+    else observed='[["Backing Filesystem","extfs"]]'; fi ;;
+  'info --format {{.Driver}}')
+    if [ "$SCENARIO" = unknown-driver ]; then observed=unknown; else observed=overlay2; fi ;;
+  'ps --all --quiet')
+    if [ "$SCENARIO" = containers-present ]; then observed=synthetic-id; else observed=; fi ;;
   *) exit 77 ;;
 esac
+printf '%s\\t%s\\n' "$*" "$observed" >> "$RUNNER_TEMP/docker-observations"
+printf '%s\\n' "$observed"
 """)
     sudo = fixture_bin / "sudo"
     sudo.write_text("""#!/bin/sh
@@ -9687,8 +9755,9 @@ esac
 """)
     docker.chmod(0o755)
     sudo.chmod(0o755)
-    bash = shutil.which("bash")
-    assert bash
+    bash, jq = shutil.which("bash"), shutil.which("jq")
+    assert bash is not None and jq is not None, "Caddy runner setup requires bash and jq"
+    (fixture_bin / "jq").symlink_to(Path(jq).resolve(strict=True))
     env = {
         "PATH": f"{fixture_bin}:/usr/bin:/bin",
         "RUNNER_ENVIRONMENT": "self-hosted" if scenario == "self-hosted" else "github-hosted",
@@ -9698,9 +9767,29 @@ esac
         "SCENARIO": scenario,
     }
     result = subprocess.run([bash, "-c", setup["run"]], env=env, capture_output=True, text=True)
-    assert (result.returncode == 0) == (
-        scenario in {"already-enabled", "empty-classic"}
-    ), result.stderr
+    expected_exit = 0 if scenario in {"already-enabled", "empty-classic"} else 1
+    assert result.returncode == expected_exit, result.stderr
+    assert result.stderr == ""
+    status = "info --format {{json .DriverStatus}}"
+    driver = "info --format {{.Driver}}"
+    census = "ps --all --quiet"
+    enabled = f'{status}\t[["driver-type","io.containerd.snapshotter.v1"]]'
+    classic = f'{status}\t[["Backing Filesystem","extfs"]]'
+    overlay = f"{driver}\toverlay2"
+    observations = tmp_path / "docker-observations"
+    if scenario == "self-hosted":
+        assert not observations.exists()
+    else:
+        assert observations.is_file(), "Caddy setup did not reach the Docker engine probe"
+        assert (
+            observations.read_text().splitlines()
+            == {
+                "already-enabled": [enabled, enabled],
+                "containers-present": [classic, overlay, f"{census}\tsynthetic-id"],
+                "unknown-driver": [classic, f"{driver}\tunknown"],
+                "empty-classic": [classic, overlay, f"{census}\t", enabled],
+            }[scenario]
+        )
     if scenario == "empty-classic":
         assert (tmp_path / "privileged-calls").read_text().splitlines()[-3:] == [
             "dockerd",

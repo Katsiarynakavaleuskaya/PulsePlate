@@ -12694,24 +12694,25 @@ def test_retained_caddy_compiler_source_is_the_archive() -> None:
 
 
 @pytest.mark.parametrize(
-    "fault",
+    ("fault", "diagnostic"),
     [
-        "archive-size",
-        "archive-digest",
-        "manifest",
-        "tag",
-        "registry",
-        "config-id",
-        "platform",
-        "diff-ids",
-        "env",
-        "descriptor-annotations",
+        ("archive-size", "caddy_compiler_retained_archive"),
+        ("archive-digest", "caddy_compiler_retained_archive"),
+        ("manifest", "caddy_compiler_manifest_digest"),
+        ("tag", "declared_data_length"),
+        ("registry", "declared_data_value"),
+        ("config-id", "declared_data_value"),
+        ("platform", "declared_data_value"),
+        ("diff-ids", "declared_data_value"),
+        ("env", "declared_data_length"),
+        ("descriptor-annotations", "declared_data_keys"),
     ],
 )
 def test_retained_caddy_compiler_requires_original_archive_and_load_projection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
 ) -> None:
     archive, raw, image = _retained_compiler_fixture(tmp_path, monkeypatch)
+    source.native_retained_caddy_compiler_identity(image, archive, raw)
     if fault == "archive-size":
         archive.write_bytes(b"")
     elif fault == "archive-digest":
@@ -12732,26 +12733,26 @@ def test_retained_caddy_compiler_requires_original_archive_and_load_projection(
         image["Config"]["Env"].append("GOTOOLCHAIN=auto")
     else:
         del image["Descriptor"]["annotations"]
-    with pytest.raises(source.QualificationError):
+    with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
         source.native_retained_caddy_compiler_identity(image, archive, raw)
 
 
 @pytest.mark.parametrize(
-    "fault",
+    ("fault", "diagnostic"),
     [
-        None,
-        "registry",
-        "relation",
-        "config",
-        "image",
-        "config-image",
-        "descriptor",
-        "annotation",
-        "platform",
+        (None, ""),
+        ("registry", "native_container_expected_source_join"),
+        ("relation", "declared_data_value"),
+        ("config", "caddy_compiler_retained_container"),
+        ("image", "declared_data_value"),
+        ("config-image", "declared_data_value"),
+        ("descriptor", "declared_data_type"),
+        ("annotation", "declared_data_keys"),
+        ("platform", "declared_data_value"),
     ],
 )
 def test_retained_caddy_compiler_child_requires_loaded_operand_and_archive_source(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str
 ) -> None:
     archive, raw, image = _retained_compiler_fixture(tmp_path, monkeypatch)
     relation = source.native_retained_caddy_compiler_identity(image, archive, raw)
@@ -12766,8 +12767,8 @@ def test_retained_caddy_compiler_child_requires_loaded_operand_and_archive_sourc
             "platform": {"architecture": "amd64", "os": "linux"},
         },
     }
+    source.native_container_image_identity(actual, relation, expected_source=expected)
     if fault is None:
-        source.native_container_image_identity(actual, relation, expected_source=expected)
         return
     if fault == "registry":
         expected = source.CADDY_COMPILER_SOURCE
@@ -12785,7 +12786,7 @@ def test_retained_caddy_compiler_child_requires_loaded_operand_and_archive_sourc
         del actual["ImageManifestDescriptor"]["annotations"]
     else:
         actual["ImageManifestDescriptor"]["platform"]["architecture"] = "arm64"
-    with pytest.raises(source.QualificationError):
+    with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
         source.native_container_image_identity(actual, relation, expected_source=expected)
 
 

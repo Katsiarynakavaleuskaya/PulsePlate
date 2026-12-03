@@ -1235,7 +1235,24 @@ _RDEV_FIRST_CALLERS = (
 )
 # The pin-only commit names its technical parent. The instructions-only controller follows.
 _RDEV_COMPILER_TECHNICAL = "0363aed56fc731ae4d3de995c2976775fbf0a9e2"  # pragma: allowlist secret
+_RDEV_SECOND_CALLERS = (
+    "670f3e9b87e8b18ffa0a18cef83a767b07bdd3fb"  # pragma: allowlist secret - published Git commit
+)
+_RDEV_SECOND_BASELINE = "3a069c5d9f7cba050a42cac658aabb84d8550500"  # pragma: allowlist secret - published baseline Git blob
+_RDEV_REVIEW_TECHNICAL = ""  # pragma: allowlist secret
 _RDEV_COMPILER_CALLERS = _RDEV_CALLERS | {_PROM_NIGHTLY}
+_RDEV_REVIEW_PATHS = _RDEV_COMPILER_CALLERS | {
+    ".github/workflows/frontend-ci.yml",
+    "docs/dev/REMOTE_DEVELOPMENT.md",
+    "docs/roadmap/BACKLOG_LEDGER.md",
+    "scripts/ci/caddy_compiler/produce.sh",
+    "scripts/ci/caddy_compiler/repair.sh",
+    "scripts/ci/check_docker_runtime_dependency_surface.py",
+    "tests/test_caddy_compiler_promotion.py",
+    "tests/test_caddy_deploy_provenance.py",
+    "tests/test_docker_runtime_dependency_surface.py",
+    "tests/test_prometheus_source_image.py",
+}
 # Complete W1 baseline projection after retiring its two public recipe rows and Go index row.
 _RDEV_COMPILER_BASELINE_SHA256 = "09568f62a44db451f95deb5dfdd9f6d05e32bf825b549a4862c1139f2a30bb63"  # pragma: allowlist secret - public baseline digest
 
@@ -1248,7 +1265,7 @@ def rdev_compiler_caller_bytes(
     previous_prometheus: bytes,
     prometheus: bytes,
 ) -> bytes:
-    """Render one whole W2 caller from its reviewed K2 prototype and actual regular P blobs."""
+    """Render one whole caller from its reviewed controller prototype and regular P blobs."""
     from scripts.ci.prometheus_source_image import require
 
     diagnostic = "publisher_rdev_compiler_caller_operands"
@@ -1307,22 +1324,24 @@ def rdev_compiler_caller_bytes(
 
 
 def _rdev_compiler_controller(read: Callable[[str], Any], base: str, controller: str) -> bool:
-    """Select the sole W1 → baseline → frozen technical → pin → instructions topology."""
+    """Select either explicitly pinned technical history for the three compiler callers."""
     if base != _RDEV_BASE or re.fullmatch(_REPAIR_SHA, _RDEV_COMPILER_TECHNICAL) is None:
         return False
     pinned = _publisher_repair_parent(read, controller)
     technical = _publisher_repair_parent(read, pinned)
-    return (
-        technical == _RDEV_COMPILER_TECHNICAL
-        and _publisher_repair_parent(read, _publisher_repair_parent(read, technical))
-        == _RDEV_FIRST_CALLERS
-    )
+    if technical == _RDEV_REVIEW_TECHNICAL:
+        previous = _RDEV_SECOND_CALLERS
+    elif technical == _RDEV_COMPILER_TECHNICAL:
+        previous = _RDEV_FIRST_CALLERS
+    else:
+        return False
+    return _publisher_repair_parent(read, _publisher_repair_parent(read, technical)) == previous
 
 
 def rdev_compiler_pinned_callers(
     read: Callable[[str], Any], number: int, grant: dict[str, str]
 ) -> dict[str, bytes]:
-    """Return the authenticated W2 callers after checking every substitution against K2."""
+    """Return the authenticated caller files after checking every designated substitution."""
     from functools import cache
 
     if number != _RDEV_PR or grant["pr"] != str(number):
@@ -1358,13 +1377,57 @@ def _rdev_original_paths(read: Callable[[str], Any], base: str, head: str) -> se
     return paths
 
 
-def _rdev_compiler_material(
-    read: Callable[[str], Any], base: str, controller: str, callers: str, final: str
-) -> tuple[set[str], set[str]]:
-    """Bind the one frozen technical commit and exact object-pin edit on its direct successor."""
+def _rdev_review_material(read: Callable[[str], Any], technical: str) -> None:
+    """Bind the reviewed source tree and restore all three complete incumbent caller blobs."""
+    from scripts.ci.prometheus_source_image import canonical_data, one_object, require
+
+    previous = _RDEV_SECOND_CALLERS
+    hook = _publisher_repair_parent(read, technical)
+    require(_publisher_repair_parent(read, hook) == previous, "publisher_rdev_review_parent")
+    baseline = ".secrets.baseline"
+    changed = _publisher_tree_delta(read, previous, hook, {baseline})
+    old_entry, new_entry = changed.get(baseline, (None, None))
+    if old_entry != ("100644", _RDEV_SECOND_BASELINE) or new_entry is None:
+        raise ValueError("publisher_rdev_review_baseline")
+    require(
+        hashlib.sha256(_publisher_baseline_projection(read, new_entry[1])).hexdigest()
+        == _RDEV_COMPILER_BASELINE_SHA256,
+        "publisher_rdev_review_baseline",
+    )
+    before = one_object(_publisher_git_blob(read, _RDEV_SECOND_BASELINE))
+    after = one_object(_publisher_git_blob(read, new_entry[1]))
+    after["generated_at"] = before["generated_at"]
+    moved = False
+    for path in _RDEV_REVIEW_PATHS & before["results"].keys():
+        for old_row, new_row in zip(before["results"][path], after["results"][path], strict=True):
+            if new_row["line_number"] != old_row["line_number"]:
+                moved = True
+                new_row["line_number"] = old_row["line_number"]
+    require(
+        moved and canonical_data(before) == canonical_data(after), "publisher_rdev_review_baseline"
+    )
+    # The complete hook-to-technical delta also proves that J3 retained the exact baseline blob.
+    changes = _publisher_tree_delta(read, hook, technical, _RDEV_REVIEW_PATHS)
+    require(
+        changes.keys() == _RDEV_REVIEW_PATHS
+        and all(
+            old is not None and new is not None and old[0] == new[0] == "100644"
+            for old, new in changes.values()
+        ),
+        "publisher_rdev_review_exact_sources",
+    )
+    incumbent = _publisher_repair_parent(read, previous)
+    pins = _publisher_tree_delta(read, incumbent, previous, _RDEV_COMPILER_CALLERS)
+    require(
+        pins.keys() == _RDEV_COMPILER_CALLERS
+        and all(changes[path] == (after, before) for path, (before, after) in pins.items()),
+        "publisher_rdev_review_caller_prototypes",
+    )
+
+
+def _rdev_compiler_baseline(read: Callable[[str], Any], technical: str) -> None:
     from scripts.ci.prometheus_source_image import require
 
-    technical = _RDEV_COMPILER_TECHNICAL
     baseline = ".secrets.baseline"
     hook = _publisher_repair_parent(read, technical)
     changed = _publisher_tree_delta(read, _RDEV_FIRST_CALLERS, hook, {baseline})
@@ -1379,9 +1442,25 @@ def _rdev_compiler_material(
         == _publisher_git_blob(read, baseline_oid),
         "publisher_rdev_compiler_hook_baseline",
     )
+
+
+def _rdev_compiler_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str, final: str
+) -> tuple[set[str], set[str]]:
+    """Bind the one frozen technical commit and exact object-pin edit on its direct successor."""
+    from scripts.ci.prometheus_source_image import require
+
+    pinned = _publisher_repair_parent(read, controller)
+    technical = _publisher_repair_parent(read, pinned)
+    if technical == _RDEV_REVIEW_TECHNICAL:
+        _rdev_review_material(read, technical)
+        declaration = b'\n_RDEV_REVIEW_TECHNICAL = "'
+    else:
+        require(technical == _RDEV_COMPILER_TECHNICAL, "publisher_rdev_designated_topology")
+        _rdev_compiler_baseline(read, technical)
+        declaration = b'\n_RDEV_COMPILER_TECHNICAL = "'
     checker = "scripts/ci/check_docker_runtime_dependency_surface.py"
     instructions = "scripts/AGENTS.md"
-    pinned = _publisher_repair_parent(read, controller)
     delta = _publisher_tree_delta(read, technical, pinned, {checker})
     docs = _publisher_tree_delta(read, pinned, controller, {instructions})
     require(
@@ -1397,7 +1476,6 @@ def _rdev_compiler_material(
     if prior is None or successor is None:
         raise ValueError("publisher_rdev_compiler_designation_files")
     raw = _publisher_git_blob(read, prior[1])
-    declaration = b'\n_RDEV_COMPILER_TECHNICAL = "'
     suffix = b'"  # pragma: allowlist secret\n'
     before = declaration + suffix
     after = declaration + technical.encode("ascii") + suffix

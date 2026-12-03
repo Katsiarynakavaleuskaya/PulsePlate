@@ -2126,9 +2126,33 @@ def test_caddy_actual_loaded_runtime_requires_complete_native_boundary_and_clean
     assert "TMPDIR=/run/pulseplate-caddy-tmp" in calls[0]
 
 
+_EXPECTED_CADDY_FIXED_SOURCES = (
+    ".github/workflows/frontend-ci.yml",
+    "deploy/Caddyfile",
+    "deploy/Caddyfile.production",
+    "scripts/ci/check_docker_runtime_dependency_surface.py",
+    "scripts/ci/check_trivy_ignore_policy_expiry.py",
+    "scripts/ci/prometheus_source_image.py",
+    "scripts/ci/caddy_compiler/Dockerfile",
+    "scripts/ci/caddy_compiler/payload.pinned",
+    "scripts/ci/caddy_compiler/produce.sh",
+    "scripts/ci/caddy_compiler/repair.sh",
+    "scripts/ci/caddy_compiler/retained.py",
+    "trivy/ignore-policy.rego",
+)
+
+
 @pytest.mark.parametrize(
     "fault",
-    [None, "missing-owner", "missing-recipe", "extra-owner", "duplicate", "symlink", "directory"],
+    [
+        None,
+        *_EXPECTED_CADDY_FIXED_SOURCES,
+        "missing-recipe",
+        "extra-owner",
+        "duplicate",
+        "symlink",
+        "directory",
+    ],
 )
 def test_caddy_reuse_input_inventory_binds_all_caller_enumerated_files(
     tmp_path: Path, fault: str | None
@@ -2138,19 +2162,14 @@ def test_caddy_reuse_input_inventory_binds_all_caller_enumerated_files(
         "frontend/package-lock.json",
         "frontend/.dockerignore",
         "frontend/src/main.tsx",
-        *sorted(runtime_surface.CADDY_CI_FIXED_SOURCES),
+        *_EXPECTED_CADDY_FIXED_SOURCES,
     ]
-    compiler_files = {name for name in paths if name.startswith("scripts/ci/caddy_compiler/")}
-    assert compiler_files == {
-        f"scripts/ci/caddy_compiler/{name}"
-        for name in ("Dockerfile", "payload.pinned", "produce.sh", "repair.sh", "retained.py")
-    }
     for name in paths:
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("material\n")
-    if fault == "missing-owner":
-        paths.remove("trivy/ignore-policy.rego")
+    if fault is not None and fault in _EXPECTED_CADDY_FIXED_SOURCES:
+        paths.remove(fault)
     elif fault == "missing-recipe":
         paths.remove("frontend/Dockerfile.caddy-spa")
     elif fault == "extra-owner":
@@ -3543,7 +3562,7 @@ def test_caddy062_charge_step_requires_independently_reviewed_same_run_outputs(
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     selected = [
-        *sorted(runtime_surface.CADDY_CI_FIXED_SOURCES),
+        *_EXPECTED_CADDY_FIXED_SOURCES,
         "frontend/Dockerfile.caddy-spa",
         "frontend/.dockerignore",
         "frontend/package-lock.json",
@@ -3981,7 +4000,7 @@ def test_caddy_metadata_native_identity_delegates_without_config_ID_alias() -> N
         "validate_caddy_metadata_custody(owned_profiles[name], actual, started_id=started_id)"
         in workflow
     )
-    assert "def validate_version_prestart(actual, version_id):" in workflow
+    assert "validate_version_prestart(actual: dict[str, Any], version_id: str) -> None:" in workflow
     assert 'actual["Config"]["Cmd"] == ["version"]' in workflow
     assert 'inspected["Config"]["Cmd"] == ["-c", script]' in workflow
     assert 'observed["Id"] == descriptor["config"]["digest"]' not in workflow
@@ -6864,3 +6883,134 @@ def test_rdev_compiler_material_binds_frozen_parent_and_only_its_pin_edit(
         ]
         with pytest.raises(QualificationError, match="^publisher_repair_exact_direct_delta$"):
             runtime_surface.publisher_repair_head(read, pr, historical=False)
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("", ""),
+        ("wrong-parent", "publisher_rdev_review_parent"),
+        ("without-hook", "publisher_rdev_review_parent"),
+        ("hook-extra", "publisher_repair_complete_maintenance_delta"),
+        ("hook-timestamp-only", "publisher_rdev_review_baseline"),
+        ("hook-finding", "publisher_rdev_review_baseline"),
+        ("hook-preimage", "publisher_rdev_review_baseline"),
+        ("hook-foreign-offset", "publisher_rdev_review_baseline"),
+        ("rewritten-baseline", "publisher_repair_complete_maintenance_delta"),
+        ("unrelated-source", "publisher_repair_complete_maintenance_delta"),
+        ("deleted-review-source", "publisher_rdev_review_exact_sources"),
+        ("stale-caller", "publisher_rdev_review_exact_sources"),
+        ("changed-prototype", "publisher_rdev_review_caller_prototypes"),
+        ("second-pin", "publisher_rdev_compiler_designation_bytes"),
+        ("wrong-pin", "publisher_rdev_compiler_designation_bytes"),
+        ("unbound", "publisher_rdev_designated_topology"),
+    ],
+)
+def test_rdev_review_successor_binds_source_prototypes_and_only_its_new_pin(
+    monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    api, blob, node = _publisher_fixture_objects(None)
+    read = api.__getitem__
+    authority = runtime_surface
+    checker = "scripts/ci/check_docker_runtime_dependency_surface.py"
+    mapping = authority._RDEV_MAPPING
+    docs = "scripts/AGENTS.md"
+    old_pin = b'_RDEV_COMPILER_TECHNICAL = "' + b"1" * 40 + b'"  # pragma: allowlist secret\n'
+    new_pin = b'_RDEV_REVIEW_TECHNICAL = ""  # pragma: allowlist secret\n'
+    original = {path: ("100644", path.encode()) for path in authority._RDEV_REVIEW_PATHS}
+    original[docs] = ("100644", b"original instructions")
+    baseline = ".secrets.baseline"
+    baseline_data: dict[str, Any] = {
+        "generated_at": "2026-12-01T00:00:00Z",
+        "results": {
+            path: [{"filename": path, "line_number": 12, "is_verified": False}]
+            for path in (checker, "foreign")
+        },
+    }
+    original_bytes = json.dumps(baseline_data).encode()
+    original[baseline] = ("100644", original_bytes)
+    base = node(None, original, "B")
+    prototype = {**original, mapping: ("100644", b"material mapping"), checker: ("100644", old_pin)}
+    k2 = node(base, prototype, "K2")
+    caller_paths = {
+        ".github/workflows/ci.yml",
+        ".github/workflows/cd.yml",
+        ".github/workflows/nightly-tests.yml",
+    }
+    ci = ".github/workflows/ci.yml"
+    published = {**prototype, **{p: ("100644", prototype[p][1] + b" at K2") for p in caller_paths}}
+    w2 = node(k2, published, "W2")
+    baseline_data["generated_at"] = "2026-12-02T00:00:00Z"
+    if fault != "hook-timestamp-only":
+        baseline_data["results"][checker][0]["line_number"] = 17
+    if fault == "hook-finding":
+        baseline_data["results"][checker][0]["is_verified"] = True
+    elif fault == "hook-foreign-offset":
+        baseline_data["results"]["foreign"][0]["line_number"] = 10
+    hook_files = {**published, baseline: ("100644", json.dumps(baseline_data).encode())}
+    if fault == "hook-extra":
+        hook_files["extra"] = ("100644", b"extra")
+    hook = node(k2 if fault == "wrong-parent" else w2, hook_files, "stock baseline")
+    source = {
+        **prototype,
+        **{
+            p: ("100644", prototype[p][1] + b" reviewed")
+            for p in authority._RDEV_REVIEW_PATHS - caller_paths
+        },
+    }
+    source[checker] = ("100644", old_pin + new_pin)
+    if fault == "unrelated-source":
+        source[mapping] = ("100644", b"premature disposition")
+    elif fault == "deleted-review-source":
+        del source["scripts/ci/caddy_compiler/repair.sh"]
+    elif fault == "stale-caller":
+        source[ci] = published[ci]
+    elif fault == "changed-prototype":
+        source[ci] = ("100644", prototype[ci][1] + b" changed outside pin")
+    source[baseline] = original[baseline] if fault == "rewritten-baseline" else hook_files[baseline]
+    j3 = node(w2 if fault == "without-hook" else hook, source, "J3")
+    encoded = j3.encode() if fault != "wrong-pin" else w2.encode()
+    selected = old_pin + new_pin.replace(b'""', b'"' + encoded + b'"')
+    if fault == "second-pin":
+        selected = selected.replace(b"1" * 40, encoded)
+    pin = node(j3, {**source, checker: ("100644", selected)}, "pin J3")
+    controller_files = {**source, checker: ("100644", selected), docs: ("100644", b"procedure")}
+    controller = node(pin, controller_files, "K3")
+    successor = {
+        **controller_files,
+        **{p: ("100644", prototype[p][1] + b" at K3") for p in caller_paths},
+    }
+    w3 = node(controller, successor, "W3")
+    final = node(w3, {**successor, mapping: ("100644", b"final mapping")}, "R3")
+    changed = {path for path in controller_files if original.get(path) != controller_files[path]}
+    api[f"/compare/{base}...{controller}"] = {
+        "base_commit": {"sha": base},
+        "merge_base_commit": {"sha": base},
+        "status": "ahead",
+        "files": [{"filename": path} for path in changed],
+    }
+    old_blob = blob(original_bytes)
+    projection = authority._publisher_baseline_projection(read, old_blob)
+    monkeypatch.setattr(
+        authority, "_RDEV_COMPILER_BASELINE_SHA256", hashlib.sha256(projection).hexdigest()
+    )
+    monkeypatch.setattr(
+        authority, "_RDEV_SECOND_BASELINE", blob(b"wrong") if fault == "hook-preimage" else old_blob
+    )
+    monkeypatch.setattr(authority, "_RDEV_BASE", base)
+    monkeypatch.setattr(authority, "_RDEV_SECOND_CALLERS", w2)
+    monkeypatch.setattr(authority, "_RDEV_REVIEW_TECHNICAL", "" if fault == "unbound" else j3)
+    assert authority._rdev_compiler_controller(read, base, controller) == (
+        fault not in {"wrong-parent", "without-hook", "unbound"}
+    )
+    if diagnostic:
+        with pytest.raises((ValueError, QualificationError), match="^" + diagnostic + "$"):
+            authority._rdev_compiler_material(read, base, controller, w3, final)
+        return
+    for head in (w3, final):
+        assert authority._rdev_compiler_material(read, base, controller, w3, head) == (
+            changed,
+            changed | caller_paths,
+        )

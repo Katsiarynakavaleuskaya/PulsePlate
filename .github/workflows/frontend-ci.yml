@@ -1463,6 +1463,7 @@ jobs:
           import shutil
           import stat
           import time
+          from typing import Any
           import urllib.request
           from scripts.ci.prometheus_source_image import (
               MAX_COMPILE_OUTPUT_BYTES, Native, canonical_data, check_deadline,
@@ -1561,7 +1562,7 @@ jobs:
               require(not path.exists() and not path.is_symlink(), "caddy_metadata_phase_cache_survives")
               check_deadline(native.deadline)
 
-          def validate_version_prestart(actual, version_id):
+          def validate_version_prestart(actual: dict[str, Any], version_id: str) -> None:
               native_container_image_identity(actual, image_relation, expected_source=CADDY_RETAINED_COMPILER_SOURCE)
               require(actual["Id"] == version_id and actual["Name"] == "/" + version_name
                       and actual["Config"]["Labels"].get("pulseplate.caddy-metadata") == os.environ["GITHUB_RUN_ID"]
