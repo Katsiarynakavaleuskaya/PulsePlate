@@ -320,6 +320,22 @@ exposure. Derive each new caller from that controller's actual Git blobs.
 Use the new caller commit for the owner dispatch, original artifact checks
 and CI/CD reads. The final mapping follows the ordinary direct-child rule.
 
+For the #2491 caller transition after the fresh Prometheus qualification, first
+verify the actual selected P2 commit, source-bound tool and pair receipts, and
+the complete staged technical diff. Keep the producer trio and selected
+manifest byte-identical. Reconcile the generated stock baseline against that
+P2 before its separate commit. Record the actual P2 commit and reviewed
+baseline blob in the technical source. Its direct pin-only child then fills
+only the technical SHA slot. The next commit is limited to these instructions.
+Independently inspect that controller, all three complete caller prototypes
+and their direct rendered successor before publishing or dispatching the
+Caddy candidate. Use the existing source-bound read, publication, retention
+and normal single mapping-only closeout rules.
+On the same-repository #2491 changed-candidate route, CI and CD reserve
+210 seconds for authenticated Prometheus GitHub reads and a separate 120
+seconds for cleanup. Keep the complete source and PR checks in that window.
+The ordinary selector uses 60 seconds.
+
 The original owner-dispatched Caddy build retains its checked compiler OCI
 archive in a separate Actions artifact. Readers must bind the original
 successful job, artifact ID, checksum and direct platform manifest before
@@ -490,6 +506,17 @@ The direct mapping-only successor is eligible under the same source checks.
   frozen through the final PR head and actual main squash. The existing main
   publisher owns registry publication and pullback. Preserve every spent or
   uncertain attempt and all evidence on failure.
+- For #2491, exclude a terminal ordinary Build from Prometheus attempt
+  accounting only after authenticating its exact workflow, source, ref and
+  original attempt, all nine unique native jobs, a successful ordinary backend
+  checkout, compatible terminal outcomes, and explicit skips with empty steps
+  for the protected Prometheus and SDK jobs. An all-skipped roster, including
+  the default disabled dispatch, or a failed ordinary checkout holds admission
+  for diagnosis. Record the actual skip and failure evidence and its limits.
+  Neither observation supplies a successful producer predecessor or evidence
+  of a Prometheus start. Preserve the original run, job, step and artifact
+  records and return the held case to the coordinator before any new launch.
+  Do not delete history or rerun it to clear admission.
 - The finite PR #2494 x/net 0.62 successor is `P0 -> T -> P1 -> Q -> B -> P2`.
   Complete all helper/workflow/recipe inputs at prepared P0, with retained tool,
   selection and candidate null. T is one separately released tool operation.
