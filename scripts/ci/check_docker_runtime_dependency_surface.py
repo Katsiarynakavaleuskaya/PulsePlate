@@ -1234,7 +1234,7 @@ _RDEV_FIRST_CALLERS = (
     "8817bced2eb3a994dd6d00a69d40b3483882cbae"  # pragma: allowlist secret - public Git commit
 )
 # The pin-only commit names its technical parent. The instructions-only controller follows.
-_RDEV_COMPILER_TECHNICAL = ""  # pragma: allowlist secret
+_RDEV_COMPILER_TECHNICAL = "0363aed56fc731ae4d3de995c2976775fbf0a9e2"  # pragma: allowlist secret
 _RDEV_COMPILER_CALLERS = _RDEV_CALLERS | {_PROM_NIGHTLY}
 # Complete W1 baseline projection after retiring its two public recipe rows and Go index row.
 _RDEV_COMPILER_BASELINE_SHA256 = "09568f62a44db451f95deb5dfdd9f6d05e32bf825b549a4862c1139f2a30bb63"  # pragma: allowlist secret - public baseline digest
