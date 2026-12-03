@@ -2168,7 +2168,13 @@ def test_caddy_reuse_input_inventory_binds_all_caller_enumerated_files(
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("material\n")
-    if fault is not None and fault in _EXPECTED_CADDY_FIXED_SOURCES:
+    first = runtime_surface.caddy_ci_source_inventory(tmp_path, paths)
+    assert set(first) == set(paths)
+    if fault is None:
+        (tmp_path / "frontend/src/main.tsx").write_text("changed\n")
+        assert first != runtime_surface.caddy_ci_source_inventory(tmp_path, paths)
+        return
+    if fault in _EXPECTED_CADDY_FIXED_SOURCES:
         paths.remove(fault)
     elif fault == "missing-recipe":
         paths.remove("frontend/Dockerfile.caddy-spa")
@@ -2183,14 +2189,13 @@ def test_caddy_reuse_input_inventory_binds_all_caller_enumerated_files(
             target.symlink_to(tmp_path / paths[1])
         else:
             target.mkdir()
-    if fault is None:
-        first = runtime_surface.caddy_ci_source_inventory(tmp_path, paths)
-        assert set(first) == set(paths)
-        (tmp_path / "frontend/src/main.tsx").write_text("changed\n")
-        assert first != runtime_surface.caddy_ci_source_inventory(tmp_path, paths)
-    else:
-        with pytest.raises(ValueError):
-            runtime_surface.caddy_ci_source_inventory(tmp_path, paths)
+    diagnostic = (
+        "Caddy relevant source is not a regular file"
+        if fault in ("symlink", "directory")
+        else "Caddy relevant source inventory is incomplete or ambiguous"
+    )
+    with pytest.raises(ValueError, match=rf"\A{diagnostic}\Z"):
+        runtime_surface.caddy_ci_source_inventory(tmp_path, paths)
 
 
 @pytest.mark.parametrize(
@@ -5734,6 +5739,7 @@ def _publisher_fixture_objects(
 
 
 def _publisher_native_checkout(
+    *,
     endpoints: dict[str, Any],
     blob: Callable[[bytes], str],
     final: dict[str, tuple[str, bytes]],
@@ -5766,6 +5772,7 @@ def _publisher_native_checkout(
 
 
 def _publisher_native_reads(
+    *,
     monkeypatch: pytest.MonkeyPatch,
     endpoints: dict[str, Any],
     native: _DispatchNativeFixture,
@@ -6206,7 +6213,17 @@ def _prometheus_repair_git_fixture(
     }
     native = _DispatchNativeFixture(pr, material, fault)
 
-    _publisher_native_checkout(endpoints, blob, final, pr, k, w, squash, repository, historical)
+    _publisher_native_checkout(
+        endpoints=endpoints,
+        blob=blob,
+        final=final,
+        pr=pr,
+        k=k,
+        w=w,
+        squash=squash,
+        repository=repository,
+        historical=historical,
+    )
     if fault == "prior-W-only":
         old = _DispatchNativeFixture(pr, {**material, "controller": k1, "callers": w1})
         old.add(old.projection(run=74, producer=74))
@@ -6218,7 +6235,16 @@ def _prometheus_repair_git_fixture(
             == 1
         )
     if dispatched:
-        _publisher_native_reads(monkeypatch, endpoints, native, pr, w, close, historical, fault)
+        _publisher_native_reads(
+            monkeypatch=monkeypatch,
+            endpoints=endpoints,
+            native=native,
+            pr=pr,
+            w=w,
+            close=close,
+            historical=historical,
+            fault=fault,
+        )
 
     def read(path: str) -> Any:
         if fault == "prior-W-only" and "/runs?" in path and f"head_sha={w1}&" in path:
@@ -6578,9 +6604,28 @@ def _rdev_fixture(
     grant = {"pr": "2491", "base": b, "controller": k, "callers": w}
     evidence = _DispatchNativeFixture(pr, {**grant, **subject}, fault)
     if repository is not None:
-        _publisher_native_checkout(endpoints, blob, docs, pr, k, w, squash, repository, closeout)
+        _publisher_native_checkout(
+            endpoints=endpoints,
+            blob=blob,
+            final=docs,
+            pr=pr,
+            k=k,
+            w=w,
+            squash=squash,
+            repository=repository,
+            historical=closeout,
+        )
     if dispatched:
-        _publisher_native_reads(monkeypatch, endpoints, evidence, pr, w, r, closeout, fault)
+        _publisher_native_reads(
+            monkeypatch=monkeypatch,
+            endpoints=endpoints,
+            native=evidence,
+            pr=pr,
+            w=w,
+            close=r,
+            historical=closeout,
+            fault=fault,
+        )
 
     def read(path: str) -> Any:
         return endpoints[path] if path in endpoints else evidence.read(path)
@@ -7014,3 +7059,187 @@ def test_rdev_review_successor_binds_source_prototypes_and_only_its_new_pin(
             changed,
             changed | caller_paths,
         )
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("", ""),
+        ("unbound-P2", "publisher_rdev_qualified_source"),
+        ("wrong-P2", "publisher_rdev_qualified_source"),
+        ("unbound-baseline", "publisher_rdev_qualified_source"),
+        ("extra-baseline-path", "publisher_repair_complete_maintenance_delta"),
+        ("wrong-baseline-blob", "publisher_rdev_qualified_source"),
+        ("timestamp-only", "publisher_rdev_qualified_baseline"),
+        ("wrong-line", "publisher_rdev_qualified_baseline"),
+        ("finding-state", "publisher_rdev_qualified_baseline"),
+        ("foreign-line", "publisher_rdev_qualified_baseline"),
+        ("extra-source", "publisher_repair_complete_maintenance_delta"),
+        ("dropped-correction", "publisher_rdev_qualified_correction"),
+        ("CI-prototype", "publisher_rdev_qualified_correction"),
+        ("CD-prototype", "publisher_rdev_qualified_correction"),
+        ("Nightly-prototype", "publisher_rdev_qualified_correction"),
+        ("producer-trio-drift", "publisher_repair_complete_maintenance_delta"),
+        ("pin-edit", "publisher_rdev_compiler_designation_bytes"),
+        ("mapping-material", "publisher_repair_complete_maintenance_delta"),
+        ("invalid-P2-selection", "rdev_prometheus_selected_source"),
+        ("wrong-producing-workflow", "declared_data_value"),
+        ("earlier-producing-source", "declared_data_value"),
+        ("post-selection-descendant", "publisher_rdev_exact_pair_selection"),
+    ],
+)
+def test_rdev_qualified_publisher_verifies_selected_source_and_exact_caller_prototypes(
+    monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
+) -> None:
+    from scripts.ci import prometheus_source_image as producer
+
+    endpoints, blob, node = _publisher_fixture_objects(None)
+    ctl = runtime_surface
+    checker = "scripts/ci/check_docker_runtime_dependency_surface.py"
+    docs = "scripts/AGENTS.md"
+    mapping = ctl._RDEV_MAPPING
+    before = {path: ("100644", path.encode()) for path in ctl._RDEV_SELECTED_PATHS}
+    before[checker] = ("100644", b"original\nsource\nwith\npublic checksum\n")
+    before[docs] = ("100644", b"original instructions")
+    manifest = json.dumps(
+        {
+            "candidate": {
+                "producer": {
+                    "workflow_id": 1 if fault == "wrong-producing-workflow" else 199904435,
+                    "source_head": (
+                        ctl._RDEV_BASE
+                        if fault == "earlier-producing-source"
+                        else ctl._RDEV_QUALIFIED_P1
+                    ),
+                }
+            }
+        }
+    ).encode()
+    before[producer.MANIFEST_PATH] = ("100644", b"earlier source")
+    before[producer.PRODUCER_FILES[0]] = ("100644", b"original P")
+    baseline = ".secrets.baseline"
+    scan: dict[str, Any] = {
+        "generated_at": "2026-12-01T00:00:00Z",
+        "results": {
+            name: [{"filename": name, "line_number": 4, "is_verified": False}]
+            for name in (checker, docs)
+        },
+    }
+    before[baseline] = ("100644", json.dumps(scan).encode())
+    base = node(None, before, "B")
+    selected = {
+        **before,
+        producer.MANIFEST_PATH: ("100644", manifest),
+        producer.PRODUCER_FILES[0]: ("100644", b"qualified P"),
+        mapping: ("100644", b"original mapping"),
+    }
+    p2 = node(base, selected, "P2")
+    if fault == "post-selection-descendant":
+        selected["docs/later.md"] = ("100644", b"post-selection edit")
+        p2 = node(p2, selected, "later unchanged-manifest head")
+
+    scan["generated_at"] = "2026-12-02T00:00:00Z"
+    if fault != "timestamp-only":
+        scan["results"][checker][0]["line_number"] = 8
+    if fault == "wrong-line":
+        scan["results"][checker][0]["line_number"] = 6
+    if fault == "finding-state":
+        scan["results"][checker][0]["is_verified"] = True
+    if fault == "foreign-line":
+        scan["results"][docs][0]["line_number"] = 8
+    hook = {**selected, baseline: ("100644", json.dumps(scan).encode())}
+    if fault == "extra-baseline-path":
+        hook[docs] = ("100644", b"other")
+    bp = node(p2, hook, "baseline")
+    source = {
+        **hook,
+        **{
+            path: ("100644", raw + b" reviewed")
+            for path, (_, raw) in before.items()
+            if path in ctl._RDEV_SELECTED_PATHS
+        },
+    }
+    marker = b'\n_RDEV_SELECTED_TECHNICAL = ""  # pragma: allowlist secret\n'
+    source[checker] = (
+        "100644",
+        b"reviewed\nverifier\nlines\nwith\na\nretained\noriginal\npublic checksum\n" + marker,
+    )
+    prototypes = {path: blob(source[path][1]) for path in ctl._RDEV_COMPILER_CALLERS}
+    for label, name in (
+        ("CI-prototype", ".github/workflows/ci.yml"),
+        ("CD-prototype", ".github/workflows/cd.yml"),
+        ("Nightly-prototype", ctl._PROM_NIGHTLY),
+    ):
+        if fault == label:
+            source[name] = ("100644", source[name][1] + b" other")
+    if fault == "extra-source":
+        source["extra"] = ("100644", b"extra")
+    if fault == "producer-trio-drift":
+        source[producer.PRODUCER_FILES[0]] = ("100644", b"new source")
+    if fault == "dropped-correction":
+        source["scripts/ci/caddy_compiler/promote.py"] = selected[
+            "scripts/ci/caddy_compiler/promote.py"
+        ]
+    tech = node(bp, source, "J4")
+    pinned = {
+        **source,
+        checker: ("100644", source[checker][1].replace(b'""', b'"' + tech.encode() + b'"')),
+    }
+    if fault == "pin-edit":
+        pinned[checker] = ("100644", pinned[checker][1] + b"more")
+    c4 = node(tech, pinned, "pin")
+    controllers = {**pinned, docs: ("100644", b"instructions")}
+    k4 = node(c4, controllers, "K4")
+    changed = {path for path, value in controllers.items() if before.get(path) != value}
+    endpoints[f"/compare/{base}...{k4}"] = {
+        "status": "ahead",
+        "base_commit": {"sha": base},
+        "merge_base_commit": {"sha": base},
+        "files": [{"filename": p} for p in changed],
+    }
+    published = {
+        **controllers,
+        **{p: ("100644", controllers[p][1] + b" designated") for p in ctl._RDEV_COMPILER_CALLERS},
+    }
+    w4 = node(k4, published, "W4")
+    closed = {**published, mapping: ("100644", b"final mapping")}
+    if fault == "mapping-material":
+        closed[docs] = ("100644", b"another edit")
+    final = node(w4, closed, "R4")
+    bound_source = "" if fault == "unbound-P2" else (base if fault == "wrong-P2" else p2)
+    expected_baseline = blob(hook[baseline][1])
+    if fault == "unbound-baseline":
+        expected_baseline = ""
+    if fault == "wrong-baseline-blob":
+        expected_baseline = blob(before[baseline][1])
+    for name, value in (
+        ("_RDEV_BASE", base),
+        ("_RDEV_SELECTED_P2", bound_source),
+        ("_RDEV_SELECTED_BASELINE", expected_baseline),
+        ("_RDEV_SELECTED_TECHNICAL", tech),
+        ("_RDEV_SELECTED_PROTOTYPES", prototypes),
+    ):
+        monkeypatch.setattr(ctl, name, value)
+    seen = []
+
+    def qualify(api: Any, data: dict[str, Any], selected_sha: str, base_sha: str) -> None:
+        assert (selected_sha, base_sha) == (p2, base)
+        assert data == json.loads(manifest)
+        assert api.source_files(p2, (producer.MANIFEST_PATH,)) == {producer.MANIFEST_PATH: manifest}
+        assert api.json("/repos/" + ctl.CADDY_REPOSITORY + "/git/commits/" + p2)["sha"] == p2
+        producer.require(fault != "invalid-P2-selection", "rdev_prometheus_selected_source")
+        seen.append(selected_sha)
+
+    monkeypatch.setattr(producer, "_rdev_selected_generation", qualify)
+    read = endpoints.__getitem__
+    if diagnostic:
+        with pytest.raises((ValueError, producer.QualificationError), match="^" + diagnostic + "$"):
+            ctl._rdev_compiler_material(read, base, k4, w4, final)
+        return
+    assert ctl._rdev_compiler_controller(read, base, k4)
+    for last in (w4, final):
+        assert ctl._rdev_compiler_material(read, base, k4, w4, last) == (
+            changed,
+            changed | ctl._RDEV_COMPILER_CALLERS,
+        )
+    assert seen == [p2, p2]

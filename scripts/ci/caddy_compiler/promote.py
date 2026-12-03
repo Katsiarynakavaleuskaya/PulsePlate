@@ -5,9 +5,12 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import sys
+import tarfile
 import time
 from collections.abc import Callable, Mapping
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -23,9 +26,11 @@ from scripts.ci.fetch_docker_source_artifacts import _alertmanager_repair_reader
 
 PR = 2491
 BRANCH = "codex/rdev-01-remote-development"
+PREPARE = "Prepare the verified Caddy compiler publication inputs"
 STEP = "Promote or verify the retained Caddy compiler"
 UPLOAD = "Retain qualified Caddy compiler"
 TAG = "caddy-compiler-go1.26.11-alpine3.23-ab4ed51017cf"
+COPIER_SHA256 = "fd0f289bb157b3bc2daf79af5387ad0ff5100c41aee4c521aa90e4c9939fdb61"  # pragma: allowlist secret - qualified ORAS binary digest
 SUBJECT = native.CADDY_COMPILER_SOURCE
 DIGEST = SUBJECT.partition("@")[2]
 REPOSITORY = native.GHCR_REPOSITORY
@@ -72,9 +77,9 @@ def main_source(
     return head, pr["merge_commit_sha"]
 
 
-def uploaded_compiler(
-    api: native.GitHubRead, read: Read, pr: dict[str, Any], before: str, work: Path
-) -> tuple[Path, dict[str, Any]]:
+def original_compiler(
+    api: native.GitHubRead, read: Read, pr: dict[str, Any], before: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
     grant = publisher_repair_dispatch(read, pr, historical=True)
     if grant is None or grant["base"] != before or grant["pr"] != str(PR):
         raise native.QualificationError("compiler_original_candidate_required")
@@ -126,6 +131,7 @@ def uploaded_compiler(
     wr = artifact["workflow_run"]
     native.require(
         artifact["expired"] is False
+        and _publisher_time(artifact["expires_at"]) > datetime.now(timezone.utc)
         and type(artifact["size_in_bytes"]) is int
         and 0 < artifact["size_in_bytes"] <= ZIP_LIMIT
         and wr["id"] == run_id
@@ -137,12 +143,7 @@ def uploaded_compiler(
         <= _publisher_time(upload["completed_at"]),
         "compiler_native_artifact_binding",
     )
-    raw = api.raw(f"/repos/{REPOSITORY}/actions/artifacts/{artifact['id']}/zip", maximum=ZIP_LIMIT)
-    tar = compiler_member(raw, artifact)
-    path = work / "compiler.oci.tar"
-    with path.open("xb") as stream:
-        stream.write(tar)
-    return path, {
+    return artifact, {
         "run": run_id,
         "job": job["id"],
         "source": source,
@@ -151,18 +152,85 @@ def uploaded_compiler(
     }
 
 
-def qualified_copier(api: native.GitHubRead, root: Path, work: Path) -> Path:
-    # Historical producer files are DATA for the existing tool verifier, never imported.
+def uploaded_compiler(
+    api: native.GitHubRead, read: Read, pr: dict[str, Any], before: str, work: Path
+) -> tuple[Path, dict[str, Any]]:
+    artifact, receipt = original_compiler(api, read, pr, before)
+    raw = api.raw(f"/repos/{REPOSITORY}/actions/artifacts/{artifact['id']}/zip", maximum=ZIP_LIMIT)
+    tar = compiler_member(raw, artifact)
+    path = work / "compiler.oci.tar"
+    with path.open("xb") as stream:
+        stream.write(tar)
+    return path, receipt
+
+
+def copier_coordinates(
+    api: native.GitHubRead, root: Path, pr: dict[str, Any], head: str, source: str
+) -> dict[str, Any]:
+    """Use the original Caddy producer to select the applicable copier contract."""
+    path = root / native.MANIFEST_PATH
+    if source == native.RDEV_W3:
+        coordinates = native.read_image_manifest(path, preparation=True)["inputs"]["oras"][
+            "retained"
+        ]
+        native.require(
+            isinstance(coordinates, dict)
+            and coordinates["artifact_id"] == 14354572705
+            and coordinates["binary_sha256"] == COPIER_SHA256,
+            "compiler_designated_copier",
+        )
+    else:
+        event = native.one_object(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+        native.require(
+            main_source(event, os.environ, pr) == (head, head),
+            "compiler_copier_merged_source",
+        )
+        selected = native.read_image_manifest(path)
+        producer = selected["candidate"]["producer"]
+        native.require(
+            producer["pr_number"] == PR and producer["source_ref"] == native.RDEV_REF,
+            "compiler_copier_selected_PR",
+        )
+        admission = native.event_admission(api, root, event, "push", head)
+        native.exact_data(
+            admission,
+            {
+                "mode": "new_main_selection",
+                "head": head,
+                "publisher_head": head,
+                "final_PR_head": pr["head"]["sha"],
+            },
+        )
+        # Bind the coordinates read here to the actual immutable merged manifest.
+        native.exact_data(
+            native.one_object(
+                api.source_files(head, (native.MANIFEST_PATH,))[native.MANIFEST_PATH]
+            ),
+            selected,
+        )
+        coordinates = selected["inputs"]["oras"]["retained"]
+    if not isinstance(coordinates, dict):
+        raise native.QualificationError("compiler_missing_selected_copier")
+    return coordinates
+
+
+def qualified_copier(
+    api: native.GitHubRead, root: Path, work: Path, source: str, coordinates: dict[str, Any]
+) -> Path:
+    if source != native.RDEV_W3:
+        # This existing native reader verifies original B and the T it actually used.
+        payload = native.candidate_payload(api, root, work)
+        native.exact_data(payload["tool_record"]["coordinates"], coordinates)
+        tool = payload["tool"]
+        if (
+            not isinstance(tool, Path)
+            or tool.lstat().st_size != coordinates["binary_bytes"]
+            or native.file_hash(tool, api.deadline) != coordinates["binary_sha256"]
+        ):
+            raise native.QualificationError("compiler_copier_digest")
+        return tool
+    # Historical producer files are data for the qualified reader, never imported.
     selected = root / native.MANIFEST_PATH
-    coordinates = native.read_image_manifest(selected, preparation=True)["inputs"]["oras"][
-        "retained"
-    ]
-    native.require(
-        coordinates["artifact_id"] == 14354572705
-        and coordinates["binary_sha256"]
-        == "fd0f289bb157b3bc2daf79af5387ad0ff5100c41aee4c521aa90e4c9939fdb61",  # pragma: allowlist secret - qualified ORAS binary digest
-        "compiler_designated_copier",
-    )
     reference = work / "copier-input"
     files = api.source_files(coordinates["source_head"], native.PRODUCER_FILES)
     for name, raw in {**files, native.MANIFEST_PATH: selected.read_bytes()}.items():
@@ -278,9 +346,9 @@ def require_unspent_attempts(read: Read, run_id: int, attempt: int, head: str) -
         )
 
 
-def promote(
-    api: native.GitHubRead, root: Path, work: Path, registry: native._RegistryState
-) -> dict[str, Any]:
+def live_source(
+    api: native.GitHubRead, phase: str, seconds: int
+) -> tuple[Read, dict[str, Any], str, str]:
     event = native.one_object(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     read = _alertmanager_repair_reader(api)
     pr = read(f"/pulls/{PR}")
@@ -288,21 +356,7 @@ def promote(
 
     native.require(head == merge, "compiler_exact_merged_push")
 
-    def current() -> dict[str, Any]:
-        ref = read("/git/ref/heads/main")
-        obj = ref["object"]
-        if ref["ref"] != "refs/heads/main" or not isinstance(obj, dict):
-            raise native.QualificationError("compiler_current_main_ref")
-        return obj
-
-    native.exact_data(
-        current(),
-        {
-            "sha": head,
-            "type": "commit",
-            "url": f"https://api.github.com/repos/{REPOSITORY}/git/commits/{head}",
-        },
-    )
+    current(read, head)
     run, job = _publisher_attempt_job(
         read,
         int(os.environ["GITHUB_RUN_ID"]),
@@ -312,30 +366,189 @@ def promote(
         "build",
         "push",
     )
+    if job is None:
+        raise native.QualificationError("compiler_live_CD_job")
     native.require(
-        job is not None
-        and job["status"] == "in_progress"
-        and run["head_branch"] == job["head_branch"] == "main",
+        job["status"] == "in_progress" and run["head_branch"] == job["head_branch"] == "main",
         "compiler_live_CD_job",
     )
-    archive, receipt = uploaded_compiler(api, read, pr, event["before"], work)
-    tool = qualified_copier(api, root, work)
-    shell, docker = shutil.which("bash"), shutil.which("docker")
-    if shell is None or docker is None:
+    steps = job["steps"]
+    prep = [step for step in steps if step["name"] == PREPARE]
+    native.require(len(prep) == 1, "compiler_unique_preparation")
+    if phase == "prepare":
+        native.require(prep[0]["status"] == "in_progress", "compiler_live_preparation")
+    else:
+        writers = [step for step in steps if step["name"] == STEP]
+        native.require(
+            len(writers) == 1
+            and writers[0]["status"] == "in_progress"
+            and prep[0]["status"] == "completed"
+            and prep[0]["conclusion"] == "success"
+            and type(prep[0]["number"]) is int
+            and type(writers[0]["number"]) is int
+            and prep[0]["number"] < writers[0]["number"]
+            and _publisher_time(prep[0]["started_at"])
+            <= _publisher_time(prep[0]["completed_at"])
+            <= _publisher_time(writers[0]["started_at"]),
+            "compiler_successful_prior_preparation",
+        )
+    elapsed = (datetime.now(timezone.utc) - _publisher_time(prep[0]["started_at"])).total_seconds()
+    native.require(0 <= elapsed < seconds, "compiler_shared_preparation_deadline")
+    api.deadline = min(api.deadline, time.monotonic() + seconds - elapsed)
+    return read, pr, event["before"], head
+
+
+def current(read: Read, head: str) -> None:
+    ref = read("/git/ref/heads/main")
+    native.require(ref["ref"] == "refs/heads/main", "compiler_current_main_ref")
+    native.exact_data(
+        ref["object"],
+        {
+            "sha": head,
+            "type": "commit",
+            "url": f"https://api.github.com/repos/{REPOSITORY}/git/commits/{head}",
+        },
+    )
+
+
+def prepare_inputs(
+    api: native.GitHubRead, root: Path, work: Path, stage: Path, seconds: int
+) -> None:
+    read, pr, before, head = live_source(api, "prepare", seconds)
+    scratch = work / "inputs"
+    native.fresh_directory(scratch)
+    directory = directory_id(scratch)
+    try:
+        archive, receipt = uploaded_compiler(api, read, pr, before, scratch)
+        coordinates = copier_coordinates(api, root, pr, head, receipt["source"])
+        tool = qualified_copier(api, root, scratch, receipt["source"], coordinates)
+        shell = shutil.which("bash")
+        if shell is None:
+            raise native.QualificationError("compiler_native_tools")
+        docker_config = scratch / "empty-docker-config"
+        native.fresh_directory(docker_config)
+        clean = {
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(scratch),
+            "DOCKER_CONFIG": str(docker_config),
+            "LANG": "C.UTF-8",
+        }
+        prepared = scratch / "retained"
+        api._capture(
+            [
+                shell,
+                str(root / "scripts/ci/caddy_compiler/produce.sh"),
+                "materialize",
+                str(prepared),
+                str(archive),
+            ],
+            65536,
+            environment=clean,
+        )
+        current(read, head)
+        native.check_deadline(api.deadline)
+        (prepared / "layout").rename(stage / "layout")
+        archive.rename(stage / "compiler.oci.tar")
+        tool.rename(stage / "oras")
+        with (stage / "source.json").open("xb") as stream:
+            stream.write(native.canonical_data(receipt))
+    finally:
+        primary = sys.exc_info()[1]
+        if api.process is None:
+            try:
+                remove_owned(scratch, directory)
+            except BaseException as cleanup_error:
+                if primary is None:
+                    raise
+                primary.add_note("Compiler input cleanup failed: " + type(cleanup_error).__name__)
+
+
+def promote(
+    api: native.GitHubRead,
+    root: Path,
+    work: Path,
+    registry: native._RegistryState,
+    stage: Path,
+    seconds: int,
+) -> dict[str, Any]:
+    read, pr, before, head = live_source(api, "publish", seconds)
+    _, receipt = original_compiler(api, read, pr, before)
+    copier = copier_coordinates(api, root, pr, head, receipt["source"])
+    if receipt["source"] != native.RDEV_W3:
+        run, job = _publisher_attempt_job(
+            read,
+            copier["run_id"],
+            1,
+            copier["source_head"],
+            "build.yml",
+            "prometheus-oras-qualification",
+            "workflow_dispatch",
+        )
+        native._rdev_run_identity(run)
+        native.require(
+            job is not None
+            and run["status"] == job["status"] == "completed"
+            and run["conclusion"] == job["conclusion"] == "success"
+            and job["head_branch"] == BRANCH,
+            "compiler_current_copier_qualification",
+        )
+    meta = read(f"/actions/artifacts/{copier['artifact_id']}")
+    native.require(
+        copier["artifact_id"] == meta["id"]
+        and meta["expired"] is False
+        and _publisher_time(meta["expires_at"]) > datetime.now(timezone.utc)
+        and meta["name"] == copier["artifact_name"]
+        and meta["digest"] == copier["artifact_digest"]
+        and meta["workflow_run"]["id"] == copier["run_id"]
+        and meta["workflow_run"]["head_sha"] == copier["source_head"]
+        and meta["workflow_run"]["repository_id"]
+        == meta["workflow_run"]["head_repository_id"]
+        == 1043311030,
+        "compiler_current_copier_artifact",
+    )
+    record = stage / "source.json"
+    native.file_hash(record, api.deadline, maximum_bytes=4096)
+    native.exact_data(native.one_object(record.read_bytes()), receipt)
+    archive = stage / "compiler.oci.tar"
+    native.require(
+        archive.lstat().st_size == native.CADDY_RETAINED_COMPILER_BYTES
+        and "sha256:"
+        + native.file_hash(
+            archive, api.deadline, maximum_bytes=native.CADDY_RETAINED_COMPILER_BYTES
+        )
+        == native.CADDY_RETAINED_COMPILER_SOURCE,
+        "compiler_prepared_archive",
+    )
+    tool = stage / "oras"
+    native.require(
+        stat.S_IMODE(tool.lstat().st_mode) == 0o755
+        and tool.lstat().st_size == copier["binary_bytes"]
+        and native.file_hash(tool, api.deadline) == copier["binary_sha256"],
+        "compiler_copier_digest",
+    )
+    layout = stage / "layout"
+    native.real_directory(layout)
+    with tarfile.open(archive, mode="r:") as retained:
+        for filename in ("index.json", "oci-layout"):
+            member = retained.getmember(filename)
+            native.require(
+                member.isfile() and 0 < member.size <= 65536, "compiler_prepared_layout_file"
+            )
+            stream = retained.extractfile(member)
+            if stream is None:
+                raise native.QualificationError("compiler_prepared_layout_file")
+            with stream:
+                native.require(
+                    native.file_hash(layout / filename, api.deadline, maximum_bytes=65536)
+                    == native.sha(stream.read(member.size)),
+                    "compiler_prepared_layout_digest",
+                )
+    check_pullback(layout)
+    native.check_deadline(api.deadline)
+    docker = shutil.which("docker")
+    if docker is None:
         raise native.QualificationError("compiler_native_tools")
     clean = {"PATH": "/usr/bin:/bin", "HOME": str(work), "LANG": "C.UTF-8"}
-    prepared = work / "retained"
-    api._capture(
-        [
-            shell,
-            str(root / "scripts/ci/caddy_compiler/produce.sh"),
-            "materialize",
-            str(prepared),
-            str(archive),
-        ],
-        65536,
-        environment=clean,
-    )
 
     def package_state() -> tuple[bool, set[str]]:
         _, versions = native.existing_public_package(api)
@@ -349,7 +562,7 @@ def promote(
         return selected, aliases
 
     present, aliases = package_state()
-    native.require(current()["sha"] == head, "compiler_main_before_registry")
+    current(read, head)
     if not present:
         require_unspent_attempts(
             read, int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"]), head
@@ -380,10 +593,7 @@ def promote(
     )
     present = confirmed
     if not present:
-        native.require(
-            current()["sha"] == head,
-            "compiler_first_copy_main",
-        )
+        current(read, head)
         api._capture(
             [
                 str(tool),
@@ -391,7 +601,7 @@ def promote(
                 "--to-registry-config",
                 config,
                 "--from-oci-layout",
-                str(prepared / "layout") + "@" + DIGEST,
+                str(layout) + "@" + DIGEST,
                 native.IMAGE_REPOSITORY + ":" + TAG,
             ],
             2 * 1024**2,
@@ -413,8 +623,9 @@ def promote(
     )
     blobs = check_pullback(pullback)
     published, final_aliases = package_state()
+    current(read, head)
     native.require(
-        published and current_aliases <= final_aliases and current()["sha"] == head,
+        published and current_aliases <= final_aliases,
         "compiler_final_published_subject",
     )
     return {
@@ -426,41 +637,153 @@ def promote(
     }
 
 
-def main() -> None:
-    root = Path.cwd()
-    work = (
-        Path(os.environ["RUNNER_TEMP"])
-        / f"caddy-compiler-publication-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
+def directory_id(stage: Path) -> str:
+    native.real_directory(stage)
+    info = stage.lstat()
+    native.require(
+        info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700,
+        "compiler_prepared_directory",
     )
+    return f"{info.st_dev}:{info.st_ino}"
+
+
+def remove_owned(stage: Path, identity: str) -> None:
+    native.require(
+        directory_id(stage) == identity and shutil.rmtree.avoids_symlink_attacks,
+        "compiler_prepared_custody",
+    )
+    shutil.rmtree(stage)
+    native.require(not stage.exists() and not stage.is_symlink(), "compiler_prepared_cleanup")
+
+
+def remove_after_failure(stage: Path, identity: str, primary: BaseException) -> None:
+    """Keep the initiating failure if cleanup cannot prove ownership of the prepared files."""
+    try:
+        remove_owned(stage, identity)
+    except BaseException as cleanup_error:
+        primary.add_note("Compiler input cleanup failed: " + type(cleanup_error).__name__)
+
+
+class _PublicationReader(native.GitHubRead):
+    """Retain the native process witness even when the initial authentication read raises."""
+
+    def __init__(
+        self,
+        private: Path,
+        evidence: Path,
+        deadline: float,
+        cleanup: int,
+        stage: Path,
+        identity: str,
+    ) -> None:
+        # Credential/tool checks may fail before the base constructor installs its witnesses.
+        self.process = None
+        self.seen: dict[int, tuple[Any, ...]] = {}
+        try:
+            super().__init__(private, evidence, deadline, cleanup)
+        except BaseException as error:
+            if identity:
+                if self.process is None and not self.seen:
+                    remove_after_failure(stage, identity, error)
+                else:
+                    error.add_note(
+                        "Compiler inputs retained: reader process-group settlement unconfirmed"
+                    )
+            raise
+
+
+def main(phase: str = "publish") -> None:
+    native.require(phase in ("prepare", "publish", "cleanup"), "compiler_publication_phase")
+    root = Path.cwd()
+    event = native.one_object(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+    head = main_push(event, os.environ)
+    run, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
+    native.require(
+        all(re.fullmatch("[1-9][0-9]*", v) for v in (run, attempt)), "compiler_run_coordinates"
+    )
+    base = Path(os.environ["RUNNER_TEMP"])
+    stage = base / f"caddy-compiler-inputs-{head}-{run}-{attempt}"
+    identity = os.environ.get("CADDY_PREPARED_DIRECTORY", "")
+    if phase == "cleanup":
+        remove_owned(stage, identity)
+        return
+    work = base / f"caddy-compiler-{phase}-{run}-{attempt}"
     native.fresh_directory(work)
     evidence = work / "evidence"
     native.fresh_directory(evidence)
     seconds = int(os.environ["CADDY_COMPILER_PUBLICATION_SECONDS"])
     cleanup = int(os.environ["CADDY_COMPILER_CLEANUP_SECONDS"])
     native.require(0 < seconds <= 1800 and 0 < cleanup <= 120, "compiler_publisher_budget")
-    deadline = time.monotonic() + seconds
-    event = native.one_object(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
-    if not first_compiler_push(root, event, evidence, deadline):
-        print("Ordinary staging build uses the compiler pinned in the Caddy Dockerfile.")
-        return
-    api = native.GitHubRead(work / "private", evidence, deadline, cleanup)
-    registry = native._RegistryState("compiler", work / "registry", work / "unused-buildx")
+    started = time.monotonic_ns()
+    deadline = started / 1e9 + seconds
+    # All work before the credentialed API reader and copier is checkout/API-independent
+    # with respect to the retained files. A preflight failure may clean only a known directory.
+    if phase == "publish" and identity:
+        native.require(
+            stage.exists() and directory_id(stage) == identity, "compiler_prepared_custody"
+        )
     try:
-        result = promote(api, root, work, registry)
-    finally:
-        primary = sys.exc_info()[1]
+        if phase == "publish" and identity:
+            origin = os.environ.get("CADDY_PREPARED_START_NS", "")
+            native.require(
+                re.fullmatch(r"[1-9][0-9]{0,19}", origin) is not None and int(origin) <= started,
+                "compiler_prepared_clock",
+            )
+            deadline = int(origin) / 1e9 + seconds
+            native.check_deadline(deadline)
+        if not first_compiler_push(root, event, evidence, deadline):
+            native.require(not identity, "compiler_unexpected_preparation")
+            print("Ordinary staging build uses the compiler pinned in the Caddy Dockerfile.")
+            return
+        if phase == "publish":
+            native.require(bool(identity), "compiler_prepared_custody")
+    except BaseException as error:
+        if phase == "publish" and identity:
+            remove_after_failure(stage, identity, error)
+        raise
+    api = _PublicationReader(
+        work / "private", evidence, deadline, cleanup, stage, identity if phase == "publish" else ""
+    )
+    registry = native._RegistryState("compiler", work / "registry", work / "unused-buildx")
+    owned_stage = None
+    try:
         try:
+            if phase == "prepare":
+                native.fresh_directory(stage)
+                owned_stage = directory_id(stage)
+                prepare_inputs(api, root, work, stage, seconds)
+            else:
+                result = promote(api, root, work, registry, stage, seconds)
+        finally:
+            primary = sys.exc_info()[1]
             try:
-                api.close()
-            finally:
-                if api.process is None:
-                    registry.cleanup(time.monotonic() + cleanup)
-        except BaseException as cleanup_error:
-            if primary is None:
-                raise
-            primary.add_note("Compiler publisher cleanup failed: " + type(cleanup_error).__name__)
-    print(native.canonical_data(result).decode("utf-8"))
+                try:
+                    api.close()
+                finally:
+                    if api.process is None and phase == "publish":
+                        registry.cleanup(api.begin_cleanup())
+                        remove_owned(stage, identity)
+            except BaseException as cleanup_error:
+                if primary is None:
+                    raise
+                primary.add_note(
+                    "Compiler publisher cleanup failed: " + type(cleanup_error).__name__
+                )
+        if phase == "prepare":
+            with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="ascii") as output:
+                output.write(f"directory={owned_stage}\nstarted_ns={started}\n")
+        else:
+            print(native.canonical_data(result).decode("utf-8"))
+    except BaseException as error:
+        if owned_stage is not None and api.process is None:
+            try:
+                remove_owned(stage, owned_stage)
+            except BaseException as cleanup_error:
+                error.add_note(
+                    "Compiler preparation cleanup failed: " + type(cleanup_error).__name__
+                )
+        raise
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1])

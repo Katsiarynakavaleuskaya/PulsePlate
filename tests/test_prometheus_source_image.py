@@ -13085,17 +13085,30 @@ def test_rdev_prometheus_issuer_requires_positive_tool_step_evidence(
     diagnostic: str,
 ) -> None:
     api, root, _ = _rdev_issuer_fixture(tmp_path, monkeypatch, purpose)
+    tool_job = api.jobs[501][0]
+    steps = tool_job["steps"]
+    if fault == "later-step-before-prior":
+        steps[-2]["completed_at"] = "2026-12-03T01:00:01Z"
+        steps[-1].update(started_at="2026-12-03T01:00:01Z", completed_at="2026-12-03T01:00:03Z")
     accepted = source.manual_hosted_admission(api, purpose, producer_root=root)
     assert any(row["job_id"] == 701 for row in accepted["actual_prior_invocations"])
 
-    steps = api.jobs[501][0]["steps"]
     if fault == "compiler-skipped":
         next(s for s in steps if s["number"] == 8)["conclusion"] = "skipped"
     elif fault == "missing-retention":
         steps.pop()
     else:
         assert fault == "later-step-before-prior"
-        steps[-1]["started_at"] = "2026-12-03T00:59:59Z"
+        previous, later = steps[-2:]
+        previous["completed_at"] = "2026-12-03T01:00:02Z"
+        for step in (previous, later):
+            assert (
+                tool_job["started_at"]
+                <= step["started_at"]
+                <= step["completed_at"]
+                <= tool_job["completed_at"]
+            )
+        assert later["started_at"] < previous["completed_at"]
     with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
         source.manual_hosted_admission(api, purpose, producer_root=root)
 
@@ -13114,7 +13127,8 @@ def test_rdev_prometheus_issuer_requires_positive_tool_step_evidence(
         ("cancelled", "rdev_prometheus_ordinary_build_inventory"),
         ("mixed-producer", "rdev_prometheus_mixed_operations"),
         ("wrong-workflow-bytes", "rdev_prometheus_ordinary_build_inventory"),
-        ("ordinary-jobs-skipped", "rdev_prometheus_ordinary_build_inventory"),
+        ("default-disabled-all-nine-skipped", "rdev_prometheus_ordinary_build_inventory"),
+        ("failed-ordinary-checkout", "rdev_prometheus_ordinary_build_inventory"),
         ("missing-skipped-steps", "declared_data_type"),
         ("contradictory-skipped-steps", "declared_data_length"),
     ],
@@ -13141,15 +13155,26 @@ def test_rdev_prometheus_issuer_excludes_only_positively_ordinary_dispatch(
             steps=[],
         )
     by_name = {job["name"]: job for job in jobs}
-    by_name["build"]["steps"] = [
-        {"name": "Checkout repository", "status": "completed", "conclusion": "success"}
-    ]
+    build = by_name["build"]
+    checkout = {
+        "number": 2,
+        "name": "Checkout repository",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": build["started_at"],
+        "completed_at": build["completed_at"],
+    }
+    build["steps"] = [checkout]
     api.runs[run_id], api.jobs[run_id] = run, jobs
     assert source.manual_hosted_admission(api, "tool", producer_root=root) == baseline
 
-    if fault == "normal-build-failure":
-        run["conclusion"] = by_name["build"]["conclusion"] = "failure"
+    if fault in ("normal-build-failure", "failed-ordinary-checkout"):
+        run["conclusion"] = build["conclusion"] = "failure"
         by_name["security-scan"]["conclusion"] = by_name["publish"]["conclusion"] = "skipped"
+        if fault == "failed-ordinary-checkout":
+            # First prove the ordinary failed-Build tuple with a successful checkout.
+            assert source.manual_hosted_admission(api, "tool", producer_root=root) == baseline
+            checkout["conclusion"] = "failure"
     elif fault == "normal-scan-failure":
         run["conclusion"] = by_name["security-scan"]["conclusion"] = "failure"
         by_name["publish"]["conclusion"] = "skipped"
@@ -13177,9 +13202,14 @@ def test_rdev_prometheus_issuer_excludes_only_positively_ordinary_dispatch(
             **api.native_files[head],
             _RDEV_ISSUER_WORKFLOW: b"unreviewed workflow bytes\n",
         }
-    elif fault == "ordinary-jobs-skipped":
-        for name in ("build", "security-scan", "publish"):
-            by_name[name].update(conclusion="skipped", steps=[])
+    elif fault == "default-disabled-all-nine-skipped":
+        for job in jobs:
+            job.update(conclusion="skipped", steps=[])
+        assert len(jobs) == 9
+        assert all(
+            job["status"] == "completed" and job["conclusion"] == "skipped" and job["steps"] == []
+            for job in jobs
+        )
     elif fault == "missing-skipped-steps":
         del by_name["prometheus-ghcr-package-qualification"]["steps"]
     elif fault == "contradictory-skipped-steps":

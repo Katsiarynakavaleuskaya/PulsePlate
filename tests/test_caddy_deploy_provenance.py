@@ -2279,6 +2279,19 @@ def test_checkpoint_pr_native_is_independent_of_backend_risk_admission(
     _assert_checkpoint_pr_native_job(workflow)
 
 
+_RDEV_SELECTOR_JOB = (
+    "github.event_name == 'pull_request' && github.event.number == 2491 && "
+    "github.event.pull_request.head.repo.id == 1043311030 && "
+    "github.event.pull_request.base.repo.id == 1043311030 && "
+    "github.head_ref == 'codex/rdev-01-remote-development' && github.base_ref == 'main'"
+)
+_RDEV_CI_LINT_TIMEOUT = (
+    "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || ("
+    + _RDEV_SELECTOR_JOB
+    + " && '192' || '190')) }}"
+)
+
+
 def _assert_checkpoint_pr_native_job(workflow: dict[str, object]) -> None:
     lint = _job(workflow, "lint")
     assert lint["needs"] == ["private_python_proxy_health"]
@@ -2291,14 +2304,14 @@ def _assert_checkpoint_pr_native_job(workflow: dict[str, object]) -> None:
     assert lint["env"] == {
         "PROMETHEUS_CONSUME_SECONDS": "900",
         "PROMETHEUS_CLEANUP_SECONDS": "120",
-        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '190') }}",
+        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": _RDEV_CI_LINT_TIMEOUT,
         "ALERTMANAGER_CALLER_KIND": "ci-lint",
         "ALERTMANAGER_GENERIC_NATIVE_MINUTES": "${{ vars.OBS2A_NATIVE_JOB_TIMEOUT_MINUTES || '40' }}",
         "ALERTMANAGER_LINT_CHECK_MINUTES": "${{ vars.CI_LINT_CHECKS_TIMEOUT_MINUTES || '60' }}",
     }
     assert "environment" not in lint
     assert lint["if"] == "${{ !cancelled() }}"
-    assert lint["timeout-minutes"] == "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '190') }}"
+    assert lint["timeout-minutes"] == _RDEV_CI_LINT_TIMEOUT
     steps = _steps(lint)
     prerequisite = _named_step(steps, "Enforce prerequisite results")
     assert (
@@ -3390,9 +3403,12 @@ def test_caddy_compiler_freezes_only_the_generated_klogd_day(tmp_path: Path, cas
         "nonnumeric": later.replace(b"20790", b"invalid"),
         "other-change": later.replace(b"20000", b"20222"),
     }[case]
-    shadow.write_bytes(material)
-    shadow.chmod(0o640)
-    inode = shadow.stat().st_ino
+    candidates = tmp_path / "candidates"
+    candidates.mkdir()
+    # Give the real mktemp an explicit owned destination on both macOS and Linux.
+    creation = "shadow=$(mktemp)"
+    assert normalization.count(creation) == 1
+    normalization = normalization.replace(creation, 'shadow=$(mktemp "$2/normalized.XXXXXXXX")')
     checksum = shutil.which("sha256sum")
     if checksum is None:
         shasum = shutil.which("shasum")
@@ -3404,17 +3420,53 @@ def test_caddy_compiler_freezes_only_the_generated_klogd_day(tmp_path: Path, cas
         normalization = normalization.replace("sha256sum -c -", shlex.quote(checksum) + " -c -")
     shell = shutil.which("sh")
     assert shell is not None
-    result = subprocess.run(
-        [shell, "-eu", "-c", normalization, "repair", str(shadow)],
-        env={"PATH": "/usr/bin:/bin", "SOURCE_DATE_EPOCH": "1796169600", "TMPDIR": str(tmp_path)},
-        capture_output=True,
-        check=False,
-    )
-    if case in ("later", "original"):
+
+    def run_normalization() -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            [shell, "-eu", "-c", normalization, "repair", str(shadow), str(candidates)],
+            env={
+                "PATH": "/usr/bin:/bin",
+                "LC_ALL": "C",
+                "SOURCE_DATE_EPOCH": "1796169600",
+                "TMPDIR": str(candidates),
+            },
+            capture_output=True,
+            check=False,
+        )
+
+    shadow.write_bytes(later)
+    shadow.chmod(0o640)
+    inode = shadow.stat().st_ino
+    baseline = run_normalization()
+    assert baseline.returncode == 0, (baseline.stdout, baseline.stderr)
+    assert shadow.read_bytes() == expected
+    assert shadow.stat().st_ino == inode
+    assert stat.S_IMODE(shadow.stat().st_mode) == 0o640
+    assert not list(candidates.iterdir())
+    if case == "later":
+        return
+
+    shadow.write_bytes(material)
+    result = run_normalization()
+    if case == "original":
         assert result.returncode == 0, result.stderr
         assert shadow.read_bytes() == expected
     else:
-        assert result.returncode != 0
+        assert result.returncode == 1, (result.stdout, result.stderr)
+        (candidate,) = candidates.iterdir()
+        if case == "other-change":
+            # AWK finished and retained the unrelated change. The real checksum rejected it.
+            assert candidate.read_bytes() == expected.replace(b"20000", b"20222")
+            assert result.stdout == os.fsencode(candidate) + b": FAILED\n"
+        else:
+            # AWK rejected malformed account rows before the checksum could report anything.
+            partial = {
+                "missing": material,
+                "duplicate": expected + b"klogd:!:20789::::::\n",
+                "nonnumeric": b"other:!:20000::::::\n",
+            }
+            assert candidate.read_bytes() == partial[case]
+            assert (result.stdout, result.stderr) == (b"", b"")
         assert shadow.read_bytes() == material
     assert shadow.stat().st_ino == inode
     assert stat.S_IMODE(shadow.stat().st_mode) == 0o640
@@ -5204,7 +5256,16 @@ def test_alertmanager_actual_caller_steps_fit_distinct_enclosing_budgets_and_ret
     workflow = _workflow(CD_WORKFLOW)
     env = workflow["env"]
 
+    def selector_limit(route_id: str) -> str:
+        return (
+            "${{ " + _RDEV_SELECTOR_JOB + f" && steps.{route_id}.outputs.mode == "
+            "'changed_pr_candidate' && 6 || 4 }}"
+        )
+
     def minutes(step: dict[str, Any]) -> int:
+        if step.get("name") == "Select authenticated Prometheus PR evidence":
+            assert step["timeout-minutes"] == selector_limit("prometheus-route")
+            return 4
         value = step.get("timeout-minutes")
         if isinstance(value, str):
             match = re.fullmatch(r"\$\{\{ fromJSON\(env\.(\w+)\) \}\}", value)
@@ -5241,11 +5302,12 @@ def test_alertmanager_actual_caller_steps_fit_distinct_enclosing_budgets_and_ret
     pr_total = sum(minutes(step) for step in shared if step["name"] not in excluded)
     assert pr_total == 168 and "|| '170'" in pr["timeout-minutes"]
     selector = _named_step(shared, "Select authenticated Prometheus PR evidence")
-    assert selector["timeout-minutes"] == 4 and "reserved_minutes = 168" in selector["run"]
+    assert pr_total + (6 - 4) == 170 and "reserved_minutes = 168" in selector["run"]
     ci = _workflow(REPO_ROOT / ".github/workflows/ci.yml")
     lint = _job(ci, "lint")
     all_lint = _steps(lint)
     dynamic = {
+        selector_limit("checkpoint-route"): 4,
         "${{ fromJSON(env.ALERTMANAGER_LINT_CHECK_MINUTES) }}": 60,
         "${{ fromJSON(env.ALERTMANAGER_GENERIC_NATIVE_MINUTES) }}": 40,
         "${{ fromJSON(env.ALERTMANAGER_PREPARATION_MINUTES) }}": int(
@@ -5257,10 +5319,12 @@ def test_alertmanager_actual_caller_steps_fit_distinct_enclosing_budgets_and_ret
         for step in all_lint
         for value in (step["timeout-minutes"],)
     )
-    assert lint_total == 190 and "|| '190'" in lint["timeout-minutes"]
+    assert lint_total == 190 and lint_total + (6 - 4) == 192
+    assert lint["timeout-minutes"] == _RDEV_CI_LINT_TIMEOUT
     lint_selector = _named_step(all_lint, "Select authenticated Prometheus PR evidence")
     assert (
-        lint_selector["timeout-minutes"] == 4 and "reserved_minutes = 90 +" in lint_selector["run"]
+        lint_selector["timeout-minutes"] == selector_limit("checkpoint-route")
+        and "reserved_minutes = 90 +" in lint_selector["run"]
     )
     assert sum(map(minutes, _steps(_job(workflow, "alertmanager-retained-candidate")))) == 79
     assert sum(map(minutes, _steps(_job(workflow, "obs2a-checkpoint-native")))) <= 102
@@ -9798,3 +9862,95 @@ esac
         ]
     else:
         assert not (tmp_path / "privileged-calls").exists()
+
+
+@pytest.mark.parametrize(
+    "workflow,job,ordinary_minimum",
+    [("ci", "lint", 190), ("cd", "prometheus-image-security-pr", 168)],
+)
+@pytest.mark.parametrize(
+    "number,head_ref,mode,job_delta,base_seconds,cleanup,expected",
+    [
+        (2491, "codex/rdev-01-remote-development", "changed_pr_candidate", 2, 60, 120, "210 120"),
+        (
+            2491,
+            "codex/rdev-01-remote-development",
+            "changed_pr_candidate",
+            1,
+            60,
+            120,
+            "Prometheus_selection_enclosing_budget_HOLD",
+        ),
+        (
+            2491,
+            "codex/rdev-01-remote-development",
+            "changed_pr_candidate",
+            2,
+            61,
+            120,
+            "Prometheus_selection_budget_HOLD",
+        ),
+        (
+            2491,
+            "codex/rdev-01-remote-development",
+            "changed_pr_candidate",
+            2,
+            60,
+            119,
+            "Prometheus_selection_budget_HOLD",
+        ),
+        (2491, "codex/rdev-01-remote-development", "unchanged_pr_published", 0, 60, 120, "60 120"),
+        (2491, "other", "changed_pr_candidate", 0, 60, 120, "60 120"),
+        (2494, "codex/rdev-01-remote-development", "changed_pr_candidate", 0, 60, 120, "60 120"),
+    ],
+)
+def test_prometheus_selected_source_budget_keeps_both_native_caller_reserves(
+    workflow: str,
+    job: str,
+    ordinary_minimum: int,
+    number: int,
+    head_ref: str,
+    mode: str,
+    job_delta: int,
+    base_seconds: int,
+    cleanup: int,
+    expected: str,
+) -> None:
+    """Exercise the actual deadline calculation after the fixed control and PR identity gates."""
+    document = _workflow(REPO_ROOT / ".github/workflows" / (workflow + ".yml"))
+    step = _named_step(_steps(_job(document, job)), "Select authenticated Prometheus PR evidence")
+    program = step["run"]
+    start = program.index("seconds, cleanup = int(")
+    end = program.index("deadline = time.monotonic() + seconds", start)
+    assert program.index('raise SystemExit("Prometheus_material_revision_HOLD")') < start
+    assert program.index('signal.signal(signal.SIGTERM, trusted["interrupt"])') > end
+    assert program.index('signal.signal(signal.SIGINT, trusted["interrupt"])') > end
+    assert program.index('trusted["check_deadline"](deadline)') > end
+    assert program.index('trusted["check_deadline"](deadline + cleanup)') > end
+    env = {
+        "PROMETHEUS_CLASSIFIED_MODE": mode,
+        "PROMETHEUS_SELECT_SECONDS": str(base_seconds),
+        "PROMETHEUS_CLEANUP_SECONDS": str(cleanup),
+        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": str(ordinary_minimum + job_delta),
+        "ALERTMANAGER_GENERIC_NATIVE_MINUTES": "40",
+        "ALERTMANAGER_LINT_CHECK_MINUTES": "60",
+    }
+    setup = (
+        f"import os\nevent = {{'number': {number!r}}}\npr = {{'head': {{'ref': {head_ref!r}}}}}\n"
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            setup + program[start:end] + "\nprint(seconds, cleanup)",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    assert result.returncode == int(expected.endswith("HOLD"))
+    assert (result.stderr if result.returncode else result.stdout).strip() == expected

@@ -43,6 +43,14 @@ horizon, and the staging prerequisites. Reserve enough time for the bounded
 staging operation. If the window or the artifacts cannot be verified, hold
 the merge. Workflow concurrency alone cannot reserve this window.
 
+For the #2491 selected Prometheus generation, verify the original source,
+package companion and pair jobs and the selected output before qualifying the
+Caddy caller. The CI and CD prototypes include the shell corrections and the
+staging preparation step. Independently compare their complete bytes and
+Nightly's test-only prefetch, then derive all three caller pins from the same
+reviewed controller. Preserve the original Caddy and Alertmanager evidence
+and the new Prometheus producer's own selection and publication records.
+
 The trusted-main staging job owns first publication. Record its run, attempt,
 job, write step and digest pullback. After an interruption, use the existing
 retry only when the original write was affirmatively skipped and the tag is

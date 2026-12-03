@@ -1240,6 +1240,14 @@ _RDEV_SECOND_CALLERS = (
 )
 _RDEV_SECOND_BASELINE = "3a069c5d9f7cba050a42cac658aabb84d8550500"  # pragma: allowlist secret - published baseline Git blob
 _RDEV_REVIEW_TECHNICAL = "14734cfe5f69fd6b03c2fda116388be242aa88f8"  # pragma: allowlist secret
+# Set the selected source and generated baseline only after the genuine P2 exists.
+# The genuine P1 selecting the corrected tool fixes its full original T coordinates.
+_RDEV_QUALIFIED_P1 = (
+    "26b52a778e935cf05e1f4ae0f6fdeb3623c6eb9f"  # pragma: allowlist secret - published source commit
+)
+_RDEV_SELECTED_P2 = "ed3d16e6fbfbce1709139b1f2be3d1d905f508c0"  # pragma: allowlist secret
+_RDEV_SELECTED_BASELINE = "804df72af8ac141a41fd20c623c3a80ae6eba62d"  # pragma: allowlist secret
+_RDEV_SELECTED_TECHNICAL = ""  # pragma: allowlist secret
 _RDEV_COMPILER_CALLERS = _RDEV_CALLERS | {_PROM_NIGHTLY}
 _RDEV_REVIEW_PATHS = _RDEV_COMPILER_CALLERS | {
     ".github/workflows/frontend-ci.yml",
@@ -1250,6 +1258,23 @@ _RDEV_REVIEW_PATHS = _RDEV_COMPILER_CALLERS | {
     "scripts/ci/check_docker_runtime_dependency_surface.py",
     "tests/test_caddy_compiler_promotion.py",
     "tests/test_caddy_deploy_provenance.py",
+    "tests/test_docker_runtime_dependency_surface.py",
+    "tests/test_prometheus_source_image.py",
+}
+# Independently checked against the reviewed CI/CD shell and staging changes on the K3 prototypes.
+_RDEV_SELECTED_PROTOTYPES = {
+    ".github/workflows/ci.yml": "bb5b5849125728ecab04368f9111cd9f9fe5977e",  # pragma: allowlist secret - public workflow Git blob
+    ".github/workflows/cd.yml": "6b6816737d790e77219fe792793f3a93abc35319",  # pragma: allowlist secret - public workflow Git blob
+    _PROM_NIGHTLY: "486ed298a3fc5358717400a22eb8ea7e84737df0",  # pragma: allowlist secret - public workflow Git blob
+}
+_RDEV_SELECTED_PATHS = _RDEV_COMPILER_CALLERS | {
+    "docs/dev/REMOTE_DEVELOPMENT.md",
+    "docs/roadmap/BACKLOG_LEDGER.md",
+    "scripts/ci/caddy_compiler/promote.py",
+    "scripts/ci/check_docker_runtime_dependency_surface.py",
+    "tests/test_caddy_compiler_promotion.py",
+    "tests/test_caddy_deploy_provenance.py",
+    "tests/test_ci_workflow_pr_size_governance_contract.py",
     "tests/test_docker_runtime_dependency_surface.py",
     "tests/test_prometheus_source_image.py",
 }
@@ -1329,7 +1354,14 @@ def _rdev_compiler_controller(read: Callable[[str], Any], base: str, controller:
         return False
     pinned = _publisher_repair_parent(read, controller)
     technical = _publisher_repair_parent(read, pinned)
-    if technical == _RDEV_REVIEW_TECHNICAL:
+    if technical == _RDEV_SELECTED_TECHNICAL:
+        if not all(
+            re.fullmatch(_REPAIR_SHA, value)
+            for value in (_RDEV_SELECTED_P2, _RDEV_SELECTED_BASELINE)
+        ):
+            return False
+        previous = _RDEV_SELECTED_P2
+    elif technical == _RDEV_REVIEW_TECHNICAL:
         previous = _RDEV_SECOND_CALLERS
     elif technical == _RDEV_COMPILER_TECHNICAL:
         previous = _RDEV_FIRST_CALLERS
@@ -1377,9 +1409,49 @@ def _rdev_original_paths(read: Callable[[str], Any], base: str, head: str) -> se
     return paths
 
 
+def _rdev_baseline_offsets(
+    read: Callable[[str], Any],
+    old_blob: str,
+    new_blob: str,
+    paths: frozenset[str],
+    diagnostic: str,
+    *,
+    sources: _PublisherDelta | None = None,
+) -> None:
+    """Permit actual line movements in listed files while preserving every other finding field."""
+    from scripts.ci.prometheus_source_image import canonical_data, one_object, require
+
+    before = one_object(_publisher_git_blob(read, old_blob))
+    after = one_object(_publisher_git_blob(read, new_blob))
+    after["generated_at"] = before["generated_at"]
+    moved = False
+    for path in paths & before["results"].keys():
+        if sources is not None:
+            original, updated = sources[path]
+            if original is None or updated is None:
+                raise ValueError(diagnostic)
+            left = _publisher_git_blob(read, original[1]).splitlines()
+            right = _publisher_git_blob(read, updated[1]).splitlines()
+        for old_row, new_row in zip(before["results"][path], after["results"][path], strict=True):
+            if sources is not None:
+                old_line, new_line = old_row["line_number"], new_row["line_number"]
+                require(0 < old_line <= len(left) and 0 < new_line <= len(right), diagnostic)
+                line = left[old_line - 1]
+                require(
+                    right[new_line - 1] == line
+                    and left.count(line) == right.count(line)
+                    and left[:old_line].count(line) == right[:new_line].count(line),
+                    diagnostic,
+                )
+            if new_row["line_number"] != old_row["line_number"]:
+                moved = True
+                new_row["line_number"] = old_row["line_number"]
+    require(moved and canonical_data(before) == canonical_data(after), diagnostic)
+
+
 def _rdev_review_material(read: Callable[[str], Any], technical: str) -> None:
     """Bind the reviewed source tree and restore all three complete incumbent caller blobs."""
-    from scripts.ci.prometheus_source_image import canonical_data, one_object, require
+    from scripts.ci.prometheus_source_image import require
 
     previous = _RDEV_SECOND_CALLERS
     hook = _publisher_repair_parent(read, technical)
@@ -1394,17 +1466,12 @@ def _rdev_review_material(read: Callable[[str], Any], technical: str) -> None:
         == _RDEV_COMPILER_BASELINE_SHA256,
         "publisher_rdev_review_baseline",
     )
-    before = one_object(_publisher_git_blob(read, _RDEV_SECOND_BASELINE))
-    after = one_object(_publisher_git_blob(read, new_entry[1]))
-    after["generated_at"] = before["generated_at"]
-    moved = False
-    for path in _RDEV_REVIEW_PATHS & before["results"].keys():
-        for old_row, new_row in zip(before["results"][path], after["results"][path], strict=True):
-            if new_row["line_number"] != old_row["line_number"]:
-                moved = True
-                new_row["line_number"] = old_row["line_number"]
-    require(
-        moved and canonical_data(before) == canonical_data(after), "publisher_rdev_review_baseline"
+    _rdev_baseline_offsets(
+        read,
+        _RDEV_SECOND_BASELINE,
+        new_entry[1],
+        _RDEV_REVIEW_PATHS,
+        "publisher_rdev_review_baseline",
     )
     # The complete hook-to-technical delta also proves that J3 retained the exact baseline blob.
     changes = _publisher_tree_delta(read, hook, technical, _RDEV_REVIEW_PATHS)
@@ -1423,6 +1490,93 @@ def _rdev_review_material(read: Callable[[str], Any], technical: str) -> None:
         and all(changes[path] == (after, before) for path, (before, after) in pins.items()),
         "publisher_rdev_review_caller_prototypes",
     )
+
+
+def _rdev_qualified_material(read: Callable[[str], Any], technical: str) -> None:
+    """Join the exact selected producer to the three new caller prototypes and Caddy correction."""
+    from types import SimpleNamespace
+    from typing import cast
+    from scripts.ci import prometheus_source_image as producer
+
+    selected = _RDEV_SELECTED_P2
+    diagnostic = "publisher_rdev_qualified_source"
+    producer.require(
+        technical == _RDEV_SELECTED_TECHNICAL
+        and all(
+            re.fullmatch(_REPAIR_SHA, value)
+            for value in (technical, selected, _RDEV_SELECTED_BASELINE)
+        ),
+        diagnostic,
+    )
+    hook = _publisher_repair_parent(read, technical)
+    producer.require(_publisher_repair_parent(read, hook) == selected, diagnostic)
+    baseline = ".secrets.baseline"
+    delta = _publisher_tree_delta(read, selected, hook, {baseline})
+    before, after = delta.get(baseline, (None, None))
+    if before is None or after != ("100644", _RDEV_SELECTED_BASELINE):
+        raise ValueError(diagnostic)
+    producer.require(
+        _publisher_baseline_projection(read, before[1])
+        == _publisher_baseline_projection(read, _RDEV_SELECTED_BASELINE),
+        "publisher_rdev_qualified_baseline",
+    )
+    changes = _publisher_tree_delta(read, hook, technical, _RDEV_SELECTED_PATHS)
+    producer.require(
+        set(changes) == _RDEV_SELECTED_PATHS
+        and all(
+            old is not None and new is not None and old[0] == new[0] == "100644"
+            for old, new in changes.values()
+        )
+        and all(
+            changes[path][1] == ("100644", blob) for path, blob in _RDEV_SELECTED_PROTOTYPES.items()
+        ),
+        "publisher_rdev_qualified_correction",
+    )
+    _rdev_baseline_offsets(
+        read,
+        before[1],
+        _RDEV_SELECTED_BASELINE,
+        frozenset(
+            {
+                ".github/workflows/ci.yml",
+                "scripts/ci/check_docker_runtime_dependency_surface.py",
+                "tests/test_caddy_deploy_provenance.py",
+                "tests/test_ci_workflow_pr_size_governance_contract.py",
+                "tests/test_docker_runtime_dependency_surface.py",
+                "tests/test_prometheus_source_image.py",
+            }
+        ),
+        "publisher_rdev_qualified_baseline",
+        sources=changes,
+    )
+    # Reuse the frozen producer's native Git selection contract. No image download
+    # or registry operation takes place in this caller/material check.
+    prefix = "/repos/" + CADDY_REPOSITORY + "/"
+
+    def json_source(path: str) -> Any:
+        producer.require(path.startswith(prefix), diagnostic)
+        return read("/" + path[len(prefix) :])
+
+    def source_files(revision: str, paths: tuple[str, ...]) -> dict[str, bytes]:
+        return _publisher_source_files(read, revision, paths)
+
+    api = cast(producer.GitHubRead, SimpleNamespace(json=json_source, source_files=source_files))
+    raw = source_files(selected, (producer.MANIFEST_PATH,))[producer.MANIFEST_PATH]
+    manifest = producer.one_object(raw)
+    # The generation reader also supports later PR heads; this anchor must itself be P2.
+    parent = _publisher_repair_parent(read, selected)
+    producer.require(
+        source_files(parent, (producer.MANIFEST_PATH,))[producer.MANIFEST_PATH] != raw,
+        "publisher_rdev_exact_pair_selection",
+    )
+    origin = manifest["candidate"]["producer"]
+    producer.exact_data(
+        [origin["workflow_id"], origin["source_head"]], [199904435, _RDEV_QUALIFIED_P1]
+    )
+    producer._rdev_selected_generation(api, manifest, selected, _RDEV_BASE)
+    # P2's immutable manifest selects the original B. The existing selected-image
+    # readers own the live B/T evidence, transport, native image and registry checks.
+    # Replaying Git history here must not add a new cross-service expiry dependency.
 
 
 def _rdev_compiler_baseline(read: Callable[[str], Any], technical: str) -> None:
@@ -1452,7 +1606,10 @@ def _rdev_compiler_material(
 
     pinned = _publisher_repair_parent(read, controller)
     technical = _publisher_repair_parent(read, pinned)
-    if technical == _RDEV_REVIEW_TECHNICAL:
+    if technical == _RDEV_SELECTED_TECHNICAL:
+        _rdev_qualified_material(read, technical)
+        declaration = b'\n_RDEV_SELECTED_TECHNICAL = "'
+    elif technical == _RDEV_REVIEW_TECHNICAL:
         _rdev_review_material(read, technical)
         declaration = b'\n_RDEV_REVIEW_TECHNICAL = "'
     else:

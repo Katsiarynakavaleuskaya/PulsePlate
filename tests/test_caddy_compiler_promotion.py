@@ -7,12 +7,17 @@ import json
 import os
 import shutil
 import subprocess
+import sys
+import tarfile
 import time
+from datetime import datetime, timedelta, timezone
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 import pytest
+import yaml
 
 from scripts.ci.caddy_compiler import promote as publisher
 
@@ -161,6 +166,7 @@ def test_compiler_archive_requires_one_exact_member(
         ("wrong-order", "compiler_upload_before_qualification"),
         ("multiple", "compiler_unique_original_artifact"),
         ("expired", "compiler_native_artifact_binding"),
+        ("past-expiry", "compiler_native_artifact_binding"),
         ("wrong-run", "compiler_native_artifact_binding"),
         ("moved-upload", "compiler_native_artifact_binding"),
         ("api-drift", "declared_data_value"),
@@ -218,6 +224,7 @@ def test_publisher_requires_the_original_qualified_artifact(
         id=19,
         name="caddy-compiler-17-1",
         expired=fault == "expired",
+        expires_at="2025-01-01T00:00:00Z" if fault == "past-expiry" else "2099-01-01T00:00:00Z",
         size_in_bytes=len(raw),
         created_at=start if fault == "moved-upload" else mid,
         digest="sha256:" + publisher.native.sha(raw),
@@ -284,7 +291,7 @@ def test_compiler_download_requires_nonempty_native_bytes(bad: Any) -> None:
         ("copy-unknown", "compiler_prior_publication_not_proven_skipped"),
         ("false-skip", "compiler_prior_publication_may_have_started"),
         ("tag-collision", "immutable_tag_existing_other_subject_HOLD"),
-        ("main-drift", "compiler_main_before_registry"),
+        ("main-drift", "declared_data_value"),
         ("alias-lost", "compiler_final_published_subject"),
         ("vanished-tag", "compiler_package_changed_before_copy"),
         ("different-merge", "compiler_exact_merged_push"),
@@ -292,6 +299,33 @@ def test_compiler_download_requires_nonempty_native_bytes(bad: Any) -> None:
         ("cleanup-and-readback", "compiler_pullback_root"),
         ("close-error", "synthetic_cleanup_failure"),
         ("wrong-ref", "compiler_current_main_ref"),
+        ("preparation-failed-then-skipped", None),
+        ("missing-preparation", "compiler_unique_preparation"),
+        ("duplicate-preparation", "compiler_unique_preparation"),
+        ("failed-preparation", "compiler_successful_prior_preparation"),
+        ("duplicate-writer", "compiler_successful_prior_preparation"),
+        ("archive-drift", "compiler_prepared_archive"),
+        ("source-drift", "declared_data_value"),
+        ("copier-drift", "compiler_copier_digest"),
+        ("copier-expired", "compiler_current_copier_artifact"),
+        ("old-manifest", "compiler_copier_selected_PR"),
+        ("foreign-B-ref", "compiler_copier_selected_PR"),
+        ("other-generation", "declared_data_value"),
+        ("manifest-substitution", "declared_data_value"),
+        ("foreign-T-ref", "rdev_prometheus_attempt_inventory"),
+        ("foreign-T-repo", "publisher_repair_actual_run_attempt"),
+        ("wrong-T-id", "compiler_current_copier_artifact"),
+        ("T-skipped", "compiler_current_copier_qualification"),
+        ("unqualified-B", "fixture_corrupt_original_B"),
+        ("wrong-qualified-T", "declared_data_value"),
+        ("wrong-qualified-binary", "compiler_copier_digest"),
+        ("custody-drift", "compiler_prepared_custody"),
+        ("expired", "compiler_shared_preparation_deadline"),
+        ("blob-drift", "blob_identity"),
+        ("layout-index-drift", "compiler_prepared_layout_digest"),
+        ("wrong-attempt", "publisher_repair_attempt_job_identity"),
+        ("elapsed-clock", "qualification_deadline"),
+        ("bad-clock", "compiler_prepared_clock"),
     ],
 )
 def test_main_publisher_native_copy_and_retry(
@@ -313,6 +347,7 @@ def test_main_publisher_native_copy_and_retry(
         2
         if fault
         in {
+            "preparation-failed-then-skipped",
             "completed-copy",
             "skipped-step",
             "skipped-job",
@@ -341,7 +376,65 @@ def test_main_publisher_native_copy_and_retry(
     for name in ("gh", "docker"):
         (executable / name).touch(mode=0o700)
     monkeypatch.setenv("PATH", str(executable) + os.pathsep + os.environ["PATH"])
+    prior_preparation_failed = False
+    pr["head"]["sha"] = "c" * 40
+    caddy_source = "d" * 40
+    copier_meta = selected_copier_coordinates()
+    copier_meta.update(
+        run_id=915,
+        artifact_id=916,
+        artifact_name="prometheus-oras-915-1",
+        binary_bytes=len(b"synthetic-tool"),
+        binary_sha256=n.sha(b"synthetic-tool"),
+    )
+    selected_prom_manifest: dict[str, Any] = {
+        "candidate": {
+            "producer": {
+                "pr_number": 2494 if fault == "old-manifest" else 2491,
+                "source_ref": "refs/heads/other" if fault == "foreign-B-ref" else n.RDEV_REF,
+            }
+        },
+        "inputs": {"oras": {"retained": copier_meta}},
+    }
+    original_manifest = deepcopy(selected_prom_manifest)
+    if fault == "manifest-substitution":
+        original_manifest["inputs"]["oras"]["retained"]["artifact_id"] = 917
+
+    def selected_manifest(path: Path) -> dict[str, Any]:
+        assert path == root / n.MANIFEST_PATH
+        return deepcopy(selected_prom_manifest)
+
+    def selection(
+        api: Any, checkout: Path, actual: dict[str, Any], event_name: str, sha: str
+    ) -> dict[str, Any]:
+        assert checkout == root and actual == event and event_name == "push" and sha == merge
+        return {
+            "mode": "unchanged_published" if fault == "other-generation" else "new_main_selection",
+            "head": merge,
+            "publisher_head": merge,
+            "final_PR_head": pr["head"]["sha"],
+        }
+
+    def native_files(api: Any, revision: str, paths: tuple[str, ...]) -> dict[str, bytes]:
+        assert revision == merge and paths == (n.MANIFEST_PATH,)
+        return {n.MANIFEST_PATH: n.canonical_data(original_manifest)}
+
+    monkeypatch.setattr(n, "read_image_manifest", selected_manifest)
+    monkeypatch.setattr(n, "event_admission", selection)
+    monkeypatch.setattr(n.GitHubRead, "source_files", native_files)
+    current_phase = "prepare"
     read_main = 0
+    output_file = tmp_path / "outputs.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output_file))
+    monkeypatch.delenv("CADDY_PREPARED_DIRECTORY", raising=False)
+    monkeypatch.delenv("CADDY_PREPARED_START_NS", raising=False)
+    stage = tmp_path / f"caddy-compiler-inputs-{merge}-17-{attempt}"
+
+    def timestamp(delta: int) -> str:
+        return (datetime.now(timezone.utc) + timedelta(seconds=delta)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+
     package: list[dict[str, Any]] = [
         {"name": publisher.DIGEST, "metadata": {"container": {"tags": ["prior-alias"]}}}
     ]
@@ -362,13 +455,58 @@ def test_main_publisher_native_copy_and_retry(
             return pr
         if path == "/git/ref/heads/main":
             read_main += 1
-            sha = "c" * 40 if fault == "main-drift" and read_main > 1 else merge
+            sha = "c" * 40 if fault == "main-drift" and current_phase == "publish" else merge
             return {
                 "ref": "refs/heads/topic" if fault == "wrong-ref" else "refs/heads/main",
                 "object": {
                     "type": "commit",
                     "sha": sha,
                     "url": f"https://api.github.com/repos/{publisher.REPOSITORY}/git/commits/{sha}",
+                },
+            }
+        if path == "/actions/workflows/build.yml":
+            return {"id": 199904435, "path": ".github/workflows/build.yml"}
+        if path == "/actions/runs/915/attempts/1":
+            owner = {"type": "User", "id": 169792616, "login": publisher.REPOSITORY.split("/")[0]}
+            return {
+                "id": 915,
+                "run_attempt": 1,
+                "event": "workflow_dispatch",
+                "path": ".github/workflows/build.yml",
+                "workflow_id": 199904435,
+                "repository": {"id": 1043311030},
+                "head_repository": {"id": 100 if fault == "foreign-T-repo" else 1043311030},
+                "head_sha": copier_meta["source_head"],
+                "head_branch": "other" if fault == "foreign-T-ref" else publisher.BRANCH,
+                "status": "completed",
+                "conclusion": "success",
+                "actor": owner,
+                "triggering_actor": owner,
+            }
+        if path == "/actions/runs/915/attempts/1/jobs?per_page=100&page=1":
+            job = {
+                "run_id": 915,
+                "id": 918,
+                "run_attempt": 1,
+                "name": "prometheus-oras-qualification",
+                "status": "completed",
+                "conclusion": "skipped" if fault == "T-skipped" else "success",
+                "head_sha": copier_meta["source_head"],
+                "head_branch": publisher.BRANCH,
+            }
+            return {"total_count": 1, "jobs": [job]}
+        if path == f"/actions/artifacts/{copier_meta['artifact_id']}":
+            return {
+                "id": 990 if fault == "wrong-T-id" else copier_meta["artifact_id"],
+                "digest": copier_meta["artifact_digest"],
+                "name": copier_meta["artifact_name"],
+                "expired": fault == "copier-expired",
+                "expires_at": "2099-01-01T00:00:00Z",
+                "workflow_run": {
+                    "id": copier_meta["run_id"],
+                    "head_sha": copier_meta["source_head"],
+                    "repository_id": 1043311030,
+                    "head_repository_id": 1043311030,
                 },
             }
         if path == "/actions/workflows/cd.yml":
@@ -418,6 +556,44 @@ def test_main_publisher_native_copy_and_retry(
                     job["steps"] = []
                 if fault == "skipped-job":
                     job["conclusion"] = "skipped"
+            if not completed:
+                prep_step = {
+                    "name": publisher.PREPARE,
+                    "number": 2,
+                    "status": "in_progress",
+                    "started_at": timestamp(-10),
+                    "completed_at": None,
+                    "conclusion": None,
+                }
+                writer_step = {
+                    "name": publisher.STEP,
+                    "number": 8,
+                    "status": "in_progress",
+                    "started_at": timestamp(-1),
+                }
+                if current_phase == "publish":
+                    prep_step.update(
+                        status="completed", conclusion="success", completed_at=timestamp(-5)
+                    )
+                    if fault == "failed-preparation":
+                        prep_step["conclusion"] = "failure"
+                    if fault == "expired":
+                        prep_step["started_at"] = timestamp(-901)
+                    job["steps"] = [prep_step, writer_step]
+                    if fault == "wrong-attempt":
+                        job["run_attempt"] = attempt + 1
+                    if fault == "missing-preparation":
+                        job["steps"] = [writer_step]
+                    if fault == "duplicate-preparation":
+                        job["steps"].append(prep_step)
+                    if fault == "duplicate-writer":
+                        job["steps"].append(writer_step)
+                else:
+                    job["steps"] = [prep_step]
+            if completed and prior_preparation_failed:
+                job["steps"].insert(
+                    0, {"name": publisher.PREPARE, "conclusion": "failure", "status": "completed"}
+                )
             route = f"/actions/runs/17/attempts/{a}"
             if path == route:
                 return run
@@ -429,10 +605,33 @@ def test_main_publisher_native_copy_and_retry(
     # Keep native source admission and copier verification as separately tested producers.
     def source(*args: Any) -> tuple[Path, dict[str, Any]]:
         assert args[2] == pr and args[3] == event["before"]
-        return args[4] / "compiler.oci.tar", {"run": 91, "artifact": 92}
+        path = args[4] / "compiler.oci.tar"
+        path.write_bytes(archive_bytes)
+        return path, {"run": 91, "artifact": 92, "source": caddy_source}
 
     monkeypatch.setattr(publisher, "uploaded_compiler", source)
-    monkeypatch.setattr(publisher, "qualified_copier", lambda api, r, w: w / "oras")
+
+    def payload(api: Any, checkout: Path, work: Path) -> dict[str, Any]:
+        assert checkout == root and current_phase == "prepare"
+        n.require(fault != "unqualified-B", "fixture_corrupt_original_B")
+        path = work / "oras"
+        path.write_bytes(b"corrupt" if fault == "wrong-qualified-binary" else b"synthetic-tool")
+        path.chmod(0o755)
+        observed = (
+            {**copier_meta, "run_id": 999} if fault == "wrong-qualified-T" else copier_meta.copy()
+        )
+        return {"tool": path, "tool_record": {"coordinates": observed}}
+
+    monkeypatch.setattr(
+        publisher,
+        "original_compiler",
+        lambda *args: (
+            {},
+            {"run": 91, "artifact": 93 if fault == "source-drift" else 92, "source": caddy_source},
+        ),
+    )
+    monkeypatch.setattr(n, "candidate_payload", payload)
+
     monkeypatch.setattr(n, "existing_public_package", lambda api: ({"id": 9374404}, package))
 
     # The synthetic registry returns real OCI files. Only the fixed production
@@ -450,6 +649,20 @@ def test_main_publisher_native_copy_and_retry(
     monkeypatch.setattr(publisher, "SUBJECT", subject)
     monkeypatch.setattr(n, "CADDY_COMPILER_SOURCE", subject)
     package[0]["name"] = digest(manifest)
+
+    raw_files = {
+        "oci-layout": b'{"imageLayoutVersion":"1.0.0"}',
+        "index.json": json.dumps({"manifests": [{"digest": digest(manifest)}]}).encode(),
+    }
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w") as archive:
+        for name, data in raw_files.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+    archive_bytes = packed.getvalue()
+    monkeypatch.setattr(n, "CADDY_RETAINED_COMPILER_BYTES", len(archive_bytes))
+    monkeypatch.setattr(n, "CADDY_RETAINED_COMPILER_SOURCE", "sha256:" + n.sha(archive_bytes))
 
     def capture(
         api: Any,
@@ -474,7 +687,18 @@ def test_main_publisher_native_copy_and_retry(
                 and mode == "materialize"
             )
             assert Path(archive).name == "compiler.oci.tar"
-            Path(prepared).mkdir()
+            assert Path(environment["DOCKER_CONFIG"]).is_dir() and not list(
+                Path(environment["DOCKER_CONFIG"]).iterdir()
+            )
+            layout = Path(prepared) / "layout"
+            blobs = layout / "blobs/sha256"
+            blobs.mkdir(parents=True)
+            (layout / "oci-layout").write_text('{"imageLayoutVersion":"1.0.0"}')
+            (layout / "index.json").write_text(
+                json.dumps({"manifests": [{"digest": digest(manifest)}]})
+            )
+            for data in [manifest, *manifest_blobs]:
+                (blobs / n.sha(data)).write_bytes(data)
             native_commands.append("materialize")
         elif Path(argv[0]).name == "docker":
             assert argv[1:] == [
@@ -495,12 +719,12 @@ def test_main_publisher_native_copy_and_retry(
             native_commands.append("login")
         elif "--from-oci-layout" in argv:
             assert argv == [
-                str(Path(environment["HOME"]) / "oras"),
+                str(stage / "oras"),
                 "cp",
                 "--to-registry-config",
                 environment["DOCKER_CONFIG"] + "/config.json",
                 "--from-oci-layout",
-                environment["HOME"] + "/retained/layout@" + digest(manifest),
+                str(stage / "layout") + "@" + digest(manifest),
                 n.IMAGE_REPOSITORY + ":" + publisher.TAG,
             ]
             package[0]["metadata"]["container"]["tags"].append(publisher.TAG)
@@ -544,16 +768,71 @@ def test_main_publisher_native_copy_and_retry(
 
         def close_after_process_cleanup(api: Any) -> None:
             original_close(api)
-            raise n.QualificationError("synthetic_cleanup_failure")
+            if current_phase == "publish":
+                raise n.QualificationError("synthetic_cleanup_failure")
 
         monkeypatch.setattr(n.GitHubRead, "close", close_after_process_cleanup)
+
+    def execute() -> None:
+        nonlocal current_phase, attempt, stage, prior_preparation_failed
+        if fault == "preparation-failed-then-skipped":
+            # Attempt 1 really executes the read-only path and fails before materialization/login.
+            attempt = 1
+            monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+            with monkeypatch.context() as m:
+
+                def failed(*args: Any) -> Any:
+                    raise n.QualificationError("synthetic_download_failure")
+
+                m.setattr(publisher, "uploaded_compiler", failed)
+                with pytest.raises(n.QualificationError, match="synthetic_download_failure"):
+                    publisher.main("prepare")
+            assert (
+                native_commands == []
+                and not (tmp_path / f"caddy-compiler-inputs-{merge}-17-1").exists()
+            )
+            prior_preparation_failed = True
+            attempt = 2
+            monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+        publisher.main("prepare")
+        assert native_commands == ["materialize"]
+        output = dict(line.split("=", 1) for line in output_file.read_text().splitlines())
+        monkeypatch.setenv("CADDY_PREPARED_START_NS", output["started_ns"])
+        monkeypatch.setenv("CADDY_PREPARED_DIRECTORY", output["directory"])
+        if fault == "archive-drift":
+            (stage / "compiler.oci.tar").write_bytes(b"other")
+        if fault == "copier-drift":
+            (stage / "oras").write_bytes(b"other")
+        if fault == "custody-drift":
+            monkeypatch.setenv("CADDY_PREPARED_DIRECTORY", "0:0")
+        if fault == "blob-drift":
+            (stage / "layout" / "blobs" / "sha256" / n.sha(manifest_blobs[1])).write_bytes(b"other")
+        if fault == "layout-index-drift":
+            (stage / "layout" / "index.json").write_text("{}")
+        if fault == "elapsed-clock":
+            monkeypatch.setenv("CADDY_PREPARED_START_NS", "1")
+        if fault == "bad-clock":
+            monkeypatch.setenv("CADDY_PREPARED_START_NS", "unbound")
+        current_phase = "publish"
+        try:
+            publisher.main("publish")
+        finally:
+            if fault == "custody-drift":
+                with pytest.raises(n.QualificationError, match="compiler_prepared_custody"):
+                    publisher.main("cleanup")
+                assert stage.exists()
+                monkeypatch.setenv("CADDY_PREPARED_DIRECTORY", output["directory"])
+                publisher.main("cleanup")
+        assert not stage.exists()
+
     if error:
         with pytest.raises(n.QualificationError, match=error):
-            publisher.main()
+            execute()
         if fault not in {"bad-readback", "alias-lost", "close-error", "cleanup-and-readback"}:
             assert "copy" not in native_commands
+        assert not stage.exists()
     else:
-        publisher.main()
+        execute()
         output = json.loads(capsys.readouterr().out)
         assert output["copies"] == int(fault != "completed-copy")
         assert output["blobs"] == [r["digest"] for r in descriptors]
@@ -564,13 +843,188 @@ def test_main_publisher_native_copy_and_retry(
             "pullback",
         ]
         assert package[0]["metadata"]["container"]["tags"] == ["prior-alias", publisher.TAG]
-    work = tmp_path / f"caddy-compiler-publication-17-{attempt}"
-    assert not (work / "private").exists() and not (work / "registry").exists()
-    assert all(
-        b"synthetic-compiler-writer" not in f.read_bytes()
-        for f in (work / "evidence").iterdir()
-        if f.is_file()
+    for work in tmp_path.glob("caddy-compiler-*-17-*"):
+        assert not (work / "private").exists() and not (work / "registry").exists()
+        if (work / "evidence").is_dir():
+            assert all(
+                b"synthetic-compiler-writer" not in f.read_bytes()
+                for f in (work / "evidence").iterdir()
+                if f.is_file()
+            )
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic", "spawned", "retained"),
+    [
+        ("expired-clock", "qualification_deadline", False, False),
+        ("absent-stage", "compiler_prepared_custody", False, False),
+        ("wrong-directory", "compiler_prepared_custody", False, True),
+        ("no-credential", "GitHub_credential_missing", False, False),
+        ("before-spawn", "synthetic_constructor_read_failure", False, False),
+        ("settled", "synthetic_constructor_read_failure", True, False),
+        ("live-unresolved", "synthetic_constructor_read_failure", True, True),
+        ("leader-exited-unsettled", "synthetic_constructor_read_failure", True, True),
+        ("outstanding-witness", "synthetic_constructor_read_failure", True, True),
+        ("replaced-after-settlement", "synthetic_constructor_read_failure", True, True),
+    ],
+)
+def test_publication_constructor_preserves_process_and_directory_custody(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+    diagnostic: str,
+    spawned: bool,
+    retained: bool,
+) -> None:
+    n = publisher.native
+    event, env, _ = promotion_source()
+    head = env["GITHUB_SHA"]
+    event_path = tmp_path / "event.json"
+    event_path.write_text(json.dumps(event))
+    stage = tmp_path / f"caddy-compiler-inputs-{head}-17-1"
+    stage.mkdir(mode=0o700)
+    marker = stage / "marker"
+    marker.write_bytes(b"original")
+    identity = publisher.directory_id(stage)
+    if fault == "absent-stage":
+        marker.unlink()
+        stage.rmdir()
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    (tools / "gh").touch(mode=0o700)
+    if fault == "expired-clock":
+        from types import SimpleNamespace
+
+        # Keep this 901-second interval independent of the runner's actual uptime.
+        clock = SimpleNamespace(monotonic=lambda: 902.0, monotonic_ns=lambda: 902_000_000_000)
+        monkeypatch.setattr(publisher, "time", clock)
+        monkeypatch.setattr(n, "time", clock)
+        prepared_start_ns = 1_000_000_000
+    else:
+        prepared_start_ns = time.monotonic_ns()
+    for key, value in {
+        **env,
+        "GITHUB_EVENT_PATH": str(event_path),
+        "GITHUB_RUN_ID": "17",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "RUNNER_TEMP": str(tmp_path),
+        "PATH": str(tools),
+        "CADDY_COMPILER_PUBLICATION_SECONDS": "900",
+        "CADDY_COMPILER_CLEANUP_SECONDS": "60",
+        "CADDY_PREPARED_DIRECTORY": "0:0" if fault == "wrong-directory" else identity,
+        "CADDY_PREPARED_START_NS": str(prepared_start_ns),
+    }.items():
+        monkeypatch.setenv(key, value)
+    if fault == "no-credential":
+        for key in ("GH_TOKEN", "GITHUB_TOKEN"):
+            monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(publisher, "first_compiler_push", lambda *_: True)
+    primary = n.QualificationError("synthetic_constructor_read_failure")
+    child_processes: list[subprocess.Popen[bytes]] = []
+
+    def capture(reader: Any, argv: list[str], maximum: int) -> bytes:
+        assert argv[1:3] == ["auth", "status"]
+        if fault == "before-spawn":
+            raise primary
+        # Only this synthetic child runs. Its environment contains no host credentials.
+        child = subprocess.Popen(
+            [sys.executable, "-I", "-c", "import time; time.sleep(30)"],
+            env={"PATH": "/usr/bin:/bin"},
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        child_processes.append(child)
+        if fault == "outstanding-witness":
+            # A missing leader handle alone cannot settle an existing native group witness.
+            reader.seen[child.pid] = ("synthetic-unsettled",)
+        else:
+            reader.process = child
+        raise primary
+
+    def settle(child: subprocess.Popen[bytes], *args: Any) -> None:
+        assert child in child_processes
+        if fault == "live-unresolved":
+            assert child.poll() is None
+            raise n.QualificationError("synthetic_child_unresolved")
+        child.terminate()
+        child.wait(timeout=5)
+        if fault == "leader-exited-unsettled":
+            raise n.QualificationError("synthetic_child_unresolved")
+        if fault == "replaced-after-settlement":
+            stage.rename(tmp_path / "original-stage")
+            stage.mkdir(mode=0o700)
+            marker.write_bytes(b"replacement")
+
+    monkeypatch.setattr(n.GitHubRead, "_capture", capture)
+    monkeypatch.setattr(n, "cleanup_process", settle)
+    try:
+        with pytest.raises(n.QualificationError) as caught:
+            publisher.main("publish")
+        assert str(caught.value) == diagnostic
+        assert bool(child_processes) is spawned
+        assert marker.exists() is retained
+        if diagnostic == "synthetic_constructor_read_failure":
+            assert caught.value is primary
+        if child_processes:
+            assert (child_processes[0].poll() is None) is (
+                fault in ("live-unresolved", "outstanding-witness")
+            )
+        if fault in ("live-unresolved", "leader-exited-unsettled"):
+            assert any("synthetic_child_unresolved" in note for note in primary.__notes__)
+        if fault in ("live-unresolved", "leader-exited-unsettled", "outstanding-witness"):
+            assert marker.read_bytes() == b"original"
+            assert any("settlement unconfirmed" in note for note in primary.__notes__)
+        if fault == "replaced-after-settlement":
+            assert marker.read_bytes() == b"replacement"
+            assert (tmp_path / "original-stage/marker").read_bytes() == b"original"
+            assert any("Compiler input cleanup failed" in note for note in primary.__notes__)
+    finally:
+        for child in child_processes:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=5)
+
+
+def test_read_only_compiler_preparation_is_adjacent_to_the_sole_writer() -> None:
+    workflow = Path(__file__).resolve().parents[1] / ".github/workflows/cd.yml"
+    job = yaml.safe_load(workflow.read_text())["jobs"]["build"]
+    steps = job["steps"]
+    names = [step["name"] for step in steps]
+    assert names.count(publisher.PREPARE) == names.count(publisher.STEP) == 1
+    index = names.index(publisher.PREPARE)
+    assert names[index - 1 : index + 4] == [
+        "Verify immutable backend revision",
+        publisher.PREPARE,
+        publisher.STEP,
+        "Clean up prepared compiler inputs",
+        "Build & Push Caddy image (staging)",
+    ]
+    assert (
+        names.index("Log in to Container Registry")
+        < names.index("Build & Push backend image (staging)")
+        < index - 1
     )
+    assert job["env"]["CADDY_COMPILER_PUBLICATION_SECONDS"] == "900"
+    assert job["env"]["CADDY_COMPILER_CLEANUP_SECONDS"] == "60"
+    prep, writer, cleanup = steps[index : index + 3]
+    # GitHub's normal success dependency leaves this uniquely named writer skipped if preparation fails.
+    assert "if" not in prep and "if" not in writer
+    assert prep["run"].endswith(".promote prepare") and writer["run"].endswith(".promote publish")
+    assert (
+        writer["env"]["CADDY_PREPARED_DIRECTORY"]
+        == "${{ steps.compiler-prepare.outputs.directory }}"
+    )
+    assert (
+        writer["env"]["CADDY_PREPARED_START_NS"]
+        == "${{ steps.compiler-prepare.outputs.started_ns }}"
+    )
+    assert (
+        cleanup["if"]
+        == "${{ always() && steps.compiler-publisher.outcome == 'skipped' && steps.compiler-prepare.outputs.directory != '' }}"
+    )
+    assert "GH_TOKEN" not in cleanup["env"]
 
 
 def test_ordinary_main_after_251_commits_does_not_read_expired_pr_artifacts(
@@ -634,7 +1088,7 @@ def test_ordinary_main_after_251_commits_does_not_read_expired_pr_artifacts(
             "Ordinary staging must not depend on expired historical Actions objects or registry writes"
         )
 
-    monkeypatch.setattr(publisher.native, "GitHubRead", expired)
+    monkeypatch.setattr(publisher, "_PublicationReader", expired)
     publisher.main()
     assert "Ordinary staging" in capsys.readouterr().out
     assert not (tmp_path / "caddy-compiler-publication-35-1/registry").exists()
@@ -761,6 +1215,8 @@ def test_copier_recomputes_qualified_historical_input_projection(
         return file_hash(path, *args, **kwargs)
 
     monkeypatch.setattr(native, "file_hash", hash_tool)
+    historical_coordinates = publisher.copier_coordinates(api, root, {}, "", native.RDEV_W3)
+    assert historical_coordinates == coordinates
     if fault:
         with pytest.raises(
             native.QualificationError,
@@ -770,6 +1226,29 @@ def test_copier_recomputes_qualified_historical_input_projection(
                 else "compiler_copier_digest"
             ),
         ):
-            publisher.qualified_copier(api, root, work)
+            publisher.qualified_copier(api, root, work, native.RDEV_W3, coordinates)
     else:
-        assert publisher.qualified_copier(api, root, work) == work / "oras"
+        assert (
+            publisher.qualified_copier(api, root, work, native.RDEV_W3, coordinates)
+            == work / "oras"
+        )
+
+
+@pytest.mark.parametrize("field", ["artifact_id", "binary_sha256"])
+def test_original_caddy_source_rejects_replacement_historical_copier(
+    tmp_path: Path, field: str
+) -> None:
+    from typing import cast
+
+    native = publisher.native
+    selected = prepared_compiler_manifest()
+    coordinates = selected_copier_coordinates()
+    coordinates[field] = 27 if field == "artifact_id" else native.sha(b"other historical copier")
+    selected["inputs"]["oras"]["retained"] = coordinates
+    path = tmp_path / native.MANIFEST_PATH
+    path.parent.mkdir(parents=True)
+    path.write_bytes(native.canonical_data(selected))
+    with pytest.raises(native.QualificationError, match=r"^compiler_designated_copier$"):
+        publisher.copier_coordinates(
+            cast(native.GitHubRead, object()), tmp_path, {}, "", native.RDEV_W3
+        )
