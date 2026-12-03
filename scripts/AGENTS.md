@@ -308,6 +308,18 @@ in its direct child. Before publishing, independently inspect and designate
 the frozen technical commit, controller and caller bytes. The mapping-only
 closeout follows the existing procedure.
 
+For the review and UTC-day correction above published `670f3e9b`, freeze
+the technical commit on its required baseline-only child. Use the original
+baseline, with only the stock hook's line movements on reviewed files and
+generated timestamp. Keep its complete bytes in the technical commit. Restore
+CI, CD and Nightly to their complete `effa065e` prototypes. Then change only the
+empty `_RDEV_REVIEW_TECHNICAL` declaration to the actual technical commit
+SHA. Follow it with this instructions-only commit. Inspect the complete
+technical source, controller and direct three-caller successor before
+exposure. Derive each new caller from that controller's actual Git blobs.
+Use the new caller commit for the owner dispatch, original artifact checks
+and CI/CD reads. The final mapping follows the ordinary direct-child rule.
+
 The original owner-dispatched Caddy build retains its checked compiler OCI
 archive in a separate Actions artifact. Readers must bind the original
 successful job, artifact ID, checksum and direct platform manifest before
