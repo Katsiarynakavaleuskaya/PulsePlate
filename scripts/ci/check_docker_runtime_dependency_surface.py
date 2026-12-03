@@ -1247,7 +1247,7 @@ _RDEV_QUALIFIED_P1 = (
 )
 _RDEV_SELECTED_P2 = "ed3d16e6fbfbce1709139b1f2be3d1d905f508c0"  # pragma: allowlist secret
 _RDEV_SELECTED_BASELINE = "804df72af8ac141a41fd20c623c3a80ae6eba62d"  # pragma: allowlist secret
-_RDEV_SELECTED_TECHNICAL = ""  # pragma: allowlist secret
+_RDEV_SELECTED_TECHNICAL = "19908c8a31407490da2a94d990d681887830897a"  # pragma: allowlist secret
 _RDEV_COMPILER_CALLERS = _RDEV_CALLERS | {_PROM_NIGHTLY}
 _RDEV_REVIEW_PATHS = _RDEV_COMPILER_CALLERS | {
     ".github/workflows/frontend-ci.yml",
