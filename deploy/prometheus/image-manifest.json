@@ -322,7 +322,16 @@
         "-buildvcs=false",
         "-ldflags=-X oras.land/oras/internal/version.Version=1.3.4 -X oras.land/oras/internal/version.GitCommit=db9e29505c3059f2b8fde34ae8cae266c5c765e9 -X oras.land/oras/internal/version.BuildMetadata= -X oras.land/oras/internal/version.GitTreeState=clean"
       ],
-      "retained": null
+      "retained": {
+        "source_head": "17a4773b351dec98b08e16ff6816051825fe121b",
+        "run_id": 47145864687,
+        "artifact_id": 15745894031,
+        "artifact_name": "prometheus-oras-47145864687-1",
+        "artifact_digest": "sha256:1f8e1866936d9f39ef59f637f322ac3d445e9e44dadb96d0ba7b83c027adc776",
+        "binary_sha256": "fd0f289bb157b3bc2daf79af5387ad0ff5100c41aee4c521aa90e4c9939fdb61",
+        "binary_bytes": 18509383,
+        "input_digest": "sha256:575c57f34b7744c7cd5ded5bbd9ceebf1bbd7e4e695790ce0ec8dd0f37c3d335"
+      }
     },
     "platform": "linux/amd64",
     "recipe_sha256": "9608dfd00932fcec4c8be42bece02782aaf61936d957cb9b6c3eae6fa6273aa8",
