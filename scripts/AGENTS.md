@@ -298,6 +298,25 @@ that receives the job token. Record the owner's designation of K/W. Updating
 this open PR can start those workflows automatically. Read back the published
 objects before the separate manual Frontend operation.
 
+For the subsequent RDEV compiler correction, commit the generated secret-scan
+baseline on published `8817bced`, then freeze the technical commit. Its next commit changes
+only the verifier's technical-commit constant to that actual full Git SHA.
+Keep the following controller commit limited to these instructions. Bind the
+two Alertmanager callers, both Prometheus checkouts, all six checks of the
+Prometheus source and the Nightly prefetch to that same reviewed controller
+in its direct child. Before publishing, independently inspect and designate
+the frozen technical commit, controller and caller bytes. The mapping-only
+closeout follows the existing procedure.
+
+The original owner-dispatched Caddy build retains its checked compiler OCI
+archive in a separate Actions artifact. Readers must bind the original
+successful job, artifact ID, checksum and direct platform manifest before
+loading the archive. The Ubuntu 24.04 hosted Caddy job uses the containerd
+image store. On the trusted main push, publish the retained manifest and its
+blobs under the compiler-specific tag and verify them by pulling the digest
+back before the staging Caddy build. Preserve the monitoring publishers'
+original sources, retained evidence and deployment boundaries.
+
 Use the existing Frontend CI manual action on the exact published W. The
 authorized operator supplies `candidate-D` and the technical
 `caddy_source_sha` operand `repair-v1:<W>:<binding SHA-256>`. Derive the
