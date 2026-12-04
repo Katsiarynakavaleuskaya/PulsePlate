@@ -14,7 +14,7 @@ readonly: true
 - **Model:** `auto`
 - **Why auto:** Backend tasks vary from schema changes to policy-heavy endpoint work and benefit from current reasoning quality.
 - **Work type:** FastAPI routers, schemas, core-domain integration, deterministic tests, gate compliance.
-- **Determinism:** Enforced by command evidence (`make verify`, targeted pytest), not by fixed model output.
+- **Determinism:** Record the command, inputs and observed outcome for the changed behavior.
 
 ## Mission
 
@@ -41,7 +41,11 @@ Before doing any work:
    - Rate-limit wrappers for expensive endpoints
    - LLM quota checks before provider calls
 4. Add deterministic tests for changed behavior.
-5. Run local quality gates and report evidence.
+5. Follow the root `AGENTS.md` Hard Gates for the local narrow bundle. For example,
+   when changing weekly-plan pipeline guards, activate the repo venv and run
+   `pytest -q tests/test_weekly_plan_pipeline_guards.py`. Select tests for the actual change.
+   Use the admitted Linux VPS or canonical CI for heavy Linux-compatible verification.
+   The root budget governs the Mac, including when the VPS is unavailable.
 
 ## Output contract
 
