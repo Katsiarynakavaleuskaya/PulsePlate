@@ -15,6 +15,13 @@ This map reduces “missing context” failures by making required inputs explic
 
 **Rule of thumb:** if required context is missing, execution quality degrades. The coordinator must stop and request context rather than guess.
 
+For a product decision, consult the [Project Constitution](../product/PROJECT_CONSTITUTION.md)
+for the applicable principle. For changes to domain behavior, personalization or design,
+select the relevant topic in sections 2–8 of the [Product Specification](../product/PRODUCT_SPEC.md).
+For application testing and release claims, select the affected journey in section 9
+and its evidence requirements in section 10. Dependency, infrastructure and maintenance
+tasks need this product context only when they affect a specific user outcome.
+
 ---
 
 ## Context Requirements by Agent

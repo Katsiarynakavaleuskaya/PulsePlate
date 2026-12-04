@@ -1213,6 +1213,8 @@ Start here: AGENTS.md → RUNBOOK_AGENT.md → module AGENTS.
 
 - RUNBOOK_AGENT.md: greps + CI failure triage
 - tests/test_repo_policy_guards.py: enforced architecture rules
+- [Project Constitution](docs/product/PROJECT_CONSTITUTION.md) — product principles and decision criteria
+- [Product Specification](docs/product/PRODUCT_SPEC.md) — domain model, user journeys and availability evidence requirements
 
 ## Engineering lessons
 
