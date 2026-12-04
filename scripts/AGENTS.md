@@ -286,6 +286,17 @@ fingerprints and multiplicity. The hook can update line positions and its
 timestamp. It can retire the two old public deploy checksum fingerprints
 when the checked wrappers replace exactly those base-helper pins.
 
+For `codex/stabilize-main-docker-proxy-20261204`, verify the technical commit
+on base `828b2826` before inserting its Git SHA into the single empty
+`_STABILIZATION_TECHNICAL` declaration. The resulting controller K changes
+only that declaration. Its direct child W replaces the Alertmanager controller
+pin once in each of CI and CD. Inspect the original Q/S/C artifacts and image,
+the reviewed Docker, DevPi and review-governance source bytes, and the complete
+Git changes before the first public action. Private Git checks can verify
+the source sequence. The existing independent owner designation and native
+publisher jobs establish their own evidence on the published source. A later
+integration with #2491 needs its own base, source, caller and publication checks.
+
 Use the existing Frontend CI manual action on the exact published W. The
 authorized operator supplies `candidate-D` and the technical
 `caddy_source_sha` operand `repair-v1:<W>:<binding SHA-256>`. Derive the
