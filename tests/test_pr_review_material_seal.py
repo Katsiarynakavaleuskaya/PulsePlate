@@ -6350,6 +6350,9 @@ def _inspected_stale_seal_fixture(
     monkeypatch: pytest.MonkeyPatch,
     *,
     published: bool = False,
+    sourcery: bool = False,
+    sourcery_merge_fix: bool = False,
+    sourcery_mapped_parent: bool = False,
 ) -> dict[str, Any]:
     """Extend the existing real-Git family with an already-stale historical interval."""
 
@@ -6371,6 +6374,7 @@ def _inspected_stale_seal_fixture(
     stale = _commit(repo, "real S4 material")
     source.write_text(source.read_text() + "S5 = True\n", encoding="utf-8")
     intervening = _commit(repo, "real intervening S5 material")
+    ordinary_fix = stale_sync if sourcery_merge_fix else intervening
     _git(repo, "checkout", "-q", "main")
     (repo / "base-four.txt").write_text("four\n", encoding="utf-8")
     base = _commit(repo, "advance inspected base")
@@ -6394,13 +6398,40 @@ def _inspected_stale_seal_fixture(
         )
         .encode("utf-8")
     )
+    pull_url = "https://github.com/owner/repo/pull/42"
+    sibling_urls = [f"{pull_url}#discussion_r{4774394115+i}" for i in range(5)] if sourcery else []
+    review_id = 6156945339 if sourcery else 900
+    parent_url = f"{pull_url}#pullrequestreview-{review_id}"
+    if sourcery_mapped_parent:
+        ordinary_url = f"- {pull_url}#issuecomment-11"
+        candidate = candidate.replace(
+            ordinary_url.encode(), f"- {parent_url}\n{ordinary_url}".encode()
+        )
+    if sibling_urls:
+        candidate = candidate.replace(
+            b"#issuecomment-11",
+            ("#issuecomment-11" + "".join(f"\n- {url}" for url in sibling_urls)).encode(),
+        )
+    if sibling_urls:
+        candidate = candidate.replace(
+            f"- {sibling_urls[-1]}".encode(),
+            (
+                f"\nDisposition: FIXED\nCommit: {ordinary_fix}\nEvidence: src/policy.py:1 ordinary correction\n"
+                f"- {sibling_urls[-1]} -> {ordinary_fix}"
+            ).encode(),
+        )
     mapping.write_bytes(candidate)
     root_url = "https://github.com/owner/repo/pull/42#discussion_r700"
     root_body = (
         "Actionable comments posted: historical seal is stale; human inspects the whole root."
     )
     root = ReviewCommentEvidence(
-        root_url, root_body, "2026-08-12T10:00:00Z", "chatgpt-codex-connector", "NONE", stale
+        root_url,
+        root_body,
+        "2026-08-12T10:00:00Z",
+        "sourcery-ai" if sourcery else "chatgpt-codex-connector",
+        "NONE",
+        stale,
     )
     snapshot = PrSnapshot(
         "owner/repo",
@@ -6408,7 +6439,9 @@ def _inspected_stale_seal_fixture(
         base,
         material,
         tuple(
-            PrCommitEvidence(sha, None)
+            PrCommitEvidence(
+                sha, "2026-08-12T10:10:00Z" if sourcery and sha == ordinary_fix else None
+            )
             for sha in _git(repo, "rev-list", "--reverse", f"{base}..{material}").splitlines()
         ),
     )
@@ -6419,6 +6452,9 @@ def _inspected_stale_seal_fixture(
     def retain(comment: ReviewCommentEvidence, *, object_id: int, reply: bool = False) -> None:
         actor_id = 199_175_422 if not reply else 22
         login = "chatgpt-codex-connector[bot]" if not reply else "owner"
+        if not reply and sourcery:
+            actor_id, login = 58596630, "sourcery-ai[bot]"
+        actor_node = "MDM6Qm90NTg1OTY2MzA=" if not reply and sourcery else f"ACTOR_{actor_id}"
         actor_type = "Bot" if not reply else "User"
         node_id = f"REVIEW_{object_id}"
         row = {
@@ -6430,11 +6466,11 @@ def _inspected_stale_seal_fixture(
             "updated_at": comment.created_at,
             "path": "docs/review/PR_42_FIXED_MAPPING.md",
             "original_commit_id": stale,
-            "pull_request_review_id": 900,
+            "pull_request_review_id": review_id,
             "pull_request_url": "https://api.github.com/repos/owner/repo/pulls/42",
             "user": {
                 "id": actor_id,
-                "node_id": f"ACTOR_{actor_id}",
+                "node_id": actor_node,
                 "login": login,
                 "type": actor_type,
             },
@@ -6455,21 +6491,82 @@ def _inspected_stale_seal_fixture(
             "author": {
                 "login": comment.author_login,
                 "__typename": actor_type,
-                "id": f"ACTOR_{actor_id}",
+                "id": actor_node,
             },
             "path": row["path"],
             "originalCommit": {"oid": stale},
             "replyTo": {"id": "REVIEW_700", "databaseId": 700} if reply else None,
-            "pullRequestReview": {"databaseId": 900, "pullRequest": target},
+            "pullRequestReview": {"databaseId": review_id, "pullRequest": target},
         }
 
     retain(root, object_id=700)
+
+    siblings = []
+    if sourcery:
+        for url in sibling_urls:
+            sibling = replace(root, url=url, body=f"Ordinary finding {url[-1]}")
+            object_id = int(url.split("discussion_r")[-1])
+            retain(sibling, object_id=object_id)
+            rows[url]["path"] = "src/policy.py"
+            nodes[f"REVIEW_{object_id}"]["path"] = "src/policy.py"
+            siblings.append(ReviewThreadEvidence(f"THREAD_{object_id}", True, (sibling,)))
+        summary = "Potential issue. Independent summary prose references the findings below."
+        if sourcery_mapped_parent:
+            summary = summary.replace(". ", ".\n", 1)
+        parent_node = "PRR_kwTEST"
+        rows[parent_url] = {
+            "id": review_id,
+            "node_id": parent_node,
+            "html_url": parent_url,
+            "body": summary,
+            "submitted_at": root.created_at,
+            "state": "COMMENTED",
+            "commit_id": stale,
+            "user": rows[root_url]["user"],
+            "pull_request_url": rows[root_url]["pull_request_url"],
+        }
+        direct = [
+            {
+                "id": rows[url]["node_id"],
+                "fullDatabaseId": str(rows[url]["id"]),
+                "url": url,
+                "replyTo": None,
+                "pullRequestReview": {"id": parent_node},
+            }
+            for url in [root_url, *sibling_urls]
+        ]
+        nodes[parent_node] = {
+            "__typename": "PullRequestReview",
+            "id": parent_node,
+            "databaseId": review_id,
+            "url": parent_url,
+            "body": summary,
+            "createdAt": root.created_at,
+            "submittedAt": root.created_at,
+            "updatedAt": root.created_at,
+            "lastEditedAt": None,
+            "authorAssociation": "NONE",
+            "state": "COMMENTED",
+            "commit": {"oid": stale},
+            "pullRequest": target,
+            "author": nodes["REVIEW_700"]["author"],
+            "comments": {"nodes": direct, "totalCount": len(direct)},
+        }
 
     def request(url: str, *, token: str, method: str = "GET", payload: Any = None) -> Any:
         assert token == "opaque"
         if url.endswith("/graphql"):
             assert method == "POST" and payload is not None
-            return {"data": {"node": json.loads(json.dumps(nodes[payload["variables"]["id"]]))}}
+            node = json.loads(json.dumps(nodes[payload["variables"]["id"]]))
+            if "after" in payload["variables"]:
+                conn = node["comments"]
+                latter = payload["variables"]["after"] is not None
+                conn["nodes"] = conn["nodes"][3:] if latter else conn["nodes"][:3]
+                conn["pageInfo"] = {
+                    "hasNextPage": not latter,
+                    "endCursor": "last" if latter else "next",
+                }
+            return {"data": {"node": node}}
         if url.endswith("/pulls/42"):
             return {
                 "base": {"sha": state["snapshot"].base_sha},
@@ -6519,6 +6616,59 @@ def _inspected_stale_seal_fixture(
         f"candidate sha256:{hashlib.sha256(candidate).hexdigest()} inventory {inventory}; "
         "no disposition or merge authority."
     )
+    suffix = ""
+    if sourcery:
+        # Construct the owner's independent finite digest from the fixture's native objects.
+        bound = {}
+        for url in (parent_url, root_url, *sibling_urls):
+            row = rows[url]
+            node = nodes[row["node_id"]]
+            common = {
+                "kind": "review" if url == parent_url else "review_comment",
+                "id": row["id"],
+                "node_id": row["node_id"],
+                "url": url,
+                "actor": row["user"],
+                "association": "NONE",
+                "body_hash": "sha256:" + hashlib.sha256(row["body"].encode()).hexdigest(),
+                "createdAt": root.created_at,
+                "updatedAt": root.created_at,
+                "lastEditedAt": None,
+            }
+            if url == parent_url:
+                common.update(submittedAt=root.created_at, state="COMMENTED", commit=stale)
+            else:
+                common.update(
+                    path=node["path"], originalCommit=stale, review_id=review_id, reply_to=None
+                )
+            bound[url] = common
+        group_bytes = json.dumps(
+            {
+                "parent": bound[parent_url],
+                "members": [bound[url] for url in (root_url, *sibling_urls)],
+            },
+            separators=(",", ":"),
+            sort_keys=True,
+            ensure_ascii=False,
+        ).encode()
+        group_hash = hashlib.sha256(
+            b"pulseplate-sourcery-review-group/v1\0" + group_bytes
+        ).hexdigest()
+        suffix = (
+            f" I inspected the entire Sourcery review {review_id} revision {root.created_at} "
+            f"body {bound[parent_url]['body_hash']} and direct comment group sha256:{group_hash}. "
+            "Every other direct finding has an ordinary disposition in the inspected candidate. "
+            "No independent aggregate finding remains uncovered."
+        )
+        inspection_body += suffix
+        state.update(
+            parent_url=parent_url,
+            siblings=siblings,
+            mapping_entries=dict.fromkeys(sibling_urls, ""),
+        )
+        state["mapping_entries"][sibling_urls[-1]] = ordinary_fix
+        if sourcery_mapped_parent:
+            state["mapping_entries"][parent_url] = ""
     inspection = ReviewCommentEvidence(
         "https://github.com/owner/repo/pull/42#discussion_r800",
         inspection_body,
@@ -6537,7 +6687,7 @@ def _inspected_stale_seal_fixture(
         )
         fixed = ReviewCommentEvidence(
             "https://github.com/owner/repo/pull/42#discussion_r801",
-            _owner_stale_seal_reply(stale, reseal),
+            _owner_stale_seal_reply(stale, reseal) + suffix,
             "2026-08-12T12:00:00Z",
             "owner",
             "OWNER",
@@ -6550,6 +6700,9 @@ def _inspected_stale_seal_fixture(
 
     def pages(url: str, *, token: str) -> tuple[list[Any], ...]:
         assert token == "opaque"
+        if sourcery and url.endswith(f"/reviews/{review_id}/comments?per_page=100"):
+            members = [rows[child] for child in [root_url, *sibling_urls]]
+            return (members[:4], members[4:])
         if "/activity?" in url:
             return (
                 [
@@ -6573,10 +6726,13 @@ def _inspected_coverage(state: dict[str, Any], *, publication: bool) -> set[str]
     return cast(
         set[str],
         evidence_module.validated_inspected_stale_seal_urls(
-            candidate_urls={state["root"].url},
-            threads=(state["thread"],),
+            candidate_urls={
+                state["root"].url,
+                *([state["parent_url"]] if "parent_url" in state else []),
+            },
+            threads=(state["thread"], *state.get("siblings", [])),
             fingerprint_records={},
-            mapping_entries={},
+            mapping_entries=state.get("mapping_entries", {}),
             material_digest=state["manifest"].digest,
             material_head_sha=state["material"],
             repo_root=state["repo"],
@@ -6587,6 +6743,118 @@ def _inspected_coverage(state: dict[str, Any], *, publication: bool) -> set[str]
             candidate_raw=state["candidate"] if publication else None,
         ),
     )
+
+
+def test_sourcery_rejects_ordinary_fix_without_combined_merge_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = _inspected_stale_seal_fixture(
+        tmp_path, monkeypatch, sourcery=True, sourcery_merge_fix=True
+    )
+    assert not _git(state["repo"], "show", "--name-only", "--pretty=format:", state["stale_sync"])
+    assert _inspected_coverage(state, publication=True) == set()
+
+
+@pytest.mark.parametrize("published", [False, True], ids=["publication", "actual-reseal"])
+def test_sourcery_real_interval_requires_aggregate_and_ordinary_siblings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    published: bool,
+) -> None:
+    state = _inspected_stale_seal_fixture(tmp_path, monkeypatch, published=published, sourcery=True)
+    assert _inspected_coverage(state, publication=not published) == {
+        state["root"].url,
+        state["parent_url"],
+    }
+    if published:
+        for candidates in [{state["root"].url}, {state["parent_url"], state["root"].url}]:
+            assert (
+                evidence_module.validated_duplicate_reply_urls(
+                    candidate_urls=candidates,
+                    threads=(state["thread"], *state["siblings"]),
+                    fingerprint_records={},
+                    mapping_entries=state["mapping_entries"],
+                    material_digest=state["manifest"].digest,
+                    material_head_sha=state["material"],
+                    repo_root=state["repo"],
+                    snapshot=state["snapshot"],
+                    repository="owner/repo",
+                    token="opaque",
+                )
+                == candidates
+            )
+    omitted_url = state["siblings"][0].comments[0].url
+    del state["mapping_entries"][omitted_url]
+    assert _inspected_coverage(state, publication=not published) == set()
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "changed-summary",
+        "changed-sibling",
+        "wrong-parent",
+        "omitted-member",
+        "missing-owner-inspection",
+        "root-only-fixed",
+        "spoofed-bot",
+        "duplicate-member",
+        "premature-fix",
+        "rest-omission",
+    ],
+)
+def test_sourcery_stale_evidence_rejects_independent_drift(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    defect: str,
+) -> None:
+    state = _inspected_stale_seal_fixture(tmp_path, monkeypatch, published=True, sourcery=True)
+    parent = state["nodes"]["PRR_kwTEST"]
+    if defect == "omitted-member":
+        parent["comments"]["nodes"].pop()
+    elif defect == "wrong-parent":
+        parent["comments"]["nodes"][1]["pullRequestReview"]["id"] = "OTHER"
+    elif defect == "duplicate-member":
+        parent["comments"]["nodes"][-1] = parent["comments"]["nodes"][0]
+    elif defect == "rest-omission":
+        prior = evidence_module._github_api_paginated_pages
+
+        def omit(url: str, *, token: str) -> tuple[list[Any], ...]:
+            pages = prior(url, token=token)
+            return (pages[0][1:], *pages[1:]) if "/reviews/" in url else pages
+
+        monkeypatch.setattr(evidence_module, "_github_api_paginated_pages", omit)
+    elif defect == "premature-fix":
+        prior_commits = state["snapshot"].commits
+        commits = tuple(
+            replace(c, pushed_at="2026-08-12T09:59:59Z") if c.sha == state["intervening"] else c
+            for c in prior_commits
+        )
+        state["snapshot"] = replace(state["snapshot"], commits=commits)
+    elif defect == "spoofed-bot":
+        state["rows"][state["parent_url"]]["user"]["id"] = 44
+    elif defect in {"missing-owner-inspection", "root-only-fixed"}:
+        comments = list(state["thread"].comments)
+        index = 1 if defect == "missing-owner-inspection" else 2
+        comment = comments[index]
+        body = comment.body.split(" I inspected the entire Sourcery review ")[0]
+        comments[index] = replace(comment, body=body)
+        state["rows"][comment.url]["body"] = body
+        state["nodes"][state["rows"][comment.url]["node_id"]]["body"] = body
+        state["thread"] = replace(state["thread"], comments=tuple(comments))
+    else:
+        url = (
+            state["parent_url"]
+            if defect == "changed-summary"
+            else state["siblings"][0].comments[0].url
+        )
+        state["rows"][url]["body"] = "Additional independent finding"
+        state["nodes"][state["rows"][url]["node_id"]]["body"] = "Additional independent finding"
+    if defect in {"omitted-member", "wrong-parent", "duplicate-member", "rest-omission"}:
+        with pytest.raises(ReviewEvidenceError):
+            _inspected_coverage(state, publication=False)
+    else:
+        assert _inspected_coverage(state, publication=False) == set()
 
 
 @pytest.mark.parametrize("published", [False, True], ids=["I-only-admission", "real-R-and-F"])

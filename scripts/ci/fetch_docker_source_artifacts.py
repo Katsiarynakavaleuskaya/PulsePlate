@@ -1452,22 +1452,22 @@ _PINNED_CODELOAD_SOURCES = {
 # Finite reviewed release/patch tuples; no generic source-host or patch allowance.
 _PINNED_NATIVE_SOURCES = {
     "zlib": (
-        "1.3.2.1-motley",
-        "https://codeload.github.com/madler/zlib/tar.gz/71747d1d39168833e0cae8ed84b8ce77cb049699",
-        "zlib-71747d1d39168833e0cae8ed84b8ce77cb049699.tar.gz",
-        "d03279035bd9536a0d4e0396a593acd330c7ed51fc42f7d8aa83450957f30a16",
+        "1.4",
+        "https://codeload.github.com/madler/zlib/tar.gz/99623ef7097352da7993ba614161fd6a311e046e",
+        "zlib-99623ef7097352da7993ba614161fd6a311e046e.tar.gz",
+        "3ab2c274052a332479ca4fa085d71a846c956606abc93bf2238b9203fc01c152",
     ),
     "ncurses": (
-        "6.6-20261024",
-        "https://codeload.github.com/ThomasDickey/ncurses-snapshots/tar.gz/dc909d77781ef5c2a0684e9ad9eb9f0c0baf5ecc",
-        "ncurses-snapshots-dc909d77781ef5c2a0684e9ad9eb9f0c0baf5ecc.tar.gz",
-        "3c75e58a86e20f380f2e245e75c8ac48b2b0fa61881f0a81394f565682c9532e",
+        "6.6-20261121",
+        "https://codeload.github.com/ThomasDickey/ncurses-snapshots/tar.gz/9880187faeae0ce1fbcac694f744a2959b1a9af4",
+        "ncurses-snapshots-9880187faeae0ce1fbcac694f744a2959b1a9af4.tar.gz",
+        "38ae3191666e4988335186a292edbbb52d212f9d34a9203f801f603d9b3e6645",
     ),
     "openssl": (
-        "3.5.9",
-        "https://codeload.github.com/openssl/openssl/legacy.tar.gz/45e844fa2a14ec92d146bd8f5778ac130b6625fb",
-        "openssl-3.5.9.tar.gz",
-        "7392920f1897e1e2d9dc848368aff6e4bdc9421344286d60ba517b9f14b202a0",
+        "3.5.10",
+        "https://codeload.github.com/openssl/openssl/legacy.tar.gz/938b2b47eb2a7c2d12fd0f23aa14b560249883ca",
+        "openssl-3.5.10.tar.gz",
+        "8f74e87f0e89db9a674eb434c858b4232928ed0d45515f2dc12ea64e070af308",
     ),
     "postgresql": (
         "18.6",
@@ -1505,21 +1505,21 @@ _ALERT_MEMBER_DIGESTS = {
 }
 
 _NATIVE_ARCHIVE_INVENTORIES = {
-    "zlib": ("zlib-71747d1d39168833e0cae8ed84b8ce77cb049699", 310, 3636732, "LICENSE"),
+    "zlib": ("zlib-99623ef7097352da7993ba614161fd6a311e046e", 310, 3641911, "LICENSE"),
     "ncurses": (
-        "ncurses-snapshots-dc909d77781ef5c2a0684e9ad9eb9f0c0baf5ecc",
+        "ncurses-snapshots-9880187faeae0ce1fbcac694f744a2959b1a9af4",
         1299,
-        18736809,
+        18739262,
         "COPYING",
     ),
-    "openssl": ("openssl-openssl-45e844f", 6078, 131230833, "LICENSE.txt"),
+    "openssl": ("openssl-openssl-938b2b4", 6085, 131483207, "LICENSE.txt"),
     "postgresql": ("postgresql-18.6", 7944, 141525674, "COPYRIGHT"),
 }
 _NATIVE_ARCHIVE_MAX_BYTES = 64 * 1024 * 1024
 _PINNED_NATIVE_SHA256 = {
-    "zlib": "c9db0fa65f2ab5432d7d97097c058c81e0cfff250f9e900ac3dc1d70989d4dd5",
-    "ncurses": "4c1a95b8f05f0f8665988fa407693d33224776f46e4728c15db910a2f653fe29",
-    "openssl": "32662f03fc8e90bc8b8fc0acb115ed413eec5045a127e9af9f6c234bc3d0a8f2",
+    "zlib": "f0d590dd90243a12f551ee13359bf6c634249c55b316fa2b7dbecabe7ae9a904",
+    "ncurses": "2efd3a803d796757146220baaeddb73e38a32d497797795c1f4f7b8dc762e6b4",
+    "openssl": "d968d6f379c7eacb2d7437e8d2e68091fd8b78ea5019d11f4dd853f9ac1e977c",
     "postgresql": "983ee554ec53dbeb9b70797bef9fcf4e67e117e7e48ca1463cc80b3ff8e8ff3f",
 }
 

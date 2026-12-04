@@ -55,15 +55,16 @@ If it is not recorded here — it does not exist.
   - DoD: Authenticate the actual configured database identity without exposing credentials; obtain provider backup/PITR and a verified recovery plan; compare physical tables, types, defaults, PK/FK/unique/check constraints, indexes, sequences, RLS and extensions with the intended migration path; review and test any baseline/adoption and corrective migration on a restored disposable copy; preserve data and rollback evidence. No blind stamp, drop/recreate or hash-only schema-equality claim. Complete the separate release/deployment gates and obtain renewed deployment authorization before activation. Do not populate or switch the nutrition target as part of this schema-adoption lane.
 
 <a id="ledger-p1-python-stabilization-source-review"></a>
-- [ ] P1: Reassess the unchanged Docker source inventory before October 30
+- [ ] P1: Reassess governed Docker sources and land the reviewed build inputs
   - Owner: agent-coordinator / security-auditor
   - Priority: P1
-  - Target PR: substantive `codex/python-setup-security-stabilization` implementation lane.
-  - Status: OPEN. The explicitly accepted candidate extends only `review_by` to 2026-10-30 inclusive; October 31 rejects. Original `generated_at=2026-10-04` and all seventeen source records remain unchanged. The historical October 21 deadline remains provenance, not the current candidate cutoff.
-  - Reason for deferral: This bounded setup repair admits continued use of the retained inventory; it does not repeat source qualification, remediate native CVEs, renew another exception or establish publisher/CD recovery.
-  - Links: [Python stabilization owner](../security/PYTHON_STABILIZATION_2026_10.md); `scripts/ci/docker_source_artifacts.json:4`; [source-review runbook](../../RUNBOOK_AGENT.md#nightly-docker-and-trivy-review-deadline-forecast).
-  - DoD: Reassess every retained source and removal trigger before the review window expires; record observed primary-source evidence and required native qualification separately. Land any necessary bounded correction through normal gates. Preserve default fifteen-source selection, the separately selected Alertmanager pair, historical boundary tests, and CURRENT/+4 forecast. No automatic date renewal or merge authority.
-  - Rollback: A normal reviewed revert restores the previous stale-review rejection; do not disable the date gate or substitute a suppression extension.
+  - Target PR: [#2491](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2491) for the December 2 review.
+  - Status: OPEN pending native qualification, current-head gates and merged-main evidence. The December 2 review reacquired all ten existing archives and compared each to current upstream evidence. It selects SQLite 3.54.1, signed zlib 1.4, signed ncurses 6.6-20261121 and signed OpenSSL 3.5.10; it retains the six individually reviewed libuuid, PCRE2, SLJIT, libpq and Alertmanager source/UI inputs.
+  - Historical context: The October 30 extension preserved the original seventeen records. The October 31 review selected the subsequent ten-row inventory and November 30 cutoff. Keep both boundaries and the original October 21 obligation as history.
+  - DoD: Prove native SDK/image compatibility and applicable scans on the revised material, preserve original historical publisher evidence, and observe the actual main-only Nightly run. Check triggers weekly and immediately reassess changed sources, findings, provenance, recipes or toolchains. Next full review December 31 UTC inclusive; the source forecast first warns December 28 and the source current check rejects January 1. The separate libzstd review remains December 26.
+  - Reason for continued tracking: Source qualification and observed production/staging build, scan and publication are separate evidence. Existing historical evidence remains bound to its original material.
+  - Links: [Per-source primary evidence, date policy and rollback](../../RUNBOOK_AGENT.md#december-2-source-review), [original Python stabilization owner](../security/PYTHON_STABILIZATION_2026_10.md).
+  - Rollback: A reviewed revert restores the old source revisions and expired cutoff. Hold affected builds until reviewed corrective inputs are available.
 
 <a id="ledger-p1-fastembed-pillow13-compat-retirement"></a>
 - [ ] P1: Retire the temporary FastEmbed Pillow 13 compatibility package

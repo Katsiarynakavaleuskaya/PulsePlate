@@ -1404,7 +1404,7 @@ def _duplicate_reply_coverage(
     candidate_urls = {
         item.url
         for item in actionable_items
-        if item.url not in mapped_urls and item.kind == "review_comment"
+        if item.url not in mapped_urls and item.kind in {"review_comment", "review"}
     }
     raw_covered_urls = validated_duplicate_reply_urls(
         candidate_urls=candidate_urls,
@@ -1708,7 +1708,8 @@ def main() -> int:
                 )
                 print(f"pre-closeout current inventory: {publication_digest}")
                 publication_covered_urls = validated_inspected_stale_seal_urls(
-                    candidate_urls={thread.comments[0].url for thread in review_threads},
+                    candidate_urls={thread.comments[0].url for thread in review_threads}
+                    | {item.url for item in actionable_items if item.kind == "review"},
                     threads=review_threads,
                     fingerprint_records=parse_canonical_fingerprint_records(
                         artifact_text, pr_number=pr_number
@@ -1828,6 +1829,37 @@ def main() -> int:
             raise CommitIdentityError(
                 "SNAPSHOT_CHANGED: review-thread inventory changed during validation"
             )
+        if (
+            not args.pre_closeout
+            and seal is not None
+            and (
+                any(
+                    item.kind == "review" and item.url in duplicate_covered_urls
+                    for item in actionable_items
+                )
+                or any(
+                    thread.comments[0].author_login == "sourcery-ai"
+                    and thread.comments[0].url in duplicate_covered_urls
+                    for thread in review_threads
+                )
+            )
+        ):
+            if (
+                _duplicate_reply_coverage(
+                    actionable_items=final_actionable_items,
+                    mapped_urls=mapped_urls,
+                    threads=final_review_threads,
+                    artifact_text=artifact_text,
+                    seal=seal,
+                    snapshot=snapshot,
+                    repository=repo,
+                    pr_number=pr_number,
+                    token=token,
+                    material_repo_root=material_repo_root,
+                )
+                != duplicate_covered_urls
+            ):
+                raise ReviewEvidenceError("Sourcery final aggregate coverage changed")
         if args.pre_closeout and expected_mapping_path is not None:
             if publication_digest is not None and seal is not None:
                 terminal_digest = publication_review_inventory_digest(
@@ -1847,7 +1879,8 @@ def main() -> int:
                 if read_closeout_candidate_bytes(REPO_ROOT, pr_number=pr_number) != candidate_raw:
                     raise ReviewEvidenceError("canonical candidate bytes changed")
                 terminal_admission = validated_inspected_stale_seal_urls(
-                    candidate_urls={thread.comments[0].url for thread in final_review_threads},
+                    candidate_urls={thread.comments[0].url for thread in final_review_threads}
+                    | {item.url for item in final_actionable_items if item.kind == "review"},
                     threads=final_review_threads,
                     fingerprint_records=parse_canonical_fingerprint_records(
                         artifact_text, pr_number=pr_number

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import lru_cache
 import hashlib
 import json
@@ -5633,18 +5634,11 @@ def _fixture_git_object_id(kind: str, contents: bytes) -> str:
     return _fixture_git(root, "hash-object", "-t", kind, "--stdin", data=contents).decode().strip()
 
 
-def _prometheus_repair_git_fixture(
-    monkeypatch: pytest.MonkeyPatch,
-    fault: str | None,
-    *,
-    historical: bool = False,
-    repository: Path | None = None,
-    dispatched: bool = False,
-) -> tuple[Any, dict[str, Any], dict[str, str]]:
-    """Closed immutable Git-response fixture, using real blob content addressing and original Q/S/C."""
+def _publisher_git_fixture_objects(
+    repository: Path | None,
+) -> tuple[dict[str, Any], Callable[[bytes], str], Callable[..., str]]:
+    """Build authenticated Git objects, optionally writing them to a native fixture repository."""
     import base64
-
-    from scripts.ci import prometheus_source_image as prom
 
     if repository is not None:
         repository.mkdir()
@@ -5661,9 +5655,6 @@ def _prometheus_repair_git_fixture(
             stored.add(oid)
         return oid
 
-    incumbent = "a" * 40
-    subject, accepted = _repair_subject_fixture()
-    repo = {"id": 1043311030, "full_name": runtime_surface.CADDY_REPOSITORY}
     endpoints: dict[str, Any] = {}
 
     def blob(raw: bytes) -> str:
@@ -5725,6 +5716,24 @@ def _prometheus_repair_git_fixture(
         }
         return oid
 
+    return endpoints, blob, node
+
+
+def _prometheus_repair_git_fixture(
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str | None,
+    *,
+    historical: bool = False,
+    repository: Path | None = None,
+    dispatched: bool = False,
+) -> tuple[Any, dict[str, Any], dict[str, str]]:
+    """Closed immutable Git-response fixture, using real blob content addressing and original Q/S/C."""
+    from scripts.ci import prometheus_source_image as prom
+
+    endpoints, blob, node = _publisher_git_fixture_objects(repository)
+    incumbent = "a" * 40
+    subject, accepted = _repair_subject_fixture()
+    repo = {"id": 1043311030, "full_name": runtime_surface.CADDY_REPOSITORY}
     ci = ".github/workflows/ci.yml"
     old_prom = "b" * 40
     old_finding = {
@@ -6325,3 +6334,164 @@ def test_corrected_controller_requires_implementation_or_regression_delta(
     grant = runtime_surface.publisher_repair_dispatch(read, pr)
     assert grant is not None
     assert (grant["controller"], grant["callers"]) == (material["controller"], material["callers"])
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (None, None),
+        ("historical", None),
+        ("unfrozen", "publisher_stabilization_designation"),
+        ("wrong-parent", "publisher_stabilization_designation"),
+        ("omitted", "publisher_stabilization_complete_material"),
+        ("extra", "publisher_repair_complete_maintenance_delta"),
+        ("wrong-mode", "publisher_repair_complete_maintenance_delta"),
+        ("wrapper", "publisher_stabilization_reviewed_sources"),
+        ("test", "publisher_stabilization_reviewed_sources"),
+        ("baseline", "publisher_stabilization_reviewed_baseline"),
+        ("controller", "publisher_stabilization_designation_bytes"),
+        ("caller", "publisher_repair_exact_caller_pin_bytes"),
+        ("mapping-mode", "publisher_repair_regular_mapping_path"),
+        ("mapping-sibling", "publisher_repair_complete_maintenance_delta"),
+    ],
+)
+def test_stabilization_publisher_checks_complete_sources_without_dispatch(
+    monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError, canonical_data
+
+    endpoints, blob, node = _publisher_git_fixture_objects(None)
+    checker = runtime_surface._STABILIZATION_CHECKER
+    helper = "scripts/ci/fetch_docker_source_artifacts.py"
+    dot = ".secrets.baseline"
+    paths = runtime_surface._STABILIZATION_PATHS
+    callers = runtime_surface._STABILIZATION_CALLERS
+    wrappers = {"scripts/deploy.sh", "scripts/deploy_production.sh"}
+    stock = {p: ("100755" if p in wrappers else "100644", p.encode()) for p in paths}
+    reviewed = {p: (mode, raw + b" reviewed") for p, (mode, raw) in stock.items()}
+    source, accepted = _repair_subject_fixture()
+    stock[helper] = ("100644", f"_ALERT_ACCEPTED_CANDIDATE: dict = {accepted!r}\n".encode())
+    reviewed[helper] = ("100644", stock[helper][1] + b"# reviewed sources\n")
+    baseline = {"generated_at": "2026-01-01T00:00:00Z", "results": {}}
+    stock[dot] = ("100644", canonical_data(baseline))
+    reviewed[dot] = ("100644", canonical_data({**baseline, "generated_at": "2026-02-01T00:00:00Z"}))
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_BASELINE", blob(reviewed[dot][1]))
+    incumbent = "a" * 40
+    prototype = f"  ALERTMANAGER_CONTROLLER_SOURCE: '{incumbent}'\n"
+    for label, key in (("qualification", "q"), ("support", "s"), ("candidate", "c")):
+        run, artifact = source[key].split("/")
+        prototype += (
+            f"--alertmanager-{label}-run {run} --alertmanager-{label}-artifact {artifact} "
+            + chr(92)
+            + f"\n  --alertmanager-{label}-source {source['source']}\n"
+        )
+    for path in callers:
+        stock[path] = ("100644", prototype.encode())
+    for kind in ("staging", "production", "production.selfhosted"):
+        stock[f"deploy/docker-compose.{kind}.yaml"] = (
+            "100644",
+            f"  alertmanager:\n    image: ghcr.io/katsiarynakavaleuskaya/pulseplate@{source['manifest']}\n".encode(),
+        )
+    technical_tree = {**stock, **reviewed}
+    slot = b'\n_STABILIZATION_TECHNICAL = ""  # pragma: allowlist secret\n'
+    technical_tree[checker] = ("100644", b"prototype" + slot)
+    digest = {p: blob(technical_tree[p][1]) for p in runtime_surface._STABILIZATION_SOURCES}
+    monkeypatch.setattr(
+        runtime_surface,
+        "_STABILIZATION_SOURCE_DIGEST",
+        hashlib.sha256(canonical_data(digest)).hexdigest(),
+    )
+    if fault == "omitted":
+        technical_tree["RUNBOOK_AGENT.md"] = stock["RUNBOOK_AGENT.md"]
+    elif fault == "extra":
+        technical_tree["unreviewed.py"] = ("100644", b"foreign")
+    elif fault == "wrong-mode":
+        technical_tree["scripts/deploy.sh"] = ("100644", reviewed["scripts/deploy.sh"][1])
+    elif fault in {"wrapper", "test"}:
+        path = (
+            "scripts/deploy.sh" if fault == "wrapper" else "tests/test_pr_review_material_seal.py"
+        )
+        mode, raw = technical_tree[path]
+        technical_tree[path] = (mode, raw + b"\nforeign")
+    elif fault == "baseline":
+        technical_tree[dot] = ("100644", canonical_data({**baseline, "changed_policy": True}))
+    base = node(None, stock, "B")
+    technical = node(base, technical_tree, "P")
+    designated = technical_tree[checker][1].replace(b'""', b'"' + technical.encode() + b'"')
+    if fault == "controller":
+        designated += b"\nforeign"
+    controller_tree = {**technical_tree, checker: ("100644", designated)}
+    controller = node(base if fault == "wrong-parent" else technical, controller_tree, "K")
+    caller_tree = dict(controller_tree)
+    for p in callers:
+        raw = prototype.replace(incumbent, controller).encode()
+        if fault == "caller" and p.endswith("cd.yml"):
+            raw += b"\nforeign caller bytes"
+        caller_tree[p] = ("100644", raw)
+    w = node(controller, caller_tree, "W")
+    endpoints[f"/commits/{w}?per_page=100&page=1"] = {
+        "sha": w,
+        "parents": [{"sha": controller}],
+        "files": [{"filename": p, "status": "modified"} for p in sorted(callers)],
+    }
+    mapping = "docs/review/PR_81_FIXED_MAPPING.md"
+    closed = {
+        **caller_tree,
+        mapping: ("100755" if fault == "mapping-mode" else "100644", b"mapping"),
+    }
+    if fault == "mapping-sibling":
+        closed["unreviewed.py"] = ("100644", b"extra sibling")
+    final = node(w, closed, "mapping")
+    final_node = endpoints["/git/commits/" + final]
+    endpoints[f"/commits/{final}?per_page=100&page=1"] = {
+        **final_node,
+        "commit": {"tree": final_node["tree"]},
+        "files": [{"filename": mapping, "status": "added", "sha": blob(b"mapping")}],
+    }
+    historical = fault == "historical"
+    repo = {"id": 1043311030, "full_name": runtime_surface.CADDY_REPOSITORY}
+    pr = {
+        "number": 81,
+        "base": {"ref": "main", "sha": base, "repo": repo},
+        "head": {"ref": runtime_surface._STABILIZATION_BRANCH, "sha": final, "repo": repo},
+        "state": "closed" if historical else "open",
+        "merged": historical,
+        "merge_commit_sha": node(base, closed, "squash"),
+    }
+    endpoints["/pulls/81"] = pr
+    endpoints["/git/ref/heads/main"] = {
+        "ref": "refs/heads/main",
+        "object": {"type": "commit", "sha": base},
+    }
+    commits = [endpoints["/git/commits/" + sha] for sha in (technical, controller)]
+    endpoints[f"/compare/{base}...{controller}"] = {
+        "base_commit": {"sha": base},
+        "merge_base_commit": {"sha": base},
+        "status": "ahead",
+        "ahead_by": 2,
+        "behind_by": 0,
+        "total_commits": 2,
+        "commits": commits,
+    }
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_BASE", base)
+    monkeypatch.setattr(
+        runtime_surface, "_STABILIZATION_TECHNICAL", "" if fault == "unfrozen" else technical
+    )
+    grant = {"pr": "81", "base": base, "controller": controller, "callers": w}
+    actual_paths = set(paths | callers if historical else paths)
+
+    def verify() -> None:
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            endpoints.__getitem__, 81, grant, actual_paths, historical=historical
+        )
+
+    if diagnostic is not None:
+        with pytest.raises((ValueError, QualificationError), match=diagnostic):
+            verify()
+    else:
+        verify()
+        with pytest.raises(QualificationError, match="publisher_stabilization_complete_material"):
+            actual_paths.remove("Dockerfile")
+            verify()
+        with pytest.raises(QualificationError, match="publisher_repair_complete_maintenance_delta"):
+            runtime_surface.require_publisher_repair_paths(set(paths))

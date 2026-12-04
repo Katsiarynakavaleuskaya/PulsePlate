@@ -665,6 +665,10 @@ def test_publication_inventory_rejects_unknown_or_changed_raw_members(
     "scenario",
     [
         "publication",
+        "sourcery-aggregate",
+        "sourcery-terminal-parent-drift",
+        "sourcery-final-mapped-parent",
+        "sourcery-final-mapped-parent-drift",
         "native-update-metadata",
         "missing-I",
         "terminal-raw-drift",
@@ -688,7 +692,15 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
         _mapping_artifact_with_seal,
     )
 
-    state = _inspected_stale_seal_fixture(tmp_path, monkeypatch)
+    sourcery = scenario.startswith("sourcery-")
+    final_mapped = scenario.startswith("sourcery-final-mapped-parent")
+    state = _inspected_stale_seal_fixture(
+        tmp_path,
+        monkeypatch,
+        sourcery=sourcery,
+        published=final_mapped,
+        sourcery_mapped_parent=final_mapped,
+    )
     if scenario == "native-update-metadata":
         owner = state["thread"].comments[1]
         state["rows"][owner.url]["updated_at"] = "2026-08-12T10:30:01Z"
@@ -705,7 +717,11 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
     monkeypatch.setattr(merge_gate, "is_ancestor", pr_commit_identity.is_ancestor)
     monkeypatch.setattr(merge_gate, "assert_snapshot_unchanged", lambda *_a, **_k: None)
     monkeypatch.setattr(merge_gate, "fetch_pr_snapshot", lambda *_a, **_k: state["snapshot"])
-    monkeypatch.setattr(merge_gate, "fetch_review_threads", lambda *_a, **_k: (state["thread"],))
+    monkeypatch.setattr(
+        merge_gate,
+        "fetch_review_threads",
+        lambda *_a, **_k: (state["thread"], *state.get("siblings", [])),
+    )
     context = (
         42,
         "owner/repo",
@@ -722,15 +738,51 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
     def pages(url: str, *, token: str) -> list[Any]:
         nonlocal observations
         assert token == "opaque"
+        if sourcery and "/pulls/42/reviews?" in url:
+            parent = state["rows"][state["parent_url"]].copy()
+            if scenario == "sourcery-terminal-parent-drift" and observations == 2:
+                parent["body"] += " New independent finding."
+                state["rows"][state["parent_url"]]["body"] = parent["body"]
+                state["nodes"]["PRR_kwTEST"]["body"] = parent["body"]
+            return [parent]
         if "/pulls/42/comments?" not in url:
             return []
         observations += 1
         if scenario == "terminal-raw-drift" and observations == 3:
             state["rows"][state["root"].url]["body"] += "\r\n"
             state["nodes"]["REVIEW_700"]["body"] += "\r\n"
-        return json.loads(json.dumps(list(state["rows"].values())))
+        return json.loads(
+            json.dumps([row for row in state["rows"].values() if "original_commit_id" in row])
+        )
 
     monkeypatch.setattr(merge_gate, "_api_request_paginated_list", pages)
+    if final_mapped:
+        monkeypatch.setattr(sys, "argv", ["gate", "--pr-number", "42", "--repo", "owner/repo"])
+        monkeypatch.setattr(merge_gate, "_validate_v1_seal", lambda **_k: state["seal"])
+        drift = scenario.endswith("-drift")
+
+        def after_quiet_window(**_kwargs: Any) -> tuple[int, int]:
+            if drift:
+                parent = state["rows"][state["parent_url"]]
+                original = parent["body"]
+                parent["body"] = original.replace("\n", "\r\n")
+                assert evidence_module._raw_review_body_hash(
+                    parent["body"]
+                ) != evidence_module._raw_review_body_hash(original)
+                assert merge_gate._comment_body_digest(
+                    parent["body"]
+                ) == merge_gate._comment_body_digest(original)
+                state["nodes"]["PRR_kwTEST"]["body"] = parent["body"]
+            return 2, 1
+
+        monkeypatch.setattr(merge_gate, "_wait_for_review_quiet_window", after_quiet_window)
+        assert merge_gate.main() == (1 if drift else 0)
+        output = capsys.readouterr().out
+        assert (
+            "Sourcery final aggregate coverage changed" if drift else "REVIEW_WAIT_WINDOW_VALID"
+        ) in output
+        assert observations == 2
+        return
     if scenario.startswith("legacy-"):
         seed = state["seed"]
         legacy_root = ReviewCommentEvidence(
@@ -845,11 +897,22 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
         )
     assert merge_gate.main() == (
         0
-        if scenario in {"publication", "native-update-metadata", "legacy-current-impossible"}
+        if scenario
+        in {
+            "publication",
+            "native-update-metadata",
+            "legacy-current-impossible",
+            "sourcery-aggregate",
+        }
         else 1
     )
     output = capsys.readouterr().out
-    if scenario in {"publication", "native-update-metadata", "legacy-current-impossible"}:
+    if scenario in {
+        "publication",
+        "native-update-metadata",
+        "legacy-current-impossible",
+        "sourcery-aggregate",
+    }:
         assert observations == 3
         assert "awaits actual correction/FIXED proof" in output
         assert "not merge-readiness evidence" in output
@@ -1163,6 +1226,7 @@ def test_duplicate_reply_coverage_wires_reply_only_snapshot_inputs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     url = "https://github.com/owner/repo/pull/42#discussion_r1"
+    review_url = "https://github.com/owner/repo/pull/42#pullrequestreview-9"
     fix_sha = "a" * 40
     material_head_sha = "b" * 40
     live_head_sha = "c" * 40
@@ -1196,7 +1260,13 @@ def test_duplicate_reply_coverage_wires_reply_only_snapshot_inputs(
                 url=url,
                 created_at="2026-07-15T10:00:00Z",
                 kind="review_comment",
-            )
+            ),
+            merge_gate.ActionableItem(
+                author="sourcery-ai[bot]",
+                url=review_url,
+                created_at="2026-07-15T10:00:00Z",
+                kind="review",
+            ),
         ],
         mapped_urls={"https://github.com/owner/repo/pull/42#discussion_mapped"},
         threads=(),
@@ -1226,7 +1296,7 @@ def test_duplicate_reply_coverage_wires_reply_only_snapshot_inputs(
         "threads",
         "token",
     }
-    assert captured["candidate_urls"] == {url}
+    assert captured["candidate_urls"] == {url, review_url}
     assert captured["threads"] == ()
     assert captured["fingerprint_records"] == {}
     assert captured["mapping_entries"] == {

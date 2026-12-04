@@ -1201,6 +1201,106 @@ def _prometheus_repair_edges(
     )
 
 
+_STABILIZATION_BRANCH = "codex/stabilize-main-docker-proxy-20261204"
+_STABILIZATION_BASE = (
+    "828b282673a6ecb12c64c7bbc02881f38c8d7453"  # pragma: allowlist secret - public Git object
+)
+_STABILIZATION_TECHNICAL = ""  # pragma: allowlist secret
+_STABILIZATION_SOURCE_DIGEST = "8bf7467a50a729360bce30f7277c6bd0934e2ee0339cf9e03628b2766fffe7fa"  # pragma: allowlist secret - reviewed Git blob inventory
+_STABILIZATION_BASELINE = "bd91aebf153a887b6bb324aec189dfc27ecbfae2"  # pragma: allowlist secret - reviewed generated Git blob
+_STABILIZATION_CHECKER = "scripts/ci/check_docker_runtime_dependency_surface.py"
+_STABILIZATION_CALLERS = frozenset({".github/workflows/ci.yml", ".github/workflows/cd.yml"})
+_STABILIZATION_SOURCES = frozenset(
+    {
+        ".dockerignore",
+        "AGENTS.md",
+        "Dockerfile",
+        "RUNBOOK_AGENT.md",
+        "docs/orchestration/PR_ORCHESTRATION_CONTRACT_MATRIX.md",
+        "docs/roadmap/BACKLOG_LEDGER.md",
+        "scripts/ci/check_pr_merge_readiness.py",
+        "scripts/ci/check_private_python_proxy_health.py",
+        "scripts/ci/docker_source_artifacts.json",
+        "scripts/ci/fetch_docker_source_artifacts.py",
+        "scripts/deploy.sh",
+        "scripts/deploy_production.sh",
+        "scripts/orchestration/pr_review_evidence.py",
+        "tests/test_docker_workflow_build_path_contract.py",
+        "tests/test_pr_merge_readiness_gate.py",
+        "tests/test_pr_review_material_seal.py",
+        "tests/test_private_python_proxy_health.py",
+    }
+)
+_STABILIZATION_PATHS = _STABILIZATION_SOURCES | {
+    ".secrets.baseline",
+    "scripts/AGENTS.md",
+    _STABILIZATION_CHECKER,
+    "tests/test_docker_runtime_dependency_surface.py",
+}
+
+
+def _stabilization_publisher_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
+) -> None:
+    """Verify the reviewed upstream source, one literal designation and both rendered callers."""
+    from scripts.ci.prometheus_source_image import canonical_data, require
+
+    technical = _STABILIZATION_TECHNICAL
+    require(
+        pr["head"]["ref"] == _STABILIZATION_BRANCH
+        and base == _STABILIZATION_BASE
+        and re.fullmatch(_REPAIR_SHA, technical) is not None
+        and _prometheus_repair_parent(read, controller) == technical
+        and _prometheus_repair_parent(read, callers) == controller,
+        "publisher_stabilization_designation",
+    )
+    delta = _publisher_tree_delta(read, base, technical, _STABILIZATION_PATHS)
+    require(delta.keys() == _STABILIZATION_PATHS, "publisher_stabilization_complete_material")
+    sources = {}
+    wrappers = {"scripts/deploy.sh", "scripts/deploy_production.sh"}
+    for path, (old, new) in delta.items():
+        mode = "100755" if path in wrappers else "100644"
+        if old is None or new is None or old[0] != mode or new[0] != mode:
+            raise ValueError("publisher_stabilization_regular_material")
+        if path in _STABILIZATION_SOURCES:
+            sources[path] = new[1]
+        elif path == ".secrets.baseline":
+            require(
+                _publisher_baseline_projection(read, new[1])
+                == _publisher_baseline_projection(read, _STABILIZATION_BASELINE),
+                "publisher_stabilization_reviewed_baseline",
+            )
+    require(
+        hashlib.sha256(canonical_data(sources)).hexdigest() == _STABILIZATION_SOURCE_DIGEST,
+        "publisher_stabilization_reviewed_sources",
+    )
+    designation = _publisher_tree_delta(read, technical, controller, {_STABILIZATION_CHECKER})
+    old, new = designation.get(_STABILIZATION_CHECKER, (None, None))
+    if old is None or new is None or old[0] != "100644" or new[0] != "100644":
+        raise ValueError("publisher_stabilization_designation")
+    prototype, selected = (_publisher_git_blob(read, entry[1]) for entry in (old, new))
+    slot = b'\n_STABILIZATION_TECHNICAL = ""  # pragma: allowlist secret\n'
+    require(
+        prototype.count(slot) == 1
+        and prototype.replace(slot, slot.replace(b'""', b'"' + technical.encode() + b'"'))
+        == selected,
+        "publisher_stabilization_designation_bytes",
+    )
+    caller_delta = _publisher_tree_delta(read, controller, callers, _STABILIZATION_CALLERS)
+    require(caller_delta.keys() == _STABILIZATION_CALLERS, "publisher_stabilization_callers")
+    # Also proves the actual regular caller bytes, accepted source and stock Compose image.
+    _publisher_git_inputs(read, base, controller, callers)
+    final = pr["head"]["sha"]
+    if final != callers:
+        mapping = f"docs/review/PR_{pr['number']}_FIXED_MAPPING.md"
+        require(
+            _prometheus_repair_parent(read, final) == callers,
+            "publisher_stabilization_mapping_only",
+        )
+        _, leaf = _publisher_tree_delta(read, callers, final, {mapping}).get(mapping, (None, None))
+        require(leaf is not None and leaf[0] == "100644", "publisher_stabilization_mapping_only")
+
+
 def _publisher_repair_material(
     read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
 ) -> None:
@@ -1210,12 +1310,16 @@ def _publisher_repair_material(
     from scripts.ci.prometheus_source_image import GitHubRead, require_native_ancestor
 
     special = pr["head"]["ref"] == _PROM_REPAIR_BRANCH
-    if special:
+    stabilization = pr["head"]["ref"] == _STABILIZATION_BRANCH
+    if special or stabilization:
         # Only immutable Git data is cached within this material check.
         read = cache(read)
     prefix = "/repos/" + CADDY_REPOSITORY
     proof = SimpleNamespace(json=lambda path: read(path.removeprefix(prefix)))
     require_native_ancestor(cast(GitHubRead, proof), base, controller)
+    if stabilization:
+        _stabilization_publisher_material(read, base, controller, callers, pr)
+        return
     if special:
         rows = read(f"/compare/{base}...{controller}")["commits"]
         _prometheus_repair_material(
@@ -1246,6 +1350,22 @@ def require_dispatched_publisher_repair_paths(
     """Cross-check AM's local full path set against the same authenticated B/K/W coordinates."""
     from scripts.ci.prometheus_source_image import require
 
+    if grant["base"] == _STABILIZATION_BASE:
+        pr = read(f"/pulls/{number}")
+        if pr["head"]["ref"] == _STABILIZATION_BRANCH:
+            require(
+                grant["pr"] == str(number)
+                and pr["number"] == number
+                and publisher_repair_head(read, pr, historical=historical)
+                == (grant["base"], grant["controller"], grant["callers"])
+                and changed
+                == (_STABILIZATION_PATHS | (_STABILIZATION_CALLERS if historical else set())),
+                "publisher_stabilization_complete_material",
+            )
+            _publisher_repair_material(
+                read, grant["base"], grant["controller"], grant["callers"], pr
+            )
+            return
     if grant["base"] == _PROM_REPAIR_BASE:
         pr = read(f"/pulls/{number}")
         if pr["head"]["ref"] == _PROM_REPAIR_BRANCH:
