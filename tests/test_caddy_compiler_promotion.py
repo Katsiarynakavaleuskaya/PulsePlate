@@ -13,6 +13,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
@@ -175,7 +176,6 @@ def test_compiler_archive_requires_one_exact_member(
 def test_publisher_requires_the_original_qualified_artifact(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fault: str, diagnostic: str | None
 ) -> None:
-    from types import SimpleNamespace
     from typing import cast
 
     head, base = "1" * 40, "2" * 40
@@ -224,7 +224,7 @@ def test_publisher_requires_the_original_qualified_artifact(
         id=19,
         name="caddy-compiler-17-1",
         expired=fault == "expired",
-        expires_at="2025-01-01T00:00:00Z" if fault == "past-expiry" else "2099-01-01T00:00:00Z",
+        expires_at="2099-01-01T00:00:00Z",
         size_in_bytes=len(raw),
         created_at=start if fault == "moved-upload" else mid,
         digest="sha256:" + publisher.native.sha(raw),
@@ -253,6 +253,11 @@ def test_publisher_requires_the_original_qualified_artifact(
         return raw
 
     api = cast(publisher.native.GitHubRead, SimpleNamespace(deadline=float("inf"), raw=download))
+    if fault == "past-expiry":
+        baseline, receipt = publisher.original_compiler(api, read, {"number": 2491}, base)
+        assert baseline == artifact and receipt["artifact"] == artifact["id"]
+        assert baseline["expired"] is False
+        artifact["expires_at"] = "2025-01-01T00:00:00Z"
     if diagnostic is not None:
         with pytest.raises(publisher.native.QualificationError) as caught:
             publisher.uploaded_compiler(api, read, {"number": 2491}, base, tmp_path)
@@ -297,6 +302,10 @@ def test_compiler_download_requires_nonempty_native_bytes(bad: Any) -> None:
         ("different-merge", "compiler_exact_merged_push"),
         ("bad-readback", "compiler_pullback_root"),
         ("cleanup-and-readback", "compiler_pullback_root"),
+        ("registry-cleanup-error", "synthetic_registry_cleanup_failure"),
+        ("registry-cleanup-and-readback", "compiler_pullback_root"),
+        ("preparation-settles-on-close", "synthetic_materialization_failure"),
+        ("preparation-stays-unsettled", "synthetic_materialization_failure"),
         ("close-error", "synthetic_cleanup_failure"),
         ("wrong-ref", "compiler_current_main_ref"),
         ("preparation-failed-then-skipped", None),
@@ -324,6 +333,7 @@ def test_compiler_download_requires_nonempty_native_bytes(bad: Any) -> None:
         ("blob-drift", "blob_identity"),
         ("layout-index-drift", "compiler_prepared_layout_digest"),
         ("wrong-attempt", "publisher_repair_attempt_job_identity"),
+        ("fresh-clock", None),
         ("elapsed-clock", "qualification_deadline"),
         ("bad-clock", "compiler_prepared_clock"),
     ],
@@ -377,6 +387,14 @@ def test_main_publisher_native_copy_and_retry(
         (executable / name).touch(mode=0o700)
     monkeypatch.setenv("PATH", str(executable) + os.pathsep + os.environ["PATH"])
     prior_preparation_failed = False
+    elapsed_clock = 1_000_000_000
+    if fault in {"fresh-clock", "elapsed-clock"}:
+        clock = SimpleNamespace(
+            monotonic=lambda: elapsed_clock / 1e9,
+            monotonic_ns=lambda: elapsed_clock,
+        )
+        monkeypatch.setattr(publisher, "time", clock)
+        monkeypatch.setattr(n, "time", clock)
     pr["head"]["sha"] = "c" * 40
     caddy_source = "d" * 40
     copier_meta = selected_copier_coordinates()
@@ -664,6 +682,33 @@ def test_main_publisher_native_copy_and_retry(
     monkeypatch.setattr(n, "CADDY_RETAINED_COMPILER_BYTES", len(archive_bytes))
     monkeypatch.setattr(n, "CADDY_RETAINED_COMPILER_SOURCE", "sha256:" + n.sha(archive_bytes))
 
+    prepare_faults = {"preparation-settles-on-close", "preparation-stays-unsettled"}
+    registry_faults = {"registry-cleanup-error", "registry-cleanup-and-readback"}
+    materialization_error = n.QualificationError("synthetic_materialization_failure")
+    registry_error = n.QualificationError("synthetic_registry_cleanup_failure")
+    settlement_attempts: list[Path] = []
+    registry_attempts: list[Path] = []
+    owned_process = object()
+
+    def settle(process: Any, witnesses: Any, *args: Any) -> None:
+        scratch = tmp_path / "caddy-compiler-prepare-17-1/inputs"
+        assert process is owned_process and witnesses == {17: ("synthetic",)}
+        assert (scratch / "compiler.oci.tar").read_bytes() == archive_bytes
+        settlement_attempts.append(scratch)
+        if fault == "preparation-stays-unsettled":
+            raise n.QualificationError("synthetic_group_unsettled")
+
+    def reject_registry_cleanup(registry: Any, deadline: float) -> None:
+        assert registry.leaf_identity is not None and (registry.auth / "config.json").is_file()
+        assert stage.is_dir()
+        registry_attempts.append(registry.auth)
+        raise registry_error
+
+    if fault in prepare_faults:
+        monkeypatch.setattr(n, "cleanup_process", settle)
+    if fault in registry_faults:
+        monkeypatch.setattr(n._RegistryState, "cleanup", reject_registry_cleanup)
+
     def capture(
         api: Any,
         argv: list[str],
@@ -690,6 +735,10 @@ def test_main_publisher_native_copy_and_retry(
             assert Path(environment["DOCKER_CONFIG"]).is_dir() and not list(
                 Path(environment["DOCKER_CONFIG"]).iterdir()
             )
+            if fault in prepare_faults:
+                api.process = owned_process
+                api.seen[17] = ("synthetic",)
+                raise materialization_error
             layout = Path(prepared) / "layout"
             blobs = layout / "blobs/sha256"
             blobs.mkdir(parents=True)
@@ -747,7 +796,12 @@ def test_main_publisher_native_copy_and_retry(
                             {
                                 "digest": (
                                     digest(manifest)
-                                    if fault not in {"bad-readback", "cleanup-and-readback"}
+                                    if fault
+                                    not in {
+                                        "bad-readback",
+                                        "cleanup-and-readback",
+                                        "registry-cleanup-and-readback",
+                                    }
                                     else "bad"
                                 )
                             }
@@ -774,7 +828,7 @@ def test_main_publisher_native_copy_and_retry(
         monkeypatch.setattr(n.GitHubRead, "close", close_after_process_cleanup)
 
     def execute() -> None:
-        nonlocal current_phase, attempt, stage, prior_preparation_failed
+        nonlocal current_phase, attempt, prior_preparation_failed, elapsed_clock
         if fault == "preparation-failed-then-skipped":
             # Attempt 1 really executes the read-only path and fails before materialization/login.
             attempt = 1
@@ -809,8 +863,10 @@ def test_main_publisher_native_copy_and_retry(
             (stage / "layout" / "blobs" / "sha256" / n.sha(manifest_blobs[1])).write_bytes(b"other")
         if fault == "layout-index-drift":
             (stage / "layout" / "index.json").write_text("{}")
-        if fault == "elapsed-clock":
-            monkeypatch.setenv("CADDY_PREPARED_START_NS", "1")
+        if fault in {"fresh-clock", "elapsed-clock"}:
+            assert int(output["started_ns"]) == elapsed_clock
+            elapsed_seconds = 901 if fault == "elapsed-clock" else 100
+            elapsed_clock += elapsed_seconds * 1_000_000_000
         if fault == "bad-clock":
             monkeypatch.setenv("CADDY_PREPARED_START_NS", "unbound")
         current_phase = "publish"
@@ -826,11 +882,30 @@ def test_main_publisher_native_copy_and_retry(
         assert not stage.exists()
 
     if error:
-        with pytest.raises(n.QualificationError, match=error):
+        with pytest.raises(n.QualificationError) as caught:
             execute()
-        if fault not in {"bad-readback", "alias-lost", "close-error", "cleanup-and-readback"}:
+        assert str(caught.value) == error
+        if fault in prepare_faults:
+            scratch = tmp_path / "caddy-compiler-prepare-17-1/inputs"
+            assert caught.value is materialization_error
+            assert settlement_attempts == [scratch]
+            retained = fault == "preparation-stays-unsettled"
+            assert scratch.exists() is retained
+            assert stage.exists() is retained
+            assert native_commands == [] and not output_file.exists()
+        else:
+            assert not stage.exists()
+        if fault in registry_faults:
+            assert native_commands == ["materialize", "login", "copy", "pullback"]
+            assert registry_attempts == [tmp_path / "caddy-compiler-publish-17-1/registry"]
+            if fault == "registry-cleanup-error":
+                assert caught.value is registry_error
+            else:
+                assert any(
+                    "Compiler registry cleanup failed" in note for note in caught.value.__notes__
+                )
+        elif fault not in {"bad-readback", "alias-lost", "close-error", "cleanup-and-readback"}:
             assert "copy" not in native_commands
-        assert not stage.exists()
     else:
         execute()
         output = json.loads(capsys.readouterr().out)
@@ -844,7 +919,13 @@ def test_main_publisher_native_copy_and_retry(
         ]
         assert package[0]["metadata"]["container"]["tags"] == ["prior-alias", publisher.TAG]
     for work in tmp_path.glob("caddy-compiler-*-17-*"):
-        assert not (work / "private").exists() and not (work / "registry").exists()
+        retained_private = fault == "preparation-stays-unsettled" and work.name.startswith(
+            "caddy-compiler-prepare-"
+        )
+        assert (work / "private").exists() is retained_private
+        assert (work / "registry").exists() is (
+            fault in registry_faults and "-publish-" in work.name
+        )
         if (work / "evidence").is_dir():
             assert all(
                 b"synthetic-compiler-writer" not in f.read_bytes()
@@ -893,8 +974,6 @@ def test_publication_constructor_preserves_process_and_directory_custody(
     tools.mkdir()
     (tools / "gh").touch(mode=0o700)
     if fault == "expired-clock":
-        from types import SimpleNamespace
-
         # Keep this 901-second interval independent of the runner's actual uptime.
         clock = SimpleNamespace(monotonic=lambda: 902.0, monotonic_ns=lambda: 902_000_000_000)
         monkeypatch.setattr(publisher, "time", clock)

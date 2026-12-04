@@ -11,6 +11,7 @@ import tarfile
 import time
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -412,55 +413,42 @@ def current(read: Read, head: str) -> None:
 
 
 def prepare_inputs(
-    api: native.GitHubRead, root: Path, work: Path, stage: Path, seconds: int
+    api: native.GitHubRead, root: Path, scratch: Path, stage: Path, seconds: int
 ) -> None:
     read, pr, before, head = live_source(api, "prepare", seconds)
-    scratch = work / "inputs"
-    native.fresh_directory(scratch)
-    directory = directory_id(scratch)
-    try:
-        archive, receipt = uploaded_compiler(api, read, pr, before, scratch)
-        coordinates = copier_coordinates(api, root, pr, head, receipt["source"])
-        tool = qualified_copier(api, root, scratch, receipt["source"], coordinates)
-        shell = shutil.which("bash")
-        if shell is None:
-            raise native.QualificationError("compiler_native_tools")
-        docker_config = scratch / "empty-docker-config"
-        native.fresh_directory(docker_config)
-        clean = {
-            "PATH": "/usr/bin:/bin",
-            "HOME": str(scratch),
-            "DOCKER_CONFIG": str(docker_config),
-            "LANG": "C.UTF-8",
-        }
-        prepared = scratch / "retained"
-        api._capture(
-            [
-                shell,
-                str(root / "scripts/ci/caddy_compiler/produce.sh"),
-                "materialize",
-                str(prepared),
-                str(archive),
-            ],
-            65536,
-            environment=clean,
-        )
-        current(read, head)
-        native.check_deadline(api.deadline)
-        (prepared / "layout").rename(stage / "layout")
-        archive.rename(stage / "compiler.oci.tar")
-        tool.rename(stage / "oras")
-        with (stage / "source.json").open("xb") as stream:
-            stream.write(native.canonical_data(receipt))
-    finally:
-        primary = sys.exc_info()[1]
-        if api.process is None:
-            try:
-                remove_owned(scratch, directory)
-            except BaseException as cleanup_error:
-                if primary is None:
-                    raise
-                primary.add_note("Compiler input cleanup failed: " + type(cleanup_error).__name__)
+    archive, receipt = uploaded_compiler(api, read, pr, before, scratch)
+    coordinates = copier_coordinates(api, root, pr, head, receipt["source"])
+    tool = qualified_copier(api, root, scratch, receipt["source"], coordinates)
+    shell = shutil.which("bash")
+    if shell is None:
+        raise native.QualificationError("compiler_native_tools")
+    docker_config = scratch / "empty-docker-config"
+    native.fresh_directory(docker_config)
+    clean = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(scratch),
+        "DOCKER_CONFIG": str(docker_config),
+        "LANG": "C.UTF-8",
+    }
+    prepared = scratch / "retained"
+    api._capture(
+        [
+            shell,
+            str(root / "scripts/ci/caddy_compiler/produce.sh"),
+            "materialize",
+            str(prepared),
+            str(archive),
+        ],
+        65536,
+        environment=clean,
+    )
+    current(read, head)
+    native.check_deadline(api.deadline)
+    (prepared / "layout").rename(stage / "layout")
+    archive.rename(stage / "compiler.oci.tar")
+    tool.rename(stage / "oras")
+    with (stage / "source.json").open("xb") as stream:
+        stream.write(native.canonical_data(receipt))
 
 
 def promote(
@@ -692,6 +680,35 @@ class _PublicationReader(native.GitHubRead):
             raise
 
 
+def _finish_publication(
+    api: native.GitHubRead,
+    steps: list[tuple[str, Callable[[], None]]],
+) -> None:
+    primary = sys.exc_info()[1]
+    failure = primary
+
+    def attempt(label: str, cleanup: Callable[[], None]) -> None:
+        nonlocal failure
+        try:
+            cleanup()
+        except BaseException as error:
+            if failure is None:
+                failure = error
+            elif error is not failure:
+                failure.add_note(f"{label} failed: {type(error).__name__}")
+
+    attempt("Compiler reader cleanup", api.close)
+    if api.process is None and not api.seen:
+        for label, cleanup in steps:
+            attempt(label, cleanup)
+    elif failure is None:
+        failure = native.QualificationError("compiler_publication_process_unsettled")
+    else:
+        failure.add_note("Compiler inputs retained: reader process-group settlement unconfirmed")
+    if failure is not None and failure is not primary:
+        raise failure
+
+
 def main(phase: str = "publish") -> None:
     native.require(phase in ("prepare", "publish", "cleanup"), "compiler_publication_phase")
     root = Path.cwd()
@@ -746,36 +763,37 @@ def main(phase: str = "publish") -> None:
     )
     registry = native._RegistryState("compiler", work / "registry", work / "unused-buildx")
     owned_stage = None
+    scratch = work / "inputs"
+    cleanup_steps: list[tuple[str, Callable[[], None]]] = []
+    if phase == "publish":
+        cleanup_steps.extend(
+            (
+                ("Compiler registry cleanup", lambda: registry.cleanup(api.begin_cleanup())),
+                ("Compiler prepared cleanup", partial(remove_owned, stage, identity)),
+            )
+        )
     try:
         try:
             if phase == "prepare":
                 native.fresh_directory(stage)
                 owned_stage = directory_id(stage)
-                prepare_inputs(api, root, work, stage, seconds)
+                native.fresh_directory(scratch)
+                scratch_identity = directory_id(scratch)
+                cleanup_steps.append(
+                    ("Compiler input cleanup", partial(remove_owned, scratch, scratch_identity))
+                )
+                prepare_inputs(api, root, scratch, stage, seconds)
             else:
                 result = promote(api, root, work, registry, stage, seconds)
         finally:
-            primary = sys.exc_info()[1]
-            try:
-                try:
-                    api.close()
-                finally:
-                    if api.process is None and phase == "publish":
-                        registry.cleanup(api.begin_cleanup())
-                        remove_owned(stage, identity)
-            except BaseException as cleanup_error:
-                if primary is None:
-                    raise
-                primary.add_note(
-                    "Compiler publisher cleanup failed: " + type(cleanup_error).__name__
-                )
+            _finish_publication(api, cleanup_steps)
         if phase == "prepare":
             with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="ascii") as output:
                 output.write(f"directory={owned_stage}\nstarted_ns={started}\n")
         else:
             print(native.canonical_data(result).decode("utf-8"))
     except BaseException as error:
-        if owned_stage is not None and api.process is None:
+        if owned_stage is not None and api.process is None and not api.seen:
             try:
                 remove_owned(stage, owned_stage)
             except BaseException as cleanup_error:

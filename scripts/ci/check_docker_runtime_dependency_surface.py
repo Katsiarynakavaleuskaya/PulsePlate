@@ -1248,6 +1248,10 @@ _RDEV_QUALIFIED_P1 = (
 _RDEV_SELECTED_P2 = "ed3d16e6fbfbce1709139b1f2be3d1d905f508c0"  # pragma: allowlist secret
 _RDEV_SELECTED_BASELINE = "804df72af8ac141a41fd20c623c3a80ae6eba62d"  # pragma: allowlist secret
 _RDEV_SELECTED_TECHNICAL = "19908c8a31407490da2a94d990d681887830897a"  # pragma: allowlist secret
+_RDEV_FOURTH_CALLERS = (
+    "8e7ea84aa722f1db169784a85b669bd461a76888"  # pragma: allowlist secret - published Git commit
+)
+_RDEV_CENSUS_TECHNICAL = ""  # pragma: allowlist secret
 _RDEV_COMPILER_CALLERS = _RDEV_CALLERS | {_PROM_NIGHTLY}
 _RDEV_REVIEW_PATHS = _RDEV_COMPILER_CALLERS | {
     ".github/workflows/frontend-ci.yml",
@@ -1275,6 +1279,15 @@ _RDEV_SELECTED_PATHS = _RDEV_COMPILER_CALLERS | {
     "tests/test_caddy_compiler_promotion.py",
     "tests/test_caddy_deploy_provenance.py",
     "tests/test_ci_workflow_pr_size_governance_contract.py",
+    "tests/test_docker_runtime_dependency_surface.py",
+    "tests/test_prometheus_source_image.py",
+}
+_RDEV_CENSUS_PATHS = _RDEV_COMPILER_CALLERS | {
+    ".github/workflows/frontend-ci.yml",
+    "scripts/ci/check_docker_runtime_dependency_surface.py",
+    "scripts/ci/caddy_compiler/promote.py",
+    "tests/test_caddy_compiler_promotion.py",
+    "tests/test_caddy_deploy_provenance.py",
     "tests/test_docker_runtime_dependency_surface.py",
     "tests/test_prometheus_source_image.py",
 }
@@ -1354,7 +1367,9 @@ def _rdev_compiler_controller(read: Callable[[str], Any], base: str, controller:
         return False
     pinned = _publisher_repair_parent(read, controller)
     technical = _publisher_repair_parent(read, pinned)
-    if technical == _RDEV_SELECTED_TECHNICAL:
+    if technical == _RDEV_CENSUS_TECHNICAL:
+        previous = _RDEV_FOURTH_CALLERS
+    elif technical == _RDEV_SELECTED_TECHNICAL:
         if not all(
             re.fullmatch(_REPAIR_SHA, value)
             for value in (_RDEV_SELECTED_P2, _RDEV_SELECTED_BASELINE)
@@ -1579,6 +1594,58 @@ def _rdev_qualified_material(read: Callable[[str], Any], technical: str) -> None
     # Replaying Git history here must not add a new cross-service expiry dependency.
 
 
+def _rdev_census_material(read: Callable[[str], Any], technical: str) -> None:
+    """Bind the forward W4 correction and the restored K4 caller prototypes."""
+    from scripts.ci.prometheus_source_image import require
+
+    diagnostic = "publisher_rdev_census_material"
+    require(
+        technical == _RDEV_CENSUS_TECHNICAL and re.fullmatch(_REPAIR_SHA, technical) is not None,
+        diagnostic,
+    )
+    hook = _publisher_repair_parent(read, technical)
+    require(_publisher_repair_parent(read, hook) == _RDEV_FOURTH_CALLERS, diagnostic)
+    baseline = ".secrets.baseline"
+    delta = _publisher_tree_delta(read, _RDEV_FOURTH_CALLERS, hook, {baseline})
+    old_baseline, new_baseline = delta.get(baseline, (None, None))
+    if old_baseline != ("100644", _RDEV_SELECTED_BASELINE) or new_baseline is None:
+        raise ValueError(diagnostic)
+    require(
+        new_baseline[0] == "100644"
+        and _publisher_baseline_projection(read, old_baseline[1])
+        == _publisher_baseline_projection(read, new_baseline[1]),
+        "publisher_rdev_census_baseline",
+    )
+    changes = _publisher_tree_delta(read, hook, technical, _RDEV_CENSUS_PATHS)
+    require(
+        changes.keys() == _RDEV_CENSUS_PATHS
+        and all(
+            old is not None and new is not None and old[0] == new[0] == "100644"
+            for old, new in changes.values()
+        )
+        and all(
+            changes[path][1] == ("100644", oid) for path, oid in _RDEV_SELECTED_PROTOTYPES.items()
+        ),
+        diagnostic,
+    )
+    _rdev_baseline_offsets(
+        read,
+        old_baseline[1],
+        new_baseline[1],
+        frozenset(
+            {
+                ".github/workflows/frontend-ci.yml",
+                "scripts/ci/check_docker_runtime_dependency_surface.py",
+            }
+        ),
+        "publisher_rdev_census_baseline",
+        sources=changes,
+    )
+    # W4's commit ID freezes its original callers and source. The complete
+    # two-edge diff above leaves its producer tuple and selected manifest intact.
+    _rdev_qualified_material(read, _RDEV_SELECTED_TECHNICAL)
+
+
 def _rdev_compiler_baseline(read: Callable[[str], Any], technical: str) -> None:
     from scripts.ci.prometheus_source_image import require
 
@@ -1606,7 +1673,10 @@ def _rdev_compiler_material(
 
     pinned = _publisher_repair_parent(read, controller)
     technical = _publisher_repair_parent(read, pinned)
-    if technical == _RDEV_SELECTED_TECHNICAL:
+    if technical == _RDEV_CENSUS_TECHNICAL:
+        _rdev_census_material(read, technical)
+        declaration = b'\n_RDEV_CENSUS_TECHNICAL = "'
+    elif technical == _RDEV_SELECTED_TECHNICAL:
         _rdev_qualified_material(read, technical)
         declaration = b'\n_RDEV_SELECTED_TECHNICAL = "'
     elif technical == _RDEV_REVIEW_TECHNICAL:
@@ -2642,6 +2712,164 @@ def caddy_forward_run_lifecycle(
 CADDY_RUN_HISTORY_PATH = (
     "/actions/workflows/frontend-ci.yml/runs?created=%3E%3D2026-10-28T00%3A00%3A00Z"
 )
+
+
+_CADDY_HISTORICAL_BRANCH = "codex/python-setup-security-stabilization"
+_CADDY_HISTORY_EVENTS = frozenset({"pull_request", "push", "workflow_dispatch"})
+
+
+def _caddy_history_ref(value: object) -> bool:
+    """Recognize a native bare ref without treating malformed metadata as foreign."""
+    return (
+        type(value) is str
+        and 0 < len(value) <= 255
+        and value != "@"
+        and not value.endswith(".")
+        and ".." not in value
+        and "@{" not in value
+        and all(
+            part and not part.startswith(".") and not part.endswith(".lock")
+            for part in value.split("/")
+        )
+        and all(ord(char) > 32 and ord(char) != 127 and char not in "~^:?*[\\" for char in value)
+    )
+
+
+def caddy_repair_job_cohort_applies(
+    pr: dict[str, Any], selected: str, event: str, action: str, current_run_id: int
+) -> bool:
+    """Use the cohort only for the exact RDEV grant returned by caddy_bound_pr."""
+    if (
+        type(pr.get("number")) is not int
+        or pr["number"] != _RDEV_PR
+        or pr["head"]["ref"] != _RDEV_BRANCH
+        or not pr.get("publisher_repair")
+    ):
+        return False
+    grant = pr["publisher_repair"]
+    if (
+        type(grant) is not dict
+        or grant.get("pr") != str(_RDEV_PR)
+        or grant.get("base") != pr["base"]["sha"]
+        or type(grant.get("callers")) is not str
+        or re.fullmatch(_REPAIR_SHA, grant["callers"]) is None
+        or grant.get("action") not in ("candidate-D", "contract")
+    ):
+        raise ValueError("Caddy #2491 cohort grant identity differs")
+    if event == "workflow_dispatch":
+        admitted = (
+            pr.get("state") == "open"
+            and grant["action"] == action
+            and grant.get("run") == str(current_run_id)
+            and selected == pr["head"]["sha"] == grant["callers"]
+        )
+    elif event == "pull_request":
+        # caddy_bound_pr already authenticates the exact caller or its sole
+        # mapping-only successor and binds the current receiving job to it.
+        admitted = pr.get("state") == "open" and selected == pr["head"]["sha"] and not action
+    else:
+        admitted = (
+            event == "push"
+            and pr.get("state") == "closed"
+            and pr.get("merged") is True
+            and selected == pr.get("merge_commit_sha")
+            and not action
+        )
+    if not admitted:
+        raise ValueError("Caddy #2491 cohort receiving route differs")
+    return True
+
+
+def caddy_job_cohort(
+    runs: list[dict[str, Any]],
+    *,
+    source_branch: str,
+    source_head: str,
+    current_run_id: int,
+    current_attempt: int,
+    current_head: str,
+    current_branch: str,
+    current_event: str,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Project work from the already complete workflow inventory without granting reuse."""
+    if (
+        not _caddy_history_ref(source_branch)
+        or not _caddy_history_ref(current_branch)
+        or type(source_head) is not str
+        or re.fullmatch(_REPAIR_SHA, source_head) is None
+        or type(current_head) is not str
+        or re.fullmatch(_REPAIR_SHA, current_head) is None
+        or type(current_run_id) is not int
+        or current_run_id <= 0
+        or type(current_attempt) is not int
+        or current_attempt <= 0
+        or type(current_event) is not str
+        or current_event not in _CADDY_HISTORY_EVENTS
+        or current_branch != ("main" if current_event == "push" else source_branch)
+    ):
+        raise ValueError("Caddy current census coordinates differ")
+    branches = {source_branch, _CADDY_HISTORICAL_BRANCH}
+    exact_heads = {source_head, current_head}
+    selected: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    exact_head_other_refs: list[int] = []
+    for run in runs:
+        if type(run) is not dict:
+            raise ValueError("Caddy producer run identity differs")
+        repo, head_repo = run.get("repository"), run.get("head_repository")
+        rid, attempt = run.get("id"), run.get("run_attempt")
+        ref, sha, event = run.get("head_branch"), run.get("head_sha"), run.get("event")
+        if (
+            type(rid) is not int
+            or rid <= 0
+            or rid in seen
+            or type(attempt) is not int
+            or attempt <= 0
+            or type(repo) is not dict
+            or type(repo.get("id")) is not int
+            or (repo["id"], repo.get("full_name")) != (1043311030, CADDY_REPOSITORY)
+            or type(head_repo) is not dict
+            or type(head_repo.get("id")) is not int
+            or head_repo["id"] <= 0
+            or type(head_repo.get("full_name")) is not str
+            or re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", head_repo["full_name"]) is None
+            or (head_repo["id"] == 1043311030) != (head_repo["full_name"] == CADDY_REPOSITORY)
+            or type(run.get("workflow_id")) is not int
+            or run["workflow_id"] != _REPAIR_CADDY_WORKFLOW
+            or run.get("path") != ".github/workflows/frontend-ci.yml"
+            or not _caddy_history_ref(ref)
+            or type(sha) is not str
+            or re.fullmatch(_REPAIR_SHA, sha) is None
+            or type(event) is not str
+            or event not in _CADDY_HISTORY_EVENTS
+        ):
+            raise ValueError("Caddy producer run identity differs")
+        seen.add(rid)
+        if rid == current_run_id and (ref, sha, event, attempt) != (
+            current_branch,
+            current_head,
+            current_event,
+            current_attempt,
+        ):
+            raise ValueError("Caddy current native run identity differs")
+        if rid == current_run_id or ref in branches or sha in exact_heads:
+            if head_repo["id"] != 1043311030:
+                raise ValueError("Caddy relevant run head repository differs")
+            selected.append(run)
+            if rid != current_run_id and ref not in branches:
+                # Observe exact-head shadows. The downstream producer/spend predicate
+                # independently requires the authenticated source branch.
+                exact_head_other_refs.append(rid)
+    if current_run_id not in seen:
+        raise ValueError("Caddy current native run/job missing or ambiguous")
+    return selected, {
+        "global_run_count": len(runs),
+        "expanded_run_count": len(selected),
+        "expanded_branches": sorted(branches),
+        "current_run_id": current_run_id,
+        "current_native_branch": current_branch,
+        "exact_head_other_ref_run_ids": exact_head_other_refs,
+    }
 
 
 def caddy_stable_pages(

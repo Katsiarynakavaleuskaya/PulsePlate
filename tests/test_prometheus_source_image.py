@@ -14695,7 +14695,16 @@ def test_p062_zero_job_history_keeps_exact_original_identity_and_types(
 
 
 @pytest.mark.parametrize(
-    "fault", ["", "different-raw", "intermediate-raw", "extra-manifest", "old-tool", "wrong-base"]
+    "fault",
+    [
+        "",
+        "different-raw",
+        "intermediate-raw",
+        "extra-manifest",
+        "old-tool",
+        "wrong-base",
+        "wrong-ref",
+    ],
 )
 def test_rdev_selected_generation_uses_actual_pair_and_selection(
     monkeypatch: pytest.MonkeyPatch, fault: str
@@ -14755,6 +14764,11 @@ def test_rdev_selected_generation_uses_actual_pair_and_selection(
     base = final if fault == "wrong-base" else source.RDEV_BASE
     if fault == "old-tool":
         selected["inputs"]["oras"]["retained"]["source_head"] = "f" * 40
+    if fault == "wrong-ref":
+        source._rdev_selected_generation(api, selected, final, base)
+        assert edges == [(p0, p1), (p1, p2)]
+        edges.clear()
+        selected["candidate"]["producer"]["source_ref"] = "refs/heads/other"
     if fault:
         expected = {
             "extra-manifest": "rdev_prometheus_selection_edge",
@@ -14762,6 +14776,8 @@ def test_rdev_selected_generation_uses_actual_pair_and_selection(
         }.get(fault, "rdev_prometheus_selected_source")
         with pytest.raises(source.QualificationError, match="^" + expected + "$"):
             source._rdev_selected_generation(api, selected, final, base)
+        if fault == "wrong-ref":
+            assert edges == []
         return
     source._rdev_selected_generation(api, selected, final, base)
     assert edges == [(p0, p1), (p1, p2)]

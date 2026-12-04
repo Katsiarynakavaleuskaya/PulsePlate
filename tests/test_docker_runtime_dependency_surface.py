@@ -6405,6 +6405,105 @@ def test_corrected_controller_requires_implementation_or_regression_delta(
     assert (grant["controller"], grant["callers"]) == (material["controller"], material["callers"])
 
 
+@pytest.mark.parametrize(
+    ("fault", "error"),
+    [
+        ("valid", None),
+        ("unbound", "publisher_rdev_census_material"),
+        ("wrong-W4", "publisher_rdev_census_material"),
+        ("extra-parent", "publisher_prometheus_direct_parent"),
+        ("extra-baseline-path", "publisher_repair_complete_maintenance_delta"),
+        ("timestamp-only", "publisher_rdev_census_baseline"),
+        ("wrong-finding", "publisher_rdev_census_baseline"),
+        ("wrong-line", "publisher_rdev_census_baseline"),
+        ("frontend-mode", "publisher_repair_complete_maintenance_delta"),
+        ("missing-cleanup", "publisher_rdev_census_material"),
+        ("source-edit", "publisher_repair_complete_maintenance_delta"),
+        ("manifest-edit", "publisher_repair_complete_maintenance_delta"),
+        ("CI-prototype", "publisher_rdev_census_material"),
+        ("CD-prototype", "publisher_rdev_census_material"),
+        ("Nightly-prototype", "publisher_rdev_census_material"),
+    ],
+)
+def test_rdev_census_material_joins_only_the_reviewed_W4_correction(
+    monkeypatch: pytest.MonkeyPatch, fault: str, error: str | None
+) -> None:
+    from scripts.ci import prometheus_source_image as producer
+
+    ctl = runtime_surface
+    endpoints, blob, node = _publisher_fixture_objects(None)
+    checker = "scripts/ci/check_docker_runtime_dependency_surface.py"
+    promotion = "scripts/ci/caddy_compiler/promote.py"
+    frontend = ".github/workflows/frontend-ci.yml"
+    baseline = ".secrets.baseline"
+    before = {
+        path: ("100644", b"before: " + path.encode() + b"\n") for path in ctl._RDEV_CENSUS_PATHS
+    }
+    before[checker] = ("100644", b"old\nretained evidence\n")
+
+    def scan(line: int, verified: bool, time: str) -> bytes:
+        return json.dumps(
+            {
+                "generated_at": "2026-12-01T00:00:" + time + "Z",
+                "results": {
+                    checker: [{"filename": checker, "line_number": line, "is_verified": verified}]
+                },
+            }
+        ).encode()
+
+    before[baseline] = ("100644", scan(2, False, "00"))
+    w4 = node(None, before, "published W4")
+    middle = dict(before)
+    middle[baseline] = (
+        "100644",
+        scan(2 if fault == "timestamp-only" else 3, fault == "wrong-finding", "01"),
+    )
+    if fault == "extra-baseline-path":
+        middle[frontend] = ("100644", b"unreviewed")
+    hook = node(w4, middle, "stock B5", w4 if fault == "extra-parent" else None)
+    technical = dict(middle)
+    for path in ctl._RDEV_CENSUS_PATHS:
+        technical[path] = ("100644", b"corrected: " + path.encode() + b"\n")
+    restored = {path: blob(technical[path][1]) for path in ctl._RDEV_COMPILER_CALLERS}
+    for name, path in (
+        ("CI", ".github/workflows/ci.yml"),
+        ("CD", ".github/workflows/cd.yml"),
+        ("Nightly", ctl._PROM_NIGHTLY),
+    ):
+        if fault == name + "-prototype":
+            technical[path] = ("100644", b"partial caller")
+    if fault == "frontend-mode":
+        technical[frontend] = ("100755", technical[frontend][1])
+    if fault == "missing-cleanup":
+        technical[promotion] = before[promotion]
+    if fault in ("source-edit", "manifest-edit"):
+        path = producer.PRODUCER_FILES[0] if fault == "source-edit" else producer.MANIFEST_PATH
+        technical[path] = ("100644", b"changed frozen material")
+    technical[checker] = (
+        "100644",
+        b"new\ncode\n" + (b"unrelated\n" if fault == "wrong-line" else b"retained evidence\n"),
+    )
+    j5 = node(hook, technical, "technical J5")
+    monkeypatch.setattr(ctl, "_RDEV_FOURTH_CALLERS", hook if fault == "wrong-W4" else w4)
+    monkeypatch.setattr(ctl, "_RDEV_CENSUS_TECHNICAL", "" if fault == "unbound" else j5)
+    monkeypatch.setattr(ctl, "_RDEV_SELECTED_BASELINE", blob(before[baseline][1]))
+    monkeypatch.setattr(ctl, "_RDEV_SELECTED_PROTOTYPES", restored)
+    prior = []
+
+    def verify_prior(read: Callable[[str], Any], historical: str) -> None:
+        assert historical == ctl._RDEV_SELECTED_TECHNICAL
+        prior.append(historical)
+
+    monkeypatch.setattr(ctl, "_rdev_qualified_material", verify_prior)
+    if error:
+        with pytest.raises((ValueError, producer.QualificationError), match="^" + error + "$"):
+            ctl._rdev_census_material(endpoints.__getitem__, j5)
+        assert not prior
+    else:
+        ctl._rdev_census_material(endpoints.__getitem__, j5)
+        assert prior == [ctl._RDEV_SELECTED_TECHNICAL]
+
+
 def _rdev_fixture(
     monkeypatch: pytest.MonkeyPatch,
     fault: str = "",
@@ -7082,7 +7181,6 @@ def test_rdev_review_successor_binds_source_prototypes_and_only_its_new_pin(
         ("producer-trio-drift", "publisher_repair_complete_maintenance_delta"),
         ("pin-edit", "publisher_rdev_compiler_designation_bytes"),
         ("mapping-material", "publisher_repair_complete_maintenance_delta"),
-        ("invalid-P2-selection", "rdev_prometheus_selected_source"),
         ("wrong-producing-workflow", "declared_data_value"),
         ("earlier-producing-source", "declared_data_value"),
         ("post-selection-descendant", "publisher_rdev_exact_pair_selection"),
@@ -7227,7 +7325,6 @@ def test_rdev_qualified_publisher_verifies_selected_source_and_exact_caller_prot
         assert data == json.loads(manifest)
         assert api.source_files(p2, (producer.MANIFEST_PATH,)) == {producer.MANIFEST_PATH: manifest}
         assert api.json("/repos/" + ctl.CADDY_REPOSITORY + "/git/commits/" + p2)["sha"] == p2
-        producer.require(fault != "invalid-P2-selection", "rdev_prometheus_selected_source")
         seen.append(selected_sha)
 
     monkeypatch.setattr(producer, "_rdev_selected_generation", qualify)

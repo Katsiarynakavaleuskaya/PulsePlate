@@ -6533,6 +6533,189 @@ def test_alertmanager_precompiler_capability_is_bounded_readonly_permission_obse
     assert "install/start is native evidence" in smoke
 
 
+@pytest.mark.parametrize(
+    ("fault", "expected"),
+    [
+        ("owner", True),
+        ("manual-contract", True),
+        ("receiving-pr", True),
+        ("merged-push", True),
+        ("ordinary-pr", False),
+        ("generic-repair", False),
+        ("same-number-different-ref", False),
+        ("no-verified-grant", False),
+        ("wrong-grant-pr", "grant identity differs"),
+        ("wrong-base", "grant identity differs"),
+        ("wrong-action", "receiving route differs"),
+        ("wrong-run", "receiving route differs"),
+        ("wrong-caller", "receiving route differs"),
+        ("wrong-receiver", "receiving route differs"),
+        ("wrong-squash", "receiving route differs"),
+    ],
+)
+def test_caddy_job_census_requires_exact_rdev_grant(fault: str, expected: str | bool) -> None:
+    head, merge, base = "a" * 40, "b" * 40, "c" * 40
+    pr = {
+        "number": 2491,
+        "head": {"ref": "codex/rdev-01-remote-development", "sha": head},
+        "base": {"sha": base},
+        "state": "open",
+        "merged": False,
+        "merge_commit_sha": merge,
+        "publisher_repair": {
+            "pr": "2491",
+            "base": base,
+            "callers": head,
+            "action": "candidate-D",
+            "run": "11",
+        },
+    }
+    event, action, selected = "workflow_dispatch", "candidate-D", head
+    grant = pr["publisher_repair"]
+    if fault == "manual-contract":
+        action = grant["action"] = "contract"
+    elif fault in {"receiving-pr", "wrong-receiver"}:
+        event, action = "pull_request", ""
+        grant["run"] = "10"
+        if fault == "wrong-receiver":
+            selected = merge
+    elif fault in {"merged-push", "wrong-squash"}:
+        pr.update(state="closed", merged=True)
+        event, action = "push", ""
+        selected = merge if fault == "merged-push" else head
+    elif fault in {"ordinary-pr", "generic-repair"}:
+        pr["number"] = 2495 if fault == "ordinary-pr" else 9999
+    elif fault == "same-number-different-ref":
+        pr["head"]["ref"] = "codex/rdev-01-remote-development-alias"
+    elif fault == "no-verified-grant":
+        del pr["publisher_repair"]
+    elif fault == "wrong-grant-pr":
+        grant["pr"] = "2494"
+    elif fault == "wrong-base":
+        grant["base"] = merge
+    elif fault == "wrong-action":
+        grant["action"] = "contract"
+    elif fault == "wrong-run":
+        grant["run"] = "10"
+    elif fault == "wrong-caller":
+        grant["callers"] = merge
+
+    if type(expected) is str:
+        with pytest.raises(ValueError, match=expected):
+            caddy_surface.caddy_repair_job_cohort_applies(pr, selected, event, action, 11)
+    else:
+        assert (
+            caddy_surface.caddy_repair_job_cohort_applies(pr, selected, event, action, 11)
+            is expected
+        )
+
+
+@pytest.mark.parametrize(
+    ("event", "case", "diagnostic"),
+    [
+        ("workflow_dispatch", "complete", None),
+        ("pull_request", "complete", None),
+        ("push", "complete", None),
+        ("workflow_dispatch", "missing-current", "current native run/job missing"),
+        ("workflow_dispatch", "current-ref", "current native run identity differs"),
+        ("workflow_dispatch", "current-sha", "current native run identity differs"),
+        ("workflow_dispatch", "current-event", "current native run identity differs"),
+        ("workflow_dispatch", "current-attempt", "current native run identity differs"),
+        ("workflow_dispatch", "duplicate-run", "producer run identity differs"),
+        ("workflow_dispatch", "missing-ref", "producer run identity differs"),
+        ("workflow_dispatch", "invalid-ref", "producer run identity differs"),
+        ("workflow_dispatch", "bool-attempt", "producer run identity differs"),
+        ("workflow_dispatch", "forged-repository", "producer run identity differs"),
+        ("workflow_dispatch", "wrong-workflow", "producer run identity differs"),
+        ("workflow_dispatch", "foreign-exact-head", "relevant run head repository differs"),
+        ("workflow_dispatch", "foreign-historical-branch", "relevant run head repository differs"),
+    ],
+)
+def test_caddy_job_census_projects_only_after_global_identity_validation(
+    event: str, case: str, diagnostic: str | None
+) -> None:
+    repo = {"id": 1043311030, "full_name": "Katsiarynakavaleuskaya/PulsePlate"}
+    fork = {"id": 5, "full_name": "other/PulsePlate"}
+    source = "codex/rdev-01-remote-development"
+    historical = "codex/python-setup-security-stabilization"
+    sha, prior, historic_sha, other = ("a" * 40, "b" * 40, "c" * 40, "d" * 40)
+    main = event == "push"
+    current_ref = "main" if main else source
+    current_sha = other if main else sha
+
+    def run(identifier: int, ref: str, head: str, kind: str, attempt: int = 1) -> dict[str, Any]:
+        return {
+            "id": identifier,
+            "repository": dict(repo),
+            "head_repository": dict(repo),
+            "workflow_id": 196310935,
+            "path": ".github/workflows/frontend-ci.yml",
+            "event": kind,
+            "head_branch": ref,
+            "head_sha": head,
+            "run_attempt": attempt,
+        }
+
+    current = run(1, current_ref, current_sha, event)
+    older = run(2, source, prior, "workflow_dispatch", attempt=2)
+    historical_run = run(3, historical, historic_sha, "workflow_dispatch")
+    shadow = run(4, "fixture/alternate", sha, "pull_request")
+    separate = run(5, "fixture/unrelated", prior, "pull_request")
+    separate["head_repository"] = fork
+    rows = [current, older, historical_run, shadow, separate]
+    if case == "missing-current":
+        rows.pop(0)
+    elif case == "current-ref":
+        current["head_branch"] = "fixture/current"
+    elif case == "current-sha":
+        current["head_sha"] = prior
+    elif case == "current-event":
+        current["event"] = "pull_request"
+    elif case == "current-attempt":
+        current["run_attempt"] = 2
+    elif case == "duplicate-run":
+        separate["id"] = older["id"]
+    elif case == "missing-ref":
+        del separate["head_branch"]
+    elif case == "invalid-ref":
+        separate["head_branch"] = "not a ref"
+    elif case == "bool-attempt":
+        separate["run_attempt"] = True
+    elif case == "forged-repository":
+        separate["head_repository"] = {**fork, "full_name": repo["full_name"]}
+    elif case == "wrong-workflow":
+        separate["workflow_id"] = 196310936
+    elif case == "foreign-exact-head":
+        shadow["head_repository"] = fork
+    elif case == "foreign-historical-branch":
+        historical_run["head_repository"] = fork
+
+    coordinates = dict(
+        source_branch=source,
+        source_head=sha,
+        current_run_id=1,
+        current_attempt=1,
+        current_head=current_sha,
+        current_branch=current_ref,
+        current_event=event,
+    )
+    if diagnostic is not None:
+        with pytest.raises(ValueError, match=diagnostic):
+            caddy_surface.caddy_job_cohort(rows, **coordinates)
+        return
+
+    cohort, scope = caddy_surface.caddy_job_cohort(rows, **coordinates)
+    assert cohort == [current, older, historical_run, shadow]
+    assert scope == {
+        "global_run_count": 5,
+        "expanded_run_count": 4,
+        "expanded_branches": [historical, source],
+        "current_run_id": 1,
+        "current_native_branch": current_ref,
+        "exact_head_other_ref_run_ids": [4],
+    }
+
+
 def _caddy_inline(name: str) -> str:
     source = _named_step(_steps(_job(_workflow(FRONTEND_WORKFLOW), "caddy-contract")), name)["run"]
     return source.split("python3 - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
@@ -8051,6 +8234,20 @@ def test_caddy_checkout_inventory_rejects_unbound_native_input(
         "delegated-build",
         "delegated-duplicate",
         "delegated-reuse",
+        "delegated-cohort-build",
+        "delegated-cohort-build-foreign-job",
+        "delegated-cohort-build-foreign-get",
+        "cohort-metadata",
+        "cohort-metadata-foreign-job",
+        "rdev-cohort-build",
+        "rdev-cohort-build-foreign-job",
+        "rdev-cohort-build-foreign-get",
+        "rdev-cohort-build-fork-shadow",
+        "rdev-cohort-reuse",
+        "rdev-cohort-main",
+        "2495-cohort-reuse",
+        "2495-cohort-main",
+        "2495-cohort-main-foreign-get",
         "2484-reuse",
         "2484-main",
         "2484-wrong-PR",
@@ -8170,13 +8367,30 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
     monkeypatch.chdir(root)
     head, old_head = "1" * 40, "2" * 40
     lane, separator, variant = case.partition("-")
-    lanes = {"delegated": 9981, "historical": 2501, "transition": 9999, "2495": 2495, "2484": 2484}
+    lanes = {
+        "delegated": 9981,
+        "rdev": 2491,
+        "historical": 2501,
+        "transition": 9999,
+        "2495": 2495,
+        "2484": 2484,
+    }
     number = lanes.get(lane, 2494)
     if separator and lane in lanes:
         case = variant
+    cohort_fixture = case.startswith("cohort-")
+    cohort_fault = ""
+    if cohort_fixture:
+        case = case.removeprefix("cohort-")
+        for suffix in ("foreign-job", "foreign-get", "fork-shadow"):
+            if case.endswith("-" + suffix):
+                cohort_fault = suffix
+                case = case.removesuffix("-" + suffix)
+    scoped_history = lane == "rdev"
     branches = {
         9981: "fixture/delegated-maintenance",
         2484: "codex/cab07c-eslint-pages-features",
+        2491: "codex/rdev-01-remote-development",
         2494: "codex/dependency-alertmanager-remediation",
         2495: "codex/npm-braces-build-prerequisite",
         2501: "codex/alertmanager-controller-transition",
@@ -8186,7 +8400,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
     main = case in {"main", "wrong-merge", "ambiguous-merge", "bad-main-parent"}
     pr_head = "4" * 40 if main else head
     sender = {
-        "id": 169792616 if lane == "delegated" else 321,
+        "id": 169792616 if lane in {"delegated", "rdev"} else 321,
         "login": "Katsiarynakavaleuskaya",
         "type": "User",
     }
@@ -8293,17 +8507,26 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             },
         }
     )
-    if lane == "delegated":
-        binding = "repair-v1:" + head + ":" + "a" * 64
-        payload["inputs"]["caddy_source_sha"] = binding
-        # The shared authenticated event/subject binding is covered separately. Exercise the native D chooser here.
+    if lane in {"delegated", "rdev"}:
+        binding = "repair-v1:" + pr_head + ":" + "a" * 64
+        if event_name == "workflow_dispatch":
+            payload["inputs"]["caddy_source_sha"] = binding
+        # The shared native event/subject binding is covered separately. Pass its
+        # admitted result through the actual inline jobs inventory here.
+        grant = {
+            "input": binding,
+            "callers": pr_head,
+            "base": pr["base"]["sha"],
+            "pr": str(number),
+            "action": action if event_name == "workflow_dispatch" else "candidate-D",
+            "run": "11",
+            "producer_run": "12",
+            "producer_head": old_head,
+        }
         monkeypatch.setattr(
             caddy_surface,
             "caddy_bound_pr",
-            lambda _read, selected: {
-                **pr,
-                "publisher_repair": {"input": binding, "callers": selected},
-            },
+            lambda _read, selected: {**pr, "publisher_repair": grant},
         )
     if number == 2494 and event_name == "workflow_dispatch":
         del payload["inputs"]["caddy_source_sha"]
@@ -8480,6 +8703,51 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             jobs[13] = [{**prior_job, "id": 23, "run_id": 13, "head_sha": stale_sha}]
     if case == "duplicate-run":
         runs.append(dict(current_run))
+    if cohort_fixture:
+        historical_branch = "codex/python-setup-security-stabilization"
+        unrelated_branch = "fixture/unrelated"
+        alias_branch = "fixture/actual-head-other-ref"
+        for rid, ref, sha, step in (
+            (14, historical_branch, "8" * 40, "Build accepted D Caddy candidate once"),
+            (15, unrelated_branch, "7" * 40, build_name),
+            (16, alias_branch, head, build_name),
+        ):
+            runs.append(
+                {
+                    **current_run,
+                    "id": rid,
+                    "head_branch": ref,
+                    "head_sha": sha,
+                    "event": "workflow_dispatch",
+                    "status": "completed",
+                    "conclusion": "failure",
+                }
+            )
+            if rid == 16 and cohort_fault == "fork-shadow":
+                runs[-1]["head_repository"] = {"id": 101, "full_name": "fork/PulsePlate"}
+            jobs[rid] = [
+                {
+                    **current_job,
+                    "id": 100 + rid,
+                    "run_id": rid,
+                    "head_sha": sha,
+                    "head_branch": ref,
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "steps": [
+                        {
+                            "name": step,
+                            "number": 11,
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "started_at": "2026-10-31T00:00:01Z",
+                            "completed_at": "2026-10-31T00:00:20Z",
+                        }
+                    ],
+                }
+            ]
+    if cohort_fault == "foreign-job":
+        jobs[15][0]["head_sha"] = "9" * 40
     calls: list[str] = []
     fetched: list[str] = []
     blob_requests: list[list[str]] = []
@@ -8561,6 +8829,8 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                 value = {"total_count": len(observed), "workflow_runs": observed}
             elif "/jobs?filter=all" in url:
                 run_id = int(url.split("/runs/", 1)[1].split("/", 1)[0])
+                if run_id == 15 and cohort_fault == "foreign-get":
+                    raise ValueError("synthetic unrelated native jobs GET failed")
                 value = {"total_count": len(jobs[run_id]), "jobs": jobs[run_id]}
             elif url.endswith("/actions/runs/11/attempts/1"):
                 value = deepcopy(active_run)
@@ -8759,6 +9029,19 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
     monkeypatch.setattr(subprocess, "check_output", git_output)
     monkeypatch.setattr(subprocess, "run", git_run)
     code = _caddy_inline("Admit existing Caddy producer or exact retained subject")
+    if cohort_fault and (not scoped_history or cohort_fault == "fork-shadow"):
+        diagnostic = {
+            "foreign-job": "Caddy native job/run relationship differs",
+            "foreign-get": "synthetic unrelated native jobs GET failed",
+            "fork-shadow": "Caddy relevant run head repository differs",
+        }[cohort_fault]
+        with pytest.raises(ValueError, match=f"^{diagnostic}$") as failure:
+            exec(compile(code, "<actual-Caddy-current-admission>", "exec"), {})
+        assert not getattr(failure.value, "__notes__", [])
+        assert output.read_text() == ""
+        assert reader_events == ["open", "closed"]
+        assert any("/actions/runs/15/jobs?" in url for url in calls) == (not scoped_history)
+        return
     if (
         case
         in {
@@ -8777,8 +9060,24 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         assert result["mode"] == mode
         assert reader_events == ["open", "closed"]
         assert output.read_text().startswith("mode=" + mode)
+        if cohort_fixture:
+            assert sum("/actions/runs/14/jobs?" in url for url in calls) == 2
+            assert sum("/actions/runs/16/jobs?" in url for url in calls) == 2
+            spent = {row["run"] for row in result["observed_build_history"]}
+            assert {14, 16} <= spent
+            foreign_reads = sum("/actions/runs/15/jobs?" in url for url in calls)
+            if scoped_history:
+                scope = result["observed_job_history_scope"]
+                assert scope["global_run_count"] == len(runs)
+                assert scope["expanded_run_count"] == len(runs) - 1
+                assert scope["current_native_branch"] == ("main" if main else branch)
+                assert scope["exact_head_other_ref_run_ids"] == [16]
+                assert foreign_reads == 0 and 15 not in spent
+            else:
+                assert "observed_job_history_scope" not in result
+                assert foreign_reads == 2 and 15 in spent
         if mode == "reuse":
-            if case == "reuse":
+            if case == "reuse" and not cohort_fixture:
                 assert [h["step"]["name"] for h in result["observed_build_history"]] == [build_name]
             assert result["producer"]["git_inputs"] == result["inputs"]
             assert result["producer"]["artifact"]["id"] == 31

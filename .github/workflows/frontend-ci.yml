@@ -916,7 +916,7 @@ jobs:
                       raise ValueError("Caddy native positive ID required")
                   return value
 
-              from scripts.ci.check_docker_runtime_dependency_surface import CADDY_RUN_HISTORY_PATH, _publisher_time, caddy_stable_pages
+              from scripts.ci.check_docker_runtime_dependency_surface import CADDY_RUN_HISTORY_PATH, _publisher_time, caddy_job_cohort, caddy_repair_job_cohort_applies, caddy_stable_pages
               def pages(path: str, key: str) -> list[dict[str, Any]]:
                   return caddy_stable_pages(api, path, key, remaining)
 
@@ -949,19 +949,35 @@ jobs:
               branch = pr["head"]["ref"]
               build_name = "Build source-patched Caddy candidate"
               decision_name = "Decide source-qualified Caddy inventory and current native controls"
-              # Historical PR2497 starts stay visible in the complete observed history.
-              # Earlier starts do not authorize a build on the current PR.
+              expected_branch = "main" if event_name == "push" else branch
               runs = pages(CADDY_RUN_HISTORY_PATH, "workflow_runs")
+              scoped_history = caddy_repair_job_cohort_applies(pr, selected, event_name, action, state["current_run_id"])
+              if scoped_history:
+                  runs, scope = caddy_job_cohort(
+                      runs, source_branch=branch, source_head=pr["head"]["sha"],
+                      current_run_id=state["current_run_id"], current_attempt=state["current_run_attempt"],
+                      current_head=selected, current_branch=expected_branch, current_event=event_name,
+                  )
+                  state["observed_job_history_scope"] = scope
+                  print("Caddy job history scope: " + json.dumps(scope, sort_keys=True))
               spent, current_runs, current_jobs, candidates = [], [], [], []
               for run in runs:
-                  if (run["repository"]["full_name"] != repo or positive_id(run["repository"]["id"]) != 1043311030
-                          or positive_id(run["workflow_id"]) != workflow_id or run["path"] != ".github/workflows/frontend-ci.yml"
-                          or re.fullmatch(r"[0-9a-f]{40}", run["head_sha"]) is None):
-                      raise ValueError("Caddy producer run identity differs")
-                  positive_id(run["run_attempt"])
+                  if not scoped_history:
+                      # Preserve complete workflow/job history on all other routes.
+                      if (run["repository"]["full_name"] != repo or positive_id(run["repository"]["id"]) != 1043311030
+                              or positive_id(run["workflow_id"]) != workflow_id or run["path"] != ".github/workflows/frontend-ci.yml"
+                              or re.fullmatch(r"[0-9a-f]{40}", run["head_sha"]) is None):
+                          raise ValueError("Caddy producer run identity differs")
+                      positive_id(run["run_attempt"])
                   if run["id"] == state["current_run_id"]:
                       current_runs.append(run)
-                  for job in pages("/actions/runs/" + str(run["id"]) + "/jobs?filter=all", "jobs"):
+                  try:
+                      native_jobs = pages("/actions/runs/" + str(run["id"]) + "/jobs?filter=all", "jobs")
+                  except ValueError as error:
+                      if scoped_history:
+                          error.add_note("Caddy job history GET failed for validated run " + str(run["id"]))
+                      raise
+                  for job in native_jobs:
                       if (positive_id(job["run_id"]) != run["id"] or positive_id(job["run_attempt"]) > run["run_attempt"]
                               or job["head_sha"] != run["head_sha"]):
                           raise ValueError("Caddy native job/run relationship differs")
@@ -1016,7 +1032,6 @@ jobs:
               current_id = state["current_run_id"]
               attempt = state["current_run_attempt"]
               job_id = positive_id(current_job["id"])
-              expected_branch = "main" if event_name == "push" else branch
               active = "in_progress"
               def current_run_status(run):
                   if (positive_id(run["id"]) != current_id or positive_id(run["run_attempt"]) != attempt
