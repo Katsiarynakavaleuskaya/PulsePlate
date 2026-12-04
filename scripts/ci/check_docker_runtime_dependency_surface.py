@@ -1205,7 +1205,7 @@ _STABILIZATION_BRANCH = "codex/stabilize-main-docker-proxy-20261204"
 _STABILIZATION_BASE = (
     "828b282673a6ecb12c64c7bbc02881f38c8d7453"  # pragma: allowlist secret - public Git object
 )
-_STABILIZATION_TECHNICAL = ""  # pragma: allowlist secret
+_STABILIZATION_TECHNICAL = "46268734b32c16388bbbec01dc0233412d651007"  # pragma: allowlist secret
 _STABILIZATION_SOURCE_DIGEST = "8bf7467a50a729360bce30f7277c6bd0934e2ee0339cf9e03628b2766fffe7fa"  # pragma: allowlist secret - reviewed Git blob inventory
 _STABILIZATION_BASELINE = "bd91aebf153a887b6bb324aec189dfc27ecbfae2"  # pragma: allowlist secret - reviewed generated Git blob
 _STABILIZATION_CHECKER = "scripts/ci/check_docker_runtime_dependency_surface.py"
