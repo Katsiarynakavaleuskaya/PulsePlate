@@ -320,6 +320,15 @@ exposure. Derive each new caller from that controller's actual Git blobs.
 Use the new caller commit for the owner dispatch, original artifact checks
 and CI/CD reads. The final mapping follows the ordinary direct-child rule.
 
+For the reviewed successor of the published #2491 callers, restore all three
+caller prototypes from their preceding instructions commit. Verify the complete
+technical change and its generated baseline-only parent against the published
+callers, then pin the genuine technical commit before the instructions commit.
+Use the existing renderer to bind CI, CD and Nightly to that controller.
+The bounded Caddy history read retains the complete workflow run inventory and
+all attempts on the source and historical #2497 branches, the current run and
+same-source shadows. A shadow on another branch supplies no build authority.
+
 For the #2491 caller transition after the fresh Prometheus qualification, first
 verify the actual selected P2 commit, source-bound tool and pair receipts, and
 the complete staged technical diff. Keep the producer trio and selected
@@ -334,7 +343,17 @@ and normal single mapping-only closeout rules.
 On the same-repository #2491 changed-candidate route, CI and CD reserve
 210 seconds for authenticated Prometheus GitHub reads and a separate 120
 seconds for cleanup. Keep the complete source and PR checks in that window.
-The ordinary selector uses 60 seconds.
+The ordinary selector uses 60 seconds. Before publishing the caller commit,
+verify the effective repository or organization Actions variable overrides.
+For the #2491 changed candidate, CD requires at least 170 minutes in
+`ALERTMANAGER_CD_PR_JOB_TIMEOUT_MINUTES`. CI requires an effective
+`CI_LINT_TIMEOUT_MINUTES` of at least 92 plus
+`OBS2A_NATIVE_JOB_TIMEOUT_MINUTES` (default 40) plus
+`CI_LINT_CHECKS_TIMEOUT_MINUTES` (default 60), or 192 minutes with both defaults.
+An explicit variable overrides the workflow default. Confirm unset values
+or the actual numeric values against this budget before publication. Hold if
+the effective values are unknown or too low. The native selector enforces
+`Prometheus_selection_enclosing_budget_HOLD` before the authenticated read.
 
 The original owner-dispatched Caddy build retains its checked compiler OCI
 archive in a separate Actions artifact. Readers must bind the original
