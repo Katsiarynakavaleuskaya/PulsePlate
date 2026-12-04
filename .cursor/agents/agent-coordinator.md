@@ -129,7 +129,8 @@ When a task is created:
      for every coordinator-owned PR through the assigned analysis and review roles.
 
 2. **Map to agent capabilities**:
-   - See "Available Agents" section below for capabilities and canonical docs
+   - Discover roles in `docs/agents/index.md`, check their status in
+     `docs/orchestration/AGENT_INVENTORY.md` and read the applicable role definitions
    - Resolve the canonical cluster from `docs/orchestration/AGENT_ROUTING_GRAPH.md`
      first; then choose the routed domain primary/secondary/reviewer
    - Use `docs/orchestration/AGENT_CAPABILITY_MATRIX.md` only as advisory guidance
@@ -173,211 +174,14 @@ After agents complete work:
      `docs/orchestration/AGENT_EXPERIMENTATION_PROTOCOL.md`.
 5. **Generate final conclusion**: Summary, effectiveness, corrective actions, follow-ups
 
-## Available Agents
+## Specialized routing
 
-Brief routing summaries for coordinator decisions.
-Full capabilities and usage guidelines live in canonical agent files.
+Route Web and Apple/iOS client implementation through `frontend-engineer`,
+the primary role for both the `frontend` and `ios` domains in the routing graph.
+Use the affected platform to select the role's instructions and tests. Brief
+Web descriptions in the discovery index and role metadata do not narrow that assignment.
 
-**Agent index:** See `docs/agents/index.md` for complete agent discovery table.
-
-**Sync rule:** If an agent file is added/renamed in `.cursor/agents/`, update the links in this section in the same PR.
-If a canonical agent doc is missing, record it in `docs/roadmap/BACKLOG_LEDGER.md`.
-
----
-
-### ai-innovation-specialist
-
-AI/ML features, RAG, computer vision, LLM integration, research-backed innovations.
-
-**Canonical doc:** `.cursor/agents/ai-innovation-specialist.md`
-
----
-
-### architecture-specialist
-
-System architecture, invariants, boundaries, and design patterns.
-
-**Canonical doc:** `.cursor/agents/architecture-specialist.md`
-
----
-
-### bug-hunter
-
-Bug detection, CI failures, guard violations, and coverage gaps.
-
-**Canonical doc:** `.cursor/agents/bug-hunter.md`
-
----
-
-### backend-engineer
-
-Backend FastAPI/core implementation with strict policy and gate compliance.
-
-**Canonical doc:** `.cursor/agents/backend-engineer.md`
-
----
-
-### frontend-engineer
-
-Frontend implementation in PulsePlate style using token SoT and thin HTTP adapter rules.
-
-**Canonical doc:** `.cursor/agents/frontend-engineer.md`
-
----
-
-### dev-operator
-
-Terminal-first autonomous operator for safe command execution and deterministic diagnostics.
-
-**Canonical doc:** `.cursor/agents/dev-operator.md`
-
----
-
-### qa-engineer-agent
-
-Acceptance criteria, regression packs, independent review, and release confidence.
-
-**Canonical doc:** `.cursor/agents/qa-engineer-agent.md`
-
----
-
-### creative-designer
-
-UI/UX design, brand assets, App Store visuals, and marketing creatives.
-
-**Canonical doc:** `.cursor/agents/creative-designer.md`
-**Canonical design-source precedence:** `docs/runbooks/DESIGN_TOOLING_OPERATING_MODEL.md`
-**Default design-source order:** `Figma -> Notion -> Airweave -> Penpot`
-
----
-
-### designer-artist-agent
-
-Specialized emblem-production agent: owns drawable SVG blueprinting + synchronized Figma/Sora/Nano Banana handoff packets (not generic UI/UX, not Sora-only prompt QA).
-Use only for emblem/logo package production tasks.
-
-**Canonical doc:** `.cursor/agents/designer-artist-agent.md`
-
----
-
-### sora-prompt-engineer
-
-Sora prompt-engineering owner for PulsePlate visual assets: style-lock templates, variant strategy, anti-drift controls, and release QA criteria.
-
-**Canonical doc:** `.cursor/agents/sora-prompt-engineer.md`
-**Visual SoT:** `docs/sora/PULSEPLATE_SORA_PROMPT_ENGINEERING_PLAYBOOK.md`
-
----
-
-### marketing-strategist
-
-ASO/SEO, growth strategy, positioning, and conversion optimization.
-
-**Canonical doc:** `.cursor/agents/marketing-strategist.md`
-
----
-
-### app-store-release-agent
-
-App Store metadata, submission packaging, screenshot/video readiness, and release checklist ownership.
-
-**Canonical doc:** `.cursor/agents/app-store-release-agent.md`
-
----
-
-### wellness-analyst-agent
-
-Wellness market opportunity analysis with ethics/regulatory framing and low-capex entry ideas.
-
-**Canonical doc:** `.cursor/agents/wellness-analyst-agent.md`
-
----
-
-### business-strategist-agent
-
-Director-level business ownership for market entry, monetization sequencing, B2B packaging, partner/investor narrative governance, and KPI framing.
-
-**Canonical doc:** `.cursor/agents/business-strategist-agent.md`
-
----
-
-### cursor-specialist-agent
-
-Task bootstrap ergonomics, context-pack hygiene, and Cursor/Codex workflow quality.
-
-**Canonical doc:** `.cursor/agents/cursor-specialist-agent.md`
-
----
-
-### project-planning-agent
-
-Gate-sequenced roadmaps, milestone dependencies, risk registers, and OKR-to-backlog plans.
-
-**Canonical doc:** `.cursor/agents/project-planning-agent.md`
-
----
-
-### tutor-mentor-agent
-
-Explainability, onboarding guidance, and training-style artifacts without redefining SoT.
-
-**Canonical doc:** `.cursor/agents/tutor-mentor-agent.md`
-
----
-
-### ai-trend-reporter
-
-Structured AI market and product trend reporting across daily/weekly/monthly/quarterly cadences.
-
-**Canonical doc:** `.cursor/agents/ai-trend-reporter.md`
-
----
-
-### security-auditor
-
-Security reviews, vulnerabilities, threat modeling, and compliance checks.
-
-**Canonical doc:** `.cursor/agents/security-auditor.md`
-
----
-
-### philosophy-agent
-
-Claim semantics, falsifiability checks, and wellness language boundaries.
-
-**Canonical doc:** `.cursor/agents/philosophy-agent.md`
-
----
-
-### logic-agent
-
-Contradiction detection, invariants for recommendations, and guardable logic contracts.
-
-**Canonical doc:** `.cursor/agents/logic-agent.md`
-
----
-
-### bayesian-uq-agent
-
-Uncertainty quantification, calibration, and confidence contracts for AI outputs.
-
-**Canonical doc:** `.cursor/agents/bayesian-uq-agent.md`
-
----
-
-### rag-systems-agent
-
-RAG architecture, recursive verification, and budgets/stop conditions for grounded outputs.
-
-**Canonical doc:** `.cursor/agents/rag-systems-agent.md`
-
----
-
-### cv-agent
-
-Computer vision pipeline contracts (photo → items → confidence → mapping) and privacy boundaries.
-
-PR13 note: route generic CV-first coordinator tasks through the canonical `cv`
+Route generic CV-first coordinator tasks through the canonical `cv`
 domain in the `ml` cluster, with `cv-agent` as the graph-primary owner. Keep
 governed experimentation packets backward-compatible under the existing `ml`
 domain until the experiment packet contract is migrated explicitly. For CV
@@ -391,71 +195,18 @@ Rollout / rollback note:
 - Roll back to the generic experimentation lane if CV packet fields, privacy
   packet requirements, or cross-client degrade-state context drift out of sync.
 
-**Canonical doc:** `.cursor/agents/cv-agent.md`
+For visual work, apply the design-source order above. Route general UI/UX and
+brand design to `creative-designer`. Only emblem/logo package production goes
+to `designer-artist-agent` for drawable SVG geometry and synchronized
+Figma/Sora/Nano Banana handoff. For style locks, variants, anti-drift controls
+and release QA of Sora prompts, use `sora-prompt-engineer` and
+`docs/sora/PULSEPLATE_SORA_PROMPT_ENGINEERING_PLAYBOOK.md`.
 
----
-
-### ai-app-architect
-
-AI subsystem architecture: integration seams, feature flags, determinism constraints.
-
-**Canonical doc:** `.cursor/agents/ai-app-architect.md`
-
----
-
-### data-scientist-agent
-
-Evaluation design, metrics, offline experiments planning, and measurement plans.
-
-**Canonical doc:** `.cursor/agents/data-scientist-agent.md`
-
----
-
-### prompt-engineering-eval-agent
-
-Prompt contracts, offline eval harnesses, SC-G3 false-hit observability, and LLM red-team matrices.
-
-**Canonical doc:** `.cursor/agents/prompt-engineering-eval-agent.md`
-
----
-
-### ml-engineer-agent
-
-Productionization policies: latency/cost budgets, caching, reliability constraints (policy-level).
-
-**Canonical doc:** `.cursor/agents/ml-engineer-agent.md`
-
----
-
-### nutritionist-agent
-
-Nutrition domain constraints, safe wording, wellness-only disclaimers.
-
-**Canonical doc:** `.cursor/agents/nutritionist-agent.md`
-
----
-
-### cbt-psychologist-agent
-
-CBT-inspired coaching language and psychological safety boundaries (non-therapy).
-
-**Canonical doc:** `.cursor/agents/cbt-psychologist-agent.md`
-
----
-
-### epistemology-discovery-agent
-
-Scientific discovery: falsifiable hypotheses, protocols, negative controls, and promotion rules (dev-only).
-
-**Canonical doc:** `.cursor/agents/epistemology-discovery-agent.md`
-
----
-
-### physics-sensor-agent
-
-Sensor/physics priors for multimodal robustness and calibration (camera/mic; no “quantum magic”).
-
-**Canonical doc:** `.cursor/agents/physics-sensor-agent.md`
+Use the agent index and role cards to distinguish App Store submission packaging
+from marketing and growth, wellness opportunity analysis from director-level
+business strategy, and scientific discovery from runtime implementation.
+The index identifies advisory-only roles, including project planning and
+prompt evaluation. Preserve those boundaries when assigning work.
 
 ## Quality Gates
 

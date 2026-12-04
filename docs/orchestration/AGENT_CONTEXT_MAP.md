@@ -24,6 +24,26 @@ tasks need this product context only when they affect a specific user outcome.
 
 ---
 
+## Sources for the assigned decision
+
+Apply these examples to each assigned occurrence, including the coordinator
+and reviewers when their decision depends on the same material. Select the
+actual files from the governed checkout and deliver their contents through
+the [context loading procedure](../../.agents/skills/pulseplate-orchestration-dispatch/rules/context-loading.md).
+The role card and the packet's mandatory sources still apply to each occurrence.
+
+| Decision | Sources to acquire |
+| --- | --- |
+| Which PRO weekly plan satisfies the accepted journey? | Select PP-J05 and its evidence requirements in the Product Specification. Read `docs/product/FREE_PRO_CONTRACT.md`, `docs/contracts/PRODUCT_TIER_MAP.md`, `docs/contracts/API_CANONICAL_MAP.md` and the operation in `app/routers/pro.py`. Follow the affected planner or schema for decisions about its behavior. |
+| Which dependency change satisfies the security guard? | Read the affected ecosystem's manifests and locks. For a runtime Python replacement these include `requirements.in` and `requirements.txt`. Include all other applicable profiles, `docs/security/DEPENDENCY_SECURITY_GUARD_WORKFLOW.md`, `tests/test_dependency_security_guard.py` and `tests/fixtures/dependency_security_schema.json` for that guard. |
+| What grants access to paid content? | Select PP-J11 for the subscription journey. Read the root Billing Entitlement Routing Invariant, `docs/contracts/PAYMENTS_RU_BY_IOS_BASELINE.md`, `docs/contracts/PRODUCT_TIER_MAP.md`, `app/services/payments_activation.py` and `app/middleware/api_tiers.py`, plus the protected operation under review. The backend owns entitlement verification and the protected-route decision. |
+| How does the user read the weekly plan on Web? | Acquire `frontend/AGENTS.md`, the Web token sources in the frontend role card, `frontend/src/api/client.ts`, the generated `frontend/src/api/schema.ts`, `frontend/src/features/plan/WeeklyPlanViewer.tsx` and its behavior tests. Use React/TypeScript tests and the Vite build. |
+| How does the user read the same plan on Apple/iOS? | Acquire `ios/AGENTS.md`, `docs/design/PULSEPLATE_LUXURY_WEB_IOS_VISUAL_GUIDELINES.md`, the SwiftUI reader, its feature flag, `ios/PulsePlate/Services/WeeklyPlanService.swift` and `ios/PulsePlate/Networking/APIClient.swift`. Use applicable Xcode unit/UI tests and the intended build configuration. |
+
+For other client journeys select the affected view, transport, contract and
+tests for that platform. A cross-platform decision requires both sets of
+sources and verification on each affected client.
+
 ## Context Requirements by Agent
 
 ### Coordinator (`agent-coordinator`)
@@ -216,21 +236,15 @@ tasks need this product context only when they affect a specific user outcome.
 
 ### Frontend Engineer (`frontend-engineer`)
 
-**Primary:**
+**Shared sources:**
 
 - `AGENTS.md` (root)
-- `frontend/AGENTS.md`
-- `frontend/src/styles/tokens.css`
-- `frontend/src/styles/tokens.ts`
-- `frontend/tailwind.config.ts`
 - `docs/design/UI_COMPONENT_VOCABULARY.md`
 - `docs/design/CODE_FIRST_UI_PROMPT_COOKBOOK.md`
 
-**Must know:**
-
-- Thin-client adapter policy (`frontend/src/api/client.ts` as network boundary)
-- UI style SoT is token-driven; avoid ad-hoc literals
-- UI naming/spec flow is vocabulary-driven before component or page generation
+Select the Web, Apple or combined inputs under [Sources for the assigned
+decision](#sources-for-the-assigned-decision). Follow the frontend role card
+for token usage, thin-client networking and platform-specific validation.
 
 ---
 
@@ -531,8 +545,13 @@ role context. Delivered runbook instructions grant no execution or deployment au
 
 **Must know:**
 
-- Layer boundaries: thin routers/adapters; domain logic in `core/` (AGENTS.md:968; AGENTS.md:969)
-- Feature-flag gating order (feature checks before quota consumption, for future PRs) (AGENTS.md:86)
+- Keep FastAPI routers and storage adapters thin. Domain logic belongs in the
+  core, as specified in the root [Source of truth](../../AGENTS.md#source-of-truth).
+- Apply the root **LLM Monthly Quota Policy** and **AI agent input guard policy**.
+  Check feature flags before consuming quota and enforce quota before provider
+  calls. Screen guarded insight and MCP input before quota, RAG, provider calls
+  or tool execution. See the [root policy group](../../AGENTS.md#app-store-release-readiness-gates)
+  and the [AI bounded context](../../AGENTS.md#ai-bounded-context) for its runtime owners.
 
 ---
 

@@ -30,6 +30,32 @@ This file lists, per agent slug:
 6. Include the current packet, accepted criteria and predecessor output. Keep
    the full role definition; `system_prompt_excerpt` is not sufficient.
 
+## Domain sources for a decision
+
+For each manifest occurrence, identify the decision and its accepted criteria.
+Use the role card and [task examples in the context map](../../../../docs/orchestration/AGENT_CONTEXT_MAP.md#sources-for-the-assigned-decision)
+to select the applicable product journey, platform instructions, domain contracts
+and implementation. Follow the map's selective Product SPEC guidance when
+applicable. A SPEC selected as a mandatory full source must still be read in full.
+
+Deliver the required context already acquired in exact mode directly. Use
+ordinary repository reads for applicable sources outside that output, including
+after `complete=true`. Read each selected mandatory source fully and include the
+actual content in the occurrence's Required Context before its decision.
+In the existing handoff, record the occurrence number and role, accepted
+criteria, each path, its checkout revision (and content identity for uncommitted
+material), applicability and whether exact or manual delivery supplied it.
+Mark any missing or partial acquisition and stop the dependent decision until
+the required content reaches the role. Paths, hashes and loader status alone
+do not establish delivery.
+
+Use the existing concrete-source procedure above for an unsupported wildcard
+and retain the original `complete=false` result. Keep ordinary domain reads
+separate from `--instruction-file`: an instruction path rejected with
+`INSTRUCTION_FILE_OUTSIDE_DECLARED_ROOTS` remains rejected. Domain sources
+inform the decision under the governing instructions. They grant no tool,
+provider, entitlement or implementation authority.
+
 ## Context Budget
 
 - Load every selected mandatory role, authority and applicable context file fully.
