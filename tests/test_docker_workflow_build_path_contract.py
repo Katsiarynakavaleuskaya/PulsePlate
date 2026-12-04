@@ -1212,7 +1212,7 @@ def test_production_dockerfile_prunes_package_manager_surface() -> None:
     assert "gzip.compress(payload, mtime=0)" in pruning_block
     assert "import ssl" in pruning_block
     assert "import sqlite3" in pruning_block
-    assert "expected >= 3.53.2" in pruning_block
+    assert "expected >= 3.54.1" in pruning_block
 
 
 def test_build_workflow_blocks_removed_acl_attr_runtime_packages() -> None:
@@ -1357,7 +1357,7 @@ def test_native_helper_stage_layout_executes_real_cli(
 def test_ncurses_replacement_preserves_debian_versioned_consumers() -> None:
     """ABI6 keeps its symbol namespaces and checks actual consumers after pruning."""
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
-    commit = "dc909d77781ef5c2a0684e9ad9eb9f0c0baf5ecc"
+    commit = "9880187faeae0ce1fbcac694f744a2959b1a9af4"
     source_root = f"ncurses-snapshots-{commit}"
     cached = f"build/docker-sources/{source_root}.tar.gz"
     artifact = next(
@@ -1367,18 +1367,18 @@ def test_ncurses_replacement_preserves_debian_versioned_consumers() -> None:
         )
         if row.name == "ncurses"
     )
-    assert artifact.version == "6.6-20261024"
+    assert artifact.version == "6.6-20261121"
     assert (
         artifact.url
         == f"https://codeload.github.com/ThomasDickey/ncurses-snapshots/tar.gz/{commit}"
     )
     assert artifact.filename == f"{source_root}.tar.gz"
-    assert artifact.sha256 == "4c1a95b8f05f0f8665988fa407693d33224776f46e4728c15db910a2f653fe29"
-    assert artifact.sha3_256 == "3c75e58a86e20f380f2e245e75c8ac48b2b0fa61881f0a81394f565682c9532e"
+    assert artifact.sha256 == "2efd3a803d796757146220baaeddb73e38a32d497797795c1f4f7b8dc762e6b4"
+    assert artifact.sha3_256 == "38ae3191666e4988335186a292edbbb52d212f9d34a9203f801f603d9b3e6645"
     assert docker_sources._NATIVE_ARCHIVE_INVENTORIES["ncurses"] == (
         source_root,
         1299,
-        18736809,
+        18739262,
         "COPYING",
     )
     copy = next(line for line in dockerfile.splitlines() if line.endswith(" /input/native/"))
@@ -1641,12 +1641,12 @@ def test_libpq_lineage_guard_requires_exact_source_topology_and_bytes(
 @pytest.mark.parametrize(
     "version_info,expected_exit",
     (
-        ((3, 5, 0, 9, 0), 0),
-        ((3, 5, 0, 8, 0), 1),
+        ((3, 5, 0, 10, 0), 0),
+        ((3, 5, 0, 9, 0), 1),
         ((3, 6, 0, 9, 0), 1),
         ((4, 0, 0, 9, 0), 1),
         ((3, 5, 9, 0, 0), 1),
-        ((3, 5, 0, 9, 15), 1),
+        ((3, 5, 0, 10, 15), 1),
     ),
 )
 def test_runtime_openssl_guard_uses_openssl3_patch_field_and_release_status(
@@ -1675,7 +1675,7 @@ def test_runtime_openssl_guard_uses_openssl3_patch_field_and_release_status(
     program = (
         "import types\n"
         f"ssl = types.SimpleNamespace(OPENSSL_VERSION_INFO={version_info!r}, "
-        "OPENSSL_VERSION='synthetic OpenSSL observation', OPENSSL_VERSION_NUMBER=0x30500090)\n"
+        "OPENSSL_VERSION='synthetic OpenSSL observation', OPENSSL_VERSION_NUMBER=0x305000a0)\n"
         + "\n".join(ast.unparse(node) for node in statements)
     )
     result = subprocess.run(
@@ -1689,7 +1689,7 @@ def test_runtime_openssl_guard_uses_openssl3_patch_field_and_release_status(
     )
     assert result.returncode == expected_exit, result.stdout + result.stderr
     assert repr(version_info) in result.stdout
-    assert "synthetic OpenSSL observation" in result.stdout and "0x30500090" in result.stdout
+    assert "synthetic OpenSSL observation" in result.stdout and "0x305000a0" in result.stdout
     if expected_exit:
         assert "Psycopg runtime shared OpenSSL mismatch" in result.stderr
     else:
@@ -1697,7 +1697,7 @@ def test_runtime_openssl_guard_uses_openssl3_patch_field_and_release_status(
 
 
 def test_dockerfile_builds_verified_sqlite_runtime_library() -> None:
-    """Dockerfile builds pre-fetched SQLite 3.53.2 before removing Debian SQLite."""
+    """Dockerfile builds pre-fetched SQLite 3.54.1 before removing Debian SQLite."""
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
     dockerignore = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8")
     sqlite_builder_section = dockerfile.split("AS sqlite-builder", 1)[1]
@@ -1708,18 +1708,18 @@ def test_dockerfile_builds_verified_sqlite_runtime_library() -> None:
     )[1]
     runtime_base_section = runtime_base_section.split("COPY --from=builder", 1)[0]
 
-    assert 'ARG SQLITE_AUTOCONF_VERSION="3530200"' in dockerfile
+    assert 'ARG SQLITE_AUTOCONF_VERSION="3540100"' in dockerfile
     assert "SQLite source pins are intentionally mirrored" in dockerfile
     assert "Docker COPY source paths are literal" in dockerfile
     checksum_parts = (
-        "025328da",
-        "165109f4",
-        "8abccc6e",
-        "74785080",
-        "60804412",
-        "bed2bd81",
-        "d47e98ba",
-        "1b72983b",
+        "b6ced585",
+        "c750916b",
+        "10526672",
+        "39a12c25",
+        "a7ff34e7",
+        "f06e1e6e",
+        "01ecb042",
+        "7657d9c4",
     )
     for index, checksum_part in enumerate(checksum_parts, start=1):
         assert f'ARG SQLITE_AUTOCONF_SHA3_256_PART_{index}="{checksum_part}"' in dockerfile
@@ -1728,7 +1728,7 @@ def test_dockerfile_builds_verified_sqlite_runtime_library() -> None:
     assert "urlopen" not in sqlite_builder_section
     assert "urllib" not in sqlite_builder_section
     assert "https://sqlite.org" not in sqlite_builder_section
-    assert "COPY build/docker-sources/sqlite-autoconf-3530200.tar.gz" in sqlite_builder_section
+    assert "COPY build/docker-sources/sqlite-autoconf-3540100.tar.gz" in sqlite_builder_section
     assert "!build/docker-sources/sqlite-autoconf-*.tar.gz" in dockerignore
     assert "sha3_256(payload).hexdigest()" in sqlite_builder_section
     assert "SQLite source SHA3 mismatch" in sqlite_builder_section
@@ -1737,7 +1737,7 @@ def test_dockerfile_builds_verified_sqlite_runtime_library() -> None:
     assert "/etc/ld.so.conf.d/00-pulseplate-local-sqlite.conf" in runtime_base_section
     assert "ldconfig" in runtime_base_section
     assert "import sqlite3" in runtime_base_section
-    assert "expected >= 3.53.2" in runtime_base_section
+    assert "expected >= 3.54.1" in runtime_base_section
 
 
 def test_docker_source_artifact_manifest_pins_sqlite_source() -> None:
@@ -1748,7 +1748,7 @@ def test_docker_source_artifact_manifest_pins_sqlite_source() -> None:
     artifacts = manifest["artifacts"]
     assert manifest["schema_version"] == 1
     assert manifest["generated_at"] == "2026-10-04"
-    assert manifest["review_by"] == "2026-11-30"
+    assert manifest["review_by"] == "2026-12-31"
     assert len(artifacts) == 10
     assert [row["name"] for row in artifacts[-2:]] == ["alertmanager-source", "alertmanager-ui"]
     assert [row["name"] for row in artifacts[:4]] == [
@@ -1763,20 +1763,20 @@ def test_docker_source_artifact_manifest_pins_sqlite_source() -> None:
     artifact = artifacts[0]
     parsed_url = urlparse(artifact["url"])
     assert artifact["name"] == "sqlite-autoconf"
-    assert artifact["version"] == "3530200"
-    assert artifact["filename"] == "sqlite-autoconf-3530200.tar.gz"
+    assert artifact["version"] == "3540100"
+    assert artifact["filename"] == "sqlite-autoconf-3540100.tar.gz"
     assert parsed_url.scheme == "https"
     assert parsed_url.hostname == "sqlite.org"
-    assert parsed_url.path == "/2026/sqlite-autoconf-3530200.tar.gz"
+    assert parsed_url.path == "/2026/sqlite-autoconf-3540100.tar.gz"
     assert artifact["sha3_256_parts"] == [
-        "025328da",
-        "165109f4",
-        "8abccc6e",
-        "74785080",
-        "60804412",
-        "bed2bd81",
-        "d47e98ba",
-        "1b72983b",
+        "b6ced585",
+        "c750916b",
+        "10526672",
+        "39a12c25",
+        "a7ff34e7",
+        "f06e1e6e",
+        "01ecb042",
+        "7657d9c4",
     ]
     assert len("".join(artifact["sha3_256_parts"])) == 64
 
@@ -1797,15 +1797,31 @@ def test_docker_source_artifact_manifest_review_window_is_inclusive(tmp_path: Pa
     assert len(docker_sources.load_manifest(previous_path, today=date(2026, 10, 21))) == 8
     with pytest.raises(RuntimeError, match="review_by is stale: 2026-10-21"):
         docker_sources.load_manifest(previous_path, today=date(2026, 10, 22))
-    for day in (1, 15, 30):
-        assert len(docker_sources.load_manifest(manifest_path, today=date(2026, 11, day))) == 8
-    alertmanager = docker_sources.load_manifest(
-        manifest_path, today=date(2026, 10, 30), artifact="alertmanager"
-    )
-    assert len(alertmanager) == 2
-    for artifact in (None, "alertmanager"):
+    prior = json.loads(manifest_path.read_text())
+    prior["review_by"] = "2026-11-30"
+    prior_path = _write_docker_source_manifest(tmp_path, prior)
+    for selector, count in ((None, 8), ("alertmanager", 2)):
+        assert (
+            len(
+                docker_sources.load_manifest(
+                    prior_path, today=date(2026, 11, 30), artifact=selector
+                )
+            )
+            == count
+        )
         with pytest.raises(RuntimeError, match="review_by is stale: 2026-11-30"):
-            docker_sources.load_manifest(manifest_path, today=date(2026, 12, 1), artifact=artifact)
+            docker_sources.load_manifest(prior_path, today=date(2026, 12, 1), artifact=selector)
+        for day in (2, 6, 31):
+            assert (
+                len(
+                    docker_sources.load_manifest(
+                        manifest_path, today=date(2026, 12, day), artifact=selector
+                    )
+                )
+                == count
+            )
+        with pytest.raises(RuntimeError, match="review_by is stale: 2026-12-31"):
+            docker_sources.load_manifest(manifest_path, today=date(2027, 1, 1), artifact=selector)
 
 
 def _forecast_workflow_step() -> tuple[dict[str, object], str]:
@@ -1821,15 +1837,19 @@ def _forecast_workflow_step() -> tuple[dict[str, object], str]:
 
 
 def _run_forecast_workflow(
-    tmp_path: Path, *, today: date, review_by: str = "2026-10-05", policy: str | None = None
+    tmp_path: Path, *, today: date, review_by: str | None = "2026-10-05", policy: str | None = None
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     manifest_dir = tmp_path / "scripts" / "ci"
     policy_dir = tmp_path / "trivy"
     manifest_dir.mkdir(parents=True)
     policy_dir.mkdir()
-    (manifest_dir / "docker_source_artifacts.json").write_text(
-        json.dumps(_docker_source_manifest(review_by=review_by)), encoding="utf-8"
-    )
+    manifest = manifest_dir / "docker_source_artifacts.json"
+    if review_by is None:
+        manifest.write_bytes(docker_sources.DEFAULT_MANIFEST.read_bytes())
+    else:
+        manifest.write_text(
+            json.dumps(_docker_source_manifest(review_by=review_by)), encoding="utf-8"
+        )
     (policy_dir / "ignore-policy.rego").write_text(
         (
             policy
@@ -3458,6 +3478,30 @@ def test_candidate_nightly_forecast_preserves_current_and_plus_four(
     assert "Trivy policy:" not in summary
 
 
+@pytest.mark.parametrize(
+    ("today", "current_finding", "forecast_finding"),
+    [
+        (date(2026, 12, 2), False, False),
+        (date(2026, 12, 27), False, False),
+        (date(2026, 12, 28), False, True),
+        (date(2026, 12, 31), False, True),
+        (date(2027, 1, 1), True, True),
+    ],
+)
+def test_reviewed_catalog_nightly_forecast(
+    tmp_path: Path, today: date, current_finding: bool, forecast_finding: bool
+) -> None:
+    # Keep the independent suppression calendar out of this catalog boundary test.
+    policy = "package trivy\n\nimport rego.v1\n\ndefault ignore := false\n"
+    result, summary = _run_forecast_workflow(tmp_path, today=today, review_by=None, policy=policy)
+    assert result.returncode == int(current_finding or forecast_finding), result.stderr
+    assert f"### CURRENT: {'attention required' if current_finding else 'no finding'}" in summary
+    assert f"### FORECAST: {'attention required' if forecast_finding else 'no finding'}" in summary
+    assert summary.count("Docker source artifact manifest review_by is stale: 2026-12-31") == (
+        int(current_finding) + int(forecast_finding)
+    )
+
+
 def test_native_client_omits_unused_gss_closure_and_separates_pg_build() -> None:
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
     native = dockerfile.split(" AS native-builder\n", 1)[1].split("\nFROM ", 1)[0]
@@ -3466,7 +3510,7 @@ def test_native_client_omits_unused_gss_closure_and_separates_pg_build() -> None
     split = "ldconfig\nSH\n\n# PostgreSQL client flags have a separate cache boundary from Z/N/OpenSSL.\nRUN --network=none <<'SH'\nset -eu\ncd /build/source/postgresql-18.6"
     assert split in native
     prefix, client = native.split(split, 1)
-    assert "cd /build/source/zlib-71747d1d39168833e0cae8ed84b8ce77cb049699" in prefix
+    assert "cd /build/source/zlib-99623ef7097352da7993ba614161fd6a311e046e" in prefix
     assert "--with-versioned-syms" in prefix and "make -j2 build_sw" in prefix
     assert "make -j2 -C src/interfaces/libpq all" in client
     for package in ("libgssapi-krb5-2", "libk5crypto3", "libkrb5-3", "libkrb5support0"):
@@ -3778,7 +3822,7 @@ def test_maintained_zlib_recipe_uses_validated_whole_source_without_patch_chain(
     native = dockerfile.split(" AS native-builder\n", 1)[1].split("\nFROM ", 1)[0]
     assert "validate_source_payload(record, payload)" in native
     assert 'archive.extractall("/build/source", filter="data")' in native
-    assert "cd /build/source/zlib-71747d1d39168833e0cae8ed84b8ce77cb049699" in native
+    assert "cd /build/source/zlib-99623ef7097352da7993ba614161fd6a311e046e" in native
     assert not any(line.startswith("patch ") for line in native.splitlines())
     assert ".patch" not in native
     assert ".patch" not in "\n".join(
@@ -3835,6 +3879,9 @@ def test_prometheus_metadata_mode_is_explicit_and_independent() -> None:
     step = _step_by_name(qualification, "Qualify Prometheus package metadata only")
     assert step["env"] == {
         "PROMETHEUS_MODULE_ACTION": "${{ inputs.prometheus_module_action }}",
+        "PROMETHEUS_SOURCE_SHA": "${{ inputs.prometheus_source_sha }}",
+        "PROMETHEUS_DISPATCH_MODE": "${{ inputs.mode }}",
+        "TOOL_PREFETCH_PREDECESSOR": "${{ inputs.tool_prefetch_predecessor }}",
         "GH_TOKEN": "${{ inputs.prometheus_module_action == 'xnet062-replay' && secrets.GITHUB_TOKEN || '' }}",
     }
     assert 'case "$PROMETHEUS_MODULE_ACTION" in' in command
@@ -3936,14 +3983,48 @@ def test_manual_oras_prefetch_selector_is_data_and_preserves_compile_budget() ->
         "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
         "GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
         "TOOL_PREFETCH_PREDECESSOR": "${{ inputs.tool_prefetch_predecessor }}",
+        "PROMETHEUS_SOURCE_SHA": "${{ inputs.prometheus_source_sha }}",
+        "PROMETHEUS_DISPATCH_MODE": "${{ inputs.mode }}",
+        "PROMETHEUS_MODULE_ACTION": "${{ inputs.prometheus_module_action }}",
     }
     assert "predecessor=()" in step["run"]
     assert 'predecessor=(--tool-prefetch-predecessor "$TOOL_PREFETCH_PREDECESSOR")' in step["run"]
     assert '"${predecessor[@]}"' in step["run"]
     assert step["run"].count("--operation tool") == 1
     pair = workflow["jobs"]["prometheus-source-build-pair"]
-    assert "tool_prefetch_predecessor" not in str(pair)
+    assert (
+        "--tool-prefetch-predecessor"
+        not in _step_by_name(pair, "Execute exactly two serial source-image builds")["run"]
+    )
     assert not any("continue-on-error" in value for value in job["steps"])
+
+
+@pytest.mark.parametrize(
+    ("job_name", "step_name"),
+    [
+        ("prometheus-source-qualification", "Qualify Prometheus package metadata only"),
+        ("prometheus-ghcr-package-qualification", "Observe existing package identity only"),
+        (
+            "prometheus-oras-qualification",
+            "Admit exact tool source and once-only history before scanner",
+        ),
+        ("prometheus-oras-qualification", "Compile one ORAS tool and qualify native format"),
+        ("prometheus-source-build-pair", "Execute exactly two serial source-image builds"),
+    ],
+)
+def test_rdev_protected_prometheus_steps_bind_all_declared_dispatch_inputs(
+    job_name: str, step_name: str
+) -> None:
+    workflow = _load_workflow(WORKFLOWS_DIR / "build.yml")
+    step = _step_by_name(workflow["jobs"][job_name], step_name)
+    declared = {
+        "PROMETHEUS_DISPATCH_MODE": "${{ inputs.mode }}",
+        "PROMETHEUS_MODULE_ACTION": "${{ inputs.prometheus_module_action }}",
+        "TOOL_PREFETCH_PREDECESSOR": "${{ inputs.tool_prefetch_predecessor }}",
+        "PROMETHEUS_SOURCE_SHA": "${{ inputs.prometheus_source_sha }}",
+    }
+    assert {name: step["env"].get(name) for name in declared} == declared
+    assert not any(binding in step["run"] for binding in declared.values())
 
 
 def test_alertmanager_catalog_selector_preserves_incumbent_default_inputs() -> None:
@@ -8039,12 +8120,12 @@ def test_zlib_maintained_snapshot_keeps_exact_reviewed_identity(
         if item.name == "zlib"
     )
     assert (artifact.version, artifact.filename, artifact.url) == (
-        "1.3.2.1-motley",
-        "zlib-71747d1d39168833e0cae8ed84b8ce77cb049699.tar.gz",
-        "https://codeload.github.com/madler/zlib/tar.gz/71747d1d39168833e0cae8ed84b8ce77cb049699",
+        "1.4",
+        "zlib-99623ef7097352da7993ba614161fd6a311e046e.tar.gz",
+        "https://codeload.github.com/madler/zlib/tar.gz/99623ef7097352da7993ba614161fd6a311e046e",
     )
-    assert artifact.sha3_256 == "d03279035bd9536a0d4e0396a593acd330c7ed51fc42f7d8aa83450957f30a16"
-    assert artifact.sha256 == "c9db0fa65f2ab5432d7d97097c058c81e0cfff250f9e900ac3dc1d70989d4dd5"
+    assert artifact.sha3_256 == "3ab2c274052a332479ca4fa085d71a846c956606abc93bf2238b9203fc01c152"
+    assert artifact.sha256 == "f0d590dd90243a12f551ee13359bf6c634249c55b316fa2b7dbecabe7ae9a904"
     if fault == "valid":
         return
     url = {
@@ -14653,22 +14734,42 @@ def test_unbound_current_producer_stops_before_files_or_native_work(
 
 def test_native_candidate_checks_exact_source_derived_versions() -> None:
     source = (REPO_ROOT / "Dockerfile").read_text()
-    assert 'zlib.ZLIB_RUNTIME_VERSION != "1.3.2.1-motley"' in source
-    assert 'actual_ncurses != "ncurses 6.6.20261024"' in source
+    assert 'zlib.ZLIB_RUNTIME_VERSION != "1.4"' in source
+    assert 'actual_ncurses != "ncurses 6.6.20261121"' in source
     assert source.index('print("Ncurses runtime", actual_ncurses)') < source.index(
-        'if actual_ncurses != "ncurses 6.6.20261024"'
+        'if actual_ncurses != "ncurses 6.6.20261121"'
     )
 
 
-@pytest.mark.parametrize("name", ["alertmanager-source", "alertmanager-ui", "zlib", "ncurses"])
+@pytest.mark.parametrize(
+    "name", ["alertmanager-source", "alertmanager-ui", "zlib", "ncurses", "openssl"]
+)
 @pytest.mark.parametrize("field", ["version", "filename", "url", "sha3_256_parts", "sha256_parts"])
 def test_current_source_tuple_rejects_crossed_metadata(
     tmp_path: Path, name: str, field: str
 ) -> None:
     manifest = json.loads((REPO_ROOT / "scripts/ci/docker_source_artifacts.json").read_text())
     row = next(row for row in manifest["artifacts"] if row["name"] == name)
-    row[field] = ["0" * 64] if field.endswith("_parts") else row[field] + "other"
-    with pytest.raises(RuntimeError):
+    diagnostic = f"{name} source does not match its exact reviewed identity"
+    if field == "url":
+        directory, leaf = row[field].rsplit("/", 1)
+        other_initial = "b" if leaf.startswith("a") else "a"
+        row[field] = f"{directory}/{other_initial}{leaf[1:]}"
+        diagnostic = f"{name} source URL does not match its exact reviewed identity"
+    elif field.endswith("_parts"):
+        parts = row[field]
+        other_digit = "1" if parts[0].startswith("0") else "0"
+        parts[0] = other_digit + parts[0][1:]
+        if field == "sha256_parts":
+            diagnostic = (
+                "Alertmanager SHA256 identity differs"
+                if name.startswith("alertmanager")
+                else f"{name} SHA256 metadata differs from its reviewed identity"
+            )
+    else:
+        row[field] += "other"
+
+    with pytest.raises(RuntimeError, match=f"^{diagnostic}[.]$"):
         docker_sources.load_manifest(
             _write_docker_source_manifest(tmp_path, manifest),
             today=date(2026, 10, 31),
@@ -17962,8 +18063,14 @@ def test_p062_early_tool_caller_executes_shared_admission_and_closes_before_scan
         job, "Compile one ORAS tool and qualify native format"
     )
     assert job["timeout-minutes"] == 35 and early["timeout-minutes"] == 2
-    assert (
-        early["if"] == "${{ github.ref == 'refs/heads/codex/dependency-alertmanager-remediation' }}"
+    assert early["if"] == (
+        "success() && "
+        "(github.ref == 'refs/heads/codex/dependency-alertmanager-remediation' || "
+        "github.ref == 'refs/heads/codex/rdev-01-remote-development')"
+    )
+    assert early["env"]["PROMETHEUS_SOURCE_SHA"] == "${{ inputs.prometheus_source_sha }}"
+    assert early["run"].index('prometheus_dispatch_source("tool")') < early["run"].index(
+        "api = GitHubRead("
     )
     assert (
         'prefetch_predecessor=os.environ.get("TOOL_PREFETCH_PREDECESSOR") or None' in early["run"]
@@ -17984,6 +18091,7 @@ def test_p062_early_tool_caller_executes_shared_admission_and_closes_before_scan
     monkeypatch.chdir(root)
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.delenv("TOOL_PREFETCH_PREDECESSOR", raising=False)
+    monkeypatch.delenv("PROMETHEUS_SOURCE_SHA", raising=False)
     monkeypatch.setenv("PROMETHEUS_ADMISSION_SECONDS", early["env"]["PROMETHEUS_ADMISSION_SECONDS"])
     monkeypatch.setenv(
         "PROMETHEUS_ADMISSION_CLEANUP_SECONDS", early["env"]["PROMETHEUS_ADMISSION_CLEANUP_SECONDS"]
@@ -18594,6 +18702,33 @@ def test_publisher_repair_routes_only_the_designated_read(
         assert route()["mode"] == "ordinary_published_PR"
 
 
+def _publisher_native_api(tmp_path: Path, read: Any) -> Any:
+    from scripts.ci.check_docker_runtime_dependency_surface import CADDY_REPOSITORY
+
+    prefix = "/repos/" + CADDY_REPOSITORY
+
+    class API:
+        private = tmp_path
+
+        def json(self, path: str) -> Any:
+            assert path.startswith(prefix)
+            return read(path.removeprefix(prefix))
+
+        def raw(self, path: str, *, maximum: int) -> bytes:
+            assert path.startswith(prefix)
+            data = read(path.removeprefix(prefix))
+            assert type(data) is bytes and len(data) <= maximum
+            return data
+
+        def _capture(self, argv: list[str], maximum: int, *, environment: dict[str, str]) -> bytes:
+            assert argv[0] == shutil.which("git")
+            data = subprocess.run(argv, env=environment, capture_output=True, check=True).stdout
+            assert len(data) <= maximum
+            return data
+
+    return API()
+
+
 @pytest.mark.parametrize(
     "historical,fault",
     [
@@ -18623,28 +18758,7 @@ def test_prometheus_transition_binds_caddy_grant_to_am_native_git(
     read, pr, material = _prometheus_repair_git_fixture(
         monkeypatch, fault, historical=historical, repository=root, dispatched=fault != "no-grant"
     )
-    prefix = "/repos/" + authority.CADDY_REPOSITORY
-
-    class API:
-        private = tmp_path
-
-        def json(self, path: str) -> Any:
-            assert path.startswith(prefix)
-            return read(path.removeprefix(prefix))
-
-        def raw(self, path: str, *, maximum: int) -> bytes:
-            assert path.startswith(prefix)
-            data = read(path.removeprefix(prefix))
-            assert type(data) is bytes and len(data) <= maximum
-            return data
-
-        def _capture(self, argv: list[str], maximum: int, *, environment: dict[str, str]) -> bytes:
-            assert argv[0] == shutil.which("git")
-            data = subprocess.run(argv, env=environment, capture_output=True, check=True).stdout
-            assert len(data) <= maximum
-            return data
-
-    api = API()
+    api = _publisher_native_api(tmp_path, read)
     if historical:
 
         def run() -> str:
@@ -18703,3 +18817,64 @@ def test_prometheus_same_pr_corrected_controller_uses_new_grant(
     grant = authority.publisher_repair_dispatch(read, pr)
     assert grant is not None
     assert (grant["controller"], grant["callers"]) == (material["controller"], material["callers"])
+
+
+@pytest.mark.parametrize(
+    ("historical", "fault", "workflow", "mapping_head"),
+    [
+        (False, "", "ci.yml", False),
+        (False, "", "cd.yml", True),
+        (True, "", "ci.yml", False),
+        (True, "altered-squash", "ci.yml", False),
+        (True, "missing-CI", "ci.yml", False),
+    ],
+)
+def test_rdev_transition_uses_complete_native_git_path_inventory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    historical: bool,
+    fault: str,
+    workflow: str,
+    mapping_head: bool,
+) -> None:
+    from scripts.ci import check_docker_runtime_dependency_surface as authority
+    from scripts.ci import prometheus_source_image as prom
+    from tests.test_docker_runtime_dependency_surface import _rdev_fixture
+
+    root = tmp_path / "repository"
+    read, pr, material, _, _ = _rdev_fixture(
+        monkeypatch,
+        fault,
+        closeout=historical,
+        repository=root,
+        dispatched=True,
+        mapping_head=mapping_head,
+    )
+    api = _publisher_native_api(tmp_path, read)
+    if historical:
+
+        def replay() -> str:
+            return docker_sources._alertmanager_publisher_history(
+                api, root, material["base"], pr["merge_commit_sha"], "a" * 40
+            )
+
+        if fault:
+            expected = {
+                "altered-squash": "publisher_repair_exact_squash",
+                "missing-CI": "publisher_repair_missing_authorized_native_lint",
+            }
+            with pytest.raises(prom.QualificationError, match="^" + expected[fault] + "$"):
+                replay()
+        else:
+            assert replay() == material["controller"]
+        return
+    grant = authority.publisher_repair_dispatch(read, pr)
+    assert grant is not None
+    monkeypatch.setenv(
+        "GITHUB_WORKFLOW_REF",
+        authority.CADDY_REPOSITORY + f"/.github/workflows/{workflow}@refs/pull/2491/merge",
+    )
+    monkeypatch.setenv("GITHUB_WORKFLOW_SHA", pr["head"]["sha"])
+    docker_sources._alertmanager_transition_successor(
+        api, root, pr["head"]["sha"], material["controller"], 2491, grant=grant
+    )

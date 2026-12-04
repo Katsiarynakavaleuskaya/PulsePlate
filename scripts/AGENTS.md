@@ -286,6 +286,92 @@ fingerprints and multiplicity. The hook can update line positions and its
 timestamp. It can retire the two old public deploy checksum fingerprints
 when the checked wrappers replace exactly those base-helper pins.
 
+For the frozen RDEV #2491 repair, verify the existing published source, its
+direct dependency correction, the technical commit, and its instructions-only
+child K. Keep the original mapping in the complete landed path inventory.
+On the technical commit both executable deploy wrappers change only their
+Alertmanager helper checksum to the digest of its reviewed bytes. The two
+workflow pins move together on K's direct child W. Before any ref update that
+exposes the technical commit or either descendant, have the owner independently
+inspect the frozen technical commit, K, W, both callers and the Frontend code
+that receives the job token. Record the owner's designation of K/W. Updating
+this open PR can start those workflows automatically. Read back the published
+objects before the separate manual Frontend operation.
+
+For the subsequent RDEV compiler correction, commit the generated secret-scan
+baseline on published `8817bced`, then freeze the technical commit. Its next commit changes
+only the verifier's technical-commit constant to that actual full Git SHA.
+Keep the following controller commit limited to these instructions. Bind the
+two Alertmanager callers, both Prometheus checkouts, all six checks of the
+Prometheus source and the Nightly prefetch to that same reviewed controller
+in its direct child. Before publishing, independently inspect and designate
+the frozen technical commit, controller and caller bytes. The mapping-only
+closeout follows the existing procedure.
+
+For the review and UTC-day correction above published `670f3e9b`, freeze
+the technical commit on its required baseline-only child. Use the original
+baseline, with only the stock hook's line movements on reviewed files and
+generated timestamp. Keep its complete bytes in the technical commit. Restore
+CI, CD and Nightly to their complete `effa065e` prototypes. Then change only the
+empty `_RDEV_REVIEW_TECHNICAL` declaration to the actual technical commit
+SHA. Follow it with this instructions-only commit. Inspect the complete
+technical source, controller and direct three-caller successor before
+exposure. Derive each new caller from that controller's actual Git blobs.
+Use the new caller commit for the owner dispatch, original artifact checks
+and CI/CD reads. The final mapping follows the ordinary direct-child rule.
+
+For the #2491 DOMPurify correction, verify the original W5 source, then
+compare the frontend override, npm-generated lock, dependency guard and
+security evidence with the reviewed correction. Verify the original
+Prometheus selection and producer files are byte-identical. W5 had no Caddy
+candidate dispatch. Keep its source history and qualify the changed frontend
+only from the actual newly designated caller. The existing caller rendering,
+source-bound original build, cleanup and publication checks apply.
+
+For the reviewed successor of the published #2491 callers, restore all three
+caller prototypes from their preceding instructions commit. Verify the complete
+technical change and its generated baseline-only parent against the published
+callers, then pin the genuine technical commit before the instructions commit.
+Use the existing renderer to bind CI, CD and Nightly to that controller.
+The bounded Caddy history read retains the complete workflow run inventory and
+all attempts on the source and historical #2497 branches, the current run and
+same-source shadows. A shadow on another branch supplies no build authority.
+
+For the #2491 caller transition after the fresh Prometheus qualification, first
+verify the actual selected P2 commit, source-bound tool and pair receipts, and
+the complete staged technical diff. Keep the producer trio and selected
+manifest byte-identical. Reconcile the generated stock baseline against that
+P2 before its separate commit. Record the actual P2 commit and reviewed
+baseline blob in the technical source. Its direct pin-only child then fills
+only the technical SHA slot. The next commit is limited to these instructions.
+Independently inspect that controller, all three complete caller prototypes
+and their direct rendered successor before publishing or dispatching the
+Caddy candidate. Use the existing source-bound read, publication, retention
+and normal single mapping-only closeout rules.
+On the same-repository #2491 changed-candidate route, CI and CD reserve
+210 seconds for authenticated Prometheus GitHub reads and a separate 120
+seconds for cleanup. Keep the complete source and PR checks in that window.
+The ordinary selector uses 60 seconds. Before publishing the caller commit,
+verify the effective repository or organization Actions variable overrides.
+For the #2491 changed candidate, CD requires at least 170 minutes in
+`ALERTMANAGER_CD_PR_JOB_TIMEOUT_MINUTES`. CI requires an effective
+`CI_LINT_TIMEOUT_MINUTES` of at least 92 plus
+`OBS2A_NATIVE_JOB_TIMEOUT_MINUTES` (default 40) plus
+`CI_LINT_CHECKS_TIMEOUT_MINUTES` (default 60), or 192 minutes with both defaults.
+An explicit variable overrides the workflow default. Confirm unset values
+or the actual numeric values against this budget before publication. Hold if
+the effective values are unknown or too low. The native selector enforces
+`Prometheus_selection_enclosing_budget_HOLD` before the authenticated read.
+
+The original owner-dispatched Caddy build retains its checked compiler OCI
+archive in a separate Actions artifact. Readers must bind the original
+successful job, artifact ID, checksum and direct platform manifest before
+loading the archive. The Ubuntu 24.04 hosted Caddy job uses the containerd
+image store. On the trusted main push, publish the retained manifest and its
+blobs under the compiler-specific tag and verify them by pulling the digest
+back before the staging Caddy build. Preserve the monitoring publishers'
+original sources, retained evidence and deployment boundaries.
+
 Use the existing Frontend CI manual action on the exact published W. The
 authorized operator supplies `candidate-D` and the technical
 `caddy_source_sha` operand `repair-v1:<W>:<binding SHA-256>`. Derive the
@@ -424,6 +510,40 @@ The direct mapping-only successor is eligible under the same source checks.
   full scanner inventory and synthetic native format before tool selection.
   Never substitute the affected upstream prebuilt binary or rebuild the tool
   during a Prometheus pair or promotion.
+- For the separately authorized PR #2491 source qualification, freeze the complete
+  Build workflow, Prometheus helper and Containerfile before releasing the tool
+  build. Use the open RDEV topic on base `828b2826` and the actual inspected
+  correction of published P0 `3d3d46f9` with its ordinary stock baseline
+  companion only when generated. Preserve failed original run `47119631691`,
+  attempt 1, job `144299882445`, including the skipped scanner and compiler,
+  failed retention and empty artifact inventory. Release the corrected source
+  only after checking the complete native history and independently inspecting
+  its exact commit. Supply its full SHA as `prometheus_source_sha` on the
+  owner-account dispatch. At early and native admission require all four
+  declared workflow input projections, including the explicit empty legacy
+  predecessor, together with the raw sender, branch and repository. Keep the
+  early 90-second admission and 30-second cleanup limits. Corrected P0 is
+  `source_prepared` with null retained tool, selection and candidate.
+  Select the actual original tool at P1. Recheck that its complete producer
+  sources and output-excluded tool projection match P0. Use that same published
+  P1 SHA for source qualification with `xnet062-replay`, its read-only
+  package companion, and then the single pair after both original jobs and
+  artifacts have been verified. Keep the existing two-image/four-compile budget.
+  Select only the pair's actual output at P2. Keep every raw producer byte
+  frozen through the final PR head and actual main squash. The existing main
+  publisher owns registry publication and pullback. Preserve every spent or
+  uncertain attempt and all evidence on failure.
+- For #2491, exclude a terminal ordinary Build from Prometheus attempt
+  accounting only after authenticating its exact workflow, source, ref and
+  original attempt, all nine unique native jobs, a successful ordinary backend
+  checkout, compatible terminal outcomes, and explicit skips with empty steps
+  for the protected Prometheus and SDK jobs. An all-skipped roster, including
+  the default disabled dispatch, or a failed ordinary checkout holds admission
+  for diagnosis. Record the actual skip and failure evidence and its limits.
+  Neither observation supplies a successful producer predecessor or evidence
+  of a Prometheus start. Preserve the original run, job, step and artifact
+  records and return the held case to the coordinator before any new launch.
+  Do not delete history or rerun it to clear admission.
 - The finite PR #2494 x/net 0.62 successor is `P0 -> T -> P1 -> Q -> B -> P2`.
   Complete all helper/workflow/recipe inputs at prepared P0, with retained tool,
   selection and candidate null. T is one separately released tool operation.

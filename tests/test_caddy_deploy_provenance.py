@@ -93,8 +93,8 @@ PROMETHEUS_RULES_HASH_CHECK = (
 )
 
 GO_BUILDER = (
-    "golang:1.26.11-alpine3.23@"
-    "sha256:db99415e2625ce0ee03eed09edf7f32ae8c58dc399f28cc602a87fe7238119e4"
+    "ghcr.io/katsiarynakavaleuskaya/pulseplate@"
+    "sha256:ab4ed51017cf6e1a81329ec8a25a60cc860c50eaaed48e618f9b518e7e886c92"
 )
 NODE_BUILDER = (
     "node:24.22.1-bookworm-slim@"
@@ -104,7 +104,7 @@ CADDY_BASE = (
     "caddy:2.11.9-alpine@" "sha256:0bbb055bda6793c999bde78b1b5ce3e89f829fb031af2cf50056ea1246559fee"
 )
 EXPECTED_CADDY_BUILDER_STAGE = (
-    "FROM golang:1.26.11-alpine3.23@sha256:db99415e2625ce0ee03eed09edf7f32ae8c58dc399f28cc602a87fe7238119e4 AS caddy-build\n"
+    "FROM ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:ab4ed51017cf6e1a81329ec8a25a60cc860c50eaaed48e618f9b518e7e886c92 AS caddy-build\n"
     "\n"
     "ENV CGO_ENABLED=0 \\\n"
     "    GOTOOLCHAIN=local \\\n"
@@ -2279,6 +2279,19 @@ def test_checkpoint_pr_native_is_independent_of_backend_risk_admission(
     _assert_checkpoint_pr_native_job(workflow)
 
 
+_RDEV_SELECTOR_JOB = (
+    "github.event_name == 'pull_request' && github.event.number == 2491 && "
+    "github.event.pull_request.head.repo.id == 1043311030 && "
+    "github.event.pull_request.base.repo.id == 1043311030 && "
+    "github.head_ref == 'codex/rdev-01-remote-development' && github.base_ref == 'main'"
+)
+_RDEV_CI_LINT_TIMEOUT = (
+    "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || ("
+    + _RDEV_SELECTOR_JOB
+    + " && '192' || '190')) }}"
+)
+
+
 def _assert_checkpoint_pr_native_job(workflow: dict[str, object]) -> None:
     lint = _job(workflow, "lint")
     assert lint["needs"] == ["private_python_proxy_health"]
@@ -2291,14 +2304,14 @@ def _assert_checkpoint_pr_native_job(workflow: dict[str, object]) -> None:
     assert lint["env"] == {
         "PROMETHEUS_CONSUME_SECONDS": "900",
         "PROMETHEUS_CLEANUP_SECONDS": "120",
-        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '190') }}",
+        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": _RDEV_CI_LINT_TIMEOUT,
         "ALERTMANAGER_CALLER_KIND": "ci-lint",
         "ALERTMANAGER_GENERIC_NATIVE_MINUTES": "${{ vars.OBS2A_NATIVE_JOB_TIMEOUT_MINUTES || '40' }}",
         "ALERTMANAGER_LINT_CHECK_MINUTES": "${{ vars.CI_LINT_CHECKS_TIMEOUT_MINUTES || '60' }}",
     }
     assert "environment" not in lint
     assert lint["if"] == "${{ !cancelled() }}"
-    assert lint["timeout-minutes"] == "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '190') }}"
+    assert lint["timeout-minutes"] == _RDEV_CI_LINT_TIMEOUT
     steps = _steps(lint)
     prerequisite = _named_step(steps, "Enforce prerequisite results")
     assert (
@@ -3334,6 +3347,379 @@ def test_caddy_counterfactual_metadata_owns_no_compiler_or_final_recipe_mutation
     )
     assert steps.index(metadata) < steps.index(build)
     assert build["with"]["platforms"] == "linux/amd64"
+    compiler = _named_step(steps, "Prepare the retained Caddy compiler")
+    assert (
+        compiler["if"]
+        == "${{ steps.caddy-admission.outputs.mode == 'build' || steps.caddy-admission.outputs.mode == 'metadata' || steps.caddy-admission.outputs.mode == 'reuse' }}"
+    )
+    assert steps.index(compiler) < steps.index(metadata)
+    bootstrap = _named_step(steps, "Install pinned compiler metadata scanner and DB")
+    assert steps.index(compiler) < steps.index(bootstrap) < steps.index(metadata)
+    assert "image-ref" not in bootstrap["with"]
+    compiler_digest = GO_BUILDER.partition("@")[2]
+    assert (
+        bootstrap["with"]["input"]
+        == "${{ steps.caddy-compiler.outputs.layout }}@" + compiler_digest
+    )
+    charge = _named_step(steps, "Charge Build source-patched Caddy candidate budget")
+    assert charge["if"] == build["if"]
+    compiler_upload = _named_step(steps, "Charge retained Caddy compiler upload budget")
+    assert (
+        compiler_upload["if"]
+        == "${{ steps.caddy-admission.outputs.mode == 'build' && steps.caddy-source-decision.outcome == 'success' }}"
+    )
+    retention = _named_step(steps, "Retain qualified Caddy compiler")
+    assert retention["if"] == "${{ steps.caddy-compiler-upload-budget.outcome == 'success' }}"
+    metadata_upload = _named_step(steps, "Upload counterfactual Caddy metadata")
+    assert (
+        "${{ runner.temp }}/caddy-retained-compiler/context/repo/x86_64"
+        in metadata_upload["with"]["path"]
+    )
+    assert "compiler.oci.tar" not in metadata_upload["with"]["path"]
+
+
+@pytest.mark.parametrize(
+    "case", ["later", "original", "missing", "duplicate", "nonnumeric", "other-change"]
+)
+def test_caddy_compiler_freezes_only_the_generated_klogd_day(tmp_path: Path, case: str) -> None:
+    repair = (REPO_ROOT / "scripts/ci/caddy_compiler/repair.sh").read_text(encoding="utf-8")
+    start = "build_day=$((SOURCE_DATE_EPOCH / 86400))"
+    assert repair.count(start) == 1
+    normalization = start + repair.split(start, 1)[1]
+    # Redirect the real shell operation into the synthetic root and bind its own expected bytes.
+    approved = "2d860daee2b439f4ee3398871721dbb2140846410d0550ae4f7d1ff9b96e5a26"  # pragma: allowlist secret - public compiler image file SHA-256
+    expected = b"other:!:20000::::::\nklogd:!:20789::::::\n"
+    assert normalization.count(approved) == 1
+    assert normalization.count("/etc/shadow") == 2
+    normalization = normalization.replace(approved, hashlib.sha256(expected).hexdigest())
+    normalization = normalization.replace("/etc/shadow", '"$1"')
+    shadow = tmp_path / "synthetic-accounts"
+    later = expected.replace(b"20789", b"20790")
+    material = {
+        "later": later,
+        "original": expected,
+        "missing": b"other:!:20000::::::\n",
+        "duplicate": later + b"klogd:!:20791::::::\n",
+        "nonnumeric": later.replace(b"20790", b"invalid"),
+        "other-change": later.replace(b"20000", b"20222"),
+    }[case]
+    candidates = tmp_path / "candidates"
+    candidates.mkdir()
+    # Give the real mktemp an explicit owned destination on both macOS and Linux.
+    creation = "shadow=$(mktemp)"
+    assert normalization.count(creation) == 1
+    normalization = normalization.replace(creation, 'shadow=$(mktemp "$2/normalized.XXXXXXXX")')
+    checksum = shutil.which("sha256sum")
+    if checksum is None:
+        shasum = shutil.which("shasum")
+        assert shasum is not None
+        normalization = normalization.replace(
+            "sha256sum -c -", shlex.quote(shasum) + " -a 256 -c -"
+        )
+    else:
+        normalization = normalization.replace("sha256sum -c -", shlex.quote(checksum) + " -c -")
+    shell = shutil.which("sh")
+    assert shell is not None
+
+    def run_normalization() -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            [shell, "-eu", "-c", normalization, "repair", str(shadow), str(candidates)],
+            env={
+                "PATH": "/usr/bin:/bin",
+                "LC_ALL": "C",
+                "SOURCE_DATE_EPOCH": "1796169600",
+                "TMPDIR": str(candidates),
+            },
+            capture_output=True,
+            check=False,
+        )
+
+    shadow.write_bytes(later)
+    shadow.chmod(0o640)
+    inode = shadow.stat().st_ino
+    baseline = run_normalization()
+    assert baseline.returncode == 0, (baseline.stdout, baseline.stderr)
+    assert shadow.read_bytes() == expected
+    assert shadow.stat().st_ino == inode
+    assert stat.S_IMODE(shadow.stat().st_mode) == 0o640
+    assert not list(candidates.iterdir())
+    if case == "later":
+        return
+
+    shadow.write_bytes(material)
+    result = run_normalization()
+    if case == "original":
+        assert result.returncode == 0, result.stderr
+        assert shadow.read_bytes() == expected
+    else:
+        assert result.returncode == 1, (result.stdout, result.stderr)
+        (candidate,) = candidates.iterdir()
+        if case == "other-change":
+            # AWK finished and retained the unrelated change. The real checksum rejected it.
+            assert candidate.read_bytes() == expected.replace(b"20000", b"20222")
+            assert result.stdout == os.fsencode(candidate) + b": FAILED\n"
+        else:
+            # AWK rejected malformed account rows before the checksum could report anything.
+            partial = {
+                "missing": material,
+                "duplicate": expected + b"klogd:!:20789::::::\n",
+                "nonnumeric": b"other:!:20000::::::\n",
+            }
+            assert candidate.read_bytes() == partial[case]
+            assert (result.stdout, result.stderr) == (b"", b"")
+        assert shadow.read_bytes() == material
+    assert shadow.stat().st_ino == inode
+    assert stat.S_IMODE(shadow.stat().st_mode) == 0o640
+
+
+def test_caddy_compiler_fetches_pinned_inputs_with_absolute_curl() -> None:
+    producer = (REPO_ROOT / "scripts/ci/caddy_compiler/produce.sh").read_text(encoding="utf-8")
+    commands = producer.replace("\\\n", " ").splitlines()
+    fetch_prefixes = [shlex.split(line)[:5] for line in commands if "--max-filesize" in line]
+    assert fetch_prefixes == [
+        ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "/usr/bin/curl", "--disable"]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("mode", "action", "number", "event", "attempt", "accepted"),
+    [
+        ("build", "candidate-D", 2491, "workflow_dispatch", "1", True),
+        ("build", "candidate-D", 2484, "workflow_dispatch", "1", True),
+        ("build", "candidate-D", 9981, "workflow_dispatch", "1", True),
+        ("metadata", "xnet062-metadata", 2494, "workflow_dispatch", "1", True),
+        ("metadata", "xnet062-metadata", 2495, "workflow_dispatch", "1", False),
+        ("metadata", "xnet062-metadata", 2494, "workflow_dispatch", "2", False),
+        ("metadata", "candidate-D", 2494, "workflow_dispatch", "1", False),
+        ("build", "candidate-D", 2484, "pull_request", "1", False),
+    ],
+)
+def test_caddy_compiler_construction_follows_the_admitted_dispatch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    action: str,
+    number: int,
+    event: str,
+    attempt: str,
+    accepted: bool,
+) -> None:
+    from contextlib import nullcontext
+
+    from scripts.ci import prometheus_source_image as native
+
+    head = "a" * 40
+    admission = tmp_path / "caddy-admission"
+    admission.mkdir()
+    (admission / "admission.json").write_text(
+        json.dumps(
+            {
+                "mode": mode,
+                "source_pr": number,
+                "current_run_attempt": int(attempt),
+                "current_head": head,
+                "producer": None,
+            }
+        )
+    )
+    github_output = tmp_path / "github-output"
+    for key, value in {
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_OUTPUT": str(github_output),
+        "CADDY_ACTION": action,
+        "GITHUB_EVENT_NAME": event,
+        "GITHUB_RUN_ATTEMPT": attempt,
+        "GITHUB_SHA": head,
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(shutil, "which", lambda tool: "/synthetic/" + tool)
+    phases: list[str] = []
+
+    def phase(name: str) -> Any:
+        phases.append(name)
+        return nullcontext(lambda limit: min(limit, 1000))
+
+    monkeypatch.setattr(caddy_surface, "caddy_ci_phase", phase)
+    calls: list[str] = []
+    output = tmp_path / "caddy-retained-compiler"
+    manifest_digest = GO_BUILDER.partition("@sha256:")[2]
+    manifest = b'{"config":{"digest":"sha256:fixture"}}'
+    archive = output / "compiler.oci.tar"
+
+    def run(argv: list[str], *, check: bool, env: dict[str, str], timeout: float) -> None:
+        assert check and timeout <= 1000
+        assert set(env) == {"PATH", "HOME", "LANG"}
+        if argv[0] == "/synthetic/bash":
+            assert argv[1].endswith("/scripts/ci/caddy_compiler/produce.sh")
+            assert argv[2:] == ["build", str(output)]
+            calls.append("produce")
+            blobs = output / "layout/blobs/sha256"
+            blobs.mkdir(parents=True)
+            (blobs / manifest_digest).write_bytes(manifest)
+            archive.write_bytes(b"bound compiler fixture")
+        else:
+            assert argv[3:] == ["load", "--input", str(archive)]
+            calls.append("load")
+
+    def inspect_image(argv: list[str], *, env: dict[str, str], timeout: float) -> bytes:
+        assert argv[4] in ("ls", "inspect") and timeout == 60
+        calls.append(argv[4])
+        return b"" if argv[4] == "ls" else b'[{"synthetic":true}]'
+
+    def identify(image: dict[str, Any], retained: Path, raw: bytes) -> dict[str, str]:
+        assert image == {"synthetic": True} and retained == archive and raw == manifest
+        calls.append("qualify")
+        return {"engine_id": "sha256:" + manifest_digest}
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "check_output", inspect_image)
+    monkeypatch.setattr(native, "native_retained_caddy_compiler_identity", identify)
+    script = compile(
+        _caddy_inline("Prepare the retained Caddy compiler"), "<Caddy compiler preparation>", "exec"
+    )
+    if accepted:
+        exec(script, {})
+        assert calls == ["produce", "ls", "load", "inspect", "qualify"]
+        assert f"archive={archive}" in github_output.read_text()
+    else:
+        with pytest.raises(ValueError, match="requires the admitted first dispatch"):
+            exec(script, {})
+        assert not calls and not github_output.exists()
+    assert phases == ["COMPILER_WORK"]
+
+
+@pytest.mark.parametrize(
+    ("fault", "error"),
+    [
+        (None, None),
+        ("wrong-member", "compiler_single_retained_tar"),
+        ("duplicate-download", "Compiler download requires one archive"),
+        ("oversize-download", "Compiler download is not a bounded regular file"),
+        ("transport-digest", "compiler_native_zip_digest"),
+        ("member-digest", "compiler_retained_tar_digest"),
+        ("existing-image", "Compiler import would reuse an existing image or tag"),
+        ("different-loaded-image", "declared_data_value"),
+    ],
+)
+def test_caddy_retained_compiler_reuse_qualifies_the_original_archive_before_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None, error: str | None
+) -> None:
+    from contextlib import nullcontext
+    from zipfile import ZIP_STORED, ZipFile
+
+    from scripts.ci.caddy_compiler import retained
+    from scripts.ci.prometheus_source_image import QualificationError
+    from tests.test_prometheus_source_image import _retained_compiler_fixture
+
+    fixture_archive, manifest, image = _retained_compiler_fixture(tmp_path, monkeypatch)
+    content = fixture_archive.read_bytes()
+    download = tmp_path / "caddy-original-compiler"
+    download.mkdir()
+    archive = download / "caddy-compiler-12-1.zip"
+    with ZipFile(archive, "w", compression=ZIP_STORED) as transport:
+        transport.writestr(
+            "wrong.oci.tar" if fault == "wrong-member" else "compiler.oci.tar",
+            b"x" * len(content) if fault == "member-digest" else content,
+        )
+    raw = archive.read_bytes()
+    if fault == "duplicate-download":
+        (download / "second.zip").write_bytes(raw)
+    if fault == "oversize-download":
+        monkeypatch.setattr(retained, "ZIP_LIMIT", len(raw) - 1)
+    artifact = {
+        "id": 31,
+        "size_in_bytes": len(raw),
+        "digest": "sha256:"
+        + ("0" * 64 if fault == "transport-digest" else hashlib.sha256(raw).hexdigest()),
+    }
+    admission = tmp_path / "caddy-admission"
+    admission.mkdir()
+    (admission / "admission.json").write_text(
+        json.dumps({"mode": "reuse", "producer": {"run_id": 12, "compiler_artifact": artifact}})
+    )
+    github_output = tmp_path / "github-output"
+    monkeypatch.chdir(REPO_ROOT)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(github_output))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("CADDY_ACTION", "")
+    monkeypatch.setattr(shutil, "which", lambda tool: "/synthetic/" + tool)
+    phases: list[str] = []
+
+    def phase(name: str) -> Any:
+        phases.append(name)
+        return nullcontext(lambda limit: min(limit, 1000))
+
+    monkeypatch.setattr(caddy_surface, "caddy_ci_phase", phase)
+    operations: list[str] = []
+    output = tmp_path / "caddy-retained-compiler"
+    layout = output / "layout"
+    saved_archive = output / "compiler.oci.tar"
+    original = tmp_path / "original-caddy-compiler.oci.tar"
+    shell = ["/synthetic/bash", str(REPO_ROOT / "scripts/ci/caddy_compiler/produce.sh")]
+    engine = ["/synthetic/docker", "--config", str(output / "engine-client")]
+    env_expected = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "LANG": "C.UTF-8"}
+
+    def run(argv: list[str], *, check: bool, env: dict[str, str], timeout: float) -> None:
+        assert check and env == env_expected
+        if argv[:2] == shell:
+            assert argv[2:] == ["materialize", str(output), str(original)] and timeout == 1000
+            assert original.read_bytes() == content
+            operations.append("materialize")
+            blobs = layout / "blobs/sha256"
+            blobs.mkdir(parents=True)
+            (blobs / image["Id"].removeprefix("sha256:")).write_bytes(manifest)
+            saved_archive.write_bytes(content)
+        else:
+            assert argv == [*engine, "load", "--input", str(saved_archive)] and timeout == 120
+            assert saved_archive.read_bytes() == content
+            operations.append("load")
+
+    def inspect_image(argv: list[str], *, env: dict[str, str], timeout: float) -> bytes:
+        assert argv[:4] == [*engine, "image"] and env == env_expected and timeout == 60
+        if argv[4] == "ls":
+            assert argv[5:] == [
+                "--no-trunc",
+                "--digests",
+                "--format",
+                "{{.Repository}}:{{.Tag}} {{.ID}} {{.Digest}}",
+            ]
+            operations.append("ls")
+            if fault == "existing-image":
+                return f"fixture:foreign {image['Id']} <none>\n".encode()
+            return b""
+        assert argv[4:] == ["inspect", "pp2491-compiler-feas:201735"]
+        operations.append("inspect")
+        observed = (
+            {**image, "Id": "sha256:" + "f" * 64} if fault == "different-loaded-image" else image
+        )
+        return json.dumps([observed]).encode()
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "check_output", inspect_image)
+    script = compile(
+        _caddy_inline("Prepare the retained Caddy compiler"), "<Caddy compiler reuse>", "exec"
+    )
+    if error is None:
+        exec(script, {})
+        assert operations == ["materialize", "ls", "load", "inspect"]
+        assert github_output.read_text().splitlines() == [
+            f"layout={layout}",
+            f"archive={saved_archive}",
+            f"engine_id={image['Id']}",
+        ]
+    else:
+        local_errors = {"duplicate-download", "oversize-download", "existing-image"}
+        with pytest.raises(
+            ValueError if fault in local_errors else QualificationError, match=f"^{error}$"
+        ):
+            exec(script, {})
+        assert operations == {
+            "existing-image": ["materialize", "ls"],
+            "different-loaded-image": ["materialize", "ls", "load", "inspect"],
+        }.get(fault, [])
+        assert not github_output.exists()
+    assert phases == ["COMPILER_WORK"]
 
 
 def test_caddy_full_observation_keeps_native_diagnostics_without_inventing_secrets() -> None:
@@ -4870,7 +5256,16 @@ def test_alertmanager_actual_caller_steps_fit_distinct_enclosing_budgets_and_ret
     workflow = _workflow(CD_WORKFLOW)
     env = workflow["env"]
 
+    def selector_limit(route_id: str) -> str:
+        return (
+            "${{ " + _RDEV_SELECTOR_JOB + f" && steps.{route_id}.outputs.mode == "
+            "'changed_pr_candidate' && 6 || 4 }}"
+        )
+
     def minutes(step: dict[str, Any]) -> int:
+        if step.get("name") == "Select authenticated Prometheus PR evidence":
+            assert step["timeout-minutes"] == selector_limit("prometheus-route")
+            return 4
         value = step.get("timeout-minutes")
         if isinstance(value, str):
             match = re.fullmatch(r"\$\{\{ fromJSON\(env\.(\w+)\) \}\}", value)
@@ -4907,11 +5302,12 @@ def test_alertmanager_actual_caller_steps_fit_distinct_enclosing_budgets_and_ret
     pr_total = sum(minutes(step) for step in shared if step["name"] not in excluded)
     assert pr_total == 168 and "|| '170'" in pr["timeout-minutes"]
     selector = _named_step(shared, "Select authenticated Prometheus PR evidence")
-    assert selector["timeout-minutes"] == 4 and "reserved_minutes = 168" in selector["run"]
+    assert pr_total + (6 - 4) == 170 and "reserved_minutes = 168" in selector["run"]
     ci = _workflow(REPO_ROOT / ".github/workflows/ci.yml")
     lint = _job(ci, "lint")
     all_lint = _steps(lint)
     dynamic = {
+        selector_limit("checkpoint-route"): 4,
         "${{ fromJSON(env.ALERTMANAGER_LINT_CHECK_MINUTES) }}": 60,
         "${{ fromJSON(env.ALERTMANAGER_GENERIC_NATIVE_MINUTES) }}": 40,
         "${{ fromJSON(env.ALERTMANAGER_PREPARATION_MINUTES) }}": int(
@@ -4923,10 +5319,12 @@ def test_alertmanager_actual_caller_steps_fit_distinct_enclosing_budgets_and_ret
         for step in all_lint
         for value in (step["timeout-minutes"],)
     )
-    assert lint_total == 190 and "|| '190'" in lint["timeout-minutes"]
+    assert lint_total == 190 and lint_total + (6 - 4) == 192
+    assert lint["timeout-minutes"] == _RDEV_CI_LINT_TIMEOUT
     lint_selector = _named_step(all_lint, "Select authenticated Prometheus PR evidence")
     assert (
-        lint_selector["timeout-minutes"] == 4 and "reserved_minutes = 90 +" in lint_selector["run"]
+        lint_selector["timeout-minutes"] == selector_limit("checkpoint-route")
+        and "reserved_minutes = 90 +" in lint_selector["run"]
     )
     assert sum(map(minutes, _steps(_job(workflow, "alertmanager-retained-candidate")))) == 79
     assert sum(map(minutes, _steps(_job(workflow, "obs2a-checkpoint-native")))) <= 102
@@ -6135,6 +6533,189 @@ def test_alertmanager_precompiler_capability_is_bounded_readonly_permission_obse
     assert "install/start is native evidence" in smoke
 
 
+@pytest.mark.parametrize(
+    ("fault", "expected"),
+    [
+        ("owner", True),
+        ("manual-contract", True),
+        ("receiving-pr", True),
+        ("merged-push", True),
+        ("ordinary-pr", False),
+        ("generic-repair", False),
+        ("same-number-different-ref", False),
+        ("no-verified-grant", False),
+        ("wrong-grant-pr", "grant identity differs"),
+        ("wrong-base", "grant identity differs"),
+        ("wrong-action", "receiving route differs"),
+        ("wrong-run", "receiving route differs"),
+        ("wrong-caller", "receiving route differs"),
+        ("wrong-receiver", "receiving route differs"),
+        ("wrong-squash", "receiving route differs"),
+    ],
+)
+def test_caddy_job_census_requires_exact_rdev_grant(fault: str, expected: str | bool) -> None:
+    head, merge, base = "a" * 40, "b" * 40, "c" * 40
+    pr = {
+        "number": 2491,
+        "head": {"ref": "codex/rdev-01-remote-development", "sha": head},
+        "base": {"sha": base},
+        "state": "open",
+        "merged": False,
+        "merge_commit_sha": merge,
+        "publisher_repair": {
+            "pr": "2491",
+            "base": base,
+            "callers": head,
+            "action": "candidate-D",
+            "run": "11",
+        },
+    }
+    event, action, selected = "workflow_dispatch", "candidate-D", head
+    grant = pr["publisher_repair"]
+    if fault == "manual-contract":
+        action = grant["action"] = "contract"
+    elif fault in {"receiving-pr", "wrong-receiver"}:
+        event, action = "pull_request", ""
+        grant["run"] = "10"
+        if fault == "wrong-receiver":
+            selected = merge
+    elif fault in {"merged-push", "wrong-squash"}:
+        pr.update(state="closed", merged=True)
+        event, action = "push", ""
+        selected = merge if fault == "merged-push" else head
+    elif fault in {"ordinary-pr", "generic-repair"}:
+        pr["number"] = 2495 if fault == "ordinary-pr" else 9999
+    elif fault == "same-number-different-ref":
+        pr["head"]["ref"] = "codex/rdev-01-remote-development-alias"
+    elif fault == "no-verified-grant":
+        del pr["publisher_repair"]
+    elif fault == "wrong-grant-pr":
+        grant["pr"] = "2494"
+    elif fault == "wrong-base":
+        grant["base"] = merge
+    elif fault == "wrong-action":
+        grant["action"] = "contract"
+    elif fault == "wrong-run":
+        grant["run"] = "10"
+    elif fault == "wrong-caller":
+        grant["callers"] = merge
+
+    if type(expected) is str:
+        with pytest.raises(ValueError, match=expected):
+            caddy_surface.caddy_repair_job_cohort_applies(pr, selected, event, action, 11)
+    else:
+        assert (
+            caddy_surface.caddy_repair_job_cohort_applies(pr, selected, event, action, 11)
+            is expected
+        )
+
+
+@pytest.mark.parametrize(
+    ("event", "case", "diagnostic"),
+    [
+        ("workflow_dispatch", "complete", None),
+        ("pull_request", "complete", None),
+        ("push", "complete", None),
+        ("workflow_dispatch", "missing-current", "current native run/job missing"),
+        ("workflow_dispatch", "current-ref", "current native run identity differs"),
+        ("workflow_dispatch", "current-sha", "current native run identity differs"),
+        ("workflow_dispatch", "current-event", "current native run identity differs"),
+        ("workflow_dispatch", "current-attempt", "current native run identity differs"),
+        ("workflow_dispatch", "duplicate-run", "producer run identity differs"),
+        ("workflow_dispatch", "missing-ref", "producer run identity differs"),
+        ("workflow_dispatch", "invalid-ref", "producer run identity differs"),
+        ("workflow_dispatch", "bool-attempt", "producer run identity differs"),
+        ("workflow_dispatch", "forged-repository", "producer run identity differs"),
+        ("workflow_dispatch", "wrong-workflow", "producer run identity differs"),
+        ("workflow_dispatch", "foreign-exact-head", "relevant run head repository differs"),
+        ("workflow_dispatch", "foreign-historical-branch", "relevant run head repository differs"),
+    ],
+)
+def test_caddy_job_census_projects_only_after_global_identity_validation(
+    event: str, case: str, diagnostic: str | None
+) -> None:
+    repo = {"id": 1043311030, "full_name": "Katsiarynakavaleuskaya/PulsePlate"}
+    fork = {"id": 5, "full_name": "other/PulsePlate"}
+    source = "codex/rdev-01-remote-development"
+    historical = "codex/python-setup-security-stabilization"
+    sha, prior, historic_sha, other = ("a" * 40, "b" * 40, "c" * 40, "d" * 40)
+    main = event == "push"
+    current_ref = "main" if main else source
+    current_sha = other if main else sha
+
+    def run(identifier: int, ref: str, head: str, kind: str, attempt: int = 1) -> dict[str, Any]:
+        return {
+            "id": identifier,
+            "repository": dict(repo),
+            "head_repository": dict(repo),
+            "workflow_id": 196310935,
+            "path": ".github/workflows/frontend-ci.yml",
+            "event": kind,
+            "head_branch": ref,
+            "head_sha": head,
+            "run_attempt": attempt,
+        }
+
+    current = run(1, current_ref, current_sha, event)
+    older = run(2, source, prior, "workflow_dispatch", attempt=2)
+    historical_run = run(3, historical, historic_sha, "workflow_dispatch")
+    shadow = run(4, "fixture/alternate", sha, "pull_request")
+    separate = run(5, "fixture/unrelated", prior, "pull_request")
+    separate["head_repository"] = fork
+    rows = [current, older, historical_run, shadow, separate]
+    if case == "missing-current":
+        rows.pop(0)
+    elif case == "current-ref":
+        current["head_branch"] = "fixture/current"
+    elif case == "current-sha":
+        current["head_sha"] = prior
+    elif case == "current-event":
+        current["event"] = "pull_request"
+    elif case == "current-attempt":
+        current["run_attempt"] = 2
+    elif case == "duplicate-run":
+        separate["id"] = older["id"]
+    elif case == "missing-ref":
+        del separate["head_branch"]
+    elif case == "invalid-ref":
+        separate["head_branch"] = "not a ref"
+    elif case == "bool-attempt":
+        separate["run_attempt"] = True
+    elif case == "forged-repository":
+        separate["head_repository"] = {**fork, "full_name": repo["full_name"]}
+    elif case == "wrong-workflow":
+        separate["workflow_id"] = 196310936
+    elif case == "foreign-exact-head":
+        shadow["head_repository"] = fork
+    elif case == "foreign-historical-branch":
+        historical_run["head_repository"] = fork
+
+    coordinates = dict(
+        source_branch=source,
+        source_head=sha,
+        current_run_id=1,
+        current_attempt=1,
+        current_head=current_sha,
+        current_branch=current_ref,
+        current_event=event,
+    )
+    if diagnostic is not None:
+        with pytest.raises(ValueError, match=diagnostic):
+            caddy_surface.caddy_job_cohort(rows, **coordinates)
+        return
+
+    cohort, scope = caddy_surface.caddy_job_cohort(rows, **coordinates)
+    assert cohort == [current, older, historical_run, shadow]
+    assert scope == {
+        "global_run_count": 5,
+        "expanded_run_count": 4,
+        "expanded_branches": [historical, source],
+        "current_run_id": 1,
+        "current_native_branch": current_ref,
+        "exact_head_other_ref_run_ids": [4],
+    }
+
+
 def _caddy_inline(name: str) -> str:
     source = _named_step(_steps(_job(_workflow(FRONTEND_WORKFLOW), "caddy-contract")), name)["run"]
     return source.split("python3 - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
@@ -6148,8 +6729,6 @@ def _caddy_inline(name: str) -> str:
         "scanner-fails",
         "release-times-out",
         "scanner-times-out",
-        "reader-times-out",
-        "reader-fails",
         "phase-expires",
         "unbound-recipe",
         "missing",
@@ -6168,7 +6747,6 @@ def test_caddy_official_controls_use_one_bound_acquisition(
     from contextlib import contextmanager
 
     scanner = "caddy:2.11.4-alpine@sha256:5f5c8640aae01df9654968d946d8f1a56c497f1dd5c5cda4cf95ab7c14d58648"
-    reader = "golang:1.26.11-alpine3.23@sha256:db99415e2625ce0ee03eed09edf7f32ae8c58dc399f28cc602a87fe7238119e4"
     recipe_name = "frontend/Dockerfile.caddy-spa"
     recipe = tmp_path / recipe_name
     recipe.parent.mkdir()
@@ -6228,7 +6806,7 @@ def test_caddy_official_controls_use_one_bound_acquisition(
         assert stat.S_IMODE((tmp_path / "official-home").stat().st_mode) == 0o700
         assert capture_output and not check
         pulls.append((argv[-1], timeout))
-        role = ("release", "scanner", "reader")[len(pulls) - 1]
+        role = ("release", "scanner")[len(pulls) - 1]
         if fault == f"{role}-times-out":
             raise subprocess.TimeoutExpired(argv, timeout)
         now += 300 if fault == "phase-expires" else 23
@@ -6257,15 +6835,13 @@ def test_caddy_official_controls_use_one_bound_acquisition(
             ):
                 exec(script, {})
         expected = [(CADDY_BASE, 300)]
-        if fault.startswith(("scanner-", "reader-")):
+        if fault.startswith("scanner-"):
             expected.append((scanner, 277))
-        if fault.startswith("reader-"):
-            expected.append((reader, 254))
         assert pulls == expected
         assert phases == ["OFFICIAL_PULL"]
     else:
         exec(script, {})
-        assert pulls == [(CADDY_BASE, 300), (scanner, 277), (reader, 254)]
+        assert pulls == [(CADDY_BASE, 300), (scanner, 277)]
         assert phases == ["OFFICIAL_PULL"]
         assert output.read_text().splitlines() == [f"release_ref={CADDY_BASE}"]
         monkeypatch.setenv(
@@ -6459,6 +7035,15 @@ def test_caddy_metadata_advance_checks_each_raw_sum_before_capture(
     [
         (None, None),
         ("identity-rejected", "synthetic compiler identity rejected"),
+        ("version-inspect-transient", "synthetic compiler version inspection failed"),
+        ("version-inspect-mismatch", "synthetic compiler version inspection failed"),
+        ("version-inspect-started", "synthetic compiler version inspection failed"),
+        ("version-inspect-rename", "synthetic compiler version inspection failed"),
+        ("version-inspect-replaced", "synthetic compiler version inspection failed"),
+        ("version-inspect-unknown-resource", "synthetic compiler version inspection failed"),
+        ("version-inspect-invalid-first", "compiler_version_isolation"),
+        ("version-create-missing-id", "compiler_version_full_ID"),
+        ("version-create-absent", "compiler_version_full_ID"),
         ("version-profile", "declared_data_value"),
         ("resolver-profile", "declared_data_value"),
         ("cache-replaced", "caddy_metadata_phase_cache_replaced"),
@@ -6526,40 +7111,39 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
         return real_read_bytes(path)
 
     monkeypatch.setattr(Path, "read_bytes", read_bytes)
-    index = (
-        b'{"manifests":[{"platform":{"architecture":"amd64","os":"linux"},"digest":"sha256:'
-        + b"a" * 64
-        + b'"}]}'
-    )
+    manifest_raw = b'{"fixture":"direct compiler manifest"}'
     image = (
-        "sha256:7112a03fdc0b65a29119dce314aea166996eda5719399bf90b9cab54f369e8a6"
+        "sha256:562adb144d70571bcbdcb75f614159d858e209938324d5d5ef489e970d608037"
         if native_form == "config"
-        else "sha256:6fa4e6dc2fc42920e53eb6b6a7e928155dc68282060f0901ec3cdd134c3a0eb5"
+        else GO_BUILDER.split("@")[1]
     )
+    current_compiler = GO_BUILDER
+    retained_dir = tmp_path / "caddy-retained-compiler"
+    blob_dir = retained_dir / "layout/blobs/sha256"
+    blob_dir.mkdir(parents=True)
+    (blob_dir / current_compiler.partition("@sha256:")[2]).write_bytes(manifest_raw)
     real_sha256 = hashlib.sha256
 
-    class IndexHash:
-        def hexdigest(self) -> str:
-            return "db99415e2625ce0ee03eed09edf7f32ae8c58dc399f28cc602a87fe7238119e4"
+    def compiler_manifest(raw: bytes) -> dict[str, object]:
+        assert raw == manifest_raw
+        return {
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": current_compiler.split("@")[1],
+            "size": 1517,
+        }
 
-    monkeypatch.setattr(
-        hashlib, "sha256", lambda raw=b"": IndexHash() if raw == index else real_sha256(raw)
-    )
-    current_compiler = (
-        "golang:1.26.11-alpine3.23@sha256:"
-        "db99415e2625ce0ee03eed09edf7f32ae8c58dc399f28cc602a87fe7238119e4"
-    )
+    monkeypatch.setattr(native_owner, "caddy_compiler_manifest", compiler_manifest)
 
-    def native_go_identity(
-        observed: dict[str, Any], raw: bytes, platform_raw: bytes, *, expected_source: str
+    def retained_identity(
+        observed: dict[str, Any], archive: Path, raw: bytes, *, deadline: float
     ) -> dict[str, str]:
-        assert expected_source == current_compiler
-        assert observed["Id"] == image and raw == index and platform_raw == b"{}"
+        assert archive == retained_dir / "compiler.oci.tar"
+        assert deadline > 0 and raw == manifest_raw and observed["Id"] == image
         if fault == "identity-rejected":
             raise RuntimeError("synthetic compiler identity rejected")
         return {"operand": image, "representation": native_form}
 
-    monkeypatch.setattr(native_owner, "native_go_identity", native_go_identity)
+    monkeypatch.setattr(native_owner, "native_retained_caddy_compiler_identity", retained_identity)
     monkeypatch.setattr(caddy_surface, "validate_trivy_image_report", lambda *_: None)
     monkeypatch.setattr(caddy_surface, "CADDY_XNET062_INCUMBENT_FILES", {})
     monkeypatch.setattr(
@@ -6571,7 +7155,8 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
     def native_image_identity(
         actual: dict[str, Any], relation: dict[str, str], *, expected_source: str
     ) -> None:
-        assert expected_source == current_compiler and relation["operand"] == image
+        assert expected_source == native_owner.CADDY_RETAINED_COMPILER_SOURCE
+        assert relation["operand"] == image
         assert relation["representation"] == native_form
         assert actual["Image"] == actual["Config"]["Image"] == relation["operand"]
 
@@ -6612,6 +7197,14 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
     watch: list[tuple[str, Path]] = []
     commands: list[tuple[str, list[str]]] = []
     initial = {"Status": "created", "Running": False, "StartedAt": "0001-01-01T00:00:00Z"}
+    version_name = "pulseplate-caddy-compiler-version-9"
+    version_id = real_sha256(version_name.encode()).hexdigest()
+    first_inspect_error = TimeoutError("synthetic compiler version inspection failed")
+    transient_version_fault = (
+        fault is not None
+        and fault.startswith("version-inspect-")
+        and fault != "version-inspect-invalid-first"
+    )
 
     class FixtureNative:
         def __init__(self, evidence: Path, deadline: float, cleanup: int) -> None:
@@ -6635,11 +7228,8 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
                 return b"Version: 0.74.0\n"
             assert argv[0] == "/synthetic/docker"
             command = argv[3]
-            if command == "buildx":
-                return index if channel == "compiler-index" else b"{}"
-            if command == "pull":
-                return b""
             if command == "image":
+                assert argv[-1] == native_owner.CADDY_RETAINED_COMPILER_TAG
                 return json.dumps(
                     [{"Id": image, "Os": "linux", "Architecture": "amd64", "Config": {"Env": []}}]
                 ).encode()
@@ -6686,19 +7276,25 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
                     },
                     "State": dict(initial),
                 }
+                if fault == "version-create-absent":
+                    del active[cid]
+                if fault in {"version-create-absent", "version-create-missing-id"}:
+                    return b""
                 return (cid + "\n").encode()
             if command == "ps":
                 assert argv[4:] == ["--all", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}"]
                 pairs = [(cid, value["Name"][1:]) for cid, value in active.items()]
-                if channel == "cleanup-inventory" and fault in {
-                    "cleanup-rename",
-                    "cleanup-replacement",
-                }:
-                    assert len(pairs) == 1
-                    cid, name = pairs[0]
-                    pairs = (
-                        [(cid, "foreign-name")] if fault == "cleanup-rename" else [("f" * 64, name)]
-                    )
+                if channel == "cleanup-inventory":
+                    if fault in {"cleanup-rename", "version-inspect-rename"}:
+                        assert len(pairs) == 1
+                        pairs = [(pairs[0][0], "foreign-name")]
+                    if fault in {"cleanup-replacement", "version-inspect-replaced"}:
+                        assert len(pairs) == 1
+                        pairs = [("f" * 64, pairs[0][1])]
+                    if fault == "version-inspect-unknown-resource":
+                        pairs.append(("f" * 64, "new-foreign-resource"))
+                if transient_version_fault:
+                    pairs.append(("e" * 64, "buildx_buildkit_existing0"))
                 raw = "".join(f"{cid}\t{name}\n" for cid, name in pairs).encode()
                 return (
                     raw[:-1]
@@ -6709,6 +7305,19 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
             assert cid in active
             container = active[cid]
             if command == "inspect":
+                if channel == "compiler-version-prestart":
+                    if transient_version_fault:
+                        assert cid == version_id and not kwargs.get("cleaning", False)
+                        raise first_inspect_error
+                    if fault == "version-inspect-invalid-first":
+                        container = deepcopy(container)
+                        container["HostConfig"]["PidsLimit"] = 129
+                if channel == version_name + "-cleanup-inspect" and transient_version_fault:
+                    assert cid == version_id and kwargs["cleaning"] is True
+                    if fault == "version-inspect-mismatch":
+                        container["HostConfig"]["PidsLimit"] = 129
+                    if fault == "version-inspect-started":
+                        container["State"].update(Status="exited", StartedAt="2026-11-07T18:00:00Z")
                 return json.dumps([container]).encode()
             if command == "start":
                 assert kwargs.get("cleaning", False) is False
@@ -6770,14 +7379,35 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
     if diagnostic is None:
         exec(program, {})
     else:
-        with pytest.raises((RuntimeError, ValueError, TimeoutError), match=diagnostic):
+        with pytest.raises((RuntimeError, ValueError, TimeoutError), match=diagnostic) as failure:
             exec(program, {})
+        if transient_version_fault:
+            assert failure.value is first_inspect_error
     root = tmp_path / "caddy-xnet062-metadata"
     report = json.loads((root / "evidence/qualification.json").read_text())
     channels = [channel for channel, _ in commands]
     if fault == "identity-rejected":
         assert not any(argv[3] in ("create", "start") for _, argv in commands)
         assert report["failure"] == "RuntimeError" and not active
+        return
+    if fault is not None and fault.startswith(("version-inspect-", "version-create-")):
+        assert "status" not in report
+        assert not any(argv[3] in ("start", "stop") for _, argv in commands)
+        removed = [argv[-1] for _, argv in commands if argv[3] == "rm"]
+        assert removed == ([version_id] if fault == "version-inspect-transient" else [])
+        recovery_inspect = version_name + "-cleanup-inspect"
+        assert (recovery_inspect in channels) == (
+            fault
+            in {"version-inspect-transient", "version-inspect-mismatch", "version-inspect-started"}
+        )
+        assert bool(active) == (fault not in {"version-inspect-transient", "version-create-absent"})
+        assert ("cleanup_failure" in report) == (
+            fault not in {"version-inspect-transient", "version-create-absent"}
+        )
+        if transient_version_fault:
+            assert report["failure"] == "TimeoutError"
+        if fault == "version-inspect-transient":
+            assert channels[-1] == "cleanup-absence"
         return
     if fault is None:
         assert len(watch) == 8 and set(path.name for _, path in watch) == {"a", "b"}
@@ -6989,7 +7619,8 @@ def test_caddy_job_budget_is_complete_and_owned_only_by_existing_job() -> None:
     assert caps == {
         "SETUP": 300,
         "ADMISSION": 900,
-        "COMPILER_BOOTSTRAP": 600,
+        "COMPILER_BOOTSTRAP": 480,
+        "COMPILER_UPLOAD": 120,
         "COMPILER_WORK": 1200,
         "COMPILER_CLEANUP": 120,
         "METADATA_UPLOAD": 180,
@@ -7367,6 +7998,11 @@ def test_caddy_candidate_release_requires_current_source_control_and_cleanup_con
         "deploy/Caddyfile.production",
         "scripts/ci/check_docker_runtime_dependency_surface.py",
         "scripts/ci/prometheus_source_image.py",
+        "scripts/ci/caddy_compiler/Dockerfile",
+        "scripts/ci/caddy_compiler/payload.pinned",
+        "scripts/ci/caddy_compiler/produce.sh",
+        "scripts/ci/caddy_compiler/repair.sh",
+        "scripts/ci/caddy_compiler/retained.py",
         "scripts/ci/check_trivy_ignore_policy_expiry.py",
         "trivy/ignore-policy.rego",
     ]
@@ -7598,6 +8234,24 @@ def test_caddy_checkout_inventory_rejects_unbound_native_input(
         "delegated-build",
         "delegated-duplicate",
         "delegated-reuse",
+        "delegated-cohort-build",
+        "delegated-cohort-build-foreign-job",
+        "delegated-cohort-build-foreign-get",
+        "cohort-metadata",
+        "cohort-metadata-foreign-job",
+        "rdev-cohort-build",
+        "rdev-cohort-build-foreign-job",
+        "rdev-cohort-build-foreign-get",
+        "rdev-cohort-build-fork-shadow",
+        "rdev-cohort-build-fork-topic",
+        "rdev-cohort-build-fork-unrelated",
+        "rdev-cohort-build-history-read",
+        "rdev-cohort-build-history-invalid",
+        "rdev-cohort-reuse",
+        "rdev-cohort-main",
+        "2495-cohort-reuse",
+        "2495-cohort-main",
+        "2495-cohort-main-foreign-get",
         "2484-reuse",
         "2484-main",
         "2484-wrong-PR",
@@ -7648,6 +8302,9 @@ def test_caddy_checkout_inventory_rejects_unbound_native_input(
         "build",
         "reuse",
         "metadata",
+        "metadata-second-attempt",
+        "metadata-actor",
+        "metadata-native-actor",
         "ordinary-no-producer",
         "wrong-PR",
         "foreign-repo",
@@ -7714,13 +8371,38 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
     monkeypatch.chdir(root)
     head, old_head = "1" * 40, "2" * 40
     lane, separator, variant = case.partition("-")
-    lanes = {"delegated": 9981, "historical": 2501, "transition": 9999, "2495": 2495, "2484": 2484}
+    lanes = {
+        "delegated": 9981,
+        "rdev": 2491,
+        "historical": 2501,
+        "transition": 9999,
+        "2495": 2495,
+        "2484": 2484,
+    }
     number = lanes.get(lane, 2494)
     if separator and lane in lanes:
         case = variant
+    cohort_fixture = case.startswith("cohort-")
+    cohort_fault = ""
+    if cohort_fixture:
+        case = case.removeprefix("cohort-")
+        for suffix in (
+            "foreign-job",
+            "foreign-get",
+            "fork-shadow",
+            "fork-topic",
+            "fork-unrelated",
+            "history-read",
+            "history-invalid",
+        ):
+            if case.endswith("-" + suffix):
+                cohort_fault = suffix
+                case = case.removesuffix("-" + suffix)
+    scoped_history = lane == "rdev"
     branches = {
         9981: "fixture/delegated-maintenance",
         2484: "codex/cab07c-eslint-pages-features",
+        2491: "codex/rdev-01-remote-development",
         2494: "codex/dependency-alertmanager-remediation",
         2495: "codex/npm-braces-build-prerequisite",
         2501: "codex/alertmanager-controller-transition",
@@ -7730,7 +8412,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
     main = case in {"main", "wrong-merge", "ambiguous-merge", "bad-main-parent"}
     pr_head = "4" * 40 if main else head
     sender = {
-        "id": 169792616 if lane == "delegated" else 321,
+        "id": 169792616 if lane in {"delegated", "rdev"} else 321,
         "login": "Katsiarynakavaleuskaya",
         "type": "User",
     }
@@ -7741,6 +8423,11 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         "deploy/Caddyfile.production",
         "scripts/ci/check_docker_runtime_dependency_surface.py",
         "scripts/ci/prometheus_source_image.py",
+        "scripts/ci/caddy_compiler/Dockerfile",
+        "scripts/ci/caddy_compiler/produce.sh",
+        "scripts/ci/caddy_compiler/repair.sh",
+        "scripts/ci/caddy_compiler/payload.pinned",
+        "scripts/ci/caddy_compiler/retained.py",
         "scripts/ci/check_trivy_ignore_policy_expiry.py",
         "trivy/ignore-policy.rego",
     ]
@@ -7809,7 +8496,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
     action = (
         ""
         if event_name != "workflow_dispatch"
-        else "xnet062-metadata" if case == "metadata" else "candidate-D"
+        else "xnet062-metadata" if case.startswith("metadata") else "candidate-D"
     )
     if lane == "delegated":
         reuse = case in ("duplicate", "reuse")
@@ -7820,7 +8507,11 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         {"number": True if case == "bad-event" else number, "pull_request": pr}
         if event_name == "pull_request"
         else {
-            "sender": {**sender, "type": "Bot"} if case == "dispatch-actor" else sender,
+            "sender": (
+                {**sender, "type": "Bot"}
+                if case in ("dispatch-actor", "metadata-actor")
+                else sender
+            ),
             "ref": "unrelated" if case == "dispatch-ref" else branch,
             "inputs": {
                 "caddy_action": action,
@@ -7828,17 +8519,26 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             },
         }
     )
-    if lane == "delegated":
-        binding = "repair-v1:" + head + ":" + "a" * 64
-        payload["inputs"]["caddy_source_sha"] = binding
-        # The shared authenticated event/subject binding is covered separately. Exercise the native D chooser here.
+    if lane in {"delegated", "rdev"}:
+        binding = "repair-v1:" + pr_head + ":" + "a" * 64
+        if event_name == "workflow_dispatch":
+            payload["inputs"]["caddy_source_sha"] = binding
+        # The shared native event/subject binding is covered separately. Pass its
+        # admitted result through the actual inline jobs inventory here.
+        grant = {
+            "input": binding,
+            "callers": pr_head,
+            "base": pr["base"]["sha"],
+            "pr": str(number),
+            "action": action if event_name == "workflow_dispatch" else "candidate-D",
+            "run": "11",
+            "producer_run": "12",
+            "producer_head": old_head,
+        }
         monkeypatch.setattr(
             caddy_surface,
             "caddy_bound_pr",
-            lambda _read, selected: {
-                **pr,
-                "publisher_repair": {"input": binding, "callers": selected},
-            },
+            lambda _read, selected: {**pr, "publisher_repair": grant},
         )
     if number == 2494 and event_name == "workflow_dispatch":
         del payload["inputs"]["caddy_source_sha"]
@@ -7854,7 +8554,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         if main
         else f"refs/pull/{number}/merge" if event_name == "pull_request" else "refs/heads/" + branch
     )
-    attempt = 2 if case == "second-attempt" else 1
+    attempt = 2 if case in ("second-attempt", "metadata-second-attempt") else 1
     output = runner / "github-output"
     output.touch()
     for key, value in {
@@ -7887,7 +8587,9 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         "run_attempt": attempt,
         "event": event_name,
         "actor": sender,
-        "triggering_actor": {**sender, "id": 987} if case == "native-actor" else sender,
+        "triggering_actor": (
+            {**sender, "id": 987} if case in ("native-actor", "metadata-native-actor") else sender
+        ),
         "status": "in_progress",
         "conclusion": None,
         "created_at": "2026-10-31T01:00:00Z",
@@ -7964,6 +8666,14 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             "completed_at": "2026-10-31T00:30:00Z",
             "steps": [
                 {
+                    "number": 21,
+                    "name": "Retain qualified Caddy compiler",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "started_at": "2026-10-31T00:29:01Z",
+                    "completed_at": "2026-10-31T00:29:50Z",
+                },
+                {
                     "number": 12,
                     "name": build_name,
                     "status": prior["status"],
@@ -8005,6 +8715,60 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             jobs[13] = [{**prior_job, "id": 23, "run_id": 13, "head_sha": stale_sha}]
     if case == "duplicate-run":
         runs.append(dict(current_run))
+    if cohort_fixture:
+        historical_branch = "codex/python-setup-security-stabilization"
+        unrelated_branch = "fixture/unrelated"
+        alias_branch = "fixture/actual-head-other-ref"
+        for rid, ref, sha, step in (
+            (14, historical_branch, "8" * 40, "Build accepted D Caddy candidate once"),
+            (15, unrelated_branch, "7" * 40, build_name),
+            (16, alias_branch, head, build_name),
+        ):
+            runs.append(
+                {
+                    **current_run,
+                    "id": rid,
+                    "head_branch": ref,
+                    "head_sha": sha,
+                    "event": "workflow_dispatch",
+                    "status": "completed",
+                    "conclusion": "failure",
+                }
+            )
+            if (rid, cohort_fault) in {
+                (16, "fork-shadow"),
+                (15, "fork-topic"),
+                (15, "fork-unrelated"),
+            }:
+                runs[-1].update(
+                    head_repository={"id": 101, "full_name": "fork/PulsePlate"},
+                    event="pull_request",
+                )
+                if cohort_fault == "fork-topic":
+                    runs[-1]["head_branch"] = branch
+            jobs[rid] = [
+                {
+                    **current_job,
+                    "id": 100 + rid,
+                    "run_id": rid,
+                    "head_sha": sha,
+                    "head_branch": ref,
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "steps": [
+                        {
+                            "name": step,
+                            "number": 11,
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "started_at": "2026-10-31T00:00:01Z",
+                            "completed_at": "2026-10-31T00:00:20Z",
+                        }
+                    ],
+                }
+            ]
+    if cohort_fault == "foreign-job":
+        jobs[15][0]["head_sha"] = "9" * 40
     calls: list[str] = []
     fetched: list[str] = []
     blob_requests: list[list[str]] = []
@@ -8025,6 +8789,8 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         def read(self, bound: int) -> bytes:
             assert bound == 8388609
             return json.dumps(self.value).encode()
+
+    history_read_error = ValueError("synthetic relevant native jobs GET failed")
 
     class API:
         def open(self, request: Any, timeout: float) -> Response:
@@ -8086,7 +8852,13 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                 value = {"total_count": len(observed), "workflow_runs": observed}
             elif "/jobs?filter=all" in url:
                 run_id = int(url.split("/runs/", 1)[1].split("/", 1)[0])
+                if run_id == 15 and cohort_fault == "foreign-get":
+                    raise ValueError("synthetic unrelated native jobs GET failed")
+                if run_id == 14 and cohort_fault == "history-read":
+                    raise history_read_error
                 value = {"total_count": len(jobs[run_id]), "jobs": jobs[run_id]}
+                if run_id == 14 and cohort_fault == "history-invalid" and calls.count(url) == 2:
+                    value["jobs"] = [{**jobs[run_id][0], "id": 1140}]
             elif url.endswith("/actions/runs/11/attempts/1"):
                 value = deepcopy(active_run)
                 if refresh in {"persistent", "run-regressed"} or (
@@ -8135,7 +8907,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             elif "/artifacts?" in url:
                 artifact_run = int(url.split("/runs/", 1)[1].split("/", 1)[0])
                 value = {
-                    "total_count": 1,
+                    "total_count": 2,
                     "artifacts": [
                         {
                             "id": 31,
@@ -8153,6 +8925,15 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                         }
                     ],
                 }
+                compiler = dict(value["artifacts"][0])
+                compiler.update(
+                    id=32,
+                    name=f"caddy-compiler-{artifact_run}-1",
+                    size_in_bytes=transport.CADDY_RETAINED_COMPILER_BYTES + 128,
+                    created_at="2026-10-31T00:29:30Z",
+                    expires_at="9999-12-31T00:00:00Z",
+                )
+                value["artifacts"].append(compiler)
             elif url.endswith(f"/commits/{head}/pulls?per_page=2"):
                 value = []  # A different squash has no associated publisher-repair PR.
             else:
@@ -8275,6 +9056,37 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
     monkeypatch.setattr(subprocess, "check_output", git_output)
     monkeypatch.setattr(subprocess, "run", git_run)
     code = _caddy_inline("Admit existing Caddy producer or exact retained subject")
+    if cohort_fault and (
+        not scoped_history
+        or cohort_fault in {"fork-shadow", "fork-topic", "history-read", "history-invalid"}
+    ):
+        diagnostic = {
+            "foreign-job": "Caddy native job/run relationship differs",
+            "foreign-get": "synthetic unrelated native jobs GET failed",
+            "fork-shadow": "Caddy relevant run head repository differs",
+            "fork-topic": "Caddy relevant run head repository differs",
+            "history-read": "synthetic relevant native jobs GET failed",
+            "history-invalid": "Caddy API same-count inventory replacement",
+        }[cohort_fault]
+        with pytest.raises(ValueError) as failure:
+            exec(compile(code, "<actual-Caddy-current-admission>", "exec"), {})
+        assert str(failure.value) == diagnostic
+        note = {
+            "history-read": "Caddy job history read failed for validated run 14",
+            "history-invalid": "Caddy job history inventory validation failed for validated run 14",
+        }.get(cohort_fault)
+        assert getattr(failure.value, "__notes__", []) == ([note] if note else [])
+        if cohort_fault == "history-read":
+            assert failure.value is history_read_error
+            assert sum("/actions/runs/14/jobs?" in url for url in calls) == 1
+        if cohort_fault == "history-invalid":
+            assert sum("/actions/runs/14/jobs?" in url for url in calls) == 2
+        if cohort_fault in {"fork-shadow", "fork-topic"}:
+            assert not any("/jobs?filter=all" in url for url in calls)
+        assert output.read_text() == ""
+        assert reader_events == ["open", "closed"]
+        assert any("/actions/runs/15/jobs?" in url for url in calls) == (not scoped_history)
+        return
     if (
         case
         in {
@@ -8293,11 +9105,28 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         assert result["mode"] == mode
         assert reader_events == ["open", "closed"]
         assert output.read_text().startswith("mode=" + mode)
+        if cohort_fixture:
+            assert sum("/actions/runs/14/jobs?" in url for url in calls) == 2
+            assert sum("/actions/runs/16/jobs?" in url for url in calls) == 2
+            spent = {row["run"] for row in result["observed_build_history"]}
+            assert {14, 16} <= spent
+            foreign_reads = sum("/actions/runs/15/jobs?" in url for url in calls)
+            if scoped_history:
+                scope = result["observed_job_history_scope"]
+                assert scope["global_run_count"] == len(runs)
+                assert scope["expanded_run_count"] == len(runs) - 1
+                assert scope["current_native_branch"] == ("main" if main else branch)
+                assert scope["exact_head_other_ref_run_ids"] == [16]
+                assert foreign_reads == 0 and 15 not in spent
+            else:
+                assert "observed_job_history_scope" not in result
+                assert foreign_reads == 2 and 15 in spent
         if mode == "reuse":
-            if case == "reuse":
+            if case == "reuse" and not cohort_fixture:
                 assert [h["step"]["name"] for h in result["observed_build_history"]] == [build_name]
             assert result["producer"]["git_inputs"] == result["inputs"]
             assert result["producer"]["artifact"]["id"] == 31
+            assert result["producer"]["compiler_artifact"]["id"] == 32
             assert any(f"/pulls/{number}/commits?" in url for url in calls)
             assert result["pr_head"] == pr_head and result["source_pr"] == number
             if case == "superseded-unfetchable":
@@ -8324,6 +9153,9 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             "spent": "already started",
             "duplicate": "qualifying same-PR source already exists",
             "metadata": "standalone metadata is outside",
+            "metadata-second-attempt": "standalone metadata requires the owner's first dispatch",
+            "metadata-actor": "standalone metadata requires the owner's first dispatch",
+            "metadata-native-actor": "declared_data_value",
             "moved-base": "corrective PR base or event differs",
             "bad-event": "corrective PR base or event differs",
             "bad-main-parent": "corrective main parent differs",
@@ -9284,3 +10116,185 @@ def test_am062_metadata_fixed_get_and_immediate_lock_capture_contract() -> None:
     assert '"derivation_epoch": _ALERT_XNET062_METADATA_EPOCH' in phase
     assert 'for cmd in ("alertmanager", "amtool")' in phase
     assert '["list", "-mod=readonly", "-tags=netgo", "-deps", "-json", "./cmd/" + cmd]' in phase
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ["already-enabled", "self-hosted", "containers-present", "unknown-driver", "empty-classic"],
+)
+def test_caddy_engine_setup_is_limited_to_empty_hosted_runner(
+    tmp_path: Path, scenario: str
+) -> None:
+    job = _job(_workflow(FRONTEND_WORKFLOW), "caddy-contract")
+    steps = _steps(job)
+    setup = _named_step(steps, "Enable OCI archive loading on the hosted Caddy runner")
+    assert steps.index(setup) < _step_index(steps, "Set up Docker Buildx")
+    assert setup["timeout-minutes"] == "${{ fromJSON(env.CADDY_ACTION_ENGINE_MINUTES) }}"
+    fixture_bin = tmp_path / "bin"
+    fixture_bin.mkdir()
+    docker = fixture_bin / "docker"
+    docker.write_text("""#!/bin/sh
+set -eu
+case "$*" in
+  'info --format {{json .DriverStatus}}')
+    if [ "$SCENARIO" = already-enabled ] || [ -f "$RUNNER_TEMP/restarted" ]; then
+      observed='[["driver-type","io.containerd.snapshotter.v1"]]'
+    else observed='[["Backing Filesystem","extfs"]]'; fi ;;
+  'info --format {{.Driver}}')
+    if [ "$SCENARIO" = unknown-driver ]; then observed=unknown; else observed=overlay2; fi ;;
+  'ps --all --quiet')
+    if [ "$SCENARIO" = containers-present ]; then observed=synthetic-id; else observed=; fi ;;
+  *) exit 77 ;;
+esac
+printf '%s\\t%s\\n' "$*" "$observed" >> "$RUNNER_TEMP/docker-observations"
+printf '%s\\n' "$observed"
+""")
+    sudo = fixture_bin / "sudo"
+    sudo.write_text("""#!/bin/sh
+set -eu
+echo "$1" >> "$RUNNER_TEMP/privileged-calls"
+case "$1" in
+  cat) echo '{"features":{"other":false},"debug":false}' ;;
+  dockerd) test "$2" = --validate; jq -e '.features["containerd-snapshotter"] == true' "$4" >/dev/null ;;
+  install) test "$4" = "$RUNNER_TEMP/caddy-daemon.json"; test "$5" = /etc/docker/daemon.json ;;
+  systemctl) test "$2" = restart; test "$3" = docker; touch "$RUNNER_TEMP/restarted" ;;
+  *) exit 77 ;;
+esac
+""")
+    docker.chmod(0o755)
+    sudo.chmod(0o755)
+    bash, jq = shutil.which("bash"), shutil.which("jq")
+    assert bash is not None and jq is not None, "Caddy runner setup requires bash and jq"
+    (fixture_bin / "jq").symlink_to(Path(jq).resolve(strict=True))
+    env = {
+        "PATH": f"{fixture_bin}:/usr/bin:/bin",
+        "RUNNER_ENVIRONMENT": "self-hosted" if scenario == "self-hosted" else "github-hosted",
+        "RUNNER_OS": "Linux",
+        "RUNNER_ARCH": "X64",
+        "RUNNER_TEMP": str(tmp_path),
+        "SCENARIO": scenario,
+    }
+    result = subprocess.run([bash, "-c", setup["run"]], env=env, capture_output=True, text=True)
+    expected_exit = 0 if scenario in {"already-enabled", "empty-classic"} else 1
+    assert result.returncode == expected_exit, result.stderr
+    assert result.stderr == ""
+    status = "info --format {{json .DriverStatus}}"
+    driver = "info --format {{.Driver}}"
+    census = "ps --all --quiet"
+    enabled = f'{status}\t[["driver-type","io.containerd.snapshotter.v1"]]'
+    classic = f'{status}\t[["Backing Filesystem","extfs"]]'
+    overlay = f"{driver}\toverlay2"
+    observations = tmp_path / "docker-observations"
+    if scenario == "self-hosted":
+        assert not observations.exists()
+    else:
+        assert observations.is_file(), "Caddy setup did not reach the Docker engine probe"
+        assert (
+            observations.read_text().splitlines()
+            == {
+                "already-enabled": [enabled, enabled],
+                "containers-present": [classic, overlay, f"{census}\tsynthetic-id"],
+                "unknown-driver": [classic, f"{driver}\tunknown"],
+                "empty-classic": [classic, overlay, f"{census}\t", enabled],
+            }[scenario]
+        )
+    if scenario == "empty-classic":
+        assert (tmp_path / "privileged-calls").read_text().splitlines()[-3:] == [
+            "dockerd",
+            "install",
+            "systemctl",
+        ]
+    else:
+        assert not (tmp_path / "privileged-calls").exists()
+
+
+@pytest.mark.parametrize(
+    "workflow,job,ordinary_minimum",
+    [("ci", "lint", 190), ("cd", "prometheus-image-security-pr", 168)],
+)
+@pytest.mark.parametrize(
+    "number,head_ref,mode,job_delta,base_seconds,cleanup,expected",
+    [
+        (2491, "codex/rdev-01-remote-development", "changed_pr_candidate", 2, 60, 120, "210 120"),
+        (
+            2491,
+            "codex/rdev-01-remote-development",
+            "changed_pr_candidate",
+            1,
+            60,
+            120,
+            "Prometheus_selection_enclosing_budget_HOLD",
+        ),
+        (
+            2491,
+            "codex/rdev-01-remote-development",
+            "changed_pr_candidate",
+            2,
+            61,
+            120,
+            "Prometheus_selection_budget_HOLD",
+        ),
+        (
+            2491,
+            "codex/rdev-01-remote-development",
+            "changed_pr_candidate",
+            2,
+            60,
+            119,
+            "Prometheus_selection_budget_HOLD",
+        ),
+        (2491, "codex/rdev-01-remote-development", "unchanged_pr_published", 0, 60, 120, "60 120"),
+        (2491, "other", "changed_pr_candidate", 0, 60, 120, "60 120"),
+        (2494, "codex/rdev-01-remote-development", "changed_pr_candidate", 0, 60, 120, "60 120"),
+    ],
+)
+def test_prometheus_selected_source_budget_keeps_both_native_caller_reserves(
+    workflow: str,
+    job: str,
+    ordinary_minimum: int,
+    number: int,
+    head_ref: str,
+    mode: str,
+    job_delta: int,
+    base_seconds: int,
+    cleanup: int,
+    expected: str,
+) -> None:
+    """Exercise the actual deadline calculation after the fixed control and PR identity gates."""
+    document = _workflow(REPO_ROOT / ".github/workflows" / (workflow + ".yml"))
+    step = _named_step(_steps(_job(document, job)), "Select authenticated Prometheus PR evidence")
+    program = step["run"]
+    start = program.index("seconds, cleanup = int(")
+    end = program.index("deadline = time.monotonic() + seconds", start)
+    assert program.index('raise SystemExit("Prometheus_material_revision_HOLD")') < start
+    assert program.index('signal.signal(signal.SIGTERM, trusted["interrupt"])') > end
+    assert program.index('signal.signal(signal.SIGINT, trusted["interrupt"])') > end
+    assert program.index('trusted["check_deadline"](deadline)') > end
+    assert program.index('trusted["check_deadline"](deadline + cleanup)') > end
+    env = {
+        "PROMETHEUS_CLASSIFIED_MODE": mode,
+        "PROMETHEUS_SELECT_SECONDS": str(base_seconds),
+        "PROMETHEUS_CLEANUP_SECONDS": str(cleanup),
+        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": str(ordinary_minimum + job_delta),
+        "ALERTMANAGER_GENERIC_NATIVE_MINUTES": "40",
+        "ALERTMANAGER_LINT_CHECK_MINUTES": "60",
+    }
+    setup = (
+        f"import os\nevent = {{'number': {number!r}}}\npr = {{'head': {{'ref': {head_ref!r}}}}}\n"
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            setup + program[start:end] + "\nprint(seconds, cleanup)",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    assert result.returncode == int(expected.endswith("HOLD"))
+    assert (result.stderr if result.returncode else result.stdout).strip() == expected

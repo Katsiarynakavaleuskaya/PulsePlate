@@ -20,6 +20,11 @@ on:
         required: true
         default: unchanged
         options: [unchanged, xnet060-replay, xnet062-replay]
+      prometheus_source_sha:
+        description: "Exact reviewed #2491 Prometheus qualification source commit"
+        type: string
+        required: false
+        default: ''
       # The maintained1.27.4 source problem keeps all prior T/Q+PG/B rows spent.
       tool_prefetch_predecessor:
         description: Exact failed precompile run:artifact evidence selector; no dispatch authorization
@@ -450,7 +455,7 @@ jobs:
           sleep 5
 
           # Check if container is running
-          if ! docker ps | grep -q pulseplate-test; then
+          if ! running_containers="$(docker ps)" || ! grep -q pulseplate-test <<<"$running_containers"; then
             echo "Container failed to start"
             docker logs pulseplate-test
             exit 1
@@ -864,8 +869,7 @@ jobs:
           image_ref="${{ steps.image-ref.outputs.ref }}"
           image_repo="${image_ref%:*}"
           repo_digests="$(docker image inspect "$image_ref" --format '{{range .RepoDigests}}{{println .}}{{end}}')"
-          repo_digest="$(printf '%s\n' "$repo_digests" | grep -F -m1 "${image_repo}@sha256:" || true)"
-          if [ -z "$repo_digest" ]; then
+          if ! repo_digest="$(grep -F -m1 "${image_repo}@sha256:" <<<"$repo_digests")"; then
             echo "::error::Pushed image digest not found for ${image_repo}; refusing to attest."
             exit 1
           fi
@@ -1027,6 +1031,38 @@ jobs:
             echo '::error::Metadata qualification reruns require a new reviewed dispatch.'
             exit 1
           fi
+      - &check_prometheus_source_selector
+        name: Check Prometheus source selector before checkout
+        shell: bash
+        env:
+          PROMETHEUS_SOURCE_SHA: ${{ inputs.prometheus_source_sha }}
+          PROMETHEUS_DISPATCH_MODE: ${{ inputs.mode }}
+          PROMETHEUS_MODULE_ACTION: ${{ inputs.prometheus_module_action }}
+          TOOL_PREFETCH_PREDECESSOR: ${{ inputs.tool_prefetch_predecessor }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != 'refs/heads/codex/rdev-01-remote-development' ]]; then
+            if [[ -n "$PROMETHEUS_SOURCE_SHA" ]]; then
+              echo '::error::The Prometheus source selector requires the reviewed RDEV PR branch.'
+              exit 1
+            fi
+            exit 0
+          fi
+
+          if [[ ! "$PROMETHEUS_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ||
+            "$PROMETHEUS_SOURCE_SHA" != "$GITHUB_SHA" ||
+            "$PROMETHEUS_SOURCE_SHA" != "$GITHUB_WORKFLOW_SHA" ]]; then
+            echo '::error::Select the exact reviewed Prometheus workflow and checkout SHA.'
+            exit 1
+          fi
+          if [[ -n "$TOOL_PREFETCH_PREDECESSOR" ]]; then
+            echo '::error::The RDEV Prometheus source does not accept a legacy prefetch selector.'
+            exit 1
+          fi
+          case "$PROMETHEUS_DISPATCH_MODE:$PROMETHEUS_MODULE_ACTION" in
+            prometheus-oras-qualify:unchanged|prometheus-source-qualify:xnet062-replay|prometheus-source-pair:unchanged) ;;
+            *) echo '::error::The RDEV Prometheus source requires the exact mode and module action.'; exit 1 ;;
+          esac
       - name: Checkout qualification source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1041,6 +1077,9 @@ jobs:
         env:
           GH_TOKEN: ${{ inputs.prometheus_module_action == 'xnet062-replay' && secrets.GITHUB_TOKEN || '' }}
           PROMETHEUS_MODULE_ACTION: ${{ inputs.prometheus_module_action }}
+          PROMETHEUS_SOURCE_SHA: ${{ inputs.prometheus_source_sha }}
+          PROMETHEUS_DISPATCH_MODE: ${{ inputs.mode }}
+          TOOL_PREFETCH_PREDECESSOR: ${{ inputs.tool_prefetch_predecessor }}
         run: |
           set -euo pipefail
           : "${RUNNER_TEMP:?RUNNER_TEMP is required}"
@@ -1089,6 +1128,7 @@ jobs:
             echo '::error::Package qualification reruns require a new reviewed dispatch.'
             exit 1
           fi
+      - *check_prometheus_source_selector
       - name: Checkout fixed qualification source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1103,6 +1143,10 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROMETHEUS_SOURCE_SHA: ${{ inputs.prometheus_source_sha }}
+          PROMETHEUS_DISPATCH_MODE: ${{ inputs.mode }}
+          PROMETHEUS_MODULE_ACTION: ${{ inputs.prometheus_module_action }}
+          TOOL_PREFETCH_PREDECESSOR: ${{ inputs.tool_prefetch_predecessor }}
         run: |
           set -euo pipefail
           : "${RUNNER_TEMP:?RUNNER_TEMP is required}"
@@ -1362,6 +1406,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_RUN_ATTEMPT" = '1'
+      - *check_prometheus_source_selector
       - name: Checkout exact tool producer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1374,21 +1419,30 @@ jobs:
       # This API-only step consumes setup reserve inside the unchanged 35-minute
       # job cap. The tool operation separately retains its 1800s/120s lease.
       - name: Admit exact tool source and once-only history before scanner
-        if: ${{ github.ref == 'refs/heads/codex/dependency-alertmanager-remediation' }}
+        if: >-
+          success() &&
+          (github.ref == 'refs/heads/codex/dependency-alertmanager-remediation' ||
+          github.ref == 'refs/heads/codex/rdev-01-remote-development')
         timeout-minutes: 2
         env:
           PROMETHEUS_ADMISSION_SECONDS: '90'
           PROMETHEUS_ADMISSION_CLEANUP_SECONDS: '30'
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TOOL_PREFETCH_PREDECESSOR: ${{ inputs.tool_prefetch_predecessor }}
+          PROMETHEUS_SOURCE_SHA: ${{ inputs.prometheus_source_sha }}
+          PROMETHEUS_DISPATCH_MODE: ${{ inputs.mode }}
+          PROMETHEUS_MODULE_ACTION: ${{ inputs.prometheus_module_action }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
           import os
           import time
           from pathlib import Path
-          from scripts.ci.prometheus_source_image import GitHubRead, fresh_directory, manual_hosted_admission
+          from scripts.ci.prometheus_source_image import (
+              GitHubRead, fresh_directory, manual_hosted_admission, prometheus_dispatch_source,
+          )
 
+          prometheus_dispatch_source("tool")
           area = Path(os.environ["RUNNER_TEMP"]) / ("prometheus-tool-admission-" + os.environ["GITHUB_RUN_ID"] + "-1")
           fresh_directory(area)
           api = GitHubRead(area / "private", area, time.monotonic() + int(os.environ["PROMETHEUS_ADMISSION_SECONDS"]),
@@ -1422,6 +1476,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TOOL_PREFETCH_PREDECESSOR: ${{ inputs.tool_prefetch_predecessor }}
+          PROMETHEUS_SOURCE_SHA: ${{ inputs.prometheus_source_sha }}
+          PROMETHEUS_DISPATCH_MODE: ${{ inputs.mode }}
+          PROMETHEUS_MODULE_ACTION: ${{ inputs.prometheus_module_action }}
         run: |
           set -euo pipefail
           python_bin="$(command -v python)"
@@ -1463,6 +1520,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_RUN_ATTEMPT" = '1'
+      - *check_prometheus_source_selector
       - name: Checkout exact frozen producer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1477,6 +1535,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROMETHEUS_SOURCE_SHA: ${{ inputs.prometheus_source_sha }}
+          PROMETHEUS_DISPATCH_MODE: ${{ inputs.mode }}
+          PROMETHEUS_MODULE_ACTION: ${{ inputs.prometheus_module_action }}
+          TOOL_PREFETCH_PREDECESSOR: ${{ inputs.tool_prefetch_predecessor }}
         run: |
           set -euo pipefail
           python_bin="$(command -v python)"
