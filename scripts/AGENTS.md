@@ -320,6 +320,14 @@ exposure. Derive each new caller from that controller's actual Git blobs.
 Use the new caller commit for the owner dispatch, original artifact checks
 and CI/CD reads. The final mapping follows the ordinary direct-child rule.
 
+For the #2491 DOMPurify correction, verify the original W5 source, then
+compare the frontend override, npm-generated lock, dependency guard and
+security evidence with the reviewed correction. Verify the original
+Prometheus selection and producer files are byte-identical. W5 had no Caddy
+candidate dispatch. Keep its source history and qualify the changed frontend
+only from the actual newly designated caller. The existing caller rendering,
+source-bound original build, cleanup and publication checks apply.
+
 For the reviewed successor of the published #2491 callers, restore all three
 caller prototypes from their preceding instructions commit. Verify the complete
 technical change and its generated baseline-only parent against the published
