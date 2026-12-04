@@ -1251,7 +1251,7 @@ _RDEV_SELECTED_TECHNICAL = "19908c8a31407490da2a94d990d681887830897a"  # pragma:
 _RDEV_FOURTH_CALLERS = (
     "8e7ea84aa722f1db169784a85b669bd461a76888"  # pragma: allowlist secret - published Git commit
 )
-_RDEV_CENSUS_TECHNICAL = ""  # pragma: allowlist secret
+_RDEV_CENSUS_TECHNICAL = "97bcc042af04e231d33df2117d70a56b54d88f3d"  # pragma: allowlist secret
 _RDEV_COMPILER_CALLERS = _RDEV_CALLERS | {_PROM_NIGHTLY}
 _RDEV_REVIEW_PATHS = _RDEV_COMPILER_CALLERS | {
     ".github/workflows/frontend-ci.yml",
