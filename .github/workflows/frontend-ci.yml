@@ -960,6 +960,27 @@ jobs:
                   )
                   state["observed_job_history_scope"] = scope
                   print("Caddy job history scope: " + json.dumps(scope, sort_keys=True))
+              def job_history(run_id: int) -> list[dict[str, Any]]:
+                  path = "/actions/runs/" + str(run_id) + "/jobs?filter=all"
+                  if not scoped_history:
+                      return pages(path, "jobs")
+                  read_failure = None
+
+                  def read_page(endpoint: str) -> Any:
+                      nonlocal read_failure
+                      try:
+                          return api(endpoint)
+                      except ValueError as error:
+                          read_failure = error
+                          raise
+
+                  try:
+                      return caddy_stable_pages(read_page, path, "jobs", remaining)
+                  except ValueError as error:
+                      phase = "read" if error is read_failure else "inventory validation"
+                      error.add_note("Caddy job history " + phase + " failed for validated run " + str(run_id))
+                      raise
+
               spent, current_runs, current_jobs, candidates = [], [], [], []
               for run in runs:
                   if not scoped_history:
@@ -971,12 +992,7 @@ jobs:
                       positive_id(run["run_attempt"])
                   if run["id"] == state["current_run_id"]:
                       current_runs.append(run)
-                  try:
-                      native_jobs = pages("/actions/runs/" + str(run["id"]) + "/jobs?filter=all", "jobs")
-                  except ValueError as error:
-                      if scoped_history:
-                          error.add_note("Caddy job history GET failed for validated run " + str(run["id"]))
-                      raise
+                  native_jobs = job_history(run["id"])
                   for job in native_jobs:
                       if (positive_id(job["run_id"]) != run["id"] or positive_id(job["run_attempt"]) > run["run_attempt"]
                               or job["head_sha"] != run["head_sha"]):

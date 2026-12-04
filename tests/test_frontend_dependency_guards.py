@@ -57,7 +57,7 @@ EXACT_NPM_SEMVER_RE = re.compile(
     r"(?P<prerelease>-(?:[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
     r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
 )
-MIN_DOMPURIFY_VERSION = Version("3.4.17")
+MIN_DOMPURIFY_VERSION = Version("3.5.0")
 MIN_ZOD_VERSION = Version("4.6.6")
 MIN_JS_YAML_VERSION = Version("4.3.2")
 MIN_POSTCSS_VERSION = Version("8.5.23")
@@ -360,6 +360,7 @@ NPM_READINESS_ADVISORY_RANGES = {
         "GHSA-76mc-f452-cxcm": ("<3.4.7",),
         "GHSA-87xg-pxx2-7hvx": ("==3.4.4",),
         "GHSA-8hgg-xxm5-3873": ("<1.0.11",),
+        "GHSA-94h2-9755-qfgp": ("<3.4.18",),
         "GHSA-c2j3-45gr-mqc4": ("<=3.4.11",),
         "GHSA-c6gr-qvv4-5v3f": ("<=3.4.16",),
         "GHSA-cg2g-xh64-v4q7": (">=3.4.4,<=3.4.16",),
@@ -373,12 +374,14 @@ NPM_READINESS_ADVISORY_RANGES = {
         "GHSA-h7mw-gpvr-xq4m": ("<3.4.0",),
         "GHSA-h8r8-wccr-v5f2": ("<3.3.2",),
         "GHSA-hpcv-96wg-7vj8": ("<=3.4.5",),
+        "GHSA-hrxw-jjj6-2g2j": ("<3.5.0",),
         "GHSA-jxrp-r7gx-q4j8": ("<=3.4.11",),
         "GHSA-mjjq-c88q-qhr6": ("<2.0.7",),
         "GHSA-mmhx-hmjr-r674": ("<2.5.4", ">=3.0.0,<3.1.3"),
         "GHSA-mrv2-3pqr-j5jr": ("<=3.4.16",),
         "GHSA-p3vf-v8qc-cwcr": ("<2.4.2",),
         "GHSA-p98j-92pf-mc4p": (">=3.4.13,<=3.4.15",),
+        "GHSA-qm7q-q8h9-jg8q": ("<3.4.18",),
         "GHSA-r47g-fvhr-h676": ("<=3.4.5",),
         "GHSA-rp9w-3fw7-7cwq": ("<=3.4.6",),
         "GHSA-v2wj-7wpq-c8vv": (">=3.1.3,<=3.3.1", ">=2.5.3,<=2.5.8"),
@@ -392,6 +395,9 @@ NPM_READINESS_ADVISORY_RANGES = {
 }
 
 NPM_READINESS_ADVISORY_CONTROLS = (
+    ("dompurify", "GHSA-hrxw-jjj6-2g2j", "<3.5.0", ("3.4.17", "3.4.18"), ("3.5.0", "3.5.1")),
+    ("dompurify", "GHSA-qm7q-q8h9-jg8q", "<3.4.18", ("3.4.16", "3.4.17"), ("3.4.18", "3.5.0")),
+    ("dompurify", "GHSA-94h2-9755-qfgp", "<3.4.18", ("3.4.16", "3.4.17"), ("3.4.18", "3.5.0")),
     (
         "dompurify",
         "GHSA-cg2g-xh64-v4q7",
@@ -504,8 +510,8 @@ FRONTEND_SECURITY_TARGETS = {
     "dompurify": {
         "manifest_path": ("overrides", "dompurify"),
         "owner_kind": "exact",
-        "fixture_manifest": "3.4.17",
-        "fixture_version": "3.4.17",
+        "fixture_manifest": "3.5.0",
+        "fixture_version": "3.5.0",
         "floor": str(MIN_DOMPURIFY_VERSION),
         "advisories": NPM_READINESS_ADVISORY_RANGES["dompurify"],
     },
@@ -562,9 +568,9 @@ FRONTEND_SECURITY_TARGETS = {
     },
 }
 FRONTEND_SECURITY_BOUNDARY_CASES = (
-    ("dompurify-below", "dompurify", "3.4.16", False),
-    ("dompurify-floor", "dompurify", "3.4.17", True),
-    ("dompurify-later", "dompurify", "3.4.18", True),
+    ("dompurify-below", "dompurify", "3.4.18", False),
+    ("dompurify-floor", "dompurify", "3.5.0", True),
+    ("dompurify-later", "dompurify", "3.5.1", True),
     ("zod-below", "zod", "4.6.5", False),
     ("zod-floor", "zod", "4.6.6", True),
     ("zod-selected", "zod", "4.6.7", True),
@@ -2033,10 +2039,10 @@ def _assert_npm_readiness_advisory_inventory() -> None:
         assert affected and unaffected
         expected[target].setdefault(advisory, set()).add(interval)
     assert {target: len(rows) for target, rows in expected.items()} == {
-        "dompurify": 34,
+        "dompurify": 37,
         "zod": 2,
     }, "NPM readiness advisory inventory drift"
-    assert len(NPM_READINESS_ADVISORY_CONTROLS) == 40
+    assert len(NPM_READINESS_ADVISORY_CONTROLS) == 43
     for target, rows in expected.items():
         actual = FRONTEND_SECURITY_TARGETS[target]["advisories"]
         assert {
@@ -4769,9 +4775,9 @@ def test_npm_readiness_allows_later_live_dompurify_owner(frontend_security_repo:
     manifest_path = root / "frontend/package.json"
     lock_path = root / "frontend/package-lock.json"
     manifest, lock = _load_json(manifest_path), _load_json(lock_path)
-    manifest["overrides"]["dompurify"] = "3.4.18"
+    manifest["overrides"]["dompurify"] = "3.5.1"
     lock["packages"]["node_modules/dompurify"] = _transitive_npm_entry(
-        target="dompurify", version="3.4.18"
+        target="dompurify", version="3.5.1"
     )
     manifest_path.write_text(json.dumps(manifest))
     lock_path.write_text(json.dumps(lock))
@@ -4796,7 +4802,7 @@ def test_npm_readiness_allows_safe_nested_zod_outside_root_caret(
     _assert_frontend_security_targets(root=root)
 
 
-@pytest.mark.parametrize(("version", "allowed"), (("3.4.18", True), ("3.4.16", False)))
+@pytest.mark.parametrize(("version", "allowed"), (("3.5.1", True), ("3.4.18", False)))
 def test_npm_readiness_discovers_transitive_cross_lock_occurrences(
     frontend_security_repo: Path, version: str, allowed: bool
 ) -> None:
@@ -4855,7 +4861,7 @@ def test_npm_readiness_rejects_invalid_owner_and_occurrence(
         lock["packages"][""]["dependencies"]["zod"] = "^4.7.0"
     elif case == "exact-owner-mismatch":
         lock["packages"]["node_modules/dompurify"] = _transitive_npm_entry(
-            target="dompurify", version="3.4.18"
+            target="dompurify", version="3.5.1"
         )
     elif case == "extra-direct-owner":
         manifest["optionalDependencies"] = {"zod": "^4.6.7"}

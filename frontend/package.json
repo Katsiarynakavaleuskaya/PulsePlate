@@ -91,7 +91,7 @@
   "overrides": {
     "glob": "14.0.2",
     "minimatch": "11.0.1",
-    "dompurify": "3.4.17",
+    "dompurify": "3.5.0",
     "esbuild": "0.28.1",
     "js-yaml": "4.3.2",
     "path-to-regexp": "8.4.0",

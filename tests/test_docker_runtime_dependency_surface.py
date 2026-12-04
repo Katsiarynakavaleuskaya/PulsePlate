@@ -6436,9 +6436,20 @@ def test_rdev_census_material_joins_only_the_reviewed_W4_correction(
     promotion = "scripts/ci/caddy_compiler/promote.py"
     frontend = ".github/workflows/frontend-ci.yml"
     baseline = ".secrets.baseline"
-    before = {
-        path: ("100644", b"before: " + path.encode() + b"\n") for path in ctl._RDEV_CENSUS_PATHS
+    expected_paths = {
+        ".github/workflows/cd.yml",
+        ".github/workflows/ci.yml",
+        ".github/workflows/frontend-ci.yml",
+        ".github/workflows/nightly-tests.yml",
+        "scripts/ci/caddy_compiler/promote.py",
+        "scripts/ci/check_docker_runtime_dependency_surface.py",
+        "tests/test_caddy_compiler_promotion.py",
+        "tests/test_caddy_deploy_provenance.py",
+        "tests/test_docker_runtime_dependency_surface.py",
+        "tests/test_prometheus_source_image.py",
     }
+    assert ctl._RDEV_CENSUS_PATHS == expected_paths
+    before = {path: ("100644", b"before: " + path.encode() + b"\n") for path in expected_paths}
     before[checker] = ("100644", b"old\nretained evidence\n")
 
     def scan(line: int, verified: bool, time: str) -> bytes:
@@ -6462,7 +6473,7 @@ def test_rdev_census_material_joins_only_the_reviewed_W4_correction(
         middle[frontend] = ("100644", b"unreviewed")
     hook = node(w4, middle, "stock B5", w4 if fault == "extra-parent" else None)
     technical = dict(middle)
-    for path in ctl._RDEV_CENSUS_PATHS:
+    for path in expected_paths:
         technical[path] = ("100644", b"corrected: " + path.encode() + b"\n")
     restored = {path: blob(technical[path][1]) for path in ctl._RDEV_COMPILER_CALLERS}
     for name, path in (
@@ -7340,3 +7351,145 @@ def test_rdev_qualified_publisher_verifies_selected_source_and_exact_caller_prot
             changed | ctl._RDEV_COMPILER_CALLERS,
         )
     assert seen == [p2, p2]
+
+
+@pytest.mark.parametrize(
+    ("fault", "error"),
+    [
+        ("valid", None),
+        ("unbound", "publisher_rdev_dompurify_material"),
+        ("other-parent", "publisher_rdev_dompurify_material"),
+        ("merge-parent", "publisher_prometheus_direct_parent"),
+        ("wrong-baseline", "publisher_rdev_dompurify_material"),
+        ("fingerprint", "publisher_rdev_dompurify_baseline"),
+        ("timestamp-only", "publisher_rdev_dompurify_baseline"),
+        ("source-line", "publisher_rdev_dompurify_baseline"),
+        ("report-existed", "publisher_rdev_dompurify_material"),
+        ("missing-report", "publisher_rdev_dompurify_material"),
+        ("added-other-file", "publisher_rdev_dompurify_material"),
+        ("extra-file", "publisher_repair_complete_maintenance_delta"),
+        ("helper", "publisher_repair_complete_maintenance_delta"),
+        ("selected-manifest", "publisher_repair_complete_maintenance_delta"),
+        ("lock-mode", "publisher_repair_complete_maintenance_delta"),
+        ("lock-bytes", "publisher_rdev_dompurify_material"),
+        ("override-bytes", "publisher_rdev_dompurify_material"),
+        ("guard-bytes", "publisher_rdev_dompurify_material"),
+        ("doc-bytes", "publisher_rdev_dompurify_material"),
+        ("CI-prototype", "publisher_rdev_dompurify_material"),
+        ("CD-prototype", "publisher_rdev_dompurify_material"),
+        ("Nightly-prototype", "publisher_rdev_dompurify_material"),
+    ],
+)
+def test_rdev_dompurify_correction_requires_exact_regular_source_and_single_added_report(
+    monkeypatch: pytest.MonkeyPatch, fault: str, error: str | None
+) -> None:
+    from scripts.ci import prometheus_source_image as producer
+
+    endpoints, blob, node = _publisher_fixture_objects(None)
+    checker = "scripts/ci/check_docker_runtime_dependency_surface.py"
+    report = "docs/security/PR_2491_DOMPURIFY_DECEMBER_REMEDIATION.md"
+    corrected_blobs = {
+        "lock-bytes": "frontend/package-lock.json",
+        "override-bytes": "frontend/package.json",
+        "guard-bytes": "tests/test_frontend_dependency_guards.py",
+        "doc-bytes": report,
+    }
+    workflows = {
+        "CI-prototype": ".github/workflows/ci.yml",
+        "CD-prototype": ".github/workflows/cd.yml",
+        "Nightly-prototype": ".github/workflows/nightly-tests.yml",
+    }
+    # This source inventory is independent of the production selection.
+    paths = (
+        set(corrected_blobs.values())
+        | set(workflows.values())
+        | {
+            checker,
+            ".github/workflows/frontend-ci.yml",
+            "scripts/ci/caddy_compiler/promote.py",
+            "tests/test_caddy_compiler_promotion.py",
+            "tests/test_caddy_deploy_provenance.py",
+            "tests/test_docker_runtime_dependency_surface.py",
+        }
+    )
+    assert len(paths) == 13 and runtime_surface._RDEV_DOMPURIFY_PATHS == paths
+
+    def scan(line: int, message: str, second: int) -> bytes:
+        return json.dumps(
+            {
+                "generated_at": f"2026-12-01T01:00:{second:02d}Z",
+                "results": {
+                    checker: [{"filename": checker, "line_number": line, "hashed_secret": message}]
+                },
+            }
+        ).encode()
+
+    initial = {p: ("100644", b"old " + p.encode()) for p in paths if p != report}
+    if fault == "report-existed":
+        initial[report] = ("100644", b"old")
+    if fault == "added-other-file":
+        del initial["tests/test_caddy_compiler_promotion.py"]
+    initial[checker] = ("100644", b"start\nold\npublic line\n")
+    old = scan(3, "public fixture", 1)
+    initial[".secrets.baseline"] = ("100644", old)
+    published = node(None, initial, "published W5")
+    middle = dict(initial)
+    middle[".secrets.baseline"] = (
+        "100644",
+        scan(
+            3 if fault == "timestamp-only" else 4,
+            "other" if fault == "fingerprint" else "public fixture",
+            2,
+        ),
+    )
+    hook = node(published, middle, "stock-only", published if fault == "merge-parent" else None)
+    changed = dict(middle)
+    changed.update({p: ("100644", b"new " + p.encode()) for p in paths})
+    corrected = {p: blob(changed[p][1]) for p in corrected_blobs.values()}
+    prototypes = {p: blob(changed[p][1]) for p in workflows.values()}
+    changed[checker] = (
+        "100644",
+        b"before\nstart\nold\n" + (b"foreign\n" if fault == "source-line" else b"public line\n"),
+    )
+    if fault in corrected_blobs or fault in workflows:
+        name = (corrected_blobs | workflows)[fault]
+        changed[name] = ("100644", changed[name][1] + b" altered")
+    elif fault == "missing-report":
+        del changed[report]
+    elif fault == "lock-mode":
+        changed["frontend/package-lock.json"] = ("100755", changed["frontend/package-lock.json"][1])
+    elif fault in ("helper", "selected-manifest", "extra-file"):
+        name = {
+            "helper": producer.PRODUCER_FILES[0],
+            "selected-manifest": producer.MANIFEST_PATH,
+            "extra-file": "other",
+        }[fault]
+        changed[name] = ("100644", b"unexpected")
+    technical = node(hook, changed, "J6")
+    monkeypatch.setattr(
+        runtime_surface, "_RDEV_DOMPURIFY_TECHNICAL", "" if fault == "unbound" else technical
+    )
+    monkeypatch.setattr(
+        runtime_surface, "_RDEV_FIFTH_CALLERS", hook if fault == "other-parent" else published
+    )
+    monkeypatch.setattr(
+        runtime_surface,
+        "_RDEV_FIFTH_BASELINE",
+        blob(b"elsewhere") if fault == "wrong-baseline" else blob(old),
+    )
+    monkeypatch.setattr(runtime_surface, "_RDEV_DOMPURIFY_BLOBS", corrected)
+    monkeypatch.setattr(runtime_surface, "_RDEV_SELECTED_PROTOTYPES", prototypes)
+    visits: list[str] = []
+
+    def check_original(read: Callable[[str], Any], earlier: str) -> None:
+        assert earlier == runtime_surface._RDEV_CENSUS_TECHNICAL
+        visits.append(earlier)
+
+    monkeypatch.setattr(runtime_surface, "_rdev_census_material", check_original)
+    if error:
+        with pytest.raises((producer.QualificationError, ValueError), match="^" + error + "$"):
+            runtime_surface._rdev_dompurify_material(endpoints.__getitem__, technical)
+        assert not visits
+    else:
+        runtime_surface._rdev_dompurify_material(endpoints.__getitem__, technical)
+        assert visits == [runtime_surface._RDEV_CENSUS_TECHNICAL]

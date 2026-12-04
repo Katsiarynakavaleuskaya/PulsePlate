@@ -8243,6 +8243,10 @@ def test_caddy_checkout_inventory_rejects_unbound_native_input(
         "rdev-cohort-build-foreign-job",
         "rdev-cohort-build-foreign-get",
         "rdev-cohort-build-fork-shadow",
+        "rdev-cohort-build-fork-topic",
+        "rdev-cohort-build-fork-unrelated",
+        "rdev-cohort-build-history-read",
+        "rdev-cohort-build-history-invalid",
         "rdev-cohort-reuse",
         "rdev-cohort-main",
         "2495-cohort-reuse",
@@ -8382,7 +8386,15 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
     cohort_fault = ""
     if cohort_fixture:
         case = case.removeprefix("cohort-")
-        for suffix in ("foreign-job", "foreign-get", "fork-shadow"):
+        for suffix in (
+            "foreign-job",
+            "foreign-get",
+            "fork-shadow",
+            "fork-topic",
+            "fork-unrelated",
+            "history-read",
+            "history-invalid",
+        ):
             if case.endswith("-" + suffix):
                 cohort_fault = suffix
                 case = case.removesuffix("-" + suffix)
@@ -8723,8 +8735,17 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                     "conclusion": "failure",
                 }
             )
-            if rid == 16 and cohort_fault == "fork-shadow":
-                runs[-1]["head_repository"] = {"id": 101, "full_name": "fork/PulsePlate"}
+            if (rid, cohort_fault) in {
+                (16, "fork-shadow"),
+                (15, "fork-topic"),
+                (15, "fork-unrelated"),
+            }:
+                runs[-1].update(
+                    head_repository={"id": 101, "full_name": "fork/PulsePlate"},
+                    event="pull_request",
+                )
+                if cohort_fault == "fork-topic":
+                    runs[-1]["head_branch"] = branch
             jobs[rid] = [
                 {
                     **current_job,
@@ -8768,6 +8789,8 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         def read(self, bound: int) -> bytes:
             assert bound == 8388609
             return json.dumps(self.value).encode()
+
+    history_read_error = ValueError("synthetic relevant native jobs GET failed")
 
     class API:
         def open(self, request: Any, timeout: float) -> Response:
@@ -8831,7 +8854,11 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                 run_id = int(url.split("/runs/", 1)[1].split("/", 1)[0])
                 if run_id == 15 and cohort_fault == "foreign-get":
                     raise ValueError("synthetic unrelated native jobs GET failed")
+                if run_id == 14 and cohort_fault == "history-read":
+                    raise history_read_error
                 value = {"total_count": len(jobs[run_id]), "jobs": jobs[run_id]}
+                if run_id == 14 and cohort_fault == "history-invalid" and calls.count(url) == 2:
+                    value["jobs"] = [{**jobs[run_id][0], "id": 1140}]
             elif url.endswith("/actions/runs/11/attempts/1"):
                 value = deepcopy(active_run)
                 if refresh in {"persistent", "run-regressed"} or (
@@ -9029,15 +9056,33 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
     monkeypatch.setattr(subprocess, "check_output", git_output)
     monkeypatch.setattr(subprocess, "run", git_run)
     code = _caddy_inline("Admit existing Caddy producer or exact retained subject")
-    if cohort_fault and (not scoped_history or cohort_fault == "fork-shadow"):
+    if cohort_fault and (
+        not scoped_history
+        or cohort_fault in {"fork-shadow", "fork-topic", "history-read", "history-invalid"}
+    ):
         diagnostic = {
             "foreign-job": "Caddy native job/run relationship differs",
             "foreign-get": "synthetic unrelated native jobs GET failed",
             "fork-shadow": "Caddy relevant run head repository differs",
+            "fork-topic": "Caddy relevant run head repository differs",
+            "history-read": "synthetic relevant native jobs GET failed",
+            "history-invalid": "Caddy API same-count inventory replacement",
         }[cohort_fault]
-        with pytest.raises(ValueError, match=f"^{diagnostic}$") as failure:
+        with pytest.raises(ValueError) as failure:
             exec(compile(code, "<actual-Caddy-current-admission>", "exec"), {})
-        assert not getattr(failure.value, "__notes__", [])
+        assert str(failure.value) == diagnostic
+        note = {
+            "history-read": "Caddy job history read failed for validated run 14",
+            "history-invalid": "Caddy job history inventory validation failed for validated run 14",
+        }.get(cohort_fault)
+        assert getattr(failure.value, "__notes__", []) == ([note] if note else [])
+        if cohort_fault == "history-read":
+            assert failure.value is history_read_error
+            assert sum("/actions/runs/14/jobs?" in url for url in calls) == 1
+        if cohort_fault == "history-invalid":
+            assert sum("/actions/runs/14/jobs?" in url for url in calls) == 2
+        if cohort_fault in {"fork-shadow", "fork-topic"}:
+            assert not any("/jobs?filter=all" in url for url in calls)
         assert output.read_text() == ""
         assert reader_events == ["open", "closed"]
         assert any("/actions/runs/15/jobs?" in url for url in calls) == (not scoped_history)

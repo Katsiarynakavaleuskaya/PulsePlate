@@ -1252,6 +1252,11 @@ _RDEV_FOURTH_CALLERS = (
     "8e7ea84aa722f1db169784a85b669bd461a76888"  # pragma: allowlist secret - published Git commit
 )
 _RDEV_CENSUS_TECHNICAL = "97bcc042af04e231d33df2117d70a56b54d88f3d"  # pragma: allowlist secret
+_RDEV_FIFTH_CALLERS = (
+    "f5a9b8391a4c5dd273b7c163bf355cc5a9c12535"  # pragma: allowlist secret - published Git commit
+)
+_RDEV_FIFTH_BASELINE = "b16d1161e1a357a5db39a1801e6c7651f4f48d34"  # pragma: allowlist secret - published baseline Git blob
+_RDEV_DOMPURIFY_TECHNICAL = ""  # pragma: allowlist secret
 _RDEV_COMPILER_CALLERS = _RDEV_CALLERS | {_PROM_NIGHTLY}
 _RDEV_REVIEW_PATHS = _RDEV_COMPILER_CALLERS | {
     ".github/workflows/frontend-ci.yml",
@@ -1291,6 +1296,26 @@ _RDEV_CENSUS_PATHS = _RDEV_COMPILER_CALLERS | {
     "tests/test_docker_runtime_dependency_surface.py",
     "tests/test_prometheus_source_image.py",
 }
+_RDEV_DOMPURIFY_REPORT = "docs/security/PR_2491_DOMPURIFY_DECEMBER_REMEDIATION.md"
+# The reviewed one-identity remediation has one authored override and its native npm lock.
+_RDEV_DOMPURIFY_BLOBS = {
+    "frontend/package.json": "35ffc9a4b981eda09b7417c74acac7cb88b5c5cf",  # pragma: allowlist secret - reviewed public Git blob
+    "frontend/package-lock.json": "f12fa2f8fd3da8ae2eee41126d1e951cafb59622",  # pragma: allowlist secret - reviewed public Git blob
+    "tests/test_frontend_dependency_guards.py": "b18c45977f7638f726c3dbca790aeb43b895bfa9",  # pragma: allowlist secret - reviewed public Git blob
+    _RDEV_DOMPURIFY_REPORT: "2902d7807450f4396d87a6c85b082f2046b187bc",  # pragma: allowlist secret - reviewed public Git blob
+}
+_RDEV_DOMPURIFY_PATHS = (
+    _RDEV_COMPILER_CALLERS
+    | _RDEV_DOMPURIFY_BLOBS.keys()
+    | {
+        ".github/workflows/frontend-ci.yml",
+        "scripts/ci/caddy_compiler/promote.py",
+        "scripts/ci/check_docker_runtime_dependency_surface.py",
+        "tests/test_caddy_compiler_promotion.py",
+        "tests/test_caddy_deploy_provenance.py",
+        "tests/test_docker_runtime_dependency_surface.py",
+    }
+)
 # Complete W1 baseline projection after retiring its two public recipe rows and Go index row.
 _RDEV_COMPILER_BASELINE_SHA256 = "09568f62a44db451f95deb5dfdd9f6d05e32bf825b549a4862c1139f2a30bb63"  # pragma: allowlist secret - public baseline digest
 
@@ -1367,7 +1392,9 @@ def _rdev_compiler_controller(read: Callable[[str], Any], base: str, controller:
         return False
     pinned = _publisher_repair_parent(read, controller)
     technical = _publisher_repair_parent(read, pinned)
-    if technical == _RDEV_CENSUS_TECHNICAL:
+    if technical == _RDEV_DOMPURIFY_TECHNICAL:
+        previous = _RDEV_FIFTH_CALLERS
+    elif technical == _RDEV_CENSUS_TECHNICAL:
         previous = _RDEV_FOURTH_CALLERS
     elif technical == _RDEV_SELECTED_TECHNICAL:
         if not all(
@@ -1646,6 +1673,65 @@ def _rdev_census_material(read: Callable[[str], Any], technical: str) -> None:
     _rdev_qualified_material(read, _RDEV_SELECTED_TECHNICAL)
 
 
+def _rdev_dompurify_material(read: Callable[[str], Any], technical: str) -> None:
+    """Bind W5's reviewed dependency and consumer corrections before a fresh Caddy build."""
+    from scripts.ci.prometheus_source_image import require
+
+    diagnostic = "publisher_rdev_dompurify_material"
+    require(
+        technical == _RDEV_DOMPURIFY_TECHNICAL and re.fullmatch(_REPAIR_SHA, technical) is not None,
+        diagnostic,
+    )
+    hook = _publisher_repair_parent(read, technical)
+    require(_publisher_repair_parent(read, hook) == _RDEV_FIFTH_CALLERS, diagnostic)
+    path = ".secrets.baseline"
+    baseline = _publisher_tree_delta(read, _RDEV_FIFTH_CALLERS, hook, {path})
+    old, new = baseline.get(path, (None, None))
+    if old != ("100644", _RDEV_FIFTH_BASELINE) or new is None or new[0] != "100644":
+        raise ValueError(diagnostic)
+    require(
+        _publisher_baseline_projection(read, old[1])
+        == _publisher_baseline_projection(read, new[1]),
+        "publisher_rdev_dompurify_baseline",
+    )
+    changes = _publisher_tree_delta(read, hook, technical, _RDEV_DOMPURIFY_PATHS)
+    require(
+        changes.keys() == _RDEV_DOMPURIFY_PATHS
+        and all(
+            after is not None
+            and after[0] == "100644"
+            and (
+                before is None
+                if name == _RDEV_DOMPURIFY_REPORT
+                else before is not None and before[0] == "100644"
+            )
+            for name, (before, after) in changes.items()
+        )
+        and all(
+            changes[name][1] == ("100644", oid)
+            for name, oid in (_RDEV_SELECTED_PROTOTYPES | _RDEV_DOMPURIFY_BLOBS).items()
+        ),
+        diagnostic,
+    )
+    _rdev_baseline_offsets(
+        read,
+        old[1],
+        new[1],
+        frozenset(
+            {
+                ".github/workflows/frontend-ci.yml",
+                "scripts/ci/check_docker_runtime_dependency_surface.py",
+                "tests/test_frontend_dependency_guards.py",
+            }
+        ),
+        "publisher_rdev_dompurify_baseline",
+        sources=changes,
+    )
+    # W5 had no original dispatch. Recheck its genuine Git material and selected P2
+    # without asking for a W5 receipt that never existed.
+    _rdev_census_material(read, _RDEV_CENSUS_TECHNICAL)
+
+
 def _rdev_compiler_baseline(read: Callable[[str], Any], technical: str) -> None:
     from scripts.ci.prometheus_source_image import require
 
@@ -1673,7 +1759,10 @@ def _rdev_compiler_material(
 
     pinned = _publisher_repair_parent(read, controller)
     technical = _publisher_repair_parent(read, pinned)
-    if technical == _RDEV_CENSUS_TECHNICAL:
+    if technical == _RDEV_DOMPURIFY_TECHNICAL:
+        _rdev_dompurify_material(read, technical)
+        declaration = b'\n_RDEV_DOMPURIFY_TECHNICAL = "'
+    elif technical == _RDEV_CENSUS_TECHNICAL:
         _rdev_census_material(read, technical)
         declaration = b'\n_RDEV_CENSUS_TECHNICAL = "'
     elif technical == _RDEV_SELECTED_TECHNICAL:

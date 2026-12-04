@@ -940,6 +940,10 @@ def test_main_publisher_native_copy_and_retry(
         ("expired-clock", "qualification_deadline", False, False),
         ("absent-stage", "compiler_prepared_custody", False, False),
         ("wrong-directory", "compiler_prepared_custody", False, True),
+        ("work-setup", "synthetic_publish_setup_failure", False, False),
+        ("evidence-setup", "synthetic_publish_setup_failure", False, False),
+        ("replaced-during-setup", "synthetic_publish_setup_failure", False, True),
+        ("invalid-budget", "compiler_publisher_budget", False, False),
         ("no-credential", "GitHub_credential_missing", False, False),
         ("before-spawn", "synthetic_constructor_read_failure", False, False),
         ("settled", "synthetic_constructor_read_failure", True, False),
@@ -989,7 +993,7 @@ def test_publication_constructor_preserves_process_and_directory_custody(
         "RUNNER_TEMP": str(tmp_path),
         "PATH": str(tools),
         "CADDY_COMPILER_PUBLICATION_SECONDS": "900",
-        "CADDY_COMPILER_CLEANUP_SECONDS": "60",
+        "CADDY_COMPILER_CLEANUP_SECONDS": "121" if fault == "invalid-budget" else "60",
         "CADDY_PREPARED_DIRECTORY": "0:0" if fault == "wrong-directory" else identity,
         "CADDY_PREPARED_START_NS": str(prepared_start_ns),
     }.items():
@@ -999,6 +1003,24 @@ def test_publication_constructor_preserves_process_and_directory_custody(
             monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(publisher, "first_compiler_push", lambda *_: True)
     primary = n.QualificationError("synthetic_constructor_read_failure")
+    setup_failure = OSError("synthetic_publish_setup_failure")
+    setup_faults = {"work-setup", "evidence-setup", "replaced-during-setup"}
+    original_fresh_directory = n.fresh_directory
+    publish_work = tmp_path / "caddy-compiler-publish-17-1"
+    fail_at = publish_work if fault == "work-setup" else publish_work / "evidence"
+
+    def fail_setup(path: Path) -> None:
+        if path == fail_at:
+            assert marker.read_bytes() == b"original"
+            if fault == "replaced-during-setup":
+                stage.rename(tmp_path / "original-stage")
+                stage.mkdir(mode=0o700)
+                marker.write_bytes(b"replacement")
+            raise setup_failure
+        original_fresh_directory(path)
+
+    if fault in setup_faults:
+        monkeypatch.setattr(n, "fresh_directory", fail_setup)
     child_processes: list[subprocess.Popen[bytes]] = []
 
     def capture(reader: Any, argv: list[str], maximum: int) -> bytes:
@@ -1039,9 +1061,14 @@ def test_publication_constructor_preserves_process_and_directory_custody(
     monkeypatch.setattr(n.GitHubRead, "_capture", capture)
     monkeypatch.setattr(n, "cleanup_process", settle)
     try:
-        with pytest.raises(n.QualificationError) as caught:
+        error_type = OSError if fault in setup_faults else n.QualificationError
+        with pytest.raises(error_type) as caught:
             publisher.main("publish")
         assert str(caught.value) == diagnostic
+        if fault in setup_faults:
+            assert caught.value is setup_failure
+        if fault == "wrong-directory":
+            assert not publish_work.exists()
         assert bool(child_processes) is spawned
         assert marker.exists() is retained
         if diagnostic == "synthetic_constructor_read_failure":
@@ -1055,10 +1082,10 @@ def test_publication_constructor_preserves_process_and_directory_custody(
         if fault in ("live-unresolved", "leader-exited-unsettled", "outstanding-witness"):
             assert marker.read_bytes() == b"original"
             assert any("settlement unconfirmed" in note for note in primary.__notes__)
-        if fault == "replaced-after-settlement":
+        if fault in {"replaced-after-settlement", "replaced-during-setup"}:
             assert marker.read_bytes() == b"replacement"
             assert (tmp_path / "original-stage/marker").read_bytes() == b"original"
-            assert any("Compiler input cleanup failed" in note for note in primary.__notes__)
+            assert any("Compiler input cleanup failed" in note for note in caught.value.__notes__)
     finally:
         for child in child_processes:
             if child.poll() is None:

@@ -724,22 +724,21 @@ def main(phase: str = "publish") -> None:
     if phase == "cleanup":
         remove_owned(stage, identity)
         return
-    work = base / f"caddy-compiler-{phase}-{run}-{attempt}"
-    native.fresh_directory(work)
-    evidence = work / "evidence"
-    native.fresh_directory(evidence)
-    seconds = int(os.environ["CADDY_COMPILER_PUBLICATION_SECONDS"])
-    cleanup = int(os.environ["CADDY_COMPILER_CLEANUP_SECONDS"])
-    native.require(0 < seconds <= 1800 and 0 < cleanup <= 120, "compiler_publisher_budget")
-    started = time.monotonic_ns()
-    deadline = started / 1e9 + seconds
-    # All work before the credentialed API reader and copier is checkout/API-independent
-    # with respect to the retained files. A preflight failure may clean only a known directory.
+    # Before the reader starts, failures may remove only a verified prepared stage.
     if phase == "publish" and identity:
         native.require(
             stage.exists() and directory_id(stage) == identity, "compiler_prepared_custody"
         )
     try:
+        work = base / f"caddy-compiler-{phase}-{run}-{attempt}"
+        native.fresh_directory(work)
+        evidence = work / "evidence"
+        native.fresh_directory(evidence)
+        seconds = int(os.environ["CADDY_COMPILER_PUBLICATION_SECONDS"])
+        cleanup = int(os.environ["CADDY_COMPILER_CLEANUP_SECONDS"])
+        native.require(0 < seconds <= 1800 and 0 < cleanup <= 120, "compiler_publisher_budget")
+        started = time.monotonic_ns()
+        deadline = started / 1e9 + seconds
         if phase == "publish" and identity:
             origin = os.environ.get("CADDY_PREPARED_START_NS", "")
             native.require(
