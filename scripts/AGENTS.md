@@ -374,25 +374,30 @@ run before any further action.
 The December 5 #2513 correction starts at the actual successful original P0
 `94357c124634d740a5e78636f6aefcf638d4b3ce`. Finish the reviewed repair K
 on its first-parent history. In its sole designation child C′ replace the empty
-`OWNER_CORRECTED_MATERIAL` with K's full SHA. Preserve the three caller
-workflows at this stage. Render all three Prometheus operands for C′ in its
-direct child P0′ and preserve the prepared manifest bytes. Review the published
+`OWNER_CORRECTED_MATERIAL` with K's full SHA. Preserve all six callers at this
+stage. In its direct child P0′, render the three workflow operands and replace
+the single `PROMETHEUS_CONTRACT_HELPER_SHA256` assignment in each existing
+executable deployment wrapper with C′'s helper SHA-256. Preserve the
+Alertmanager digest, all other wrapper bytes and the prepared manifest. Review the published
 P0′ and verify its four-file digest before the owner's single replacement T.
 Count original run 47536098669/1 in the complete census. Select the new T in P1′.
 Before dispatching Q, read the P1′ selected artifact ID from GitHub and match
 its name, archive digest, canonical API and ZIP URLs, live expiry, repository,
 branch and source SHA to the corrected T run. Retain the readback alongside
 the selected manifest. Release Q on P1′ in a later UTC second than successful
-T termination. Release
-B on P1′ after the successful Q run and both Q and package jobs in a later UTC
-second. Preserve both T attempts in evidence. A failed or ambiguous original
+T job completion, observing the original T run’s terminal success separately.
+Release B on P1′ only after observing successful Q run and both required jobs.
+Its release second must follow the later Q or package job completion second. Preserve both T attempts in evidence. A failed or ambiguous original
 consumes its slot pending reconciliation. The remaining allowance covers one
 replacement ORAS compile, one Q with package qualification and one B pair
 with four compiles across two images. An owner-eligible dispatch uses the
 reserved run title even when GitHub never reaches a worker.
 
-After P2′, recompute the existing 41-path SHA-256 over sorted compact JSON of
-regular Git blob IDs from the actual selected source. Its direct technical
+After P2′, recompute the 54-path SHA-256 over sorted compact JSON of regular
+Git blob IDs from the actual selected source. The exact filelock source set
+includes its separate security record, the sole added regular file from the
+first P0 to K. The main-to-technical delta has two added regular security
+records, the earlier npm owner and the filelock owner. The direct technical
 child updates the checker and its inventory expectation. Independently check
 the existing five PR-2494 N7 coordinate changes with the original deadline.
 Fill the actual technical SHA in the next checker-only commit, then update
@@ -409,6 +414,30 @@ to those executable inputs needs its own reviewed control before using this
 main-dispatched path. Before Q, perform the same selected-artifact readback,
 using T’s actual protected-main executor SHA and ref for its native workflow run.
 There is no per-PR list for ordinary new nominations.
+
+Before sending **each** T, Q or B, use the reviewed operator copy of the
+controller. Set `GH_TOKEN` through the existing authenticated read-only
+context. Pass only public operands on the command line. Supply a fresh
+task-owned work directory under an existing private directory.
+
+```bash
+python3 scripts/ci/prometheus_source_image.py --operation owner-preflight \
+  --work-dir "$preflight_work_dir" --timeout-seconds 360 --cleanup-seconds 30 \
+  --owner-pr "$pr_number" --owner-binding "$reviewed_binding" \
+  --owner-stage "$stage" --owner-source-ref "$reviewed_full_source_ref"
+```
+
+Use `tool`, `qualification` or `pair` for the stage. This read-only command
+binds the authenticated owner, unique open PR, expected live ref and source,
+and current protected base. A mismatch stops that nomination before dispatch.
+Between this read and GitHub accepting the dispatch, the operator retains
+ref custody and checks the complete stage history. A protected-main advance
+between ordinary stages ends the old nomination at that stage. Preserve
+spent attempts and prior evidence for a separate decision. Other work on
+main can continue. Observe terminal original workflow success alongside the
+required jobs. Use the stable native job `completed_at` times for release
+ordering, including the Q package job before B. A missing time or terminal
+result blocks that release. GitHub's run `updated_at` is mutable.
 
 Use only the existing T, Q and B modes. Supply the canonical positive decimal
 `prometheus_pr`, the explicit full `prometheus_source` and
