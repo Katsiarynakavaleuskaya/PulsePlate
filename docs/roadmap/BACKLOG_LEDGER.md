@@ -55,15 +55,17 @@ If it is not recorded here — it does not exist.
   - DoD: Authenticate the actual configured database identity without exposing credentials; obtain provider backup/PITR and a verified recovery plan; compare physical tables, types, defaults, PK/FK/unique/check constraints, indexes, sequences, RLS and extensions with the intended migration path; review and test any baseline/adoption and corrective migration on a restored disposable copy; preserve data and rollback evidence. No blind stamp, drop/recreate or hash-only schema-equality claim. Complete the separate release/deployment gates and obtain renewed deployment authorization before activation. Do not populate or switch the nutrition target as part of this schema-adoption lane.
 
 <a id="ledger-p1-python-stabilization-source-review"></a>
-- [ ] P1: Reassess the unchanged Docker source inventory before October 30
+- [ ] P1: Reassess governed Docker sources and land the reviewed build inputs
   - Owner: agent-coordinator / security-auditor
   - Priority: P1
-  - Target PR: substantive `codex/python-setup-security-stabilization` implementation lane.
-  - Status: OPEN. The explicitly accepted candidate extends only `review_by` to 2026-10-30 inclusive; October 31 rejects. Original `generated_at=2026-10-04` and all seventeen source records remain unchanged. The historical October 21 deadline remains provenance, not the current candidate cutoff.
-  - Reason for deferral: This bounded setup repair admits continued use of the retained inventory; it does not repeat source qualification, remediate native CVEs, renew another exception or establish publisher/CD recovery.
-  - Links: [Python stabilization owner](../security/PYTHON_STABILIZATION_2026_10.md); `scripts/ci/docker_source_artifacts.json:4`; [source-review runbook](../../RUNBOOK_AGENT.md#nightly-docker-and-trivy-review-deadline-forecast).
-  - DoD: Reassess every retained source and removal trigger before the review window expires; record observed primary-source evidence and required native qualification separately. Land any necessary bounded correction through normal gates. Preserve default fifteen-source selection, the separately selected Alertmanager pair, historical boundary tests, and CURRENT/+4 forecast. No automatic date renewal or merge authority.
-  - Rollback: A normal reviewed revert restores the previous stale-review rejection; do not disable the date gate or substitute a suppression extension.
+  - Target PR: [#2491](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2491) for the December 2 review.
+  - Status: OPEN pending native qualification, current-head gates and merged-main evidence. The December 2 review reacquired all ten existing archives and compared each to current upstream evidence. It selects SQLite 3.54.1, signed zlib 1.4, signed ncurses 6.6-20261121 and signed OpenSSL 3.5.10; it retains the six individually reviewed libuuid, PCRE2, SLJIT, libpq and Alertmanager source/UI inputs.
+  - PR #2513 qualification: The owner approved one ORAS tool run, one source qualification with the read-only package companion, and one pair with two builds and four compiles. The first run requires independent review of the actual controller and prepared source. Later stages require the real retained tool and the separately reviewed source that selects it. Subsequent nominations use the qualified protected-main controller. Record actual run, job, artifact, and publication evidence as it becomes available. [Producer scope and unchanged historical recovery](../security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md#pr-2513-producer-bootstrap-and-protected-main-nominations).
+  - Historical context: The October 30 extension preserved the original seventeen records. The October 31 review selected the subsequent ten-row inventory and November 30 cutoff. Keep both boundaries and the original October 21 obligation as history.
+  - DoD: Prove native SDK/image compatibility and applicable scans on the revised material, preserve original historical publisher evidence, and observe the actual main-only Nightly run. Check triggers weekly and immediately reassess changed sources, findings, provenance, recipes or toolchains. Next full review December 31 UTC inclusive; the source forecast first warns December 28 and the source current check rejects January 1. The separate libzstd review remains December 26.
+  - Reason for continued tracking: Source qualification and observed production/staging build, scan and publication are separate evidence. Existing historical evidence remains bound to its original material.
+  - Links: [Per-source primary evidence, date policy and rollback](../../RUNBOOK_AGENT.md#december-2-source-review), [original Python stabilization owner](../security/PYTHON_STABILIZATION_2026_10.md).
+  - Rollback: A reviewed revert restores the old source revisions and expired cutoff. Hold affected builds until reviewed corrective inputs are available.
 
 <a id="ledger-p1-fastembed-pillow13-compat-retirement"></a>
 - [ ] P1: Retire the temporary FastEmbed Pillow 13 compatibility package
@@ -373,6 +375,7 @@ If it is not recorded here — it does not exist.
   - Rollback / exclusions: A normal reviewed revert removes only this dated instance and restores inline checks. No guard/parser/comparator, source/pin, scanner severity/configuration, image policy, native build, production or other expiry-set change. The checkbox remains open until the removal outcome is actually completed.
   - November 13 prospective amendment (OPEN, [PR #2494](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2494)): The direct human owner authorized one calendar month for these exact seven current sites when no supported suppression-removing equivalent was established. The existing fixture now records only this cohort's current comment coordinates with ref PR-2494 and hard remove-by 2026-12-13 inclusive. Coordinator manual review is 2026-12-06, a planning choice rather than a quoted owner date. See the [current source-bound owner amendment](../security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md#native-nosec-renewal-20261113).
   - Current removal follow-up / DoD: Preserve the original owner, historical missed/unproved reviews and November 11 expiry; reassess every current caller and alternative by December 6 and earlier on source/line/rule/caller/tool/context/credential/native-output drift, new findings or failed gates. Retire the native requirement or qualify a supported equivalent, remove these temporary rows by December 13 inclusive, and observe the required landing/postmerge evidence before closing this item. December 14 rejection is expected from the unchanged loader, not an observed future test. No automatic renewal, severity reduction or native-risk retirement claim.
+  - December 5 #2513 coordinate repair: the five previously accepted Prometheus sites moved on the prepared source. The [current evidence](../security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md#december-5-corrected-2513-generation) identifies each unchanged native primitive and records the original ORAS stage. The December 6 review, December 13 hard expiry and retirement DoD remain open.
   - Criteria continuity: PR2494.N7-retirement.v3 permits the validated temporary disposition for the immediate PR blocker only; original v2 N7-01.1–.7 and all 39 original criteria remain recorded. November 5 b54477dc8 removal of the seven old PR-2497 fixture rows is on-branch historical evidence, not removal of this new instance or of its native risks. The actual PR #2497 main merge remains historical, not a new permission.
   - Current rollback / evidence boundary: Revert only the prospective renewal data to restore expired inline enforcement; retain original evidence and spent runs. Source files/pins, scanner/guard mechanisms and producer inputs stay unchanged. Same-source paired Bandit evidence is reusable for its exact six-file inventory, not current-head hosted or native success. Actual retirement and all original publication/pullback/native/downstream/same-ID recovery-before-cleanup obligations remain open.
 
@@ -8242,8 +8245,9 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
 - [ ] P1: Re-review the JWT/Fastlane Bundler subprocess nosec boundary
   - Owner: `security-auditor`
   - Priority: P1 (security guard maintenance)
-  - Target PR: `PR-TBD` no later than 2026-11-30
-  - Status: Open; both bounded B404/B603 exceptions require removal or a new evidence-backed review before 2026-11-30
+  - Target PR: [#2513](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2513) carries the previously reviewed [#2491 tooling correction](https://github.com/Katsiarynakavaleuskaya/PulsePlate/commit/840b209b592cd0953cd545fd6babb29d8d9ea20b) onto main. The original November 30, 2026 review deadline elapsed.
+  - Status: OPEN. Review the two Bundler B404/B603 annotations on 2026-12-16 or sooner if the executable, Gem sources, child environment, diagnostics or CI invocation change. Their hard removal date is 2027-01-01 inclusive.
+  - Current evidence: The December 2 review retained the live resolver requirement. The reviewed correction selects Bundler through absolute PATH entries, restricts the child environment, closes stdin and bounds the fixed resolver command to 300 seconds. PR #2513 verifies the three-site tooling scope separately from the npm advisory batch.
   - Area: security / iOS release tooling / CI guard
   - Finding Type: Periodic review of a justified Bandit subprocess boundary
   - Reason (EN): The JWT/Fastlane regression guard still requires a fresh local Bundler resolver process under the repository's trusted CI/operator `PATH` and working-directory precondition. It selects `bundle` through `shutil.which()` and invokes one fixed `bundle lock --update fastlane jwt googleauth signet --print` argv sequence with Python's default `shell=False`; no request or repository data is interpolated into that argv. PR #2356 renews only the review metadata through 2026-11-30; executable Python, JWT/Fastlane dependency truth, the patched `jwt 3.2.0` lock, and the removed Trivy suppression remain unchanged.
@@ -8255,11 +8259,21 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
     - [`ledger-p1-remove-trivy-suppression-jwt-cve-2026-45363`](#ledger-p1-remove-trivy-suppression-jwt-cve-2026-45363)
     - [PR #2356](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2356)
   - DoD:
-    - Re-evaluate whether the fresh Bundler resolver subprocess remains required before 2026-11-30
+    - At the December 16 checkpoint, re-evaluate whether the fresh Bundler resolver subprocess remains required
     - Remove both B404/B603 annotations if an equally fail-closed implementation can avoid the direct subprocess boundary
     - If the process remains required, revalidate `shutil.which("bundle")` selection under the trusted CI/operator `PATH`, fixed argv, default `shell=False` behavior, and absence of request/repository interpolation into argv before any new finite renewal
     - Preserve `jwt >= 3.2.0`, keep the CVE-2026-45363 Trivy suppression absent, and add no nosec allowlist entry
     - Focused JWT/Fastlane guard, nosec-policy guard, Bandit, narrow local bundle, and current-head CI pass
+
+<a id="ledger-p1-playwright-browser-install-subprocess-review"></a>
+- [ ] P1: Reassess the local Playwright browser installer B603 exception
+  - Owner: Security/SRE and dev-operator.
+  - Priority: P1.
+  - Target PR: [#2513](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2513) carries the [#2491 reviewed source](https://github.com/Katsiarynakavaleuskaya/PulsePlate/commit/840b209b592cd0953cd545fd6babb29d8d9ea20b) for the browser install invocation.
+  - Status: OPEN. The original December 1 deadline elapsed. The security owner reassessed the single installer B603 site on December 2 and selected December 16 for review and January 1, 2027 inclusive for hard removal. Toolchain, cache, mirror, CLI or child-environment changes trigger earlier review. [December 2 site decision, PR #2491](https://github.com/Katsiarynakavaleuskaya/PulsePlate/blob/840b209b592cd0953cd545fd6babb29d8d9ea20b/docs/roadmap/BACKLOG_LEDGER.md#L274).
+  - Reason: The installer invokes the qualified local Node executable and locked Playwright CLI with fixed arguments. The original review inspected the bounded invocation and local version checks. Browser installation remains a separate operator action.
+  - Evidence: [Retained site record](../security/INLINE_NOSEC_TTL_20260930_REASSESSMENT.md#november-1-reassessment-of-15-transferred-inline-bandit-sites), [installer](../../scripts/playwright_mcp.py), [tests](../../tests/test_playwright_mcp.py).
+  - DoD: Verify executable and lockfile identity, child configuration, fixed arguments and refusal cases. Remove the annotation when the installer retires or an equivalent bounded invocation replaces it. Track separate doctor and import exceptions under their original dates.
 
 <a id="ledger-p1-ruby-json-cve-2026-54696-release-tooling"></a>
 - [x] P1: Remediate Ruby `json` CVE-2026-54696 in iOS release tooling

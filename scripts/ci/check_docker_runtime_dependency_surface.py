@@ -753,31 +753,12 @@ def _publisher_git_blob(read: Callable[[str], Any], oid: str) -> bytes:
 
 def _publisher_baseline_projection(read: Callable[[str], Any], oid: str) -> bytes:
     """Preserve all finding fields and configuration except generated time and line position."""
-    from scripts.ci.prometheus_source_image import canonical_data, one_object, require
+    from scripts.ci.prometheus_source_image import native_baseline_projection
 
-    raw = _publisher_git_blob(read, oid)
-    data = one_object(raw)
-    stamp = data.pop("generated_at")
-    require(
-        isinstance(stamp, str)
-        and re.fullmatch(_REPAIR_UTC, stamp) is not None
-        and type(data.get("results")) is dict,
-        "publisher_repair_baseline_schema",
-    )
-    for filename, rows in data["results"].items():
-        require(type(rows) is list, "publisher_repair_baseline_rows")
-        for row in rows:
-            require(
-                type(row) is dict
-                and row.get("filename") == filename
-                and type(row.get("line_number")) is int
-                and row["line_number"] > 0,
-                "publisher_repair_baseline_position",
-            )
-            del row["line_number"]
-        rows.sort(key=canonical_data)
-    normalized: bytes = canonical_data(data)
-    return normalized
+    projection: object = native_baseline_projection(_publisher_git_blob(read, oid))
+    if not isinstance(projection, bytes):
+        raise ValueError("publisher_repair_baseline_schema")
+    return projection
 
 
 def _publisher_baseline_change(
@@ -938,7 +919,7 @@ def _prometheus_test_control_source(
     read: Callable[[str], Any], blobs: dict[str, tuple[str, str]]
 ) -> bytes:
     """Bind CI's annotated YAML alias and the sole public Git prefetch substitution in Nightly."""
-    from scripts.ci.prometheus_source_image import require
+    from scripts.ci.prometheus_source_image import require, verify_prometheus_nightly_operand
 
     diagnostic = "publisher_prometheus_baseline_alias"
     before, after = (_publisher_git_blob(read, oid) for oid in blobs[".github/workflows/ci.yml"])
@@ -957,16 +938,8 @@ def _prometheus_test_control_source(
         diagnostic,
     )
     old: bytes = old_refs[0]
-    prefix = b"          CONTROLLER_SHA: "
-    source_line = prefix + old + b" " + marker
-    replacement = prefix + _PROM_REPAIR_SOURCE.encode("ascii") + b" " + marker
     prior, current = (_publisher_git_blob(read, oid) for oid in blobs[_PROM_NIGHTLY])
-    require(
-        prior.splitlines().count(source_line) == 1
-        and prior.count(old) == 1
-        and prior.replace(source_line, replacement, 1) == current,
-        "publisher_prometheus_nightly_operand",
-    )
+    verify_prometheus_nightly_operand(prior, current, old.decode("ascii"), _PROM_REPAIR_SOURCE)
     return old
 
 
@@ -1201,21 +1174,343 @@ def _prometheus_repair_edges(
     )
 
 
+_STABILIZATION_PR = 2513
+_STABILIZATION_BRANCH = "codex/stabilize-main-docker-proxy-20261204"
+_STABILIZATION_BASE = (
+    "828b282673a6ecb12c64c7bbc02881f38c8d7453"  # pragma: allowlist secret - public Git object
+)
+_STABILIZATION_PREDECESSOR = "9b0a3e9d1354b78f177e50d182f40153cd00612d"  # pragma: allowlist secret - previously reviewed public callers
+_STABILIZATION_TECHNICAL = ""  # pragma: allowlist secret
+_STABILIZATION_SOURCE_DIGEST = "5b8a9ed8d5bf78ed7e184c377ad4152e660682385196b70e00c2e49bca4a0636"  # pragma: allowlist secret - reviewed Git blob inventory
+_STABILIZATION_BASELINE = "23b766192d96ea4402f5852fd4689c4251d13f0e"  # pragma: allowlist secret - reviewed generated Git blob
+_STABILIZATION_CHECKER = "scripts/ci/check_docker_runtime_dependency_surface.py"
+_STABILIZATION_NPM_OWNER = "docs/security/PR_2513_NPM_TRIVY_REMEDIATION.md"
+_STABILIZATION_CALLERS = frozenset({".github/workflows/ci.yml", ".github/workflows/cd.yml"})
+_STABILIZATION_SOURCES = frozenset(
+    {
+        *_STABILIZATION_CALLERS,
+        _PROM_NIGHTLY,
+        _STABILIZATION_NPM_OWNER,
+        ".dockerignore",
+        ".github/workflows/build.yml",
+        "AGENTS.md",
+        "Dockerfile",
+        "RUNBOOK_AGENT.md",
+        "docs/orchestration/PR_ORCHESTRATION_CONTRACT_MATRIX.md",
+        "docs/roadmap/BACKLOG_LEDGER.md",
+        "deploy/prometheus/image-manifest.json",
+        "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md",
+        "docs/security/CVE-2026-sqlite-runtime-removal.md",
+        "frontend/package-lock.json",
+        "frontend/package.json",
+        "scripts/ci/check_jwt_fastlane_unblock.py",
+        "scripts/ci/check_pr_merge_readiness.py",
+        "scripts/ci/check_private_python_proxy_health.py",
+        "scripts/ci/docker_source_artifacts.json",
+        "scripts/ci/fetch_docker_source_artifacts.py",
+        "scripts/deploy.sh",
+        "scripts/deploy_production.sh",
+        "scripts/orchestration/pr_review_evidence.py",
+        "scripts/orchestration/review_mapping_artifact.py",
+        "scripts/playwright_mcp.py",
+        "scripts/ci/prometheus_source_image.py",
+        "scripts/QUICK_FIX_PRODUCTION.sh",
+        "tests/helpers/prometheus_control.py",
+        "tests/test_cd_workflow_production_deploy_gate.py",
+        "tests/test_ci_workflow_pr_size_governance_contract.py",
+        "tests/test_docker_workflow_build_path_contract.py",
+        "tests/test_frontend_dependency_guards.py",
+        "tests/test_jwt_fastlane_unblock_guard.py",
+        "tests/test_pr_merge_readiness_gate.py",
+        "tests/test_pr_review_material_seal.py",
+        "tests/test_private_python_proxy_health.py",
+        "tests/test_review_mapping_artifact.py",
+        "tests/test_prometheus_source_image.py",
+        "tests/test_root_npm_dependency_guards.py",
+        "tests/test_trivy_ignore_policy_expiry.py",
+    }
+)
+_STABILIZATION_NOSEC = "tests/guards/fixtures/nosec_policy_allowlist.txt"
+_STABILIZATION_PATHS = _STABILIZATION_SOURCES | {
+    _STABILIZATION_NOSEC,
+    ".secrets.baseline",
+    "scripts/AGENTS.md",
+    _STABILIZATION_CHECKER,
+    "tests/test_docker_runtime_dependency_surface.py",
+}
+
+
+def _stabilization_producer_chain(read: Callable[[str], Any], technical: str) -> tuple[str, str]:
+    """Check the sole selected bootstrap lineage. The Prometheus reader authenticates its artifacts."""
+    from types import SimpleNamespace
+    from typing import cast
+    from scripts.ci import prometheus_source_image as prom
+
+    manifest = prom.MANIFEST_PATH
+    p2 = _prometheus_repair_parent(read, technical)
+    selected = prom.one_object(_publisher_source_files(read, p2, (manifest,))[manifest])
+    prom.require(
+        selected.get("schema") == prom.IMAGE_SCHEMA
+        and selected.get("phase") == "candidate_selected",
+        "publisher_stabilization_selected_phase",
+    )
+    producer = selected["candidate"]["producer"]
+    pair = prom._owner_execution(producer, "pair")
+    prom.require(
+        pair is not None and producer.get("pr_number") == _STABILIZATION_PR,
+        "publisher_stabilization_real_producer",
+    )
+    if pair is None:
+        raise ValueError("publisher_stabilization_real_producer")
+    n = pair["nomination"]
+    c, p0, p1 = n["control"], n["p0"], n["source"]
+    corrected = p0 != prom.OWNER_FIRST_P0
+    prom.require(
+        producer.get("source_ref") == prom.OWNER_BOOTSTRAP_REF
+        and n["base"] == _STABILIZATION_BASE
+        and _prometheus_repair_parent(read, prom.OWNER_FIRST_CONTROL) == _STABILIZATION_PREDECESSOR,
+        "publisher_stabilization_producer_lineage",
+    )
+    prefix = "/repos/" + CADDY_REPOSITORY
+
+    def load_files(revision: str, paths: tuple[str, ...]) -> dict[str, bytes]:
+        return _publisher_source_files(read, revision, paths)
+
+    git_api = SimpleNamespace(
+        json=lambda ep: read(ep.removeprefix(prefix)),
+        owner_control_files=load_files,
+        source_files=load_files,
+    )
+    if corrected:
+        prom.verify_owner_corrected_bootstrap(cast(prom.GitHubRead, git_api), c, p0)
+    else:
+        prom.require(c == prom.OWNER_FIRST_CONTROL, "publisher_stabilization_producer_lineage")
+    edges = [
+        (
+            prom.OWNER_FIRST_CONTROL,
+            prom.OWNER_FIRST_P0,
+            {*prom.OWNER_BOOTSTRAP_WORKFLOWS, manifest},
+        ),
+        (p0, p1, {manifest}),
+        (p1, p2, {manifest}),
+    ]
+    for previous, stage, paths in edges:
+        prom._owner_phase_edge(
+            cast(prom.GitHubRead, git_api),
+            previous,
+            stage,
+            paths,
+            preparing=stage == prom.OWNER_FIRST_P0,
+        )
+        direct = _prometheus_repair_parent(read, stage)
+        deltas = [(_publisher_tree_delta(read, direct, stage, paths), paths)]
+        if direct != previous:
+            deltas.append(
+                (
+                    _publisher_tree_delta(read, previous, direct, {".secrets.baseline"}),
+                    {".secrets.baseline"},
+                )
+            )
+        for evidence, expected in deltas:
+            prom.require(
+                evidence.keys() == expected
+                and all(
+                    old and new and old[0] == new[0] == "100644" for old, new in evidence.values()
+                ),
+                "publisher_stabilization_exact_producer_edge",
+            )
+    own = {_STABILIZATION_CHECKER, "tests/test_docker_runtime_dependency_surface.py"}
+    final = _publisher_tree_delta(read, p2, technical, own | {".secrets.baseline"})
+    prom.require(
+        set(final) in (own, own | {".secrets.baseline"})
+        and all(old and new and old[0] == new[0] == "100644" for old, new in final.values()),
+        "publisher_stabilization_exact_producer_edge",
+    )
+    original = _publisher_source_files(
+        read, prom.OWNER_FIRST_CONTROL, prom.OWNER_BOOTSTRAP_WORKFLOWS
+    )
+    pinned = _publisher_source_files(read, prom.OWNER_FIRST_P0, prom.OWNER_BOOTSTRAP_WORKFLOWS)
+    helper = prom.PRODUCER_FILES[0]
+    old_control = _publisher_source_files(read, _PROM_REPAIR_SOURCE, (helper,))[helper]
+    new_control = _publisher_source_files(read, prom.OWNER_FIRST_CONTROL, (helper,))[helper]
+
+    prom.verify_owner_bootstrap_callers(
+        original, pinned, _PROM_REPAIR_SOURCE, prom.OWNER_FIRST_CONTROL, old_control, new_control
+    )
+    inputs = (*prom.PRODUCER_FILES, manifest)
+    zero = _publisher_source_files(read, p0, inputs)
+    one = _publisher_source_files(read, p1, inputs)
+    prepared = prom.one_object(zero[manifest])
+    ready = prom.one_object(one[manifest])
+    prom.exact_data(
+        prepared,
+        {
+            "schema": prom.IMAGE_SCHEMA,
+            "phase": "source_prepared",
+            "inputs": prom.declared_inputs(),
+            "candidate": None,
+            "selection": None,
+        },
+    )
+    retained = ready["inputs"]["oras"]["retained"]
+    prom.validate_tool_coordinates(retained)
+    tool = prom._owner_execution(retained, "tool")
+    prom.require(tool is not None, "publisher_stabilization_real_tool")
+    if tool is None:
+        raise ValueError("publisher_stabilization_real_tool")
+    for grant, files, stage in ((tool, zero, p0), (pair, one, p1)):
+        digest = prom.sha(
+            prom.canonical_data(
+                {path: {"bytes": len(raw), "sha256": prom.sha(raw)} for path, raw in files.items()}
+            )
+        )
+        prom.exact_data(
+            grant["nomination"],
+            {
+                "pr": str(_STABILIZATION_PR),
+                "base": _STABILIZATION_BASE,
+                "control": c,
+                "p0": p0,
+                "source": stage,
+                "source_digest": digest,
+            },
+        )
+    prepared["inputs"]["oras"]["retained"] = retained
+    prom.exact_data(ready, prepared)
+    prom.exact_data(selected["inputs"], ready["inputs"])
+    prom.validate_selection(selected["selection"])
+    prom.validate_candidate_coordinates(selected["candidate"])
+    return prom.OWNER_FIRST_CONTROL, p2
+
+
+def _stabilization_publisher_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
+) -> None:
+    """Verify the reviewed upstream source, one literal designation and both rendered callers."""
+    from scripts.ci.prometheus_source_image import canonical_data, require
+
+    technical = _STABILIZATION_TECHNICAL
+    require(
+        pr["head"]["ref"] == _STABILIZATION_BRANCH
+        and base == _STABILIZATION_BASE
+        and re.fullmatch(_REPAIR_SHA, technical) is not None
+        and _prometheus_repair_parent(read, controller) == technical
+        and _prometheus_repair_parent(read, callers) == controller,
+        "publisher_stabilization_designation",
+    )
+    initial_control, selected_head = _stabilization_producer_chain(read, technical)
+    delta = _publisher_tree_delta(read, base, technical, _STABILIZATION_PATHS)
+    require(delta.keys() == _STABILIZATION_PATHS, "publisher_stabilization_complete_material")
+    sources = {}
+    wrappers = {
+        "scripts/deploy.sh",
+        "scripts/deploy_production.sh",
+        "scripts/QUICK_FIX_PRODUCTION.sh",
+    }
+    for path, (old, new) in delta.items():
+        mode = "100755" if path in wrappers else "100644"
+        old_mode = old[0] if old is not None else None
+        expected_old_mode = None if path == _STABILIZATION_NPM_OWNER else mode
+        if old_mode != expected_old_mode or new is None or new[0] != mode:
+            raise ValueError("publisher_stabilization_regular_material")
+        if path in _STABILIZATION_SOURCES:
+            sources[path] = new[1]
+        elif path == _STABILIZATION_NOSEC:
+            if old is None:
+                raise ValueError("publisher_stabilization_nosec_coordinates")
+            prior = _publisher_git_blob(read, old[1])
+            updated = prior
+            for previous, current in (
+                (30, 31),
+                (1153, 1154),
+                (2973, 2983),
+                (3202, 3212),
+                (5290, 5373),
+            ):
+
+                def row(line: int) -> bytes:
+                    return f"scripts/ci/prometheus_source_image.py:{line} remove-by=2026-12-13 ref=PR-2494\n".encode()
+
+                require(
+                    updated.splitlines(keepends=True).count(row(previous)) == 1,
+                    "publisher_stabilization_nosec_coordinates",
+                )
+                updated = updated.replace(row(previous), row(current), 1)
+            require(
+                _publisher_git_blob(read, new[1]) == updated,
+                "publisher_stabilization_nosec_coordinates",
+            )
+        elif path == ".secrets.baseline":
+
+            def reviewed_projection(revision: str) -> bytes:
+                raw = _publisher_source_files(read, revision, (path,))[path]
+                oid = hashlib.sha1(
+                    b"blob " + str(len(raw)).encode() + bytes(1) + raw, usedforsecurity=False
+                ).hexdigest()
+                return _publisher_baseline_projection(read, oid)
+
+            require(
+                reviewed_projection(initial_control)
+                == _publisher_baseline_projection(read, _STABILIZATION_BASELINE)
+                and _publisher_baseline_projection(read, new[1])
+                == reviewed_projection(selected_head),
+                "publisher_stabilization_reviewed_baseline",
+            )
+    require(
+        hashlib.sha256(canonical_data(sources)).hexdigest() == _STABILIZATION_SOURCE_DIGEST,
+        "publisher_stabilization_reviewed_sources",
+    )
+    designation = _publisher_tree_delta(read, technical, controller, {_STABILIZATION_CHECKER})
+    old, new = designation.get(_STABILIZATION_CHECKER, (None, None))
+    if old is None or new is None or old[0] != "100644" or new[0] != "100644":
+        raise ValueError("publisher_stabilization_designation")
+    prototype, selected = (_publisher_git_blob(read, entry[1]) for entry in (old, new))
+    slot = b'\n_STABILIZATION_TECHNICAL = ""  # pragma: allowlist secret\n'
+    require(
+        prototype.count(slot) == 1
+        and prototype.replace(slot, slot.replace(b'""', b'"' + technical.encode() + b'"'))
+        == selected,
+        "publisher_stabilization_designation_bytes",
+    )
+    caller_delta = _publisher_tree_delta(read, controller, callers, _STABILIZATION_CALLERS)
+    require(caller_delta.keys() == _STABILIZATION_CALLERS, "publisher_stabilization_callers")
+    # Also proves the actual regular caller bytes, accepted source and stock Compose image.
+    _publisher_git_inputs(read, base, controller, callers)
+    final = pr["head"]["sha"]
+    if final != callers:
+        mapping = f"docs/review/PR_{pr['number']}_FIXED_MAPPING.md"
+        require(
+            _prometheus_repair_parent(read, final) == callers,
+            "publisher_stabilization_mapping_only",
+        )
+        _, leaf = _publisher_tree_delta(read, callers, final, {mapping}).get(mapping, (None, None))
+        require(leaf is not None and leaf[0] == "100644", "publisher_stabilization_mapping_only")
+
+
 def _publisher_repair_material(
     read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
 ) -> None:
     from functools import cache
     from types import SimpleNamespace
     from typing import cast
-    from scripts.ci.prometheus_source_image import GitHubRead, require_native_ancestor
+    from scripts.ci.prometheus_source_image import GitHubRead, require, require_native_ancestor
 
     special = pr["head"]["ref"] == _PROM_REPAIR_BRANCH
-    if special:
+    stabilization = pr.get("number") == _STABILIZATION_PR
+    require(
+        stabilization == (pr["head"]["ref"] == _STABILIZATION_BRANCH)
+        and (not stabilization or (type(pr["number"]) is int and base == _STABILIZATION_BASE)),
+        "publisher_stabilization_identity",
+    )
+    if special or stabilization:
         # Only immutable Git data is cached within this material check.
         read = cache(read)
     prefix = "/repos/" + CADDY_REPOSITORY
     proof = SimpleNamespace(json=lambda path: read(path.removeprefix(prefix)))
     require_native_ancestor(cast(GitHubRead, proof), base, controller)
+    if stabilization:
+        _stabilization_publisher_material(read, base, controller, callers, pr)
+        return
     if special:
         rows = read(f"/compare/{base}...{controller}")["commits"]
         _prometheus_repair_material(
@@ -1246,6 +1541,29 @@ def require_dispatched_publisher_repair_paths(
     """Cross-check AM's local full path set against the same authenticated B/K/W coordinates."""
     from scripts.ci.prometheus_source_image import require
 
+    if number == _STABILIZATION_PR or grant.get("pr") == str(_STABILIZATION_PR):
+        require(
+            type(number) is int
+            and number == _STABILIZATION_PR
+            and grant.get("pr") == str(number)
+            and grant["base"] == _STABILIZATION_BASE,
+            "publisher_stabilization_identity",
+        )
+        pr = read(f"/pulls/{number}")
+        require(
+            type(pr["number"]) is int
+            and pr["number"] == number
+            and pr["head"]["ref"] == _STABILIZATION_BRANCH,
+            "publisher_stabilization_identity",
+        )
+        require(
+            publisher_repair_head(read, pr, historical=historical)
+            == (grant["base"], grant["controller"], grant["callers"])
+            and changed == _STABILIZATION_PATHS,
+            "publisher_stabilization_complete_material",
+        )
+        _publisher_repair_material(read, grant["base"], grant["controller"], grant["callers"], pr)
+        return
     if grant["base"] == _PROM_REPAIR_BASE:
         pr = read(f"/pulls/{number}")
         if pr["head"]["ref"] == _PROM_REPAIR_BRANCH:

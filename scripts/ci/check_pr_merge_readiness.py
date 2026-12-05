@@ -54,6 +54,8 @@ from scripts.orchestration.pr_commit_identity import (  # noqa: E402
 from scripts.orchestration.pr_review_evidence import (  # noqa: E402
     ReviewEvidenceError,
     _git_environment,
+    _review_bound_body,
+    _review_native_binding,
     read_regular_mapping_blob,
     build_provider_no_claim_pair,
     compute_material_manifest,
@@ -565,6 +567,7 @@ def _collect_actionable_items(
     token: str,
     *,
     selected_raw_rows: dict[str, Mapping[str, Any]] | None = None,
+    inspection_rows: dict[str, Mapping[str, Any]] | None = None,
 ) -> list[ActionableItem]:
     """Fetch all issue comments, reviews, and review comments (paginated); return actionable bot items."""
     base = f"https://api.github.com/repos/{repo}"
@@ -620,6 +623,8 @@ def _collect_actionable_items(
             if kind != "review" or "updated_at" in row:
                 _validated_review_timestamp(row.get("updated_at"), label=f"{kind} revision")
             author = row["user"]["login"]
+            if inspection_rows is not None and kind in {"review", "review_comment"}:
+                inspection_rows[row["html_url"]] = row
             if not author.endswith("[bot]"):
                 continue
             body = row["body"]
@@ -1386,6 +1391,53 @@ def _prove_v1_fixed_commits(
             raise CommitIdentityError(f"mapped FIXED SHA is not reachable from live head: {sha}")
 
 
+def _inspected_sourcery_bindings(
+    threads: tuple[ReviewThreadEvidence, ...],
+    covered: set[str],
+    rows: Mapping[str, Mapping[str, Any]],
+    *,
+    repository: str,
+    pr_number: int,
+    token: str,
+) -> dict[str, dict[str, Any]]:
+    """Cross-bind the exact REST list observations for the relied-on review and OWNER phases."""
+    bindings = {}
+    for thread in threads:
+        root = thread.comments[0]
+        if root.url not in covered or root.author_login != "sourcery-ai":
+            continue
+        phases = [
+            comment for comment in thread.comments[1:] if comment.author_association == "OWNER"
+        ]
+        if not phases or not phases[0].body.startswith("OWNER INSPECTED:"):
+            continue
+        root_row = rows.get(root.url, {})
+        parent_url = (
+            root.url.split("#", 1)[0]
+            + f"#pullrequestreview-{root_row.get('pull_request_review_id')}"
+        )
+        for url, kind in [
+            (parent_url, "review"),
+            *((phase.url, "review_comment") for phase in phases),
+        ]:
+            if url not in rows:
+                raise ReviewEvidenceError("Sourcery inspection REST list witness is absent")
+            bindings[url] = _review_native_binding(
+                kind=kind,
+                url=url,
+                repository=repository,
+                pr_number=pr_number,
+                token=token,
+                selected_row=rows[url],
+            )
+        for phase in phases:
+            bound = bindings[phase.url]
+            _review_bound_body(phase, bound)
+            if bound["lastEditedAt"] is not None or bound["reply_to"] != root_row.get("id"):
+                raise ReviewEvidenceError("Sourcery OWNER inspection revision changed")
+    return bindings
+
+
 def _duplicate_reply_coverage(
     *,
     actionable_items: list[ActionableItem],
@@ -1404,7 +1456,7 @@ def _duplicate_reply_coverage(
     candidate_urls = {
         item.url
         for item in actionable_items
-        if item.url not in mapped_urls and item.kind == "review_comment"
+        if item.url not in mapped_urls and item.kind in {"review_comment", "review"}
     }
     raw_covered_urls = validated_duplicate_reply_urls(
         candidate_urls=candidate_urls,
@@ -1589,18 +1641,23 @@ def main() -> int:
         )
 
     selected_raw_rows: dict[str, Mapping[str, Any]] = {}
+    inspection_rows: dict[str, Mapping[str, Any]] = {}
+    has_sourcery_inspection = any(
+        thread.comments[0].author_login == "sourcery-ai"
+        and any(
+            c.author_association == "OWNER" and c.body.startswith("OWNER INSPECTED:")
+            for c in thread.comments[1:]
+        )
+        for thread in review_threads
+    )
     try:
-        if args.pre_closeout:
-            actionable_items = _collect_actionable_items(
-                repo=repo,
-                pr_number=pr_number,
-                token=token,
-                selected_raw_rows=selected_raw_rows,
-            )
-        else:
-            actionable_items = _collect_actionable_items(
-                repo=repo, pr_number=pr_number, token=token
-            )
+        actionable_items = _collect_actionable_items(
+            repo=repo,
+            pr_number=pr_number,
+            token=token,
+            **({"selected_raw_rows": selected_raw_rows} if args.pre_closeout else {}),
+            **({"inspection_rows": inspection_rows} if has_sourcery_inspection else {}),
+        )
     except (urllib.error.HTTPError, OSError, ValueError) as exc:
         code = f" HTTP {exc.code}" if isinstance(exc, urllib.error.HTTPError) else ""
         print(f"ERROR: cannot query bot comments/reviews:{code} {exc}")
@@ -1708,7 +1765,8 @@ def main() -> int:
                 )
                 print(f"pre-closeout current inventory: {publication_digest}")
                 publication_covered_urls = validated_inspected_stale_seal_urls(
-                    candidate_urls={thread.comments[0].url for thread in review_threads},
+                    candidate_urls={thread.comments[0].url for thread in review_threads}
+                    | {item.url for item in actionable_items if item.kind == "review"},
                     threads=review_threads,
                     fingerprint_records=parse_canonical_fingerprint_records(
                         artifact_text, pr_number=pr_number
@@ -1764,6 +1822,20 @@ def main() -> int:
             for item in unmapped:
                 print(f"UNMAPPED: {item.author} [{item.kind}] {item.url} ({item.created_at})")
 
+    covered_inspections = publication_covered_urls if args.pre_closeout else duplicate_covered_urls
+    try:
+        initial_inspection = _inspected_sourcery_bindings(
+            review_threads,
+            covered_inspections,
+            inspection_rows,
+            repository=repo,
+            pr_number=pr_number,
+            token=token,
+        )
+    except (CommitIdentityError, ReviewEvidenceError, OSError, ValueError) as exc:
+        errors.append(f"Sourcery inspected evidence changed: {exc}")
+        initial_inspection = {}
+
     review_wait_result: tuple[int, int] | None = None
     if not args.pre_closeout and not errors:
         try:
@@ -1800,19 +1872,67 @@ def main() -> int:
             errors.append(f"Post-wait material review seal validation failed: {exc}")
 
     try:
+        if (
+            not args.pre_closeout
+            and seal is not None
+            and (
+                any(
+                    item.kind == "review" and item.url in duplicate_covered_urls
+                    for item in actionable_items
+                )
+                or any(
+                    thread.comments[0].author_login == "sourcery-ai"
+                    and thread.comments[0].url in duplicate_covered_urls
+                    for thread in review_threads
+                )
+            )
+        ):
+            if (
+                _duplicate_reply_coverage(
+                    actionable_items=actionable_items,
+                    mapped_urls=mapped_urls,
+                    threads=review_threads,
+                    artifact_text=artifact_text,
+                    seal=seal,
+                    snapshot=snapshot,
+                    repository=repo,
+                    pr_number=pr_number,
+                    token=token,
+                    material_repo_root=material_repo_root,
+                )
+                != duplicate_covered_urls
+            ):
+                raise ReviewEvidenceError("Sourcery final aggregate coverage changed")
+        if args.pre_closeout and publication_digest is not None and seal is not None:
+            terminal_admission = validated_inspected_stale_seal_urls(
+                candidate_urls={thread.comments[0].url for thread in review_threads}
+                | {item.url for item in actionable_items if item.kind == "review"},
+                threads=review_threads,
+                fingerprint_records=parse_canonical_fingerprint_records(
+                    artifact_text, pr_number=pr_number
+                ),
+                mapping_entries=mapping_entries,
+                material_digest=str(seal["material"]["digest"]),
+                material_head_sha=str(seal["material"]["material_head_sha"]),
+                repo_root=REPO_ROOT,
+                snapshot=snapshot,
+                repository=repo,
+                token=token,
+                publication_inventory_digest=publication_digest,
+                candidate_raw=candidate_raw,
+            )
+            if terminal_admission != publication_covered_urls:
+                raise ReviewEvidenceError("historical publication admission changed")
         final_pr_context = _fetch_pr_context(pr_number=pr_number, repo=repo, token=token)
         final_raw_rows: dict[str, Mapping[str, Any]] = {}
-        if args.pre_closeout:
-            final_actionable_items = _collect_actionable_items(
-                repo=repo,
-                pr_number=pr_number,
-                token=token,
-                selected_raw_rows=final_raw_rows,
-            )
-        else:
-            final_actionable_items = _collect_actionable_items(
-                repo=repo, pr_number=pr_number, token=token
-            )
+        final_inspection_rows: dict[str, Mapping[str, Any]] = {}
+        final_actionable_items = _collect_actionable_items(
+            repo=repo,
+            pr_number=pr_number,
+            token=token,
+            **({"selected_raw_rows": final_raw_rows} if args.pre_closeout else {}),
+            **({"inspection_rows": final_inspection_rows} if has_sourcery_inspection else {}),
+        )
         final_review_threads = fetch_review_threads(repo, pr_number, token=token)
         if final_pr_context != (pr_number, repo, is_draft, pr_body, head_ref):
             raise CommitIdentityError(
@@ -1846,24 +1966,6 @@ def main() -> int:
                     raise ReviewEvidenceError("frozen publication inventory changed")
                 if read_closeout_candidate_bytes(REPO_ROOT, pr_number=pr_number) != candidate_raw:
                     raise ReviewEvidenceError("canonical candidate bytes changed")
-                terminal_admission = validated_inspected_stale_seal_urls(
-                    candidate_urls={thread.comments[0].url for thread in final_review_threads},
-                    threads=final_review_threads,
-                    fingerprint_records=parse_canonical_fingerprint_records(
-                        artifact_text, pr_number=pr_number
-                    ),
-                    mapping_entries=mapping_entries,
-                    material_digest=str(seal["material"]["digest"]),
-                    material_head_sha=str(seal["material"]["material_head_sha"]),
-                    repo_root=REPO_ROOT,
-                    snapshot=snapshot,
-                    repository=repo,
-                    token=token,
-                    publication_inventory_digest=terminal_digest,
-                    candidate_raw=candidate_raw,
-                )
-                if terminal_admission != publication_covered_urls:
-                    raise ReviewEvidenceError("historical publication admission changed")
             if _local_head_sha() != snapshot.head_sha:
                 raise CommitIdentityError(
                     "SNAPSHOT_CHANGED: local HEAD changed during pre-closeout validation"
@@ -1877,6 +1979,15 @@ def main() -> int:
                     "SNAPSHOT_CHANGED: canonical mapping artifact changed during "
                     "pre-closeout validation"
                 )
+        if initial_inspection != _inspected_sourcery_bindings(
+            final_review_threads,
+            covered_inspections,
+            final_inspection_rows,
+            repository=repo,
+            pr_number=pr_number,
+            token=token,
+        ):
+            raise ReviewEvidenceError("Sourcery final raw review or OWNER inspection changed")
         if split_checkout:
             if _local_head_sha() != snapshot.base_sha:
                 raise CommitIdentityError("SNAPSHOT_CHANGED: policy checkout HEAD changed")

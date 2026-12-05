@@ -771,19 +771,19 @@ def _review_native_binding(
         query($id:ID!) { node(id:$id) {
           __typename
           ... on IssueComment {
-            id databaseId url body createdAt updatedAt lastEditedAt authorAssociation
+            id fullDatabaseId url body createdAt updatedAt lastEditedAt authorAssociation
             author { login __typename ... on User { id } ... on Bot { id } }
             issue { number repository { nameWithOwner } }
             pullRequest { number repository { nameWithOwner } }
           }
           ... on PullRequestReviewComment {
-            id databaseId url body createdAt updatedAt lastEditedAt authorAssociation path
+            id fullDatabaseId url body createdAt updatedAt lastEditedAt authorAssociation path
             author { login __typename ... on User { id } ... on Bot { id } }
-            originalCommit { oid } replyTo { id databaseId }
-            pullRequestReview { databaseId pullRequest { number repository { nameWithOwner } } }
+            originalCommit { oid } replyTo { id fullDatabaseId }
+            pullRequestReview { fullDatabaseId pullRequest { number repository { nameWithOwner } } }
           }
           ... on PullRequestReview {
-            id databaseId url body createdAt submittedAt updatedAt lastEditedAt authorAssociation state
+            id fullDatabaseId url body createdAt submittedAt updatedAt lastEditedAt authorAssociation state
             author { login __typename ... on User { id } ... on Bot { id } }
             commit { oid } pullRequest { number repository { nameWithOwner } }
           }
@@ -805,7 +805,7 @@ def _review_native_binding(
     native = data.get("node") if isinstance(data, dict) else None
     required = {
         "id",
-        "databaseId",
+        "fullDatabaseId",
         "url",
         "body",
         "createdAt",
@@ -831,8 +831,7 @@ def _review_native_binding(
     if (
         native["__typename"] != native_type
         or native["id"] != node_id
-        or type(native["databaseId"]) is not int
-        or native["databaseId"] != object_id
+        or native["fullDatabaseId"] != str(object_id)
         or native["url"] != url
         or native["body"] != row["body"]
         or not isinstance(actor, dict)
@@ -913,44 +912,41 @@ def _review_native_binding(
             rest_original = _require_sha(
                 row.get("original_commit_id"), label="REST inline original commit"
             )
-            parent_id = parent_review.get("databaseId") if isinstance(parent_review, dict) else None
+            parent_id = (
+                parent_review.get("fullDatabaseId") if isinstance(parent_review, dict) else None
+            )
             rest_parent_id = row.get("pull_request_review_id")
             if (
-                type(parent_id) is not int
-                or parent_id <= 0
-                or type(rest_parent_id) is not int
+                type(rest_parent_id) is not int
                 or rest_parent_id <= 0
+                or parent_id != str(rest_parent_id)
                 or not isinstance(native.get("path"), str)
                 or not native["path"]
                 or not isinstance(row.get("path"), str)
                 or not row["path"]
             ):
                 raise _StaleSealEvidenceUnknown("inline required native affinity is API_UNKNOWN")
-            native_reply_id = None
-            if reply_to is not None:
-                if (
-                    not isinstance(reply_to, dict)
-                    or type(reply_to.get("databaseId")) is not int
-                    or reply_to["databaseId"] <= 0
-                ):
-                    raise _StaleSealEvidenceUnknown("inline native reply affinity is API_UNKNOWN")
-                native_reply_id = reply_to["databaseId"]
             rest_reply_id = row.get("in_reply_to_id")
             if rest_reply_id is not None and (type(rest_reply_id) is not int or rest_reply_id <= 0):
                 raise _StaleSealEvidenceUnknown("inline REST reply affinity is API_UNKNOWN")
+            if rest_reply_id is None:
+                if reply_to is not None:
+                    raise _StaleSealEvidenceUnknown("inline native reply affinity conflicts")
+            elif (
+                not isinstance(reply_to, dict)
+                or not isinstance(reply_to.get("id"), str)
+                or not reply_to["id"]
+                or reply_to.get("fullDatabaseId") != str(rest_reply_id)
+            ):
+                raise _StaleSealEvidenceUnknown("inline native reply affinity is API_UNKNOWN")
+            if native["path"] != row["path"] or native_original != rest_original:
+                raise ReviewEvidenceError("inline review native affinity conflicts")
             affinity = {
-                "path": native.get("path"),
+                "path": native["path"],
                 "originalCommit": native_original,
-                "review_id": parent_id,
-                "reply_to": native_reply_id,
-            }
-            if affinity != {
-                "path": row.get("path"),
-                "originalCommit": rest_original,
                 "review_id": rest_parent_id,
                 "reply_to": rest_reply_id,
-            }:
-                raise ReviewEvidenceError("inline review native affinity conflicts")
+            }
             pull = parent_review.get("pullRequest") if isinstance(parent_review, dict) else None
     repo = pull.get("repository") if isinstance(pull, dict) else None
     if (
@@ -1916,9 +1912,9 @@ def validated_duplicate_reply_urls(
         repository=repository,
         token=token,
     )
-    historical_census = [*stale_seal_eligible_urls, *inspected_eligible_urls]
-    if len(historical_census) == 1 and historical_census[0] in candidate_urls:
-        covered.add(historical_census[0])
+    historical_census = [(url,) for url in stale_seal_eligible_urls] + inspected_eligible_urls
+    if len(historical_census) == 1:
+        covered.update(candidate_urls.intersection(historical_census[0]))
     return covered
 
 
@@ -3703,6 +3699,234 @@ def _validate_inspected_stale_history(
         raise ReviewEvidenceError("inspected base does not match the genuine history interval")
 
 
+_SOURCERY_REVIEW_ACTOR = {
+    "id": 58_596_630,
+    "node_id": "MDM6Qm90NTg1OTY2MzA=",
+    "login": "sourcery-ai[bot]",
+    "type": "Bot",
+}
+_SOURCERY_ATTESTATION = (
+    " I inspected the entire Sourcery review {id} revision {updatedAt} body {body_hash} "
+    "and direct comment group {group}. Every other direct finding has an ordinary "
+    "disposition in the inspected candidate. No independent aggregate finding remains uncovered."
+)
+
+
+def _sourcery_group_binding(
+    *, root: Mapping[str, Any], repository: str, pr_number: int, token: str
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]], str]:
+    """Bind the posted review and its entire native direct comment collection."""
+    from scripts.orchestration.pr_commit_identity import github_api_request
+
+    parent_url = root["url"].split("#", 1)[0] + f"#pullrequestreview-{root['review_id']}"
+    parent = _review_native_binding(
+        kind="review", url=parent_url, repository=repository, pr_number=pr_number, token=token
+    )
+    if (
+        parent["actor"] != _SOURCERY_REVIEW_ACTOR
+        or parent["commit"] != root["originalCommit"]
+        or parent["state"] != "COMMENTED"
+    ):
+        raise ReviewEvidenceError("Sourcery aggregate identity conflicts")
+    query = """
+    query($id:ID!, $after:String) {
+      node(id:$id) { ... on PullRequestReview {
+        id comments(first:100, after:$after) {
+          totalCount pageInfo { hasNextPage endCursor }
+          nodes { id fullDatabaseId url replyTo { id } pullRequestReview { id } }
+        }
+      } }
+    }"""
+    children: dict[str, dict[str, Any]] = {}
+    node_ids: set[str] = set()
+    cursors: set[str] = set()
+    cursor = None
+    total = None
+    for _ in range(_MAX_REPOSITORY_ACTIVITY_PAGES):
+        try:
+            result = github_api_request(
+                "https://api.github.com/graphql",
+                token=token,
+                method="POST",
+                payload={"query": query, "variables": {"id": parent["node_id"], "after": cursor}},
+            )
+            if not isinstance(result, dict) or result.get("errors"):
+                raise _StaleSealEvidenceUnknown("Sourcery aggregate page is API_UNKNOWN")
+            node = result["data"]["node"]
+            connection = node["comments"]
+            page = connection["pageInfo"]
+            count = connection["totalCount"]
+            nodes = connection["nodes"]
+            if (
+                node["id"] != parent["node_id"]
+                or type(count) is not int
+                or not 1 <= count <= 100 * _MAX_REPOSITORY_ACTIVITY_PAGES
+                or (total is not None and total != count)
+                or not isinstance(nodes, list)
+                or not 1 <= len(nodes) <= 100
+                or type(page["hasNextPage"]) is not bool
+            ):
+                raise _StaleSealEvidenceUnknown("Sourcery aggregate page is inconsistent")
+            total = count
+            for value in nodes:
+                url = value["url"]
+                if (
+                    value["pullRequestReview"]["id"] != parent["node_id"]
+                    or value["replyTo"] is not None
+                    or not isinstance(url, str)
+                    or url in children
+                    or value["id"] in node_ids
+                ):
+                    raise _StaleSealEvidenceUnknown("Sourcery direct comment identity conflicts")
+                member = _review_native_binding(
+                    kind="review_comment",
+                    url=url,
+                    repository=repository,
+                    pr_number=pr_number,
+                    token=token,
+                )
+                if (
+                    member["actor"] != _SOURCERY_REVIEW_ACTOR
+                    or member["review_id"] != parent["id"]
+                    or member["originalCommit"] != parent["commit"]
+                    or member["reply_to"] is not None
+                    or member["node_id"] != value["id"]
+                    or str(member["id"]) != value["fullDatabaseId"]
+                ):
+                    raise ReviewEvidenceError("Sourcery direct comment is mismatched")
+                children[url] = member
+                node_ids.add(member["node_id"])
+            if not page["hasNextPage"]:
+                break
+            cursor = page["endCursor"]
+            if not isinstance(cursor, str) or not cursor or cursor in cursors:
+                raise _StaleSealEvidenceUnknown("Sourcery aggregate pagination is incomplete")
+            cursors.add(cursor)
+        except ReviewEvidenceError:
+            raise
+        except Exception as exc:
+            raise _StaleSealEvidenceUnknown("Sourcery aggregate page is API_UNKNOWN") from exc
+    else:
+        raise _StaleSealEvidenceUnknown("Sourcery aggregate page limit exceeded")
+    if len(children) != total or children.get(root["url"]) != root:
+        raise _StaleSealEvidenceUnknown("Sourcery aggregate direct inventory is incomplete")
+    rest_urls: set[str] = set()
+    rest_pages = _github_api_paginated_pages(
+        f"https://api.github.com/repos/{repository}/pulls/{pr_number}/reviews/{parent['id']}/comments?per_page=100",
+        token=token,
+    )
+    for rows in rest_pages:
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("html_url"), str):
+                raise _StaleSealEvidenceUnknown("Sourcery REST comment list is API_UNKNOWN")
+            url = row["html_url"]
+            native_member = children.get(url)
+            if (
+                native_member is None
+                or url in rest_urls
+                or type(row.get("id")) is not int
+                or row["id"] != native_member["id"]
+                or row.get("node_id") != native_member["node_id"]
+                or row.get("in_reply_to_id") is not None
+                or row.get("pull_request_review_id") != parent["id"]
+                or _raw_review_body_hash(row.get("body")) != native_member["body_hash"]
+                or row.get("updated_at") != native_member["updatedAt"]
+            ):
+                raise _StaleSealEvidenceUnknown(
+                    "Sourcery REST/native direct comment list conflicts"
+                )
+            rest_urls.add(url)
+    if rest_urls != children.keys():
+        raise _StaleSealEvidenceUnknown("Sourcery REST/native direct comment membership conflicts")
+    group = {"parent": parent, "members": sorted(children.values(), key=lambda item: item["id"])}
+    digest = hashlib.sha256(
+        b"pulseplate-sourcery-review-group/v1\0" + _canonical_json(group).encode("utf-8")
+    ).hexdigest()
+    return parent, children, _SOURCERY_ATTESTATION.format(**parent, group=f"sha256:{digest}")
+
+
+def _sourcery_ordinary_dispositions(
+    mapping: str,
+    *,
+    root_url: str,
+    parent: Mapping[str, Any],
+    children: Mapping[str, Any],
+    threads: tuple[Any, ...],
+    mapping_entries: Mapping[str, str],
+    repo_root: Path,
+    snapshot: Any,
+    repository: str,
+    material_sha: str,
+    inspection_time: datetime,
+) -> None:
+    """Require canonical ordinary proof for every other direct finding."""
+    from scripts.orchestration.review_mapping_artifact import (
+        extract_fixed_mapping_section,
+        has_no_actionable_marker,
+        parse_fixed_mapping_entries,
+        validate_mapping_artifact_text,
+    )
+
+    if validate_mapping_artifact_text(mapping):
+        raise ReviewEvidenceError("Sourcery inspected mapping has invalid ordinary dispositions")
+    section = extract_fixed_mapping_section(mapping)
+    entries = parse_fixed_mapping_entries(section)
+    if has_no_actionable_marker(section) or root_url in entries:
+        raise ReviewEvidenceError("Sourcery historical root has conflicting ordinary proof")
+    thread_roots = {thread.comments[0].url: thread.comments[0] for thread in threads}
+    for url, member in children.items():
+        if url not in thread_roots:
+            raise ReviewEvidenceError("Sourcery direct finding lacks its native first root")
+        _review_bound_body(thread_roots[url], member)
+        if thread_roots[url].original_commit_sha != member["originalCommit"]:
+            raise ReviewEvidenceError("Sourcery direct finding native commit conflicts")
+        if url != root_url and (url not in entries or mapping_entries.get(url) != entries[url]):
+            raise ReviewEvidenceError("Sourcery sibling lacks its ordinary candidate disposition")
+    parent_url = parent["url"]
+    if parent_url in entries and mapping_entries.get(parent_url) != entries[parent_url]:
+        raise ReviewEvidenceError("Sourcery independent aggregate disposition changed")
+    fixes = {url: entries[url] for url in (*children, parent_url) if entries.get(url)}
+    if fixes:
+        from scripts.orchestration.check_review_threads_disposition import (
+            _fetch_server_commit_times,
+        )
+
+        try:
+            times = _fetch_server_commit_times(
+                snapshot=snapshot,
+                repository=repository,
+                pr_number=snapshot.pr_number,
+                mapped_shas=frozenset(fixes.values()),
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise _StaleSealEvidenceUnknown(
+                "Sourcery ordinary FIX chronology is API_UNKNOWN"
+            ) from exc
+        for url, fix in fixes.items():
+            if fix not in snapshot.commit_shas or not times.get(fix):
+                raise _StaleSealEvidenceUnknown("Sourcery ordinary FIX is outside the live graph")
+            posted_at = parent["submittedAt"] if url == parent_url else children[url]["createdAt"]
+            pushed = _parse_timestamp(times[fix], label="ordinary FIX push")
+            if (
+                not _parse_timestamp(posted_at, label="finding publication")
+                < pushed
+                <= inspection_time
+            ):
+                raise ReviewEvidenceError("Sourcery ordinary FIX chronology conflicts")
+            _stale_seal_local_ancestor(repo_root, ancestor_sha=fix, descendant_sha=material_sha)
+            parents = _stale_seal_commit_parents(repo_root, fix)
+            # A merge can apply a real fix relative to its first parent without a combined diff.
+            # --root compares an initial commit against the empty tree of this repository.
+            revisions = [parents[0], fix] if parents else ["--root", fix]
+            if TRIGGER_ONLY_COMMIT_SUBJECT_RE.search(
+                _stale_seal_commit_subject(repo_root, fix)
+            ) or not _run_git(
+                repo_root,
+                ["diff-tree", "-r", "--no-commit-id", "--name-only", "-z", *revisions, "--"],
+            ):
+                raise ReviewEvidenceError("Sourcery ordinary FIX is empty or trigger-only")
+
+
 def _eligible_inspected_stale_seal_urls(
     *,
     candidate_urls: set[str],
@@ -3717,7 +3941,7 @@ def _eligible_inspected_stale_seal_urls(
     token: str,
     publication_inventory_digest: str | None = None,
     candidate_raw: bytes | None = None,
-) -> list[str]:
+) -> list[tuple[str, ...]]:
     """Recognize I-only publication or I,F final proof without historical IO claims."""
 
     from scripts.orchestration.pr_commit_identity import (
@@ -3737,7 +3961,7 @@ def _eligible_inspected_stale_seal_urls(
     publication = candidate_raw is not None
     if publication and publication_inventory_digest is None:
         raise ReviewEvidenceError("publication requires its exact current inventory")
-    eligible: list[str] = []
+    eligible: list[tuple[str, ...]] = []
     seen_urls: set[str] = set()
     parent_cache: dict[str, tuple[str, ...]] = {}
     recorded = {url.casefold() for record in fingerprint_records.values() for url in record.urls}
@@ -3754,10 +3978,18 @@ def _eligible_inspected_stale_seal_urls(
         ]
         if not owner_comments or not owner_comments[0].body.startswith("OWNER INSPECTED:"):
             continue
-        if root.url.casefold() in recorded or root.author_login != "chatgpt-codex-connector":
+        sourcery = root.author_login == "sourcery-ai"
+        if root.url.casefold() in recorded or not (
+            sourcery or root.author_login == "chatgpt-codex-connector"
+        ):
             continue
         try:
-            inspection = parse_owner_stale_seal_inspected_reply(owner_comments[0].body)
+            inspection_text = owner_comments[0].body
+            if sourcery:
+                inspection_text, _, _ = inspection_text.partition(
+                    " I inspected the entire Sourcery review "
+                )
+            inspection = parse_owner_stale_seal_inspected_reply(inspection_text)
         except ReviewEvidenceError:
             continue
         expected_count = 1 if publication else 2
@@ -3776,10 +4008,17 @@ def _eligible_inspected_stale_seal_urls(
                 token=token,
             )
             _review_bound_body(root, bound_root)
+            actor = bound_root["actor"]
+            if sourcery:
+                trusted_actor = actor == _SOURCERY_REVIEW_ACTOR
+            else:
+                trusted_actor = (
+                    actor["id"] == 199_175_422
+                    and actor["login"] == "chatgpt-codex-connector[bot]"
+                    and actor["type"] == "Bot"
+                )
             if (
-                bound_root["actor"]["id"] != 199_175_422
-                or bound_root["actor"]["login"] != "chatgpt-codex-connector[bot]"
-                or bound_root["actor"]["type"] != "Bot"
+                not trusted_actor
                 or bound_root["reply_to"] is not None
                 or bound_root["path"] != f"docs/review/PR_{snapshot.pr_number}_FIXED_MAPPING.md"
                 or str(bound_root["id"]) != inspection["root_id"]
@@ -3789,6 +4028,18 @@ def _eligible_inspected_stale_seal_urls(
                 or bound_root["originalCommit"] != inspection["stale"]
             ):
                 continue
+            group = None
+            attestation = ""
+            if sourcery:
+                group = _sourcery_group_binding(
+                    root=bound_root,
+                    repository=repository,
+                    pr_number=snapshot.pr_number,
+                    token=token,
+                )
+                aggregate, members, attestation = group
+                if owner_comments[0].body != inspection_text + attestation:
+                    continue
             phases = []
             for comment in owner_comments:
                 bound = _review_native_binding(
@@ -3811,6 +4062,11 @@ def _eligible_inspected_stale_seal_urls(
             inspection_time = _parse_timestamp(phases[0]["createdAt"], label="inspection createdAt")
             if _parse_timestamp(bound_root["updatedAt"], label="root revision") >= inspection_time:
                 continue
+            if group and any(
+                _parse_timestamp(member["updatedAt"], label="Sourcery revision") >= inspection_time
+                for member in (aggregate, *members.values())
+            ):
+                continue
             if publication:
                 if (
                     inspection["material"] != snapshot.head_sha
@@ -3825,7 +4081,12 @@ def _eligible_inspected_stale_seal_urls(
                     raise ReviewEvidenceError("canonical candidate changed during admission")
                 mapping = current_raw.decode("utf-8")
             else:
-                stale, reseal = parse_owner_stale_seal_fixed_reply(owner_comments[1].body)
+                fixed_text = owner_comments[1].body
+                if sourcery:
+                    if not fixed_text.endswith(attestation):
+                        continue
+                    fixed_text = fixed_text.removesuffix(attestation)
+                stale, reseal = parse_owner_stale_seal_fixed_reply(fixed_text)
                 if stale != inspection["stale"] or inspection_time >= _parse_timestamp(
                     phases[1]["createdAt"], label="FIXED createdAt"
                 ):
@@ -3909,6 +4170,29 @@ def _eligible_inspected_stale_seal_urls(
                 inspection=inspection,
                 parent_cache=parent_cache,
             )
+            if group:
+                _sourcery_ordinary_dispositions(
+                    mapping,
+                    root_url=root.url,
+                    parent=aggregate,
+                    children=members,
+                    threads=threads,
+                    mapping_entries=mapping_entries,
+                    repo_root=repo_root,
+                    snapshot=snapshot,
+                    repository=repository,
+                    material_sha=inspection["material"],
+                    inspection_time=inspection_time,
+                )
+                if group != _sourcery_group_binding(
+                    root=bound_root,
+                    repository=repository,
+                    pr_number=snapshot.pr_number,
+                    token=token,
+                ):
+                    raise _StaleSealEvidenceUnknown(
+                        "Sourcery review group changed during validation"
+                    )
             # Native revision fields are re-read; normalized outer inventories are insufficient.
             if (
                 _review_native_binding(
@@ -3945,7 +4229,7 @@ def _eligible_inspected_stale_seal_urls(
             raise _StaleSealEvidenceUnknown("inspection proof is API_UNKNOWN") from exc
         except ReviewEvidenceError:
             continue
-        eligible.append(root.url)
+        eligible.append((root.url, aggregate["url"]) if group else (root.url,))
     return eligible
 
 
@@ -3986,7 +4270,7 @@ def validated_inspected_stale_seal_urls(
         publication_inventory_digest=publication_inventory_digest,
         candidate_raw=candidate_raw,
     )
-    return {eligible[0]} & candidate_urls if len(eligible) == 1 else set()
+    return candidate_urls.intersection(eligible[0]) if len(eligible) == 1 else set()
 
 
 def _validate_stale_seal_root_identity(

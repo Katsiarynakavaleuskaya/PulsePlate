@@ -19,7 +19,13 @@ import pytest
 import yaml
 
 from scripts import verify_premium_alias_telemetry as verifier
-from tests.helpers.prometheus_control import pinned_prometheus_control_bytes
+from tests.helpers.prometheus_control import (
+    BOOTSTRAP_REF,
+    ORDINARY_BUILD_IF,
+    OWNER_DISPATCH_HOST,
+    OWNER_OR_LEGACY,
+    pinned_prometheus_control_bytes,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CD_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "cd.yml"
@@ -38,6 +44,7 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
         "build",
         "security-scan",
         "publish",
+        "prometheus-owner-admission",
         "prometheus-source-qualification",
         "prometheus-ghcr-package-qualification",
         "backend-arm-sdk-qualification",
@@ -68,6 +75,15 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
             "default": "unchanged",
             "options": ["unchanged", "xnet060-replay", "xnet062-replay"],
         },
+        **{
+            key: {"description": desc, "type": "string", "required": False, "default": ""}
+            for key, desc in {
+                "prometheus_pr": "Open same-repository PR approved by the repository owner for this producer stage",
+                "prometheus_binding": "Owner-reviewed v1 base, controller, P0, stage source and raw inventory SHA-256",
+                "prometheus_source": "Exact independently reviewed P0 or P1 commit for this stage",
+                "prometheus_control": "Independently reviewed bootstrap controller or exact protected main executor",
+            }.items()
+        },
         "tool_prefetch_predecessor": {
             "description": "Exact failed precompile run:artifact evidence selector; no dispatch authorization",
             "type": "string",
@@ -75,10 +91,31 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
             "default": "",
         },
     }
-    assert workflow["concurrency"] == {
-        "group": "ghcr-build-push-${{ github.sha }}",
-        "cancel-in-progress": False,
+    admission = jobs["prometheus-owner-admission"]
+    assert " ".join(admission["if"].split()) == OWNER_DISPATCH_HOST
+    assert admission["permissions"] == {"actions": "read", "contents": "read"}
+    assert (
+        admission["steps"][0]["name"] == "Require the literal reviewed native ref before checkout"
+    )
+    assert "secrets." not in str(admission["steps"][0])
+    assert admission["steps"][1]["with"] == {
+        "ref": "${{ github.sha }}",
+        "persist-credentials": False,
     }
+    assert admission["outputs"] == {"qualified_pr": "${{ steps.release.outputs.qualified_pr }}"}
+    assert " ".join(workflow["concurrency"]["group"].split()) == (
+        "${{ "
+        + OWNER_DISPATCH_HOST
+        + " && format('prometheus-owner-admission-{0}', github.run_id) || format('ghcr-build-push-{0}', github.sha) }}"
+    )
+    assert " ".join(workflow["run-name"].split()) == (
+        "${{ "
+        + OWNER_DISPATCH_HOST
+        + " && format('PP/{0}/{1}/{2}', inputs.prometheus_pr, "
+        + "(inputs.mode == 'prometheus-oras-qualify' && 'T' || inputs.mode == 'prometheus-source-qualify' && 'Q' || 'B'), "
+        + "inputs.prometheus_binding) || (github.event_name == 'workflow_dispatch' && 'Docker Build and Push (manual)' || '') }}"
+    )
+    assert workflow["concurrency"]["cancel-in-progress"] is False
     assert jobs["security-scan"]["needs"] == "build"
     assert jobs["publish"]["needs"] == ["build", "security-scan"]
     assert jobs["build"]["permissions"] == {"actions": "read", "contents": "read"}
@@ -112,9 +149,9 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
         ("prometheus-ghcr-package-qualification", {"contents": "read", "packages": "read"}),
     ):
         job = jobs[name]
-        assert " ".join(job["if"].split()) == qualification_condition
+        assert " ".join(job["if"].split()) == OWNER_OR_LEGACY + " " + qualification_condition
         assert job["permissions"] == permissions
-        assert "needs" not in job
+        assert job["needs"] == "prometheus-owner-admission"
         assert "environment" not in job
         assert "continue-on-error" not in job
         steps = job["steps"]
@@ -143,8 +180,21 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
         ),
         "PROMETHEUS_MODULE_ACTION": "${{ inputs.prometheus_module_action }}",
     }
+    owner_step = next(
+        step
+        for step in source_steps
+        if step["name"] == "Bind the nominated producer data without executing it"
+    )
+    assert owner_step["if"] == "inputs.prometheus_pr != ''"
+    assert owner_step["env"] == {
+        "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+        "GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+    }
+    assert source_steps.index(owner_step) < source_steps.index(metadata_step)
     assert all(
-        str(step).count("secrets.") == (1 if step is metadata_step else 0) for step in source_steps
+        str(step).count("secrets.")
+        == (2 if step is owner_step else 1 if step is metadata_step else 0)
+        for step in source_steps
     )
     package_steps = jobs["prometheus-ghcr-package-qualification"]["steps"]
     package = next(step for step in package_steps if step.get("id") == "package")
@@ -181,7 +231,7 @@ def test_build_manual_mode_cannot_fall_through_to_ordinary_publication(
     event: str, mode: str | None, ordinary: bool, publish: bool
 ) -> None:
     jobs = yaml.safe_load((REPO_ROOT / ".github/workflows/build.yml").read_text())["jobs"]
-    ordinary_expression = "github.event_name != 'workflow_dispatch' || inputs.mode == 'normal'"
+    ordinary_expression = ORDINARY_BUILD_IF
     assert " ".join(jobs["build"]["if"].split()) == ordinary_expression
     assert " ".join(jobs["security-scan"]["if"].split()) == ordinary_expression
     assert " ".join(jobs["publish"]["if"].split()) == (
@@ -1319,3 +1369,87 @@ def test_pinned_prometheus_git_read_rejects_uncertain_native_identity(
     monkeypatch.setattr(subprocess, "run", run)
     with pytest.raises(AssertionError, match="Pinned controller"):
         pinned_prometheus_control_bytes(REPO_ROOT, revision)
+
+
+@pytest.mark.parametrize(
+    ("branch", "protected", "native", "requested", "control", "expected"),
+    [
+        ("refs/heads/main", "true", "a", "b", "a", 0),
+        ("refs/heads/main", "false", "a", "b", "a", 1),
+        ("refs/heads/main", "true", "c", "b", "a", 1),
+        ("refs/heads/Main", "true", "a", "b", "a", 1),
+        (BOOTSTRAP_REF, "false", "b", "b", "a", 0),
+        (BOOTSTRAP_REF, "false", "c", "b", "a", 1),
+        ("refs/heads/unrelated", "true", "b", "b", "a", 1),
+    ],
+)
+def test_producer_precheckout_script_requires_literal_native_source(
+    branch: str, protected: str, native: str, requested: str, control: str, expected: int
+) -> None:
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/build.yml").read_text())
+    steps = workflow["jobs"]["prometheus-owner-admission"]["steps"]
+    assert steps[0]["name"] == "Require the literal reviewed native ref before checkout"
+    assert (
+        steps[1]["uses"].startswith("actions/checkout@")
+        and steps[1]["with"]["persist-credentials"] is False
+    )
+    bash = shutil.which("bash", path=os.defpath)
+    assert bash
+    run = subprocess.run(
+        [bash, "-c", steps[0]["run"]],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+        env={
+            "PATH": os.defpath,
+            "REVIEWED_P": requested * 40,
+            "REVIEWED_C": control * 40,
+            "GITHUB_SHA": native * 40,
+            "GITHUB_WORKFLOW_SHA": native * 40,
+            "GITHUB_REF": branch,
+            "GITHUB_REF_PROTECTED": protected,
+        },
+    )
+    assert run.returncode == expected
+
+
+def test_nominated_stages_keep_time_for_native_readback_outside_compute() -> None:
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/build.yml").read_bytes())
+    env = workflow["env"]
+    call, cleanup, step = (
+        int(env["PROMETHEUS_OWNER_ADMISSION_" + key])
+        for key in ("SECONDS", "CLEANUP_SECONDS", "MINUTES")
+    )
+    assert (call, cleanup, step) == (360, 30, 8)
+    assert call + cleanup < step * 60
+    for name, limit, minimum in (
+        ("prometheus-oras-qualification", 65, 30 + 2 + 8 + 10),
+        ("prometheus-source-qualification", 60, 30 + 2 + 8 + 10),
+        ("prometheus-source-build-pair", 220, 15 + 2 * 60 + 2 * 5 + 2 + 2 * 8 + 20),
+    ):
+        job = workflow["jobs"][name]
+        assert f"inputs.prometheus_pr && '{limit}' || " in job["timeout-minutes"]
+        assert limit > minimum
+        binding = next(
+            s
+            for s in job["steps"]
+            if s["name"] == "Bind the nominated producer data without executing it"
+        )
+        assert (
+            binding["timeout-minutes"] == "${{ fromJSON(env.PROMETHEUS_OWNER_ADMISSION_MINUTES) }}"
+        )
+        assert (
+            '--timeout-seconds "$PROMETHEUS_OWNER_ADMISSION_SECONDS" --cleanup-seconds "$PROMETHEUS_OWNER_ADMISSION_CLEANUP_SECONDS"'
+            in binding["run"]
+        )
+    signer = next(
+        s
+        for s in workflow["jobs"]["prometheus-source-build-pair"]["steps"]
+        if s["name"] == "Bind owner-reviewed source and executor in the signed SPDX predicate"
+    )
+    assert signer["timeout-minutes"] == binding["timeout-minutes"]
+    assert (
+        signer["env"]["PROMETHEUS_PAIR_INPUT"]
+        == "${{ steps.pair.outputs.input_projection_sha256 }}"
+    )

@@ -504,8 +504,9 @@ unresolved threads, bot actionables, ancestry, or the wait window.
 The fifth path also has the closed two-phase extension in
 [root Review Governance rules 10–11](../../AGENTS.md#review-governance).
 Its existing OWNER comment carrier binds the historical root revision and
-current candidate before a fixing SHA exists. The full exact ASCII `I` grammar
-lives only in root AGENTS; the final existing `F(S,R)` line is unchanged.
+current candidate before a fixing SHA exists. For the Connector, root AGENTS
+defines the exact `I` and `F(S,R)` lines. Its Sourcery supplement defines the
+additional parent-review and child-inventory attestations.
 Scope approval and generated content receipts do not supply human inspection.
 
 The shared semantic owner derives the nearest valid prior material-to-mapping
@@ -624,6 +625,54 @@ Evidence:
 - `AGENTS.md:47`
 - `AGENTS.md:64`
 - `AGENTS.md:81`
+
+#### Sourcery aggregate review
+
+For a Sourcery historical mapping root, both human OWNER statements use the
+existing inspection and final wording followed by one ASCII space and this exact
+attestation, substituting the authenticated parent review ID, UTC update time,
+raw UTF-8 parent body SHA-256 and complete native group SHA-256 respectively.
+
+```text
+I inspected the entire Sourcery review <id> revision <UTC-updated-at> body sha256:<parent-body> and direct comment group sha256:<group>. Every other direct finding has an ordinary disposition in the inspected candidate. No independent aggregate finding remains uncovered.
+```
+
+Before posting each statement, the human inspects the entire aggregate prose,
+the first root and every direct child, the ordinary proof for all other findings,
+and the frozen candidate. The first statement permits a single publication.
+The second names the actual correcting commit after its observed publication.
+A separate aggregate finding requires an ordinary disposition for the parent review.
+The human must withhold the attestation while any independent finding lacks evidence.
+An ordinary disposition may also cover related siblings when the canonical block
+contains each individual URL and its required evidence.
+
+The review and its children must match Sourcery Bot REST ID 58596630 and its
+cross-bound GraphQL identity on the same PR. The registered recognizer
+matches native decimal `fullDatabaseId` values with the REST integer IDs for reviews,
+comments, inline parents and reply targets. It enumerates the entire REST review-comment collection and GraphQL review
+connection, binds the reviewed commit, each original commit, raw native bodies
+and revision metadata, and checks the ordinary sibling dispositions even during
+pre-closeout. Both observations cross-bind the actual REST list rows of the
+relied-on parent and OWNER phase statements to exact native identity, raw
+body and revision. Each OWNER phase requires a present null GraphQL
+`lastEditedAt`. The terminal observation also checks all current actionables
+and review-thread roots. Ordinary FIX chronology starts at the native review
+`submittedAt` or inline `createdAt`. The server push must occur strictly
+after publication and no later than inspection. The inspected revision stays
+bound. Verify the material change against the first parent, including a merge,
+or against the empty tree for a root commit. The native GraphQL revision supplies parent `updatedAt` when the
+REST review omits that field. The `_sourcery_group_binding` reader in
+`scripts/orchestration/pr_review_evidence.py` computes the attestation from those
+read-only observations. Its hash uses UTF-8 canonical JSON containing the bound
+parent and numeric-ID-sorted bound members, prefixed by the bytes
+`pulseplate-sourcery-review-group/v1` and a NUL. Confirm the returned evidence
+against the visible GitHub review before personally posting either statement.
+
+The strict gate projects an eligible historical case onto the selected root
+and its single parent review after counting all historical roots. Ordinary
+thread disposition consumes only the root URL. A new parent revision, child
+membership discrepancy, changed raw finding, false No-actionables claim,
+missing human statement, or conflicting source blocks the paired proof.
 
 ## 7. Trigger-only Commit Ban
 
