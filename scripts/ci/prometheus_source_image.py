@@ -7869,7 +7869,7 @@ OWNER_FIRST_P0 = (
     "94357c124634d740a5e78636f6aefcf638d4b3ce"  # pragma: allowlist secret - published Git commit
 )
 OWNER_FIRST_DIGEST = "29875ef79e2f53c6d1feea4d0943083d853fb945cba112991803d8e5de1b87e2"  # pragma: allowlist secret - public material digest
-OWNER_CORRECTED_MATERIAL = ""  # pragma: allowlist secret
+OWNER_CORRECTED_MATERIAL = "7d08649d5774ac5879e88773c1065f8e9baddbca"  # pragma: allowlist secret
 OWNER_FIRST_TOOL_RUN = 47536098669
 OWNER_FIRST_TOOL_JOB = 145723912650
 OWNER_FIRST_TOOL_ARTIFACT = 15939252757
