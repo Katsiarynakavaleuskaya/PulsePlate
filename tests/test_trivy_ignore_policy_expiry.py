@@ -516,6 +516,15 @@ def test_sqlite_runtime_doc_records_source_update_and_package_removal() -> None:
         )
     )
     assert sqlite_sha3 in doc_text
+    current = doc_text.split("## Current source and runtime floor", 1)[1]
+    manifest = json.loads((REPO_ROOT / "scripts/ci/docker_source_artifacts.json").read_text())
+    source = next(item for item in manifest["artifacts"] if item["name"] == "sqlite-autoconf")
+    assert source["url"] in current
+    assert "".join(source["sha3_256_parts"]) in current
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text()
+    assert f'COPY build/docker-sources/{source["filename"]} ' in dockerfile
+    assert "if version < (3, 54, 1):" in dockerfile
+    assert "sqlite3.sqlite_version >= 3.54.1" in current
     assert "libsqlite3-0" in doc_text
     assert ".trivyignore" in doc_text
     assert "removed" in doc_text

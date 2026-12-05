@@ -1,4 +1,5 @@
 name: Docker Build and Push
+run-name: ${{ inputs.prometheus_pr && format('PP/{0}/{1}/{2}', inputs.prometheus_pr, (inputs.mode == 'prometheus-oras-qualify' && 'T' || inputs.mode == 'prometheus-source-qualify' && 'Q' || inputs.mode == 'prometheus-source-pair' && 'B' || 'invalid'), inputs.prometheus_binding) || '' }}
 
 on:
   push:
@@ -20,6 +21,26 @@ on:
         required: true
         default: unchanged
         options: [unchanged, xnet060-replay, xnet062-replay]
+      prometheus_pr:
+        description: Open same-repository PR approved by the repository owner for this producer stage
+        type: string
+        required: false
+        default: ''
+      prometheus_binding:
+        description: Owner-reviewed v1 base, controller, P0, stage source and raw inventory SHA-256
+        type: string
+        required: false
+        default: ''
+      prometheus_source:
+        description: Exact independently reviewed P0 or P1 commit for this stage
+        type: string
+        required: false
+        default: ''
+      prometheus_control:
+        description: Independently reviewed bootstrap controller or exact protected main executor
+        type: string
+        required: false
+        default: ''
       # The maintained1.27.4 source problem keeps all prior T/Q+PG/B rows spent.
       tool_prefetch_predecessor:
         description: Exact failed precompile run:artifact evidence selector; no dispatch authorization
@@ -29,10 +50,29 @@ on:
 
 concurrency:
   # Serialize runs that can publish the same commit artifacts across refs (branch + tag)
-  group: ghcr-build-push-${{ github.sha }}
+  group: >-
+    ${{ github.event_name == 'workflow_dispatch' && github.repository_id == '1043311030' &&
+      github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.actor_id == '169792616' &&
+      inputs.prometheus_pr != '' && inputs.prometheus_binding != '' &&
+      inputs.prometheus_source != '' && inputs.prometheus_control != '' && inputs.tool_prefetch_predecessor == '' &&
+      ((github.ref == 'refs/heads/main' && github.ref_protected && github.sha == inputs.prometheus_control &&
+        github.sha != inputs.prometheus_source && inputs.prometheus_pr != '2513') ||
+       (github.ref == 'refs/heads/codex/stabilize-main-docker-proxy-20261204' &&
+        github.sha == inputs.prometheus_source && github.sha != inputs.prometheus_control && inputs.prometheus_pr == '2513')) &&
+      ((inputs.mode == 'prometheus-source-qualify' && inputs.prometheus_module_action == 'xnet062-replay') ||
+       ((inputs.mode == 'prometheus-oras-qualify' || inputs.mode == 'prometheus-source-pair') &&
+        inputs.prometheus_module_action == 'unchanged')) &&
+      format('prometheus-owner-admission-{0}', github.run_id) || format('ghcr-build-push-{0}', github.sha) }}
   cancel-in-progress: false
 
 env:
+  PROMETHEUS_OWNER_ADMISSION_SECONDS: '360'
+  PROMETHEUS_OWNER_ADMISSION_CLEANUP_SECONDS: '30'
+  PROMETHEUS_OWNER_ADMISSION_MINUTES: '8'
+  PROMETHEUS_NOMINATED_PR: ${{ inputs.prometheus_pr }}
+  PROMETHEUS_NOMINATED_BINDING: ${{ inputs.prometheus_binding }}
+  PROMETHEUS_NOMINATED_SOURCE: ${{ inputs.prometheus_source }}
+  PROMETHEUS_NOMINATED_CONTROL: ${{ inputs.prometheus_control }}
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
@@ -41,7 +81,7 @@ jobs:
   build:
     if: >-
       github.event_name != 'workflow_dispatch' ||
-      inputs.mode == 'normal'
+      (inputs.mode == 'normal' && !inputs.prometheus_pr && !inputs.prometheus_binding && !inputs.prometheus_source && !inputs.prometheus_control)
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -450,7 +490,7 @@ jobs:
           sleep 5
 
           # Check if container is running
-          if ! docker ps | grep -q pulseplate-test; then
+          if ! running_containers="$(docker ps)" || ! grep -q pulseplate-test <<< "$running_containers"; then
             echo "Container failed to start"
             docker logs pulseplate-test
             exit 1
@@ -536,7 +576,7 @@ jobs:
   security-scan:
     if: >-
       github.event_name != 'workflow_dispatch' ||
-      inputs.mode == 'normal'
+      (inputs.mode == 'normal' && !inputs.prometheus_pr && !inputs.prometheus_binding && !inputs.prometheus_source && !inputs.prometheus_control)
     runs-on: ubuntu-latest
     needs: build
     env:
@@ -620,7 +660,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' &&
       (github.event_name != 'workflow_dispatch' ||
-      inputs.mode == 'normal')
+      (inputs.mode == 'normal' && !inputs.prometheus_pr && !inputs.prometheus_binding && !inputs.prometheus_source && !inputs.prometheus_control))
     permissions:
       actions: write
       attestations: write
@@ -864,8 +904,7 @@ jobs:
           image_ref="${{ steps.image-ref.outputs.ref }}"
           image_repo="${image_ref%:*}"
           repo_digests="$(docker image inspect "$image_ref" --format '{{range .RepoDigests}}{{println .}}{{end}}')"
-          repo_digest="$(printf '%s\n' "$repo_digests" | grep -F -m1 "${image_repo}@sha256:" || true)"
-          if [ -z "$repo_digest" ]; then
+          if ! repo_digest="$(grep -F -m1 "${image_repo}@sha256:" <<< "$repo_digests")"; then
             echo "::error::Pushed image digest not found for ${image_repo}; refusing to attest."
             exit 1
           fi
@@ -1005,13 +1044,77 @@ jobs:
   #         # - docker-compose -f docker-compose.staging.yml up -d
   #         # - helm upgrade --install pulseplate-staging ./helm-chart
 
-  prometheus-source-qualification:
+  prometheus-owner-admission:
     if: >-
+      github.event_name == 'workflow_dispatch' && github.repository_id == '1043311030' &&
+      github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.actor_id == '169792616' &&
+      inputs.prometheus_pr != '' && inputs.prometheus_binding != '' &&
+      inputs.prometheus_source != '' && inputs.prometheus_control != '' && inputs.tool_prefetch_predecessor == '' &&
+      ((github.ref == 'refs/heads/main' && github.ref_protected && github.sha == inputs.prometheus_control &&
+        github.sha != inputs.prometheus_source && inputs.prometheus_pr != '2513') ||
+       (github.ref == 'refs/heads/codex/stabilize-main-docker-proxy-20261204' &&
+        github.sha == inputs.prometheus_source && github.sha != inputs.prometheus_control && inputs.prometheus_pr == '2513')) &&
+      ((inputs.mode == 'prometheus-source-qualify' && inputs.prometheus_module_action == 'xnet062-replay') ||
+       ((inputs.mode == 'prometheus-oras-qualify' || inputs.mode == 'prometheus-source-pair') &&
+        inputs.prometheus_module_action == 'unchanged'))
+    outputs:
+      qualified_pr: ${{ steps.release.outputs.qualified_pr }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Require the literal reviewed native ref before checkout
+        env:
+          REVIEWED_P: ${{ inputs.prometheus_source }}
+          REVIEWED_C: ${{ inputs.prometheus_control }}
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_P" =~ ^[0-9a-f]{40}$ && "$REVIEWED_C" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          case "$GITHUB_REF" in
+            refs/heads/main)
+              test "$GITHUB_REF_PROTECTED" = true
+              test "$GITHUB_SHA" = "$REVIEWED_C"
+              ;;
+            refs/heads/codex/stabilize-main-docker-proxy-20261204)
+              test "$GITHUB_SHA" = "$REVIEWED_P"
+              ;;
+            *) exit 1 ;;
+          esac
+      - name: Checkout the native workflow control
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify owner release before producer permissions
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$(git --no-replace-objects rev-parse HEAD)" = "$GITHUB_WORKFLOW_SHA"
+          python3 -B -E -s -S -m scripts.ci.prometheus_source_image --operation owner-admission \
+            --work-dir "$RUNNER_TEMP/prometheus-owner-gate" --timeout-seconds 480 --cleanup-seconds 30
+
+  prometheus-source-qualification:
+    needs: prometheus-owner-admission
+    concurrency:
+      group: ${{ needs.prometheus-owner-admission.outputs.qualified_pr && format('prometheus-owner-compute-{0}', needs.prometheus-owner-admission.outputs.qualified_pr) || format('prometheus-legacy-prometheus-source-qualification-{0}', github.run_id) }}
+      cancel-in-progress: false
+    if: >-
+      !cancelled() &&
+      (needs.prometheus-owner-admission.result == 'success' ||
+       (needs.prometheus-owner-admission.result == 'skipped' && inputs.prometheus_pr == '' && inputs.prometheus_binding == '' &&
+        inputs.prometheus_source == '' && inputs.prometheus_control == '' &&
+        github.ref != 'refs/heads/codex/stabilize-main-docker-proxy-20261204')) &&
       github.event_name == 'workflow_dispatch' &&
       inputs.mode == 'prometheus-source-qualify' &&
       github.repository == 'Katsiarynakavaleuskaya/PulsePlate'
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ fromJSON(vars.PROMETHEUS_SOURCE_QUALIFICATION_TIMEOUT_MINUTES || (inputs.prometheus_module_action == 'xnet062-replay' && '35' || '20')) }}
+    timeout-minutes: ${{ fromJSON(inputs.prometheus_pr && '60' || vars.PROMETHEUS_SOURCE_QUALIFICATION_TIMEOUT_MINUTES || (inputs.prometheus_module_action == 'xnet062-replay' && '35' || '20')) }}
     permissions:
       contents: read
       actions: read
@@ -1036,6 +1139,16 @@ jobs:
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: '3.13.14'
+      - name: Bind the nominated producer data without executing it
+        if: inputs.prometheus_pr != ''
+        timeout-minutes: ${{ fromJSON(env.PROMETHEUS_OWNER_ADMISSION_MINUTES) }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 -B -E -s -S -m scripts.ci.prometheus_source_image --operation owner-admission \
+            --work-dir "$RUNNER_TEMP/prometheus-worker-gate" --timeout-seconds "$PROMETHEUS_OWNER_ADMISSION_SECONDS" --cleanup-seconds "$PROMETHEUS_OWNER_ADMISSION_CLEANUP_SECONDS"
       - name: Qualify Prometheus package metadata only
         shell: bash
         env:
@@ -1066,7 +1179,16 @@ jobs:
           retention-days: 30
 
   prometheus-ghcr-package-qualification:
+    needs: prometheus-owner-admission
+    concurrency:
+      group: ${{ needs.prometheus-owner-admission.outputs.qualified_pr && format('prometheus-owner-package-{0}', needs.prometheus-owner-admission.outputs.qualified_pr) || format('prometheus-legacy-prometheus-ghcr-package-qualification-{0}', github.run_id) }}
+      cancel-in-progress: false
     if: >-
+      !cancelled() &&
+      (needs.prometheus-owner-admission.result == 'success' ||
+       (needs.prometheus-owner-admission.result == 'skipped' && inputs.prometheus_pr == '' && inputs.prometheus_binding == '' &&
+        inputs.prometheus_source == '' && inputs.prometheus_control == '' &&
+        github.ref != 'refs/heads/codex/stabilize-main-docker-proxy-20261204')) &&
       github.event_name == 'workflow_dispatch' &&
       inputs.mode == 'prometheus-source-qualify' &&
       github.repository == 'Katsiarynakavaleuskaya/PulsePlate'
@@ -1127,6 +1249,8 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' &&
       inputs.mode == 'backend-sdk-qualify' &&
+      inputs.prometheus_pr == '' && inputs.prometheus_binding == '' &&
+      inputs.prometheus_source == '' && inputs.prometheus_control == '' &&
       github.repository == 'Katsiarynakavaleuskaya/PulsePlate' &&
       github.repository_id == '1043311030'
     runs-on: ubuntu-24.04-arm
@@ -1345,11 +1469,20 @@ jobs:
           retention-days: 30
 
   prometheus-oras-qualification:
+    needs: prometheus-owner-admission
+    concurrency:
+      group: ${{ needs.prometheus-owner-admission.outputs.qualified_pr && format('prometheus-owner-compute-{0}', needs.prometheus-owner-admission.outputs.qualified_pr) || format('prometheus-legacy-prometheus-oras-qualification-{0}', github.run_id) }}
+      cancel-in-progress: false
     if: >-
+      !cancelled() &&
+      (needs.prometheus-owner-admission.result == 'success' ||
+       (needs.prometheus-owner-admission.result == 'skipped' && inputs.prometheus_pr == '' && inputs.prometheus_binding == '' &&
+        inputs.prometheus_source == '' && inputs.prometheus_control == '' &&
+        github.ref != 'refs/heads/codex/stabilize-main-docker-proxy-20261204')) &&
       github.event_name == 'workflow_dispatch' && inputs.mode == 'prometheus-oras-qualify' &&
       github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: ${{ fromJSON(inputs.prometheus_pr && '65' || '35') }}
     permissions:
       contents: read
       actions: read
@@ -1408,6 +1541,16 @@ jobs:
                       raise
                   raise primary_error from cleanup_error
           PY
+      - name: Bind the nominated producer data without executing it
+        if: inputs.prometheus_pr != ''
+        timeout-minutes: ${{ fromJSON(env.PROMETHEUS_OWNER_ADMISSION_MINUTES) }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 -B -E -s -S -m scripts.ci.prometheus_source_image --operation owner-admission \
+            --work-dir "$RUNNER_TEMP/prometheus-worker-gate" --timeout-seconds "$PROMETHEUS_OWNER_ADMISSION_SECONDS" --cleanup-seconds "$PROMETHEUS_OWNER_ADMISSION_CLEANUP_SECONDS"
       - name: Install pinned tool scanner and acquire DB
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0 / Node 24 cache path
         with:
@@ -1443,13 +1586,22 @@ jobs:
           retention-days: 90
 
   prometheus-source-build-pair:
+    needs: prometheus-owner-admission
+    concurrency:
+      group: ${{ needs.prometheus-owner-admission.outputs.qualified_pr && format('prometheus-owner-compute-{0}', needs.prometheus-owner-admission.outputs.qualified_pr) || format('prometheus-legacy-prometheus-source-build-pair-{0}', github.run_id) }}
+      cancel-in-progress: false
     if: >-
+      !cancelled() &&
+      (needs.prometheus-owner-admission.result == 'success' ||
+       (needs.prometheus-owner-admission.result == 'skipped' && inputs.prometheus_pr == '' && inputs.prometheus_binding == '' &&
+        inputs.prometheus_source == '' && inputs.prometheus_control == '' &&
+        github.ref != 'refs/heads/codex/stabilize-main-docker-proxy-20261204')) &&
       github.event_name == 'workflow_dispatch' && inputs.mode == 'prometheus-source-pair' &&
       github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'
     runs-on: ubuntu-24.04
     # 15m shared preparation + two 60m builds + two 5m native checks + cleanup,
     # with bounded setup/SPDX/attestation/upload reserve. Build caps stay 3600s.
-    timeout-minutes: 180
+    timeout-minutes: ${{ fromJSON(inputs.prometheus_pr && '220' || '180') }}
     permissions:
       contents: read
       actions: read
@@ -1472,6 +1624,16 @@ jobs:
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: '3.13.14'
+      - name: Bind the nominated producer data without executing it
+        if: inputs.prometheus_pr != ''
+        timeout-minutes: ${{ fromJSON(env.PROMETHEUS_OWNER_ADMISSION_MINUTES) }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 -B -E -s -S -m scripts.ci.prometheus_source_image --operation owner-admission \
+            --work-dir "$RUNNER_TEMP/prometheus-worker-gate" --timeout-seconds "$PROMETHEUS_OWNER_ADMISSION_SECONDS" --cleanup-seconds "$PROMETHEUS_OWNER_ADMISSION_CLEANUP_SECONDS"
       - name: Execute exactly two serial source-image builds
         id: pair
         env:
@@ -1489,6 +1651,23 @@ jobs:
           image: oci-archive:${{ runner.temp }}/prometheus-pair-${{ github.run_id }}-1/evidence/image.oci.tar
           format: spdx-json
           output-file: ${{ runner.temp }}/prometheus-pair-${{ github.run_id }}-1/evidence/sbom.spdx.json
+      - name: Bind owner-reviewed source and executor in the signed SPDX predicate
+        if: inputs.prometheus_pr != ''
+        timeout-minutes: ${{ fromJSON(env.PROMETHEUS_OWNER_ADMISSION_MINUTES) }}
+        env:
+          PROMETHEUS_SUBJECT: ${{ steps.pair.outputs.manifest_digest }}
+          PROMETHEUS_PAIR_INPUT: ${{ steps.pair.outputs.input_projection_sha256 }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 -B -E -s -S - <<'PYCODE'
+          import os
+          from pathlib import Path
+          from scripts.ci.prometheus_source_image import attest_owner_source
+          target = Path(os.environ["RUNNER_TEMP"]) / f'prometheus-pair-{os.environ["GITHUB_RUN_ID"]}-1/evidence'
+          attest_owner_source(target, os.environ["PROMETHEUS_SUBJECT"], os.environ["PROMETHEUS_PAIR_INPUT"])
+          PYCODE
       - name: Attest the original source producer
         id: original-provenance
         uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0

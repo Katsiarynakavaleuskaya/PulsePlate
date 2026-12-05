@@ -6,7 +6,7 @@ name: CI
 
 env:
   # ROOT creates C, independently reviews/designates it, then pins C before one normal C,H push.
-  ALERTMANAGER_CONTROLLER_SOURCE: '257cc44df6fc4e48a2045fcb514edca51d3ae52e' # pragma: allowlist secret - public immutable controller commit
+  ALERTMANAGER_CONTROLLER_SOURCE: '7ac70b7c8097695a4049b50a5bf1eb9afa58b752' # pragma: allowlist secret - public immutable controller commit
   ALERTMANAGER_PREPARATION_MINUTES: '14'
   ALERTMANAGER_PREP_SECONDS: '600'
   ALERTMANAGER_PAIR_SECONDS: '1800'
@@ -3686,7 +3686,7 @@ jobs:
           fi
 
           # Anti-nondeterminism guard: OS=latest is forbidden in CI
-          if echo "$DESTINATION" | grep -E -q 'OS=latest|(^|,)latest($|,)'; then
+          if grep -E -q 'OS=latest|(^|,)latest($|,)' <<< "$DESTINATION"; then
             echo "::error::CI destination must not contain 'latest'. Use UDID-based destination only."
             echo "::error::Got destination: $DESTINATION"
             exit 1
@@ -3719,8 +3719,9 @@ jobs:
 
           # Diagnostic: verify simulator exists and is accessible
           echo "=== Simulator availability check ==="
-          xcrun simctl list devices | head -n 50
-          if xcrun simctl list devices | grep -q "$UDID"; then
+          simulator_devices="$(xcrun simctl list devices)"
+          head -n 50 <<< "$simulator_devices"
+          if grep -q "$UDID" <<< "$simulator_devices"; then
             echo "✓ Simulator UDID found in simctl list"
           else
             echo "::warning::Simulator UDID not found in simctl list"
@@ -4094,7 +4095,7 @@ jobs:
           fi
 
           # Anti-nondeterminism guard: OS=latest is forbidden in CI
-          if echo "$DESTINATION" | grep -E -q 'OS=latest|(^|,)latest($|,)'; then
+          if grep -E -q 'OS=latest|(^|,)latest($|,)' <<< "$DESTINATION"; then
             echo "::error::CI destination must not contain 'latest'. Use UDID-based destination only."
             echo "::error::Got destination: $DESTINATION"
             exit 1

@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import sys
 from dataclasses import replace
+from datetime import datetime
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -97,7 +99,7 @@ def _raw_publication_inventory_fixture(monkeypatch: pytest.MonkeyPatch) -> dict[
         node = {
             "__typename": native_type,
             "id": row["node_id"],
-            "databaseId": number,
+            "fullDatabaseId": str(number),
             "url": url,
             "body": body,
             "createdAt": created,
@@ -134,7 +136,7 @@ def _raw_publication_inventory_fixture(monkeypatch: pytest.MonkeyPatch) -> dict[
                     path=row["path"],
                     originalCommit={"oid": OUTAGE_HEAD_SHA},
                     replyTo=None,
-                    pullRequestReview={"databaseId": 3, "pullRequest": target},
+                    pullRequestReview={"fullDatabaseId": "3", "pullRequest": target},
                 )
                 root = ReviewCommentEvidence(
                     url,
@@ -162,6 +164,12 @@ def _raw_publication_inventory_fixture(monkeypatch: pytest.MonkeyPatch) -> dict[
         assert token == "opaque"
         if url.endswith("/graphql"):
             assert method == "POST"
+            query = " ".join(payload["query"].split())
+            assert "databaseId" not in query
+            for typename in ("IssueComment", "PullRequestReviewComment", "PullRequestReview"):
+                assert f"... on {typename} {{ id fullDatabaseId" in query
+            assert "replyTo { id fullDatabaseId }" in query
+            assert "pullRequestReview { fullDatabaseId pullRequest" in query
             return {"data": {"node": json.loads(json.dumps(nodes[payload["variables"]["id"]]))}}
         number = int(url.rsplit("/", 1)[-1])
         kind = (
@@ -287,7 +295,7 @@ def test_publication_inventory_posted_review_retains_exact_negative_bindings(
     elif mutation == "node-mismatch":
         node["id"] = "OTHER_NODE"
     elif mutation == "numeric-id-mismatch":
-        node["databaseId"] = 99
+        node["fullDatabaseId"] = "99"
     elif mutation == "rest-affinity-mismatch":
         row["pull_request_url"] = "https://api.github.com/repos/owner/other/pulls/42"
     elif mutation == "missing-edit":
@@ -309,6 +317,17 @@ def test_publication_inventory_posted_review_retains_exact_negative_bindings(
 
         monkeypatch.setattr(pr_commit_identity, "github_api_request", changed_detail)
     with pytest.raises((ReviewEvidenceError, ValueError)):
+        _publication_digest_from_collector(state)
+
+
+@pytest.mark.parametrize("native_id", [3, None, "0", "+3", "03", " 3", "３", "99"])
+def test_publication_inventory_requires_exact_full_width_id(
+    monkeypatch: pytest.MonkeyPatch, native_id: object
+) -> None:
+    state = _raw_publication_inventory_fixture(monkeypatch)
+    assert _publication_digest_from_collector(state)
+    state["nodes"]["NODE_3"]["fullDatabaseId"] = native_id
+    with pytest.raises(ReviewEvidenceError, match="REST/GraphQL identity conflicts"):
         _publication_digest_from_collector(state)
 
 
@@ -503,7 +522,7 @@ def test_publication_inventory_uses_raw_native_affinity_revision_and_roles(
         inline["in_reply_to_id"] = None
     elif reply_form == "reply":
         inline["in_reply_to_id"] = 6
-        state["nodes"]["NODE_2"]["replyTo"] = {"id": "REPLY_6", "databaseId": 6}
+        state["nodes"]["NODE_2"]["replyTo"] = {"id": "REPLY_6", "fullDatabaseId": "6"}
         state["roots"] = [root for root in state["roots"] if root.node_id != "THREAD_2"]
     first = _publication_digest_from_collector(state)
     for rows in state["sources"].values():
@@ -602,7 +621,7 @@ def test_publication_inventory_rejects_unknown_or_changed_raw_members(
         state["nodes"]["NODE_2"]["path"] = path
     elif mutation == "missing-parent-review-id":
         state["sources"]["review_comment"][0].pop("pull_request_review_id")
-        state["nodes"]["NODE_2"]["pullRequestReview"].pop("databaseId")
+        state["nodes"]["NODE_2"]["pullRequestReview"].pop("fullDatabaseId")
     elif mutation in {
         "null-parent-review-id",
         "bool-parent-review-id",
@@ -620,7 +639,7 @@ def test_publication_inventory_rejects_unknown_or_changed_raw_members(
             "native-bool-parent-review-id": 1,
         }[mutation]
         state["sources"]["review_comment"][0]["pull_request_review_id"] = parent
-        state["nodes"]["NODE_2"]["pullRequestReview"]["databaseId"] = (
+        state["nodes"]["NODE_2"]["pullRequestReview"]["fullDatabaseId"] = (
             True
             if mutation == "native-bool-parent-review-id"
             else 1 if mutation in {"bool-parent-review-id", "float-parent-review-id"} else parent
@@ -645,7 +664,7 @@ def test_publication_inventory_rejects_unknown_or_changed_raw_members(
         }[mutation]
         state["sources"]["review_comment"][0]["in_reply_to_id"] = reply
         state["nodes"]["NODE_2"]["replyTo"] = {
-            "databaseId": (
+            "fullDatabaseId": (
                 True
                 if mutation == "native-bool-reply-id"
                 else 1 if mutation in {"bool-reply-id", "float-reply-id"} else reply
@@ -667,6 +686,8 @@ def test_publication_inventory_rejects_unknown_or_changed_raw_members(
         "publication",
         "sourcery-aggregate",
         "sourcery-terminal-parent-drift",
+        "sourcery-terminal-new-thread",
+        "sourcery-terminal-new-actionable",
         "sourcery-final-mapped-parent",
         "sourcery-final-mapped-parent-drift",
         "native-update-metadata",
@@ -699,8 +720,38 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
         monkeypatch,
         sourcery=sourcery,
         published=final_mapped,
-        sourcery_mapped_parent=final_mapped,
+        sourcery_mapped_parent=final_mapped or scenario == "sourcery-terminal-parent-drift",
     )
+    admissions: list[set[str]] = []
+    if scenario.startswith("sourcery-terminal-"):
+        recognize = merge_gate.validated_inspected_stale_seal_urls
+
+        def recognize_then_change(**kwargs: Any) -> set[str]:
+            covered = recognize(**kwargs)
+            admissions.append(covered)
+            assert covered == {state["root"].url, state["parent_url"]}
+            if len(admissions) == 2:
+                if scenario == "sourcery-terminal-new-thread":
+                    state["siblings"][0] = replace(state["siblings"][0], is_resolved=False)
+                elif scenario == "sourcery-terminal-new-actionable":
+                    sibling = state["siblings"][0].comments[0].url
+                    row = state["rows"][sibling]
+                    row["body"] = "Potential issue. A new independent finding."
+                    state["nodes"][row["node_id"]]["body"] = row["body"]
+                else:
+                    parent = state["rows"][state["parent_url"]]
+                    original = parent["body"]
+                    parent["body"] = original.replace("\n", "\r\n")
+                    assert parent["body"] != original
+                    assert merge_gate._comment_body_digest(
+                        parent["body"]
+                    ) == merge_gate._comment_body_digest(original)
+                    state["nodes"]["PRR_kwTEST"]["body"] = parent["body"]
+            return covered
+
+        monkeypatch.setattr(
+            merge_gate, "validated_inspected_stale_seal_urls", recognize_then_change
+        )
     if scenario == "native-update-metadata":
         owner = state["thread"].comments[1]
         state["rows"][owner.url]["updated_at"] = "2026-08-12T10:30:01Z"
@@ -740,10 +791,6 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
         assert token == "opaque"
         if sourcery and "/pulls/42/reviews?" in url:
             parent = state["rows"][state["parent_url"]].copy()
-            if scenario == "sourcery-terminal-parent-drift" and observations == 2:
-                parent["body"] += " New independent finding."
-                state["rows"][state["parent_url"]]["body"] = parent["body"]
-                state["nodes"]["PRR_kwTEST"]["body"] = parent["body"]
             return [parent]
         if "/pulls/42/comments?" not in url:
             return []
@@ -781,7 +828,7 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
         assert (
             "Sourcery final aggregate coverage changed" if drift else "REVIEW_WAIT_WINDOW_VALID"
         ) in output
-        assert observations == 2
+        assert observations == (1 if drift else 2)
         return
     if scenario.startswith("legacy-"):
         seed = state["seed"]
@@ -883,7 +930,7 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
         node = json.loads(json.dumps(state["nodes"]["REVIEW_700"]))
         node.update(
             id="REVIEW_999",
-            databaseId=999,
+            fullDatabaseId="999",
             url=row["html_url"],
             body=row["body"],
             originalCommit={"oid": state["material"]},
@@ -919,6 +966,14 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
     else:
         assert "failed" in output
         assert "passed for one historical" not in output
+        if scenario.startswith("sourcery-terminal-"):
+            assert len(admissions) == 2
+            expected = {
+                "sourcery-terminal-parent-drift": "frozen publication inventory changed",
+                "sourcery-terminal-new-thread": "review-thread inventory changed",
+                "sourcery-terminal-new-actionable": "actionable bot review inventory changed",
+            }
+            assert expected[scenario] in output
         if scenario == "false-no-actionables":
             assert "No actionable review comments" in output
         if scenario == "legacy-API-unknown":
@@ -4586,3 +4641,286 @@ def test_ordinary_retirement_fixed_q_and_mapping_add_r_use_existing_gate(
             merge_gate._prove_v1_fixed_commits(**proof_args)
     else:
         merge_gate._prove_v1_fixed_commits(**proof_args)
+
+
+@pytest.fixture
+def sourcery_authority(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    from tests.test_pr_review_material_seal import _inspected_stale_seal_fixture
+
+    state = _inspected_stale_seal_fixture(
+        tmp_path, monkeypatch, published=True, sourcery=True, sourcery_mapped_parent=True
+    )
+    root = evidence_module._review_native_binding(
+        kind="review_comment",
+        url=state["root"].url,
+        repository="owner/repo",
+        pr_number=42,
+        token="opaque",
+    )
+    state["binding"] = dict(root=root, repository="owner/repo", pr_number=42, token="opaque")
+    return state
+
+
+def test_sourcery_authority_requires_complete_graphql_pages(
+    sourcery_authority: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.orchestration import pr_commit_identity
+
+    args = sourcery_authority["binding"]
+    parent, children, _ = evidence_module._sourcery_group_binding(**args)
+    assert parent["id"] == 6156945339 and len(children) == 6
+    request = pr_commit_identity.github_api_request
+    parent_node = sourcery_authority["nodes"]["PRR_kwTEST"]
+    parent_row = sourcery_authority["rows"][parent["url"]]
+    with monkeypatch.context() as patch:
+        patch.setitem(parent_row, "state", "APPROVED")
+        patch.setitem(parent_node, "state", "APPROVED")
+        with pytest.raises(ReviewEvidenceError, match="Sourcery aggregate identity conflicts"):
+            evidence_module._sourcery_group_binding(**args)
+
+    root_node = sourcery_authority["nodes"][args["root"]["node_id"]]
+    with monkeypatch.context() as patch:
+        patch.setitem(root_node, "path", "different/file.py")
+        with pytest.raises(ReviewEvidenceError, match="inline review native affinity conflicts"):
+            evidence_module._sourcery_group_binding(**args)
+
+    def altered_page(defect: str, url: str, **kwargs: Any) -> Any:
+        response = request(url, **kwargs)
+        variables = kwargs.get("payload", {}).get("variables", {})
+        if "after" not in variables:
+            return response
+        if defect == "api-error":
+            return {"errors": [{"message": "unavailable"}]}
+        if defect == "missing-node":
+            return {"data": {}}
+        connection = response["data"]["node"]["comments"]
+        if defect == "inconsistent-count" and variables["after"] is not None:
+            connection["totalCount"] += 1
+        elif defect == "duplicate":
+            connection["nodes"][1] = connection["nodes"][0]
+        elif defect == "wrong-native-id":
+            connection["nodes"][0]["fullDatabaseId"] = "1"
+        elif defect == "repeated-cursor":
+            connection["pageInfo"] = {"hasNextPage": True, "endCursor": "next"}
+        elif defect == "short-inventory":
+            connection["totalCount"] += 1
+        return response
+
+    for defect, diagnostic in {
+        "api-error": "aggregate page is API_UNKNOWN",
+        "missing-node": "aggregate page is API_UNKNOWN",
+        "inconsistent-count": "aggregate page is inconsistent",
+        "duplicate": "direct comment identity conflicts",
+        "wrong-native-id": "direct comment is mismatched",
+        "repeated-cursor": "aggregate pagination is incomplete",
+        "short-inventory": "aggregate direct inventory is incomplete",
+    }.items():
+        with monkeypatch.context() as patch:
+            patch.setattr(pr_commit_identity, "github_api_request", partial(altered_page, defect))
+            with pytest.raises(ReviewEvidenceError, match=diagnostic):
+                evidence_module._sourcery_group_binding(**args)
+    with monkeypatch.context() as patch:
+        patch.setattr(evidence_module, "_MAX_REPOSITORY_ACTIVITY_PAGES", 1)
+        with pytest.raises(ReviewEvidenceError, match="aggregate page limit exceeded"):
+            evidence_module._sourcery_group_binding(**args)
+
+
+def test_sourcery_authority_requires_matching_rest_members(
+    sourcery_authority: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args = sourcery_authority["binding"]
+    _, children, _ = evidence_module._sourcery_group_binding(**args)
+    rows = [sourcery_authority["rows"][url] for url in children]
+    for pages, diagnostic in (
+        (([None],), "REST comment list is API_UNKNOWN"),
+        (
+            ([dict(rows[0], node_id="foreign"), *rows[1:]],),
+            "REST/native direct comment list conflicts",
+        ),
+        ((rows[:-1],), "REST/native direct comment membership conflicts"),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(evidence_module, "_github_api_paginated_pages", lambda *_a, **_k: pages)
+            with pytest.raises(ReviewEvidenceError, match=diagnostic):
+                evidence_module._sourcery_group_binding(**args)
+
+
+def test_sourcery_authority_validates_ordinary_findings_and_fix_evidence(
+    sourcery_authority: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.orchestration import check_review_threads_disposition as disposition
+    from tests.test_pr_review_material_seal import _commit
+
+    state = sourcery_authority
+    parent, children, _ = evidence_module._sourcery_group_binding(**state["binding"])
+    root = state["root"].url
+    threads = (state["thread"], *state["siblings"])
+    mapping = state["candidate"].decode()
+    entries = state["mapping_entries"]
+    first = threads[1].comments[0]
+    args = dict(
+        root_url=root,
+        parent=parent,
+        children=children,
+        threads=threads,
+        mapping_entries=entries,
+        repo_root=state["repo"],
+        snapshot=state["snapshot"],
+        repository="owner/repo",
+        material_sha=state["material"],
+        inspection_time=datetime.fromisoformat(threads[0].comments[1].created_at),
+    )
+    evidence_module._sourcery_ordinary_dispositions(mapping, **args)
+    for text, overrides, diagnostic in (
+        ("", {}, "invalid ordinary dispositions"),
+        (mapping.replace(first.url, root), {}, "root has conflicting ordinary proof"),
+        (mapping, {"threads": (threads[0], *threads[2:])}, "lacks its native first root"),
+        (
+            mapping,
+            {
+                "threads": (
+                    threads[0],
+                    replace(
+                        threads[1],
+                        comments=(replace(first, original_commit_sha=state["snapshot"].base_sha),),
+                    ),
+                    *threads[2:],
+                )
+            },
+            "direct finding native commit conflicts",
+        ),
+        (
+            mapping,
+            {"mapping_entries": {url: value for url, value in entries.items() if url != first.url}},
+            "sibling lacks its ordinary candidate disposition",
+        ),
+        (
+            mapping,
+            {
+                "mapping_entries": {
+                    url: value for url, value in entries.items() if url != parent["url"]
+                }
+            },
+            "independent aggregate disposition changed",
+        ),
+    ):
+        with pytest.raises(ReviewEvidenceError, match=diagnostic):
+            evidence_module._sourcery_ordinary_dispositions(text, **(args | overrides))
+
+    fix = state["intervening"]
+    snapshot = state["snapshot"]
+
+    def at_time(stamp: str) -> Any:
+        return replace(
+            snapshot,
+            commits=tuple(
+                replace(c, pushed_at=stamp) if c.sha == fix else c for c in snapshot.commits
+            ),
+        )
+
+    with pytest.raises(ReviewEvidenceError, match="ordinary FIX chronology conflicts"):
+        evidence_module._sourcery_ordinary_dispositions(
+            mapping, **(args | {"snapshot": at_time(first.created_at)})
+        )
+    missing_fix = replace(snapshot, commits=tuple(c for c in snapshot.commits if c.sha != fix))
+
+    def cli(command: list[str]) -> str:
+        endpoint = command[-1]
+        if endpoint.endswith("/pulls/42"):
+            return json.dumps({"head": {"repo": {"full_name": "owner/repo"}, "ref": "feature"}})
+        assert "/activity?" in endpoint or "/events?" in endpoint
+        return "[[]]"
+
+    with monkeypatch.context() as patch:
+        patch.setattr(disposition, "_run", cli)
+        timeline = {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}}
+        patch.setattr(
+            disposition,
+            "_graphql",
+            lambda *_args: {"repository": {"pullRequest": {"timelineItems": timeline}}},
+        )
+        with pytest.raises(ReviewEvidenceError, match="outside the live graph"):
+            evidence_module._sourcery_ordinary_dispositions(
+                mapping, **(args | {"snapshot": missing_fix})
+            )
+        patch.setattr(disposition, "_run", lambda *_a, **_k: "malformed JSON")
+        with pytest.raises(ReviewEvidenceError, match="ordinary FIX chronology is API_UNKNOWN"):
+            evidence_module._sourcery_ordinary_dispositions(
+                mapping, **(args | {"snapshot": missing_fix})
+            )
+    with pytest.raises(ReviewEvidenceError, match="Git evidence is API_UNKNOWN"):
+        evidence_module._sourcery_ordinary_dispositions(
+            mapping, **(args | {"material_sha": "e" * 40})
+        )
+
+    empty = _commit(state["repo"], "empty attempted correction", allow_empty=True)
+    empty_entries = {url: empty if value == fix else value for url, value in entries.items()}
+    snapshot_with_empty = replace(
+        snapshot, commits=(*snapshot.commits, PrCommitEvidence(empty, "2026-08-12T10:10:00Z"))
+    )
+    with pytest.raises(ReviewEvidenceError, match="ordinary FIX is empty or trigger-only"):
+        evidence_module._sourcery_ordinary_dispositions(
+            mapping.replace(f"Commit: {fix}", f"Commit: {empty}").replace(
+                f" -> {fix}", f" -> {empty}"
+            ),
+            **(
+                args
+                | {
+                    "snapshot": snapshot_with_empty,
+                    "mapping_entries": empty_entries,
+                    "material_sha": empty,
+                }
+            ),
+        )
+
+
+def test_sourcery_authority_rechecks_inspected_group_and_both_statements(
+    sourcery_authority: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.orchestration import pr_commit_identity
+    from tests.test_pr_review_material_seal import _inspected_coverage
+
+    state = sourcery_authority
+    assert _inspected_coverage(state, publication=False) == {state["root"].url, state["parent_url"]}
+    parent_row = state["rows"][state["parent_url"]]
+    parent_node = state["nodes"][parent_row["node_id"]]
+    request = pr_commit_identity.github_api_request
+    reads = 0
+
+    def change_on_reread(url: str, **kwargs: Any) -> Any:
+        nonlocal reads
+        if url.endswith("/reviews/6156945339"):
+            reads += 1
+            if reads == 2:
+                parent_row["body"] += "\nRevised finding"
+                parent_node["body"] = parent_row["body"]
+        return request(url, **kwargs)
+
+    original = parent_row["body"]
+    with monkeypatch.context() as patch:
+        patch.setitem(parent_row, "body", original)
+        patch.setitem(parent_node, "body", original)
+        patch.setattr(pr_commit_identity, "github_api_request", change_on_reread)
+        with pytest.raises(ReviewEvidenceError, match="review group changed during validation"):
+            _inspected_coverage(state, publication=False)
+    assert reads == 2
+    thread = state["thread"]
+    for defect in ("fixed-suffix", "late-parent"):
+        with monkeypatch.context() as patch:
+            comments = list(thread.comments)
+            if defect == "late-parent":
+                patch.setitem(parent_node, "updatedAt", comments[1].created_at)
+                _, _, suffix = evidence_module._sourcery_group_binding(**state["binding"])
+                indices = (1, 2)
+            else:
+                suffix = ""
+                indices = (2,)
+            for index in indices:
+                comment = comments[index]
+                body = comment.body.split(" I inspected the entire Sourcery review ", 1)[0] + suffix
+                row = state["rows"][comment.url]
+                patch.setitem(row, "body", body)
+                patch.setitem(state["nodes"][row["node_id"]], "body", body)
+                comments[index] = replace(comment, body=body)
+            patch.setitem(state, "thread", replace(thread, comments=tuple(comments)))
+            assert _inspected_coverage(state, publication=False) == set()

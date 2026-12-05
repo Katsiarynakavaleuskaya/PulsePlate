@@ -104,7 +104,7 @@ env:
   IMAGE_NAME: ${{ github.repository }}
   # Phase values are workflow-owned. Code validates ceilings without fallback values.
   # ROOT creates C, independently reviews/designates it, then pins C before one normal C,H push.
-  ALERTMANAGER_CONTROLLER_SOURCE: '257cc44df6fc4e48a2045fcb514edca51d3ae52e' # pragma: allowlist secret - public immutable controller commit
+  ALERTMANAGER_CONTROLLER_SOURCE: '7ac70b7c8097695a4049b50a5bf1eb9afa58b752' # pragma: allowlist secret - public immutable controller commit
   ALERTMANAGER_PREPARATION_MINUTES: '14'
   ALERTMANAGER_NATIVE_STEP_MINUTES: '42'
   ALERTMANAGER_LIVE_SECURITY_MINUTES: '32'
@@ -6075,7 +6075,7 @@ jobs:
       - name: Verify semantic version tag
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
-          if ! echo "$TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$'; then
+          if ! grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$' <<< "$TAG"; then
             echo "❌ Invalid semantic version tag: $TAG"
             echo "Expected format: v1.2.3 or v1.2.3-beta"
             exit 1
@@ -6347,17 +6347,17 @@ jobs:
               return 0
             fi
 
-            if printf '%s' "$response" | grep -Eq '(^|[^0-9])404([^0-9]|$)|Not Found'; then
+            if grep -Eq '(^|[^0-9])404([^0-9]|$)|Not Found' <<< "$response"; then
               return 0
             fi
 
-            if [ -n "$FALLBACK_GH_TOKEN" ] && printf '%s' "$response" | grep -Eq '(^|[^0-9])403([^0-9]|$)|Resource not accessible by integration'; then
+            if [ -n "$FALLBACK_GH_TOKEN" ] && grep -Eq '(^|[^0-9])403([^0-9]|$)|Resource not accessible by integration' <<< "$response"; then
               if response="$(gh_api_value "$FALLBACK_GH_TOKEN" "$scope_path" "$variable_name" 2>&1)"; then
                 printf '%s\n' "$response"
                 return 0
               fi
 
-              if printf '%s' "$response" | grep -Eq '(^|[^0-9])404([^0-9]|$)|Not Found'; then
+              if grep -Eq '(^|[^0-9])404([^0-9]|$)|Not Found' <<< "$response"; then
                 return 0
               fi
             fi

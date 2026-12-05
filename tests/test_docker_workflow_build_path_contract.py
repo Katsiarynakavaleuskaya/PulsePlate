@@ -26,6 +26,8 @@ from urllib.request import HTTPHandler, HTTPSHandler, Request
 from urllib.response import addinfourl
 
 from fastapi.testclient import TestClient
+from tests.helpers.prometheus_control import ORDINARY_BUILD_IF, OWNER_OR_LEGACY
+
 import pytest
 import yaml
 
@@ -841,6 +843,7 @@ def test_finite_arm_sdk_origin_is_manual_canonical_static_and_not_tool_trust() -
     assert job["permissions"] == {"contents": "read", "actions": "read"}
     assert job["if"] == (
         "github.event_name == 'workflow_dispatch' && inputs.mode == 'backend-sdk-qualify' && "
+        "inputs.prometheus_pr == '' && inputs.prometheus_binding == '' && inputs.prometheus_source == '' && inputs.prometheus_control == '' && "
         "github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'"
     )
     targets = [
@@ -3853,24 +3856,22 @@ def test_prometheus_metadata_mode_is_explicit_and_independent() -> None:
     }
     jobs = workflow["jobs"]
     qualification = jobs["prometheus-source-qualification"]
-    assert "needs" not in qualification
+    assert qualification["needs"] == "prometheus-owner-admission"
     assert qualification["permissions"] == {"contents": "read", "actions": "read"}
     assert qualification["timeout-minutes"] == (
-        "${{ fromJSON(vars.PROMETHEUS_SOURCE_QUALIFICATION_TIMEOUT_MINUTES || "
+        "${{ fromJSON(inputs.prometheus_pr && '60' || vars.PROMETHEUS_SOURCE_QUALIFICATION_TIMEOUT_MINUTES || "
         "(inputs.prometheus_module_action == 'xnet062-replay' && '35' || '20')) }}"
     )
     assert qualification["env"] == {
         "PROMETHEUS_QUALIFICATION_SECONDS": "${{ inputs.prometheus_module_action == 'xnet062-replay' && '1800' || '900' }}",
         "PROMETHEUS_CLEANUP_SECONDS": "120",
     }
-    assert qualification["if"] == (
+    assert " ".join(qualification["if"].split()) == OWNER_OR_LEGACY + " " + (
         "github.event_name == 'workflow_dispatch' && "
         "inputs.mode == 'prometheus-source-qualify' && "
         "github.repository == 'Katsiarynakavaleuskaya/PulsePlate'"
     )
-    assert jobs["build"]["if"] == (
-        "github.event_name != 'workflow_dispatch' || inputs.mode == 'normal'"
-    )
+    assert " ".join(jobs["build"]["if"].split()) == ORDINARY_BUILD_IF
     assert jobs["publish"]["needs"] == ["build", "security-scan"]
     command = _step_by_name(qualification, "Qualify Prometheus package metadata only")["run"]
     assert "-m scripts.ci.prometheus_source_image" in command
@@ -3891,8 +3892,19 @@ def test_prometheus_metadata_mode_is_explicit_and_independent() -> None:
         step["env"]["GH_TOKEN"]
         == "${{ inputs.prometheus_module_action == 'xnet062-replay' && secrets.GITHUB_TOKEN || '' }}"
     )
+    admission = _step_by_name(
+        qualification, "Bind the nominated producer data without executing it"
+    )
+    assert admission["if"] == "inputs.prometheus_pr != ''"
+    assert admission["env"] == {
+        "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+        "GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+    }
+    assert qualification["steps"].index(admission) < qualification["steps"].index(step)
     assert not any(
-        "secrets." in str(other) for other in qualification["steps"] if other is not step
+        "secrets." in str(other)
+        for other in qualification["steps"]
+        if other is not step and other is not admission
     )
     checkout = _step_by_name(qualification, "Checkout qualification source")
     assert checkout["with"]["persist-credentials"] is False
@@ -14712,14 +14724,31 @@ def test_current_source_tuple_rejects_crossed_metadata(
     tmp_path: Path, name: str, field: str
 ) -> None:
     manifest = json.loads((REPO_ROOT / "scripts/ci/docker_source_artifacts.json").read_text())
+    selector = "alertmanager" if name.startswith("alertmanager") else None
+    clock = date(2026, 12, 4)
+    path = _write_docker_source_manifest(tmp_path, manifest)
+    assert name in {
+        item.name for item in docker_sources.load_manifest(path, today=clock, artifact=selector)
+    }
     row = next(row for row in manifest["artifacts"] if row["name"] == name)
-    row[field] = ["0" * 64] if field.endswith("_parts") else row[field] + "other"
-    with pytest.raises(RuntimeError):
-        docker_sources.load_manifest(
-            _write_docker_source_manifest(tmp_path, manifest),
-            today=date(2026, 10, 31),
-            artifact="alertmanager" if name.startswith("alertmanager") else None,
+    if field.endswith("_parts"):
+        row[field] = ["0" * len(part) for part in row[field]]
+    else:
+        row[field] += "other"
+    diagnostic = f"{name} source does not match its exact reviewed identity."
+    if field == "url":
+        diagnostic = f"{name} source URL does not match its exact reviewed identity."
+    elif field == "sha256_parts":
+        diagnostic = (
+            "Alertmanager SHA256 identity differs."
+            if selector
+            else f"{name} SHA256 metadata differs from its reviewed identity."
         )
+    with pytest.raises(RuntimeError) as caught:
+        docker_sources.load_manifest(
+            _write_docker_source_manifest(tmp_path, manifest), today=clock, artifact=selector
+        )
+    assert str(caught.value) == diagnostic
 
 
 def test_current_upstream_module_phase_enters_metadata_acquisition_without_build(
@@ -18007,7 +18036,10 @@ def test_p062_early_tool_caller_executes_shared_admission_and_closes_before_scan
     assert _step_index(job, "Install pinned tool scanner and acquire DB") < _step_index(
         job, "Compile one ORAS tool and qualify native format"
     )
-    assert job["timeout-minutes"] == 35 and early["timeout-minutes"] == 2
+    assert (
+        job["timeout-minutes"] == "${{ fromJSON(inputs.prometheus_pr && '65' || '35') }}"
+        and early["timeout-minutes"] == 2
+    )
     assert (
         early["if"] == "${{ github.ref == 'refs/heads/codex/dependency-alertmanager-remediation' }}"
     )
@@ -18085,7 +18117,7 @@ def test_prometheus_pair_upload_separates_only_two_native_save_diagnostics() -> 
     )
     assert not any("continue-on-error" in step for step in (check, diagnostic, required, candidate))
     assert "secrets." not in str((check, diagnostic, required, candidate))
-    assert job["timeout-minutes"] == 180
+    assert job["timeout-minutes"] == "${{ fromJSON(inputs.prometheus_pr && '220' || '180') }}"
 
 
 @pytest.mark.parametrize(

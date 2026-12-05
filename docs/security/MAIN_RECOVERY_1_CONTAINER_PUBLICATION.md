@@ -1622,3 +1622,29 @@ Each gate reported the same CVE and recorded the package version actually instal
 The standalone `trivy.yml` image audit selects Trivy CLI 0.76.2 through the existing pinned Aqua Action v0.36.0. Its main, scheduled and manual triggers keep their existing SARIF settings. The required pre-publication scan in `build.yml` and its native policy checks keep the independently qualified 0.74.0 executable. The complete build workflow is part of the accepted Prometheus producer identity. The Alertmanager and Caddy records also retain the scanner version used for their actual evidence. [Trivy 0.76.2 release](https://github.com/aquasecurity/trivy/releases/tag/v0.76.2) [Official CLI release](https://github.com/aquasecurity/trivy/releases/tag/v0.76.2)
 
 DevOps and security own retirement. Once Debian publishes an applicable Bookworm update, remove the local backport in a reviewed clean rebuild and repeat ABI, application and strict image checks. Restoring the original library reintroduces the affected code. PostgreSQL and Prometheus publication and digest pullback retain their existing gates.
+
+
+## PR #2513 producer bootstrap and protected-main nominations
+
+The owner authorized one new source qualification for #2513 after confirming
+that its workflow bytes differ from the historical selected recipe. The old
+selected source remains bound to all four original Git inputs. Original
+attempts, including #2494's completed T, Q and B, stay with their own
+generations.
+
+The source PR and execution control have separate identities. For the first
+#2513 release the owner reviews actual C and P0 before exposure, holds
+exclusive ref/dispatch custody and later reviews actual P1 after T. A future
+nomination executes from the independently authenticated protected-main
+workflow and consumes an open PR's reviewed source as regular files. Both
+identities are carried into the native run inventory and signed SPDX evidence.
+The finite producer's executable closure is independently checked before
+credentialed work. No token, registry permission or signing authority follows
+from a candidate's manifest or from a matching image digest.
+
+The private contract tests use synthetic native events for still-unreleased
+stages. Each real stage requires its independent owner release and actual
+native evidence. Existing positive publication, historical raw-byte recovery,
+and immutable registry readback remain required. See the owner procedure in
+`scripts/AGENTS.md` and the stage controls in
+`scripts/ci/prometheus_source_image.py:7630`.

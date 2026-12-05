@@ -6342,11 +6342,20 @@ def test_corrected_controller_requires_implementation_or_regression_delta(
         (None, None),
         ("historical", None),
         ("unfrozen", "publisher_stabilization_designation"),
+        ("wrong-predecessor", "publisher_stabilization_producer_lineage"),
         ("wrong-parent", "publisher_stabilization_designation"),
         ("omitted", "publisher_stabilization_complete_material"),
         ("extra", "publisher_repair_complete_maintenance_delta"),
         ("wrong-mode", "publisher_repair_complete_maintenance_delta"),
         ("wrapper", "publisher_stabilization_reviewed_sources"),
+        ("caller-template", "publisher_stabilization_reviewed_sources"),
+        ("owner-at-base", "publisher_stabilization_regular_material"),
+        ("owner-omitted", "publisher_stabilization_complete_material"),
+        ("owner-renamed", "publisher_repair_complete_maintenance_delta"),
+        ("owner-executable", "publisher_stabilization_regular_material"),
+        ("owner-symlink", "publisher_repair_complete_maintenance_delta"),
+        ("owner-body", "publisher_stabilization_reviewed_sources"),
+        ("prior-leaf-absent", "publisher_stabilization_regular_material"),
         ("test", "publisher_stabilization_reviewed_sources"),
         ("baseline", "publisher_stabilization_reviewed_baseline"),
         ("controller", "publisher_stabilization_designation_bytes"),
@@ -6358,7 +6367,9 @@ def test_corrected_controller_requires_implementation_or_regression_delta(
 def test_stabilization_publisher_checks_complete_sources_without_dispatch(
     monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None
 ) -> None:
+    from scripts.ci import prometheus_source_image as prom
     from scripts.ci.prometheus_source_image import QualificationError, canonical_data
+    from tests.test_deploy_contract_scripts import _synthetic_prometheus_manifest
 
     endpoints, blob, node = _publisher_git_fixture_objects(None)
     checker = runtime_surface._STABILIZATION_CHECKER
@@ -6366,9 +6377,18 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
     dot = ".secrets.baseline"
     paths = runtime_surface._STABILIZATION_PATHS
     callers = runtime_surface._STABILIZATION_CALLERS
-    wrappers = {"scripts/deploy.sh", "scripts/deploy_production.sh"}
+    wrappers = {
+        "scripts/deploy.sh",
+        "scripts/deploy_production.sh",
+        "scripts/QUICK_FIX_PRODUCTION.sh",
+    }
     stock = {p: ("100755" if p in wrappers else "100644", p.encode()) for p in paths}
     reviewed = {p: (mode, raw + b" reviewed") for p, (mode, raw) in stock.items()}
+    owner = runtime_surface._STABILIZATION_NPM_OWNER
+    if fault != "owner-at-base":
+        del stock[owner]
+    if fault == "prior-leaf-absent":
+        del stock["Dockerfile"]
     source, accepted = _repair_subject_fixture()
     stock[helper] = ("100644", f"_ALERT_ACCEPTED_CANDIDATE: dict = {accepted!r}\n".encode())
     reviewed[helper] = ("100644", stock[helper][1] + b"# reviewed sources\n")
@@ -6385,38 +6405,168 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
             + chr(92)
             + f"\n  --alertmanager-{label}-source {source['source']}\n"
         )
+    prior_bytes = b"old trusted Prometheus control"
+    old_ctrl = node(None, {prom.PRODUCER_FILES[0]: ("100644", prior_bytes)}, "prior control")
+    monkeypatch.setattr(runtime_surface, "_PROM_REPAIR_SOURCE", old_ctrl)
+
+    def pin_assertion(raw: bytes) -> bytes:
+        return f'len(raw) != {len(raw)} or hashlib.sha256(raw).hexdigest() != "{hashlib.sha256(raw).hexdigest()}"'.encode()
+
+    prototype += (old_ctrl + "\n") * 4 + (pin_assertion(prior_bytes).decode() + "\n") * 3
+
+    def row(data: bytes) -> bytes:
+        return (
+            rb"100644 blob " + blob(data).encode() + rb"\tscripts/ci/prometheus_source_image.py\0"
+        )
+
+    prototype += (row(prior_bytes).decode() + "\n") * 3
+    nightly = ".github/workflows/nightly-tests.yml"
+    stock[nightly] = (
+        "100644",
+        f"          CONTROLLER_SHA: {old_ctrl} # pragma: allowlist secret - public trusted control commit\n".encode(),
+    )
+    reviewed[nightly] = stock[nightly]
     for path in callers:
         stock[path] = ("100644", prototype.encode())
+        reviewed[path] = ("100644", prototype.encode() + b"# reviewed shell correction\n")
     for kind in ("staging", "production", "production.selfhosted"):
         stock[f"deploy/docker-compose.{kind}.yaml"] = (
             "100644",
             f"  alertmanager:\n    image: ghcr.io/katsiarynakavaleuskaya/pulseplate@{source['manifest']}\n".encode(),
         )
+    stock["deploy/prometheus/Containerfile"] = ("100644", prom.finite_recipe())
     technical_tree = {**stock, **reviewed}
     slot = b'\n_STABILIZATION_TECHNICAL = ""  # pragma: allowlist secret\n'
     technical_tree[checker] = ("100644", b"prototype" + slot)
-    digest = {p: blob(technical_tree[p][1]) for p in runtime_surface._STABILIZATION_SOURCES}
-    monkeypatch.setattr(
-        runtime_surface,
-        "_STABILIZATION_SOURCE_DIGEST",
-        hashlib.sha256(canonical_data(digest)).hexdigest(),
-    )
-    if fault == "omitted":
+    healthy_tree = dict(technical_tree)
+    if fault == "owner-omitted":
+        del technical_tree[owner]
+    elif fault == "owner-renamed":
+        technical_tree[owner + ".other"] = technical_tree.pop(owner)
+    elif fault in {"owner-executable", "owner-symlink"}:
+        technical_tree[owner] = (
+            "100755" if fault == "owner-executable" else "120000",
+            reviewed[owner][1],
+        )
+    elif fault == "owner-body":
+        technical_tree[owner] = ("100644", b"unreviewed owner document")
+    elif fault == "omitted":
         technical_tree["RUNBOOK_AGENT.md"] = stock["RUNBOOK_AGENT.md"]
     elif fault == "extra":
         technical_tree["unreviewed.py"] = ("100644", b"foreign")
     elif fault == "wrong-mode":
         technical_tree["scripts/deploy.sh"] = ("100644", reviewed["scripts/deploy.sh"][1])
-    elif fault in {"wrapper", "test"}:
-        path = (
-            "scripts/deploy.sh" if fault == "wrapper" else "tests/test_pr_review_material_seal.py"
-        )
+    elif fault in {"wrapper", "test", "caller-template"}:
+        path = {
+            "wrapper": "scripts/deploy.sh",
+            "test": "tests/test_pr_review_material_seal.py",
+            "caller-template": ".github/workflows/cd.yml",
+        }[fault]
         mode, raw = technical_tree[path]
         technical_tree[path] = (mode, raw + b"\nforeign")
     elif fault == "baseline":
         technical_tree[dot] = ("100644", canonical_data({**baseline, "changed_policy": True}))
     base = node(None, stock, "B")
-    technical = node(base, technical_tree, "P")
+    published_tree = dict(stock)
+    for path in callers:
+        published_tree[path] = ("100644", prototype.replace(incumbent, "f" * 40).encode())
+    predecessor = node(base, published_tree, "previously reviewed callers")
+    monkeypatch.setattr(prom, "OWNER_BOOTSTRAP_BASE", base)
+
+    def producer_chain(
+        before: dict[str, tuple[str, bytes]],
+    ) -> tuple[list[str], dict[str, tuple[str, bytes]]]:
+        stage_zero = {
+            "schema": prom.IMAGE_SCHEMA,
+            "phase": "source_prepared",
+            "inputs": prom.declared_inputs(),
+            "candidate": None,
+            "selection": None,
+        }
+        c = node(predecessor, before, "C")
+        prepared_tree = dict(before)
+        for path in callers:
+            prepared_tree[path] = (
+                "100644",
+                before[path][1]
+                .replace(old_ctrl.encode(), c.encode())
+                .replace(
+                    pin_assertion(prior_bytes), pin_assertion(before[prom.PRODUCER_FILES[0]][1])
+                )
+                .replace(row(prior_bytes), row(before[prom.PRODUCER_FILES[0]][1])),
+            )
+        prepared_tree[nightly] = (
+            "100644",
+            before[nightly][1].replace(old_ctrl.encode(), c.encode()),
+        )
+
+        def set_manifest(tree: dict[str, tuple[str, bytes]], value: dict[str, Any]) -> None:
+            tree[prom.MANIFEST_PATH] = ("100644", canonical_data(value))
+
+        set_manifest(prepared_tree, stage_zero)
+        p0 = node(c, prepared_tree, "P0")
+
+        def grant(tree: dict[str, tuple[str, bytes]], source_head: str) -> dict[str, Any]:
+            inv = {
+                n: {"bytes": len(tree[n][1]), "sha256": prom.sha(tree[n][1])}
+                for n in (*prom.PRODUCER_FILES, prom.MANIFEST_PATH)
+            }
+            return {
+                "executor_head": source_head,
+                "executor_ref": prom.OWNER_BOOTSTRAP_REF,
+                "nomination": {
+                    "pr": "2513",
+                    "base": base,
+                    "control": c,
+                    "p0": p0,
+                    "source": source_head,
+                    "source_digest": prom.sha(canonical_data(inv)),
+                },
+            }
+
+        selected = _synthetic_prometheus_manifest()
+        values = selected["inputs"]["oras"]["retained"]
+        values.update(source_head=p0, owner_execution=grant(prepared_tree, p0))
+        stage_one = prom.one_object(canonical_data(stage_zero))
+        stage_one["inputs"]["oras"]["retained"] = values
+        p1tree = dict(prepared_tree)
+        set_manifest(p1tree, stage_one)
+        p1 = node(p0, p1tree, "P1")
+        selected["inputs"] = stage_one["inputs"]
+        selected["candidate"]["producer"].update(
+            source_head=p1,
+            source_ref=prom.OWNER_BOOTSTRAP_REF,
+            pr_number=2513,
+            owner_execution=grant(p1tree, p1),
+        )
+        p2tree = dict(p1tree)
+        set_manifest(p2tree, selected)
+        p2 = node(p1, p2tree, "P2")
+        frozen = dict(p2tree)
+        for name in (checker, "tests/test_docker_runtime_dependency_surface.py"):
+            frozen[name] = ("100644", frozen[name][1] + b"\nfinal inventory")
+        technical = node(p2, frozen, "T")
+        for sha, parent, names in (
+            (p0, c, sorted(callers | {nightly, prom.MANIFEST_PATH})),
+            (p1, p0, [prom.MANIFEST_PATH]),
+            (p2, p1, [prom.MANIFEST_PATH]),
+        ):
+            endpoints[f"/commits/{sha}?per_page=100&page=1"] = {
+                "sha": sha,
+                "parents": [{"sha": parent}],
+                "files": [{"filename": path, "status": "modified"} for path in names],
+            }
+        return [c, p0, p1, p2, technical], frozen
+
+    _, healthy_final = producer_chain(healthy_tree)
+    digest = {p: blob(healthy_final[p][1]) for p in runtime_surface._STABILIZATION_SOURCES}
+    monkeypatch.setattr(
+        runtime_surface,
+        "_STABILIZATION_SOURCE_DIGEST",
+        hashlib.sha256(canonical_data(digest)).hexdigest(),
+    )
+    phases, technical_tree = producer_chain(technical_tree)
+    technical = phases[-1]
     designated = technical_tree[checker][1].replace(b'""', b'"' + technical.encode() + b'"')
     if fault == "controller":
         designated += b"\nforeign"
@@ -6424,7 +6574,7 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
     controller = node(base if fault == "wrong-parent" else technical, controller_tree, "K")
     caller_tree = dict(controller_tree)
     for p in callers:
-        raw = prototype.replace(incumbent, controller).encode()
+        raw = controller_tree[p][1].replace(incumbent.encode(), controller.encode())
         if fault == "caller" and p.endswith("cd.yml"):
             raw += b"\nforeign caller bytes"
         caller_tree[p] = ("100644", raw)
@@ -6434,7 +6584,7 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
         "parents": [{"sha": controller}],
         "files": [{"filename": p, "status": "modified"} for p in sorted(callers)],
     }
-    mapping = "docs/review/PR_81_FIXED_MAPPING.md"
+    mapping = "docs/review/PR_2513_FIXED_MAPPING.md"
     closed = {
         **caller_tree,
         mapping: ("100755" if fault == "mapping-mode" else "100644", b"mapping"),
@@ -6451,38 +6601,43 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
     historical = fault == "historical"
     repo = {"id": 1043311030, "full_name": runtime_surface.CADDY_REPOSITORY}
     pr = {
-        "number": 81,
+        "number": 2513,
         "base": {"ref": "main", "sha": base, "repo": repo},
         "head": {"ref": runtime_surface._STABILIZATION_BRANCH, "sha": final, "repo": repo},
         "state": "closed" if historical else "open",
         "merged": historical,
         "merge_commit_sha": node(base, closed, "squash"),
     }
-    endpoints["/pulls/81"] = pr
+    endpoints["/pulls/2513"] = pr
     endpoints["/git/ref/heads/main"] = {
         "ref": "refs/heads/main",
         "object": {"type": "commit", "sha": base},
     }
-    commits = [endpoints["/git/commits/" + sha] for sha in (technical, controller)]
+    commits = [endpoints["/git/commits/" + sha] for sha in (predecessor, *phases, controller)]
     endpoints[f"/compare/{base}...{controller}"] = {
         "base_commit": {"sha": base},
         "merge_base_commit": {"sha": base},
         "status": "ahead",
-        "ahead_by": 2,
+        "ahead_by": len(commits),
         "behind_by": 0,
-        "total_commits": 2,
+        "total_commits": len(commits),
         "commits": commits,
     }
     monkeypatch.setattr(runtime_surface, "_STABILIZATION_BASE", base)
     monkeypatch.setattr(
+        runtime_surface,
+        "_STABILIZATION_PREDECESSOR",
+        base if fault == "wrong-predecessor" else predecessor,
+    )
+    monkeypatch.setattr(
         runtime_surface, "_STABILIZATION_TECHNICAL", "" if fault == "unfrozen" else technical
     )
-    grant = {"pr": "81", "base": base, "controller": controller, "callers": w}
-    actual_paths = set(paths | callers if historical else paths)
+    grant = {"pr": "2513", "base": base, "controller": controller, "callers": w}
+    actual_paths = set(paths)
 
     def verify() -> None:
         runtime_surface.require_dispatched_publisher_repair_paths(
-            endpoints.__getitem__, 81, grant, actual_paths, historical=historical
+            endpoints.__getitem__, 2513, grant, actual_paths, historical=historical
         )
 
     if diagnostic is not None:
@@ -6495,3 +6650,146 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
             verify()
         with pytest.raises(QualificationError, match="publisher_repair_complete_maintenance_delta"):
             runtime_surface.require_publisher_repair_paths(set(paths))
+
+
+@pytest.mark.parametrize("historical", [False, True])
+def test_stabilization_publisher_keeps_ordinary_path_check_offline(historical: bool) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    calls: list[str] = []
+
+    def unavailable(endpoint: str) -> Any:
+        calls.append(endpoint)
+        raise RuntimeError("recorded service unavailable")
+
+    grant = {"pr": "2514", "base": runtime_surface._STABILIZATION_BASE}
+    for base in (runtime_surface._STABILIZATION_BASE, "b" * 40):
+        grant["base"] = base
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            unavailable,
+            2514,
+            grant,
+            {runtime_surface._STABILIZATION_CHECKER},
+            historical=historical,
+        )
+        with pytest.raises(
+            QualificationError, match="^publisher_repair_complete_maintenance_delta$"
+        ):
+            runtime_surface.require_dispatched_publisher_repair_paths(
+                unavailable, 2514, grant, {"extra"}, historical=historical
+            )
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("number", "grant_pr", "wrong_base", "observed_number", "wrong_branch", "expected_calls"),
+    [
+        (2514, "2513", False, 2513, False, []),
+        (2513, "2514", False, 2513, False, []),
+        (2513, "2513", True, 2513, False, []),
+        (2513, "2513", False, 2514, False, ["/pulls/2513"]),
+        (2513, "2513", False, 2513, True, ["/pulls/2513"]),
+    ],
+)
+def test_stabilization_publisher_rejects_partial_path_identity(
+    number: int,
+    grant_pr: str,
+    wrong_base: bool,
+    observed_number: int,
+    wrong_branch: bool,
+    expected_calls: list[str],
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    calls: list[str] = []
+
+    def recorded_pr(endpoint: str) -> dict[str, Any]:
+        calls.append(endpoint)
+        branch = "unrelated" if wrong_branch else runtime_surface._STABILIZATION_BRANCH
+        return {"number": observed_number, "head": {"ref": branch}}
+
+    base = "b" * 40 if wrong_base else runtime_surface._STABILIZATION_BASE
+    with pytest.raises(QualificationError, match="^publisher_stabilization_identity$"):
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            recorded_pr,
+            number,
+            {"base": base, "pr": grant_pr},
+            {runtime_surface._STABILIZATION_CHECKER},
+            historical=False,
+        )
+    assert calls == expected_calls
+
+
+@pytest.mark.parametrize(
+    ("number", "branch", "base"),
+    [
+        (2513, "unrelated", runtime_surface._STABILIZATION_BASE),
+        (2514, runtime_surface._STABILIZATION_BRANCH, runtime_surface._STABILIZATION_BASE),
+        (2513, runtime_surface._STABILIZATION_BRANCH, "b" * 40),
+    ],
+)
+def test_stabilization_publisher_rejects_partial_material_identity_without_reads(
+    number: int, branch: str, base: str
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    with pytest.raises(QualificationError, match="^publisher_stabilization_identity$"):
+        runtime_surface._publisher_repair_material(
+            {}.__getitem__, base, "c" * 40, "d" * 40, {"number": number, "head": {"ref": branch}}
+        )
+
+
+def test_stabilization_publisher_pins_match_reviewed_inventory() -> None:
+    """Independently reviewed Git blobs for the corrected stabilization material."""
+    from scripts.ci.prometheus_source_image import canonical_data
+
+    reviewed = {
+        ".dockerignore": "6f785cd3c3f74980af3e993b0e455939dc7fd8aa",  # pragma: allowlist secret - public Git blob
+        ".github/workflows/build.yml": "41a6757fcf36e09a25579fd861f50c816a86d46b",  # pragma: allowlist secret - public Git blob
+        ".github/workflows/cd.yml": "711952752220b6fcc71eae8d4d076fbd5257a474",  # pragma: allowlist secret - public Git blob
+        ".github/workflows/ci.yml": "2b940c74ba001d75f09c48c39fd998c9d8861f5d",  # pragma: allowlist secret - public Git blob
+        ".github/workflows/nightly-tests.yml": "486ed298a3fc5358717400a22eb8ea7e84737df0",  # pragma: allowlist secret - public Git blob
+        "AGENTS.md": "68c03842ad3030f31b3f052227bad58bd5f3f8fe",  # pragma: allowlist secret - public Git blob
+        "Dockerfile": "8ab439c5658ce47211f0a83e4fabcac2267ca7c6",  # pragma: allowlist secret - public Git blob
+        "RUNBOOK_AGENT.md": "db942dfda97503917bc2fd7881e33a5658286aa2",  # pragma: allowlist secret - public Git blob
+        "deploy/prometheus/image-manifest.json": "769ad29e1d60e57c83bef01dc1b33ceda838c339",  # pragma: allowlist secret - public Git blob
+        "docs/orchestration/PR_ORCHESTRATION_CONTRACT_MATRIX.md": "3ec44c8a864e0adcf2dcb451228521e6cce16d8d",  # pragma: allowlist secret - public Git blob
+        "docs/roadmap/BACKLOG_LEDGER.md": "0ea2a015cfc6175ec189f8bd865bf305bc116494",  # pragma: allowlist secret - public Git blob
+        "docs/security/CVE-2026-sqlite-runtime-removal.md": "2d78687e1bd7760df6ece120ad18ee89d3608f3d",  # pragma: allowlist secret - public Git blob
+        "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md": "ac69d25ae1e466f571016abff326e8b8eb32202b",  # pragma: allowlist secret - public Git blob
+        "docs/security/PR_2513_NPM_TRIVY_REMEDIATION.md": "704acffc8fc548a45170a113451369ffbe5dec28",  # pragma: allowlist secret - public Git blob
+        "frontend/package-lock.json": "f12fa2f8fd3da8ae2eee41126d1e951cafb59622",  # pragma: allowlist secret - public Git blob
+        "frontend/package.json": "35ffc9a4b981eda09b7417c74acac7cb88b5c5cf",  # pragma: allowlist secret - public Git blob
+        "scripts/QUICK_FIX_PRODUCTION.sh": "8115310d5ba9ca2fa0aab0a15f73f7e546bf9dfc",  # pragma: allowlist secret - public Git blob
+        "scripts/ci/check_jwt_fastlane_unblock.py": "ed38326e1b85972e0f8cf91e0403adaea0e2ca2b",  # pragma: allowlist secret - public Git blob
+        "scripts/ci/check_pr_merge_readiness.py": "0dae603d7dac4b7f0e1c2c126e9b78f23f3d2de4",  # pragma: allowlist secret - public Git blob
+        "scripts/ci/check_private_python_proxy_health.py": "878c01036524eb09d92861d096d8fad8d4d0c6d8",  # pragma: allowlist secret - public Git blob
+        "scripts/ci/docker_source_artifacts.json": "a7432a7e17a5c56a0101f025285bed156e7a4d0b",  # pragma: allowlist secret - public Git blob
+        "scripts/ci/fetch_docker_source_artifacts.py": "f2820f46d15981f768efaa5d4402c863dc59bf6b",  # pragma: allowlist secret - public Git blob
+        "scripts/ci/prometheus_source_image.py": "5bf421ef20e4e72a70d25a6465fa437aa979cb7b",  # pragma: allowlist secret - public Git blob
+        "scripts/deploy.sh": "b9e5a8a8a250a57cfc31d3adf7ae74f8b7f66433",  # pragma: allowlist secret - public Git blob
+        "scripts/deploy_production.sh": "dc311c02cbb94fc78ca3119a0f6a152fe636afab",  # pragma: allowlist secret - public Git blob
+        "scripts/orchestration/pr_review_evidence.py": "af5fe2a918375a6289292d78443df91404731671",  # pragma: allowlist secret - public Git blob
+        "scripts/orchestration/review_mapping_artifact.py": "d003660c62f17a59471fe01fdb89aabd68e61c30",  # pragma: allowlist secret - public Git blob
+        "scripts/playwright_mcp.py": "83071d623ddf12db1407a60379832c55d0b3b7c2",  # pragma: allowlist secret - public Git blob
+        "tests/helpers/prometheus_control.py": "d6f6e75294441e59088d4f9f9fe5c3b5287f2ee9",  # pragma: allowlist secret - public Git blob
+        "tests/test_cd_workflow_production_deploy_gate.py": "fdcbb2ecfad647b8ef97c822453a858e2ce08cf0",  # pragma: allowlist secret - public Git blob
+        "tests/test_ci_workflow_pr_size_governance_contract.py": "ce7e54f5aa315786732a32b1011196b0af2185c8",  # pragma: allowlist secret - public Git blob
+        "tests/test_docker_workflow_build_path_contract.py": "8b09a03d254dcc53cba9de80b79566bed3ebfeb1",  # pragma: allowlist secret - public Git blob
+        "tests/test_frontend_dependency_guards.py": "332a3357e9f4890aa1aad961d2e8086652268021",  # pragma: allowlist secret - public Git blob
+        "tests/test_jwt_fastlane_unblock_guard.py": "289efa396efbdc38bd902d2000acaccd0c44914a",  # pragma: allowlist secret - public Git blob
+        "tests/test_pr_merge_readiness_gate.py": "a161ba460bf15b43bf256dbe3fcc39010225ded2",  # pragma: allowlist secret - public Git blob
+        "tests/test_pr_review_material_seal.py": "eefe3ffc08888cd663949fa720cfc1dde46794de",  # pragma: allowlist secret - public Git blob
+        "tests/test_private_python_proxy_health.py": "aeb09ca9e8534ef59671054ff238555b8de3823b",  # pragma: allowlist secret - public Git blob
+        "tests/test_prometheus_source_image.py": "4fd6e9c889b45afceb087f164ac78614b762fece",  # pragma: allowlist secret - public Git blob
+        "tests/test_review_mapping_artifact.py": "4f668ff2259e0036b7fe8599d83db0b7018ed0d9",  # pragma: allowlist secret - public Git blob
+        "tests/test_root_npm_dependency_guards.py": "c58a109839953493b15e0d0dd85624553676d944",  # pragma: allowlist secret - public Git blob
+        "tests/test_trivy_ignore_policy_expiry.py": "29ee224b231c23bd37dcd06dbd50888daacdcc65",  # pragma: allowlist secret - public Git blob
+    }
+    assert set(reviewed) == runtime_surface._STABILIZATION_SOURCES
+    assert (
+        hashlib.sha256(canonical_data(reviewed)).hexdigest()
+        == runtime_surface._STABILIZATION_SOURCE_DIGEST
+    )
+    oid = "23b766192d96ea4402f5852fd4689c4251d13f0e"  # pragma: allowlist secret - public Git blob
+    assert runtime_surface._STABILIZATION_BASELINE == oid

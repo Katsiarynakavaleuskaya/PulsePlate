@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import base64
 import copy
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import gzip
@@ -33,7 +34,7 @@ import tarfile
 import time
 from typing import Any, BinaryIO, cast
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 import uuid
 import zipfile
@@ -2506,10 +2507,14 @@ def qualify(
     primary_error: BaseException | None = None
     compact_report: dict[str, Any] | None = None
     try:
-        if os.environ.get("GITHUB_REF") == P062_REF:
+        if os.environ.get("GITHUB_REF") == P062_REF or _owner_nomination_enabled():
             require(derive_xnet062, "p062_Q_exact_selector")
             stage = "authenticated_P1_and_retained_T"
-            root = producer_paths()[0].parents[2]
+            root = (
+                _owner_material_root()
+                if _owner_nomination_enabled()
+                else producer_paths()[0].parents[2]
+            )
             api = GitHubRead(work / "GitHub-private", evidence, deadline, cleanup)
             authentication_error: BaseException | None = None
             try:
@@ -2583,7 +2588,7 @@ def qualify(
                 target_version="v0.62.0" if derive_xnet062 else "v0.60.0",
                 compiler_artifact=compiler_artifact,
             )
-            if report.get("admission", {}).get("producer_epoch") == "xnet062":
+            if report.get("admission", {}).get("producer_epoch") in ("xnet062", "owner-xnet062"):
                 for replay in report["module_derivation"]["replays"]:
                     exact_data(replay["derived_locks"], DERIVED_LOCKS)
             derive_completed = True
@@ -2722,7 +2727,12 @@ def qualify(
             report["module_inventory_sha256"] = sha(
                 json.dumps(module_inventory, sort_keys=True).encode()
             )
-        report["producer"] = {str(p): file_hash(p) for p in producer_paths()}
+        report_paths = (
+            tuple(_owner_material_root() / n for n in PRODUCER_FILES[:2])
+            if _owner_nomination_enabled()
+            else producer_paths()
+        )
+        report["producer"] = {str(p): file_hash(p) for p in report_paths}
     except BaseException as error:
         primary_error = error
         report["failure"] = {
@@ -4069,10 +4079,81 @@ def read_image_manifest(
     return value
 
 
+def _owner_execution(value: dict[str, Any], purpose: str) -> dict[str, Any] | None:
+    """Decode the closed new control/material binding without changing legacy coordinates."""
+    if "owner_execution" not in value:
+        return None
+    execution = value["owner_execution"]
+    require(
+        type(execution) is dict
+        and set(execution) == {"executor_head", "executor_ref", "nomination"},
+        "owner_producer_execution_shape",
+    )
+    n = execution["nomination"]
+    require(
+        type(n) is dict
+        and set(n) == {"pr", "base", "control", "p0", "source", "source_digest"}
+        and all(type(v) is str for v in n.values()),
+        "owner_producer_execution_nomination",
+    )
+    decoded = owner_producer_inputs(n["pr"], _owner_binding(n), purpose)
+    exact_data(n, decoded)
+    require(n["source"] == value["source_head"], "owner_producer_selected_source")
+    head, ref = execution["executor_head"], execution["executor_ref"]
+    if n["pr"] == str(OWNER_BOOTSTRAP_PR):
+        require(
+            head == n["source"]
+            and ref == OWNER_BOOTSTRAP_REF
+            and n["base"] == OWNER_BOOTSTRAP_BASE,
+            "owner_producer_recorded_bootstrap",
+        )
+    else:
+        require(
+            int(n["pr"]) not in (2491, 2494, 2497)
+            and head == n["base"] == n["control"]
+            and ref == "refs/heads/main"
+            and head != n["source"],
+            "owner_producer_recorded_main",
+        )
+    if "pr_number" in value:
+        require(value["pr_number"] == int(n["pr"]), "owner_producer_selected_PR")
+    return cast(dict[str, Any], execution)
+
+
+def _verified_owner_original(run: dict[str, Any], record: dict[str, Any], purpose: str) -> None:
+    evidence = _owner_execution(record, purpose)
+    if evidence is None:
+        require(
+            not str(run.get("display_title", "")).startswith("PP/"),
+            "owner_producer_missing_signed_material",
+        )
+        return
+    n = evidence["nomination"]
+    require(
+        run["head_sha"] == evidence["executor_head"]
+        and "refs/heads/" + run["head_branch"] == evidence["executor_ref"]
+        and run["display_title"]
+        == "PP/" + n["pr"] + "/" + _owner_stage_code(purpose) + "/" + _owner_binding(n)
+        and run["event"] == "workflow_dispatch"
+        and run["status"] == "completed"
+        and run["conclusion"] == "success"
+        and run["run_attempt"] == 1
+        and run["workflow_id"] == 199904435
+        and run["path"] == ".github/workflows/build.yml"
+        and run["repository"]["id"] == run["head_repository"]["id"] == 1043311030
+        and all(
+            (run[key]["login"], run[key]["id"], run[key]["type"])
+            == (GHCR_REPOSITORY.split("/")[0], 169792616, "User")
+            for key in ("actor", "triggering_actor")
+        ),
+        "owner_producer_original_signed_source",
+    )
+
+
 def validate_tool_coordinates(value: Any) -> None:
     require(
         type(value) is dict
-        and set(value)
+        and set(value) - {"owner_execution"}
         == {
             "source_head",
             "run_id",
@@ -4090,6 +4171,7 @@ def validate_tool_coordinates(value: Any) -> None:
         and re.fullmatch(r"[0-9a-f]{40}", value["source_head"]) is not None,
         "tool_source_head",
     )
+    _owner_execution(value, "tool")
     for name in ("run_id", "artifact_id", "binary_bytes"):
         require(type(value[name]) is int and value[name] > 0, "tool_retained_positive_integer")
     require(value["binary_bytes"] <= 64 * 1024**2, "tool_binary_bound")
@@ -4653,7 +4735,7 @@ def validate_candidate_coordinates(value: Any) -> None:
     producer = value["producer"]
     require(
         type(producer) is dict
-        and set(producer)
+        and set(producer) - {"owner_execution"}
         == {
             "workflow_id",
             "workflow_path",
@@ -4674,6 +4756,7 @@ def validate_candidate_coordinates(value: Any) -> None:
         and type(producer["run_attempt"]) is int,
         "candidate_producer_workflow_attempt",
     )
+    _owner_execution(producer, "pair")
     for field in ("workflow_id", "pr_number", "run_id"):
         require(type(producer[field]) is int and producer[field] > 0, "candidate_positive_ID")
     require(
@@ -5414,6 +5497,24 @@ class GitHubRead:
                 )
                 is not None
             )
+        elif endpoint.startswith(
+            prefix + "/actions/workflows/build.yml/runs?event=workflow_dispatch&actor="
+        ):
+            stamp = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
+            match = re.fullmatch(
+                re.escape(
+                    prefix
+                    + "/actions/workflows/build.yml/runs?event=workflow_dispatch&actor="
+                    + GHCR_REPOSITORY.split("/")[0]
+                )
+                + r"&branch=(?:main|codex%2Fstabilize-main-docker-proxy-20261204)&created=("
+                + stamp
+                + r")%2E%2E("
+                + stamp
+                + r")&per_page=100&page=([1-9]|10)",
+                endpoint,
+            )
+            accepted = bool(match and match[1] <= match[2])
         else:
             accepted = (
                 (endpoint == prefix or endpoint.startswith(prefix + "/"))
@@ -5500,6 +5601,19 @@ class GitHubRead:
             CLEANING = previous_cleaning
 
     def source_files(self, head: str, paths: tuple[str, ...]) -> dict[str, bytes]:
+        return GitHubRead._regular_files(self, head, paths, (*PRODUCER_FILES, MANIFEST_PATH))
+
+    def owner_control_files(self, head: str, paths: tuple[str, ...]) -> dict[str, bytes]:
+        callers = OWNER_BOOTSTRAP_WORKFLOWS
+        require(
+            paths in (callers, (*callers, PRODUCER_FILES[0]), (".secrets.baseline", MANIFEST_PATH)),
+            "owner_producer_finite_control_paths",
+        )
+        return GitHubRead._regular_files(self, head, paths, paths)
+
+    def _regular_files(
+        self, head: str, paths: tuple[str, ...], allowed: tuple[str, ...]
+    ) -> dict[str, bytes]:
         require(
             type(head) is str and re.fullmatch(r"[0-9a-f]{40}", head) is not None,
             "GitHub_source_SHA",
@@ -5522,14 +5636,7 @@ class GitHubRead:
         result = {}
         for path in paths:
             require(
-                type(path) is str
-                and path
-                in {
-                    "scripts/ci/prometheus_source_image.py",
-                    ".github/workflows/build.yml",
-                    "deploy/prometheus/Containerfile",
-                    "deploy/prometheus/image-manifest.json",
-                },
+                type(path) is str and path in allowed,
                 "GitHub_finite_source_path",
             )
             rows = [row for row in tree["tree"] if row.get("path") == path]
@@ -5550,10 +5657,7 @@ class GitHubRead:
                 and blob.get("size") == len(raw)
                 and type(blob.get("size")) is int
                 and blob.get("sha") == rows[0]["sha"]
-                and hashlib.sha1(
-                    b"blob " + str(len(raw)).encode() + b"\0" + raw, usedforsecurity=False
-                ).hexdigest()
-                == rows[0]["sha"],
+                and _git_blob_oid(raw) == rows[0]["sha"],
                 "GitHub_blob_native_identity",
             )
             result[path] = raw
@@ -5566,6 +5670,17 @@ PRODUCER_FILES = (
     "deploy/prometheus/Containerfile",
 )
 MANIFEST_PATH = "deploy/prometheus/image-manifest.json"
+OWNER_BOOTSTRAP_WORKFLOWS = (
+    ".github/workflows/ci.yml",
+    ".github/workflows/cd.yml",
+    ".github/workflows/nightly-tests.yml",
+)
+
+
+def _git_blob_oid(raw: bytes) -> str:
+    return hashlib.sha1(
+        b"blob " + str(len(raw)).encode() + bytes(1) + raw, usedforsecurity=False
+    ).hexdigest()
 
 
 def authenticate_pr_source(
@@ -5817,6 +5932,55 @@ def candidate_source_root(
     return destination
 
 
+def _owner_selected_graph(
+    api: GitHubRead, pr: dict[str, Any], manifest: dict[str, Any], final: str
+) -> None:
+    """Keep P2 a real output-selection child of the nominated P1 throughout this PR."""
+    producer = manifest["candidate"]["producer"]
+    execution = _owner_execution(producer, "pair")
+    require(execution is not None, "owner_producer_selected_authority")
+    selection = cast(dict[str, Any], execution)["nomination"]
+    number, p0, p1 = pr["number"], selection["p0"], selection["source"]
+    require(
+        producer["pr_number"] == number and pr["head"]["sha"] == final and p1 != final,
+        "owner_producer_selected_descendant",
+    )
+    authenticate_pr_source(api, number, p0, final, producer["source_ref"])
+    prefix = "/repos/" + GHCR_REPOSITORY
+    graph = api.pages(prefix + f"/pulls/{number}/commits", None, pr["commits"])
+    children = [r["sha"] for r in graph if [p["sha"] for p in r["parents"]] == [p1]]
+    require(len(children) == 1, "owner_producer_single_selection_child")
+    first_child = children[0]
+    first_edit = api.json(prefix + f"/commits/{first_child}?per_page=100&page=1")
+    if [(f["filename"], f["status"]) for f in first_edit["files"]] == [
+        (".secrets.baseline", "modified")
+    ]:
+        following = [r["sha"] for r in graph if [p["sha"] for p in r["parents"]] == [first_child]]
+        require(len(following) == 1, "owner_producer_single_selection_child")
+        selected = following[0]
+    else:
+        selected = first_child
+    _owner_phase_edge(api, p1, selected, {MANIFEST_PATH})
+    require_native_ancestor(api, selected, final)
+    original = api.source_files(selected, (MANIFEST_PATH,))[MANIFEST_PATH]
+    retained = api.source_files(final, (MANIFEST_PATH,))[MANIFEST_PATH]
+    require(original == retained, "owner_producer_selected_manifest_drift")
+    exact_data(one_object(original), manifest)
+    tool = manifest["inputs"]["oras"]["retained"]
+    tool_execution = _owner_execution(tool, "tool")
+    require(
+        tool_execution is not None and tool["source_head"] == p0, "owner_producer_selected_tool"
+    )
+    tool_n = cast(dict[str, Any], tool_execution)["nomination"]
+    exact_data(
+        {k: tool_n[k] for k in ("pr", "base", "control", "p0")},
+        {k: selection[k] for k in ("pr", "base", "control", "p0")},
+    )
+    _verified_owner_original(
+        api.json(prefix + f'/actions/runs/{producer["run_id"]}/attempts/1'), producer, "pair"
+    )
+
+
 def event_admission(
     api: GitHubRead, root: Path, event: dict[str, Any], event_name: str, head: str
 ) -> dict[str, Any]:
@@ -5876,12 +6040,16 @@ def event_admission(
         authenticate_pr_source(api, number, producer["source_head"], head, producer["source_ref"])
         authenticate_producer_inputs(api, root, producer["source_head"])
         if manifest["inputs"]["source"]["derived_locks"] == DERIVED_LOCKS:
-            require(
-                number == 2494
-                and producer["source_ref"] == P062_REF
-                and head != producer["source_head"],
-                "p062_P2_distinct_actual_output_descendant",
-            )
+            owner = _owner_execution(producer, "pair")
+            if owner:
+                _owner_selected_graph(api, pr, manifest, head)
+            else:
+                require(
+                    number == 2494
+                    and producer["source_ref"] == P062_REF
+                    and head != producer["source_head"],
+                    "p062_P2_distinct_actual_output_descendant",
+                )
             require_native_ancestor(api, producer["source_head"], head)
         return {"mode": "changed_pr_candidate", "head": head, "publisher_head": None}
     require(event_name in ("push", "schedule", "workflow_dispatch"), "consumer_event_table")
@@ -5942,6 +6110,8 @@ def event_admission(
                 and pr.get("merge_commit_sha") == head,
                 "new_selection_actual_squash",
             )
+            if _owner_execution(producer, "pair"):
+                _owner_selected_graph(api, pr, manifest, pr["head"]["sha"])
             authenticate_producer_inputs(api, root, producer["source_head"])
             return {
                 "mode": "new_main_selection",
@@ -6262,6 +6432,41 @@ def _current_qualification_artifact(
     api: GitHubRead, root: Path, admission: dict[str, Any], destination: Path
 ) -> dict[str, Any]:
     """Resolve one real same-producer qualification; never choose latest success."""
+    if admission.get("producer_epoch") == "owner-xnet062":
+        prior = [
+            row
+            for row in admission["actual_prior_invocations"]
+            if row["job"] == P062_JOB_NAMES["qualification"]
+        ]
+        require(len(prior) == 1, "owner_producer_one_Q")
+        run_id = prior[0]["run_id"]
+        ep = f"/repos/{GHCR_REPOSITORY}/actions/runs/{run_id}/artifacts"
+        first = api.json(ep + "?per_page=100&page=1")
+        rows = api.pages(ep, "artifacts", first["total_count"])
+        matches = [r for r in rows if r["name"] == f"prometheus-source-qualification-{run_id}-1"]
+        require(len(matches) == 1, "owner_producer_one_Q_artifact")
+        result = authenticated_artifact(
+            api,
+            matches[0]["id"],
+            destination,
+            expected_run=run_id,
+            expected_job=P062_JOB_NAMES["qualification"],
+            expected_head=admission["executor_head"],
+        )
+        q = {k: admission[k] for k in ("executor_ref", "executor_head", "nomination")}
+        _verified_owner_original(
+            result["run"], {"source_head": admission["head"], "owner_execution": q}, "qualification"
+        )
+        require(result["job"]["id"] == prior[0]["job_id"], "owner_producer_Q_job")
+        result["owner_admission"] = {
+            **q,
+            "head": admission["head"],
+            "ref": admission["ref"],
+            "pr_number": admission["pr_number"],
+            "producer_epoch": "owner-xnet062",
+        }
+        authenticate_producer_inputs(api, root, admission["head"])
+        return result
     head = admission["head"]
     require(
         admission.get("ref")
@@ -6348,8 +6553,10 @@ def _qualification_xnet062(
 
     report = one_object(files["qualification.json"])
     qrun = qualified["run"]
+    owner_admission = qualified.get("owner_admission")
     require(
-        qrun["head_branch"] == P062_REF[11:]
+        qrun["head_branch"]
+        == (owner_admission["executor_ref"][11:] if owner_admission else P062_REF[11:])
         and qrun["run_attempt"] == 1
         and qrun["conclusion"] == "success"
         and qrun["status"] == "completed",
@@ -6385,6 +6592,8 @@ def _qualification_xnet062(
         "pr_number": 2494,
         "producer_epoch": "xnet062",
     }
+    if owner_admission:
+        expected_admission.update(owner_admission)
     admission = report.get("admission")
     require(type(admission) is dict, "p062_Q_source_admission")
     admission = cast(dict[str, Any], admission)
@@ -7627,6 +7836,864 @@ P062_EXHAUSTED_CLOCK_CYCLE = (
 )
 
 
+OWNER_BOOTSTRAP_PR = 2513
+OWNER_BOOTSTRAP_REF = "refs/heads/codex/stabilize-main-docker-proxy-20261204"  # pragma: allowlist secret - public Git ref
+OWNER_BOOTSTRAP_PREDECESSOR = (
+    "9b0a3e9d1354b78f177e50d182f40153cd00612d"  # pragma: allowlist secret - public Git commit
+)
+OWNER_BOOTSTRAP_BASE = (
+    "828b282673a6ecb12c64c7bbc02881f38c8d7453"  # pragma: allowlist secret - public Git object
+)
+OWNER_BOOTSTRAP_OLD_CONTROL = "ab43f352eb1206b091f01f03338bb83a222027d5"  # pragma: allowlist secret - published incumbent Git control
+OWNER_PRODUCER_STAGES = {
+    "tool": ("prometheus-oras-qualify", "prometheus-oras-qualification"),
+    "qualification": ("prometheus-source-qualify", "prometheus-source-qualification"),
+    "pair": ("prometheus-source-pair", "prometheus-source-build-pair"),
+}
+
+
+def _rdev_selection_baseline(
+    old_raw: bytes,
+    new_raw: bytes,
+    old_manifest: bytes,
+    new_manifest: bytes,
+    public: set[tuple[str, str]],
+) -> None:
+    """Bind all changed manifest findings to their actual quoted stock-scanner operands."""
+    diagnostic = "rdev_selection_baseline"
+
+    def rows_at(raw: bytes, manifest: bytes) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+        data = one_object(raw)
+        updated = data.pop("generated_at", None)
+        require(
+            type(updated) is str
+            and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", updated)
+            is not None
+            and type(data.get("results")) is dict,
+            diagnostic,
+        )
+        rows = data["results"].pop(MANIFEST_PATH, None)
+        lines = manifest.decode("utf-8").splitlines()
+        require(type(rows) is list and bool(rows), diagnostic)
+        findings: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            require(type(row) is dict, diagnostic)
+            fingerprint, line = row.get("hashed_secret"), row.get("line_number")
+            require(
+                row.get("type") == "Hex High Entropy String"
+                and row.get("filename") == MANIFEST_PATH
+                and type(row.get("is_verified")) is bool
+                and ("is_secret" not in row or type(row["is_secret"]) is bool)
+                and type(fingerprint) is str
+                and fingerprint not in findings
+                and type(line) is int
+                and 0 < line <= len(lines),
+                diagnostic,
+            )
+            matches = re.findall(r'"([0-9a-f]{40}|[0-9a-f]{64})"', lines[line - 1])
+            require(
+                sum(
+                    hashlib.sha1(value.encode(), usedforsecurity=False).hexdigest() == fingerprint
+                    for value in matches
+                )
+                == 1,
+                diagnostic,
+            )
+            findings[fingerprint] = row
+        return data, findings
+
+    previous_data, previous = rows_at(old_raw, old_manifest)
+    selected_data, selected = rows_at(new_raw, new_manifest)
+    exact_data(previous_data, selected_data)
+    require(previous.keys() <= selected.keys() and previous != selected, diagnostic)
+    for fingerprint, row in previous.items():
+        exact_data(row, {**selected[fingerprint], "line_number": row["line_number"]})
+
+    lines = new_manifest.decode("utf-8").splitlines()
+    public_line = re.compile(r'\s*"([a-z0-9_]+)"\s*:\s*"([0-9a-f]{40}|[0-9a-f]{64})",?\s*')
+    matched = [public_line.fullmatch(line) for line in lines]
+    fields = [None if match is None else match.groups() for match in matched]
+    for fingerprint in selected.keys() - previous.keys():
+        row = selected[fingerprint]
+        field = fields[row["line_number"] - 1]
+        require(field is not None and field in public and fields.count(field) == 1, diagnostic)
+        exact_data(
+            row,
+            {
+                "type": "Hex High Entropy String",
+                "filename": MANIFEST_PATH,
+                "hashed_secret": fingerprint,
+                "is_verified": False,
+                "line_number": row["line_number"],
+            },
+        )
+
+
+def _owner_public_manifest_fields(value: dict[str, Any]) -> set[tuple[str, str]]:
+    """Named public coordinates used by the stock manifest scanner in a selection edge."""
+    public: set[tuple[str, str]] = set()
+
+    def owner(record: dict[str, Any], purpose: str) -> None:
+        execution = _owner_execution(record, purpose)
+        if execution is not None:
+            public.add(("executor_head", execution["executor_head"]))
+            public.update(
+                (k, execution["nomination"][k])
+                for k in ("base", "control", "p0", "source", "source_digest")
+            )
+
+    tool = value["inputs"]["oras"]["retained"]
+    if tool is not None:
+        validate_tool_coordinates(tool)
+        public.update((k, tool[k]) for k in ("source_head", "binary_sha256"))
+        owner(tool, "tool")
+    if value["phase"] == "candidate_selected":
+        candidate, selection = value["candidate"], value["selection"]
+        validate_selection(selection)
+        validate_candidate_coordinates(candidate)
+        producer = candidate["producer"]
+        owner(producer, "pair")
+        public.update(
+            {
+                ("source_head", producer["source_head"]),
+                ("ui_inventory_sha256", selection["ui_inventory_sha256"]),
+                ("input_projection_sha256", producer["input_projection_sha256"]),
+                ("archive_sha256", candidate["artifact"]["archive_sha256"]),
+                *(("sha256", v["sha256"]) for v in selection["binaries"].values()),
+                *(("sha256", v["sha256"]) for v in producer["raw_producer"].values()),
+                *candidate["outputs"].items(),
+            }
+        )
+    return public
+
+
+def _owner_selection_baseline(
+    before: bytes,
+    after: bytes,
+    previous_manifest: bytes,
+    selected_manifest: bytes,
+    *,
+    preparing: bool,
+) -> None:
+    """For preparation, prove the same finite additive baseline relation in reverse."""
+    if preparing:
+        _rdev_selection_baseline(
+            after,
+            before,
+            selected_manifest,
+            previous_manifest,
+            _owner_public_manifest_fields(one_object(previous_manifest)),
+        )
+    else:
+        _rdev_selection_baseline(
+            before,
+            after,
+            previous_manifest,
+            selected_manifest,
+            _owner_public_manifest_fields(one_object(selected_manifest)),
+        )
+
+
+def verify_owner_bootstrap_callers(
+    original: dict[str, bytes],
+    rendered: dict[str, bytes],
+    old_control: str,
+    controller: str,
+    old_helper: bytes,
+    new_helper: bytes,
+) -> None:
+    """Verify exact reviewed substitution of all control refs and raw helper checks in CI/CD."""
+    expected = set(OWNER_BOOTSTRAP_WORKFLOWS)
+    require(set(original) == set(rendered) == expected, "owner_producer_bootstrap_callers")
+
+    def assertion(raw: bytes) -> bytes:
+        return f'len(raw) != {len(raw)} or hashlib.sha256(raw).hexdigest() != "{sha(raw)}"'.encode()
+
+    def tree_row(raw: bytes) -> bytes:
+        return (
+            rb"100644 blob "
+            + _git_blob_oid(raw).encode()
+            + rb"\tscripts/ci/prometheus_source_image.py\0"
+        )
+
+    old, new = assertion(old_helper), assertion(new_helper)
+    old_row, new_row = tree_row(old_helper), tree_row(new_helper)
+    ci, cd, nightly = OWNER_BOOTSTRAP_WORKFLOWS
+    for path in (ci, cd):
+        raw = original[path]
+        require(
+            raw.count(old_control.encode()) == 4
+            and raw.count(old) == 3
+            and raw.count(old_row) == 3
+            and raw.replace(old_control.encode(), controller.encode())
+            .replace(old, new)
+            .replace(old_row, new_row)
+            == rendered[path],
+            "publisher_stabilization_producer_caller_bytes",
+        )
+
+    verify_prometheus_nightly_operand(original[nightly], rendered[nightly], old_control, controller)
+
+
+def verify_prometheus_nightly_operand(prior: bytes, current: bytes, old: str, new: str) -> None:
+    """Bind the sole annotated public Git prefetch operand and every other Nightly byte."""
+    prior_ref = old.encode("ascii")
+    source_line = (
+        b"          CONTROLLER_SHA: "
+        + prior_ref
+        + b" # pragma: allowlist secret - public trusted control commit"
+    )
+    require(
+        prior.splitlines().count(source_line) == 1
+        and prior.count(prior_ref) == 1
+        and prior.replace(source_line, source_line.replace(prior_ref, new.encode("ascii")), 1)
+        == current,
+        "publisher_prometheus_nightly_operand",
+    )
+
+
+def _owner_phase_edge(
+    api: GitHubRead, before: str, after: str, paths: set[str], *, preparing: bool = False
+) -> None:
+    """Allow at most the existing checked baseline-only companion immediately before selection."""
+    prefix = "/repos/" + GHCR_REPOSITORY
+
+    def edge(sha: str, expected: set[str]) -> str:
+        commit = api.json(prefix + f"/commits/{sha}?per_page=100&page=1")
+        require(
+            commit["sha"] == sha
+            and len(commit["parents"]) == 1
+            and len(commit["files"]) == len(expected)
+            and {f["filename"] for f in commit["files"]} == expected
+            and all(f["status"] == "modified" for f in commit["files"]),
+            "owner_producer_closed_selection_edge",
+        )
+        return str(commit["parents"][0]["sha"])
+
+    middle = edge(after, paths)
+    if middle == before:
+        return
+    require(edge(middle, {".secrets.baseline"}) == before, "owner_producer_baseline_companion")
+    old = api.owner_control_files(before, (".secrets.baseline", MANIFEST_PATH))
+    new = api.owner_control_files(after, (".secrets.baseline", MANIFEST_PATH))
+    _owner_selection_baseline(
+        old[".secrets.baseline"],
+        new[".secrets.baseline"],
+        old[MANIFEST_PATH],
+        new[MANIFEST_PATH],
+        preparing=preparing,
+    )
+
+
+def owner_producer_inputs(pr_number: str, binding: str, purpose: str) -> dict[str, str]:
+    """Decode only the reviewed public operands. GitHub identity supplies release authority."""
+    require(
+        type(pr_number) is str
+        and type(binding) is str
+        and re.fullmatch(r"[1-9][0-9]{0,9}", pr_number) is not None
+        and purpose in OWNER_PRODUCER_STAGES,
+        "owner_producer_nomination",
+    )
+    match = re.fullmatch(
+        r"v1:([0-9a-f]{40}):([0-9a-f]{40}):([0-9a-f]{40}):([0-9a-f]{40}):([0-9a-f]{64})",
+        binding,
+    )
+    require(match is not None, "owner_producer_nomination")
+    base, control, p0, source, digest = cast(re.Match[str], match).groups()
+    require(
+        base not in (p0, source) and ((p0 == source) == (purpose == "tool")),
+        "owner_producer_stage_source",
+    )
+    return {
+        "pr": pr_number,
+        "base": base,
+        "control": control,
+        "p0": p0,
+        "source": source,
+        "source_digest": digest,
+    }
+
+
+def _owner_binding(value: dict[str, str]) -> str:
+    return "v1:" + ":".join(
+        value[key] for key in ("base", "control", "p0", "source", "source_digest")
+    )
+
+
+def _owner_stage_code(purpose: str) -> str:
+    return {"tool": "T", "qualification": "Q", "pair": "B"}[purpose]
+
+
+def _owner_producer_scope(
+    read: Callable[[str], Any],
+    nomination: dict[str, str],
+    actor: object,
+    executor: str,
+    execution_ref: str,
+) -> tuple[dict[str, Any], str]:
+    """Establish the executor and nominated material as two independently checked identities."""
+    prefix = "/repos/" + GHCR_REPOSITORY
+    repository = read(prefix)
+    owner = repository["owner"]
+    require(
+        type(actor) is dict
+        and repository.get("id") == 1043311030
+        and repository.get("full_name") == GHCR_REPOSITORY
+        and all(actor.get(k) == owner.get(k) for k in ("login", "id", "type"))
+        and (owner.get("id"), owner.get("login"), owner.get("type"))
+        == (169792616, GHCR_REPOSITORY.split("/")[0], "User"),
+        "owner_producer_native_owner",
+    )
+    number = int(nomination["pr"])
+    base, source = nomination["base"], nomination["source"]
+    main = read(prefix + "/branches/main")
+    pr = read(prefix + f"/pulls/{number}")
+    require(
+        main.get("name") == "main"
+        and main.get("protected") is True
+        and main["commit"]["sha"] == base
+        and type(pr.get("number")) is int
+        and pr["number"] == number
+        and pr.get("state") == "open"
+        and pr.get("merged") is False
+        and pr["base"]["ref"] == "main"
+        and pr["base"]["sha"] == base
+        and pr["head"]["sha"] == source
+        and all(
+            pr[side]["repo"]["id"] == 1043311030
+            and pr[side]["repo"]["full_name"] == GHCR_REPOSITORY
+            for side in ("base", "head")
+        ),
+        "owner_producer_live_PR",
+    )
+    source_ref = "refs/heads/" + pr["head"]["ref"]
+    encoded = quote(pr["head"]["ref"], safe="/")
+    live = read(prefix + "/git/ref/heads/" + encoded)
+    require(
+        live.get("ref") == source_ref
+        and live.get("object", {}).get("type") == "commit"
+        and live["object"].get("sha") == source,
+        "owner_producer_live_ref",
+    )
+    query = (
+        prefix
+        + "/pulls?state=open&base=main&per_page=2&head="
+        + quote(owner["login"] + ":" + pr["head"]["ref"], safe="")
+    )
+    matches = read(query)
+    require(
+        type(matches) is list
+        and len(matches) == 1
+        and matches[0].get("number") == number
+        and matches[0]["head"]["sha"] == source
+        and matches[0]["base"]["sha"] == base,
+        "owner_producer_unique_open_PR",
+    )
+    if number == OWNER_BOOTSTRAP_PR:
+        require(
+            execution_ref == source_ref == OWNER_BOOTSTRAP_REF
+            and base == OWNER_BOOTSTRAP_BASE
+            and executor == source,
+            "owner_producer_bootstrap_scope",
+        )
+    else:
+        require(
+            number not in (2491, 2494, 2497)
+            and source_ref
+            not in (
+                OWNER_BOOTSTRAP_REF,
+                P062_REF,
+                "refs/heads/codex/python-setup-security-stabilization",
+                "refs/heads/codex/rdev-01-remote-development",
+            )
+            and execution_ref == "refs/heads/main"
+            and executor == nomination["control"] == base
+            and executor != source,
+            "owner_producer_protected_main",
+        )
+    return pr, source_ref
+
+
+def _owner_original_stages(
+    api: GitHubRead, nomination: dict[str, str], purpose: str, execution_ref: str, created_at: str
+) -> dict[str, dict[str, Any]]:
+    """Count original owner dispatches, including those that ended before a job or artifact existed."""
+    prefix = "/repos/" + GHCR_REPOSITORY
+    require(
+        re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", created_at)
+        is not None,
+        "owner_producer_PR_creation",
+    )
+    # A nomination cannot predate its PR. Separate time windows keep other traffic from
+    # silently truncating GitHub's filtered 1,000-run inventory.
+    branch = execution_ref.removeprefix("refs/heads/")
+    endpoint = (
+        prefix
+        + "/actions/workflows/build.yml/runs?event=workflow_dispatch&actor="
+        + GHCR_REPOSITORY.split("/")[0]
+        + "&branch="
+        + quote(branch, safe="")
+    )
+    first = int(datetime.fromisoformat(created_at).timestamp())
+    last = int(datetime.now(timezone.utc).timestamp())
+    require(first <= last, "owner_producer_PR_creation")
+    intervals = [(first, last)]
+    listed_runs = []
+    ids: set[int] = set()
+    scanned = 0
+    while intervals:
+        start, finish = intervals.pop()
+        scanned += 1
+        require(scanned <= 256, "owner_producer_census_window_bound")
+        start_utc, end_utc = (
+            datetime.fromtimestamp(value, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            for value in (start, finish)
+        )
+        page = endpoint + "&created=" + start_utc + "%2E%2E" + end_utc
+        count = api.json(page + "&per_page=100&page=1")["total_count"]
+        require(type(count) is int and count >= 0, "owner_producer_complete_original_census")
+        if count >= 1000:
+            require(start < finish, "owner_producer_complete_original_census")
+            midpoint = (start + finish) // 2
+            intervals.extend([(midpoint + 1, finish), (start, midpoint)])
+            continue
+        for row in api.pages(page, "workflow_runs", count):
+            require(
+                type(row["id"]) is int and row["id"] not in ids, "owner_producer_distinct_originals"
+            )
+            ids.add(row["id"])
+            listed_runs.append(row)
+    title_prefix = "PP/" + nomination["pr"] + "/"
+    records: dict[str, dict[str, Any]] = {}
+    for listed in listed_runs:
+        if listed.get("head_branch") != branch or not str(
+            listed.get("display_title", "")
+        ).startswith(title_prefix):
+            continue
+        listed_actor = listed.get("actor")
+        if type(listed_actor) is not dict:
+            raise QualificationError("owner_producer_original_actor_unknown")
+        if (listed_actor.get("type"), listed_actor.get("id"), listed_actor.get("login")) != (
+            "User",
+            169792616,
+            GHCR_REPOSITORY.split("/")[0],
+        ):
+            continue
+        require(
+            type(listed.get("id")) is int
+            and listed["id"] > 0
+            and type(listed.get("run_attempt")) is int
+            and listed["run_attempt"] == 1,
+            "owner_producer_original_attempt",
+        )
+        row = api.json(prefix + f'/actions/runs/{listed["id"]}/attempts/1')
+        for field in (
+            "id",
+            "run_attempt",
+            "head_sha",
+            "head_branch",
+            "event",
+            "workflow_id",
+            "path",
+            "display_title",
+        ):
+            exact_data(row[field], listed[field])
+        require(
+            row["repository"]["id"] == row["head_repository"]["id"] == 1043311030
+            and row["workflow_id"] == 199904435
+            and row["path"] == ".github/workflows/build.yml"
+            and row["event"] == "workflow_dispatch",
+            "owner_producer_original_identity",
+        )
+        # A foreign actor cannot nominate or consume an owner's slot.
+        if any(
+            (row[k].get("type"), row[k].get("id"), row[k].get("login"))
+            != ("User", 169792616, GHCR_REPOSITORY.split("/")[0])
+            for k in ("actor", "triggering_actor")
+        ):
+            continue
+        title = row["display_title"][len(title_prefix) :].split("/")
+        phases = [stage for stage in OWNER_PRODUCER_STAGES if _owner_stage_code(stage) == title[0]]
+        require(
+            len(title) == 2 and len(phases) == 1 and phases[0] not in records,
+            "owner_producer_spent_or_ambiguous_stage",
+        )
+        prior = owner_producer_inputs(nomination["pr"], title[1], phases[0])
+        require(
+            all(prior[key] == nomination[key] for key in ("base", "control", "p0"))
+            and (phases[0] == "tool" or prior == nomination),
+            "owner_producer_spent_generation",
+        )
+        records[phases[0]] = row
+    order = list(OWNER_PRODUCER_STAGES)
+    require(set(records) == set(order[: order.index(purpose) + 1]), "owner_producer_stage_prefix")
+    return records
+
+
+def _owner_stage_jobs(api: GitHubRead, run_id: int) -> list[dict[str, Any]]:
+    endpoint = f"/repos/{GHCR_REPOSITORY}/actions/runs/{run_id}/attempts/1/jobs"
+    count = api.json(endpoint + "?per_page=100&page=1")["total_count"]
+    return api.pages(endpoint, "jobs", count)
+
+
+def _owner_producer_event() -> dict[str, Any]:
+    path = Path(os.environ["GITHUB_EVENT_PATH"])
+    info = path.lstat()
+    require(
+        stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= 1024**2,
+        "owner_producer_bounded_event",
+    )
+    with path.open("rb") as stream:
+        raw = stream.read(1024**2 + 1)
+    require(len(raw) == info.st_size, "owner_producer_bounded_event")
+    return one_object(raw)
+
+
+class _OwnerStageRead:
+    """One admission's immutable Git objects; current ref, PR and Actions reads always reach GitHub."""
+
+    def __init__(self, api: GitHubRead) -> None:
+        self.api = api
+        self.deadline = api.deadline
+        self.objects: dict[str, Any] = {}
+
+    def json(self, endpoint: str) -> Any:
+        prefix = "/repos/" + GHCR_REPOSITORY + "/git/"
+        immutable = (
+            endpoint.startswith(prefix)
+            and re.fullmatch(
+                r"(?:commits|blobs)/[0-9a-f]{40}|trees/[0-9a-f]{40}\?recursive=1",
+                endpoint[len(prefix) :],
+            )
+            is not None
+        )
+        if not immutable:
+            return self.api.json(endpoint)
+        if endpoint not in self.objects:
+            require(len(self.objects) < 64, "owner_producer_immutable_read_bound")
+            self.objects[endpoint] = self.api.json(endpoint)
+        return self.objects[endpoint]
+
+    def pages(self, endpoint: str, key: str | None, count: int) -> list[dict[str, Any]]:
+        return GitHubRead.pages(cast(GitHubRead, self), endpoint, key, count)
+
+    def source_files(self, head: str, paths: tuple[str, ...]) -> dict[str, bytes]:
+        return GitHubRead.source_files(cast(GitHubRead, self), head, paths)
+
+    def owner_control_files(self, head: str, paths: tuple[str, ...]) -> dict[str, bytes]:
+        return GitHubRead.owner_control_files(cast(GitHubRead, self), head, paths)
+
+
+def _owner_stage_admission(
+    api: GitHubRead, purpose: str, *, expected_job: str | None = None
+) -> tuple[dict[str, Any], dict[str, bytes]]:
+    """Validate the actual initial owner dispatch or protected-main nomination, then select data."""
+    api = cast(GitHubRead, _OwnerStageRead(api))
+    event = _owner_producer_event()
+    inputs = event["inputs"]
+    require(
+        type(inputs) is dict
+        and {
+            "mode",
+            "prometheus_pr",
+            "prometheus_binding",
+            "prometheus_source",
+            "prometheus_control",
+        }
+        <= set(inputs)
+        <= {
+            "mode",
+            "prometheus_pr",
+            "prometheus_binding",
+            "prometheus_source",
+            "prometheus_control",
+            "prometheus_module_action",
+            "tool_prefetch_predecessor",
+        },
+        "owner_producer_input_fields",
+    )
+    number, binding = inputs["prometheus_pr"], inputs["prometheus_binding"]
+    nomination = owner_producer_inputs(number, binding, purpose)
+    mode, stage_job = OWNER_PRODUCER_STAGES[purpose]
+    job = expected_job or stage_job
+    executor, ref = os.environ["GITHUB_SHA"], os.environ["GITHUB_REF"]
+    run_text = os.environ["GITHUB_RUN_ID"]
+    require(
+        inputs.get("mode") == mode
+        and os.environ.get("PROMETHEUS_NOMINATED_PR") == number
+        and os.environ.get("PROMETHEUS_NOMINATED_BINDING") == binding
+        and os.environ.get("PROMETHEUS_NOMINATED_SOURCE")
+        == inputs.get("prometheus_source")
+        == nomination["source"]
+        and os.environ.get("PROMETHEUS_NOMINATED_CONTROL")
+        == inputs.get("prometheus_control")
+        == nomination["control"]
+        and inputs.get("tool_prefetch_predecessor", "") == ""
+        and inputs.get("prometheus_module_action", "unchanged")
+        == ("xnet062-replay" if purpose == "qualification" else "unchanged")
+        and re.fullmatch(r"[1-9][0-9]{0,18}", run_text) is not None
+        and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+        and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"
+        and os.environ.get("GITHUB_ACTIONS") == "true"
+        and os.environ.get("GITHUB_REPOSITORY_ID") == "1043311030"
+        and os.environ.get("GITHUB_REPOSITORY") == GHCR_REPOSITORY
+        and os.environ.get("GITHUB_WORKFLOW_SHA") == executor
+        and os.environ.get("GITHUB_WORKFLOW_REF")
+        == GHCR_REPOSITORY + "/.github/workflows/build.yml@" + ref
+        and os.environ.get("GITHUB_JOB") == job
+        and (
+            job in (stage_job, "prometheus-owner-admission")
+            or (purpose == "qualification" and job == P062_COMPANION)
+        )
+        and os.environ.get("GITHUB_ACTOR_ID") == "169792616"
+        and os.environ.get("GITHUB_ACTOR") == GHCR_REPOSITORY.split("/")[0]
+        and event["repository"]["id"] == 1043311030
+        and event["repository"]["full_name"] == GHCR_REPOSITORY
+        and event["ref"] in (ref, ref.removeprefix("refs/heads/")),
+        "owner_producer_actual_dispatch",
+    )
+    pr, source_ref = _owner_producer_scope(api.json, nomination, event["sender"], executor, ref)
+    source, p0 = nomination["source"], nomination["p0"]
+    pr_number = int(number)
+    authenticate_pr_source(api, pr_number, p0, source, source_ref)
+    files = api.source_files(source, (*PRODUCER_FILES, MANIFEST_PATH))
+    require(set(files) == {*PRODUCER_FILES, MANIFEST_PATH}, "owner_producer_four_source_files")
+    source_inventory = {
+        name: {"sha256": sha(raw), "bytes": len(raw)} for name, raw in files.items()
+    }
+    require(
+        sha(canonical_data(source_inventory)) == nomination["source_digest"],
+        "owner_producer_raw_source_digest",
+    )
+    hosted = api.source_files(executor, PRODUCER_FILES)
+    executable_root = Path(__file__).resolve(strict=True).parents[2]
+    require(
+        all((executable_root / name).read_bytes() == hosted[name] for name in PRODUCER_FILES)
+        and all(files[name] == hosted[name] for name in PRODUCER_FILES),
+        "owner_producer_trusted_executable_closure",
+    )
+    prefix = f"/repos/{GHCR_REPOSITORY}"
+    workflow = api.json(prefix + "/actions/workflows/build.yml")
+    require(
+        workflow.get("id") == 199904435 and workflow.get("path") == ".github/workflows/build.yml",
+        "owner_producer_registered_workflow",
+    )
+    require_native_ancestor(api, nomination["base"], p0)
+    if pr_number == OWNER_BOOTSTRAP_PR:
+        control_record = api.json(prefix + "/git/commits/" + nomination["control"])
+        require(
+            control_record["sha"] == nomination["control"]
+            and [p["sha"] for p in control_record["parents"]] == [OWNER_BOOTSTRAP_PREDECESSOR],
+            "owner_producer_original_bootstrap_parent",
+        )  # pragma: allowlist secret - public Git object
+        _owner_phase_edge(
+            api,
+            nomination["control"],
+            p0,
+            {*OWNER_BOOTSTRAP_WORKFLOWS, MANIFEST_PATH},
+            preparing=True,
+        )
+        callers = OWNER_BOOTSTRAP_WORKFLOWS
+        reviewed = api.owner_control_files(nomination["control"], (*callers, PRODUCER_FILES[0]))
+        verify_owner_bootstrap_callers(
+            {path: reviewed[path] for path in callers},
+            api.owner_control_files(p0, callers),
+            OWNER_BOOTSTRAP_OLD_CONTROL,
+            nomination["control"],
+            api.source_files(OWNER_BOOTSTRAP_OLD_CONTROL, (PRODUCER_FILES[0],))[PRODUCER_FILES[0]],
+            reviewed[PRODUCER_FILES[0]],
+        )
+    base_source = files if p0 == source else api.source_files(p0, (*PRODUCER_FILES, MANIFEST_PATH))
+    manifest = one_object(files[MANIFEST_PATH])
+    initial = one_object(base_source[MANIFEST_PATH])
+    prepared: dict[str, Any] = {
+        "schema": IMAGE_SCHEMA,
+        "phase": "source_prepared",
+        "inputs": declared_inputs(),
+        "candidate": None,
+        "selection": None,
+    }
+    exact_data(initial, prepared)
+    stages = _owner_original_stages(api, nomination, purpose, ref, pr["created_at"])
+    own = stages[purpose]
+    require(
+        own["display_title"] == "PP/" + number + "/" + _owner_stage_code(purpose) + "/" + binding,
+        "owner_producer_live_native_input",
+    )
+    tool_nomination = owner_producer_inputs(
+        number, stages["tool"]["display_title"].rsplit("/", 1)[1], "tool"
+    )
+    require(
+        tool_nomination["source_digest"]
+        == sha(
+            canonical_data(
+                {n: {"sha256": sha(raw), "bytes": len(raw)} for n, raw in base_source.items()}
+            )
+        ),
+        "owner_producer_P0_original_bytes",
+    )
+    require(
+        own["id"] == int(run_text)
+        and own["head_sha"] == executor
+        and own["status"] == "in_progress"
+        and own.get("conclusion") is None,
+        "owner_producer_current_original_run",
+    )
+    if purpose != "tool":
+        _owner_phase_edge(api, p0, source, {MANIFEST_PATH})
+        require(all(base_source[n] == files[n] for n in PRODUCER_FILES), "owner_producer_exact_P1")
+        retained = manifest["inputs"]["oras"]["retained"]
+        validate_tool_coordinates(retained)
+        require(
+            retained["source_head"] == p0 and retained["run_id"] == stages["tool"]["id"],
+            "owner_producer_actual_T",
+        )
+        tool_control = _owner_execution(retained, "tool")
+        if tool_control is None:
+            raise QualificationError("owner_producer_actual_T_binding")
+        exact_data(tool_control["nomination"], tool_nomination)
+        _verified_owner_original(stages["tool"], retained, "tool")
+        prepared["inputs"]["oras"]["retained"] = retained
+    exact_data(manifest, prepared)
+    checked_jobs = []
+    previous_end: str | None = None
+    for stage in OWNER_PRODUCER_STAGES:
+        run = stages[stage]
+        released = datetime.fromisoformat(run["created_at"])
+        started = datetime.fromisoformat(run["run_started_at"])
+        require(
+            released.tzinfo is not None
+            and started.tzinfo is not None
+            and released <= started
+            and (previous_end is None or datetime.fromisoformat(previous_end) < released),
+            "owner_producer_predecessor_before_release",
+        )
+        stage_names = [OWNER_PRODUCER_STAGES[stage][1]]
+        if stage == "qualification" and purpose == "pair":
+            stage_names.append(P062_COMPANION)
+        if stage == purpose:
+            stage_names = [job]
+        native = _owner_stage_jobs(api, run["id"])
+        completions = []
+        for name in stage_names:
+            matches = [row for row in native if row["name"] == name]
+            require(len(matches) == 1, "owner_producer_unique_native_job")
+            row = matches[0]
+            expected_executor = (
+                (p0 if stage == "tool" else source)
+                if pr_number == OWNER_BOOTSTRAP_PR
+                else nomination["control"]
+            )
+            require(
+                type(row["id"]) is int
+                and row["id"] > 0
+                and row["run_id"] == run["id"]
+                and row["run_attempt"] == 1
+                and row["head_sha"] == run["head_sha"] == expected_executor
+                and type(row.get("started_at")) is str
+                and started <= datetime.fromisoformat(row["started_at"])
+                and (
+                    previous_end is None
+                    or datetime.fromisoformat(previous_end)
+                    < datetime.fromisoformat(row["started_at"])
+                ),
+                "owner_producer_stage_binding",
+            )
+            if stage != purpose:
+                require(
+                    run["status"] == row["status"] == "completed"
+                    and run["conclusion"] == row["conclusion"] == "success"
+                    and isinstance(row.get("completed_at"), str),
+                    "owner_producer_prior_stage_outcome",
+                )
+                completions.append(row["completed_at"])
+            else:
+                require(
+                    row["status"] == "in_progress" and row.get("conclusion") is None,
+                    "owner_producer_current_job",
+                )
+            checked_jobs.append(
+                {"run_id": run["id"], "job_id": row["id"], "job": name, "head": run["head_sha"]}
+            )
+        if stage == purpose:
+            break
+        previous_end = max(completions)
+    # Repeat the mutable source and original-attempt checks before admitting work.
+    latest_pr, latest_ref = _owner_producer_scope(
+        api.json, nomination, event["sender"], executor, ref
+    )
+    exact_data(
+        [latest_pr["head"]["sha"], latest_pr["base"]["sha"], latest_ref],
+        [source, nomination["base"], source_ref],
+    )
+    later = _owner_original_stages(api, nomination, purpose, ref, pr["created_at"])
+    exact_data(
+        {stage: row["id"] for stage, row in stages.items()},
+        {stage: row["id"] for stage, row in later.items()},
+    )
+    return {
+        "run_id": int(run_text),
+        "head": source,
+        "ref": source_ref,
+        "workflow_id": 199904435,
+        "job": job,
+        "job_id": checked_jobs[-1]["job_id"],
+        "pr_number": pr_number,
+        "producer_epoch": "owner-xnet062",
+        "budget": 2 if purpose == "pair" else 1,
+        "actual_prior_invocations": checked_jobs[:-1],
+        "nomination": nomination,
+        "executor_head": executor,
+        "executor_ref": ref,
+    }, files
+
+
+def _owner_nomination_enabled() -> bool:
+    return any(
+        os.environ.get("PROMETHEUS_NOMINATED_" + field)
+        for field in ("PR", "BINDING", "SOURCE", "CONTROL")
+    )
+
+
+def _owner_purpose() -> str:
+    requested = _owner_producer_event()["inputs"]["mode"]
+    match = [s for s, (mode, _job) in OWNER_PRODUCER_STAGES.items() if mode == requested]
+    require(len(match) == 1, "owner_producer_purpose")
+    return match[0]
+
+
+def _owner_material_root() -> Path:
+    directory = Path(os.environ["RUNNER_TEMP"])
+    real_directory(directory)
+    return directory / "prometheus-nominated-source"
+
+
+def prepare_owner_stage(work: Path, seconds: int, cleanup: int) -> dict[str, Any]:
+    """Prepare the four input blobs as ordinary data. No Python from the data directory is imported."""
+    require(0 < seconds <= 480 and 0 < cleanup <= 120, "owner_producer_admission_budget")
+    fresh_directory(work)
+    evidence = work / "evidence"
+    fresh_directory(evidence)
+    api = GitHubRead(work / "GitHub-private", evidence, time.monotonic() + seconds, cleanup)
+    try:
+        admission, files = _owner_stage_admission(
+            api, _owner_purpose(), expected_job=os.environ["GITHUB_JOB"]
+        )
+        root = _owner_material_root()
+        fresh_directory(root)
+        for name, raw in files.items():
+            target = root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as stream:
+                stream.write(raw)
+            target.chmod(0o644)
+        authenticate_material_files(root, files, api.deadline)
+        read_image_manifest(root / MANIFEST_PATH, preparation=True)
+        return admission
+    finally:
+        api.close()
+
+
 def _p062_stage_admission(api: GitHubRead, root: Path, purpose: str) -> dict[str, Any]:
     """One fixed PR2494 successor; caller release is separate from this observation."""
     require(
@@ -7890,6 +8957,14 @@ def manual_hosted_admission(
     prefetch_predecessor: str | None = None,
     producer_root: Path | None = None,
 ) -> dict[str, Any]:
+    if _owner_nomination_enabled():
+        require(
+            prefetch_predecessor is None and producer_root == _owner_material_root(),
+            "owner_producer_material_root",
+        )
+        admission, files = _owner_stage_admission(api, purpose)
+        authenticate_material_files(cast(Path, producer_root), files, api.deadline)
+        return admission
     if os.environ.get("GITHUB_REF") == P062_REF:
         require(
             producer_root is not None and prefetch_predecessor is None,
@@ -10382,7 +11457,7 @@ def qualify_tool(
         )
         require(
             admission.get("ref") == "refs/heads/codex/python-setup-security-stabilization"
-            or admission.get("producer_epoch") == "xnet062",
+            or admission.get("producer_epoch") in ("xnet062", "owner-xnet062"),
             "current_tool_requires_stabilization_admission",
         )
         authenticate_producer_inputs(
@@ -10690,14 +11765,16 @@ def retained_tool(
     coordinates = manifest["inputs"]["oras"]["retained"]
     require(coordinates is not None, "qualified_retained_tool_not_selected")
     archive = work / "tool-input.zip"
+    execution = _owner_execution(coordinates, "tool")
     authenticated = authenticated_artifact(
         api,
         coordinates["artifact_id"],
         archive,
         expected_run=coordinates["run_id"],
         expected_job="prometheus-oras-qualification",
-        expected_head=coordinates["source_head"],
+        expected_head=execution["executor_head"] if execution else coordinates["source_head"],
     )
+    _verified_owner_original(authenticated["run"], coordinates, "tool")
     require(
         authenticated["artifact"].get("name") == coordinates["artifact_name"]
         and authenticated["artifact"].get("digest") == coordinates["artifact_digest"],
@@ -10712,6 +11789,33 @@ def retained_tool(
         "retained_tool_payload",
     )
     report = one_object(files["tool.json"])
+    if execution:
+        expected = dict(execution)
+        n = execution["nomination"]
+        pr = api.json(f"/repos/{GHCR_REPOSITORY}/pulls/{int(n['pr'])}")
+        ref = "refs/heads/" + pr["head"]["ref"]
+        authenticate_pr_source(
+            api, int(n["pr"]), coordinates["source_head"], pr["head"]["sha"], ref
+        )
+        job = authenticated["job"]
+        require(
+            job["id"] > 0
+            and job["head_sha"] == execution["executor_head"]
+            and job["name"] == OWNER_PRODUCER_STAGES["tool"][1]
+            and job["run_id"] == coordinates["run_id"],
+            "owner_producer_tool_identity",
+        )
+        expected.update(
+            job_id=job["id"],
+            job=job["name"],
+            run_id=job["run_id"],
+            workflow_id=authenticated["workflow"]["id"],
+            ref=ref,
+            head=coordinates["source_head"],
+            pr_number=int(n["pr"]),
+            producer_epoch="owner-xnet062",
+        )
+        exact_data({key: report["admission"].get(key) for key in expected}, expected)
     projection = tool_input_projection(root, compiler_artifact=compiler_artifact)
     require(
         report.get("status") == "observed_tool_and_synthetic_format_only"
@@ -10851,7 +11955,7 @@ def build_pair(
         admission = manual_hosted_admission(api, "pair", producer_root=root)
         require(
             admission.get("ref") == "refs/heads/codex/python-setup-security-stabilization"
-            or admission.get("producer_epoch") == "xnet062",
+            or admission.get("producer_epoch") in ("xnet062", "owner-xnet062"),
             "current_pair_requires_stabilization_admission",
         )
         authenticate_producer_inputs(
@@ -10860,7 +11964,7 @@ def build_pair(
         tool, tool_record = retained_tool(api, root, work, compiler_artifact=compiler_artifact)
         qualification = work / "xnet-qualified-input.zip"
         qualified = _current_qualification_artifact(api, root, admission, qualification)
-        current_epoch = admission.get("producer_epoch") == "xnet062"
+        current_epoch = admission.get("producer_epoch") in ("xnet062", "owner-xnet062")
         qroot = None
         if current_epoch:
             # Both hosted jobs use the same explicit runner layout; report argv/cwd
@@ -10869,7 +11973,12 @@ def build_pair(
             require(
                 runner_temp == Path("/home/runner/work/_temp")
                 and work.parent == runner_temp
-                and root == Path("/home/runner/work/PulsePlate/PulsePlate"),
+                and root
+                == (
+                    _owner_material_root()
+                    if admission.get("producer_epoch") == "owner-xnet062"
+                    else Path("/home/runner/work/PulsePlate/PulsePlate")
+                ),
                 "p062_Q_hosted_layout_HOLD",
             )
             qroot = runner_temp / f'prometheus-source-{qualified["run"]["id"]}-1'
@@ -11207,19 +12316,199 @@ def build_pair(
     return report
 
 
+OWNER_SPDX_ANNOTATOR = "Tool: PulsePlate protected Prometheus producer"
+
+
+def _owner_signed_input(report: dict[str, Any], digest: str) -> dict[str, Any]:
+    admission = report["admission"]
+    return {
+        "domain": "pulseplate.prometheus.owner-source.v1",
+        "executor_head": admission["executor_head"],
+        "executor_ref": admission["executor_ref"],
+        "nomination": admission["nomination"],
+        "source_ref": admission["ref"],
+        "run": admission["run_id"],
+        "job": admission["job_id"],
+        "workflow": admission["workflow_id"],
+        "attempt": 1,
+        "raw_producer": report["raw_producer"],
+        "input_projection_sha256": report["input_projection_sha256"],
+        "subject": digest,
+    }
+
+
+def _owner_spdx_binding(sbom: dict[str, Any], expected: dict[str, Any]) -> None:
+    annotations = sbom.get("annotations")
+    if type(annotations) is not list:
+        raise QualificationError("owner_producer_signed_source_absent")
+    evidence = [
+        a for a in annotations if type(a) is dict and a.get("annotator") == OWNER_SPDX_ANNOTATOR
+    ]
+    require(
+        len(evidence) == 1
+        and evidence[0].get("annotationType") == "OTHER"
+        and evidence[0].get("comment") == canonical_data(expected).decode(),
+        "owner_producer_signed_source_binding",
+    )
+
+
+def bind_owner_spdx(work: Path, digest: str, expected_projection: str, api: GitHubRead) -> None:
+    """Add source identity to the existing authenticated SPDX predicate before its one signature."""
+    require(_owner_nomination_enabled(), "owner_producer_spdx_mode")
+    _digest(digest)
+    report = one_object((work / "pair.json").read_bytes())
+    require(
+        report.get("status") == "observed_equal_real_source_pair"
+        and report["selection"]["manifest_digest"] == digest
+        and report["admission"]["run_id"] == int(os.environ["GITHUB_RUN_ID"]),
+        "owner_producer_pair_report",
+    )
+    current, files = _owner_stage_admission(api, "pair")
+    exact_data(report["admission"], current)
+    root = _owner_material_root()
+    authenticate_material_files(root, files, api.deadline)
+    projection = report["input_projection"]
+    exact_data(projection, producer_projection(root, projection["acquired"]))
+    exact_data(
+        report["raw_producer"],
+        {n: {"bytes": len(files[n]), "sha256": sha(files[n])} for n in PRODUCER_FILES},
+    )
+    exact_data(projection["raw_producer"], report["raw_producer"])
+    require(
+        sha(canonical_data(projection)) == expected_projection == report["input_projection_sha256"]
+        and report.get("failure") is None
+        and type(report.get("logical_build_invocations")) is int
+        and report["logical_build_invocations"] == 2
+        and type(report.get("binary_compile_starts")) is int
+        and report["binary_compile_starts"] == 4
+        and type(report.get("automatic_retries")) is int
+        and report["automatic_retries"] == 0,
+        "owner_producer_checked_pair_projection",
+    )
+    path = work / "sbom.spdx.json"
+    sbom = one_object(path.read_bytes())
+    rows = sbom.setdefault("annotations", [])
+    require(
+        type(rows) is list
+        and all(type(row) is dict and row.get("annotator") != OWNER_SPDX_ANNOTATOR for row in rows),
+        "owner_producer_original_spdx",
+    )
+    expected = _owner_signed_input(report, digest)
+    rows.append(
+        {
+            "annotationType": "OTHER",
+            "annotator": OWNER_SPDX_ANNOTATOR,
+            "annotationDate": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "comment": canonical_data(expected).decode(),
+        }
+    )
+    _owner_spdx_binding(sbom, expected)
+    path.write_bytes(canonical_data(sbom))
+
+
+def attest_owner_source(work: Path, digest: str, projection: str) -> None:
+    private = work.parent / "spdx-control"
+    fresh_directory(private)
+    seconds = int(os.environ["PROMETHEUS_OWNER_ADMISSION_SECONDS"])
+    cleanup = int(os.environ["PROMETHEUS_OWNER_ADMISSION_CLEANUP_SECONDS"])
+    require(0 < seconds <= 480 and 0 < cleanup <= 120, "owner_producer_admission_budget")
+    api = GitHubRead(private / "GitHub-private", private, time.monotonic() + seconds, cleanup)
+    try:
+        bind_owner_spdx(work, digest, projection, api)
+    finally:
+        api.close()
+
+
+def _require_owner_pair_identity(
+    report: dict[str, Any], producer: dict[str, Any], job: dict[str, Any]
+) -> None:
+    execution = _owner_execution(producer, "pair")
+    require(execution is not None, "owner_producer_pair_identity")
+    admission = report["admission"]
+    exact_data({key: admission[key] for key in cast(dict[str, Any], execution)}, execution)
+    require(
+        type(admission.get("job_id")) is int
+        and admission["job_id"] == job["id"]
+        and producer["job_ids"] == [job["id"]]
+        and admission["run_id"] == job["run_id"] == producer["run_id"]
+        and admission["workflow_id"] == producer["workflow_id"] == 199904435
+        and admission["job"] == job["name"] == OWNER_PRODUCER_STAGES["pair"][1]
+        and admission["head"] == producer["source_head"]
+        and admission["ref"] == producer["source_ref"]
+        and admission["pr_number"] == producer["pr_number"]
+        and job["head_sha"] == cast(dict[str, Any], execution)["executor_head"],
+        "owner_producer_pair_identity",
+    )
+
+
+def _verify_owner_signed_spdx(
+    api: GitHubRead, payload: Path, manifest: bytes, producer: dict[str, Any], sbom: dict[str, Any]
+) -> None:
+    """Verify the signed source binding on actual OCI manifest bytes before any registry access."""
+    execution = _owner_execution(producer, "pair")
+    require(execution is not None, "owner_producer_spdx_authority")
+    authority = cast(dict[str, Any], execution)
+    subject = payload / "owner-oci-manifest.json"
+    with subject.open("xb") as out:
+        out.write(manifest)
+    predicate_type = "https://spdx.dev/Document/v2.3"
+    verified = api._capture(
+        [
+            api.gh,
+            "attestation",
+            "verify",
+            str(subject),
+            "--repo",
+            GHCR_REPOSITORY,
+            "--bundle",
+            str(payload / "sbom-bundle.jsonl"),
+            "--signer-workflow",
+            GHCR_REPOSITORY + "/.github/workflows/build.yml",
+            "--signer-digest",
+            authority["executor_head"],
+            "--source-digest",
+            authority["executor_head"],
+            "--source-ref",
+            authority["executor_ref"],
+            "--predicate-type",
+            predicate_type,
+            "--deny-self-hosted-runners",
+            "--format",
+            "json",
+        ],
+        16 * 1024**2,
+    )
+    signatures = json.loads(verified, object_pairs_hook=unique_object)
+    require(type(signatures) is list and len(signatures) == 1, "owner_producer_spdx_signature")
+    statement = signatures[0]["verificationResult"]["statement"]
+    require(statement.get("predicateType") == predicate_type, "owner_producer_spdx_signature")
+    exact_data(statement["predicate"], sbom)
+    require(
+        any(
+            row.get("name") == IMAGE_REPOSITORY
+            and row.get("digest", {}).get("sha256") == sha(manifest)
+            for row in statement.get("subject", [])
+            if type(row) is dict
+        ),
+        "owner_producer_spdx_immutable_subject",
+    )
+
+
 def candidate_payload(api: GitHubRead, root: Path, work: Path) -> dict[str, Any]:
     manifest = read_image_manifest(root / MANIFEST_PATH)
     candidate, selection = manifest["candidate"], manifest["selection"]
     producer, coordinates = candidate["producer"], candidate["artifact"]
     archive = work / "candidate.zip"
+    execution = _owner_execution(producer, "pair")
     authenticated = authenticated_artifact(
         api,
         coordinates["id"],
         archive,
         expected_run=producer["run_id"],
         expected_job="prometheus-source-build-pair",
-        expected_head=producer["source_head"],
+        expected_head=execution["executor_head"] if execution else producer["source_head"],
     )
+    _verified_owner_original(authenticated["run"], producer, "pair")
     observed = authenticated["artifact"]
     require(
         observed.get("name") == coordinates["name"]
@@ -11257,6 +12546,13 @@ def candidate_payload(api: GitHubRead, root: Path, work: Path) -> dict[str, Any]
         "candidate_all_output_hashes",
     )
     report = one_object(files["pair.json"])
+    if execution:
+        _require_owner_pair_identity(report, producer, authenticated["job"])
+        _owner_spdx_binding(
+            one_object(files["sbom.spdx.json"]),
+            _owner_signed_input(report, selection["manifest_digest"]),
+        )
+
     require(
         report.get("status") == "observed_equal_real_source_pair"
         and report.get("failure") is None
@@ -11343,6 +12639,8 @@ def candidate_payload(api: GitHubRead, root: Path, work: Path) -> dict[str, Any]
     graph = validate_oci_graph(layout, tool_record["base"])
     validate_docker_archive(payload / "image.docker.tar", graph)
     exact_data(selection_from_graph(graph), selection)
+    if execution:
+        _verify_owner_signed_spdx(api, payload, graph["manifest_raw"], producer, spdx)
     native = one_object(files["native.json"])
     exact_data(native.get("selection"), selection)
     exact_data(native.get("native_imports"), [row["native_import"] for row in report["builds"]])
@@ -12185,9 +13483,11 @@ def promote_image(work: Path, root: Path, seconds: int, cleanup: int) -> dict[st
                     "--signer-workflow",
                     GHCR_REPOSITORY + "/.github/workflows/build.yml",
                     "--source-digest",
-                    original["source_head"],
+                    original.get("owner_execution", {}).get(
+                        "executor_head", original["source_head"]
+                    ),
                     "--source-ref",
-                    original["source_ref"],
+                    original.get("owner_execution", {}).get("executor_ref", original["source_ref"]),
                 ]
                 if predicate is not None:
                     argv += ["--predicate-type", predicate]
@@ -12197,6 +13497,20 @@ def promote_image(work: Path, root: Path, seconds: int, cleanup: int) -> dict[st
                     16 * 1024**2,
                     environment={**api.environment, "DOCKER_CONFIG": str(config)},
                 )
+                if predicate and _owner_execution(original, "pair"):
+                    signatures = json.loads(verified, object_pairs_hook=unique_object)
+                    require(
+                        type(signatures) is list and len(signatures) == 1,
+                        "owner_producer_spdx_signature",
+                    )
+                    statement = signatures[0]["verificationResult"]["statement"]
+                    require(
+                        statement["predicateType"] == predicate, "owner_producer_spdx_signature"
+                    )
+                    exact_data(
+                        statement["predicate"],
+                        one_object((evidence / "sbom.spdx.json").read_bytes()),
+                    )
                 (evidence / output).write_bytes(verified)
         else:
             result["publication_predecessor"] = predecessor
@@ -12246,6 +13560,7 @@ def main() -> int:
         "--operation",
         choices=(
             "metadata",
+            "owner-admission",
             "tool",
             "pair",
             "consume",
@@ -12270,6 +13585,8 @@ def main() -> int:
     if args.tool_prefetch_predecessor is not None and args.operation != "tool":
         parser.error("The failed prefetch predecessor belongs only to the manual tool operation")
     root = Path(__file__).resolve(strict=True).parents[2]
+    if _owner_nomination_enabled() and args.operation in ("tool", "pair", "metadata"):
+        root = _owner_material_root()
     manifest_path = args.manifest if args.manifest is not None else root / MANIFEST_PATH
     if args.operation != "metadata" and (
         args.derive_xnet060
@@ -12309,7 +13626,9 @@ def main() -> int:
                 print(canonical_data(manifest["selection"]).decode())
             return 0
         result = None
-        if args.operation == "tool":
+        if args.operation == "owner-admission":
+            result = prepare_owner_stage(args.work_dir, args.timeout_seconds, args.cleanup_seconds)
+        elif args.operation == "tool":
             result = qualify_tool(
                 args.work_dir,
                 root,
@@ -12340,7 +13659,9 @@ def main() -> int:
                 qualify(args.work_dir, args.timeout_seconds, args.cleanup_seconds)
         if result is not None and os.environ.get("GITHUB_OUTPUT"):
             outputs = {}
-            if args.operation == "tool":
+            if args.operation == "owner-admission":
+                outputs["qualified_pr"] = str(result["pr_number"])
+            elif args.operation == "tool":
                 outputs = {
                     "binary_sha256": result["binary"]["sha256"],
                     "binary_bytes": result["binary"]["bytes"],
@@ -12354,11 +13675,17 @@ def main() -> int:
                     "source_revision": selection["source_revision"],
                     "runtime_ref": result.get("runtime_ref", selection["runtime_ref"]),
                 }
+                if args.operation == "pair" and _owner_nomination_enabled():
+                    outputs["input_projection_sha256"] = result["input_projection_sha256"]
                 if args.operation == "promote":
                     original = read_image_manifest(root / MANIFEST_PATH)["candidate"]["producer"]
                     outputs.update(
-                        source_head=original["source_head"],
-                        source_ref=original["source_ref"],
+                        source_head=original.get("owner_execution", {}).get(
+                            "executor_head", original["source_head"]
+                        ),
+                        source_ref=original.get("owner_execution", {}).get(
+                            "executor_ref", original["source_ref"]
+                        ),
                         original_run_id=original["run_id"],
                         verify_retained_bundles=str(result["verify_retained_bundles"]).lower(),
                     )

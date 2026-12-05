@@ -771,19 +771,19 @@ def _review_native_binding(
         query($id:ID!) { node(id:$id) {
           __typename
           ... on IssueComment {
-            id databaseId url body createdAt updatedAt lastEditedAt authorAssociation
+            id fullDatabaseId url body createdAt updatedAt lastEditedAt authorAssociation
             author { login __typename ... on User { id } ... on Bot { id } }
             issue { number repository { nameWithOwner } }
             pullRequest { number repository { nameWithOwner } }
           }
           ... on PullRequestReviewComment {
-            id databaseId url body createdAt updatedAt lastEditedAt authorAssociation path
+            id fullDatabaseId url body createdAt updatedAt lastEditedAt authorAssociation path
             author { login __typename ... on User { id } ... on Bot { id } }
-            originalCommit { oid } replyTo { id databaseId }
-            pullRequestReview { databaseId pullRequest { number repository { nameWithOwner } } }
+            originalCommit { oid } replyTo { id fullDatabaseId }
+            pullRequestReview { fullDatabaseId pullRequest { number repository { nameWithOwner } } }
           }
           ... on PullRequestReview {
-            id databaseId url body createdAt submittedAt updatedAt lastEditedAt authorAssociation state
+            id fullDatabaseId url body createdAt submittedAt updatedAt lastEditedAt authorAssociation state
             author { login __typename ... on User { id } ... on Bot { id } }
             commit { oid } pullRequest { number repository { nameWithOwner } }
           }
@@ -805,7 +805,7 @@ def _review_native_binding(
     native = data.get("node") if isinstance(data, dict) else None
     required = {
         "id",
-        "databaseId",
+        "fullDatabaseId",
         "url",
         "body",
         "createdAt",
@@ -831,8 +831,7 @@ def _review_native_binding(
     if (
         native["__typename"] != native_type
         or native["id"] != node_id
-        or type(native["databaseId"]) is not int
-        or native["databaseId"] != object_id
+        or native["fullDatabaseId"] != str(object_id)
         or native["url"] != url
         or native["body"] != row["body"]
         or not isinstance(actor, dict)
@@ -913,44 +912,41 @@ def _review_native_binding(
             rest_original = _require_sha(
                 row.get("original_commit_id"), label="REST inline original commit"
             )
-            parent_id = parent_review.get("databaseId") if isinstance(parent_review, dict) else None
+            parent_id = (
+                parent_review.get("fullDatabaseId") if isinstance(parent_review, dict) else None
+            )
             rest_parent_id = row.get("pull_request_review_id")
             if (
-                type(parent_id) is not int
-                or parent_id <= 0
-                or type(rest_parent_id) is not int
+                type(rest_parent_id) is not int
                 or rest_parent_id <= 0
+                or parent_id != str(rest_parent_id)
                 or not isinstance(native.get("path"), str)
                 or not native["path"]
                 or not isinstance(row.get("path"), str)
                 or not row["path"]
             ):
                 raise _StaleSealEvidenceUnknown("inline required native affinity is API_UNKNOWN")
-            native_reply_id = None
-            if reply_to is not None:
-                if (
-                    not isinstance(reply_to, dict)
-                    or type(reply_to.get("databaseId")) is not int
-                    or reply_to["databaseId"] <= 0
-                ):
-                    raise _StaleSealEvidenceUnknown("inline native reply affinity is API_UNKNOWN")
-                native_reply_id = reply_to["databaseId"]
             rest_reply_id = row.get("in_reply_to_id")
             if rest_reply_id is not None and (type(rest_reply_id) is not int or rest_reply_id <= 0):
                 raise _StaleSealEvidenceUnknown("inline REST reply affinity is API_UNKNOWN")
+            if rest_reply_id is None:
+                if reply_to is not None:
+                    raise _StaleSealEvidenceUnknown("inline native reply affinity conflicts")
+            elif (
+                not isinstance(reply_to, dict)
+                or not isinstance(reply_to.get("id"), str)
+                or not reply_to["id"]
+                or reply_to.get("fullDatabaseId") != str(rest_reply_id)
+            ):
+                raise _StaleSealEvidenceUnknown("inline native reply affinity is API_UNKNOWN")
+            if native["path"] != row["path"] or native_original != rest_original:
+                raise ReviewEvidenceError("inline review native affinity conflicts")
             affinity = {
-                "path": native.get("path"),
+                "path": native["path"],
                 "originalCommit": native_original,
-                "review_id": parent_id,
-                "reply_to": native_reply_id,
-            }
-            if affinity != {
-                "path": row.get("path"),
-                "originalCommit": rest_original,
                 "review_id": rest_parent_id,
                 "reply_to": rest_reply_id,
-            }:
-                raise ReviewEvidenceError("inline review native affinity conflicts")
+            }
             pull = parent_review.get("pullRequest") if isinstance(parent_review, dict) else None
     repo = pull.get("repository") if isinstance(pull, dict) else None
     if (

@@ -60,6 +60,7 @@ If it is not recorded here — it does not exist.
   - Priority: P1
   - Target PR: [#2491](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2491) for the December 2 review.
   - Status: OPEN pending native qualification, current-head gates and merged-main evidence. The December 2 review reacquired all ten existing archives and compared each to current upstream evidence. It selects SQLite 3.54.1, signed zlib 1.4, signed ncurses 6.6-20261121 and signed OpenSSL 3.5.10; it retains the six individually reviewed libuuid, PCRE2, SLJIT, libpq and Alertmanager source/UI inputs.
+  - PR #2513 qualification: The owner approved one ORAS tool run, one source qualification with the read-only package companion, and one pair with two builds and four compiles. The first run requires independent review of the actual controller and prepared source. Later stages require the real retained tool and the separately reviewed source that selects it. Subsequent nominations use the qualified protected-main controller. Record actual run, job, artifact, and publication evidence as it becomes available. [Producer scope and unchanged historical recovery](../security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md#pr-2513-producer-bootstrap-and-protected-main-nominations).
   - Historical context: The October 30 extension preserved the original seventeen records. The October 31 review selected the subsequent ten-row inventory and November 30 cutoff. Keep both boundaries and the original October 21 obligation as history.
   - DoD: Prove native SDK/image compatibility and applicable scans on the revised material, preserve original historical publisher evidence, and observe the actual main-only Nightly run. Check triggers weekly and immediately reassess changed sources, findings, provenance, recipes or toolchains. Next full review December 31 UTC inclusive; the source forecast first warns December 28 and the source current check rejects January 1. The separate libzstd review remains December 26.
   - Reason for continued tracking: Source qualification and observed production/staging build, scan and publication are separate evidence. Existing historical evidence remains bound to its original material.
@@ -8243,8 +8244,9 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
 - [ ] P1: Re-review the JWT/Fastlane Bundler subprocess nosec boundary
   - Owner: `security-auditor`
   - Priority: P1 (security guard maintenance)
-  - Target PR: `PR-TBD` no later than 2026-11-30
-  - Status: Open; both bounded B404/B603 exceptions require removal or a new evidence-backed review before 2026-11-30
+  - Target PR: [#2513](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2513) carries the previously reviewed [#2491 tooling correction](https://github.com/Katsiarynakavaleuskaya/PulsePlate/commit/840b209b592cd0953cd545fd6babb29d8d9ea20b) onto main. The original November 30, 2026 review deadline elapsed.
+  - Status: OPEN. Review the two Bundler B404/B603 annotations on 2026-12-16 or sooner if the executable, Gem sources, child environment, diagnostics or CI invocation change. Their hard removal date is 2027-01-01 inclusive.
+  - Current evidence: The December 2 review retained the live resolver requirement. The reviewed correction selects Bundler through absolute PATH entries, restricts the child environment, closes stdin and bounds the fixed resolver command to 300 seconds. PR #2513 verifies the three-site tooling scope separately from the npm advisory batch.
   - Area: security / iOS release tooling / CI guard
   - Finding Type: Periodic review of a justified Bandit subprocess boundary
   - Reason (EN): The JWT/Fastlane regression guard still requires a fresh local Bundler resolver process under the repository's trusted CI/operator `PATH` and working-directory precondition. It selects `bundle` through `shutil.which()` and invokes one fixed `bundle lock --update fastlane jwt googleauth signet --print` argv sequence with Python's default `shell=False`; no request or repository data is interpolated into that argv. PR #2356 renews only the review metadata through 2026-11-30; executable Python, JWT/Fastlane dependency truth, the patched `jwt 3.2.0` lock, and the removed Trivy suppression remain unchanged.
@@ -8256,11 +8258,21 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
     - [`ledger-p1-remove-trivy-suppression-jwt-cve-2026-45363`](#ledger-p1-remove-trivy-suppression-jwt-cve-2026-45363)
     - [PR #2356](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2356)
   - DoD:
-    - Re-evaluate whether the fresh Bundler resolver subprocess remains required before 2026-11-30
+    - At the December 16 checkpoint, re-evaluate whether the fresh Bundler resolver subprocess remains required
     - Remove both B404/B603 annotations if an equally fail-closed implementation can avoid the direct subprocess boundary
     - If the process remains required, revalidate `shutil.which("bundle")` selection under the trusted CI/operator `PATH`, fixed argv, default `shell=False` behavior, and absence of request/repository interpolation into argv before any new finite renewal
     - Preserve `jwt >= 3.2.0`, keep the CVE-2026-45363 Trivy suppression absent, and add no nosec allowlist entry
     - Focused JWT/Fastlane guard, nosec-policy guard, Bandit, narrow local bundle, and current-head CI pass
+
+<a id="ledger-p1-playwright-browser-install-subprocess-review"></a>
+- [ ] P1: Reassess the local Playwright browser installer B603 exception
+  - Owner: Security/SRE and dev-operator.
+  - Priority: P1.
+  - Target PR: [#2513](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2513) carries the [#2491 reviewed source](https://github.com/Katsiarynakavaleuskaya/PulsePlate/commit/840b209b592cd0953cd545fd6babb29d8d9ea20b) for the browser install invocation.
+  - Status: OPEN. The December 1, 2026 deadline elapsed. Review this single B603 site on 2026-12-16 or sooner on toolchain, cache, mirror, CLI or child-environment changes. Hard removal is 2027-01-01 inclusive.
+  - Reason: The installer invokes the qualified local Node executable and locked Playwright CLI with fixed arguments. The original review inspected the bounded invocation and local version checks. Browser installation remains a separate operator action.
+  - Evidence: [Retained site record](../security/INLINE_NOSEC_TTL_20260930_REASSESSMENT.md#november-1-reassessment-of-15-transferred-inline-bandit-sites), [installer](../../scripts/playwright_mcp.py), [tests](../../tests/test_playwright_mcp.py).
+  - DoD: Verify executable and lockfile identity, child configuration, fixed arguments and refusal cases. Remove the annotation when the installer retires or an equivalent bounded invocation replaces it. Track separate doctor and import exceptions under their original dates.
 
 <a id="ledger-p1-ruby-json-cve-2026-54696-release-tooling"></a>
 - [x] P1: Remediate Ruby `json` CVE-2026-54696 in iOS release tooling

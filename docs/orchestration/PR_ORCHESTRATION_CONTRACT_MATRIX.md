@@ -648,10 +648,12 @@ contains each individual URL and its required evidence.
 
 The review and its children must match Sourcery Bot REST ID 58596630 and its
 cross-bound GraphQL identity on the same PR. The registered recognizer
-enumerates the entire REST review-comment collection and GraphQL review
+matches native decimal `fullDatabaseId` values with the REST integer IDs for reviews,
+comments, inline parents and reply targets. It enumerates the entire REST review-comment collection and GraphQL review
 connection, binds the reviewed commit, each original commit, raw native bodies
 and revision metadata, and checks the ordinary sibling dispositions even during
-pre-closeout. The native GraphQL revision supplies parent `updatedAt` when the
+pre-closeout. The raw aggregate recheck precedes the terminal PR, actionable-item,
+thread and ref observations. The native GraphQL revision supplies parent `updatedAt` when the
 REST review omits that field. The `_sourcery_group_binding` reader in
 `scripts/orchestration/pr_review_evidence.py` computes the attestation from those
 read-only observations. Its hash uses UTF-8 canonical JSON containing the bound
