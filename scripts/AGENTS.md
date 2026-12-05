@@ -371,6 +371,34 @@ generation. The owner holds exclusive ref and dispatch custody until GitHub
 selects each exact source. Reconcile an uncertain send against the original
 run before any further action.
 
+The December 5 #2513 correction starts at the actual successful original P0
+`94357c124634d740a5e78636f6aefcf638d4b3ce`. Finish the reviewed repair K
+on its first-parent history. In its sole designation child C′ replace the empty
+`OWNER_CORRECTED_MATERIAL` with K's full SHA. Preserve the three caller
+workflows at this stage. Render all three Prometheus operands for C′ in its
+direct child P0′ and preserve the prepared manifest bytes. Review the published
+P0′ and verify its four-file digest before the owner's single replacement T.
+Count original run 47536098669/1 in the complete census. Select the new T in P1′.
+Before dispatching Q, read the P1′ selected artifact ID from GitHub and match
+its name, archive digest, canonical API and ZIP URLs, live expiry, repository,
+branch and source SHA to the corrected T run. Retain the readback alongside
+the selected manifest. Release Q on P1′ in a later UTC second than successful
+T termination. Release
+B on P1′ after the successful Q run and both Q and package jobs in a later UTC
+second. Preserve both T attempts in evidence. A failed or ambiguous original
+consumes its slot pending reconciliation. The remaining allowance covers one
+replacement ORAS compile, one Q with package qualification and one B pair
+with four compiles across two images. An owner-eligible dispatch uses the
+reserved run title even when GitHub never reaches a worker.
+
+After P2′, recompute the existing 41-path SHA-256 over sorted compact JSON of
+regular Git blob IDs from the actual selected source. Its direct technical
+child updates the checker and its inventory expectation. Independently check
+the existing five PR-2494 N7 coordinate changes with the original deadline.
+Fill the actual technical SHA in the next checker-only commit, then update
+both Alertmanager callers together. The original C remains the historical
+baseline reference.
+
 For later generations, dispatch the same registered workflow on protected
 `main` at the exact current base M. The owner supplies the same-repository
 open PR number and its separately reviewed material P. The trusted checkout
@@ -378,7 +406,9 @@ and signer remain M. The four nominated Git blobs enter a separate data
 directory. The current finite constructor requires complete equality of its
 executable helper, workflow and recipe with the admitted control; a change
 to those executable inputs needs its own reviewed control before using this
-main-dispatched path. There is no per-PR list for ordinary new nominations.
+main-dispatched path. Before Q, perform the same selected-artifact readback,
+using T’s actual protected-main executor SHA and ref for its native workflow run.
+There is no per-PR list for ordinary new nominations.
 
 Use only the existing T, Q and B modes. Supply the canonical positive decimal
 `prometheus_pr`, the explicit full `prometheus_source` and
