@@ -1181,7 +1181,7 @@ _STABILIZATION_BASE = (
 )
 _STABILIZATION_PREDECESSOR = "9b0a3e9d1354b78f177e50d182f40153cd00612d"  # pragma: allowlist secret - previously reviewed public callers
 _STABILIZATION_TECHNICAL = ""  # pragma: allowlist secret
-_STABILIZATION_SOURCE_DIGEST = "5b8a9ed8d5bf78ed7e184c377ad4152e660682385196b70e00c2e49bca4a0636"  # pragma: allowlist secret - reviewed Git blob inventory
+_STABILIZATION_SOURCE_DIGEST = "c699c4d979c8c199e08ecaa01e344b8cbb8d6576cb074dacf7ae4e3698ea8e77"  # pragma: allowlist secret - reviewed Git blob inventory
 _STABILIZATION_BASELINE = "23b766192d96ea4402f5852fd4689c4251d13f0e"  # pragma: allowlist secret - reviewed generated Git blob
 _STABILIZATION_CHECKER = "scripts/ci/check_docker_runtime_dependency_surface.py"
 _STABILIZATION_NPM_OWNER = "docs/security/PR_2513_NPM_TRIVY_REMEDIATION.md"
@@ -1231,13 +1231,20 @@ _STABILIZATION_SOURCES = frozenset(
     }
 )
 _STABILIZATION_NOSEC = "tests/guards/fixtures/nosec_policy_allowlist.txt"
-_STABILIZATION_PATHS = _STABILIZATION_SOURCES | {
+_STABILIZATION_COMPANIONS = {
     _STABILIZATION_NOSEC,
     ".secrets.baseline",
     "scripts/AGENTS.md",
     _STABILIZATION_CHECKER,
     "tests/test_docker_runtime_dependency_surface.py",
 }
+
+
+def _stabilization_sources() -> frozenset[str]:
+    from scripts.ci.prometheus_source_image import OWNER_FILELOCK_PATHS
+
+    filelock_paths: frozenset[str] = OWNER_FILELOCK_PATHS
+    return _STABILIZATION_SOURCES | filelock_paths
 
 
 def _stabilization_producer_chain(read: Callable[[str], Any], technical: str) -> tuple[str, str]:
@@ -1274,6 +1281,8 @@ def _stabilization_producer_chain(read: Callable[[str], Any], technical: str) ->
     prefix = "/repos/" + CADDY_REPOSITORY
 
     def load_files(revision: str, paths: tuple[str, ...]) -> dict[str, bytes]:
+        if paths == prom.OWNER_BOOTSTRAP_DEPLOY_WRAPPERS:
+            return _publisher_source_files(read, revision, paths, leaf_mode="100755")
         return _publisher_source_files(read, revision, paths)
 
     git_api = SimpleNamespace(
@@ -1387,7 +1396,7 @@ def _stabilization_publisher_material(
     read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
 ) -> None:
     """Verify the reviewed upstream source, one literal designation and both rendered callers."""
-    from scripts.ci.prometheus_source_image import canonical_data, require
+    from scripts.ci.prometheus_source_image import OWNER_FILELOCK_EVIDENCE, canonical_data, require
 
     technical = _STABILIZATION_TECHNICAL
     require(
@@ -1399,8 +1408,10 @@ def _stabilization_publisher_material(
         "publisher_stabilization_designation",
     )
     initial_control, selected_head = _stabilization_producer_chain(read, technical)
-    delta = _publisher_tree_delta(read, base, technical, _STABILIZATION_PATHS)
-    require(delta.keys() == _STABILIZATION_PATHS, "publisher_stabilization_complete_material")
+    source_paths = _stabilization_sources()
+    paths = source_paths | _STABILIZATION_COMPANIONS
+    delta = _publisher_tree_delta(read, base, technical, paths)
+    require(delta.keys() == paths, "publisher_stabilization_complete_material")
     sources = {}
     wrappers = {
         "scripts/deploy.sh",
@@ -1410,10 +1421,12 @@ def _stabilization_publisher_material(
     for path, (old, new) in delta.items():
         mode = "100755" if path in wrappers else "100644"
         old_mode = old[0] if old is not None else None
-        expected_old_mode = None if path == _STABILIZATION_NPM_OWNER else mode
+        expected_old_mode = (
+            None if path in {_STABILIZATION_NPM_OWNER, OWNER_FILELOCK_EVIDENCE} else mode
+        )
         if old_mode != expected_old_mode or new is None or new[0] != mode:
             raise ValueError("publisher_stabilization_regular_material")
-        if path in _STABILIZATION_SOURCES:
+        if path in source_paths:
             sources[path] = new[1]
         elif path == _STABILIZATION_NOSEC:
             if old is None:
@@ -1559,7 +1572,7 @@ def require_dispatched_publisher_repair_paths(
         require(
             publisher_repair_head(read, pr, historical=historical)
             == (grant["base"], grant["controller"], grant["callers"])
-            and changed == _STABILIZATION_PATHS,
+            and changed == (_stabilization_sources() | _STABILIZATION_COMPANIONS),
             "publisher_stabilization_complete_material",
         )
         _publisher_repair_material(read, grant["base"], grant["controller"], grant["callers"], pr)
@@ -1689,7 +1702,11 @@ def publisher_repair_head(
 
 
 def _publisher_source_files(
-    read: Callable[[str], Any], revision: str, paths: tuple[str, ...]
+    read: Callable[[str], Any],
+    revision: str,
+    paths: tuple[str, ...],
+    *,
+    leaf_mode: str = "100644",
 ) -> dict[str, bytes]:
     """Load only the requested regular, content-addressed source files."""
     from scripts.ci.prometheus_source_image import require
@@ -1716,7 +1733,7 @@ def _publisher_source_files(
             leaf = index == len(parts) - 1
             require(
                 (entry["mode"], entry["type"])
-                == (("100644", "blob") if leaf else ("040000", "tree"))
+                == ((leaf_mode, "blob") if leaf else ("040000", "tree"))
                 and re.fullmatch(_REPAIR_SHA, entry["sha"]) is not None,
                 "publisher_repair_source_regular_blob",
             )

@@ -4762,9 +4762,9 @@ def validate_candidate_coordinates(value: Any) -> None:
     require(
         type(producer["source_head"]) is str
         and re.fullmatch(r"[0-9a-f]{40}", producer["source_head"]) is not None
-        and type(producer["source_ref"]) is str
-        and re.fullmatch(r"refs/heads/[A-Za-z0-9_./-]{1,200}", producer["source_ref"]) is not None
-        and ".." not in producer["source_ref"],
+        # The producer must admit exactly the branch grammar that a selected P2 can retain.
+        # This is the same check used before dispatch and on the worker.
+        and _owner_recordable_ref(producer["source_ref"]),
         "candidate_source_coordinate",
     )
     require(
@@ -5605,6 +5605,8 @@ class GitHubRead:
 
     def owner_control_files(self, head: str, paths: tuple[str, ...]) -> dict[str, bytes]:
         callers = OWNER_BOOTSTRAP_WORKFLOWS
+        if paths == OWNER_BOOTSTRAP_DEPLOY_WRAPPERS:
+            return GitHubRead._regular_files(self, head, paths, paths, leaf_mode="100755")
         require(
             paths in (callers, (*callers, PRODUCER_FILES[0]), (".secrets.baseline", MANIFEST_PATH)),
             "owner_producer_finite_control_paths",
@@ -5612,7 +5614,12 @@ class GitHubRead:
         return GitHubRead._regular_files(self, head, paths, paths)
 
     def _regular_files(
-        self, head: str, paths: tuple[str, ...], allowed: tuple[str, ...]
+        self,
+        head: str,
+        paths: tuple[str, ...],
+        allowed: tuple[str, ...],
+        *,
+        leaf_mode: str = "100644",
     ) -> dict[str, bytes]:
         require(
             type(head) is str and re.fullmatch(r"[0-9a-f]{40}", head) is not None,
@@ -5642,7 +5649,7 @@ class GitHubRead:
             rows = [row for row in tree["tree"] if row.get("path") == path]
             require(
                 len(rows) == 1
-                and rows[0].get("mode") == "100644"
+                and rows[0].get("mode") == leaf_mode
                 and rows[0].get("type") == "blob",
                 "GitHub_regular_source_blob",
             )
@@ -5674,6 +5681,14 @@ OWNER_BOOTSTRAP_WORKFLOWS = (
     ".github/workflows/ci.yml",
     ".github/workflows/cd.yml",
     ".github/workflows/nightly-tests.yml",
+)
+OWNER_BOOTSTRAP_DEPLOY_WRAPPERS = (
+    "scripts/deploy.sh",
+    "scripts/deploy_production.sh",
+    "scripts/QUICK_FIX_PRODUCTION.sh",
+)
+OWNER_CORRECTED_PREPARATION_PATHS = frozenset(
+    (*OWNER_BOOTSTRAP_WORKFLOWS, *OWNER_BOOTSTRAP_DEPLOY_WRAPPERS)
 )
 
 
@@ -7869,7 +7884,7 @@ OWNER_FIRST_P0 = (
     "94357c124634d740a5e78636f6aefcf638d4b3ce"  # pragma: allowlist secret - published Git commit
 )
 OWNER_FIRST_DIGEST = "29875ef79e2f53c6d1feea4d0943083d853fb945cba112991803d8e5de1b87e2"  # pragma: allowlist secret - public material digest
-OWNER_CORRECTED_MATERIAL = "7d08649d5774ac5879e88773c1065f8e9baddbca"  # pragma: allowlist secret
+OWNER_CORRECTED_MATERIAL = ""  # pragma: allowlist secret
 OWNER_FIRST_TOOL_RUN = 47536098669
 OWNER_FIRST_TOOL_JOB = 145723912650
 OWNER_FIRST_TOOL_ARTIFACT = 15939252757
@@ -8108,6 +8123,30 @@ def verify_prometheus_nightly_operand(prior: bytes, current: bytes, old: str, ne
     )
 
 
+def verify_owner_bootstrap_wrappers(
+    original: dict[str, bytes],
+    rendered: dict[str, bytes],
+    old_helper: bytes,
+    new_helper: bytes,
+) -> None:
+    """Change only the literal Prometheus helper digest in the three protected deploy callers."""
+    require(
+        set(original) == set(rendered) == set(OWNER_BOOTSTRAP_DEPLOY_WRAPPERS),
+        "owner_producer_corrected_deploy_wrappers",
+    )
+    assignment = b'PROMETHEUS_CONTRACT_HELPER_SHA256="'
+    suffix = b'" # pragma: allowlist secret - public source digest'
+    old = assignment + sha(old_helper).encode() + suffix
+    new = assignment + sha(new_helper).encode() + suffix
+    for path, raw in original.items():
+        require(
+            raw.splitlines().count(old) == 1
+            and raw.count(assignment) == 1
+            and raw.replace(old, new, 1) == rendered[path],
+            "owner_producer_corrected_deploy_wrapper_bytes",
+        )
+
+
 def _owner_edge_parent(api: GitHubRead, revision: str, paths: set[str]) -> str:
     commit = api.json(f"/repos/{GHCR_REPOSITORY}/commits/{revision}?per_page=100&page=1")
     require(
@@ -8141,6 +8180,26 @@ def _owner_phase_edge(
         new[MANIFEST_PATH],
         preparing=preparing,
     )
+
+
+OWNER_FILELOCK_EVIDENCE = "docs/security/PR_2513_FILELOCK_REMEDIATION.md"
+OWNER_FILELOCK_PATHS = frozenset(
+    {
+        OWNER_FILELOCK_EVIDENCE,
+        "constraints.txt",
+        "requirements-ci-lite.in",
+        "requirements-ci-lite.txt",
+        "requirements-dev.in",
+        "requirements-dev.txt",
+        "requirements-lock.txt",
+        "requirements-rag-vector.in",
+        "requirements-rag-vector.txt",
+        "requirements-rag-vector-cpu.in",
+        "requirements-rag-vector-cpu.txt",
+        "tests/fixtures/dependency_security_schema.json",
+        "tests/test_dependency_security_guard.py",
+    }
+)
 
 
 _OWNER_REPAIR_PATHS = frozenset(
@@ -8205,7 +8264,7 @@ def verify_owner_corrected_bootstrap(api: GitHubRead, control: str, p0: str) -> 
         and control != OWNER_FIRST_CONTROL
         and p0 != OWNER_FIRST_P0
         and _owner_edge_parent(api, control, {helper}) == k
-        and _owner_edge_parent(api, p0, set(callers)) == control,
+        and _owner_edge_parent(api, p0, set(OWNER_CORRECTED_PREPARATION_PATHS)) == control,
         "owner_producer_corrected_direct_edges",
     )
     # K is the externally reviewed immutable material. Every edge back to the first
@@ -8224,18 +8283,26 @@ def verify_owner_corrected_bootstrap(api: GitHubRead, control: str, p0: str) -> 
         raise QualificationError("owner_producer_corrected_material_history")
     original_tree = _owner_repair_tree(api, OWNER_FIRST_P0)
     repaired_tree = _owner_repair_tree(api, k)
-    require(original_tree.keys() == repaired_tree.keys(), "owner_producer_corrected_material_paths")
+    require(
+        repaired_tree.keys() - original_tree.keys() == {OWNER_FILELOCK_EVIDENCE}
+        and not original_tree.keys() - repaired_tree.keys()
+        and repaired_tree[OWNER_FILELOCK_EVIDENCE][:2] == ("100644", "blob"),
+        "owner_producer_corrected_material_paths",
+    )
     changes = {path for path in original_tree if original_tree[path] != repaired_tree[path]}
     changed_files = {path for path in changes if original_tree[path][1] != "tree"}
+    added_and_changed_files = changed_files | {OWNER_FILELOCK_EVIDENCE}
     require(
-        {helper, workflow} <= changed_files <= _OWNER_REPAIR_PATHS
+        {helper, workflow} | OWNER_FILELOCK_PATHS
+        <= added_and_changed_files
+        <= _OWNER_REPAIR_PATHS | OWNER_FILELOCK_PATHS
         and all(
             original_tree[p][:2] == repaired_tree[p][:2] == ("100644", "blob")
             for p in changed_files
         )
         and all(
             original_tree[p][:2] == repaired_tree[p][:2] == ("040000", "tree")
-            and any(f.startswith(p + "/") for f in changed_files)
+            and any(f.startswith(p + "/") for f in added_and_changed_files)
             for p in changes - changed_files
         ),
         "owner_producer_corrected_material_paths",
@@ -8290,6 +8357,18 @@ def verify_owner_corrected_bootstrap(api: GitHubRead, control: str, p0: str) -> 
         initial[helper],
         controller[helper],
     )
+    wrappers = OWNER_BOOTSTRAP_DEPLOY_WRAPPERS
+    original_wrappers = api.owner_control_files(OWNER_FIRST_P0, wrappers)
+    require(
+        api.owner_control_files(control, wrappers) == original_wrappers,
+        "owner_producer_corrected_original_deploy_wrappers",
+    )
+    verify_owner_bootstrap_wrappers(
+        original_wrappers,
+        api.owner_control_files(p0, wrappers),
+        initial[helper],
+        controller[helper],
+    )
 
 
 def owner_producer_inputs(pr_number: str, binding: str, purpose: str) -> dict[str, str]:
@@ -8329,6 +8408,14 @@ def _owner_binding(value: dict[str, str]) -> str:
 
 def _owner_stage_code(purpose: str) -> str:
     return {"tool": "T", "qualification": "Q", "pair": "B"}[purpose]
+
+
+def _owner_recordable_ref(ref: object) -> bool:
+    return (
+        type(ref) is str
+        and re.fullmatch(r"refs/heads/[A-Za-z0-9_./-]{1,200}", ref) is not None
+        and ".." not in ref
+    )
 
 
 def _owner_producer_scope(
@@ -8374,11 +8461,7 @@ def _owner_producer_scope(
         "owner_producer_live_PR",
     )
     source_ref = "refs/heads/" + pr["head"]["ref"]
-    require(
-        re.fullmatch(r"refs/heads/[A-Za-z0-9_./-]{1,200}", source_ref) is not None
-        and ".." not in source_ref,
-        "owner_producer_nominated_ref",
-    )
+    require(_owner_recordable_ref(source_ref), "owner_producer_nominated_ref")
     encoded = quote(pr["head"]["ref"], safe="/")
     live = read(prefix + "/git/ref/heads/" + encoded)
     require(
@@ -8439,7 +8522,7 @@ def _owner_stage_time(value: object) -> datetime:
         raise QualificationError("owner_producer_terminal_chronology") from exc
 
 
-def _owner_first_tool(api: GitHubRead, run: dict[str, Any]) -> None:
+def _owner_first_tool(api: GitHubRead, run: dict[str, Any]) -> dict[str, str]:
     """Bind the previously spent original to its native receipt; it supplies no corrected inputs."""
     original = {
         "pr": str(OWNER_BOOTSTRAP_PR),
@@ -8477,8 +8560,7 @@ def _owner_first_tool(api: GitHubRead, run: dict[str, Any]) -> None:
         _owner_stage_time(run.get("created_at"))
         <= _owner_stage_time(run.get("run_started_at"))
         <= _owner_stage_time(jobs[0].get("started_at"))
-        <= _owner_stage_time(jobs[0].get("completed_at"))
-        <= _owner_stage_time(run.get("updated_at")),
+        <= _owner_stage_time(jobs[0].get("completed_at")),
         "owner_producer_terminal_chronology",
     )
     artifact = api.json(f"/repos/{GHCR_REPOSITORY}/actions/artifacts/{OWNER_FIRST_TOOL_ARTIFACT}")
@@ -8492,6 +8574,7 @@ def _owner_first_tool(api: GitHubRead, run: dict[str, Any]) -> None:
         and origin["repository_id"] == origin["head_repository_id"] == 1043311030,
         "owner_producer_historical_tool_artifact",
     )
+    return {field: jobs[0][field] for field in ("started_at", "completed_at")}
 
 
 def _owner_original_stages(
@@ -8594,8 +8677,7 @@ def _owner_original_stages(
         ):
             continue
         if corrected and row["id"] == OWNER_FIRST_TOOL_RUN:
-            _owner_first_tool(api, row)
-            records["historical_tool"] = row
+            records["historical_tool"] = {**row, "historical_job": _owner_first_tool(api, row)}
             continue
         title = row["display_title"][len(title_prefix) :].split("/")
         phases = [stage for stage in OWNER_PRODUCER_STAGES if _owner_stage_code(stage) == title[0]]
@@ -8670,6 +8752,98 @@ class _OwnerStageRead:
 
     def owner_control_files(self, head: str, paths: tuple[str, ...]) -> dict[str, bytes]:
         return GitHubRead.owner_control_files(cast(GitHubRead, self), head, paths)
+
+
+def _owner_job_observations(
+    api: GitHubRead,
+    stages: dict[str, dict[str, Any]],
+    purpose: str,
+    job: str,
+    nomination: dict[str, str],
+) -> tuple[list[dict[str, Any]], list[tuple[str, str | None]]]:
+    """Verify successful predecessor runs and order releases by stable native job completion."""
+    p0, source = nomination["p0"], nomination["source"]
+    pr_number = int(nomination["pr"])
+    checked_jobs = []
+    clocks = []
+    previous_end: datetime | None = None
+    if "historical_tool" in stages:
+        previous_end = _owner_stage_time(
+            stages["historical_tool"]["historical_job"]["completed_at"]
+        )
+        checked_jobs.append(
+            {
+                "run_id": OWNER_FIRST_TOOL_RUN,
+                "job_id": OWNER_FIRST_TOOL_JOB,
+                "job": OWNER_PRODUCER_STAGES["tool"][1],
+                "head": OWNER_FIRST_P0,
+            }
+        )
+    for stage in OWNER_PRODUCER_STAGES:
+        run = stages[stage]
+        released = _owner_stage_time(run.get("created_at"))
+        started = _owner_stage_time(run.get("run_started_at"))
+        require(
+            released <= started and (previous_end is None or previous_end < released),
+            "owner_producer_predecessor_before_release",
+        )
+        stage_names = [OWNER_PRODUCER_STAGES[stage][1]]
+        if stage == "qualification" and purpose == "pair":
+            stage_names.append(P062_COMPANION)
+        if stage == purpose:
+            stage_names = [job]
+        native = _owner_stage_jobs(api, run["id"])
+        completions = []
+        for name in stage_names:
+            matches = [row for row in native if row["name"] == name]
+            require(len(matches) == 1, "owner_producer_unique_native_job")
+            row = matches[0]
+            expected_executor = (
+                (p0 if stage == "tool" else source)
+                if pr_number == OWNER_BOOTSTRAP_PR
+                else nomination["control"]
+            )
+            require(
+                type(row["id"]) is int
+                and row["id"] > 0
+                and row["run_id"] == run["id"]
+                and row["run_attempt"] == 1
+                and row["head_sha"] == run["head_sha"] == expected_executor
+                and type(row.get("started_at")) is str
+                and started <= _owner_stage_time(row.get("started_at"))
+                and (
+                    previous_end is None or previous_end < _owner_stage_time(row.get("started_at"))
+                ),
+                "owner_producer_stage_binding",
+            )
+            if stage != purpose:
+                require(
+                    run["status"] == row["status"] == "completed"
+                    and run["conclusion"] == row["conclusion"] == "success"
+                    and isinstance(row.get("completed_at"), str),
+                    "owner_producer_prior_stage_outcome",
+                )
+                job_end = _owner_stage_time(row["completed_at"])
+                require(
+                    _owner_stage_time(row["started_at"]) <= job_end,
+                    "owner_producer_terminal_chronology",
+                )
+                completions.append(job_end)
+            else:
+                require(
+                    row["status"] == "in_progress" and row.get("conclusion") is None,
+                    "owner_producer_current_job",
+                )
+            clocks.append(
+                (row["started_at"], row.get("completed_at") if stage != purpose else None)
+            )
+            checked_jobs.append(
+                {"run_id": run["id"], "job_id": row["id"], "job": name, "head": run["head_sha"]}
+            )
+        if stage == purpose:
+            break
+        previous_end = max(completions)
+    return checked_jobs, clocks
 
 
 def _owner_stage_admission(
@@ -8863,81 +9037,7 @@ def _owner_stage_admission(
         )
         prepared["inputs"]["oras"]["retained"] = retained
     exact_data(manifest, prepared)
-    checked_jobs = []
-    previous_end: datetime | None = None
-    if "historical_tool" in stages:
-        previous_end = _owner_stage_time(stages["historical_tool"].get("updated_at"))
-        checked_jobs.append(
-            {
-                "run_id": OWNER_FIRST_TOOL_RUN,
-                "job_id": OWNER_FIRST_TOOL_JOB,
-                "job": OWNER_PRODUCER_STAGES["tool"][1],
-                "head": OWNER_FIRST_P0,
-            }
-        )
-    for stage in OWNER_PRODUCER_STAGES:
-        run = stages[stage]
-        released = _owner_stage_time(run.get("created_at"))
-        started = _owner_stage_time(run.get("run_started_at"))
-        require(
-            released <= started and (previous_end is None or previous_end < released),
-            "owner_producer_predecessor_before_release",
-        )
-        stage_names = [OWNER_PRODUCER_STAGES[stage][1]]
-        if stage == "qualification" and purpose == "pair":
-            stage_names.append(P062_COMPANION)
-        if stage == purpose:
-            stage_names = [job]
-        native = _owner_stage_jobs(api, run["id"])
-        completions = []
-        for name in stage_names:
-            matches = [row for row in native if row["name"] == name]
-            require(len(matches) == 1, "owner_producer_unique_native_job")
-            row = matches[0]
-            expected_executor = (
-                (p0 if stage == "tool" else source)
-                if pr_number == OWNER_BOOTSTRAP_PR
-                else nomination["control"]
-            )
-            require(
-                type(row["id"]) is int
-                and row["id"] > 0
-                and row["run_id"] == run["id"]
-                and row["run_attempt"] == 1
-                and row["head_sha"] == run["head_sha"] == expected_executor
-                and type(row.get("started_at")) is str
-                and started <= _owner_stage_time(row.get("started_at"))
-                and (
-                    previous_end is None or previous_end < _owner_stage_time(row.get("started_at"))
-                ),
-                "owner_producer_stage_binding",
-            )
-            if stage != purpose:
-                require(
-                    run["status"] == row["status"] == "completed"
-                    and run["conclusion"] == row["conclusion"] == "success"
-                    and isinstance(row.get("completed_at"), str),
-                    "owner_producer_prior_stage_outcome",
-                )
-                run_end = _owner_stage_time(run.get("updated_at"))
-                require(
-                    _owner_stage_time(row["started_at"])
-                    <= _owner_stage_time(row["completed_at"])
-                    <= run_end,
-                    "owner_producer_terminal_chronology",
-                )
-                completions.append(run_end)
-            else:
-                require(
-                    row["status"] == "in_progress" and row.get("conclusion") is None,
-                    "owner_producer_current_job",
-                )
-            checked_jobs.append(
-                {"run_id": run["id"], "job_id": row["id"], "job": name, "head": run["head_sha"]}
-            )
-        if stage == purpose:
-            break
-        previous_end = max(completions)
+    checked_jobs, clocks = _owner_job_observations(api, stages, purpose, job, nomination)
     # Repeat the mutable source and original-attempt checks before admitting work.
     latest_pr, latest_ref = _owner_producer_scope(
         api.json, nomination, event["sender"], executor, ref
@@ -8950,7 +9050,7 @@ def _owner_stage_admission(
 
     def observations(history: dict[str, dict[str, Any]]) -> dict[str, list[Any]]:
         # The census verifies fixed workflow/ref/repository and actor predicates on both
-        # reads. The active run's updated_at and incidental GitHub fields may advance.
+        # reads. GitHub can update any run record after its native jobs complete.
         fields = (
             "id",
             "display_title",
@@ -8963,12 +9063,16 @@ def _owner_stage_admission(
         return {
             stage: [
                 *(row[field] for field in fields),
-                row["updated_at"] if stage != purpose else None,
+                row.get("historical_job") if stage == "historical_tool" else None,
             ]
             for stage, row in history.items()
         }
 
     exact_data(observations(stages), observations(later))
+    require(
+        _owner_job_observations(api, later, purpose, job, nomination) == (checked_jobs, clocks),
+        "owner_producer_job_observation_changed",
+    )
     return {
         "run_id": int(run_text),
         "head": source,
@@ -9004,6 +9108,38 @@ def _owner_material_root() -> Path:
     directory = Path(os.environ["RUNNER_TEMP"])
     real_directory(directory)
     return directory / "prometheus-nominated-source"
+
+
+def preflight_owner_nomination(
+    work: Path, seconds: int, cleanup: int, *, pr: str, binding: str, purpose: str, source_ref: str
+) -> dict[str, str]:
+    """Read the authenticated owner's live nomination and ref before any dispatch."""
+    nomination = owner_producer_inputs(pr, binding, purpose)
+    require(_owner_recordable_ref(source_ref), "owner_producer_nominated_ref")
+    require(0 < seconds <= 480 and 0 < cleanup <= 120, "owner_producer_admission_budget")
+    fresh_directory(work)
+    evidence = work / "evidence"
+    fresh_directory(evidence)
+    api = GitHubRead(work / "GitHub-private", evidence, time.monotonic() + seconds, cleanup)
+    try:
+        actor = one_object(
+            api._capture(
+                [api.gh, "api", "--hostname", "github.com", "--method", "GET", "/user"], 1024**2
+            )
+        )
+        bootstrap = int(pr) == OWNER_BOOTSTRAP_PR
+        executor = nomination["source"] if bootstrap else nomination["control"]
+        execution_ref = OWNER_BOOTSTRAP_REF if bootstrap else "refs/heads/main"
+        _, observed = _owner_producer_scope(api.json, nomination, actor, executor, execution_ref)
+        require(observed == source_ref, "owner_producer_expected_ref")
+        return {
+            **nomination,
+            "source_ref": observed,
+            "executor_ref": execution_ref,
+            "executor_head": executor,
+        }
+    finally:
+        api.close()
 
 
 def prepare_owner_stage(work: Path, seconds: int, cleanup: int) -> dict[str, Any]:
@@ -13899,6 +14035,7 @@ def main() -> int:
         choices=(
             "metadata",
             "owner-admission",
+            "owner-preflight",
             "tool",
             "pair",
             "consume",
@@ -13919,7 +14056,16 @@ def main() -> int:
     parser.add_argument("--qualify-existing-ghcr-package", action="store_true")
     parser.add_argument("--public-output", type=Path)
     parser.add_argument("--tool-prefetch-predecessor")
+    parser.add_argument("--owner-pr")
+    parser.add_argument("--owner-binding")
+    parser.add_argument("--owner-stage", choices=tuple(OWNER_PRODUCER_STAGES))
+    parser.add_argument("--owner-source-ref")
     args = parser.parse_args()
+    owner_options = (args.owner_pr, args.owner_binding, args.owner_stage, args.owner_source_ref)
+    if args.operation == "owner-preflight" and not all(owner_options):
+        parser.error("Owner preflight requires the PR, binding, stage and expected source ref")
+    if args.operation != "owner-preflight" and any(v is not None for v in owner_options):
+        parser.error("Owner nomination options belong to owner-preflight")
     if args.tool_prefetch_predecessor is not None and args.operation != "tool":
         parser.error("The failed prefetch predecessor belongs only to the manual tool operation")
     root = Path(__file__).resolve(strict=True).parents[2]
@@ -13962,6 +14108,18 @@ def main() -> int:
                 print(manifest["selection"]["runtime_ref"])
             else:
                 print(canonical_data(manifest["selection"]).decode())
+            return 0
+        if args.operation == "owner-preflight":
+            checked = preflight_owner_nomination(
+                args.work_dir,
+                args.timeout_seconds,
+                args.cleanup_seconds,
+                pr=args.owner_pr,
+                binding=args.owner_binding,
+                purpose=args.owner_stage,
+                source_ref=args.owner_source_ref,
+            )
+            print(canonical_data(checked).decode())
             return 0
         result = None
         if args.operation == "owner-admission":

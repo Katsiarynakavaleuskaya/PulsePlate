@@ -1402,9 +1402,10 @@ def _inspected_sourcery_bindings(
 ) -> dict[str, dict[str, Any]]:
     """Cross-bind the exact REST list observations for the relied-on review and OWNER phases."""
     bindings = {}
+    covered_parents = {url for url in covered if "#pullrequestreview-" in url}
     for thread in threads:
         root = thread.comments[0]
-        if root.url not in covered or root.author_login != "sourcery-ai":
+        if root.author_login != "sourcery-ai" or (root.url not in covered and not covered_parents):
             continue
         phases = [
             comment for comment in thread.comments[1:] if comment.author_association == "OWNER"
@@ -1412,10 +1413,22 @@ def _inspected_sourcery_bindings(
         if not phases or not phases[0].body.startswith("OWNER INSPECTED:"):
             continue
         root_row = rows.get(root.url, {})
-        parent_url = (
-            root.url.split("#", 1)[0]
-            + f"#pullrequestreview-{root_row.get('pull_request_review_id')}"
+        review_id = root_row.get("pull_request_review_id")
+        if type(review_id) is not int or review_id <= 0:
+            raise ReviewEvidenceError("Sourcery inspection parent affinity is absent")
+        parent_url = root.url.split("#", 1)[0] + f"#pullrequestreview-{review_id}"
+        if root.url not in covered and parent_url not in covered_parents:
+            continue
+        root_binding = _review_native_binding(
+            kind="review_comment",
+            url=root.url,
+            repository=repository,
+            pr_number=pr_number,
+            token=token,
+            selected_row=root_row,
         )
+        _review_bound_body(root, root_binding)
+        bindings[root.url] = root_binding
         for url, kind in [
             (parent_url, "review"),
             *((phase.url, "review_comment") for phase in phases),
@@ -1435,6 +1448,8 @@ def _inspected_sourcery_bindings(
             _review_bound_body(phase, bound)
             if bound["lastEditedAt"] is not None or bound["reply_to"] != root_row.get("id"):
                 raise ReviewEvidenceError("Sourcery OWNER inspection revision changed")
+    if not covered_parents.issubset(bindings):
+        raise ReviewEvidenceError("Sourcery covered parent lacks its inspected root")
     return bindings
 
 

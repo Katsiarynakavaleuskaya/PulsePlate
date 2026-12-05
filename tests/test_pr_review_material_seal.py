@@ -6352,6 +6352,7 @@ def _inspected_stale_seal_fixture(
     published: bool = False,
     sourcery: bool = False,
     sourcery_merge_fix: bool = False,
+    sourcery_parent_only: bool = False,
     sourcery_mapped_parent: bool = False,
     sourcery_mapped_root: bool = False,
 ) -> dict[str, Any]:
@@ -6430,6 +6431,8 @@ def _inspected_stale_seal_fixture(
     root_body = (
         "Actionable comments posted: historical seal is stale; human inspects the whole root."
     )
+    if sourcery_parent_only:
+        root_body = "Historical seal is stale; human inspects the whole root."
     root = ReviewCommentEvidence(
         root_url,
         root_body,
@@ -6518,7 +6521,7 @@ def _inspected_stale_seal_fixture(
             nodes[f"REVIEW_{object_id}"]["path"] = "src/policy.py"
             siblings.append(ReviewThreadEvidence(f"THREAD_{object_id}", True, (sibling,)))
         summary = "Potential issue. Independent summary prose references the findings below."
-        if sourcery_mapped_parent:
+        if sourcery_mapped_parent or sourcery_parent_only:
             summary = summary.replace(". ", ".\n", 1)
         parent_node = "PRR_kwTEST"
         rows[parent_url] = {

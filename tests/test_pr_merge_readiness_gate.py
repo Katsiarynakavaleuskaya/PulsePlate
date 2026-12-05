@@ -675,6 +675,20 @@ def test_publication_inventory_rejects_unknown_or_changed_raw_members(
         state["nodes"]["NODE_1"]["body"] = "No actionable review comments"
     if mutation in {"raw-lines", "lost-marker"}:
         assert _publication_digest_from_collector(state) != before
+    elif mutation in {
+        "bool-reply-id",
+        "string-reply-id",
+        "zero-reply-id",
+        "float-reply-id",
+        "native-bool-reply-id",
+    }:
+        diagnostic = (
+            "inline native reply affinity is API_UNKNOWN"
+            if mutation == "native-bool-reply-id"
+            else "inline REST reply affinity is API_UNKNOWN"
+        )
+        with pytest.raises(ReviewEvidenceError, match=f"^{diagnostic}$"):
+            _publication_digest_from_collector(state)
     else:
         with pytest.raises((ReviewEvidenceError, ValueError)):
             _publication_digest_from_collector(state)
@@ -689,6 +703,10 @@ def test_publication_inventory_rejects_unknown_or_changed_raw_members(
         "sourcery-terminal-owner-edited",
         "sourcery-terminal-new-thread",
         "sourcery-terminal-new-actionable",
+        "sourcery-parent-only",
+        "sourcery-parent-only-list",
+        "sourcery-parent-only-affinity",
+        "sourcery-parent-only-owner-edit",
         "sourcery-final-mapped-parent",
         "sourcery-final-mapped-parent-drift",
         "sourcery-final-mapped-parent-terminal-list",
@@ -717,11 +735,13 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
 
     sourcery = scenario.startswith("sourcery-")
     final_mapped = scenario.startswith("sourcery-final-mapped-parent")
+    parent_only = scenario.startswith("sourcery-parent-only")
     state = _inspected_stale_seal_fixture(
         tmp_path,
         monkeypatch,
         sourcery=sourcery,
-        published=final_mapped,
+        published=final_mapped or parent_only,
+        sourcery_parent_only=parent_only,
         sourcery_mapped_parent=final_mapped or scenario == "sourcery-terminal-parent-drift",
     )
     admissions: list[set[str]] = []
@@ -796,7 +816,9 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
         assert token == "opaque"
         if sourcery and "/pulls/42/reviews?" in url:
             parent = state["rows"][state["parent_url"]].copy()
-            if scenario.endswith("-terminal-list") and observations == 1:
+            if (
+                scenario.endswith("-terminal-list") or scenario == "sourcery-parent-only-list"
+            ) and observations == 1:
                 parent["body"] = parent["body"].replace("\n", "\r\n")
             return [parent]
         if "/pulls/42/comments?" not in url:
@@ -805,12 +827,29 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
         if scenario == "terminal-raw-drift" and observations == 3:
             state["rows"][state["root"].url]["body"] += "\r\n"
             state["nodes"]["REVIEW_700"]["body"] += "\r\n"
-        return json.loads(
+        inline = json.loads(
             json.dumps([row for row in state["rows"].values() if "original_commit_id" in row])
         )
+        if parent_only and observations == 2:
+            if scenario.endswith("-affinity"):
+                next(row for row in inline if row["html_url"] == state["root"].url).pop(
+                    "pull_request_review_id"
+                )
+            if scenario.endswith("-owner-edit"):
+                owner = state["nodes"]["REVIEW_800"]
+                owner["lastEditedAt"] = owner["updatedAt"]
+        return inline
 
     monkeypatch.setattr(merge_gate, "_api_request_paginated_list", pages)
-    if final_mapped:
+    if parent_only:
+        bind = merge_gate._inspected_sourcery_bindings
+
+        def bind_parent_only(threads: Any, covered: set[str], rows: Any, **kwargs: Any) -> Any:
+            assert covered == {state["parent_url"]}
+            return bind(threads, covered, rows, **kwargs)
+
+        monkeypatch.setattr(merge_gate, "_inspected_sourcery_bindings", bind_parent_only)
+    if final_mapped or parent_only:
         monkeypatch.setattr(sys, "argv", ["gate", "--pr-number", "42", "--repo", "owner/repo"])
         monkeypatch.setattr(merge_gate, "_validate_v1_seal", lambda **_k: state["seal"])
         drift = scenario.endswith("-drift")
@@ -830,9 +869,18 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
             return 2, 1
 
         monkeypatch.setattr(merge_gate, "_wait_for_review_quiet_window", after_quiet_window)
-        assert merge_gate.main() == (1 if drift or scenario.endswith("-terminal-list") else 0)
+        expected_failure = {
+            "sourcery-parent-only-list": "selected raw review row changed before native binding",
+            "sourcery-parent-only-affinity": "Sourcery inspection parent affinity is absent",
+            "sourcery-parent-only-owner-edit": "Sourcery OWNER inspection revision changed",
+        }.get(scenario)
+        assert merge_gate.main() == (
+            1 if drift or expected_failure or scenario.endswith("-terminal-list") else 0
+        )
         output = capsys.readouterr().out
-        if scenario.endswith("-terminal-list"):
+        if expected_failure:
+            assert expected_failure in output
+        elif scenario.endswith("-terminal-list"):
             assert "selected raw review row changed before native binding" in output
         else:
             assert (

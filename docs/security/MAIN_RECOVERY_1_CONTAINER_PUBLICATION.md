@@ -1662,6 +1662,19 @@ and four compiles each retain their original single release. The first T archive
 supplies historical accounting. The new source must qualify its own tool.
 [Original workflow run](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/47536098669).
 
+The first corrected preparation was exposed for review at
+`26eaee6c63037f104cf8fef2990a59b98d6639f5` before the replacement T.
+The subsequent review repair retains that exposure in history and restores
+the original caller operands in its new private K. Its controller designates
+that actual K. Its prepared child renders the three caller bindings and
+retains the prepared manifest. The standalone owner preflight uses a fixed
+authenticated `GET /user` and the existing repository GET reader to bind the
+expected live PR and ref before dispatch. An ordinary nomination stops if
+protected main changes. The replacement T allowance still requires review
+of the source actually released. Before Q and B, require observed successful
+predecessor runs and strict later-second release relative to the required
+jobs' native `completed_at` values. Run `updated_at` can change after success.
+
 The initial #2513 source moves five existing N7 sites. The module import
 and coordinate-free AST of each complete native primitive match main
 `828b282673a6ecb12c64c7bbc02881f38c8d7453` and the inspected #2491
@@ -1686,3 +1699,13 @@ The retained report digests are
 (unignored). The original
 PR-2494 cohort, manual December 6 checkpoint, December 13 inclusive deadline
 and open retirement work apply. See `tests/guards/test_nosec_policy_guard.py:201`.
+
+After the published review corrections and filelock replay, the VPS repeated
+the paired check on Prometheus source
+`2ac75bac2a2a77bdf9c551ed2605fe4c244dcdb0e2e91454ac05c59f5cf56d90`.
+Bandit 1.9.4 reported zero ordinary findings and exactly the same six B404
+and nine B603 findings with suppressions ignored. The ordinary report SHA-256
+was `bd33f1bdcda824e48ccd2773d552bfe80c4b24f22bccfbb4751897a5444a6b74`.
+The unignored report SHA-256 was
+`b6d45e4b054a6bbbd305509c87c692ff02aa8a11ffe6060a198f57d52d3a19e3`.
+The four policy tests passed with the current date.

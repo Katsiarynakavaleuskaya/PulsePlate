@@ -656,7 +656,10 @@ pre-closeout. Both observations cross-bind the actual REST list rows of the
 relied-on parent and OWNER phase statements to exact native identity, raw
 body and revision. Each OWNER phase requires a present null GraphQL
 `lastEditedAt`. The terminal observation also checks all current actionables
-and review-thread roots. Ordinary FIX chronology starts at the native review
+and review-thread roots. When the historical root has no actionable marker,
+its parent can be the sole covered URL. Bind its native root-to-review affinity
+and both corresponding OWNER phases under the same terminal observation.
+Ordinary FIX chronology starts at the native review
 `submittedAt` or inline `createdAt`. The server push must occur strictly
 after publication and no later than inspection. The inspected revision stays
 bound. Verify the material change against the first parent, including a merge,
