@@ -6754,14 +6754,16 @@ def _inspected_coverage(state: dict[str, Any], *, publication: bool) -> set[str]
     )
 
 
-def test_sourcery_rejects_ordinary_fix_without_combined_merge_changes(
+def test_sourcery_accepts_real_first_parent_fix_without_combined_merge_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     state = _inspected_stale_seal_fixture(
         tmp_path, monkeypatch, sourcery=True, sourcery_merge_fix=True
     )
-    assert not _git(state["repo"], "show", "--name-only", "--pretty=format:", state["stale_sync"])
-    assert _inspected_coverage(state, publication=True) == set()
+    fix = state["stale_sync"]
+    assert not _git(state["repo"], "show", "--name-only", "--pretty=format:", fix)
+    assert _git(state["repo"], "diff", "--name-only", fix + "^1", fix) == "base-three.txt"
+    assert _inspected_coverage(state, publication=True) == {state["root"].url, state["parent_url"]}
 
 
 @pytest.mark.parametrize("published", [False, True], ids=["publication", "actual-reseal"])

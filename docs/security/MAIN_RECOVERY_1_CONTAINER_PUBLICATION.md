@@ -1648,3 +1648,41 @@ native evidence. Existing positive publication, historical raw-byte recovery,
 and immutable registry readback remain required. See the owner procedure in
 `scripts/AGENTS.md` and the stage controls in
 `scripts/ci/prometheus_source_image.py:7630`.
+
+### December 5 corrected #2513 generation
+
+Original T ran on `94357c124634d740a5e78636f6aefcf638d4b3ce` under
+controller `89da3e4867104f8cc2d9f44a612b8683321458ef`. Run
+47536098669 attempt 1, job 145723912650 and artifact 15939252757 retain
+the successful original ORAS compile. Its archived SHA-256 is
+`85274f573c1c163924c81539e1817dfb450ed5a24475d95df60b915a416589c9`.
+The operator granted one additional original ORAS compile on the independently
+reviewed corrected source. Q with its package companion and B with two images
+and four compiles each retain their original single release. The first T archive
+supplies historical accounting. The new source must qualify its own tool.
+[Original workflow run](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/47536098669).
+
+The initial #2513 source moves five existing N7 sites. The module import
+and coordinate-free AST of each complete native primitive match main
+`828b282673a6ecb12c64c7bbc02881f38c8d7453` and the inspected #2491
+head `2f1738a85d8b886b7734bac3727621f5c70e323a`. Its own fixture
+coordinates apply only to its source. In PR #2513 rebind 30→31 for B404,
+1153→1154 for Native.run, 2973→2983 for process_census, 3202→3212 for
+the package qualification capture and 5290→5373 for GitHubRead._capture.
+The new admission reads use the existing fixed same-repository GitHub
+GET/JSON and pagination interfaces. Native process ownership, credential
+isolation, monitored output and process-group cleanup retain their original
+implementation. On December 5 the VPS ran Bandit 1.9.4 against the six named
+sources with their existing configuration. For the repaired Prometheus source
+with SHA-256 `001c0dd15258ef1583784ff0a4f978c59f877095345f9afd47c0d2a3b1430e8d`,
+the ordinary run exited 0 with zero findings. With inline suppressions ignored,
+the scanner exited 1 and reported exactly six B404 and nine B603 findings,
+each LOW severity and HIGH confidence. Both reports covered all six files
+without scan errors. The four real-date policy tests passed on the same source.
+The retained report digests are
+`61de20bc58dc6154f87ba0dcd08d0bb9c90a0bf7bdd0d7cefa73b1726a25f455`
+(ordinary) and
+`931b7cd4cea3c8fa8ba25b76e3ed5d3b3a6d6500e9bc6e7cf650cb0bdb466502`
+(unignored). The original
+PR-2494 cohort, manual December 6 checkpoint, December 13 inclusive deadline
+and open retirement work apply. See `tests/guards/test_nosec_policy_guard.py:201`.

@@ -5700,6 +5700,15 @@ def _publisher_git_fixture_objects(
         second_parent: str | None = None,
     ) -> str:
         tree_oid = tree(files)
+        endpoints["/git/trees/" + tree_oid + "?recursive=1"] = {
+            "sha": tree_oid,
+            "truncated": False,
+            "tree": [
+                {"path": path, "type": "blob", "mode": mode, "sha": blob(data)}
+                for path, (mode, data) in files.items()
+            ],
+        }
+
         parents = [revision for revision in (parent, second_parent) if revision is not None]
         parent_header = "".join("parent " + revision + "\n" for revision in parents)
         identity = "Native Fixture <fixture@example.invalid> 1770000000 +0000"
@@ -6341,6 +6350,9 @@ def test_corrected_controller_requires_implementation_or_regression_delta(
     [
         (None, None),
         ("historical", None),
+        ("corrected", None),
+        ("corrected-manifest", "owner_producer_corrected_source_bytes"),
+        ("nosec-expiry", "publisher_stabilization_nosec_coordinates"),
         ("unfrozen", "publisher_stabilization_designation"),
         ("wrong-predecessor", "publisher_stabilization_producer_lineage"),
         ("wrong-parent", "publisher_stabilization_designation"),
@@ -6384,6 +6396,18 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
     }
     stock = {p: ("100755" if p in wrappers else "100644", p.encode()) for p in paths}
     reviewed = {p: (mode, raw + b" reviewed") for p, (mode, raw) in stock.items()}
+    fixture = runtime_surface._STABILIZATION_NOSEC
+    old_positions = (30, 1153, 2973, 3202, 5290)
+    new_positions = (31, 1154, 2983, 3212, 5373)
+
+    def coordinates(positions: tuple[int, ...]) -> bytes:
+        return b"unchanged row\n" + b"".join(
+            f"scripts/ci/prometheus_source_image.py:{n} remove-by=2026-12-13 ref=PR-2494\n".encode()
+            for n in positions
+        )
+
+    stock[fixture] = ("100644", coordinates(old_positions))
+    reviewed[fixture] = ("100644", coordinates(new_positions))
     owner = runtime_surface._STABILIZATION_NPM_OWNER
     if fault != "owner-at-base":
         del stock[owner]
@@ -6464,6 +6488,11 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
         }[fault]
         mode, raw = technical_tree[path]
         technical_tree[path] = (mode, raw + b"\nforeign")
+    elif fault == "nosec-expiry":
+        technical_tree[fixture] = (
+            "100644",
+            reviewed[fixture][1].replace(b"2026-12-13", b"2026-12-14", 1),
+        )
     elif fault == "baseline":
         technical_tree[dot] = ("100644", canonical_data({**baseline, "changed_policy": True}))
     base = node(None, stock, "B")
@@ -6505,6 +6534,50 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
 
         set_manifest(prepared_tree, stage_zero)
         p0 = node(c, prepared_tree, "P0")
+        first_c, first_p0 = c, p0
+        monkeypatch.setattr(prom, "OWNER_FIRST_P0", p0)
+        monkeypatch.setattr(prom, "OWNER_FIRST_CONTROL", c)
+        if fault and fault.startswith("corrected"):
+            initial_inventory = {
+                n: {"bytes": len(prepared_tree[n][1]), "sha256": prom.sha(prepared_tree[n][1])}
+                for n in (*prom.PRODUCER_FILES, prom.MANIFEST_PATH)
+            }
+            monkeypatch.setattr(
+                prom, "OWNER_FIRST_DIGEST", prom.sha(prom.canonical_data(initial_inventory))
+            )
+            helper_path, workflow, _ = prom.PRODUCER_FILES
+            slot = b'\nOWNER_CORRECTED_MATERIAL = ""  # pragma: allowlist secret\n'
+            k_tree = dict(prepared_tree)
+            initial_helper = k_tree[helper_path][1]
+            k_tree[helper_path] = ("100644", initial_helper + slot)
+            k_tree[workflow] = ("100644", k_tree[workflow][1] + b"\n# corrected workflow")
+            k = node(p0, k_tree, "reviewed private K")
+            monkeypatch.setattr(prom, "OWNER_CORRECTED_MATERIAL", k)
+            c_tree = dict(k_tree)
+            new_helper = k_tree[helper_path][1].replace(b'""', b'"' + k.encode() + b'"')
+            c_tree[helper_path] = ("100644", new_helper)
+            c = node(k, c_tree, "designated corrected C")
+            prepared_tree = dict(c_tree)
+            for path in callers:
+                data = prepared_tree[path][1].replace(first_c.encode(), c.encode())
+                data = data.replace(pin_assertion(initial_helper), pin_assertion(new_helper))
+                prepared_tree[path] = ("100644", data.replace(row(initial_helper), row(new_helper)))
+            prepared_tree[nightly] = (
+                "100644",
+                prepared_tree[nightly][1].replace(first_c.encode(), c.encode()),
+            )
+            if fault == "corrected-manifest":
+                prepared_tree[prom.MANIFEST_PATH] = (
+                    "100644",
+                    prepared_tree[prom.MANIFEST_PATH][1] + b" ",
+                )
+            p0 = node(c, prepared_tree, "corrected P0")
+            for revision, parent, changed in ((c, k, [helper_path]), (p0, c, [*callers, nightly])):
+                endpoints[f"/commits/{revision}?per_page=100&page=1"] = {
+                    "sha": revision,
+                    "parents": [{"sha": parent}],
+                    "files": [{"filename": path, "status": "modified"} for path in changed],
+                }
 
         def grant(tree: dict[str, tuple[str, bytes]], source_head: str) -> dict[str, Any]:
             inv = {
@@ -6547,7 +6620,7 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
             frozen[name] = ("100644", frozen[name][1] + b"\nfinal inventory")
         technical = node(p2, frozen, "T")
         for sha, parent, names in (
-            (p0, c, sorted(callers | {nightly, prom.MANIFEST_PATH})),
+            (first_p0, first_c, sorted(callers | {nightly, prom.MANIFEST_PATH})),
             (p1, p0, [prom.MANIFEST_PATH]),
             (p2, p1, [prom.MANIFEST_PATH]),
         ):

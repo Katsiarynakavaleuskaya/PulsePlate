@@ -1,5 +1,18 @@
 name: Docker Build and Push
-run-name: ${{ inputs.prometheus_pr && format('PP/{0}/{1}/{2}', inputs.prometheus_pr, (inputs.mode == 'prometheus-oras-qualify' && 'T' || inputs.mode == 'prometheus-source-qualify' && 'Q' || inputs.mode == 'prometheus-source-pair' && 'B' || 'invalid'), inputs.prometheus_binding) || '' }}
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' && github.repository_id == '1043311030' &&
+    github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.actor_id == '169792616' &&
+    inputs.prometheus_pr != '' && inputs.prometheus_binding != '' &&
+    inputs.prometheus_source != '' && inputs.prometheus_control != '' && inputs.tool_prefetch_predecessor == '' &&
+    ((github.ref == 'refs/heads/main' && github.ref_protected && github.sha == inputs.prometheus_control &&
+      github.sha != inputs.prometheus_source && inputs.prometheus_pr != '2513') ||
+     (github.ref == 'refs/heads/codex/stabilize-main-docker-proxy-20261204' &&
+      github.sha == inputs.prometheus_source && github.sha != inputs.prometheus_control && inputs.prometheus_pr == '2513')) &&
+    ((inputs.mode == 'prometheus-source-qualify' && inputs.prometheus_module_action == 'xnet062-replay') ||
+     ((inputs.mode == 'prometheus-oras-qualify' || inputs.mode == 'prometheus-source-pair') &&
+      inputs.prometheus_module_action == 'unchanged')) &&
+    format('PP/{0}/{1}/{2}', inputs.prometheus_pr, (inputs.mode == 'prometheus-oras-qualify' && 'T' || inputs.mode == 'prometheus-source-qualify' && 'Q' || 'B'), inputs.prometheus_binding) ||
+    (github.event_name == 'workflow_dispatch' && 'Docker Build and Push (manual)' || '') }}
 
 on:
   push:

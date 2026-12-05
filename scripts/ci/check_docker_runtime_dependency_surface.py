@@ -753,31 +753,12 @@ def _publisher_git_blob(read: Callable[[str], Any], oid: str) -> bytes:
 
 def _publisher_baseline_projection(read: Callable[[str], Any], oid: str) -> bytes:
     """Preserve all finding fields and configuration except generated time and line position."""
-    from scripts.ci.prometheus_source_image import canonical_data, one_object, require
+    from scripts.ci.prometheus_source_image import native_baseline_projection
 
-    raw = _publisher_git_blob(read, oid)
-    data = one_object(raw)
-    stamp = data.pop("generated_at")
-    require(
-        isinstance(stamp, str)
-        and re.fullmatch(_REPAIR_UTC, stamp) is not None
-        and type(data.get("results")) is dict,
-        "publisher_repair_baseline_schema",
-    )
-    for filename, rows in data["results"].items():
-        require(type(rows) is list, "publisher_repair_baseline_rows")
-        for row in rows:
-            require(
-                type(row) is dict
-                and row.get("filename") == filename
-                and type(row.get("line_number")) is int
-                and row["line_number"] > 0,
-                "publisher_repair_baseline_position",
-            )
-            del row["line_number"]
-        rows.sort(key=canonical_data)
-    normalized: bytes = canonical_data(data)
-    return normalized
+    projection: object = native_baseline_projection(_publisher_git_blob(read, oid))
+    if not isinstance(projection, bytes):
+        raise ValueError("publisher_repair_baseline_schema")
+    return projection
 
 
 def _publisher_baseline_change(
@@ -1249,7 +1230,9 @@ _STABILIZATION_SOURCES = frozenset(
         "tests/test_trivy_ignore_policy_expiry.py",
     }
 )
+_STABILIZATION_NOSEC = "tests/guards/fixtures/nosec_policy_allowlist.txt"
 _STABILIZATION_PATHS = _STABILIZATION_SOURCES | {
+    _STABILIZATION_NOSEC,
     ".secrets.baseline",
     "scripts/AGENTS.md",
     _STABILIZATION_CHECKER,
@@ -1281,29 +1264,43 @@ def _stabilization_producer_chain(read: Callable[[str], Any], technical: str) ->
         raise ValueError("publisher_stabilization_real_producer")
     n = pair["nomination"]
     c, p0, p1 = n["control"], n["p0"], n["source"]
+    corrected = p0 != prom.OWNER_FIRST_P0
     prom.require(
-        _prometheus_repair_parent(read, c) == _STABILIZATION_PREDECESSOR
-        and producer.get("source_ref") == prom.OWNER_BOOTSTRAP_REF
-        and n["base"] == _STABILIZATION_BASE,
+        producer.get("source_ref") == prom.OWNER_BOOTSTRAP_REF
+        and n["base"] == _STABILIZATION_BASE
+        and _prometheus_repair_parent(read, prom.OWNER_FIRST_CONTROL) == _STABILIZATION_PREDECESSOR,
         "publisher_stabilization_producer_lineage",
     )
     prefix = "/repos/" + CADDY_REPOSITORY
 
-    def owner_control_files(revision: str, paths: tuple[str, ...]) -> dict[str, bytes]:
-        require_paths = (".secrets.baseline", manifest)
-        prom.require(paths == require_paths, "owner_producer_finite_control_paths")
+    def load_files(revision: str, paths: tuple[str, ...]) -> dict[str, bytes]:
         return _publisher_source_files(read, revision, paths)
 
     git_api = SimpleNamespace(
-        json=lambda ep: read(ep.removeprefix(prefix)), owner_control_files=owner_control_files
+        json=lambda ep: read(ep.removeprefix(prefix)),
+        owner_control_files=load_files,
+        source_files=load_files,
     )
-    for previous, stage, paths in (
-        (c, p0, {*prom.OWNER_BOOTSTRAP_WORKFLOWS, manifest}),
+    if corrected:
+        prom.verify_owner_corrected_bootstrap(cast(prom.GitHubRead, git_api), c, p0)
+    else:
+        prom.require(c == prom.OWNER_FIRST_CONTROL, "publisher_stabilization_producer_lineage")
+    edges = [
+        (
+            prom.OWNER_FIRST_CONTROL,
+            prom.OWNER_FIRST_P0,
+            {*prom.OWNER_BOOTSTRAP_WORKFLOWS, manifest},
+        ),
         (p0, p1, {manifest}),
         (p1, p2, {manifest}),
-    ):
+    ]
+    for previous, stage, paths in edges:
         prom._owner_phase_edge(
-            cast(prom.GitHubRead, git_api), previous, stage, paths, preparing=stage == p0
+            cast(prom.GitHubRead, git_api),
+            previous,
+            stage,
+            paths,
+            preparing=stage == prom.OWNER_FIRST_P0,
         )
         direct = _prometheus_repair_parent(read, stage)
         deltas = [(_publisher_tree_delta(read, direct, stage, paths), paths)]
@@ -1329,14 +1326,16 @@ def _stabilization_producer_chain(read: Callable[[str], Any], technical: str) ->
         and all(old and new and old[0] == new[0] == "100644" for old, new in final.values()),
         "publisher_stabilization_exact_producer_edge",
     )
-    original = _publisher_source_files(read, c, prom.OWNER_BOOTSTRAP_WORKFLOWS)
-    pinned = _publisher_source_files(read, p0, prom.OWNER_BOOTSTRAP_WORKFLOWS)
+    original = _publisher_source_files(
+        read, prom.OWNER_FIRST_CONTROL, prom.OWNER_BOOTSTRAP_WORKFLOWS
+    )
+    pinned = _publisher_source_files(read, prom.OWNER_FIRST_P0, prom.OWNER_BOOTSTRAP_WORKFLOWS)
     helper = prom.PRODUCER_FILES[0]
     old_control = _publisher_source_files(read, _PROM_REPAIR_SOURCE, (helper,))[helper]
-    new_control = _publisher_source_files(read, c, (helper,))[helper]
+    new_control = _publisher_source_files(read, prom.OWNER_FIRST_CONTROL, (helper,))[helper]
 
     prom.verify_owner_bootstrap_callers(
-        original, pinned, _PROM_REPAIR_SOURCE, c, old_control, new_control
+        original, pinned, _PROM_REPAIR_SOURCE, prom.OWNER_FIRST_CONTROL, old_control, new_control
     )
     inputs = (*prom.PRODUCER_FILES, manifest)
     zero = _publisher_source_files(read, p0, inputs)
@@ -1381,7 +1380,7 @@ def _stabilization_producer_chain(read: Callable[[str], Any], technical: str) ->
     prom.exact_data(selected["inputs"], ready["inputs"])
     prom.validate_selection(selected["selection"])
     prom.validate_candidate_coordinates(selected["candidate"])
-    return c, p2
+    return prom.OWNER_FIRST_CONTROL, p2
 
 
 def _stabilization_publisher_material(
@@ -1416,6 +1415,31 @@ def _stabilization_publisher_material(
             raise ValueError("publisher_stabilization_regular_material")
         if path in _STABILIZATION_SOURCES:
             sources[path] = new[1]
+        elif path == _STABILIZATION_NOSEC:
+            if old is None:
+                raise ValueError("publisher_stabilization_nosec_coordinates")
+            prior = _publisher_git_blob(read, old[1])
+            updated = prior
+            for previous, current in (
+                (30, 31),
+                (1153, 1154),
+                (2973, 2983),
+                (3202, 3212),
+                (5290, 5373),
+            ):
+
+                def row(line: int) -> bytes:
+                    return f"scripts/ci/prometheus_source_image.py:{line} remove-by=2026-12-13 ref=PR-2494\n".encode()
+
+                require(
+                    updated.splitlines(keepends=True).count(row(previous)) == 1,
+                    "publisher_stabilization_nosec_coordinates",
+                )
+                updated = updated.replace(row(previous), row(current), 1)
+            require(
+                _publisher_git_blob(read, new[1]) == updated,
+                "publisher_stabilization_nosec_coordinates",
+            )
         elif path == ".secrets.baseline":
 
             def reviewed_projection(revision: str) -> bytes:

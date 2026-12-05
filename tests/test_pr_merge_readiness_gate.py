@@ -655,21 +655,21 @@ def test_publication_inventory_rejects_unknown_or_changed_raw_members(
         "float-reply-id",
         "native-bool-reply-id",
     }:
-        reply = {
-            "bool-reply-id": True,
-            "string-reply-id": "6",
-            "zero-reply-id": 0,
-            "float-reply-id": 1.0,
-            "native-bool-reply-id": 1,
-        }[mutation]
-        state["sources"]["review_comment"][0]["in_reply_to_id"] = reply
-        state["nodes"]["NODE_2"]["replyTo"] = {
-            "fullDatabaseId": (
-                True
-                if mutation == "native-bool-reply-id"
-                else 1 if mutation in {"bool-reply-id", "float-reply-id"} else reply
-            )
-        }
+        inline = state["sources"]["review_comment"][0]
+        inline["in_reply_to_id"] = 6
+        native_reply: dict[str, Any] = {"id": "REPLY_6", "fullDatabaseId": "6"}
+        state["nodes"]["NODE_2"]["replyTo"] = native_reply
+        state["roots"] = [root for root in state["roots"] if root.node_id != "THREAD_2"]
+        _publication_digest_from_collector(state)
+        if mutation == "native-bool-reply-id":
+            native_reply["fullDatabaseId"] = True
+        else:
+            inline["in_reply_to_id"] = {
+                "bool-reply-id": True,
+                "string-reply-id": "6",
+                "zero-reply-id": 0,
+                "float-reply-id": 1.0,
+            }[mutation]
     else:
         state["sources"]["issue_comment"][0]["body"] = "No actionable review comments"
         state["nodes"]["NODE_1"]["body"] = "No actionable review comments"
@@ -686,10 +686,12 @@ def test_publication_inventory_rejects_unknown_or_changed_raw_members(
         "publication",
         "sourcery-aggregate",
         "sourcery-terminal-parent-drift",
+        "sourcery-terminal-owner-edited",
         "sourcery-terminal-new-thread",
         "sourcery-terminal-new-actionable",
         "sourcery-final-mapped-parent",
         "sourcery-final-mapped-parent-drift",
+        "sourcery-final-mapped-parent-terminal-list",
         "native-update-metadata",
         "missing-I",
         "terminal-raw-drift",
@@ -731,7 +733,10 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
             admissions.append(covered)
             assert covered == {state["root"].url, state["parent_url"]}
             if len(admissions) == 2:
-                if scenario == "sourcery-terminal-new-thread":
+                if scenario == "sourcery-terminal-owner-edited":
+                    owner = state["nodes"]["REVIEW_800"]
+                    owner["lastEditedAt"] = owner["updatedAt"]
+                elif scenario == "sourcery-terminal-new-thread":
                     state["siblings"][0] = replace(state["siblings"][0], is_resolved=False)
                 elif scenario == "sourcery-terminal-new-actionable":
                     sibling = state["siblings"][0].comments[0].url
@@ -791,6 +796,8 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
         assert token == "opaque"
         if sourcery and "/pulls/42/reviews?" in url:
             parent = state["rows"][state["parent_url"]].copy()
+            if scenario.endswith("-terminal-list") and observations == 1:
+                parent["body"] = parent["body"].replace("\n", "\r\n")
             return [parent]
         if "/pulls/42/comments?" not in url:
             return []
@@ -823,11 +830,14 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
             return 2, 1
 
         monkeypatch.setattr(merge_gate, "_wait_for_review_quiet_window", after_quiet_window)
-        assert merge_gate.main() == (1 if drift else 0)
+        assert merge_gate.main() == (1 if drift or scenario.endswith("-terminal-list") else 0)
         output = capsys.readouterr().out
-        assert (
-            "Sourcery final aggregate coverage changed" if drift else "REVIEW_WAIT_WINDOW_VALID"
-        ) in output
+        if scenario.endswith("-terminal-list"):
+            assert "selected raw review row changed before native binding" in output
+        else:
+            assert (
+                "Sourcery final aggregate coverage changed" if drift else "REVIEW_WAIT_WINDOW_VALID"
+            ) in output
         assert observations == (1 if drift else 2)
         return
     if scenario.startswith("legacy-"):
@@ -970,6 +980,7 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
             assert len(admissions) == 2
             expected = {
                 "sourcery-terminal-parent-drift": "frozen publication inventory changed",
+                "sourcery-terminal-owner-edited": "Sourcery OWNER inspection revision changed",
                 "sourcery-terminal-new-thread": "review-thread inventory changed",
                 "sourcery-terminal-new-actionable": "actionable bot review inventory changed",
             }
@@ -4749,7 +4760,7 @@ def test_sourcery_authority_validates_ordinary_findings_and_fix_evidence(
     sourcery_authority: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from scripts.orchestration import check_review_threads_disposition as disposition
-    from tests.test_pr_review_material_seal import _commit
+    from tests.test_pr_review_material_seal import _commit, _git
 
     state = sourcery_authority
     parent, children, _ = evidence_module._sourcery_group_binding(**state["binding"])
@@ -4771,6 +4782,14 @@ def test_sourcery_authority_validates_ordinary_findings_and_fix_evidence(
         inspection_time=datetime.fromisoformat(threads[0].comments[1].created_at),
     )
     evidence_module._sourcery_ordinary_dispositions(mapping, **args)
+    revised = {
+        url: {**binding, "updatedAt": "2026-08-12T10:20:00Z"} for url, binding in children.items()
+    }
+    evidence_module._sourcery_ordinary_dispositions(
+        mapping,
+        **(args | {"children": revised, "parent": {**parent, "updatedAt": "2026-08-12T10:20:00Z"}}),
+    )
+
     for text, overrides, diagnostic in (
         ("", {}, "invalid ordinary dispositions"),
         (mapping.replace(first.url, root), {}, "root has conflicting ordinary proof"),
@@ -4854,24 +4873,41 @@ def test_sourcery_authority_validates_ordinary_findings_and_fix_evidence(
         )
 
     empty = _commit(state["repo"], "empty attempted correction", allow_empty=True)
-    empty_entries = {url: empty if value == fix else value for url, value in entries.items()}
-    snapshot_with_empty = replace(
-        snapshot, commits=(*snapshot.commits, PrCommitEvidence(empty, "2026-08-12T10:10:00Z"))
+    # A merge with a distinct second parent can still leave its first-parent tree unchanged.
+    empty_merge = _git(
+        state["repo"],
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit-tree",
+        empty + "^{tree}",
+        "-p",
+        empty,
+        "-p",
+        fix,
+        "-m",
+        "empty merge",
     )
-    with pytest.raises(ReviewEvidenceError, match="ordinary FIX is empty or trigger-only"):
-        evidence_module._sourcery_ordinary_dispositions(
-            mapping.replace(f"Commit: {fix}", f"Commit: {empty}").replace(
-                f" -> {fix}", f" -> {empty}"
-            ),
-            **(
-                args
-                | {
-                    "snapshot": snapshot_with_empty,
-                    "mapping_entries": empty_entries,
-                    "material_sha": empty,
-                }
-            ),
+    for empty in (empty, empty_merge):
+        empty_entries = {url: empty if value == fix else value for url, value in entries.items()}
+        snapshot_with_empty = replace(
+            snapshot, commits=(*snapshot.commits, PrCommitEvidence(empty, "2026-08-12T10:10:00Z"))
         )
+        with pytest.raises(ReviewEvidenceError, match="ordinary FIX is empty or trigger-only"):
+            evidence_module._sourcery_ordinary_dispositions(
+                mapping.replace(f"Commit: {fix}", f"Commit: {empty}").replace(
+                    f" -> {fix}", f" -> {empty}"
+                ),
+                **(
+                    args
+                    | {
+                        "snapshot": snapshot_with_empty,
+                        "mapping_entries": empty_entries,
+                        "material_sha": empty,
+                    }
+                ),
+            )
 
 
 def test_sourcery_authority_rechecks_inspected_group_and_both_statements(

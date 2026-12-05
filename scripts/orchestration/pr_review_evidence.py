@@ -3905,30 +3905,24 @@ def _sourcery_ordinary_dispositions(
         for url, fix in fixes.items():
             if fix not in snapshot.commit_shas or not times.get(fix):
                 raise _StaleSealEvidenceUnknown("Sourcery ordinary FIX is outside the live graph")
-            posted_at = parent["updatedAt"] if url == parent_url else children[url]["updatedAt"]
+            posted_at = parent["submittedAt"] if url == parent_url else children[url]["createdAt"]
             pushed = _parse_timestamp(times[fix], label="ordinary FIX push")
-            revision = _parse_timestamp(posted_at, label="finding revision")
-            if not revision < pushed <= inspection_time:
+            if (
+                not _parse_timestamp(posted_at, label="finding publication")
+                < pushed
+                <= inspection_time
+            ):
                 raise ReviewEvidenceError("Sourcery ordinary FIX chronology conflicts")
             _stale_seal_local_ancestor(repo_root, ancestor_sha=fix, descendant_sha=material_sha)
+            parents = _stale_seal_commit_parents(repo_root, fix)
+            # A merge can apply a real fix relative to its first parent without a combined diff.
+            # --root compares an initial commit against the empty tree of this repository.
+            revisions = [parents[0], fix] if parents else ["--root", fix]
             if TRIGGER_ONLY_COMMIT_SUBJECT_RE.search(
                 _stale_seal_commit_subject(repo_root, fix)
             ) or not _run_git(
                 repo_root,
-                [
-                    "show",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--no-notes",
-                    "--no-show-signature",
-                    "--no-color",
-                    "--no-decorate",
-                    "--name-only",
-                    "-z",
-                    "--pretty=format:",
-                    fix,
-                    "--",
-                ],
+                ["diff-tree", "-r", "--no-commit-id", "--name-only", "-z", *revisions, "--"],
             ):
                 raise ReviewEvidenceError("Sourcery ordinary FIX is empty or trigger-only")
 

@@ -6289,6 +6289,45 @@ def require_publication_predecessor(api: GitHubRead, head: str) -> dict[str, Any
     return cast(dict[str, Any], predecessor)
 
 
+def _read_artifact_metadata(
+    api: GitHubRead, artifact_id: int, *, expected_run: int, expected_head: str
+) -> dict[str, Any]:
+    """Bind the native artifact to a live, bounded archive on its immutable CI source."""
+    require(type(artifact_id) is int and artifact_id > 0, "artifact_positive_ID")
+    record = api.json(f"/repos/{GHCR_REPOSITORY}/actions/artifacts/{artifact_id}")
+    require(
+        type(record) is dict
+        and type(record.get("id")) is int
+        and record.get("id") == artifact_id
+        and record.get("expired") is False
+        and type(record.get("size_in_bytes")) is int
+        and 0 < record["size_in_bytes"] <= 1024**3,
+        "artifact_identity_expiry_size",
+    )
+    workflow_run = record.get("workflow_run")
+    require(
+        type(workflow_run) is dict
+        and type(workflow_run.get("id")) is int
+        and workflow_run.get("id") == expected_run
+        and workflow_run.get("repository_id") == 1043311030
+        and workflow_run.get("head_repository_id") == 1043311030
+        and workflow_run.get("head_sha") == expected_head,
+        "artifact_run_repository_source",
+    )
+    expiry = record.get("expires_at")
+    try:
+        expires_at = datetime.fromisoformat(expiry) if isinstance(expiry, str) else None
+    except ValueError as exc:
+        raise QualificationError("artifact_current_expiry") from exc
+    require(
+        expires_at is not None
+        and expires_at.tzinfo is not None
+        and expires_at > datetime.now(timezone.utc),
+        "artifact_current_expiry",
+    )
+    return cast(dict[str, Any], record)
+
+
 def authenticated_artifact(
     api: GitHubRead,
     artifact_id: int,
@@ -6321,30 +6360,8 @@ def authenticated_artifact(
         "artifact_closed_purpose",
     )
     conclusion = "success" if purpose == "successful_producer" else "failure"
-    require(type(artifact_id) is int and artifact_id > 0, "artifact_positive_ID")
-    record = api.json(f"/repos/{GHCR_REPOSITORY}/actions/artifacts/{artifact_id}")
-    require(
-        type(record) is dict
-        and record.get("id") == artifact_id
-        and record.get("expired") is False
-        and type(record.get("size_in_bytes")) is int
-        and 0 < record["size_in_bytes"] <= 1024**3,
-        "artifact_identity_expiry_size",
-    )
-    workflow_run = record.get("workflow_run")
-    require(
-        type(workflow_run) is dict
-        and workflow_run.get("id") == expected_run
-        and workflow_run.get("repository_id") == 1043311030
-        and workflow_run.get("head_repository_id") == 1043311030
-        and workflow_run.get("head_sha") == expected_head,
-        "artifact_run_repository_source",
-    )
-    expiry = record.get("expires_at")
-    require(
-        type(expiry) is str
-        and datetime.fromisoformat(expiry.replace("Z", "+00:00")) > datetime.now(timezone.utc),
-        "artifact_current_expiry",
+    record = _read_artifact_metadata(
+        api, artifact_id, expected_run=expected_run, expected_head=expected_head
     )
     run = api.json(f"/repos/{GHCR_REPOSITORY}/actions/runs/{expected_run}")
     workflow = api.json(f"/repos/{GHCR_REPOSITORY}/actions/workflows/build.yml")
@@ -7845,11 +7862,50 @@ OWNER_BOOTSTRAP_BASE = (
     "828b282673a6ecb12c64c7bbc02881f38c8d7453"  # pragma: allowlist secret - public Git object
 )
 OWNER_BOOTSTRAP_OLD_CONTROL = "ab43f352eb1206b091f01f03338bb83a222027d5"  # pragma: allowlist secret - published incumbent Git control
+OWNER_FIRST_CONTROL = (
+    "89da3e4867104f8cc2d9f44a612b8683321458ef"  # pragma: allowlist secret - published Git commit
+)
+OWNER_FIRST_P0 = (
+    "94357c124634d740a5e78636f6aefcf638d4b3ce"  # pragma: allowlist secret - published Git commit
+)
+OWNER_FIRST_DIGEST = "29875ef79e2f53c6d1feea4d0943083d853fb945cba112991803d8e5de1b87e2"  # pragma: allowlist secret - public material digest
+OWNER_CORRECTED_MATERIAL = ""  # pragma: allowlist secret
+OWNER_FIRST_TOOL_RUN = 47536098669
+OWNER_FIRST_TOOL_JOB = 145723912650
+OWNER_FIRST_TOOL_ARTIFACT = 15939252757
+OWNER_FIRST_ARCHIVE = "sha256:85274f573c1c163924c81539e1817dfb450ed5a24475d95df60b915a416589c9"  # pragma: allowlist secret - public archive digest
 OWNER_PRODUCER_STAGES = {
     "tool": ("prometheus-oras-qualify", "prometheus-oras-qualification"),
     "qualification": ("prometheus-source-qualify", "prometheus-source-qualification"),
     "pair": ("prometheus-source-pair", "prometheus-source-build-pair"),
 }
+
+
+def native_baseline_projection(raw: bytes) -> bytes:
+    """Preserve existing scanner configuration and all findings except generated time and positions."""
+    data = one_object(raw)
+    stamp = data.pop("generated_at")
+    require(
+        isinstance(stamp, str)
+        and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", stamp)
+        is not None
+        and type(data.get("results")) is dict,
+        "publisher_repair_baseline_schema",
+    )
+    for filename, rows in data["results"].items():
+        require(type(rows) is list, "publisher_repair_baseline_rows")
+        for row in rows:
+            require(
+                type(row) is dict
+                and row.get("filename") == filename
+                and type(row.get("line_number")) is int
+                and row["line_number"] > 0,
+                "publisher_repair_baseline_position",
+            )
+            del row["line_number"]
+        rows.sort(key=canonical_data)
+    normalized: bytes = canonical_data(data)
+    return normalized
 
 
 def _rdev_selection_baseline(
@@ -8052,28 +8108,30 @@ def verify_prometheus_nightly_operand(prior: bytes, current: bytes, old: str, ne
     )
 
 
+def _owner_edge_parent(api: GitHubRead, revision: str, paths: set[str]) -> str:
+    commit = api.json(f"/repos/{GHCR_REPOSITORY}/commits/{revision}?per_page=100&page=1")
+    require(
+        commit["sha"] == revision
+        and len(commit["parents"]) == 1
+        and len(commit["files"]) == len(paths)
+        and {f["filename"] for f in commit["files"]} == paths
+        and all(f["status"] == "modified" for f in commit["files"]),
+        "owner_producer_closed_selection_edge",
+    )
+    return str(commit["parents"][0]["sha"])
+
+
 def _owner_phase_edge(
     api: GitHubRead, before: str, after: str, paths: set[str], *, preparing: bool = False
 ) -> None:
     """Allow at most the existing checked baseline-only companion immediately before selection."""
-    prefix = "/repos/" + GHCR_REPOSITORY
-
-    def edge(sha: str, expected: set[str]) -> str:
-        commit = api.json(prefix + f"/commits/{sha}?per_page=100&page=1")
-        require(
-            commit["sha"] == sha
-            and len(commit["parents"]) == 1
-            and len(commit["files"]) == len(expected)
-            and {f["filename"] for f in commit["files"]} == expected
-            and all(f["status"] == "modified" for f in commit["files"]),
-            "owner_producer_closed_selection_edge",
-        )
-        return str(commit["parents"][0]["sha"])
-
-    middle = edge(after, paths)
+    middle = _owner_edge_parent(api, after, paths)
     if middle == before:
         return
-    require(edge(middle, {".secrets.baseline"}) == before, "owner_producer_baseline_companion")
+    require(
+        _owner_edge_parent(api, middle, {".secrets.baseline"}) == before,
+        "owner_producer_baseline_companion",
+    )
     old = api.owner_control_files(before, (".secrets.baseline", MANIFEST_PATH))
     new = api.owner_control_files(after, (".secrets.baseline", MANIFEST_PATH))
     _owner_selection_baseline(
@@ -8082,6 +8140,155 @@ def _owner_phase_edge(
         old[MANIFEST_PATH],
         new[MANIFEST_PATH],
         preparing=preparing,
+    )
+
+
+_OWNER_REPAIR_PATHS = frozenset(
+    {
+        ".github/workflows/build.yml",
+        ".secrets.baseline",
+        "scripts/AGENTS.md",
+        "docs/orchestration/PR_ORCHESTRATION_CONTRACT_MATRIX.md",
+        "docs/roadmap/BACKLOG_LEDGER.md",
+        "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md",
+        "scripts/ci/check_docker_runtime_dependency_surface.py",
+        "scripts/ci/check_pr_merge_readiness.py",
+        "scripts/ci/prometheus_source_image.py",
+        "scripts/orchestration/pr_review_evidence.py",
+        "tests/guards/fixtures/nosec_policy_allowlist.txt",
+        "tests/test_cd_workflow_production_deploy_gate.py",
+        "tests/test_docker_runtime_dependency_surface.py",
+        "tests/test_pr_merge_readiness_gate.py",
+        "tests/test_pr_review_material_seal.py",
+        "tests/test_prometheus_source_image.py",
+    }
+)
+
+
+def _owner_repair_tree(api: GitHubRead, revision: str) -> dict[str, tuple[str, str, str]]:
+    prefix = f"/repos/{GHCR_REPOSITORY}/git"
+    commit = api.json(prefix + "/commits/" + revision)
+    tree = commit["tree"]["sha"]
+    require(
+        commit["sha"] == revision and re.fullmatch(r"[0-9a-f]{40}", tree) is not None,
+        "owner_producer_corrected_tree_identity",
+    )
+    response = api.json(prefix + f"/trees/{tree}?recursive=1")
+    require(
+        response["sha"] == tree
+        and response["truncated"] is False
+        and isinstance(response["tree"], list),
+        "owner_producer_corrected_tree_inventory",
+    )
+    entries = {}
+    for entry in response["tree"]:
+        path = entry["path"]
+        require(
+            type(path) is str
+            and path != ""
+            and path not in entries
+            and re.fullmatch(r"[0-9a-f]{40}", entry["sha"]) is not None,
+            "owner_producer_corrected_tree_inventory",
+        )
+        entries[path] = (entry["mode"], entry["type"], entry["sha"])
+    return entries
+
+
+def verify_owner_corrected_bootstrap(api: GitHubRead, control: str, p0: str) -> None:
+    """Bind the single K designation and re-render the three original caller operands at P0."""
+    k = OWNER_CORRECTED_MATERIAL
+    helper, workflow, recipe = PRODUCER_FILES
+    callers = OWNER_BOOTSTRAP_WORKFLOWS
+    require(
+        re.fullmatch(r"[0-9a-f]{40}", k) is not None
+        and k != OWNER_FIRST_P0
+        and control != OWNER_FIRST_CONTROL
+        and p0 != OWNER_FIRST_P0
+        and _owner_edge_parent(api, control, {helper}) == k
+        and _owner_edge_parent(api, p0, set(callers)) == control,
+        "owner_producer_corrected_direct_edges",
+    )
+    # K is the externally reviewed immutable material. Every edge back to the first
+    # prepared source must have one parent, including any required instruction commit.
+    cursor = k
+    for _ in range(250):
+        node = api.json(f"/repos/{GHCR_REPOSITORY}/git/commits/{cursor}")
+        require(
+            node["sha"] == cursor and len(node["parents"]) == 1,
+            "owner_producer_corrected_material_history",
+        )
+        cursor = node["parents"][0]["sha"]
+        if cursor == OWNER_FIRST_P0:
+            break
+    else:
+        raise QualificationError("owner_producer_corrected_material_history")
+    original_tree = _owner_repair_tree(api, OWNER_FIRST_P0)
+    repaired_tree = _owner_repair_tree(api, k)
+    require(original_tree.keys() == repaired_tree.keys(), "owner_producer_corrected_material_paths")
+    changes = {path for path in original_tree if original_tree[path] != repaired_tree[path]}
+    changed_files = {path for path in changes if original_tree[path][1] != "tree"}
+    require(
+        {helper, workflow} <= changed_files <= _OWNER_REPAIR_PATHS
+        and all(
+            original_tree[p][:2] == repaired_tree[p][:2] == ("100644", "blob")
+            for p in changed_files
+        )
+        and all(
+            original_tree[p][:2] == repaired_tree[p][:2] == ("040000", "tree")
+            and any(f.startswith(p + "/") for f in changed_files)
+            for p in changes - changed_files
+        ),
+        "owner_producer_corrected_material_paths",
+    )
+    if ".secrets.baseline" in changed_files:
+        baseline_files = (".secrets.baseline", MANIFEST_PATH)
+        require(
+            native_baseline_projection(
+                api.owner_control_files(k, baseline_files)[".secrets.baseline"]
+            )
+            == native_baseline_projection(
+                api.owner_control_files(OWNER_FIRST_P0, baseline_files)[".secrets.baseline"]
+            ),
+            "owner_producer_corrected_baseline",
+        )
+    initial = api.source_files(OWNER_FIRST_P0, (*PRODUCER_FILES, MANIFEST_PATH))
+    require(
+        sha(
+            canonical_data(
+                {n: {"bytes": len(raw), "sha256": sha(raw)} for n, raw in initial.items()}
+            )
+        )
+        == OWNER_FIRST_DIGEST,
+        "owner_producer_historical_source_digest",
+    )
+    material = api.source_files(k, (*PRODUCER_FILES, MANIFEST_PATH))
+    prepared = api.source_files(p0, (*PRODUCER_FILES, MANIFEST_PATH))
+    controller = api.source_files(control, (*PRODUCER_FILES, MANIFEST_PATH))
+    slot = b'\nOWNER_CORRECTED_MATERIAL = ""  # pragma: allowlist secret\n'
+    require(
+        material[helper].count(slot) == 1
+        and material[helper].replace(slot, slot.replace(b'""', b'"' + k.encode() + b'"'))
+        == controller[helper]
+        and material[helper] != initial[helper]
+        and material[workflow] != initial[workflow]
+        and all(material[n] == controller[n] for n in (workflow, recipe, MANIFEST_PATH))
+        and material[recipe] == initial[recipe]
+        and material[MANIFEST_PATH] == initial[MANIFEST_PATH]
+        and prepared == controller,
+        "owner_producer_corrected_source_bytes",
+    )
+    original_callers = api.owner_control_files(OWNER_FIRST_P0, callers)
+    require(
+        api.owner_control_files(control, callers) == original_callers,
+        "owner_producer_corrected_original_callers",
+    )
+    verify_owner_bootstrap_callers(
+        original_callers,
+        api.owner_control_files(p0, callers),
+        OWNER_FIRST_CONTROL,
+        control,
+        initial[helper],
+        controller[helper],
     )
 
 
@@ -8167,6 +8374,11 @@ def _owner_producer_scope(
         "owner_producer_live_PR",
     )
     source_ref = "refs/heads/" + pr["head"]["ref"]
+    require(
+        re.fullmatch(r"refs/heads/[A-Za-z0-9_./-]{1,200}", source_ref) is not None
+        and ".." not in source_ref,
+        "owner_producer_nominated_ref",
+    )
     encoded = quote(pr["head"]["ref"], safe="/")
     live = read(prefix + "/git/ref/heads/" + encoded)
     require(
@@ -8212,6 +8424,74 @@ def _owner_producer_scope(
             "owner_producer_protected_main",
         )
     return pr, source_ref
+
+
+def _owner_stage_time(value: object) -> datetime:
+    """GitHub Actions release, job and terminal clocks share whole UTC seconds."""
+    if (
+        not isinstance(value, str)
+        or re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", value) is None
+    ):
+        raise QualificationError("owner_producer_terminal_chronology")
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise QualificationError("owner_producer_terminal_chronology") from exc
+
+
+def _owner_first_tool(api: GitHubRead, run: dict[str, Any]) -> None:
+    """Bind the previously spent original to its native receipt; it supplies no corrected inputs."""
+    original = {
+        "pr": str(OWNER_BOOTSTRAP_PR),
+        "base": OWNER_BOOTSTRAP_BASE,
+        "control": OWNER_FIRST_CONTROL,
+        "p0": OWNER_FIRST_P0,
+        "source": OWNER_FIRST_P0,
+        "source_digest": OWNER_FIRST_DIGEST,
+    }
+    require(
+        run["id"] == OWNER_FIRST_TOOL_RUN
+        and run["head_sha"] == OWNER_FIRST_P0
+        and run["head_branch"] == OWNER_BOOTSTRAP_REF.removeprefix("refs/heads/")
+        and run["display_title"] == "PP/2513/T/" + _owner_binding(original)
+        and run["status"] == "completed"
+        and run["conclusion"] == "success",
+        "owner_producer_historical_tool",
+    )
+    jobs = [
+        job
+        for job in _owner_stage_jobs(api, run["id"])
+        if job["name"] == OWNER_PRODUCER_STAGES["tool"][1]
+    ]
+    require(
+        len(jobs) == 1
+        and jobs[0]["id"] == OWNER_FIRST_TOOL_JOB
+        and jobs[0]["head_sha"] == OWNER_FIRST_P0
+        and jobs[0]["run_id"] == run["id"]
+        and jobs[0]["run_attempt"] == 1
+        and jobs[0]["status"] == "completed"
+        and jobs[0]["conclusion"] == "success",
+        "owner_producer_historical_tool_job",
+    )
+    require(
+        _owner_stage_time(run.get("created_at"))
+        <= _owner_stage_time(run.get("run_started_at"))
+        <= _owner_stage_time(jobs[0].get("started_at"))
+        <= _owner_stage_time(jobs[0].get("completed_at"))
+        <= _owner_stage_time(run.get("updated_at")),
+        "owner_producer_terminal_chronology",
+    )
+    artifact = api.json(f"/repos/{GHCR_REPOSITORY}/actions/artifacts/{OWNER_FIRST_TOOL_ARTIFACT}")
+    origin = artifact["workflow_run"]
+    require(
+        artifact["id"] == OWNER_FIRST_TOOL_ARTIFACT
+        and artifact["name"] == f"prometheus-oras-{run['id']}-1"
+        and artifact["digest"] == OWNER_FIRST_ARCHIVE
+        and origin["id"] == run["id"]
+        and origin["head_sha"] == OWNER_FIRST_P0
+        and origin["repository_id"] == origin["head_repository_id"] == 1043311030,
+        "owner_producer_historical_tool_artifact",
+    )
 
 
 def _owner_original_stages(
@@ -8265,6 +8545,7 @@ def _owner_original_stages(
             listed_runs.append(row)
     title_prefix = "PP/" + nomination["pr"] + "/"
     records: dict[str, dict[str, Any]] = {}
+    corrected = nomination["pr"] == str(OWNER_BOOTSTRAP_PR) and nomination["p0"] != OWNER_FIRST_P0
     for listed in listed_runs:
         if listed.get("head_branch") != branch or not str(
             listed.get("display_title", "")
@@ -8312,6 +8593,10 @@ def _owner_original_stages(
             for k in ("actor", "triggering_actor")
         ):
             continue
+        if corrected and row["id"] == OWNER_FIRST_TOOL_RUN:
+            _owner_first_tool(api, row)
+            records["historical_tool"] = row
+            continue
         title = row["display_title"][len(title_prefix) :].split("/")
         phases = [stage for stage in OWNER_PRODUCER_STAGES if _owner_stage_code(stage) == title[0]]
         require(
@@ -8326,7 +8611,10 @@ def _owner_original_stages(
         )
         records[phases[0]] = row
     order = list(OWNER_PRODUCER_STAGES)
-    require(set(records) == set(order[: order.index(purpose) + 1]), "owner_producer_stage_prefix")
+    expected = set(order[: order.index(purpose) + 1])
+    if corrected:
+        expected.add("historical_tool")
+    require(set(records) == expected, "owner_producer_stage_prefix")
     return records
 
 
@@ -8479,7 +8767,10 @@ def _owner_stage_admission(
         "owner_producer_registered_workflow",
     )
     require_native_ancestor(api, nomination["base"], p0)
-    if pr_number == OWNER_BOOTSTRAP_PR:
+    if pr_number == OWNER_BOOTSTRAP_PR and p0 != OWNER_FIRST_P0:
+        verify_owner_corrected_bootstrap(api, nomination["control"], p0)
+    elif pr_number == OWNER_BOOTSTRAP_PR:
+        require(nomination["control"] == OWNER_FIRST_CONTROL, "owner_producer_first_control")
         control_record = api.json(prefix + "/git/commits/" + nomination["control"])
         require(
             control_record["sha"] == nomination["control"]
@@ -8553,19 +8844,43 @@ def _owner_stage_admission(
             raise QualificationError("owner_producer_actual_T_binding")
         exact_data(tool_control["nomination"], tool_nomination)
         _verified_owner_original(stages["tool"], retained, "tool")
+        artifact_id = retained["artifact_id"]
+        metadata = _read_artifact_metadata(
+            api,
+            artifact_id,
+            expected_run=stages["tool"]["id"],
+            expected_head=tool_control["executor_head"],
+        )
+        url = f"https://api.github.com/repos/{GHCR_REPOSITORY}/actions/artifacts/{artifact_id}"
+        require(
+            metadata.get("name") == retained["artifact_name"]
+            and metadata.get("digest") == retained["artifact_digest"]
+            and metadata.get("url") == url
+            and metadata.get("archive_download_url") == url + "/zip"
+            and metadata["workflow_run"].get("head_branch")
+            == tool_control["executor_ref"].removeprefix("refs/heads/"),
+            "owner_producer_selected_tool_artifact",
+        )
         prepared["inputs"]["oras"]["retained"] = retained
     exact_data(manifest, prepared)
     checked_jobs = []
-    previous_end: str | None = None
+    previous_end: datetime | None = None
+    if "historical_tool" in stages:
+        previous_end = _owner_stage_time(stages["historical_tool"].get("updated_at"))
+        checked_jobs.append(
+            {
+                "run_id": OWNER_FIRST_TOOL_RUN,
+                "job_id": OWNER_FIRST_TOOL_JOB,
+                "job": OWNER_PRODUCER_STAGES["tool"][1],
+                "head": OWNER_FIRST_P0,
+            }
+        )
     for stage in OWNER_PRODUCER_STAGES:
         run = stages[stage]
-        released = datetime.fromisoformat(run["created_at"])
-        started = datetime.fromisoformat(run["run_started_at"])
+        released = _owner_stage_time(run.get("created_at"))
+        started = _owner_stage_time(run.get("run_started_at"))
         require(
-            released.tzinfo is not None
-            and started.tzinfo is not None
-            and released <= started
-            and (previous_end is None or datetime.fromisoformat(previous_end) < released),
+            released <= started and (previous_end is None or previous_end < released),
             "owner_producer_predecessor_before_release",
         )
         stage_names = [OWNER_PRODUCER_STAGES[stage][1]]
@@ -8591,11 +8906,9 @@ def _owner_stage_admission(
                 and row["run_attempt"] == 1
                 and row["head_sha"] == run["head_sha"] == expected_executor
                 and type(row.get("started_at")) is str
-                and started <= datetime.fromisoformat(row["started_at"])
+                and started <= _owner_stage_time(row.get("started_at"))
                 and (
-                    previous_end is None
-                    or datetime.fromisoformat(previous_end)
-                    < datetime.fromisoformat(row["started_at"])
+                    previous_end is None or previous_end < _owner_stage_time(row.get("started_at"))
                 ),
                 "owner_producer_stage_binding",
             )
@@ -8606,7 +8919,14 @@ def _owner_stage_admission(
                     and isinstance(row.get("completed_at"), str),
                     "owner_producer_prior_stage_outcome",
                 )
-                completions.append(row["completed_at"])
+                run_end = _owner_stage_time(run.get("updated_at"))
+                require(
+                    _owner_stage_time(row["started_at"])
+                    <= _owner_stage_time(row["completed_at"])
+                    <= run_end,
+                    "owner_producer_terminal_chronology",
+                )
+                completions.append(run_end)
             else:
                 require(
                     row["status"] == "in_progress" and row.get("conclusion") is None,
@@ -8627,10 +8947,28 @@ def _owner_stage_admission(
         [source, nomination["base"], source_ref],
     )
     later = _owner_original_stages(api, nomination, purpose, ref, pr["created_at"])
-    exact_data(
-        {stage: row["id"] for stage, row in stages.items()},
-        {stage: row["id"] for stage, row in later.items()},
-    )
+
+    def observations(history: dict[str, dict[str, Any]]) -> dict[str, list[Any]]:
+        # The census verifies fixed workflow/ref/repository and actor predicates on both
+        # reads. The active run's updated_at and incidental GitHub fields may advance.
+        fields = (
+            "id",
+            "display_title",
+            "head_sha",
+            "created_at",
+            "run_started_at",
+            "status",
+            "conclusion",
+        )
+        return {
+            stage: [
+                *(row[field] for field in fields),
+                row["updated_at"] if stage != purpose else None,
+            ]
+            for stage, row in history.items()
+        }
+
+    exact_data(observations(stages), observations(later))
     return {
         "run_id": int(run_text),
         "head": source,

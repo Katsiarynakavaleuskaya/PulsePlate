@@ -108,6 +108,13 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
         + OWNER_DISPATCH_HOST
         + " && format('prometheus-owner-admission-{0}', github.run_id) || format('ghcr-build-push-{0}', github.sha) }}"
     )
+    assert " ".join(workflow["run-name"].split()) == (
+        "${{ "
+        + OWNER_DISPATCH_HOST
+        + " && format('PP/{0}/{1}/{2}', inputs.prometheus_pr, "
+        + "(inputs.mode == 'prometheus-oras-qualify' && 'T' || inputs.mode == 'prometheus-source-qualify' && 'Q' || 'B'), "
+        + "inputs.prometheus_binding) || (github.event_name == 'workflow_dispatch' && 'Docker Build and Push (manual)' || '') }}"
+    )
     assert workflow["concurrency"]["cancel-in-progress"] is False
     assert jobs["security-scan"]["needs"] == "build"
     assert jobs["publish"]["needs"] == ["build", "security-scan"]

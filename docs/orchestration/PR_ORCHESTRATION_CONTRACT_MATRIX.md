@@ -652,8 +652,15 @@ matches native decimal `fullDatabaseId` values with the REST integer IDs for rev
 comments, inline parents and reply targets. It enumerates the entire REST review-comment collection and GraphQL review
 connection, binds the reviewed commit, each original commit, raw native bodies
 and revision metadata, and checks the ordinary sibling dispositions even during
-pre-closeout. The raw aggregate recheck precedes the terminal PR, actionable-item,
-thread and ref observations. The native GraphQL revision supplies parent `updatedAt` when the
+pre-closeout. Both observations cross-bind the actual REST list rows of the
+relied-on parent and OWNER phase statements to exact native identity, raw
+body and revision. Each OWNER phase requires a present null GraphQL
+`lastEditedAt`. The terminal observation also checks all current actionables
+and review-thread roots. Ordinary FIX chronology starts at the native review
+`submittedAt` or inline `createdAt`. The server push must occur strictly
+after publication and no later than inspection. The inspected revision stays
+bound. Verify the material change against the first parent, including a merge,
+or against the empty tree for a root commit. The native GraphQL revision supplies parent `updatedAt` when the
 REST review omits that field. The `_sourcery_group_binding` reader in
 `scripts/orchestration/pr_review_evidence.py` computes the attestation from those
 read-only observations. Its hash uses UTF-8 canonical JSON containing the bound
