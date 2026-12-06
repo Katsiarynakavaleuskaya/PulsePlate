@@ -6358,6 +6358,13 @@ def test_corrected_controller_requires_implementation_or_regression_delta(
         (None, None),
         ("historical", None),
         ("corrected", None),
+        ("corrected-direct-missing-p1", "rdev_selection_baseline"),
+        ("corrected-direct-stale-p2", "rdev_selection_baseline"),
+        ("corrected-direct-wrong-p2-row", "rdev_selection_baseline"),
+        ("corrected-direct-baseline-drift", "rdev_selection_baseline"),
+        ("corrected-noop-companion", "rdev_selection_baseline"),
+        ("corrected-designation-only", "owner_producer_corrected_substantive_helper"),
+        ("corrected-technical-extra", "publisher_repair_complete_maintenance_delta"),
         ("corrected-manifest", "owner_producer_corrected_source_bytes"),
         ("corrected-wrapper-extra", "owner_producer_corrected_deploy_wrapper_bytes"),
         ("corrected-wrapper-mode", "publisher_repair_source_regular_blob"),
@@ -6396,6 +6403,10 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
     from scripts.ci import prometheus_source_image as prom
     from scripts.ci.prometheus_source_image import QualificationError, canonical_data
     from tests.test_deploy_contract_scripts import _synthetic_prometheus_manifest
+    from tests.test_prometheus_source_image import (
+        _bootstrap_fixture_baseline,
+        _bootstrap_fixture_manifest,
+    )
 
     endpoints, blob, node = _publisher_git_fixture_objects(None)
     checker = runtime_surface._STABILIZATION_CHECKER
@@ -6528,6 +6539,10 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
     predecessor = node(base, published_tree, "previously reviewed callers")
     monkeypatch.setattr(prom, "OWNER_BOOTSTRAP_BASE", base)
 
+    p2_material: dict[str, dict[str, tuple[str, bytes]]] = {}
+    corrected = bool(fault and fault.startswith("corrected"))
+    encode = _bootstrap_fixture_manifest if corrected else canonical_data
+
     def producer_chain(
         before: dict[str, tuple[str, bytes]],
     ) -> tuple[list[str], dict[str, tuple[str, bytes]]]:
@@ -6539,10 +6554,13 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
             "selection": None,
         }
         first_material = dict(before)
-        if fault and fault.startswith("corrected"):
+        if corrected:
             for path in prom.OWNER_FILELOCK_PATHS - {python_owner}:
                 first_material[path] = stock[path]
             del first_material[python_owner]
+            initial_baseline = _bootstrap_fixture_baseline(encode(stage_zero), retained=False)
+            first_material[dot] = ("100644", initial_baseline)
+            monkeypatch.setattr(runtime_surface, "_STABILIZATION_BASELINE", blob(initial_baseline))
             for path in prom.OWNER_BOOTSTRAP_DEPLOY_WRAPPERS:
                 mode, raw = first_material[path]
                 old_digest = prom.sha(first_material[prom.PRODUCER_FILES[0]][1])
@@ -6569,14 +6587,14 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
         )
 
         def set_manifest(tree: dict[str, tuple[str, bytes]], value: dict[str, Any]) -> None:
-            tree[prom.MANIFEST_PATH] = ("100644", canonical_data(value))
+            tree[prom.MANIFEST_PATH] = ("100644", encode(value))
 
         set_manifest(prepared_tree, stage_zero)
         p0 = node(c, prepared_tree, "P0")
         first_c, first_p0 = c, p0
         monkeypatch.setattr(prom, "OWNER_FIRST_P0", p0)
         monkeypatch.setattr(prom, "OWNER_FIRST_CONTROL", c)
-        if fault and fault.startswith("corrected"):
+        if corrected:
             initial_inventory = {
                 n: {"bytes": len(prepared_tree[n][1]), "sha256": prom.sha(prepared_tree[n][1])}
                 for n in (*prom.PRODUCER_FILES, prom.MANIFEST_PATH)
@@ -6588,11 +6606,29 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
             slot = b'\nOWNER_CORRECTED_MATERIAL = ""  # pragma: allowlist secret\n'
             k_tree = dict(prepared_tree)
             initial_helper = k_tree[helper_path][1]
-            k_tree[helper_path] = ("100644", initial_helper + slot)
+            correction = (
+                b"" if fault == "corrected-designation-only" else b"\n# reviewed helper correction"
+            )
+            k_tree[helper_path] = ("100644", initial_helper + correction + slot)
             k_tree[workflow] = ("100644", k_tree[workflow][1] + b"\n# corrected workflow")
             for path in prom.OWNER_FILELOCK_PATHS:
                 k_tree[path] = before[path]
-            k = node(p0, k_tree, "reviewed private K")
+            previous_tree = dict(prepared_tree)
+            previous_helper = initial_helper + slot.replace(b'""', b'"' + b"7" * 40 + b'"')
+            previous_tree[helper_path] = ("100644", previous_helper)
+            previous_p0 = node(p0, previous_tree, "second spent P0")
+            previous_inventory = {
+                name: {
+                    "bytes": len(previous_tree[name][1]),
+                    "sha256": prom.sha(previous_tree[name][1]),
+                }
+                for name in (*prom.PRODUCER_FILES, prom.MANIFEST_PATH)
+            }
+            monkeypatch.setattr(prom, "OWNER_SECOND_P0", previous_p0)
+            monkeypatch.setattr(
+                prom, "OWNER_SECOND_DIGEST", prom.sha(canonical_data(previous_inventory))
+            )
+            k = node(previous_p0, k_tree, "reviewed private K")
             monkeypatch.setattr(prom, "OWNER_CORRECTED_MATERIAL", k)
             c_tree = dict(k_tree)
             new_helper = k_tree[helper_path][1].replace(b'""', b'"' + k.encode() + b'"')
@@ -6658,11 +6694,25 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
         selected = _synthetic_prometheus_manifest()
         values = selected["inputs"]["oras"]["retained"]
         values.update(source_head=p0, owner_execution=grant(prepared_tree, p0))
-        stage_one = prom.one_object(canonical_data(stage_zero))
+        stage_one = prom.one_object(encode(stage_zero))
         stage_one["inputs"]["oras"]["retained"] = values
         p1tree = dict(prepared_tree)
         set_manifest(p1tree, stage_one)
-        p1 = node(p0, p1tree, "P1")
+        p1_parent = p0
+        if corrected and fault != "corrected-direct-missing-p1":
+            retained_baseline = _bootstrap_fixture_baseline(
+                p1tree[prom.MANIFEST_PATH][1], retained=True
+            )
+            p1tree[dot] = ("100644", retained_baseline)
+            p1_parent = node(
+                p0, {**prepared_tree, dot: p1tree[dot]}, "valid stock baseline companion"
+            )
+            endpoints[f"/commits/{p1_parent}?per_page=100&page=1"] = {
+                "sha": p1_parent,
+                "parents": [{"sha": p0}],
+                "files": [{"filename": dot, "status": "modified"}],
+            }
+        p1 = node(p1_parent, p1tree, "P1")
         selected["inputs"] = stage_one["inputs"]
         selected["candidate"]["producer"].update(
             source_head=p1,
@@ -6672,15 +6722,39 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
         )
         p2tree = dict(p1tree)
         set_manifest(p2tree, selected)
-        p2 = node(p1, p2tree, "P2")
+        p2_parent = p1
+        if fault == "corrected-direct-stale-p2":
+            p2tree[prom.MANIFEST_PATH] = ("100644", b"\n" + p2tree[prom.MANIFEST_PATH][1])
+        elif fault == "corrected-direct-wrong-p2-row":
+            raw = p2tree[prom.MANIFEST_PATH][1]
+            old = b'"executor_ref": "refs/heads/'
+            new = rb'"executor_ref": "refs\/heads/'
+            assert raw.count(old) == 2
+            p2tree[prom.MANIFEST_PATH] = ("100644", raw.replace(old, new, 1))
+        elif fault == "corrected-direct-baseline-drift":
+            p2tree[dot] = ("100644", p1tree[dot][1] + b"\n")
+        elif fault == "corrected-noop-companion":
+            unchanged = prom.one_object(p1tree[dot][1])
+            unchanged["generated_at"] = "2026-12-06T01:00:00Z"
+            p2tree[dot] = ("100644", canonical_data(unchanged))
+            p2_parent = node(p1, {**p1tree, dot: p2tree[dot]}, "timestamp-only baseline companion")
+            endpoints[f"/commits/{p2_parent}?per_page=100&page=1"] = {
+                "sha": p2_parent,
+                "parents": [{"sha": p1}],
+                "files": [{"filename": dot, "status": "modified"}],
+            }
+        p2 = node(p2_parent, p2tree, "P2")
         frozen = dict(p2tree)
         for name in (checker, "tests/test_docker_runtime_dependency_surface.py"):
             frozen[name] = ("100644", frozen[name][1] + b"\nfinal inventory")
+        p2_material[p2] = p2tree
+        if fault == "corrected-technical-extra":
+            frozen["scripts/AGENTS.md"] = ("100644", b"unreviewed late correction")
         technical = node(p2, frozen, "T")
         for sha, parent, names in (
             (first_p0, first_c, sorted(callers | {nightly, prom.MANIFEST_PATH})),
-            (p1, p0, [prom.MANIFEST_PATH]),
-            (p2, p1, [prom.MANIFEST_PATH]),
+            (p1, p1_parent, [prom.MANIFEST_PATH]),
+            (p2, p2_parent, [prom.MANIFEST_PATH]),
         ):
             endpoints[f"/commits/{sha}?per_page=100&page=1"] = {
                 "sha": sha,
@@ -6689,8 +6763,9 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
             }
         return [c, p0, p1, p2, technical], frozen
 
-    _, healthy_final = producer_chain(healthy_tree)
-    digest = {p: blob(healthy_final[p][1]) for p in source_paths}
+    healthy_phases, _ = producer_chain(healthy_tree)
+    expected_source = p2_material[healthy_phases[-2]]
+    digest = {p: blob(expected_source[p][1]) for p in source_paths}
     monkeypatch.setattr(
         runtime_surface,
         "_STABILIZATION_SOURCE_DIGEST",
@@ -6886,9 +6961,9 @@ def test_stabilization_publisher_pins_match_reviewed_inventory() -> None:
         "constraints.txt": "0896f3c9fbd3f8b8d08f8e4c3f66cfc1b94988d6",  # pragma: allowlist secret - public Git blob
         "deploy/prometheus/image-manifest.json": "ad4daab5eb68c83dbbb9276921bd3e91e5976944",  # pragma: allowlist secret - public Git blob
         "docs/orchestration/PR_ORCHESTRATION_CONTRACT_MATRIX.md": "e223cb8c6e1cb25a7d0e11e5fd5ac08076581f36",  # pragma: allowlist secret - public Git blob
-        "docs/roadmap/BACKLOG_LEDGER.md": "69d61b693aa2bfb928a2ef53618dc846909fa0d6",  # pragma: allowlist secret - public Git blob
+        "docs/roadmap/BACKLOG_LEDGER.md": "da69991f380e1e7280e5bf1d8dfda3f20556fc4a",  # pragma: allowlist secret - public Git blob
         "docs/security/CVE-2026-sqlite-runtime-removal.md": "2d78687e1bd7760df6ece120ad18ee89d3608f3d",  # pragma: allowlist secret - public Git blob
-        "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md": "a0ff946545dc617712ec86ff45e204bb2c0a7999",  # pragma: allowlist secret - public Git blob
+        "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md": "43214b29c60d92b4985dc70d05c26b7dc171cdde",  # pragma: allowlist secret - public Git blob
         "docs/security/PR_2513_FILELOCK_REMEDIATION.md": "f086a7fab058e55e383f7442caa6fe8cf1f064bb",  # pragma: allowlist secret - public Git blob
         "docs/security/PR_2513_NPM_TRIVY_REMEDIATION.md": "704acffc8fc548a45170a113451369ffbe5dec28",  # pragma: allowlist secret - public Git blob
         "frontend/package-lock.json": "f12fa2f8fd3da8ae2eee41126d1e951cafb59622",  # pragma: allowlist secret - public Git blob
@@ -6904,11 +6979,11 @@ def test_stabilization_publisher_pins_match_reviewed_inventory() -> None:
         "requirements-rag-vector.txt": "81cda3bbe47b002ce9e081922af4c87afd855951",  # pragma: allowlist secret - public Git blob
         "scripts/QUICK_FIX_PRODUCTION.sh": "8115310d5ba9ca2fa0aab0a15f73f7e546bf9dfc",  # pragma: allowlist secret - public Git blob
         "scripts/ci/check_jwt_fastlane_unblock.py": "ed38326e1b85972e0f8cf91e0403adaea0e2ca2b",  # pragma: allowlist secret - public Git blob
-        "scripts/ci/check_pr_merge_readiness.py": "8ce354bf7455de74bfac1334256f732a0c91d46f",  # pragma: allowlist secret - public Git blob
+        "scripts/ci/check_pr_merge_readiness.py": "d9a0b5c299091d48eb38cb55acd73b9a34bee4d9",  # pragma: allowlist secret - public Git blob
         "scripts/ci/check_private_python_proxy_health.py": "878c01036524eb09d92861d096d8fad8d4d0c6d8",  # pragma: allowlist secret - public Git blob
         "scripts/ci/docker_source_artifacts.json": "a7432a7e17a5c56a0101f025285bed156e7a4d0b",  # pragma: allowlist secret - public Git blob
         "scripts/ci/fetch_docker_source_artifacts.py": "f2820f46d15981f768efaa5d4402c863dc59bf6b",  # pragma: allowlist secret - public Git blob
-        "scripts/ci/prometheus_source_image.py": "1a35fbd92d30ad49a229a4e36053254b79c94834",  # pragma: allowlist secret - public Git blob
+        "scripts/ci/prometheus_source_image.py": "74e39a8b2e2edad49f511e650ded71126d330fe0",  # pragma: allowlist secret - public Git blob
         "scripts/deploy.sh": "b9e5a8a8a250a57cfc31d3adf7ae74f8b7f66433",  # pragma: allowlist secret - public Git blob
         "scripts/deploy_production.sh": "dc311c02cbb94fc78ca3119a0f6a152fe636afab",  # pragma: allowlist secret - public Git blob
         "scripts/orchestration/pr_review_evidence.py": "481835bd58fdc1bd38e08e65574b64c53a1bc37e",  # pragma: allowlist secret - public Git blob
@@ -6922,10 +6997,10 @@ def test_stabilization_publisher_pins_match_reviewed_inventory() -> None:
         "tests/test_docker_workflow_build_path_contract.py": "8b09a03d254dcc53cba9de80b79566bed3ebfeb1",  # pragma: allowlist secret - public Git blob
         "tests/test_frontend_dependency_guards.py": "332a3357e9f4890aa1aad961d2e8086652268021",  # pragma: allowlist secret - public Git blob
         "tests/test_jwt_fastlane_unblock_guard.py": "289efa396efbdc38bd902d2000acaccd0c44914a",  # pragma: allowlist secret - public Git blob
-        "tests/test_pr_merge_readiness_gate.py": "b484656b79cdc51bf9e79fc6de4e1f8178ea965e",  # pragma: allowlist secret - public Git blob
+        "tests/test_pr_merge_readiness_gate.py": "d1d5f9b8de4c082906be42ae00a2b372c5bf297b",  # pragma: allowlist secret - public Git blob
         "tests/test_pr_review_material_seal.py": "47591a8e6ef722ac69e89f98cda00dd74fe5d58c",  # pragma: allowlist secret - public Git blob
         "tests/test_private_python_proxy_health.py": "aeb09ca9e8534ef59671054ff238555b8de3823b",  # pragma: allowlist secret - public Git blob
-        "tests/test_prometheus_source_image.py": "b72319ada18231e1b9dd0ee594d6f20c0fe6c4ed",  # pragma: allowlist secret - public Git blob
+        "tests/test_prometheus_source_image.py": "1f629f30956f36670eadd371e4994d5864d381d3",  # pragma: allowlist secret - public Git blob
         "tests/test_review_mapping_artifact.py": "4f668ff2259e0036b7fe8599d83db0b7018ed0d9",  # pragma: allowlist secret - public Git blob
         "tests/test_root_npm_dependency_guards.py": "c58a109839953493b15e0d0dd85624553676d944",  # pragma: allowlist secret - public Git blob
         "tests/test_trivy_ignore_policy_expiry.py": "29ee224b231c23bd37dcd06dbd50888daacdcc65",  # pragma: allowlist secret - public Git blob
@@ -6938,3 +7013,83 @@ def test_stabilization_publisher_pins_match_reviewed_inventory() -> None:
     )
     oid = "23b766192d96ea4402f5852fd4689c4251d13f0e"  # pragma: allowlist secret - public Git blob
     assert runtime_surface._STABILIZATION_BASELINE == oid
+
+
+@pytest.mark.parametrize(
+    ("purpose", "fault"),
+    [("qualification", ""), ("pair", ""), ("pair", "running-Q"), ("pair", "already-dispatched")],
+)
+def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
+    purpose: str,
+    fault: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from scripts.ci import prometheus_source_image as prom
+    from tests.test_prometheus_source_image import _OwnerStage
+
+    api = _OwnerStage(purpose, 2513, tmp_path, monkeypatch, corrected=True)
+    prefix = "/repos/" + prom.GHCR_REPOSITORY
+    api.records["/user"] = api.records[prefix]["owner"]
+    if fault != "already-dispatched":
+        api.listed.pop()  # only the real predecessor originals are visible prior to dispatch
+    if fault == "running-Q":
+        q = api.listed[-1]
+        assert q["id"] == 82
+        q.update(status="in_progress", conclusion=None)
+        jobs = api.records[prefix + "/actions/runs/82/attempts/1/jobs?per_page=100&page=1"]["jobs"]
+        assert len(jobs) == 2 and all(j["conclusion"] == "success" for j in jobs)
+    calls = []
+
+    def fetch(self: Any, argv: list[str], maximum: int) -> bytes:
+        assert argv[:6] == [api.gh, "api", "--hostname", "github.com", "--method", "GET"]
+        calls.append(argv[-1])
+        return api._capture(argv, maximum)
+
+    def initialize(self: Any, *_args: Any) -> None:
+        self.gh = api.gh
+        self.deadline = api.deadline
+
+    monkeypatch.setattr(prom.GitHubRead, "__init__", initialize)
+    monkeypatch.setattr(prom.GitHubRead, "_capture", fetch)
+    monkeypatch.setattr(prom.GitHubRead, "close", lambda _s: None)
+    rc = runtime_surface.main(
+        [
+            "owner-pre-send",
+            "--stage",
+            purpose,
+            "--pr",
+            "2513",
+            "--binding",
+            prom._owner_binding(api.grant),
+            "--source-ref",
+            prom.OWNER_BOOTSTRAP_REF,
+            "--work-dir",
+            str(tmp_path / "readback"),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert calls[0] == "/user"
+    if fault:
+        assert rc == 1 and not captured.out
+        assert (
+            "pre_send_terminal_original" if fault == "running-Q" else "owner_producer_stage_prefix"
+        ) in captured.err
+    else:
+        assert rc == 0, captured.err
+        result = json.loads(captured.out)
+        assert calls.count("/user") == 2
+        assert result["inputs"]["prometheus_binding"] == prom._owner_binding(api.grant)
+        assert result["inputs"]["mode"] == prom.OWNER_PRODUCER_STAGES[purpose][0]
+        assert [j["run_id"] for j in result["observed"]["jobs"]] == (
+            [81] if purpose == "qualification" else [81, 82, 82]
+        )
+        assert set(result["observed"]["historical_jobs"]) == {
+            "historical_tool",
+            "historical_corrected_tool",
+        }
+        assert (
+            result["observed"]["originals"]["historical_corrected_tool"]
+            == prom.OWNER_SECOND_TOOL_RUN
+        )

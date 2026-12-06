@@ -707,6 +707,7 @@ def test_publication_inventory_rejects_unknown_or_changed_raw_members(
         "sourcery-parent-only-list",
         "sourcery-parent-only-affinity",
         "sourcery-parent-only-owner-edit",
+        "sourcery-parent-only-recorded-sibling",
         "sourcery-final-mapped-parent",
         "sourcery-final-mapped-parent-drift",
         "sourcery-final-mapped-parent-terminal-list",
@@ -744,6 +745,36 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
         sourcery_parent_only=parent_only,
         sourcery_mapped_parent=final_mapped or scenario == "sourcery-terminal-parent-drift",
     )
+    if scenario == "sourcery-parent-only-recorded-sibling":
+        sibling = state["siblings"][0]
+        original = state["thread"].comments[1]
+        ordinary = replace(
+            original,
+            url=original.url.rsplit("r", 1)[0] + "r9999",
+            body="OWNER INSPECTED: ordinary correspondence edited after resolution",
+        )
+        state["siblings"][0] = replace(sibling, comments=(*sibling.comments, ordinary))
+        row = {
+            **state["rows"][original.url],
+            "id": 9999,
+            "node_id": "REVIEW_9999",
+            "html_url": ordinary.url,
+            "body": ordinary.body,
+            "in_reply_to_id": state["rows"][sibling.comments[0].url]["id"],
+        }
+        state["rows"][ordinary.url] = row
+        state["nodes"]["REVIEW_9999"] = {
+            **state["nodes"]["REVIEW_800"],
+            "id": "REVIEW_9999",
+            "url": ordinary.url,
+            "fullDatabaseId": "9999",
+            "body": ordinary.body,
+            "lastEditedAt": row["updated_at"],
+            "replyTo": {
+                "id": state["rows"][sibling.comments[0].url]["node_id"],
+                "fullDatabaseId": str(row["in_reply_to_id"]),
+            },
+        }
     admissions: list[set[str]] = []
     if scenario.startswith("sourcery-terminal-"):
         recognize = merge_gate.validated_inspected_stale_seal_urls

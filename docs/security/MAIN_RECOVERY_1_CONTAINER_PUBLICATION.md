@@ -1670,8 +1670,8 @@ that actual K. Its prepared child renders the three caller bindings and
 retains the prepared manifest. The standalone owner preflight uses a fixed
 authenticated `GET /user` and the existing repository GET reader to bind the
 expected live PR and ref before dispatch. An ordinary nomination stops if
-protected main changes. The replacement T allowance still requires review
-of the source actually released. Before Q and B, require observed successful
+protected main changes. The December 5 replacement T allowance required
+review of the source actually released. Before Q and B, require observed successful
 predecessor runs and strict later-second release relative to the required
 jobs' native `completed_at` values. Run `updated_at` can change after success.
 
@@ -1699,6 +1699,35 @@ The retained report digests are
 (unignored). The original
 PR-2494 cohort, manual December 6 checkpoint, December 13 inclusive deadline
 and open retirement work apply. See `tests/guards/test_nosec_policy_guard.py:201`.
+
+### December 6 #2513 validator repair
+
+The December 5 authorization was consumed by successful T run 47589524794
+attempt 1, job 145892556530 and artifact 15961219281. It ran on prepared
+source `2a4ea442646a14f81d330c249d58be4c60ace16b` under controller
+`414e5fa3b007288dbcf02ccb5484051708a92efb`. Its archive SHA-256 is
+`eef1c8327a53610328e3a9ecda4c542f8edb90b9233de59307fd108cc13fa672`.
+The original 47536098669/1 and this second attempt each remain charged and
+retain their independent native records. [Second successful T](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/47589524794).
+
+The real proposed P1 with SHA-256
+`6d2217512db5f36ce26c9d594530c7d1ce8e576dd49dda92983522092f393e71`
+stopped before selection. The stock detect-secrets v1.5.0 baseline reported
+one `Base64 High Entropy String` row for the whole public
+`refs/heads/codex/stabilize-main-docker-proxy-20261204` value. Its physical
+line was 336 and its fingerprint was
+`851d6b9c230856328c79162dda58d7f55f89ea8a`. The earlier Hex-only validator
+rejected that row. The raw failure and second T artifact belong to their
+original source.
+
+The owner authorized one further original ORAS compile for this genuinely
+changed validator source after actual P1 and P2 rehearsals and independent
+review of the published preparation. The repaired source selects only its
+own new tool artifact. The shared allowance remains one Q with its package
+companion and one B covering two images and four compiles. An unchanged
+attempt is never retried. See the typed selection proof in
+`scripts/ci/prometheus_source_image.py:7938` and the owner procedure in
+`scripts/AGENTS.md`.
 
 After the published review corrections and filelock replay, the VPS repeated
 the paired check on Prometheus source

@@ -1181,7 +1181,7 @@ _STABILIZATION_BASE = (
 )
 _STABILIZATION_PREDECESSOR = "9b0a3e9d1354b78f177e50d182f40153cd00612d"  # pragma: allowlist secret - previously reviewed public callers
 _STABILIZATION_TECHNICAL = ""  # pragma: allowlist secret
-_STABILIZATION_SOURCE_DIGEST = "c699c4d979c8c199e08ecaa01e344b8cbb8d6576cb074dacf7ae4e3698ea8e77"  # pragma: allowlist secret - reviewed Git blob inventory
+_STABILIZATION_SOURCE_DIGEST = "e9679d7c9601c5e3c5b410bfa467b8f5c5f99947740f18c3cda98f13e1fdb5a8"  # pragma: allowlist secret - reviewed Git blob inventory
 _STABILIZATION_BASELINE = "23b766192d96ea4402f5852fd4689c4251d13f0e"  # pragma: allowlist secret - reviewed generated Git blob
 _STABILIZATION_CHECKER = "scripts/ci/check_docker_runtime_dependency_surface.py"
 _STABILIZATION_NPM_OWNER = "docs/security/PR_2513_NPM_TRIVY_REMEDIATION.md"
@@ -1310,6 +1310,7 @@ def _stabilization_producer_chain(read: Callable[[str], Any], technical: str) ->
             stage,
             paths,
             preparing=stage == prom.OWNER_FIRST_P0,
+            allow_owner_ref=corrected and stage != prom.OWNER_FIRST_P0,
         )
         direct = _prometheus_repair_parent(read, stage)
         deltas = [(_publisher_tree_delta(read, direct, stage, paths), paths)]
@@ -1470,6 +1471,7 @@ def _stabilization_publisher_material(
                 "publisher_stabilization_reviewed_baseline",
             )
     require(
+        # The complete P2→technical tree delta proves equality for all other source members.
         hashlib.sha256(canonical_data(sources)).hexdigest() == _STABILIZATION_SOURCE_DIGEST,
         "publisher_stabilization_reviewed_sources",
     )
@@ -6859,6 +6861,226 @@ def validate_caddy_control_reports(
     }
 
 
+def _terminal_owner_stage(
+    api: Any, run: dict[str, Any], names: tuple[str, ...], *, executor: str, after: datetime | None
+) -> tuple[dict[str, Any], ...]:
+    from scripts.ci import prometheus_source_image as prom
+
+    released = prom._owner_stage_time(run.get("created_at"))
+    started = prom._owner_stage_time(run.get("run_started_at"))
+    prom.require(
+        run.get("status") == "completed"
+        and run.get("conclusion") == "success"
+        and run.get("head_sha") == executor
+        and released <= started
+        and (after is None or after < released),
+        "pre_send_terminal_original",
+    )
+    jobs = prom._owner_stage_jobs(api, run["id"])
+    observed = []
+    for name in names:
+        matches = [j for j in jobs if j.get("name") == name]
+        prom.require(len(matches) == 1, "pre_send_required_job")
+        job = matches[0]
+        prom.require(
+            type(job.get("id")) is int
+            and job["id"] > 0
+            and job["run_id"] == run["id"]
+            and type(job.get("run_attempt")) is int
+            and job["run_attempt"] == 1
+            and job.get("head_sha") == executor
+            and job.get("status") == "completed"
+            and job.get("conclusion") == "success"
+            and started
+            <= prom._owner_stage_time(job.get("started_at"))
+            <= prom._owner_stage_time(job.get("completed_at")),
+            "pre_send_required_job",
+        )
+        observed.append(
+            {
+                field: job[field]
+                for field in ("id", "run_id", "name", "started_at", "completed_at", "head_sha")
+            }
+        )
+    return tuple(observed)
+
+
+def _pre_send_observation(api: Any, scope: dict[str, str], stage: str) -> dict[str, Any]:
+    from scripts.ci import prometheus_source_image as prom
+
+    n = {k: scope[k] for k in ("pr", "base", "control", "p0", "source", "source_digest")}
+    prefix = "/repos/" + prom.GHCR_REPOSITORY
+    pr = prom.authenticate_pr_source(api, int(n["pr"]), n["p0"], n["source"], scope["source_ref"])
+    workflow = api.json(prefix + "/actions/workflows/build.yml")
+    prom.exact_data([workflow["id"], workflow["path"]], [199904435, ".github/workflows/build.yml"])
+    prior = "tool" if stage == "qualification" else "qualification"
+    runs = prom._owner_original_stages(api, n, prior, scope["executor_ref"], pr["created_at"])
+    material_paths = (*prom.PRODUCER_FILES, prom.MANIFEST_PATH)
+    zero, one = (api.source_files(n[k], material_paths) for k in ("p0", "source"))
+
+    def digest(blobs: dict[str, bytes]) -> str:
+        return hashlib.sha256(
+            prom.canonical_data(
+                {p: {"bytes": len(v), "sha256": prom.sha(v)} for p, v in blobs.items()}
+            )
+        ).hexdigest()
+
+    prom.exact_data(digest(one), n["source_digest"])
+    bootstrap = int(n["pr"]) == prom.OWNER_BOOTSTRAP_PR
+    if bootstrap:
+        prom.require(n["p0"] != prom.OWNER_FIRST_P0, "pre_send_corrected_preparation")
+        prom.verify_owner_corrected_bootstrap(api, n["control"], n["p0"])
+    hosted = api.source_files(scope["executor_head"], prom.PRODUCER_FILES)
+    prom.exact_data(hosted, {p: one[p] for p in prom.PRODUCER_FILES})
+    prom._owner_phase_edge(
+        api, n["p0"], n["source"], {prom.MANIFEST_PATH}, allow_owner_ref=bootstrap
+    )
+    prom.exact_data({p: zero[p] for p in prom.PRODUCER_FILES}, hosted)
+    manifest = prom.one_object(one[prom.MANIFEST_PATH])
+    prepared = {
+        "schema": prom.IMAGE_SCHEMA,
+        "phase": "source_prepared",
+        "inputs": prom.declared_inputs(),
+        "selection": None,
+        "candidate": None,
+    }
+    prom.exact_data(prepared, prom.one_object(zero[prom.MANIFEST_PATH]))
+    retained = manifest["inputs"]["oras"]["retained"]
+    prom.validate_tool_coordinates(retained)
+    prepared["inputs"]["oras"]["retained"] = retained
+    prom.exact_data(prepared, manifest)
+    tool = prom._owner_execution(retained, "tool")
+    prom.require(tool is not None, "pre_send_tool_nomination")
+    if tool is None:
+        raise ValueError("pre_send_tool_nomination")
+    prom.exact_data(tool["nomination"], {**n, "source": n["p0"], "source_digest": digest(zero)})
+    prom.exact_data(retained["run_id"], runs["tool"]["id"])
+    prom._verified_owner_original(runs["tool"], retained, "tool")
+    tool_head = n["p0"] if bootstrap else n["control"]
+    prom.exact_data(
+        [tool["executor_head"], tool["executor_ref"]], [tool_head, scope["executor_ref"]]
+    )
+    meta = prom._read_artifact_metadata(
+        api, retained["artifact_id"], expected_run=runs["tool"]["id"], expected_head=tool_head
+    )
+    url = f"https://api.github.com{prefix}/actions/artifacts/{retained['artifact_id']}"
+    prom.exact_data(
+        [
+            meta["name"],
+            meta["digest"],
+            meta["url"],
+            meta["archive_download_url"],
+            meta["workflow_run"]["head_branch"],
+        ],
+        [
+            retained["artifact_name"],
+            retained["artifact_digest"],
+            url,
+            url + "/zip",
+            scope["executor_ref"].removeprefix("refs/heads/"),
+        ],
+    )
+    _, historical_end = prom._owner_historical_jobs(runs)
+    jobs = _terminal_owner_stage(
+        api,
+        runs["tool"],
+        (prom.OWNER_PRODUCER_STAGES["tool"][1],),
+        executor=tool_head,
+        after=historical_end,
+    )
+    if stage == "pair":
+        jobs += _terminal_owner_stage(
+            api,
+            runs["qualification"],
+            (prom.OWNER_PRODUCER_STAGES["qualification"][1], prom.P062_COMPANION),
+            executor=scope["executor_head"],
+            after=prom._owner_stage_time(jobs[0]["completed_at"]),
+        )
+    prom.require(
+        all(
+            prom._owner_stage_time(job["completed_at"])
+            < datetime.now(timezone.utc).replace(microsecond=0)
+            for job in jobs
+        ),
+        "pre_send_later_UTC_second",
+    )
+    return {
+        "jobs": list(jobs),
+        "retained_tool": {"id": meta["id"], "digest": meta["digest"]},
+        "originals": {s: r["id"] for s, r in runs.items()},
+        "historical_jobs": {
+            item.stage: runs[item.stage]["historical_job"]
+            for item in prom._owner_historical_tools()
+            if item.stage in runs
+        },
+    }
+
+
+def owner_pre_send(argv: list[str]) -> int:
+    """Perform a bounded read-only prerequisite check before emitting public Q or B operands."""
+    from scripts.ci import prometheus_source_image as prom
+
+    parser = argparse.ArgumentParser(prog="owner-pre-send", allow_abbrev=False)
+    parser.add_argument("--stage", choices=("qualification", "pair"), required=True)
+    parser.add_argument("--pr", required=True)
+    parser.add_argument("--binding", required=True)
+    parser.add_argument("--source-ref", required=True)
+    parser.add_argument("--work-dir", required=True, type=Path)
+    args = parser.parse_args(argv)
+    try:
+        prom.fresh_directory(args.work_dir)
+
+        def scope(label: str) -> dict[str, str]:
+            result: dict[str, str] = prom.preflight_owner_nomination(
+                args.work_dir / label,
+                360,
+                30,
+                pr=args.pr,
+                binding=args.binding,
+                purpose=args.stage,
+                source_ref=args.source_ref,
+            )
+            return result
+
+        initial = scope("preflight")
+        evidence = args.work_dir / "evidence"
+        prom.fresh_directory(evidence)
+        api = prom.GitHubRead(
+            args.work_dir / "GitHub-private", evidence, time.monotonic() + 360, 30
+        )
+        try:
+            read = prom._OwnerStageRead(api)
+            first = _pre_send_observation(read, initial, args.stage)
+            prom.exact_data(scope("final-preflight"), initial)
+            final = _pre_send_observation(read, initial, args.stage)
+            prom.exact_data(first, final)
+        finally:
+            api.close()
+        inputs = {
+            "mode": prom.OWNER_PRODUCER_STAGES[args.stage][0],
+            "prometheus_pr": args.pr,
+            "prometheus_control": initial["control"],
+            "prometheus_source": initial["source"],
+            "prometheus_binding": args.binding,
+            "prometheus_module_action": (
+                "xnet062-replay" if args.stage == "qualification" else "unchanged"
+            ),
+        }
+        print(
+            json.dumps(
+                {"ref": initial["executor_ref"], "inputs": inputs, "observed": final},
+                sort_keys=True,
+            )
+        )
+        return 0
+    except (ValueError, RuntimeError, OSError, KeyError, TypeError) as exc:
+        print(
+            "Owner pre-send stopped: " + (prom.diagnostic_code(exc) or type(exc).__name__),
+            file=sys.stderr,
+        )
+        return 1
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse CLI arguments."""
 
@@ -6901,6 +7123,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint."""
 
+    arguments = sys.argv[1:] if argv is None else argv
+    if arguments[:1] == ["owner-pre-send"]:
+        return owner_pre_send(arguments[1:])
     args = parse_args(argv)
     if args.trivy_report is not None:
         validate_trivy_image_report(args.image, args.trivy_report)

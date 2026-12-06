@@ -1396,15 +1396,19 @@ def _inspected_sourcery_bindings(
     covered: set[str],
     rows: Mapping[str, Mapping[str, Any]],
     *,
+    recorded_roots: set[str],
     repository: str,
     pr_number: int,
     token: str,
 ) -> dict[str, dict[str, Any]]:
     """Cross-bind the exact REST list observations for the relied-on review and OWNER phases."""
     bindings = {}
+    selected_parents: set[str] = set()
     covered_parents = {url for url in covered if "#pullrequestreview-" in url}
     for thread in threads:
         root = thread.comments[0]
+        if root.url.casefold() in recorded_roots:
+            continue
         if root.author_login != "sourcery-ai" or (root.url not in covered and not covered_parents):
             continue
         phases = [
@@ -1419,6 +1423,9 @@ def _inspected_sourcery_bindings(
         parent_url = root.url.split("#", 1)[0] + f"#pullrequestreview-{review_id}"
         if root.url not in covered and parent_url not in covered_parents:
             continue
+        if parent_url in selected_parents:
+            raise ReviewEvidenceError("Sourcery inspected parent has ambiguous unrecorded roots")
+        selected_parents.add(parent_url)
         root_binding = _review_native_binding(
             kind="review_comment",
             url=root.url,
@@ -1839,10 +1846,17 @@ def main() -> int:
 
     covered_inspections = publication_covered_urls if args.pre_closeout else duplicate_covered_urls
     try:
+        recorded_roots = {url.casefold() for url in mapping_entries}
+        if has_sourcery_inspection and covered_inspections:
+            for record in parse_canonical_fingerprint_records(
+                artifact_text, pr_number=pr_number
+            ).values():
+                recorded_roots.update(url.casefold() for url in record.urls)
         initial_inspection = _inspected_sourcery_bindings(
             review_threads,
             covered_inspections,
             inspection_rows,
+            recorded_roots=recorded_roots,
             repository=repo,
             pr_number=pr_number,
             token=token,
@@ -1998,6 +2012,7 @@ def main() -> int:
             final_review_threads,
             covered_inspections,
             final_inspection_rows,
+            recorded_roots=recorded_roots,
             repository=repo,
             pr_number=pr_number,
             token=token,
