@@ -297,10 +297,11 @@ commit only fills the single empty `_STABILIZATION_TECHNICAL` declaration
 with the technical commit SHA. Its direct child replaces the base pin once in
 each of CI and CD. Recheck the original Q/S/C artifacts, image and base Compose
 files. Inspect the complete corrected material and obtain its independent
-owner designation before publication. Verify that the npm batch evidence at
-`docs/security/PR_2513_NPM_TRIVY_REMEDIATION.md` is the sole added regular
-file, absent at the pinned base and predecessor and included in the reviewed
-source inventory. Other governed paths keep their original file modes.
+owner designation before publication. The original preparation added the npm
+batch record. In the current main-to-technical inventory the npm and filelock
+security records are the two added regular files. Only the filelock record is
+added from the first prepared source to corrected K. Other governed paths keep
+their original file modes.
 The Alertmanager path check uses the authenticated PR number to select #2513
 before requesting its frozen branch and base. Other PRs on the same base keep
 their existing validation and API requests. The shared Caddy and Alertmanager
@@ -371,24 +372,45 @@ generation. The owner holds exclusive ref and dispatch custody until GitHub
 selects each exact source. Reconcile an uncertain send against the original
 run before any further action.
 
-The December 5 #2513 correction starts at the actual successful original P0
-`94357c124634d740a5e78636f6aefcf638d4b3ce`. Finish the reviewed repair K
-on its first-parent history. In its sole designation child C′ replace the empty
-`OWNER_CORRECTED_MATERIAL` with K's full SHA. Preserve all six callers at this
-stage. In its direct child P0′, render the three workflow operands and replace
-the single `PROMETHEUS_CONTRACT_HELPER_SHA256` assignment in each existing
-executable deployment wrapper with C′'s helper SHA-256. Preserve the
-Alertmanager digest, all other wrapper bytes and the prepared manifest. Review the published
-P0′ and verify its four-file digest before the owner's single replacement T.
-Count original run 47536098669/1 in the complete census. Select the new T in P1′.
+The #2513 validator repair preserves two successful native T originals
+`47536098669/1` on `94357c124634d740a5e78636f6aefcf638d4b3ce` and
+`47589524794/1` on `2a4ea442646a14f81d330c249d58be4c60ace16b`.
+The new K descends from the second prepared source and changes the helper
+substantively after excluding the previous designation literal. Fold the
+review corrections into K, restore the six exact caller prototypes from the
+first P0, and keep the prepared manifest bytes with null selections. In the
+direct helper-only child C′ fill the single empty `OWNER_CORRECTED_MATERIAL`
+with K's full SHA. In the direct child P0′ render the three Prometheus
+workflow operands and replace the single
+`PROMETHEUS_CONTRACT_HELPER_SHA256` assignment in each executable deploy
+wrapper with C′'s helper SHA-256. Preserve the Alertmanager digest and all
+other wrapper bytes. Review the published P0′ and verify its four-file digest
+before the single owner-authorized T for this repair.
+
+The complete original census preserves both historical T jobs and artifact
+identities in chronological order. A successful new T supplies the P1′ tool
+for the actual new generation. Before sending it, exercise the P1 and P2
+stock detect-secrets baseline transitions and validate the prepared source,
+with independent evidence for native job and publisher entry points. The
+stock Base64 row is bound only to the complete public #2513 branch reference
+in its validated retained-tool executor slot and, at P2, the pair executor
+and producer source slots. Deduplicate its typed fingerprint, verify an
+eligible physical line on both sides, and preserve existing scanner
+configuration and findings. A projected P2 belongs to rehearsal evidence.
+On a direct corrected selection edge, authenticate the unchanged baseline
+and verify its rows at both actual manifests. A separate baseline companion
+still requires a valid changed row inventory. The stock scanner runs on
+the exact transition independently.
 Before dispatching Q, read the P1′ selected artifact ID from GitHub and match
 its name, archive digest, canonical API and ZIP URLs, live expiry, repository,
 branch and source SHA to the corrected T run. Retain the readback alongside
 the selected manifest. Release Q on P1′ in a later UTC second than successful
 T job completion, observing the original T run’s terminal success separately.
 Release B on P1′ only after observing successful Q run and both required jobs.
-Its release second must follow the later Q or package job completion second. Preserve both T attempts in evidence. A failed or ambiguous original
-consumes its slot pending reconciliation. The remaining allowance covers one
+Its release second must follow the later Q or package job completion second.
+Preserve the two historical T successes and the new original in evidence.
+A failed or ambiguous original consumes its slot pending reconciliation. The
+remaining allowance covers one
 replacement ORAS compile, one Q with package qualification and one B pair
 with four compiles across two images. An owner-eligible dispatch uses the
 reserved run title even when GitHub never reaches a worker.
@@ -398,8 +420,13 @@ Git blob IDs from the actual selected source. The exact filelock source set
 includes its separate security record, the sole added regular file from the
 first P0 to K. The main-to-technical delta has two added regular security
 records, the earlier npm owner and the filelock owner. The direct technical
-child updates the checker and its inventory expectation. Independently check
-the existing five PR-2494 N7 coordinate changes with the original deadline.
+child updates the checker and its inventory expectation. Its optional
+generated baseline change remains subject to the existing validation.
+Obtain the complete 54-source projection from the actual selected P2 and
+pin it in `_STABILIZATION_SOURCE_DIGEST` and the inventory test. The pre-send
+reader and separately reviewed closeout corrections belong to K, before
+qualification.
+Independently check the five existing PR-2494 N7 coordinates and their deadline.
 Fill the actual technical SHA in the next checker-only commit, then update
 both Alertmanager callers together. The original C remains the historical
 baseline reference.
@@ -438,6 +465,24 @@ main can continue. Observe terminal original workflow success alongside the
 required jobs. Use the stable native job `completed_at` times for release
 ordering, including the Q package job before B. A missing time or terminal
 result blocks that release. GitHub's run `updated_at` is mutable.
+
+Before Q or B, invoke the independently reviewed operator checkpoint from
+the repository root, using the Python interpreter of the trusted control
+checkout. Use a fresh owned directory for this read. The command runs the
+owner preflight itself, checks that the next original stage has not already
+been dispatched, and reads the actual terminal predecessor and artifact
+records before emitting the public inputs.
+
+```bash
+python3 -m scripts.ci.check_docker_runtime_dependency_surface owner-pre-send \
+  --stage "$stage" --pr "$pr_number" --binding "$reviewed_binding" \
+  --source-ref "$reviewed_full_source_ref" --work-dir "$new_check_directory"
+```
+
+A running Q workflow blocks B even when both native jobs already report
+success. Only the existing authorized operator sends the separate dispatch,
+under exclusive custody, after a successful current readback. Reconcile any
+intervening source or history change before acting.
 
 Use only the existing T, Q and B modes. Supply the canonical positive decimal
 `prometheus_pr`, the explicit full `prometheus_source` and
