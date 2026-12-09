@@ -1726,7 +1726,7 @@ review of the published preparation. The repaired source selects only its
 own new tool artifact. The shared allowance remains one Q with its package
 companion and one B covering two images and four compiles. An unchanged
 attempt is never retried. See the typed selection proof in
-`scripts/ci/prometheus_source_image.py:7938` and the owner procedure in
+`_rdev_selection_baseline` at `scripts/ci/prometheus_source_image.py:7943` and the owner procedure in
 `scripts/AGENTS.md`.
 
 After the published review corrections and filelock replay, the VPS repeated

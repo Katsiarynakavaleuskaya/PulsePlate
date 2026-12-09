@@ -14097,11 +14097,12 @@ def test_bootstrap_public_ref_baseline_binds_typed_slot_and_deduplicates(
             "line_number": positions[position],
         }
 
-    def baseline(*rows: dict[str, Any], version: str = "1.5.0") -> bytes:
+    def baseline(*rows: dict[str, Any], hex_limit: float = 3.0) -> bytes:
         return raw(
             {
                 "generated_at": "2026-12-06T00:00:00Z",
-                "version": version,
+                "version": "1.5.0",
+                "plugins_used": [{"name": "HexHighEntropyString", "limit": hex_limit}],
                 "results": {source.MANIFEST_PATH: rows},
             }
         )
@@ -14139,7 +14140,7 @@ def test_bootstrap_public_ref_baseline_binds_typed_slot_and_deduplicates(
         rows.append(row(selected, "executor_ref", ref, b, position=1))
     elif fault == "missing":
         rows.remove(p2_ref)
-    after_p2 = baseline(*rows, version="2.0.0" if fault == "config" else "1.5.0")
+    after_p2 = baseline(*rows, hex_limit=2.9 if fault == "config" else 3.0)
     if fault in (None, "retained-position"):
         source._owner_selection_baseline(
             after,
@@ -14150,7 +14151,7 @@ def test_bootstrap_public_ref_baseline_binds_typed_slot_and_deduplicates(
             allow_owner_ref=True,
         )
     elif fault == "reverse-prepare":
-        with pytest.raises(source.QualificationError):
+        with pytest.raises(source.QualificationError, match="^rdev_selection_baseline$"):
             source._owner_selection_baseline(
                 after_p2,
                 after,
@@ -14170,7 +14171,10 @@ def test_bootstrap_public_ref_baseline_binds_typed_slot_and_deduplicates(
                 allow_owner_ref=True,
             )
     else:
-        with pytest.raises(source.QualificationError):
+        diagnostic = {"config": "declared_data_value", "retained-triage": "declared_data_keys"}.get(
+            fault, "rdev_selection_baseline"
+        )
+        with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
             source._owner_selection_baseline(
                 after,
                 after_p2,

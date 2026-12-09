@@ -1181,9 +1181,18 @@ _STABILIZATION_BASE = (
 )
 _STABILIZATION_PREDECESSOR = "9b0a3e9d1354b78f177e50d182f40153cd00612d"  # pragma: allowlist secret - previously reviewed public callers
 _STABILIZATION_TECHNICAL = ""  # pragma: allowlist secret
-_STABILIZATION_SOURCE_DIGEST = "e9679d7c9601c5e3c5b410bfa467b8f5c5f99947740f18c3cda98f13e1fdb5a8"  # pragma: allowlist secret - reviewed Git blob inventory
+_STABILIZATION_SOURCE_DIGEST = "96d6b2b4fb746f6c19b6b3f8cbba6a662246eb1b274a4ff3677f626978859945"  # pragma: allowlist secret - reviewed Git blob inventory
 _STABILIZATION_BASELINE = "23b766192d96ea4402f5852fd4689c4251d13f0e"  # pragma: allowlist secret - reviewed generated Git blob
 _STABILIZATION_CHECKER = "scripts/ci/check_docker_runtime_dependency_surface.py"
+_STABILIZATION_CHECKPOINT_P0 = (
+    "5fc718106f31d01b4e38eab78618e44d9eabc1b3"  # pragma: allowlist secret - published source
+)
+_STABILIZATION_CHECKPOINT_P2 = "45b55e4a88506a945b50399f9f6e1494ec4c2df4"  # pragma: allowlist secret - fill from the actual selected source
+_STABILIZATION_CHECKPOINT_BLOBS = {
+    "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md": "21d05213a5323aef8dcb3046476ce7c6a12df4b2",  # pragma: allowlist secret - reviewed public Git blob
+    "scripts/AGENTS.md": "aea750b8764d7ceafe36b60e90dfd2c1d4a9217d",  # pragma: allowlist secret - reviewed public Git blob
+    "tests/test_prometheus_source_image.py": "b3086629c94689b295ab2170c792ddfef5709606",  # pragma: allowlist secret - reviewed public Git blob
+}
 _STABILIZATION_NPM_OWNER = "docs/security/PR_2513_NPM_TRIVY_REMEDIATION.md"
 _STABILIZATION_CALLERS = frozenset({".github/workflows/ci.yml", ".github/workflows/cd.yml"})
 _STABILIZATION_SOURCES = frozenset(
@@ -1247,7 +1256,9 @@ def _stabilization_sources() -> frozenset[str]:
     return _STABILIZATION_SOURCES | filelock_paths
 
 
-def _stabilization_producer_chain(read: Callable[[str], Any], technical: str) -> tuple[str, str]:
+def _stabilization_producer_chain(
+    read: Callable[[str], Any], technical: str
+) -> tuple[str, str, dict[str, str]]:
     """Check the sole selected bootstrap lineage. The Prometheus reader authenticates its artifacts."""
     from types import SimpleNamespace
     from typing import cast
@@ -1330,12 +1341,26 @@ def _stabilization_producer_chain(read: Callable[[str], Any], technical: str) ->
                 "publisher_stabilization_exact_producer_edge",
             )
     own = {_STABILIZATION_CHECKER, "tests/test_docker_runtime_dependency_surface.py"}
+    checkpoint = p0 == _STABILIZATION_CHECKPOINT_P0
+    if checkpoint:
+        prom.require(p2 == _STABILIZATION_CHECKPOINT_P2, "publisher_stabilization_checkpoint_P2")
+        own.update(_STABILIZATION_CHECKPOINT_BLOBS)
     final = _publisher_tree_delta(read, p2, technical, own | {".secrets.baseline"})
     prom.require(
         set(final) in (own, own | {".secrets.baseline"})
         and all(old and new and old[0] == new[0] == "100644" for old, new in final.values()),
         "publisher_stabilization_exact_producer_edge",
     )
+    p2_members = {}
+    if checkpoint:
+        for path, expected_blob_oid in _STABILIZATION_CHECKPOINT_BLOBS.items():
+            old, new = final[path]
+            prom.require(
+                old is not None and new is not None and new[1] == expected_blob_oid,
+                "publisher_stabilization_checkpoint_blob",
+            )
+            if old is not None and path in _stabilization_sources():
+                p2_members[path] = old[1]
     original = _publisher_source_files(
         read, prom.OWNER_FIRST_CONTROL, prom.OWNER_BOOTSTRAP_WORKFLOWS
     )
@@ -1390,7 +1415,7 @@ def _stabilization_producer_chain(read: Callable[[str], Any], technical: str) ->
     prom.exact_data(selected["inputs"], ready["inputs"])
     prom.validate_selection(selected["selection"])
     prom.validate_candidate_coordinates(selected["candidate"])
-    return prom.OWNER_FIRST_CONTROL, p2
+    return prom.OWNER_FIRST_CONTROL, p2, p2_members
 
 
 def _stabilization_publisher_material(
@@ -1408,7 +1433,7 @@ def _stabilization_publisher_material(
         and _prometheus_repair_parent(read, callers) == controller,
         "publisher_stabilization_designation",
     )
-    initial_control, selected_head = _stabilization_producer_chain(read, technical)
+    initial_control, selected_head, p2_members = _stabilization_producer_chain(read, technical)
     source_paths = _stabilization_sources()
     paths = source_paths | _STABILIZATION_COMPANIONS
     delta = _publisher_tree_delta(read, base, technical, paths)
@@ -1472,7 +1497,8 @@ def _stabilization_publisher_material(
             )
     require(
         # The complete P2→technical tree delta proves equality for all other source members.
-        hashlib.sha256(canonical_data(sources)).hexdigest() == _STABILIZATION_SOURCE_DIGEST,
+        hashlib.sha256(canonical_data(sources | p2_members)).hexdigest()
+        == _STABILIZATION_SOURCE_DIGEST,
         "publisher_stabilization_reviewed_sources",
     )
     designation = _publisher_tree_delta(read, technical, controller, {_STABILIZATION_CHECKER})
@@ -7016,17 +7042,43 @@ def _pre_send_observation(api: Any, scope: dict[str, str], stage: str) -> dict[s
     }
 
 
+def _pre_send_control_imports(root: Path, interpreter: Path) -> None:
+    """Admit the verified operator checkout before importing any project module."""
+    if (
+        not sys.flags.isolated
+        or not sys.flags.no_site
+        or not root.is_absolute()
+        or not interpreter.is_absolute()
+        or Path(sys.executable) != interpreter
+        or root != root.resolve(strict=True)
+        or Path.cwd() != root
+        or Path(__file__).resolve(strict=True)
+        != root / "scripts/ci/check_docker_runtime_dependency_surface.py"
+    ):
+        raise ValueError("pre_send_verified_control_required")
+    # -I -S keeps cwd, PYTHONPATH, site packages and startup customizations out.
+    # Only this independently verified root is added after the interpreter's stdlib.
+    sys.path.append(str(root))
+
+
 def owner_pre_send(argv: list[str]) -> int:
     """Perform a bounded read-only prerequisite check before emitting public Q or B operands."""
-    from scripts.ci import prometheus_source_image as prom
-
     parser = argparse.ArgumentParser(prog="owner-pre-send", allow_abbrev=False)
     parser.add_argument("--stage", choices=("qualification", "pair"), required=True)
     parser.add_argument("--pr", required=True)
     parser.add_argument("--binding", required=True)
     parser.add_argument("--source-ref", required=True)
     parser.add_argument("--work-dir", required=True, type=Path)
+    parser.add_argument("--control-root", required=True, type=Path)
+    parser.add_argument("--control-python", required=True, type=Path)
     args = parser.parse_args(argv)
+    try:
+        _pre_send_control_imports(args.control_root, args.control_python)
+    except (ValueError, OSError) as exc:
+        print("Owner pre-send stopped: " + str(exc), file=sys.stderr)
+        return 1
+    from scripts.ci import prometheus_source_image as prom
+
     try:
         prom.fresh_directory(args.work_dir)
 
@@ -7051,11 +7103,11 @@ def owner_pre_send(argv: list[str]) -> int:
         try:
             read = prom._OwnerStageRead(api)
             first = _pre_send_observation(read, initial, args.stage)
-            prom.exact_data(scope("final-preflight"), initial)
             final = _pre_send_observation(read, initial, args.stage)
             prom.exact_data(first, final)
         finally:
             api.close()
+        prom.exact_data(scope("final-preflight"), initial)
         inputs = {
             "mode": prom.OWNER_PRODUCER_STAGES[args.stage][0],
             "prometheus_pr": args.pr,

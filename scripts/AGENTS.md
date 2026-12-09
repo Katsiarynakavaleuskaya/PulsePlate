@@ -419,13 +419,21 @@ After P2′, recompute the 54-path SHA-256 over sorted compact JSON of regular
 Git blob IDs from the actual selected source. The exact filelock source set
 includes its separate security record, the sole added regular file from the
 first P0 to K. The main-to-technical delta has two added regular security
-records, the earlier npm owner and the filelock owner. The direct technical
-child updates the checker and its inventory expectation. Its optional
-generated baseline change remains subject to the existing validation.
-Obtain the complete 54-source projection from the actual selected P2 and
-pin it in `_STABILIZATION_SOURCE_DIGEST` and the inventory test. The pre-send
-reader and separately reviewed closeout corrections belong to K, before
-qualification.
+records, the earlier npm owner and the filelock owner. For the published
+preparation `5fc71810`, its selected P2 has a direct technical child with
+five modified regular files: the runtime-dependency checker and its test,
+this instruction file, the main-recovery security document and the Prometheus
+validator test. A generated baseline companion retains its existing checks.
+Before the technical commit, set `_STABILIZATION_CHECKPOINT_P2` to the
+actual selected P2 SHA. Read all 54 Git blob IDs from that P2, including
+the pre-correction security document and Prometheus test. Record their
+complete compact sorted projection in `_STABILIZATION_SOURCE_DIGEST` and
+the matching inventory test. Hash the final reviewed bytes of the three
+non-self files with `git hash-object` and fill their three exact
+`_STABILIZATION_CHECKPOINT_BLOBS` entries. The complete P2→technical
+delta authenticates the original and final blobs for the two replaced source
+members. The previous two-file technical form remains specific to its earlier
+preparations.
 Independently check the five existing PR-2494 N7 coordinates and their deadline.
 Fill the actual technical SHA in the next checker-only commit, then update
 both Alertmanager callers together. The original C remains the historical
@@ -442,16 +450,32 @@ main-dispatched path. Before Q, perform the same selected-artifact readback,
 using T’s actual protected-main executor SHA and ref for its native workflow run.
 There is no per-PR list for ordinary new nominations.
 
-Before sending **each** T, Q or B, use the reviewed operator copy of the
-controller. Set `GH_TOKEN` through the existing authenticated read-only
-context. Pass only public operands on the command line. Supply a fresh
-task-owned work directory under an existing private directory.
+Before sending **each** T, Q or B, use the absolute physical path and exact
+commit of the independently verified, clean operator checkout, and the absolute
+path of its approved Python interpreter. Verify these values independently
+of the nominated PR. Maintain exclusive custody of that checkout and its
+interpreter. Before using the authenticated read-only context, verify the
+checkout contents and imported code against the reviewed source. Supply a
+fresh task-owned directory under an existing private directory.
 
 ```bash
-python3 scripts/ci/prometheus_source_image.py --operation owner-preflight \
-  --work-dir "$preflight_work_dir" --timeout-seconds 360 --cleanup-seconds 30 \
-  --owner-pr "$pr_number" --owner-binding "$reviewed_binding" \
-  --owner-stage "$stage" --owner-source-ref "$reviewed_full_source_ref"
+(
+  set -eu
+  cd -P -- "$verified_control_root"
+  test "$PWD" = "$verified_control_root"
+  read_control_git() {
+    /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+      /usr/bin/git --no-replace-objects -c core.fsmonitor=false "$@"
+  }
+  control_head=$(read_control_git rev-parse HEAD)
+  test "$control_head" = "$verified_control_commit"
+  control_status=$(read_control_git status --porcelain=v1 --untracked-files=all)
+  test -z "$control_status"
+  "$verified_control_python" -I -S "$verified_control_root/scripts/ci/prometheus_source_image.py" \
+    --operation owner-preflight --work-dir "$preflight_work_dir" --timeout-seconds 360 --cleanup-seconds 30 \
+    --owner-pr "$pr_number" --owner-binding "$reviewed_binding" \
+    --owner-stage "$stage" --owner-source-ref "$reviewed_full_source_ref"
+)
 ```
 
 Use `tool`, `qualification` or `pair` for the stage. This read-only command
@@ -466,17 +490,34 @@ required jobs. Use the stable native job `completed_at` times for release
 ordering, including the Q package job before B. A missing time or terminal
 result blocks that release. GitHub's run `updated_at` is mutable.
 
-Before Q or B, invoke the independently reviewed operator checkpoint from
-the repository root, using the Python interpreter of the trusted control
-checkout. Use a fresh owned directory for this read. The command runs the
-owner preflight itself, checks that the next original stage has not already
-been dispatched, and reads the actual terminal predecessor and artifact
-records before emitting the public inputs.
+Before Q or B, run the independently reviewed checkpoint with the same verified
+checkout, explicit interpreter and fresh task-owned directory. Start Python
+with isolated mode and site initialization disabled. Invoke the checker by its
+absolute script path. It validates the physical working directory, interpreter
+and checker location before adding the verified project root to the standard
+library import path. This avoids resolving the checker or its helper from
+the nominated checkout. The checkpoint reads live source and stage scope,
+reads the predecessor evidence twice, compares the two observations, then
+rechecks the live source before emitting public inputs.
 
 ```bash
-python3 -m scripts.ci.check_docker_runtime_dependency_surface owner-pre-send \
-  --stage "$stage" --pr "$pr_number" --binding "$reviewed_binding" \
-  --source-ref "$reviewed_full_source_ref" --work-dir "$new_check_directory"
+(
+  set -eu
+  cd -P -- "$verified_control_root"
+  test "$PWD" = "$verified_control_root"
+  read_control_git() {
+    /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+      /usr/bin/git --no-replace-objects -c core.fsmonitor=false "$@"
+  }
+  control_head=$(read_control_git rev-parse HEAD)
+  test "$control_head" = "$verified_control_commit"
+  control_status=$(read_control_git status --porcelain=v1 --untracked-files=all)
+  test -z "$control_status"
+  "$verified_control_python" -I -S "$verified_control_root/scripts/ci/check_docker_runtime_dependency_surface.py" \
+    owner-pre-send --control-root "$verified_control_root" --control-python "$verified_control_python" \
+    --stage "$stage" --pr "$pr_number" --binding "$reviewed_binding" \
+    --source-ref "$reviewed_full_source_ref" --work-dir "$new_check_directory"
+)
 ```
 
 A running Q workflow blocks B even when both native jobs already report

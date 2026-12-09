@@ -6358,6 +6358,14 @@ def test_corrected_controller_requires_implementation_or_regression_delta(
         (None, None),
         ("historical", None),
         ("corrected", None),
+        ("corrected-checkpoint", None),
+        ("corrected-checkpoint-omitted", "publisher_stabilization_exact_producer_edge"),
+        ("corrected-checkpoint-extra", "publisher_repair_complete_maintenance_delta"),
+        ("corrected-checkpoint-doc", "publisher_stabilization_checkpoint_blob"),
+        ("corrected-checkpoint-commands", "publisher_stabilization_checkpoint_blob"),
+        ("corrected-checkpoint-test", "publisher_stabilization_checkpoint_blob"),
+        ("corrected-checkpoint-p2", "publisher_stabilization_checkpoint_P2"),
+        ("corrected-checkpoint-inventory", "publisher_stabilization_reviewed_sources"),
         ("corrected-direct-missing-p1", "rdev_selection_baseline"),
         ("corrected-direct-stale-p2", "rdev_selection_baseline"),
         ("corrected-direct-wrong-p2-row", "rdev_selection_baseline"),
@@ -6750,6 +6758,30 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
         p2_material[p2] = p2tree
         if fault == "corrected-technical-extra":
             frozen["scripts/AGENTS.md"] = ("100644", b"unreviewed late correction")
+        if fault and fault.startswith("corrected-checkpoint"):
+            targets = {
+                "doc": "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md",
+                "commands": "scripts/AGENTS.md",
+                "test": "tests/test_prometheus_source_image.py",
+            }
+            pins = {}
+            for label, path in targets.items():
+                value = frozen[path][1] + b"\nreviewed correction"
+                pins[path] = blob(value)
+                if fault != "corrected-checkpoint-omitted" or label != "commands":
+                    frozen[path] = (
+                        "100644",
+                        value + (b" extra" if fault == "corrected-checkpoint-" + label else b""),
+                    )
+            if fault == "corrected-checkpoint-extra":
+                frozen[".dockerignore"] = ("100644", b"unreviewed")
+            monkeypatch.setattr(runtime_surface, "_STABILIZATION_CHECKPOINT_P0", p0)
+            monkeypatch.setattr(
+                runtime_surface,
+                "_STABILIZATION_CHECKPOINT_P2",
+                "0" * 40 if fault == "corrected-checkpoint-p2" else p2,
+            )
+            monkeypatch.setattr(runtime_surface, "_STABILIZATION_CHECKPOINT_BLOBS", pins)
         technical = node(p2, frozen, "T")
         for sha, parent, names in (
             (first_p0, first_c, sorted(callers | {nightly, prom.MANIFEST_PATH})),
@@ -6766,6 +6798,8 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
     healthy_phases, _ = producer_chain(healthy_tree)
     expected_source = p2_material[healthy_phases[-2]]
     digest = {p: blob(expected_source[p][1]) for p in source_paths}
+    if fault == "corrected-checkpoint-inventory":
+        digest["tests/test_prometheus_source_image.py"] = "0" * 40
     monkeypatch.setattr(
         runtime_surface,
         "_STABILIZATION_SOURCE_DIGEST",
@@ -6952,14 +6986,14 @@ def test_stabilization_publisher_pins_match_reviewed_inventory() -> None:
     reviewed = {
         ".dockerignore": "6f785cd3c3f74980af3e993b0e455939dc7fd8aa",  # pragma: allowlist secret - public Git blob
         ".github/workflows/build.yml": "c0362082fe77d2e649a849be117e3c02882d0b0b",  # pragma: allowlist secret - public Git blob
-        ".github/workflows/cd.yml": "1dd2919e92026cc6e68a9da5957e5b4e5b174caf",  # pragma: allowlist secret - public Git blob
-        ".github/workflows/ci.yml": "9515c2d886213173b5b13c4a4fcad4e751927520",  # pragma: allowlist secret - public Git blob
-        ".github/workflows/nightly-tests.yml": "e092339cbea809056d19c3ddb9d23cb4a9821392",  # pragma: allowlist secret - public Git blob
+        ".github/workflows/cd.yml": "92509829d3f8bfff68f0727fb1bfa6caebe9097d",  # pragma: allowlist secret - public Git blob
+        ".github/workflows/ci.yml": "4af31608494066fed0f04ddfd61339cdd8b06156",  # pragma: allowlist secret - public Git blob
+        ".github/workflows/nightly-tests.yml": "48292fdfc0100fec29c892d0fc217f7b63b90ff2",  # pragma: allowlist secret - public Git blob
         "AGENTS.md": "68c03842ad3030f31b3f052227bad58bd5f3f8fe",  # pragma: allowlist secret - public Git blob
         "Dockerfile": "8ab439c5658ce47211f0a83e4fabcac2267ca7c6",  # pragma: allowlist secret - public Git blob
         "RUNBOOK_AGENT.md": "db942dfda97503917bc2fd7881e33a5658286aa2",  # pragma: allowlist secret - public Git blob
         "constraints.txt": "0896f3c9fbd3f8b8d08f8e4c3f66cfc1b94988d6",  # pragma: allowlist secret - public Git blob
-        "deploy/prometheus/image-manifest.json": "ad4daab5eb68c83dbbb9276921bd3e91e5976944",  # pragma: allowlist secret - public Git blob
+        "deploy/prometheus/image-manifest.json": "236d6e2a8830ee75a3ac221a009c11dc50c3fd19",  # pragma: allowlist secret - public Git blob
         "docs/orchestration/PR_ORCHESTRATION_CONTRACT_MATRIX.md": "e223cb8c6e1cb25a7d0e11e5fd5ac08076581f36",  # pragma: allowlist secret - public Git blob
         "docs/roadmap/BACKLOG_LEDGER.md": "da69991f380e1e7280e5bf1d8dfda3f20556fc4a",  # pragma: allowlist secret - public Git blob
         "docs/security/CVE-2026-sqlite-runtime-removal.md": "2d78687e1bd7760df6ece120ad18ee89d3608f3d",  # pragma: allowlist secret - public Git blob
@@ -6977,15 +7011,15 @@ def test_stabilization_publisher_pins_match_reviewed_inventory() -> None:
         "requirements-rag-vector-cpu.txt": "c80d90eb90f9d121664bfb0698920dc128a5fe17",  # pragma: allowlist secret - public Git blob
         "requirements-rag-vector.in": "6b13eac5f3df355a4f8063f2b4796767f1c85972",  # pragma: allowlist secret - public Git blob
         "requirements-rag-vector.txt": "81cda3bbe47b002ce9e081922af4c87afd855951",  # pragma: allowlist secret - public Git blob
-        "scripts/QUICK_FIX_PRODUCTION.sh": "8115310d5ba9ca2fa0aab0a15f73f7e546bf9dfc",  # pragma: allowlist secret - public Git blob
+        "scripts/QUICK_FIX_PRODUCTION.sh": "8fd2b974df2f4e44f497a876bdf281ccef11def3",  # pragma: allowlist secret - public Git blob
         "scripts/ci/check_jwt_fastlane_unblock.py": "ed38326e1b85972e0f8cf91e0403adaea0e2ca2b",  # pragma: allowlist secret - public Git blob
         "scripts/ci/check_pr_merge_readiness.py": "d9a0b5c299091d48eb38cb55acd73b9a34bee4d9",  # pragma: allowlist secret - public Git blob
         "scripts/ci/check_private_python_proxy_health.py": "878c01036524eb09d92861d096d8fad8d4d0c6d8",  # pragma: allowlist secret - public Git blob
         "scripts/ci/docker_source_artifacts.json": "a7432a7e17a5c56a0101f025285bed156e7a4d0b",  # pragma: allowlist secret - public Git blob
         "scripts/ci/fetch_docker_source_artifacts.py": "f2820f46d15981f768efaa5d4402c863dc59bf6b",  # pragma: allowlist secret - public Git blob
-        "scripts/ci/prometheus_source_image.py": "74e39a8b2e2edad49f511e650ded71126d330fe0",  # pragma: allowlist secret - public Git blob
-        "scripts/deploy.sh": "b9e5a8a8a250a57cfc31d3adf7ae74f8b7f66433",  # pragma: allowlist secret - public Git blob
-        "scripts/deploy_production.sh": "dc311c02cbb94fc78ca3119a0f6a152fe636afab",  # pragma: allowlist secret - public Git blob
+        "scripts/ci/prometheus_source_image.py": "746705326283916abd4bfaada45fc5315b1d317f",  # pragma: allowlist secret - public Git blob
+        "scripts/deploy.sh": "bd4c917aea12886e1d02bd5e6932c2e9bcf8b6d5",  # pragma: allowlist secret - public Git blob
+        "scripts/deploy_production.sh": "141d682a0afef58de60a014444ec3096ac4635e4",  # pragma: allowlist secret - public Git blob
         "scripts/orchestration/pr_review_evidence.py": "481835bd58fdc1bd38e08e65574b64c53a1bc37e",  # pragma: allowlist secret - public Git blob
         "scripts/orchestration/review_mapping_artifact.py": "d003660c62f17a59471fe01fdb89aabd68e61c30",  # pragma: allowlist secret - public Git blob
         "scripts/playwright_mcp.py": "83071d623ddf12db1407a60379832c55d0b3b7c2",  # pragma: allowlist secret - public Git blob
@@ -7017,7 +7051,14 @@ def test_stabilization_publisher_pins_match_reviewed_inventory() -> None:
 
 @pytest.mark.parametrize(
     ("purpose", "fault"),
-    [("qualification", ""), ("pair", ""), ("pair", "running-Q"), ("pair", "already-dispatched")],
+    [
+        ("qualification", ""),
+        ("pair", ""),
+        ("pair", "running-Q"),
+        ("pair", "already-dispatched"),
+        ("pair", "second-job-drift"),
+        ("pair", "protected-main-moved"),
+    ],
 )
 def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
     purpose: str,
@@ -7029,7 +7070,8 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
     from scripts.ci import prometheus_source_image as prom
     from tests.test_prometheus_source_image import _OwnerStage
 
-    api = _OwnerStage(purpose, 2513, tmp_path, monkeypatch, corrected=True)
+    number = 2678 if fault == "protected-main-moved" else 2513
+    api = _OwnerStage(purpose, number, tmp_path, monkeypatch, corrected=number == 2513)
     prefix = "/repos/" + prom.GHCR_REPOSITORY
     api.records["/user"] = api.records[prefix]["owner"]
     if fault != "already-dispatched":
@@ -7045,6 +7087,15 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
     def fetch(self: Any, argv: list[str], maximum: int) -> bytes:
         assert argv[:6] == [api.gh, "api", "--hostname", "github.com", "--method", "GET"]
         calls.append(argv[-1])
+        artifact = prefix + "/actions/artifacts/11"
+        if argv[-1] == artifact and calls.count(artifact) == 2:
+            if fault == "second-job-drift":
+                jobs = api.records[prefix + "/actions/runs/82/attempts/1/jobs?per_page=100&page=1"][
+                    "jobs"
+                ]
+                jobs[1]["id"] += 100
+            elif fault == "protected-main-moved":
+                api.records[prefix + "/branches/main"]["commit"]["sha"] = "1" * 40
         return api._capture(argv, maximum)
 
     def initialize(self: Any, *_args: Any) -> None:
@@ -7054,17 +7105,22 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
     monkeypatch.setattr(prom.GitHubRead, "__init__", initialize)
     monkeypatch.setattr(prom.GitHubRead, "_capture", fetch)
     monkeypatch.setattr(prom.GitHubRead, "close", lambda _s: None)
+    monkeypatch.setattr(runtime_surface, "_pre_send_control_imports", lambda *_args: None)
     rc = runtime_surface.main(
         [
             "owner-pre-send",
+            "--control-root",
+            str(Path(runtime_surface.__file__).resolve().parents[2]),
+            "--control-python",
+            runtime_surface.sys.executable,
             "--stage",
             purpose,
             "--pr",
-            "2513",
+            str(number),
             "--binding",
             prom._owner_binding(api.grant),
             "--source-ref",
-            prom.OWNER_BOOTSTRAP_REF,
+            "refs/heads/" + api.records[prefix + f"/pulls/{number}"]["head"]["ref"],
             "--work-dir",
             str(tmp_path / "readback"),
         ]
@@ -7073,9 +7129,17 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
     assert calls[0] == "/user"
     if fault:
         assert rc == 1 and not captured.out
-        assert (
-            "pre_send_terminal_original" if fault == "running-Q" else "owner_producer_stage_prefix"
-        ) in captured.err
+        diagnostic = {
+            "running-Q": "pre_send_terminal_original",
+            "already-dispatched": "owner_producer_stage_prefix",
+            "second-job-drift": "declared_data_value",
+            "protected-main-moved": "owner_producer_live_PR",
+        }[fault]
+        assert diagnostic in captured.err
+        if fault in {"second-job-drift", "protected-main-moved"}:
+            assert calls.count(prefix + "/actions/artifacts/11") == 2
+        if fault == "protected-main-moved":
+            assert calls[-1] == prefix + f"/pulls/{number}"
     else:
         assert rc == 0, captured.err
         result = json.loads(captured.out)
@@ -7093,3 +7157,115 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
             result["observed"]["originals"]["historical_corrected_tool"]
             == prom.OWNER_SECOND_TOOL_RUN
         )
+
+
+@pytest.mark.parametrize(
+    ("isolated", "safe_cwd", "right_python", "diagnostic"),
+    [
+        (True, True, True, "owner_producer_nomination"),
+        (False, True, True, "pre_send_verified_control_required"),
+        (True, False, True, "pre_send_verified_control_required"),
+        (True, True, False, "pre_send_verified_control_required"),
+    ],
+)
+def test_owner_pre_send_control_process_launch(
+    isolated: bool, safe_cwd: bool, right_python: bool, diagnostic: str, tmp_path: Path
+) -> None:
+    checker = Path(runtime_surface.__file__).resolve()
+    root = checker.parents[2]
+    python = runtime_surface.sys.executable
+    work = tmp_path / "pre-send"
+    result = subprocess.run(
+        [
+            python,
+            *(["-I", "-S"] if isolated else ["-E", "-s"]),
+            str(checker),
+            "owner-pre-send",
+            "--control-root",
+            str(root),
+            "--control-python",
+            python if right_python else str(tmp_path / "other-python"),
+            "--pr",
+            "invalid",
+            "--stage",
+            "pair",
+            "--binding",
+            "invalid",
+            "--source-ref",
+            "refs/heads/example",
+            "--work-dir",
+            str(work),
+        ],
+        cwd=root if safe_cwd else tmp_path,
+        env={},
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert result.returncode == 1 and not result.stdout
+    assert result.stderr.strip() == "Owner pre-send stopped: " + diagnostic
+    assert work.exists() == (diagnostic == "owner_producer_nomination")
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_owner_pre_send_documented_launch_checks_trusted_checkout_before_read(
+    tmp_path: Path, dirty: bool
+) -> None:
+    # Execute the checked-in operator command from a distinct cwd with no credentials.
+    repo = Path(runtime_surface.__file__).resolve().parents[2]
+    doc = (repo / "scripts/AGENTS.md").read_text()
+    block = (
+        doc.split("Before Q or B, run the independently reviewed checkpoint", 1)[1]
+        .split("```bash\n", 1)[1]
+        .split("\n```", 1)[0]
+    )
+    control = tmp_path / "control"
+    scripts = control / "scripts" / "ci"
+    scripts.mkdir(parents=True)
+    for filename in ("check_docker_runtime_dependency_surface.py", "prometheus_source_image.py"):
+        (scripts / filename).write_bytes((repo / "scripts" / "ci" / filename).read_bytes())
+    _fixture_git(control, "init", "-q")
+    _fixture_git(control, "add", "scripts")
+    _fixture_git(
+        control,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "trusted fixture",
+    )
+    selected_sha = _fixture_git(control, "rev-parse", "HEAD").decode().strip()
+    if dirty:
+        (control / "unexpected.py").write_text("# unreviewed checkout content\n")
+    nominated = tmp_path / "nominated"
+    nominated.mkdir()
+    work = tmp_path / "preflight"
+    result = subprocess.run(
+        ["/bin/bash", "-c", block],
+        cwd=nominated,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env={
+            "verified_control_root": str(control.resolve()),
+            "verified_control_python": runtime_surface.sys.executable,
+            "verified_control_commit": selected_sha,
+            "stage": "pair",
+            "pr_number": "invalid",
+            "reviewed_binding": "invalid",
+            "reviewed_full_source_ref": "refs/heads/topic",
+            "new_check_directory": str(work),
+            "GIT_DIR": str(nominated / "wrong-git-dir"),
+            "PYTHONPATH": str(nominated),
+        },
+        check=False,
+    )
+    assert result.returncode == 1 and not result.stdout
+    assert work.exists() == (not dirty)
+    if dirty:
+        assert not result.stderr
+    else:
+        assert result.stderr.strip() == "Owner pre-send stopped: owner_producer_nomination"
