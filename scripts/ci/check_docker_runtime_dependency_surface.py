@@ -1180,7 +1180,7 @@ _STABILIZATION_BASE = (
     "828b282673a6ecb12c64c7bbc02881f38c8d7453"  # pragma: allowlist secret - public Git object
 )
 _STABILIZATION_PREDECESSOR = "9b0a3e9d1354b78f177e50d182f40153cd00612d"  # pragma: allowlist secret - previously reviewed public callers
-_STABILIZATION_TECHNICAL = ""  # pragma: allowlist secret
+_STABILIZATION_TECHNICAL = "e6520acc653d933c30756b7e59565fa60f3cf442"  # pragma: allowlist secret
 _STABILIZATION_SOURCE_DIGEST = "96d6b2b4fb746f6c19b6b3f8cbba6a662246eb1b274a4ff3677f626978859945"  # pragma: allowlist secret - reviewed Git blob inventory
 _STABILIZATION_BASELINE = "23b766192d96ea4402f5852fd4689c4251d13f0e"  # pragma: allowlist secret - reviewed generated Git blob
 _STABILIZATION_CHECKER = "scripts/ci/check_docker_runtime_dependency_surface.py"
