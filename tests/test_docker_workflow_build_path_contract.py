@@ -2883,7 +2883,7 @@ def test_makefile_docker_build_targets_prefetch_source_artifacts() -> None:
 
 
 def test_runtime_base_requires_fixed_bookworm_glibc_line() -> None:
-    """Runtime base fails closed if libc stays below the CVE-2025-8058 fix."""
+    """Runtime base fails closed if libc stays below the CVE-2026-136270 fix."""
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
     runtime_base_section = dockerfile.split(
         f"FROM {BACKEND_PYTHON_BASE_IMAGE} AS runtime-base",
@@ -2893,8 +2893,8 @@ def test_runtime_base_requires_fixed_bookworm_glibc_line() -> None:
 
     assert "libc-bin" in runtime_base_section
     assert "libc6" in runtime_base_section
-    assert 'dpkg --compare-versions "${version}" ge "2.36-9+deb12u13"' in runtime_base_section
-    assert "below fixed glibc line 2.36-9+deb12u13" in runtime_base_section
+    assert 'dpkg --compare-versions "${version}" ge "2.36-9+deb12u15"' in runtime_base_section
+    assert "below fixed glibc line 2.36-9+deb12u15" in runtime_base_section
 
 
 def test_runtime_base_requires_fixed_bookworm_pcre2_line() -> None:

@@ -520,7 +520,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 #
 # Security hardening:
 # Explicitly install libc6/libc-bin from the current bookworm repositories and
-# fail the build unless the image reaches Debian's fixed line for CVE-2025-8058.
+# fail the build unless the image reaches Debian's fixed line for CVE-2026-136270.
 # Explicitly install libgnutls30, alongside the existing OpenSSL packages, so
 # runtime-base/development layers take Debian's latest available bookworm-security
 # package instead of a stale base-layer copy. The final production target then
@@ -537,8 +537,8 @@ RUN apt-get update \
         openssl \
     && for package in libc6 libc-bin; do \
         version="$(dpkg-query -W -f='${Version}' "${package}")"; \
-        if ! dpkg --compare-versions "${version}" ge "2.36-9+deb12u13"; then \
-            echo "${package} ${version} is below fixed glibc line 2.36-9+deb12u13" >&2; \
+        if ! dpkg --compare-versions "${version}" ge "2.36-9+deb12u15"; then \
+            echo "${package} ${version} is below fixed glibc line 2.36-9+deb12u15" >&2; \
             exit 1; \
         fi; \
     done \
