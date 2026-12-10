@@ -711,6 +711,8 @@ def test_publication_inventory_rejects_unknown_or_changed_raw_members(
         "sourcery-final-mapped-parent",
         "sourcery-final-mapped-parent-drift",
         "sourcery-final-mapped-parent-terminal-list",
+        "sourcery-final-mapped-pair",
+        "sourcery-final-mapped-pair-drift",
         "native-update-metadata",
         "missing-I",
         "terminal-raw-drift",
@@ -735,7 +737,8 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
     )
 
     sourcery = scenario.startswith("sourcery-")
-    final_mapped = scenario.startswith("sourcery-final-mapped-parent")
+    final_mapped = scenario.startswith("sourcery-final-mapped-")
+    mapped_pair = scenario.startswith("sourcery-final-mapped-pair")
     parent_only = scenario.startswith("sourcery-parent-only")
     state = _inspected_stale_seal_fixture(
         tmp_path,
@@ -743,7 +746,12 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
         sourcery=sourcery,
         published=final_mapped or parent_only,
         sourcery_parent_only=parent_only,
-        sourcery_mapped_parent=final_mapped or scenario == "sourcery-terminal-parent-drift",
+        # Keep the nonempty parent in the admitted publication inventory for
+        # each terminal-drift case, using its ordinary disposition.
+        sourcery_mapped_parent=final_mapped
+        or parent_only
+        or scenario.startswith("sourcery-terminal-"),
+        sourcery_mapped_root=mapped_pair,
     )
     if scenario == "sourcery-parent-only-recorded-sibling":
         sibling = state["siblings"][0]
@@ -876,7 +884,8 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
         bind = merge_gate._inspected_sourcery_bindings
 
         def bind_parent_only(threads: Any, covered: set[str], rows: Any, **kwargs: Any) -> Any:
-            assert covered == {state["parent_url"]}
+            assert not covered
+            assert state["parent_url"] in kwargs["mapped_urls"]
             return bind(threads, covered, rows, **kwargs)
 
         monkeypatch.setattr(merge_gate, "_inspected_sourcery_bindings", bind_parent_only)
@@ -914,10 +923,15 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
         elif scenario.endswith("-terminal-list"):
             assert "selected raw review row changed before native binding" in output
         else:
-            assert (
-                "Sourcery final aggregate coverage changed" if drift else "REVIEW_WAIT_WINDOW_VALID"
-            ) in output
-        assert observations == (1 if drift else 2)
+            diagnostic = "REVIEW_WAIT_WINDOW_VALID"
+            if drift:
+                diagnostic = (
+                    "Sourcery final raw review or OWNER inspection changed"
+                    if mapped_pair
+                    else "Sourcery final aggregate coverage changed"
+                )
+            assert diagnostic in output
+        assert observations == (1 if drift and not mapped_pair else 2)
         return
     if scenario.startswith("legacy-"):
         seed = state["seed"]

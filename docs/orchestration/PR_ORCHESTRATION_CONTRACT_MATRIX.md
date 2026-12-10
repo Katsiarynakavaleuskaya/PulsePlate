@@ -642,6 +642,13 @@ the first root and every direct child, the ordinary proof for all other findings
 and the frozen candidate. The first statement permits a single publication.
 The second names the actual correcting commit after its observed publication.
 A separate aggregate finding requires an ordinary disposition for the parent review.
+Because native identity does not distinguish a nonempty summary from an
+independent finding, any nonempty authenticated parent body requires the
+parent URL in both the frozen candidate and the current canonical ordinary
+mapping. Only an exactly empty authenticated body can use the group proof
+without a parent entry. The normal quiet window compares exact native parent
+and OWNER witnesses for inspected mapped reviews even when ordinary mapping
+already covers their URLs; this adds no historical eligibility.
 The human must withhold the attestation while any independent finding lacks evidence.
 An ordinary disposition may also cover related siblings when the canonical block
 contains each individual URL and its required evidence.
@@ -656,9 +663,9 @@ pre-closeout. Both observations cross-bind the actual REST list rows of the
 relied-on parent and OWNER phase statements to exact native identity, raw
 body and revision. Each OWNER phase requires a present null GraphQL
 `lastEditedAt`. The terminal observation also checks all current actionables
-and review-thread roots. When the historical root has no actionable marker,
-its parent can be the sole covered URL. Bind its native root-to-review affinity
-and both corresponding OWNER phases under the same terminal observation.
+and review-thread roots. When the historical root has no actionable marker
+and a nonempty parent is ordinarily mapped, still bind its native root-to-review
+affinity and both corresponding OWNER phases under the same terminal observation.
 Ordinary FIX chronology starts at the native review
 `submittedAt` or inline `createdAt`. The server push must occur strictly
 after publication and no later than inspection. The inspected revision stays

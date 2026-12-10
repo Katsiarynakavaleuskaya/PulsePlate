@@ -6354,6 +6354,7 @@ def _inspected_stale_seal_fixture(
     sourcery_merge_fix: bool = False,
     sourcery_parent_only: bool = False,
     sourcery_mapped_parent: bool = False,
+    sourcery_unmapped_prose: bool = False,
     sourcery_mapped_root: bool = False,
 ) -> dict[str, Any]:
     """Extend the existing real-Git family with an already-stale historical interval."""
@@ -6520,9 +6521,9 @@ def _inspected_stale_seal_fixture(
             rows[url]["path"] = "src/policy.py"
             nodes[f"REVIEW_{object_id}"]["path"] = "src/policy.py"
             siblings.append(ReviewThreadEvidence(f"THREAD_{object_id}", True, (sibling,)))
-        summary = "Potential issue. Independent summary prose references the findings below."
-        if sourcery_mapped_parent or sourcery_parent_only:
-            summary = summary.replace(". ", ".\n", 1)
+        summary = ""
+        if sourcery_mapped_parent or sourcery_unmapped_prose:
+            summary = "Potential issue.\nAggregate prose requires ordinary parent disposition."
         parent_node = "PRR_kwTEST"
         rows[parent_url] = {
             "id": review_id,
@@ -6767,6 +6768,16 @@ def test_sourcery_accepts_real_first_parent_fix_without_combined_merge_changes(
     assert not _git(state["repo"], "show", "--name-only", "--pretty=format:", fix)
     assert _git(state["repo"], "diff", "--name-only", fix + "^1", fix) == "base-three.txt"
     assert _inspected_coverage(state, publication=True) == {state["root"].url, state["parent_url"]}
+
+
+@pytest.mark.parametrize("published", [False, True], ids=["publication", "actual-reseal"])
+def test_sourcery_nonempty_aggregate_without_parent_disposition_is_not_covered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, published: bool
+) -> None:
+    state = _inspected_stale_seal_fixture(
+        tmp_path, monkeypatch, published=published, sourcery=True, sourcery_unmapped_prose=True
+    )
+    assert _inspected_coverage(state, publication=not published) == set()
 
 
 @pytest.mark.parametrize("published", [False, True], ids=["publication", "actual-reseal"])

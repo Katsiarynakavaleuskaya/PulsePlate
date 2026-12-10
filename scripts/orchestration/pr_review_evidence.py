@@ -3883,6 +3883,11 @@ def _sourcery_ordinary_dispositions(
         if url != root_url and (url not in entries or mapping_entries.get(url) != entries[url]):
             raise ReviewEvidenceError("Sourcery sibling lacks its ordinary candidate disposition")
     parent_url = parent["url"]
+    has_parent_prose = parent["body_hash"] != _raw_review_body_hash("")
+    if has_parent_prose and parent_url not in entries:
+        raise ReviewEvidenceError(
+            "Sourcery nonempty aggregate lacks its ordinary candidate disposition"
+        )
     if parent_url in entries and mapping_entries.get(parent_url) != entries[parent_url]:
         raise ReviewEvidenceError("Sourcery independent aggregate disposition changed")
     fixes = {url: entries[url] for url in (*children, parent_url) if entries.get(url)}

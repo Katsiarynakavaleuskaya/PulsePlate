@@ -53,6 +53,7 @@ from scripts.orchestration.pr_commit_identity import (  # noqa: E402
 )
 from scripts.orchestration.pr_review_evidence import (  # noqa: E402
     ReviewEvidenceError,
+    _SOURCERY_REVIEW_ACTOR,
     _git_environment,
     _review_bound_body,
     _review_native_binding,
@@ -62,6 +63,7 @@ from scripts.orchestration.pr_review_evidence import (  # noqa: E402
     is_provider_no_claim_review_receipt,
     is_provider_no_claim_security_receipt,
     parse_embedded_review_seal,
+    parse_owner_stale_seal_inspected_reply,
     review_thread_inventory as _review_thread_inventory,
     validate_mapping_only_closeout_successor,
     validate_review_seal,
@@ -1397,6 +1399,7 @@ def _inspected_sourcery_bindings(
     rows: Mapping[str, Mapping[str, Any]],
     *,
     recorded_roots: set[str],
+    mapped_urls: set[str],
     repository: str,
     pr_number: int,
     token: str,
@@ -1407,24 +1410,40 @@ def _inspected_sourcery_bindings(
     covered_parents = {url for url in covered if "#pullrequestreview-" in url}
     for thread in threads:
         root = thread.comments[0]
-        if root.url.casefold() in recorded_roots:
+        if root.author_login != "sourcery-ai":
             continue
-        if root.author_login != "sourcery-ai" or (root.url not in covered and not covered_parents):
+        historical = root.url.casefold() not in recorded_roots and (
+            root.url in covered or bool(covered_parents)
+        )
+        if not historical and not mapped_urls:
             continue
         phases = [
             comment for comment in thread.comments[1:] if comment.author_association == "OWNER"
         ]
         if not phases or not phases[0].body.startswith("OWNER INSPECTED:"):
             continue
+        if not historical:
+            # Use the existing inspection grammar to select an ordinary witness,
+            # never to grant historical coverage to an ordinarily mapped root.
+            inspection, separator, _ = phases[0].body.partition(
+                " I inspected the entire Sourcery review "
+            )
+            if not separator:
+                continue
+            try:
+                parse_owner_stale_seal_inspected_reply(inspection)
+            except ReviewEvidenceError:
+                continue
         root_row = rows.get(root.url, {})
         review_id = root_row.get("pull_request_review_id")
         if type(review_id) is not int or review_id <= 0:
             raise ReviewEvidenceError("Sourcery inspection parent affinity is absent")
         parent_url = root.url.split("#", 1)[0] + f"#pullrequestreview-{review_id}"
-        if root.url not in covered and parent_url not in covered_parents:
+        covered_root = historical and (root.url in covered or parent_url in covered_parents)
+        if not covered_root and parent_url not in mapped_urls:
             continue
         if parent_url in selected_parents:
-            raise ReviewEvidenceError("Sourcery inspected parent has ambiguous unrecorded roots")
+            raise ReviewEvidenceError("Sourcery inspected parent has ambiguous roots")
         selected_parents.add(parent_url)
         root_binding = _review_native_binding(
             kind="review_comment",
@@ -1435,6 +1454,8 @@ def _inspected_sourcery_bindings(
             selected_row=root_row,
         )
         _review_bound_body(root, root_binding)
+        if root_binding["actor"] != _SOURCERY_REVIEW_ACTOR:
+            raise ReviewEvidenceError("Sourcery inspection root identity conflicts")
         bindings[root.url] = root_binding
         for url, kind in [
             (parent_url, "review"),
@@ -1450,6 +1471,13 @@ def _inspected_sourcery_bindings(
                 token=token,
                 selected_row=rows[url],
             )
+        parent = bindings[parent_url]
+        if (
+            parent["actor"] != _SOURCERY_REVIEW_ACTOR
+            or parent["commit"] != root_binding["originalCommit"]
+            or parent["state"] != "COMMENTED"
+        ):
+            raise ReviewEvidenceError("Sourcery aggregate identity conflicts")
         for phase in phases:
             bound = bindings[phase.url]
             _review_bound_body(phase, bound)
@@ -1857,6 +1885,7 @@ def main() -> int:
             covered_inspections,
             inspection_rows,
             recorded_roots=recorded_roots,
+            mapped_urls=mapped_urls if not args.pre_closeout else set(),
             repository=repo,
             pr_number=pr_number,
             token=token,
@@ -2013,6 +2042,7 @@ def main() -> int:
             covered_inspections,
             final_inspection_rows,
             recorded_roots=recorded_roots,
+            mapped_urls=mapped_urls if not args.pre_closeout else set(),
             repository=repo,
             pr_number=pr_number,
             token=token,
