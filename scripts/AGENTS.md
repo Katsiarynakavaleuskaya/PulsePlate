@@ -314,6 +314,20 @@ actual Git objects and designate the new controller and both callers before
 protected publication. Verify current evidence and artifact expiry before
 the first candidate-D dispatch on the published callers.
 
+The Caddy contract uses 1,500 seconds for admission within the 240-minute
+default job budget. The other steps retain their individual limits.
+An explicit `CADDY_CONTRACT_TIMEOUT_MINUTES` must cover the complete
+phase ledger. Check the actual run's setting before the first release.
+
+For the #2513 change after `bcb09710`, validate that historical caller
+pair through its original controller. Bind the next technical commit to
+the reviewed Excon update, admission budget and exact corresponding
+checks. Verify both caller templates and designate their new controller
+under the existing publisher procedure. The original #2513 Caddy run
+`48777370305` reached its admission deadline before the build step.
+The subsequent source uses its own initial candidate-D dispatch and
+retained result.
+
 Use the existing Frontend CI manual action on the exact published W. The
 authorized operator supplies `candidate-D` and the technical
 `caddy_source_sha` operand `repair-v1:<W>:<binding SHA-256>`. Derive the
