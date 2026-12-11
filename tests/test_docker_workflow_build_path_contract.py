@@ -8,7 +8,7 @@ from copy import deepcopy
 from datetime import date
 from dataclasses import replace
 from email.message import Message
-from hashlib import sha256, sha3_256
+from hashlib import md5, sha256, sha3_256
 from io import BytesIO
 import json
 import os
@@ -44,7 +44,6 @@ EXPECTED_BACKEND_PYTHON_FROM_LINES = (
     f"FROM {BACKEND_PYTHON_BASE_IMAGE} AS builder",
     f"FROM {BACKEND_PYTHON_BASE_IMAGE} AS sqlite-builder",
     f"FROM {BACKEND_PYTHON_BASE_IMAGE} AS runtime-base",
-    f"FROM {BACKEND_PYTHON_BASE_IMAGE} AS libzstd-bookworm-build",
 )
 EXPECTED_DOCKER_SOURCE_PREP_BUILD_STEPS = {
     ("build.yml", "build", "Build Docker image (local, for tests)"),
@@ -3315,82 +3314,81 @@ def test_pcre2_source_download_rejects_wrong_actual_bytes(
     assert list(output.iterdir()) == []
 
 
-def test_libzstd_backport_uses_donor_source_and_installs_the_genuine_package_offline() -> None:
+def test_runtime_and_production_require_the_official_fixed_bookworm_libzstd() -> None:
     dockerfile = (REPO_ROOT / "Dockerfile").read_text()
-    dockerignore = (REPO_ROOT / ".dockerignore").read_text()
-    helper = "scripts/ci/build_bookworm_libzstd.sh"
-    backport = dockerfile.split(" AS libzstd-bookworm-build\n", 1)[1].split("\nFROM ", 1)[0]
-    assert f"COPY --chmod=0644 {helper} /tmp/build_bookworm_libzstd.sh" in backport
-    assert f"!{helper}" in dockerignore.splitlines()
-    assert (
-        backport.index("build_bookworm_libzstd.sh prepare")
-        < backport.index("USER pulseplate-zstd-build")
-        < backport.index("RUN --network=none /bin/bash /tmp/build_bookworm_libzstd.sh build")
+    runtime = dockerfile.split(" AS runtime-base\n", 1)[1].split("\nFROM ", 1)[0]
+    floor = "1.5.4+dfsg2-5+deb12u1"
+    assert "        libzstd1 " in runtime
+    apt_install = runtime.index("apt-get install -y --no-install-recommends")
+    assert apt_install < runtime.index("        libzstd1 ")
+    assert runtime.index("        libzstd1 ") < runtime.index(
+        'dpkg --compare-versions "${zstd_version}" ge "' + floor + '"'
     )
-    assert "ENV HOME=/home/pulseplate-zstd-build" in backport
-    recipe = (REPO_ROOT / helper).read_text()
-    assert (
-        "Types: deb-src\nURIs: https://security.debian.org/debian-security\nSuites: trixie-security"
-        in recipe
-    )
-    assert "Acquire::Check-Valid-Until=true" in recipe
-    assert 'source --download-only --only-source "libzstd=$donor"' in recipe
-    assert recipe.index("dpkg-source -x") < recipe.index("dpkg-buildpackage -b -uc -us")
     production = dockerfile.split("FROM runtime-base AS production\n", 1)[1].split("\nFROM ", 1)[0]
-    package_mount = "RUN --network=none --mount=type=bind,from=libzstd-bookworm-package,"
-    assert production.index(package_mount) < production.index(
-        "# SECURITY: production-package-pruning-start"
+    assertions = (
+        f"""dpkg --compare-versions "$version" ge '{floor}'""",
+        "ldd /usr/bin/dpkg-deb",
+        'resolved="$(readlink -f "$library")"',
+        'test "$(dpkg-query -S "$resolved")" = "libzstd1:$architecture: $resolved"',
+        'dpkg-query --control-show "libzstd1:$architecture" md5sums',
+        "md5sum --check -",
+        "dpkg-deb --build --root-owner-group -Zzstd",
+        'dpkg-deb --extract "$scratch/check.deb"',
+        'cmp "$scratch/input/usr/share/pulseplate-check/payload" '
+        '"$scratch/output/usr/share/pulseplate-check/payload"',
     )
-    assert production.index("sha256sum -c SHA256SUMS") < production.index(
-        "dpkg -i /opt/pulseplate-libzstd/libzstd1.deb"
-    )
-    assert "${Status} ${source:Package} ${Version}" in production
-    assert "ldd /usr/bin/dpkg-deb" in production
-    assert "dpkg-deb --build --root-owner-group -Zzstd" in production
-    assert 'dpkg-deb --extract "$scratch/check.deb"' in production
-    assert 'cmp "$scratch/packaged$library_file" "$library_file"' in production
-    resolved = 'test "$(readlink -f "$library")" = "$library_file"'
-    digest = (
-        "a0a281900c6fd880b754ff0fb453c8914927aff6aab2862b2925a89507510f72"
-        ' "$library_file" | sha256sum -c -'
-    )
-    assert (
-        production.index(resolved)
-        < production.index(digest)
-        < production.index("# SECURITY: production-package-pruning-start")
-    )
+    positions = [production.index(check) for check in assertions]
+    assert positions == sorted(positions)
+    assert positions[-1] < production.index("# SECURITY: production-package-pruning-start")
+    assert "libzstd-bookworm-package" not in dockerfile
+    assert "libzstd-bookworm-build" not in dockerfile
+    assert not (REPO_ROOT / "scripts/ci/build_bookworm_libzstd.sh").exists()
 
 
-@pytest.mark.parametrize("command", ("prepare", "build"))
-@pytest.mark.parametrize("architecture", ("amd64", "arm64"))
-def test_libzstd_rejects_unsupported_architecture_before_distro_or_source_access(
-    tmp_path: Path, command: str, architecture: str
+@pytest.mark.parametrize(
+    ("verifier_output", "verifier_status", "expected_status"),
+    (
+        (md5(b"", usedforsecurity=False).hexdigest(), 0, 0),
+        ("00000000000000000000000000000000", 0, 1),
+        ("", 2, 2),
+    ),
+    ids=("good-loaded-file", "changed-loaded-file", "silent-verifier-error"),
+)
+def test_official_bookworm_libzstd_loaded_file_verification(
+    tmp_path: Path, verifier_output: str, verifier_status: int, expected_status: int
 ) -> None:
-    dpkg = tmp_path / "dpkg"
-    dpkg.write_text('#!/bin/sh\ntest "$*" = --print-architecture && printf "%s\\n" "$TEST_ARCH"\n')
-    dpkg.chmod(0o700)
-    identity = tmp_path / "id"
-    identity.write_text("#!/bin/sh\nprintf 'next identity check reached\\n' >&2\nexit 19\n")
-    identity.chmod(0o700)
-    bash = shutil.which("bash")
-    assert bash is not None
+    shell = shutil.which("sh")
+    assert shell is not None
+    if shutil.which("md5sum") is None:
+        pytest.fail("The Bookworm package integrity contract requires md5sum")
+    library = tmp_path / "libzstd.so.1.5.4"
+    library.touch()
+    query = tmp_path / "dpkg-query"
+    archive_path = str(library).removeprefix("/")
+    output = f"{verifier_output}  {archive_path}\n" if verifier_output else ""
+    query.write_text(
+        "#!/bin/sh\n"
+        'test "$*" = "--control-show libzstd1:amd64 md5sums" || exit 99\n'
+        f"printf '%s' {shlex.quote(output)}\n"
+        f"exit {verifier_status}\n",
+        encoding="utf-8",
+    )
+    query.chmod(0o700)
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    production = dockerfile.split("FROM runtime-base AS production\n", 1)[1]
+    guard = production[production.index("checksums=") : production.index("\nscratch=")]
     result = subprocess.run(
-        [bash, str(REPO_ROOT / "scripts/ci/build_bookworm_libzstd.sh"), command],
-        cwd=tmp_path,
-        env={"PATH": str(tmp_path), "TEST_ARCH": architecture},
+        [shell, "-ec", "resolved=$1\narchitecture=amd64\n" + guard, "sh", str(library)],
+        env={"PATH": f"{tmp_path}{os.pathsep}{os.defpath}"},
         capture_output=True,
         text=True,
-        timeout=5,
         check=False,
     )
-    assert result.returncode != 0
-    if architecture == "amd64":
-        assert result.stderr == "next identity check reached\n"
+    assert result.returncode == expected_status
+    if verifier_status == 0:
+        assert ("OK" if expected_status == 0 else "FAILED") in result.stdout
     else:
-        assert result.stderr == (
-            "Bookworm libzstd backport requires linux/amd64 (found arm64). "
-            "Use docker build --platform=linux/amd64.\n"
-        )
+        assert result.stdout == result.stderr == ""
 
 
 def test_pcre2_production_build_preserves_native_features_and_consumers() -> None:

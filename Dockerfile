@@ -534,6 +534,7 @@ RUN apt-get update \
         libgnutls30 \
         libpcre2-8-0 \
         libssl3 \
+        libzstd1 \
         openssl \
     && for package in libc6 libc-bin; do \
         version="$(dpkg-query -W -f='${Version}' "${package}")"; \
@@ -545,6 +546,11 @@ RUN apt-get update \
     && pcre2_version="$(dpkg-query -W -f='${Version}' libpcre2-8-0)" \
     && if ! dpkg --compare-versions "${pcre2_version}" ge "10.42-1+deb12u1"; then \
         echo "libpcre2-8-0 ${pcre2_version} is below fixed PCRE2 line 10.42-1+deb12u1" >&2; \
+        exit 1; \
+    fi \
+    && zstd_version="$(dpkg-query -W -f='${Version}' libzstd1)" \
+    && if ! dpkg --compare-versions "${zstd_version}" ge "1.5.4+dfsg2-5+deb12u1"; then \
+        echo "libzstd1 ${zstd_version} is below fixed Bookworm line 1.5.4+dfsg2-5+deb12u1" >&2; \
         exit 1; \
     fi \
     && rm -rf /var/lib/apt/lists/* \
@@ -617,17 +623,6 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
 # ensure scripts/CI pass DATABASE_URL/API_KEY envs as needed)
 CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
-# Build Debian's corrected source against Bookworm, without donor binary packages.
-FROM python:3.13.14-slim-bookworm@sha256:9d7f287598e1a5a978c015ee176d8216435aaf335ed69ac3c38dd1bbb10e8d64 AS libzstd-bookworm-build
-COPY --chmod=0644 scripts/ci/build_bookworm_libzstd.sh /tmp/build_bookworm_libzstd.sh
-RUN /bin/bash /tmp/build_bookworm_libzstd.sh prepare
-ENV HOME=/home/pulseplate-zstd-build
-USER pulseplate-zstd-build
-RUN --network=none /bin/bash /tmp/build_bookworm_libzstd.sh build
-
-FROM scratch AS libzstd-bookworm-package
-COPY --chown=0:0 --from=libzstd-bookworm-build /opt/pulseplate-libzstd/ /
-
 # Stage 3: Production stage (hardened)
 FROM runtime-base AS production
 
@@ -635,26 +630,26 @@ FROM runtime-base AS production
 # EN: Temporarily switch back to root only for production-only slimming/hardening.
 USER root
 
-# The local revision replaces only the qualified Bookworm package. Rebuild
-# without this backport when a reviewed official Bookworm fix is available.
-RUN --network=none --mount=type=bind,from=libzstd-bookworm-package,source=/,target=/opt/pulseplate-libzstd <<'SH'
+# Verify the package-owned official Bookworm library used by retained dpkg-deb.
+RUN --network=none <<'SH'
 set -eu
-test "$(dpkg-query -W -f='${Version}' libzstd1)" = 1.5.4+dfsg2-5
-(cd /opt/pulseplate-libzstd && sha256sum -c SHA256SUMS)
-dpkg -i /opt/pulseplate-libzstd/libzstd1.deb
-test "$(dpkg-query -W -f='${Status} ${source:Package} ${Version}' libzstd1)" = 'install ok installed libzstd 1.5.7+dfsg-1+deb13u1~pulseplate12+1'
-scratch="$(mktemp -d)"
-trap 'rm -rf "$scratch"' EXIT
-library_file=/usr/lib/x86_64-linux-gnu/libzstd.so.1.5.7
-dpkg-deb --extract /opt/pulseplate-libzstd/libzstd1.deb "$scratch/packaged"
-test "$(dpkg-query -S "$library_file")" = "libzstd1:amd64: $library_file"
-cmp "$scratch/packaged$library_file" "$library_file"
+test "$(dpkg-query -W -f='${Status} ${source:Package}' libzstd1)" = 'install ok installed libzstd'
+version="$(dpkg-query -W -f='${Version}' libzstd1)"
+dpkg --compare-versions "$version" ge '1.5.4+dfsg2-5+deb12u1'
 linked="$(ldd /usr/bin/dpkg-deb)"
 library="$(printf '%s\n' "$linked" | awk '$1 == "libzstd.so.1" && $2 == "=>" { print $3 }')"
 test -n "$library"
-test "$(readlink -f "$library")" = "$library_file"
-# Bind the temporarily excepted scanner identity to the qualified loaded DSO.
-printf '%s  %s\n' a0a281900c6fd880b754ff0fb453c8914927aff6aab2862b2925a89507510f72 "$library_file" | sha256sum -c -
+resolved="$(readlink -f "$library")"
+test -f "$resolved"
+architecture="$(dpkg-query -W -f='${Architecture}' libzstd1)"
+test "$(dpkg-query -S "$resolved")" = "libzstd1:$architecture: $resolved"
+# Verify the loaded ELF against installed package metadata. Slim images omit package docs.
+checksums="$(dpkg-query --control-show "libzstd1:$architecture" md5sums)"
+checksum="$(printf '%s\n' "$checksums" | awk -v path="$resolved" '$2 == substr(path, 2) { print $1 }')"
+test -n "$checksum"
+printf '%s  %s\n' "$checksum" "$resolved" | md5sum --check -
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
 
 mkdir -p "$scratch/input/DEBIAN" "$scratch/input/usr/share/pulseplate-check"
 cat > "$scratch/input/DEBIAN/control" <<'CONTROL'
