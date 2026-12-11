@@ -6470,7 +6470,100 @@ def _stabilization_successor_fixture(
         path = ".github/workflows/cd.yml"
         candidate[path] = ("100644", candidate[path][1] + b"extra")
     w = node(k, candidate, "designated callers")
-    return k, w, candidate, [*chain, reset, baseline, technical]
+    chain.extend((reset, baseline, technical))
+    if fault.startswith("excon-"):
+        return _excon_publisher_fixture(
+            monkeypatch, blob, node, k, w, designated, candidate, chain, fault
+        )
+    return k, w, candidate, chain
+
+
+def _excon_publisher_fixture(
+    monkeypatch: pytest.MonkeyPatch,
+    blob: Callable[[bytes], str],
+    node: Callable[..., str],
+    k1: str,
+    w1: str,
+    controller_tree: dict[str, tuple[str, bytes]],
+    caller_tree: dict[str, tuple[str, bytes]],
+    chain: list[str],
+    fault: str,
+) -> tuple[str, str, dict[str, tuple[str, bytes]], list[str]]:
+    checker = runtime_surface._STABILIZATION_CHECKER
+    callers = runtime_surface._STABILIZATION_CALLERS
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_PRIOR_K", k1)
+    monkeypatch.setattr(
+        runtime_surface, "_STABILIZATION_PRIOR_W", k1 if fault == "excon-wrong-W1" else w1
+    )
+    parent, previous = w1, caller_tree
+    chain.extend((k1, w1))
+    edges = []
+    for index, (_, _, paths) in enumerate(runtime_surface._STABILIZATION_EXCON_EDGES):
+        updated = dict(previous)
+        expected = {}
+        for path in paths:
+            old = previous.get(path)
+            if path in callers:
+                new = controller_tree[path]
+                if fault == "excon-wrong-template" and path.endswith("cd.yml"):
+                    new = (new[0], new[1] + b"# foreign caller")
+            else:
+                new = ("100644", (old[1] if old else b"") + b" reviewed update")
+            updated[path] = new
+            expected[path] = (
+                None if old is None else (old[0], blob(old[1])),
+                (new[0], blob(new[1])),
+            )
+        digest = hashlib.sha256(
+            json.dumps(expected, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        if index == 0:
+            if fault == "excon-extra":
+                updated["extra.md"] = ("100644", b"extra")
+            elif fault == "excon-omitted":
+                del updated["docs/security/PR_2513_EXCON_REMEDIATION.md"]
+            elif fault == "excon-profile-substitution":
+                updated[".github/workflows/frontend-ci.yml"] = ("100644", b"other workflow")
+        if index == 2 and fault == "excon-stale-baseline":
+            updated[".secrets.baseline"] = previous[".secrets.baseline"]
+        parent = node(parent, updated, f"reviewed Excon transition {index}")
+        chain.append(parent)
+        edges.append((parent, digest, paths))
+        previous = updated
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_EXCON_EDGES", tuple(edges))
+    slot = b'\n_STABILIZATION_TECH_V3 = ""  # pragma: allowlist secret\n'
+    prototype = previous[checker][1] + slot
+    draft = {**previous, checker: ("100644", prototype)}
+    test = "tests/test_docker_runtime_dependency_surface.py"
+    draft[test] = ("100644", previous[test][1] + b" new cases")
+    doc = "docs/security/CVE-2026-124851-libzstd.md"
+    before = previous[doc][1]
+    after = before + b" reviewed rollback wording"
+    monkeypatch.setattr(
+        runtime_surface,
+        "_STABILIZATION_LIBZSTD_DOC_EDIT",
+        (("100644", blob(before)), ("100644", blob(after))),
+    )
+    draft[doc] = (
+        "100644",
+        after + b" extra edit" if fault == "excon-wrong-rollback-doc" else after,
+    )
+    technical = node(
+        parent, draft, "second reviewed verifier", w1 if fault == "excon-nonlinear" else None
+    )
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_TECH_V3", technical)
+    selected = prototype.replace(slot, slot.replace(b'""', b'"' + technical.encode() + b'"'))
+    if fault == "excon-foreign-designation":
+        selected += b"foreign edits"
+    designated = {**draft, checker: ("100644", selected)}
+    k = node(technical, designated, "second owner designation")
+    candidate = dict(designated)
+    for path in callers:
+        candidate[path] = ("100644", designated[path][1].replace(b"a" * 40, k.encode()))
+    if fault == "excon-single-caller":
+        candidate[".github/workflows/cd.yml"] = designated[".github/workflows/cd.yml"]
+    w = node(k, candidate, "second reviewed callers")
+    return k, w, candidate, [*chain, technical]
 
 
 def _exercise_stabilization_native_readers(
@@ -6540,6 +6633,18 @@ def _exercise_stabilization_native_readers(
     [
         (None, None),
         ("historical", None),
+        ("excon-live", None),
+        ("excon-landed", None),
+        ("excon-wrong-W1", "publisher_stabilization_successor_order"),
+        ("excon-extra", "publisher_repair_complete_maintenance_delta"),
+        ("excon-omitted", "publisher_stabilization_successor_delta"),
+        ("excon-wrong-rollback-doc", "publisher_stabilization_libzstd_doc_edit"),
+        ("excon-profile-substitution", "publisher_stabilization_successor_delta"),
+        ("excon-wrong-template", "publisher_stabilization_restore_callers"),
+        ("excon-stale-baseline", "publisher_stabilization_successor_delta"),
+        ("excon-nonlinear", "publisher_prometheus_direct_parent"),
+        ("excon-foreign-designation", "publisher_stabilization_designation_bytes"),
+        ("excon-single-caller", "publisher_stabilization_callers"),
         ("successor-live", None),
         ("successor-package-baseline-drift", "publisher_stabilization_successor_delta"),
         ("successor-verifier-baseline-drift", "publisher_stabilization_successor_delta"),
@@ -6616,7 +6721,8 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
         _bootstrap_fixture_manifest,
     )
 
-    successor = bool(fault and fault.startswith("successor-"))
+    excon = bool(fault and fault.startswith("excon-"))
+    successor = excon or bool(fault and fault.startswith("successor-"))
     repository = tmp_path / "git" if successor and diagnostic is None else None
     endpoints, blob, node = _publisher_git_fixture_objects(repository)
     checker = runtime_surface._STABILIZATION_CHECKER
@@ -6631,6 +6737,11 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
         "scripts/QUICK_FIX_PRODUCTION.sh",
     }
     stock = {p: ("100755" if p in wrappers else "100644", p.encode()) for p in paths}
+    if excon:
+        for path in runtime_surface._STABILIZATION_EXCON_PATHS - {
+            "docs/security/PR_2513_EXCON_REMEDIATION.md"
+        }:
+            stock[path] = ("100644", path.encode())
     if successor:
         for path in runtime_surface._STABILIZATION_PACKAGE_PATHS - paths:
             stock[path] = ("100644", path.encode())
@@ -7055,14 +7166,14 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
         "commit": {"tree": final_node["tree"]},
         "files": [{"filename": mapping, "status": "added", "sha": blob(b"mapping")}],
     }
-    historical = fault in ("historical", "successor-landed")
+    historical = fault in ("historical", "successor-landed", "excon-landed")
     repo = {"id": 1043311030, "full_name": runtime_surface.CADDY_REPOSITORY}
     pr = {
         "number": 2513,
         "base": {"ref": "main", "sha": base, "repo": repo},
         "head": {
             "ref": runtime_surface._STABILIZATION_BRANCH,
-            "sha": w if fault == "successor-live" else final,
+            "sha": w if fault in ("successor-live", "excon-live") else final,
             "repo": repo,
         },
         "created_at": "2025-12-01T00:00:00Z",
@@ -7100,6 +7211,17 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
     )
     grant = {"pr": "2513", "base": base, "controller": controller, "callers": w}
     actual_paths = set(paths)
+    if excon:
+        actual_paths.update(
+            {
+                ".github/workflows/frontend-ci.yml",
+                "docs/security/PR_2513_EXCON_REMEDIATION.md",
+                "ios/Gemfile.lock",
+                "scripts/ci/check_rubyzip_fastlane.rb",
+                "tests/test_caddy_deploy_provenance.py",
+                "tests/test_rubyzip_fastlane.rb",
+            }
+        )
     if successor:
         actual_paths.update(
             {

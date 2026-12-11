@@ -1319,6 +1319,53 @@ _STABILIZATION_SUCCESSOR_VERIFIER_PATHS = frozenset(
 )
 
 
+_STABILIZATION_PRIOR_K = (
+    "535a4bc23fff078fbb2e220d33b083e0e6288381"  # pragma: allowlist secret - public W1 controller
+)
+_STABILIZATION_PRIOR_W = (
+    "bcb0971063b754d8241cdb64faf3769f3964348d"  # pragma: allowlist secret - public W1 callers
+)
+_STABILIZATION_EXCON_PATHS = frozenset(
+    {
+        ".github/workflows/frontend-ci.yml",
+        "docs/security/PR_2513_EXCON_REMEDIATION.md",
+        "ios/Gemfile.lock",
+        "scripts/ci/check_rubyzip_fastlane.rb",
+        "tests/test_caddy_deploy_provenance.py",
+        "tests/test_rubyzip_fastlane.rb",
+    }
+)
+_STABILIZATION_EXCON_EDGES = (
+    (
+        "65789ea0d3905e3046b7f4b4855d251a170254c9",  # pragma: allowlist secret - reviewed inputs and both restored caller templates
+        "04b550182a187eb02f76f145e543d09b0d444e50ad6d37b4fb8f450ebbf03fff",  # pragma: allowlist secret - reviewed eight-path delta
+        _STABILIZATION_EXCON_PATHS | _STABILIZATION_CALLERS,
+    ),
+    (
+        "5284911b5c3f62eb9323c68b3ba5c5765733537d",  # pragma: allowlist secret - reviewed instruction commit
+        "7b473767c738a902a94d8a130658665fd13b5bb4f7eb739145a67b8dede0111d",  # pragma: allowlist secret - reviewed instruction delta
+        frozenset({"scripts/AGENTS.md"}),
+    ),
+    (
+        "26e8028897adf4a87e324799f92975e9126ddad8",  # pragma: allowlist secret - stock verifier baseline commit
+        "c5e0f86b9dca83dd95203772763cbbeb8fb36a84e7c6aacd4cce531e7e4b5c68",  # pragma: allowlist secret - reviewed stock baseline delta
+        frozenset({".secrets.baseline"}),
+    ),
+)
+_STABILIZATION_LIBZSTD_DOC = "docs/security/CVE-2026-124851-libzstd.md"
+_STABILIZATION_LIBZSTD_DOC_EDIT = (
+    (
+        "100644",
+        "b8a5825271853ffc85abf7cfaa71fee257a9b960",  # pragma: allowlist secret - original public Git blob
+    ),
+    (
+        "100644",
+        "0b8f9d46b6006acca574271735d53f04423a2842",  # pragma: allowlist secret - reviewed public Git blob
+    ),
+)
+_STABILIZATION_TECH_V3 = ""  # pragma: allowlist secret
+
+
 def _stabilization_sources() -> frozenset[str]:
     from scripts.ci.prometheus_source_image import OWNER_FILELOCK_PATHS
 
@@ -1607,13 +1654,6 @@ def _stabilization_designation_and_callers(
     _publisher_git_inputs(read, base, controller, callers)
 
 
-def _stabilization_is_successor(read: Callable[[str], Any], controller: str) -> bool:
-    technical = _STABILIZATION_TECH_V2
-    return bool(re.fullmatch(_REPAIR_SHA, technical)) and (
-        _prometheus_repair_parent(read, controller) == technical
-    )
-
-
 def _stabilization_reviewed_edge(
     read: Callable[[str], Any], parent: str, revision: str, digest: str, paths: frozenset[str]
 ) -> str:
@@ -1645,9 +1685,7 @@ def _stabilization_successor_material(
     technical = _STABILIZATION_TECH_V2
     require(
         re.fullmatch(_REPAIR_SHA, reset) is not None
-        and _prometheus_repair_parent(read, reset) == parent
-        and _prometheus_repair_parent(read, controller) == technical
-        and _prometheus_repair_parent(read, callers) == controller,
+        and _prometheus_repair_parent(read, reset) == parent,
         "publisher_stabilization_successor_order",
     )
     original = _publisher_tree_delta(
@@ -1664,26 +1702,82 @@ def _stabilization_successor_material(
     _stabilization_reviewed_edge(
         read, reset, baseline, baseline_digest, frozenset({".secrets.baseline"})
     )
-    require(
-        _prometheus_repair_parent(read, technical) == baseline,
-        "publisher_stabilization_successor_order",
-    )
-    verifier = _publisher_tree_delta(
-        read, baseline, technical, _STABILIZATION_SUCCESSOR_VERIFIER_PATHS
-    )
-    require(
-        verifier.keys() == _STABILIZATION_SUCCESSOR_VERIFIER_PATHS
-        and all(old and new and old[0] == new[0] == "100644" for old, new in verifier.values()),
-        "publisher_stabilization_successor_verifier",
-    )
-    _stabilization_designation_and_callers(
+    _stabilization_verifier_successor(
         read,
         base,
+        baseline,
         technical,
         controller,
         callers,
         b'\n_STABILIZATION_TECH_V2 = ""  # pragma: allowlist secret\n',
     )
+
+
+def _stabilization_excon_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str
+) -> None:
+    from scripts.ci.prometheus_source_image import require
+
+    prior_k, prior_w = _STABILIZATION_PRIOR_K, _STABILIZATION_PRIOR_W
+    _stabilization_successor_material(read, base, prior_k, prior_w)
+    parent = prior_w
+    for revision, digest, paths in _STABILIZATION_EXCON_EDGES:
+        parent = _stabilization_reviewed_edge(read, parent, revision, digest, paths)
+    # The first edge reverses the entire original two-template render in addition
+    # to the six independently reviewed Excon and Caddy inputs.
+    templates = tuple(sorted(_STABILIZATION_CALLERS))
+    restored = _STABILIZATION_EXCON_EDGES[0][0]
+    require(
+        _publisher_source_files(read, prior_k, templates)
+        == _publisher_source_files(read, restored, templates),
+        "publisher_stabilization_restore_callers",
+    )
+    _stabilization_verifier_successor(
+        read,
+        base,
+        parent,
+        _STABILIZATION_TECH_V3,
+        controller,
+        callers,
+        b'\n_STABILIZATION_TECH_V3 = ""  # pragma: allowlist secret\n',
+        libzstd_doc_edit=True,
+    )
+
+
+def _stabilization_verifier_successor(
+    read: Callable[[str], Any],
+    base: str,
+    parent: str,
+    technical: str,
+    controller: str,
+    callers: str,
+    slot: bytes,
+    *,
+    libzstd_doc_edit: bool = False,
+) -> None:
+    from scripts.ci.prometheus_source_image import require
+
+    require(
+        _prometheus_repair_parent(read, technical) == parent
+        and _prometheus_repair_parent(read, controller) == technical
+        and _prometheus_repair_parent(read, callers) == controller,
+        "publisher_stabilization_successor_order",
+    )
+    paths = _STABILIZATION_SUCCESSOR_VERIFIER_PATHS
+    if libzstd_doc_edit:
+        paths |= {_STABILIZATION_LIBZSTD_DOC}
+    verifier = _publisher_tree_delta(read, parent, technical, paths)
+    if libzstd_doc_edit:
+        require(
+            verifier.pop(_STABILIZATION_LIBZSTD_DOC, None) == _STABILIZATION_LIBZSTD_DOC_EDIT,
+            "publisher_stabilization_libzstd_doc_edit",
+        )
+    require(
+        verifier.keys() == _STABILIZATION_SUCCESSOR_VERIFIER_PATHS
+        and all(old and new and old[0] == new[0] == "100644" for old, new in verifier.values()),
+        "publisher_stabilization_successor_verifier",
+    )
+    _stabilization_designation_and_callers(read, base, technical, controller, callers, slot)
 
 
 def _stabilization_final_head(read: Callable[[str], Any], callers: str, pr: dict[str, Any]) -> None:
@@ -1722,7 +1816,10 @@ def _publisher_repair_material(
     proof = SimpleNamespace(json=lambda path: read(path.removeprefix(prefix)))
     require_native_ancestor(cast(GitHubRead, proof), base, controller)
     if stabilization:
-        if _stabilization_is_successor(read, controller):
+        technical = _prometheus_repair_parent(read, controller)
+        if technical == _STABILIZATION_TECH_V3:
+            _stabilization_excon_material(read, base, controller, callers)
+        elif technical == _STABILIZATION_TECH_V2:
             _stabilization_successor_material(read, base, controller, callers)
         else:
             _stabilization_publisher_material(read, base, controller, callers)
@@ -1780,12 +1877,15 @@ def require_dispatched_publisher_repair_paths(
         )
         _publisher_repair_material(read, grant["base"], grant["controller"], grant["callers"], pr)
         expected = _stabilization_sources() | _STABILIZATION_COMPANIONS
-        if _stabilization_is_successor(read, grant["controller"]):
+        technical = _prometheus_repair_parent(read, grant["controller"])
+        if technical in (_STABILIZATION_TECH_V2, _STABILIZATION_TECH_V3):
             # Compare BASE to K for the live reader and to W for the validated squash.
             # Intermediate caller reversions and same-path edits count only at the endpoint.
             allowed = (
                 expected | _STABILIZATION_PACKAGE_PATHS | _STABILIZATION_SUCCESSOR_VERIFIER_PATHS
             )
+            if technical == _STABILIZATION_TECH_V3:
+                allowed |= _STABILIZATION_EXCON_PATHS
             endpoint = grant["callers"] if historical else grant["controller"]
             expected = frozenset(_publisher_tree_delta(read, grant["base"], endpoint, allowed))
         require(
