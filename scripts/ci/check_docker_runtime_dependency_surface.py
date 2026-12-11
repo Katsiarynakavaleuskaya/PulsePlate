@@ -1363,7 +1363,7 @@ _STABILIZATION_LIBZSTD_DOC_EDIT = (
         "0b8f9d46b6006acca574271735d53f04423a2842",  # pragma: allowlist secret - reviewed public Git blob
     ),
 )
-_STABILIZATION_TECH_V3 = ""  # pragma: allowlist secret
+_STABILIZATION_TECH_V3 = "cd5a2e286d6b55c87ab80a37e1b01dae9fab64d2"  # pragma: allowlist secret
 
 
 def _stabilization_sources() -> frozenset[str]:
