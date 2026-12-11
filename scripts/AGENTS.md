@@ -301,6 +301,19 @@ The native jobs check their actual
 published inputs. A later integration with #2491 needs its own base, source,
 caller and publication checks.
 
+For the #2513 corrections after callers `66bb4cf2`, verify the original
+qualified Prometheus selection and the original Alertmanager material at
+those historical callers. Check the intervening glibc, Sourcery and official
+Bookworm package changes against their individually reviewed commits and
+complete trees. Retain the successful image qualification and review
+evidence for the new material. Restore both complete CI/CD templates from
+the historical controller in the dedicated two-file preparation commit.
+Record the final reviewed technical commit in its direct controller child,
+then render both callers from that controller. Independently inspect the
+actual Git objects and designate the new controller and both callers before
+protected publication. Verify current evidence and artifact expiry before
+the first candidate-D dispatch on the published callers.
+
 Use the existing Frontend CI manual action on the exact published W. The
 authorized operator supplies `candidate-D` and the technical
 `caddy_source_sha` operand `repair-v1:<W>:<binding SHA-256>`. Derive the
