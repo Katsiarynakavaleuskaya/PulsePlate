@@ -5735,6 +5735,80 @@ def _publisher_git_fixture_objects(
     return endpoints, blob, node
 
 
+def _repair_fixture_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime, timezone
+
+    class FixtureClock(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return cls(2026, 1, 1, 1, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(runtime_surface, "datetime", FixtureClock)
+
+
+def _add_historical_reader_jobs(
+    endpoints: dict[str, Any], pr: dict[str, Any], w: str, close: str, fault: str | None
+) -> None:
+    repo = pr["base"]["repo"]
+    for run_number, ((workflow, jobname), steps) in enumerate(
+        runtime_surface._REPAIR_NATIVE_STEPS.items(), 22
+    ):
+        flow_id = 123 if workflow == "cd.yml" else 124
+        workflow_path = ".github/workflows/" + workflow
+        endpoints["/actions/workflows/" + workflow] = {"id": flow_id, "path": workflow_path}
+        row = {
+            "id": run_number,
+            "run_attempt": 1,
+            "event": "pull_request",
+            "head_sha": w,
+            "workflow_id": flow_id,
+            "repository": repo,
+            "head_repository": repo,
+            "path": workflow_path,
+            "head_branch": pr["head"]["ref"],
+            "pull_requests": [{**pr, "head": {**pr["head"], "sha": w}}],
+            "created_at": "2026-01-01T01:00:00Z",
+            "run_started_at": "2026-01-01T01:00:05Z",
+            "status": "completed",
+            "conclusion": "success",
+        }
+        for at, rows in ((w, [row]), (close, [])):
+            endpoints[
+                f"/actions/workflows/{workflow}/runs?event=pull_request&head_sha={at}&per_page=100&page=1"
+            ] = {"total_count": len(rows), "workflow_runs": rows}
+        endpoints[f"/actions/runs/{run_number}/attempts/1"] = row
+        endpoints[f"/actions/runs/{run_number}/attempts/1/jobs?per_page=100&page=1"] = {
+            "total_count": 1,
+            "jobs": [
+                {
+                    "id": run_number + 100,
+                    "name": jobname,
+                    "run_id": run_number,
+                    "run_attempt": 1,
+                    "head_sha": w,
+                    "started_at": "2026-01-01T01:01:00Z",
+                    "completed_at": "2026-01-01T01:30:00Z",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": step,
+                            "started_at": "2026-01-01T01:02:00Z",
+                            "completed_at": "2026-01-01T01:15:00Z",
+                            "status": "completed",
+                            "conclusion": (
+                                "skipped"
+                                if fault == "missing-CI" and workflow == "ci.yml"
+                                else "success"
+                            ),
+                        }
+                        for step in steps
+                    ],
+                }
+            ],
+        }
+
+
 def _prometheus_repair_git_fixture(
     monkeypatch: pytest.MonkeyPatch,
     fault: str | None,
@@ -6124,74 +6198,11 @@ def _prometheus_repair_git_fixture(
             == 1
         )
     if dispatched:
-        from datetime import datetime, timezone
-
-        class FixtureClock(datetime):
-            @classmethod
-            def now(cls, tz: Any = None) -> datetime:
-                return cls(2026, 1, 1, 1, tzinfo=timezone.utc)
-
-        monkeypatch.setattr(runtime_surface, "datetime", FixtureClock)
+        _repair_fixture_clock(monkeypatch)
     if dispatched and fault != "prior-W-only":
         native.add(native.projection(started="2026-01-01T00:00:00Z"))
         if historical:
-            for run_number, ((workflow, jobname), steps) in enumerate(
-                runtime_surface._REPAIR_NATIVE_STEPS.items(), 22
-            ):
-                flow_id = 123 if workflow == "cd.yml" else 124
-                workflow_path = ".github/workflows/" + workflow
-                endpoints["/actions/workflows/" + workflow] = {"id": flow_id, "path": workflow_path}
-                row = {
-                    "id": run_number,
-                    "run_attempt": 1,
-                    "event": "pull_request",
-                    "head_sha": w,
-                    "workflow_id": flow_id,
-                    "repository": repo,
-                    "head_repository": repo,
-                    "path": workflow_path,
-                    "head_branch": pr["head"]["ref"],
-                    "pull_requests": [{**pr, "head": {**pr["head"], "sha": w}}],
-                    "created_at": "2026-01-01T01:00:00Z",
-                    "run_started_at": "2026-01-01T01:00:05Z",
-                    "status": "completed",
-                    "conclusion": "success",
-                }
-                for at, rows in ((w, [row]), (close, [])):
-                    endpoints[
-                        f"/actions/workflows/{workflow}/runs?event=pull_request&head_sha={at}&per_page=100&page=1"
-                    ] = {"total_count": len(rows), "workflow_runs": rows}
-                endpoints[f"/actions/runs/{run_number}/attempts/1"] = row
-                endpoints[f"/actions/runs/{run_number}/attempts/1/jobs?per_page=100&page=1"] = {
-                    "total_count": 1,
-                    "jobs": [
-                        {
-                            "id": run_number + 100,
-                            "name": jobname,
-                            "run_id": run_number,
-                            "run_attempt": 1,
-                            "head_sha": w,
-                            "started_at": "2026-01-01T01:01:00Z",
-                            "completed_at": "2026-01-01T01:30:00Z",
-                            "status": "completed",
-                            "conclusion": "success",
-                            "steps": [
-                                {
-                                    "name": step,
-                                    "started_at": "2026-01-01T01:02:00Z",
-                                    "completed_at": "2026-01-01T01:15:00Z",
-                                    "status": "completed",
-                                    "conclusion": (
-                                        "skipped"
-                                        if fault == "missing-CI" and workflow == "ci.yml"
-                                        else "success"
-                                    ),
-                                }
-                                for step in steps
-                            ],
-                        }
-                    ],
-                }
+            _add_historical_reader_jobs(endpoints, pr, w, close, fault)
 
     def read(path: str) -> Any:
         if fault == "prior-W-only" and "/runs?" in path and f"head_sha={w1}&" in path:
@@ -6352,11 +6363,200 @@ def test_corrected_controller_requires_implementation_or_regression_delta(
     assert (grant["controller"], grant["callers"]) == (material["controller"], material["callers"])
 
 
+def _stabilization_successor_fixture(
+    monkeypatch: pytest.MonkeyPatch,
+    blob: Callable[[bytes], str],
+    node: Callable[..., str],
+    controller: str,
+    historical_w: str,
+    old_templates: dict[str, tuple[str, bytes]],
+    published: dict[str, tuple[str, bytes]],
+    fault: str,
+) -> tuple[str, str, dict[str, tuple[str, bytes]], list[str]]:
+    """Form the intended edge inventory before introducing a single candidate mutation."""
+    callers = runtime_surface._STABILIZATION_CALLERS
+    checker = runtime_surface._STABILIZATION_CHECKER
+    helper = "scripts/ci/build_bookworm_libzstd.sh"
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_FIRST_K", controller)
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_FIRST_W", historical_w)
+    previous = dict(published)
+    parent = historical_w
+    chain = [controller, historical_w]
+    expected_edges = []
+    for stage, (_, _, paths) in enumerate(runtime_surface._STABILIZATION_SUCCESSOR_EDGES):
+        updated = dict(previous)
+        expected: dict[str, tuple[tuple[str, str], tuple[str, str] | None]] = {}
+        for path in paths:
+            mode, before = previous[path]
+            after = before + str(stage).encode()
+            if path == helper:
+                del updated[path]
+                expected[path] = ((mode, blob(before)), None)
+            else:
+                updated[path] = (mode, after)
+                expected[path] = ((mode, blob(before)), (mode, blob(after)))
+        if stage == 2 and fault == "successor-package-baseline-drift":
+            updated[".secrets.baseline"] = ("100644", b"unreviewed package baseline")
+        digest = hashlib.sha256(
+            json.dumps(expected, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        if stage == 1 and fault == "successor-missing":
+            path = "tests/test_pr_review_material_seal.py"
+            updated[path] = previous[path]
+        if stage == 3 and fault == "successor-mode":
+            updated["Dockerfile"] = ("100755", updated["Dockerfile"][1])
+        if stage == 3 and fault == "successor-undeleted":
+            updated[helper] = previous[helper]
+        if stage == 3 and fault == "successor-unrelated":
+            updated["unreviewed.md"] = ("100644", b"extra")
+        if stage == 3 and fault == "successor-reverted":
+            parent = node(parent, {**previous, "unreviewed.md": ("100644", b"transient")}, "extra")
+        if stage == 4 and fault == "successor-wrong-digest":
+            digest = "0" * 64
+        parent = node(parent, updated, f"reviewed stage {stage}")
+        chain.append(parent)
+        expected_edges.append((parent, digest, paths))
+        previous = updated
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_SUCCESSOR_EDGES", tuple(expected_edges))
+    restored = {**previous, **{p: old_templates[p] for p in callers}}
+    if fault == "successor-restore-one":
+        restored[".github/workflows/cd.yml"] = previous[".github/workflows/cd.yml"]
+    if fault == "successor-wrong-incumbent":
+        restored[".github/workflows/cd.yml"] = ("100644", b"other incumbent")
+    reset = node(parent, restored, "restore both old controller templates")
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_SUCCESSOR_RESET", reset)
+    baseline_path = ".secrets.baseline"
+    prior_baseline = restored[baseline_path][1]
+    updated_baseline = prior_baseline + b" reviewed verifier baseline"
+    expected_delta = {
+        baseline_path: (("100644", blob(prior_baseline)), ("100644", blob(updated_baseline)))
+    }
+    baseline_digest = hashlib.sha256(
+        json.dumps(expected_delta, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    if fault == "successor-verifier-baseline-drift":
+        updated_baseline += b" foreign row"
+    staged = {**restored, baseline_path: ("100644", updated_baseline)}
+    baseline = node(reset, staged, "stock verifier baseline")
+    monkeypatch.setattr(
+        runtime_surface, "_STABILIZATION_VERIFIER_BASELINE", (baseline, baseline_digest)
+    )
+    draft = dict(staged)
+    for path in runtime_surface._STABILIZATION_SUCCESSOR_VERIFIER_PATHS:
+        draft[path] = ("100644", draft[path][1] + b" successor")
+    slot = b'\n_STABILIZATION_TECH_V2 = ""  # pragma: allowlist secret\n'
+    draft[checker] = ("100644", draft[checker][1] + slot)
+    if fault == "successor-unreviewed-test":
+        del draft["tests/test_docker_runtime_dependency_surface.py"]
+    technical = node(
+        reset if fault == "successor-skipped-baseline" else baseline,
+        draft,
+        "successor verifier",
+        parent if fault == "successor-merge" else None,
+    )
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_TECH_V2", technical)
+    selected = draft[checker][1].replace(
+        slot, slot.replace(b'""', b'"' + technical.encode() + b'"')
+    )
+    if fault == "successor-self-designation":
+        selected += b"# foreign material"
+    designated = {**draft, checker: ("100644", selected)}
+    k = node(technical, designated, "one owner designation")
+    candidate = dict(designated)
+    for path in callers:
+        mode, raw = designated[path]
+        candidate[path] = (mode, raw.replace(b"a" * 40, k.encode()))
+    if fault == "successor-caller-byte":
+        path = ".github/workflows/cd.yml"
+        candidate[path] = ("100644", candidate[path][1] + b"extra")
+    w = node(k, candidate, "designated callers")
+    return k, w, candidate, [*chain, reset, baseline, technical]
+
+
+def _exercise_stabilization_native_readers(
+    monkeypatch: pytest.MonkeyPatch,
+    root: Path,
+    pr: dict[str, Any],
+    grant: dict[str, str],
+    incumbent: str,
+    read: Callable[[str], Any],
+    endpoints: dict[str, Any],
+    blob: Callable[[bytes], str],
+) -> None:
+    """The actual AM readers enumerate local Git paths independently of the API fixture."""
+    from types import SimpleNamespace
+    from typing import cast
+    from scripts.ci import fetch_docker_source_artifacts as fetch
+    from scripts.ci.prometheus_source_image import GHCR_REPOSITORY, GitHubRead
+
+    prefix = "/repos/" + GHCR_REPOSITORY
+
+    def api_read(path: str, **kwargs: Any) -> Any:
+        assert path.startswith(prefix)
+        return read(path.removeprefix(prefix))
+
+    def capture(command: list[str], limit: int, *, environment: dict[str, str]) -> bytes:
+        boundary = command.index("-C")
+        assert command[boundary + 1] == str(root)
+        result = _fixture_git(root, *command[boundary + 2 :])
+        assert len(result) <= limit
+        return result
+
+    api = cast(
+        GitHubRead,
+        SimpleNamespace(json=api_read, raw=api_read, _capture=capture, private=root.parent),
+    )
+    head = pr["head"]["sha"]
+    controller = grant["controller"]
+    if pr["merged"]:
+        squash = pr["merge_commit_sha"]
+        endpoints[f"/commits/{squash}/pulls?per_page=2"] = [{"number": pr["number"]}]
+        for path in runtime_surface._STABILIZATION_CALLERS:
+            raw = _fixture_git(root, "cat-file", "blob", controller + ":" + path)
+            oid = blob(raw)
+            endpoints[f"/contents/{path}?ref={controller}"] = {
+                **endpoints["/git/blobs/" + oid],
+                "type": "file",
+                "path": path,
+            }
+        assert (
+            fetch._alertmanager_publisher_history(api, root, grant["base"], squash, incumbent)
+            == controller
+        )
+    else:
+        _fixture_git(root, "checkout", "--detach", "-q", head)
+        monkeypatch.setenv(
+            "GITHUB_WORKFLOW_REF",
+            f"{runtime_surface.CADDY_REPOSITORY}/.github/workflows/ci.yml@refs/pull/2513/merge",
+        )
+        monkeypatch.setenv("GITHUB_WORKFLOW_SHA", head)
+        fetch._alertmanager_transition_successor(
+            api, root, head, controller, pr["number"], grant=grant
+        )
+
+
 @pytest.mark.parametrize(
     ("fault", "diagnostic"),
     [
         (None, None),
         ("historical", None),
+        ("successor-live", None),
+        ("successor-package-baseline-drift", "publisher_stabilization_successor_delta"),
+        ("successor-verifier-baseline-drift", "publisher_stabilization_successor_delta"),
+        ("successor-skipped-baseline", "publisher_stabilization_successor_order"),
+        ("successor-landed", None),
+        ("successor-caller-byte", "publisher_repair_exact_caller_pin_bytes"),
+        ("successor-missing", "publisher_stabilization_successor_delta"),
+        ("successor-mode", "publisher_repair_complete_maintenance_delta"),
+        ("successor-unreviewed-test", "publisher_stabilization_successor_verifier"),
+        ("successor-unrelated", "publisher_repair_complete_maintenance_delta"),
+        ("successor-undeleted", "publisher_stabilization_successor_delta"),
+        ("successor-wrong-digest", "publisher_stabilization_successor_delta"),
+        ("successor-reverted", "publisher_stabilization_successor_edge"),
+        ("successor-restore-one", "publisher_stabilization_restore_callers"),
+        ("successor-wrong-incumbent", "publisher_stabilization_restore_callers"),
+        ("successor-self-designation", "publisher_stabilization_designation_bytes"),
+        ("successor-merge", "publisher_prometheus_direct_parent"),
         ("corrected", None),
         ("corrected-checkpoint", None),
         ("corrected-checkpoint-omitted", "publisher_stabilization_exact_producer_edge"),
@@ -6406,7 +6606,7 @@ def test_corrected_controller_requires_implementation_or_regression_delta(
     ],
 )
 def test_stabilization_publisher_checks_complete_sources_without_dispatch(
-    monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fault: str | None, diagnostic: str | None
 ) -> None:
     from scripts.ci import prometheus_source_image as prom
     from scripts.ci.prometheus_source_image import QualificationError, canonical_data
@@ -6416,7 +6616,9 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
         _bootstrap_fixture_manifest,
     )
 
-    endpoints, blob, node = _publisher_git_fixture_objects(None)
+    successor = bool(fault and fault.startswith("successor-"))
+    repository = tmp_path / "git" if successor and diagnostic is None else None
+    endpoints, blob, node = _publisher_git_fixture_objects(repository)
     checker = runtime_surface._STABILIZATION_CHECKER
     helper = "scripts/ci/fetch_docker_source_artifacts.py"
     dot = ".secrets.baseline"
@@ -6429,7 +6631,16 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
         "scripts/QUICK_FIX_PRODUCTION.sh",
     }
     stock = {p: ("100755" if p in wrappers else "100644", p.encode()) for p in paths}
-    reviewed = {p: (mode, raw + b" reviewed") for p, (mode, raw) in stock.items()}
+    if successor:
+        for path in runtime_surface._STABILIZATION_PACKAGE_PATHS - paths:
+            stock[path] = ("100644", path.encode())
+        for path in (
+            "tests/__init__.py",
+            "tests/test_notify_premium_alias_checkpoint_failure.py",
+            "scripts/ops/notify_premium_alias_checkpoint_failure.py",
+        ):
+            stock[path] = ("100644", path.encode())
+    reviewed = {p: (mode, raw + b" reviewed") for p, (mode, raw) in stock.items() if p in paths}
     fixture = runtime_surface._STABILIZATION_NOSEC
     old_positions = (30, 1153, 2973, 3202, 5290)
     new_positions = (31, 1154, 2983, 3212, 5373)
@@ -6819,6 +7030,12 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
             raw += b"\nforeign caller bytes"
         caller_tree[p] = ("100644", raw)
     w = node(controller, caller_tree, "W")
+    successor_lineage: list[str] = []
+    if successor:
+        assert fault is not None
+        controller, w, caller_tree, successor_lineage = _stabilization_successor_fixture(
+            monkeypatch, blob, node, controller, w, controller_tree, caller_tree, fault
+        )
     endpoints[f"/commits/{w}?per_page=100&page=1"] = {
         "sha": w,
         "parents": [{"sha": controller}],
@@ -6838,12 +7055,18 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
         "commit": {"tree": final_node["tree"]},
         "files": [{"filename": mapping, "status": "added", "sha": blob(b"mapping")}],
     }
-    historical = fault == "historical"
+    historical = fault in ("historical", "successor-landed")
     repo = {"id": 1043311030, "full_name": runtime_surface.CADDY_REPOSITORY}
     pr = {
         "number": 2513,
         "base": {"ref": "main", "sha": base, "repo": repo},
-        "head": {"ref": runtime_surface._STABILIZATION_BRANCH, "sha": final, "repo": repo},
+        "head": {
+            "ref": runtime_surface._STABILIZATION_BRANCH,
+            "sha": w if fault == "successor-live" else final,
+            "repo": repo,
+        },
+        "created_at": "2025-12-01T00:00:00Z",
+        "merged_at": "2026-01-02T00:00:00Z",
         "state": "closed" if historical else "open",
         "merged": historical,
         "merge_commit_sha": node(base, closed, "squash"),
@@ -6853,7 +7076,10 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
         "ref": "refs/heads/main",
         "object": {"type": "commit", "sha": base},
     }
-    commits = [endpoints["/git/commits/" + sha] for sha in (predecessor, *phases, controller)]
+    commits = [
+        endpoints["/git/commits/" + sha]
+        for sha in (predecessor, *phases, *successor_lineage, controller)
+    ]
     endpoints[f"/compare/{base}...{controller}"] = {
         "base_commit": {"sha": base},
         "merge_base_commit": {"sha": base},
@@ -6874,6 +7100,14 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
     )
     grant = {"pr": "2513", "base": base, "controller": controller, "callers": w}
     actual_paths = set(paths)
+    if successor:
+        actual_paths.update(
+            {
+                "scripts/ci/build_bookworm_libzstd.sh",
+                "trivy/ignore-policy.rego",
+                "docs/security/CVE-2026-124851-libzstd.md",
+            }
+        )
 
     def verify() -> None:
         runtime_surface.require_dispatched_publisher_repair_paths(
@@ -6885,6 +7119,21 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
             verify()
     else:
         verify()
+        if repository is not None:
+            native = _DispatchNativeFixture(pr, {**grant, **source})
+            native.add(native.projection())
+            _repair_fixture_clock(monkeypatch)
+            if historical:
+                _add_historical_reader_jobs(endpoints, pr, w, final, None)
+
+            def read(path: str) -> Any:
+                return endpoints[path] if path in endpoints else native.read(path)
+
+            observed = runtime_surface.publisher_repair_dispatch(read, pr, historical=historical)
+            assert observed is not None and observed["controller"] == controller
+            _exercise_stabilization_native_readers(
+                monkeypatch, repository, pr, observed, incumbent, read, endpoints, blob
+            )
         with pytest.raises(QualificationError, match="publisher_stabilization_complete_material"):
             actual_paths.remove("Dockerfile")
             verify()

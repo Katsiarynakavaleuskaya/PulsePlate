@@ -1249,6 +1249,76 @@ _STABILIZATION_COMPANIONS = {
 }
 
 
+# #2513 alone can extend the reviewed W through the following closed Git history.
+_STABILIZATION_FIRST_K = (
+    "84f721bdef5096d98294ec37da989e08066cd6c6"  # pragma: allowlist secret - published Git commit
+)
+_STABILIZATION_FIRST_W = (
+    "66bb4cf281ca4291d8339c73cb9323c12de11e04"  # pragma: allowlist secret - published Git commit
+)
+_STABILIZATION_PACKAGE_PATHS = frozenset(
+    {
+        ".dockerignore",
+        "Dockerfile",
+        "docs/roadmap/BACKLOG_LEDGER.md",
+        "docs/security/CVE-2026-124851-libzstd.md",
+        "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md",
+        "scripts/AGENTS.md",
+        "scripts/ci/build_bookworm_libzstd.sh",
+        "tests/test_docker_workflow_build_path_contract.py",
+        "trivy/ignore-policy.rego",
+    }
+)
+# Each pair binds the single commit and the hash of its complete path -> (old,new)
+# mode/blob delta. A missing designation leaves the new generation inadmissible.
+_STABILIZATION_SUCCESSOR_EDGES = (
+    (
+        "1537db7f87f1d363f425aef4098036997807960a",  # pragma: allowlist secret - reviewed Git commit
+        "c081bd43d1b8eef18af309054cada3913d257772bb1528cfc6be967bfa9fcfa0",  # pragma: allowlist secret - reviewed delta
+        frozenset({"Dockerfile", "tests/test_docker_workflow_build_path_contract.py"}),
+    ),
+    (
+        "27f3ca03e3872aa1029e3898579ea705f301a042",  # pragma: allowlist secret - reviewed Git commit
+        "b81c43c1f2dfd3d719e2b506108926d5700cc5b962bf41021a7ada9a3dfd7d52",  # pragma: allowlist secret - reviewed delta
+        frozenset(
+            {
+                "docs/orchestration/PR_ORCHESTRATION_CONTRACT_MATRIX.md",
+                "scripts/ci/check_pr_merge_readiness.py",
+                "scripts/orchestration/pr_review_evidence.py",
+                "tests/test_pr_merge_readiness_gate.py",
+                "tests/test_pr_review_material_seal.py",
+            }
+        ),
+    ),
+    (
+        "c8e3219b57b636a8fc0d8ded56536dde369d7562",  # pragma: allowlist secret - stock package baseline commit
+        "78014c9457abed54bb58fc2e513657cf563f780239e3b8ac4ca927cc0ac8bd3f",  # pragma: allowlist secret - reviewed regular baseline delta
+        frozenset({".secrets.baseline"}),
+    ),
+    (
+        "9c1057a9b6a9c9b24fb7ebe6b936a758c1eadf8e",  # pragma: allowlist secret - reviewed package commit
+        "19458e3c3bfe3e29bc313069dc477e0a95889fe31817b63d4bdf8fc8ab655960",  # pragma: allowlist secret - reviewed package delta
+        _STABILIZATION_PACKAGE_PATHS,
+    ),
+    (
+        "3b1d7c3d424d349119a543eb14d74844cce07c31",  # pragma: allowlist secret - successor instruction commit
+        "3a0d3a394699e154c2eb315b13a979f3ba1aae36de0b60cf891435166779725f",  # pragma: allowlist secret - reviewed instruction delta
+        frozenset({"scripts/AGENTS.md"}),
+    ),
+)
+_STABILIZATION_SUCCESSOR_RESET = "57eb7b2275c3a01b225536bd826238d1ef248b0b"  # pragma: allowlist secret - reviewed caller restoration
+# The hook output precedes the verifier commit. Fill these two physical slots
+# without changing line numbers, then rerun the stock hook on the exact verifier.
+_STABILIZATION_VERIFIER_BASELINE = (
+    "620740ea04638eb59f1ea0f6c734592d2d0c8def",  # pragma: allowlist secret - stock verifier baseline commit
+    "e084bf3427505bb654d42848ec6bf14313ac71e7b17521d73cd7575587d70f30",  # pragma: allowlist secret - reviewed regular baseline delta
+)
+_STABILIZATION_TECH_V2 = ""  # pragma: allowlist secret
+_STABILIZATION_SUCCESSOR_VERIFIER_PATHS = frozenset(
+    {_STABILIZATION_CHECKER, "tests/test_docker_runtime_dependency_surface.py"}
+)
+
+
 def _stabilization_sources() -> frozenset[str]:
     from scripts.ci.prometheus_source_image import OWNER_FILELOCK_PATHS
 
@@ -1419,15 +1489,14 @@ def _stabilization_producer_chain(
 
 
 def _stabilization_publisher_material(
-    read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
+    read: Callable[[str], Any], base: str, controller: str, callers: str
 ) -> None:
     """Verify the reviewed upstream source, one literal designation and both rendered callers."""
     from scripts.ci.prometheus_source_image import OWNER_FILELOCK_EVIDENCE, canonical_data, require
 
     technical = _STABILIZATION_TECHNICAL
     require(
-        pr["head"]["ref"] == _STABILIZATION_BRANCH
-        and base == _STABILIZATION_BASE
+        base == _STABILIZATION_BASE
         and re.fullmatch(_REPAIR_SHA, technical) is not None
         and _prometheus_repair_parent(read, controller) == technical
         and _prometheus_repair_parent(read, callers) == controller,
@@ -1501,12 +1570,31 @@ def _stabilization_publisher_material(
         == _STABILIZATION_SOURCE_DIGEST,
         "publisher_stabilization_reviewed_sources",
     )
+    _stabilization_designation_and_callers(
+        read,
+        base,
+        technical,
+        controller,
+        callers,
+        b'\n_STABILIZATION_TECHNICAL = ""  # pragma: allowlist secret\n',
+    )
+
+
+def _stabilization_designation_and_callers(
+    read: Callable[[str], Any],
+    base: str,
+    technical: str,
+    controller: str,
+    callers: str,
+    slot: bytes,
+) -> None:
+    from scripts.ci.prometheus_source_image import require
+
     designation = _publisher_tree_delta(read, technical, controller, {_STABILIZATION_CHECKER})
     old, new = designation.get(_STABILIZATION_CHECKER, (None, None))
     if old is None or new is None or old[0] != "100644" or new[0] != "100644":
         raise ValueError("publisher_stabilization_designation")
     prototype, selected = (_publisher_git_blob(read, entry[1]) for entry in (old, new))
-    slot = b'\n_STABILIZATION_TECHNICAL = ""  # pragma: allowlist secret\n'
     require(
         prototype.count(slot) == 1
         and prototype.replace(slot, slot.replace(b'""', b'"' + technical.encode() + b'"'))
@@ -1517,6 +1605,90 @@ def _stabilization_publisher_material(
     require(caller_delta.keys() == _STABILIZATION_CALLERS, "publisher_stabilization_callers")
     # Also proves the actual regular caller bytes, accepted source and stock Compose image.
     _publisher_git_inputs(read, base, controller, callers)
+
+
+def _stabilization_is_successor(read: Callable[[str], Any], controller: str) -> bool:
+    technical = _STABILIZATION_TECH_V2
+    return bool(re.fullmatch(_REPAIR_SHA, technical)) and (
+        _prometheus_repair_parent(read, controller) == technical
+    )
+
+
+def _stabilization_reviewed_edge(
+    read: Callable[[str], Any], parent: str, revision: str, digest: str, paths: frozenset[str]
+) -> str:
+    from scripts.ci.prometheus_source_image import canonical_data, require
+
+    require(
+        re.fullmatch(_REPAIR_SHA, revision) is not None
+        and _prometheus_repair_parent(read, revision) == parent,
+        "publisher_stabilization_successor_edge",
+    )
+    delta = _publisher_tree_delta(read, parent, revision, paths)
+    require(
+        delta.keys() == paths and hashlib.sha256(canonical_data(delta)).hexdigest() == digest,
+        "publisher_stabilization_successor_delta",
+    )
+    return revision
+
+
+def _stabilization_successor_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str
+) -> None:
+    from scripts.ci.prometheus_source_image import require
+
+    parent = _STABILIZATION_FIRST_W
+    _stabilization_publisher_material(read, base, _STABILIZATION_FIRST_K, parent)
+    for revision, digest, paths in _STABILIZATION_SUCCESSOR_EDGES:
+        parent = _stabilization_reviewed_edge(read, parent, revision, digest, paths)
+    reset = _STABILIZATION_SUCCESSOR_RESET
+    technical = _STABILIZATION_TECH_V2
+    require(
+        re.fullmatch(_REPAIR_SHA, reset) is not None
+        and _prometheus_repair_parent(read, reset) == parent
+        and _prometheus_repair_parent(read, controller) == technical
+        and _prometheus_repair_parent(read, callers) == controller,
+        "publisher_stabilization_successor_order",
+    )
+    original = _publisher_tree_delta(
+        read, _STABILIZATION_FIRST_K, _STABILIZATION_FIRST_W, _STABILIZATION_CALLERS
+    )
+    restored = _publisher_tree_delta(read, parent, reset, _STABILIZATION_CALLERS)
+    require(
+        restored == {path: (new, old) for path, (old, new) in original.items()},
+        "publisher_stabilization_restore_callers",
+    )
+    # The independently designated T1 in K1 binds the entire verifier and regression bytes.
+    # T1 must not contain a commitment to its own bytes or to a future Git object.
+    baseline, baseline_digest = _STABILIZATION_VERIFIER_BASELINE
+    _stabilization_reviewed_edge(
+        read, reset, baseline, baseline_digest, frozenset({".secrets.baseline"})
+    )
+    require(
+        _prometheus_repair_parent(read, technical) == baseline,
+        "publisher_stabilization_successor_order",
+    )
+    verifier = _publisher_tree_delta(
+        read, baseline, technical, _STABILIZATION_SUCCESSOR_VERIFIER_PATHS
+    )
+    require(
+        verifier.keys() == _STABILIZATION_SUCCESSOR_VERIFIER_PATHS
+        and all(old and new and old[0] == new[0] == "100644" for old, new in verifier.values()),
+        "publisher_stabilization_successor_verifier",
+    )
+    _stabilization_designation_and_callers(
+        read,
+        base,
+        technical,
+        controller,
+        callers,
+        b'\n_STABILIZATION_TECH_V2 = ""  # pragma: allowlist secret\n',
+    )
+
+
+def _stabilization_final_head(read: Callable[[str], Any], callers: str, pr: dict[str, Any]) -> None:
+    from scripts.ci.prometheus_source_image import require
+
     final = pr["head"]["sha"]
     if final != callers:
         mapping = f"docs/review/PR_{pr['number']}_FIXED_MAPPING.md"
@@ -1550,7 +1722,11 @@ def _publisher_repair_material(
     proof = SimpleNamespace(json=lambda path: read(path.removeprefix(prefix)))
     require_native_ancestor(cast(GitHubRead, proof), base, controller)
     if stabilization:
-        _stabilization_publisher_material(read, base, controller, callers, pr)
+        if _stabilization_is_successor(read, controller):
+            _stabilization_successor_material(read, base, controller, callers)
+        else:
+            _stabilization_publisher_material(read, base, controller, callers)
+        _stabilization_final_head(read, callers, pr)
         return
     if special:
         rows = read(f"/compare/{base}...{controller}")["commits"]
@@ -1599,11 +1775,23 @@ def require_dispatched_publisher_repair_paths(
         )
         require(
             publisher_repair_head(read, pr, historical=historical)
-            == (grant["base"], grant["controller"], grant["callers"])
-            and changed == (_stabilization_sources() | _STABILIZATION_COMPANIONS),
+            == (grant["base"], grant["controller"], grant["callers"]),
             "publisher_stabilization_complete_material",
         )
         _publisher_repair_material(read, grant["base"], grant["controller"], grant["callers"], pr)
+        expected = _stabilization_sources() | _STABILIZATION_COMPANIONS
+        if _stabilization_is_successor(read, grant["controller"]):
+            # Compare BASE to K for the live reader and to W for the validated squash.
+            # Intermediate caller reversions and same-path edits count only at the endpoint.
+            allowed = (
+                expected | _STABILIZATION_PACKAGE_PATHS | _STABILIZATION_SUCCESSOR_VERIFIER_PATHS
+            )
+            endpoint = grant["callers"] if historical else grant["controller"]
+            expected = frozenset(_publisher_tree_delta(read, grant["base"], endpoint, allowed))
+        require(
+            changed == expected,
+            "publisher_stabilization_complete_material",
+        )
         return
     if grant["base"] == _PROM_REPAIR_BASE:
         pr = read(f"/pulls/{number}")
