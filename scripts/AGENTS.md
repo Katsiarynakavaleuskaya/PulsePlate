@@ -328,6 +328,17 @@ under the existing publisher procedure. The original #2513 Caddy run
 The subsequent source uses its own initial candidate-D dispatch and
 retained result.
 
+The maintained Caddy compiler in #2513 carries five signed Alpine packages
+from the existing offline producer. Verify the exact OCI archive on the
+runner before executing the compiler, then pass the same verified OCI layout
+to BuildKit. With the shared Prometheus helper changed, qualify the new exact
+source through T, P1, source and package checks, and the image pair before P2.
+Retain the prior native runs with their own completed source identities.
+After the first trusted-main push, the CD compiler step verifies the
+introducing squash, the original successful Caddy candidate and selected
+Prometheus evidence. Verify the compiler's immutable digest by pulling it
+back before building the Caddy runtime image.
+
 Use the existing Frontend CI manual action on the exact published W. The
 authorized operator supplies `candidate-D` and the technical
 `caddy_source_sha` operand `repair-v1:<W>:<binding SHA-256>`. Derive the
