@@ -1313,7 +1313,7 @@ _STABILIZATION_VERIFIER_BASELINE = (
     "620740ea04638eb59f1ea0f6c734592d2d0c8def",  # pragma: allowlist secret - stock verifier baseline commit
     "e084bf3427505bb654d42848ec6bf14313ac71e7b17521d73cd7575587d70f30",  # pragma: allowlist secret - reviewed regular baseline delta
 )
-_STABILIZATION_TECH_V2 = ""  # pragma: allowlist secret
+_STABILIZATION_TECH_V2 = "b25ad4ddaf8016836a30f373b95dfd33c62b8fbe"  # pragma: allowlist secret
 _STABILIZATION_SUCCESSOR_VERIFIER_PATHS = frozenset(
     {_STABILIZATION_CHECKER, "tests/test_docker_runtime_dependency_surface.py"}
 )
