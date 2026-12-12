@@ -314,8 +314,10 @@ actual Git objects and designate the new controller and both callers before
 protected publication. Verify current evidence and artifact expiry before
 the first candidate-D dispatch on the published callers.
 
-The Caddy contract uses 1,500 seconds for admission within the 240-minute
-default job budget. The other steps retain their individual limits.
+The Caddy contract uses 3,000 shared admission seconds within the 265-minute
+default job budget. Admission pays for the initial history check, the
+delegated projection and both late source rereads in the build path.
+The other phases retain their individual limits.
 An explicit `CADDY_CONTRACT_TIMEOUT_MINUTES` must cover the complete
 phase ledger. Check the actual run's setting before the first release.
 
@@ -348,6 +350,13 @@ Review the exact scanner correction and its caller reset as a direct
 successor of the published W3. Retain the verified P24 Prometheus inputs
 and original artifacts. A new candidate-D uses the corrected caller
 identity and repeats native Caddy qualification.
+
+The isolated scanner dispatch `48976215907` qualified the compiler and
+stopped before the build when the authenticated prebuild reread exhausted
+the shared admission budget. Review the exact budget correction against
+the published scanner successor. Use the same scanner, verified image
+selection and original Prometheus artifacts. The corrected caller
+identity runs its own candidate-D using the existing protected flow.
 
 Use the existing Frontend CI manual action on the exact published W. The
 authorized operator supplies `candidate-D` and the technical
