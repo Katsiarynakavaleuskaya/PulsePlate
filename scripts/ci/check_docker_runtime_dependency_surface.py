@@ -1365,6 +1365,33 @@ _STABILIZATION_LIBZSTD_DOC_EDIT = (
 )
 _STABILIZATION_TECH_V3 = "cd5a2e286d6b55c87ab80a37e1b01dae9fab64d2"  # pragma: allowlist secret
 _STABILIZATION_TECH_V4 = "fcd64d39a8d185ca7370f477288f6dc050895385"  # pragma: allowlist secret
+_STABILIZATION_TECH_V5 = ""  # pragma: allowlist secret
+_STABILIZATION_SCANNER_PRIOR_K = (
+    "3500b8bf7b08991ed59a0b52b3a60c4536d3c0ce"  # pragma: allowlist secret - original W3 controller
+)
+_STABILIZATION_SCANNER_PRIOR_W = (
+    "4bed8da1c756acb0dcf704f249ab4555c628a935"  # pragma: allowlist secret - original W3 callers
+)
+_STABILIZATION_SCANNER_FIX_PATHS = frozenset(
+    {".github/workflows/frontend-ci.yml", "tests/test_caddy_deploy_provenance.py"}
+)
+_STABILIZATION_SCANNER_EDGES = (
+    (
+        "30b318960aa15182309bda090cec770cb956d407",  # pragma: allowlist secret - scanner instruction commit
+        "75ca2625da83257158dc15146e9bd6c430b2150dcdc26ea4a7c9658d04f53d8e",  # pragma: allowlist secret - scanner instruction delta
+        frozenset({"scripts/AGENTS.md"}),
+    ),
+    (
+        "b0fa97276f02853f243ca41fbd611df200912932",  # pragma: allowlist secret - scanner stock baseline commit
+        "7f8a90e64ac77750536223cf63cbfbc36e9864060402d763673ed73ab44d12dc",  # pragma: allowlist secret - scanner stock baseline delta
+        frozenset({".secrets.baseline"}),
+    ),
+    (
+        "076bbe7240824df80dc69d3348e42a7b4a57fe35",  # pragma: allowlist secret - scanner repair commit
+        "abec4bfbd2df26c27776797cbc0abeba9a80489c5cfb405d709d82abe7695dfe",  # pragma: allowlist secret - scanner repair delta
+        _STABILIZATION_SCANNER_FIX_PATHS | _STABILIZATION_CALLERS,
+    ),
+)
 _STABILIZATION_EXCON_K = (
     "d33d4111e4a288c4cead005ce5f1b20315ff2d5e"  # pragma: allowlist secret - public W2 controller
 )
@@ -1870,6 +1897,33 @@ def _stabilization_final_head(read: Callable[[str], Any], callers: str, pr: dict
         require(leaf is not None and leaf[0] == "100644", "publisher_stabilization_mapping_only")
 
 
+def _stabilization_scanner_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str
+) -> None:
+    from scripts.ci.prometheus_source_image import require
+
+    prior_k, prior_w = _STABILIZATION_SCANNER_PRIOR_K, _STABILIZATION_SCANNER_PRIOR_W
+    _stabilization_maintained_material(read, base, prior_k, prior_w)
+    parent = prior_w
+    for revision, digest, paths in _STABILIZATION_SCANNER_EDGES:
+        parent = _stabilization_reviewed_edge(read, parent, revision, digest, paths)
+    templates = tuple(sorted(_STABILIZATION_CALLERS))
+    require(
+        _publisher_source_files(read, prior_k, templates)
+        == _publisher_source_files(read, parent, templates),
+        "publisher_stabilization_scanner_restore_callers",
+    )
+    _stabilization_verifier_successor(
+        read,
+        base,
+        parent,
+        _STABILIZATION_TECH_V5,
+        controller,
+        callers,
+        b'\n_STABILIZATION_TECH_V5 = ""  # pragma: allowlist secret\n',
+    )
+
+
 def _publisher_repair_material(
     read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
 ) -> None:
@@ -1893,7 +1947,9 @@ def _publisher_repair_material(
     require_native_ancestor(cast(GitHubRead, proof), base, controller)
     if stabilization:
         technical = _prometheus_repair_parent(read, controller)
-        if technical == _STABILIZATION_TECH_V4:
+        if technical == _STABILIZATION_TECH_V5:
+            _stabilization_scanner_material(read, base, controller, callers)
+        elif technical == _STABILIZATION_TECH_V4:
             _stabilization_maintained_material(read, base, controller, callers)
         elif technical == _STABILIZATION_TECH_V3:
             _stabilization_excon_material(read, base, controller, callers)
@@ -1956,15 +2012,24 @@ def require_dispatched_publisher_repair_paths(
         _publisher_repair_material(read, grant["base"], grant["controller"], grant["callers"], pr)
         expected = _stabilization_sources() | _STABILIZATION_COMPANIONS
         technical = _prometheus_repair_parent(read, grant["controller"])
-        if technical in (_STABILIZATION_TECH_V2, _STABILIZATION_TECH_V3, _STABILIZATION_TECH_V4):
+        if technical in (
+            _STABILIZATION_TECH_V2,
+            _STABILIZATION_TECH_V3,
+            _STABILIZATION_TECH_V4,
+            _STABILIZATION_TECH_V5,
+        ):
             # Compare BASE to K for the live reader and to W for the validated squash.
             # Intermediate caller reversions and same-path edits count only at the endpoint.
             allowed = (
                 expected | _STABILIZATION_PACKAGE_PATHS | _STABILIZATION_SUCCESSOR_VERIFIER_PATHS
             )
-            if technical in (_STABILIZATION_TECH_V3, _STABILIZATION_TECH_V4):
+            if technical in (
+                _STABILIZATION_TECH_V3,
+                _STABILIZATION_TECH_V4,
+                _STABILIZATION_TECH_V5,
+            ):
                 allowed |= _STABILIZATION_EXCON_PATHS
-            if technical == _STABILIZATION_TECH_V4:
+            if technical in (_STABILIZATION_TECH_V4, _STABILIZATION_TECH_V5):
                 from scripts.ci.prometheus_source_image import OWNER_FOURTH_MATERIAL_PATHS
 
                 allowed |= OWNER_FOURTH_MATERIAL_PATHS

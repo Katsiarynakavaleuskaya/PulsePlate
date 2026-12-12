@@ -7373,6 +7373,145 @@ def test_stabilization_publisher_maintained_source_requires_selected_manifest(
     ]
 
 
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (None, None),
+        ("prefix-parent", "publisher_stabilization_successor_edge"),
+        ("prefix-delta", "publisher_stabilization_successor_delta"),
+        ("caller-template", "publisher_stabilization_scanner_restore_callers"),
+    ],
+)
+def test_stabilization_scanner_repair_keeps_the_reviewed_w3_and_reset(
+    monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None
+) -> None:
+    from scripts.ci import prometheus_source_image as prom
+
+    base = runtime_surface._STABILIZATION_BASE
+    prior_k = runtime_surface._STABILIZATION_SCANNER_PRIOR_K
+    prior_w = runtime_surface._STABILIZATION_SCANNER_PRIOR_W
+    docs, baseline, scanner, technical, controller, callers = (char * 40 for char in "123456")
+    revisions = (docs, baseline, scanner)
+    parents = dict(zip(revisions, (prior_w, docs, baseline), strict=True))
+    paths = tuple(row[2] for row in runtime_surface._STABILIZATION_SCANNER_EDGES)
+    deltas = {
+        rev: {path: (("100644", "a" * 40), ("100644", "b" * 40)) for path in group}
+        for rev, group in zip(revisions, paths, strict=True)
+    }
+    edges = tuple(
+        (rev, prom.sha(prom.canonical_data(deltas[rev])), group)
+        for rev, group in zip(revisions, paths, strict=True)
+    )
+    if fault == "prefix-parent":
+        parents[baseline] = prior_w
+    elif fault == "prefix-delta":
+        deltas[scanner][".github/workflows/frontend-ci.yml"] = (
+            ("100644", "a" * 40),
+            ("100755", "b" * 40),
+        )
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_SCANNER_EDGES", edges)
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_TECH_V5", technical)
+    monkeypatch.setattr(
+        runtime_surface, "_prometheus_repair_parent", lambda _read, child: parents[child]
+    )
+    monkeypatch.setattr(
+        runtime_surface,
+        "_publisher_tree_delta",
+        lambda _read, _parent, child, _paths: deltas[child],
+    )
+    observed: list[tuple[str, ...]] = []
+    monkeypatch.setattr(
+        runtime_surface,
+        "_stabilization_maintained_material",
+        lambda _read, b, k, w: observed.append((b, k, w)),
+    )
+    monkeypatch.setattr(
+        runtime_surface,
+        "_stabilization_verifier_successor",
+        lambda _read, b, parent, t, k, w, slot: observed.append(
+            (b, parent, t, k, w, slot.decode())
+        ),
+    )
+
+    def read_templates(_read: object, head: str, names: tuple[str, ...]) -> dict[str, bytes]:
+        assert (
+            head in {prior_k, scanner}
+            and frozenset(names) == runtime_surface._STABILIZATION_CALLERS
+        )
+        return {
+            name: (
+                b"drift"
+                if fault == "caller-template" and head == scanner and name.endswith("cd.yml")
+                else b"incumbent"
+            )
+            for name in names
+        }
+
+    monkeypatch.setattr(runtime_surface, "_publisher_source_files", read_templates)
+    read = {}.__getitem__
+    if diagnostic:
+        with pytest.raises(prom.QualificationError, match=f"^{diagnostic}$"):
+            runtime_surface._stabilization_scanner_material(read, base, controller, callers)
+        assert observed == [(base, prior_k, prior_w)]
+    else:
+        runtime_surface._stabilization_scanner_material(read, base, controller, callers)
+        assert observed == [
+            (base, prior_k, prior_w),
+            (
+                base,
+                scanner,
+                technical,
+                controller,
+                callers,
+                '\n_STABILIZATION_TECH_V5 = ""  # pragma: allowlist secret\n',
+            ),
+        ]
+
+
+@pytest.mark.parametrize("historical", [False, True])
+def test_stabilization_scanner_dispatch_verifies_the_correct_endpoint(
+    monkeypatch: pytest.MonkeyPatch, historical: bool
+) -> None:
+    from scripts.ci import prometheus_source_image as prom
+
+    base = runtime_surface._STABILIZATION_BASE
+    branch = runtime_surface._STABILIZATION_BRANCH
+    technical, controller, callers = (char * 40 for char in "123")
+    pr = {"number": 2513, "head": {"ref": branch, "sha": callers}}
+    read = {"/pulls/2513": pr}.__getitem__
+    grant = {"pr": "2513", "base": base, "controller": controller, "callers": callers}
+    seen: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_TECH_V5", technical)
+    monkeypatch.setattr(
+        runtime_surface,
+        "publisher_repair_head",
+        lambda *_args, **_kwargs: (base, controller, callers),
+    )
+    monkeypatch.setattr(
+        runtime_surface, "_prometheus_repair_parent", lambda _read, _child: technical
+    )
+    monkeypatch.setattr(prom, "require_native_ancestor", lambda *_args: None)
+    monkeypatch.setattr(
+        runtime_surface,
+        "_stabilization_scanner_material",
+        lambda _read, b, k, w: seen.append((b, k, w)),
+    )
+    expected = "scripts/ci/caddy_compiler/produce.sh"
+
+    def delta(
+        _read: object, left: str, endpoint: str, allowed: frozenset[str]
+    ) -> dict[str, tuple[None, None]]:
+        assert left == base and endpoint == (callers if historical else controller)
+        assert expected in allowed and runtime_surface._STABILIZATION_EXCON_PATHS <= allowed
+        return {expected: (None, None)}
+
+    monkeypatch.setattr(runtime_surface, "_publisher_tree_delta", delta)
+    runtime_surface.require_dispatched_publisher_repair_paths(
+        read, 2513, grant, {expected}, historical=historical
+    )
+    assert seen == [(base, controller, callers)]
+
+
 def test_stabilization_publisher_pins_match_reviewed_inventory() -> None:
     """Independently reviewed Git blobs for the corrected stabilization material."""
     from scripts.ci.prometheus_source_image import canonical_data
