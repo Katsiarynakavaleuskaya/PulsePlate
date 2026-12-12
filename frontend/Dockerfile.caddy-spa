@@ -5,7 +5,7 @@
 # Or with explicit absolute API base (split-origin / Workers):
 #   docker build -f Dockerfile.caddy-spa --build-arg VITE_API_BASE=https://example.com/api/v1 -t pulseplate-caddy:local .
 
-FROM golang:1.26.11-alpine3.23@sha256:db99415e2625ce0ee03eed09edf7f32ae8c58dc399f28cc602a87fe7238119e4 AS caddy-build
+FROM ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:b07c4ffeb19edb75ab2d5e367aaa288abae4d7735cfe6f171d2f06166bee6bb3 AS caddy-build
 
 ENV CGO_ENABLED=0 \
     GOTOOLCHAIN=local \

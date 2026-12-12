@@ -11,22 +11,13 @@
 - Prefer small, focused edits; update any dependent docs or Make targets if needed.
 - Avoid adding network calls to scripts used in CI unless explicitly required.
 
-- The Bookworm libzstd backport uses `build_bookworm_libzstd.sh` from the
-  backend Dockerfile's pinned Debian Bookworm image on Linux/amd64. The
-  helper checks the suite and architecture before root-only APT setup.
-  The designated non-root user builds and tests offline with its own
-  writable HOME and package workdir. APT authenticates the exact Debian security source
-  and normal expiration metadata. The donor repository supplies source
-  records only. Compile offline with Bookworm tools, install the genuine
-  local `libzstd1` package, and verify its runtime dependencies. When an
-  official Bookworm fix is admitted, retire the local package with a clean
-  image rebuild rather than comparing upstream versions across releases.
-
-- For the time-bounded Bookworm scanner exception, retain raw and policy-applied
-  image reports. Verify the original package still blocks and the installed DSO
-  matches the qualified digest. The standalone image audit runs its extra native
-  controls with `python3 -m tests.fixtures.check_trivy_bookworm_backport` from
-  the repository root. [Scope and expiry](../docs/security/CVE-2026-124851-libzstd.md)
+- The backend Dockerfile installs official Bookworm security `libzstd1` and
+  enforces Debian's fixed package floor. The production build verifies that
+  retained `dpkg-deb` loads its package-owned library and passes an offline
+  zstd package roundtrip. The historical backport and strict scan evidence
+  remain in the existing recovery record. The standalone Trivy controls
+  exercise the retired exception with the original finding still visible.
+  [Scope and replacement](../docs/security/CVE-2026-124851-libzstd.md)
 
 - Before freezing changed CI/security Python helper controllers or starting their
   long validation, run the configured mypy hook with `--hook-stage pre-push` on the
@@ -286,6 +277,87 @@ fingerprints and multiplicity. The hook can update line positions and its
 timestamp. It can retire the two old public deploy checksum fingerprints
 when the checked wrappers replace exactly those base-helper pins.
 
+For `codex/stabilize-main-docker-proxy-20261204`, the initial Prometheus
+controller C directly follows the published callers `9b0a3e9d`. Its reviewed
+P0, P1 and selected P2 precede the final technical commit. Verify the
+whole change from base `828b2826`, the exact corrections from the published
+callers, and the reviewed blob inventory. Compare the complete build, CI and
+CD workflows with the nine reviewed ShellCheck corrections. The technical
+source preserves the base Alertmanager controller pin in CI and CD. The next controller
+commit only fills the single empty `_STABILIZATION_TECHNICAL` declaration
+with the technical commit SHA. Its direct child replaces the base pin once in
+each of CI and CD. Recheck the original Q/S/C artifacts, image and base Compose
+files. Inspect the complete corrected material and obtain its independent
+owner designation before publication. The original preparation added the npm
+batch record. In the current main-to-technical inventory the npm and filelock
+security records are the two added regular files. Only the filelock record is
+added from the first prepared source to corrected K. Other governed paths keep
+their original file modes.
+The Alertmanager path check uses the authenticated PR number to select #2513
+before requesting its frozen branch and base. Other PRs on the same base keep
+their existing validation and API requests. The shared Caddy and Alertmanager
+material check requires the designated number and branch together.
+The native jobs check their actual
+published inputs. A later integration with #2491 needs its own base, source,
+caller and publication checks.
+
+For the #2513 corrections after callers `66bb4cf2`, verify the original
+qualified Prometheus selection and the original Alertmanager material at
+those historical callers. Check the intervening glibc, Sourcery and official
+Bookworm package changes against their individually reviewed commits and
+complete trees. Retain the successful image qualification and review
+evidence for the new material. Restore both complete CI/CD templates from
+the historical controller in the dedicated two-file preparation commit.
+Record the final reviewed technical commit in its direct controller child,
+then render both callers from that controller. Independently inspect the
+actual Git objects and designate the new controller and both callers before
+protected publication. Verify current evidence and artifact expiry before
+the first candidate-D dispatch on the published callers.
+
+The Caddy contract uses 3,000 shared admission seconds within the 265-minute
+default job budget. Admission pays for the initial history check, the
+delegated projection and both late source rereads in the build path.
+The other phases retain their individual limits.
+An explicit `CADDY_CONTRACT_TIMEOUT_MINUTES` must cover the complete
+phase ledger. Check the actual run's setting before the first release.
+
+For the #2513 change after `bcb09710`, validate that historical caller
+pair through its original controller. Bind the next technical commit to
+the reviewed Excon update, admission budget and exact corresponding
+checks. Verify both caller templates and designate their new controller
+under the existing publisher procedure. The original #2513 Caddy run
+`48777370305` reached its admission deadline before the build step.
+The subsequent source uses its own initial candidate-D dispatch and
+retained result.
+
+The maintained Caddy compiler in #2513 carries five signed Alpine packages
+from the existing offline producer. Verify the exact OCI archive on the
+runner before executing the compiler, then pass the same verified OCI layout
+to BuildKit. With the shared Prometheus helper changed, qualify the new exact
+source through T, P1, source and package checks, and the image pair before P2.
+Retain the prior native runs with their own completed source identities.
+After the first trusted-main push, the CD compiler step verifies the
+introducing squash, the original successful Caddy candidate and selected
+Prometheus evidence. Verify the compiler's immutable digest by pulling it
+back before building the Caddy runtime image.
+
+The first maintained Caddy dispatch `48953163173` qualified the compiler,
+then stopped before the build. The nested Trivy installer deleted the
+tracked scanner policy by checking out into `trivy/`. Install the same
+digest-verified Trivy release under `RUNNER_TEMP`, and set both Caddy scan
+actions to use it. Preserve the checked-out policy and clean-source gate.
+Review the exact scanner correction and its caller reset as a direct
+successor of the published W3. Retain the verified P24 Prometheus inputs
+and original artifacts. A new candidate-D uses the corrected caller
+identity and repeats native Caddy qualification.
+
+The isolated scanner dispatch `48976215907` qualified the compiler and
+stopped before the build when the authenticated prebuild reread exhausted
+the shared admission budget. Review the exact budget correction against
+the published scanner successor. Use the same scanner, verified image
+selection and original Prometheus artifacts. The corrected caller
+identity runs its own candidate-D using the existing protected flow.
+
 Use the existing Frontend CI manual action on the exact published W. The
 authorized operator supplies `candidate-D` and the technical
 `caddy_source_sha` operand `repair-v1:<W>:<binding SHA-256>`. Derive the
@@ -326,6 +398,223 @@ its original member paths. The original Q/S/C expiry times bound the period
 for which the retained subject is available. Historical
 qualification requires the original CI and CD reads before expiry and merge.
 The direct mapping-only successor is eligible under the same source checks.
+
+## Owner-released Prometheus generation
+
+For the initial #2513 generation, the repository owner inspects the complete
+controller C, P0 source, both caller workflows and their privileged inputs
+before exposing them. C directly follows the previously published #2513
+callers. The P0 commit changes the two CI/CD Prometheus control bindings
+(commit, regular Git blob, byte length and SHA-256), the matching single
+Nightly test-preparation commit and the prepared manifest. Verify the four
+files together in the prepared-phase rehearsal. Each of C→P0, P0→P1 and P1→P2 may include one
+intermediate commit changing only the regular `.secrets.baseline` blob when
+the stock scanner updates public manifest fingerprints. In that case stage
+the generated baseline in its own commit immediately before the actual
+selection commit. Compare both manifests and their baseline records across
+the two commits. If the scanner requires no update, the stage commit is the
+direct child. Keep the six pre-existing reviewed dispositions, configuration
+and every unrelated row intact. The PR number, source ref, base, controller,
+P0, current source, and four-file input digest must identify that reviewed
+generation. The owner holds exclusive ref and dispatch custody until GitHub
+selects each exact source. Reconcile an uncertain send against the original
+run before any further action.
+
+The #2513 validator repair preserves two successful native T originals
+`47536098669/1` on `94357c124634d740a5e78636f6aefcf638d4b3ce` and
+`47589524794/1` on `2a4ea442646a14f81d330c249d58be4c60ace16b`.
+The new K descends from the second prepared source and changes the helper
+substantively after excluding the previous designation literal. Fold the
+review corrections into K, restore the six exact caller prototypes from the
+first P0, and keep the prepared manifest bytes with null selections. In the
+direct helper-only child C′ fill the single empty `OWNER_CORRECTED_MATERIAL`
+with K's full SHA. In the direct child P0′ render the three Prometheus
+workflow operands and replace the single
+`PROMETHEUS_CONTRACT_HELPER_SHA256` assignment in each executable deploy
+wrapper with C′'s helper SHA-256. Preserve the Alertmanager digest and all
+other wrapper bytes. Review the published P0′ and verify its four-file digest
+before the single owner-authorized T for this repair.
+
+The complete original census preserves both historical T jobs and artifact
+identities in chronological order. A successful new T supplies the P1′ tool
+for the actual new generation. Before sending it, exercise the P1 and P2
+stock detect-secrets baseline transitions and validate the prepared source,
+with independent evidence for native job and publisher entry points. The
+stock Base64 row is bound only to the complete public #2513 branch reference
+in its validated retained-tool executor slot and, at P2, the pair executor
+and producer source slots. Deduplicate its typed fingerprint, verify an
+eligible physical line on both sides, and preserve existing scanner
+configuration and findings. A projected P2 belongs to rehearsal evidence.
+On a direct corrected selection edge, authenticate the unchanged baseline
+and verify its rows at both actual manifests. A separate baseline companion
+still requires a valid changed row inventory. The stock scanner runs on
+the exact transition independently.
+Before dispatching Q, read the P1′ selected artifact ID from GitHub and match
+its name, archive digest, canonical API and ZIP URLs, live expiry, repository,
+branch and source SHA to the corrected T run. Retain the readback alongside
+the selected manifest. Release Q on P1′ in a later UTC second than successful
+T job completion, observing the original T run’s terminal success separately.
+Release B on P1′ only after observing successful Q run and both required jobs.
+Its release second must follow the later Q or package job completion second.
+Preserve the two historical T successes and the new original in evidence.
+A failed or ambiguous original consumes its slot pending reconciliation. The
+remaining allowance covers one
+replacement ORAS compile, one Q with package qualification and one B pair
+with four compiles across two images. An owner-eligible dispatch uses the
+reserved run title even when GitHub never reaches a worker.
+
+After P2′, recompute the 54-path SHA-256 over sorted compact JSON of regular
+Git blob IDs from the actual selected source. The exact filelock source set
+includes its separate security record, the sole added regular file from the
+first P0 to K. The main-to-technical delta has two added regular security
+records, the earlier npm owner and the filelock owner. For the published
+preparation `5fc71810`, its selected P2 has a direct technical child with
+five modified regular files: the runtime-dependency checker and its test,
+this instruction file, the main-recovery security document and the Prometheus
+validator test. A generated baseline companion retains its existing checks.
+Before the technical commit, set `_STABILIZATION_CHECKPOINT_P2` to the
+actual selected P2 SHA. Read all 54 Git blob IDs from that P2, including
+the pre-correction security document and Prometheus test. Record their
+complete compact sorted projection in `_STABILIZATION_SOURCE_DIGEST` and
+the matching inventory test. Hash the final reviewed bytes of the three
+non-self files with `git hash-object` and fill their three exact
+`_STABILIZATION_CHECKPOINT_BLOBS` entries. The complete P2→technical
+delta authenticates the original and final blobs for the two replaced source
+members. The previous two-file technical form remains specific to its earlier
+preparations.
+Independently check the five existing PR-2494 N7 coordinates and their deadline.
+Fill the actual technical SHA in the next checker-only commit, then update
+both Alertmanager callers together. The original C remains the historical
+baseline reference.
+
+For later generations, dispatch the same registered workflow on protected
+`main` at the exact current base M. The owner supplies the same-repository
+open PR number and its separately reviewed material P. The trusted checkout
+and signer remain M. The four nominated Git blobs enter a separate data
+directory. The current finite constructor requires complete equality of its
+executable helper, workflow and recipe with the admitted control; a change
+to those executable inputs needs its own reviewed control before using this
+main-dispatched path. Before Q, perform the same selected-artifact readback,
+using T’s actual protected-main executor SHA and ref for its native workflow run.
+There is no per-PR list for ordinary new nominations.
+
+Before sending **each** T, Q or B, use the absolute physical path and exact
+commit of the independently verified, clean operator checkout, and the absolute
+path of its approved Python interpreter. Verify these values independently
+of the nominated PR. Maintain exclusive custody of that checkout and its
+interpreter. Before using the authenticated read-only context, verify the
+checkout contents and imported code against the reviewed source. Supply a
+fresh task-owned directory under an existing private directory.
+
+```bash
+(
+  set -eu
+  cd -P -- "$verified_control_root"
+  test "$PWD" = "$verified_control_root"
+  read_control_git() {
+    /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+      /usr/bin/git --no-replace-objects -c core.fsmonitor=false "$@"
+  }
+  control_head=$(read_control_git rev-parse HEAD)
+  test "$control_head" = "$verified_control_commit"
+  control_status=$(read_control_git status --porcelain=v1 --untracked-files=all)
+  test -z "$control_status"
+  "$verified_control_python" -I -S "$verified_control_root/scripts/ci/prometheus_source_image.py" \
+    --operation owner-preflight --work-dir "$preflight_work_dir" --timeout-seconds 360 --cleanup-seconds 30 \
+    --owner-pr "$pr_number" --owner-binding "$reviewed_binding" \
+    --owner-stage "$stage" --owner-source-ref "$reviewed_full_source_ref"
+)
+```
+
+Use `tool`, `qualification` or `pair` for the stage. This read-only command
+binds the authenticated owner, unique open PR, expected live ref and source,
+and current protected base. A mismatch stops that nomination before dispatch.
+Between this read and GitHub accepting the dispatch, the operator retains
+ref custody and checks the complete stage history. A protected-main advance
+between ordinary stages ends the old nomination at that stage. Preserve
+spent attempts and prior evidence for a separate decision. Other work on
+main can continue. Observe terminal original workflow success alongside the
+required jobs. Use the stable native job `completed_at` times for release
+ordering, including the Q package job before B. A missing time or terminal
+result blocks that release. GitHub's run `updated_at` is mutable.
+
+Before Q or B, run the independently reviewed checkpoint with the same verified
+checkout, explicit interpreter and fresh task-owned directory. Start Python
+with isolated mode and site initialization disabled. Invoke the checker by its
+absolute script path. It validates the physical working directory, interpreter
+and checker location before adding the verified project root to the standard
+library import path. This avoids resolving the checker or its helper from
+the nominated checkout. The checkpoint reads live source and stage scope,
+reads the predecessor evidence twice, compares the two observations, then
+rechecks the live source before emitting public inputs.
+
+```bash
+(
+  set -eu
+  cd -P -- "$verified_control_root"
+  test "$PWD" = "$verified_control_root"
+  read_control_git() {
+    /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+      /usr/bin/git --no-replace-objects -c core.fsmonitor=false "$@"
+  }
+  control_head=$(read_control_git rev-parse HEAD)
+  test "$control_head" = "$verified_control_commit"
+  control_status=$(read_control_git status --porcelain=v1 --untracked-files=all)
+  test -z "$control_status"
+  "$verified_control_python" -I -S "$verified_control_root/scripts/ci/check_docker_runtime_dependency_surface.py" \
+    owner-pre-send --control-root "$verified_control_root" --control-python "$verified_control_python" \
+    --stage "$stage" --pr "$pr_number" --binding "$reviewed_binding" \
+    --source-ref "$reviewed_full_source_ref" --work-dir "$new_check_directory"
+)
+```
+
+A running Q workflow blocks B even when both native jobs already report
+success. Only the existing authorized operator sends the separate dispatch,
+under exclusive custody, after a successful current readback. Reconcile any
+intervening source or history change before acting.
+
+Use only the existing T, Q and B modes. Supply the canonical positive decimal
+`prometheus_pr`, the explicit full `prometheus_source` and
+`prometheus_control`, and `prometheus_binding` as
+`v1:<base>:<control>:<P0>:<source>:<raw inventory SHA-256>`. The inventory
+maps each of the three producer paths and the image manifest path to its
+byte length (`bytes`) and lowercase SHA-256 (`sha256`). Canonical JSON uses
+sorted keys, UTF-8 and compact separators. Verify it against actual immutable
+Git objects. Inputs and the native run title identify an invocation. The
+owner's real release and the original authenticated run supply its authority.
+
+The nominated T, Q and B jobs have fixed 65, 60 and 220 minute ceilings.
+Verify those effective ceilings and that 360 seconds for native binding plus
+30 seconds for transport cleanup fits each eight-minute admission step.
+The B job also reserves a separate eight-minute source binding before SPDX
+signature. Ordinary operations retain their original workflow budgets.
+Owner stage caps cover validation and transport headroom only; all compile
+counts and the two 3600-second build limits remain independently enforced.
+
+- P0 is prepared with null tool, candidate and selection. Release T once for
+  the independently reviewed P0. The resulting coordinates include the native
+  `owner_execution` record with the original executor head, executor ref and
+  nomination. Recheck its archived bytes and native job.
+- The P1 selection commit changes only the canonical image manifest by
+  selecting the actual successful retained T. The owner inspects P1 and its
+  input digest before releasing Q with `xnet062-replay` and its existing
+  read-only package companion. Release B once on the identical P1 after both
+  prerequisites have succeeded. Its two image builds and four compiles use the
+  existing finite native budgets. Automatic retries are zero.
+- P2 selects only B's real outputs and retained provenance. In the selected
+  producer record use the actual source P1 and its PR ref, and preserve the
+  report's independent executor head, executor ref and nomination under
+  `owner_execution`. The original OCI and SPDX attestations are retained; the
+  signed SPDX predicate binds the run and immutable image to the nominated
+  raw source and the native signer. Legacy receipts retain their exact
+  historical interpretation. A missing, expired or conflicting original
+  result blocks dependent use.
+- After P2 on #2513, freeze the complete final reviewed technical material,
+  fill its actual Git SHA in the checker-only controller commit, and render
+  the two Alertmanager caller pins in its direct child. Qualify the final
+  Caddy candidate only for its newly designated source. A later ordinary
+  one-file mapping closeout, merge, main promotion, pullback and deployment
+  each require their existing separate checks or decisions.
 
 ## Retained Alertmanager consumer admission
 

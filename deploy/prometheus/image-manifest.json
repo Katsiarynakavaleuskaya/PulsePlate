@@ -323,14 +323,26 @@
         "-ldflags=-X oras.land/oras/internal/version.Version=1.3.4 -X oras.land/oras/internal/version.GitCommit=db9e29505c3059f2b8fde34ae8cae266c5c765e9 -X oras.land/oras/internal/version.BuildMetadata= -X oras.land/oras/internal/version.GitTreeState=clean"
       ],
       "retained": {
-        "source_head": "47f18515a13136bb5ae4d6836f237735dcdd6498",
-        "run_id": 44141651971,
-        "artifact_id": 14354572705,
-        "artifact_name": "prometheus-oras-44141651971-1",
-        "artifact_digest": "sha256:c70496239d47dbe63cbddf162454bd01b2afcd2be0d0a5d467995ef581a3d960",
+        "source_head": "8af1e0de49f6834f52d92492577e4065c3343fae",
+        "run_id": 48921860337,
+        "artifact_id": 16593671915,
+        "artifact_name": "prometheus-oras-48921860337-1",
+        "artifact_digest": "sha256:77e3e278243faa76d65f34d0051c8ae06c0e305084db63cf58688050b773e63f",
         "binary_sha256": "fd0f289bb157b3bc2daf79af5387ad0ff5100c41aee4c521aa90e4c9939fdb61",
         "binary_bytes": 18509383,
-        "input_digest": "sha256:99d69b0c72151f19c867ddf94e382014e7ea235796a000c9130ddf204b394cd8"
+        "input_digest": "sha256:c68cc53da37e4ed893ad10f8d6e04dc51d9862ea745e2d02d0ddde2f6e983037",
+        "owner_execution": {
+          "executor_head": "8af1e0de49f6834f52d92492577e4065c3343fae",
+          "executor_ref": "refs/heads/codex/stabilize-main-docker-proxy-20261204",
+          "nomination": {
+            "pr": "2513",
+            "base": "828b282673a6ecb12c64c7bbc02881f38c8d7453",
+            "control": "5d72e37498e31a73859913bc3e0199ad78347c43",
+            "p0": "8af1e0de49f6834f52d92492577e4065c3343fae",
+            "source": "8af1e0de49f6834f52d92492577e4065c3343fae",
+            "source_digest": "a937c64fe1fbfac821fd3f59b37705418744d0085a9e132aab4c84873f15504a"
+          }
+        }
       }
     },
     "platform": "linux/amd64",
@@ -357,11 +369,33 @@
     }
   },
   "selection": {
-    "repository": "ghcr.io/katsiarynakavaleuskaya/pulseplate",
-    "platform": "linux/amd64",
-    "root_media_type": "application/vnd.oci.image.manifest.v1+json",
-    "manifest_digest": "sha256:af382351ec15d9b11d42093a05289361a74e56f43a48200d295349044a6e9e44",
+    "binaries": {
+      "prometheus": {
+        "sha256": "8c72f86543c8fea010689aae95e72f9de79e3477e15c04dfb9d0399bd2f5d02e",
+        "version": "3.15.0"
+      },
+      "promtool": {
+        "sha256": "5a0e20cdced715442007f09d8dcb531d48c4ca39cf2aba84b12e9a39d0560834",
+        "version": "3.15.0"
+      }
+    },
     "config_digest": "sha256:4e023bf562b1737886be0127ad177f397221b7d54a57adf283484c4f26870a81",
+    "diff_ids": [
+      "sha256:9486261b5a13f63ca6904b36721527ac8f19df53d300560138d69ae9b4c203de",
+      "sha256:621c35e751a51a9a9dc3e80aa0b7fe8be2a93402ea6ccd307d30852cd7776cda",
+      "sha256:92a3b02188b326c1b10a0a375d3c0019dff4ee8ff02a4b51a7e640bb9400932f",
+      "sha256:ef430e4865b6130e131d5777c1d072fdcc89478668d10ab41a18549e0fdc88b5",
+      "sha256:275a30dd8ce958b21daa9ad962c6fbc09f98306ee2f486b65c9075dc257b1412",
+      "sha256:4d049f83d9cf21d1f5cc0e11deaf36df02790d0e60c1a3829538fb4b61685368",
+      "sha256:af5aa97ebe6ce1604747ec1e21af7136ded391bcabe4acef882e718a87c86bcc",
+      "sha256:6f1cdceb6a3146f0ccb986521156bef8a422cdbb0863396f7f751f575ba308f4",
+      "sha256:bd3cdfae1d3fdd83a2231d608969b38b82349777c2fff9a7c12d54f8ac5c9b38",
+      "sha256:4cde6b0bb6f50a5f255eef7b2a42162c661cf776b803225dcac9a659e396bb6b",
+      "sha256:ad51d0769d16ba578106a177987dfe3d2e02c1668c852b795b2f6b024068242a",
+      "sha256:187cfc6d1e3e8a40a5e64653bcd3239c140807dcf1c09e48021178705a5a6139",
+      "sha256:0762a1f6557d1e88a761ab05aa7f65a10dc0e559913ea13befb873d907e1a396",
+      "sha256:cc98062b6b7a85e013a1abc67fa31054cba382b7612eb2f78b283ec3469882ed"
+    ],
     "layers": [
       {
         "digest": "sha256:2cc7ee286bf3a9e6af5f71756d7fc8e22e23ce65fec9047d774511ffcef79fa8",
@@ -434,85 +468,75 @@
         "size": 111540999
       }
     ],
-    "diff_ids": [
-      "sha256:9486261b5a13f63ca6904b36721527ac8f19df53d300560138d69ae9b4c203de",
-      "sha256:621c35e751a51a9a9dc3e80aa0b7fe8be2a93402ea6ccd307d30852cd7776cda",
-      "sha256:92a3b02188b326c1b10a0a375d3c0019dff4ee8ff02a4b51a7e640bb9400932f",
-      "sha256:ef430e4865b6130e131d5777c1d072fdcc89478668d10ab41a18549e0fdc88b5",
-      "sha256:275a30dd8ce958b21daa9ad962c6fbc09f98306ee2f486b65c9075dc257b1412",
-      "sha256:4d049f83d9cf21d1f5cc0e11deaf36df02790d0e60c1a3829538fb4b61685368",
-      "sha256:af5aa97ebe6ce1604747ec1e21af7136ded391bcabe4acef882e718a87c86bcc",
-      "sha256:6f1cdceb6a3146f0ccb986521156bef8a422cdbb0863396f7f751f575ba308f4",
-      "sha256:bd3cdfae1d3fdd83a2231d608969b38b82349777c2fff9a7c12d54f8ac5c9b38",
-      "sha256:4cde6b0bb6f50a5f255eef7b2a42162c661cf776b803225dcac9a659e396bb6b",
-      "sha256:ad51d0769d16ba578106a177987dfe3d2e02c1668c852b795b2f6b024068242a",
-      "sha256:187cfc6d1e3e8a40a5e64653bcd3239c140807dcf1c09e48021178705a5a6139",
-      "sha256:0762a1f6557d1e88a761ab05aa7f65a10dc0e559913ea13befb873d907e1a396",
-      "sha256:cc98062b6b7a85e013a1abc67fa31054cba382b7612eb2f78b283ec3469882ed"
-    ],
+    "manifest_digest": "sha256:af382351ec15d9b11d42093a05289361a74e56f43a48200d295349044a6e9e44",
+    "platform": "linux/amd64",
+    "repository": "ghcr.io/katsiarynakavaleuskaya/pulseplate",
+    "root_media_type": "application/vnd.oci.image.manifest.v1+json",
     "runtime_ref": "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:af382351ec15d9b11d42093a05289361a74e56f43a48200d295349044a6e9e44",
-    "binaries": {
-      "prometheus": {
-        "sha256": "8c72f86543c8fea010689aae95e72f9de79e3477e15c04dfb9d0399bd2f5d02e",
-        "version": "3.15.0"
-      },
-      "promtool": {
-        "sha256": "5a0e20cdced715442007f09d8dcb531d48c4ca39cf2aba84b12e9a39d0560834",
-        "version": "3.15.0"
-      }
-    },
-    "ui_inventory_sha256": "4b2cc436986f469e58640ef3a4cf61d0920bb0d28405e7289924bc5c81472fa3",
     "source_revision": "5241a27fe3c6983549fccc32f6e65917408c63cd",
+    "ui_inventory_sha256": "4b2cc436986f469e58640ef3a4cf61d0920bb0d28405e7289924bc5c81472fa3",
     "version": "3.15.0"
   },
   "candidate": {
     "repository": {
-      "id": 1043311030,
-      "full_name": "Katsiarynakavaleuskaya/PulsePlate"
+      "full_name": "Katsiarynakavaleuskaya/PulsePlate",
+      "id": 1043311030
     },
     "producer": {
       "workflow_id": 199904435,
       "workflow_path": ".github/workflows/build.yml",
-      "source_head": "fa06fb96157b358f06056a3555b7aa21b56a5f6c",
-      "source_ref": "refs/heads/codex/dependency-alertmanager-remediation",
-      "pr_number": 2494,
-      "run_id": 44266270718,
+      "source_head": "46ab63839ec0674fdeb1f7d20792492b3844b178",
+      "source_ref": "refs/heads/codex/stabilize-main-docker-proxy-20261204",
+      "pr_number": 2513,
+      "run_id": 48936381786,
       "run_attempt": 1,
       "job_ids": [
-        134671470932
+        150510900956
       ],
       "raw_producer": {
         "scripts/ci/prometheus_source_image.py": {
-          "bytes": 501077,
-          "sha256": "caeef6254bb44aa0a1ac54c069e0f88c095d91bd17da1adc568c0d57d400e858"
+          "bytes": 608626,
+          "sha256": "0be493bfcd60143ddf2fc440c0ef232cd961bd8bd1997e36358ea9b41f11879b"
         },
         ".github/workflows/build.yml": {
-          "bytes": 78204,
-          "sha256": "3c22a13fbabdc282c40ed7b57fa02566a9625d9ce69f62f241ebc34ec124aa3e"
+          "bytes": 90818,
+          "sha256": "f70faa1f0df490a8f9dcd279e84ed7bec4b86752a6cd1fdafab0434e4bb8fdf4"
         },
         "deploy/prometheus/Containerfile": {
           "bytes": 587,
           "sha256": "9608dfd00932fcec4c8be42bece02782aaf61936d957cb9b6c3eae6fa6273aa8"
         }
       },
-      "input_projection_sha256": "4e34b3f4a2fdb383ab260abc2827c310b41cfcfc1df7fc837fb4a753400ecb22"
+      "input_projection_sha256": "fc82a5ed8e782865a9017a6186bf1b544a862895470268b3afd748867eb36212",
+      "owner_execution": {
+        "executor_head": "46ab63839ec0674fdeb1f7d20792492b3844b178",
+        "executor_ref": "refs/heads/codex/stabilize-main-docker-proxy-20261204",
+        "nomination": {
+          "base": "828b282673a6ecb12c64c7bbc02881f38c8d7453",
+          "control": "5d72e37498e31a73859913bc3e0199ad78347c43",
+          "p0": "8af1e0de49f6834f52d92492577e4065c3343fae",
+          "pr": "2513",
+          "source": "46ab63839ec0674fdeb1f7d20792492b3844b178",
+          "source_digest": "fe35d3b8ef59323d1620e2e9ebedb120caccaf41e6a78fc71ddd3746ce463bfe"
+        }
+      }
     },
     "artifact": {
-      "id": 14412210191,
-      "name": "prometheus-source-candidate-44266270718-1",
-      "digest": "sha256:2137e93d0606cba6544431caa6fb3ee07f7fa4e4f9531696739570b21e9b1eeb",
-      "size": 933565360,
-      "expires_at": "2027-02-16T08:21:27Z",
-      "archive_sha256": "2137e93d0606cba6544431caa6fb3ee07f7fa4e4f9531696739570b21e9b1eeb"
+      "id": 16601113228,
+      "name": "prometheus-source-candidate-48936381786-1",
+      "size": 923788296,
+      "digest": "sha256:f285acfa3a99ab5d99ef49c249bc4e0d3cd653497717227607a6b0be2754d8da",
+      "archive_sha256": "f285acfa3a99ab5d99ef49c249bc4e0d3cd653497717227607a6b0be2754d8da",
+      "expires_at": "2027-03-12T05:28:31Z"
     },
     "outputs": {
       "oci_archive_sha256": "5b913df0a83a290e698774124d24c2f6cc4bde3ac547a012c7bb03e80f0323c3",
       "docker_archive_sha256": "71b248bd9a6d03f52450387a1e9c8b10e7e735f93b82419bbb5914fdfe4d1658",
       "native_report_sha256": "b3788558c74628585cc3e9646d7caa2497c825ed8b5a7aa88871560b1702b42d",
-      "pair_report_sha256": "5e250cf399bc666b5389a9db9e8f405601375258e0a2a71b7c3ede4b63fb5402",
-      "spdx_sha256": "b4ff09e635e8167dd97dc6e08c9ff9c07fa05a88e5d2df87bb373655453862ce",
-      "provenance_bundle_sha256": "4b388f7ec3f87473dd0a141e9572b389a2b503b5061c325f597ef76edf4d8f51",
-      "sbom_bundle_sha256": "84125c25812c36afd1918cf01bdd8b79897b2dd1dbec191f7be729e792b76106"
+      "pair_report_sha256": "11fc5671dc934a90a4c64da175828ec38b28dd8055850f289c97ddbecbc48fdf",
+      "spdx_sha256": "0c277abd4e54d1aaf285fb6b6a40ffbb40125344b7a39449a09a76c4dbccb454",
+      "provenance_bundle_sha256": "24549a8148764eeb3347a93335553264dbdabda226d147d35b219aaf8cfffeb6",
+      "sbom_bundle_sha256": "9ff210241b6c58d4f8fcce29744e7ff6692d4d959b3979c72ca2b83b27aab03a"
     }
   }
 }

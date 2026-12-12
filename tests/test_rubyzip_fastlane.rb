@@ -34,7 +34,7 @@ module RubyzipFastlaneFixtures
         remote: https://rubygems.org/
         specs:
           CFPropertyList (3.0.8)
-          excon (1.5.0)
+          excon (1.12.0)
           json (2.19.9)
           jwt (3.2.0)
           public_suffix (#{suffix_version})
@@ -251,7 +251,7 @@ module RubyzipFastlaneFixtures
             lock = lock.gsub('  remote: https://rubygems.org/', '  remote: https://mirror.invalid/')
           when 'jwt_floor' then lock = lock.gsub('jwt (3.2.0)', 'jwt (3.1.0)')
           when 'json_floor' then lock = lock.gsub('json (2.19.9)', 'json (2.19.8)')
-          when 'excon_floor' then lock = lock.gsub('excon (1.5.0)', 'excon (1.4.2)')
+          when 'excon_floor' then lock = lock.gsub('excon (1.12.0)', 'excon (1.11.0)')
           when 'bundler_drift' then lock = lock.gsub('   2.4.22', '   2.5.11')
           when 'empty_platforms' then lock = lock.gsub("PLATFORMS\n  ruby", 'PLATFORMS')
           when 'duplicate_platform' then lock = lock.gsub("PLATFORMS\n  ruby", "PLATFORMS\n  ruby\n  ruby")

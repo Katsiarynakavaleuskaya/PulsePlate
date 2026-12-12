@@ -16,6 +16,8 @@ import shutil
 import subprocess
 from typing import cast
 
+from tests.helpers.prometheus_control import BOOTSTRAP_REF, ORDINARY_BUILD_IF
+
 import pytest
 import yaml
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
@@ -1269,8 +1271,8 @@ def test_all_active_checkout_uses_have_one_exact_v7_pin() -> None:
         ".github/workflows/security.yml",
         ".github/workflows/trivy.yml",
     }
-    # Incoming 91 sites, six retained consumers and two restored manual producer/support sites.
-    assert len(observed_checkout_uses) == 99
+    # The owner-admission job adds one checkout to the reviewed predecessor's 99 sites.
+    assert len(observed_checkout_uses) == 100
     assert {path for path, _ in observed_checkout_uses} == expected_checkout_workflows
 
 
@@ -1746,10 +1748,10 @@ def test_node24_frontend_builder_guard_rejects_continued_canonical_owner() -> No
 
 
 @pytest.mark.parametrize("escape_character", ("\\", "`"))
-@pytest.mark.parametrize("stage_prefix", ("FROM golang:", "FROM node:", "FROM caddy:"))
+@pytest.mark.parametrize("stage_index", range(3), ids=("caddy-build", "frontend-build", "runtime"))
 def test_node24_frontend_builder_guard_rejects_absorbed_from_stage(
     escape_character: str,
-    stage_prefix: str,
+    stage_index: int,
 ) -> None:
     """A preceding continuation cannot absorb any physical FROM line."""
 
@@ -1760,7 +1762,7 @@ def test_node24_frontend_builder_guard_rejects_absorbed_from_stage(
             "# syntax=docker/dockerfile:1\n# escape=`",
             1,
         )
-    stage = next(line for line in dockerfile.splitlines() if line.startswith(stage_prefix))
+    stage = [line for line in dockerfile.splitlines() if line.startswith("FROM ")][stage_index]
     absorbed = dockerfile.replace(
         stage,
         "\n".join((f"RUN : {escape_character}", stage)),
@@ -4024,9 +4026,7 @@ def test_active_sbom_action_refs_use_verified_v0_24_0_sha_and_preserve_contracts
                 "format": "spdx-json",
                 "output-file": "sbom.spdx.json",
             },
-            "github.event_name != 'pull_request' && "
-            "(github.event_name != 'workflow_dispatch' || "
-            "inputs.mode == 'normal')",
+            "github.event_name != 'pull_request' && (" + ORDINARY_BUILD_IF + ")",
             None,
             None,
             None,
@@ -4106,6 +4106,10 @@ def test_active_sbom_action_refs_use_verified_v0_24_0_sha_and_preserve_contracts
                 "format": "spdx-json",
                 "output-file": "${{ runner.temp }}/prometheus-pair-${{ github.run_id }}-1/evidence/sbom.spdx.json",
             },
+            "!cancelled() && (needs.prometheus-owner-admission.result == 'success' ||\n"
+            " (needs.prometheus-owner-admission.result == 'skipped' && inputs.prometheus_pr == '' && inputs.prometheus_binding == '' &&\n"
+            "  inputs.prometheus_source == '' && inputs.prometheus_control == '' &&\n"
+            f"  github.ref != '{BOOTSTRAP_REF}')) &&\n"
             "github.event_name == 'workflow_dispatch' && inputs.mode == 'prometheus-source-pair' && github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'",
             None,
             None,
@@ -6305,7 +6309,7 @@ IOS_TESTS_JOB_IF = (
 )
 # SHA-256 of the exact yaml.safe_load() complete-unit run scalar; no normalization is permitted.
 IOS_UNIT_RUN_SHA256 = (
-    "db7b3a74ea8066fd3094627b8458c4c02c34178ffd212a35b9d3f32af771fbdb"  # pragma: allowlist secret
+    "63d001b51b0206b30847f59fbca2af404de37bd96e81f4ba9b742f79d8284d7c"  # pragma: allowlist secret
 )
 # SHA-256 of the exact yaml.safe_load() Release run scalar; no normalization is permitted.
 IOS_RELEASE_BUILD_RUN_SHA256 = (
@@ -6313,7 +6317,7 @@ IOS_RELEASE_BUILD_RUN_SHA256 = (
 )
 # Non-secret SHA-256 of the exact yaml.safe_load() UI smoke run scalar; no normalization.
 IOS_UI_SMOKE_RUN_SHA256 = (
-    "5f1d716454b29853b7b5e5356cfde3fd664110eb7620262f38a54a4f37c14e22"  # pragma: allowlist secret
+    "62583b464621aa55974ca97c5fc236ba78e56289a73336d09d17da3ee21a3030"  # pragma: allowlist secret
 )
 
 

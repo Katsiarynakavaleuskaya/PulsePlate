@@ -66,3 +66,31 @@ def pinned_prometheus_control_bytes(repo_root: Path, revision: str) -> bytes:
         == match[1]
     )
     return raw
+
+
+# Expectations for the host's documented context grammar. No condition is loaded from candidate YAML.
+BOOTSTRAP_REF = "refs/heads/codex/stabilize-main-docker-proxy-20261204"  # pragma: allowlist secret - public Git ref
+OWNER_DISPATCH_HOST = " ".join(
+    f"""github.event_name == 'workflow_dispatch' && github.repository_id == '1043311030' &&
+    github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.actor_id == '169792616' &&
+    inputs.prometheus_pr != '' && inputs.prometheus_binding != '' &&
+    inputs.prometheus_source != '' && inputs.prometheus_control != '' && inputs.tool_prefetch_predecessor == '' &&
+    ((github.ref == 'refs/heads/main' && github.ref_protected && github.sha == inputs.prometheus_control &&
+    github.sha != inputs.prometheus_source && inputs.prometheus_pr != '2513') ||
+    (github.ref == '{BOOTSTRAP_REF}' &&
+    github.sha == inputs.prometheus_source && github.sha != inputs.prometheus_control && inputs.prometheus_pr == '2513')) &&
+    ((inputs.mode == 'prometheus-source-qualify' && inputs.prometheus_module_action == 'xnet062-replay') ||
+    ((inputs.mode == 'prometheus-oras-qualify' || inputs.mode == 'prometheus-source-pair') &&
+    inputs.prometheus_module_action == 'unchanged'))""".split()
+)
+OWNER_OR_LEGACY = " ".join(
+    f"""!cancelled() && (needs.prometheus-owner-admission.result == 'success' ||
+    (needs.prometheus-owner-admission.result == 'skipped' && inputs.prometheus_pr == '' && inputs.prometheus_binding == '' &&
+    inputs.prometheus_source == '' && inputs.prometheus_control == '' &&
+    github.ref != '{BOOTSTRAP_REF}')) &&""".split()
+)
+ORDINARY_BUILD_IF = (
+    "github.event_name != 'workflow_dispatch' || "
+    "(inputs.mode == 'normal' && !inputs.prometheus_pr && !inputs.prometheus_binding && "
+    "!inputs.prometheus_source && !inputs.prometheus_control)"
+)

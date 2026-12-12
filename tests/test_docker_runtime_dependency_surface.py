@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import lru_cache
 import hashlib
 import json
@@ -2132,25 +2133,25 @@ def test_caddy_actual_loaded_runtime_requires_complete_native_boundary_and_clean
 def test_caddy_reuse_input_inventory_binds_all_caller_enumerated_files(
     tmp_path: Path, fault: str | None
 ) -> None:
-    paths = [
+    frontend = [
         "frontend/Dockerfile.caddy-spa",
         "frontend/package-lock.json",
         "frontend/.dockerignore",
         "frontend/src/main.tsx",
-        ".github/workflows/frontend-ci.yml",
-        "deploy/Caddyfile",
-        "deploy/Caddyfile.production",
-        "scripts/ci/check_docker_runtime_dependency_surface.py",
-        "scripts/ci/prometheus_source_image.py",
-        "scripts/ci/check_trivy_ignore_policy_expiry.py",
-        "trivy/ignore-policy.rego",
     ]
+    compiler = "scripts/ci/caddy_compiler/retained.py"
+    fixed = sorted(runtime_surface.CADDY_CI_FIXED_SOURCES)
+    assert compiler in fixed
+
+    # The fixed owners and caller-enumerated frontend inventory are both required.
+    paths = [*frontend, *fixed]
+
     for name in paths:
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("material\n")
     if fault == "missing-owner":
-        paths.remove("trivy/ignore-policy.rego")
+        paths.remove(compiler)
     elif fault == "missing-recipe":
         paths.remove("frontend/Dockerfile.caddy-spa")
     elif fault == "extra-owner":
@@ -3440,7 +3441,7 @@ def test_caddy062_current_generated_metadata_bindings_match_exact_observed_DATA(
     )
     recipe = Path(__file__).resolve().parents[1] / "frontend/Dockerfile.caddy-spa"
     assert hashlib.sha256(recipe.read_bytes()).hexdigest() == (
-        "5c3425b7d668dd4a768ddca65f4b483b97c3dfdf8735bfb2a0520b711e68540c"
+        "5925aea3c1420a977e58393647bcb49a1514c30ff53669f84e813da0c80f0ab6"  # pragma: allowlist secret - public Dockerfile checksum
     )
 
 
@@ -3682,7 +3683,7 @@ def test_caddy062_charge_step_requires_independently_reviewed_same_run_outputs(
         "run_attempt": 1,
         "recipe_sha256": inputs["frontend/Dockerfile.caddy-spa"]["sha256"],
         "compiler_platform": {
-            "digest": "sha256:6fa4e6dc2fc42920e53eb6b6a7e928155dc68282060f0901ec3cdd134c3a0eb5"
+            "digest": "sha256:b07c4ffeb19edb75ab2d5e367aaa288abae4d7735cfe6f171d2f06166bee6bb3"  # pragma: allowlist secret - public compiler digest
         },
         "compiler_go_version_sha256": "3008ffc50874cac169bf0446997798346d244c5c1ff94af771a02191f465a4b1",
         "compiler_scan": {"Secrets_fields_absent": 1},
@@ -3961,21 +3962,15 @@ def test_caddy_metadata_native_identity_delegates_without_config_ID_alias() -> N
         Path(__file__).resolve().parents[1] / ".github/workflows/frontend-ci.yml"
     ).read_text()
     assert (
-        "image_relation = native_go_identity(observed, raw, platform_raw, expected_source=compiler)"
-        in workflow
+        'image_relation = native_retained_caddy_compiler_identity(observed, retained / "compiler.oci.tar", '
+        "manifest_raw, deadline=native.deadline)" in workflow
     )
-    assert (
-        "native_container_image_identity(inspected, image_relation, expected_source=compiler)"
-        in workflow
-    )
-    assert (
-        "native_container_image_identity(terminal, image_relation, expected_source=compiler)"
-        in workflow
-    )
-    assert (
-        "native_container_image_identity(actual, image_relation, expected_source=compiler)"
-        in workflow
-    )
+    assert 'image_relation["operand"] == observed["Id"]' in workflow
+    for operand in ("inspected", "terminal", "actual", "version_after", "stopped"):
+        assert (
+            f"native_container_image_identity({operand}, image_relation, "
+            "expected_source=CADDY_RETAINED_COMPILER_SOURCE)" in workflow
+        )
     assert 'inspected["Id"] == container_id' in workflow
     assert (
         "validate_caddy_metadata_custody(version_before, version_after, started_id=version_id)"
@@ -3988,7 +3983,7 @@ def test_caddy_metadata_native_identity_delegates_without_config_ID_alias() -> N
         "validate_caddy_metadata_custody(owned_profiles[name], actual, started_id=started_id)"
         in workflow
     )
-    assert 'version_before["Config"]["Cmd"] == ["version"]' in workflow
+    assert 'actual["Config"]["Cmd"] == ["version"]' in workflow
     assert 'inspected["Config"]["Cmd"] == ["-c", script]' in workflow
     assert 'json.loads(platform_raw)["config"]["digest"] == observed["Id"]' not in workflow
     assert (
@@ -5633,18 +5628,11 @@ def _fixture_git_object_id(kind: str, contents: bytes) -> str:
     return _fixture_git(root, "hash-object", "-t", kind, "--stdin", data=contents).decode().strip()
 
 
-def _prometheus_repair_git_fixture(
-    monkeypatch: pytest.MonkeyPatch,
-    fault: str | None,
-    *,
-    historical: bool = False,
-    repository: Path | None = None,
-    dispatched: bool = False,
-) -> tuple[Any, dict[str, Any], dict[str, str]]:
-    """Closed immutable Git-response fixture, using real blob content addressing and original Q/S/C."""
+def _publisher_git_fixture_objects(
+    repository: Path | None,
+) -> tuple[dict[str, Any], Callable[[bytes], str], Callable[..., str]]:
+    """Build authenticated Git objects, optionally writing them to a native fixture repository."""
     import base64
-
-    from scripts.ci import prometheus_source_image as prom
 
     if repository is not None:
         repository.mkdir()
@@ -5661,9 +5649,6 @@ def _prometheus_repair_git_fixture(
             stored.add(oid)
         return oid
 
-    incumbent = "a" * 40
-    subject, accepted = _repair_subject_fixture()
-    repo = {"id": 1043311030, "full_name": runtime_surface.CADDY_REPOSITORY}
     endpoints: dict[str, Any] = {}
 
     def blob(raw: bytes) -> str:
@@ -5709,6 +5694,22 @@ def _prometheus_repair_git_fixture(
         second_parent: str | None = None,
     ) -> str:
         tree_oid = tree(files)
+
+        def recursive(oid: str, parent_path: str = "") -> list[dict[str, str]]:
+            result = []
+            for row in endpoints["/git/trees/" + oid]["tree"]:
+                path = parent_path + row["path"]
+                result.append({**row, "path": path})
+                if row["type"] == "tree":
+                    result.extend(recursive(row["sha"], path + "/"))
+            return result
+
+        endpoints["/git/trees/" + tree_oid + "?recursive=1"] = {
+            "sha": tree_oid,
+            "truncated": False,
+            "tree": recursive(tree_oid),
+        }
+
         parents = [revision for revision in (parent, second_parent) if revision is not None]
         parent_header = "".join("parent " + revision + "\n" for revision in parents)
         identity = "Native Fixture <fixture@example.invalid> 1770000000 +0000"
@@ -5725,6 +5726,98 @@ def _prometheus_repair_git_fixture(
         }
         return oid
 
+    return endpoints, blob, node
+
+
+def _repair_fixture_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime, timezone
+
+    class FixtureClock(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return cls(2026, 1, 1, 1, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(runtime_surface, "datetime", FixtureClock)
+
+
+def _add_historical_reader_jobs(
+    endpoints: dict[str, Any], pr: dict[str, Any], w: str, close: str, fault: str | None
+) -> None:
+    repo = pr["base"]["repo"]
+    for run_number, ((workflow, jobname), steps) in enumerate(
+        runtime_surface._REPAIR_NATIVE_STEPS.items(), 22
+    ):
+        flow_id = 123 if workflow == "cd.yml" else 124
+        workflow_path = ".github/workflows/" + workflow
+        endpoints["/actions/workflows/" + workflow] = {"id": flow_id, "path": workflow_path}
+        row = {
+            "id": run_number,
+            "run_attempt": 1,
+            "event": "pull_request",
+            "head_sha": w,
+            "workflow_id": flow_id,
+            "repository": repo,
+            "head_repository": repo,
+            "path": workflow_path,
+            "head_branch": pr["head"]["ref"],
+            "pull_requests": [{**pr, "head": {**pr["head"], "sha": w}}],
+            "created_at": "2026-01-01T01:00:00Z",
+            "run_started_at": "2026-01-01T01:00:05Z",
+            "status": "completed",
+            "conclusion": "success",
+        }
+        for at, rows in ((w, [row]), (close, [])):
+            endpoints[
+                f"/actions/workflows/{workflow}/runs?event=pull_request&head_sha={at}&per_page=100&page=1"
+            ] = {"total_count": len(rows), "workflow_runs": rows}
+        endpoints[f"/actions/runs/{run_number}/attempts/1"] = row
+        endpoints[f"/actions/runs/{run_number}/attempts/1/jobs?per_page=100&page=1"] = {
+            "total_count": 1,
+            "jobs": [
+                {
+                    "id": run_number + 100,
+                    "name": jobname,
+                    "run_id": run_number,
+                    "run_attempt": 1,
+                    "head_sha": w,
+                    "started_at": "2026-01-01T01:01:00Z",
+                    "completed_at": "2026-01-01T01:30:00Z",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": step,
+                            "started_at": "2026-01-01T01:02:00Z",
+                            "completed_at": "2026-01-01T01:15:00Z",
+                            "status": "completed",
+                            "conclusion": (
+                                "skipped"
+                                if fault == "missing-CI" and workflow == "ci.yml"
+                                else "success"
+                            ),
+                        }
+                        for step in steps
+                    ],
+                }
+            ],
+        }
+
+
+def _prometheus_repair_git_fixture(
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str | None,
+    *,
+    historical: bool = False,
+    repository: Path | None = None,
+    dispatched: bool = False,
+) -> tuple[Any, dict[str, Any], dict[str, str]]:
+    """Closed immutable Git-response fixture, using real blob content addressing and original Q/S/C."""
+    from scripts.ci import prometheus_source_image as prom
+
+    endpoints, blob, node = _publisher_git_fixture_objects(repository)
+    incumbent = "a" * 40
+    subject, accepted = _repair_subject_fixture()
+    repo = {"id": 1043311030, "full_name": runtime_surface.CADDY_REPOSITORY}
     ci = ".github/workflows/ci.yml"
     old_prom = "b" * 40
     old_finding = {
@@ -6099,74 +6192,11 @@ def _prometheus_repair_git_fixture(
             == 1
         )
     if dispatched:
-        from datetime import datetime, timezone
-
-        class FixtureClock(datetime):
-            @classmethod
-            def now(cls, tz: Any = None) -> datetime:
-                return cls(2026, 1, 1, 1, tzinfo=timezone.utc)
-
-        monkeypatch.setattr(runtime_surface, "datetime", FixtureClock)
+        _repair_fixture_clock(monkeypatch)
     if dispatched and fault != "prior-W-only":
         native.add(native.projection(started="2026-01-01T00:00:00Z"))
         if historical:
-            for run_number, ((workflow, jobname), steps) in enumerate(
-                runtime_surface._REPAIR_NATIVE_STEPS.items(), 22
-            ):
-                flow_id = 123 if workflow == "cd.yml" else 124
-                workflow_path = ".github/workflows/" + workflow
-                endpoints["/actions/workflows/" + workflow] = {"id": flow_id, "path": workflow_path}
-                row = {
-                    "id": run_number,
-                    "run_attempt": 1,
-                    "event": "pull_request",
-                    "head_sha": w,
-                    "workflow_id": flow_id,
-                    "repository": repo,
-                    "head_repository": repo,
-                    "path": workflow_path,
-                    "head_branch": pr["head"]["ref"],
-                    "pull_requests": [{**pr, "head": {**pr["head"], "sha": w}}],
-                    "created_at": "2026-01-01T01:00:00Z",
-                    "run_started_at": "2026-01-01T01:00:05Z",
-                    "status": "completed",
-                    "conclusion": "success",
-                }
-                for at, rows in ((w, [row]), (close, [])):
-                    endpoints[
-                        f"/actions/workflows/{workflow}/runs?event=pull_request&head_sha={at}&per_page=100&page=1"
-                    ] = {"total_count": len(rows), "workflow_runs": rows}
-                endpoints[f"/actions/runs/{run_number}/attempts/1"] = row
-                endpoints[f"/actions/runs/{run_number}/attempts/1/jobs?per_page=100&page=1"] = {
-                    "total_count": 1,
-                    "jobs": [
-                        {
-                            "id": run_number + 100,
-                            "name": jobname,
-                            "run_id": run_number,
-                            "run_attempt": 1,
-                            "head_sha": w,
-                            "started_at": "2026-01-01T01:01:00Z",
-                            "completed_at": "2026-01-01T01:30:00Z",
-                            "status": "completed",
-                            "conclusion": "success",
-                            "steps": [
-                                {
-                                    "name": step,
-                                    "started_at": "2026-01-01T01:02:00Z",
-                                    "completed_at": "2026-01-01T01:15:00Z",
-                                    "status": "completed",
-                                    "conclusion": (
-                                        "skipped"
-                                        if fault == "missing-CI" and workflow == "ci.yml"
-                                        else "success"
-                                    ),
-                                }
-                                for step in steps
-                            ],
-                        }
-                    ],
-                }
+            _add_historical_reader_jobs(endpoints, pr, w, close, fault)
 
     def read(path: str) -> Any:
         if fault == "prior-W-only" and "/runs?" in path and f"head_sha={w1}&" in path:
@@ -6325,3 +6355,1460 @@ def test_corrected_controller_requires_implementation_or_regression_delta(
     grant = runtime_surface.publisher_repair_dispatch(read, pr)
     assert grant is not None
     assert (grant["controller"], grant["callers"]) == (material["controller"], material["callers"])
+
+
+def _stabilization_successor_fixture(
+    monkeypatch: pytest.MonkeyPatch,
+    blob: Callable[[bytes], str],
+    node: Callable[..., str],
+    controller: str,
+    historical_w: str,
+    old_templates: dict[str, tuple[str, bytes]],
+    published: dict[str, tuple[str, bytes]],
+    fault: str,
+) -> tuple[str, str, dict[str, tuple[str, bytes]], list[str]]:
+    """Form the intended edge inventory before introducing a single candidate mutation."""
+    callers = runtime_surface._STABILIZATION_CALLERS
+    checker = runtime_surface._STABILIZATION_CHECKER
+    helper = "scripts/ci/build_bookworm_libzstd.sh"
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_FIRST_K", controller)
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_FIRST_W", historical_w)
+    previous = dict(published)
+    parent = historical_w
+    chain = [controller, historical_w]
+    expected_edges = []
+    for stage, (_, _, paths) in enumerate(runtime_surface._STABILIZATION_SUCCESSOR_EDGES):
+        updated = dict(previous)
+        expected: dict[str, tuple[tuple[str, str], tuple[str, str] | None]] = {}
+        for path in paths:
+            mode, before = previous[path]
+            after = before + str(stage).encode()
+            if path == helper:
+                del updated[path]
+                expected[path] = ((mode, blob(before)), None)
+            else:
+                updated[path] = (mode, after)
+                expected[path] = ((mode, blob(before)), (mode, blob(after)))
+        if stage == 2 and fault == "successor-package-baseline-drift":
+            updated[".secrets.baseline"] = ("100644", b"unreviewed package baseline")
+        digest = hashlib.sha256(
+            json.dumps(expected, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        if stage == 1 and fault == "successor-missing":
+            path = "tests/test_pr_review_material_seal.py"
+            updated[path] = previous[path]
+        if stage == 3 and fault == "successor-mode":
+            updated["Dockerfile"] = ("100755", updated["Dockerfile"][1])
+        if stage == 3 and fault == "successor-undeleted":
+            updated[helper] = previous[helper]
+        if stage == 3 and fault == "successor-unrelated":
+            updated["unreviewed.md"] = ("100644", b"extra")
+        if stage == 3 and fault == "successor-reverted":
+            parent = node(parent, {**previous, "unreviewed.md": ("100644", b"transient")}, "extra")
+        if stage == 4 and fault == "successor-wrong-digest":
+            digest = "0" * 64
+        parent = node(parent, updated, f"reviewed stage {stage}")
+        chain.append(parent)
+        expected_edges.append((parent, digest, paths))
+        previous = updated
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_SUCCESSOR_EDGES", tuple(expected_edges))
+    restored = {**previous, **{p: old_templates[p] for p in callers}}
+    if fault == "successor-restore-one":
+        restored[".github/workflows/cd.yml"] = previous[".github/workflows/cd.yml"]
+    if fault == "successor-wrong-incumbent":
+        restored[".github/workflows/cd.yml"] = ("100644", b"other incumbent")
+    reset = node(parent, restored, "restore both old controller templates")
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_SUCCESSOR_RESET", reset)
+    baseline_path = ".secrets.baseline"
+    prior_baseline = restored[baseline_path][1]
+    updated_baseline = prior_baseline + b" reviewed verifier baseline"
+    expected_delta = {
+        baseline_path: (("100644", blob(prior_baseline)), ("100644", blob(updated_baseline)))
+    }
+    baseline_digest = hashlib.sha256(
+        json.dumps(expected_delta, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    if fault == "successor-verifier-baseline-drift":
+        updated_baseline += b" foreign row"
+    staged = {**restored, baseline_path: ("100644", updated_baseline)}
+    baseline = node(reset, staged, "stock verifier baseline")
+    monkeypatch.setattr(
+        runtime_surface, "_STABILIZATION_VERIFIER_BASELINE", (baseline, baseline_digest)
+    )
+    draft = dict(staged)
+    for path in runtime_surface._STABILIZATION_SUCCESSOR_VERIFIER_PATHS:
+        draft[path] = ("100644", draft[path][1] + b" successor")
+    slot = b'\n_STABILIZATION_TECH_V2 = ""  # pragma: allowlist secret\n'
+    draft[checker] = ("100644", draft[checker][1] + slot)
+    if fault == "successor-unreviewed-test":
+        del draft["tests/test_docker_runtime_dependency_surface.py"]
+    technical = node(
+        reset if fault == "successor-skipped-baseline" else baseline,
+        draft,
+        "successor verifier",
+        parent if fault == "successor-merge" else None,
+    )
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_TECH_V2", technical)
+    selected = draft[checker][1].replace(
+        slot, slot.replace(b'""', b'"' + technical.encode() + b'"')
+    )
+    if fault == "successor-self-designation":
+        selected += b"# foreign material"
+    designated = {**draft, checker: ("100644", selected)}
+    k = node(technical, designated, "one owner designation")
+    candidate = dict(designated)
+    for path in callers:
+        mode, raw = designated[path]
+        candidate[path] = (mode, raw.replace(b"a" * 40, k.encode()))
+    if fault == "successor-caller-byte":
+        path = ".github/workflows/cd.yml"
+        candidate[path] = ("100644", candidate[path][1] + b"extra")
+    w = node(k, candidate, "designated callers")
+    chain.extend((reset, baseline, technical))
+    if fault.startswith("excon-"):
+        return _excon_publisher_fixture(
+            monkeypatch, blob, node, k, w, designated, candidate, chain, fault
+        )
+    return k, w, candidate, chain
+
+
+def _excon_publisher_fixture(
+    monkeypatch: pytest.MonkeyPatch,
+    blob: Callable[[bytes], str],
+    node: Callable[..., str],
+    k1: str,
+    w1: str,
+    controller_tree: dict[str, tuple[str, bytes]],
+    caller_tree: dict[str, tuple[str, bytes]],
+    chain: list[str],
+    fault: str,
+) -> tuple[str, str, dict[str, tuple[str, bytes]], list[str]]:
+    checker = runtime_surface._STABILIZATION_CHECKER
+    callers = runtime_surface._STABILIZATION_CALLERS
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_PRIOR_K", k1)
+    monkeypatch.setattr(
+        runtime_surface, "_STABILIZATION_PRIOR_W", k1 if fault == "excon-wrong-W1" else w1
+    )
+    parent, previous = w1, caller_tree
+    chain.extend((k1, w1))
+    edges = []
+    for index, (_, _, paths) in enumerate(runtime_surface._STABILIZATION_EXCON_EDGES):
+        updated = dict(previous)
+        expected = {}
+        for path in paths:
+            old = previous.get(path)
+            if path in callers:
+                new = controller_tree[path]
+                if fault == "excon-wrong-template" and path.endswith("cd.yml"):
+                    new = (new[0], new[1] + b"# foreign caller")
+            else:
+                new = ("100644", (old[1] if old else b"") + b" reviewed update")
+            updated[path] = new
+            expected[path] = (
+                None if old is None else (old[0], blob(old[1])),
+                (new[0], blob(new[1])),
+            )
+        digest = hashlib.sha256(
+            json.dumps(expected, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        if index == 0:
+            if fault == "excon-extra":
+                updated["extra.md"] = ("100644", b"extra")
+            elif fault == "excon-omitted":
+                del updated["docs/security/PR_2513_EXCON_REMEDIATION.md"]
+            elif fault == "excon-profile-substitution":
+                updated[".github/workflows/frontend-ci.yml"] = ("100644", b"other workflow")
+        if index == 2 and fault == "excon-stale-baseline":
+            updated[".secrets.baseline"] = previous[".secrets.baseline"]
+        parent = node(parent, updated, f"reviewed Excon transition {index}")
+        chain.append(parent)
+        edges.append((parent, digest, paths))
+        previous = updated
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_EXCON_EDGES", tuple(edges))
+    slot = b'\n_STABILIZATION_TECH_V3 = ""  # pragma: allowlist secret\n'
+    prototype = previous[checker][1] + slot
+    draft = {**previous, checker: ("100644", prototype)}
+    test = "tests/test_docker_runtime_dependency_surface.py"
+    draft[test] = ("100644", previous[test][1] + b" new cases")
+    doc = "docs/security/CVE-2026-124851-libzstd.md"
+    before = previous[doc][1]
+    after = before + b" reviewed rollback wording"
+    monkeypatch.setattr(
+        runtime_surface,
+        "_STABILIZATION_LIBZSTD_DOC_EDIT",
+        (("100644", blob(before)), ("100644", blob(after))),
+    )
+    draft[doc] = (
+        "100644",
+        after + b" extra edit" if fault == "excon-wrong-rollback-doc" else after,
+    )
+    technical = node(
+        parent, draft, "second reviewed verifier", w1 if fault == "excon-nonlinear" else None
+    )
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_TECH_V3", technical)
+    selected = prototype.replace(slot, slot.replace(b'""', b'"' + technical.encode() + b'"'))
+    if fault == "excon-foreign-designation":
+        selected += b"foreign edits"
+    designated = {**draft, checker: ("100644", selected)}
+    k = node(technical, designated, "second owner designation")
+    candidate = dict(designated)
+    for path in callers:
+        candidate[path] = ("100644", designated[path][1].replace(b"a" * 40, k.encode()))
+    if fault == "excon-single-caller":
+        candidate[".github/workflows/cd.yml"] = designated[".github/workflows/cd.yml"]
+    w = node(k, candidate, "second reviewed callers")
+    return k, w, candidate, [*chain, technical]
+
+
+def _exercise_stabilization_native_readers(
+    monkeypatch: pytest.MonkeyPatch,
+    root: Path,
+    pr: dict[str, Any],
+    grant: dict[str, str],
+    incumbent: str,
+    read: Callable[[str], Any],
+    endpoints: dict[str, Any],
+    blob: Callable[[bytes], str],
+) -> None:
+    """The actual AM readers enumerate local Git paths independently of the API fixture."""
+    from types import SimpleNamespace
+    from typing import cast
+    from scripts.ci import fetch_docker_source_artifacts as fetch
+    from scripts.ci.prometheus_source_image import GHCR_REPOSITORY, GitHubRead
+
+    prefix = "/repos/" + GHCR_REPOSITORY
+
+    def api_read(path: str, **kwargs: Any) -> Any:
+        assert path.startswith(prefix)
+        return read(path.removeprefix(prefix))
+
+    def capture(command: list[str], limit: int, *, environment: dict[str, str]) -> bytes:
+        boundary = command.index("-C")
+        assert command[boundary + 1] == str(root)
+        result = _fixture_git(root, *command[boundary + 2 :])
+        assert len(result) <= limit
+        return result
+
+    api = cast(
+        GitHubRead,
+        SimpleNamespace(json=api_read, raw=api_read, _capture=capture, private=root.parent),
+    )
+    head = pr["head"]["sha"]
+    controller = grant["controller"]
+    if pr["merged"]:
+        squash = pr["merge_commit_sha"]
+        endpoints[f"/commits/{squash}/pulls?per_page=2"] = [{"number": pr["number"]}]
+        for path in runtime_surface._STABILIZATION_CALLERS:
+            raw = _fixture_git(root, "cat-file", "blob", controller + ":" + path)
+            oid = blob(raw)
+            endpoints[f"/contents/{path}?ref={controller}"] = {
+                **endpoints["/git/blobs/" + oid],
+                "type": "file",
+                "path": path,
+            }
+        assert (
+            fetch._alertmanager_publisher_history(api, root, grant["base"], squash, incumbent)
+            == controller
+        )
+    else:
+        _fixture_git(root, "checkout", "--detach", "-q", head)
+        monkeypatch.setenv(
+            "GITHUB_WORKFLOW_REF",
+            f"{runtime_surface.CADDY_REPOSITORY}/.github/workflows/ci.yml@refs/pull/2513/merge",
+        )
+        monkeypatch.setenv("GITHUB_WORKFLOW_SHA", head)
+        fetch._alertmanager_transition_successor(
+            api, root, head, controller, pr["number"], grant=grant
+        )
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (None, None),
+        ("historical", None),
+        ("excon-live", None),
+        ("excon-landed", None),
+        ("excon-wrong-W1", "publisher_stabilization_successor_order"),
+        ("excon-extra", "publisher_repair_complete_maintenance_delta"),
+        ("excon-omitted", "publisher_stabilization_successor_delta"),
+        ("excon-wrong-rollback-doc", "publisher_stabilization_libzstd_doc_edit"),
+        ("excon-profile-substitution", "publisher_stabilization_successor_delta"),
+        ("excon-wrong-template", "publisher_stabilization_restore_callers"),
+        ("excon-stale-baseline", "publisher_stabilization_successor_delta"),
+        ("excon-nonlinear", "publisher_prometheus_direct_parent"),
+        ("excon-foreign-designation", "publisher_stabilization_designation_bytes"),
+        ("excon-single-caller", "publisher_stabilization_callers"),
+        ("successor-live", None),
+        ("successor-package-baseline-drift", "publisher_stabilization_successor_delta"),
+        ("successor-verifier-baseline-drift", "publisher_stabilization_successor_delta"),
+        ("successor-skipped-baseline", "publisher_stabilization_successor_order"),
+        ("successor-landed", None),
+        ("successor-caller-byte", "publisher_repair_exact_caller_pin_bytes"),
+        ("successor-missing", "publisher_stabilization_successor_delta"),
+        ("successor-mode", "publisher_repair_complete_maintenance_delta"),
+        ("successor-unreviewed-test", "publisher_stabilization_successor_verifier"),
+        ("successor-unrelated", "publisher_repair_complete_maintenance_delta"),
+        ("successor-undeleted", "publisher_stabilization_successor_delta"),
+        ("successor-wrong-digest", "publisher_stabilization_successor_delta"),
+        ("successor-reverted", "publisher_stabilization_successor_edge"),
+        ("successor-restore-one", "publisher_stabilization_restore_callers"),
+        ("successor-wrong-incumbent", "publisher_stabilization_restore_callers"),
+        ("successor-self-designation", "publisher_stabilization_designation_bytes"),
+        ("successor-merge", "publisher_prometheus_direct_parent"),
+        ("corrected", None),
+        ("corrected-checkpoint", None),
+        ("corrected-checkpoint-omitted", "publisher_stabilization_exact_producer_edge"),
+        ("corrected-checkpoint-extra", "publisher_repair_complete_maintenance_delta"),
+        ("corrected-checkpoint-doc", "publisher_stabilization_checkpoint_blob"),
+        ("corrected-checkpoint-commands", "publisher_stabilization_checkpoint_blob"),
+        ("corrected-checkpoint-test", "publisher_stabilization_checkpoint_blob"),
+        ("corrected-checkpoint-p2", "publisher_stabilization_checkpoint_P2"),
+        ("corrected-checkpoint-inventory", "publisher_stabilization_reviewed_sources"),
+        ("corrected-direct-missing-p1", "rdev_selection_baseline"),
+        ("corrected-direct-stale-p2", "rdev_selection_baseline"),
+        ("corrected-direct-wrong-p2-row", "rdev_selection_baseline"),
+        ("corrected-direct-baseline-drift", "rdev_selection_baseline"),
+        ("corrected-noop-companion", "rdev_selection_baseline"),
+        ("corrected-designation-only", "owner_producer_corrected_substantive_helper"),
+        ("corrected-technical-extra", "publisher_repair_complete_maintenance_delta"),
+        ("corrected-manifest", "owner_producer_corrected_source_bytes"),
+        ("corrected-wrapper-extra", "owner_producer_corrected_deploy_wrapper_bytes"),
+        ("corrected-wrapper-mode", "publisher_repair_source_regular_blob"),
+        ("nosec-expiry", "publisher_stabilization_nosec_coordinates"),
+        ("unfrozen", "publisher_stabilization_designation"),
+        ("wrong-predecessor", "publisher_stabilization_producer_lineage"),
+        ("wrong-parent", "publisher_stabilization_designation"),
+        ("omitted", "publisher_stabilization_complete_material"),
+        ("extra", "publisher_repair_complete_maintenance_delta"),
+        ("wrong-mode", "publisher_repair_complete_maintenance_delta"),
+        ("wrapper", "publisher_stabilization_reviewed_sources"),
+        ("caller-template", "publisher_stabilization_reviewed_sources"),
+        ("owner-at-base", "publisher_stabilization_regular_material"),
+        ("owner-omitted", "publisher_stabilization_complete_material"),
+        ("owner-renamed", "publisher_repair_complete_maintenance_delta"),
+        ("owner-executable", "publisher_stabilization_regular_material"),
+        ("owner-symlink", "publisher_repair_complete_maintenance_delta"),
+        ("owner-body", "publisher_stabilization_reviewed_sources"),
+        ("python-owner-at-base", "publisher_stabilization_regular_material"),
+        ("python-owner-omitted", "publisher_stabilization_complete_material"),
+        ("python-owner-mode", "publisher_stabilization_regular_material"),
+        ("filelock-lock-not-updated", "publisher_stabilization_complete_material"),
+        ("filelock-lock-wrong-blob", "publisher_stabilization_reviewed_sources"),
+        ("prior-leaf-absent", "publisher_stabilization_regular_material"),
+        ("test", "publisher_stabilization_reviewed_sources"),
+        ("baseline", "publisher_stabilization_reviewed_baseline"),
+        ("controller", "publisher_stabilization_designation_bytes"),
+        ("caller", "publisher_repair_exact_caller_pin_bytes"),
+        ("mapping-mode", "publisher_repair_regular_mapping_path"),
+        ("mapping-sibling", "publisher_repair_complete_maintenance_delta"),
+    ],
+)
+def test_stabilization_publisher_checks_complete_sources_without_dispatch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fault: str | None, diagnostic: str | None
+) -> None:
+    from scripts.ci import prometheus_source_image as prom
+    from scripts.ci.prometheus_source_image import QualificationError, canonical_data
+    from tests.test_deploy_contract_scripts import _synthetic_prometheus_manifest
+    from tests.test_prometheus_source_image import (
+        _bootstrap_fixture_baseline,
+        _bootstrap_fixture_manifest,
+    )
+
+    excon = bool(fault and fault.startswith("excon-"))
+    successor = excon or bool(fault and fault.startswith("successor-"))
+    repository = tmp_path / "git" if successor and diagnostic is None else None
+    endpoints, blob, node = _publisher_git_fixture_objects(repository)
+    checker = runtime_surface._STABILIZATION_CHECKER
+    helper = "scripts/ci/fetch_docker_source_artifacts.py"
+    dot = ".secrets.baseline"
+    source_paths = runtime_surface._stabilization_sources()
+    paths = source_paths | runtime_surface._STABILIZATION_COMPANIONS
+    callers = runtime_surface._STABILIZATION_CALLERS
+    wrappers = {
+        "scripts/deploy.sh",
+        "scripts/deploy_production.sh",
+        "scripts/QUICK_FIX_PRODUCTION.sh",
+    }
+    stock = {p: ("100755" if p in wrappers else "100644", p.encode()) for p in paths}
+    if excon:
+        for path in runtime_surface._STABILIZATION_EXCON_PATHS - {
+            "docs/security/PR_2513_EXCON_REMEDIATION.md"
+        }:
+            stock[path] = ("100644", path.encode())
+    if successor:
+        for path in runtime_surface._STABILIZATION_PACKAGE_PATHS - paths:
+            stock[path] = ("100644", path.encode())
+        for path in (
+            "tests/__init__.py",
+            "tests/test_notify_premium_alias_checkpoint_failure.py",
+            "scripts/ops/notify_premium_alias_checkpoint_failure.py",
+        ):
+            stock[path] = ("100644", path.encode())
+    reviewed = {p: (mode, raw + b" reviewed") for p, (mode, raw) in stock.items() if p in paths}
+    fixture = runtime_surface._STABILIZATION_NOSEC
+    old_positions = (30, 1153, 2973, 3202, 5290)
+    new_positions = (31, 1154, 2983, 3212, 5373)
+
+    def coordinates(positions: tuple[int, ...]) -> bytes:
+        return b"unchanged row\n" + b"".join(
+            f"scripts/ci/prometheus_source_image.py:{n} remove-by=2026-12-13 ref=PR-2494\n".encode()
+            for n in positions
+        )
+
+    stock[fixture] = ("100644", coordinates(old_positions))
+    reviewed[fixture] = ("100644", coordinates(new_positions))
+    owner = runtime_surface._STABILIZATION_NPM_OWNER
+    if fault != "owner-at-base":
+        del stock[owner]
+    python_owner = prom.OWNER_FILELOCK_EVIDENCE
+    if fault != "python-owner-at-base":
+        del stock[python_owner]
+    if fault == "prior-leaf-absent":
+        del stock["Dockerfile"]
+    source, accepted = _repair_subject_fixture()
+    stock[helper] = ("100644", f"_ALERT_ACCEPTED_CANDIDATE: dict = {accepted!r}\n".encode())
+    reviewed[helper] = ("100644", stock[helper][1] + b"# reviewed sources\n")
+    baseline = {"generated_at": "2026-01-01T00:00:00Z", "results": {}}
+    stock[dot] = ("100644", canonical_data(baseline))
+    reviewed[dot] = ("100644", canonical_data({**baseline, "generated_at": "2026-02-01T00:00:00Z"}))
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_BASELINE", blob(reviewed[dot][1]))
+    incumbent = "a" * 40
+    prototype = f"  ALERTMANAGER_CONTROLLER_SOURCE: '{incumbent}'\n"
+    for label, key in (("qualification", "q"), ("support", "s"), ("candidate", "c")):
+        run, artifact = source[key].split("/")
+        prototype += (
+            f"--alertmanager-{label}-run {run} --alertmanager-{label}-artifact {artifact} "
+            + chr(92)
+            + f"\n  --alertmanager-{label}-source {source['source']}\n"
+        )
+    prior_bytes = b"old trusted Prometheus control"
+    old_ctrl = node(None, {prom.PRODUCER_FILES[0]: ("100644", prior_bytes)}, "prior control")
+    monkeypatch.setattr(runtime_surface, "_PROM_REPAIR_SOURCE", old_ctrl)
+
+    def pin_assertion(raw: bytes) -> bytes:
+        return f'len(raw) != {len(raw)} or hashlib.sha256(raw).hexdigest() != "{hashlib.sha256(raw).hexdigest()}"'.encode()
+
+    prototype += (old_ctrl + "\n") * 4 + (pin_assertion(prior_bytes).decode() + "\n") * 3
+
+    def row(data: bytes) -> bytes:
+        return (
+            rb"100644 blob " + blob(data).encode() + rb"\tscripts/ci/prometheus_source_image.py\0"
+        )
+
+    prototype += (row(prior_bytes).decode() + "\n") * 3
+    nightly = ".github/workflows/nightly-tests.yml"
+    stock[nightly] = (
+        "100644",
+        f"          CONTROLLER_SHA: {old_ctrl} # pragma: allowlist secret - public trusted control commit\n".encode(),
+    )
+    reviewed[nightly] = stock[nightly]
+    for path in callers:
+        stock[path] = ("100644", prototype.encode())
+        reviewed[path] = ("100644", prototype.encode() + b"# reviewed shell correction\n")
+    for kind in ("staging", "production", "production.selfhosted"):
+        stock[f"deploy/docker-compose.{kind}.yaml"] = (
+            "100644",
+            f"  alertmanager:\n    image: ghcr.io/katsiarynakavaleuskaya/pulseplate@{source['manifest']}\n".encode(),
+        )
+    stock["deploy/prometheus/Containerfile"] = ("100644", prom.finite_recipe())
+    technical_tree = {**stock, **reviewed}
+    slot = b'\n_STABILIZATION_TECHNICAL = ""  # pragma: allowlist secret\n'
+    technical_tree[checker] = ("100644", b"prototype" + slot)
+    healthy_tree = dict(technical_tree)
+    if fault == "owner-omitted":
+        del technical_tree[owner]
+    elif fault == "owner-renamed":
+        technical_tree[owner + ".other"] = technical_tree.pop(owner)
+    elif fault in {"owner-executable", "owner-symlink"}:
+        technical_tree[owner] = (
+            "100755" if fault == "owner-executable" else "120000",
+            reviewed[owner][1],
+        )
+    elif fault == "owner-body":
+        technical_tree[owner] = ("100644", b"unreviewed owner document")
+    elif fault == "python-owner-omitted":
+        del technical_tree[python_owner]
+    elif fault == "python-owner-mode":
+        technical_tree[python_owner] = ("100755", reviewed[python_owner][1])
+    elif fault == "filelock-lock-not-updated":
+        technical_tree["requirements-rag-vector-cpu.txt"] = stock["requirements-rag-vector-cpu.txt"]
+    elif fault == "filelock-lock-wrong-blob":
+        technical_tree["requirements-rag-vector-cpu.txt"] = ("100644", b"unreviewed lock bytes")
+    elif fault == "omitted":
+        technical_tree["RUNBOOK_AGENT.md"] = stock["RUNBOOK_AGENT.md"]
+    elif fault == "extra":
+        technical_tree["unreviewed.py"] = ("100644", b"foreign")
+    elif fault == "wrong-mode":
+        technical_tree["scripts/deploy.sh"] = ("100644", reviewed["scripts/deploy.sh"][1])
+    elif fault in {"wrapper", "test", "caller-template"}:
+        path = {
+            "wrapper": "scripts/deploy.sh",
+            "test": "tests/test_pr_review_material_seal.py",
+            "caller-template": ".github/workflows/cd.yml",
+        }[fault]
+        mode, raw = technical_tree[path]
+        technical_tree[path] = (mode, raw + b"\nforeign")
+    elif fault == "nosec-expiry":
+        technical_tree[fixture] = (
+            "100644",
+            reviewed[fixture][1].replace(b"2026-12-13", b"2026-12-14", 1),
+        )
+    elif fault == "baseline":
+        technical_tree[dot] = ("100644", canonical_data({**baseline, "changed_policy": True}))
+    base = node(None, stock, "B")
+    published_tree = dict(stock)
+    for path in callers:
+        published_tree[path] = ("100644", prototype.replace(incumbent, "f" * 40).encode())
+    predecessor = node(base, published_tree, "previously reviewed callers")
+    monkeypatch.setattr(prom, "OWNER_BOOTSTRAP_BASE", base)
+
+    p2_material: dict[str, dict[str, tuple[str, bytes]]] = {}
+    corrected = bool(fault and fault.startswith("corrected"))
+    encode = _bootstrap_fixture_manifest if corrected else canonical_data
+
+    def producer_chain(
+        before: dict[str, tuple[str, bytes]],
+    ) -> tuple[list[str], dict[str, tuple[str, bytes]]]:
+        stage_zero = {
+            "schema": prom.IMAGE_SCHEMA,
+            "phase": "source_prepared",
+            "inputs": prom.declared_inputs(),
+            "candidate": None,
+            "selection": None,
+        }
+        first_material = dict(before)
+        if corrected:
+            for path in prom.OWNER_FILELOCK_PATHS - {python_owner}:
+                first_material[path] = stock[path]
+            del first_material[python_owner]
+            initial_baseline = _bootstrap_fixture_baseline(encode(stage_zero), retained=False)
+            first_material[dot] = ("100644", initial_baseline)
+            monkeypatch.setattr(runtime_surface, "_STABILIZATION_BASELINE", blob(initial_baseline))
+            for path in prom.OWNER_BOOTSTRAP_DEPLOY_WRAPPERS:
+                mode, raw = first_material[path]
+                old_digest = prom.sha(first_material[prom.PRODUCER_FILES[0]][1])
+                assignment = (
+                    f'\nPROMETHEUS_CONTRACT_HELPER_SHA256="{old_digest}"'
+                    " # pragma: allowlist secret - public source digest\n"
+                )
+                first_material[path] = (mode, raw + assignment.encode())
+        c = node(predecessor, first_material, "C")
+        prepared_tree = dict(first_material)
+        for path in callers:
+            prepared_tree[path] = (
+                "100644",
+                before[path][1]
+                .replace(old_ctrl.encode(), c.encode())
+                .replace(
+                    pin_assertion(prior_bytes), pin_assertion(before[prom.PRODUCER_FILES[0]][1])
+                )
+                .replace(row(prior_bytes), row(before[prom.PRODUCER_FILES[0]][1])),
+            )
+        prepared_tree[nightly] = (
+            "100644",
+            before[nightly][1].replace(old_ctrl.encode(), c.encode()),
+        )
+
+        def set_manifest(tree: dict[str, tuple[str, bytes]], value: dict[str, Any]) -> None:
+            tree[prom.MANIFEST_PATH] = ("100644", encode(value))
+
+        set_manifest(prepared_tree, stage_zero)
+        p0 = node(c, prepared_tree, "P0")
+        first_c, first_p0 = c, p0
+        monkeypatch.setattr(prom, "OWNER_FIRST_P0", p0)
+        monkeypatch.setattr(prom, "OWNER_FIRST_CONTROL", c)
+        if corrected:
+            initial_inventory = {
+                n: {"bytes": len(prepared_tree[n][1]), "sha256": prom.sha(prepared_tree[n][1])}
+                for n in (*prom.PRODUCER_FILES, prom.MANIFEST_PATH)
+            }
+            monkeypatch.setattr(
+                prom, "OWNER_FIRST_DIGEST", prom.sha(prom.canonical_data(initial_inventory))
+            )
+            helper_path, workflow, _ = prom.PRODUCER_FILES
+            slot = b'\nOWNER_CORRECTED_MATERIAL = ""  # pragma: allowlist secret\n'
+            k_tree = dict(prepared_tree)
+            initial_helper = k_tree[helper_path][1]
+            correction = (
+                b"" if fault == "corrected-designation-only" else b"\n# reviewed helper correction"
+            )
+            k_tree[helper_path] = ("100644", initial_helper + correction + slot)
+            k_tree[workflow] = ("100644", k_tree[workflow][1] + b"\n# corrected workflow")
+            for path in prom.OWNER_FILELOCK_PATHS:
+                k_tree[path] = before[path]
+            previous_tree = dict(prepared_tree)
+            previous_helper = initial_helper + slot.replace(b'""', b'"' + b"7" * 40 + b'"')
+            previous_tree[helper_path] = ("100644", previous_helper)
+            previous_p0 = node(p0, previous_tree, "second spent P0")
+            previous_inventory = {
+                name: {
+                    "bytes": len(previous_tree[name][1]),
+                    "sha256": prom.sha(previous_tree[name][1]),
+                }
+                for name in (*prom.PRODUCER_FILES, prom.MANIFEST_PATH)
+            }
+            monkeypatch.setattr(prom, "OWNER_SECOND_P0", previous_p0)
+            monkeypatch.setattr(
+                prom, "OWNER_SECOND_DIGEST", prom.sha(canonical_data(previous_inventory))
+            )
+            k = node(previous_p0, k_tree, "reviewed private K")
+            monkeypatch.setattr(prom, "OWNER_CORRECTED_MATERIAL", k)
+            c_tree = dict(k_tree)
+            new_helper = k_tree[helper_path][1].replace(b'""', b'"' + k.encode() + b'"')
+            c_tree[helper_path] = ("100644", new_helper)
+            c = node(k, c_tree, "designated corrected C")
+            prepared_tree = dict(c_tree)
+            for path in callers:
+                data = prepared_tree[path][1].replace(first_c.encode(), c.encode())
+                data = data.replace(pin_assertion(initial_helper), pin_assertion(new_helper))
+                prepared_tree[path] = ("100644", data.replace(row(initial_helper), row(new_helper)))
+            prepared_tree[nightly] = (
+                "100644",
+                prepared_tree[nightly][1].replace(first_c.encode(), c.encode()),
+            )
+            for path in prom.OWNER_BOOTSTRAP_DEPLOY_WRAPPERS:
+                mode, raw = prepared_tree[path]
+                prepared_tree[path] = (
+                    mode,
+                    raw.replace(
+                        prom.sha(initial_helper).encode(), prom.sha(new_helper).encode(), 1
+                    ),
+                )
+            quick_fix = "scripts/QUICK_FIX_PRODUCTION.sh"
+            mode, raw = prepared_tree[quick_fix]
+            if fault == "corrected-wrapper-extra":
+                prepared_tree[quick_fix] = (mode, raw + b"# unreviewed change\n")
+            elif fault == "corrected-wrapper-mode":
+                prepared_tree[quick_fix] = ("100644", raw)
+            if fault == "corrected-manifest":
+                prepared_tree[prom.MANIFEST_PATH] = (
+                    "100644",
+                    prepared_tree[prom.MANIFEST_PATH][1] + b" ",
+                )
+            p0 = node(c, prepared_tree, "corrected P0")
+            for revision, parent, changed in (
+                (c, k, [helper_path]),
+                (p0, c, sorted(prom.OWNER_CORRECTED_PREPARATION_PATHS)),
+            ):
+                endpoints[f"/commits/{revision}?per_page=100&page=1"] = {
+                    "sha": revision,
+                    "parents": [{"sha": parent}],
+                    "files": [{"filename": path, "status": "modified"} for path in changed],
+                }
+
+        def grant(tree: dict[str, tuple[str, bytes]], source_head: str) -> dict[str, Any]:
+            inv = {
+                n: {"bytes": len(tree[n][1]), "sha256": prom.sha(tree[n][1])}
+                for n in (*prom.PRODUCER_FILES, prom.MANIFEST_PATH)
+            }
+            return {
+                "executor_head": source_head,
+                "executor_ref": prom.OWNER_BOOTSTRAP_REF,
+                "nomination": {
+                    "pr": "2513",
+                    "base": base,
+                    "control": c,
+                    "p0": p0,
+                    "source": source_head,
+                    "source_digest": prom.sha(canonical_data(inv)),
+                },
+            }
+
+        selected = _synthetic_prometheus_manifest()
+        values = selected["inputs"]["oras"]["retained"]
+        values.update(source_head=p0, owner_execution=grant(prepared_tree, p0))
+        stage_one = prom.one_object(encode(stage_zero))
+        stage_one["inputs"]["oras"]["retained"] = values
+        p1tree = dict(prepared_tree)
+        set_manifest(p1tree, stage_one)
+        p1_parent = p0
+        if corrected and fault != "corrected-direct-missing-p1":
+            retained_baseline = _bootstrap_fixture_baseline(
+                p1tree[prom.MANIFEST_PATH][1], retained=True
+            )
+            p1tree[dot] = ("100644", retained_baseline)
+            p1_parent = node(
+                p0, {**prepared_tree, dot: p1tree[dot]}, "valid stock baseline companion"
+            )
+            endpoints[f"/commits/{p1_parent}?per_page=100&page=1"] = {
+                "sha": p1_parent,
+                "parents": [{"sha": p0}],
+                "files": [{"filename": dot, "status": "modified"}],
+            }
+        p1 = node(p1_parent, p1tree, "P1")
+        selected["inputs"] = stage_one["inputs"]
+        selected["candidate"]["producer"].update(
+            source_head=p1,
+            source_ref=prom.OWNER_BOOTSTRAP_REF,
+            pr_number=2513,
+            owner_execution=grant(p1tree, p1),
+        )
+        p2tree = dict(p1tree)
+        set_manifest(p2tree, selected)
+        p2_parent = p1
+        if fault == "corrected-direct-stale-p2":
+            p2tree[prom.MANIFEST_PATH] = ("100644", b"\n" + p2tree[prom.MANIFEST_PATH][1])
+        elif fault == "corrected-direct-wrong-p2-row":
+            raw = p2tree[prom.MANIFEST_PATH][1]
+            old = b'"executor_ref": "refs/heads/'
+            new = rb'"executor_ref": "refs\/heads/'
+            assert raw.count(old) == 2
+            p2tree[prom.MANIFEST_PATH] = ("100644", raw.replace(old, new, 1))
+        elif fault == "corrected-direct-baseline-drift":
+            p2tree[dot] = ("100644", p1tree[dot][1] + b"\n")
+        elif fault == "corrected-noop-companion":
+            unchanged = prom.one_object(p1tree[dot][1])
+            unchanged["generated_at"] = "2026-12-06T01:00:00Z"
+            p2tree[dot] = ("100644", canonical_data(unchanged))
+            p2_parent = node(p1, {**p1tree, dot: p2tree[dot]}, "timestamp-only baseline companion")
+            endpoints[f"/commits/{p2_parent}?per_page=100&page=1"] = {
+                "sha": p2_parent,
+                "parents": [{"sha": p1}],
+                "files": [{"filename": dot, "status": "modified"}],
+            }
+        p2 = node(p2_parent, p2tree, "P2")
+        frozen = dict(p2tree)
+        for name in (checker, "tests/test_docker_runtime_dependency_surface.py"):
+            frozen[name] = ("100644", frozen[name][1] + b"\nfinal inventory")
+        p2_material[p2] = p2tree
+        if fault == "corrected-technical-extra":
+            frozen["scripts/AGENTS.md"] = ("100644", b"unreviewed late correction")
+        if fault and fault.startswith("corrected-checkpoint"):
+            targets = {
+                "doc": "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md",
+                "commands": "scripts/AGENTS.md",
+                "test": "tests/test_prometheus_source_image.py",
+            }
+            pins = {}
+            for label, path in targets.items():
+                value = frozen[path][1] + b"\nreviewed correction"
+                pins[path] = blob(value)
+                if fault != "corrected-checkpoint-omitted" or label != "commands":
+                    frozen[path] = (
+                        "100644",
+                        value + (b" extra" if fault == "corrected-checkpoint-" + label else b""),
+                    )
+            if fault == "corrected-checkpoint-extra":
+                frozen[".dockerignore"] = ("100644", b"unreviewed")
+            monkeypatch.setattr(runtime_surface, "_STABILIZATION_CHECKPOINT_P0", p0)
+            monkeypatch.setattr(
+                runtime_surface,
+                "_STABILIZATION_CHECKPOINT_P2",
+                "0" * 40 if fault == "corrected-checkpoint-p2" else p2,
+            )
+            monkeypatch.setattr(runtime_surface, "_STABILIZATION_CHECKPOINT_BLOBS", pins)
+        technical = node(p2, frozen, "T")
+        for sha, parent, names in (
+            (first_p0, first_c, sorted(callers | {nightly, prom.MANIFEST_PATH})),
+            (p1, p1_parent, [prom.MANIFEST_PATH]),
+            (p2, p2_parent, [prom.MANIFEST_PATH]),
+        ):
+            endpoints[f"/commits/{sha}?per_page=100&page=1"] = {
+                "sha": sha,
+                "parents": [{"sha": parent}],
+                "files": [{"filename": path, "status": "modified"} for path in names],
+            }
+        return [c, p0, p1, p2, technical], frozen
+
+    healthy_phases, _ = producer_chain(healthy_tree)
+    expected_source = p2_material[healthy_phases[-2]]
+    digest = {p: blob(expected_source[p][1]) for p in source_paths}
+    if fault == "corrected-checkpoint-inventory":
+        digest["tests/test_prometheus_source_image.py"] = "0" * 40
+    monkeypatch.setattr(
+        runtime_surface,
+        "_STABILIZATION_SOURCE_DIGEST",
+        hashlib.sha256(canonical_data(digest)).hexdigest(),
+    )
+    phases, technical_tree = producer_chain(technical_tree)
+    technical = phases[-1]
+    designated = technical_tree[checker][1].replace(b'""', b'"' + technical.encode() + b'"')
+    if fault == "controller":
+        designated += b"\nforeign"
+    controller_tree = {**technical_tree, checker: ("100644", designated)}
+    controller = node(base if fault == "wrong-parent" else technical, controller_tree, "K")
+    caller_tree = dict(controller_tree)
+    for p in callers:
+        raw = controller_tree[p][1].replace(incumbent.encode(), controller.encode())
+        if fault == "caller" and p.endswith("cd.yml"):
+            raw += b"\nforeign caller bytes"
+        caller_tree[p] = ("100644", raw)
+    w = node(controller, caller_tree, "W")
+    successor_lineage: list[str] = []
+    if successor:
+        assert fault is not None
+        controller, w, caller_tree, successor_lineage = _stabilization_successor_fixture(
+            monkeypatch, blob, node, controller, w, controller_tree, caller_tree, fault
+        )
+    endpoints[f"/commits/{w}?per_page=100&page=1"] = {
+        "sha": w,
+        "parents": [{"sha": controller}],
+        "files": [{"filename": p, "status": "modified"} for p in sorted(callers)],
+    }
+    mapping = "docs/review/PR_2513_FIXED_MAPPING.md"
+    closed = {
+        **caller_tree,
+        mapping: ("100755" if fault == "mapping-mode" else "100644", b"mapping"),
+    }
+    if fault == "mapping-sibling":
+        closed["unreviewed.py"] = ("100644", b"extra sibling")
+    final = node(w, closed, "mapping")
+    final_node = endpoints["/git/commits/" + final]
+    endpoints[f"/commits/{final}?per_page=100&page=1"] = {
+        **final_node,
+        "commit": {"tree": final_node["tree"]},
+        "files": [{"filename": mapping, "status": "added", "sha": blob(b"mapping")}],
+    }
+    historical = fault in ("historical", "successor-landed", "excon-landed")
+    repo = {"id": 1043311030, "full_name": runtime_surface.CADDY_REPOSITORY}
+    pr = {
+        "number": 2513,
+        "base": {"ref": "main", "sha": base, "repo": repo},
+        "head": {
+            "ref": runtime_surface._STABILIZATION_BRANCH,
+            "sha": w if fault in ("successor-live", "excon-live") else final,
+            "repo": repo,
+        },
+        "created_at": "2025-12-01T00:00:00Z",
+        "merged_at": "2026-01-02T00:00:00Z",
+        "state": "closed" if historical else "open",
+        "merged": historical,
+        "merge_commit_sha": node(base, closed, "squash"),
+    }
+    endpoints["/pulls/2513"] = pr
+    endpoints["/git/ref/heads/main"] = {
+        "ref": "refs/heads/main",
+        "object": {"type": "commit", "sha": base},
+    }
+    commits = [
+        endpoints["/git/commits/" + sha]
+        for sha in (predecessor, *phases, *successor_lineage, controller)
+    ]
+    endpoints[f"/compare/{base}...{controller}"] = {
+        "base_commit": {"sha": base},
+        "merge_base_commit": {"sha": base},
+        "status": "ahead",
+        "ahead_by": len(commits),
+        "behind_by": 0,
+        "total_commits": len(commits),
+        "commits": commits,
+    }
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_BASE", base)
+    monkeypatch.setattr(
+        runtime_surface,
+        "_STABILIZATION_PREDECESSOR",
+        base if fault == "wrong-predecessor" else predecessor,
+    )
+    monkeypatch.setattr(
+        runtime_surface, "_STABILIZATION_TECHNICAL", "" if fault == "unfrozen" else technical
+    )
+    grant = {"pr": "2513", "base": base, "controller": controller, "callers": w}
+    actual_paths = set(paths)
+    if excon:
+        actual_paths.update(
+            {
+                ".github/workflows/frontend-ci.yml",
+                "docs/security/PR_2513_EXCON_REMEDIATION.md",
+                "ios/Gemfile.lock",
+                "scripts/ci/check_rubyzip_fastlane.rb",
+                "tests/test_caddy_deploy_provenance.py",
+                "tests/test_rubyzip_fastlane.rb",
+            }
+        )
+    if successor:
+        actual_paths.update(
+            {
+                "scripts/ci/build_bookworm_libzstd.sh",
+                "trivy/ignore-policy.rego",
+                "docs/security/CVE-2026-124851-libzstd.md",
+            }
+        )
+
+    def verify() -> None:
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            endpoints.__getitem__, 2513, grant, actual_paths, historical=historical
+        )
+
+    if diagnostic is not None:
+        with pytest.raises((ValueError, QualificationError), match=diagnostic):
+            verify()
+    else:
+        verify()
+        if repository is not None:
+            native = _DispatchNativeFixture(pr, {**grant, **source})
+            native.add(native.projection())
+            _repair_fixture_clock(monkeypatch)
+            if historical:
+                _add_historical_reader_jobs(endpoints, pr, w, final, None)
+
+            def read(path: str) -> Any:
+                return endpoints[path] if path in endpoints else native.read(path)
+
+            observed = runtime_surface.publisher_repair_dispatch(read, pr, historical=historical)
+            assert observed is not None and observed["controller"] == controller
+            _exercise_stabilization_native_readers(
+                monkeypatch, repository, pr, observed, incumbent, read, endpoints, blob
+            )
+        with pytest.raises(QualificationError, match="publisher_stabilization_complete_material"):
+            actual_paths.remove("Dockerfile")
+            verify()
+        with pytest.raises(QualificationError, match="publisher_repair_complete_maintenance_delta"):
+            runtime_surface.require_publisher_repair_paths(set(paths))
+
+
+@pytest.mark.parametrize("historical", [False, True])
+def test_stabilization_publisher_keeps_ordinary_path_check_offline(historical: bool) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    calls: list[str] = []
+
+    def unavailable(endpoint: str) -> Any:
+        calls.append(endpoint)
+        raise RuntimeError("recorded service unavailable")
+
+    grant = {"pr": "2514", "base": runtime_surface._STABILIZATION_BASE}
+    for base in (runtime_surface._STABILIZATION_BASE, "b" * 40):
+        grant["base"] = base
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            unavailable,
+            2514,
+            grant,
+            {runtime_surface._STABILIZATION_CHECKER},
+            historical=historical,
+        )
+        with pytest.raises(
+            QualificationError, match="^publisher_repair_complete_maintenance_delta$"
+        ):
+            runtime_surface.require_dispatched_publisher_repair_paths(
+                unavailable, 2514, grant, {"extra"}, historical=historical
+            )
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("number", "grant_pr", "wrong_base", "observed_number", "wrong_branch", "expected_calls"),
+    [
+        (2514, "2513", False, 2513, False, []),
+        (2513, "2514", False, 2513, False, []),
+        (2513, "2513", True, 2513, False, []),
+        (2513, "2513", False, 2514, False, ["/pulls/2513"]),
+        (2513, "2513", False, 2513, True, ["/pulls/2513"]),
+    ],
+)
+def test_stabilization_publisher_rejects_partial_path_identity(
+    number: int,
+    grant_pr: str,
+    wrong_base: bool,
+    observed_number: int,
+    wrong_branch: bool,
+    expected_calls: list[str],
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    calls: list[str] = []
+
+    def recorded_pr(endpoint: str) -> dict[str, Any]:
+        calls.append(endpoint)
+        branch = "unrelated" if wrong_branch else runtime_surface._STABILIZATION_BRANCH
+        return {"number": observed_number, "head": {"ref": branch}}
+
+    base = "b" * 40 if wrong_base else runtime_surface._STABILIZATION_BASE
+    with pytest.raises(QualificationError, match="^publisher_stabilization_identity$"):
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            recorded_pr,
+            number,
+            {"base": base, "pr": grant_pr},
+            {runtime_surface._STABILIZATION_CHECKER},
+            historical=False,
+        )
+    assert calls == expected_calls
+
+
+@pytest.mark.parametrize(
+    ("number", "branch", "base"),
+    [
+        (2513, "unrelated", runtime_surface._STABILIZATION_BASE),
+        (2514, runtime_surface._STABILIZATION_BRANCH, runtime_surface._STABILIZATION_BASE),
+        (2513, runtime_surface._STABILIZATION_BRANCH, "b" * 40),
+    ],
+)
+def test_stabilization_publisher_rejects_partial_material_identity_without_reads(
+    number: int, branch: str, base: str
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    with pytest.raises(QualificationError, match="^publisher_stabilization_identity$"):
+        runtime_surface._publisher_repair_material(
+            {}.__getitem__, base, "c" * 40, "d" * 40, {"number": number, "head": {"ref": branch}}
+        )
+
+
+def test_stabilization_publisher_maintained_source_requires_selected_manifest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.ci import prometheus_source_image as prom
+
+    prior: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        runtime_surface,
+        "_stabilization_excon_material",
+        lambda _read, base, controller, callers: prior.append((base, controller, callers)),
+    )
+    selected = "e" * 40
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_TECH_V4", selected)
+
+    def read_source(_read: object, revision: str, paths: tuple[str, ...]) -> dict[str, bytes]:
+        assert revision == selected and paths == (prom.MANIFEST_PATH,)
+        return {prom.MANIFEST_PATH: prom.canonical_data({"phase": "source_prepared"})}
+
+    monkeypatch.setattr(runtime_surface, "_publisher_source_files", read_source)
+    base = runtime_surface._STABILIZATION_BASE
+    with pytest.raises(prom.QualificationError, match="^publisher_maintained_selected_phase$"):
+        runtime_surface._stabilization_maintained_material(
+            lambda _path: None, base, "c" * 40, "f" * 40
+        )
+    assert prior == [
+        (base, runtime_surface._STABILIZATION_EXCON_K, runtime_surface._STABILIZATION_EXCON_W)
+    ]
+
+
+@pytest.mark.parametrize("kind", ["scanner", "budget"])
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (None, None),
+        ("prefix-parent", "publisher_stabilization_successor_edge"),
+        ("prefix-delta", "publisher_stabilization_successor_delta"),
+        ("caller-template", "publisher_stabilization_{kind}_restore_callers"),
+    ],
+)
+def test_stabilization_scanner_repair_keeps_the_reviewed_w3_and_reset(
+    monkeypatch: pytest.MonkeyPatch, kind: str, fault: str | None, diagnostic: str | None
+) -> None:
+    from scripts.ci import prometheus_source_image as prom
+
+    base = runtime_surface._STABILIZATION_BASE
+    prefix = f"_STABILIZATION_{kind.upper()}_"
+    slot = "_STABILIZATION_TECH_V5" if kind == "scanner" else "_STABILIZATION_TECH_V6"
+    prior_k = getattr(runtime_surface, prefix + "PRIOR_K")
+    prior_w = getattr(runtime_surface, prefix + "PRIOR_W")
+    verify = getattr(runtime_surface, f"_stabilization_{kind}_material")
+    docs, baseline, scanner, technical, controller, callers = (char * 40 for char in "123456")
+    revisions = (docs, baseline, scanner)
+    parents = dict(zip(revisions, (prior_w, docs, baseline), strict=True))
+    paths = tuple(row[2] for row in getattr(runtime_surface, prefix + "EDGES"))
+    deltas = {
+        rev: {path: (("100644", "a" * 40), ("100644", "b" * 40)) for path in group}
+        for rev, group in zip(revisions, paths, strict=True)
+    }
+    edges = tuple(
+        (rev, prom.sha(prom.canonical_data(deltas[rev])), group)
+        for rev, group in zip(revisions, paths, strict=True)
+    )
+    if fault == "prefix-parent":
+        parents[baseline] = prior_w
+    elif fault == "prefix-delta":
+        deltas[scanner][".github/workflows/frontend-ci.yml"] = (
+            ("100644", "a" * 40),
+            ("100755", "b" * 40),
+        )
+    monkeypatch.setattr(runtime_surface, prefix + "EDGES", edges)
+    monkeypatch.setattr(runtime_surface, slot, technical)
+    monkeypatch.setattr(
+        runtime_surface, "_prometheus_repair_parent", lambda _read, child: parents[child]
+    )
+    monkeypatch.setattr(
+        runtime_surface,
+        "_publisher_tree_delta",
+        lambda _read, _parent, child, _paths: deltas[child],
+    )
+    observed: list[tuple[str, ...]] = []
+    monkeypatch.setattr(
+        runtime_surface,
+        (
+            "_stabilization_maintained_material"
+            if kind == "scanner"
+            else "_stabilization_scanner_material"
+        ),
+        lambda _read, b, k, w: observed.append((b, k, w)),
+    )
+    monkeypatch.setattr(
+        runtime_surface,
+        "_stabilization_verifier_successor",
+        lambda _read, b, parent, t, k, w, slot: observed.append(
+            (b, parent, t, k, w, slot.decode())
+        ),
+    )
+
+    def read_templates(_read: object, head: str, names: tuple[str, ...]) -> dict[str, bytes]:
+        assert (
+            head in {prior_k, scanner}
+            and frozenset(names) == runtime_surface._STABILIZATION_CALLERS
+        )
+        return {
+            name: (
+                b"drift"
+                if fault == "caller-template" and head == scanner and name.endswith("cd.yml")
+                else b"incumbent"
+            )
+            for name in names
+        }
+
+    monkeypatch.setattr(runtime_surface, "_publisher_source_files", read_templates)
+    read = {}.__getitem__
+    if diagnostic:
+        with pytest.raises(prom.QualificationError, match=f"^{diagnostic.format(kind=kind)}$"):
+            verify(read, base, controller, callers)
+        assert observed == [(base, prior_k, prior_w)]
+    else:
+        verify(read, base, controller, callers)
+        assert observed == [
+            (base, prior_k, prior_w),
+            (
+                base,
+                scanner,
+                technical,
+                controller,
+                callers,
+                f'\n{slot} = ""  # pragma: allowlist secret\n',
+            ),
+        ]
+
+
+@pytest.mark.parametrize("kind", ["scanner", "budget"])
+@pytest.mark.parametrize("historical", [False, True])
+def test_stabilization_scanner_dispatch_verifies_the_correct_endpoint(
+    monkeypatch: pytest.MonkeyPatch, kind: str, historical: bool
+) -> None:
+    from scripts.ci import prometheus_source_image as prom
+
+    base = runtime_surface._STABILIZATION_BASE
+    branch = runtime_surface._STABILIZATION_BRANCH
+    technical, controller, callers = (char * 40 for char in "123")
+    pr = {"number": 2513, "head": {"ref": branch, "sha": callers}}
+    read = {"/pulls/2513": pr}.__getitem__
+    grant = {"pr": "2513", "base": base, "controller": controller, "callers": callers}
+    seen: list[tuple[str, str, str]] = []
+    slot = "_STABILIZATION_TECH_V5" if kind == "scanner" else "_STABILIZATION_TECH_V6"
+    monkeypatch.setattr(runtime_surface, slot, technical)
+    monkeypatch.setattr(
+        runtime_surface,
+        "publisher_repair_head",
+        lambda *_args, **_kwargs: (base, controller, callers),
+    )
+    monkeypatch.setattr(
+        runtime_surface, "_prometheus_repair_parent", lambda _read, _child: technical
+    )
+    monkeypatch.setattr(prom, "require_native_ancestor", lambda *_args: None)
+    monkeypatch.setattr(
+        runtime_surface,
+        f"_stabilization_{kind}_material",
+        lambda _read, b, k, w: seen.append((b, k, w)),
+    )
+    expected = "scripts/ci/caddy_compiler/produce.sh"
+
+    def delta(
+        _read: object, left: str, endpoint: str, allowed: frozenset[str]
+    ) -> dict[str, tuple[None, None]]:
+        assert left == base and endpoint == (callers if historical else controller)
+        assert expected in allowed and runtime_surface._STABILIZATION_EXCON_PATHS <= allowed
+        return {expected: (None, None)}
+
+    monkeypatch.setattr(runtime_surface, "_publisher_tree_delta", delta)
+    runtime_surface.require_dispatched_publisher_repair_paths(
+        read, 2513, grant, {expected}, historical=historical
+    )
+    assert seen == [(base, controller, callers)]
+
+
+def test_stabilization_publisher_pins_match_reviewed_inventory() -> None:
+    """Independently reviewed Git blobs for the corrected stabilization material."""
+    from scripts.ci.prometheus_source_image import canonical_data
+
+    reviewed = {
+        ".dockerignore": "6f785cd3c3f74980af3e993b0e455939dc7fd8aa",  # pragma: allowlist secret - public Git blob
+        ".github/workflows/build.yml": "c0362082fe77d2e649a849be117e3c02882d0b0b",  # pragma: allowlist secret - public Git blob
+        ".github/workflows/cd.yml": "92509829d3f8bfff68f0727fb1bfa6caebe9097d",  # pragma: allowlist secret - public Git blob
+        ".github/workflows/ci.yml": "4af31608494066fed0f04ddfd61339cdd8b06156",  # pragma: allowlist secret - public Git blob
+        ".github/workflows/nightly-tests.yml": "48292fdfc0100fec29c892d0fc217f7b63b90ff2",  # pragma: allowlist secret - public Git blob
+        "AGENTS.md": "68c03842ad3030f31b3f052227bad58bd5f3f8fe",  # pragma: allowlist secret - public Git blob
+        "Dockerfile": "8ab439c5658ce47211f0a83e4fabcac2267ca7c6",  # pragma: allowlist secret - public Git blob
+        "RUNBOOK_AGENT.md": "db942dfda97503917bc2fd7881e33a5658286aa2",  # pragma: allowlist secret - public Git blob
+        "constraints.txt": "0896f3c9fbd3f8b8d08f8e4c3f66cfc1b94988d6",  # pragma: allowlist secret - public Git blob
+        "deploy/prometheus/image-manifest.json": "236d6e2a8830ee75a3ac221a009c11dc50c3fd19",  # pragma: allowlist secret - public Git blob
+        "docs/orchestration/PR_ORCHESTRATION_CONTRACT_MATRIX.md": "e223cb8c6e1cb25a7d0e11e5fd5ac08076581f36",  # pragma: allowlist secret - public Git blob
+        "docs/roadmap/BACKLOG_LEDGER.md": "da69991f380e1e7280e5bf1d8dfda3f20556fc4a",  # pragma: allowlist secret - public Git blob
+        "docs/security/CVE-2026-sqlite-runtime-removal.md": "2d78687e1bd7760df6ece120ad18ee89d3608f3d",  # pragma: allowlist secret - public Git blob
+        "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md": "43214b29c60d92b4985dc70d05c26b7dc171cdde",  # pragma: allowlist secret - public Git blob
+        "docs/security/PR_2513_FILELOCK_REMEDIATION.md": "f086a7fab058e55e383f7442caa6fe8cf1f064bb",  # pragma: allowlist secret - public Git blob
+        "docs/security/PR_2513_NPM_TRIVY_REMEDIATION.md": "704acffc8fc548a45170a113451369ffbe5dec28",  # pragma: allowlist secret - public Git blob
+        "frontend/package-lock.json": "f12fa2f8fd3da8ae2eee41126d1e951cafb59622",  # pragma: allowlist secret - public Git blob
+        "frontend/package.json": "35ffc9a4b981eda09b7417c74acac7cb88b5c5cf",  # pragma: allowlist secret - public Git blob
+        "requirements-ci-lite.in": "0a15ff3e6c27e41e2e0a20f7897f6847a4ee886f",  # pragma: allowlist secret - public Git blob
+        "requirements-ci-lite.txt": "57886f749ed962e5ea70c2c19c897bd5aaa777a7",  # pragma: allowlist secret - public Git blob
+        "requirements-dev.in": "ec51450dd948788c8fda9f1b80197893f1b2d725",  # pragma: allowlist secret - public Git blob
+        "requirements-dev.txt": "b6984ab10d15c61b20110c811c5293a9b1239b5e",  # pragma: allowlist secret - public Git blob
+        "requirements-lock.txt": "3e301a88e0ec9a7a0dbf4daf0b39d5dcff6db60f",  # pragma: allowlist secret - public Git blob
+        "requirements-rag-vector-cpu.in": "a4ab2ab78d51304edfafb79ca0951023f0cde639",  # pragma: allowlist secret - public Git blob
+        "requirements-rag-vector-cpu.txt": "c80d90eb90f9d121664bfb0698920dc128a5fe17",  # pragma: allowlist secret - public Git blob
+        "requirements-rag-vector.in": "6b13eac5f3df355a4f8063f2b4796767f1c85972",  # pragma: allowlist secret - public Git blob
+        "requirements-rag-vector.txt": "81cda3bbe47b002ce9e081922af4c87afd855951",  # pragma: allowlist secret - public Git blob
+        "scripts/QUICK_FIX_PRODUCTION.sh": "8fd2b974df2f4e44f497a876bdf281ccef11def3",  # pragma: allowlist secret - public Git blob
+        "scripts/ci/check_jwt_fastlane_unblock.py": "ed38326e1b85972e0f8cf91e0403adaea0e2ca2b",  # pragma: allowlist secret - public Git blob
+        "scripts/ci/check_pr_merge_readiness.py": "d9a0b5c299091d48eb38cb55acd73b9a34bee4d9",  # pragma: allowlist secret - public Git blob
+        "scripts/ci/check_private_python_proxy_health.py": "878c01036524eb09d92861d096d8fad8d4d0c6d8",  # pragma: allowlist secret - public Git blob
+        "scripts/ci/docker_source_artifacts.json": "a7432a7e17a5c56a0101f025285bed156e7a4d0b",  # pragma: allowlist secret - public Git blob
+        "scripts/ci/fetch_docker_source_artifacts.py": "f2820f46d15981f768efaa5d4402c863dc59bf6b",  # pragma: allowlist secret - public Git blob
+        "scripts/ci/prometheus_source_image.py": "746705326283916abd4bfaada45fc5315b1d317f",  # pragma: allowlist secret - public Git blob
+        "scripts/deploy.sh": "bd4c917aea12886e1d02bd5e6932c2e9bcf8b6d5",  # pragma: allowlist secret - public Git blob
+        "scripts/deploy_production.sh": "141d682a0afef58de60a014444ec3096ac4635e4",  # pragma: allowlist secret - public Git blob
+        "scripts/orchestration/pr_review_evidence.py": "481835bd58fdc1bd38e08e65574b64c53a1bc37e",  # pragma: allowlist secret - public Git blob
+        "scripts/orchestration/review_mapping_artifact.py": "d003660c62f17a59471fe01fdb89aabd68e61c30",  # pragma: allowlist secret - public Git blob
+        "scripts/playwright_mcp.py": "83071d623ddf12db1407a60379832c55d0b3b7c2",  # pragma: allowlist secret - public Git blob
+        "tests/fixtures/dependency_security_schema.json": "91abc1b7d5874402993b0a231d01c688c7972423",  # pragma: allowlist secret - public Git blob
+        "tests/helpers/prometheus_control.py": "d6f6e75294441e59088d4f9f9fe5c3b5287f2ee9",  # pragma: allowlist secret - public Git blob
+        "tests/test_cd_workflow_production_deploy_gate.py": "482f781bb8a59283cbc88e52edb315eb624edb68",  # pragma: allowlist secret - public Git blob
+        "tests/test_ci_workflow_pr_size_governance_contract.py": "ce7e54f5aa315786732a32b1011196b0af2185c8",  # pragma: allowlist secret - public Git blob
+        "tests/test_dependency_security_guard.py": "d9d2c97a4a8850e5ba29fa013961a2f1e483d8cf",  # pragma: allowlist secret - public Git blob
+        "tests/test_docker_workflow_build_path_contract.py": "8b09a03d254dcc53cba9de80b79566bed3ebfeb1",  # pragma: allowlist secret - public Git blob
+        "tests/test_frontend_dependency_guards.py": "332a3357e9f4890aa1aad961d2e8086652268021",  # pragma: allowlist secret - public Git blob
+        "tests/test_jwt_fastlane_unblock_guard.py": "289efa396efbdc38bd902d2000acaccd0c44914a",  # pragma: allowlist secret - public Git blob
+        "tests/test_pr_merge_readiness_gate.py": "d1d5f9b8de4c082906be42ae00a2b372c5bf297b",  # pragma: allowlist secret - public Git blob
+        "tests/test_pr_review_material_seal.py": "47591a8e6ef722ac69e89f98cda00dd74fe5d58c",  # pragma: allowlist secret - public Git blob
+        "tests/test_private_python_proxy_health.py": "aeb09ca9e8534ef59671054ff238555b8de3823b",  # pragma: allowlist secret - public Git blob
+        "tests/test_prometheus_source_image.py": "1f629f30956f36670eadd371e4994d5864d381d3",  # pragma: allowlist secret - public Git blob
+        "tests/test_review_mapping_artifact.py": "4f668ff2259e0036b7fe8599d83db0b7018ed0d9",  # pragma: allowlist secret - public Git blob
+        "tests/test_root_npm_dependency_guards.py": "c58a109839953493b15e0d0dd85624553676d944",  # pragma: allowlist secret - public Git blob
+        "tests/test_trivy_ignore_policy_expiry.py": "29ee224b231c23bd37dcd06dbd50888daacdcc65",  # pragma: allowlist secret - public Git blob
+    }
+    assert len(reviewed) == 54
+    assert set(reviewed) == runtime_surface._stabilization_sources()
+    assert (
+        hashlib.sha256(canonical_data(reviewed)).hexdigest()
+        == runtime_surface._STABILIZATION_SOURCE_DIGEST
+    )
+    oid = "23b766192d96ea4402f5852fd4689c4251d13f0e"  # pragma: allowlist secret - public Git blob
+    assert runtime_surface._STABILIZATION_BASELINE == oid
+
+
+@pytest.mark.parametrize(
+    ("purpose", "fault"),
+    [
+        ("qualification", ""),
+        ("pair", ""),
+        ("pair", "running-Q"),
+        ("pair", "already-dispatched"),
+        ("pair", "second-job-drift"),
+        ("pair", "protected-main-moved"),
+    ],
+)
+def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
+    purpose: str,
+    fault: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from scripts.ci import prometheus_source_image as prom
+    from tests.test_prometheus_source_image import _OwnerStage
+
+    number = 2678 if fault == "protected-main-moved" else 2513
+    api = _OwnerStage(purpose, number, tmp_path, monkeypatch, corrected=number == 2513)
+    prefix = "/repos/" + prom.GHCR_REPOSITORY
+    api.records["/user"] = api.records[prefix]["owner"]
+    if fault != "already-dispatched":
+        api.listed.pop()  # only the real predecessor originals are visible prior to dispatch
+    if fault == "running-Q":
+        q = api.listed[-1]
+        assert q["id"] == 82
+        q.update(status="in_progress", conclusion=None)
+        jobs = api.records[prefix + "/actions/runs/82/attempts/1/jobs?per_page=100&page=1"]["jobs"]
+        assert len(jobs) == 2 and all(j["conclusion"] == "success" for j in jobs)
+    calls = []
+
+    def fetch(self: Any, argv: list[str], maximum: int) -> bytes:
+        assert argv[:6] == [api.gh, "api", "--hostname", "github.com", "--method", "GET"]
+        calls.append(argv[-1])
+        artifact = prefix + "/actions/artifacts/11"
+        if argv[-1] == artifact and calls.count(artifact) == 2:
+            if fault == "second-job-drift":
+                jobs = api.records[prefix + "/actions/runs/82/attempts/1/jobs?per_page=100&page=1"][
+                    "jobs"
+                ]
+                jobs[1]["id"] += 100
+            elif fault == "protected-main-moved":
+                api.records[prefix + "/branches/main"]["commit"]["sha"] = "1" * 40
+        return api._capture(argv, maximum)
+
+    def initialize(self: Any, *_args: Any) -> None:
+        self.gh = api.gh
+        self.deadline = api.deadline
+
+    monkeypatch.setattr(prom.GitHubRead, "__init__", initialize)
+    monkeypatch.setattr(prom.GitHubRead, "_capture", fetch)
+    monkeypatch.setattr(prom.GitHubRead, "close", lambda _s: None)
+    monkeypatch.setattr(runtime_surface, "_pre_send_control_imports", lambda *_args: None)
+    rc = runtime_surface.main(
+        [
+            "owner-pre-send",
+            "--control-root",
+            str(Path(runtime_surface.__file__).resolve().parents[2]),
+            "--control-python",
+            runtime_surface.sys.executable,
+            "--stage",
+            purpose,
+            "--pr",
+            str(number),
+            "--binding",
+            prom._owner_binding(api.grant),
+            "--source-ref",
+            "refs/heads/" + api.records[prefix + f"/pulls/{number}"]["head"]["ref"],
+            "--work-dir",
+            str(tmp_path / "readback"),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert calls[0] == "/user"
+    if fault:
+        assert rc == 1 and not captured.out
+        diagnostic = {
+            "running-Q": "pre_send_terminal_original",
+            "already-dispatched": "owner_producer_stage_prefix",
+            "second-job-drift": "declared_data_value",
+            "protected-main-moved": "owner_producer_live_PR",
+        }[fault]
+        assert diagnostic in captured.err
+        if fault in {"second-job-drift", "protected-main-moved"}:
+            assert calls.count(prefix + "/actions/artifacts/11") == 2
+        if fault == "protected-main-moved":
+            assert calls[-1] == prefix + f"/pulls/{number}"
+    else:
+        assert rc == 0, captured.err
+        result = json.loads(captured.out)
+        assert calls.count("/user") == 2
+        assert result["inputs"]["prometheus_binding"] == prom._owner_binding(api.grant)
+        assert result["inputs"]["mode"] == prom.OWNER_PRODUCER_STAGES[purpose][0]
+        assert [j["run_id"] for j in result["observed"]["jobs"]] == (
+            [81] if purpose == "qualification" else [81, 82, 82]
+        )
+        assert set(result["observed"]["historical_jobs"]) == {
+            "historical_tool",
+            "historical_corrected_tool",
+        }
+        assert (
+            result["observed"]["originals"]["historical_corrected_tool"]
+            == prom.OWNER_SECOND_TOOL_RUN
+        )
+
+
+@pytest.mark.parametrize(
+    ("isolated", "safe_cwd", "right_python", "diagnostic"),
+    [
+        (True, True, True, "owner_producer_nomination"),
+        (False, True, True, "pre_send_verified_control_required"),
+        (True, False, True, "pre_send_verified_control_required"),
+        (True, True, False, "pre_send_verified_control_required"),
+    ],
+)
+def test_owner_pre_send_control_process_launch(
+    isolated: bool, safe_cwd: bool, right_python: bool, diagnostic: str, tmp_path: Path
+) -> None:
+    checker = Path(runtime_surface.__file__).resolve()
+    root = checker.parents[2]
+    python = runtime_surface.sys.executable
+    work = tmp_path / "pre-send"
+    result = subprocess.run(
+        [
+            python,
+            *(["-I", "-S"] if isolated else ["-E", "-s"]),
+            str(checker),
+            "owner-pre-send",
+            "--control-root",
+            str(root),
+            "--control-python",
+            python if right_python else str(tmp_path / "other-python"),
+            "--pr",
+            "invalid",
+            "--stage",
+            "pair",
+            "--binding",
+            "invalid",
+            "--source-ref",
+            "refs/heads/example",
+            "--work-dir",
+            str(work),
+        ],
+        cwd=root if safe_cwd else tmp_path,
+        env={},
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert result.returncode == 1 and not result.stdout
+    assert result.stderr.strip() == "Owner pre-send stopped: " + diagnostic
+    assert work.exists() == (diagnostic == "owner_producer_nomination")
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_owner_pre_send_documented_launch_checks_trusted_checkout_before_read(
+    tmp_path: Path, dirty: bool
+) -> None:
+    # Execute the checked-in operator command from a distinct cwd with no credentials.
+    repo = Path(runtime_surface.__file__).resolve().parents[2]
+    doc = (repo / "scripts/AGENTS.md").read_text()
+    block = (
+        doc.split("Before Q or B, run the independently reviewed checkpoint", 1)[1]
+        .split("```bash\n", 1)[1]
+        .split("\n```", 1)[0]
+    )
+    control = tmp_path / "control"
+    scripts = control / "scripts" / "ci"
+    scripts.mkdir(parents=True)
+    for filename in ("check_docker_runtime_dependency_surface.py", "prometheus_source_image.py"):
+        (scripts / filename).write_bytes((repo / "scripts" / "ci" / filename).read_bytes())
+    _fixture_git(control, "init", "-q")
+    _fixture_git(control, "add", "scripts")
+    _fixture_git(
+        control,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "trusted fixture",
+    )
+    selected_sha = _fixture_git(control, "rev-parse", "HEAD").decode().strip()
+    if dirty:
+        (control / "unexpected.py").write_text("# unreviewed checkout content\n")
+    nominated = tmp_path / "nominated"
+    nominated.mkdir()
+    work = tmp_path / "preflight"
+    result = subprocess.run(
+        ["/bin/bash", "-c", block],
+        cwd=nominated,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env={
+            "verified_control_root": str(control.resolve()),
+            "verified_control_python": runtime_surface.sys.executable,
+            "verified_control_commit": selected_sha,
+            "stage": "pair",
+            "pr_number": "invalid",
+            "reviewed_binding": "invalid",
+            "reviewed_full_source_ref": "refs/heads/topic",
+            "new_check_directory": str(work),
+            "GIT_DIR": str(nominated / "wrong-git-dir"),
+            "PYTHONPATH": str(nominated),
+        },
+        check=False,
+    )
+    assert result.returncode == 1 and not result.stdout
+    assert work.exists() == (not dirty)
+    if dirty:
+        assert not result.stderr
+    else:
+        assert result.stderr.strip() == "Owner pre-send stopped: owner_producer_nomination"

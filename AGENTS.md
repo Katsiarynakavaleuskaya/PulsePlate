@@ -490,6 +490,15 @@ Backlog: docs/roadmap/BACKLOG_LEDGER.md#agent-consistency-preflight
     recognized proof or No-actionables markers outside that span fail closed
     for complete consumers. This does not claim arbitrary Markdown or
     human-proof completeness.
+    A Sourcery historical mapping root and its posted aggregate review may share
+    this inspected correction. The owner reads the complete current review, every
+    direct comment, ordinary sibling dispositions and frozen candidate, then appends
+    the exact Sourcery attestation specified in the contract matrix to each of the
+    two separate human inspection and final replies. Every sibling requires ordinary
+    canonical proof. An aggregate finding independent of the historical root and
+    mapped siblings requires its own ordinary parent disposition. Only one eligible
+    historical root across all forms can cover its exact aggregate. The review
+    retains all current seal, CI, security, wait-window and resolution obligations.
     Freeze the actual final material `M`, record ordinary `FIXED` proof against
     its genuine reachable correcting ancestor `Q_fix`, and generate the sole
     normal mapping-only direct successor `R` of `M` with `seal`. A required

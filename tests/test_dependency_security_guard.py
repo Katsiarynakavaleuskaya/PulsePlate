@@ -136,7 +136,7 @@ REMEDIATION_FIXED_FLOORS = {
     "black": Version("26.10.1"),
     "certifi": Version("2026.10.19"),
     "dnspython": Version("2.9.2"),
-    "filelock": Version("4.2.1"),
+    "filelock": Version("4.3.0"),
     "setuptools": Version("84.1.0"),
     "httpcore2": Version("2.12.0"),
     "httpx2": Version("2.12.0"),
@@ -248,9 +248,43 @@ LATE_PYTHON_STABILIZATION_F_CUTOFF = {
         "GHSA-j586-36cw-2gc2": "<1.2.3",
     },
 }
+FILELOCK_DECEMBER_F_CUTOFF = {
+    "GHSA-22wc-j8c9-7gxg": "<4.3.0",
+    "GHSA-386w-3w6q-9c53": ">=3.13.2,<=4.2.11",
+    "GHSA-57mc-wxv7-332q": "<4.3.0",
+    "GHSA-5qxg-3g64-7g62": "<4.3.0",
+    "GHSA-69rv-9gxw-r2jh": ">=4.2.1,<=4.2.12",
+    "GHSA-6hxh-7x44-pwfg": "<4.3.0",
+    "GHSA-6w8w-m5rc-xhvp": "<4.3.0",
+    "GHSA-7mx6-8qvh-pvc4": "<4.3.0",
+    "GHSA-8f2v-28m2-26xx": "<4.3.0",
+    "GHSA-8gxc-gmm5-cjc4": "<4.3.0",
+    "GHSA-c7vg-7rqj-fjhq": "<4.3.0",
+    "GHSA-cx2x-xp53-fq3w": "<4.3.0",
+    "GHSA-f37p-fqrx-f498": "<4.3.0",
+    "GHSA-f65c-c2qh-wf3m": "<4.3.0",
+    "GHSA-fff3-xpx8-wvvv": "<4.3.0",
+    "GHSA-fmp2-7mgr-gp5h": "<4.3.0",
+    "GHSA-gqj6-5294-r46r": "<4.3.0",
+    "GHSA-gvhc-qmqx-22pq": ">=4.2.1,<=4.2.12",
+    "GHSA-h4mc-mqxc-5vrm": "<4.3.0",
+    "GHSA-hjx8-83j4-9x3q": "<4.3.0",
+    "GHSA-j77v-qg7h-37qr": "<4.3.0",
+    "GHSA-jcf5-mpj4-xfg8": ">=4.2.1,<=4.2.12",
+    "GHSA-jcqr-c9r9-vgjh": "<4.3.0",
+    "GHSA-jw9g-h6rh-jp8v": "<4.3.0",
+    "GHSA-q5j8-xrw5-8mhf": "<4.3.0",
+    "GHSA-qg3h-xpfc-449f": "<4.3.0",
+    "GHSA-qhq2-c99f-cqjv": "<4.3.0",
+    "GHSA-v72p-9mx4-gh3c": "<4.3.0",
+    "GHSA-vggp-mrgc-7g8j": "<4.3.0",
+    "GHSA-x3f4-g3q6-f985": "<4.3.0",
+}
+
 PYTHON_STABILIZATION_GUARDED_ADVISORIES = {
     **PYTHON_STABILIZATION_F_CUTOFF,
     **LATE_PYTHON_STABILIZATION_F_CUTOFF,
+    "filelock": {**PYTHON_STABILIZATION_F_CUTOFF["filelock"], **FILELOCK_DECEMBER_F_CUTOFF},
     "dnspython": {
         **LATE_PYTHON_STABILIZATION_F_CUTOFF["dnspython"],
         "GHSA-vvf4-9x63-8xvv": "<2.9.2",
@@ -4050,6 +4084,7 @@ PILLOW_REQUIRED_RAG_LOCKS = frozenset(
 
 def test_python_stabilization_current_governed_surfaces_are_safe() -> None:
     """Check every present occurrence against the complete finite advisory inventory."""
+    assert len(FILELOCK_DECEMBER_F_CUTOFF) == 30, "December Filelock advisory inventory differs"
     registered = registered_dependabot_requirement_carriers()
     discovered = discover_dependabot_requirement_carriers(REPO_ROOT)
     assert discovered, "Python stabilization carrier inventory must not be empty"
@@ -4126,6 +4161,8 @@ def test_python_stabilization_enforces_each_primary_advisory_range(
         affected = "2.9.0"
     if advisory == "GHSA-mf5v-w3w3-f6cg":
         affected = "1.45.1"
+    if advisory in FILELOCK_DECEMBER_F_CUTOFF:
+        affected = "4.2.1"
     assert SpecifierSet(affected_range).contains(affected, prereleases=True), advisory
     schema = deepcopy(_load_schema(SCHEMA_PATH))
     schema["blocked_versions"][package] = [affected_range]

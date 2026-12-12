@@ -69,7 +69,7 @@ execnet==2.1.2
     # via pytest-xdist
 faker==40.37.0
     # via -r requirements-dev.in
-filelock==4.2.1
+filelock==4.3.0
     # via
     #   -r requirements-dev.in
     #   cachecontrol

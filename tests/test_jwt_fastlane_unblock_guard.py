@@ -367,3 +367,90 @@ def test_jwt_fastlane_guard_does_not_treat_jwt_prerelease_as_patched() -> None:
     errors = evaluate_bundler_evidence(parse_bundler_evidence(output))
 
     assert errors == []
+
+
+@pytest.mark.parametrize("exit_code", [0, 19])
+def test_live_resolver_uses_the_selected_absolute_executable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_code: int
+) -> None:
+    import json
+    import os
+    import sys
+    from scripts.ci.check_jwt_fastlane_unblock import _run_bundler
+
+    ios_dir = tmp_path / "ios"
+    trusted = tmp_path / "trusted"
+    for directory in (ios_dir, trusted, tmp_path / "relative", ios_dir / "relative"):
+        directory.mkdir()
+    # The same relative PATH entry can resolve to different programs across cwd.
+    for directory in (tmp_path, ios_dir):
+        decoy = directory / "relative" / "bundle"
+        decoy.write_text("#!/bin/sh\nexit 91\n")
+        decoy.chmod(0o700)
+    executable = trusted / "bundle"
+    executable.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "print(json.dumps([sys.argv, os.getcwd(), os.environ['PATH'], "
+        "os.getenv('BUNDLE_RUBYGEMS__ORG'), os.getenv('GH_TOKEN'), os.getenv('RUBYOPT')]))\n"
+        "print('synthetic-private-diagnostic', file=sys.stderr)\n"
+        f"sys.exit({exit_code})\n"
+    )
+    executable.chmod(0o700)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", os.pathsep.join(("relative", "", str(trusted))))
+    monkeypatch.setenv("BUNDLE_RUBYGEMS__ORG", "synthetic-origin-credential")
+    monkeypatch.setenv("GH_TOKEN", "synthetic-unrelated-credential")
+    monkeypatch.setenv("RUBYOPT", "-rsynthetic-hook")
+    if exit_code:
+        with pytest.raises(RuntimeError) as failure:
+            _run_bundler(ios_dir)
+        assert str(failure.value) == "Bundler resolver check failed with exit code 19."
+    else:
+        assert json.loads(_run_bundler(ios_dir)) == [
+            [
+                str(executable),
+                "lock",
+                "--update",
+                "fastlane",
+                "jwt",
+                "googleauth",
+                "signet",
+                "--print",
+            ],
+            str(ios_dir),
+            str(trusted),
+            "synthetic-origin-credential",
+            None,
+            None,
+        ]
+
+
+def test_live_resolver_rejects_path_with_only_relative_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.ci.check_jwt_fastlane_unblock import _run_bundler
+
+    monkeypatch.setenv("PATH", ".")
+    with pytest.raises(RuntimeError, match="not found on an absolute PATH entry"):
+        _run_bundler(tmp_path)
+
+
+def test_live_resolver_timeout_keeps_private_diagnostics_out_of_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.ci import check_jwt_fastlane_unblock as guard
+
+    monkeypatch.setattr(guard.shutil, "which", lambda *args, **kwargs: "/synthetic/bundle")
+
+    def timeout(argv: list[str], **kwargs: object) -> None:
+        assert kwargs["shell"] is False and kwargs["stdin"] == guard.subprocess.DEVNULL
+        assert kwargs["timeout"] == 300
+        raise guard.subprocess.TimeoutExpired(
+            argv, 300, output=b"synthetic-private-output", stderr=b"synthetic-private-stderr"
+        )
+
+    monkeypatch.setattr(guard.subprocess, "run", timeout)
+    with pytest.raises(RuntimeError) as failure:
+        guard._run_bundler(tmp_path)
+    assert str(failure.value) == "Bundler resolver check exceeded 300 seconds."

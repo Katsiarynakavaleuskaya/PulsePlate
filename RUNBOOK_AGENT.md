@@ -8,17 +8,47 @@
 
 ## Native source qualification ordering
 
-For the current maintained-source candidate, run canonical `make docker-source-artifacts`
-against the actual date after reviewing the catalog. The candidate has eight default
-inputs plus two explicitly selected AM inputs; all original seventeen obligations
-remain in the existing zlib, ncurses and AM security owners. Seven patch removals are
-candidate recipe changes until each relevant native regression passes. Preserve the
-old October21/30 deadlines and generated_at; the manual October31 review schedules
-November30 inclusive, with immediate reassessment on new findings/source changes.
-Use isolated network-none historical controls only under their explicit qualification
-handoff, distinguishing original zlib from its old seven-patched tree. Never pass a
-fake date to admit historical controls as runtime inputs. Exact native output must be
-observed before acceptance; AM publication remains independently blocked.
+After reviewing the catalog, run `make docker-source-artifacts` at the actual
+date for the eight default inputs. Use the native fetcher's `--artifact
+alertmanager` selector for the source/UI pair. Keep historical controls
+isolated and network-free under their original qualification handoff.
+
+## December 2 source review
+
+On 2026-12-02 the security owner reacquired all ten catalog inputs from their
+upstream HTTPS URLs on Linux/amd64. All ten returned HTTP 200 and matched every
+digest declared in the November catalog. Four inputs needed upstream fixes.
+The new catalog keeps the eight default inputs and the separate Alertmanager
+pair. Each replacement archive was acquired and hashed independently. For Git
+archives the comparisons below bind archived file contents to the signed tree.
+
+| Source | December 2 disposition and primary evidence |
+| --- | --- |
+| SQLite | Replace 3.53.2 with 3.54.1. The shipped shared library includes the SQL engine and WAL reader corrected in 3.54.0. The official 3.54.1 autoconf download is 3,332,984 bytes and matches the published SHA3. Its amalgamation also matches the separate release SHA3. [CVE dispositions](https://sqlite.org/cves.html), [release](https://sqlite.org/releaselog/3_54_1.html), [download hashes](https://sqlite.org/download.html). |
+| util-linux | Retain 2.42.3 for the shared UUID library. The release archive matches the checksum published by kernel.org. The upstream advisory inventory concerns mount, namespace, filesystem identification and messaging utilities. The Dockerfile installs libuuid alone from this input. [Release and signatures](https://www.kernel.org/pub/linux/utils/util-linux/v2.42/), [upstream advisories](https://github.com/util-linux/util-linux/security/advisories). |
+| PCRE2 | Retain 10.49. The tag resolves to `6f9d7c1373262c541324a16a358785b33ef116cf`; 10.49 supplies the upstream JIT-stack fix relevant to the retained 8-bit JIT library. [Release](https://github.com/PCRE2Project/pcre2/releases/tag/pcre2-10.49), [upstream advisories](https://github.com/PCRE2Project/pcre2/security/advisories). |
+| SLJIT | Retain `de0259c7aaf36aa40cba8014f3fad3edde9307f9`. PCRE2's signed-tag object points to the tree whose `deps/sljit` mode-160000 entry selects precisely this commit. The separate archive matches its catalog SHA3. [PCRE2 gitlink](https://api.github.com/repos/PCRE2Project/pcre2/git/trees/pcre2-10.49?recursive=1), [SLJIT commit](https://github.com/zherczeg/sljit/commit/de0259c7aaf36aa40cba8014f3fad3edde9307f9). |
+| zlib | Replace the development snapshot with signed v1.4, commit `99623ef7097352da7993ba614161fd6a311e046e`. The upstream inflateReset correction affects the shared decompressor. All 271 archive files match signed-tree blobs. Native GPG verified the tag with the maintainer's published fingerprint `5ED46A6721D365587791E2AA783FCD8E58BCAFBA`. [Fix](https://github.com/madler/zlib/commit/2fd31f00740ea183b640f3f5c12659420e189c76), [release](https://github.com/madler/zlib/releases/tag/v1.4), [maintainer key](https://madler.net/madler/pgp.html). |
+| ncurses | Select signed `v6_6_20261121` at `9880187faeae0ce1fbcac694f744a2959b1a9af4`. This snapshot includes the libtparm stack-underflow and infocmp bounds fixes. GPG verified both the October 24 and November 21 tags against the existing maintainer fingerprint `19882D92DDA4C400C22C0D56CC2AF4472167BE03`; all 1,252 candidate archive files match the new signed tree. [November changes](https://invisible-island.net/ncurses/NEWS.html#index-t20261121), [tag](https://github.com/ThomasDickey/ncurses-snapshots/tree/v6_6_20261121), [maintainer key](https://invisible-island.net/public/public.html). |
+| OpenSSL | Replace the shared 3.5.9 library used by Python SSL and libpq with 3.5.10. Upstream lists 13 fixes for 3.5.9, including TLS 1.3 key-share parsing and the default-provider AES-SIV fix. The signed tag selects `938b2b47eb2a7c2d12fd0f23aa14b560249883ca`. GPG verified signing subkey `C46ED3F2CBEFDA1FDAADA44264ED7B1DCCE71CB2` under the published primary `B146647E45A7B33947AB226B2A2C87D161692D40`. All 5,785 archived files match signed-tree blobs; 58 further blobs are export-ignored and 11 gitlinks are separate repositories. The bundled cryptography wheel is a separate library. [3.5 advisories](https://openssl-library.org/news/vulnerabilities-3.5/), [release and signer](https://openssl-library.org/source/). |
+| PostgreSQL | Retain 18.6 for the separately compiled, GSS-disabled libpq client. Its SHA-256 matches the upstream checksum. Of the 52 advisories listing 18.7 as fixed, the six client entries cover pg_dump, pg_restore, reindexdb, vacuumdb and pg_basebackup; the recipe installs none. The 18.7 libpq leak fix requires repeated GSS connections. Other deployed PostgreSQL subjects have their own owners. [Checksum](https://ftp.postgresql.org/pub/source/v18.6/postgresql-18.6.tar.gz.sha256), [PostgreSQL 18 security](https://www.postgresql.org/support/security/18/), [18.7 release](https://www.postgresql.org/docs/release/18.7/). |
+| Alertmanager source | Retain `e8349048265ccc0871c3d0d668b05eacc68baf50`, the commit for v0.34.2. This release contains the cross-origin advisory fix. The 0.35 series changes receiver configuration; the checked-in email receiver uses only the global password file, without local authentication overrides. [Release](https://github.com/prometheus/alertmanager/releases/tag/v0.34.2), [advisories](https://github.com/prometheus/alertmanager/security/advisories), [SMTP change](https://github.com/prometheus/alertmanager/pull/5448). |
+| Alertmanager UI | Retain the v0.34.2 UI paired with that source. Official release asset 688096364 is 931,818 bytes; the release API SHA-256 and catalog SHA3 match the downloaded bytes. [Versioned asset metadata](https://api.github.com/repos/prometheus/alertmanager/releases/tags/v0.34.2). |
+
+The complete current pins and digests live in
+`scripts/ci/docker_source_artifacts.json`. For each reviewed input, a new
+advisory, change to source identity, bytes, upstream signer, recipe or
+toolchain triggers immediate reassessment. Check those triggers weekly.
+The next complete month-end review is due **December 31 UTC inclusive**.
+Nightly first flags the source forecast on December 28 and rejects the current
+source on January 1. A separate suppression deadline can warn earlier.
+
+Preserve the October 21/30 and November 30 historical deadlines, original
+generation date, seventeen original source obligations and historical publisher
+receipts. The current manifest selects build inputs; run the native
+SDK, production/staging checks, scanners and publisher gates against their own
+current subjects. Reverting these pins restores the earlier source defects and
+expired November review. Keep affected builds held pending reviewed inputs.
 
 ## Canonical Policy Links
 
@@ -514,21 +544,14 @@ not download sources, scan images, edit dates or supply suppression/merge
 approval. Scheduled runs and notifications are best-effort; no warning does not
 prove the material remains current.
 
-The source manifest review is October 30, 2026 inclusive; October 31 rejects
-stale source review (`scripts/ci/docker_source_artifacts.json:4`). This manually
-admitted extension preserves `generated_at` and all seventeen source records;
-it is not source requalification. The coordinator/security owner must reassess
-the sources before that boundary under
-[the tracked source-review obligation](docs/roadmap/BACKLOG_LEDGER.md#ledger-p1-python-stabilization-source-review).
-The current
-`trivy/ignore-policy.rego:1` is the complete canonical never-ignore file, with no
-R1 rules or exclusive helpers. Only those exact complete bytes are expiry-free.
-Missing, unreadable, malformed, partial or additional executable policies do
-not receive that exemption. Active suppressions still require nonempty review
-and hard-expiry bounds; review and expiry are conjunctive, and a later expiry
-never renews an earlier review window. Independently owned native/nosec
-obligations remain October 28/30; terminal-policy retirement does not renew them.
-Evidence: `scripts/ci/check_trivy_ignore_policy_expiry.py:481`.
+The [December 2 source review](#december-2-source-review) records the ten
+current inputs and their month-end cutoff. The separate libzstd1 rule for
+CVE-2026-124851 has a December 26 review and expiry. With this policy its first
+forecast finding falls on December 23. Check the current policy when responding
+to an alert. The offline checks apply review and hard-expiry deadlines
+independently. Only the exact canonical never-ignore policy is expiry-free.
+See the [source-review obligation](docs/roadmap/BACKLOG_LEDGER.md#ledger-p1-python-stabilization-source-review)
+and [libzstd owner](docs/security/CVE-2026-124851-libzstd.md).
 
 For `FORECAST`, inspect the named deadline and current primary source/image
 proof, assign the existing owner and land a reviewed correction before the
