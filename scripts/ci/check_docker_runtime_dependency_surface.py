@@ -1392,7 +1392,7 @@ _STABILIZATION_SCANNER_EDGES = (
         _STABILIZATION_SCANNER_FIX_PATHS | _STABILIZATION_CALLERS,
     ),
 )
-_STABILIZATION_TECH_V6 = ""  # pragma: allowlist secret
+_STABILIZATION_TECH_V6 = "27d0f737a569cf5425d25f19a464bd35cd537397"  # pragma: allowlist secret
 _STABILIZATION_BUDGET_PRIOR_K = (
     "1c049c7093d2f12cb3152c50fef082606aac3453"  # pragma: allowlist secret - scanner controller
 )
