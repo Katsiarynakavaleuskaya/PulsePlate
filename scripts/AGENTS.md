@@ -339,6 +339,16 @@ introducing squash, the original successful Caddy candidate and selected
 Prometheus evidence. Verify the compiler's immutable digest by pulling it
 back before building the Caddy runtime image.
 
+The first maintained Caddy dispatch `48953163173` qualified the compiler,
+then stopped before the build. The nested Trivy installer deleted the
+tracked scanner policy by checking out into `trivy/`. Install the same
+digest-verified Trivy release under `RUNNER_TEMP`, and set both Caddy scan
+actions to use it. Preserve the checked-out policy and clean-source gate.
+Review the exact scanner correction and its caller reset as a direct
+successor of the published W3. Retain the verified P24 Prometheus inputs
+and original artifacts. A new candidate-D uses the corrected caller
+identity and repeats native Caddy qualification.
+
 Use the existing Frontend CI manual action on the exact published W. The
 authorized operator supplies `candidate-D` and the technical
 `caddy_source_sha` operand `repair-v1:<W>:<binding SHA-256>`. Derive the
