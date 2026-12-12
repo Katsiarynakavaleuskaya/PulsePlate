@@ -9102,8 +9102,8 @@ _OWNER_W2 = "7bc9432d8caea520b3bfc407f64495f4cc196b68"  # pragma: allowlist secr
 _OWNER_THIRD_P2_RAW = "1cff72b4066861b95912fd1e568881a2244dc69fb6d1c5d93797d2c9a196176b"  # pragma: allowlist secret - historical selection bytes
 _OWNER_THIRD_P0_DIGEST = "dedee8385ee9d50e4f09c7ac3b39423611309fff19411b5c54be6eadd6ceebd8"  # pragma: allowlist secret - historical source inventory
 _OWNER_THIRD_P1_DIGEST = "640769460c064745021479947c12f534fd450c16d516aa72f175def0044fcaa6"  # pragma: allowlist secret - historical source inventory
-OWNER_COMPILER_K = ""  # pragma: allowlist secret
-OWNER_COMPILER_DELTA = ""  # pragma: allowlist secret - reviewed fourth compiler material delta
+OWNER_COMPILER_K = "187ef73b4f97b29a55e77feb8de17543ae58f759"  # pragma: allowlist secret
+OWNER_COMPILER_DELTA = "41a8508cb49e0159fbf3b299ae09a92c6a628d6a403dbecac1cf7c93fd0ea1a4"  # pragma: allowlist secret - reviewed fourth compiler material delta
 
 
 @dataclass(frozen=True)
