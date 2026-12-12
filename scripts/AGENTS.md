@@ -358,6 +358,31 @@ the published scanner successor. Use the same scanner, verified image
 selection and original Prometheus artifacts. The corrected caller
 identity runs its own candidate-D using the existing protected flow.
 
+The original W6 candidate `48993046020` built the exact image and failed
+the strict runtime decision on eight HIGH records. The operator admitted
+those exact occurrences from artifact `16625951801`. Keep the W6 result
+and compiler bytes. The next Caddy source uses the same maintained compiler,
+the existing separate x/net observations, the terminal compress 1.20.2
+replays, and the five Alpine runtime package floors. Use the original
+provenance and actual native observation requirements on the new source.
+The [Caddy runtime repair](../docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md#december-12-caddy-runtime-security-repair-for-pr-2513)
+owns the exact fixes and source proof. Retain the selected P24 Prometheus
+producer bytes and their prior verification.
+
+On later trusted main pushes, the CD publish step checks the raw immutable
+compiler manifest before the dependent Caddy build while the tracked recipe
+still selects this compiler. The existing Docker authentication is used in a
+read-only operation. If the digest read fails, stop staging and preserve the
+exact main SHA, CD run and attempt, and native diagnostic. The repository
+owner checks the original introducing run, all original and later attempts,
+the registry package and tag inventory, the 1517-byte digest-addressed
+manifest and its config and layer closure. An absent tag alone does not
+establish whether a prior copy occurred. A failed attempt with a possibly
+started registry write stays on hold for that owner and a separately
+reviewed recovery. Prefer the normal original publisher when its original
+preparation failed and the writer was demonstrably skipped. Require a fresh
+read of the immutable subject before resuming staging.
+
 Use the existing Frontend CI manual action on the exact published W. The
 authorized operator supplies `candidate-D` and the technical
 `caddy_source_sha` operand `repair-v1:<W>:<binding SHA-256>`. Derive the
