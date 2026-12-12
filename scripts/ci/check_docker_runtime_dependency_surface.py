@@ -1364,6 +1364,13 @@ _STABILIZATION_LIBZSTD_DOC_EDIT = (
     ),
 )
 _STABILIZATION_TECH_V3 = "cd5a2e286d6b55c87ab80a37e1b01dae9fab64d2"  # pragma: allowlist secret
+_STABILIZATION_TECH_V4 = ""  # pragma: allowlist secret
+_STABILIZATION_EXCON_K = (
+    "d33d4111e4a288c4cead005ce5f1b20315ff2d5e"  # pragma: allowlist secret - public W2 controller
+)
+_STABILIZATION_EXCON_W = (
+    "7bc9432d8caea520b3bfc407f64495f4cc196b68"  # pragma: allowlist secret - public W2 callers
+)
 
 
 def _stabilization_sources() -> frozenset[str]:
@@ -1780,6 +1787,75 @@ def _stabilization_verifier_successor(
     _stabilization_designation_and_callers(read, base, technical, controller, callers, slot)
 
 
+def _stabilization_maintained_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str
+) -> None:
+    from types import SimpleNamespace
+    from typing import cast
+
+    from scripts.ci import prometheus_source_image as prom
+
+    _stabilization_excon_material(read, base, _STABILIZATION_EXCON_K, _STABILIZATION_EXCON_W)
+    selected = _STABILIZATION_TECH_V4
+    raw = _publisher_source_files(read, selected, (prom.MANIFEST_PATH,))[prom.MANIFEST_PATH]
+    manifest = prom.one_object(raw)
+    prom.require(manifest["phase"] == "candidate_selected", "publisher_maintained_selected_phase")
+    tool = manifest["inputs"]["oras"]["retained"]
+    candidate = manifest["candidate"]
+    prom.validate_tool_coordinates(tool)
+    prom.validate_candidate_coordinates(candidate)
+    prom.validate_selection(manifest["selection"])
+    tool_execution = prom._owner_execution(tool, "tool")
+    pair_execution = prom._owner_execution(candidate["producer"], "pair")
+    if tool_execution is None or pair_execution is None:
+        raise ValueError("publisher_maintained_owner_outputs")
+    pair = pair_execution["nomination"]
+    p0, p1, producer = pair["p0"], pair["source"], pair["control"]
+    expected_tool = tool_execution["nomination"]
+    prom.require(
+        pair["pr"] == "2513"
+        and pair["base"] == base
+        and {key: pair[key] for key in ("pr", "base", "control", "p0")}
+        == {key: expected_tool[key] for key in ("pr", "base", "control", "p0")}
+        and expected_tool["source"] == tool["source_head"] == tool_execution["executor_head"] == p0
+        and candidate["producer"]["source_head"] == pair_execution["executor_head"] == p1
+        and pair_execution["executor_ref"]
+        == tool_execution["executor_ref"]
+        == prom.OWNER_BOOTSTRAP_REF,
+        "publisher_maintained_owner_bindings",
+    )
+    prefix = "/repos/" + CADDY_REPOSITORY
+
+    def load_files(revision: str, paths: tuple[str, ...]) -> dict[str, bytes]:
+        leaf_mode = "100755" if paths == prom.OWNER_BOOTSTRAP_DEPLOY_WRAPPERS else "100644"
+        return _publisher_source_files(read, revision, paths, leaf_mode=leaf_mode)
+
+    git_api = cast(
+        prom.GitHubRead,
+        SimpleNamespace(
+            json=lambda endpoint: read(endpoint.removeprefix(prefix)),
+            owner_control_files=load_files,
+            source_files=load_files,
+        ),
+    )
+    prom.verify_owner_fourth_bootstrap(git_api, producer, p0)
+    for older, newer in ((p0, p1), (p1, selected)):
+        prom._owner_phase_edge(git_api, older, newer, {prom.MANIFEST_PATH}, allow_owner_ref=True)
+    prom.require(
+        _prometheus_repair_parent(read, controller) == selected
+        and _prometheus_repair_parent(read, callers) == controller,
+        "publisher_maintained_designation_order",
+    )
+    _stabilization_designation_and_callers(
+        read,
+        base,
+        selected,
+        controller,
+        callers,
+        b'\n_STABILIZATION_TECH_V4 = ""  # pragma: allowlist secret\n',
+    )
+
+
 def _stabilization_final_head(read: Callable[[str], Any], callers: str, pr: dict[str, Any]) -> None:
     from scripts.ci.prometheus_source_image import require
 
@@ -1817,7 +1893,9 @@ def _publisher_repair_material(
     require_native_ancestor(cast(GitHubRead, proof), base, controller)
     if stabilization:
         technical = _prometheus_repair_parent(read, controller)
-        if technical == _STABILIZATION_TECH_V3:
+        if technical == _STABILIZATION_TECH_V4:
+            _stabilization_maintained_material(read, base, controller, callers)
+        elif technical == _STABILIZATION_TECH_V3:
             _stabilization_excon_material(read, base, controller, callers)
         elif technical == _STABILIZATION_TECH_V2:
             _stabilization_successor_material(read, base, controller, callers)
@@ -1878,14 +1956,18 @@ def require_dispatched_publisher_repair_paths(
         _publisher_repair_material(read, grant["base"], grant["controller"], grant["callers"], pr)
         expected = _stabilization_sources() | _STABILIZATION_COMPANIONS
         technical = _prometheus_repair_parent(read, grant["controller"])
-        if technical in (_STABILIZATION_TECH_V2, _STABILIZATION_TECH_V3):
+        if technical in (_STABILIZATION_TECH_V2, _STABILIZATION_TECH_V3, _STABILIZATION_TECH_V4):
             # Compare BASE to K for the live reader and to W for the validated squash.
             # Intermediate caller reversions and same-path edits count only at the endpoint.
             allowed = (
                 expected | _STABILIZATION_PACKAGE_PATHS | _STABILIZATION_SUCCESSOR_VERIFIER_PATHS
             )
-            if technical == _STABILIZATION_TECH_V3:
+            if technical in (_STABILIZATION_TECH_V3, _STABILIZATION_TECH_V4):
                 allowed |= _STABILIZATION_EXCON_PATHS
+            if technical == _STABILIZATION_TECH_V4:
+                from scripts.ci.prometheus_source_image import OWNER_FOURTH_MATERIAL_PATHS
+
+                allowed |= OWNER_FOURTH_MATERIAL_PATHS
             endpoint = grant["callers"] if historical else grant["controller"]
             expected = frozenset(_publisher_tree_delta(read, grant["base"], endpoint, allowed))
         require(
@@ -4102,12 +4184,21 @@ def validate_caddy_prebuild(
         "recipe_sha256": recipe,
     }
     exact_data({key: report[key] for key in expected_report}, expected_report)
+    from scripts.ci.prometheus_source_image import CADDY_COMPILER_SOURCE
+
+    profiles = {
+        "5c3425b7d668dd4a768ddca65f4b483b97c3dfdf8735bfb2a0520b711e68540c": "sha256:6fa4e6dc2fc42920e53eb6b6a7e928155dc68282060f0901ec3cdd134c3a0eb5",
+        "5925aea3c1420a977e58393647bcb49a1514c30ff53669f84e813da0c80f0ab6": CADDY_COMPILER_SOURCE.partition(  # pragma: allowlist secret - public Dockerfile digest
+            "@"
+        )[
+            2
+        ],
+    }
     if (
-        recipe != "5c3425b7d668dd4a768ddca65f4b483b97c3dfdf8735bfb2a0520b711e68540c"
+        recipe not in profiles
+        or report["compiler_platform"]["digest"] != profiles[recipe]
         or report.get("cleanup_failure") is not None
         or set(report["derivations"]) != {"a", "b"}
-        or report["compiler_platform"]["digest"]
-        != "sha256:6fa4e6dc2fc42920e53eb6b6a7e928155dc68282060f0901ec3cdd134c3a0eb5"
         or report["compiler_go_version_sha256"]
         != "3008ffc50874cac169bf0446997798346d244c5c1ff94af771a02191f465a4b1"
         or type(report["compiler_scan"]["Secrets_fields_absent"]) is not int
@@ -4373,6 +4464,11 @@ CADDY_CI_FIXED_SOURCES = {
     "deploy/Caddyfile.production",
     "scripts/ci/check_docker_runtime_dependency_surface.py",
     "scripts/ci/prometheus_source_image.py",
+    "scripts/ci/caddy_compiler/Dockerfile",
+    "scripts/ci/caddy_compiler/payload.pinned",
+    "scripts/ci/caddy_compiler/produce.sh",
+    "scripts/ci/caddy_compiler/repair.sh",
+    "scripts/ci/caddy_compiler/retained.py",
     "scripts/ci/check_trivy_ignore_policy_expiry.py",
     "trivy/ignore-policy.rego",
 }
@@ -5772,6 +5868,7 @@ def require_caddy_build_window(state: dict[str, Any]) -> None:
         "CONVERSION",
         "CONTROL_CLEANUP",
         "RETENTION",
+        "COMPILER_UPLOAD",
         "UPLOAD",
         "SAFETY",
     )

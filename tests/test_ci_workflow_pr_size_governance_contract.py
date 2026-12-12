@@ -1748,10 +1748,10 @@ def test_node24_frontend_builder_guard_rejects_continued_canonical_owner() -> No
 
 
 @pytest.mark.parametrize("escape_character", ("\\", "`"))
-@pytest.mark.parametrize("stage_prefix", ("FROM golang:", "FROM node:", "FROM caddy:"))
+@pytest.mark.parametrize("stage_index", range(3), ids=("caddy-build", "frontend-build", "runtime"))
 def test_node24_frontend_builder_guard_rejects_absorbed_from_stage(
     escape_character: str,
-    stage_prefix: str,
+    stage_index: int,
 ) -> None:
     """A preceding continuation cannot absorb any physical FROM line."""
 
@@ -1762,7 +1762,7 @@ def test_node24_frontend_builder_guard_rejects_absorbed_from_stage(
             "# syntax=docker/dockerfile:1\n# escape=`",
             1,
         )
-    stage = next(line for line in dockerfile.splitlines() if line.startswith(stage_prefix))
+    stage = [line for line in dockerfile.splitlines() if line.startswith("FROM ")][stage_index]
     absorbed = dockerfile.replace(
         stage,
         "\n".join((f"RUN : {escape_character}", stage)),

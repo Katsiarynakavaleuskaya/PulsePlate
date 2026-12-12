@@ -104,7 +104,7 @@ env:
   IMAGE_NAME: ${{ github.repository }}
   # Phase values are workflow-owned. Code validates ceilings without fallback values.
   # ROOT creates C, independently reviews/designates it, then pins C before one normal C,H push.
-  ALERTMANAGER_CONTROLLER_SOURCE: 'd33d4111e4a288c4cead005ce5f1b20315ff2d5e' # pragma: allowlist secret - public immutable controller commit
+  ALERTMANAGER_CONTROLLER_SOURCE: '7ac70b7c8097695a4049b50a5bf1eb9afa58b752' # pragma: allowlist secret - public immutable controller commit
   ALERTMANAGER_PREPARATION_MINUTES: '14'
   ALERTMANAGER_NATIVE_STEP_MINUTES: '42'
   ALERTMANAGER_LIVE_SECURITY_MINUTES: '32'
@@ -5210,6 +5210,8 @@ jobs:
     needs: [prometheus-image-security, obs2a-checkpoint-native, main-push-admission, staging-postgres-native-integration]
     runs-on: ubuntu-latest
     env:
+      CADDY_COMPILER_PUBLICATION_SECONDS: '900'
+      CADDY_COMPILER_CLEANUP_SECONDS: '60'
       PULSEPLATE_PYTHON_INDEX_URL: ${{ secrets.PULSEPLATE_PYTHON_INDEX_URL || vars.PULSEPLATE_PYTHON_INDEX_URL }}
       PULSEPLATE_PYTHON_TRUSTED_HOST: ${{ secrets.PULSEPLATE_PYTHON_TRUSTED_HOST || vars.PULSEPLATE_PYTHON_TRUSTED_HOST }}
     permissions:
@@ -5312,6 +5314,29 @@ jobs:
           docker pull --platform linux/amd64 "$image_ref"
           revision="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image_ref")"
           test "$revision" = "$EXPECTED_REVISION"
+
+      - name: Prepare the verified Caddy compiler publication inputs
+        id: compiler-prepare
+        timeout-minutes: 18
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -B -E -s -m scripts.ci.caddy_compiler.promote prepare
+
+      - name: Promote or verify the retained Caddy compiler
+        id: compiler-publisher
+        timeout-minutes: 18
+        env:
+          CADDY_PREPARED_DIRECTORY: ${{ steps.compiler-prepare.outputs.directory }}
+          CADDY_PREPARED_START_NS: ${{ steps.compiler-prepare.outputs.started_ns }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -B -E -s -m scripts.ci.caddy_compiler.promote publish
+
+      - name: Clean up prepared compiler inputs
+        if: ${{ always() && steps.compiler-publisher.outcome == 'skipped' && steps.compiler-prepare.outputs.directory != '' }}
+        timeout-minutes: 1
+        env:
+          CADDY_PREPARED_DIRECTORY: ${{ steps.compiler-prepare.outputs.directory }}
+        run: python3 -B -E -s -m scripts.ci.caddy_compiler.promote cleanup
 
       - name: Build & Push Caddy image (staging)
         id: build-caddy

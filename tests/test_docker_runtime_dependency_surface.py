@@ -2133,25 +2133,25 @@ def test_caddy_actual_loaded_runtime_requires_complete_native_boundary_and_clean
 def test_caddy_reuse_input_inventory_binds_all_caller_enumerated_files(
     tmp_path: Path, fault: str | None
 ) -> None:
-    paths = [
+    frontend = [
         "frontend/Dockerfile.caddy-spa",
         "frontend/package-lock.json",
         "frontend/.dockerignore",
         "frontend/src/main.tsx",
-        ".github/workflows/frontend-ci.yml",
-        "deploy/Caddyfile",
-        "deploy/Caddyfile.production",
-        "scripts/ci/check_docker_runtime_dependency_surface.py",
-        "scripts/ci/prometheus_source_image.py",
-        "scripts/ci/check_trivy_ignore_policy_expiry.py",
-        "trivy/ignore-policy.rego",
     ]
+    compiler = "scripts/ci/caddy_compiler/retained.py"
+    fixed = sorted(runtime_surface.CADDY_CI_FIXED_SOURCES)
+    assert compiler in fixed
+
+    # The fixed owners and caller-enumerated frontend inventory are both required.
+    paths = [*frontend, *fixed]
+
     for name in paths:
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("material\n")
     if fault == "missing-owner":
-        paths.remove("trivy/ignore-policy.rego")
+        paths.remove(compiler)
     elif fault == "missing-recipe":
         paths.remove("frontend/Dockerfile.caddy-spa")
     elif fault == "extra-owner":
@@ -3441,7 +3441,7 @@ def test_caddy062_current_generated_metadata_bindings_match_exact_observed_DATA(
     )
     recipe = Path(__file__).resolve().parents[1] / "frontend/Dockerfile.caddy-spa"
     assert hashlib.sha256(recipe.read_bytes()).hexdigest() == (
-        "5c3425b7d668dd4a768ddca65f4b483b97c3dfdf8735bfb2a0520b711e68540c"
+        "5925aea3c1420a977e58393647bcb49a1514c30ff53669f84e813da0c80f0ab6"  # pragma: allowlist secret - public Dockerfile checksum
     )
 
 
@@ -3683,7 +3683,7 @@ def test_caddy062_charge_step_requires_independently_reviewed_same_run_outputs(
         "run_attempt": 1,
         "recipe_sha256": inputs["frontend/Dockerfile.caddy-spa"]["sha256"],
         "compiler_platform": {
-            "digest": "sha256:6fa4e6dc2fc42920e53eb6b6a7e928155dc68282060f0901ec3cdd134c3a0eb5"
+            "digest": "sha256:b07c4ffeb19edb75ab2d5e367aaa288abae4d7735cfe6f171d2f06166bee6bb3"  # pragma: allowlist secret - public compiler digest
         },
         "compiler_go_version_sha256": "3008ffc50874cac169bf0446997798346d244c5c1ff94af771a02191f465a4b1",
         "compiler_scan": {"Secrets_fields_absent": 1},
@@ -3962,21 +3962,15 @@ def test_caddy_metadata_native_identity_delegates_without_config_ID_alias() -> N
         Path(__file__).resolve().parents[1] / ".github/workflows/frontend-ci.yml"
     ).read_text()
     assert (
-        "image_relation = native_go_identity(observed, raw, platform_raw, expected_source=compiler)"
-        in workflow
+        'image_relation = native_retained_caddy_compiler_identity(observed, retained / "compiler.oci.tar", '
+        "manifest_raw, deadline=native.deadline)" in workflow
     )
-    assert (
-        "native_container_image_identity(inspected, image_relation, expected_source=compiler)"
-        in workflow
-    )
-    assert (
-        "native_container_image_identity(terminal, image_relation, expected_source=compiler)"
-        in workflow
-    )
-    assert (
-        "native_container_image_identity(actual, image_relation, expected_source=compiler)"
-        in workflow
-    )
+    assert 'image_relation["operand"] == observed["Id"]' in workflow
+    for operand in ("inspected", "terminal", "actual", "version_after", "stopped"):
+        assert (
+            f"native_container_image_identity({operand}, image_relation, "
+            "expected_source=CADDY_RETAINED_COMPILER_SOURCE)" in workflow
+        )
     assert 'inspected["Id"] == container_id' in workflow
     assert (
         "validate_caddy_metadata_custody(version_before, version_after, started_id=version_id)"
@@ -3989,7 +3983,7 @@ def test_caddy_metadata_native_identity_delegates_without_config_ID_alias() -> N
         "validate_caddy_metadata_custody(owned_profiles[name], actual, started_id=started_id)"
         in workflow
     )
-    assert 'version_before["Config"]["Cmd"] == ["version"]' in workflow
+    assert 'actual["Config"]["Cmd"] == ["version"]' in workflow
     assert 'inspected["Config"]["Cmd"] == ["-c", script]' in workflow
     assert 'json.loads(platform_raw)["config"]["digest"] == observed["Id"]' not in workflow
     assert (
@@ -7348,6 +7342,35 @@ def test_stabilization_publisher_rejects_partial_material_identity_without_reads
         runtime_surface._publisher_repair_material(
             {}.__getitem__, base, "c" * 40, "d" * 40, {"number": number, "head": {"ref": branch}}
         )
+
+
+def test_stabilization_publisher_maintained_source_requires_selected_manifest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.ci import prometheus_source_image as prom
+
+    prior: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        runtime_surface,
+        "_stabilization_excon_material",
+        lambda _read, base, controller, callers: prior.append((base, controller, callers)),
+    )
+    selected = "e" * 40
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_TECH_V4", selected)
+
+    def read_source(_read: object, revision: str, paths: tuple[str, ...]) -> dict[str, bytes]:
+        assert revision == selected and paths == (prom.MANIFEST_PATH,)
+        return {prom.MANIFEST_PATH: prom.canonical_data({"phase": "source_prepared"})}
+
+    monkeypatch.setattr(runtime_surface, "_publisher_source_files", read_source)
+    base = runtime_surface._STABILIZATION_BASE
+    with pytest.raises(prom.QualificationError, match="^publisher_maintained_selected_phase$"):
+        runtime_surface._stabilization_maintained_material(
+            lambda _path: None, base, "c" * 40, "f" * 40
+        )
+    assert prior == [
+        (base, runtime_surface._STABILIZATION_EXCON_K, runtime_surface._STABILIZATION_EXCON_W)
+    ]
 
 
 def test_stabilization_publisher_pins_match_reviewed_inventory() -> None:
