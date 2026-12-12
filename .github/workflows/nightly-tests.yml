@@ -34,7 +34,7 @@ jobs:
         timeout-minutes: 2
         shell: bash
         env:
-          CONTROLLER_SHA: dc47353a871936298b8ae5aebf11449caec1bbd7 # pragma: allowlist secret - public trusted control commit
+          CONTROLLER_SHA: 5d72e37498e31a73859913bc3e0199ad78347c43 # pragma: allowlist secret - public trusted control commit
           GIT_TERMINAL_PROMPT: "0"
           GIT_NO_REPLACE_OBJECTS: "1"
         run: |
