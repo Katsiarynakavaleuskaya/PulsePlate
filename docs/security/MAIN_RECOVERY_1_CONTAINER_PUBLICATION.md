@@ -1168,6 +1168,65 @@ Go manifest, alternate image selector or replacement-module mechanism is added.
 
 Evidence anchor: `frontend/Dockerfile.caddy-spa:22`.
 
+## December 12 Caddy runtime security repair for PR #2513
+
+The operator explicitly admitted the eight HIGH records in the original
+[Caddy job 150691860630](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/48993046020/job/150691860630)
+and its [diagnostic archive 16625951801](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/48993046020/artifacts/16625951801).
+The admitted set is the complete HIGH/CRITICAL inventory of the immutable
+strict runtime report. The compiler report has zero HIGH/CRITICAL records.
+The native runtime scanner exited 0 and the strict decision failed before
+candidate retention. The two retained runtime JSON files contain identical
+bytes with SHA-256 `7022ffae2d35794d8703863ccf9bd582d2f5cc0ae8f63667462e1190a231106f`.
+The runtime Docker config ID is
+`sha256:49b6daab80ce7527c20056aee709cfbd10dc32e9eab47fd0d78c63c450e1e37a`.
+
+| Advisory | Exact package occurrences | Observed version | Admitted replacement floor |
+| --- | --- | --- | --- |
+| CVE-2026-140044 | `busybox`, `busybox-binsh`, `ssl_client` | `1.37.0-r31` | `1.37.0-r32` |
+| CVE-2026-107494 | `libcrypto3`, `libssl3` | `3.5.9-r0` | `3.5.10-r0` |
+| CVE-2026-124709 | `libcrypto3`, `libssl3` | `3.5.9-r0` | `3.5.10-r0` covers the earlier `3.5.9-r2` boundary |
+| CVE-2026-116591 | `github.com/klauspost/compress` in `usr/bin/caddy` | `v1.20.1` | `v1.20.2` |
+
+The [Alpine 3.24 security database](https://secdb.alpinelinux.org/v3.24/main.json)
+records the three native advisory floors. The official signed repository
+serves all five target APKs. The existing final-stage transaction applies
+those floors to the runtime image. The compiler OCI input has its own
+separate qualification and retains its verified digest. The OpenSSL floors
+also clear lower-severity records on the same two package instances.
+
+The Go module is selected in the governed Caddy recipe and represented in
+the derived `go.mod`, `go.sum`, full module and package metadata, and
+runtime build information. The GitHub advisory census for that exact Go
+identity includes [GHSA-fpmh-frq8-7rj8](https://github.com/advisories/GHSA-fpmh-frq8-7rj8)
+and [GHSA-259r-337f-4rfw](https://github.com/advisories/GHSA-259r-337f-4rfw).
+The historical seed `v1.18.7` already clears the older advisory. The
+previous final `v1.20.1` remains affected by the first advisory. The authored
+terminal operation is `go get github.com/klauspost/compress@v1.20.2` after
+the previously proven x/net selection. The two 598-module selections differ
+only at this identity. The exact new lock SHA-256 values are
+`af366d9945fc033d0db042786a43cb41d264f766f169730faf088bcbb10b1cb2` for
+`go.mod` and `5ae27e6dd16a06f51f10b330e05ac06cd1aff0dc2541c36427403ec6eea2bf0f`
+for `go.sum`. The original and new resolver phases each retain their own
+raw and offline replay evidence. The two native terminal replays on Go
+1.26.11 agree online and offline. Their complete projection combines the
+original W6 metadata with the measured terminal files and has 54 members
+per lane, with SHA-256
+`e6d73103071fdd0588b591cd4ad19c86924f236c79e0b0491a450bf26af8cc22`.
+The protected successor will replay all the phases on its exact source.
+
+The postcondition requires the final Go build information and installed APK
+inventory to reconcile with the newly built runtime image, plus clean
+HIGH/CRITICAL decisions under the existing original full and strict scans.
+Run the canonical candidate, reader, security and review gates before merge.
+If a new candidate fails qualification, preserve the original failure and
+hold publication from that source. Maintain the last qualified artifact
+until a successor has actual admission evidence.
+
+Evidence anchors: `frontend/Dockerfile.caddy-spa:100`,
+`frontend/Dockerfile.caddy-spa:272`,
+`scripts/ci/check_docker_runtime_dependency_surface.py:448`.
+
 ## Scanner parity and review decisions
 
 Backend PR and publication both scan the actual production image with Trivy

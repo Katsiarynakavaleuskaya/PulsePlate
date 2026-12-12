@@ -3713,7 +3713,12 @@ _SOURCERY_ATTESTATION = (
 
 
 def _sourcery_group_binding(
-    *, root: Mapping[str, Any], repository: str, pr_number: int, token: str
+    *,
+    root: Mapping[str, Any],
+    repository: str,
+    pr_number: int,
+    token: str,
+    selected_rows: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]], str]:
     """Bind the posted review and its entire native direct comment collection."""
     from scripts.orchestration.pr_commit_identity import github_api_request
@@ -3778,12 +3783,15 @@ def _sourcery_group_binding(
                     or value["id"] in node_ids
                 ):
                     raise _StaleSealEvidenceUnknown("Sourcery direct comment identity conflicts")
+                if selected_rows is not None and url not in selected_rows:
+                    raise ReviewEvidenceError("Sourcery direct REST list witness is absent")
                 member = _review_native_binding(
                     kind="review_comment",
                     url=url,
                     repository=repository,
                     pr_number=pr_number,
                     token=token,
+                    selected_row=None if selected_rows is None else selected_rows[url],
                 )
                 if (
                     member["actor"] != _SOURCERY_REVIEW_ACTOR

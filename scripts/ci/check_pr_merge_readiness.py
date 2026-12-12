@@ -57,6 +57,7 @@ from scripts.orchestration.pr_review_evidence import (  # noqa: E402
     _git_environment,
     _review_bound_body,
     _review_native_binding,
+    _sourcery_group_binding,
     read_regular_mapping_blob,
     build_provider_no_claim_pair,
     compute_material_manifest,
@@ -1483,6 +1484,18 @@ def _inspected_sourcery_bindings(
             _review_bound_body(phase, bound)
             if bound["lastEditedAt"] is not None or bound["reply_to"] != root_row.get("id"):
                 raise ReviewEvidenceError("Sourcery OWNER inspection revision changed")
+        if covered_root:
+            aggregate, members, attestation = _sourcery_group_binding(
+                root=root_binding,
+                repository=repository,
+                pr_number=pr_number,
+                token=token,
+                selected_rows=rows,
+            )
+            inspection, _, _ = phases[0].body.partition(" I inspected the entire Sourcery review ")
+            if aggregate != parent or phases[0].body != inspection + attestation:
+                raise ReviewEvidenceError("Sourcery inspected direct group revision changed")
+            bindings.update(members)
     if not covered_parents.issubset(bindings):
         raise ReviewEvidenceError("Sourcery covered parent lacks its inspected root")
     return bindings

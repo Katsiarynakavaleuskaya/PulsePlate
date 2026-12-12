@@ -3359,8 +3359,10 @@ def test_official_bookworm_libzstd_loaded_file_verification(
 ) -> None:
     shell = shutil.which("sh")
     assert shell is not None
-    if shutil.which("md5sum") is None:
+    md5sum = shutil.which("md5sum")
+    if md5sum is None:
         pytest.fail("The Bookworm package integrity contract requires md5sum")
+    (tmp_path / "md5sum").symlink_to(Path(md5sum).resolve(strict=True))
     library = tmp_path / "libzstd.so.1.5.4"
     library.touch()
     query = tmp_path / "dpkg-query"

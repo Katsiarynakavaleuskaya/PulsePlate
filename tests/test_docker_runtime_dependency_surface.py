@@ -2150,8 +2150,13 @@ def test_caddy_reuse_input_inventory_binds_all_caller_enumerated_files(
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("material\n")
+    first = runtime_surface.caddy_ci_source_inventory(tmp_path, paths)
+    assert set(first) == set(paths)
     if fault == "missing-owner":
         paths.remove(compiler)
+        with pytest.raises(ValueError, match="Caddy relevant source inventory is incomplete"):
+            runtime_surface.caddy_ci_source_inventory(tmp_path, paths)
+        return
     elif fault == "missing-recipe":
         paths.remove("frontend/Dockerfile.caddy-spa")
     elif fault == "extra-owner":
@@ -2166,8 +2171,6 @@ def test_caddy_reuse_input_inventory_binds_all_caller_enumerated_files(
         else:
             target.mkdir()
     if fault is None:
-        first = runtime_surface.caddy_ci_source_inventory(tmp_path, paths)
-        assert set(first) == set(paths)
         (tmp_path / "frontend/src/main.tsx").write_text("changed\n")
         assert first != runtime_surface.caddy_ci_source_inventory(tmp_path, paths)
     else:
@@ -3312,6 +3315,72 @@ def test_caddy062_metadata_separates_historical_root_and_new_module_intent(
     ]
 
 
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (None, None),
+        ("previous-version", "terminal compress selection or closure"),
+        ("extra-module-change", "terminal compress selection or closure"),
+        ("offline-drift", "online/offline metadata differs"),
+        ("post-get-drift", "terminal compress lock transition differs"),
+    ],
+)
+def test_caddy_terminal_compress_binds_single_module_and_offline_replay(
+    caddy062_metadata: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str | None,
+    diagnostic: str | None,
+) -> None:
+    base = caddy062_metadata
+    module = "github.com/klauspost/compress"
+    before = {"Path": module, "Version": "v1.20.1", "Sum": "h1:synthetic-original"}
+    after = {
+        **before,
+        "Version": "v1.20.1" if fault == "previous-version" else "v1.20.2",
+        "Sum": "h1:synthetic-corrected",
+    }
+    for phase in ("final", "final-offline"):
+        selected = base / f"{phase}-modules.json"
+        selected.write_text(selected.read_text() + json.dumps(before) + "\n")
+    for suffix in (
+        "go.mod",
+        "go.sum",
+        "module-graph.txt",
+        "modules.json",
+        "packages.json",
+        "verify.txt",
+    ):
+        data = (base / f"final-{suffix}").read_bytes()
+        if suffix == "modules.json":
+            data = data.replace(json.dumps(before).encode(), json.dumps(after).encode())
+            if fault == "extra-module-change":
+                data = data.replace(b"v0.62.0", b"v0.62.1")
+        if suffix in ("go.mod", "go.sum"):
+            data += b"terminal selected lock\n"
+            postget = data + b"unexpected drift\n" if fault == "post-get-drift" else data
+            (base / f"terminal-postget-{suffix}").write_bytes(postget)
+        (base / f"terminal-{suffix}").write_bytes(data)
+        offline = data + b"unexpected drift\n" if fault == "offline-drift" else data
+        (base / f"terminal-offline-{suffix}").write_bytes(offline)
+    monkeypatch.setattr(
+        runtime_surface,
+        "CADDY_COMPRESS_LOCKS",
+        {
+            name: hashlib.sha256((base / name).read_bytes()).hexdigest()
+            for name in runtime_surface.CADDY_COMPRESS_LOCKS
+        },
+    )
+    if diagnostic is not None:
+        with pytest.raises(ValueError, match=diagnostic):
+            runtime_surface.validate_caddy_xnet062_metadata(base, compress=True)
+    else:
+        result = runtime_surface.validate_caddy_xnet062_metadata(base, compress=True)
+        assert result["epoch"] == runtime_surface.CADDY_COMPRESS_METADATA_EPOCH
+        assert result["terminal_delta"] == [
+            {"path": module, "before": before, "after": after, "class": "I_R"}
+        ]
+
+
 @pytest.mark.parametrize("fault", ["incumbent", "missing", "symlink", "offline", "empty"])
 def test_caddy062_metadata_rejects_unbound_or_incomplete_bytes(
     caddy062_metadata: Path, fault: str
@@ -3395,10 +3464,13 @@ def test_caddy062_recipe_and_workflow_preserve_seed_then_one_new_action() -> Non
         "github.com/go-jose/go-jose/v4@v4.1.6",
         "github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.9",
         "golang.org/x/net@v0.62.0",
+        "github.com/klauspost/compress@v1.20.2",
     ]
     workflow = (root / ".github/workflows/frontend-ci.yml").read_text()
     assert "options: [contract, xnet062-metadata, candidate-D]" in workflow
-    assert 'for phase, online_script in (("incumbent", seed), ("final", advance))' in workflow
+    assert 'phases = [("incumbent", seed), ("final", advance)]' in workflow
+    assert 'phases.append(("terminal", compress_advance))' in workflow
+    assert "for phase, online_script in phases:" in workflow
     assert "for offline in (False, True)" in workflow
     assert '"caddy_retained_incumbent_before_new_get"' in workflow
     assert '"caddy_metadata_offline_input_changed"' in workflow
@@ -3440,8 +3512,12 @@ def test_caddy062_current_generated_metadata_bindings_match_exact_observed_DATA(
         "3c20d7520c469a5f5d02fee4c12205a434e9e22088320791c45e95a4f5f50b74"
     )
     recipe = Path(__file__).resolve().parents[1] / "frontend/Dockerfile.caddy-spa"
-    assert hashlib.sha256(recipe.read_bytes()).hexdigest() == (
-        "5925aea3c1420a977e58393647bcb49a1514c30ff53669f84e813da0c80f0ab6"  # pragma: allowlist secret - public Dockerfile checksum
+    assert (
+        hashlib.sha256(recipe.read_bytes()).hexdigest()
+        == (
+            "6818105cae7a4f0bc883ecd6f41a7d2952e384e5060181d38ba19ddeaf28f1f2"  # pragma: allowlist secret - public Dockerfile checksum
+        )
+        == runtime_surface.CADDY_COMPRESS_RECIPE_SHA256
     )
 
 
@@ -3456,6 +3532,7 @@ def test_caddy062_current_generated_metadata_bindings_match_exact_observed_DATA(
         "attempt",
         "recipe",
         "old-recipe",
+        "legacy-recipe",
         "old-platform",
         "old-Go-version",
         "status-only",
@@ -3551,20 +3628,48 @@ def test_caddy062_charge_step_requires_independently_reviewed_same_run_outputs(
         "frontend/another",
         "frontend/space and\r\nnewline",
     ]
+    recipe_name = "frontend/Dockerfile.caddy-spa"
+    git = shutil.which("git")
+    assert git
+    env = git_env_without_parent_state()
+    # Historical source profiles use the actual protected base recipe. The
+    # maintained recipe differs from that original by the compiler pin.
+    recipe_bytes = subprocess.check_output(
+        [
+            git,
+            *safe_git_config_args(),
+            "show",
+            f"{runtime_surface._STABILIZATION_BASE}:{recipe_name}",
+        ],
+        cwd=root,
+        env=env,
+    )
+    compiler_digest = "sha256:6fa4e6dc2fc42920e53eb6b6a7e928155dc68282060f0901ec3cdd134c3a0eb5"  # pragma: allowlist secret - public compiler digest
+    if fault != "legacy-recipe":
+        legacy_compiler = (
+            b"golang:1.26.11-alpine3.23@sha256:"
+            b"db99415e2625ce0ee03eed09edf7f32ae8c58dc399f28cc602a87fe7238119e4"  # pragma: allowlist secret - public compiler digest
+        )
+        compiler_digest = "sha256:b07c4ffeb19edb75ab2d5e367aaa288abae4d7735cfe6f171d2f06166bee6bb3"  # pragma: allowlist secret - public compiler digest
+        maintained_compiler = (
+            f"ghcr.io/katsiarynakavaleuskaya/pulseplate@{compiler_digest}".encode()
+        )
+        assert recipe_bytes.count(legacy_compiler) == 1
+        recipe_bytes = recipe_bytes.replace(legacy_compiler, maintained_compiler)
+    assert hashlib.sha256(recipe_bytes).hexdigest() == (
+        runtime_surface._CADDY_STOCK_RECIPE
+        if fault == "legacy-recipe"
+        else runtime_surface._CADDY_MAINTAINED_RECIPE
+    )
     for name in selected:
         target = checkout / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(
-            (root / name).read_bytes() if name == "frontend/Dockerfile.caddy-spa" else b"fixture"
-        )
+        target.write_bytes(recipe_bytes if name == recipe_name else b"fixture")
     (checkout / "frontend/another").chmod(0o755)
     (checkout / ".gitignore").write_text(
         "/frontend/dist/\n/frontend/node_modules/\n/frontend/fixtures/\n"
         "/frontend/Dockerfile.caddy-spa.dockerignore\n"
     )
-    git = shutil.which("git")
-    assert git
-    env = git_env_without_parent_state()
     for key in list(os.environ):
         if key.startswith("GIT_"):
             monkeypatch.delenv(key)
@@ -3682,9 +3787,7 @@ def test_caddy062_charge_step_requires_independently_reviewed_same_run_outputs(
         "run_id": 73,
         "run_attempt": 1,
         "recipe_sha256": inputs["frontend/Dockerfile.caddy-spa"]["sha256"],
-        "compiler_platform": {
-            "digest": "sha256:b07c4ffeb19edb75ab2d5e367aaa288abae4d7735cfe6f171d2f06166bee6bb3"  # pragma: allowlist secret - public compiler digest
-        },
+        "compiler_platform": {"digest": compiler_digest},
         "compiler_go_version_sha256": "3008ffc50874cac169bf0446997798346d244c5c1ff94af771a02191f465a4b1",
         "compiler_scan": {"Secrets_fields_absent": 1},
         "derivations": {
@@ -3868,6 +3971,7 @@ def test_caddy062_charge_step_requires_independently_reviewed_same_run_outputs(
         "transition-build",
         "train-build",
         "allow-ignored-outputs",
+        "legacy-recipe",
     ):
         exec(program, {})
         assert order == ["finished", "BUILD"]

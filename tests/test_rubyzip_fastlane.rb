@@ -258,7 +258,8 @@ module RubyzipFastlaneFixtures
           when 'trailing_source_alias' then lock = lock.gsub("  remote: #{FORK}", "  remote: #{FORK}/")
           else raise "Unimplemented fixture: #{mutation}"
           end
-          check_case(mutation, manifest, lock, surfaces)
+          expected_hold = mutation == 'excon_floor' ? 'retained_dependency_floor_failed' : nil
+          check_case(mutation, manifest, lock, surfaces, expected_hold: expected_hold)
           count += 1
         end
       end

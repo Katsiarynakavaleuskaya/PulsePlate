@@ -1147,10 +1147,10 @@ def test_publication_constructor_preserves_process_and_directory_custody(
             raise primary
         # Only this synthetic child runs. Its environment contains no host credentials.
         child = subprocess.Popen(
-            [sys.executable, "-I", "-c", "import time; time.sleep(30)"],
+            [sys.executable, "-I", "-c", "import sys; sys.stdin.buffer.read(1)"],
             env={"PATH": "/usr/bin:/bin"},
             start_new_session=True,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -1167,7 +1167,8 @@ def test_publication_constructor_preserves_process_and_directory_custody(
         if fault == "live-unresolved":
             assert child.poll() is None
             raise n.QualificationError("synthetic_child_unresolved")
-        child.terminate()
+        assert child.stdin is not None
+        child.stdin.close()
         child.wait(timeout=5)
         if fault == "leader-exited-unsettled":
             raise n.QualificationError("synthetic_child_unresolved")
@@ -1206,6 +1207,8 @@ def test_publication_constructor_preserves_process_and_directory_custody(
             assert any("Compiler input cleanup failed" in note for note in caught.value.__notes__)
     finally:
         for child in child_processes:
+            if child.stdin is not None:
+                child.stdin.close()
             if child.poll() is None:
                 child.kill()
             child.wait(timeout=5)
@@ -1249,6 +1252,82 @@ def test_read_only_compiler_preparation_is_adjacent_to_the_sole_writer() -> None
         == "${{ always() && steps.compiler-publisher.outcome == 'skipped' && steps.compiler-prepare.outputs.directory != '' }}"
     )
     assert "GH_TOKEN" not in cleanup["env"]
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (None, None),
+        ("future", None),
+        ("checkout-modified", "compiler_ordinary_recipe_checkout"),
+        ("mutable-pin", "compiler_ordinary_recipe_pin"),
+        ("unavailable", "compiler_ordinary_incumbent_manifest_unverified"),
+        ("changed-manifest", "compiler_ordinary_incumbent_manifest_unverified"),
+    ],
+)
+def test_ordinary_caddy_manifest_read_cannot_publish(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str | None,
+    diagnostic: str | None,
+) -> None:
+    from scripts.ci import prometheus_source_image as n
+
+    recipe_name = "frontend/Dockerfile.caddy-spa"
+    path = tmp_path / recipe_name
+    path.parent.mkdir()
+    subject = publisher.SUBJECT
+    if fault == "future":
+        subject = "ghcr.io/owner/compiler@sha256:" + "f" * 64
+    elif fault == "mutable-pin":
+        subject = "ghcr.io/owner/compiler:mutable"
+    recipe = f"FROM {subject} AS caddy-build\n".encode()
+    path.write_bytes(recipe + b"# modified\n" if fault == "checkout-modified" else recipe)
+    config = tmp_path / "docker"
+    config.mkdir()
+    (config / "config.json").write_text("{}")
+    monkeypatch.setenv("DOCKER_CONFIG", str(config))
+    monkeypatch.setenv("GH_TOKEN", "synthetic-credential-excluded")
+    monkeypatch.setattr(publisher.shutil, "which", lambda binary: "/usr/bin/" + binary)
+    observations: list[str] = []
+
+    def run(self: Any, argv: list[str], label: str, env: dict[str, str], **bounds: Any) -> bytes:
+        assert "GH_TOKEN" not in env
+        observations.append(label)
+        if label == "ordinary-recipe-tree":
+            return f"100644 blob {'1' * 40}\t{recipe_name}\x00".encode()
+        if label == "ordinary-recipe-blob":
+            assert argv[-1] == f"{'2' * 40}:{recipe_name}"
+            return recipe
+        assert argv == [
+            "/usr/bin/docker",
+            "buildx",
+            "imagetools",
+            "inspect",
+            "--raw",
+            publisher.SUBJECT,
+        ]
+        assert env["DOCKER_CONFIG"] == str(config)
+        assert bounds["output_bound"] == 65536 and bounds["maximum_seconds"] == 30
+        if fault == "unavailable":
+            raise n.QualificationError("synthetic_read_failure")
+        return b"changed" if fault == "changed-manifest" else b"immutable synthetic manifest"
+
+    def manifest(raw: bytes) -> dict[str, Any]:
+        n.require(raw == b"immutable synthetic manifest", "synthetic_manifest_differs")
+        return {}
+
+    monkeypatch.setattr(n.Native, "run", run)
+    monkeypatch.setattr(n, "caddy_compiler_manifest", manifest)
+    if diagnostic is None:
+        publisher.verify_ordinary_compiler(tmp_path, tmp_path, time.monotonic() + 30, "2" * 40)
+    else:
+        with pytest.raises(n.QualificationError, match=diagnostic):
+            publisher.verify_ordinary_compiler(tmp_path, tmp_path, time.monotonic() + 30, "2" * 40)
+    assert observations[:2] == ["ordinary-recipe-tree", "ordinary-recipe-blob"]
+    assert ("ordinary-compiler-manifest" in observations) == (
+        fault not in {"future", "checkout-modified", "mutable-pin"}
+    )
 
 
 def test_ordinary_main_after_251_commits_does_not_read_expired_pr_artifacts(
@@ -1315,7 +1394,17 @@ def test_ordinary_main_after_251_commits_does_not_read_expired_pr_artifacts(
         )
 
     monkeypatch.setattr(publisher, "_PublicationReader", expired)
+    verified: list[str] = []
+
+    def checked(root: Path, evidence: Path, deadline: float, head: str) -> None:
+        assert root == repo and evidence.is_dir() and deadline > time.monotonic()
+        verified.append(head)
+
+    monkeypatch.setattr(publisher, "verify_ordinary_compiler", checked)
+    publisher.main("prepare")
+    assert not verified
     publisher.main()
+    assert verified == [env["GITHUB_SHA"]]
     assert "Ordinary staging" in capsys.readouterr().out
     assert not list(tmp_path.glob("caddy-compiler-*-35-1/registry"))
 

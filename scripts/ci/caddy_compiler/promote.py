@@ -377,6 +377,80 @@ def first_compiler_push(root: Path, event: dict[str, Any], evidence: Path, deadl
     return True
 
 
+def verify_ordinary_compiler(root: Path, evidence: Path, deadline: float, head: str) -> None:
+    """Ensure the immutable incumbent manifest is available before ordinary staging."""
+    recipe_name = "frontend/Dockerfile.caddy-spa"
+    limit = 128 * 1024
+    git = shutil.which("git")
+    if git is None:
+        raise native.QualificationError("compiler_native_git")
+    process = native.Native(evidence, deadline, 10)
+    git_env = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    entry = process.run(
+        [git, "--no-replace-objects", "ls-tree", "-z", head, "--", recipe_name],
+        "ordinary-recipe-tree",
+        git_env,
+        cwd=root,
+        maximum_seconds=15,
+        output_bound=4096,
+    )
+    native.require(
+        re.fullmatch(
+            rb"100644 blob [0-9a-f]{40}\t" + re.escape(recipe_name.encode()) + rb"\x00", entry
+        )
+        is not None,
+        "compiler_ordinary_recipe_entry",
+    )
+    recipe = process.run(
+        [git, "--no-replace-objects", "cat-file", "blob", f"{head}:{recipe_name}"],
+        "ordinary-recipe-blob",
+        git_env,
+        cwd=root,
+        maximum_seconds=15,
+        output_bound=limit,
+    )
+    native.require(
+        native.sha(recipe) == native.file_hash(root / recipe_name, deadline, maximum_bytes=limit),
+        "compiler_ordinary_recipe_checkout",
+    )
+    pinned = re.findall(rb"(?m)^FROM ([^ \t]+) AS caddy-build[ \t]*$", recipe)
+    native.require(
+        len(pinned) == 1 and re.fullmatch(rb"[^@]+@sha256:[0-9a-f]{64}", pinned[0]) is not None,
+        "compiler_ordinary_recipe_pin",
+    )
+    if pinned[0] != SUBJECT.encode():
+        return
+    docker = shutil.which("docker")
+    if docker is None:
+        raise native.QualificationError("compiler_native_tools")
+    home = str(Path.home())
+    config = Path(os.environ.get("DOCKER_CONFIG") or os.path.join(home, ".docker"))
+    native.require(
+        config.is_absolute() and (config / "config.json").is_file(),
+        "compiler_ordinary_docker_login",
+    )
+    docker_env = {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "LANG": "C.UTF-8",
+        "HOME": home,
+        "DOCKER_CONFIG": str(config),
+    }
+    try:
+        raw = process.run(
+            [docker, "buildx", "imagetools", "inspect", "--raw", SUBJECT],
+            "ordinary-compiler-manifest",
+            docker_env,
+            cwd=root,
+            maximum_seconds=30,
+            output_bound=65536,
+        )
+        native.caddy_compiler_manifest(raw)
+    except native.QualificationError as error:
+        raise native.QualificationError(
+            "compiler_ordinary_incumbent_manifest_unverified"
+        ) from error
+
+
 def require_unspent_attempts(read: Read, run_id: int, attempt: int, head: str) -> None:
     """Only positive evidence of a skipped publisher permits a later first copy."""
     native.require(1 <= attempt <= 100, "compiler_native_attempt_bound")
@@ -779,6 +853,8 @@ def main(phase: str = "publish") -> None:
             native.check_deadline(deadline)
         if not first_compiler_push(root, event, evidence, deadline):
             native.require(not identity, "compiler_unexpected_preparation")
+            if phase == "publish":
+                verify_ordinary_compiler(root, evidence, deadline, head)
             print("Ordinary staging build uses the compiler pinned in the Caddy Dockerfile.")
             return
         if phase == "publish":

@@ -97,6 +97,15 @@ RUN set -eux; \
     echo 'f5d9289fa0e27604a936ed5e35368db876398dac62154b9a6af9d0d2a891f7d9  /tmp/caddy-xnet062-postget.sum' | sha256sum -c -; \
     echo '2fe5b4ec98da3f364435b074d4a031c14848fa49e688b726ecc6a9fd1b09f70d  go.mod' | sha256sum -c -; \
     echo 'be8f44f7e591bcaa54412fe5f3061235596be2faf9bd3f5fdece0106fea45338  go.sum' | sha256sum -c -; \
+    go get github.com/klauspost/compress@v1.20.2; \
+    cp go.mod /tmp/caddy-compress1202-postget.mod; \
+    cp go.sum /tmp/caddy-compress1202-postget.sum; \
+    go mod download all; \
+    go mod verify; \
+    cmp go.mod /tmp/caddy-compress1202-postget.mod; \
+    cmp go.sum /tmp/caddy-compress1202-postget.sum; \
+    echo 'af366d9945fc033d0db042786a43cb41d264f766f169730faf088bcbb10b1cb2  go.mod' | sha256sum -c -; \
+    echo '5ae27e6dd16a06f51f10b330e05ac06cd1aff0dc2541c36427403ec6eea2bf0f  go.sum' | sha256sum -c -; \
     test -z "$(go list -m -f '{{if .Replace}}{{.Path}} => {{.Replace.Path}}{{end}}' all)"; \
     evidence=/caddy-build-evidence; \
     test -d "$evidence"; \
@@ -156,7 +165,7 @@ RUN set -eux; \
       'github.com/caddyserver/caddy/v2 v2.11.9' \
       'github.com/go-jose/go-jose/v3 v3.0.5' \
       'github.com/go-jose/go-jose/v4 v4.1.6' \
-      'github.com/klauspost/compress v1.20.1' \
+      'github.com/klauspost/compress v1.20.2' \
       'golang.org/x/crypto v0.58.0' \
       'golang.org/x/mod v0.41.0' \
       'golang.org/x/net v0.62.0' \
@@ -184,7 +193,7 @@ RUN set -eux; \
       'mod github.com/caddyserver/caddy/v2 v2.11.9' \
       'dep github.com/go-jose/go-jose/v3 v3.0.5' \
       'dep github.com/go-jose/go-jose/v4 v4.1.6' \
-      'dep github.com/klauspost/compress v1.20.1' \
+      'dep github.com/klauspost/compress v1.20.2' \
       'dep golang.org/x/crypto v0.58.0' \
       'dep golang.org/x/net v0.62.0' \
       'dep golang.org/x/sync v0.24.0' \
@@ -270,8 +279,11 @@ RUN set -eux; \
       "c-ares>=1.34.8-r0" \
       "curl>=8.20.0-r0" \
       "libcurl>=8.20.0-r0" \
-      "libcrypto3>=3.5.8-r0" \
-      "libssl3>=3.5.8-r0" \
+      "busybox>=1.37.0-r32" \
+      "busybox-binsh>=1.37.0-r32" \
+      "ssl_client>=1.37.0-r32" \
+      "libcrypto3>=3.5.10-r0" \
+      "libssl3>=3.5.10-r0" \
       "zlib>=1.4-r0"; \
     mv /usr/bin/caddy.pulseplate /usr/bin/caddy; \
     setcap cap_net_bind_service=+ep /usr/bin/caddy; \

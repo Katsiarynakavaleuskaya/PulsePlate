@@ -357,6 +357,17 @@ CADDY_XNET062_INCUMBENT_FILES = {
 }
 CADDY_XNET062_METADATA_EPOCH = "caddy2.11.9-xnet062-metadata"
 CADDY_XNET062_METADATA_SUCCESS = "observed_xnet062_metadata_only"
+CADDY_COMPRESS_RECIPE_SHA256 = "6818105cae7a4f0bc883ecd6f41a7d2952e384e5060181d38ba19ddeaf28f1f2"  # pragma: allowlist secret - public Dockerfile digest
+CADDY_COMPRESS_METADATA_EPOCH = "caddy2.11.9-compress1202-metadata"
+CADDY_COMPRESS_METADATA_SUCCESS = "observed_compress1202_metadata_only"
+CADDY_COMPRESS_LOCKS = {
+    "final-go.mod": "2fe5b4ec98da3f364435b074d4a031c14848fa49e688b726ecc6a9fd1b09f70d",  # pragma: allowlist secret - verified public Go lock checksum
+    "final-go.sum": "be8f44f7e591bcaa54412fe5f3061235596be2faf9bd3f5fdece0106fea45338",  # pragma: allowlist secret - verified public Go lock checksum
+    "terminal-go.mod": "af366d9945fc033d0db042786a43cb41d264f766f169730faf088bcbb10b1cb2",  # pragma: allowlist secret - verified public Go lock checksum
+    "terminal-go.sum": "5ae27e6dd16a06f51f10b330e05ac06cd1aff0dc2541c36427403ec6eea2bf0f",  # pragma: allowlist secret - verified public Go lock checksum
+}
+_CADDY_STOCK_RECIPE = "5c3425b7d668dd4a768ddca65f4b483b97c3dfdf8735bfb2a0520b711e68540c"
+_CADDY_MAINTAINED_RECIPE = "5925aea3c1420a977e58393647bcb49a1514c30ff53669f84e813da0c80f0ab6"  # pragma: allowlist secret - public Dockerfile digest
 _CADDY_METADATA_NEVER_STARTED = "0001-01-01T00:00:00Z"
 
 
@@ -445,8 +456,17 @@ def validate_caddy_metadata_custody(
     exact_data(new_host, old_host)
 
 
+def caddy_metadata_requires_compress(recipe: str) -> bool:
+    """Select the complete replay from the reviewed Dockerfile, never from the report."""
+    if recipe == CADDY_COMPRESS_RECIPE_SHA256:
+        return True
+    if recipe in (_CADDY_STOCK_RECIPE, _CADDY_MAINTAINED_RECIPE):
+        return False
+    raise ValueError("Caddy qualification identity or cleanup differs")
+
+
 def validate_caddy_xnet062_metadata(
-    output: Path, *, deadline: float | None = None
+    output: Path, *, deadline: float | None = None, compress: bool = False
 ) -> dict[str, Any]:
     """Inspect one complete new-action replay; no build/profile adoption or native call."""
     from scripts.ci.prometheus_source_image import (
@@ -466,7 +486,8 @@ def validate_caddy_xnet062_metadata(
         "verify.txt",
     )
     raw: dict[str, bytes] = {}
-    for phase in ("baseline", "incumbent", "incumbent-offline", "final", "final-offline"):
+    replay = ("incumbent", "final", "terminal") if compress else ("incumbent", "final")
+    for phase in ("baseline", *replay, *(name + "-offline" for name in replay)):
         for suffix in suffixes:
             name = phase + "-" + suffix
             path = output / name
@@ -484,14 +505,14 @@ def validate_caddy_xnet062_metadata(
     for name, digest in CADDY_XNET062_INCUMBENT_FILES.items():
         if hashlib.sha256(raw[name]).hexdigest() != digest:
             raise ValueError("Caddy retained incumbent metadata differs: " + name)
-    for phase in ("incumbent", "final"):
+    for phase in replay:
         for suffix in suffixes:
             if raw[phase + "-" + suffix] != raw[phase + "-offline-" + suffix]:
                 raise ValueError("Caddy online/offline metadata differs")
     phases = {}
     root = "github.com/caddyserver/caddy/v2"
     command = root + "/cmd/caddy"
-    for phase in ("baseline", "incumbent", "final"):
+    for phase in ("baseline", *replay):
         modules = decode_selected_modules(
             raw[phase + "-modules.json"], root_module="pulseplate.local/caddy-build"
         )
@@ -554,7 +575,7 @@ def validate_caddy_xnet062_metadata(
         for path in sorted(set(original) | set(before))
         if original.get(path) != before.get(path)
     ]
-    return {
+    result: dict[str, Any] = {
         "epoch": CADDY_XNET062_METADATA_EPOCH,
         "phases": phases,
         "historical_caddy_delta": historical,
@@ -562,11 +583,37 @@ def validate_caddy_xnet062_metadata(
         "build_profile_admission": "HOLD pending actual closure/fullF and output-profile adoption",
     }
 
+    if compress:
+        module = "github.com/klauspost/compress"
+        terminal = phases["terminal"]["modules"]
+        if (
+            after.get(module, {}).get("Version") != "v1.20.1"
+            or terminal.get(module, {}).get("Version") != "v1.20.2"
+            or terminal != {**after, module: terminal[module]}
+        ):
+            raise ValueError("Caddy terminal compress selection or closure differs")
+        if any(
+            hashlib.sha256(raw[name]).hexdigest() != digest
+            for name, digest in CADDY_COMPRESS_LOCKS.items()
+        ) or any(
+            _xnet062_member(output, "terminal-postget-" + name, deadline) != raw["terminal-" + name]
+            for name in ("go.mod", "go.sum")
+        ):
+            raise ValueError("Caddy terminal compress lock transition differs")
+        result["epoch"] = CADDY_COMPRESS_METADATA_EPOCH
+        result["terminal_delta"] = [
+            {"path": module, "before": after[module], "after": terminal[module], "class": "I_R"}
+        ]
+    return result
+
 
 # Historical anchor: metadata run 42614729223, artifact 13672158177.
 # Current expected Go1.26.11 DATA projection includes required future offline lock equality.
 # Same profile algorithm; all39/native/offline/A-B observations remain required.
 CADDY_XNET062_PROFILE_SHA256 = "3c20d7520c469a5f5d02fee4c12205a434e9e22088320791c45e95a4f5f50b74"
+
+
+CADDY_COMPRESS_PROFILE_SHA256 = "e6d73103071fdd0588b591cd4ad19c86924f236c79e0b0491a450bf26af8cc22"  # pragma: allowlist secret - reviewed Caddy metadata profile
 
 
 def _caddy_xnet062_profile(
@@ -608,11 +655,30 @@ def _caddy_xnet062_profile(
             ]
         edges = sorted(member(phase + "-module-graph.txt").decode().splitlines())
         phases[phase] = {"modules": modules, "edges": edges, "command_packages": packages}
-    profile = {"members": [row["path"] for row in inventory], "stable": stable, "phases": phases}
+    profile: dict[str, Any] = {
+        "members": [row["path"] for row in inventory],
+        "stable": stable,
+        "phases": phases,
+    }
     profile["transitions"] = {
         kind: [[row["path"], row["class"]] for row in derivation[kind]]
         for kind in ("complete_delta", "historical_caddy_delta")
     }
+    if "terminal" in phases:
+        prior = {
+            "members": [name for name in profile["members"] if not name.startswith("terminal-")],
+            "stable": {k: v for k, v in stable.items() if not k.startswith("terminal-")},
+            "phases": {k: v for k, v in phases.items() if k != "terminal"},
+            "transitions": profile["transitions"],
+        }
+        if hashlib.sha256(canonical_data(prior)).hexdigest() != CADDY_XNET062_PROFILE_SHA256:
+            raise ValueError("Caddy historical selected-source profile differs")
+        for kind in ("complete_delta", "historical_caddy_delta", "terminal_delta"):
+            if member(kind.replace("_", "-") + ".json") != canonical_data(derivation[kind]):
+                raise ValueError("Caddy retained transition differs")
+        profile["transitions"]["terminal_delta"] = [
+            [row["path"], row["class"]] for row in derivation["terminal_delta"]
+        ]
     return hashlib.sha256(canonical_data(profile)).hexdigest()
 
 
@@ -1416,6 +1482,55 @@ _STABILIZATION_BUDGET_EDGES = (
         _STABILIZATION_SCANNER_FIX_PATHS | _STABILIZATION_CALLERS,
     ),
 )
+_STABILIZATION_TECH_V7 = ""  # pragma: allowlist secret
+_STABILIZATION_COMPRESS_PRIOR_K = (
+    "417c34bf75ecfcfe64c8cb410f1947cc12be06c7"  # pragma: allowlist secret - W6 controller
+)
+_STABILIZATION_COMPRESS_PRIOR_W = (
+    "aee36e0a49fb6f9e3678741b5dc61ea54fa6542f"  # pragma: allowlist secret - W6 callers
+)
+_STABILIZATION_COMPRESS_PATHS = _STABILIZATION_SCANNER_FIX_PATHS | frozenset(
+    {
+        "frontend/Dockerfile.caddy-spa",
+        "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md",
+        "scripts/ci/caddy_compiler/promote.py",
+        _STABILIZATION_CHECKER,
+        "tests/test_docker_runtime_dependency_surface.py",
+        "scripts/ci/check_pr_merge_readiness.py",
+        "scripts/orchestration/pr_review_evidence.py",
+        "tests/test_pr_merge_readiness_gate.py",
+        "tests/test_caddy_compiler_promotion.py",
+        "tests/test_docker_workflow_build_path_contract.py",
+        "tests/test_rubyzip_fastlane.rb",
+    }
+)
+_STABILIZATION_COMPRESS_EDGES = (
+    (
+        "",  # pragma: allowlist secret - runtime instruction commit
+        "",  # pragma: allowlist secret - runtime instruction delta
+        frozenset({"scripts/AGENTS.md"}),
+    ),
+    (
+        "",  # pragma: allowlist secret - runtime stock baseline commit
+        "",  # pragma: allowlist secret - runtime stock baseline delta
+        frozenset({".secrets.baseline"}),
+    ),
+    (
+        "",  # pragma: allowlist secret - runtime combined baseline commit
+        "",  # pragma: allowlist secret - runtime combined baseline delta
+        frozenset({".secrets.baseline"}),
+    ),
+    (
+        "",  # pragma: allowlist secret - runtime fixture baseline commit
+        "",  # pragma: allowlist secret - runtime fixture baseline delta
+        frozenset({".secrets.baseline"}),
+    ),
+    (
+        "",  # pragma: allowlist secret - runtime repair commit
+        "",  # pragma: allowlist secret - runtime repair delta
+        _STABILIZATION_COMPRESS_PATHS | _STABILIZATION_CALLERS,
+    ),
+)
 _STABILIZATION_EXCON_K = (
     "d33d4111e4a288c4cead005ce5f1b20315ff2d5e"  # pragma: allowlist secret - public W2 controller
 )
@@ -1989,6 +2104,29 @@ def _stabilization_budget_material(
     )
 
 
+def _stabilization_compress_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str
+) -> None:
+    prior_k, prior_w = _STABILIZATION_COMPRESS_PRIOR_K, _STABILIZATION_COMPRESS_PRIOR_W
+    _stabilization_budget_material(read, base, prior_k, prior_w)
+    parent = _stabilization_reviewed_caller_reset(
+        read,
+        prior_k,
+        prior_w,
+        _STABILIZATION_COMPRESS_EDGES,
+        "publisher_stabilization_compress_restore_callers",
+    )
+    _stabilization_verifier_successor(
+        read,
+        base,
+        parent,
+        _STABILIZATION_TECH_V7,
+        controller,
+        callers,
+        b'\n_STABILIZATION_TECH_V7 = ""  # pragma: allowlist secret\n',
+    )
+
+
 def _publisher_repair_material(
     read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
 ) -> None:
@@ -2012,7 +2150,9 @@ def _publisher_repair_material(
     require_native_ancestor(cast(GitHubRead, proof), base, controller)
     if stabilization:
         technical = _prometheus_repair_parent(read, controller)
-        if technical == _STABILIZATION_TECH_V6:
+        if technical == _STABILIZATION_TECH_V7:
+            _stabilization_compress_material(read, base, controller, callers)
+        elif technical == _STABILIZATION_TECH_V6:
             _stabilization_budget_material(read, base, controller, callers)
         elif technical == _STABILIZATION_TECH_V5:
             _stabilization_scanner_material(read, base, controller, callers)
@@ -2085,6 +2225,7 @@ def require_dispatched_publisher_repair_paths(
             _STABILIZATION_TECH_V4,
             _STABILIZATION_TECH_V5,
             _STABILIZATION_TECH_V6,
+            _STABILIZATION_TECH_V7,
         ):
             # Compare BASE to K for the live reader and to W for the validated squash.
             # Intermediate caller reversions and same-path edits count only at the endpoint.
@@ -2096,16 +2237,20 @@ def require_dispatched_publisher_repair_paths(
                 _STABILIZATION_TECH_V4,
                 _STABILIZATION_TECH_V5,
                 _STABILIZATION_TECH_V6,
+                _STABILIZATION_TECH_V7,
             ):
                 allowed |= _STABILIZATION_EXCON_PATHS
             if technical in (
                 _STABILIZATION_TECH_V4,
                 _STABILIZATION_TECH_V5,
                 _STABILIZATION_TECH_V6,
+                _STABILIZATION_TECH_V7,
             ):
                 from scripts.ci.prometheus_source_image import OWNER_FOURTH_MATERIAL_PATHS
 
                 allowed |= OWNER_FOURTH_MATERIAL_PATHS
+            if technical == _STABILIZATION_TECH_V7:
+                allowed |= _STABILIZATION_COMPRESS_PATHS
             endpoint = grant["callers"] if historical else grant["controller"]
             expected = frozenset(_publisher_tree_delta(read, grant["base"], endpoint, allowed))
         require(
@@ -4311,11 +4456,16 @@ def validate_caddy_prebuild(
     metadata = work / "caddy-xnet062-metadata"
     report, report_hash = read_object(metadata / "evidence/qualification.json", 16 * 1024**2)
     recipe = inputs["frontend/Dockerfile.caddy-spa"]["sha256"]
+    if not isinstance(recipe, str):
+        raise ValueError("Caddy qualification identity or cleanup differs")
+    compress = caddy_metadata_requires_compress(recipe)
     expected_report = {
-        "status": CADDY_XNET062_METADATA_SUCCESS,
+        "status": CADDY_COMPRESS_METADATA_SUCCESS if compress else CADDY_XNET062_METADATA_SUCCESS,
         "failure": None,
         "go_build_invocations": 0,
-        "authored_action": "golang.org/x/net@v0.62.0",
+        "authored_action": (
+            "github.com/klauspost/compress@v1.20.2" if compress else "golang.org/x/net@v0.62.0"
+        ),
         "source_head": checked_head,
         "run_id": run_id,
         "run_attempt": 1,
@@ -4324,17 +4474,13 @@ def validate_caddy_prebuild(
     exact_data({key: report[key] for key in expected_report}, expected_report)
     from scripts.ci.prometheus_source_image import CADDY_COMPILER_SOURCE
 
-    profiles = {
-        "5c3425b7d668dd4a768ddca65f4b483b97c3dfdf8735bfb2a0520b711e68540c": "sha256:6fa4e6dc2fc42920e53eb6b6a7e928155dc68282060f0901ec3cdd134c3a0eb5",
-        "5925aea3c1420a977e58393647bcb49a1514c30ff53669f84e813da0c80f0ab6": CADDY_COMPILER_SOURCE.partition(  # pragma: allowlist secret - public Dockerfile digest
-            "@"
-        )[
-            2
-        ],
-    }
+    compiler_digest = (
+        "sha256:6fa4e6dc2fc42920e53eb6b6a7e928155dc68282060f0901ec3cdd134c3a0eb5"
+        if recipe == _CADDY_STOCK_RECIPE
+        else CADDY_COMPILER_SOURCE.partition("@")[2]
+    )
     if (
-        recipe not in profiles
-        or report["compiler_platform"]["digest"] != profiles[recipe]
+        report["compiler_platform"]["digest"] != compiler_digest
         or report.get("cleanup_failure") is not None
         or set(report["derivations"]) != {"a", "b"}
         or report["compiler_go_version_sha256"]
@@ -4345,15 +4491,16 @@ def validate_caddy_prebuild(
         raise ValueError("Caddy qualification identity or cleanup differs")
 
     # The current successful producer validates the native commands and cleanup, then
-    # exports its report/inventory binding. Require evidence of all eight distinct starts.
+    # exports its report/inventory binding. Require every distinct replay and version start.
     native = report["native_commands"]
     if not isinstance(native, list) or not native:
         raise ValueError("Caddy native evidence missing")
     starts = [row for row in native if row["argv"][3:5] == ["start", "--attach"]]
+    replay = ("incumbent", "final", "terminal") if compress else ("incumbent", "final")
     channels = {
         f"{lane}-{phase}-{network}-native.stdout"
         for lane in ("a", "b")
-        for phase in ("incumbent", "final")
+        for phase in replay
         for network in ("online", "offline")
     } | {"compiler-native-version.stdout"}
     ids = {row["argv"][-1] for row in starts}
@@ -4376,15 +4523,21 @@ def validate_caddy_prebuild(
     if left.samefile(right):
         raise ValueError("Caddy replay roots alias")
     previous = None
+    expected_members = 54 if compress else 39
+    expected_profile = CADDY_COMPRESS_PROFILE_SHA256 if compress else CADDY_XNET062_PROFILE_SHA256
     for label, output in (("a", left), ("b", right)):
-        # The native capture emits exactly 39 flat, single-link regular files.
+        # The terminal action adds two six-member captures, two post-get locks and its delta.
         with os.scandir(output) as entries:
             count = 0
             for entry in entries:
                 count += 1
-                if count > 39 or not entry.is_file(follow_symlinks=False):
+                if (
+                    count > expected_members
+                    or not entry.is_file(follow_symlinks=False)
+                    or entry.stat(follow_symlinks=False).st_nlink != 1
+                ):
                     raise ValueError("Caddy replay member inventory differs")
-        if count != 39:
+        if count != expected_members:
             raise ValueError("Caddy replay member inventory differs")
         inventory = tree_inventory(output, maximum=64 * 1024**2, deadline=deadline)
         if previous is not None:
@@ -4393,12 +4546,9 @@ def validate_caddy_prebuild(
         binding = hashlib.sha256(canonical_data([report_hash, inventory])).hexdigest()
         if binding != env["CADDY_METADATA_BINDING"]:
             raise ValueError("Caddy metadata step binding differs")
-        result = validate_caddy_xnet062_metadata(output, deadline=deadline)
+        result = validate_caddy_xnet062_metadata(output, deadline=deadline, compress=compress)
         exact_data(result, report["derivations"][label])
-        if (
-            _caddy_xnet062_profile(output, inventory, result, deadline)
-            != CADDY_XNET062_PROFILE_SHA256
-        ):
+        if _caddy_xnet062_profile(output, inventory, result, deadline) != expected_profile:
             raise ValueError("Caddy reviewed selected-source profile differs")
     return state
 

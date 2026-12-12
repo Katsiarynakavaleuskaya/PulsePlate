@@ -196,6 +196,15 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     "    echo 'f5d9289fa0e27604a936ed5e35368db876398dac62154b9a6af9d0d2a891f7d9  /tmp/caddy-xnet062-postget.sum' | sha256sum -c -; \\\n"
     "    echo '2fe5b4ec98da3f364435b074d4a031c14848fa49e688b726ecc6a9fd1b09f70d  go.mod' | sha256sum -c -; \\\n"
     "    echo 'be8f44f7e591bcaa54412fe5f3061235596be2faf9bd3f5fdece0106fea45338  go.sum' | sha256sum -c -; \\\n"
+    "    go get github.com/klauspost/compress@v1.20.2; \\\n"
+    "    cp go.mod /tmp/caddy-compress1202-postget.mod; \\\n"
+    "    cp go.sum /tmp/caddy-compress1202-postget.sum; \\\n"
+    "    go mod download all; \\\n"
+    "    go mod verify; \\\n"
+    "    cmp go.mod /tmp/caddy-compress1202-postget.mod; \\\n"
+    "    cmp go.sum /tmp/caddy-compress1202-postget.sum; \\\n"
+    "    echo 'af366d9945fc033d0db042786a43cb41d264f766f169730faf088bcbb10b1cb2  go.mod' | sha256sum -c -; \\\n"
+    "    echo '5ae27e6dd16a06f51f10b330e05ac06cd1aff0dc2541c36427403ec6eea2bf0f  go.sum' | sha256sum -c -; \\\n"
     "    test -z \"$(go list -m -f '{{if .Replace}}{{.Path}} => {{.Replace.Path}}{{end}}' all)\"; \\\n"
     "    evidence=/caddy-build-evidence; \\\n"
     '    test -d "$evidence"; \\\n'
@@ -255,7 +264,7 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     "      'github.com/caddyserver/caddy/v2 v2.11.9' \\\n"
     "      'github.com/go-jose/go-jose/v3 v3.0.5' \\\n"
     "      'github.com/go-jose/go-jose/v4 v4.1.6' \\\n"
-    "      'github.com/klauspost/compress v1.20.1' \\\n"
+    "      'github.com/klauspost/compress v1.20.2' \\\n"
     "      'golang.org/x/crypto v0.58.0' \\\n"
     "      'golang.org/x/mod v0.41.0' \\\n"
     "      'golang.org/x/net v0.62.0' \\\n"
@@ -283,7 +292,7 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     "      'mod github.com/caddyserver/caddy/v2 v2.11.9' \\\n"
     "      'dep github.com/go-jose/go-jose/v3 v3.0.5' \\\n"
     "      'dep github.com/go-jose/go-jose/v4 v4.1.6' \\\n"
-    "      'dep github.com/klauspost/compress v1.20.1' \\\n"
+    "      'dep github.com/klauspost/compress v1.20.2' \\\n"
     "      'dep golang.org/x/crypto v0.58.0' \\\n"
     "      'dep golang.org/x/net v0.62.0' \\\n"
     "      'dep golang.org/x/sync v0.24.0' \\\n"
@@ -366,8 +375,11 @@ EXPECTED_CADDY_FINAL_STAGE = (
             '      "c-ares>=1.34.8-r0" \\',
             '      "curl>=8.20.0-r0" \\',
             '      "libcurl>=8.20.0-r0" \\',
-            '      "libcrypto3>=3.5.8-r0" \\',
-            '      "libssl3>=3.5.8-r0" \\',
+            '      "busybox>=1.37.0-r32" \\',
+            '      "busybox-binsh>=1.37.0-r32" \\',
+            '      "ssl_client>=1.37.0-r32" \\',
+            '      "libcrypto3>=3.5.10-r0" \\',
+            '      "libssl3>=3.5.10-r0" \\',
             '      "zlib>=1.4-r0"; \\',
             "    mv /usr/bin/caddy.pulseplate /usr/bin/caddy; \\",
             "    setcap cap_net_bind_service=+ep /usr/bin/caddy; \\",
@@ -525,12 +537,20 @@ def test_caddy_dockerfile_owns_exact_hardened_build_recipe() -> None:
         < text.index("go mod download all", xnet_start)
         < text.index("go mod verify", xnet_start)
     )
+    compress_upgrade = "go get github.com/klauspost/compress@v1.20.2"
+    assert text.count(compress_upgrade) == 1
+    assert (
+        text.index("go mod verify", xnet_start)
+        < text.index(compress_upgrade)
+        < text.index("go mod verify", text.index(compress_upgrade))
+    )
     assert '"musl>=1.2.6-r3"' in text and '"musl-utils>=1.2.6-r3"' in text
     assert '"GOPROXY=https://proxy.golang.org,direct"' not in text
     for exact_graph_identity in (
         "github.com/caddyserver/caddy/v2 v2.11.9",
         "github.com/go-jose/go-jose/v3 v3.0.5",
         "github.com/go-jose/go-jose/v4 v4.1.6",
+        "github.com/klauspost/compress v1.20.2",
         "google.golang.org/grpc v1.83.2",
         "golang.org/x/crypto v0.58.0",
         "golang.org/x/mod v0.41.0",
@@ -553,6 +573,7 @@ def test_caddy_dockerfile_owns_exact_hardened_build_recipe() -> None:
         "mod github.com/caddyserver/caddy/v2 v2.11.9",
         "dep github.com/go-jose/go-jose/v3 v3.0.5",
         "dep github.com/go-jose/go-jose/v4 v4.1.6",
+        "dep github.com/klauspost/compress v1.20.2",
         "dep google.golang.org/grpc v1.83.2",
         "dep golang.org/x/crypto v0.58.0",
         "dep golang.org/x/net v0.62.0",
@@ -801,6 +822,7 @@ def test_caddy_dockerfile_keeps_closed_fixed_openssl_final_stage_recipe() -> Non
         "insert-before-transaction",
         "insert-after-transaction",
         "lower-zlib-floor",
+        "lower-busybox-floor",
     ),
 )
 def test_caddy_openssl_final_stage_snapshot_rejects_representative_byte_drift(
@@ -809,19 +831,21 @@ def test_caddy_openssl_final_stage_snapshot_rejects_representative_byte_drift(
     source = DOCKERFILE.read_text(encoding="utf-8")
     _assert_caddy_openssl_runtime_floor_contract(source)
     if case == "lower-floor":
-        candidate = source.replace("3.5.8-r0", "3.5.7-r0")
+        candidate = source.replace("3.5.10-r0", "3.5.9-r0")
+    elif case == "lower-busybox-floor":
+        candidate = source.replace("busybox>=1.37.0-r32", "busybox>=1.37.0-r31", 1)
     elif case == "lower-zlib-floor":
         candidate = source.replace("zlib>=1.4-r0", "zlib>=1.3.2-r1", 1)
     elif case == "partial-floor":
         candidate = source.replace(
-            '      "libssl3>=3.5.8-r0" \\\n',
+            '      "libssl3>=3.5.10-r0" \\\n',
             "",
             1,
         )
     elif case == "substitute-floor":
         candidate = source.replace(
-            '      "libcrypto3>=3.5.8-r0" \\\n' '      "libssl3>=3.5.8-r0" \\\n',
-            '      "openssl>=3.5.8-r0"; \\\n',
+            '      "libcrypto3>=3.5.10-r0" \\\n' '      "libssl3>=3.5.10-r0" \\\n',
+            '      "openssl>=3.5.10-r0"; \\\n',
             1,
         )
     elif case == "insert-before-transaction":
@@ -3322,7 +3346,10 @@ def test_caddy_counterfactual_metadata_owns_no_compiler_or_final_recipe_mutation
     assert re.search(r"\bgo\s+build\b", source) is None
     assert 'for label in ("a", "b")' in source
     assert '"go_build_invocations": 0' in source
-    assert "result = validate_caddy_xnet062_metadata(output)" in source
+    assert (
+        "validate_caddy_xnet062_metadata(output, deadline=native.deadline, compress=compress)"
+        in source
+    )
     checker = inspect.getsource(caddy_surface.validate_caddy_xnet062_metadata)
     assert 'root_module="pulseplate.local/caddy-build"' in checker
     assert "tree_inventory(left, deadline=native.deadline)" in source
@@ -3636,6 +3663,7 @@ def test_caddy_compiler_construction_follows_the_admitted_dispatch(
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(subprocess, "check_output", inspect_image)
     monkeypatch.setattr(native, "native_retained_caddy_compiler_identity", identify)
+    monkeypatch.chdir(REPO_ROOT)
     script = compile(
         _caddy_inline("Prepare the retained Caddy compiler"), "<Caddy compiler preparation>", "exec"
     )
@@ -5600,7 +5628,7 @@ def test_caddy_unit_download_preserves_original_module_inputs() -> None:
     assert "go mod download all" not in unit
     assert unit.index("go mod download;") < unit.index("go mod verify;")
     assert unit.index("go mod verify;") < unit.index("go test -mod=readonly")
-    assert recipe.count("go mod download all;") == 3
+    assert recipe.count("go mod download all;") == 4
     assert recipe.index("go mod download all;") < start
     assert '72 "$patched_tree" post-build;' in recipe
     # Returning to the scratch acquisition command must fail the current recipe
@@ -5631,7 +5659,7 @@ def test_caddy_unit_download_preserves_original_module_inputs() -> None:
         ),
         ("--check --whitespace=error-all", "--check --ignore-whitespace"),
         ("GOSUMDB=sum.golang.org", "GOSUMDB=off"),
-        ("github.com/klauspost/compress v1.20.1", "github.com/klauspost/compress v1.20.0"),
+        ("github.com/klauspost/compress v1.20.2", "github.com/klauspost/compress v1.20.0"),
     ),
 )
 def test_caddy_patched_recipe_rejects_unbound_material(before: str, after: str) -> None:
@@ -6904,6 +6932,7 @@ def test_caddy_metadata_advance_checks_each_raw_sum_before_capture(
         (None, None),
         ("identity-rejected", "synthetic compiler identity rejected"),
         ("version-inspect-transient", "synthetic compiler version inspection failed"),
+        ("version-inspect-malformed", "native_image_exact_one"),
         ("version-inspect-mismatch", "synthetic compiler version inspection failed"),
         ("version-inspect-started", "synthetic compiler version inspection failed"),
         ("version-inspect-rename", "synthetic compiler version inspection failed"),
@@ -7017,7 +7046,11 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
     monkeypatch.setattr(
         caddy_surface,
         "validate_caddy_xnet062_metadata",
-        lambda _: {"complete_delta": [], "historical_caddy_delta": []},
+        lambda _, *, deadline, compress: {
+            "complete_delta": [],
+            "historical_caddy_delta": [],
+            "terminal_delta": [],
+        },
     )
 
     def native_image_identity(
@@ -7071,7 +7104,7 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
     transient_version_fault = (
         fault is not None
         and fault.startswith("version-inspect-")
-        and fault != "version-inspect-invalid-first"
+        and fault not in {"version-inspect-invalid-first", "version-inspect-malformed"}
     )
 
     class FixtureNative:
@@ -7177,6 +7210,8 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
                     if transient_version_fault:
                         assert cid == version_id and not kwargs.get("cleaning", False)
                         raise first_inspect_error
+                    if fault == "version-inspect-malformed":
+                        return b"[]"
                     if fault == "version-inspect-invalid-first":
                         container = deepcopy(container)
                         container["HostConfig"]["PidsLimit"] = 129
@@ -7225,7 +7260,7 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
                 if channel.endswith("-online-native"):
                     target = paths["/work"] if fault == "work-cap" else paths["/modules"]
                     (target / "synthetic-inventory-size").write_text("small fixture, large lstat")
-                phase_name = "final" if "-final-" in channel else "incumbent"
+                phase_name = channel.split("-")[1]
                 for lock in ("go.mod", "go.sum"):
                     (paths["/output"] / f"{phase_name}-{lock}").write_text(lock + phase_name)
                 return b""
@@ -7262,24 +7297,22 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
         assert "status" not in report
         assert not any(argv[3] in ("start", "stop") for _, argv in commands)
         removed = [argv[-1] for _, argv in commands if argv[3] == "rm"]
-        assert removed == ([version_id] if fault == "version-inspect-transient" else [])
+        recovered = {"version-inspect-transient", "version-inspect-malformed"}
+        assert removed == ([version_id] if fault in recovered else [])
         recovery_inspect = version_name + "-cleanup-inspect"
         assert (recovery_inspect in channels) == (
-            fault
-            in {"version-inspect-transient", "version-inspect-mismatch", "version-inspect-started"}
+            fault in recovered | {"version-inspect-mismatch", "version-inspect-started"}
         )
-        assert bool(active) == (fault not in {"version-inspect-transient", "version-create-absent"})
-        assert ("cleanup_failure" in report) == (
-            fault not in {"version-inspect-transient", "version-create-absent"}
-        )
+        assert bool(active) == (fault not in recovered | {"version-create-absent"})
+        assert ("cleanup_failure" in report) == (fault not in recovered | {"version-create-absent"})
         if transient_version_fault:
             assert report["failure"] == "TimeoutError"
-        if fault == "version-inspect-transient":
+        if fault in recovered:
             assert channels[-1] == "cleanup-absence"
         return
     if fault is None:
-        assert len(watch) == 8 and set(path.name for _, path in watch) == {"a", "b"}
-        assert snapshots.count(("modules", 4 * 1024**3)) == snapshots.count(("work", None)) == 8
+        assert len(watch) == 12 and set(path.name for _, path in watch) == {"a", "b"}
+        assert snapshots.count(("modules", 4 * 1024**3)) == snapshots.count(("work", None)) == 12
         assert not list(root.glob("*/cache-*")) and not active
         assert all(
             (root / lane / directory).is_dir()
@@ -7287,7 +7320,7 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
             for directory in ("work", "modules", "output")
         )
         assert channels[-1] == "cleanup-absence"
-        assert report["status"] == caddy_surface.CADDY_XNET062_METADATA_SUCCESS
+        assert report["status"] == caddy_surface.CADDY_COMPRESS_METADATA_SUCCESS
     else:
         assert "status" not in report
         cleanup_faults = {"cleanup-rename", "cleanup-replacement", "cleanup-truncated"}
@@ -7373,9 +7406,9 @@ def test_caddy_retention_requires_current_completed_metadata_before_candidate_sa
     }
     packages = "".join(json.dumps({"Module": {"Path": name}}) + "\n" for name in modules)
     for lane in ("a", "b"):
-        (metadata / lane / "output/final-packages.json").write_text(packages)
+        (metadata / lane / "output/terminal-packages.json").write_text(packages)
     qualification: dict[str, Any] = {
-        "status": caddy_surface.CADDY_XNET062_METADATA_SUCCESS,
+        "status": caddy_surface.CADDY_COMPRESS_METADATA_SUCCESS,
         "failure": None,
         "source_head": "9" * 40,
         "run_id": 9,
@@ -7384,8 +7417,8 @@ def test_caddy_retention_requires_current_completed_metadata_before_candidate_sa
         "go_build_invocations": 0,
         "derivations": {
             lane: {
-                "epoch": caddy_surface.CADDY_XNET062_METADATA_EPOCH,
-                "phases": {"final": {"modules": modules}},
+                "epoch": caddy_surface.CADDY_COMPRESS_METADATA_EPOCH,
+                "phases": {"terminal": {"modules": modules}},
             }
             for lane in ("a", "b")
         },

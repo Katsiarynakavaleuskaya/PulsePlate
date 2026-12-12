@@ -703,6 +703,8 @@ def test_publication_inventory_rejects_unknown_or_changed_raw_members(
         "sourcery-terminal-owner-edited",
         "sourcery-terminal-new-thread",
         "sourcery-terminal-new-actionable",
+        "sourcery-terminal-sibling-edited",
+        "sourcery-terminal-sibling-list",
         "sourcery-parent-only",
         "sourcery-parent-only-list",
         "sourcery-parent-only-affinity",
@@ -802,7 +804,14 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
                     row = state["rows"][sibling]
                     row["body"] = "Potential issue. A new independent finding."
                     state["nodes"][row["node_id"]]["body"] = row["body"]
-                else:
+                elif scenario == "sourcery-terminal-sibling-edited":
+                    sibling = state["siblings"][0]
+                    assert sibling.is_resolved
+                    row = state["rows"][sibling.comments[0].url]
+                    node = state["nodes"][row["node_id"]]
+                    assert node["lastEditedAt"] is None
+                    node["lastEditedAt"] = node["updatedAt"]
+                elif scenario == "sourcery-terminal-parent-drift":
                     parent = state["rows"][state["parent_url"]]
                     original = parent["body"]
                     parent["body"] = original.replace("\n", "\r\n")
@@ -869,6 +878,12 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
         inline = json.loads(
             json.dumps([row for row in state["rows"].values() if "original_commit_id" in row])
         )
+        if scenario == "sourcery-terminal-sibling-list" and observations == 3:
+            sibling = state["siblings"][0]
+            assert sibling.is_resolved
+            next(row for row in inline if row["html_url"] == sibling.comments[0].url)[
+                "updated_at"
+            ] = "2026-08-12T10:00:01Z"
         if parent_only and observations == 2:
             if scenario.endswith("-affinity"):
                 next(row for row in inline if row["html_url"] == state["root"].url).pop(
@@ -1076,6 +1091,8 @@ def test_precloseout_inspected_history_uses_real_recognizer_and_two_observations
                 "sourcery-terminal-owner-edited": "Sourcery OWNER inspection revision changed",
                 "sourcery-terminal-new-thread": "review-thread inventory changed",
                 "sourcery-terminal-new-actionable": "actionable bot review inventory changed",
+                "sourcery-terminal-sibling-edited": "Sourcery inspected direct group revision changed",
+                "sourcery-terminal-sibling-list": "selected raw review row changed before native binding",
             }
             assert expected[scenario] in output
         if scenario == "false-no-actionables":
