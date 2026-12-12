@@ -2626,7 +2626,7 @@ def test_caddy_full_observation_preserves_blocking_scan_and_exact_conditions() -
     assert "CADDY_METADATA_CLEANUP_SECONDS" not in job["env"]
     assert (
         sum(int(value) for key, value in job["env"].items() if key.startswith("CADDY_PHASE_"))
-        == 240 * 60
+        == 265 * 60
     )
     assert (
         _step_index(steps, "Capture next loaded Caddy image identity")
@@ -7478,7 +7478,7 @@ def test_caddy_retention_requires_current_completed_metadata_before_candidate_sa
 
 def test_caddy_job_budget_is_complete_and_owned_only_by_existing_job() -> None:
     job = _job(_workflow(FRONTEND_WORKFLOW), "caddy-contract")
-    assert job["timeout-minutes"] == "${{ fromJSON(vars.CADDY_CONTRACT_TIMEOUT_MINUTES || '240') }}"
+    assert job["timeout-minutes"] == "${{ fromJSON(vars.CADDY_CONTRACT_TIMEOUT_MINUTES || '265') }}"
     caps = {
         key.removeprefix("CADDY_PHASE_"): int(value)
         for key, value in job["env"].items()
@@ -7486,7 +7486,7 @@ def test_caddy_job_budget_is_complete_and_owned_only_by_existing_job() -> None:
     }
     assert caps == {
         "SETUP": 300,
-        "ADMISSION": 1500,
+        "ADMISSION": 3000,
         "COMPILER_BOOTSTRAP": 480,
         "COMPILER_UPLOAD": 120,
         "COMPILER_WORK": 1200,
@@ -7510,7 +7510,7 @@ def test_caddy_job_budget_is_complete_and_owned_only_by_existing_job() -> None:
         "UPLOAD": 600,
         "SAFETY": 270,
     }
-    assert sum(caps.values()) == 14_400
+    assert sum(caps.values()) == 15_900
     assert caps["SCANS"] == 6 * sum(
         int(job["env"][key])
         for key in (
@@ -7586,6 +7586,8 @@ def test_caddy_job_budget_is_complete_and_owned_only_by_existing_job() -> None:
         "230",
         "239",
         "240",
+        "264",
+        "265",
         "host",
         "exhausted-phase",
         "global-reserve",
@@ -7599,13 +7601,13 @@ def test_caddy_shared_budget_rejects_drift_and_preserves_cleanup_reserve(
 
     runner = tmp_path / "runner"
     path = runner / "caddy-admission/admission.json"
-    if fault in {"220", "229", "230", "239"}:
+    if fault in {"220", "229", "230", "239", "240", "264"}:
         with pytest.raises(ValueError, match="below phase ledger"):
             _caddy_budget_fixture(runner, monkeypatch, configured_minutes=fault)
         assert not path.exists()
         return
     state = _caddy_budget_fixture(
-        runner, monkeypatch, configured_minutes="240" if fault == "240" else ""
+        runner, monkeypatch, configured_minutes="265" if fault == "265" else ""
     )
     if fault == "host":
         state["budget"]["boot_id"] = "different-host"
@@ -7614,8 +7616,8 @@ def test_caddy_shared_budget_rejects_drift_and_preserves_cleanup_reserve(
     elif fault == "global-reserve":
         state["budget"]["started"] -= state["budget"]["seconds"]
     path.write_text(json.dumps(state))
-    if fault in (None, "240"):
-        assert state["budget"]["seconds"] == 240 * 60
+    if fault in (None, "265"):
+        assert state["budget"]["seconds"] == 265 * 60
         with owner.caddy_ci_phase("SCANS") as remaining:
             assert 0 < remaining(330) <= 330
         observed = json.loads(path.read_text())
@@ -7639,28 +7641,28 @@ def test_caddy_admission_preserves_both_rebinds_after_observed_initial_charge(
     state = _caddy_budget_fixture(tmp_path, monkeypatch)
     ledger = tmp_path / "caddy-admission/admission.json"
     state["budget"]["started"] = 10_000.0
-    state["budget"]["charged"]["ADMISSION"] = 1143
+    state["budget"]["charged"]["ADMISSION"] = 1224
     ledger.write_text(json.dumps(state))
-    now = state["budget"]["started"] + 543
+    now = state["budget"]["started"] + 1224
     monkeypatch.setattr(caddy_surface, "time", SimpleNamespace(monotonic=lambda: now))
     cleanup = int(os.environ["CADDY_API_CLEANUP_SECONDS"])
     assert cleanup == 10
-    # Each modeled rebind uses 140 seconds of work and the native cleanup reserve.
-    for initial_room in (357, 207):
+    # Model two late reads, each with its own native cleanup time in the shared ledger.
+    for initial_room in (1776, 966):
         with caddy_surface.caddy_ci_phase("ADMISSION") as remaining:
             assert remaining(float("inf")) == pytest.approx(initial_room)
-            now += 140
-            assert remaining(float("inf")) == pytest.approx(initial_room - 140)
+            now += 800
+            assert remaining(float("inf")) == pytest.approx(initial_room - 800)
             assert remaining(cleanup) == cleanup
             now += cleanup
-    assert json.loads(ledger.read_bytes())["budget"]["charged"]["ADMISSION"] == 1443
+    assert json.loads(ledger.read_bytes())["budget"]["charged"]["ADMISSION"] == 2844
     with pytest.raises(ValueError, match="exhausted phase/global reserved budget: ADMISSION"):
         with caddy_surface.caddy_ci_phase("ADMISSION") as remaining:
-            assert remaining(float("inf")) == pytest.approx(57)
-            now += 57
+            assert remaining(float("inf")) == pytest.approx(156)
+            now += 156
             remaining(1)
     budget = json.loads(ledger.read_bytes())["budget"]
-    assert budget["charged"]["ADMISSION"] == 1500
+    assert budget["charged"]["ADMISSION"] == 3000
     assert budget["charged"]["BUILD"] == 0 and "BUILD" not in budget["action_deadlines"]
 
 

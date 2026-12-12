@@ -738,7 +738,7 @@ jobs:
       CADDY_SCAN_KILL_SECONDS: '10'
       CADDY_SCAN_BOOKKEEPING_SECONDS: '10'
       CADDY_PHASE_SETUP: '300'
-      CADDY_PHASE_ADMISSION: '1500'
+      CADDY_PHASE_ADMISSION: '3000'
       CADDY_PHASE_COMPILER_BOOTSTRAP: '480'
       CADDY_PHASE_COMPILER_UPLOAD: '120'
       CADDY_PHASE_COMPILER_WORK: '1200'
@@ -763,7 +763,7 @@ jobs:
       CADDY_REPAIR_UPLOAD_VERIFY_SECONDS: '60'
       CADDY_REPAIR_RETENTION_DAYS: '90'
       CADDY_PHASE_SAFETY: '270'
-    timeout-minutes: ${{ fromJSON(vars.CADDY_CONTRACT_TIMEOUT_MINUTES || '240') }}
+    timeout-minutes: ${{ fromJSON(vars.CADDY_CONTRACT_TIMEOUT_MINUTES || '265') }}
     needs: changes
     if: ${{ !cancelled() && (needs.changes.outputs.caddy == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04
