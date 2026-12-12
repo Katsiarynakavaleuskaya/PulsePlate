@@ -1364,7 +1364,7 @@ _STABILIZATION_LIBZSTD_DOC_EDIT = (
     ),
 )
 _STABILIZATION_TECH_V3 = "cd5a2e286d6b55c87ab80a37e1b01dae9fab64d2"  # pragma: allowlist secret
-_STABILIZATION_TECH_V4 = ""  # pragma: allowlist secret
+_STABILIZATION_TECH_V4 = "fcd64d39a8d185ca7370f477288f6dc050895385"  # pragma: allowlist secret
 _STABILIZATION_EXCON_K = (
     "d33d4111e4a288c4cead005ce5f1b20315ff2d5e"  # pragma: allowlist secret - public W2 controller
 )
