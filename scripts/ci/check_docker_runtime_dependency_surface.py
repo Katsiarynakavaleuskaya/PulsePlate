@@ -1506,28 +1506,28 @@ _STABILIZATION_COMPRESS_PATHS = _STABILIZATION_SCANNER_FIX_PATHS | frozenset(
 )
 _STABILIZATION_COMPRESS_EDGES = (
     (
-        "",  # pragma: allowlist secret - runtime instruction commit
-        "",  # pragma: allowlist secret - runtime instruction delta
+        "5daeff08249689beca6f81f7aafd561247e640fb",  # pragma: allowlist secret - runtime instruction commit
+        "0849b5d02f5b1a2e38e2879686d47cc478f54a4c812bd381924dd76f70fbcee8",  # pragma: allowlist secret - runtime instruction delta
         frozenset({"scripts/AGENTS.md"}),
     ),
     (
-        "",  # pragma: allowlist secret - runtime stock baseline commit
-        "",  # pragma: allowlist secret - runtime stock baseline delta
+        "ba2b525a7181cc7fb7ed9e54d7f1149704984031",  # pragma: allowlist secret - runtime stock baseline commit
+        "4a512d14ab63c3b7ab578fa8d58d697213065f52e0b0c18bfeaa8eb301b49ea7",  # pragma: allowlist secret - runtime stock baseline delta
         frozenset({".secrets.baseline"}),
     ),
     (
-        "",  # pragma: allowlist secret - runtime combined baseline commit
-        "",  # pragma: allowlist secret - runtime combined baseline delta
+        "3c85851bc89afd6610aefc74cbe15ac5c6608135",  # pragma: allowlist secret - runtime combined baseline commit
+        "85cbace36ef2db53a5ea37d36e55f5b2afab83a303f8e6d29a3e554914509cd9",  # pragma: allowlist secret - runtime combined baseline delta
         frozenset({".secrets.baseline"}),
     ),
     (
-        "",  # pragma: allowlist secret - runtime fixture baseline commit
-        "",  # pragma: allowlist secret - runtime fixture baseline delta
+        "13d66eaff3b1dbad3bc7ab628af84e02b1120876",  # pragma: allowlist secret - runtime fixture baseline commit
+        "7b4adf2fba4c440ba88ca63da9cd899b3598a5a893fe1722b99f3567a02c7ad0",  # pragma: allowlist secret - runtime fixture baseline delta
         frozenset({".secrets.baseline"}),
     ),
     (
-        "",  # pragma: allowlist secret - runtime repair commit
-        "",  # pragma: allowlist secret - runtime repair delta
+        "9ba06d88bf32c2070dac501ba52d070967eaaff4",  # pragma: allowlist secret - runtime repair commit
+        "29854bbac2d3d3ad2548115e03de393936a07c1db8186d1e83881eabbfd86f81",  # pragma: allowlist secret - runtime repair delta
         _STABILIZATION_COMPRESS_PATHS | _STABILIZATION_CALLERS,
     ),
 )

@@ -7916,3 +7916,50 @@ def test_owner_pre_send_documented_launch_checks_trusted_checkout_before_read(
         assert not result.stderr
     else:
         assert result.stderr.strip() == "Owner pre-send stopped: owner_producer_nomination"
+
+
+def test_stabilization_compress_preserves_budget_predecessor_and_exact_designation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    surface = runtime_surface
+    read = {}.__getitem__
+    base, parent, technical, controller, callers = (char * 40 for char in "12345")
+    observed = []
+    monkeypatch.setattr(surface, "_STABILIZATION_TECH_V7", technical)
+    monkeypatch.setattr(
+        surface, "_stabilization_budget_material", lambda *args: observed.append(args)
+    )
+
+    def restore(*args: object) -> str:
+        observed.append(args)
+        return parent
+
+    monkeypatch.setattr(surface, "_stabilization_reviewed_caller_reset", restore)
+    monkeypatch.setattr(
+        surface, "_stabilization_verifier_successor", lambda *args: observed.append(args)
+    )
+    surface._stabilization_compress_material(read, base, controller, callers)
+    assert observed == [
+        (
+            read,
+            base,
+            surface._STABILIZATION_COMPRESS_PRIOR_K,
+            surface._STABILIZATION_COMPRESS_PRIOR_W,
+        ),
+        (
+            read,
+            surface._STABILIZATION_COMPRESS_PRIOR_K,
+            surface._STABILIZATION_COMPRESS_PRIOR_W,
+            surface._STABILIZATION_COMPRESS_EDGES,
+            "publisher_stabilization_compress_restore_callers",
+        ),
+        (
+            read,
+            base,
+            parent,
+            technical,
+            controller,
+            callers,
+            b'\n_STABILIZATION_TECH_V7 = ""  # pragma: allowlist secret\n',
+        ),
+    ]
