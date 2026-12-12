@@ -1365,7 +1365,7 @@ _STABILIZATION_LIBZSTD_DOC_EDIT = (
 )
 _STABILIZATION_TECH_V3 = "cd5a2e286d6b55c87ab80a37e1b01dae9fab64d2"  # pragma: allowlist secret
 _STABILIZATION_TECH_V4 = "fcd64d39a8d185ca7370f477288f6dc050895385"  # pragma: allowlist secret
-_STABILIZATION_TECH_V5 = ""  # pragma: allowlist secret
+_STABILIZATION_TECH_V5 = "5a9e69de86f0a4c692d2f38a01c1e17f40a80d4d"  # pragma: allowlist secret
 _STABILIZATION_SCANNER_PRIOR_K = (
     "3500b8bf7b08991ed59a0b52b3a60c4536d3c0ce"  # pragma: allowlist secret - original W3 controller
 )
