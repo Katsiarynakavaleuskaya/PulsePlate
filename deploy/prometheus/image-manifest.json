@@ -322,7 +322,28 @@
         "-buildvcs=false",
         "-ldflags=-X oras.land/oras/internal/version.Version=1.3.4 -X oras.land/oras/internal/version.GitCommit=db9e29505c3059f2b8fde34ae8cae266c5c765e9 -X oras.land/oras/internal/version.BuildMetadata= -X oras.land/oras/internal/version.GitTreeState=clean"
       ],
-      "retained": null
+      "retained": {
+        "source_head": "8af1e0de49f6834f52d92492577e4065c3343fae",
+        "run_id": 48921860337,
+        "artifact_id": 16593671915,
+        "artifact_name": "prometheus-oras-48921860337-1",
+        "artifact_digest": "sha256:77e3e278243faa76d65f34d0051c8ae06c0e305084db63cf58688050b773e63f",
+        "binary_sha256": "fd0f289bb157b3bc2daf79af5387ad0ff5100c41aee4c521aa90e4c9939fdb61",
+        "binary_bytes": 18509383,
+        "input_digest": "sha256:c68cc53da37e4ed893ad10f8d6e04dc51d9862ea745e2d02d0ddde2f6e983037",
+        "owner_execution": {
+          "executor_head": "8af1e0de49f6834f52d92492577e4065c3343fae",
+          "executor_ref": "refs/heads/codex/stabilize-main-docker-proxy-20261204",
+          "nomination": {
+            "pr": "2513",
+            "base": "828b282673a6ecb12c64c7bbc02881f38c8d7453",
+            "control": "5d72e37498e31a73859913bc3e0199ad78347c43",
+            "p0": "8af1e0de49f6834f52d92492577e4065c3343fae",
+            "source": "8af1e0de49f6834f52d92492577e4065c3343fae",
+            "source_digest": "a937c64fe1fbfac821fd3f59b37705418744d0085a9e132aab4c84873f15504a"
+          }
+        }
+      }
     },
     "platform": "linux/amd64",
     "recipe_sha256": "9608dfd00932fcec4c8be42bece02782aaf61936d957cb9b6c3eae6fa6273aa8",
