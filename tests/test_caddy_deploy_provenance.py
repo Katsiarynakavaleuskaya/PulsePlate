@@ -2611,6 +2611,7 @@ def test_caddy_full_observation_preserves_blocking_scan_and_exact_conditions() -
     assert original["uses"] == TRIVY_ACTION
     assert original["with"] == {
         "version": TRIVY_VERSION,
+        "skip-setup-trivy": True,
         "image-ref": "pulseplate-caddy:contract",
         "format": "table",
         "vuln-type": "os,library",
@@ -3353,7 +3354,21 @@ def test_caddy_counterfactual_metadata_owns_no_compiler_or_final_recipe_mutation
     )
     assert steps.index(compiler) < steps.index(metadata)
     bootstrap = _named_step(steps, "Install pinned compiler metadata scanner and DB")
-    assert steps.index(compiler) < steps.index(bootstrap) < steps.index(metadata)
+    scanner = _named_step(steps, "Install verified Trivy outside the Caddy checkout")
+    assert (
+        steps.index(compiler)
+        < steps.index(scanner)
+        < steps.index(bootstrap)
+        < steps.index(metadata)
+    )
+    assert scanner["if"] == "${{ steps.caddy-compiler.outcome == 'success' }}"
+    assert (
+        'Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) / "caddy-trivy-tools"'
+        in scanner["run"]
+    )
+    assert "file_hash(archive," in scanner["run"] and "file_hash(scanner," in scanner["run"]
+    assert 'print(f"TRIVY_CMD={scanner}", file=env)' in scanner["run"]
+    assert bootstrap["with"]["skip-setup-trivy"] is True
     assert "image-ref" not in bootstrap["with"]
     assert (
         bootstrap["with"]["input"]

@@ -1430,6 +1430,53 @@ jobs:
                       f"source={CADDY_COMPILER_SOURCE}", f"digest=sha256:{manifest_digest}", sep="\n", file=stream)
           PY
 
+      - name: Install verified Trivy outside the Caddy checkout
+        if: ${{ steps.caddy-compiler.outcome == 'success' }}
+        timeout-minutes: ${{ fromJSON(env.CADDY_ACTION_COMPILER_WORK_MINUTES) }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import shutil
+          import subprocess
+          import time
+          from pathlib import Path
+          from scripts.ci.check_docker_runtime_dependency_surface import caddy_ci_phase
+          from scripts.ci.prometheus_source_image import file_hash
+
+          tools = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) / "caddy-trivy-tools"
+          tools.mkdir(mode=0o700)
+          archive = tools / "trivy.tar.gz"
+          scanner = tools / "trivy"
+          curl, tar = shutil.which("curl"), shutil.which("tar")
+          if curl is None or tar is None:
+              raise RuntimeError("Caddy scanner installation tools unavailable")
+          clean = {"PATH": "/usr/bin:/bin", "HOME": str(tools), "LANG": "C.UTF-8"}
+          archive_limit = 128 * 1024**2
+          with caddy_ci_phase("COMPILER_WORK") as remaining:
+              subprocess.run([
+                  curl, "--disable", "--fail", "--silent", "--show-error", "--location",
+                  "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "15",
+                  "--max-time", "120", "--max-filesize", str(archive_limit),
+                  "--output", str(archive),
+                  "https://github.com/aquasecurity/trivy/releases/download/v0.74.0/trivy_0.74.0_Linux-64bit.tar.gz",
+              ], cwd=tools, env=clean, timeout=remaining(125), check=True)
+              if file_hash(archive, time.monotonic() + remaining(30), maximum_bytes=archive_limit) != (
+                  "2ae6fe3ee734b7fdf11335663e18c75ea12dccc76062f09f164a3b0f8be4371a"  # pragma: allowlist secret - public release digest
+              ):
+                  raise ValueError("Caddy scanner archive digest differs")
+              subprocess.run([tar, "-xzf", str(archive), "-C", str(tools), "trivy"],
+                             cwd=tools, env=clean, timeout=remaining(30), check=True)
+              if file_hash(scanner, time.monotonic() + remaining(30), maximum_bytes=256 * 1024**2) != (
+                  "d89bcc6510a267f11b773398cbf1be5520ce39f9e8b6633178c4487f05b7d791"  # pragma: allowlist secret - public executable digest
+              ):
+                  raise ValueError("Caddy scanner executable digest differs")
+              scanner.chmod(0o555)
+              with Path(os.environ["GITHUB_PATH"]).open("a") as path:
+                  print(tools, file=path)
+              with Path(os.environ["GITHUB_ENV"]).open("a") as env:
+                  print(f"TRIVY_CMD={scanner}", file=env)
+          PY
+
       - name: Charge Install pinned compiler metadata scanner and DB budget
         if: ${{ steps.caddy-admission.outputs.mode == 'metadata' || steps.caddy-admission.outputs.mode == 'build' }}
         run: |
@@ -1445,6 +1492,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0 / Node 24 cache path
         with:
           version: v0.74.0
+          skip-setup-trivy: true
           input: ${{ steps.caddy-compiler.outputs.layout }}@${{ steps.caddy-compiler.outputs.digest }}
           format: table
           vuln-type: os,library
@@ -2396,6 +2444,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0 / Node 24 cache path
         with:
           version: v0.74.0
+          skip-setup-trivy: true
           image-ref: pulseplate-caddy:contract
           format: table
           vuln-type: os,library
