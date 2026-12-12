@@ -1482,7 +1482,7 @@ _STABILIZATION_BUDGET_EDGES = (
         _STABILIZATION_SCANNER_FIX_PATHS | _STABILIZATION_CALLERS,
     ),
 )
-_STABILIZATION_TECH_V7 = ""  # pragma: allowlist secret
+_STABILIZATION_TECH_V7 = "785d5bc2d6efcba976035d482f8bf42ffee35f40"  # pragma: allowlist secret
 _STABILIZATION_COMPRESS_PRIOR_K = (
     "417c34bf75ecfcfe64c8cb410f1947cc12be06c7"  # pragma: allowlist secret - W6 controller
 )
