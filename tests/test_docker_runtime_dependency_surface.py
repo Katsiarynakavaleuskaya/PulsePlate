@@ -7373,27 +7373,31 @@ def test_stabilization_publisher_maintained_source_requires_selected_manifest(
     ]
 
 
+@pytest.mark.parametrize("kind", ["scanner", "budget"])
 @pytest.mark.parametrize(
     ("fault", "diagnostic"),
     [
         (None, None),
         ("prefix-parent", "publisher_stabilization_successor_edge"),
         ("prefix-delta", "publisher_stabilization_successor_delta"),
-        ("caller-template", "publisher_stabilization_scanner_restore_callers"),
+        ("caller-template", "publisher_stabilization_{kind}_restore_callers"),
     ],
 )
 def test_stabilization_scanner_repair_keeps_the_reviewed_w3_and_reset(
-    monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None
+    monkeypatch: pytest.MonkeyPatch, kind: str, fault: str | None, diagnostic: str | None
 ) -> None:
     from scripts.ci import prometheus_source_image as prom
 
     base = runtime_surface._STABILIZATION_BASE
-    prior_k = runtime_surface._STABILIZATION_SCANNER_PRIOR_K
-    prior_w = runtime_surface._STABILIZATION_SCANNER_PRIOR_W
+    prefix = f"_STABILIZATION_{kind.upper()}_"
+    slot = "_STABILIZATION_TECH_V5" if kind == "scanner" else "_STABILIZATION_TECH_V6"
+    prior_k = getattr(runtime_surface, prefix + "PRIOR_K")
+    prior_w = getattr(runtime_surface, prefix + "PRIOR_W")
+    verify = getattr(runtime_surface, f"_stabilization_{kind}_material")
     docs, baseline, scanner, technical, controller, callers = (char * 40 for char in "123456")
     revisions = (docs, baseline, scanner)
     parents = dict(zip(revisions, (prior_w, docs, baseline), strict=True))
-    paths = tuple(row[2] for row in runtime_surface._STABILIZATION_SCANNER_EDGES)
+    paths = tuple(row[2] for row in getattr(runtime_surface, prefix + "EDGES"))
     deltas = {
         rev: {path: (("100644", "a" * 40), ("100644", "b" * 40)) for path in group}
         for rev, group in zip(revisions, paths, strict=True)
@@ -7409,8 +7413,8 @@ def test_stabilization_scanner_repair_keeps_the_reviewed_w3_and_reset(
             ("100644", "a" * 40),
             ("100755", "b" * 40),
         )
-    monkeypatch.setattr(runtime_surface, "_STABILIZATION_SCANNER_EDGES", edges)
-    monkeypatch.setattr(runtime_surface, "_STABILIZATION_TECH_V5", technical)
+    monkeypatch.setattr(runtime_surface, prefix + "EDGES", edges)
+    monkeypatch.setattr(runtime_surface, slot, technical)
     monkeypatch.setattr(
         runtime_surface, "_prometheus_repair_parent", lambda _read, child: parents[child]
     )
@@ -7422,7 +7426,11 @@ def test_stabilization_scanner_repair_keeps_the_reviewed_w3_and_reset(
     observed: list[tuple[str, ...]] = []
     monkeypatch.setattr(
         runtime_surface,
-        "_stabilization_maintained_material",
+        (
+            "_stabilization_maintained_material"
+            if kind == "scanner"
+            else "_stabilization_scanner_material"
+        ),
         lambda _read, b, k, w: observed.append((b, k, w)),
     )
     monkeypatch.setattr(
@@ -7450,11 +7458,11 @@ def test_stabilization_scanner_repair_keeps_the_reviewed_w3_and_reset(
     monkeypatch.setattr(runtime_surface, "_publisher_source_files", read_templates)
     read = {}.__getitem__
     if diagnostic:
-        with pytest.raises(prom.QualificationError, match=f"^{diagnostic}$"):
-            runtime_surface._stabilization_scanner_material(read, base, controller, callers)
+        with pytest.raises(prom.QualificationError, match=f"^{diagnostic.format(kind=kind)}$"):
+            verify(read, base, controller, callers)
         assert observed == [(base, prior_k, prior_w)]
     else:
-        runtime_surface._stabilization_scanner_material(read, base, controller, callers)
+        verify(read, base, controller, callers)
         assert observed == [
             (base, prior_k, prior_w),
             (
@@ -7463,14 +7471,15 @@ def test_stabilization_scanner_repair_keeps_the_reviewed_w3_and_reset(
                 technical,
                 controller,
                 callers,
-                '\n_STABILIZATION_TECH_V5 = ""  # pragma: allowlist secret\n',
+                f'\n{slot} = ""  # pragma: allowlist secret\n',
             ),
         ]
 
 
+@pytest.mark.parametrize("kind", ["scanner", "budget"])
 @pytest.mark.parametrize("historical", [False, True])
 def test_stabilization_scanner_dispatch_verifies_the_correct_endpoint(
-    monkeypatch: pytest.MonkeyPatch, historical: bool
+    monkeypatch: pytest.MonkeyPatch, kind: str, historical: bool
 ) -> None:
     from scripts.ci import prometheus_source_image as prom
 
@@ -7481,7 +7490,8 @@ def test_stabilization_scanner_dispatch_verifies_the_correct_endpoint(
     read = {"/pulls/2513": pr}.__getitem__
     grant = {"pr": "2513", "base": base, "controller": controller, "callers": callers}
     seen: list[tuple[str, str, str]] = []
-    monkeypatch.setattr(runtime_surface, "_STABILIZATION_TECH_V5", technical)
+    slot = "_STABILIZATION_TECH_V5" if kind == "scanner" else "_STABILIZATION_TECH_V6"
+    monkeypatch.setattr(runtime_surface, slot, technical)
     monkeypatch.setattr(
         runtime_surface,
         "publisher_repair_head",
@@ -7493,7 +7503,7 @@ def test_stabilization_scanner_dispatch_verifies_the_correct_endpoint(
     monkeypatch.setattr(prom, "require_native_ancestor", lambda *_args: None)
     monkeypatch.setattr(
         runtime_surface,
-        "_stabilization_scanner_material",
+        f"_stabilization_{kind}_material",
         lambda _read, b, k, w: seen.append((b, k, w)),
     )
     expected = "scripts/ci/caddy_compiler/produce.sh"
