@@ -1597,7 +1597,7 @@ _STABILIZATION_RECOVERY_EDGES: tuple[tuple[str, str, frozenset[str]], ...] = (
         ),
     ),
 )
-_STABILIZATION_TECH_V10 = ""  # pragma: allowlist secret
+_STABILIZATION_TECH_V10 = "f86df28fec7a9159601d8262ebcbe19d588348b2"  # pragma: allowlist secret
 _STABILIZATION_READER_PRIOR_K = (
     "b1544987b2b69578546ea3ed9cfbf4129f2bd8e7"  # pragma: allowlist secret - W7 controller
 )
