@@ -178,8 +178,7 @@ After agents complete work:
 
 Route Web and Apple/iOS client implementation through `frontend-engineer`,
 the primary role for both the `frontend` and `ios` domains in the routing graph.
-Use the affected platform to select the role's instructions and tests. Brief
-Web descriptions in the discovery index and role metadata do not narrow that assignment.
+Use the affected platform to select the role's instructions and tests.
 
 Route generic CV-first coordinator tasks through the canonical `cv`
 domain in the `ml` cluster, with `cv-agent` as the graph-primary owner. Keep
