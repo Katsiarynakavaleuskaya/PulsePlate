@@ -1797,3 +1797,42 @@ was `bd33f1bdcda824e48ccd2773d552bfe80c4b24f22bccfbb4751897a5444a6b74`.
 The unignored report SHA-256 was
 `b6d45e4b054a6bbbd305509c87c692ff02aa8a11ffe6060a198f57d52d3a19e3`.
 The four policy tests passed with the current date.
+
+## December 13 Prometheus image correction for PR 2513
+
+The native CD scan on `cbc3f50d` reported the same HIGH vulnerability,
+`CVE-2026-116591`, in both `usr/bin/prometheus` and `usr/bin/promtool`.
+Both used `github.com/klauspost/compress v1.20.0`. The scan covered OS and
+library packages and secrets with an empty ignore file. The authenticated
+runtime config digest was
+`sha256:4e023bf562b1737886be0127ad177f397221b7d54a57adf283484c4f26870a81`.
+The base and PR selected that same immutable image. See
+`scripts/ci/prometheus_source_image.py:4883` for selection validation and
+`.github/workflows/cd.yml:2191` for the runtime scan environment.
+[Native CD result](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/49066502277/job/150930102237)
+
+The operator admitted the two Prometheus occurrences. The sole new
+authored change is `github.com/klauspost/compress@v1.20.2` on the existing
+Prometheus 3.15.0 x/net 0.62 predecessor.
+[Upstream fixed release](https://github.com/klauspost/compress/releases/tag/v1.20.2)
+
+The diagnostic run used pinned Go 1.27.4 and two independent writable
+copies of the previously qualified lock files, each with a separate
+Go module cache. The archived W8 lock files matched the SHA-256 in the
+P24 manifest. Both runs used the exact same authored get command and
+reported the one selected module transition out of 415 selected module
+objects. Both terminal module lists reproduced offline.
+
+- Command `go get github.com/klauspost/compress@v1.20.2`
+- Observed output `go: upgraded github.com/klauspost/compress v1.20.0 => v1.20.2`
+- Observed exit code `0` for both lanes
+- Terminal `go.mod` SHA-256 `a43e6b3de86c0f1b0de184c9f0a98d4f008583d60e19d02a1eef5fa42b19f991`
+- Terminal `go.sum` SHA-256 `035e64917b63e1dab8db9ab76d77e60e091328c29ccdcd7aa21fe0d5bc6c896a`
+
+The native producer must reconstruct both historical x/net stages, bind
+the exact new lock and package projections in both independent lanes,
+and check the exact module build information in all four binaries.
+Use the reviewed P0 tool qualification, P1 source and package
+qualification, same-P1 image pair and selected immutable outputs.
+The selected image must pass native Trivy and promtool before
+publication. See `scripts/ci/prometheus_source_image.py:1721`.

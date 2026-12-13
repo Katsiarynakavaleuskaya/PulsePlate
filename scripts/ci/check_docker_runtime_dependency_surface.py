@@ -1532,6 +1532,7 @@ _STABILIZATION_COMPRESS_EDGES = (
     ),
 )
 _STABILIZATION_TECH_V8 = "2720c67d7029e13be06f96bc6c693e174f2da6be"  # pragma: allowlist secret
+_STABILIZATION_TECH_V9 = ""  # pragma: allowlist secret
 _STABILIZATION_READER_PRIOR_K = (
     "b1544987b2b69578546ea3ed9cfbf4129f2bd8e7"  # pragma: allowlist secret - W7 controller
 )
@@ -1986,18 +1987,31 @@ def _stabilization_verifier_successor(
 
 
 def _stabilization_maintained_material(
-    read: Callable[[str], Any], base: str, controller: str, callers: str
+    read: Callable[[str], Any],
+    base: str,
+    controller: str,
+    callers: str,
+    *,
+    compress_fixed: bool = False,
 ) -> None:
     from types import SimpleNamespace
     from typing import cast
 
     from scripts.ci import prometheus_source_image as prom
 
-    _stabilization_excon_material(read, base, _STABILIZATION_EXCON_K, _STABILIZATION_EXCON_W)
-    selected = _STABILIZATION_TECH_V4
+    if compress_fixed:
+        _stabilization_reader_material(read, base, prom._OWNER_K8, prom._OWNER_W8)
+        selected = _STABILIZATION_TECH_V9
+        slot = b'\n_STABILIZATION_TECH_V9 = ""  # pragma: allowlist secret\n'
+    else:
+        _stabilization_excon_material(read, base, _STABILIZATION_EXCON_K, _STABILIZATION_EXCON_W)
+        selected = _STABILIZATION_TECH_V4
+        slot = b'\n_STABILIZATION_TECH_V4 = ""  # pragma: allowlist secret\n'
     raw = _publisher_source_files(read, selected, (prom.MANIFEST_PATH,))[prom.MANIFEST_PATH]
     manifest = prom.one_object(raw)
     prom.require(manifest["phase"] == "candidate_selected", "publisher_maintained_selected_phase")
+    if compress_fixed:
+        prom.exact_data(manifest["inputs"]["source"]["derived_locks"], prom.COMPRESS_FIXED_LOCKS)
     tool = manifest["inputs"]["oras"]["retained"]
     candidate = manifest["candidate"]
     prom.validate_tool_coordinates(tool)
@@ -2036,7 +2050,10 @@ def _stabilization_maintained_material(
             source_files=load_files,
         ),
     )
-    prom.verify_owner_fourth_bootstrap(git_api, producer, p0)
+    if compress_fixed:
+        prom.verify_owner_compress_bootstrap(git_api, producer, p0)
+    else:
+        prom.verify_owner_fourth_bootstrap(git_api, producer, p0)
     for older, newer in ((p0, p1), (p1, selected)):
         prom._owner_phase_edge(git_api, older, newer, {prom.MANIFEST_PATH}, allow_owner_ref=True)
     prom.require(
@@ -2050,7 +2067,7 @@ def _stabilization_maintained_material(
         selected,
         controller,
         callers,
-        b'\n_STABILIZATION_TECH_V4 = ""  # pragma: allowlist secret\n',
+        slot,
     )
 
 
@@ -2205,7 +2222,9 @@ def _publisher_repair_material(
     require_native_ancestor(cast(GitHubRead, proof), base, controller)
     if stabilization:
         technical = _prometheus_repair_parent(read, controller)
-        if technical == _STABILIZATION_TECH_V8:
+        if technical == _STABILIZATION_TECH_V9:
+            _stabilization_maintained_material(read, base, controller, callers, compress_fixed=True)
+        elif technical == _STABILIZATION_TECH_V8:
             _stabilization_reader_material(read, base, controller, callers)
         elif technical == _STABILIZATION_TECH_V7:
             _stabilization_compress_material(read, base, controller, callers)
@@ -2284,6 +2303,7 @@ def require_dispatched_publisher_repair_paths(
             _STABILIZATION_TECH_V6,
             _STABILIZATION_TECH_V7,
             _STABILIZATION_TECH_V8,
+            _STABILIZATION_TECH_V9,
         ):
             # Compare BASE to K for the live reader and to W for the validated squash.
             # Intermediate caller reversions and same-path edits count only at the endpoint.
@@ -2297,6 +2317,7 @@ def require_dispatched_publisher_repair_paths(
                 _STABILIZATION_TECH_V6,
                 _STABILIZATION_TECH_V7,
                 _STABILIZATION_TECH_V8,
+                _STABILIZATION_TECH_V9,
             ):
                 allowed |= _STABILIZATION_EXCON_PATHS
             if technical in (
@@ -2305,12 +2326,21 @@ def require_dispatched_publisher_repair_paths(
                 _STABILIZATION_TECH_V6,
                 _STABILIZATION_TECH_V7,
                 _STABILIZATION_TECH_V8,
+                _STABILIZATION_TECH_V9,
             ):
                 from scripts.ci.prometheus_source_image import OWNER_FOURTH_MATERIAL_PATHS
 
                 allowed |= OWNER_FOURTH_MATERIAL_PATHS
-            if technical in (_STABILIZATION_TECH_V7, _STABILIZATION_TECH_V8):
+            if technical in (
+                _STABILIZATION_TECH_V7,
+                _STABILIZATION_TECH_V8,
+                _STABILIZATION_TECH_V9,
+            ):
                 allowed |= _STABILIZATION_COMPRESS_PATHS
+            if technical == _STABILIZATION_TECH_V9:
+                from scripts.ci.prometheus_source_image import OWNER_COMPRESS_MATERIAL_PATHS
+
+                allowed |= OWNER_COMPRESS_MATERIAL_PATHS
             endpoint = grant["callers"] if historical else grant["controller"]
             expected = frozenset(_publisher_tree_delta(read, grant["base"], endpoint, allowed))
         require(
@@ -7696,10 +7726,11 @@ def _pre_send_observation(api: Any, scope: dict[str, str], stage: str) -> dict[s
     )
     prom.exact_data({p: zero[p] for p in prom.PRODUCER_FILES}, hosted)
     manifest = prom.one_object(one[prom.MANIFEST_PATH])
+    compress_fixed = bootstrap and prom._owner_compress_control(api, n["control"])
     prepared = {
         "schema": prom.IMAGE_SCHEMA,
         "phase": "source_prepared",
-        "inputs": prom.declared_inputs(),
+        "inputs": prom.declared_inputs(compress_fixed=compress_fixed),
         "selection": None,
         "candidate": None,
     }

@@ -7448,19 +7448,24 @@ def test_stabilization_publisher_rejects_partial_material_identity_without_reads
         )
 
 
+@pytest.mark.parametrize("compress_fixed", [False, True])
 def test_stabilization_publisher_maintained_source_requires_selected_manifest(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, compress_fixed: bool
 ) -> None:
     from scripts.ci import prometheus_source_image as prom
 
     prior: list[tuple[str, str, str]] = []
     monkeypatch.setattr(
         runtime_surface,
-        "_stabilization_excon_material",
+        "_stabilization_reader_material" if compress_fixed else "_stabilization_excon_material",
         lambda _read, base, controller, callers: prior.append((base, controller, callers)),
     )
     selected = "e" * 40
-    monkeypatch.setattr(runtime_surface, "_STABILIZATION_TECH_V4", selected)
+    monkeypatch.setattr(
+        runtime_surface,
+        "_STABILIZATION_TECH_V9" if compress_fixed else "_STABILIZATION_TECH_V4",
+        selected,
+    )
 
     def read_source(_read: object, revision: str, paths: tuple[str, ...]) -> dict[str, bytes]:
         assert revision == selected and paths == (prom.MANIFEST_PATH,)
@@ -7470,11 +7475,11 @@ def test_stabilization_publisher_maintained_source_requires_selected_manifest(
     base = runtime_surface._STABILIZATION_BASE
     with pytest.raises(prom.QualificationError, match="^publisher_maintained_selected_phase$"):
         runtime_surface._stabilization_maintained_material(
-            lambda _path: None, base, "c" * 40, "f" * 40
+            lambda _path: None, base, "c" * 40, "f" * 40, compress_fixed=compress_fixed
         )
-    assert prior == [
-        (base, runtime_surface._STABILIZATION_EXCON_K, runtime_surface._STABILIZATION_EXCON_W)
-    ]
+    k = prom._OWNER_K8 if compress_fixed else runtime_surface._STABILIZATION_EXCON_K
+    w = prom._OWNER_W8 if compress_fixed else runtime_surface._STABILIZATION_EXCON_W
+    assert prior == [(base, k, w)]
 
 
 @pytest.mark.parametrize("kind", ["scanner", "budget"])

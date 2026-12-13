@@ -31,6 +31,76 @@ import pytest
 from scripts.ci import prometheus_source_image as source
 
 
+def test_prometheus_compress_fixed_manifest_preserves_historical_lock_projection(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "image-manifest.json"
+    manifest = {
+        "schema": source.IMAGE_SCHEMA,
+        "phase": "source_prepared",
+        "inputs": source.declared_inputs(compress_fixed=True),
+        "selection": None,
+        "candidate": None,
+    }
+    path.write_bytes(source.canonical_data(manifest))
+    assert source.read_image_manifest(path, preparation=True) == manifest
+    with pytest.raises(source.QualificationError, match="source_prepared_not_consumable"):
+        source.read_image_manifest(path)
+    manifest["inputs"]["source"]["derived_locks"] = {
+        **source.COMPRESS_FIXED_LOCKS,
+        "go.sum": source.DERIVED_LOCKS["go.sum"],
+    }
+    path.write_bytes(source.canonical_data(manifest))
+    with pytest.raises(source.QualificationError):
+        source.read_image_manifest(path, preparation=True)
+    assert source.declared_inputs()["source"]["derived_locks"] == source.DERIVED_LOCKS
+
+
+@pytest.mark.parametrize("fault", [None, "missing", "duplicate", "old", "wrong-sum", "replacement"])
+def test_prometheus_compress_binary_buildinfo_is_exact(fault: str | None) -> None:
+    row = f"\tdep\t{source.COMPRESS_MODULE}\t{source.COMPRESS_FIXED}\t{source.COMPRESS_FIXED_SUM}\n"
+    if fault == "missing":
+        row = ""
+    elif fault == "duplicate":
+        row *= 2
+    elif fault == "old":
+        row = row.replace(source.COMPRESS_FIXED, source.COMPRESS_INCUMBENT)
+    elif fault == "wrong-sum":
+        row = row.replace(source.COMPRESS_FIXED_SUM, "h1:wrong")
+    elif fault == "replacement":
+        row += "\t=>\tlocal/replace\tv0.0.0\th1:unused\n"
+    raw = (
+        "binary: go1.27.4\n\tpath\tgithub.com/prometheus/prometheus/cmd/prometheus\n" + row
+    ).encode()
+    if fault is None:
+        source._require_fixed_compress_buildinfo(raw)
+    else:
+        with pytest.raises(source.QualificationError, match="prometheus_buildinfo_.*compress"):
+            source._require_fixed_compress_buildinfo(raw)
+
+
+@pytest.mark.parametrize("fault", [None, "extra", "replacement", "wrong-incumbent"])
+def test_prometheus_compress_terminal_transition_is_closed(fault: str | None) -> None:
+    incumbent: dict[str, Any] = {
+        "selected": {source.COMPRESS_MODULE: {"Version": source.COMPRESS_INCUMBENT}}
+    }
+    terminal: dict[str, Any] = {
+        "selected": {source.COMPRESS_MODULE: {"Version": source.COMPRESS_FIXED}}
+    }
+    transitions = [{"Path": source.COMPRESS_MODULE}]
+    if fault == "extra":
+        transitions.append({"Path": "golang.org/x/net"})
+    elif fault == "replacement":
+        terminal["selected"][source.COMPRESS_MODULE]["Replace"] = {"Path": "local"}
+    elif fault == "wrong-incumbent":
+        incumbent["selected"][source.COMPRESS_MODULE]["Version"] = source.COMPRESS_FIXED
+    if fault is None:
+        source._require_compress_transition(incumbent, terminal, transitions)
+    else:
+        with pytest.raises(source.QualificationError, match="prometheus_compress_only_transition"):
+            source._require_compress_transition(incumbent, terminal, transitions)
+
+
 @pytest.mark.parametrize("purpose", ["tool", "pair"])
 @pytest.mark.parametrize(
     "fault",
@@ -15575,6 +15645,79 @@ def test_owner_fourth_stage_census_keeps_full_completed_prior_generation(
             146236941977,
         ]
         assert [r["run_id"] for r in rows[6:]] == [81, 82, 82, 83]
+
+
+@pytest.mark.parametrize("stage", ["tool", "qualification", "pair"])
+@pytest.mark.parametrize("bad_archive", [False, True])
+def test_prometheus_compress_fourth_generation_requires_all_historic_receipts(
+    monkeypatch: pytest.MonkeyPatch, stage: str, bad_archive: bool
+) -> None:
+    run_id, subjects = next(
+        (run_id, jobs)
+        for run_id, (phase, jobs) in source._OWNER_FOURTH_RUNS.items()
+        if phase == stage
+    )
+    head = source._OWNER_FOURTH_P0 if stage == "tool" else source._OWNER_FOURTH_P1
+    refs = (
+        "2026-12-12T05:00:00Z",
+        "2026-12-12T05:01:00Z",
+        "2026-12-12T05:02:00Z",
+        "2026-12-12T05:03:00Z",
+    )
+    original = {"id": run_id, "created_at": refs[0], "run_started_at": refs[1]}
+    branch = source.OWNER_BOOTSTRAP_REF.removeprefix("refs/heads/")
+    records = {
+        f"/repos/{source.GHCR_REPOSITORY}/actions/artifacts/{item.artifact_id}": {
+            "id": item.artifact_id,
+            "name": item.artifact_name,
+            "digest": (
+                "sha256:" + "0" * 64 if bad_archive and item == subjects[-1] else item.digest
+            ),
+            "size_in_bytes": item.size,
+            "workflow_run": {
+                "id": run_id,
+                "head_sha": head,
+                "head_branch": branch,
+                "repository_id": 1043311030,
+                "head_repository_id": 1043311030,
+            },
+        }
+        for item in subjects
+    }
+    native_jobs = [
+        {
+            "id": item.job_id,
+            "name": item.job,
+            "run_id": run_id,
+            "run_attempt": 1,
+            "head_sha": head,
+            "status": "completed",
+            "conclusion": "success",
+            "started_at": refs[2],
+            "completed_at": refs[3],
+        }
+        for item in subjects
+    ]
+
+    def corroborate(run: dict[str, Any], binding: dict[str, Any], purpose: str) -> None:
+        assert run is original and purpose == stage
+        nomination = binding["owner_execution"]["nomination"]
+        assert nomination["pr"] == "2513"
+        assert nomination["control"] == source._OWNER_FOURTH_CONTROL
+        assert nomination["source"] == head
+
+    from types import SimpleNamespace
+
+    api = cast(source.GitHubRead, SimpleNamespace(json=records.__getitem__))
+    monkeypatch.setattr(source, "_verified_owner_original", corroborate)
+    monkeypatch.setattr(source, "_owner_stage_jobs", lambda _api, _run: native_jobs)
+    if bad_archive:
+        with pytest.raises(source.QualificationError, match="owner_compiler_historical_artifact"):
+            source._owner_prior_generation_stage(api, original)
+    else:
+        rows = source._owner_prior_generation_stage(api, original)
+        assert [row["job_id"] for row in rows] == [item.job_id for item in subjects]
+        assert {row["head"] for row in rows} == {head}
 
 
 @pytest.mark.parametrize("ambiguous", [False, True])

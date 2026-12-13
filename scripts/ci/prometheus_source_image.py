@@ -63,6 +63,15 @@ DERIVED_LOCKS = {
     "go.mod": "6e2dfa8d25b5cd3da5513334134e63549aff7e70915958f98893893c825d609e",
     "go.sum": "673bf9d73e667b94aa125f5ac3987bfb4a26b7ccbe1b0e51e7de030bc45fcce5",
 }
+COMPRESS_MODULE = "github.com/klauspost/compress"
+COMPRESS_INCUMBENT = "v1.20.0"
+COMPRESS_FIXED = "v1.20.2"
+COMPRESS_FIXED_SUM = "h1:v5tiZvm1KGLyg5d5oXdXe3lsSPrbEUiKoXGia//I7Qo="
+COMPRESS_FIXED_LOCKS = {
+    "go.mod": "a43e6b3de86c0f1b0de184c9f0a98d4f008583d60e19d02a1eef5fa42b19f991",  # pragma: allowlist secret - observed public Go lock digest
+    "go.sum": "035e64917b63e1dab8db9ab76d77e60e091328c29ccdcd7aa21fe0d5bc6c896a",  # pragma: allowlist secret - observed public Go lock digest
+}
+COMPRESS_FIXED_PATCH_SHA256 = "219ecf17511c5de4055e7dfadb9bcad0e35359d3b2c457207026ad12d6b96752"  # pragma: allowlist secret - observed public lock patch digest
 # Selected D209 input for the new transition; later output-pin adoption must not
 # move this historical baseline.
 XNET060_INCUMBENT_LOCKS = {
@@ -1718,6 +1727,21 @@ def _derivation_offline(
     return result
 
 
+def _require_compress_transition(
+    incumbent: dict[str, Any], terminal: dict[str, Any], transitions: list[dict[str, Any]]
+) -> None:
+    before = incumbent["selected"].get(COMPRESS_MODULE, {})
+    after = terminal["selected"].get(COMPRESS_MODULE, {})
+    require(
+        [row["Path"] for row in transitions] == [COMPRESS_MODULE]
+        and before.get("Version") == COMPRESS_INCUMBENT
+        and after.get("Version") == COMPRESS_FIXED
+        and "Replace" not in before
+        and "Replace" not in after,
+        "prometheus_compress_only_transition",
+    )
+
+
 def derive_xnet_observe(
     native: Native,
     work: Path,
@@ -1732,6 +1756,7 @@ def derive_xnet_observe(
     report: dict[str, Any],
     *,
     target_version: str = "v0.60.0",
+    compress_fixed: bool = False,
     compiler_artifact: Artifact | None = None,
 ) -> None:
     """Exactly two original-source fixed-get replays inside this existing Native lease."""
@@ -1743,6 +1768,7 @@ def derive_xnet_observe(
     import difflib
 
     require(target_version in ("v0.60.0", "v0.62.0"), "unsupported_xnet_derivation_target")
+    require(not compress_fixed or target_version == "v0.62.0", "compress_derivation_baseline")
     owner = uuid.uuid4().hex
     before_names = (
         native.run(
@@ -1771,7 +1797,8 @@ def derive_xnet_observe(
     native_base_identity(image)
     report["runtime_base_native"] = image
     report["module_action"] = "xnet060-replay" if target_version == "v0.60.0" else "xnet062-replay"
-    authored_action = "golang.org/x/net@" + target_version
+    authored_module = COMPRESS_MODULE if compress_fixed else "golang.org/x/net"
+    authored_action = authored_module + "@" + (COMPRESS_FIXED if compress_fixed else target_version)
     report["module_derivation"] = {"authored_action": authored_action, "replays": []}
     go_hash = file_hash(go / "bin/go", native.deadline)
     original_remainder = _derivation_nonlocks(source_a, native.deadline)
@@ -1842,6 +1869,22 @@ def derive_xnet_observe(
                 == XNET060_INCUMBENT_LOCKS,
                 "incumbent_selected_lock_identity",
             )
+            incumbent_xnet = "v0.60.0"
+            if compress_fixed:
+                for name, raw in incumbent_locks.items():
+                    (native.evidence / (label + "-xnet060-" + name)).write_bytes(raw)
+                _derivation_guard(
+                    source, incumbent_locks, original_remainder, go, go_hash, native.deadline
+                )
+                native.run(
+                    [str(go / "bin/go"), "get", "golang.org/x/net@v0.62.0"],
+                    label + "-xnet062-get",
+                    writable,
+                    cwd=source,
+                )
+                incumbent_locks = _derivation_locks(source)
+                incumbent_xnet = "v0.62.0"
+                exact_data({name: sha(raw) for name, raw in incumbent_locks.items()}, DERIVED_LOCKS)
             for name, raw in incumbent_locks.items():
                 (native.evidence / (label + "-incumbent-" + name)).write_bytes(raw)
             before = _derivation_phase(
@@ -1859,10 +1902,17 @@ def derive_xnet_observe(
             selected_incumbent = before["selected"].get("golang.org/x/net")
             require(
                 selected_incumbent is not None
-                and selected_incumbent["Version"] == "v0.60.0"
+                and selected_incumbent["Version"] == incumbent_xnet
                 and "Replace" not in selected_incumbent,
                 "incumbent_selected_xnet_identity",
             )
+            if compress_fixed:
+                selected_compress = before["selected"].get(COMPRESS_MODULE, {})
+                require(
+                    selected_compress.get("Version") == COMPRESS_INCUMBENT
+                    and "Replace" not in selected_compress,
+                    "incumbent_selected_compress_identity",
+                )
             incumbent_offline = _derivation_offline(
                 native,
                 source,
@@ -1886,7 +1936,7 @@ def derive_xnet_observe(
             _retain_xnet062_arrays(native, label, incumbent_offline)
             incumbent = {
                 "role": "historical selected-base reconstruction; not new authored intent",
-                "action": "golang.org/x/net@v0.60.0",
+                "action": "golang.org/x/net@" + incumbent_xnet,
                 "original_before": original_before,
                 "locks": {name: sha(raw) for name, raw in incumbent_locks.items()},
                 "offline": incumbent_offline,
@@ -1953,14 +2003,16 @@ def derive_xnet_observe(
                 "before": before["selected"].get(path),
                 "after": after["selected"].get(path),
                 "class": (
-                    "I_R"
-                    if path == "golang.org/x/net"
-                    else "C_R_candidate_pending_independent_review"
+                    "I_R" if path == authored_module else "C_R_candidate_pending_independent_review"
                 ),
             }
             for path in sorted(set(before["selected"]) | set(after["selected"]))
             if before["selected"].get(path) != after["selected"].get(path)
         ]
+        if compress_fixed:
+            exact_data({name: sha(raw) for name, raw in derived.items()}, COMPRESS_FIXED_LOCKS)
+            exact_data(sha(patch), COMPRESS_FIXED_PATCH_SHA256)
+            _require_compress_transition(before, after, transitions)
         report["derivation_stage"] = label + "-offline-both-commands"
         offline = _derivation_offline(
             native,
@@ -2131,6 +2183,7 @@ def _check_xnet062_report(
     config: Path,
     *,
     complete: bool,
+    compress_fixed: bool = False,
     files: dict[str, bytes] | None = None,
 ) -> None:
     """Check finite serialization preservation, never admit locks or alleged originals.
@@ -2290,7 +2343,10 @@ def _check_xnet062_report(
     require(lanes == (["a", "b"] if complete else ["a", "b"][: len(lanes)]), "xnet062_replay_slots")
     require(
         original.get("module_action") == "xnet062-replay"
-        and original["module_derivation"].get("authored_action") == "golang.org/x/net@v0.62.0",
+        and original["module_derivation"].get("authored_action")
+        == (
+            COMPRESS_MODULE + "@" + COMPRESS_FIXED if compress_fixed else "golang.org/x/net@v0.62.0"
+        ),
         "xnet062_report_action",
     )
     reconstructed = dict(view)
@@ -2325,6 +2381,7 @@ def _xnet062_report_view(
     config: Path,
     *,
     complete: bool,
+    compress_fixed: bool = False,
 ) -> dict[str, Any]:
     def binding(name: str) -> dict[str, Any]:
         raw = _xnet062_member(native.evidence, name, native.cleanup_deadline)
@@ -2366,7 +2423,16 @@ def _xnet062_report_view(
             replays.append(replay)
         derivation["replays"] = replays
         view["module_derivation"] = derivation
-    _check_xnet062_report(report, view, native, owned, docker, config, complete=complete)
+    _check_xnet062_report(
+        report,
+        view,
+        native,
+        owned,
+        docker,
+        config,
+        complete=complete,
+        compress_fixed=compress_fixed,
+    )
     return view
 
 
@@ -2378,6 +2444,7 @@ def _finalize_xnet062_report(
     config: Path,
     *,
     derive_completed: bool,
+    compress_fixed: bool = False,
 ) -> dict[str, Any]:
     """Finalize within the one cleanup allowance; the caller preserves primary errors."""
     require(native.cleanup_deadline is not None, "cleanup_deadline_not_started")
@@ -2390,7 +2457,9 @@ def _finalize_xnet062_report(
         )
     )
     report["status"] = "failed_or_unknown"
-    view = _xnet062_report_view(report, native, owned, docker, config, complete=success)
+    view = _xnet062_report_view(
+        report, native, owned, docker, config, complete=success, compress_fixed=compress_fixed
+    )
     if success:
         require(
             all(
@@ -2504,6 +2573,7 @@ def qualify(
     }
     stage = "source_acquisition"
     derive_completed = False
+    compress_fixed = False
     primary_error: BaseException | None = None
     compact_report: dict[str, Any] | None = None
     try:
@@ -2520,6 +2590,20 @@ def qualify(
             try:
                 report["admission"] = manual_hosted_admission(
                     api, "qualification", producer_root=root
+                )
+                prepared = read_image_manifest(
+                    root / MANIFEST_PATH, preparation=True, compiler_artifact=compiler_artifact
+                )
+                compress_fixed = (
+                    prepared["inputs"]["source"]["derived_locks"] == COMPRESS_FIXED_LOCKS
+                )
+                require(
+                    not compress_fixed
+                    or (
+                        _owner_nomination_enabled()
+                        and report["admission"]["producer_epoch"] == "owner-xnet062"
+                    ),
+                    "compress_qualification_exact_generation",
                 )
                 _tool, retained = retained_tool(
                     api, root, work, compiler_artifact=compiler_artifact
@@ -2587,10 +2671,14 @@ def qualify(
                 report,
                 target_version="v0.62.0" if derive_xnet062 else "v0.60.0",
                 compiler_artifact=compiler_artifact,
+                **({"compress_fixed": True} if compress_fixed else {}),
             )
             if report.get("admission", {}).get("producer_epoch") in ("xnet062", "owner-xnet062"):
                 for replay in report["module_derivation"]["replays"]:
-                    exact_data(replay["derived_locks"], DERIVED_LOCKS)
+                    exact_data(
+                        replay["derived_locks"],
+                        COMPRESS_FIXED_LOCKS if compress_fixed else DERIVED_LOCKS,
+                    )
             derive_completed = True
         else:
             modules = work / "modules"
@@ -2751,7 +2839,13 @@ def qualify(
             report["interruptions"] = list(INTERRUPTIONS)
             if derive_xnet062:
                 compact_report = _finalize_xnet062_report(
-                    report, native, owned, docker, config, derive_completed=derive_completed
+                    report,
+                    native,
+                    owned,
+                    docker,
+                    config,
+                    derive_completed=derive_completed,
+                    compress_fixed=compress_fixed,
                 )
             else:
                 report["status"] = (
@@ -4052,12 +4146,19 @@ def finite_recipe() -> bytes:
 def declared_inputs(
     *,
     historical_xnet060: bool = False,
+    compress_fixed: bool = False,
     compiler_artifact: Artifact | None = None,
 ) -> dict[str, Any]:
     compiler_artifact = Artifact.canonical(
         CURRENT_GO if compiler_artifact is None else compiler_artifact
     )
     require(compiler_artifact.name == "go", "compiler_artifact_role")
+    require(not (historical_xnet060 and compress_fixed), "image_input_lock_epoch")
+    derived_locks = DERIVED_LOCKS
+    if historical_xnet060:
+        derived_locks = XNET060_INCUMBENT_LOCKS
+    elif compress_fixed:
+        derived_locks = COMPRESS_FIXED_LOCKS
     return {
         "source": {
             "version": "3.15.0",
@@ -4066,7 +4167,7 @@ def declared_inputs(
             "epoch": SOURCE_DATE_EPOCH,
             "archive": SOURCE.__dict__,
             "original_locks": LOCKS,
-            "derived_locks": XNET060_INCUMBENT_LOCKS if historical_xnet060 else DERIVED_LOCKS,
+            "derived_locks": derived_locks,
         },
         "go": {"archive": vars(compiler_artifact), "version": compiler_artifact.go_version},
         "ui": {
@@ -4168,9 +4269,15 @@ def read_image_manifest(
         type(value["inputs"]) is dict and type(value["inputs"].get("oras")) is dict,
         "image_input_objects",
     )
-    # Two exact data epochs; recognizing historical data grants no current stage.
-    historical = value["inputs"].get("source", {}).get("derived_locks") == XNET060_INCUMBENT_LOCKS
-    expected = declared_inputs(historical_xnet060=historical, compiler_artifact=compiler_artifact)
+    source = value["inputs"].get("source")
+    require(type(source) is dict, "image_source_inputs")
+    derived_locks = source.get("derived_locks")
+    # Recognizing these exact lock projections does not confer producer authority.
+    expected = declared_inputs(
+        historical_xnet060=derived_locks == XNET060_INCUMBENT_LOCKS,
+        compress_fixed=derived_locks == COMPRESS_FIXED_LOCKS,
+        compiler_artifact=compiler_artifact,
+    )
     retained = value["inputs"]["oras"].get("retained")
     if retained is not None:
         validate_tool_coordinates(retained)
@@ -5871,7 +5978,10 @@ def authenticate_producer_inputs(
         source_inputs["oras"]["retained"] = None
         current_inputs["oras"]["retained"] = None
     exact_data(source_inputs, current_inputs)
-    if not tool and current_inputs.get("source", {}).get("derived_locks") == DERIVED_LOCKS:
+    if not tool and current_inputs.get("source", {}).get("derived_locks") in (
+        DERIVED_LOCKS,
+        COMPRESS_FIXED_LOCKS,
+    ):
         require(
             source_manifest.get("phase") == "source_prepared"
             and source_manifest.get("selection") is None
@@ -6170,7 +6280,7 @@ def event_admission(
         require(number == producer["pr_number"], "changed_PR_original_producer")
         authenticate_pr_source(api, number, producer["source_head"], head, producer["source_ref"])
         authenticate_producer_inputs(api, root, producer["source_head"])
-        if manifest["inputs"]["source"]["derived_locks"] == DERIVED_LOCKS:
+        if manifest["inputs"]["source"]["derived_locks"] in (DERIVED_LOCKS, COMPRESS_FIXED_LOCKS):
             owner = _owner_execution(producer, "pair")
             if owner:
                 _owner_selected_graph(api, pr, manifest, head)
@@ -6718,7 +6828,16 @@ def _qualification_xnet062(
     manifest = read_image_manifest(
         root / MANIFEST_PATH, preparation=True, compiler_artifact=compiler_artifact
     )
-    require(manifest["inputs"]["source"]["derived_locks"] == DERIVED_LOCKS, "p062_Q_current_epoch")
+    terminal_locks = manifest["inputs"]["source"]["derived_locks"]
+    compress_fixed = terminal_locks == COMPRESS_FIXED_LOCKS
+    require(
+        terminal_locks == DERIVED_LOCKS or (compress_fixed and bool(owner_admission)),
+        "p062_Q_current_epoch",
+    )
+    incumbent_locks = DERIVED_LOCKS if compress_fixed else XNET060_INCUMBENT_LOCKS
+    incumbent_xnet = "v0.62.0" if compress_fixed else "v0.60.0"
+    authored_module = COMPRESS_MODULE if compress_fixed else "golang.org/x/net"
+    authored_action = authored_module + "@" + (COMPRESS_FIXED if compress_fixed else "v0.62.0")
     for key, expected_scalar in (
         ("source_revision", REVISION),
         ("source_tree", TREE),
@@ -6911,7 +7030,7 @@ def _qualification_xnet062(
         "p062_Q_two_replays",
     )
     derivation = cast(dict[str, Any], derivation)
-    exact_data(derivation.get("authored_action"), "golang.org/x/net@v0.62.0")
+    exact_data(derivation.get("authored_action"), authored_action)
     exact_data(
         derivation.get("replay_equality"), "observed_under_explicit_coordinate_correspondence_only"
     )
@@ -6938,13 +7057,16 @@ def _qualification_xnet062(
         lock_epochs = {}
         for label, expected in (
             ("original", LOCKS),
-            ("incumbent", XNET060_INCUMBENT_LOCKS),
-            ("derived", DERIVED_LOCKS),
+            ("incumbent", incumbent_locks),
+            ("derived", terminal_locks),
         ):
             lock_epochs[label] = {name: member(lane + "-" + label + "-" + name) for name in LOCKS}
             exact_data({name: sha(raw) for name, raw in lock_epochs[label].items()}, expected)
+        if compress_fixed:
+            for name, digest in XNET060_INCUMBENT_LOCKS.items():
+                exact_data(sha(member(lane + "-xnet060-" + name)), digest)
         exact_data(replay.get("original_locks"), LOCKS)
-        exact_data(replay.get("derived_locks"), DERIVED_LOCKS)
+        exact_data(replay.get("derived_locks"), terminal_locks)
         patch = b"".join(
             b"".join(
                 difflib.diff_bytes(
@@ -6959,7 +7081,8 @@ def _qualification_xnet062(
         )
         require(
             member(lane + "-module-derivation.patch") == patch
-            and sha(patch) == XNET062_PATCH_SHA256
+            and sha(patch)
+            == (COMPRESS_FIXED_PATCH_SHA256 if compress_fixed else XNET062_PATCH_SHA256)
             and replay.get("patch_sha256") == sha(patch),
             "p062_Q_materialization_patch",
         )
@@ -7208,6 +7331,13 @@ def _qualification_xnet062(
             writable,
             source,
         )
+        if compress_fixed:
+            record(
+                lane + "-xnet062-get",
+                [str(go / "bin/go"), "get", "golang.org/x/net@v0.62.0"],
+                writable,
+                source,
+            )
         incumbent_phase = phase(lane + "-incumbent")
         inc = replay.get("incumbent_reconstruction")
         require(type(inc) is dict, "p062_Q_incumbent")
@@ -7219,17 +7349,17 @@ def _qualification_xnet062(
             "original-to-final materialization; not new closure base",
         )
         exact_data(inc.get("original_before"), original)
-        exact_data(inc.get("locks"), XNET060_INCUMBENT_LOCKS)
-        exact_data(inc.get("action"), "golang.org/x/net@v0.60.0")
+        exact_data(inc.get("locks"), incumbent_locks)
+        exact_data(inc.get("action"), "golang.org/x/net@" + incumbent_xnet)
         require(
-            incumbent_phase["selected"].get("golang.org/x/net", {}).get("Version") == "v0.60.0"
+            incumbent_phase["selected"].get("golang.org/x/net", {}).get("Version") == incumbent_xnet
             and "Replace" not in incumbent_phase["selected"]["golang.org/x/net"],
             "p062_Q_incumbent_epoch",
         )
         incumbent_offline = offline(lane + "-incumbent", inc["offline"], incumbent=True)
         record(
             lane + "-sole-get",
-            [str(go / "bin/go"), "get", "golang.org/x/net@v0.62.0"],
+            [str(go / "bin/go"), "get", authored_action],
             writable,
             source,
         )
@@ -7249,14 +7379,14 @@ def _qualification_xnet062(
                 "before": incumbent_phase["selected"].get(name),
                 "after": final["selected"].get(name),
                 "class": (
-                    "I_R"
-                    if name == "golang.org/x/net"
-                    else "C_R_candidate_pending_independent_review"
+                    "I_R" if name == authored_module else "C_R_candidate_pending_independent_review"
                 ),
             }
             for name in sorted(set(incumbent_phase["selected"]) | set(final["selected"]))
             if incumbent_phase["selected"].get(name) != final["selected"].get(name)
         ]
+        if compress_fixed:
+            _require_compress_transition(incumbent_phase, final, transitions)
         exact_data(replay.get("complete_module_transitions"), transitions)
         final_offline = offline(lane, replay["offline"], incumbent=False)
         comparisons.append(
@@ -8177,7 +8307,9 @@ def _owner_public_ref_slots(value: dict[str, Any]) -> tuple[tuple[str, ...], ...
     )
     paths: list[tuple[str, ...]] = []
     tool = value["inputs"]["oras"]["retained"]
-    expected = declared_inputs()
+    expected = declared_inputs(
+        compress_fixed=value["inputs"]["source"]["derived_locks"] == COMPRESS_FIXED_LOCKS
+    )
     expected["oras"]["retained"] = tool
     exact_data(value["inputs"], expected)
     if tool is not None:
@@ -8687,8 +8819,107 @@ def verify_owner_fourth_bootstrap(api: GitHubRead, control: str, p0: str) -> Non
     )
 
 
+_OWNER_COMPRESS_PREFIX: tuple[tuple[str, str, frozenset[str]], ...] = (
+    (
+        "315ef3a4aa818234e82fe1e3efe0839e3759b4ea",  # pragma: allowlist secret - Prometheus successor instruction commit
+        "806f022730d2c4c05139543e1352a5b2f064110535f65ae2d98f1ba1fe3c7a28",  # pragma: allowlist secret - Prometheus successor instruction delta
+        frozenset({"scripts/AGENTS.md"}),
+    ),
+    (
+        "85bbaf8a28c720b029e29ffb0f425f1749323126",  # pragma: allowlist secret - Prometheus successor baseline commit
+        "9824447351c0890fb0fd757eb7138881ea157b09bcaccc533690bb14b45bfe55",  # pragma: allowlist secret - Prometheus successor baseline delta
+        frozenset({".secrets.baseline"}),
+    ),
+)
+OWNER_COMPRESS_MATERIAL_PATHS = frozenset(
+    {
+        ".github/workflows/cd.yml",
+        ".github/workflows/ci.yml",
+        "deploy/prometheus/image-manifest.json",
+        "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md",
+        "scripts/ci/check_docker_runtime_dependency_surface.py",
+        "scripts/ci/prometheus_source_image.py",
+        "tests/guards/fixtures/nosec_policy_allowlist.txt",
+        "tests/test_docker_runtime_dependency_surface.py",
+        "tests/test_prometheus_source_image.py",
+    }
+)
+
+
+def verify_owner_compress_bootstrap(api: GitHubRead, control: str, p0: str) -> None:
+    """Bind the fixed lock inputs to the reviewed successor of the W8 selection."""
+    prior = _OwnerStageRead(api.api) if isinstance(api, _OwnerStageRead) else api
+    verify_owner_fourth_bootstrap(prior, _OWNER_FOURTH_CONTROL, _OWNER_FOURTH_P0)
+    helper, workflow, recipe = PRODUCER_FILES
+    material, parent = OWNER_COMPRESS_MATERIAL, _OWNER_W8
+    for child, digest, paths in _OWNER_COMPRESS_PREFIX:
+        _owner_fourth_material_edge(api, parent, child, digest, paths)
+        parent = child
+    _owner_fourth_material_edge(
+        api, parent, material, OWNER_COMPRESS_DELTA, OWNER_COMPRESS_MATERIAL_PATHS
+    )
+    require(
+        _owner_edge_parent(api, control, {helper}) == material
+        and _owner_edge_parent(api, p0, set(OWNER_CORRECTED_PREPARATION_PATHS)) == control,
+        "owner_compress_control_edges",
+    )
+    names = (*PRODUCER_FILES, MANIFEST_PATH)
+    old = api.source_files(_OWNER_W8, names)
+    exact_data(old, api.source_files(_OWNER_FOURTH_P2, names))
+    exact_data(sha(old[MANIFEST_PATH]), _OWNER_FOURTH_P2_RAW)
+    source = api.source_files(material, names)
+    exact_data(
+        one_object(source[MANIFEST_PATH]),
+        {
+            "schema": IMAGE_SCHEMA,
+            "phase": "source_prepared",
+            "inputs": declared_inputs(compress_fixed=True),
+            "candidate": None,
+            "selection": None,
+        },
+    )
+    require(
+        source[helper] != old[helper]
+        and all(source[name] == old[name] for name in (workflow, recipe)),
+        "owner_compress_prepared_producer_inputs",
+    )
+    designated_helper = source[helper]
+    for key, value, comment in (
+        (b"OWNER_COMPRESS_MATERIAL", material, b""),
+        (b"OWNER_COMPRESS_DELTA", OWNER_COMPRESS_DELTA, b" - reviewed Prometheus material delta"),
+    ):
+        slot = b"\n" + key + b' = ""  # pragma: allowlist secret' + comment + b"\n"
+        require(designated_helper.count(slot) == 1, "owner_compress_designation_slot")
+        designated_helper = designated_helper.replace(
+            slot, slot.replace(b'""', b'"' + value.encode() + b'"'), 1
+        )
+    designated = {**source, helper: designated_helper}
+    exact_data(api.source_files(control, names), designated)
+    exact_data(api.source_files(p0, names), designated)
+    callers = OWNER_BOOTSTRAP_WORKFLOWS
+    templates = api.owner_control_files(material, callers)
+    exact_data(templates, api.owner_control_files(_OWNER_K8, callers))
+    verify_owner_bootstrap_callers(
+        templates,
+        api.owner_control_files(p0, callers),
+        _OWNER_FOURTH_CONTROL,
+        control,
+        old[helper],
+        designated_helper,
+    )
+    wrappers = OWNER_BOOTSTRAP_DEPLOY_WRAPPERS
+    previous_wrappers = api.owner_control_files(_OWNER_W8, wrappers)
+    exact_data(api.owner_control_files(material, wrappers), previous_wrappers)
+    verify_owner_bootstrap_wrappers(
+        previous_wrappers, api.owner_control_files(p0, wrappers), old[helper], designated_helper
+    )
+
+
 def verify_owner_corrected_bootstrap(api: GitHubRead, control: str, p0: str) -> None:
     """Bind the single K designation and re-render the three original caller operands at P0."""
+    if _owner_compress_control(api, control):
+        verify_owner_compress_bootstrap(api, control, p0)
+        return
     if _owner_fourth_control(api, control):
         verify_owner_fourth_bootstrap(api, control, p0)
         return
@@ -9104,6 +9335,27 @@ _OWNER_THIRD_P0_DIGEST = "dedee8385ee9d50e4f09c7ac3b39423611309fff19411b5c54be6e
 _OWNER_THIRD_P1_DIGEST = "640769460c064745021479947c12f534fd450c16d516aa72f175def0044fcaa6"  # pragma: allowlist secret - historical source inventory
 OWNER_COMPILER_K = "187ef73b4f97b29a55e77feb8de17543ae58f759"  # pragma: allowlist secret
 OWNER_COMPILER_DELTA = "41a8508cb49e0159fbf3b299ae09a92c6a628d6a403dbecac1cf7c93fd0ea1a4"  # pragma: allowlist secret - reviewed fourth compiler material delta
+_OWNER_FOURTH_CONTROL = (
+    "5d72e37498e31a73859913bc3e0199ad78347c43"  # pragma: allowlist secret - verified P24 controller
+)
+_OWNER_FOURTH_P0 = (
+    "8af1e0de49f6834f52d92492577e4065c3343fae"  # pragma: allowlist secret - verified tool source
+)
+_OWNER_FOURTH_P1 = "46ab63839ec0674fdeb1f7d20792492b3844b178"  # pragma: allowlist secret - verified Q/package/B source
+_OWNER_FOURTH_P2 = (
+    "fcd64d39a8d185ca7370f477288f6dc050895385"  # pragma: allowlist secret - verified P24
+)
+_OWNER_FOURTH_P2_RAW = "135aa0162370d1870441c617e8d4d4830fc75f71f72521930940ea969c4486b9"  # pragma: allowlist secret - selected P24 bytes
+_OWNER_FOURTH_P0_DIGEST = "a937c64fe1fbfac821fd3f59b37705418744d0085a9e132aab4c84873f15504a"  # pragma: allowlist secret - verified P24 tool source inventory
+_OWNER_FOURTH_P1_DIGEST = "fe35d3b8ef59323d1620e2e9ebedb120caccaf41e6a78fc71ddd3746ce463bfe"  # pragma: allowlist secret - verified P24 pair source inventory
+_OWNER_K8 = (
+    "e3d62bcb1bdaa6cf7251aaefd60667a88876aebb"  # pragma: allowlist secret - prior W8 templates
+)
+_OWNER_W8 = (
+    "cbc3f50da73d981f12a6f77d4d9a7f1bea19cd5f"  # pragma: allowlist secret - prior verified callers
+)
+OWNER_COMPRESS_MATERIAL = ""  # pragma: allowlist secret
+OWNER_COMPRESS_DELTA = ""  # pragma: allowlist secret - reviewed Prometheus material delta
 
 
 @dataclass(frozen=True)
@@ -9165,6 +9417,69 @@ _OWNER_THIRD_RUNS: dict[int, tuple[str, tuple[_OwnerCompilerPrior, ...]]] = {
         ),
     ),
 }
+_OWNER_FOURTH_RUNS: dict[int, tuple[str, tuple[_OwnerCompilerPrior, ...]]] = {
+    48921860337: (
+        "tool",
+        (
+            _OwnerCompilerPrior(
+                "prometheus-oras-qualification",
+                150463011085,
+                16593671915,
+                "prometheus-oras-48921860337-1",
+                17309831,
+                "sha256:77e3e278243faa76d65f34d0051c8ae06c0e305084db63cf58688050b773e63f",
+            ),  # pragma: allowlist secret - native artifact
+        ),
+    ),
+    48932469175: (
+        "qualification",
+        (
+            _OwnerCompilerPrior(
+                "prometheus-source-qualification",
+                150498168070,
+                16599421753,
+                "prometheus-source-qualification-48932469175-1",  # pragma: allowlist secret - verified qualification artifact name
+                45834413,
+                "sha256:2b78292e110817910b8080ba4576f2605a574c5c5ee2b0fc239798e1a1a929c8",  # pragma: allowlist secret - verified native qualification artifact digest
+            ),  # pragma: allowlist secret - native artifact
+            _OwnerCompilerPrior(
+                "prometheus-ghcr-package-qualification",
+                150498168039,
+                16598771025,
+                "prometheus-ghcr-package-48932469175-1",
+                609,
+                "sha256:fee4e5446047e64aafa330fa3ba1ca93eec0d9e9928f541e884501ed75773f22",  # pragma: allowlist secret - verified native package artifact digest
+            ),  # pragma: allowlist secret - native artifact
+        ),
+    ),
+    48936381786: (
+        "pair",
+        (
+            _OwnerCompilerPrior(
+                "prometheus-source-build-pair",
+                150510900956,
+                16601113228,
+                "prometheus-source-candidate-48936381786-1",
+                923788296,
+                "sha256:f285acfa3a99ab5d99ef49c249bc4e0d3cd653497717227607a6b0be2754d8da",
+            ),  # pragma: allowlist secret - native artifact
+        ),
+    ),
+}
+
+
+def _owner_compress_control(api: GitHubRead, control: str) -> bool:
+    return (
+        bool(re.fullmatch(r"[0-9a-f]{40}", OWNER_COMPRESS_MATERIAL))
+        and control
+        not in {
+            OWNER_FIRST_CONTROL,
+            OWNER_SECOND_CONTROL,
+            _OWNER_THIRD_CONTROL,
+            _OWNER_FOURTH_CONTROL,
+        }
+        and _owner_edge_parent(api, control, {PRODUCER_FILES[0]}) == OWNER_COMPRESS_MATERIAL
+    )
 
 
 def _owner_fourth_control(api: GitHubRead, control: str) -> bool:
@@ -9175,19 +9490,29 @@ def _owner_fourth_control(api: GitHubRead, control: str) -> bool:
     )
 
 
-def _owner_third_stage(api: GitHubRead, run: dict[str, Any]) -> list[dict[str, Any]]:
+def _owner_prior_generation_stage(api: GitHubRead, run: dict[str, Any]) -> list[dict[str, Any]]:
     run_id = run["id"]
-    stage, subjects = _OWNER_THIRD_RUNS[run_id]
-    head, digest = (
-        (_OWNER_THIRD_P0, _OWNER_THIRD_P0_DIGEST)
-        if stage == "tool"
-        else (_OWNER_THIRD_P1, _OWNER_THIRD_P1_DIGEST)
-    )
+    if run_id in _OWNER_THIRD_RUNS:
+        stage, subjects = _OWNER_THIRD_RUNS[run_id]
+        control, p0 = _OWNER_THIRD_CONTROL, _OWNER_THIRD_P0
+        head, digest = (
+            (p0, _OWNER_THIRD_P0_DIGEST)
+            if stage == "tool"
+            else (_OWNER_THIRD_P1, _OWNER_THIRD_P1_DIGEST)
+        )
+    else:
+        stage, subjects = _OWNER_FOURTH_RUNS[run_id]
+        control, p0 = _OWNER_FOURTH_CONTROL, _OWNER_FOURTH_P0
+        head, digest = (
+            (p0, _OWNER_FOURTH_P0_DIGEST)
+            if stage == "tool"
+            else (_OWNER_FOURTH_P1, _OWNER_FOURTH_P1_DIGEST)
+        )
     original = {
         "pr": str(OWNER_BOOTSTRAP_PR),
         "base": OWNER_BOOTSTRAP_BASE,
-        "control": _OWNER_THIRD_CONTROL,
-        "p0": _OWNER_THIRD_P0,
+        "control": control,
+        "p0": p0,
         "source": head,
         "source_digest": digest,
     }
@@ -9305,9 +9630,14 @@ def _owner_original_stages(
             if descriptor.source == nomination["p0"]:
                 break
             historical[descriptor.run_id] = descriptor.stage
-        if _owner_fourth_control(api, nomination["control"]):
+        compress_successor = _owner_compress_control(api, nomination["control"])
+        if compress_successor or _owner_fourth_control(api, nomination["control"]):
             historical.update(
                 {rid: "third_" + stage for rid, (stage, _) in _OWNER_THIRD_RUNS.items()}
+            )
+        if compress_successor:
+            historical.update(
+                {rid: "fourth_" + stage for rid, (stage, _) in _OWNER_FOURTH_RUNS.items()}
             )
     for listed in listed_runs:
         if listed.get("head_branch") != branch or not str(
@@ -9361,8 +9691,8 @@ def _owner_original_stages(
             records[stage] = {
                 **row,
                 "historical_job": (
-                    _owner_third_stage(api, row)
-                    if row["id"] in _OWNER_THIRD_RUNS
+                    _owner_prior_generation_stage(api, row)
+                    if row["id"] in _OWNER_THIRD_RUNS or row["id"] in _OWNER_FOURTH_RUNS
                     else _owner_historical_tool(api, row, stage)
                 ),
             }
@@ -9462,19 +9792,20 @@ def _owner_historical_jobs(
                 "head": descriptor.source,
             }
         )
-    for stage, _ in _OWNER_THIRD_RUNS.values():
-        record = stages.get("third_" + stage)
-        if record is None:
-            continue
-        require(
-            previous_end is not None and previous_end < _owner_stage_time(record["created_at"]),
-            "owner_producer_predecessor_before_release",
-        )
-        verified = record["historical_job"]
-        previous_end = max(_owner_stage_time(row["completed_at"]) for row in verified)
-        jobs.extend(
-            {key: row[key] for key in ("run_id", "job_id", "job", "head")} for row in verified
-        )
+    for label, generation in (("third", _OWNER_THIRD_RUNS), ("fourth", _OWNER_FOURTH_RUNS)):
+        for stage, _ in generation.values():
+            record = stages.get(label + "_" + stage)
+            if record is None:
+                continue
+            require(
+                previous_end is not None and previous_end < _owner_stage_time(record["created_at"]),
+                "owner_producer_predecessor_before_release",
+            )
+            verified = record["historical_job"]
+            previous_end = max(_owner_stage_time(row["completed_at"]) for row in verified)
+            jobs.extend(
+                {key: row[key] for key in ("run_id", "job_id", "job", "head")} for row in verified
+            )
     return jobs, previous_end
 
 
@@ -9685,7 +10016,10 @@ def _owner_stage_admission(
     prepared: dict[str, Any] = {
         "schema": IMAGE_SCHEMA,
         "phase": "source_prepared",
-        "inputs": declared_inputs(),
+        "inputs": declared_inputs(
+            compress_fixed=pr_number == OWNER_BOOTSTRAP_PR
+            and _owner_compress_control(api, nomination["control"])
+        ),
         "candidate": None,
         "selection": None,
     }
@@ -11404,6 +11738,23 @@ def manual_hosted_admission(
         "actual_prior_invocations": observed,
         "budget": 2 if purpose == "pair" or prefetch_predecessor == TOOL_THREE_PREDECESSORS else 1,
     }
+
+
+def _require_fixed_compress_buildinfo(raw: bytes) -> None:
+    """Verify the selected module in one actual compiler output."""
+    rows = raw.decode("utf-8", errors="strict").splitlines()
+    matches = [
+        (index, fields)
+        for index, row in enumerate(rows)
+        if (fields := row.split("\t"))[:3] == ["", "dep", COMPRESS_MODULE]
+    ]
+    require(len(matches) == 1, "prometheus_buildinfo_compress_cardinality")
+    index, fields = matches[0]
+    require(
+        fields == ["", "dep", COMPRESS_MODULE, COMPRESS_FIXED, COMPRESS_FIXED_SUM]
+        and (index + 1 == len(rows) or rows[index + 1].split("\t")[:2] != ["", "=>"]),
+        "prometheus_buildinfo_exact_compress",
+    )
 
 
 def finite_go(
@@ -13348,7 +13699,7 @@ def build_pair(
                     output=output,
                     compile_seconds=max(1, int(native.deadline - time.monotonic())),
                 )
-                finite_go(
+                buildinfo = finite_go(
                     native,
                     lane,
                     docker,
@@ -13362,6 +13713,8 @@ def build_pair(
                     ["version", "-m", "/output/" + binary],
                     output=output,
                 )
+                if manifest["inputs"]["source"]["derived_locks"] == COMPRESS_FIXED_LOCKS:
+                    _require_fixed_compress_buildinfo(buildinfo)
             require(
                 tree_inventory(source) == source_inventory
                 and tree_inventory(modules) == module_inventory
