@@ -18333,7 +18333,7 @@ def test_alertmanager_requires_actual_completed_S_upload(fault: str | None) -> N
 @pytest.mark.parametrize(
     "name,minimum,maximum,diagnostic",
     [
-        ("native-support/trivy-cache/db/trivy.db", 1, 1856 * 1024**2, "DB_size"),
+        ("native-support/trivy-cache/db/trivy.db", 1, 2048 * 1024**2, "DB_size"),
         ("native-support/trivy", 0, 192 * 1024**2, "native_size"),
         ("native-support/artifact-payload-members.json", 1, 2 * 1024**2, "size"),
         ("native-support/evidence/native-report.json", 0, 16 * 1024**2, "native_size"),
@@ -18353,17 +18353,34 @@ def test_alertmanager_support_file_resource_boundaries(
         budget([(name, maximum + 1)])
 
 
+def test_alertmanager_support_retains_the_observed_db_and_requires_its_footer() -> None:
+    """CD 49179045127 reached cleanup with a larger, otherwise admitted database."""
+    budget = alertmanager_source._alertmanager_support_sizes
+    files = [
+        ("native-support/trivy-cache/db/trivy.db", 2_002_374_656),
+        ("native-support/trivy", 168_456_354),
+        ("native-support/known-vulnerable-control.tar", 82_738_176),
+        ("native-support/empty-docker-config/cli-plugins/docker-buildx", 65_798_306),
+        ("github-read-evidence/GitHub-1.stdout", 1),
+        ("input-inspection.json", 382_092),
+    ]
+    with pytest.raises(prometheus_source.QualificationError, match="AM_support_required_classes"):
+        budget(files, complete=True)
+    files.append(("native-support/artifact-payload-members.json", 2 * 1024**2))
+    assert budget(files, complete=True) == sum(size for _, size in files)
+
+
 def test_alertmanager_support_accounts_for_all_four_classes_and_shared_space() -> None:
     budget = alertmanager_source._alertmanager_support_sizes
     mib = 1024**2
     # Two admitted class limits can fill the independent expanded ceiling.
-    db = ("native-support/trivy-cache/db/trivy.db", 1856 * mib)
+    db = ("native-support/trivy-cache/db/trivy.db", 2048 * mib)
     native = [("native-support/a", 192 * mib), ("native-support/b", 192 * mib - 3)]
     footer = ("native-support/artifact-payload-members.json", 1)
     api = ("github-read-evidence/GitHub-1.stdout", 1)
     inspection = ("input-inspection.json", 1)
     files = [db, *native, footer, api, inspection]
-    assert budget(files, complete=True) == 2240 * mib
+    assert budget(files, complete=True) == 2432 * mib
     for omitted in (db, footer, api, inspection):
         with pytest.raises(prometheus_source.QualificationError, match="required_classes"):
             budget((row for row in files if row != omitted), complete=True)

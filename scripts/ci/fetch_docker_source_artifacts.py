@@ -72,14 +72,14 @@ _ALERT_DB = {
     "db/trivy.db": "bf1f1b29d76cae9ff085d418cb4bfdb3906b6069f837abdef06558b8102dd1db",
     "db/metadata.json": "4b7a76b6270571c525a51ad67d3728a5f8237ce2c2a5b68a72948c24db616a83",
 }
-# S resource envelope measured on the 29c1 and b96 native support transports.
+# Current S limits include the Trivy database observed in CD run 49179045127.
 # Keep Q, C, the historical S flavor and generic cache limits independent.
 _ALERT_S_MIB = 1024**2
-_ALERT_S_DB_BYTES = 1856 * _ALERT_S_MIB
+_ALERT_S_DB_BYTES = 2048 * _ALERT_S_MIB
 _ALERT_S_NATIVE_BYTES = 384 * _ALERT_S_MIB  # Excludes the one scanner database.
 _ALERT_S_API_BYTES = 32 * _ALERT_S_MIB
 _ALERT_S_JSON_BYTES = 2 * _ALERT_S_MIB  # Input inspection and the native footer.
-_ALERT_S_EXPANDED_BYTES = 2240 * _ALERT_S_MIB
+_ALERT_S_EXPANDED_BYTES = 2432 * _ALERT_S_MIB
 _ALERT_S_ARCHIVE_BYTES = 384 * _ALERT_S_MIB
 _ALERT_S_FREE_RESERVE = 512 * _ALERT_S_MIB
 _ALERT_S_MEMBER_COUNT = 1024
