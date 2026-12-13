@@ -379,6 +379,18 @@ selected P24 Prometheus inputs. Verify both readers against the newly
 designated callers and keep the earlier timeout and Caddy results with
 their original callers.
 
+For the Prometheus image security successor of `cbc3f50d`, preserve
+the reviewed 0.60 and 0.62 x/net lock sets as historical inputs. Replay
+them before the sole new `github.com/klauspost/compress@v1.20.2` action.
+Require the complete exact terminal module transition and the bound
+build information for both commands in both images.
+Keep the original fourth-generation tool, source, package and image
+results in the protected history. Use one new ORAS qualification, the
+ordinary exact source and package checks, and one new image pair before
+selecting the new output. Qualify Caddy once after the final controller
+and caller selection. The approved Alertmanager subject and Q/S/C
+artifacts remain the inputs for the required CI and CD verification.
+
 On later trusted main pushes, the CD publish step checks the raw immutable
 compiler manifest before the dependent Caddy build while the tracked recipe
 still selects this compiler. The existing Docker authentication is used in a
