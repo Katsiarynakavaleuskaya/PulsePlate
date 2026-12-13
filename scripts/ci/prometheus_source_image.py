@@ -9354,8 +9354,8 @@ _OWNER_K8 = (
 _OWNER_W8 = (
     "cbc3f50da73d981f12a6f77d4d9a7f1bea19cd5f"  # pragma: allowlist secret - prior verified callers
 )
-OWNER_COMPRESS_MATERIAL = ""  # pragma: allowlist secret
-OWNER_COMPRESS_DELTA = ""  # pragma: allowlist secret - reviewed Prometheus material delta
+OWNER_COMPRESS_MATERIAL = "d2444572300b31b6a40d1a5e498fb13b74b376cd"  # pragma: allowlist secret
+OWNER_COMPRESS_DELTA = "d8186af50cc52213a94db3dcaab0714df1e7119afedee974a3eb47e1709b8289"  # pragma: allowlist secret - reviewed Prometheus material delta
 
 
 @dataclass(frozen=True)
