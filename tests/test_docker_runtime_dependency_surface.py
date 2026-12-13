@@ -7585,7 +7585,89 @@ def test_stabilization_scanner_repair_keeps_the_reviewed_w3_and_reset(
         ]
 
 
-@pytest.mark.parametrize("kind", ["scanner", "budget"])
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (None, None),
+        ("caller-template", "publisher_stabilization_recovery_restore_callers"),
+        ("recover-content", "publisher_stabilization_successor_delta"),
+    ],
+)
+def test_stabilization_caddy_recovery_preserves_w9_and_binds_exact_material(
+    monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None
+) -> None:
+    from scripts.ci import prometheus_source_image as prom
+
+    base = runtime_surface._STABILIZATION_BASE
+    k9, w9, reset, repair, tech, k10, w10 = (char * 40 for char in "1234567")
+    callers = runtime_surface._STABILIZATION_CALLERS
+    repair_paths = frozenset({".github/workflows/cd.yml", "scripts/ci/caddy_compiler/promote.py"})
+    deltas = {
+        reset: dict.fromkeys(callers, (("100644", "a" * 40), ("100644", "b" * 40))),
+        repair: dict.fromkeys(repair_paths, (("100644", "c" * 40), ("100644", "d" * 40))),
+    }
+    edges = tuple(
+        (rev, prom.sha(prom.canonical_data(deltas[rev])), paths)
+        for rev, paths in ((reset, callers), (repair, repair_paths))
+    )
+    if fault == "recover-content":
+        deltas[repair]["scripts/ci/caddy_compiler/promote.py"] = (
+            ("100644", "c" * 40),
+            ("100644", "e" * 40),
+        )
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_RECOVERY_K9", k9)
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_RECOVERY_W9", w9)
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_RECOVERY_EDGES", edges)
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_TECH_V10", tech)
+    monkeypatch.setattr(
+        runtime_surface,
+        "_prometheus_repair_parent",
+        lambda _read, child: {reset: w9, repair: reset}[child],
+    )
+    monkeypatch.setattr(
+        runtime_surface,
+        "_publisher_tree_delta",
+        lambda _read, _parent, child, _paths: deltas[child],
+    )
+    monkeypatch.setattr(
+        runtime_surface,
+        "_publisher_source_files",
+        lambda _read, head, paths: dict.fromkeys(
+            paths, b"wrong" if fault == "caller-template" and head == reset else b"incumbent"
+        ),
+    )
+    observed: list[tuple[object, ...]] = []
+    monkeypatch.setattr(
+        runtime_surface,
+        "_stabilization_maintained_material",
+        lambda _read, b, k, w, *, compress_fixed: observed.append((b, k, w, compress_fixed)),
+    )
+    monkeypatch.setattr(
+        runtime_surface,
+        "_stabilization_verifier_successor",
+        lambda _read, b, parent, t, k, w, slot: observed.append((b, parent, t, k, w, slot)),
+    )
+    read = {}.__getitem__
+    if diagnostic:
+        with pytest.raises(prom.QualificationError, match=f"^{diagnostic}$"):
+            runtime_surface._stabilization_caddy_recovery_material(read, base, k10, w10)
+        assert observed == [(base, k9, w9, True)]
+    else:
+        runtime_surface._stabilization_caddy_recovery_material(read, base, k10, w10)
+        assert observed == [
+            (base, k9, w9, True),
+            (
+                base,
+                repair,
+                tech,
+                k10,
+                w10,
+                b'\n_STABILIZATION_TECH_V10 = ""  # pragma: allowlist secret\n',
+            ),
+        ]
+
+
+@pytest.mark.parametrize("kind", ["scanner", "budget", "caddy_recovery"])
 @pytest.mark.parametrize("historical", [False, True])
 def test_stabilization_scanner_dispatch_verifies_the_correct_endpoint(
     monkeypatch: pytest.MonkeyPatch, kind: str, historical: bool
@@ -7599,7 +7681,13 @@ def test_stabilization_scanner_dispatch_verifies_the_correct_endpoint(
     read = {"/pulls/2513": pr}.__getitem__
     grant = {"pr": "2513", "base": base, "controller": controller, "callers": callers}
     seen: list[tuple[str, str, str]] = []
-    slot = "_STABILIZATION_TECH_V5" if kind == "scanner" else "_STABILIZATION_TECH_V6"
+    slot = {
+        "scanner": "_STABILIZATION_TECH_V5",
+        "budget": "_STABILIZATION_TECH_V6",
+        "caddy_recovery": "_STABILIZATION_TECH_V10",
+    }[kind]
+    if kind == "caddy_recovery":
+        monkeypatch.setattr(runtime_surface, "_STABILIZATION_TECH_V9", "e" * 40)
     monkeypatch.setattr(runtime_surface, slot, technical)
     monkeypatch.setattr(
         runtime_surface,
