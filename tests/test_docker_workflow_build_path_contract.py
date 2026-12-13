@@ -434,7 +434,9 @@ def test_current_alertmanager_build_orders_real_input_seams_and_retains_spent_fa
     monkeypatch.setattr(signal, "signal", lambda *_: signal.SIG_DFL)
     monkeypatch.setattr(signal, "setitimer", lambda *_: (0.0, 0.0))
     head = "a" * 40
-    branch = "main" if mode == "H" else docker_sources._ALERT_Q_BRANCH
+    branch = "main" if mode == "H" else docker_sources._ALERT_COMPRESS_BRANCH
+    monkeypatch.setenv("ALERTMANAGER_PRODUCER_PR", "2513")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/" + branch)
     clock_offset = [0.0]
     original_clock = time.monotonic
     monkeypatch.setattr(time, "monotonic", lambda: original_clock() + clock_offset[0])
@@ -471,7 +473,7 @@ def test_current_alertmanager_build_orders_real_input_seams_and_retains_spent_fa
                 "mode": mode,
                 "source": head,
                 "branch": branch,
-                "merge_commit": None,
+                "merge_commit": head if mode == "H" else None,
                 "run": 1,
                 "job": 2,
                 "prior_builds": [],
@@ -519,8 +521,9 @@ def test_current_alertmanager_build_orders_real_input_seams_and_retains_spent_fa
         target.write_bytes(b"synthetic archive")
         return {
             "source": source,
-            "run": 1,
-            "artifact": 2,
+            "run": 11 if kind == "qualification" else 21,
+            "artifact": 12 if kind == "qualification" else 22,
+            "attempt": 1,
             "zip_sha256": "b" * 64,
             "source_files": source_files,
         }
@@ -530,15 +533,18 @@ def test_current_alertmanager_build_orders_real_input_seams_and_retains_spent_fa
 
     def qualification(*args: Any, **kwargs: Any) -> dict[str, Any]:
         assert events[-1] == "credentials-closed" and kwargs["current"] is True
+        assert kwargs["xnet062_qualification"]["run"] == 11
         if fault == "qualification":
             raise RuntimeError("synthetic-qualified-input-rejection")
         return {
+            "derivation_epoch": docker_sources._ALERT_COMPRESS_EPOCH,
             "root_inputs": {
                 "source.tar.gz": "81e69f87954aedb557ed67d9ef0218a1c0c9b9e0c3184c9ddffe07bd247239fc",
                 "ui.tar.gz": "3d6b13c5af094724e0bed8f757399e08af44d40d6c6cd87392a1f8ee6ed1e457",
                 "go-toolchain.tar.gz": transport.CURRENT_GO.digest,
             },
             "plan": {
+                "derivation_epoch": docker_sources._ALERT_COMPRESS_EPOCH,
                 "compiler_argv": [
                     [
                         "/toolchain/bin/go",
@@ -596,6 +602,8 @@ def test_current_alertmanager_build_orders_real_input_seams_and_retains_spent_fa
         assert isinstance(compiler_artifact, transport.Artifact)
         assert transport.Artifact.canonical(compiler_artifact) is transport.CURRENT_GO
         assert plan is result["plan"]
+        assert plan["derivation_epoch"] == docker_sources._ALERT_COMPRESS_EPOCH
+        assert result["upstream"]["support"]["run"] == 21
         assert result["root_inputs"]["go-toolchain.tar.gz"] == compiler_artifact.digest
         forwarded_plans.append(plan)
         kwargs["preparation_finished"].append(time.monotonic())
@@ -669,6 +677,18 @@ def test_current_alertmanager_build_orders_real_input_seams_and_retains_spent_fa
             "build",
             "--source-sha",
             head,
+            "--alertmanager-qualification-run",
+            "11",
+            "--alertmanager-qualification-artifact",
+            "12",
+            "--alertmanager-qualification-source",
+            head,
+            "--alertmanager-support-run",
+            "21",
+            "--alertmanager-support-artifact",
+            "22",
+            "--alertmanager-support-source",
+            head,
             "--output-dir",
             str(output),
         ]
@@ -679,16 +699,19 @@ def test_current_alertmanager_build_orders_real_input_seams_and_retains_spent_fa
         else:
             with pytest.raises(RuntimeError) as rejected:
                 docker_sources._alertmanager_current_build(args)
-            if fault in {"subject", "material-drift", "host-drift", "budget-after-pair"}:
-                assert (
-                    str(rejected.value)
-                    == {
-                        "subject": "AM_H_rebuild_expected_C_subject_mismatch",
-                        "material-drift": "AM_producer_final_material_drift",
-                        "host-drift": "AM_producer_final_host_input_drift",
-                        "budget-after-pair": "AM_producer_remaining_reservation",
-                    }[fault]
-                )
+            assert (
+                str(rejected.value)
+                == {
+                    "credentials": "AM_credentials_removed_before_native",
+                    "qualification": "synthetic-qualified-input-rejection",
+                    "pair": "synthetic-partial-compiler-failure",
+                    "security": "synthetic-security-failure",
+                    "subject": "AM_H_rebuild_expected_C_subject_mismatch",
+                    "material-drift": "AM_producer_final_material_drift",
+                    "host-drift": "AM_producer_final_host_input_drift",
+                    "budget-after-pair": "AM_producer_remaining_reservation",
+                }[fault]
+            )
     finally:
         clock_offset[0] = 0.0
     observed = json.loads((output / "retained/candidate-observation.json").read_text())
@@ -703,7 +726,7 @@ def test_current_alertmanager_build_orders_real_input_seams_and_retains_spent_fa
         assert observed["status"] == (
             "OBSERVED_MERGED_H_REBUILD_SECURITY_NATIVE"
             if mode == "H"
-            else "OBSERVED_PR2494_C_SECURITY_NATIVE"
+            else "OBSERVED_PR2513_C_SECURITY_NATIVE"
         )
     if fault == "budget-after-pair":
         assert "security" not in events and "native" not in events
@@ -4362,7 +4385,8 @@ def test_alertmanager_bootstrap_has_one_aggregate_setup_budget() -> None:
         job = workflow["jobs"][restored]
         assert "github.event_name == 'workflow_dispatch'" in job["if"]
         assert "github.run_attempt == 1" in job["if"]
-        assert "refs/heads/codex/dependency-alertmanager-remediation" in job["if"]
+        topic = "refs/heads/codex/stabilize-main-docker-proxy-20261204"  # pragma: allowlist secret
+        assert topic in job["if"]
         assert "refs/heads/main" in job["if"]
         assert job["permissions"] == {
             "contents": "read",
@@ -4399,7 +4423,7 @@ def test_alertmanager_module_mode_is_manual_first_attempt_and_build_is_held() ->
     assert "github.repository == 'Katsiarynakavaleuskaya/PulsePlate'" in admission
     assert "inputs.alertmanager_mode == 'module-qualify'" in admission
     assert "inputs.alertmanager_mode == 'build'" not in admission
-    assert job["permissions"] == {"contents": "read", "actions": "read"}
+    assert job["permissions"] == {"contents": "read", "actions": "read", "pull-requests": "read"}
     assert job["env"]["ALERTMANAGER_QUALIFY_SECONDS"] == "825"
     first = job["steps"][0]["run"]
     assert 'test "$ALERTMANAGER_MODE" = module-qualify' in first
@@ -5862,6 +5886,11 @@ def _alertmanager_payload_zip(
         "retained-terminal-null-cleanup-false",
         "cleanup-duplicate-mount",
         "start-wrong-id",
+        "compress-valid",
+        "compress-old-report",
+        "compress-wrong-get",
+        "compress-immediate-lock",
+        "compress-intermediate-edge",
     ],
 )
 def test_alertmanager_062_authenticated_qualification_reader(
@@ -5878,22 +5907,30 @@ def test_alertmanager_062_authenticated_qualification_reader(
     grpc = "google.golang.org/grpc"
     cmds = ("alertmanager", "amtool")
     owner = "a" * 32
-    epoch = "alertmanager-0.34.2-xnet062"
+    compress = bool(fault and fault.startswith("compress-"))
+    module = "github.com/klauspost/compress"
+    epoch = (
+        "alertmanager-0.34.2-xnet062-compress1202" if compress else "alertmanager-0.34.2-xnet062"
+    )
     work = Path("/home/runner/work/_temp/alertmanager-module-79-1")
     toolchain = work / "alertmanager-go"
     config = work / "alertmanager-empty-docker-config"
     cli = ["/usr/bin/docker", "--config", str(config)]
-    target_sha = "3" * 40
+    target_sha = "3" * 40 if compress else docker_sources._ALERT_XNET062_SOURCE
 
     def data(o: object) -> bytes:
         return json.dumps(o).encode() + b"\n"
 
     def graph(
-        version: str, trans: str
+        version: str, trans: str, compression: str = "v1.19.1"
     ) -> tuple[list[dict[str, Any]], str, dict[str, list[dict[str, Any]]], dict[str, bytes]]:
         modules: list[dict[str, Any]] = [{"Path": root, "Main": True}]
         sums = []
-        for path, v in sorted(((net, version), (grpc, "v1.83.2"), (transitive, trans))):
+        owners = [(net, version), (grpc, "v1.83.2"), (transitive, trans)]
+        if compress:
+            owners.append((module, compression))
+            owners.extend((f"example.org/other{i}", "v1.0.0") for i in range(311))
+        for path, v in sorted(owners):
             h = "h1:" + base64.b64encode(sha256((path + v).encode()).digest()).decode()
             mod_sum = (
                 "h1:" + base64.b64encode(sha256((path + v + "/go.mod").encode()).digest()).decode()
@@ -5921,6 +5958,13 @@ def test_alertmanager_062_authenticated_qualification_reader(
                     "Deps": [leaf, "unsafe"],
                 },
             ]
+            if compress:
+                external = next(m for m in modules if m["Path"] == module)
+                packages[cmd][-1]["Imports"].append(module)
+                packages[cmd][-1]["Deps"].append(module)
+                packages[cmd].insert(
+                    -1, {"ImportPath": module, "Name": "compress", "Module": external}
+                )
         leaf_owner = next(m for m in modules if m["Path"] == transitive)
         packages["amtool"][-1]["Imports"].append(transitive)
         packages["amtool"][-1]["Deps"].append(transitive)
@@ -5939,7 +5983,8 @@ def test_alertmanager_062_authenticated_qualification_reader(
         )
 
     before, bg, bp, original = graph("v0.60.0", "v1.0.0")
-    after, ag, ap, derived = graph("v0.62.0", "v1.0.1")
+    middle, mg, mp, post_get = graph("v0.62.0", "v1.0.1")
+    after, ag, ap, derived = graph("v0.62.0", "v1.0.1", "v1.20.2")
     files = _alertmanager_retained_fixture(tmp_path, monkeypatch, original, derived)
     report = json.loads(files["module-qualification.json"])
     # The historical scaffold supplied frozen source/cache/base bytes. The new
@@ -5957,6 +6002,24 @@ def test_alertmanager_062_authenticated_qualification_reader(
         },
         {"path": net, "before": "v0.60.0", "after": "v0.62.0", "class": "authored"},
     ]
+    if compress:
+        report["delta"].append(
+            {"path": module, "before": "v1.19.1", "after": "v1.20.2", "class": "authored"}
+        )
+        for pin, locks in (
+            ("_ALERT_XNET062_LOCK_HASHES", post_get),
+            ("_ALERT_COMPRESS_LOCK_HASHES", derived),
+        ):
+            monkeypatch.setattr(
+                docker_sources, pin, {k: sha256(v).hexdigest() for k, v in locks.items()}
+            )
+        inventories = []
+        for rows in (before, middle, after):
+            entries = sorted((r["Path"], r.get("Version")) for r in rows)
+            raw = "".join((f"{p} {v}" if v else p) + "\n" for p, v in entries)
+            inventories.append(sha256(raw.encode()).hexdigest())
+        monkeypatch.setattr(docker_sources, "_ALERT_COMPRESS_MODULE_HASHES", tuple(inventories))
+        monkeypatch.setenv("GITHUB_REF", "refs/heads/" + docker_sources._ALERT_COMPRESS_BRANCH)
     monkeypatch.setattr(
         docker_sources,
         "_ALERT_0342_ORIGINAL_LOCK_HASHES",
@@ -5981,9 +6044,9 @@ def test_alertmanager_062_authenticated_qualification_reader(
     )
     monkeypatch.setattr(
         transport,
-        "RETAINED_GO",
+        "CURRENT_GO" if compress else "RETAINED_GO",
         replace(
-            transport.RETAINED_GO,
+            transport.CURRENT_GO if compress else transport.RETAINED_GO,
             size=len(b"synthetic qualified Go archive"),
             digest=sha256(b"synthetic qualified Go archive").hexdigest(),
         ),
@@ -6058,6 +6121,8 @@ def test_alertmanager_062_authenticated_qualification_reader(
             "online": (after, ag, ap),
             "offline": (after, ag, ap),
         }
+        if compress:
+            phases["xnet062"] = (middle, mg, mp)
         streams = {}
         for phase, (mods, edges, pkgs) in phases.items():
             streams[phase + "-modules"] = b"".join(map(data, mods))
@@ -6076,7 +6141,9 @@ def test_alertmanager_062_authenticated_qualification_reader(
                 streams[phase + "-" + cmd] = b"".join(map(data, ps))
         if fault == "edge" and n == 2:
             streams["baseline-graph"] += f"{net}@v0.60.0 {transitive}@v1.0.0\n".encode()
-        version = b"go version go1.27.3 linux/amd64\n"
+        if fault == "compress-intermediate-edge" and n == 2:
+            streams["xnet062-graph"] += f"{net}@v0.62.0 {module}@v1.19.1\n".encode()
+        version = (transport.CURRENT_GO if compress else transport.RETAINED_GO).go_version.encode()
         verified = b"all modules verified\n"
         streams.update(
             {
@@ -6093,6 +6160,17 @@ def test_alertmanager_062_authenticated_qualification_reader(
         mod_args = ["list", "-mod=readonly", "-m", "-json", "all"]
         gargs = ["mod", "graph"]
         down = ["mod", "download", "-json"]
+        intermediate_commands = {}
+        if compress:
+            streams["xnet062-download"] = b"".join(data(m) for m in middle if "Version" in m)
+            selected = "v1.19.1" if fault == "compress-wrong-get" else "v1.20.2"
+            intermediate_commands = {
+                "xnet062-download": down,
+                "xnet062-modules": mod_args,
+                "xnet062-graph": gargs,
+                **{"xnet062-" + c: a for c, a in pkg_args.items()},
+                "compress-authored-get": ["get", module + "@" + selected],
+            }
         for label, args in {
             "version": ["version"],
             "baseline-download": down,
@@ -6100,6 +6178,7 @@ def test_alertmanager_062_authenticated_qualification_reader(
             "baseline-graph": gargs,
             **{"baseline-" + c: a for c, a in pkg_args.items()},
             "xnet062-authored-get": ["get", "golang.org/x/net@v0.62.0"],
+            **intermediate_commands,
             "derived-download": down,
             "online-verify": ["mod", "verify"],
             "online-modules": mod_args,
@@ -6114,7 +6193,7 @@ def test_alertmanager_062_authenticated_qualification_reader(
                 prefix + label,
                 [str(toolchain / "bin/go"), *args],
                 source,
-                dict(env, GOFLAGS="" if label == "xnet062-authored-get" else "-mod=readonly"),
+                dict(env, GOFLAGS="" if args[0] == "get" else "-mod=readonly"),
                 streams.get(label, b""),
             )
             if fault == "extra-get" and label == "xnet062-authored-get":
@@ -6124,8 +6203,12 @@ def test_alertmanager_062_authenticated_qualification_reader(
                     source,
                     env,
                 )
-        for lock, raw in derived.items():
+        for lock, raw in post_get.items():
             files[prefix + "post-get-" + lock] = original[lock] if fault == "post-get-lock" else raw
+            if compress:
+                files[prefix + "compress-post-get-" + lock] = (
+                    raw if fault == "compress-immediate-lock" else derived[lock]
+                )
         delta = report["delta"] if fault != "transitive" else report["delta"][1:]
         files[prefix + "projections.json"] = data(
             {
@@ -6323,6 +6406,8 @@ def test_alertmanager_062_authenticated_qualification_reader(
     report["owned_container_names"] = sorted(names)
     if fault == "old-as-new":
         report.pop("derivation_epoch")
+    if fault == "compress-old-report":
+        report["derivation_epoch"] = docker_sources._ALERT_XNET062_METADATA_EPOCH
     # tree_inventory() sorts Path components; extract() sorts path strings.
     # These two real Go member names occur in opposite orders under those keys.
     go_binding = json.loads(files["go-readonly-input-binding.json"])
@@ -6393,13 +6478,38 @@ def test_alertmanager_062_authenticated_qualification_reader(
     if fault == "source":
         q["source"] = "e" * 40
 
+    snapshot = {
+        name: (Path(docker_sources.REPO_ROOT) / name).read_bytes() for name in q["source_files"]
+    }
+
     def inspect() -> dict[str, Any]:
+        historical = not compress and fault != "new-as-old"
         return docker_sources._alertmanager_qualified_payload(
-            archive, current=True, xnet062_qualification=None if fault == "new-as-old" else q
+            archive,
+            current=True,
+            xnet062_qualification=None if fault == "new-as-old" else q,
+            original_producer=(target_sha, snapshot) if historical else None,
+            producer_recipe=snapshot["deploy/alertmanager/Containerfile"] if historical else None,
         )
 
+    if fault == "compress-valid":
+        payload = inspect()
+        assert payload["derivation_epoch"] == payload["plan"]["derivation_epoch"] == epoch
+        assert payload["delta"] == report["delta"]
+        for cmd in cmds:
+            inputs = payload["plan"]["command_module_inputs"][cmd]
+            assert inputs[module] == [
+                "v1.20.2",
+                next(m["Sum"] for m in after if m["Path"] == module),
+            ]
+            assert inputs[net][0] == "v0.62.0"
+        return
     if fault:
         diagnostics = {
+            "compress-old-report": "AM_062_report_epoch",
+            "compress-wrong-get": "declared_data_value",
+            "compress-immediate-lock": "AM_062_immediate_final_locks",
+            "compress-intermediate-edge": "declared_data_length",
             "source": "AM_062_current_qualification_source",
             "raw-F": "AM_062_current_qualification_source",
             "old-as-new": "AM_062_report_epoch",
@@ -6743,7 +6853,7 @@ def test_alertmanager_historical_0342_noop_remains_distinct_from_062(
     archive = _alertmanager_payload_zip(tmp_path, files)
     result = docker_sources._alertmanager_qualified_payload(archive, current=True)
     assert result["delta"] == [] and "derivation_epoch" not in result
-    old_head = "b" * 40
+    old_head = docker_sources._ALERT_0342_NOOP_SOURCE
     monkeypatch.setenv("GITHUB_SHA", "c" * 40)
     original_files = {n: (REPO_ROOT / n).read_bytes() for n in docker_sources._ALERT_Q_SOURCE_FILES}
     original_files["scripts/ci/fetch_docker_source_artifacts.py"] = b"previous no-op producer"
@@ -7296,8 +7406,8 @@ def test_alertmanager_current_go_archive_guard_uses_acquired_owner_before_extrac
     """Exercise the real guard with synthetic artifact bytes; never qualify or execute Go."""
     from scripts.ci import prometheus_source_image as source
 
-    # Historical AM producer path; CURRENT_GO still exercises its current-tool guard.
-    # This local fixture does not admit the current0.34.2 producer.
+    # Reach the current compiler guard with the historical source isolated below.
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/" + docker_sources._ALERT_COMPRESS_BRANCH)
     monkeypatch.setitem(
         docker_sources._PINNED_ALERT_SOURCES,
         "alertmanager-source",
@@ -8953,9 +9063,11 @@ def test_alertmanager_both_security_callers_use_actual_authenticated_support_ref
         upstream_version: str,
         compiler_artifact: object | None = None,
         current: bool = False,
+        qualification_plan: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         assert proof_mode == "dynamic"
         assert actual_base == base
+        assert qualification_plan == plan
         bound.append(actual_base)
         assert actual_information == build_information
         assert current is current_epoch
@@ -8969,6 +9081,7 @@ def test_alertmanager_both_security_callers_use_actual_authenticated_support_ref
             current=current,
             upstream_version=upstream_version,
             compiler_artifact=compiler_artifact,
+            qualification_plan=qualification_plan,
         )
         raise RuntimeError("synthetic-stop-after-actual-OS-reconciliation")
 
@@ -14778,6 +14891,7 @@ def test_current_upstream_module_phase_enters_metadata_acquisition_without_build
 
     monkeypatch.setattr(transport, "Native", Native)
     monkeypatch.setattr(docker_sources, "_fetch_alertmanager_pair", fetch)
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/" + docker_sources._ALERT_COMPRESS_BRANCH)
     with pytest.raises(RuntimeError) as caught:
         docker_sources._alertmanager_module_phase(tmp_path / "metadata", 100.0, 825)
     assert caught.value is sentinel and observed == ["source"]
@@ -17081,6 +17195,7 @@ def test_alertmanager_current_durable_predecessor_requires_complete_H_publicatio
         assert args[1] == built["graph"]["config"]["digest"] and args[2] is None
         assert args[3] == built["build_information"]
         assert kwargs["proof_mode"] == "accepted-live"
+        assert kwargs["qualification_plan"] == built["plan"]
         return inventory
 
     monkeypatch.setattr(docker_sources, "_alertmanager_candidate_inventory", candidate_inventory)

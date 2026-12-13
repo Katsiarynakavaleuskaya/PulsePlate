@@ -696,7 +696,7 @@ def test_cd_has_no_prometheus_candidate_publication_carrier() -> None:
     assert "github.event_name == 'workflow_dispatch'" in alert["if"]
     assert "github.run_attempt == 1" in alert["if"]
     assert "github.repository == 'Katsiarynakavaleuskaya/PulsePlate'" in alert["if"]
-    assert alert["permissions"] == {"contents": "read", "actions": "read"}
+    assert alert["permissions"] == {"contents": "read", "actions": "read", "pull-requests": "read"}
     assert 'test "$ALERTMANAGER_MODE" = module-qualify' in alert["steps"][0]["run"]
     assert "prometheus-grpc-candidate-publish" not in jobs
     assert workflow["permissions"] == {
@@ -1117,22 +1117,34 @@ def test_am_current_Q_S_producer_have_closed_sources_and_complete_owned_budgets(
     """This is producer qualification; the separate publisher retains its own admission."""
     workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
-    for name in (
-        "alertmanager-module-qualification",
-        "alertmanager-input-inspection",
-        "alertmanager-candidate-build",
+    for name, mode in (
+        ("alertmanager-module-qualification", "module-qualify"),
+        ("alertmanager-input-inspection", "support-inspect"),
+        ("alertmanager-candidate-build", "build"),
     ):
         job = jobs[name]
-        assert "github.event_name == 'workflow_dispatch'" in job["if"]
-        assert "github.run_attempt == 1" in job["if"]
-        assert "refs/heads/codex/dependency-alertmanager-remediation" in job["if"]
-        assert "refs/heads/main" in job["if"]
-        assert "refs/heads/codex/python-setup-security-stabilization" not in job["if"]
-        clean = next(
-            step
-            for step in job["steps"]
-            if step["name"] == "Require clean AM source before executable imports"
+        assert job["if"] == (
+            f"github.event_name == 'workflow_dispatch' && inputs.alertmanager_mode == '{mode}' "
+            "&& github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030' "
+            "&& github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616' "
+            "&& github.triggering_actor == github.actor && github.run_attempt == 1 "
+            "&& (github.ref == 'refs/heads/codex/stabilize-main-docker-proxy-20261204' || github.ref == 'refs/heads/main') "  # pragma: allowlist secret - public Git ref
+            "&& inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled' "
+            "&& inputs.caddy_compiler_recovery == ''"
         )
+        assert job["env"]["ALERTMANAGER_PRODUCER_PR"] == "2513"
+        assert set(job["permissions"].values()) == {"read"}
+        assert "needs" not in job and "environment" not in job
+        checkout, clean = job["steps"][1:3] if mode == "module-qualify" else job["steps"][:2]
+        assert checkout["uses"] == "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+        assert checkout["with"] == {
+            "ref": "${{ github.sha }}",
+            "fetch-depth": 0,
+            "persist-credentials": False,
+        }
+        assert clean["name"] == "Require clean AM source before executable imports"
+        assert clean["env"] == {"GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}"}
+        assert clean["run"] == jobs["alertmanager-module-qualification"]["steps"][2]["run"]
         assert "--others --ignored --exclude-standard" in clean["run"]
         assert "--others --exclude-standard" in clean["run"]
         assert "git clean" not in clean["run"]
@@ -1194,12 +1206,178 @@ def test_am_current_Q_S_producer_have_closed_sources_and_complete_owned_budgets(
         if step["name"] == "Select AM Python without dependency or SDK installation"
     )
     assert install["with"]["skip-base-install"] == "true"
+    candidate = producer["steps"][-2]
+    assert candidate["env"]["SOURCE_SHA"] == "${{ inputs.source_sha }}"
+    assert candidate["env"]["AM_HOST_PYTHON"] == "${{ steps.am-python.outputs.python }}"
+    assert 'test "$checkout_sha" = "$SOURCE_SHA"' in candidate["run"]
+    for kind in ("qualification", "support"):
+        for field in ("run", "artifact", "source"):
+            operand = f"{kind}_{field}"
+            expected = "${{ inputs.alertmanager_" + operand + " }}"
+            assert candidate["env"][operand.upper()] == expected
+            assert f'--alertmanager-{kind}-{field} "${operand.upper()}"' in candidate["run"]
+    assert producer["steps"][-1]["with"]["include-hidden-files"] is True
     assert producer["permissions"] == {
         "contents": "read",
         "actions": "read",
         "pull-requests": "read",
         "packages": "read",
     }
+
+
+@pytest.mark.parametrize(
+    ("job", "mode"),
+    [
+        ("alertmanager-module-qualification", "module-qualify"),
+        ("alertmanager-input-inspection", "support-inspect"),
+        ("alertmanager-candidate-build", "build"),
+    ],
+)
+def test_alertmanager_producer_authenticates_the_native_dispatch(
+    tmp_path: Path, job: str, mode: str
+) -> None:
+    """Run the shared admission with native jq, synthetic API replies and a fixed Git graph."""
+    bash = shutil.which("bash", path=os.defpath)
+    assert bash and shutil.which("jq", path=os.defpath)
+    workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_bytes())
+    guard = workflow["jobs"][job]["steps"][2 if mode == "module-qualify" else 1]
+    source = "a" * 40
+    base = "828b282673a6ecb12c64c7bbc02881f38c8d7453"  # pragma: allowlist secret - public Git SHA
+    owner = "Katsiarynakavaleuskaya"
+    repo = {"id": 1043311030, "full_name": owner + "/PulsePlate"}
+    branch = "codex/stabilize-main-docker-proxy-20261204"
+    event = tmp_path / "dispatch.json"
+    selectors = {"source_sha": source, "alertmanager_mode": mode, "postgres_mode": "disabled"}
+    if mode != "module-qualify":
+        selectors.update(
+            alertmanager_qualification_run="101",
+            alertmanager_qualification_artifact="102",
+            alertmanager_qualification_source=source,
+        )
+    if mode == "build":
+        selectors.update(
+            alertmanager_support_run="201",
+            alertmanager_support_artifact="202",
+            alertmanager_support_source=source,
+        )
+    stubs = r"""
+    gh() {
+      test "$GH_TOKEN" = synthetic
+      case "$*" in
+        "api repos/$GITHUB_REPOSITORY/pulls/2513") printf '%s\n' "$PR_JSON" ;;
+        "api repos/$GITHUB_REPOSITORY/git/ref/${GITHUB_REF#refs/}") printf '%s\n' "$REF_JSON" ;;
+        *) return 64 ;;
+      esac
+      return "$API_EXIT"
+    }
+    git() {
+      test -z "${GH_TOKEN+x}" || return 65
+      case "$*" in
+        "rev-parse HEAD") printf '%s\n' "$GITHUB_SHA" ;;
+        "show -s --format=%P HEAD") printf '%s\n' "$PARENTS" ;;
+        "merge-base --is-ancestor 5fd5c2cfb0e8ebf88059cd40f7c73ba23a6e07d3 HEAD") return "$ANCESTRY_EXIT" ;;
+        "diff --quiet 5fd5c2cfb0e8ebf88059cd40f7c73ba23a6e07d3 HEAD -- deploy/docker-compose.staging.yaml deploy/docker-compose.production.yaml deploy/docker-compose.production.selfhosted.yaml") return "$COMPOSE_EXIT" ;;
+        "-c core.fsmonitor=false "*) return 0 ;;
+        *) return 64 ;;
+      esac
+    }
+    """
+    faults = [
+        "actor",
+        "mixed",
+        "other-pr",
+        "old-branch",
+        "wrong-ref",
+        "api-failure",
+        "ancestry",
+        "selected",
+        "source",
+        "publication",
+        "wrong-mode",
+        "main-parent",
+        "main-later",
+        "main-open",
+    ]
+    if mode != "module-qualify":
+        faults.extend(("wrong-q", "missing-q"))
+    if mode == "build":
+        faults.extend(("empty-s", "same-run", "invalid-s"))
+    for fault in ("branch", "main", *faults):
+        main = fault.startswith("main")
+        topic = "codex/dependency-alertmanager-remediation" if fault == "old-branch" else branch
+        ref = "refs/heads/" + ("main" if main else topic)
+        merged = main and fault != "main-open"
+        pr = {
+            "number": 2494 if fault == "other-pr" else 2513,
+            "state": "closed" if merged else "open",
+            "merged": merged,
+            "merge_commit_sha": "b" * 40 if fault == "main-later" else source,
+            "base": {"ref": "main", "sha": base, "repo": repo},
+            "head": {"ref": topic, "sha": source, "repo": repo},
+        }
+        live_ref = {
+            "ref": ref,
+            "object": {"type": "commit", "sha": "b" * 40 if fault == "wrong-ref" else source},
+        }
+        overrides = {
+            "mixed": {"caddy_compiler_recovery": "unexpected"},
+            "publication": {"alertmanager_pr": "2513"},
+            "wrong-mode": {"alertmanager_mode": "publish"},
+            "wrong-q": {"alertmanager_qualification_source": "b" * 40},
+            "missing-q": {"alertmanager_qualification_run": ""},
+            "empty-s": {"alertmanager_support_artifact": ""},
+            "same-run": {"alertmanager_support_run": "101"},
+            "invalid-s": {"alertmanager_support_run": "202\n"},
+            "source": {"source_sha": "b" * 40},
+        }
+        event.write_text(
+            json.dumps(
+                {
+                    "repository": repo,
+                    "ref": ref,
+                    "sender": {"type": "User", "login": owner, "id": 169792616},
+                    "inputs": {
+                        "caddy_compiler_recovery": "",
+                        **selectors,
+                        **overrides.get(fault, {}),
+                    },
+                }
+            )
+        )
+        run = subprocess.run(
+            [bash, "-c", stubs + guard["run"]],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+            env={
+                "PATH": os.defpath,
+                "GH_TOKEN": "synthetic",
+                "ALERTMANAGER_PRODUCER_PR": "2513",
+                "GITHUB_EVENT_NAME": "workflow_dispatch",
+                "GITHUB_EVENT_PATH": str(event),
+                "GITHUB_SHA": source,
+                "GITHUB_WORKFLOW_SHA": source,
+                "GITHUB_WORKFLOW_REF": f"{owner}/PulsePlate/.github/workflows/cd.yml@{ref}",
+                "GITHUB_REPOSITORY": owner + "/PulsePlate",
+                "GITHUB_REPOSITORY_ID": "1043311030",
+                "GITHUB_REF": ref,
+                "GITHUB_REF_PROTECTED": "true",
+                "GITHUB_JOB": job,
+                "GITHUB_ACTOR": owner,
+                "GITHUB_ACTOR_ID": "169792616",
+                "GITHUB_TRIGGERING_ACTOR": "other" if fault == "actor" else owner,
+                "GITHUB_RUN_ATTEMPT": "1",
+                "PR_JSON": json.dumps(pr),
+                "REF_JSON": json.dumps(live_ref),
+                "PARENTS": "b" * 40 if fault == "main-parent" else base,
+                "API_EXIT": "1" if fault == "api-failure" else "0",
+                "ANCESTRY_EXIT": "1" if fault == "ancestry" else "0",
+                "COMPOSE_EXIT": "1" if fault == "selected" else "0",
+            },
+        )
+        assert (run.returncode == 0) is (fault in ("branch", "main")), (fault, run.stderr)
 
 
 def test_alertmanager_publication_owns_complete_budget_without_other_job_changes() -> None:

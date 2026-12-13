@@ -133,17 +133,21 @@ env:
 jobs:
   alertmanager-module-qualification:
     if: >-
-      github.event_name == 'workflow_dispatch'
-      && inputs.alertmanager_mode == 'module-qualify'
-      && github.repository == 'Katsiarynakavaleuskaya/PulsePlate'
-      && (github.ref == 'refs/heads/codex/dependency-alertmanager-remediation' || github.ref == 'refs/heads/main')
-      && github.run_attempt == 1
+      github.event_name == 'workflow_dispatch' && inputs.alertmanager_mode == 'module-qualify'
+      && github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'
+      && github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616'
+      && github.triggering_actor == github.actor && github.run_attempt == 1
+      && (github.ref == 'refs/heads/codex/stabilize-main-docker-proxy-20261204' || github.ref == 'refs/heads/main')
+      && inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled'
+      && inputs.caddy_compiler_recovery == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     env:
+      ALERTMANAGER_PRODUCER_PR: '2513'
       PYTHONDONTWRITEBYTECODE: '1'
       PYTHONNOUSERSITE: '1'
       ALERTMANAGER_QUALIFY_SECONDS: '825'
@@ -170,11 +174,89 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Require clean AM source before executable imports
+      - &am-source-admission
+        name: Require clean AM source before executable imports
         timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REPOSITORY" = Katsiarynakavaleuskaya/PulsePlate
+          test "$GITHUB_REPOSITORY_ID" = 1043311030
+          test "$ALERTMANAGER_PRODUCER_PR" = 2513
+          test "$GITHUB_ACTOR" = Katsiarynakavaleuskaya
+          test "$GITHUB_ACTOR_ID" = 169792616
+          test "$GITHUB_TRIGGERING_ACTOR" = "$GITHUB_ACTOR"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/cd.yml@$GITHUB_REF"
+          branch=codex/stabilize-main-docker-proxy-20261204
+          base=828b282673a6ecb12c64c7bbc02881f38c8d7453 # pragma: allowlist secret - reviewed main
+          prior=5fd5c2cfb0e8ebf88059cd40f7c73ba23a6e07d3 # pragma: allowlist secret - reviewed W11
+          case "$GITHUB_REF" in
+            "refs/heads/$branch"|refs/heads/main) ;;
+            *) exit 1 ;;
+          esac
+          # Only the CLI receives the credential. No checked-out code runs during admission.
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/2513")"
+          ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/${GITHUB_REF#refs/}")"
+          unset GH_TOKEN
+          jq -e '
+            .repository.id == 1043311030 and .repository.full_name == env.GITHUB_REPOSITORY
+            and .sender.id == 169792616 and .sender.login == env.GITHUB_ACTOR and .sender.type == "User"
+            and (.ref == env.GITHUB_REF or .ref == (env.GITHUB_REF | ltrimstr("refs/heads/")))
+            and (.inputs |
+              def triple($kind):
+                {("alertmanager_" + $kind + "_run"): .["alertmanager_" + $kind + "_run"],
+                 ("alertmanager_" + $kind + "_artifact"): .["alertmanager_" + $kind + "_artifact"],
+                 ("alertmanager_" + $kind + "_source"): env.GITHUB_SHA};
+              def positive: type == "string" and test("^[1-9][0-9]{0,18}\\z");
+              {source_sha: env.GITHUB_SHA, postgres_mode: "disabled"} as $common |
+              (if env.GITHUB_JOB == "alertmanager-module-qualification" then
+                 {alertmanager_mode: "module-qualify"}
+               elif env.GITHUB_JOB == "alertmanager-input-inspection" then
+                 {alertmanager_mode: "support-inspect"} + triple("qualification")
+               elif env.GITHUB_JOB == "alertmanager-candidate-build" then
+                 {alertmanager_mode: "build"} + triple("qualification") + triple("support")
+               else error("unknown AM producer") end) as $stage |
+              (keys - ["alertmanager_mode", "postgres_mode", "source_sha", "caddy_compiler_recovery",
+                       "alertmanager_qualification_run", "alertmanager_qualification_artifact", "alertmanager_qualification_source",
+                       "alertmanager_support_run", "alertmanager_support_artifact", "alertmanager_support_source",
+                       "alertmanager_candidate_run", "alertmanager_candidate_artifact", "alertmanager_candidate_source",
+                       "alertmanager_pr"] == [])
+              and (with_entries(select(.value != "")) == ($common + $stage))
+              and all($stage | to_entries[] | select(.key | endswith("_run") or endswith("_artifact")); .value | positive)
+              and (env.GITHUB_JOB != "alertmanager-candidate-build" or
+                   (.alertmanager_qualification_run != .alertmanager_support_run and
+                    .alertmanager_qualification_artifact != .alertmanager_support_artifact))
+            )
+          ' "$GITHUB_EVENT_PATH" >/dev/null
+          jq -e '.ref == env.GITHUB_REF and .object.type == "commit" and .object.sha == env.GITHUB_SHA' <<<"$ref" >/dev/null
+          jq -e --arg branch "$branch" --arg base "$base" '
+            .number == 2513 and .head.ref == $branch and .base.ref == "main"
+            and .head.repo.id == 1043311030 and .base.repo.id == 1043311030
+            and (if env.GITHUB_REF == "refs/heads/main" then
+                   .state == "closed" and .merged == true and .merge_commit_sha == env.GITHUB_SHA
+                 else
+                   .state == "open" and .merged == false and .head.sha == env.GITHUB_SHA and .base.sha == $base
+                 end)
+          ' <<<"$pr" >/dev/null
           export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1
+          checkout_sha="$(git rev-parse HEAD)"
+          test "$checkout_sha" = "$GITHUB_SHA"
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            test "$GITHUB_REF_PROTECTED" = true
+            parents="$(git show -s --format=%P HEAD)"
+            test "$parents" = "$base"
+          else
+            test "$GITHUB_SHA" != "$prior"
+            git merge-base --is-ancestor "$prior" HEAD
+            # No new PR producer after the three Compose consumers select the candidate.
+            git diff --quiet "$prior" HEAD -- deploy/docker-compose.staging.yaml \
+              deploy/docker-compose.production.yaml deploy/docker-compose.production.selfhosted.yaml
+          fi
           untracked_bytes="$(git -c core.fsmonitor=false ls-files --others --exclude-standard -z | wc -c)"
           ignored_bytes="$(git -c core.fsmonitor=false ls-files --others --ignored --exclude-standard -z | wc -c)"
           test "$untracked_bytes" -eq 0
@@ -203,11 +285,13 @@ jobs:
 
   alertmanager-input-inspection:
     if: >-
-      github.event_name == 'workflow_dispatch'
-      && inputs.alertmanager_mode == 'support-inspect'
-      && github.repository == 'Katsiarynakavaleuskaya/PulsePlate'
-      && (github.ref == 'refs/heads/codex/dependency-alertmanager-remediation' || github.ref == 'refs/heads/main') && github.run_attempt == 1
-      && inputs.postgres_mode == 'disabled'
+      github.event_name == 'workflow_dispatch' && inputs.alertmanager_mode == 'support-inspect'
+      && github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'
+      && github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616'
+      && github.triggering_actor == github.actor && github.run_attempt == 1
+      && (github.ref == 'refs/heads/codex/stabilize-main-docker-proxy-20261204' || github.ref == 'refs/heads/main')
+      && inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled'
+      && inputs.caddy_compiler_recovery == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 61
     permissions:
@@ -216,6 +300,7 @@ jobs:
       pull-requests: read
       packages: read
     env:
+      ALERTMANAGER_PRODUCER_PR: '2513'
       PYTHONDONTWRITEBYTECODE: '1'
       PYTHONNOUSERSITE: '1'
       ALERTMANAGER_TOOL_CONNECT_SECONDS: '15'
@@ -230,17 +315,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Require clean AM source before executable imports
-        timeout-minutes: 1
-        run: |
-          set -euo pipefail
-          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1
-          untracked_bytes="$(git -c core.fsmonitor=false ls-files --others --exclude-standard -z | wc -c)"
-          ignored_bytes="$(git -c core.fsmonitor=false ls-files --others --ignored --exclude-standard -z | wc -c)"
-          test "$untracked_bytes" -eq 0
-          test "$ignored_bytes" -eq 0
-          git -c core.fsmonitor=false diff --quiet
-          git -c core.fsmonitor=false diff --cached --quiet
+      - *am-source-admission
       - name: Prepare exact existing Alertmanager support scanner and Buildx CLI
         timeout-minutes: 7
         if: inputs.alertmanager_mode == 'support-inspect'
@@ -284,19 +359,15 @@ jobs:
           test "$INSPECTION_SOURCE" = "$GITHUB_SHA"
           inspection_checkout="$(git rev-parse HEAD)"
           test "$inspection_checkout" = "$INSPECTION_SOURCE"
-          qualification_args=()
-          if [[ -n "$QUALIFICATION_RUN$QUALIFICATION_ARTIFACT$QUALIFICATION_SOURCE" ]]; then
-            [[ "$QUALIFICATION_RUN" =~ ^[1-9][0-9]*$ ]] || exit 1
-            [[ "$QUALIFICATION_ARTIFACT" =~ ^[1-9][0-9]*$ ]] || exit 1
-            [[ "$QUALIFICATION_SOURCE" =~ ^[0-9a-f]{40}$ ]] || exit 1
-            qualification_args=(--alertmanager-qualification-run "$QUALIFICATION_RUN"
-              --alertmanager-qualification-artifact "$QUALIFICATION_ARTIFACT"
-              --alertmanager-qualification-source "$QUALIFICATION_SOURCE")
-          fi
+          [[ "$QUALIFICATION_RUN" =~ ^[1-9][0-9]{0,18}$ ]]
+          [[ "$QUALIFICATION_ARTIFACT" =~ ^[1-9][0-9]{0,18}$ ]]
+          test "$QUALIFICATION_SOURCE" = "$INSPECTION_SOURCE"
           test "$ALERTMANAGER_STAGE" = support-inspect
           python3 -m scripts.ci.fetch_docker_source_artifacts --artifact alertmanager \
             --alertmanager-stage "$ALERTMANAGER_STAGE" --source-sha "$INSPECTION_SOURCE" \
-            ${qualification_args[@]+"${qualification_args[@]}"} \
+            --alertmanager-qualification-run "$QUALIFICATION_RUN" \
+            --alertmanager-qualification-artifact "$QUALIFICATION_ARTIFACT" \
+            --alertmanager-qualification-source "$QUALIFICATION_SOURCE" \
             --output-dir "$RUNNER_TEMP/alertmanager-input-inspection-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
       - name: Retain Alertmanager input observations without compiler authority
         timeout-minutes: 5
@@ -384,8 +455,11 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.alertmanager_mode == 'build'
       && github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'
-      && (github.ref == 'refs/heads/codex/dependency-alertmanager-remediation' || github.ref == 'refs/heads/main')
-      && github.run_attempt == 1 && inputs.postgres_mode == 'disabled'
+      && github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616'
+      && github.triggering_actor == github.actor && github.run_attempt == 1
+      && (github.ref == 'refs/heads/codex/stabilize-main-docker-proxy-20261204' || github.ref == 'refs/heads/main')
+      && inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled'
+      && inputs.caddy_compiler_recovery == ''
     runs-on: ubuntu-24.04
     timeout-minutes: &am-producer-job-timeout ${{ fromJSON(vars.ALERTMANAGER_PRODUCER_JOB_MINUTES || '180') }}
     permissions:
@@ -394,6 +468,7 @@ jobs:
       pull-requests: read
       packages: read
     env:
+      ALERTMANAGER_PRODUCER_PR: '2513'
       ALERTMANAGER_PRODUCER_JOB_MINUTES: *am-producer-job-timeout
       ALERTMANAGER_PRODUCER_STEP_MINUTES: '138'
       ALERTMANAGER_PRODUCER_SECONDS: '8160'
@@ -413,17 +488,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Require clean AM source before executable imports
-        timeout-minutes: 1
-        run: |
-          set -euo pipefail
-          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1
-          untracked_bytes="$(git -c core.fsmonitor=false ls-files --others --exclude-standard -z | wc -c)"
-          ignored_bytes="$(git -c core.fsmonitor=false ls-files --others --ignored --exclude-standard -z | wc -c)"
-          test "$untracked_bytes" -eq 0
-          test "$ignored_bytes" -eq 0
-          git -c core.fsmonitor=false diff --quiet
-          git -c core.fsmonitor=false diff --cached --quiet
+      - *am-source-admission
       - name: Validate existing credential-free AM native Python proxy
         timeout-minutes: 1
         env:
@@ -590,30 +655,23 @@ jobs:
           set -euo pipefail
           umask 077
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
-          qualification_args=()
-          if [[ -n "$QUALIFICATION_RUN$QUALIFICATION_ARTIFACT$QUALIFICATION_SOURCE" ]]; then
-            [[ "$QUALIFICATION_RUN" =~ ^[1-9][0-9]*$ ]] || exit 1
-            [[ "$QUALIFICATION_ARTIFACT" =~ ^[1-9][0-9]*$ ]] || exit 1
-            [[ "$QUALIFICATION_SOURCE" =~ ^[0-9a-f]{40}$ ]] || exit 1
-            qualification_args=(--alertmanager-qualification-run "$QUALIFICATION_RUN"
-              --alertmanager-qualification-artifact "$QUALIFICATION_ARTIFACT"
-              --alertmanager-qualification-source "$QUALIFICATION_SOURCE")
-          fi
-          support_args=()
-          if [[ -n "$SUPPORT_RUN$SUPPORT_ARTIFACT$SUPPORT_SOURCE" ]]; then
-            [[ "$SUPPORT_RUN" =~ ^[1-9][0-9]*$ ]] || exit 1
-            [[ "$SUPPORT_ARTIFACT" =~ ^[1-9][0-9]*$ ]] || exit 1
-            [[ "$SUPPORT_SOURCE" =~ ^[0-9a-f]{40}$ ]] || exit 1
-            support_args=(--alertmanager-support-run "$SUPPORT_RUN"
-              --alertmanager-support-artifact "$SUPPORT_ARTIFACT"
-              --alertmanager-support-source "$SUPPORT_SOURCE")
-          fi
+          [[ "$QUALIFICATION_RUN" =~ ^[1-9][0-9]{0,18}$ ]]
+          [[ "$QUALIFICATION_ARTIFACT" =~ ^[1-9][0-9]{0,18}$ ]]
+          test "$QUALIFICATION_SOURCE" = "$SOURCE_SHA"
+          [[ "$SUPPORT_RUN" =~ ^[1-9][0-9]{0,18}$ ]]
+          [[ "$SUPPORT_ARTIFACT" =~ ^[1-9][0-9]{0,18}$ ]]
+          test "$SUPPORT_SOURCE" = "$SOURCE_SHA"
           test "$SOURCE_SHA" = "$GITHUB_SHA"
           checkout_sha="$(git rev-parse HEAD)"
           test "$checkout_sha" = "$SOURCE_SHA"
           "$AM_HOST_PYTHON" -m scripts.ci.fetch_docker_source_artifacts --artifact alertmanager --alertmanager-stage build \
             --source-sha "$SOURCE_SHA" \
-            ${qualification_args[@]+"${qualification_args[@]}"} ${support_args[@]+"${support_args[@]}"} \
+            --alertmanager-qualification-run "$QUALIFICATION_RUN" \
+            --alertmanager-qualification-artifact "$QUALIFICATION_ARTIFACT" \
+            --alertmanager-qualification-source "$QUALIFICATION_SOURCE" \
+            --alertmanager-support-run "$SUPPORT_RUN" \
+            --alertmanager-support-artifact "$SUPPORT_ARTIFACT" \
+            --alertmanager-support-source "$SUPPORT_SOURCE" \
             --output-dir "$RUNNER_TEMP/alertmanager-candidate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
       - name: Retain the actual AM candidate and raw execution observations
         if: always()

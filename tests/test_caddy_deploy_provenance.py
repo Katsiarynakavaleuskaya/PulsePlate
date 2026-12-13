@@ -5806,11 +5806,13 @@ def test_alertmanager_input_support_job_is_independent_manual_read_permissions_w
         "pull-requests": "read",
     }
     assert job["if"] == (
-        "github.event_name == 'workflow_dispatch' "
-        "&& inputs.alertmanager_mode == 'support-inspect' "
-        "&& github.repository == 'Katsiarynakavaleuskaya/PulsePlate' "
-        "&& (github.ref == 'refs/heads/codex/dependency-alertmanager-remediation' || github.ref == 'refs/heads/main') && github.run_attempt == 1 "
-        "&& inputs.postgres_mode == 'disabled'"
+        "github.event_name == 'workflow_dispatch' && inputs.alertmanager_mode == 'support-inspect' "
+        "&& github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030' "
+        "&& github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616' "
+        "&& github.triggering_actor == github.actor && github.run_attempt == 1 "
+        "&& (github.ref == 'refs/heads/codex/stabilize-main-docker-proxy-20261204' || github.ref == 'refs/heads/main') "  # pragma: allowlist secret - public Git ref
+        "&& inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled' "
+        "&& inputs.caddy_compiler_recovery == ''"
     )
     step = _named_step(
         _steps(job),
@@ -5961,7 +5963,7 @@ def test_alertmanager_inspection_shell_rejects_bad_selectors_before_reader(
         "GITHUB_SHA": "b" * 40,
         "QUALIFICATION_RUN": "39018353942",
         "QUALIFICATION_ARTIFACT": "12095483900",
-        "QUALIFICATION_SOURCE": "36cd171c4ebe44f63cb58d09a741b3d07098904d",
+        "QUALIFICATION_SOURCE": "b" * 40,
         "ALERTMANAGER_STAGE": "support-inspect",
         "SYNTHETIC_GIT_EXIT": "0",
         "RUNNER_TEMP": str(tmp_path),
@@ -5981,7 +5983,7 @@ def test_alertmanager_inspection_shell_rejects_bad_selectors_before_reader(
     elif fault == "artifact":
         env["QUALIFICATION_ARTIFACT"] = ""
     elif fault == "qualification-source":
-        env["QUALIFICATION_SOURCE"] = "HEAD"
+        env["QUALIFICATION_SOURCE"] = "a" * 40
     result = subprocess.run(
         ["/bin/bash", "-c", program],
         env=env,
@@ -5992,21 +5994,9 @@ def test_alertmanager_inspection_shell_rejects_bad_selectors_before_reader(
         timeout=5,
         check=False,
     )
-    assert (result.returncode == 0) is (fault in (None, "empty")), result.stderr
-    assert marker.exists() is (fault in (None, "empty"))
-    if fault in (None, "empty"):
-        selectors = (
-            [
-                "--alertmanager-qualification-run",
-                env["QUALIFICATION_RUN"],
-                "--alertmanager-qualification-artifact",
-                env["QUALIFICATION_ARTIFACT"],
-                "--alertmanager-qualification-source",
-                env["QUALIFICATION_SOURCE"],
-            ]
-            if fault is None
-            else []
-        )
+    assert (result.returncode == 0) is (fault is None), result.stderr
+    assert marker.exists() is (fault is None)
+    if fault is None:
         assert marker.read_text().splitlines() == [
             "-m",
             "scripts.ci.fetch_docker_source_artifacts",
@@ -6016,7 +6006,12 @@ def test_alertmanager_inspection_shell_rejects_bad_selectors_before_reader(
             "support-inspect",
             "--source-sha",
             env["INSPECTION_SOURCE"],
-            *selectors,
+            "--alertmanager-qualification-run",
+            env["QUALIFICATION_RUN"],
+            "--alertmanager-qualification-artifact",
+            env["QUALIFICATION_ARTIFACT"],
+            "--alertmanager-qualification-source",
+            env["QUALIFICATION_SOURCE"],
             "--output-dir",
             str(tmp_path / "alertmanager-input-inspection-456-1"),
         ]
@@ -9875,12 +9870,20 @@ def test_am062_metadata_fixed_get_and_immediate_lock_capture_contract() -> None:
     freeze = phase.index("post_get_locks = {name: (source / name).read_bytes()", get)
     retain = phase.index('"-post-get-" + lock', freeze)
     bind = phase.index("expected_locks = post_get_locks", retain)
-    download = phase.index('command(["mod", "download", "-json"], "derived-download")', bind)
+    verify = phase.index('command(["mod", "download", "-json"], "xnet062-download")', bind)
+    second = phase.index('["get", _ALERT_COMPRESS_MODULE + "@" + _ALERT_COMPRESS_VERSION]', verify)
+    capture = phase.index("final_locks = {name: (source / name).read_bytes()", second)
+    persist = phase.index('f"replay{number}-compress-post-get-{lock}"', capture)
+    final_bind = phase.index("expected_locks = final_locks", persist)
+    download = phase.index('command(["mod", "download", "-json"], "derived-download")', final_bind)
     final = phase.index("derived_locks = {name: (source / name).read_bytes()", download)
-    assert phase.index('"baseline-" + cmd') < get < freeze < retain < bind < download < final
+    assert phase.index('"baseline-" + cmd') < get < freeze < retain < bind < verify
+    assert verify < phase.index('"xnet062-" + cmd') < second < capture < persist < final_bind
+    assert final_bind < download < final
     assert phase.index('"-derived-" + lock', final) > final
-    assert phase.count('["get",') == 1
+    assert phase.count('["get",') == 2
     assert '"xnet062-authored-get",\n                    solver=True,' in phase
+    assert '"compress-authored-get",\n                    solver=True,' in phase
     assert 'dict(env, GOFLAGS="") if solver else env' in phase
     assert "or before_locks != expected_locks" in phase
     assert '"GOFLAGS": "-mod=readonly"' in phase
@@ -9894,7 +9897,7 @@ def test_am062_metadata_fixed_get_and_immediate_lock_capture_contract() -> None:
         for node in ast.walk(ast.parse(phase))
         if isinstance(node, ast.Call)
     )
-    assert '"derivation_epoch": _ALERT_XNET062_METADATA_EPOCH' in phase
+    assert '"derivation_epoch": _ALERT_COMPRESS_EPOCH' in phase
     assert 'for cmd in ("alertmanager", "amtool")' in phase
     assert '["list", "-mod=readonly", "-tags=netgo", "-deps", "-json", "./cmd/" + cmd]' in phase
 
