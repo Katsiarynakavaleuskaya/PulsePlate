@@ -25,16 +25,23 @@ without a relevant measurement.
 
 ## Explicitly enabled Astra/Sol mode
 
-Enable only through a direct operator instruction for native dispatch. The
-Astra coordinator applies the following automatic selection to each new child
-after canonical role routing when no covering operator lock applies; this is
-not an executable risk classifier.
+Enable this mode only by direct operator instruction. Select Astra 6.3
+(`gpt-6.3-astra`) at `high` for coordination in the host. After canonical role
+routing, apply the table to new children unless a supported operator lock
+covers the assignment. Exclude Astra 6.2 from automatic selection.
 
 | Admitted work | Automatic native selection |
 | --- | --- |
-| Finite, positively bounded low-risk reads or focused tests/checks | `gpt-5.6-sol`, `reasoning_effort=medium` |
-| Bounded low-risk implementation with an active scoped implementation handoff | `gpt-5.6-sol`, `reasoning_effort=high` |
-| Protected, unknown-risk or final work | Astra, retaining the coordinator's selected effort |
+| Coordination, security, CI, difficult diagnostics, other protected or unknown-risk work, final review and synthesis | `gpt-6.3-astra`, `reasoning_effort=high` |
+| Architecture, complex mathematics or complex logic | `gpt-6.3-astra`, `reasoning_effort=high` or `xhigh` |
+| Bounded low-risk implementation with an active scoped implementation handoff | `gpt-6.2-sol`, `reasoning_effort=high` |
+| Bounded low-risk reads, documentation analysis or focused tests/checks | `gpt-6.2-sol`, `reasoning_effort=medium` |
+| Bounded low-risk mechanical inventory | `gpt-6.2-sol`, `reasoning_effort=low` or `medium` |
+
+Use Sol only for positively identified low-risk work within the bounds above.
+Keep Sol 6.2 until the active host supports Sol 6.3. Verify its actual ID and
+effort settings and update this policy and its example checks together before
+switching.
 
 Protected work includes auth, billing, security policy, CI/workflows, deployment,
 validators/authority mechanisms, final review, synthesis and merge-readiness
@@ -42,11 +49,13 @@ judgments. Apparent simplicity, a small diff or a worker transport does not make
 such work eligible for automatic Sol selection. Unclear automatic classification
 stays with Astra. In this mode the coordinator remains Astra; its current
 model/effort and active children are not changed in place.
-Protected classification takes precedence over both low-risk rows for automatic
+Complex or protected work takes precedence over all low-risk rows for automatic
 selection, including read/check tasks on those surfaces. A supported explicit
 operator lock retains the precedence stated above.
 
-For a Sol override, use `fork_turns="none"` or a host-supported positive bounded
+Confirm that the active model and effort match the selection before relying
+on inheritance. For any deliberate model or effort override, use
+`fork_turns="none"` or a host-supported positive bounded
 history fork. Full-history inheritance cannot be combined with model/effort
 overrides. Explicitly deliver the full role definition, applicable instructions,
 packet, accepted criteria and predecessor evidence; a reduced history fork does
@@ -127,7 +136,7 @@ as bounded low-risk work, a Cursor specialist uses its native explorer binding:
   "message": "You are PulsePlate custom role cursor-specialist-agent. Check only the assigned documentation links using the supplied full required context; return evidence without edits.",
   "agent_type": "explorer",
   "fork_turns": "none",
-  "model": "gpt-5.6-sol",
+  "model": "gpt-6.2-sol",
   "reasoning_effort": "medium"
 }
 ```
@@ -145,14 +154,14 @@ in the packet's eligible-owner set alone is insufficient:
   "message": "You are PulsePlate custom role frontend-engineer. Apply only the approved client copy change within the exact files selected by your active implementation handoff, using the supplied full required context.",
   "agent_type": "worker",
   "fork_turns": "none",
-  "model": "gpt-5.6-sol",
+  "model": "gpt-6.2-sol",
   "reasoning_effort": "high"
 }
 ```
 
 ### Protected/unknown/final work example
 
-For automatic selection with an Astra coordinator and no covering operator lock,
+For automatic selection with an Astra 6.3 coordinator at `high` and no covering operator lock,
 inherit its model and selected effort. This example uses the security role's
 reviewer-slot binding and grants no permission to edit:
 
