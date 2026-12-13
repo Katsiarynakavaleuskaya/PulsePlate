@@ -12404,7 +12404,7 @@ def _alertmanager_render_source_contract(
     fresh_directory(evidence)
     native = Native(evidence, deadline, 120)
     synthetic = "ghcr.io/pulseplate/configuration-only@sha256:" + "1" * 64
-    postgres_password = "synthetic"  # nosec B105: # public synthetic interpolation for config-only Compose rendering (remove-by: 2026-12-15, ref: PR-2494)
+    postgres_password = "synthetic"  # nosec B105: # public synthetic interpolation for config-only Compose rendering (remove-by: 2027-01-13, ref: PR-2513)
     env = {
         "PATH": "/usr/bin:/bin",
         "HOME": str(home),
@@ -17313,7 +17313,7 @@ def _alertmanager_contract_collect(argv: Sequence[str]) -> int:
     import contextlib
     import selectors
     import signal
-    import subprocess  # nosec B404: # stdlib subprocess required by held-FD read-only Docker collector (remove-by: 2026-12-15, ref: PR-2494)
+    import subprocess  # nosec B404: # stdlib subprocess required by held-FD read-only Docker collector (remove-by: 2027-01-13, ref: PR-2513)
 
     started = time.monotonic()
     saved_timer = signal.getitimer(signal.ITIMER_REAL)
@@ -17375,7 +17375,7 @@ def _alertmanager_contract_collect(argv: Sequence[str]) -> int:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 start_new_session=True,
-            )  # nosec B603: # trusted installed Docker, validated argv, no shell, bounded capture and owned-group cleanup (remove-by: 2026-12-15, ref: PR-2494)
+            )  # nosec B603: # trusted installed Docker, validated argv, no shell, bounded capture and owned-group cleanup (remove-by: 2027-01-13, ref: PR-2513)
             _alertmanager_contract_require(
                 process.stdout is not None and process.stderr is not None,
                 "AM_contract_native_capture_streams",

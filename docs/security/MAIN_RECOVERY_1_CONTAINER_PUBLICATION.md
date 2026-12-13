@@ -1858,3 +1858,31 @@ An inconclusive read cannot authorize a write.
 
 [Failure before copy](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2513#discussion_r4899410159)
 · [Intervening main push](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2513#discussion_r4899410170)
+
+### December 14 Bandit reassessment for PR 2513
+
+The owner approved one month for the same 18 annotations. Review each site
+by **2027-01-06** and remove it by **2027-01-13 inclusive**, or earlier when
+the operation retires or a safer equivalent passes the same controls.
+The December 13 and December 15 deadlines remain in the historical record.
+This decision does not establish that the December 6 review occurred.
+
+| Existing scope | Reason for the limited extension |
+| --- | --- |
+| Eight native CLI sites at `tests/guards/fixtures/nosec_policy_allowlist.txt:6`–13 | The pgvector, scheduler, staging PostgreSQL and staging security checks require native commands. Each retains its import and one bounded subprocess call. The scheduler limits output during collection. The other three retain buffering and host environment risks. |
+| Seven sites at `tests/guards/fixtures/nosec_policy_allowlist.txt:16`–22 | The Trivy control and Prometheus producer still require native execution, process inspection and bounded capture. Keep their reviewed source bytes and the qualified Prometheus inputs intact. |
+| Three inline annotations in the Alertmanager helper | The synthetic password at `scripts/ci/fetch_docker_source_artifacts.py:12407` satisfies configuration-only Compose interpolation. The subprocess import and Docker call at lines 17316 and 17378 preserve the isolated collector, fixed arguments, timeout, bounded capture and descendant cleanup. Both deployment scripts pin the resulting helper bytes. |
+
+The first 15 entries match comment coordinates. Bandit can report a different
+line inside a multiline call. Review both positions against that same call.
+The helper keeps its three inline annotations outside the fixture. No new
+site, severity change or scanner exclusion is approved. The expiration check
+remains in `tests/guards/test_nosec_policy_guard.py:181`.
+
+Recheck any caller, source, executable, credential, timeout or cleanup change
+immediately. A new finding, missing input or failed control blocks reuse.
+Require a clean ordinary scan of all seven files and exactly seven B404,
+ten B603 and one B105 with annotations ignored. Retain the original failures
+and the native collector and Compose checks. To roll back, revert this
+renewal and its two deployment pins together and hold on expired entries.
+The three retirement items remain open.
