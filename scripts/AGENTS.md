@@ -391,19 +391,32 @@ selecting the new output. Qualify Caddy once after the final controller
 and caller selection. The approved Alertmanager subject and Q/S/C
 artifacts remain the inputs for the required CI and CD verification.
 
-On later trusted main pushes, the CD publish step checks the raw immutable
-compiler manifest before the dependent Caddy build while the tracked recipe
-still selects this compiler. The existing Docker authentication is used in a
-read-only operation. If the digest read fails, stop staging and preserve the
-exact main SHA, CD run and attempt, and native diagnostic. The repository
-owner checks the original introducing run, all original and later attempts,
-the registry package and tag inventory, the 1517-byte digest-addressed
-manifest and its config and layer closure. An absent tag alone does not
-establish whether a prior copy occurred. A failed attempt with a possibly
-started registry write stays on hold for that owner and a separately
-reviewed recovery. Prefer the normal original publisher when its original
-preparation failed and the writer was demonstrably skipped. Require a fresh
-read of the immutable subject before resuming staging.
+On later trusted main pushes, the CD compiler check reads the raw immutable
+manifest before the dependent Caddy build while the tracked recipe selects it.
+If it cannot verify that manifest, stop staging and preserve the exact main
+SHA, CD run and attempt, and native diagnostic.
+
+The repository owner inspects the original introducing CD run and all known
+attempts, the package and tag inventory, and the original compiler artifact.
+For a separately designated incident, the owner can dispatch the existing CD
+workflow on protected main with `caddy_compiler_recovery` set to
+`v1:<squash SHA of PR 2513>:<original CD run ID>` and other operation modes
+disabled. The job authenticates the squash and loads its checked-out code in
+isolated Python. The current main may be the squash or a verified descendant
+with identical governed files. Any earlier started recovery used as
+skipped-writer evidence must have the same protected CD workflow. This
+operation recovers only the pinned compiler and has no staging or deployment
+steps.
+
+Preparation and verification precede the dedicated writer step. A first
+copy requires complete matching native observations proving the earlier
+writer opportunities were skipped. A start or ambiguous state leaves an
+absent digest on hold. An existing digest receives a read-only pullback of
+its manifest, configuration and layers. A missing tag is insufficient to
+authorize a write. Preserve observable aliases and stop on an inventory,
+identity or custody mismatch. A failed incident with a possibly started
+write stays on hold for the owner and separate review. Require a fresh
+immutable subject read before staging resumes.
 
 Use the existing Frontend CI manual action on the exact published W. The
 authorized operator supplies `candidate-D` and the technical
