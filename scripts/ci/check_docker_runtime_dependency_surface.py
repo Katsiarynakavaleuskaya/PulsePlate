@@ -1598,6 +1598,31 @@ _STABILIZATION_RECOVERY_EDGES: tuple[tuple[str, str, frozenset[str]], ...] = (
     ),
 )
 _STABILIZATION_TECH_V10 = "f86df28fec7a9159601d8262ebcbe19d588348b2"  # pragma: allowlist secret
+_STABILIZATION_GUARD_K10 = "8fefedaf72ecbcf3a8181dc05df445e60774efa8"  # pragma: allowlist secret
+_STABILIZATION_GUARD_W10 = "a360d969351e3c4a112ebb899db67043a08810dd"  # pragma: allowlist secret
+_STABILIZATION_GUARD_EDGES: tuple[tuple[str, str, frozenset[str]], ...] = (
+    (
+        "32b38d01bd21c9a4b0c1d0d1061e06b4ac214aeb",  # pragma: allowlist secret - reviewed guard correction commit
+        "7f0243c70e615545a96f052a60ebe835c6eae7d2582a14f214ba57160e652255",  # pragma: allowlist secret - reviewed guard correction delta
+        frozenset(
+            {
+                ".github/workflows/cd.yml",
+                ".github/workflows/ci.yml",
+                "tests/test_cd_workflow_production_deploy_gate.py",
+            }
+        ),
+    ),
+    (
+        "b6989c245d79de8725b3b8b67a6d59033642a6d0",  # pragma: allowlist secret - reviewed guard correction commit
+        "45dc140a0a769aa7c1a1dc7aa129dbce58d410004bf198b9c6b59dc5c3ecfbfe",  # pragma: allowlist secret - reviewed guard correction delta
+        frozenset(
+            {
+                ".secrets.baseline",
+            }
+        ),
+    ),
+)
+_STABILIZATION_TECH_V11 = ""  # pragma: allowlist secret
 _STABILIZATION_READER_PRIOR_K = (
     "b1544987b2b69578546ea3ed9cfbf4129f2bd8e7"  # pragma: allowlist secret - W7 controller
 )
@@ -2292,6 +2317,32 @@ def _stabilization_caddy_recovery_material(
     )
 
 
+def _stabilization_workflow_guard_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str
+) -> None:
+    from scripts.ci.prometheus_source_image import require
+
+    prior_k, prior_w = _STABILIZATION_GUARD_K10, _STABILIZATION_GUARD_W10
+    _stabilization_caddy_recovery_material(read, base, prior_k, prior_w)
+    require(bool(_STABILIZATION_GUARD_EDGES), "publisher_stabilization_guard_edges")
+    parent = _stabilization_reviewed_caller_reset(
+        read,
+        prior_k,
+        prior_w,
+        _STABILIZATION_GUARD_EDGES,
+        "publisher_stabilization_guard_restore_callers",
+    )
+    _stabilization_verifier_successor(
+        read,
+        base,
+        parent,
+        _STABILIZATION_TECH_V11,
+        controller,
+        callers,
+        b'\n_STABILIZATION_TECH_V11 = ""  # pragma: allowlist secret\n',
+    )
+
+
 def _publisher_repair_material(
     read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
 ) -> None:
@@ -2315,7 +2366,9 @@ def _publisher_repair_material(
     require_native_ancestor(cast(GitHubRead, proof), base, controller)
     if stabilization:
         technical = _prometheus_repair_parent(read, controller)
-        if technical == _STABILIZATION_TECH_V10:
+        if technical == _STABILIZATION_TECH_V11:
+            _stabilization_workflow_guard_material(read, base, controller, callers)
+        elif technical == _STABILIZATION_TECH_V10:
             _stabilization_caddy_recovery_material(read, base, controller, callers)
         elif technical == _STABILIZATION_TECH_V9:
             _stabilization_maintained_material(read, base, controller, callers, compress_fixed=True)
@@ -2390,8 +2443,8 @@ def require_dispatched_publisher_repair_paths(
         _publisher_repair_material(read, grant["base"], grant["controller"], grant["callers"], pr)
         expected = _stabilization_sources() | _STABILIZATION_COMPANIONS
         technical = _prometheus_repair_parent(read, grant["controller"])
-        if technical == _STABILIZATION_TECH_V10:
-            # Recovery edits the already governed W9 path set.
+        if technical in (_STABILIZATION_TECH_V10, _STABILIZATION_TECH_V11):
+            # Both successors edit the already governed W9 path set.
             technical = _STABILIZATION_TECH_V9
         if technical in (
             _STABILIZATION_TECH_V2,

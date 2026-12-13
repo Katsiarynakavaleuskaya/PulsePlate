@@ -7667,7 +7667,7 @@ def test_stabilization_caddy_recovery_preserves_w9_and_binds_exact_material(
         ]
 
 
-@pytest.mark.parametrize("kind", ["scanner", "budget", "caddy_recovery"])
+@pytest.mark.parametrize("kind", ["scanner", "budget", "caddy_recovery", "workflow_guard"])
 @pytest.mark.parametrize("historical", [False, True])
 def test_stabilization_scanner_dispatch_verifies_the_correct_endpoint(
     monkeypatch: pytest.MonkeyPatch, kind: str, historical: bool
@@ -7685,8 +7685,9 @@ def test_stabilization_scanner_dispatch_verifies_the_correct_endpoint(
         "scanner": "_STABILIZATION_TECH_V5",
         "budget": "_STABILIZATION_TECH_V6",
         "caddy_recovery": "_STABILIZATION_TECH_V10",
+        "workflow_guard": "_STABILIZATION_TECH_V11",
     }[kind]
-    if kind == "caddy_recovery":
+    if kind in {"caddy_recovery", "workflow_guard"}:
         monkeypatch.setattr(runtime_surface, "_STABILIZATION_TECH_V9", "e" * 40)
     monkeypatch.setattr(runtime_surface, slot, technical)
     monkeypatch.setattr(
