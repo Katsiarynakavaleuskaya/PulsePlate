@@ -1722,8 +1722,10 @@ new registry package is implied by retaining hosted image bytes.
 
 Use the existing manual main publication operation only with actual independent
 accepted C and an actual completed successful same-H producer plus same-H Q/S.
-The current publisher binds PR2494's genuine merge commit to main H; a squash
-merge does not make C an ancestor of H. It never builds inside publication or
+Bind the actual squash to its producer PR. The original 0.34.2 selection
+belongs to #2494. The compress correction belongs to #2513 and follows
+[the scoped recovery procedure](scripts/AGENTS.md#alertmanager-compress-correction-on-pr-2513).
+Prove candidate membership in that PR and merged tree identity on main. It never builds inside publication or
 accepts the current in-progress run as its own predecessor.
 
 Preparation closes its credential session before fresh strict security and full

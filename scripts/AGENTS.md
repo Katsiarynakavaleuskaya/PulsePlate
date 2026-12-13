@@ -374,8 +374,8 @@ transport reads of same-repository Git commits, trees and blobs by full
 object ID only within each preparation. Run the complete route and path
 checks twice under the same 600-second budget. Re-read live refs, PRs,
 comparisons, Actions records and retained artifacts during the later
-checks. Keep the original Alertmanager image and Q/S/C inputs and the
-selected P24 Prometheus inputs. Verify both readers against the newly
+checks. For that historical reader generation, keep the original Alertmanager image
+and Q/S/C inputs and the selected P24 Prometheus inputs. Verify both readers against the newly
 designated callers and keep the earlier timeout and Caddy results with
 their original callers.
 
@@ -388,8 +388,41 @@ Keep the original fourth-generation tool, source, package and image
 results in the protected history. Use one new ORAS qualification, the
 ordinary exact source and package checks, and one new image pair before
 selecting the new output. Qualify Caddy once after the final controller
-and caller selection. The approved Alertmanager subject and Q/S/C
-artifacts remain the inputs for the required CI and CD verification.
+and caller selection. The original Alertmanager subject and Q/S/C
+artifacts identify the preceding selection through `5fd5c2cf`.
+
+### Alertmanager compress correction on PR 2513
+
+The new generation keeps upstream 0.34.2. On the exact reviewed branch
+`codex/stabilize-main-docker-proxy-20261204` and base `828b2826`, first
+publish the preparation with the incumbent Compose files. Use only the
+existing CD manual operations with the repository owner and the same
+source SHA. Run `module-qualify` first. Verify the unique successful
+qualification before passing its run, artifact and source to
+`support-inspect`. Verify both original operations and their complete
+artifacts before passing both triples to `build`. Reconcile the existing
+build history and retain any failure before another decision.
+
+Replay the original x/net 0.62 transition before updating only
+`github.com/klauspost/compress` to `v1.20.2`. Verify the full 316-module
+selection, immediate locks, online and offline inputs, and both binaries.
+Keep negative control observations separate from candidate policy.
+The December 13 negative control contains 16 HIGH findings, including
+the two vulnerable compress occurrences, plus two MEDIUM CVE-2026-97054
+records. Require the complete expected inventory. Reject every HIGH,
+CRITICAL or secret finding in the candidate.
+
+Select the actual candidate only after verifying its archive, reproducibility
+and native evidence. Preserve the original producer's source identity and
+the earlier publication history. Verify all three Compose references,
+both deployment helper pins and the reviewed controller and caller commits.
+Requalify Caddy against the newly designated source and verify both PR
+readers. Keep the qualified Prometheus selection and its producer inputs
+byte-identical. After squash, verify the first trusted main event against
+its single parent and merged tree. Independently qualify, inspect and
+rebuild on that exact main before the separately authorized `publish`
+operation. Require immutable pullback and native verification before
+ordinary readers rely on the publication.
 
 On later trusted main pushes, the CD compiler check reads the raw immutable
 manifest before the dependent Caddy build while the tracked recipe selects it.
