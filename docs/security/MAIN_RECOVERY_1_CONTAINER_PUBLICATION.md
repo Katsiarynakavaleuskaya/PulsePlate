@@ -1836,3 +1836,25 @@ Use the reviewed P0 tool qualification, P1 source and package
 qualification, same-P1 image pair and selected immutable outputs.
 The selected image must pass native Trivy and promtool before
 publication. See `scripts/ci/prometheus_source_image.py:1721`.
+
+## Caddy first-publication recovery in PR 2513
+
+Two CodeRabbit findings concerned staging availability. A failure before the
+copy could strand the original squash, and an intervening main push could
+leave the compiler unpublished. Ordinary main verifies the immutable
+subject and stops dependent staging when verification fails. The recovery
+path uses the protected CD job and the original reviewed compiler and tool
+artifacts. It checks the introducing squash, the live main and the governed
+material independently. See `scripts/ci/caddy_compiler/promote.py:151` for the
+retained compiler binding and `.github/workflows/cd.yml:5208` for the
+protected recovery job.
+
+A positive skipped-writer record preserves a single first write. A prior
+started or uncertain write with absent output stays on hold. Existing exact
+objects receive read-only OCI pullback and alias checks. The recovery job
+shares serialization with the normal CD build and has no staging or deploy
+step. The runner verifies the history and the package again before copying.
+An inconclusive read cannot authorize a write.
+
+[Failure before copy](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2513#discussion_r4899410159)
+· [Intervening main push](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2513#discussion_r4899410170)

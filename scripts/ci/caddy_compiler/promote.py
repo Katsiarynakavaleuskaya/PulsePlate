@@ -1,4 +1,4 @@
-"""Promote the retained PR 2513 compiler on its trusted main push."""
+"""Publish the retained PR 2513 compiler once, under the protected main CD lock."""
 
 from __future__ import annotations
 
@@ -18,8 +18,10 @@ from typing import Any
 from scripts.ci import prometheus_source_image as native
 from scripts.ci.caddy_compiler.retained import ZIP_LIMIT, compiler_member
 from scripts.ci.check_docker_runtime_dependency_surface import (
+    CADDY_CI_FIXED_SOURCES,
     _publisher_account,
     _publisher_attempt_job,
+    _publisher_source_files,
     _publisher_time,
     caddy_stable_pages,
     publisher_repair_dispatch,
@@ -29,6 +31,9 @@ from scripts.ci.fetch_docker_source_artifacts import _alertmanager_repair_reader
 PR = native.OWNER_BOOTSTRAP_PR
 BRANCH = native.OWNER_BOOTSTRAP_REF.removeprefix("refs/heads/")
 PREPARE = "Prepare the verified Caddy compiler publication inputs"
+CHECK = "Verify Caddy compiler inputs before publication"
+RECOVERY = "caddy-compiler-recovery"
+TITLE = "PP/CADDY-COMPILER-RECOVERY/"
 STEP = "Promote or verify the retained Caddy compiler"
 UPLOAD = "Retain qualified Caddy compiler"
 SUBJECT = native.CADDY_COMPILER_SOURCE
@@ -36,6 +41,63 @@ DIGEST = SUBJECT.partition("@")[2]
 TAG = "caddy-compiler-go1.26.11-alpine3.23-" + DIGEST.removeprefix("sha256:")[:12]
 REPOSITORY = native.GHCR_REPOSITORY
 Read = Callable[[str], Any]
+PROTECTED_PATHS = tuple(
+    sorted(
+        CADDY_CI_FIXED_SOURCES
+        | {
+            ".github/workflows/cd.yml",
+            ".github/workflows/ci.yml",
+            "scripts/ci/caddy_compiler/promote.py",
+            "scripts/ci/fetch_docker_source_artifacts.py",
+            "frontend/Dockerfile.caddy-spa",
+            *native.PRODUCER_FILES,
+            native.MANIFEST_PATH,
+        }
+    )
+)
+
+
+def recovery_binding(event: dict[str, Any], env: Mapping[str, str]) -> tuple[str, int]:
+    """Only the protected, owner-triggered CD job can request recovery."""
+    inputs = event["inputs"]
+    binding = re.fullmatch(
+        r"v1:([0-9a-f]{40}):([1-9][0-9]{0,18})", inputs["caddy_compiler_recovery"]
+    )
+    if binding is None:
+        raise native.QualificationError("compiler_recovery_binding")
+    allowed = {
+        "source_sha",
+        "alertmanager_pr",
+        *(
+            f"alertmanager_{stage}_{field}"
+            for stage in ("qualification", "support", "candidate")
+            for field in ("run", "artifact", "source")
+        ),
+    }
+    native.require(
+        env["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+        and env["GITHUB_JOB"] == RECOVERY
+        and env["GITHUB_RUN_ATTEMPT"] == "1"
+        and env["GITHUB_REF_PROTECTED"] == "true"
+        and env["GITHUB_REF"] == "refs/heads/main"
+        and event["ref"] in ("main", "refs/heads/main")
+        and env["GITHUB_WORKFLOW_REF"] == REPOSITORY + "/.github/workflows/cd.yml@refs/heads/main"
+        and env["GITHUB_WORKFLOW_SHA"] == env["GITHUB_SHA"]
+        and re.fullmatch(r"[0-9a-f]{40}", env["GITHUB_SHA"]) is not None
+        and env["GITHUB_REPOSITORY"] == event["repository"]["full_name"] == REPOSITORY
+        and env["GITHUB_REPOSITORY_ID"] == "1043311030"
+        and event["repository"]["id"] == 1043311030
+        and _publisher_account(event["sender"])
+        and env["GITHUB_ACTOR"] == env["GITHUB_TRIGGERING_ACTOR"] == event["sender"]["login"]
+        and inputs["postgres_mode"] == inputs["alertmanager_mode"] == "disabled"
+        and all(
+            key in allowed and inputs[key] == ""
+            for key in set(inputs)
+            - {"postgres_mode", "alertmanager_mode", "caddy_compiler_recovery"}
+        ),
+        "compiler_trusted_recovery",
+    )
+    return binding[1], int(binding[2])
 
 
 def main_push(event: dict[str, Any], env: Mapping[str, str]) -> str:
@@ -61,7 +123,12 @@ def main_push(event: dict[str, Any], env: Mapping[str, str]) -> str:
 def main_source(
     event: dict[str, Any], env: Mapping[str, str], pr: dict[str, Any]
 ) -> tuple[str, str]:
-    head = main_push(event, env)
+    if env["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+        merge, _ = recovery_binding(event, env)
+        native.require(merge == pr["merge_commit_sha"], "compiler_recovery_squash")
+        head = env["GITHUB_SHA"]
+    else:
+        head = main_push(event, env)
     native.require(
         pr["number"] == PR
         and pr["state"] == "closed"
@@ -76,6 +143,11 @@ def main_source(
         "compiler_merged_source_PR",
     )
     return head, pr["merge_commit_sha"]
+
+
+def remaining(api: native.GitHubRead, limit: float) -> float:
+    native.check_deadline(api.deadline)
+    return min(limit, float(api.deadline) - time.monotonic())
 
 
 def original_compiler(
@@ -126,15 +198,11 @@ def original_compiler(
     )
     name = f"caddy-compiler-{run_id}-1"
 
-    def remaining(limit: float) -> float:
-        native.check_deadline(api.deadline)
-        return min(limit, float(api.deadline) - time.monotonic())
-
     rows = caddy_stable_pages(
         read,
         f"/actions/runs/{run_id}/artifacts",
         "artifacts",
-        remaining,
+        partial(remaining, api),
     )
     matches = [r for r in rows if r["name"] == name]
     native.require(len(matches) == 1, "compiler_unique_original_artifact")
@@ -180,14 +248,72 @@ def uploaded_compiler(
     return path, receipt
 
 
+def recovery_selection(
+    api: native.GitHubRead,
+    root: Path,
+    pr: dict[str, Any],
+    head: str,
+    selected: dict[str, Any],
+) -> None:
+    """Authenticate the original selection at M separately from the real dispatch at H."""
+    merge, final = pr["merge_commit_sha"], pr["head"]["sha"]
+    native.require_native_ancestor(api, merge, head)
+    git = shutil.which("git")
+    if git is None:
+        raise native.QualificationError("compiler_native_git")
+    native.require(
+        api._capture(
+            [git, "--no-replace-objects", "-C", str(root), "rev-parse", "HEAD"],
+            128,
+            environment={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1"},
+        )
+        == (merge + "\n").encode(),
+        "compiler_actual_main_checkout",
+    )
+    read = _alertmanager_repair_reader(api, reuse_git_objects=True)
+    paths = PROTECTED_PATHS
+    original = _publisher_source_files(read, merge, paths)
+    native.require(
+        original == _publisher_source_files(read, head, paths), "compiler_recovery_protected_drift"
+    )
+    for name, data in original.items():
+        path = root / name
+        native.real_directory(path.parent)
+        native.require(
+            stat.S_IMODE(path.lstat().st_mode) == 0o644
+            and native.file_hash(path, api.deadline, maximum_bytes=1024**2) == native.sha(data),
+            "compiler_recovery_checkout",
+        )
+    producers = (*native.PRODUCER_FILES, native.MANIFEST_PATH)
+    merged = {name: original[name] for name in producers}
+    native.authenticate_material_files(root, merged, api.deadline)
+    previous = api.source_files(native.OWNER_BOOTSTRAP_BASE, producers)
+    native.require(
+        native.classify_source_change(previous, merged) == "manifest_changed",
+        "compiler_recovery_original_selection",
+    )
+    producer = selected["candidate"]["producer"]
+    authenticated = native.authenticate_pr_source(
+        api, PR, producer["source_head"], final, producer["source_ref"]
+    )
+    native.require(
+        authenticated["state"] == "closed"
+        and authenticated["merged"] is True
+        and authenticated["merge_commit_sha"] == merge,
+        "compiler_recovery_original_PR",
+    )
+    native._owner_selected_graph(api, authenticated, selected, final)
+    native.authenticate_producer_inputs(api, root, producer["source_head"])
+
+
 def copier_coordinates(
     api: native.GitHubRead, root: Path, pr: dict[str, Any], head: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Bind the selected P2 and its tool to the actual merged checkout."""
     event = native.one_object(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
-    native.require(
-        main_source(event, os.environ, pr) == (head, head), "compiler_copier_merged_source"
-    )
+    actual, merge = main_source(event, os.environ, pr)
+    recovery = os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+    native.require(actual == head and (recovery or head == merge), "compiler_copier_merged_source")
     name = native.MANIFEST_PATH
     selected = native.read_image_manifest(root / name)
     candidate = selected["candidate"]
@@ -207,18 +333,21 @@ def copier_coordinates(
         and pair_execution["nomination"]["pr"] == tool_execution["nomination"]["pr"] == str(PR)
         and pair_execution["nomination"]["base"]
         == tool_execution["nomination"]["base"]
-        == event["before"],
+        == (native.OWNER_BOOTSTRAP_BASE if recovery else event["before"]),
         "compiler_copier_owner_generation",
     )
-    native.exact_data(
-        native.event_admission(api, root, event, "push", head),
-        {
-            "mode": "new_main_selection",
-            "head": head,
-            "publisher_head": head,
-            "final_PR_head": pr["head"]["sha"],
-        },
-    )
+    if recovery:
+        recovery_selection(api, root, pr, head, selected)
+    else:
+        native.exact_data(
+            native.event_admission(api, root, event, "push", head),
+            {
+                "mode": "new_main_selection",
+                "head": head,
+                "publisher_head": head,
+                "final_PR_head": pr["head"]["sha"],
+            },
+        )
     original = api.source_files(head, (name,))[name]
     native.require(
         native.file_hash(root / name, api.deadline, maximum_bytes=1024**2) == native.sha(original),
@@ -251,9 +380,10 @@ def verified_copier(api: native.GitHubRead, tool: Path, coordinates: dict[str, A
 
 def verify_copier_predecessors(
     api: native.GitHubRead, read: Read, candidate: dict[str, Any], tool: dict[str, Any]
-) -> None:
+) -> list[dict[str, Any]]:
     """Reread the attempt-one run, job and unexpired artifact for each selected native predecessor."""
     producer, artifact = candidate["producer"], candidate["artifact"]
+    records = []
     for purpose, coordinates, artifact_id, artifact_name, digest in (
         ("pair", producer, artifact["id"], artifact["name"], artifact["digest"]),
         ("tool", tool, tool["artifact_id"], tool["artifact_name"], tool["artifact_digest"]),
@@ -296,6 +426,59 @@ def verify_copier_predecessors(
                 and meta["size_in_bytes"] == artifact["size"],
                 "compiler_current_copier_artifact",
             )
+        records.append(meta)
+    return records
+
+
+def verify_qualification(
+    api: native.GitHubRead, read: Read, stage: Path, candidate: dict[str, Any]
+) -> dict[str, Any]:
+    """Revalidate the exact Q artifact consumed by the selected, digest-bound pair B."""
+    report = stage / "pair.json"
+    native.require(
+        native.file_hash(report, api.deadline, maximum_bytes=16 * 1024**2)
+        == candidate["outputs"]["pair_report_sha256"],
+        "compiler_pair_report",
+    )
+    pair = native.one_object(report.read_bytes())
+    producer = candidate["producer"]
+    source = producer["source_head"]
+    job_name = native.P062_JOB_NAMES["qualification"]
+    original = [
+        row
+        for row in pair["admission"]["actual_prior_invocations"]
+        if row["head"] == source and row["job"] == job_name
+    ]
+    native.require(len(original) == 1, "compiler_original_Q")
+    run_id = original[0]["run_id"]
+    run, job = _publisher_attempt_job(
+        read, run_id, 1, source, "build.yml", job_name, "workflow_dispatch"
+    )
+    native._verified_owner_original(run, producer, "qualification")
+    native.require(
+        job is not None
+        and job["id"] == original[0]["job_id"]
+        and job["head_branch"] == BRANCH
+        and job["status"] == "completed"
+        and job["conclusion"] == "success",
+        "compiler_original_Q_job",
+    )
+    artifacts = caddy_stable_pages(
+        read, f"/actions/runs/{run_id}/artifacts", "artifacts", partial(remaining, api)
+    )
+    name = f"prometheus-source-qualification-{run_id}-1"
+    matches = [r for r in artifacts if r["name"] == name]
+    native.require(len(matches) == 1, "compiler_original_Q_artifact")
+    meta: dict[str, Any] = native._read_artifact_metadata(
+        api, matches[0]["id"], expected_run=run_id, expected_head=source
+    )
+    native.exact_data(matches[0], meta)
+    native.require(
+        meta["digest"] == "sha256:" + pair["qualification_input_zip_sha256"]
+        and meta["workflow_run"]["head_branch"] == BRANCH,
+        "compiler_original_Q_digest",
+    )
+    return meta
 
 
 def check_pullback(layout: Path) -> list[str]:
@@ -451,51 +634,172 @@ def verify_ordinary_compiler(root: Path, evidence: Path, deadline: float, head: 
         ) from error
 
 
-def require_unspent_attempts(read: Read, run_id: int, attempt: int, head: str) -> None:
-    """Only positive evidence of a skipped publisher permits a later first copy."""
-    native.require(1 <= attempt <= 100, "compiler_native_attempt_bound")
-    for previous in range(1, attempt):
-        run, job = _publisher_attempt_job(read, run_id, previous, head, "cd.yml", "build", "push")
-        if job is None:
-            raise native.QualificationError("compiler_prior_job_unknown")
-        if (
-            run["status"] == job["status"] == "completed"
-            and run["head_branch"] == job["head_branch"] == "main"
-            and job["conclusion"] == "skipped"
-            and job["steps"] == []
+def require_skipped(run: dict[str, Any], job: dict[str, Any]) -> None:
+    """A missing job, cancellation or ambiguous start never establishes nonexecution."""
+    native.require(
+        run["status"] == job["status"] == "completed"
+        and run["head_branch"] == job["head_branch"] == "main",
+        "compiler_prior_publication_not_proven_skipped",
+    )
+    if job["conclusion"] == "skipped" and job["steps"] == []:
+        return
+    checks = [s for s in job["steps"] if s["name"] == CHECK]
+    # A successful check can mean the digest was once present and has since vanished.
+    native.require(
+        not checks
+        or (
+            len(checks) == 1
+            and checks[0]["status"] == "completed"
+            and checks[0]["conclusion"] in ("skipped", "failure", "cancelled", "timed_out")
+        ),
+        "compiler_prior_subject_may_have_existed",
+    )
+    steps = [s for s in job["steps"] if s["name"] == STEP]
+    native.require(
+        len(steps) == 1
+        and steps[0]["status"] == "completed"
+        and steps[0]["conclusion"] == "skipped",
+        "compiler_prior_publication_not_proven_skipped",
+    )
+    started, finished = steps[0]["started_at"], steps[0]["completed_at"]
+    native.require(
+        (started is None and finished is None)
+        or (
+            isinstance(started, str)
+            and isinstance(finished, str)
+            and _publisher_time(started) == _publisher_time(finished)
+        ),
+        "compiler_prior_publication_may_have_started",
+    )
+
+
+def require_unspent_attempts(
+    api: native.GitHubRead,
+    read: Read,
+    pr: dict[str, Any],
+    head: str,
+    *,
+    read_only: bool = False,
+) -> None:
+    """Observe all CD events since M, including dispatches at earlier main tips."""
+    merge = pr["merge_commit_sha"]
+    event = native.one_object(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+    live = int(os.environ["GITHUB_RUN_ID"])
+    attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
+    recovery = os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+    original = recovery_binding(event, os.environ)[1] if recovery else live
+    cutoff = _publisher_time(pr["merged_at"])
+    stamp = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ").replace(":", "%3A")
+    path = "/actions/workflows/cd.yml/runs?created=%3E%3D" + stamp
+    workflow = read("/actions/workflows/cd.yml")
+
+    def observe() -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = caddy_stable_pages(
+            read, path, "workflow_runs", partial(remaining, api)
+        )
+        native.require(0 < len(rows) < 1000, "compiler_complete_CD_history")
+        for row in rows:
+            native.require(
+                all(
+                    type(row[key]) is int and row[key] > 0
+                    for key in ("run_number", "run_attempt", "workflow_id")
+                )
+                and row["workflow_id"] == workflow["id"]
+                and row["path"] == workflow["path"] == ".github/workflows/cd.yml"
+                and row["repository"]["id"] == 1043311030
+                and isinstance(row["event"], str)
+                and row["event"]
+                and isinstance(row["head_branch"], str)
+                and re.fullmatch(r"[0-9a-f]{40}", row["head_sha"]) is not None
+                and _publisher_time(row["created_at"]) >= cutoff,
+                "compiler_CD_history_identity",
+            )
+        introductions = [
+            r
+            for r in rows
+            if r["event"] == "push" and r["head_branch"] == "main" and r["head_sha"] == merge
+        ]
+        native.require(
+            len(introductions) == 1 and introductions[0]["id"] == original,
+            "compiler_unique_original_push",
+        )
+        numbers = sorted(r["run_number"] for r in rows)
+        native.require(
+            numbers == list(range(numbers[0], numbers[0] + len(numbers))),
+            "compiler_incomplete_CD_history",
+        )
+        current_runs = [r for r in rows if r["id"] == live]
+        native.require(
+            len(current_runs) == 1
+            and current_runs[0]["head_sha"] == head
+            and current_runs[0]["head_branch"] == "main"
+            and current_runs[0]["event"] == os.environ["GITHUB_EVENT_NAME"]
+            and current_runs[0]["run_attempt"] == attempt
+            and current_runs[0]["status"] == "in_progress"
+            and current_runs[0]["conclusion"] is None
+            and (not recovery or current_runs[0]["run_number"] > introductions[0]["run_number"]),
+            "compiler_live_CD_history",
+        )
+        return rows
+
+    rows = observe()
+    evidence = []
+    for row in rows:
+        run_id = row["id"]
+        if run_id != original and not (
+            row["event"] == "workflow_dispatch" and row["head_branch"] == "main"
         ):
             continue
-        steps = [s for s in job["steps"] if s["name"] == STEP]
         native.require(
-            run["status"] == job["status"] == "completed"
-            and run["head_branch"] == job["head_branch"] == "main"
-            and len(steps) == 1
-            and steps[0]["status"] == "completed"
-            and steps[0]["conclusion"] == "skipped",
-            "compiler_prior_publication_not_proven_skipped",
+            row["head_repository"]["id"] == 1043311030 and row["run_attempt"] <= 100,
+            "compiler_native_attempt_bound",
         )
-        started, finished = steps[0]["started_at"], steps[0]["completed_at"]
-        native.require(
-            (started is None and finished is None)
-            or (
-                isinstance(started, str)
-                and isinstance(finished, str)
-                and _publisher_time(started) == _publisher_time(finished)
-            ),
-            "compiler_prior_publication_may_have_started",
-        )
+        if read_only and run_id != original:
+            continue
+        job_name = "build" if run_id == original else RECOVERY
+        for number in range(1, row["run_attempt"] + 1):
+            if run_id == live and number == attempt:
+                continue
+            args = (run_id, number, row["head_sha"], "cd.yml", job_name, row["event"])
+            run, job = _publisher_attempt_job(read, *args, workflow_record=workflow)
+            if job is None:
+                raise native.QualificationError("compiler_prior_job_unknown")
+            native.require(
+                run["head_branch"] == job["head_branch"] == "main"
+                and run["status"] == job["status"] == "completed"
+                and run["run_number"] == row["run_number"]
+                and run["created_at"] == row["created_at"]
+                and (
+                    number != row["run_attempt"]
+                    or (run["status"], run["conclusion"]) == (row["status"], row["conclusion"])
+                ),
+                "compiler_prior_CD_identity",
+            )
+            if not read_only:
+                require_skipped(run, job)
+                if run_id != original and job["steps"] and row["head_sha"] != merge:
+                    caller = (".github/workflows/cd.yml",)
+                    native.require(
+                        _publisher_source_files(read, row["head_sha"], caller)
+                        == _publisher_source_files(read, merge, caller),
+                        "compiler_prior_recovery_caller_drift",
+                    )
+            evidence.append((args, run, job))
+    for args, run, job in evidence:
+        observed, step_job = _publisher_attempt_job(read, *args, workflow_record=workflow)
+        native.exact_data([observed, step_job], [run, job])
+    native.exact_data(rows, observe())
 
 
 def live_source(
     api: native.GitHubRead, phase: str, seconds: int
 ) -> tuple[Read, dict[str, Any], str, str]:
     event = native.one_object(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
-    read = _alertmanager_repair_reader(api)
+    read = _alertmanager_repair_reader(api, reuse_git_objects=True)
     pr = read(f"/pulls/{PR}")
     head, merge = main_source(event, os.environ, pr)
-
-    native.require(head == merge, "compiler_exact_merged_push")
-
+    recovery = os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+    native.require(recovery or head == merge, "compiler_exact_merged_push")
     current(read, head)
     run, job = _publisher_attempt_job(
         read,
@@ -503,39 +807,55 @@ def live_source(
         int(os.environ["GITHUB_RUN_ATTEMPT"]),
         head,
         "cd.yml",
-        "build",
-        "push",
+        RECOVERY if recovery else "build",
+        os.environ["GITHUB_EVENT_NAME"],
     )
     if job is None:
         raise native.QualificationError("compiler_live_CD_job")
     native.require(
-        job["status"] == "in_progress" and run["head_branch"] == job["head_branch"] == "main",
+        run["status"] == job["status"] == "in_progress"
+        and run["head_branch"] == job["head_branch"] == "main",
         "compiler_live_CD_job",
     )
+    if recovery:
+        native.require(
+            run["display_title"] == TITLE + event["inputs"]["caddy_compiler_recovery"]
+            and _publisher_account(run["actor"])
+            and _publisher_account(run["triggering_actor"]),
+            "compiler_live_recovery_owner",
+        )
     steps = job["steps"]
     prep = [step for step in steps if step["name"] == PREPARE]
     native.require(len(prep) == 1, "compiler_unique_preparation")
     if phase == "prepare":
         native.require(prep[0]["status"] == "in_progress", "compiler_live_preparation")
     else:
-        writers = [step for step in steps if step["name"] == STEP]
+        checks = [step for step in steps if step["name"] == CHECK]
+        native.require(len(checks) == 1, "compiler_unique_check")
+        sequence = [prep[0], checks[0]]
+        if phase == "publish":
+            writers = [step for step in steps if step["name"] == STEP]
+            native.require(len(writers) == 1, "compiler_successful_prior_preparation")
+            sequence.append(writers[0])
         native.require(
-            len(writers) == 1
-            and writers[0]["status"] == "in_progress"
-            and prep[0]["status"] == "completed"
-            and prep[0]["conclusion"] == "success"
-            and type(prep[0]["number"]) is int
-            and type(writers[0]["number"]) is int
-            and prep[0]["number"] < writers[0]["number"]
-            and _publisher_time(prep[0]["started_at"])
-            <= _publisher_time(prep[0]["completed_at"])
-            <= _publisher_time(writers[0]["started_at"]),
+            sequence[-1]["status"] == "in_progress"
+            and all(
+                prior["status"] == "completed"
+                and prior["conclusion"] == "success"
+                and type(prior["number"]) is int
+                and type(later["number"]) is int
+                and 0 < prior["number"] < later["number"]
+                and _publisher_time(prior["started_at"])
+                <= _publisher_time(prior["completed_at"])
+                <= _publisher_time(later["started_at"])
+                for prior, later in zip(sequence[:-1], sequence[1:], strict=True)
+            ),
             "compiler_successful_prior_preparation",
         )
     elapsed = (datetime.now(timezone.utc) - _publisher_time(prep[0]["started_at"])).total_seconds()
     native.require(0 <= elapsed < seconds, "compiler_shared_preparation_deadline")
     api.deadline = min(api.deadline, time.monotonic() + seconds - elapsed)
-    return read, pr, event["before"], head
+    return read, pr, native.OWNER_BOOTSTRAP_BASE if recovery else event["before"], head
 
 
 def current(read: Read, head: str) -> None:
@@ -558,6 +878,8 @@ def prepare_inputs(
     archive, receipt = uploaded_compiler(api, read, pr, before, scratch)
     candidate, coordinates = copier_coordinates(api, root, pr, head)
     tool = qualified_copier(api, root, scratch, coordinates)
+    (scratch / "candidate" / "pair.json").rename(stage / "pair.json")
+    verify_qualification(api, read, stage, candidate)
     verify_copier_predecessors(api, read, candidate, coordinates)
     shell = shutil.which("bash")
     if shell is None:
@@ -591,6 +913,28 @@ def prepare_inputs(
         stream.write(native.canonical_data({"compiler": receipt, "tool": coordinates}))
 
 
+def checkout_digest(api: native.GitHubRead, root: Path) -> str:
+    """Bind the checked regular files to the same job's isolated writer."""
+    files = {}
+    for name in PROTECTED_PATHS:
+        path = root / name
+        native.require(stat.S_IMODE(path.lstat().st_mode) == 0o644, "compiler_publication_mode")
+        files[name] = native.file_hash(path, api.deadline, maximum_bytes=1024**2)
+    checkout_sha: str = native.sha(native.canonical_data(files))
+    return checkout_sha
+
+
+def refresh_artifacts(api: native.GitHubRead, artifacts: list[dict[str, Any]]) -> None:
+    """Use the checked IDs, including Q, without replaying downloads under the writer."""
+    native.require(len(artifacts) == 4, "compiler_checked_predecessors")
+    for record in artifacts:
+        run = record["workflow_run"]
+        current_record = native._read_artifact_metadata(
+            api, record["id"], expected_run=run["id"], expected_head=run["head_sha"]
+        )
+        native.exact_data(current_record, record)
+
+
 def promote(
     api: native.GitHubRead,
     root: Path,
@@ -598,14 +942,49 @@ def promote(
     registry: native._RegistryState,
     stage: Path,
     seconds: int,
-) -> dict[str, Any]:
-    read, pr, before, head = live_source(api, "publish", seconds)
-    _, receipt = original_compiler(api, read, pr, before)
-    candidate, copier = copier_coordinates(api, root, pr, head)
-    verify_copier_predecessors(api, read, candidate, copier)
+    phase: str,
+) -> dict[str, Any] | str:
+    read, pr, before, head = live_source(api, phase, seconds)
     record = stage / "source.json"
     native.file_hash(record, api.deadline, maximum_bytes=4096)
-    native.exact_data(native.one_object(record.read_bytes()), {"compiler": receipt, "tool": copier})
+    prepared = native.one_object(record.read_bytes())
+    metadata = stage / "artifacts.json"
+    if phase == "check":
+        compiler, receipt = original_compiler(api, read, pr, before)
+        candidate, copier = copier_coordinates(api, root, pr, head)
+        qualification = verify_qualification(api, read, stage, candidate)
+        pair, tool_record = verify_copier_predecessors(api, read, candidate, copier)
+        native.exact_data(prepared, {"compiler": receipt, "tool": copier})
+        artifacts = [compiler, qualification, pair, tool_record]
+        with metadata.open("xb") as stream:
+            stream.write(native.canonical_data({"artifacts": artifacts}))
+    else:
+        native.file_hash(metadata, api.deadline, maximum_bytes=65536)
+        artifacts = native.one_object(metadata.read_bytes())["artifacts"]
+        receipt, copier = prepared["compiler"], prepared["tool"]
+    # This ephemeral checksum crosses only the two adjacent native steps in one job.
+    # Job chronology, custody, current main, package and history are checked independently.
+    checked_digest: str = native.sha(
+        native.canonical_data(
+            {
+                "checkout": checkout_digest(api, root),
+                "source": prepared,
+                "artifacts": artifacts,
+                "pr_head": pr["head"]["sha"],
+                "merge": pr["merge_commit_sha"],
+                "merged_at": pr["merged_at"],
+                "before": before,
+                "head": head,
+                "directory": directory_id(stage),
+                "run": os.environ["GITHUB_RUN_ID"],
+                "attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+            }
+        )
+    )
+    if phase == "publish":
+        native.require(
+            checked_digest == os.environ.get("CADDY_CHECKED_SOURCE"), "compiler_checked_source"
+        )
     archive = stage / "compiler.oci.tar"
     native.require(
         archive.lstat().st_size == native.CADDY_RETAINED_COMPILER_BYTES
@@ -626,13 +1005,13 @@ def promote(
             native.require(
                 member.isfile() and 0 < member.size <= 65536, "compiler_prepared_layout_file"
             )
-            stream = retained.extractfile(member)
-            if stream is None:
+            member_stream = retained.extractfile(member)
+            if member_stream is None:
                 raise native.QualificationError("compiler_prepared_layout_file")
-            with stream:
+            with member_stream:
                 native.require(
                     native.file_hash(layout / filename, api.deadline, maximum_bytes=65536)
-                    == native.sha(stream.read(member.size)),
+                    == native.sha(member_stream.read(member.size)),
                     "compiler_prepared_layout_digest",
                 )
     check_pullback(layout)
@@ -644,21 +1023,25 @@ def promote(
 
     def package_state() -> tuple[bool, set[str]]:
         _, versions = native.existing_public_package(api)
-        selected = native.immutable_tag_state(versions, TAG, DIGEST)
-        aliases = {
-            tag
-            for version in versions
-            if version["name"] == DIGEST
-            for tag in version["metadata"]["container"]["tags"]
-        }
-        return selected, aliases
+        native.immutable_tag_state(versions, TAG, DIGEST)
+        native.require(
+            all(
+                type(version["name"]) is str
+                and re.fullmatch(r"sha256:[0-9a-f]{64}", version["name"]) is not None
+                for version in versions
+            ),
+            "compiler_package_digest_inventory",
+        )
+        rows = [version for version in versions if version["name"] == DIGEST]
+        native.require(len(rows) <= 1, "compiler_package_duplicate_subject")
+        aliases = rows[0]["metadata"]["container"]["tags"] if rows else []
+        native.require(
+            len(aliases) == len(set(aliases)) and all(aliases), "compiler_package_alias_inventory"
+        )
+        return bool(rows), set(aliases)
 
     present, aliases = package_state()
     current(read, head)
-    if not present:
-        require_unspent_attempts(
-            read, int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"]), head
-        )
     registry.create_auth()
     config = str(registry.auth / "config.json")
     env = {**clean, "DOCKER_CONFIG": str(registry.auth)}
@@ -678,14 +1061,22 @@ def promote(
         input_data=api.known + b"\n",
     )
     registry.bind_login()
+    if not present or os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+        require_unspent_attempts(api, read, pr, head, read_only=present)
+    refresh_artifacts(api, artifacts)
+    # The check phase can request a write but has no path to the registry writer.
+    # Repeat both observations in the only live writer before the irreversible command.
     confirmed, current_aliases = package_state()
     native.require(
         (not present or confirmed) and aliases <= current_aliases,
         "compiler_package_changed_before_copy",
     )
-    present = confirmed
-    if not present:
-        current(read, head)
+    current(read, head)
+    native.check_deadline(api.deadline)
+    if not confirmed:
+        if phase == "check":
+            return checked_digest
+        native.require(phase == "publish", "compiler_publication_phase")
         api._capture(
             [
                 str(tool),
@@ -717,7 +1108,7 @@ def promote(
     published, final_aliases = package_state()
     current(read, head)
     native.require(
-        published and current_aliases <= final_aliases,
+        published and current_aliases <= final_aliases and (confirmed or TAG in final_aliases),
         "compiler_final_published_subject",
     )
     return {
@@ -725,7 +1116,7 @@ def promote(
         "subject": SUBJECT,
         "source": receipt,
         "blobs": blobs,
-        "copies": int(not present),
+        "copies": int(not confirmed),
     }
 
 
@@ -814,10 +1205,17 @@ def _finish_publication(
 
 
 def main(phase: str = "publish") -> None:
-    native.require(phase in ("prepare", "publish", "cleanup"), "compiler_publication_phase")
+    native.require(
+        phase in ("prepare", "check", "publish", "cleanup"), "compiler_publication_phase"
+    )
     root = Path.cwd()
     event = native.one_object(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
-    head = main_push(event, os.environ)
+    recovery = os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+    if recovery:
+        recovery_binding(event, os.environ)
+        head = os.environ["GITHUB_SHA"]
+    else:
+        head = main_push(event, os.environ)
     run, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
     native.require(
         all(re.fullmatch("[1-9][0-9]*", v) for v in (run, attempt)), "compiler_run_coordinates"
@@ -825,11 +1223,15 @@ def main(phase: str = "publish") -> None:
     base = Path(os.environ["RUNNER_TEMP"])
     stage = base / f"caddy-compiler-inputs-{head}-{run}-{attempt}"
     identity = os.environ.get("CADDY_PREPARED_DIRECTORY", "")
+    checking = stage / ".check-in-progress"
     if phase == "cleanup":
+        native.require(
+            not checking.exists() and not checking.is_symlink(), "compiler_check_unsettled"
+        )
         remove_owned(stage, identity)
         return
     # Before the reader starts, failures may remove only a verified prepared stage.
-    if phase == "publish" and identity:
+    if phase in ("check", "publish") and identity:
         native.require(
             stage.exists() and directory_id(stage) == identity, "compiler_prepared_custody"
         )
@@ -843,7 +1245,7 @@ def main(phase: str = "publish") -> None:
         native.require(0 < seconds <= 1800 and 0 < cleanup <= 120, "compiler_publisher_budget")
         started = time.monotonic_ns()
         deadline = started / 1e9 + seconds
-        if phase == "publish" and identity:
+        if phase in ("check", "publish") and identity:
             origin = os.environ.get("CADDY_PREPARED_START_NS", "")
             native.require(
                 re.fullmatch(r"[1-9][0-9]{0,19}", origin) is not None and int(origin) <= started,
@@ -851,13 +1253,14 @@ def main(phase: str = "publish") -> None:
             )
             deadline = int(origin) / 1e9 + seconds
             native.check_deadline(deadline)
-        if not first_compiler_push(root, event, evidence, deadline):
+        if not recovery and not first_compiler_push(root, event, evidence, deadline):
             native.require(not identity, "compiler_unexpected_preparation")
-            if phase == "publish":
+            native.require(phase != "publish", "compiler_ordinary_writer")
+            if phase == "check":
                 verify_ordinary_compiler(root, evidence, deadline, head)
             print("Ordinary staging build uses the compiler pinned in the Caddy Dockerfile.")
             return
-        if phase == "publish":
+        if phase in ("check", "publish"):
             native.require(bool(identity), "compiler_prepared_custody")
     except BaseException as error:
         if phase == "publish" and identity:
@@ -870,13 +1273,12 @@ def main(phase: str = "publish") -> None:
     owned_stage = None
     scratch = work / "inputs"
     cleanup_steps: list[tuple[str, Callable[[], None]]] = []
-    if phase == "publish":
-        cleanup_steps.extend(
-            (
-                ("Compiler registry cleanup", lambda: registry.cleanup(api.begin_cleanup())),
-                ("Compiler prepared cleanup", partial(remove_owned, stage, identity)),
-            )
+    if phase in ("check", "publish"):
+        cleanup_steps.append(
+            ("Compiler registry cleanup", lambda: registry.cleanup(api.begin_cleanup()))
         )
+    if phase == "publish":
+        cleanup_steps.append(("Compiler prepared cleanup", partial(remove_owned, stage, identity)))
     try:
         try:
             if phase == "prepare":
@@ -889,12 +1291,20 @@ def main(phase: str = "publish") -> None:
                 )
                 prepare_inputs(api, root, scratch, stage, seconds)
             else:
-                result = promote(api, root, work, registry, stage, seconds)
+                if phase == "check":
+                    # A cancelled or unsettled process can still be reading the owned inputs.
+                    checking.touch(mode=0o600, exist_ok=False)
+                    cleanup_steps.append(("Compiler check settlement", checking.unlink))
+                result = promote(api, root, work, registry, stage, seconds, phase)
         finally:
             _finish_publication(api, cleanup_steps)
         if phase == "prepare":
             with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="ascii") as output:
                 output.write(f"directory={owned_stage}\nstarted_ns={started}\n")
+        elif isinstance(result, str):
+            native.require(phase == "check", "compiler_publication_phase")
+            with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="ascii") as output:
+                output.write(f"source_digest={result}\ncopy_required=true\n")
         else:
             print(native.canonical_data(result).decode("utf-8"))
     except BaseException as error:

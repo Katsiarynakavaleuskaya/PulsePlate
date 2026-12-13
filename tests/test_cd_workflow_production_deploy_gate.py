@@ -249,6 +249,82 @@ PRODUCTION_ENV_READY_ENV_FETCH = (
 )
 
 
+def test_caddy_compiler_recovery_shares_build_lock_without_deploying() -> None:
+    workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_text())
+    inputs = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]
+    assert inputs["caddy_compiler_recovery"]["type"] == "string"
+    assert inputs["caddy_compiler_recovery"]["required"] is False
+    assert "PP/CADDY-COMPILER-RECOVERY/{0}" in workflow["run-name"]
+
+    jobs = workflow["jobs"]
+    ordinary = jobs["build"]
+    recovery = jobs["caddy-compiler-recovery"]
+    assert (
+        recovery["concurrency"]
+        == ordinary["concurrency"]
+        == {
+            "group": "cd-build-${{ github.ref_name }}",
+            "cancel-in-progress": False,
+        }
+    )
+    assert " ".join(recovery["if"].split()) == (
+        "github.event_name == 'workflow_dispatch' "
+        "&& github.repository == 'Katsiarynakavaleuskaya/PulsePlate' "
+        "&& github.repository_id == '1043311030' "
+        "&& github.ref == 'refs/heads/main' && github.run_attempt == 1 "
+        "&& inputs.caddy_compiler_recovery != '' "
+        "&& inputs.alertmanager_mode == 'disabled' && inputs.postgres_mode == 'disabled'"
+    )
+    assert "github.event_name == 'push'" in ordinary["if"]
+    assert recovery["permissions"] == {
+        "actions": "read",
+        "contents": "read",
+        "pull-requests": "read",
+        "packages": "write",
+    }
+    source, checkout, bootstrap, *compiler_steps = recovery["steps"]
+    assert source["id"] == "compiler-source"
+    assert source["env"]["CADDY_RECOVERY_BINDING"] == "${{ inputs.caddy_compiler_recovery }}"
+    assert "repos/Katsiarynakavaleuskaya/PulsePlate/pulls/2513" in source["run"]
+    assert 'test "$expected" = "$source"' in source["run"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"] == {
+        "ref": "${{ steps.compiler-source.outputs.source }}",
+        "persist-credentials": False,
+    }
+    assert (
+        bootstrap["env"]["CADDY_RECOVERY_SOURCE"] == "${{ steps.compiler-source.outputs.source }}"
+    )
+    assert bootstrap["run"].index("rev-parse") < bootstrap["run"].index("sys.path.insert")
+    assert bootstrap["run"].index("sys.path.insert") < bootstrap["run"].index("runpy.run_module")
+
+    prep_index = next(
+        i for i, step in enumerate(ordinary["steps"]) if step.get("id") == "compiler-prepare"
+    )
+    ordinary_steps = ordinary["steps"][prep_index : prep_index + 4]
+    for recover, push, phase in zip(
+        compiler_steps, ordinary_steps, ("prepare", "check", "publish", "cleanup"), strict=True
+    ):
+        assert {key: value for key, value in recover.items() if key not in {"run", "env"}} == {
+            key: value for key, value in push.items() if key not in {"run", "env"}
+        }
+        assert recover["env"] == {
+            **push["env"],
+            "CADDY_RECOVERY_SOURCE": "${{ steps.compiler-source.outputs.source }}",
+        }
+        assert recover["run"] == (
+            'python3 -I -S -B "$RUNNER_TEMP/caddy-compiler-recovery.py" '
+            f'"$CADDY_RECOVERY_SOURCE" {phase}'
+        )
+    assert [step.get("id") for step in compiler_steps] == [
+        "compiler-prepare",
+        "compiler-check",
+        "compiler-publisher",
+        None,
+    ]
+    assert all("caddy-compiler-recovery" not in str(job.get("needs", [])) for job in jobs.values())
+
+
 def test_production_deploy_jobs_use_bridge_job_outputs() -> None:
     """Guard against build-only production tags caused by env var visibility."""
 
@@ -563,6 +639,7 @@ def test_cd_has_no_prometheus_candidate_publication_carrier() -> None:
     dispatch = triggers["workflow_dispatch"]
     assert set(dispatch) == {"inputs"}
     assert set(dispatch["inputs"]) == {
+        "caddy_compiler_recovery",
         "postgres_mode",
         "source_sha",
         "alertmanager_mode",
