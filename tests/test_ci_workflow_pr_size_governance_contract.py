@@ -1271,8 +1271,8 @@ def test_all_active_checkout_uses_have_one_exact_v7_pin() -> None:
         ".github/workflows/security.yml",
         ".github/workflows/trivy.yml",
     }
-    # The owner-admission job adds one checkout to the reviewed predecessor's 99 sites.
-    assert len(observed_checkout_uses) == 100
+    # Owner admission and protected Caddy recovery each add one reviewed checkout.
+    assert len(observed_checkout_uses) == 101
     assert {path for path, _ in observed_checkout_uses} == expected_checkout_workflows
 
 
