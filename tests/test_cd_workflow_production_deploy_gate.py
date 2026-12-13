@@ -295,8 +295,32 @@ def test_caddy_compiler_recovery_shares_build_lock_without_deploying() -> None:
     assert (
         bootstrap["env"]["CADDY_RECOVERY_SOURCE"] == "${{ steps.compiler-source.outputs.source }}"
     )
-    assert bootstrap["run"].index("rev-parse") < bootstrap["run"].index("sys.path.insert")
-    assert bootstrap["run"].index("sys.path.insert") < bootstrap["run"].index("runpy.run_module")
+    _, start, heredoc = bootstrap["run"].partition("<<'PYTHON'\n")
+    python_source, end, remainder = heredoc.partition("\nPYTHON")
+    assert start and end and not remainder.strip()
+    authorization, path_setup, launch = [], [], []
+    for statement in ast.parse(python_source).body:
+        match statement:
+            case ast.If(test=check, body=[ast.Raise()]):
+                if any(
+                    isinstance(node, ast.Constant) and node.value == "rev-parse"
+                    for node in ast.walk(check)
+                ):
+                    authorization.append(statement.lineno)
+            case ast.Expr(
+                value=ast.Call(
+                    func=ast.Attribute(
+                        value=ast.Attribute(value=ast.Name(id="sys"), attr="path"), attr="insert"
+                    )
+                )
+            ):
+                path_setup.append(statement.lineno)
+            case ast.Expr(
+                value=ast.Call(func=ast.Attribute(value=ast.Name(id="runpy"), attr="run_module"))
+            ):
+                launch.append(statement.lineno)
+    assert len(authorization) == len(path_setup) == len(launch) == 1
+    assert authorization[0] < path_setup[0] < launch[0]
 
     prep_index = next(
         i for i, step in enumerate(ordinary["steps"]) if step.get("id") == "compiler-prepare"
