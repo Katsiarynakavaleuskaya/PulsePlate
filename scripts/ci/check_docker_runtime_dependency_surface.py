@@ -1531,6 +1531,38 @@ _STABILIZATION_COMPRESS_EDGES = (
         _STABILIZATION_COMPRESS_PATHS | _STABILIZATION_CALLERS,
     ),
 )
+_STABILIZATION_TECH_V8 = ""  # pragma: allowlist secret
+_STABILIZATION_READER_PRIOR_K = (
+    "b1544987b2b69578546ea3ed9cfbf4129f2bd8e7"  # pragma: allowlist secret - W7 controller
+)
+_STABILIZATION_READER_PRIOR_W = (
+    "a9c1bce5dbe0da66ae5654abe6e3cd7df5e941fe"  # pragma: allowlist secret - W7 callers
+)
+_STABILIZATION_READER_PATHS = frozenset(
+    {
+        "scripts/ci/fetch_docker_source_artifacts.py",
+        "scripts/deploy.sh",
+        "scripts/deploy_production.sh",
+        "tests/test_docker_workflow_build_path_contract.py",
+    }
+)
+_STABILIZATION_READER_EDGES: tuple[tuple[str, str, frozenset[str]], ...] = (
+    (
+        "a84dd92b282a5c94382e4975441d3cdc52791512",  # pragma: allowlist secret - AM reader instructions commit
+        "d138cb746116212ae61ecedaaa62827f0fabc88504a9f587969d3fa6b0f191fa",  # pragma: allowlist secret - AM reader instructions delta
+        frozenset({"scripts/AGENTS.md"}),
+    ),
+    (
+        "82ffad5133b22d283656dac43a068981b7f817c5",  # pragma: allowlist secret - AM reader baseline commit
+        "a73652d25b90a9be8f594fd21892a07706529ce8406077363ddcb1f4fb65deac",  # pragma: allowlist secret - AM reader baseline delta
+        frozenset({".secrets.baseline"}),
+    ),
+    (
+        "50fbd8108a67fdd61863890370ffcd97eb797b9f",  # pragma: allowlist secret - AM reader reader-reset commit
+        "974ad1502579f255bcb69c99b5ee89dca999775dc92055750fb6435c8cd90dc2",  # pragma: allowlist secret - AM reader reader-reset delta
+        _STABILIZATION_READER_PATHS | _STABILIZATION_CALLERS,
+    ),
+)
 _STABILIZATION_EXCON_K = (
     "d33d4111e4a288c4cead005ce5f1b20315ff2d5e"  # pragma: allowlist secret - public W2 controller
 )
@@ -2127,6 +2159,29 @@ def _stabilization_compress_material(
     )
 
 
+def _stabilization_reader_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str
+) -> None:
+    prior_k, prior_w = _STABILIZATION_READER_PRIOR_K, _STABILIZATION_READER_PRIOR_W
+    _stabilization_compress_material(read, base, prior_k, prior_w)
+    parent = _stabilization_reviewed_caller_reset(
+        read,
+        prior_k,
+        prior_w,
+        _STABILIZATION_READER_EDGES,
+        "publisher_stabilization_reader_restore_callers",
+    )
+    _stabilization_verifier_successor(
+        read,
+        base,
+        parent,
+        _STABILIZATION_TECH_V8,
+        controller,
+        callers,
+        b'\n_STABILIZATION_TECH_V8 = ""  # pragma: allowlist secret\n',
+    )
+
+
 def _publisher_repair_material(
     read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
 ) -> None:
@@ -2150,7 +2205,9 @@ def _publisher_repair_material(
     require_native_ancestor(cast(GitHubRead, proof), base, controller)
     if stabilization:
         technical = _prometheus_repair_parent(read, controller)
-        if technical == _STABILIZATION_TECH_V7:
+        if technical == _STABILIZATION_TECH_V8:
+            _stabilization_reader_material(read, base, controller, callers)
+        elif technical == _STABILIZATION_TECH_V7:
             _stabilization_compress_material(read, base, controller, callers)
         elif technical == _STABILIZATION_TECH_V6:
             _stabilization_budget_material(read, base, controller, callers)
@@ -2226,6 +2283,7 @@ def require_dispatched_publisher_repair_paths(
             _STABILIZATION_TECH_V5,
             _STABILIZATION_TECH_V6,
             _STABILIZATION_TECH_V7,
+            _STABILIZATION_TECH_V8,
         ):
             # Compare BASE to K for the live reader and to W for the validated squash.
             # Intermediate caller reversions and same-path edits count only at the endpoint.
@@ -2238,6 +2296,7 @@ def require_dispatched_publisher_repair_paths(
                 _STABILIZATION_TECH_V5,
                 _STABILIZATION_TECH_V6,
                 _STABILIZATION_TECH_V7,
+                _STABILIZATION_TECH_V8,
             ):
                 allowed |= _STABILIZATION_EXCON_PATHS
             if technical in (
@@ -2245,11 +2304,12 @@ def require_dispatched_publisher_repair_paths(
                 _STABILIZATION_TECH_V5,
                 _STABILIZATION_TECH_V6,
                 _STABILIZATION_TECH_V7,
+                _STABILIZATION_TECH_V8,
             ):
                 from scripts.ci.prometheus_source_image import OWNER_FOURTH_MATERIAL_PATHS
 
                 allowed |= OWNER_FOURTH_MATERIAL_PATHS
-            if technical == _STABILIZATION_TECH_V7:
+            if technical in (_STABILIZATION_TECH_V7, _STABILIZATION_TECH_V8):
                 allowed |= _STABILIZATION_COMPRESS_PATHS
             endpoint = grant["callers"] if historical else grant["controller"]
             expected = frozenset(_publisher_tree_delta(read, grant["base"], endpoint, allowed))

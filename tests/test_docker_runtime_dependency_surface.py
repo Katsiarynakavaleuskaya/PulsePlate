@@ -7918,16 +7918,24 @@ def test_owner_pre_send_documented_launch_checks_trusted_checkout_before_read(
         assert result.stderr.strip() == "Owner pre-send stopped: owner_producer_nomination"
 
 
-def test_stabilization_compress_preserves_budget_predecessor_and_exact_designation(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "stage,previous,version",
+    [("compress", "budget", 7), ("reader", "compress", 8)],
+)
+def test_stabilization_successor_preserves_predecessor_and_exact_designation(
+    monkeypatch: pytest.MonkeyPatch, stage: str, previous: str, version: int
 ) -> None:
     surface = runtime_surface
     read = {}.__getitem__
     base, parent, technical, controller, callers = (char * 40 for char in "12345")
-    observed = []
-    monkeypatch.setattr(surface, "_STABILIZATION_TECH_V7", technical)
+    observed: list[tuple[object, ...]] = []
+    slot = f"_STABILIZATION_TECH_V{version}"
+    stem = f"_STABILIZATION_{stage.upper()}"
+    prior_k = getattr(surface, f"{stem}_PRIOR_K")
+    prior_w = getattr(surface, f"{stem}_PRIOR_W")
+    monkeypatch.setattr(surface, slot, technical)
     monkeypatch.setattr(
-        surface, "_stabilization_budget_material", lambda *args: observed.append(args)
+        surface, f"_stabilization_{previous}_material", lambda *args: observed.append(args)
     )
 
     def restore(*args: object) -> str:
@@ -7938,20 +7946,20 @@ def test_stabilization_compress_preserves_budget_predecessor_and_exact_designati
     monkeypatch.setattr(
         surface, "_stabilization_verifier_successor", lambda *args: observed.append(args)
     )
-    surface._stabilization_compress_material(read, base, controller, callers)
+    getattr(surface, f"_stabilization_{stage}_material")(read, base, controller, callers)
     assert observed == [
         (
             read,
             base,
-            surface._STABILIZATION_COMPRESS_PRIOR_K,
-            surface._STABILIZATION_COMPRESS_PRIOR_W,
+            prior_k,
+            prior_w,
         ),
         (
             read,
-            surface._STABILIZATION_COMPRESS_PRIOR_K,
-            surface._STABILIZATION_COMPRESS_PRIOR_W,
-            surface._STABILIZATION_COMPRESS_EDGES,
-            "publisher_stabilization_compress_restore_callers",
+            prior_k,
+            prior_w,
+            getattr(surface, f"{stem}_EDGES"),
+            f"publisher_stabilization_{stage}_restore_callers",
         ),
         (
             read,
@@ -7960,6 +7968,6 @@ def test_stabilization_compress_preserves_budget_predecessor_and_exact_designati
             technical,
             controller,
             callers,
-            b'\n_STABILIZATION_TECH_V7 = ""  # pragma: allowlist secret\n',
+            f'\n{slot} = ""  # pragma: allowlist secret\n'.encode(),
         ),
     ]
