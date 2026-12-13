@@ -1531,7 +1531,7 @@ _STABILIZATION_COMPRESS_EDGES = (
         _STABILIZATION_COMPRESS_PATHS | _STABILIZATION_CALLERS,
     ),
 )
-_STABILIZATION_TECH_V8 = ""  # pragma: allowlist secret
+_STABILIZATION_TECH_V8 = "2720c67d7029e13be06f96bc6c693e174f2da6be"  # pragma: allowlist secret
 _STABILIZATION_READER_PRIOR_K = (
     "b1544987b2b69578546ea3ed9cfbf4129f2bd8e7"  # pragma: allowlist secret - W7 controller
 )
