@@ -1622,7 +1622,7 @@ _STABILIZATION_GUARD_EDGES: tuple[tuple[str, str, frozenset[str]], ...] = (
         ),
     ),
 )
-_STABILIZATION_TECH_V11 = ""  # pragma: allowlist secret
+_STABILIZATION_TECH_V11 = "e616e7d9d14bf78501d7cff8069ea81d1c9064a0"  # pragma: allowlist secret
 _STABILIZATION_READER_PRIOR_K = (
     "b1544987b2b69578546ea3ed9cfbf4129f2bd8e7"  # pragma: allowlist secret - W7 controller
 )
