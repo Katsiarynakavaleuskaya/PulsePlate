@@ -369,6 +369,16 @@ The [Caddy runtime repair](../docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATIO
 owns the exact fixes and source proof. Retain the selected P24 Prometheus
 producer bytes and their prior verification.
 
+The #2513 Alertmanager readers after callers `a9c1bce5` share bounded
+transport reads of same-repository Git commits, trees and blobs by full
+object ID only within each preparation. Run the complete route and path
+checks twice under the same 600-second budget. Re-read live refs, PRs,
+comparisons, Actions records and retained artifacts during the later
+checks. Keep the original Alertmanager image and Q/S/C inputs and the
+selected P24 Prometheus inputs. Verify both readers against the newly
+designated callers and keep the earlier timeout and Caddy results with
+their original callers.
+
 On later trusted main pushes, the CD publish step checks the raw immutable
 compiler manifest before the dependent Caddy build while the tracked recipe
 still selects this compiler. The existing Docker authentication is used in a
