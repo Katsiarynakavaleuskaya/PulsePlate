@@ -18529,6 +18529,103 @@ def test_alertmanager_corrective_retained_route_requires_exact_open_subject(
         assert calls == []
 
 
+def test_alertmanager_repair_reader_reuses_only_exact_git_objects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 10
+    monkeypatch.setattr(source_image.time, "monotonic", lambda: now)
+    sha = "a" * 40
+    prefix = "/repos/" + source_image.GHCR_REPOSITORY
+    commits = f"/git/commits/{sha}"
+    trees = f"/git/trees/{sha}"
+    blobs = f"/git/blobs/{sha}"
+
+    class API:
+        deadline = 20
+
+        def __init__(self) -> None:
+            self.requests: list[str] = []
+
+        def raw(self, path: str, *, maximum: int = 16 * 1024**2) -> bytes:
+            assert path.startswith(prefix)
+            endpoint = path.removeprefix(prefix)
+            self.requests.append(endpoint)
+            if endpoint.endswith("/zip"):
+                return str(len(self.requests)).encode()
+            return json.dumps(
+                {"sha": sha, "truncated": False, "items": [{"kind": endpoint}]}
+            ).encode()
+
+        def json(self, path: str) -> int:
+            assert path.startswith(prefix)
+            self.requests.append(path.removeprefix(prefix))
+            return len(self.requests)
+
+    api = API()
+    read = docker_sources._alertmanager_repair_reader(api, reuse_git_objects=True)
+    for endpoint in (commits, trees, blobs):
+        for _ in range(4):
+            value = read(endpoint)
+            assert value["items"] == [{"kind": endpoint}]
+            value["items"][0]["kind"] = "changed by caller"
+        assert api.requests.count(endpoint) == 1
+
+    for endpoint in (
+        "/git/ref/heads/main",
+        "/pulls/2513",
+        "/actions/runs/42",
+        "/actions/jobs/42",
+        "/actions/artifacts/42",
+        "/actions/artifacts/42/zip",
+        f"/compare/{sha}...{sha}",
+        f"/commits/{sha}?per_page=100&page=1",
+        f"{trees}?recursive=1",
+        commits.upper(),
+    ):
+        assert read(endpoint) != read(endpoint)
+        assert api.requests.count(endpoint) == 2
+
+    next_read = docker_sources._alertmanager_repair_reader(api, reuse_git_objects=True)
+    assert next_read(commits) == read(commits)
+    assert api.requests.count(commits) == 2
+    now = 20
+    with pytest.raises(source_image.QualificationError, match="qualification_deadline"):
+        read(commits)
+    assert api.requests.count(commits) == 2
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        [],
+        {"truncated": False},
+        {"sha": "b" * 40, "truncated": False},
+        {"sha": "a" * 40},
+        {"sha": "a" * 40, "truncated": True},
+        {"sha": "a" * 40, "truncated": 0},
+    ],
+)
+def test_alertmanager_repair_reader_does_not_retain_invalid_objects(
+    monkeypatch: pytest.MonkeyPatch, invalid: Any
+) -> None:
+    monkeypatch.setattr(source_image.time, "monotonic", lambda: 10)
+    sha = "a" * 40
+    valid = {"sha": sha, "truncated": False}
+    responses = iter((invalid, valid))
+
+    class API:
+        deadline = 20
+
+        def raw(self, path: str) -> bytes:
+            return json.dumps(next(responses)).encode()
+
+    read = docker_sources._alertmanager_repair_reader(API(), reuse_git_objects=True)
+    endpoint = f"/git/trees/{sha}"
+    with pytest.raises(source_image.QualificationError, match="AM_repair_immutable_git_object"):
+        read(endpoint)
+    assert read(endpoint) == read(endpoint) == valid
+
+
 @pytest.mark.parametrize(
     "caller,job", [("ci-lint", "lint"), ("shared-pr", "prometheus-image-security-pr")]
 )
@@ -18588,7 +18685,10 @@ def test_publisher_repair_routes_only_the_designated_read(
     events = []
 
     def native(api: Any, *a: Any, **kw: Any) -> None:
-        assert a == (tmp_path, head, controller, number) and kw == {"grant": grant}
+        assert a == (tmp_path, head, controller, number) and kw == {
+            "grant": grant,
+            "repair_read": None,
+        }
         events.append("topology")
 
     def run(

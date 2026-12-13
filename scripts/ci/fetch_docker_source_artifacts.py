@@ -12585,7 +12585,9 @@ def _alertmanager_repair_subject(accepted: dict[str, Any], q: str, support: str)
     }
 
 
-def _alertmanager_repair_reader(api: GitHubRead) -> Callable[[str], Any]:
+def _alertmanager_repair_reader(
+    api: GitHubRead, *, reuse_git_objects: bool = False
+) -> Callable[[str], Any]:
     from scripts.ci.check_docker_runtime_dependency_surface import _REPAIR_ARCHIVE_MAX
     from scripts.ci.prometheus_source_image import GHCR_REPOSITORY
 
@@ -12595,7 +12597,43 @@ def _alertmanager_repair_reader(api: GitHubRead) -> Callable[[str], Any]:
             return api.raw(path, maximum=_REPAIR_ARCHIVE_MAX)
         return api.json(path)
 
-    return read
+    if not reuse_git_objects:
+        return read
+
+    from scripts.ci.prometheus_source_image import (
+        check_deadline,
+        reject_constant,
+        require,
+        unique_object,
+    )
+
+    git_objects: dict[str, bytes] = {}
+    retained_bytes = 0
+
+    def read_with_git_reuse(endpoint: str) -> Any:
+        nonlocal retained_bytes
+        match = re.fullmatch(r"/git/(commits|trees|blobs)/([0-9a-f]{40})", endpoint)
+        if match is None:
+            return read(endpoint)
+        check_deadline(api.deadline)
+        retained = git_objects.get(endpoint)
+        raw = retained if retained is not None else api.raw("/repos/" + GHCR_REPOSITORY + endpoint)
+        payload = json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
+        check_deadline(api.deadline)
+        if retained is not None:
+            return payload
+        require(
+            type(payload) is dict
+            and payload.get("sha") == match[2]
+            and (match[1] != "trees" or payload.get("truncated") is False),
+            "AM_repair_immutable_git_object",
+        )
+        if len(git_objects) < 512 and retained_bytes + len(raw) <= 64 * 1024**2:
+            git_objects[endpoint] = raw
+            retained_bytes += len(raw)
+        return payload
+
+    return read_with_git_reuse
 
 
 def _alertmanager_transition_successor(
@@ -12607,6 +12645,7 @@ def _alertmanager_transition_successor(
     *,
     corrective: bool = False,
     grant: dict[str, str] | None = None,
+    repair_read: Callable[[str], Any] | None = None,
 ) -> None:
     """Bind the designated K to the pin-only W and optional direct mapping-only closeout."""
     import shutil
@@ -12752,7 +12791,7 @@ def _alertmanager_transition_successor(
         )
 
         require_dispatched_publisher_repair_paths(
-            _alertmanager_repair_reader(api),
+            repair_read if repair_read is not None else _alertmanager_repair_reader(api),
             number,
             grant,
             {name.decode() for name in paths(base, controller)[:-1]},
@@ -12808,7 +12847,12 @@ def _alertmanager_transition_successor(
 
 
 def _alertmanager_reader_route(
-    api: GitHubRead, args: argparse.Namespace, event: dict[str, Any], output: Path, deadline: float
+    api: GitHubRead,
+    args: argparse.Namespace,
+    event: dict[str, Any],
+    output: Path,
+    deadline: float,
+    repair_read: Callable[[str], Any] | None = None,
 ) -> dict[str, Any]:
     """Choose initial own PR, positive first main or durable published without registry-state fallback."""
     import shutil
@@ -12961,7 +13005,7 @@ def _alertmanager_reader_route(
                 and upstream == _alertmanager_original_lineage(api) == "0.34.2",
                 "AM_repair_distinct_maintenance_PR",
             )
-            read = _alertmanager_repair_reader(api)
+            read = repair_read if repair_read is not None else _alertmanager_repair_reader(api)
             subject = _alertmanager_repair_subject(
                 accepted,
                 f"{args.alertmanager_qualification_run}/{args.alertmanager_qualification_artifact}",
@@ -12980,7 +13024,13 @@ def _alertmanager_reader_route(
                 "AM_repair_exact_accepted_subject",
             )
             _alertmanager_transition_successor(
-                api, args.material_root, args.source_sha, grant["controller"], number, grant=grant
+                api,
+                args.material_root,
+                args.source_sha,
+                grant["controller"],
+                number,
+                grant=grant,
+                repair_read=repair_read,
             )
             caller = os.environ.get("ALERTMANAGER_CALLER_KIND")
             require(caller in ("ci-lint", "shared-pr"), "AM_repair_read_operation")
@@ -13464,7 +13514,15 @@ def _alertmanager_prepare_candidate_body(
         limits["CLEANUP_SECONDS"],
     )
     try:
-        route = _alertmanager_reader_route(api, args, event, output, deadline)
+        repair_read = (
+            _alertmanager_repair_reader(api, reuse_git_objects=True)
+            if os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+            and type(event.get("number")) is int
+            and event["number"] == 2513
+            and os.environ.get("ALERTMANAGER_REPAIR_PIN_CHANGED") == "true"
+            else None
+        )
+        route = _alertmanager_reader_route(api, args, event, output, deadline, repair_read)
         material_sources = _alertmanager_bind_material(
             args.material_root, args.source_sha, output / "current-material-native-Git", deadline
         )
@@ -13578,7 +13636,8 @@ def _alertmanager_prepare_candidate_body(
             )
             require(
                 {path: base[path] for path in _ALERT_SELECTION_FILES[:5]} == templates
-                and _alertmanager_reader_route(api, args, event, output, deadline) == route,
+                and _alertmanager_reader_route(api, args, event, output, deadline, repair_read)
+                == route,
                 "AM_transition_live_recheck_and_BASE",
             )
     finally:
