@@ -7740,6 +7740,7 @@ def test_stabilization_scanner_dispatch_verifies_the_correct_endpoint(
                 "scripts/ci/fetch_docker_source_artifacts.py",
                 "scripts/deploy.sh",
                 "scripts/deploy_production.sh",
+                "tests/test_alertmanager_compress_controls.py",
                 "tests/test_docker_workflow_build_path_contract.py",
             } <= allowed
         return {expected: (None, None)}
