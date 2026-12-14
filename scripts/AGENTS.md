@@ -280,6 +280,13 @@ The repair reader may reuse only verified commits, trees and blobs by
 exact object ID within one reader. Recheck the deadline on every hit and
 read PR state, refs, run attempts, jobs and artifacts live.
 
+For the Alertmanager compress control, verify Trivy 0.74.0's live Docker
+report against the inspected old config and exact repository digest. Its
+[artifact ID](https://github.com/aquasecurity/trivy/blob/v0.74.0/pkg/scan/service.go#L116-L143)
+also binds the canonical repository context. Keep archive checks bound to
+the config ID, even on a fresh scan. Exercise both transports before
+qualifying another controller.
+
 Ordinary publisher repairs use the maintenance files listed by
 `_PUBLISHER_REPAIR_FILES`. At least one controller file must change.
 The post-CAB Prometheus repair has a separate exact path set. Its history
