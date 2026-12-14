@@ -7729,6 +7729,12 @@ def test_stabilization_scanner_dispatch_verifies_the_correct_endpoint(
     ) -> dict[str, tuple[None, None]]:
         assert left == base and endpoint == (callers if historical else controller)
         assert expected in allowed and runtime_surface._STABILIZATION_EXCON_PATHS <= allowed
+        staging = {
+            "scripts/ops/staging_runtime_diagnostics.py",
+            "tests/test_staging_runtime_diagnostics.py",
+            "docs/deploy/STAGING.md",
+        }
+        assert allowed & staging == (staging if kind == "alertmanager" else set())
         return {expected: (None, None)}
 
     monkeypatch.setattr(runtime_surface, "_publisher_tree_delta", delta)

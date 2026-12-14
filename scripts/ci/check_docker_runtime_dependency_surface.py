@@ -1744,8 +1744,77 @@ _STABILIZATION_AM_EDGES: tuple[tuple[str, str, frozenset[str]], ...] = (
             }
         ),
     ),
+    (
+        "fe53e841870ffe6a614eb9777026b17ae7453c3d",  # pragma: allowlist secret - reviewed Git commit
+        "9791645394b4f4a594b58dcfa8fb970d0f9511375ff31368836cf79f90504008",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                "scripts/ci/check_docker_runtime_dependency_surface.py",
+                "tests/test_docker_runtime_dependency_surface.py",
+            }
+        ),
+    ),
+    (
+        "ab89dd167c7df23e667a75b2fdfab5995209e283",  # pragma: allowlist secret - reviewed Git commit
+        "98b25f88ed2e8f7e0e2e9b036882058d04372e75833ed24828169adde4ddd02d",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                "scripts/ci/check_docker_runtime_dependency_surface.py",
+            }
+        ),
+    ),
+    (
+        "18ac89a36b358ab5d6d2cb3b75b1b959c1edc71d",  # pragma: allowlist secret - reviewed Git commit
+        "02f4d84ed67a225d0383aad78ae17123d32e91282e277487b856fca3983c72ad",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".github/workflows/cd.yml",
+                ".github/workflows/ci.yml",
+            }
+        ),
+    ),
+    (
+        "a23bc00da41f3055b1630c4c5bb596d0576da827",  # pragma: allowlist secret - reviewed Git commit
+        "d9c1094ee17bed991ae1456111b3aafdb8908f3c38a1235178c79b04503c3818",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".secrets.baseline",
+            }
+        ),
+    ),
+    (
+        "f41390fb1da19440d420ac260fcb33f6b1f0f55e",  # pragma: allowlist secret - reviewed Git commit
+        "e25d1a2ad32bcc90b8bbff96b7407656545c23741f28f08b0165fb8fdad32d9e",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".github/workflows/cd.yml",
+                ".github/workflows/ci.yml",
+                "docs/deploy/STAGING.md",
+                "scripts/ops/staging_runtime_diagnostics.py",
+                "tests/test_staging_runtime_diagnostics.py",
+            }
+        ),
+    ),
+    (
+        "53ff4a3c3b5dc6db5e9008f3f28a966ef5f850fe",  # pragma: allowlist secret - reviewed Git commit
+        "969d735d2cde4e0d884ebf04d19db75d7d2e58ec414e7d4f1c3c56a9cf7a2e9d",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                "scripts/AGENTS.md",
+            }
+        ),
+    ),
+    (
+        "42d3b0df631fcda3a17d481077edcba375dcd98e",  # pragma: allowlist secret - reviewed Git commit
+        "82dcf77454ddf6a1227b0b365520d1e17a43b0437cd9c479857f7507aafb4131",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".secrets.baseline",
+            }
+        ),
+    ),
 )
-_STABILIZATION_TECH_V12 = "fe53e841870ffe6a614eb9777026b17ae7453c3d"  # pragma: allowlist secret
+_STABILIZATION_TECH_V12 = ""  # pragma: allowlist secret
 _STABILIZATION_AM_SOURCE = (
     "c701b42a223f118b2eede3ba38e18189bf492dab"  # pragma: allowlist secret - public content identity
 )
