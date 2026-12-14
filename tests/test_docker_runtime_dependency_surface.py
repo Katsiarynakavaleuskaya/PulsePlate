@@ -7735,6 +7735,13 @@ def test_stabilization_scanner_dispatch_verifies_the_correct_endpoint(
             "docs/deploy/STAGING.md",
         }
         assert allowed & staging == (staging if kind == "alertmanager" else set())
+        if kind == "alertmanager":
+            assert {
+                "scripts/ci/fetch_docker_source_artifacts.py",
+                "scripts/deploy.sh",
+                "scripts/deploy_production.sh",
+                "tests/test_docker_workflow_build_path_contract.py",
+            } <= allowed
         return {expected: (None, None)}
 
     monkeypatch.setattr(runtime_surface, "_publisher_tree_delta", delta)
