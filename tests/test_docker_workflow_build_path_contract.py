@@ -18666,6 +18666,33 @@ def test_alertmanager_corrective_retained_route_requires_exact_open_subject(
         assert calls == []
 
 
+@pytest.mark.parametrize("entries, size", [(768, 128), (64, 1024**2)])
+def test_alertmanager_repair_reader_bounds_immutable_git_reuse(
+    monkeypatch: pytest.MonkeyPatch, entries: int, size: int
+) -> None:
+    """An exact fit is reusable. The next object must be read live every time."""
+    monkeypatch.setattr(source_image.time, "monotonic", lambda: 10)
+    calls: list[str] = []
+
+    class API:
+        deadline = 20
+
+        def raw(self, path: str) -> bytes:
+            sha = path.rsplit("/", 1)[1]
+            calls.append(sha)
+            payload = json.dumps({"sha": sha, "truncated": False}).encode()
+            return payload.ljust(size if len(calls) <= entries else len(payload))
+
+    read = docker_sources._alertmanager_repair_reader(API(), reuse_git_objects=True)
+    for index in range(entries):
+        sha = f"{index:040x}"
+        assert read(f"/git/trees/{sha}")["sha"] == sha
+    for index in (0, entries - 1, entries, entries, entries - 1):
+        sha = f"{index:040x}"
+        assert read(f"/git/trees/{sha}")["sha"] == sha
+    assert calls == [f"{i:040x}" for i in range(entries)] + [f"{entries:040x}"] * 2
+
+
 def test_alertmanager_repair_reader_reuses_only_exact_git_objects(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

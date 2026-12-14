@@ -13698,7 +13698,7 @@ def _alertmanager_repair_reader(
             and (match[1] != "trees" or payload.get("truncated") is False),
             "AM_repair_immutable_git_object",
         )
-        if len(git_objects) < 512 and retained_bytes + len(raw) <= 64 * 1024**2:
+        if len(git_objects) < 768 and retained_bytes + len(raw) <= 64 * 1024**2:
             git_objects[endpoint] = raw
             retained_bytes += len(raw)
         return payload
