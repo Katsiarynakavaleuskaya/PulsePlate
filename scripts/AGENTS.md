@@ -257,6 +257,14 @@ phase budget, and its failure still blocks a successful cleanup result.
 
 ## Publisher repair designation
 
+When a repair changes `deploy/docker-compose.staging.yaml`, review its
+complete diff and run `python -m pytest -q tests/test_staging_runtime_diagnostics.py`
+before the long branch checks or any image qualification. Include this
+suite even when the changed-file selector omits it. Keep the observer's
+single source digest, independent test literal and `docs/deploy/STAGING.md`
+aligned with the reviewed bytes. A source update grants no deployment
+authority.
+
 Freeze the current main base B and commit the reviewed controller as K with
 the incumbent pins from B. Create its direct child W by replacing only the
 controller pin in each of the CI and CD callers. Before dispatch, inspect
