@@ -6,7 +6,7 @@ name: CI
 
 env:
   # ROOT creates C, independently reviews/designates it, then pins C before one normal C,H push.
-  ALERTMANAGER_CONTROLLER_SOURCE: '5a3472cd1e45b57f96efe3a9e82df65e50043d36' # pragma: allowlist secret - public immutable controller commit
+  ALERTMANAGER_CONTROLLER_SOURCE: '7ac70b7c8097695a4049b50a5bf1eb9afa58b752' # pragma: allowlist secret - public immutable controller commit
   ALERTMANAGER_PREPARATION_MINUTES: '14'
   ALERTMANAGER_PREP_SECONDS: '600'
   ALERTMANAGER_PAIR_SECONDS: '1800'
@@ -870,12 +870,12 @@ jobs:
             --artifact alertmanager --alertmanager-stage candidate-check --alertmanager-prepare-only \
             --source-sha "$SOURCE_SHA" --material-root "$material" \
             --alertmanager-controller-source "$ALERTMANAGER_CONTROLLER_SOURCE" \
-            --alertmanager-qualification-run 43808505545 --alertmanager-qualification-artifact 14199242996 \
-            --alertmanager-qualification-source e91033b4528a83782de3e7dc1e73e6def398348a \
-            --alertmanager-support-run 43810186398 --alertmanager-support-artifact 14200227448 \
-            --alertmanager-support-source e91033b4528a83782de3e7dc1e73e6def398348a \
-            --alertmanager-candidate-run 43811981051 --alertmanager-candidate-artifact 14202207192 \
-            --alertmanager-candidate-source e91033b4528a83782de3e7dc1e73e6def398348a \
+            --alertmanager-qualification-run 49203102376 --alertmanager-qualification-artifact 16713278916 \
+            --alertmanager-qualification-source c701b42a223f118b2eede3ba38e18189bf492dab \
+            --alertmanager-support-run 49203800694 --alertmanager-support-artifact 16713523831 \
+            --alertmanager-support-source c701b42a223f118b2eede3ba38e18189bf492dab \
+            --alertmanager-candidate-run 49204495209 --alertmanager-candidate-artifact 16714354817 \
+            --alertmanager-candidate-source c701b42a223f118b2eede3ba38e18189bf492dab \
             --output-dir "$RUNNER_TEMP/alertmanager-consumer-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - name: Remove designated AM controller after credential cleanup

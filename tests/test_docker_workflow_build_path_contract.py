@@ -122,8 +122,8 @@ def test_current_selected_images_match_live_identity_consumers(
             raw = (WORKFLOWS_DIR / workflow).read_text()
             assert raw.count(tuple_text) == raw.count(source_text) == expected_count
             for kind, run_id, artifact_id in (
-                ("qualification", 43808505545, 14199242996),
-                ("support", 43810186398, 14200227448),
+                ("qualification", 49203102376, 16713278916),
+                ("support", 49203800694, 16713523831),
             ):
                 selector = (
                     f"--alertmanager-{kind}-run {run_id} "
@@ -136,6 +136,7 @@ def test_current_selected_images_match_live_identity_consumers(
                 )
         for name in ("alertmanager", "amtool"):
             assert oracle["expected_modules"][name]["stdlib"] == "v1.27.4"
+            assert oracle["expected_modules"][name]["github.com/klauspost/compress"] == "v1.20.2"
 
 
 @pytest.mark.parametrize("tool_selected", [False, True], ids=["without-tool", "with-tool"])
@@ -8330,11 +8331,20 @@ def _alertmanager_proposal_arguments(output: Path) -> list[str]:
     ]
 
 
-def _alertmanager_062_binary_fixture() -> tuple[dict[str, Any], dict[str, bytes]]:
+def _alertmanager_062_binary_fixture(
+    *, selected_modules: dict[str, dict[str, str]] | None = None
+) -> tuple[dict[str, Any], dict[str, bytes]]:
     """Two command closures share x/net but link different additional modules."""
     import base64
 
     versions = {"golang.org/x/net": "v0.62.0", "example.org/a": "v1.2.0", "example.org/b": "v2.0.0"}
+    if selected_modules is not None:
+        versions = {}
+        for command_modules in selected_modules.values():
+            assert command_modules["github.com/klauspost/compress"] == "v1.20.2"
+            for path, version in command_modules.items():
+                if path not in {"stdlib", "github.com/prometheus/alertmanager"}:
+                    assert versions.setdefault(path, version) == version
     rows = [
         {
             "Path": p,
@@ -8346,7 +8356,11 @@ def _alertmanager_062_binary_fixture() -> tuple[dict[str, Any], dict[str, bytes]
     lock = "".join(f'{r["Path"]} {r["Version"]} {r["Sum"]}\n' for r in rows).encode()
     packages, streams = {}, {}
     for i, binary in enumerate(("alertmanager", "amtool")):
-        modules = [rows[0], rows[i + 1]]
+        modules = (
+            [rows[0], rows[i + 1]]
+            if selected_modules is None
+            else [row for row in rows if row["Path"] in selected_modules[binary]]
+        )
         packages[binary] = [{"Module": m} for m in modules]
         prefix = _alertmanager_buildinfo(binary).replace(b"go1.27.2", b"go1.27.3")
         streams[binary] = b"".join(
@@ -8356,7 +8370,11 @@ def _alertmanager_062_binary_fixture() -> tuple[dict[str, Any], dict[str, bytes]
         {"modules": rows, "packages": packages, "derived": {"go.sum": lock}}
     )
     return {
-        "derivation_epoch": docker_sources._ALERT_XNET062_METADATA_EPOCH,
+        "derivation_epoch": (
+            docker_sources._ALERT_COMPRESS_EPOCH
+            if selected_modules is not None
+            else docker_sources._ALERT_XNET062_METADATA_EPOCH
+        ),
         "command_module_inputs": inputs,
     }, streams
 
@@ -18452,7 +18470,9 @@ def test_alertmanager_062_maintained_compiler_does_not_waive_surviving_stdlib_fi
     monkeypatch.setattr(
         docker_sources, "_ALERT_CURRENT_SCAN_ORACLE", historical_alertmanager_selection["scan"]
     )
-    qualification_plan, synthetic_streams = _alertmanager_062_binary_fixture()
+    qualification_plan, synthetic_streams = _alertmanager_062_binary_fixture(
+        selected_modules=historical_alertmanager_selection["scan"]["expected_modules"]
+    )
     compiler_version = source_image.CURRENT_GO.go_version.split()[2]
     build_information: dict[str, Any] = {
         binary: docker_sources._alertmanager_build_information(
@@ -18482,6 +18502,7 @@ def test_alertmanager_062_maintained_compiler_does_not_waive_surviving_stdlib_fi
             current=True,
             proof_mode="accepted-live",
             upstream_version="0.34.2",
+            qualification_plan=qualification_plan,
             compiler_artifact=source_image.CURRENT_GO,
         )["findings"]
         == []
@@ -18505,6 +18526,7 @@ def test_alertmanager_062_maintained_compiler_does_not_waive_surviving_stdlib_fi
             current=True,
             proof_mode="accepted-live",
             upstream_version="0.34.2",
+            qualification_plan=qualification_plan,
             compiler_artifact=source_image.CURRENT_GO,
         )
 
@@ -18532,7 +18554,7 @@ def test_alertmanager_062_accepted_live_scan_rejects_crossed_compiler_context(
         )["findings"]
         == []
     )
-    with pytest.raises(source_image.QualificationError, match="AM_accepted_scan_compiler_tuple"):
+    with pytest.raises(source_image.QualificationError, match="AM_compress_candidate_context"):
         docker_sources._alertmanager_candidate_inventory(
             report,
             report["Metadata"]["ImageID"],

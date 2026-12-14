@@ -1389,6 +1389,7 @@ def test_alertmanager_publication_owns_complete_budget_without_other_job_changes
         == "${{ fromJSON(vars.ALERTMANAGER_PUBLISHER_JOB_MINUTES || '240') }}"
     )
     assert env["ALERTMANAGER_PUBLISHER_JOB_MINUTES"] == job["timeout-minutes"]
+    assert job["env"]["ALERTMANAGER_PRODUCER_PR"] == "2513"
     native = int(env["ALERTMANAGER_NATIVE_SECONDS"]) + int(
         env["ALERTMANAGER_NATIVE_CLEANUP_SECONDS"]
     )

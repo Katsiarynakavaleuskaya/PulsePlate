@@ -111,7 +111,7 @@ env:
   IMAGE_NAME: ${{ github.repository }}
   # Phase values are workflow-owned. Code validates ceilings without fallback values.
   # ROOT creates C, independently reviews/designates it, then pins C before one normal C,H push.
-  ALERTMANAGER_CONTROLLER_SOURCE: '5a3472cd1e45b57f96efe3a9e82df65e50043d36' # pragma: allowlist secret - public immutable controller commit
+  ALERTMANAGER_CONTROLLER_SOURCE: '7ac70b7c8097695a4049b50a5bf1eb9afa58b752' # pragma: allowlist secret - public immutable controller commit
   ALERTMANAGER_PREPARATION_MINUTES: '14'
   ALERTMANAGER_NATIVE_STEP_MINUTES: '42'
   ALERTMANAGER_LIVE_SECURITY_MINUTES: '32'
@@ -697,9 +697,9 @@ jobs:
       ALERTMANAGER_JOB_TIMEOUT_MINUTES: '80'
       ALERTMANAGER_CALLER_KIND: standalone
       # Real retained coordinates are set only after the separately admitted candidate exists.
-      AM_CANDIDATE_RUN: '43811981051'
-      AM_CANDIDATE_ARTIFACT: '14202207192'
-      AM_CANDIDATE_SOURCE: 'e91033b4528a83782de3e7dc1e73e6def398348a'
+      AM_CANDIDATE_RUN: '49204495209'
+      AM_CANDIDATE_ARTIFACT: '16714354817'
+      AM_CANDIDATE_SOURCE: 'c701b42a223f118b2eede3ba38e18189bf492dab'  # pragma: allowlist secret - verified public Git SHA
     steps:
       - name: Checkout exact current AM PR source
         timeout-minutes: 1
@@ -764,12 +764,12 @@ jobs:
             --artifact alertmanager --alertmanager-stage candidate-check --alertmanager-prepare-only \
             --source-sha "$SOURCE_SHA" --material-root "$material" \
             --alertmanager-controller-source "$ALERTMANAGER_CONTROLLER_SOURCE" \
-            --alertmanager-qualification-run 43808505545 --alertmanager-qualification-artifact 14199242996 \
-            --alertmanager-qualification-source e91033b4528a83782de3e7dc1e73e6def398348a \
-            --alertmanager-support-run 43810186398 --alertmanager-support-artifact 14200227448 \
-            --alertmanager-support-source e91033b4528a83782de3e7dc1e73e6def398348a \
-            --alertmanager-candidate-run 43811981051 --alertmanager-candidate-artifact 14202207192 \
-            --alertmanager-candidate-source e91033b4528a83782de3e7dc1e73e6def398348a \
+            --alertmanager-qualification-run 49203102376 --alertmanager-qualification-artifact 16713278916 \
+            --alertmanager-qualification-source c701b42a223f118b2eede3ba38e18189bf492dab \
+            --alertmanager-support-run 49203800694 --alertmanager-support-artifact 16713523831 \
+            --alertmanager-support-source c701b42a223f118b2eede3ba38e18189bf492dab \
+            --alertmanager-candidate-run 49204495209 --alertmanager-candidate-artifact 16714354817 \
+            --alertmanager-candidate-source c701b42a223f118b2eede3ba38e18189bf492dab \
             --output-dir "$RUNNER_TEMP/alertmanager-consumer-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - name: Remove designated AM controller after credential cleanup
@@ -961,6 +961,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: &am-publisher-job-timeout ${{ fromJSON(vars.ALERTMANAGER_PUBLISHER_JOB_MINUTES || '240') }}
     env:
+      ALERTMANAGER_PRODUCER_PR: '2513'
       ALERTMANAGER_PUBLISHER_JOB_MINUTES: *am-publisher-job-timeout
       ALERTMANAGER_PUBLISHER_STEP_MINUTES: '176'
       ALERTMANAGER_PUBLISHER_SECONDS: '10440'
@@ -2161,12 +2162,12 @@ jobs:
             --artifact alertmanager --alertmanager-stage candidate-check --alertmanager-prepare-only \
             --source-sha "$SOURCE_SHA" --material-root "$material" \
             --alertmanager-controller-source "$controller_source" \
-            --alertmanager-qualification-run 43808505545 --alertmanager-qualification-artifact 14199242996 \
-            --alertmanager-qualification-source e91033b4528a83782de3e7dc1e73e6def398348a \
-            --alertmanager-support-run 43810186398 --alertmanager-support-artifact 14200227448 \
-            --alertmanager-support-source e91033b4528a83782de3e7dc1e73e6def398348a \
-            --alertmanager-candidate-run 43811981051 --alertmanager-candidate-artifact 14202207192 \
-            --alertmanager-candidate-source e91033b4528a83782de3e7dc1e73e6def398348a \
+            --alertmanager-qualification-run 49203102376 --alertmanager-qualification-artifact 16713278916 \
+            --alertmanager-qualification-source c701b42a223f118b2eede3ba38e18189bf492dab \
+            --alertmanager-support-run 49203800694 --alertmanager-support-artifact 16713523831 \
+            --alertmanager-support-source c701b42a223f118b2eede3ba38e18189bf492dab \
+            --alertmanager-candidate-run 49204495209 --alertmanager-candidate-artifact 16714354817 \
+            --alertmanager-candidate-source c701b42a223f118b2eede3ba38e18189bf492dab \
             --output-dir "$RUNNER_TEMP/alertmanager-consumer-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           printf 'controller_source=%s\n' "$controller_source" >> "$GITHUB_OUTPUT"
 
@@ -2942,12 +2943,12 @@ jobs:
             --artifact alertmanager --alertmanager-stage candidate-check --alertmanager-prepare-only \
             --source-sha "$SOURCE_SHA" --material-root "$material" \
             --alertmanager-controller-source "$controller_source" \
-            --alertmanager-qualification-run 43808505545 --alertmanager-qualification-artifact 14199242996 \
-            --alertmanager-qualification-source e91033b4528a83782de3e7dc1e73e6def398348a \
-            --alertmanager-support-run 43810186398 --alertmanager-support-artifact 14200227448 \
-            --alertmanager-support-source e91033b4528a83782de3e7dc1e73e6def398348a \
-            --alertmanager-candidate-run 43811981051 --alertmanager-candidate-artifact 14202207192 \
-            --alertmanager-candidate-source e91033b4528a83782de3e7dc1e73e6def398348a \
+            --alertmanager-qualification-run 49203102376 --alertmanager-qualification-artifact 16713278916 \
+            --alertmanager-qualification-source c701b42a223f118b2eede3ba38e18189bf492dab \
+            --alertmanager-support-run 49203800694 --alertmanager-support-artifact 16713523831 \
+            --alertmanager-support-source c701b42a223f118b2eede3ba38e18189bf492dab \
+            --alertmanager-candidate-run 49204495209 --alertmanager-candidate-artifact 16714354817 \
+            --alertmanager-candidate-source c701b42a223f118b2eede3ba38e18189bf492dab \
             --output-dir "$RUNNER_TEMP/alertmanager-consumer-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           printf 'controller_source=%s\n' "$controller_source" >> "$GITHUB_OUTPUT"
 

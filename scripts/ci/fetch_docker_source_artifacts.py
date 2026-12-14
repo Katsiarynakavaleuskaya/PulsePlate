@@ -996,8 +996,8 @@ _ALERT_HISTORICAL_AM11: dict[str, Any] = {
     "OCI_archive_sha256": "fa74ac0777c59c73299c6424239038bfcd9b0a0d7366beaf24fc432b364090c1",
 }
 
-# The selected candidate retains its original producer source and complete native graph.
-_ALERT_ACCEPTED_CANDIDATE: dict[str, Any] | None = {
+# Previous 0.34.2 producer used only for historical lineage and the BASE comparison.
+_ALERT_HISTORICAL_0342: dict[str, Any] = {
     "run": 43811981051,
     "attempt": 1,
     "artifact": 14202207192,
@@ -1430,6 +1430,547 @@ _ALERT_ACCEPTED_CANDIDATE: dict[str, Any] | None = {
         "default_CA_sha256": "e9c7b63ee2623386e9b0a3ee32f499d01a8ea23dc83b8383ddff9f8e749543b7",
     },
     "OCI_archive_sha256": "7c52136517c80b1c6323f2c8713d4dac18184a2cb03f5b597926e67baf507c81",
+}
+
+# The selected candidate retains its original producer source and complete native graph.
+_ALERT_ACCEPTED_CANDIDATE: dict[str, Any] | None = {
+    "run": 49204495209,
+    "attempt": 1,
+    "artifact": 16714354817,
+    "source": "c701b42a223f118b2eede3ba38e18189bf492dab",  # pragma: allowlist secret - public OCI or Git digest
+    "job": 151369496592,
+    "zip_sha256": "419ab216f45ca0cdd7fbc4c55f05544beb8dd827034e43aeb7fe8aee5a701428",  # pragma: allowlist secret - public OCI or Git digest
+    "source_files": {
+        "scripts/ci/fetch_docker_source_artifacts.py": "d817ed2f21f072f0ef201b6cadfb4ab71a0340f294ad424f9046333e7f87ed19",  # pragma: allowlist secret - public OCI or Git digest
+        ".github/workflows/cd.yml": "f52c616eaf95f4e52fc094323df45c2bbc161529f1635636052c063bc3a32e25",  # pragma: allowlist secret - public OCI or Git digest
+        "scripts/ci/docker_source_artifacts.json": "98aaebd50f7285bb1708a3ab24b7af2b14074c166c4f34a60552e0e8d8c3bb3f",  # pragma: allowlist secret - public OCI or Git digest
+        "deploy/alertmanager/Containerfile": "2c70a5f492866c30e2c7db69be001003c674ef0f16b336f94a8a23be2777de13",  # pragma: allowlist secret - public OCI or Git digest
+        "deploy/alertmanager/alertmanager.yml": "5dc1025c293763618febeb74c17edcb126ad943f9b20c2296c67847e9f977549",  # pragma: allowlist secret - public OCI or Git digest
+        "tests/test_notify_premium_alias_checkpoint_failure.py": "ef80c9fd37cb454e031cd7390f31d86ecde51819c4434427366f45a352f7ea33",  # pragma: allowlist secret - public OCI or Git digest
+    },
+    "graph": {
+        "manifest": {
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": "sha256:724c028fae280538578a5a47051ede5c2fc81b8f9bc93ace6700194d50a67017",  # pragma: allowlist secret - public OCI or Git digest
+            "size": 5085,
+        },
+        "config": {
+            "mediaType": "application/vnd.oci.image.config.v1+json",
+            "digest": "sha256:3b5f158e6ea68dcca847a745ddefbc510a873c1e7d968513c688f24d50c1eca8",  # pragma: allowlist secret - public OCI or Git digest
+            "size": 5243,
+        },
+        "layers": [
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:9486261b5a13f63ca6904b36721527ac8f19df53d300560138d69ae9b4c203de",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 491520,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:621c35e751a51a9a9dc3e80aa0b7fe8be2a93402ea6ccd307d30852cd7776cda",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 40960,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:92a3b02188b326c1b10a0a375d3c0019dff4ee8ff02a4b51a7e640bb9400932f",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 1157120,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:ef430e4865b6130e131d5777c1d072fdcc89478668d10ab41a18549e0fdc88b5",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 1331200,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:275a30dd8ce958b21daa9ad962c6fbc09f98306ee2f486b65c9075dc257b1412",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 102400,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:4d049f83d9cf21d1f5cc0e11deaf36df02790d0e60c1a3829538fb4b61685368",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 1536,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:af5aa97ebe6ce1604747ec1e21af7136ded391bcabe4acef882e718a87c86bcc",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 2560,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:6f1cdceb6a3146f0ccb986521156bef8a422cdbb0863396f7f751f575ba308f4",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 2560,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:bd3cdfae1d3fdd83a2231d608969b38b82349777c2fff9a7c12d54f8ac5c9b38",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 2560,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:4cde6b0bb6f50a5f255eef7b2a42162c661cf776b803225dcac9a659e396bb6b",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 1536,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:ad51d0769d16ba578106a177987dfe3d2e02c1668c852b795b2f6b024068242a",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 2048,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:187cfc6d1e3e8a40a5e64653bcd3239c140807dcf1c09e48021178705a5a6139",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 3072,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:0762a1f6557d1e88a761ab05aa7f65a10dc0e559913ea13befb873d907e1a396",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 276480,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                "digest": "sha256:64db51eccd8bc4bf5eadac27dcb4c69b4d185b44a323f135ff86c2819ce01f06",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 25515711,
+                "annotations": {
+                    "buildkit/rewritten-timestamp": "0",
+                },
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                "digest": "sha256:7db23244594f86c45e9b8842864583648b4292ffc087d2031528f9d46efb9db1",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 15804861,
+                "annotations": {
+                    "buildkit/rewritten-timestamp": "0",
+                },
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                "digest": "sha256:ed53005ab7a3eda1c4e318dc3749f1b0e1bbaf7b1f512f5ed23874920a8e1b67",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 757847,
+                "annotations": {
+                    "buildkit/rewritten-timestamp": "0",
+                },
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                "digest": "sha256:3f7073302b8d53123283aed48a518b1921ce8feddb14942d83394be258419f72",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 757849,
+                "annotations": {
+                    "buildkit/rewritten-timestamp": "0",
+                },
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                "digest": "sha256:45b6955d306ab4f615bb5dbf288dcdc2db5c8c04934a4e6b8681f33a298d5c16",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 612,
+                "annotations": {
+                    "buildkit/rewritten-timestamp": "0",
+                },
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                "digest": "sha256:088129772a902e049909e77376849a4f5363c89f983d50a5138904bb41a0a92d",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 4010,
+                "annotations": {
+                    "buildkit/rewritten-timestamp": "0",
+                },
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                "digest": "sha256:9426ce3b6d972a36e7f2ac052b62757765a9209a376f43bb6f17c404b3cb804d",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 297,
+                "annotations": {
+                    "buildkit/rewritten-timestamp": "0",
+                },
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                "digest": "sha256:1bcd9d02d07c61ea09b224e897faef8c89a6c46f2892c57f6549e312610d6dcb",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 97,
+                "annotations": {
+                    "buildkit/rewritten-timestamp": "0",
+                },
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                "digest": "sha256:4f4fb700ef54461cfa02571ae0db9a0dc1e0cdb5577484a6d75e68dc38e8acc1",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 32,
+                "annotations": {
+                    "buildkit/rewritten-timestamp": "0",
+                },
+            },
+        ],
+        "diff_ids": [
+            "sha256:9486261b5a13f63ca6904b36721527ac8f19df53d300560138d69ae9b4c203de",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:621c35e751a51a9a9dc3e80aa0b7fe8be2a93402ea6ccd307d30852cd7776cda",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:92a3b02188b326c1b10a0a375d3c0019dff4ee8ff02a4b51a7e640bb9400932f",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:ef430e4865b6130e131d5777c1d072fdcc89478668d10ab41a18549e0fdc88b5",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:275a30dd8ce958b21daa9ad962c6fbc09f98306ee2f486b65c9075dc257b1412",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:4d049f83d9cf21d1f5cc0e11deaf36df02790d0e60c1a3829538fb4b61685368",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:af5aa97ebe6ce1604747ec1e21af7136ded391bcabe4acef882e718a87c86bcc",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:6f1cdceb6a3146f0ccb986521156bef8a422cdbb0863396f7f751f575ba308f4",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:bd3cdfae1d3fdd83a2231d608969b38b82349777c2fff9a7c12d54f8ac5c9b38",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:4cde6b0bb6f50a5f255eef7b2a42162c661cf776b803225dcac9a659e396bb6b",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:ad51d0769d16ba578106a177987dfe3d2e02c1668c852b795b2f6b024068242a",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:187cfc6d1e3e8a40a5e64653bcd3239c140807dcf1c09e48021178705a5a6139",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:0762a1f6557d1e88a761ab05aa7f65a10dc0e559913ea13befb873d907e1a396",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:156060225828541f47c8fe1648580e71627444a1210f9730eecd4571911c669c",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:d2c22def579034bd4f00ce49469d138c21e63172ec60243bd2629fce329b2492",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:f051c02db927594f23745b7dc826033115c2e33debba4d67204ae615943f7e73",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:94e89fbfb258668bb6fdc87b0fc7f37eeeefd1fc89aa739bcc57ffada8663f8b",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:65f56c9aa7619e167cb91d1beb61ced1d834816e96a73af2aa760f3ef433245c",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:e24bff050ddf9053222fc87bb07da9d515fdffaa6b8f00b613dc4229f0b3b150",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:3a4a9e6bb5564f8d757029258936b0c566d6110e1339463f0bfb729b30ed2ed5",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:620f62c178df2355281c80decca65ea32427834c05d5a78ea387547f5fd13435",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",  # pragma: allowlist secret - public OCI or Git digest
+        ],
+        "configuration": {
+            "architecture": "amd64",
+            "config": {
+                "User": "65534:65534",
+                "ExposedPorts": {
+                    "9093/tcp": {},
+                },
+                "Env": [
+                    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                    "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
+                ],
+                "Entrypoint": [
+                    "/bin/alertmanager",
+                ],
+                "Cmd": [
+                    "--config.file=/etc/alertmanager/alertmanager.yml",
+                    "--storage.path=/alertmanager",
+                    "--cluster.listen-address=",
+                ],
+                "Volumes": {
+                    "/alertmanager": {},
+                },
+                "WorkingDir": "/alertmanager",
+                "ArgsEscaped": True,
+            },
+            "created": "1970-01-01T00:00:00Z",
+            "history": [
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build @trixie//base-files/amd64:data_statusd",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build @trixie//netbase/amd64:data_statusd",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build @trixie//tzdata/amd64:data_statusd",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build @trixie//tzdata-legacy/amd64:data_statusd",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build @trixie//media-types/amd64:data_statusd",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build //common:rootfs",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build //common:passwd",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build //common:home",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build //common:group",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build //common:tmp",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build //static:nsswitch",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build //common:os_release_debian13",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build //common:cacerts_debian13_amd64_tar",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "COPY alertmanager /usr/bin/alertmanager # buildkit",
+                    "comment": "buildkit.dockerfile.v0",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "COPY amtool /usr/bin/amtool # buildkit",
+                    "comment": "buildkit.dockerfile.v0",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "COPY probe-bin-bracket /usr/bin/wget # buildkit",
+                    "comment": "buildkit.dockerfile.v0",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "COPY probe-bin-bracket /usr/bin/httpd # buildkit",
+                    "comment": "buildkit.dockerfile.v0",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "COPY alertmanager.yml /etc/alertmanager/alertmanager.yml # buildkit",
+                    "comment": "buildkit.dockerfile.v0",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "COPY LICENSE /LICENSE # buildkit",
+                    "comment": "buildkit.dockerfile.v0",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "COPY NOTICE /NOTICE # buildkit",
+                    "comment": "buildkit.dockerfile.v0",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "USER 65534:65534",
+                    "comment": "buildkit.dockerfile.v0",
+                    "empty_layer": True,
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "COPY --chown=65534:65534 --chmod=0700 storage-dir /alertmanager # buildkit",
+                    "comment": "buildkit.dockerfile.v0",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "WORKDIR /alertmanager",
+                    "comment": "buildkit.dockerfile.v0",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "EXPOSE [9093/tcp]",
+                    "comment": "buildkit.dockerfile.v0",
+                    "empty_layer": True,
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "VOLUME [/alertmanager]",
+                    "comment": "buildkit.dockerfile.v0",
+                    "empty_layer": True,
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": 'ENTRYPOINT ["/bin/alertmanager"]',
+                    "comment": "buildkit.dockerfile.v0",
+                    "empty_layer": True,
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": 'CMD ["--config.file=/etc/alertmanager/alertmanager.yml" "--storage.path=/alertmanager" "--cluster.listen-address="]',
+                    "comment": "buildkit.dockerfile.v0",
+                    "empty_layer": True,
+                },
+            ],
+            "os": "linux",
+            "rootfs": {
+                "type": "layers",
+                "diff_ids": [
+                    "sha256:9486261b5a13f63ca6904b36721527ac8f19df53d300560138d69ae9b4c203de",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:621c35e751a51a9a9dc3e80aa0b7fe8be2a93402ea6ccd307d30852cd7776cda",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:92a3b02188b326c1b10a0a375d3c0019dff4ee8ff02a4b51a7e640bb9400932f",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:ef430e4865b6130e131d5777c1d072fdcc89478668d10ab41a18549e0fdc88b5",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:275a30dd8ce958b21daa9ad962c6fbc09f98306ee2f486b65c9075dc257b1412",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:4d049f83d9cf21d1f5cc0e11deaf36df02790d0e60c1a3829538fb4b61685368",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:af5aa97ebe6ce1604747ec1e21af7136ded391bcabe4acef882e718a87c86bcc",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:6f1cdceb6a3146f0ccb986521156bef8a422cdbb0863396f7f751f575ba308f4",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:bd3cdfae1d3fdd83a2231d608969b38b82349777c2fff9a7c12d54f8ac5c9b38",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:4cde6b0bb6f50a5f255eef7b2a42162c661cf776b803225dcac9a659e396bb6b",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:ad51d0769d16ba578106a177987dfe3d2e02c1668c852b795b2f6b024068242a",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:187cfc6d1e3e8a40a5e64653bcd3239c140807dcf1c09e48021178705a5a6139",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:0762a1f6557d1e88a761ab05aa7f65a10dc0e559913ea13befb873d907e1a396",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:156060225828541f47c8fe1648580e71627444a1210f9730eecd4571911c669c",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:d2c22def579034bd4f00ce49469d138c21e63172ec60243bd2629fce329b2492",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:f051c02db927594f23745b7dc826033115c2e33debba4d67204ae615943f7e73",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:94e89fbfb258668bb6fdc87b0fc7f37eeeefd1fc89aa739bcc57ffada8663f8b",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:65f56c9aa7619e167cb91d1beb61ced1d834816e96a73af2aa760f3ef433245c",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:e24bff050ddf9053222fc87bb07da9d515fdffaa6b8f00b613dc4229f0b3b150",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:3a4a9e6bb5564f8d757029258936b0c566d6110e1339463f0bfb729b30ed2ed5",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:620f62c178df2355281c80decca65ea32427834c05d5a78ea387547f5fd13435",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",  # pragma: allowlist secret - public OCI or Git digest
+                ],
+            },
+        },
+        "payload": [
+            {
+                "path": "usr",
+                "mode": 493,
+                "uid": 0,
+                "gid": 0,
+                "size": 0,
+                "type": "directory",
+            },
+            {
+                "path": "usr/bin",
+                "mode": 493,
+                "uid": 0,
+                "gid": 0,
+                "size": 0,
+                "type": "directory",
+            },
+            {
+                "path": "usr/bin/alertmanager",
+                "mode": 365,
+                "uid": 0,
+                "gid": 0,
+                "size": 50414333,
+                "type": "file",
+                "sha256": "b4927e67a5f62ce7093e110a56f09f367dd4d817c9495285483f7e05c27387fb",  # pragma: allowlist secret - public OCI or Git digest
+            },
+            {
+                "path": "usr",
+                "mode": 493,
+                "uid": 0,
+                "gid": 0,
+                "size": 0,
+                "type": "directory",
+            },
+            {
+                "path": "usr/bin",
+                "mode": 493,
+                "uid": 0,
+                "gid": 0,
+                "size": 0,
+                "type": "directory",
+            },
+            {
+                "path": "usr/bin/amtool",
+                "mode": 365,
+                "uid": 0,
+                "gid": 0,
+                "size": 30695108,
+                "type": "file",
+                "sha256": "c3aa073d148d14a67c8edb2f1f6de03687603bf7e034a9763692bb4f63ddfaa2",  # pragma: allowlist secret - public OCI or Git digest
+            },
+            {
+                "path": "usr",
+                "mode": 493,
+                "uid": 0,
+                "gid": 0,
+                "size": 0,
+                "type": "directory",
+            },
+            {
+                "path": "usr/bin",
+                "mode": 493,
+                "uid": 0,
+                "gid": 0,
+                "size": 0,
+                "type": "directory",
+            },
+            {
+                "path": "usr/bin/wget",
+                "mode": 365,
+                "uid": 0,
+                "gid": 0,
+                "size": 1173752,
+                "type": "file",
+                "sha256": "462febe85977f9787d1d4a45fae0c0858fdb65f2312ccb95e034a505cbaaebfe",  # pragma: allowlist secret - public OCI or Git digest
+            },
+            {
+                "path": "usr",
+                "mode": 493,
+                "uid": 0,
+                "gid": 0,
+                "size": 0,
+                "type": "directory",
+            },
+            {
+                "path": "usr/bin",
+                "mode": 493,
+                "uid": 0,
+                "gid": 0,
+                "size": 0,
+                "type": "directory",
+            },
+            {
+                "path": "usr/bin/httpd",
+                "mode": 365,
+                "uid": 0,
+                "gid": 0,
+                "size": 1173752,
+                "type": "file",
+                "sha256": "462febe85977f9787d1d4a45fae0c0858fdb65f2312ccb95e034a505cbaaebfe",  # pragma: allowlist secret - public OCI or Git digest
+            },
+            {
+                "path": "etc",
+                "mode": 493,
+                "uid": 0,
+                "gid": 0,
+                "size": 0,
+                "type": "directory",
+            },
+            {
+                "path": "etc/alertmanager",
+                "mode": 493,
+                "uid": 0,
+                "gid": 0,
+                "size": 0,
+                "type": "directory",
+            },
+            {
+                "path": "etc/alertmanager/alertmanager.yml",
+                "mode": 292,
+                "uid": 0,
+                "gid": 0,
+                "size": 1094,
+                "type": "file",
+                "sha256": "5dc1025c293763618febeb74c17edcb126ad943f9b20c2296c67847e9f977549",  # pragma: allowlist secret - public OCI or Git digest
+            },
+            {
+                "path": "LICENSE",
+                "mode": 292,
+                "uid": 0,
+                "gid": 0,
+                "size": 11357,
+                "type": "file",
+                "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",  # pragma: allowlist secret - public OCI or Git digest
+            },
+            {
+                "path": "NOTICE",
+                "mode": 292,
+                "uid": 0,
+                "gid": 0,
+                "size": 311,
+                "type": "file",
+                "sha256": "24f7d73529defd2e28b4bb5e0f0396cebb6d3e74b7f66a26b62d0d3251431582",  # pragma: allowlist secret - public OCI or Git digest
+            },
+            {
+                "path": "alertmanager",
+                "mode": 448,
+                "uid": 65534,
+                "gid": 65534,
+                "size": 0,
+                "type": "directory",
+            },
+        ],
+        "files": {
+            "usr/bin/alertmanager": "b4927e67a5f62ce7093e110a56f09f367dd4d817c9495285483f7e05c27387fb",  # pragma: allowlist secret - public OCI or Git digest
+            "usr/bin/amtool": "c3aa073d148d14a67c8edb2f1f6de03687603bf7e034a9763692bb4f63ddfaa2",  # pragma: allowlist secret - public OCI or Git digest
+            "usr/bin/wget": "462febe85977f9787d1d4a45fae0c0858fdb65f2312ccb95e034a505cbaaebfe",  # pragma: allowlist secret - public OCI or Git digest
+            "usr/bin/httpd": "462febe85977f9787d1d4a45fae0c0858fdb65f2312ccb95e034a505cbaaebfe",  # pragma: allowlist secret - public OCI or Git digest
+            "etc/alertmanager/alertmanager.yml": "5dc1025c293763618febeb74c17edcb126ad943f9b20c2296c67847e9f977549",  # pragma: allowlist secret - public OCI or Git digest
+            "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",  # pragma: allowlist secret - public OCI or Git digest
+            "NOTICE": "24f7d73529defd2e28b4bb5e0f0396cebb6d3e74b7f66a26b62d0d3251431582",  # pragma: allowlist secret - public OCI or Git digest
+        },
+        "default_CA_sha256": "e9c7b63ee2623386e9b0a3ee32f499d01a8ea23dc83b8383ddff9f8e749543b7",  # pragma: allowlist secret - public OCI or Git digest
+    },
+    "OCI_archive_sha256": "ae27d7706adf0c2ac06f7b87ee08dd11d9c1571c52ad945822bad453e3aca23b",  # pragma: allowlist secret - public OCI or Git digest
 }
 
 # Only these two reviewed upstream repository/ref records use codeload basenames.
@@ -4023,7 +4564,9 @@ _ALERT_COMPRESS_PREDECESSOR = (
     "5fd5c2cfb0e8ebf88059cd40f7c73ba23a6e07d3"  # pragma: allowlist secret - public Git SHA
 )
 # Pin only after the actual #2513 candidate passes independent inspection.
-_ALERT_COMPRESS_PRODUCER_SHA256: str | None = None
+_ALERT_COMPRESS_PRODUCER_SHA256: str | None = (
+    "d817ed2f21f072f0ef201b6cadfb4ab71a0340f294ad424f9046333e7f87ed19"  # pragma: allowlist secret - public content identity
+)
 
 
 def _alertmanager_compress_source(binding: dict[str, Any]) -> bool:
@@ -4722,8 +5265,14 @@ def _alertmanager_publication_predecessor(
             _alertmanager_original_lineage(api) == upstream, "AM_publication_source_context_drift"
         )
     require(upstream in ("0.34.1", "0.34.2"), "AM_publication_authenticated_source_epoch_HOLD")
-    selected_pr = 2494 if upstream == "0.34.2" else _ALERT_RECEIVER_PR
-    selected_branch = _ALERT_Q_BRANCH if upstream == "0.34.2" else _ALERT_RECEIVER_BRANCH
+    compress = _alertmanager_compress_source(accepted)
+    if compress:
+        require(upstream == "0.34.2" and not consumer_2495, "AM_compress_publication_context")
+        selected_pr, selected_branch = 2513, _ALERT_COMPRESS_BRANCH
+    elif upstream == "0.34.2":
+        selected_pr, selected_branch = 2494, _ALERT_Q_BRANCH
+    else:
+        selected_pr, selected_branch = _ALERT_RECEIVER_PR, _ALERT_RECEIVER_BRANCH
     endpoint = "/repos/Katsiarynakavaleuskaya/PulsePlate"
     pr = api.json(endpoint + "/pulls/" + str(selected_pr))
     merge = pr.get("merge_commit_sha") if type(pr) is dict else None
@@ -4911,6 +5460,7 @@ def _alertmanager_publication_predecessor(
             and built["automatic_retries"] == 0
             and built.get("owned_absence_observed") is True
             and admission.get("mode") == "H"
+            and (not compress or admission.get("branch") == "main")
             and admission.get("source") == publisher
             and admission.get("run") == producer["run"]
             and admission.get("job") == producer["job"]
@@ -5032,7 +5582,9 @@ def _alertmanager_publication_predecessor(
         # Q/S producer above. Its plan is that producer's existing same bound plan;
         # no historical Q acquisition or second plan parser is introduced here.
         require(
-            type(built.get("plan")) is dict and type(built.get("root_inputs")) is dict,
+            type(built.get("plan")) is dict
+            and type(built.get("root_inputs")) is dict
+            and (built["plan"].get("derivation_epoch") == _ALERT_COMPRESS_EPOCH) == compress,
             "AM_current_H_same_producer_plan",
         )
         from scripts.ci.prometheus_source_image import Artifact, GO, RETAINED_GO, CURRENT_GO
@@ -5212,6 +5764,11 @@ def _alertmanager_publication_predecessor(
                 "AM_publication_run_source",
             )
             publisher = cast(str, publisher)
+            # The prior publication on #2503 is genuine, but its 0.34.2
+            # binaries belong to #2494. Only the actual #2513 squash can
+            # publish this generation. Filter before querying jobs or ancestry.
+            if compress and publisher != merge:
+                continue
             if not (
                 run.get("head_branch") == "main"
                 and run.get("event") == "workflow_dispatch"
@@ -9629,13 +10186,13 @@ def _alertmanager_build_information(
 # Accepted live scan oracle from original candidate build-info and immutable S packages.
 _ALERT_CURRENT_SCAN_ORACLE: dict[str, dict[str, Any]] = {
     "subject": {
-        "source": "e91033b4528a83782de3e7dc1e73e6def398348a",
+        "source": "c701b42a223f118b2eede3ba38e18189bf492dab",  # pragma: allowlist secret - public image identity
         "upstream_version": "0.34.2",
-        "manifest": "sha256:873bc6cfae14edcf9f2acf2d81f9863f98ee8f78623125a7e02642a66e3bbe27",
-        "config": "sha256:0bd9dd59b71d137947ebb1e88a001716dfdd154df13d566280939f7df8abc62c",
+        "manifest": "sha256:724c028fae280538578a5a47051ede5c2fc81b8f9bc93ace6700194d50a67017",  # pragma: allowlist secret - public image identity
+        "config": "sha256:3b5f158e6ea68dcca847a745ddefbc510a873c1e7d968513c688f24d50c1eca8",  # pragma: allowlist secret - public image identity
         "binary_sha256": {
-            "alertmanager": "31e82e0151c7b42778b6612992a525820ba9c7e72106e71654c10292f67dc2d7",
-            "amtool": "ec1481dce2fa5e1621dfd927f596595b2aef7baa80248ee1294537902b71364b",
+            "alertmanager": "b4927e67a5f62ce7093e110a56f09f367dd4d817c9495285483f7e05c27387fb",  # pragma: allowlist secret - public image identity
+            "amtool": "c3aa073d148d14a67c8edb2f1f6de03687603bf7e034a9763692bb4f63ddfaa2",  # pragma: allowlist secret - public image identity
         },
     },
     "expected_OS": {
@@ -9778,7 +10335,7 @@ _ALERT_CURRENT_SCAN_ORACLE: dict[str, dict[str, Any]] = {
             "github.com/jessevdk/go-flags": "v1.6.1",
             "github.com/jpillora/backoff": "v1.0.0",
             "github.com/julienschmidt/httprouter": "v1.3.0",
-            "github.com/klauspost/compress": "v1.19.1",
+            "github.com/klauspost/compress": "v1.20.2",
             "github.com/mdlayher/socket": "v0.6.0",
             "github.com/mdlayher/vsock": "v1.3.0",
             "github.com/miekg/dns": "v1.1.72",
@@ -9892,7 +10449,7 @@ _ALERT_CURRENT_SCAN_ORACLE: dict[str, dict[str, Any]] = {
             "github.com/hashicorp/golang-lru/v2": "v2.0.7",
             "github.com/hashicorp/memberlist": "v0.6.0",
             "github.com/jpillora/backoff": "v1.0.0",
-            "github.com/klauspost/compress": "v1.19.1",
+            "github.com/klauspost/compress": "v1.20.2",
             "github.com/mdlayher/socket": "v0.6.0",
             "github.com/mdlayher/vsock": "v1.3.0",
             "github.com/miekg/dns": "v1.1.72",
@@ -12332,6 +12889,31 @@ def _alertmanager_bind_material(
     return sources
 
 
+_ALERT_COMPRESS_BASE_FETCHER = "38793bd794a423d5263a787efb9588f6c04147b14210e466bc1b3f4746db9d25"  # pragma: allowlist secret - pinned public Git bytes
+
+
+def _alertmanager_compress_before_templates(templates: dict[str, bytes]) -> dict[str, bytes]:
+    """Invert only the selected three digest substitutions for the pinned #2513 BASE."""
+    from scripts.ci.prometheus_source_image import require
+
+    current = _alertmanager_contract_subject()[0].encode()
+    previous = _alertmanager_contract_subject(historical_before=_ALERT_HISTORICAL_0342)[0].encode()
+    require(
+        _alertmanager_compress_source(_alertmanager_accepted_producer())
+        and set(templates) == set(_ALERT_SELECTION_FILES[:5])
+        and current != previous
+        and all(
+            templates[path].count(current) == 1 and previous not in templates[path]
+            for path in _ALERT_SELECTION_FILES[:3]
+        ),
+        "AM_compress_unique_selection_change",
+    )
+    before = templates.copy()
+    for path in _ALERT_SELECTION_FILES[:3]:
+        before[path] = templates[path].replace(current, previous, 1)
+    return before
+
+
 def _alertmanager_render_source_contract(
     sources: dict[str, bytes],
     work: Path,
@@ -12345,7 +12927,7 @@ def _alertmanager_render_source_contract(
     from scripts.ci.prometheus_source_image import Native, fresh_directory, one_object, require
 
     require(
-        expected_case in ("old", "accepted", "historical-AM11-before")
+        expected_case in ("old", "accepted", "historical-AM11-before", "historical-AM0342-before")
         and set(sources) == set(_ALERT_SELECTION_FILES)
         and set(controller_templates)
         == set(
@@ -12359,6 +12941,17 @@ def _alertmanager_render_source_contract(
     historical_before = (
         _ALERT_HISTORICAL_AM11 if expected_case == "historical-AM11-before" else None
     )
+    if expected_case == "historical-AM0342-before":
+        historical_before = _ALERT_HISTORICAL_0342
+        # The old fetcher is data at the pinned BASE, never executed as the new controller.
+        require(
+            sha256(sources[_ALERT_SELECTION_FILES[5]]).hexdigest() == _ALERT_COMPRESS_BASE_FETCHER,
+            "AM_before_0342_pinned_BASE_fetcher",
+        )
+        controller_templates = {
+            **_alertmanager_compress_before_templates(controller_templates),
+            _ALERT_SELECTION_FILES[5]: sources[_ALERT_SELECTION_FILES[5]],
+        }
     if historical_before is not None:
         before_ref = _alertmanager_contract_subject(historical_before=historical_before)[0].encode()
         require(
@@ -12370,7 +12963,11 @@ def _alertmanager_render_source_contract(
             and sha256(sources["deploy/alertmanager/alertmanager.yml"]).hexdigest()
             == historical_before["source_files"]["deploy/alertmanager/alertmanager.yml"]
             and all(sources[path].count(before_ref) == 1 for path in _ALERT_SELECTION_FILES[:3]),
-            "AM_before_AM11_complete_configuration",
+            (
+                "AM_before_AM11_complete_configuration"
+                if expected_case == "historical-AM11-before"
+                else "AM_before_0342_complete_configuration"
+            ),
         )
     else:
         for path in _ALERT_SELECTION_FILES[:5]:
@@ -12489,7 +13086,16 @@ def _alertmanager_original_lineage(
         current=accepted["source"] != _ALERT_HISTORICAL_C10["source"], accepted=accepted, api=api
     )
     cases = [(2494, _ALERT_Q_BRANCH, _ALERT_HISTORICAL_C10["source"], _ALERT_DONOR_SOURCE)]
-    if accepted["source"] != _ALERT_HISTORICAL_C10["source"]:
+    if _alertmanager_compress_source(accepted):
+        require(upstream == "0.34.2" and historical_before is None, "AM_compress_source_epoch")
+        previous = _ALERT_HISTORICAL_0342["source"]
+        cases.extend(
+            [
+                (2494, _ALERT_Q_BRANCH, previous, previous),
+                (2513, _ALERT_COMPRESS_BRANCH, accepted["source"], accepted["source"]),
+            ]
+        )
+    elif accepted["source"] != _ALERT_HISTORICAL_C10["source"]:
         cases.append(
             (
                 2494 if upstream == "0.34.2" else _ALERT_RECEIVER_PR,
@@ -12645,6 +13251,13 @@ _ALERT_PROTECTED_INPUT_PATHS = (
 )
 
 
+_ALERT_PRIOR_REPAIR_MERGES = {
+    2503: "b67d9f5e0a85b99fa77d31464daa169fc0520923",  # pragma: allowlist secret - public squash
+    2504: "c873581deaa781404f176f7aa5f5c3794605ca6b",  # pragma: allowlist secret - public squash
+    2506: "0280c3a80b78e2cc61d34108ebe5bbe353ffd059",  # pragma: allowlist secret - public squash
+}
+
+
 def _alertmanager_publisher_history(
     api: GitHubRead, root: Path, base: str, end: str, controller: str
 ) -> str:
@@ -12758,7 +13371,9 @@ def _alertmanager_publisher_history(
         )
         pr = read(f'/pulls/{associated[0]["number"]}')
         require(
-            pr["state"] == "closed"
+            type(pr.get("number")) is int
+            and pr["number"] == associated[0]["number"]
+            and pr["state"] == "closed"
             and pr["merged"] is True
             and pr["merge_commit_sha"] == sha
             and pr["base"]["ref"] == "main"
@@ -12822,6 +13437,21 @@ def _alertmanager_publisher_history(
             run, artifact = next(iter(slots[0]))
             coordinates[kind] = run.decode() + "/" + artifact.decode()
         selected = _alertmanager_accepted_producer()
+        if _alertmanager_compress_source(selected):
+            if pr["number"] in _ALERT_PRIOR_REPAIR_MERGES:
+                require(
+                    _ALERT_PRIOR_REPAIR_MERGES[pr["number"]] == sha,
+                    "AM_history_prior_repair_identity",
+                )
+                selected = _ALERT_HISTORICAL_0342
+            elif pr["number"] == 2513:
+                require(
+                    old == _ALERT_COMPRESS_BASE
+                    and pr["head"]["ref"] == _ALERT_COMPRESS_BRANCH
+                    and set(_ALERT_SELECTION_FILES[:3]) <= names,
+                    "AM_history_compress_repair_identity",
+                )
+                read = _alertmanager_repair_reader(api, reuse_git_objects=True)
         subject = _alertmanager_repair_subject(
             selected, coordinates["qualification"], coordinates["support"]
         )
@@ -13306,8 +13936,12 @@ def _alertmanager_reader_route(
     upstream = _alertmanager_upstream_identity(
         current=accepted["source"] != _ALERT_HISTORICAL_C10["source"], accepted=accepted, api=api
     )
+    compress = _alertmanager_compress_source(accepted)
     own_pr = 2494 if upstream == "0.34.2" else _ALERT_RECEIVER_PR
     own_branch = _ALERT_Q_BRANCH if upstream == "0.34.2" else _ALERT_RECEIVER_BRANCH
+    if compress:
+        require(upstream == "0.34.2", "AM_compress_source_epoch")
+        own_pr, own_branch = 2513, _ALERT_COMPRESS_BRANCH
     name = os.environ.get("GITHUB_EVENT_NAME")
     repository = event.get("repository")
     require(
@@ -13362,6 +13996,20 @@ def _alertmanager_reader_route(
             "AM_transition_PR_identity",
         )
         corrective = pr["head"].get("ref") == _ALERT_COPY_BRANCH
+        if compress:
+            require(
+                not corrective
+                and number != _ALERT_TRANSITION_PR
+                and (number == own_pr) == (pr["head"].get("ref") == own_branch)
+                and (
+                    number != own_pr
+                    or (
+                        current_main == _ALERT_COMPRESS_BASE
+                        and os.environ.get("ALERTMANAGER_REPAIR_PIN_CHANGED") == "true"
+                    )
+                ),
+                "AM_compress_designated_repair",
+            )
         if corrective:
             event_pr = event["pull_request"]
             _alertmanager_copy_pr(api, pr)
@@ -13425,7 +14073,7 @@ def _alertmanager_reader_route(
                 "head": args.source_sha,
                 "base": current_main,
             }
-        if number == own_pr:
+        if number == own_pr and not compress:
             _alertmanager_original_lineage(api)
             return {
                 "mode": "initial_own_PR_retained",
@@ -13580,6 +14228,33 @@ def _alertmanager_reader_route(
             parents in ([args.source_sha, before], [args.source_sha, before, pr["head"]["sha"]]),
             "AM_first_main_native_parent_form",
         )
+        if compress:
+            from scripts.ci.check_docker_runtime_dependency_surface import publisher_repair_dispatch
+
+            require(
+                before == _ALERT_COMPRESS_BASE
+                and parents == [args.source_sha, before]
+                and args.alertmanager_controller_source == args.source_sha,
+                "AM_compress_first_main_exact_squash",
+            )
+            # GitHub may already have removed the topic ref. Bind its final tree through
+            # the authenticated historical dispatch, never by assuming C is a parent of H.
+            read = _alertmanager_repair_reader(api, reuse_git_objects=True)
+            subject = _alertmanager_repair_subject(
+                accepted,
+                f"{args.alertmanager_qualification_run}/{args.alertmanager_qualification_artifact}",
+                f"{args.alertmanager_support_run}/{args.alertmanager_support_artifact}",
+            )
+            historical_grant = publisher_repair_dispatch(read, pr, historical=True, subject=subject)
+            require(
+                historical_grant is not None
+                and historical_grant["base"] == before
+                and accepted["source"]
+                == args.alertmanager_qualification_source
+                == args.alertmanager_support_source
+                and all(historical_grant[key] == value for key, value in subject.items()),
+                "AM_compress_first_main_qualified_dispatch",
+            )
         return {
             "mode": "genuine_first_main_retained",
             "upstream_version": upstream,
@@ -13963,6 +14638,8 @@ def _alertmanager_prepare_candidate_body(
             else None
         )
         route = _alertmanager_reader_route(api, args, event, output, deadline, repair_read)
+        compress = _alertmanager_compress_source(accepted)
+        compress_transition = compress and route.get("pr") == 2513
         material_sources = _alertmanager_bind_material(
             args.material_root, args.source_sha, output / "current-material-native-Git", deadline
         )
@@ -14016,14 +14693,24 @@ def _alertmanager_prepare_candidate_body(
             before_sources = _alertmanager_regular_sources(
                 args.material_root, route["base"], output / "first-main-BASE-native-Git", deadline
             )
-            final_pr = _alertmanager_regular_sources(
-                args.material_root,
-                route["pr_head"],
-                output / "first-main-final-PR-native-Git",
-                deadline,
-            )
-            require(final_pr == material_sources, "AM_first_main_final_PR_selection_control")
-            if route["upstream_version"] == "0.34.2":
+            if compress_transition:
+                # Historical dispatch already compared the complete final PR tree with H.
+                require(
+                    route["base"] == _ALERT_COMPRESS_BASE
+                    and {p: before_sources[p] for p in _ALERT_SELECTION_FILES[:5]}
+                    == _alertmanager_compress_before_templates(templates),
+                    "AM_compress_first_main_BASE",
+                )
+                route["historical_before_reference"] = route["base"]
+            else:
+                final_pr = _alertmanager_regular_sources(
+                    args.material_root,
+                    route["pr_head"],
+                    output / "first-main-final-PR-native-Git",
+                    deadline,
+                )
+                require(final_pr == material_sources, "AM_first_main_final_PR_selection_control")
+            if not compress_transition and route["upstream_version"] == "0.34.2":
                 _alertmanager_original_lineage(api, historical_before=_ALERT_HISTORICAL_AM11)
                 receiver = api.json("/repos/Katsiarynakavaleuskaya/PulsePlate/pulls/2497")
                 merged = receiver.get("merge_commit_sha")
@@ -14065,7 +14752,11 @@ def _alertmanager_prepare_candidate_body(
             output / "candidate.zip",
             kind="candidate",
             upstream_version=route["upstream_version"],
-            source_branch=_ALERT_Q_BRANCH if route["upstream_version"] == "0.34.2" else None,
+            source_branch=(
+                _ALERT_COMPRESS_BRANCH
+                if compress
+                else _ALERT_Q_BRANCH if route["upstream_version"] == "0.34.2" else None
+            ),
         )
         source = _alertmanager_source_snapshot(
             api, args.alertmanager_candidate_source, accepted=True
@@ -14074,8 +14765,13 @@ def _alertmanager_prepare_candidate_body(
             base = _alertmanager_regular_sources(
                 args.material_root, route["base"], output / "transition-BASE-native-Git", deadline
             )
+            expected_base = (
+                _alertmanager_compress_before_templates(templates)
+                if compress_transition
+                else templates
+            )
             require(
-                {path: base[path] for path in _ALERT_SELECTION_FILES[:5]} == templates
+                {path: base[path] for path in _ALERT_SELECTION_FILES[:5]} == expected_base
                 and _alertmanager_reader_route(api, args, event, output, deadline, repair_read)
                 == route,
                 "AM_transition_live_recheck_and_BASE",
@@ -14091,7 +14787,7 @@ def _alertmanager_prepare_candidate_body(
             base,
             output / "repair-BASE-contract",
             deadline,
-            expected_case="accepted",
+            expected_case="historical-AM0342-before" if compress_transition else "accepted",
             controller_templates=templates,
         )
     if route["mode"] in ("transition_PR_retained", "repair_PR_retained"):
@@ -14107,7 +14803,11 @@ def _alertmanager_prepare_candidate_body(
             before_sources,
             output / "first-main-BASE-contract",
             deadline,
-            expected_case="historical-AM11-before" if before_reference is not None else "old",
+            expected_case=(
+                "historical-AM0342-before"
+                if compress_transition
+                else "historical-AM11-before" if before_reference is not None else "old"
+            ),
             controller_templates=before_reference if before_reference is not None else templates,
         )
         _alertmanager_render_source_contract(
@@ -14142,6 +14842,10 @@ def _alertmanager_prepare_candidate_body(
     )
     if current:
         _alertmanager_bind_current_plan(inspected["plan"], supported)
+        require(
+            (inspected["plan"].get("derivation_epoch") == _ALERT_COMPRESS_EPOCH) == compress,
+            "AM_reader_selected_derivation_epoch",
+        )
     inspected["plan"]["probe"] = supported["probe"]
     payload = output / "candidate"
     candidate = _alertmanager_candidate_payload(
@@ -14282,9 +14986,14 @@ def _alertmanager_publish(
         accepted["source"] != _ALERT_HISTORICAL_C10["source"],
         "AM_publication_requires_current_accepted_C",
     )
+    compress = _alertmanager_compress_source(accepted)
+    selected_pr, selected_branch = (
+        (2513, _ALERT_COMPRESS_BRANCH) if compress else (2494, _ALERT_Q_BRANCH)
+    )
     require(
         type(args.alertmanager_pr) is int
-        and args.alertmanager_pr == 2494
+        and args.alertmanager_pr == selected_pr
+        and (os.environ.get("ALERTMANAGER_PRODUCER_PR") != "2513" or compress)
         and type(args.source_sha) is str
         and re.fullmatch(r"[0-9a-f]{40}", args.source_sha) is not None
         and args.alertmanager_candidate_source == args.source_sha,
@@ -14305,16 +15014,17 @@ def _alertmanager_publish(
             and main.get("ref") == "refs/heads/main",
             "AM_exact_current_main_publication",
         )
-        pr = api.json(endpoint + "/pulls/2494")
+        pr_endpoint = endpoint + "/pulls/" + str(selected_pr)
+        pr = api.json(pr_endpoint)
         merge = pr.get("merge_commit_sha")
         require(
             type(pr.get("number")) is int
-            and pr["number"] == 2494
+            and pr["number"] == selected_pr
             and pr.get("merged") is True
             and pr.get("state") == "closed"
             and type(merge) is str
             and re.fullmatch(r"[0-9a-f]{40}", merge) is not None
-            and pr.get("head", {}).get("ref") == _ALERT_Q_BRANCH
+            and pr.get("head", {}).get("ref") == selected_branch
             and pr.get("base", {}).get("ref") == "main"
             and all(
                 type(pr.get(side, {}).get("repo", {}).get("id")) is int
@@ -14323,10 +15033,44 @@ def _alertmanager_publish(
             ),
             "AM_separate_human_merge_observed",
         )
+        if compress:
+            require(
+                merge == args.source_sha
+                and main["object"].get("type") == "commit"
+                and _alertmanager_original_lineage(api) == "0.34.2",
+                "AM_compress_exact_squash_publication",
+            )
+            run_id = os.environ.get("GITHUB_RUN_ID", "")
+            require(re.fullmatch(r"[1-9][0-9]*", run_id) is not None, "AM_current_run_id")
+            workflow = api.json(endpoint + "/actions/workflows/cd.yml")
+            publication = api.json(endpoint + "/actions/runs/" + run_id)
+            require(
+                workflow.get("path") == ".github/workflows/cd.yml"
+                and type(workflow.get("id")) is int
+                and workflow["id"] > 0
+                and type(publication.get("workflow_id")) is int
+                and publication.get("workflow_id") == workflow["id"]
+                and type(publication.get("id")) is int
+                and publication.get("id") == int(run_id)
+                and publication.get("head_sha") == merge
+                and publication.get("head_branch") == "main"
+                and publication.get("event") == "workflow_dispatch"
+                and publication.get("status") == "in_progress"
+                and publication.get("conclusion") is None
+                and type(publication.get("run_attempt")) is int
+                and publication["run_attempt"] == 1
+                and all(
+                    type(publication.get(key, {}).get("id")) is int
+                    and publication[key]["id"] == 1043311030
+                    for key in ("repository", "head_repository")
+                ),
+                "AM_compress_current_publication_run",
+            )
+            _alertmanager_compress_dispatch(api, publication, pr, args.source_sha, "main")
         _alertmanager_copy_merge(api, REPO_ROOT, args.source_sha)
         count = pr.get("commits")
         require(type(count) is int and 0 < count <= 250, "AM_publication_PR_commit_inventory")
-        commits = api.pages(endpoint + "/pulls/2494/commits", None, count)
+        commits = api.pages(pr_endpoint + "/commits", None, count)
         require(
             sum(row.get("sha") == accepted["source"] for row in commits) == 1,
             "AM_publication_accepted_C_actual_PR_graph",
@@ -14435,7 +15179,8 @@ def _alertmanager_publish(
         )
 
         require(
-            _alertmanager_upstream_identity(inspected["root_inputs"], current=True) == "0.34.2",
+            _alertmanager_upstream_identity(inspected["root_inputs"], current=True) == "0.34.2"
+            and (inspected["plan"].get("derivation_epoch") == _ALERT_COMPRESS_EPOCH) == compress,
             "AM_publication_exact_upstream",
         )
         support = directory / "support"
@@ -16314,7 +17059,7 @@ def _alertmanager_execution(args: argparse.Namespace) -> None:
     saved_timer = signal.getitimer(signal.ITIMER_REAL)
     saved_handler = signal.getsignal(signal.SIGALRM)
     require(args.alertmanager_stage == "publish", "AM_new_compiler_not_admitted")
-    _alertmanager_accepted_producer()
+    accepted = _alertmanager_accepted_producer()
     limits = _alertmanager_limits()
     budgets: dict[str, int] = {}
     for name, expected in (
@@ -16351,7 +17096,7 @@ def _alertmanager_execution(args: argparse.Namespace) -> None:
         and not args.alertmanager_module_qualify
         and args.manifest == DEFAULT_MANIFEST
         and type(args.alertmanager_pr) is int
-        and args.alertmanager_pr == 2494
+        and args.alertmanager_pr == (2513 if _alertmanager_compress_source(accepted) else 2494)
         and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
         and os.environ.get("GITHUB_REPOSITORY") == "Katsiarynakavaleuskaya/PulsePlate"
         and os.environ.get("GITHUB_REPOSITORY_ID") == "1043311030"
@@ -16783,11 +17528,20 @@ def _alertmanager_contract_subject(
     """Return only ROOT's actually accepted subject, never a caller-selected producer."""
     if historical_before is not None:
         _alertmanager_contract_require(
-            historical_before == _ALERT_HISTORICAL_AM11, "AM_before_complete_historical_record"
+            historical_before in (_ALERT_HISTORICAL_AM11, _ALERT_HISTORICAL_0342),
+            "AM_before_complete_historical_record",
         )
     selected = _ALERT_ACCEPTED_CANDIDATE if historical_before is None else historical_before
     _alertmanager_contract_require(type(selected) is dict, "AM_accepted_producer_UNCONFIGURED_HOLD")
     graph = cast(dict[str, Any], selected)["graph"]
+    if historical_before is None:
+        _alertmanager_contract_require(
+            all(
+                graph[key]["digest"] != _ALERT_HISTORICAL_0342["graph"][key]["digest"]
+                for key in ("manifest", "config")
+            ),
+            "AM_previous_0342_not_current_subject",
+        )
     return (
         "ghcr.io/katsiarynakavaleuskaya/pulseplate@" + graph["manifest"]["digest"],
         graph["config"]["digest"],
@@ -16827,14 +17581,20 @@ def _alertmanager_contract_candidate(
         ),
         "Alertmanager image identity differs from the admitted platform digest",
     )
-    kind = (
-        "historical-AM11-before"
-        if historical_before is not None
-        else "old" if image == _ALERT_OLD_RUNTIME_REF else "accepted"
-    )
+    if historical_before is not None:
+        kind = (
+            "historical-AM0342-before"
+            if historical_before == _ALERT_HISTORICAL_0342
+            else "historical-AM11-before"
+        )
+    else:
+        kind = "old" if image == _ALERT_OLD_RUNTIME_REF else "accepted"
     _alertmanager_contract_require(
         (kind == "old" and sha256(policy).hexdigest() == _ALERT_OLD_POLICY_SHA256)
-        or (kind in ("accepted", "historical-AM11-before") and policy == b"vulnerabilities: []\n"),
+        or (
+            kind in ("accepted", "historical-AM11-before", "historical-AM0342-before")
+            and policy == b"vulnerabilities: []\n"
+        ),
         "Alertmanager Trivy policy differs from the admitted complete file",
     )
     services = payload.get("services", {})
@@ -17128,8 +17888,10 @@ def _alertmanager_contract_image(value: Any, image_id: str) -> str:
         {_ALERT_OLD_RUNTIME_REF, "docker.io/" + _ALERT_OLD_RUNTIME_REF} & set(refs)
     ):
         return "old"
+    previous_ref, _ = _alertmanager_contract_subject(historical_before=_ALERT_HISTORICAL_0342)
     _alertmanager_contract_require(
-        image_id == accepted_config and accepted_ref in refs, "AM_contract_runtime_image"
+        image_id == accepted_config and accepted_ref in refs and previous_ref not in refs,
+        "AM_contract_runtime_image",
     )
     _alertmanager_contract_require(
         row.get("RootFS", {}).get("Layers")
