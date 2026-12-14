@@ -1875,7 +1875,7 @@ _STABILIZATION_AM_EDGES: tuple[tuple[str, str, frozenset[str]], ...] = (
         ),
     ),
 )
-_STABILIZATION_TECH_V12 = ""  # pragma: allowlist secret
+_STABILIZATION_TECH_V12 = "03965e07794cb2e7214c38a83816569c4eb1b4fb"  # pragma: allowlist secret
 _STABILIZATION_AM_SOURCE = (
     "c701b42a223f118b2eede3ba38e18189bf492dab"  # pragma: allowlist secret - public content identity
 )
