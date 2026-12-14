@@ -273,6 +273,13 @@ and the executable code they run with credentials. Check the accepted
 Alertmanager image in all three base Compose files and the original
 qualification (Q), support (S) and candidate (C) sources and artifact IDs.
 
+When diagnosing an Alertmanager preparation timeout, count distinct
+immutable Git endpoints and their raw response bytes in the retained
+GitHub read evidence. Check both cache limits against that inventory.
+The repair reader may reuse only verified commits, trees and blobs by
+exact object ID within one reader. Recheck the deadline on every hit and
+read PR state, refs, run attempts, jobs and artifacts live.
+
 Ordinary publisher repairs use the maintenance files listed by
 `_PUBLISHER_REPAIR_FILES`. At least one controller file must change.
 The post-CAB Prometheus repair has a separate exact path set. Its history
