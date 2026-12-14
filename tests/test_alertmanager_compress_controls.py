@@ -161,6 +161,80 @@ def test_compress_control_requires_exact_vulnerable_pair(target: int, fault: str
         check()
 
 
+def _live_control() -> dict[str, Any]:
+    # Independent Trivy 0.74.0 observation from CD job 152011469843.
+    reference = (
+        "prom/alertmanager@sha256:84967b9b7ba45e38a9278d3e594305f43d4993c310df3905b51138b816c365f3"
+    )
+    report = _control()
+    report.update(
+        ArtifactID="sha256:03d83cb135904e4cb2ad02724b3aa2c4e0a9121c6d5911898dd830125601ba3d",
+        ArtifactName=_OLD,
+        Trivy={"Version": "0.74.0"},
+        Metadata={"ImageID": _OLD, "Reference": reference, "RepoDigests": [reference]},
+    )
+    return report
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "archive",
+        "bare-id",
+        "wrong-hash",
+        "name",
+        "image-id",
+        "reference",
+        "extra-digest",
+        "missing-digests",
+        "scanner",
+        "epoch",
+        "retained",
+        "non-bool",
+        "missing-finding",
+    ],
+)
+def test_compress_live_control_binds_reference_and_transport(fault: str) -> None:
+    report = _live_control()
+
+    selector: Any = 1 if fault == "non-bool" else fault != "archive"
+
+    def check() -> dict[str, Any]:
+        return am._alertmanager_vulnerability_control(
+            report,
+            _OLD,
+            current=True,
+            qualification_plan=None if fault == "epoch" else _plan(),
+            fresh_scan=fault != "retained",
+            live_docker=selector,
+        )
+
+    valid = am._alertmanager_vulnerability_control(
+        report, _OLD, current=True, qualification_plan=_plan(), fresh_scan=True, live_docker=True
+    )
+    assert valid["known_HIGH_occurrences"] == 16
+    if fault == "bare-id":
+        report["ArtifactID"] = _OLD
+    elif fault == "wrong-hash":
+        report["ArtifactID"] = "sha256:" + "b" * 64
+    elif fault == "name":
+        report["ArtifactName"] = "prom/alertmanager:latest"
+    elif fault == "image-id":
+        report["Metadata"]["ImageID"] = "sha256:" + "d" * 64
+    elif fault == "reference":
+        report["Metadata"]["Reference"] = "prom/alertmanager:latest"
+    elif fault == "extra-digest":
+        report["Metadata"]["RepoDigests"].append("other")
+    elif fault == "missing-digests":
+        del report["Metadata"]["RepoDigests"]
+    elif fault == "scanner":
+        report["Trivy"]["Version"] = "other"
+    elif fault == "missing-finding":
+        report["Results"][0]["Vulnerabilities"].pop(0)
+    with pytest.raises(source.QualificationError, match="AM_"):
+        check()
+
+
 def _build(
     binary: str,
     plan: dict[str, Any],

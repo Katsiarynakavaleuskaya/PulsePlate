@@ -8366,11 +8366,13 @@ def _alertmanager_vulnerability_control(
     current: bool = False,
     qualification_plan: dict[str, Any] | None = None,
     fresh_scan: bool = False,
+    live_docker: bool = False,
 ) -> dict[str, Any]:
     """Check the OLD vulnerable control against its independently qualified scan epoch."""
     from scripts.ci.prometheus_source_image import require
 
     require(type(current) is bool, "AM_control_epoch_type")
+    require(type(live_docker) is bool, "AM_control_transport_type")
     require(qualification_plan is None or type(qualification_plan) is dict, "AM_control_plan_type")
     compress = _alertmanager_compress_plan(qualification_plan)
     xnet062 = qualification_plan is not None and "derivation_epoch" in qualification_plan
@@ -8411,10 +8413,27 @@ def _alertmanager_vulnerability_control(
         }
         require(type(fresh_scan) is bool, "AM_control_062_scan_phase")
         controlled_ids.update(("CVE-2026-78661", "CVE-2026-97054"))
+    artifact_id = image_id
+    if live_docker:
+        # Trivy v0.74.0 pkg/scan/service.go generates a repository-bound ID
+        # for a referenced image. Archive scans still use the config ID.
+        metadata = report["Metadata"]
+        require(
+            compress
+            and fresh_scan is True
+            and type(report.get("Trivy")) is dict
+            and report["Trivy"].get("Version") == "0.74.0"
+            and report.get("ArtifactName") == _ALERT_OLD_RUNTIME_CONFIG
+            and metadata.get("Reference") == _ALERT_OLD_RUNTIME_REF
+            and metadata.get("RepoDigests") == [_ALERT_OLD_RUNTIME_REF],
+            "AM_compress_live_control_identity",
+        )
+        context = f"{_ALERT_OLD_RUNTIME_CONFIG}:index.docker.io/prom/alertmanager"
+        artifact_id = "sha256:" + sha256(context.encode("ascii")).hexdigest()
     if compress:
         require(
             image_id == _ALERT_OLD_RUNTIME_CONFIG
-            and report.get("ArtifactID") == image_id
+            and report.get("ArtifactID") == artifact_id
             and type(report.get("SchemaVersion")) is int
             and report["SchemaVersion"] == 2,
             "AM_compress_control_subject",
@@ -12259,7 +12278,8 @@ def _alertmanager_live_security(args: argparse.Namespace) -> None:
                 )
             )
             require(
-                _alertmanager_contract_image([old], _ALERT_OLD_RUNTIME_CONFIG) == "old",
+                _alertmanager_contract_image([old], _ALERT_OLD_RUNTIME_CONFIG) == "old"
+                and (not compress or old.get("RepoDigests") == [_ALERT_OLD_RUNTIME_REF]),
                 "AM_live_actual_old_control",
             )
             result["old_control"] = _alertmanager_vulnerability_control(
@@ -12267,6 +12287,7 @@ def _alertmanager_live_security(args: argparse.Namespace) -> None:
                 _ALERT_OLD_RUNTIME_CONFIG,
                 current=current_epoch,
                 qualification_plan=inspected["plan"],
+                **({"live_docker": True} if compress else {}),
                 **({"fresh_scan": True} if fresh_profile else {}),
             )
             positive, negative = work / "positive", work / "negative"
