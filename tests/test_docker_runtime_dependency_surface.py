@@ -4249,13 +4249,24 @@ def test_caddy_metadata_custody_accepts_only_the_observed_typed_transition(
 
 
 def _repair_subject_fixture() -> tuple[dict[str, str], dict[str, Any]]:
-    from scripts.ci.fetch_docker_source_artifacts import _alertmanager_accepted_producer
+    """Keep the simulated Git subject and the native history reader in the same epoch."""
+    from scripts.ci import fetch_docker_source_artifacts as fetch
 
-    selected = _alertmanager_accepted_producer()
+    active = fetch._alertmanager_accepted_producer()
+    if active == fetch._ALERT_HISTORICAL_C10:
+        # Both older consumer suites explicitly select C10. Their same-source
+        # API doubles use synthetic coordinates, never real 0.34.2 receipts.
+        selected = active
+        qualification, support = "901/1901", "902/1902"
+    else:
+        # The original publisher-repair fixtures predate the compress transition.
+        assert active == fetch._ALERT_HISTORICAL_0342 or fetch._alertmanager_compress_source(active)
+        selected = fetch._ALERT_HISTORICAL_0342
+        qualification, support = "43808505545/14199242996", "43810186398/14200227448"
     return {
         "source": selected["source"],
-        "q": "43808505545/14199242996",
-        "s": "43810186398/14200227448",
+        "q": qualification,
+        "s": support,
         "c": f'{selected["run"]}/{selected["artifact"]}',
         "zip": "sha256:" + selected["zip_sha256"],
         "manifest": selected["graph"]["manifest"]["digest"],
@@ -6680,6 +6691,10 @@ def _exercise_stabilization_native_readers(
     from scripts.ci import fetch_docker_source_artifacts as fetch
     from scripts.ci.prometheus_source_image import GHCR_REPOSITORY, GitHubRead
 
+    # The historical package and Excon trees both retain the original 0.34.2 subject.
+    subject, producer = _repair_subject_fixture()
+    assert all(grant[key] == value for key, value in subject.items())
+    monkeypatch.setattr(fetch, "_ALERT_ACCEPTED_CANDIDATE", producer)
     prefix = "/repos/" + GHCR_REPOSITORY
 
     def api_read(path: str, **kwargs: Any) -> Any:
@@ -7667,7 +7682,9 @@ def test_stabilization_caddy_recovery_preserves_w9_and_binds_exact_material(
         ]
 
 
-@pytest.mark.parametrize("kind", ["scanner", "budget", "caddy_recovery", "workflow_guard"])
+@pytest.mark.parametrize(
+    "kind", ["scanner", "budget", "caddy_recovery", "workflow_guard", "alertmanager"]
+)
 @pytest.mark.parametrize("historical", [False, True])
 def test_stabilization_scanner_dispatch_verifies_the_correct_endpoint(
     monkeypatch: pytest.MonkeyPatch, kind: str, historical: bool
@@ -7686,8 +7703,9 @@ def test_stabilization_scanner_dispatch_verifies_the_correct_endpoint(
         "budget": "_STABILIZATION_TECH_V6",
         "caddy_recovery": "_STABILIZATION_TECH_V10",
         "workflow_guard": "_STABILIZATION_TECH_V11",
+        "alertmanager": "_STABILIZATION_TECH_V12",
     }[kind]
-    if kind in {"caddy_recovery", "workflow_guard"}:
+    if kind in {"caddy_recovery", "workflow_guard", "alertmanager"}:
         monkeypatch.setattr(runtime_surface, "_STABILIZATION_TECH_V9", "e" * 40)
     monkeypatch.setattr(runtime_surface, slot, technical)
     monkeypatch.setattr(
@@ -8065,3 +8083,97 @@ def test_stabilization_successor_preserves_predecessor_and_exact_designation(
             f'\n{slot} = ""  # pragma: allowlist secret\n'.encode(),
         ),
     ]
+
+
+@pytest.mark.parametrize(
+    "fault,diagnostic",
+    [
+        (None, None),
+        ("qualification", "publisher_repair_AM_candidate_coordinates"),
+        ("support", "publisher_repair_AM_candidate_coordinates"),
+        ("candidate", "publisher_repair_AM_candidate_coordinates"),
+        ("altered-record", "publisher_repair_AM_new_selection"),
+        ("same-manifest", "publisher_repair_AM_exact_compose_change"),
+        ("other-service", "publisher_repair_AM_exact_compose_change"),
+        ("incomplete", "publisher_repair_AM_exact_compose_change"),
+        ("wrong-parent", "publisher_repair_original_caller_coordinates"),
+    ],
+)
+def test_alertmanager_replacement_binds_both_callers_and_only_three_images(
+    monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError, canonical_data
+
+    endpoints, _, node = _publisher_git_fixture_objects(None)
+    helper = "scripts/ci/fetch_docker_source_artifacts.py"
+    callers = (".github/workflows/ci.yml", ".github/workflows/cd.yml")
+    compose = tuple(
+        f"deploy/docker-compose.{name}.yaml"
+        for name in ("staging", "production", "production.selfhosted")
+    )
+    old_image = "sha256:" + "1" * 64
+    new_image = old_image if fault == "same-manifest" else "sha256:" + "2" * 64
+    pin, source = "a" * 40, "b" * 40
+    kinds = ("qualification", "support", "candidate")
+    inputs = {key: (str(i), str(i + 10), source) for i, key in enumerate(kinds, 1)}
+
+    def workflow(controller: str, current: bool, change: bool = False) -> bytes:
+        text = f"  ALERTMANAGER_CONTROLLER_SOURCE: '{controller}'\n"
+        for kind in kinds:
+            run, artifact, sha = inputs[kind] if current else ("80", "81", "c" * 40)
+            if change and kind == fault:
+                artifact = "91"
+            text += (
+                f"--alertmanager-{kind}-run {run} --alertmanager-{kind}-artifact {artifact} "
+                + chr(92)
+                + f"\n  --alertmanager-{kind}-source {sha}\n"
+            )
+        return text.encode()
+
+    def manifest(digest: str) -> bytes:
+        return (
+            "  alertmanager:\n    image: ghcr.io/katsiarynakavaleuskaya/pulseplate@" + digest + "\n"
+        ).encode()
+
+    def declaration(record: dict[str, Any]) -> bytes:
+        return f"_ALERT_ACCEPTED_CANDIDATE: dict = {record!r}\n".encode()
+
+    previous = {"source": "c" * 40, "graph": {"manifest": {"digest": old_image}}}
+    accepted = {"source": source, "graph": {"manifest": {"digest": new_image}}}
+    original = {path: ("100644", manifest(old_image)) for path in compose}
+    original[helper] = ("100644", declaration(previous))
+    original.update({path: ("100644", workflow(pin, False)) for path in callers})
+    base = node(None, original, "base")
+    current = {path: ("100644", manifest(new_image)) for path in compose}
+    if fault == "incomplete":
+        current[compose[-1]] = original[compose[-1]]
+    if fault == "other-service":
+        current[compose[0]] = ("100644", manifest(new_image) + b"  other: {}\n")
+    record = {**accepted, "unreviewed": True} if fault == "altered-record" else accepted
+    current[helper] = ("100644", declaration(record))
+    for path in callers:
+        current[path] = ("100644", workflow(pin, True, path == callers[-1]))
+    technical = node(base, current, "technical")
+    controller = node(technical, current, "controller")
+    for path in callers:
+        current[path] = ("100644", workflow(controller, True, path == callers[-1]))
+    wired = node(controller, current, "callers")
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_BASE", base)
+    monkeypatch.setattr(
+        runtime_surface, "_STABILIZATION_TECH_V12", base if fault == "wrong-parent" else technical
+    )
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_AM_SOURCE", source)
+    monkeypatch.setattr(runtime_surface, "_STABILIZATION_AM_INPUTS", inputs)
+    monkeypatch.setattr(
+        runtime_surface,
+        "_STABILIZATION_AM_ACCEPTED_SHA256",
+        hashlib.sha256(canonical_data(accepted)).hexdigest(),
+    )
+    if diagnostic:
+        with pytest.raises(QualificationError, match=f"^{diagnostic}$"):
+            runtime_surface._publisher_git_inputs(endpoints.__getitem__, base, controller, wired)
+    else:
+        result, observed = runtime_surface._publisher_git_inputs(
+            endpoints.__getitem__, base, controller, wired
+        )
+        assert result == accepted and observed == {k: {value} for k, value in inputs.items()}

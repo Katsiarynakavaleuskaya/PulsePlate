@@ -1623,6 +1623,138 @@ _STABILIZATION_GUARD_EDGES: tuple[tuple[str, str, frozenset[str]], ...] = (
     ),
 )
 _STABILIZATION_TECH_V11 = "e616e7d9d14bf78501d7cff8069ea81d1c9064a0"  # pragma: allowlist secret
+_STABILIZATION_AM_K11 = "5a3472cd1e45b57f96efe3a9e82df65e50043d36"  # pragma: allowlist secret
+_STABILIZATION_AM_W11 = "5fd5c2cfb0e8ebf88059cd40f7c73ba23a6e07d3"  # pragma: allowlist secret
+_STABILIZATION_AM_EDGES: tuple[tuple[str, str, frozenset[str]], ...] = (
+    (
+        "08988af810edfcbaa872f7a94ac3fbfb23895661",  # pragma: allowlist secret - reviewed Git commit
+        "b0a00bb5fd979c0691c79e34dbc3e90661991c8ba454ed061cd25ef15d35ba98",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".secrets.baseline",
+            }
+        ),
+    ),
+    (
+        "d274a2de92258ec44fd5a0d9bf66061c377f2ee1",  # pragma: allowlist secret - reviewed Git commit
+        "be1abd5695fe98bd8e09f85724e8ed75114a07c9253465a2ad3ff654d40e2ab3",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                "RUNBOOK_AGENT.md",
+                "scripts/AGENTS.md",
+            }
+        ),
+    ),
+    (
+        "a6d2073f844758b0551d28ee356f9df4da97e6d3",  # pragma: allowlist secret - reviewed Git commit
+        "30e29af5762dfb7e16c79ee46834e7925a6ca10902867d072c17c29af70c885b",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".github/workflows/cd.yml",
+                "docs/roadmap/BACKLOG_LEDGER.md",
+                "docs/security/CVE-2026-84445-alertmanager.md",
+                "scripts/ci/fetch_docker_source_artifacts.py",
+                "scripts/deploy.sh",
+                "scripts/deploy_production.sh",
+                "tests/test_alertmanager_compress_admission.py",
+                "tests/test_alertmanager_compress_controls.py",
+                "tests/test_alertmanager_compress_qualification.py",
+                "tests/test_caddy_deploy_provenance.py",
+                "tests/test_cd_workflow_production_deploy_gate.py",
+                "tests/test_docker_workflow_build_path_contract.py",
+            }
+        ),
+    ),
+    (
+        "a95660532ae8086260c167fcab5dffe6a878e7ad",  # pragma: allowlist secret - reviewed Git commit
+        "e90d05f5b554d1b9a31bfd1195fb06817f68aaf3b7c49edb38d1237e31b8d550",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                "docs/roadmap/BACKLOG_LEDGER.md",
+                "docs/security/CVE-2026-84445-alertmanager.md",
+                "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md",
+                "scripts/ci/fetch_docker_source_artifacts.py",
+                "scripts/deploy.sh",
+                "scripts/deploy_production.sh",
+                "tests/guards/fixtures/nosec_policy_allowlist.txt",
+            }
+        ),
+    ),
+    (
+        "c701b42a223f118b2eede3ba38e18189bf492dab",  # pragma: allowlist secret - reviewed Git commit
+        "d74e58944df3d0b2fbf8e6740799d7a294f067181e943b8d10b9e9fcc59dd84e",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                "docs/security/CVE-2026-84445-alertmanager.md",
+                "scripts/ci/fetch_docker_source_artifacts.py",
+                "scripts/deploy.sh",
+                "scripts/deploy_production.sh",
+                "tests/test_deploy_contract_scripts.py",
+            }
+        ),
+    ),
+    (
+        "52b3923567faadeedbcabe98f3d514d1e2a8fb96",  # pragma: allowlist secret - reviewed Git commit
+        "3623edd32ef6c26070943cef260e938927c8856e3b4477c51dd6be7c9547c7f3",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".secrets.baseline",
+            }
+        ),
+    ),
+    (
+        "354e97c2742c00ef2eeb35b05373e4351567f0ab",  # pragma: allowlist secret - reviewed Git commit
+        "2600b2c046d394ffe8b208aa57bc5db4f5549f9802225a8657e820c6bcfd3121",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".secrets.baseline",
+            }
+        ),
+    ),
+    (
+        "f09cfbb4355586b56b6e3cd5708542feb7f20f29",  # pragma: allowlist secret - reviewed Git commit
+        "c79cf5b094939c7ab80739c7bdb1b57933427f992ff081ab4ba55bddd74dfa96",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".github/workflows/cd.yml",
+                ".github/workflows/ci.yml",
+                "deploy/docker-compose.production.selfhosted.yaml",
+                "deploy/docker-compose.production.yaml",
+                "deploy/docker-compose.staging.yaml",
+                "docs/roadmap/BACKLOG_LEDGER.md",
+                "docs/security/CVE-2026-84445-alertmanager.md",
+                "scripts/ci/fetch_docker_source_artifacts.py",
+                "scripts/deploy.sh",
+                "scripts/deploy_production.sh",
+                "tests/test_alertmanager_compress_publication.py",
+                "tests/test_alertmanager_compress_reader.py",
+                "tests/test_caddy_deploy_provenance.py",
+                "tests/test_cd_workflow_production_deploy_gate.py",
+                "tests/test_docker_workflow_build_path_contract.py",
+                "tests/test_notify_premium_alias_checkpoint_failure.py",
+            }
+        ),
+    ),
+    (
+        "d30e95047015251d956608899591e54278384cdf",  # pragma: allowlist secret - reviewed Git commit
+        "260691b75912a4e746fd1c158eb1272440e869d5c01119243cc1b02e1515cdd4",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".secrets.baseline",
+            }
+        ),
+    ),
+)
+_STABILIZATION_TECH_V12 = ""  # pragma: allowlist secret
+_STABILIZATION_AM_SOURCE = (
+    "c701b42a223f118b2eede3ba38e18189bf492dab"  # pragma: allowlist secret - public content identity
+)
+_STABILIZATION_AM_ACCEPTED_SHA256 = "dac4d7558eb7143b13693e8ca4dee09ed0eff04cee82a656704dad93ae19cbf3"  # pragma: allowlist secret - public content identity
+_STABILIZATION_AM_INPUTS: dict[str, tuple[str, str, str]] = {
+    "qualification": ("49203102376", "16713278916", _STABILIZATION_AM_SOURCE),
+    "support": ("49203800694", "16713523831", _STABILIZATION_AM_SOURCE),
+    "candidate": ("49204495209", "16714354817", _STABILIZATION_AM_SOURCE),
+}
 _STABILIZATION_READER_PRIOR_K = (
     "b1544987b2b69578546ea3ed9cfbf4129f2bd8e7"  # pragma: allowlist secret - W7 controller
 )
@@ -2343,6 +2475,32 @@ def _stabilization_workflow_guard_material(
     )
 
 
+def _stabilization_alertmanager_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str
+) -> None:
+    """Bind both the published preparation and real selection to the prior approved callers."""
+    from scripts.ci.prometheus_source_image import require
+
+    _stabilization_workflow_guard_material(read, base, _STABILIZATION_AM_K11, _STABILIZATION_AM_W11)
+    parent = _STABILIZATION_AM_W11
+    reviewed = [revision for revision, _, _ in _STABILIZATION_AM_EDGES]
+    require(
+        reviewed.count(_STABILIZATION_AM_SOURCE) == 1 and reviewed[-1] != _STABILIZATION_AM_SOURCE,
+        "publisher_stabilization_AM_preparation_and_selection",
+    )
+    for child, digest, paths in _STABILIZATION_AM_EDGES:
+        parent = _stabilization_reviewed_edge(read, parent, child, digest, paths)
+    _stabilization_verifier_successor(
+        read,
+        base,
+        parent,
+        _STABILIZATION_TECH_V12,
+        controller,
+        callers,
+        b'\n_STABILIZATION_TECH_V12 = ""  # pragma: allowlist secret\n',
+    )
+
+
 def _publisher_repair_material(
     read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
 ) -> None:
@@ -2366,7 +2524,9 @@ def _publisher_repair_material(
     require_native_ancestor(cast(GitHubRead, proof), base, controller)
     if stabilization:
         technical = _prometheus_repair_parent(read, controller)
-        if technical == _STABILIZATION_TECH_V11:
+        if technical == _STABILIZATION_TECH_V12:
+            _stabilization_alertmanager_material(read, base, controller, callers)
+        elif technical == _STABILIZATION_TECH_V11:
             _stabilization_workflow_guard_material(read, base, controller, callers)
         elif technical == _STABILIZATION_TECH_V10:
             _stabilization_caddy_recovery_material(read, base, controller, callers)
@@ -2443,8 +2603,11 @@ def require_dispatched_publisher_repair_paths(
         _publisher_repair_material(read, grant["base"], grant["controller"], grant["callers"], pr)
         expected = _stabilization_sources() | _STABILIZATION_COMPANIONS
         technical = _prometheus_repair_parent(read, grant["controller"])
-        if technical in (_STABILIZATION_TECH_V10, _STABILIZATION_TECH_V11):
-            # Both successors edit the already governed W9 path set.
+        if technical == _STABILIZATION_TECH_V12:
+            for _, _, paths in _STABILIZATION_AM_EDGES:
+                expected |= paths
+            technical = _STABILIZATION_TECH_V9
+        elif technical in (_STABILIZATION_TECH_V10, _STABILIZATION_TECH_V11):
             technical = _STABILIZATION_TECH_V9
         if technical in (
             _STABILIZATION_TECH_V2,
@@ -2681,6 +2844,13 @@ def _publisher_git_inputs(
     base = _publisher_source_files(read, b, callers + compose + (helper,))
     control = _publisher_source_files(read, k, callers + (helper,))
     successor = _publisher_source_files(read, w, callers)
+    new_selection = (
+        b == _STABILIZATION_BASE
+        and bool(_STABILIZATION_TECH_V12)
+        and bool(_STABILIZATION_AM_SOURCE)
+        and all(_STABILIZATION_AM_SOURCE.encode() in control[path] for path in callers)
+        and _prometheus_repair_parent(read, k) == _STABILIZATION_TECH_V12
+    )
     pin = rb"^  ALERTMANAGER_CONTROLLER_SOURCE: '([0-9a-f]{40})'(?=[ \t]*(?:#.*)?$)"
     slots: dict[str, set[tuple[str, str, str]]] = {}
     incumbents = set()
@@ -2709,13 +2879,21 @@ def _publisher_git_inputs(
                 + rb"source ([0-9a-f]{40})(?=\s)"
             )
             original = set(re.findall(pattern, base[path]))
+            observed = set(re.findall(pattern, control[path]))
             require(
-                len(original) == 1 and original == set(re.findall(pattern, control[path])),
-                "publisher_repair_original_caller_coordinates",
+                len(original) == len(observed) == 1, "publisher_repair_original_caller_coordinates"
             )
-            slots.setdefault(kind, set()).add(
-                tuple(field.decode() for field in next(iter(original)))
-            )
+            actual = tuple(field.decode() for field in next(iter(observed)))
+            if new_selection:
+                require(
+                    actual == _STABILIZATION_AM_INPUTS.get(kind)
+                    and actual[2] == _STABILIZATION_AM_SOURCE
+                    and observed != original,
+                    "publisher_repair_AM_candidate_coordinates",
+                )
+            else:
+                require(observed == original, "publisher_repair_original_caller_coordinates")
+            slots.setdefault(kind, set()).add((actual[0], actual[1], actual[2]))
     require(
         len(incumbents) == 1 and all(len(rows) == 1 for rows in slots.values()),
         "publisher_repair_original_caller_coordinates",
@@ -2744,9 +2922,20 @@ def _publisher_git_inputs(
 
     from scripts.ci.prometheus_source_image import exact_data
 
-    accepted = declared_producer(base[helper])
-    exact_data(accepted, declared_producer(control[helper]))
-    image = accepted["graph"]["manifest"]["digest"]
+    incumbent = declared_producer(base[helper])
+    accepted = declared_producer(control[helper])
+    if new_selection:
+        from scripts.ci.prometheus_source_image import canonical_data
+
+        require(
+            accepted["source"] == _STABILIZATION_AM_SOURCE
+            and hashlib.sha256(canonical_data(accepted)).hexdigest()
+            == _STABILIZATION_AM_ACCEPTED_SHA256,
+            "publisher_repair_AM_new_selection",
+        )
+    else:
+        exact_data(accepted, incumbent)
+    image = incumbent["graph"]["manifest"]["digest"]
     require(re.fullmatch(_REPAIR_DIGEST, image) is not None, "publisher_repair_accepted_manifest")
     for path in compose:
         images = re.findall(
@@ -2757,6 +2946,19 @@ def _publisher_git_inputs(
         require(
             base[path].splitlines().count(b"  alertmanager:") == 1 and images == [image.encode()],
             "publisher_repair_base_compose_manifest",
+        )
+    if new_selection:
+        current = _publisher_source_files(read, k, compose)
+        replacement = accepted["graph"]["manifest"]["digest"]
+        require(
+            re.fullmatch(_REPAIR_DIGEST, replacement) is not None
+            and replacement != image
+            and all(
+                base[path].count(image.encode()) == 1
+                and base[path].replace(image.encode(), replacement.encode()) == current[path]
+                for path in compose
+            ),
+            "publisher_repair_AM_exact_compose_change",
         )
     return accepted, slots
 
@@ -2814,7 +3016,11 @@ def _publisher_input_source(
             and production["conclusion"] == native_job["conclusion"] == "success"
             and production["head_branch"]
             == meta["workflow_run"]["head_branch"]
-            == "codex/dependency-alertmanager-remediation"
+            == (
+                _STABILIZATION_BRANCH
+                if source == _STABILIZATION_AM_SOURCE
+                else "codex/dependency-alertmanager-remediation"
+            )
             and (label != "c" or native_job["id"] == accepted["job"]),
             "publisher_repair_original_native_producer",
         )
