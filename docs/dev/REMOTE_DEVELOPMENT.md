@@ -591,7 +591,7 @@ if test -s "$RDEV_WORKING_PATCH"; then
 fi
 # Confirm each recorded path now has its reviewed regular leaf and real parents.
 if test -s "$RDEV_ITA_PATHS"; then
-  git --literal-pathspecs add --intent-to-add --pathspec-from-file="$RDEV_ITA_PATHS" --pathspec-file-nul
+  git --literal-pathspecs add --force --intent-to-add --pathspec-from-file="$RDEV_ITA_PATHS" --pathspec-file-nul
 fi
 rdev_ita_paths "${RDEV_SELECTED[@]}" | cmp - "$RDEV_ITA_PATHS"
 git --literal-pathspecs diff --ita-invisible-in-index --name-only --diff-filter=A -z --no-renames -- "${RDEV_SELECTED[@]}" |
@@ -599,7 +599,10 @@ git --literal-pathspecs diff --ita-invisible-in-index --name-only --diff-filter=
 ```
 
 Apply W to the worktree alone. Restore only the reviewed intent-to-add entries
-with the literal NUL list after verifying their W bytes and modes. An empty ITA
+with the literal NUL list after verifying their W bytes and modes. The
+`--force` flag lets Git restore an already approved regular file originally
+marked with `git add -f -N` even if an ignore rule matches it. Never pass a
+directory, an unreviewed path or excluded local data to this command. An empty ITA
 list requires verification and no Git add. An empty patch is an explicitly verified
 empty transition: omit only its check/apply pair after both files' type,
 readability and captured hash checks. Missing input is never empty input, and a
