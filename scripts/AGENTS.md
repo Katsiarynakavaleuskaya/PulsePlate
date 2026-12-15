@@ -292,7 +292,9 @@ Ordinary publisher repairs use the maintenance files listed by
 For #2508 on `codex/caddy-retained-ordinary-consumer`, bind the one reviewed
 publication-test query replacement to its regular Git blob pair and the changed
 Alertmanager helper. Compare the complete live B-to-K and historical B-to-W
-path sets at their respective checks. For the #2513 publication, enumerate
+path sets at their respective checks. Reject a CD recovery change without both
+reviewed compiler files. An older W may differ only by the verified controller
+pin when its K retained the original CD caller. For the #2513 publication, enumerate
 main CD dispatches at its authenticated squash without a status filter.
 Require the original successful native run, publication job and retained evidence.
 Earlier generations keep their existing lookup.
@@ -1062,9 +1064,10 @@ and retained archive must bind the same original D. The receiver also verifies
 the original run’s distinct retained compiler artifact, its qualification steps,
 expiry, download digest and native identity. Use the main archive's
 recorded run attempt, its successful native job and its timed upload. Attribute
-each competing upload to its own attempt. Count the unexpired witnesses whose
-native job and ordered import steps qualify. Completed, known negative outcomes
-exclude that upload. Missing, unknown or ambiguous ownership or execution evidence
+each finalized artifact to one completed upload interval before excluding a
+failed or cancelled upload. The decision must finish by the start of the
+upload. Count only unexpired witnesses with successful native import steps.
+Missing, unknown or ambiguous ownership or execution evidence
 blocks the read. A failed workflow qualifies only with successful `changes` and
 `caddy-contract` jobs and an independently failed `build-and-test` job in the
 same authenticated attempt. The independently designated D still requires
