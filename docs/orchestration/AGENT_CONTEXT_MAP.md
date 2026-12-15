@@ -249,7 +249,6 @@ tasks need this product context only when they affect a specific user outcome.
 - Allowlist command execution only (terminal-first, no GUI/RPA in MVP)
 - Evidence contract: raw failing lines + `file:line:error` + rerun commands
 
-
 **Finite operational catalogue (both environments):**
 
 - `docs/deploy/OPS_CONTEXT_SOURCES.json`
