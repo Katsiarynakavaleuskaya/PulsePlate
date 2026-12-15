@@ -86,7 +86,8 @@ destination or changed host key stops dependent work. Do not blindly accept a
 fingerprint, rewrite trust records, switch the global context or change accounts
 to recover. If context trust cannot be demonstrated, retain the admitted explicit
 strict SSH route with selected-container execution; do not repair host config
-silently.
+silently. For a check that needs a Docker daemon, use the
+[host validation path](#choose-the-validation-environment) below.
 
 These examples are future commands, not observed results. Use the absolute
 installed Docker client path verified for this Mac; the recorded example is
@@ -371,6 +372,42 @@ Use a dedicated Bash shell with `set -euo pipefail`; replace reviewed placeholde
 before execution. Capture/receiver directories must be new, owned and private.
 These future instructions are not observed transfer or test evidence.
 
+Define this helper in both the capture and receiver Bash shells. It returns only
+selected intent-to-add paths as NUL-delimited bytes. Comparing the two cached
+views against an empty tree distinguishes a genuine staged empty file from an
+intent-to-add entry, including an intent re-add at a path previously in HEAD.
+
+```bash
+rdev_ita_paths() {
+  test "$#" -gt 0 || return 1
+  python3 - "$@" <<'PYTHON'
+import shutil
+import subprocess
+import sys
+
+git = shutil.which("git")
+if git is None:
+    raise SystemExit("Git is required")
+empty_tree = subprocess.check_output(
+    [git, "hash-object", "-t", "tree", "--stdin"], input=b""
+).decode("ascii").strip()
+
+def index_paths(visibility: str) -> list[bytes]:
+    return subprocess.check_output([
+        git, "--literal-pathspecs", "diff", "--cached", visibility,
+        "--no-renames", "--name-only", "--diff-filter=A", "-z",
+        empty_tree, "--", *sys.argv[1:],
+    ]).split(b"\0")[:-1]
+
+present = index_paths("--ita-visible-in-index")
+staged = set(index_paths("--ita-invisible-in-index"))
+if not staged.issubset(present):
+    raise SystemExit("Inconsistent selected index inventory")
+sys.stdout.buffer.write(b"".join(path + b"\0" for path in present if path not in staged))
+PYTHON
+}
+```
+
 ### Capture committed history and separate I/W patches on the Mac
 
 ```bash
@@ -388,15 +425,19 @@ mkdir "$RDEV_CAPTURE"   # Collision stops. Never reuse an old capture.
 # EXAMPLE ONLY: replace with this run's complete coordinator-admitted source paths,
 # including inherited pending-merge I/W changes needed for the selected source.
 RDEV_SELECTED=(CONTRIBUTING.md docs/dev/CODEX_SKILLS.md docs/dev/REMOTE_DEVELOPMENT.md docs/roadmap/BACKLOG_LEDGER.md frontend/AGENTS.md frontend/vite.config.ts frontend/src/config/__tests__/remoteDevelopmentProxy.test.ts)
+test "${#RDEV_SELECTED[@]}" -gt 0
 git bundle create "$RDEV_CAPTURE/source.bundle" "$RDEV_BRANCH" refs/remotes/origin/main
 git bundle verify "$RDEV_CAPTURE/source.bundle"
-git diff --cached --binary --full-index --no-renames --no-ext-diff --no-textconv HEAD -- "${RDEV_SELECTED[@]}" > "$RDEV_CAPTURE/index.patch"
-git diff --binary --full-index --no-renames --no-ext-diff --no-textconv -- "${RDEV_SELECTED[@]}" > "$RDEV_CAPTURE/working.patch"
-git diff --cached --name-status -z --no-renames HEAD -- "${RDEV_SELECTED[@]}" > "$RDEV_CAPTURE/index-paths.z"
-git diff --name-status -z --no-renames -- "${RDEV_SELECTED[@]}" > "$RDEV_CAPTURE/working-paths.z"
-git ls-files --stage -z -- "${RDEV_SELECTED[@]}" > "$RDEV_CAPTURE/index-modes.z"
-git ls-files --others --exclude-standard -z -- "${RDEV_SELECTED[@]}" > "$RDEV_CAPTURE/newfiles.z"
-shasum -a 256 "$RDEV_CAPTURE/source.bundle" "$RDEV_CAPTURE/index.patch" "$RDEV_CAPTURE/working.patch" "$RDEV_CAPTURE/newfiles.z"
+git --literal-pathspecs diff --cached --ita-invisible-in-index --binary --full-index --no-renames --no-ext-diff --no-textconv HEAD -- "${RDEV_SELECTED[@]}" > "$RDEV_CAPTURE/index.patch"
+git --literal-pathspecs diff --ita-invisible-in-index --binary --full-index --no-renames --no-ext-diff --no-textconv -- "${RDEV_SELECTED[@]}" > "$RDEV_CAPTURE/working.patch"
+git --literal-pathspecs diff --cached --ita-invisible-in-index --name-status -z --no-renames HEAD -- "${RDEV_SELECTED[@]}" > "$RDEV_CAPTURE/index-paths.z"
+git --literal-pathspecs diff --ita-invisible-in-index --name-status -z --no-renames -- "${RDEV_SELECTED[@]}" > "$RDEV_CAPTURE/working-paths.z"
+git --literal-pathspecs ls-files --stage -z -- "${RDEV_SELECTED[@]}" > "$RDEV_CAPTURE/index-modes.z"
+git --literal-pathspecs ls-files --others --exclude-standard -z -- "${RDEV_SELECTED[@]}" > "$RDEV_CAPTURE/newfiles.z"
+rdev_ita_paths "${RDEV_SELECTED[@]}" > "$RDEV_CAPTURE/ita.z"
+git --literal-pathspecs diff --ita-invisible-in-index --name-only --diff-filter=A -z --no-renames -- "${RDEV_SELECTED[@]}" |
+  cmp - "$RDEV_CAPTURE/ita.z"
+shasum -a 256 "$RDEV_CAPTURE/source.bundle" "$RDEV_CAPTURE/index.patch" "$RDEV_CAPTURE/working.patch" "$RDEV_CAPTURE/newfiles.z" "$RDEV_CAPTURE/ita.z"
 ```
 
 Record branch/base/HEAD, the real captured main ref, and complete selected
@@ -404,13 +445,17 @@ I/W/new/deleted inventories in private task notes. A selected-path example is no
 a complete pending-merge snapshot: include the entire admitted inherited index
 baseline and unpublished work required for the current code/dependency view.
 Missing coverage stops transfer; a hash of an incomplete selection does not fix
-it. Ipatch is HEAD->I; Wpatch is I->W. Staged additions belong to Ipatch already.
+it. Ipatch is HEAD->I and Wpatch is I->W with intent-to-add hidden in both diffs.
+Record ordinary staged additions in Ipatch. Record intent-to-add entries in
+`ita.z` and their regular working files, including empty files, in Wpatch. Stop
+capture when the intent inventory differs from the working additions, or when
+any intent path lacks a supported regular working leaf.
 A staged deletion plus untracked same-path re-add is two states:
 I absent, W present. Do not collapse patches into HEAD->W and claim original
 staging was reproduced. No synthetic commit is required.
 
-Review the scoped `newfiles.z` and every selected new file: canonical relative
-path contained beneath source/receiver, regular leaf, expected real parents,
+Review the scoped `newfiles.z`, `ita.z` and every selected new file: canonical
+relative path contained beneath source/receiver, regular leaf, expected real parents,
 mode/size/bytes/SHA256, no traversal/surprise symlink/gitlink. Keep lists NUL-safe
 (`-z`, rsync `--from0`), not whitespace pipelines. Unsupported types, source drift
 or EOL/filter normalization preventing exact bytes stop transfer for scope review.
@@ -435,6 +480,11 @@ fi
 ```
 
 ### Receive and verify in the selected Linux container
+
+This example uses a container-owned checkout. For the
+[daemon-dependent path](#choose-the-validation-environment), apply the same
+transfer and comparison steps in the admitted host-native checkout. Use its
+verified host paths for the repository, transfer directory and Git worktree.
 
 Transfer only the reviewed capture through strict verified SSH. Use the existing
 `artifacts/orchestration/` ignored namespace for transfer and run data. Before
@@ -511,21 +561,26 @@ occur in the selected container.
 ```bash
 # INSIDE the clean exact-HEAD receiver in the selected container:
 # Replace REPLACE-SNAPSHOT with the verified received snapshot directory.
+# Define rdev_ita_paths above and load the same reviewed RDEV_SELECTED array.
 set -euo pipefail
+test "${#RDEV_SELECTED[@]}" -gt 0
 RDEV_INDEX_PATCH="/workspaces/PulsePlate/artifacts/orchestration/rdev01-transfers/REPLACE-SNAPSHOT/index.patch"
 RDEV_WORKING_PATCH="/workspaces/PulsePlate/artifacts/orchestration/rdev01-transfers/REPLACE-SNAPSHOT/working.patch"
+RDEV_ITA_PATHS="/workspaces/PulsePlate/artifacts/orchestration/rdev01-transfers/REPLACE-SNAPSHOT/ita.z"
 RDEV_INDEX_SHA256="REPLACE-RECORDED-INDEX-PATCH-SHA256"
 RDEV_WORKING_SHA256="REPLACE-RECORDED-WORKING-PATCH-SHA256"
+RDEV_ITA_SHA256="REPLACE-RECORDED-ITA-LIST-SHA256"
 git rev-parse HEAD
 git status --short
-# Validate BOTH frozen inputs before the first mutating apply.
-for RDEV_PATCH in "$RDEV_INDEX_PATCH" "$RDEV_WORKING_PATCH"; do
-  test ! -L "$RDEV_PATCH"
-  test -f "$RDEV_PATCH"
-  test -r "$RDEV_PATCH"
+# Review path membership and validate all frozen inputs before mutating the receiver.
+for RDEV_INPUT in "$RDEV_INDEX_PATCH" "$RDEV_WORKING_PATCH" "$RDEV_ITA_PATHS"; do
+  test ! -L "$RDEV_INPUT"
+  test -f "$RDEV_INPUT"
+  test -r "$RDEV_INPUT"
 done
 printf '%s  %s\n' "$RDEV_INDEX_SHA256" "$RDEV_INDEX_PATCH" | sha256sum -c -
 printf '%s  %s\n' "$RDEV_WORKING_SHA256" "$RDEV_WORKING_PATCH" | sha256sum -c -
+printf '%s  %s\n' "$RDEV_ITA_SHA256" "$RDEV_ITA_PATHS" | sha256sum -c -
 if test -s "$RDEV_INDEX_PATCH"; then
   git apply --check --index "$RDEV_INDEX_PATCH"
   git apply --index "$RDEV_INDEX_PATCH"
@@ -534,15 +589,24 @@ if test -s "$RDEV_WORKING_PATCH"; then
   git apply --check "$RDEV_WORKING_PATCH"
   git apply "$RDEV_WORKING_PATCH"
 fi
+# Confirm each recorded path now has its reviewed regular leaf and real parents.
+if test -s "$RDEV_ITA_PATHS"; then
+  git --literal-pathspecs add --intent-to-add --pathspec-from-file="$RDEV_ITA_PATHS" --pathspec-file-nul
+fi
+rdev_ita_paths "${RDEV_SELECTED[@]}" | cmp - "$RDEV_ITA_PATHS"
+git --literal-pathspecs diff --ita-invisible-in-index --name-only --diff-filter=A -z --no-renames -- "${RDEV_SELECTED[@]}" |
+  cmp - "$RDEV_ITA_PATHS"
 ```
 
-W apply deliberately has NO `--index`. An empty patch is an explicitly verified
+Apply W to the worktree alone. Restore only the reviewed intent-to-add entries
+with the literal NUL list after verifying their W bytes and modes. An empty ITA
+list requires verification and no Git add. An empty patch is an explicitly verified
 empty transition: omit only its check/apply pair after both files' type,
 readability and captured hash checks. Missing input is never empty input, and a
 failed nonempty check/apply stops. Keep the source/receiver freeze and reviewed
 real parent paths throughout; these checks do not exclude a hostile same-UID
-writer. No unsafe-path apply. After both patches, copy only the reviewed
-new files from the verified Mac capture. Check the destination parents
+writer. No unsafe-path apply. After both patches and intent-to-add restoration,
+copy only the reviewed untracked files from the verified Mac capture. Check the destination parents
 again and reject existing leaves before copying.
 
 ```bash
@@ -560,8 +624,10 @@ fi
 At BOTH ends compare bundle/patch/list hashes, recorded source branch provenance,
 receiver HEAD/base and expected I and W
 membership/content/modes, selected new-file hashes and deleted-path absence.
-Native `git ls-files --stage` and index blob inspection describe I; file SHA256/
-stat describe W. Mac uses `shasum -a 256`, Linux `sha256sum`. Check existence/type
+Compare `git ls-files --stage -z` and the index blobs for I, compare the intent
+inventory independently, and use file SHA256 and stat for W. The empty blob
+alone cannot distinguish ordinary staged empty files from intent-to-add entries.
+Mac uses `shasum -a 256`, Linux `sha256sum`. Check existence/type
 before hashing: missing is not a match. Verify source still matches capture;
 partial transfer, mode drift, stale deleted files or divergent receiver stop tests.
 Keep full private inventories out of public evidence. Hashes bind selected bytes,
@@ -807,6 +873,10 @@ bind actual command, frozen material and returned terminal result to the same ru
 
 ## Linked worktrees and hooks
 
+These instructions apply to container-owned worktrees. For a daemon-dependent
+gate, use a separate host-native receiver with the same verified Git inputs
+and host-resolvable hook paths. Never reuse or rewrite a guest's Git backlink.
+
 The primary clone's `.git` must be visible within the workspace mount. Create
 linked worktrees from the container, below its stable workspace path, using the
 ordinary governed starter and a separately selected branch name. Run Git/hooks
@@ -1025,6 +1095,38 @@ published host port bindings and no host listeners on the selected ports before
 and after the probes. A failed reachability control or missing topology
 evidence leaves the result unknown. Scope the result to the measured observer,
 addresses, ports and window. No public tunnel, reverse proxy, DNS or broad scan.
+
+## Choose the validation environment
+
+Inspect the actual change set, hook configuration, Make targets and selected
+tests before launch. Include subprocesses and fixtures. A Docker CLI inside a
+guest does not give it access to the host daemon.
+
+- For checks that need no daemon, use the qualified isolated VPS container.
+- If any selected check needs a daemon, use the reviewed VPS host checkout
+  for the complete invocation. For example, `scripts/verify_setuptools_removed.sh`
+  calls `docker info` and runs containers. A working guest Python environment
+  alone cannot satisfy that selection.
+
+Connect as `dev` using the [strict SSH procedure](#agentoperator-quick-path).
+Docker access gives host-level control. Require explicit admission of the
+exact code and commands for that authority, including the hook, dependencies
+and tests. Verify the host checkout and input view, host-native SDK, ABI,
+locked dependencies and tools independently of the guest. Check the effective
+Docker endpoint against the admitted local VPS daemon and confirm `docker info`
+works there. Verify the job's bind paths on that host, isolated resources,
+capacity and cleanup plan before execution. Keep credentials out of tests.
+
+For a push, verify every selected hook can run in the chosen environment.
+Keep GitHub credentials on the Mac. The installed pre-push hook must run in
+the verified checkout with the original Git arguments and stdin, and its
+exit status must control that push. It invokes `make validate-changed` once. For an
+independently required diagnostic, run the same Make target from that
+checkout. Preserve the host, workspace, selected tests, terminal status and
+any child container identities. If the selection, trust, daemon or host
+environment cannot be verified, stop the gate and record what is missing.
+Do not expose Docker over TCP, forward a socket, switch the global context,
+split the gate or substitute a local Mac run.
 
 ## Dirty checks, persistent runs and reconnect
 

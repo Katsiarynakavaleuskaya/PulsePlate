@@ -84,12 +84,14 @@ one-invocation human-override rule.
 
 Admitted VPS results for Linux-compatible narrow-bundle gates count as local
 validation only for their declared exact HEAD/index/worktree input view.
-`make validate-changed` does not filter Docker-dependent tests. Under the current
-VPS placement, run its whole unchanged invocation in the qualified VPS container
-when the selected scope requires Docker. Use the
-[existing explicit SSH and selected-container invocation](docs/dev/REMOTE_DEVELOPMENT.md#explicit-ssh-and-feature-enabled-container-startup)
-with the observed owned workspace/container and `make validate-changed` as its
-remote command. For every gate, return command/cwd, source view, host/container/PID,
+`make validate-changed` does not filter Docker-dependent tests. If any selected
+test needs the daemon, run the entire unchanged gate in a separately qualified
+workspace on the VPS host through strict SSH. Keep the installed pre-push hook
+and its real Git input together in that environment. Follow the
+[validation placement procedure](docs/dev/REMOTE_DEVELOPMENT.md#choose-the-validation-environment)
+before launch. Stop if the required host execution is not admitted. Never
+mount the daemon socket in the devcontainer or drop selected tests.
+For every gate, return command/cwd, source view, host/container/PID,
 actual selected targets, stdout/stderr, native terminal exit, source comparison
 and hash-verified artifacts. Required native Apple checks remain on the Mac;
 Linux platform skips are not Apple proof, and current-head CI stays separate.
