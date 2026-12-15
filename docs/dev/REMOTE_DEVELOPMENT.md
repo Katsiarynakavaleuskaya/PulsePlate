@@ -1105,7 +1105,8 @@ Inspect the actual change set, hook configuration, Make targets and selected
 tests before launch. Include subprocesses and fixtures. A Docker CLI inside a
 guest does not give it access to the host daemon.
 
-- For checks that need no daemon, use the qualified isolated VPS container.
+- For tests that need no daemon, use the qualified isolated VPS container.
+  Keep authenticated review checks outside test containers.
 - If any selected check needs a daemon, use the reviewed VPS host checkout
   for the complete invocation. For example, `scripts/verify_setuptools_removed.sh`
   calls `docker info` and runs containers. A working guest Python environment
@@ -1121,7 +1122,7 @@ works there. Verify the job's bind paths on that host, isolated resources,
 capacity and cleanup plan before execution. Keep credentials out of tests.
 
 For a push, verify every selected hook can run in the chosen environment.
-Keep GitHub credentials on the Mac. The installed pre-push hook must run in
+Keep GitHub push credentials on the Mac. The installed pre-push hook must run in
 the verified checkout with the original Git arguments and stdin, and its
 exit status must control that push. It invokes `make validate-changed` once. For an
 independently required diagnostic, run the same Make target from that
@@ -1130,6 +1131,34 @@ any child container identities. If the selection, trust, daemon or host
 environment cannot be verified, stop the gate and record what is missing.
 Do not expose Docker over TCP, forward a socket, switch the global context,
 split the gate or substitute a local Mac run.
+
+### Verify a review candidate on the VPS
+
+Keep review coordination on the Mac. If the owner separately approves a
+read-only GitHub check on the VPS, use strict SSH and a private, trusted
+host checkout. An earlier approval grants no access for a new run.
+
+1. Before authentication, verify the exact base and head, a clean index,
+   the approved Python environment and the actual CLI. Check `gh --version`
+   and `gh api --paginate --slurp --help`. An older CLI without `--slurp`
+   cannot retrieve the complete push history used for review evidence.
+2. Transfer only the reviewed file produced by `seal` into the matching
+   clean checkout. Verify regular files and real parent directories at
+   both ends. Preserve its mode with `rsync -p` over the verified SSH route.
+   Under `umask 077`, applying a patch can produce `0600` even when Git
+   reports `100644`. Compare SHA-256 and actual mode before running the gate.
+   The [candidate reader](../../scripts/orchestration/pr_review_evidence.py)
+   requires `0644`. Stop on any difference. Keep the workspace private and
+   retain `umask 077` for logs and drafts.
+3. Confirm that only the expected mapping is modified and unstaged.
+   Use a separate temporary credential scoped to read this repository.
+   Other processes running as the same user may see its environment.
+   Stop if the host or concurrent processes are outside the trust boundary.
+   Never copy Mac authentication or put a token in arguments, history,
+   logs or Git. Run the [registered pre-closeout command](../../RUNBOOK_AGENT.md#pre-merge-readiness-pass-mandatory-for-non-draft-prs)
+   unchanged. Release the process credentials on exit. Return and verify
+   the command, original output, exit status and candidate identity before
+   staging. A child diagnostic alone cannot authorize publication.
 
 ## Dirty checks, persistent runs and reconnect
 
