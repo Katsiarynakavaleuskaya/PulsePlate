@@ -9578,6 +9578,8 @@ def test_publisher_2508_exact_reader_amendment(historical: bool, fault: str | No
         ("foreign", "publisher_repair_complete_maintenance_delta"),
         ("wrong-pr", "publisher_repair_complete_maintenance_delta"),
         ("missing-test", "publisher_2508_recovery_inventory"),
+        ("missing-history", "publisher_2508_recovery_inventory"),
+        ("history-drift", "publisher_2508_recovery_blobs"),
         ("block-only", "publisher_2508_recovery_inventory"),
         ("cd-only", "publisher_2508_recovery_inventory"),
         ("extra", "publisher_2508_recovery_inventory"),
@@ -9597,6 +9599,7 @@ def test_publisher_2508_compiler_recovery_amendment(
     rows, blob, node = _publisher_git_fixture_objects(None)
     compiler = "scripts/ci/caddy_compiler/promote.py"
     test = "tests/test_caddy_compiler_promotion.py"
+    history = "tests/test_deploy_contract_scripts.py"
     fixture = "tests/test_alertmanager_compress_publication.py"
     cd = ".github/workflows/cd.yml"
     ci = ".github/workflows/ci.yml"
@@ -9614,12 +9617,13 @@ def test_publisher_2508_compiler_recovery_amendment(
         "tests/test_docker_workflow_build_path_contract.py",
         compiler,
         test,
+        history,
         fixture,
     ):
         mode = "100755" if path.endswith(".sh") else "100644"
         source[path] = (mode, b"before " + path.encode())
         target[path] = (mode, b"after " + path.encode())
-    pins = {p: (blob(source[p][1]), blob(target[p][1])) for p in (compiler, test)}
+    pins = {p: (blob(source[p][1]), blob(target[p][1])) for p in (compiler, test, history)}
     monkeypatch.setattr(runtime_surface, "_COMPILER_REPAIR_BLOBS", pins)
     monkeypatch.setattr(
         runtime_surface,
@@ -9654,6 +9658,10 @@ def test_publisher_2508_compiler_recovery_amendment(
         target[test] = ("100755", target[test][1])
     elif fault == "missing-test":
         target[test] = source[test]
+    elif fault == "missing-history":
+        target[history] = source[history]
+    elif fault == "history-drift":
+        target[history] = ("100644", b"unreviewed history fixture")
     elif fault == "extra":
         target["AGENTS.md"] = ("100644", b"extra file")
     if fault in ("block-only", "cd-only"):

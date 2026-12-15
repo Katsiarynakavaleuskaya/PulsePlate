@@ -19095,6 +19095,7 @@ def test_alertmanager_transition_merge_proves_distant_native_ancestry(
         "matching-foreign-pin",
         "wrong-executing-PR",
         "approved-executing-PR",
+        "postgres-history",
         "unbound-content",
         "symlink-final-caller",
         "extra-W-file",
@@ -19202,8 +19203,14 @@ def test_corrective_squash_preserves_controller_callers_and_original_producer(
 
     monkeypatch.setattr(source, "_alertmanager_native_ancestor", ancestor)
 
-    def history(api: Any, root: Path, start: str, end: str, active: str) -> str:
+    history_requests: list[bool] = []
+
+    def history(
+        api: Any, root: Path, start: str, end: str, active: str, *, require_postgres: bool
+    ) -> str:
         assert root == tmp_path and start == merged and end == publisher
+        assert require_postgres is (fault == "postgres-history")
+        history_requests.append(require_postgres)
         # The real first-parent recognizer has separate immutable Git fixtures.
         return active
 
@@ -19274,8 +19281,13 @@ def test_corrective_squash_preserves_controller_callers_and_original_producer(
                 "content": base64.b64encode(raw).decode(),
             }
 
-    if fault in (None, "no-closeout", "approved-executing-PR"):
-        source._alertmanager_copy_merge(API(), tmp_path, publisher)
+    if fault in (None, "no-closeout", "approved-executing-PR", "postgres-history"):
+        if fault == "postgres-history":
+            source._alertmanager_copy_merge(API(), tmp_path, publisher, require_postgres=True)
+            assert history_requests == [True]
+        else:
+            source._alertmanager_copy_merge(API(), tmp_path, publisher)
+            assert history_requests == [False]
         assert set(seen) == required_edges
     else:
         diagnostic = {

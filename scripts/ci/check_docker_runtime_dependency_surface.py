@@ -2716,6 +2716,10 @@ _AM_READER_TEST_EDIT = (
 
 
 _COMPILER_REPAIR_BLOBS = {
+    "tests/test_deploy_contract_scripts.py": (
+        "522b61ad7bf7ce0af0b97bf5eebe2f3edc189d49",  # pragma: allowlist secret - public Git blob
+        "afa8db5f66737e9d5c65e16b76822ffed147b253",  # pragma: allowlist secret - public Git blob
+    ),
     "scripts/ci/caddy_compiler/promote.py": (
         "75b21b543d3e318309fc9042192f13434c10c93d",  # pragma: allowlist secret - public Git blob
         "b8d23a9544819da48ae0bd5c4737718bba09ac44",  # pragma: allowlist secret - public Git blob
@@ -5234,8 +5238,8 @@ _POSTGRES_RECEIVER_BLOBS = {
         "05c3eb8a2a708c0c1add2ff266bae284e4d2f16f",  # pragma: allowlist secret - public Git blob
     ),
     "tests/test_deploy_contract_scripts.py": (
-        "522b61ad7bf7ce0af0b97bf5eebe2f3edc189d49",  # pragma: allowlist secret - public Git blob
-        "26531b1d5e7decb2dc08bffd84f799f22197f545",  # pragma: allowlist secret - public Git blob
+        "afa8db5f66737e9d5c65e16b76822ffed147b253",  # pragma: allowlist secret - public Git blob
+        "e53bac5737e3d6a1196a88ff24b091aa338313d4",  # pragma: allowlist secret - public Git blob
     ),
     "tests/test_pgvector_attestations.py": (
         "61d0fd7587a3be43eef80a5e2f48e07f48bfde84",  # pragma: allowlist secret - public Git blob
