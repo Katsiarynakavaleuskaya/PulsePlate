@@ -8474,6 +8474,16 @@ def test_caddy_ordinary_receiver(
         ("sibling-neutral", "main_import_ineligible"),
         ("sibling-skipped", "main_import_ineligible"),
         ("sibling-failure-with-failed-upload", None),
+        ("cancelled-upload", None),
+        ("unknown-upload", "^caddy_issuer_main_import_steps$"),
+        ("unfinished-upload", "^caddy_issuer_main_artifact_owner$"),
+        ("ambiguous-upload", "^caddy_issuer_main_artifact_owner$"),
+        ("inverted-upload", "^caddy_issuer_main_artifact_owner$"),
+        ("missing-upload-time", "^publisher_repair_native_timestamp$"),
+        ("decision-overlap", "^caddy_issuer_main_import_artifact$"),
+        ("decision-equal", None),
+        ("decision-missing", "^publisher_repair_native_timestamp$"),
+        ("late-cancelled-decision", "^caddy_issuer_main_import_artifact$"),
         ("failed-precursor", "main_import_ineligible"),
         ("unknown-sibling", "main_independent_failure"),
         ("unfinished-sibling", "main_independent_failure"),
@@ -8611,9 +8621,20 @@ def _assert_caddy_main_import(
     )
     api.add(api.projection(75, "contract", "2026-01-05T00:00:00Z"))
     main_run, main_job, main_artifact, reference = api.records[75]
+    upload_faults = {
+        "sibling-failure-with-failed-upload": "failure",
+        "cancelled-upload": "cancelled",
+        "unknown-upload": "unknown",
+        "unfinished-upload": "cancelled",
+        "ambiguous-upload": "failure",
+        "inverted-upload": "failure",
+        "missing-upload-time": "failure",
+        "late-cancelled-decision": "cancelled",
+    }
     archived_attempt = (
         2
-        if fault
+        if fault in upload_faults
+        or fault
         in {
             "failed-first",
             "bad-extra-id",
@@ -8633,6 +8654,20 @@ def _assert_caddy_main_import(
         event="push", head_sha=squash, head_branch="main", created_at="2026-01-03T00:01:00Z"
     )
     main_job.update(head_sha=squash, head_branch="main")
+    if fault in ("decision-overlap", "decision-equal", "decision-missing"):
+        decision = next(
+            step
+            for step in main_job["steps"]
+            if step["name"] == runtime_surface._REPAIR_DECISION_STEP
+        )
+        if fault == "decision-missing":
+            del decision["completed_at"]
+        else:
+            decision["completed_at"] = (
+                "2026-01-05T00:08:00.000001Z"
+                if fault == "decision-overlap"
+                else "2026-01-05T00:08:00Z"
+            )
     sibling_failure = fault in {
         "sibling-failure",
         "all-succeeded-failed-aggregate",
@@ -8730,30 +8765,40 @@ def _assert_caddy_main_import(
         "supplemental-step-duplicate",
         "two-negative",
     }
-    second_run = fault in step_faults or fault in {
-        "failed-first",
-        "failed-latest",
-        "wrong-native-attempt",
-        "failed-attempt-witness",
-        "bad-extra-id",
-        "sibling-failure-with-failed-upload",
-        "failed-latest-witness",
-    }
-    duplicate = fault in step_faults or fault in {
-        "supplemental-steps",
-        "two-negative",
-        "expired-extra-still-live",
-        "unowned-expired-extra",
-        "unparseable-extra-expiry",
-        "typed-extra-expiry",
-        "supplemental-step-unknown",
-        "two-witnesses",
-        "unbound-second-witness",
-        "failed-attempt-witness",
-        "bad-extra-id",
-        "sibling-failure-with-failed-upload",
-        "failed-latest-witness",
-    }
+    second_run = (
+        fault in upload_faults
+        or fault in step_faults
+        or fault
+        in {
+            "failed-first",
+            "failed-latest",
+            "wrong-native-attempt",
+            "failed-attempt-witness",
+            "bad-extra-id",
+            "sibling-failure-with-failed-upload",
+            "failed-latest-witness",
+        }
+    )
+    duplicate = (
+        fault in upload_faults
+        or fault in step_faults
+        or fault
+        in {
+            "supplemental-steps",
+            "two-negative",
+            "expired-extra-still-live",
+            "unowned-expired-extra",
+            "unparseable-extra-expiry",
+            "typed-extra-expiry",
+            "supplemental-step-unknown",
+            "two-witnesses",
+            "unbound-second-witness",
+            "failed-attempt-witness",
+            "bad-extra-id",
+            "sibling-failure-with-failed-upload",
+            "failed-latest-witness",
+        }
+    )
 
     def native_job(attempt: int) -> dict:
         actual = 1 if fault == "wrong-native-attempt" else attempt
@@ -8764,16 +8809,36 @@ def _assert_caddy_main_import(
             job.update(conclusion=supplemental_conclusions[0], started_at=stamp, completed_at=stamp)
             job["steps"] = [
                 (
-                    {
-                        **step,
-                        "started_at": stamp,
-                        "completed_at": stamp,
-                    }
-                    if step["name"] == runtime_surface._REPAIR_UPLOAD_STEP
-                    else step
+                    dict(step, started_at=stamp, completed_at=stamp)
+                    if step["started_at"] is not None
+                    else dict(step)
                 )
                 for step in job["steps"]
             ]
+            if fault in upload_faults:
+                upload = next(
+                    step
+                    for step in job["steps"]
+                    if step["name"] == runtime_surface._REPAIR_UPLOAD_STEP
+                )
+                upload["conclusion"] = upload_faults[fault]
+                if upload["conclusion"] == "cancelled":
+                    job["conclusion"] = "cancelled"
+                if fault == "unfinished-upload":
+                    upload["status"] = "in_progress"
+                elif fault == "ambiguous-upload":
+                    upload["completed_at"] = main_artifact["created_at"]
+                elif fault == "inverted-upload":
+                    upload["completed_at"] = "2026-01-04T00:07:59Z"
+                elif fault == "missing-upload-time":
+                    del upload["started_at"]
+                elif fault == "late-cancelled-decision":
+                    decision = next(
+                        step
+                        for step in job["steps"]
+                        if step["name"] == runtime_surface._REPAIR_DECISION_STEP
+                    )
+                    decision["completed_at"] = "2026-01-04T00:08:00.000001Z"
         if fault in step_faults and (attempt != archived_attempt or fault == "two-negative"):
             job["conclusion"] = "success"
             target = runtime_surface._REPAIR_IMPORT_STEP
@@ -8852,6 +8917,8 @@ def _assert_caddy_main_import(
                 )
                 if fault in step_faults:
                     aggregate = "success"
+                if fault in upload_faults and attempt != archived_attempt:
+                    aggregate = job["conclusion"]
                 if "/jobs?" in endpoint:
                     return attempt_jobs(job, aggregate)
                 attempt_reads.append(attempt)
@@ -8918,6 +8985,14 @@ def _assert_caddy_main_import(
         }
         if fault in ("failed-first", "failed-latest"):
             assert attempt_reads == [archived_attempt]
+        if fault in upload_faults:
+            assert attempt_reads == [2, 1, 2]
+            upload = next(
+                step
+                for step in native_job(1)["steps"]
+                if step["name"] == runtime_surface._REPAIR_UPLOAD_STEP
+            )
+            assert upload["conclusion"] == upload_faults[fault]
     if fault in {
         "main-expires-during-transfer",
         "shortened-Q-expires-during-job",
@@ -9411,13 +9486,17 @@ def test_publisher_2508_exact_reader_amendment(historical: bool, fault: str | No
         after += b"extra"
     mode = "100755" if fault == "wrong-mode" else "100644"
     source = {test: (mode, before), helper: ("100644", b"old helper")}
-    source.update({path: ("100644", b"old caller") for path in callers})
+    marker = b"  ALERTMANAGER_CONTROLLER_SOURCE: '"
+    source.update({path: ("100644", marker + b"a" * 40 + b"'\n") for path in callers})
     base = node(None, source, "B")
     material = {**source, test: (mode, after)}
     if fault != "no-helper":
         material[helper] = ("100644", b"new helper")
     controller = node(base, material, "K")
-    successor = {**material, **{path: ("100644", b"new caller") for path in callers}}
+    successor = {
+        **material,
+        **{path: ("100644", marker + controller.encode() + b"'\n") for path in callers},
+    }
     head = node(controller, successor, "W")
     repo = {"full_name": runtime_surface.CADDY_REPOSITORY, "id": 1043311030}
     branch = "codex/caddy-retained-ordinary-consumer"
@@ -9499,6 +9578,8 @@ def test_publisher_2508_exact_reader_amendment(historical: bool, fault: str | No
         ("foreign", "publisher_repair_complete_maintenance_delta"),
         ("wrong-pr", "publisher_repair_complete_maintenance_delta"),
         ("missing-test", "publisher_2508_recovery_inventory"),
+        ("block-only", "publisher_2508_recovery_inventory"),
+        ("cd-only", "publisher_2508_recovery_inventory"),
         ("extra", "publisher_2508_recovery_inventory"),
         ("drift", "publisher_2508_recovery_blobs"),
         ("test-drift", "publisher_2508_recovery_blobs"),
@@ -9575,6 +9656,10 @@ def test_publisher_2508_compiler_recovery_amendment(
         target[test] = source[test]
     elif fault == "extra":
         target["AGENTS.md"] = ("100644", b"extra file")
+    if fault in ("block-only", "cd-only"):
+        target = source.copy()
+        if fault == "cd-only":
+            body = source[cd][1].replace(old, b"unreviewed recovery")
     target[cd] = ("100644", body)
     base = node(None, source, "base")
     controller = node(base, target, "controller")
@@ -9601,3 +9686,20 @@ def test_publisher_2508_compiler_recovery_amendment(
         error = ValueError if fault == "mode" else QualificationError
         with pytest.raises(error, match=f"^{reason}$"):
             verify()
+
+
+@pytest.mark.parametrize(
+    "number,branch",
+    [(2507, "other"), (2508, "other"), (2507, "codex/caddy-retained-ordinary-consumer")],
+)
+def test_publisher_2508_recovery_does_not_reclassify_other_cd_callers(
+    number: int, branch: str
+) -> None:
+    rows, _, node = _publisher_git_fixture_objects(None)
+    cd = ".github/workflows/cd.yml"
+    base = node(None, {cd: ("100644", b"historical caller")}, "base")
+    head = node(base, {cd: ("100644", b"maintenance caller")}, "controller")
+    pr = {"number": number, "head": {"ref": branch}}
+    assert set(runtime_surface._publisher_maintenance_delta(rows.__getitem__, base, head, pr)) == {
+        cd
+    }

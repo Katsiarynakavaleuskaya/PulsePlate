@@ -2755,8 +2755,15 @@ def _compiler_recovery_amendment(
     }
     if controller is not None:
         files.add(".github/workflows/ci.yml")
-    require(set(delta) - {".secrets.baseline"} == files, "publisher_2508_recovery_inventory")
+    compiler_edit = bool(_COMPILER_REPAIR_BLOBS.keys() & delta.keys())
+    if compiler_edit:
+        require(set(delta) - {".secrets.baseline"} == files, "publisher_2508_recovery_inventory")
+    else:
+        # Only an older W can have a changed CD caller without the compiler pair.
+        require(controller is not None and cd in delta, "publisher_2508_recovery_inventory")
     for path, (old, new) in delta.items():
+        if not compiler_edit and path != cd:
+            continue
         mode = "100755" if path in _CHECKPOINT_WRAPPERS else "100644"
         if old is None or new is None or old[0] != mode or new[0] != mode:
             raise ValueError("publisher_2508_recovery_regular")
@@ -2781,6 +2788,9 @@ def _compiler_recovery_amendment(
                 "publisher_2508_recovery_caller",
             )
             after = after.replace(pin + controller.encode(), pin + prior[0], 1)
+        if not compiler_edit:
+            require(before == after, "publisher_2508_recovery_inventory")
+            continue
         start = b"\n  caddy-compiler-recovery:\n"
         end = b"\n  build:\n"
         left, _, tail = before.partition(start)
@@ -2810,14 +2820,15 @@ def _publisher_maintenance_delta(
     from scripts.ci.prometheus_source_image import require
 
     allowed = _PUBLISHER_REPAIR_FILES
-    if (
+    reader_repair = (
         type(pr.get("number")) is int
         and pr["number"] == 2508
         and pr["head"]["ref"] == _AM_READER_BRANCH
-    ):
+    )
+    if reader_repair:
         allowed = allowed | {_AM_READER_TEST, *_COMPILER_REPAIR_BLOBS}
     delta = _publisher_tree_delta(read, base, endpoint, allowed)
-    if _COMPILER_REPAIR_BLOBS.keys() & delta.keys():
+    if reader_repair and ({".github/workflows/cd.yml", *_COMPILER_REPAIR_BLOBS} & delta.keys()):
         _compiler_recovery_amendment(read, delta, controller)
     if _AM_READER_TEST in delta:
         require(
@@ -5512,8 +5523,8 @@ def _caddy_main_import_upload(
 
     def completed(row: dict[str, Any]) -> bool:
         return (
-            row["status"] == "completed"
-            and type(row["conclusion"]) is str
+            row.get("status") == "completed"
+            and type(row.get("conclusion")) is str
             and row["conclusion"] in _CADDY_TERMINAL_CONCLUSIONS
         )
 
@@ -5546,12 +5557,14 @@ def _caddy_main_import_upload(
         and all(completed(step) for step in steps),
         "caddy_issuer_main_import_steps",
     )
-    upload = steps[-1]
+    decision, upload = steps[-2:]
     require(
-        upload["conclusion"] == "success"
-        and _publisher_time(upload["started_at"])
+        _publisher_time(job["started_at"])
+        <= _publisher_time(decision.get("completed_at"))
+        <= _publisher_time(upload.get("started_at"))
         <= uploaded_at
-        <= _publisher_time(upload["completed_at"]),
+        <= _publisher_time(upload.get("completed_at"))
+        <= _publisher_time(job["completed_at"]),
         "caddy_issuer_main_import_artifact",
     )
     if job["conclusion"] != "success" or run["conclusion"] not in {"success", "failure"}:
@@ -5595,15 +5608,26 @@ def _caddy_main_witness_candidates(
         return artifacts
     run_id = listed["id"]
     jobs = _publisher_jobs(read, f"/actions/runs/{run_id}/jobs?filter=all&per_page=100&page=")
-    uploads = [
-        (job, step)
-        for job in jobs
-        if job["name"] == "caddy-contract"
-        for step in job["steps"]
-        if step["name"] == _REPAIR_UPLOAD_STEP
-        and step["status"] == "completed"
-        and step["conclusion"] == "success"
-    ]
+    # A finalized artifact may outlive a failed or cancelled upload action.
+    # Bind its unique native interval before evaluating that attempt's eligibility.
+    uploads = []
+    for candidate_job in jobs:
+        if candidate_job["name"] != "caddy-contract":
+            continue
+        for step in candidate_job["steps"]:
+            if step["name"] != _REPAIR_UPLOAD_STEP:
+                continue
+            require(step.get("status") == "completed", "caddy_issuer_main_artifact_owner")
+            if (
+                step.get("conclusion") == "skipped"
+                and step.get("started_at") is None
+                and step.get("completed_at") is None
+            ):
+                continue
+            start = _publisher_time(step.get("started_at"))
+            end = _publisher_time(step.get("completed_at"))
+            require(start <= end, "caddy_issuer_main_artifact_owner")
+            uploads.append((candidate_job, start, end))
 
     @cache
     def observe(attempt: int) -> tuple[dict[str, Any], dict[str, Any] | None, list[dict[str, Any]]]:
@@ -5631,13 +5655,7 @@ def _caddy_main_witness_candidates(
             [1043311030, 1043311030, run_id, listed["head_sha"], "main"],
         )
         created = _publisher_time(artifact["created_at"])
-        owners = [
-            job
-            for job, step in uploads
-            if _publisher_time(step["started_at"])
-            <= created
-            <= _publisher_time(step["completed_at"])
-        ]
+        owners = [job for job, start, end in uploads if start <= created <= end]
         require(len(owners) == 1, "caddy_issuer_main_artifact_owner")
         owner = owners[0]
         attempt = owner["run_attempt"]

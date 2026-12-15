@@ -1813,6 +1813,7 @@ def test_caddy_compiler_recovery_authenticates_checkout_before_repository_code(
     gh.write_text(
         "#!/bin/sh\n"
         'test "$5" = GET || exit 82\n'
+        'echo "$6" >> "$CALL_LOG"\n'
         'case "$6" in\n'
         f"*/pulls/2513) echo {merge} ;;\n"
         f"*/pulls/2508) echo '{json.dumps(pr)}' ;;\n"
@@ -1826,12 +1827,21 @@ def test_caddy_compiler_recovery_authenticates_checkout_before_repository_code(
         "*) exit 83 ;;\nesac\n"
     )
     gh.chmod(0o700)
+    # Resolve prerequisites before isolating PATH. No real gh is visible to the shell.
+    for name in ("jq", "timeout"):
+        binary = shutil.which(name)
+        if binary is None and name == "timeout":
+            binary = shutil.which("gtimeout")
+        assert binary is not None, f"Missing recovery shell prerequisite: {name}"
+        (tmp_path / name).symlink_to(Path(binary).resolve(strict=True))
     output = tmp_path / "output"
+    log = tmp_path / "requests"
     result = subprocess.run(
         [bash, "-c", step["run"]],
         cwd=tmp_path,
         env={
-            "PATH": str(tmp_path) + os.pathsep + os.defpath,
+            "PATH": str(tmp_path),
+            "CALL_LOG": str(log),
             "GITHUB_REF": "refs/heads/main",
             "GITHUB_REF_PROTECTED": "true",
             "GITHUB_SHA": head,
@@ -1857,5 +1867,17 @@ def test_caddy_compiler_recovery_authenticates_checkout_before_repository_code(
         assert result.returncode == 0, result.stderr
         assert output.read_text() == f"source={repair}\n"
     else:
-        assert result.returncode != 0
+        assert result.returncode in (1, 4), result.stderr
         assert not output.exists()
+        if fault in {"low", "too-large", "non-integer"}:
+            assert not log.exists()
+        else:
+            endpoint = {
+                "foreign": "pulls/2508",
+                "wrong-tree": f"git/commits/{final}",
+                "unknown-parent": f"git/commits/{repair}",
+                "unrelated": f"compare/{merge}...{base}",
+                "other-caller": f"contents/.github/workflows/cd.yml?ref={head}",
+                "moved": "git/ref/heads/main",
+            }[fault]
+            assert log.read_text().splitlines()[-1].endswith("/" + endpoint)
