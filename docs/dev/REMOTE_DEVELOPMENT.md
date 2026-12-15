@@ -44,12 +44,23 @@ publication and immutable pullback, then verify the selected consumers
 on the actual updated PR. A historical candidate build alone does not
 establish publication. Stop a dependent check if its evidence is missing.
 
+Before a long hook, check the Git objects read by the selected tests inside
+the actual receiver. A squash can leave a pinned controller outside both
+parent histories. For the Prometheus workflow tests, read the full controller
+SHA from the candidate workflow. With replacement objects disabled, require
+`git rev-parse --disambiguate="$controller"` to print exactly that SHA and
+verify the commit, regular path and blob against the reviewed source using
+[the existing helper](../../tests/helpers/prometheus_control.py). If absent,
+transfer only the verified missing history, confirm the working tree and
+index are unchanged and rerun the affected test before the broader hook.
+Never substitute the current checkout for the pinned revision.
+
 ## Agent/operator quick path
 
 Apply the execution-placement rule in root [AGENTS.md](../../AGENTS.md#-hard-gates-non-negotiable)
-after current coordinator/preflight/role admission. Select tests from observed
-available RAM, active jobs and the bounded command cost under the existing local
-budget; do not invent a fixed RAM threshold. Instructions apply to sessions that
+after current coordinator/preflight/role admission. Check the combined
+[resource requirements](#bounded-resource-observation-and-validation) before
+starting a concurrent job. Instructions apply to sessions that
 actually load them. They do not prove that running chats reloaded, reroute local
 Make/Python or Apple Container commands, select remote Codex accounts, or permit
 contact with another chat. Keep the global Docker context unchanged.
@@ -176,16 +187,29 @@ retry; SSH/tmux completion proves neither guest completion nor child termination
 Follow the existing [off-VPS checkpoint and recovery procedure](#off-vps-checkpoint-before-a-long-run-and-recovery-after-reboot).
 Verify the current source capture, both patches, reviewed untracked bytes,
 manifests and completed results outside the VPS before the next long phase
-or removal. Then use supported runtime commands only for
-positively task-owned disposable resources, preserving the original command
-result if cleanup fails. Remove images/volumes only when unneeded by other
-runs/recovery and containing no unique data; record disk free before/after and
-retained resources with reasons. No global prune, `down -v`, VM disk/snapshot
-erasure, broad permission edits, foreign process stop/contact or unknown-volume
-deletion. Preserve all 1,255 old Drive parts, their folder/key/journals and retained
-encrypted VPS entries as historical partial archive, with no resume/delete/overwrite
-or full-restorable-backup claim. Every original acceptance criterion below and
-current-head PR/CI/review/human-merge requirement remains separate.
+or removal. When an operation finishes, extract and verify its required outputs,
+logs and diagnostics. Archive required unique evidence and recovery material to
+the existing Drive destination before deleting any source copy. Read back the
+archive, compare its inventory and checksums, verify extraction and recovery,
+and confirm the intended access. Keep the originals if verification fails or
+active work or recovery still needs them.
+
+Release idle, task-owned resources as soon as these checks establish that they
+are disposable, on the Mac and VPS as applicable. Use supported runtime commands
+with exact IDs or paths for containers, temporary images, writable volumes,
+isolated caches, test databases, build outputs and disposable environments.
+Retain active worktrees, protected assets, useful shared caches and foreign or
+unknown-owner resources. An idle resource, including an image or volume, must
+also be retained while any other active or admitted job still needs it. Before
+removal, check current job reservations and known dependencies. Preserve the
+original command's output and exit status if cleanup fails. Record any cleanup
+failure separately, along with removed IDs or paths, disk free before and after,
+and retained resources with reasons. Global prune, `down -v`, forced removal and manual VM
+disk or snapshot deletion remain prohibited. Preserve all 1,255 old Drive parts,
+their folder/key/journals and retained encrypted VPS entries as historical partial
+archive, with no resume/delete/overwrite or full-restorable-backup claim. Every
+original acceptance criterion below and current-head PR/CI/review/human-merge
+requirement remains separate.
 
 ## Current truth and commercial decision
 
@@ -1154,11 +1178,19 @@ a duplicate launch.
 Detach Ctrl-B then D; reconnect to SAME host/runID and inspect existing log/exit
 and actual guest/container identity. Attach the same tmux session while it exists;
 a completed session can have ended, so retained files remain authoritative output.
-Never rerun on lost client output. A justified retry needs known prior state and
-a distinct ID/log. Stop only currently identified owned pane/command gracefully;
-prove actual container child termination with current start identity. SSH/tmux
-exit alone is insufficient. No broad pkill, foreign stop, PID-reuse assumptions,
-runID reuse or log deletion.
+Before retrying, establish whether the previous operation reached its recipient,
+started, is still running or produced a terminal result. Inspect the original
+launcher and guest records and the receiving service's run inventory when a
+dispatch outcome is uncertain. Reconnect to an active run and reuse verified,
+matching results. After diagnosing and correcting the observed cause, rerun the
+affected command within the approved scope and applicable attempt and resource
+limits. Use a fresh run ID and log linked to the prior attempt. Retain both
+results, the correction and cumulative resource use. Operation-specific caps,
+exclusive actions, protected publication and separate owner decisions stay in
+force. Stop only a currently identified owned pane or command gracefully and
+prove actual container child termination with its current start identity.
+SSH/tmux exit alone is insufficient. No broad pkill, foreign stop, PID-reuse
+assumptions, runID reuse or log deletion.
 
 | Event | Preserved baseline | Required observation/action |
 | --- | --- | --- |
@@ -1248,25 +1280,58 @@ all interrupted evidence and complete the off-VPS checkpoint before the next
 long launch. No forced reboot test or destructive cleanup is authorized here.
 
 PRIMARY local Codex state stays on Mac. Optional remote host/container skills/auth
-have distinct persistence; container home is not implicitly mounted. Preserve
-unique outputs before later admitted recreation. No prune/down-v/volume deletion,
-broad local cleanup or application removal is authorized.
+have distinct persistence. Container home is mounted only when explicitly
+configured. Preserve unique outputs before later admitted recreation.
 
-Return to retained hash-checked Mac work through reviewed source transfer, without
-silently executing Linux-heavy tasks locally. Preserve I/W, unique files/run
-records, Apple dependencies/signing and foreign worktrees. Stops/deletions require
-their exact admitted action; this writer revision executes none.
+Return to retained hash-checked Mac work through reviewed source transfer.
+Preserve I/W, unique files/run records, Apple dependencies/signing and foreign
+worktrees. Follow the scoped disposal and archive checks in the
+[quick path](#agentoperator-quick-path) for idle task-owned resources.
 
 ## Bounded resource observation and validation
 
-Initially allow one heavy command at a time. Record a bounded scenario's UTC
-start/end, exact SHA/container identity, Codex/backend/web process placement and
-focused test command/input view. On the VM host capture selected `vmstat 1 10`, `free -h`
-and `df -h /home/dev/work` observations; retain CPU steal as well as busy time.
-Use selected-container `docker stats --no-stream` and only its OOM/restart/state
-fields before/after. Record cgroup memory limits/events when available. An
-unavailable counter is unknown, not zero. Keep 25–30% disk free as the operating
-target; a shared-vCPU specification does not prove representative capacity.
+Independent PR jobs may run concurrently, including heavy jobs. Before
+admission and immediately before launch, compare the new job's expected peak
+with active work, the remaining demand of already admitted jobs and recovery
+headroom. The coordinator reconciles the current workload and reservations
+so simultaneous admissions do not count the same headroom. Preserve existing
+exclusive operations, including serializing checks that read unstaged files
+with commit hooks that may temporarily stash those same files.
+
+On the VPS use `nproc`, `free -b` and `vmstat 1 10` for available CPUs, available
+RAM and sustained runnable/blocked work, CPU steal and I/O wait. Use
+`iostat -xz 1 5` if already installed to see per-device latency and queues.
+Use `findmnt -T`, `df -B1` and `df -i` on the actual filesystems for the owned
+workspace, scratch, logs and any selected Docker/BuildKit stores or writable
+volumes. Use `docker info --format '{{.DockerRootDir}}'` for the selected daemon's
+Docker root and verify backing mounts for separate stores. Use
+`docker stats --no-stream` for identified containers and read only their
+OOM/restart/state fields. Record available cgroup memory limits/events.
+An unavailable counter remains unknown.
+
+- For focused tests and lint/type checks, bound the selected workers so their
+  CPU and peak RAM fit alongside active jobs and their temp files and outputs
+  fit within the remaining disk and inode budgets.
+- For builds, coverage and CI reproduction, include dependency installation,
+  compiler or test workers, fixture databases, scratch, logs and reports.
+  Use comparable observed peaks or a conservative workload-specific bound.
+  Allow for system RAM and any lower container limit.
+- For Docker/Compose and image builds, also allow for simultaneous temporary
+  layers, cache growth, extraction, volumes and export or archive copies.
+  Require free bytes and inodes on each affected filesystem to cover the
+  combined remaining peak and recovery reserve. Keep 25–30% disk free as the
+  operating target.
+
+If available capacity is uncertain or sustained contention threatens running
+work, lower the new job's parallelism and recheck or queue it. Leave other
+lanes running. Give each concurrent job its own checkout or worktree, writable
+caches and volumes, scratch, logs, result paths, project/network, databases and
+any host or loopback ports. The named private preview keeps its assigned ports.
+Operations that require the same fixed ports must run in order.
+
+Record the capacity snapshot, remaining demand and reserve, and the decision.
+Keep each run's UTC start/end, exact source and container identity, process
+placement and selected command/input view in its private evidence.
 
 On the Mac retain Xcode/one Simulator, Apple checkout/dependencies and installed
 application UIs. Compare before/after with the same source SHA, Xcode/SDK,
@@ -1277,11 +1342,12 @@ a cold-versus-warm build or SSH success do not prove improvement. Record which
 local Docker/backend/web/Linux-agent duplicates are absent and their observed
 remote replacements. Linux RAM does not increase the Mac's local 16 GiB.
 
-Stopping proven owned duplicates follows actual offload/integrity acceptance and
-an exact scoped action; no local stop, application removal or cache cleanup is
-currently authorized. Stopping Docker does not reclaim its disk image. Retain
-unique volumes/files, originals, signing material and foreign worktrees. No full
-local `make verify` is authorized by moving development to a VM.
+The observed placement comparison did not authorize stopping pre-existing Mac
+services or removing apps or caches. Apply the scoped disposal rules above to
+current task-owned resources after verifying outputs. Stopping Docker does not
+reclaim its disk image. Retain unique volumes/files, originals, signing material
+and foreign worktrees. Full local `make verify` remains subject to the existing
+one-invocation human override.
 
 Compound acceptance is ONE observed scenario: permitted benign LOCAL Mac
 Computer Use action/tool/result, exact-current-material remote container focused

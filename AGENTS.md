@@ -56,19 +56,22 @@ dead interpreter. Missing scripts are OK; see
 - `scripts/quick_check.sh` delegates to `make validate-min`, then adds staged-file format/import/syntax checks.
 - Use `. .venv/bin/activate` before direct local `pytest` runs outside Make targets.
 
-**Execution placement:** For the currently resource-constrained Mac, PulsePlate
-agents run Docker Engine/Compose workloads and Linux-compatible builds only on
-`pulseplate-rdev01` as `dev`, using explicit
-SSH or the explicit `pulseplate-rdev01` Docker context per operation. Tests
-prefer VPS according to observed available RAM and active work; when capacity
-is unavailable, bounded non-Docker tests may run on the Mac when its memory/load
-and existing local budget permit. Docker-dependent tests remain on VPS. Xcode,
-Simulator and Apple-only builds stay on macOS, together with the primary Codex
-chat, Computer Use, browser and Mac applications. Before remote work, complete
-current coordinator/preflight/role admission, identify exact lane material and
-owned resources, inspect capacity and active workload, and default to one heavy
-VPS run. Preserve foreign work; a VPS outage or busy host grants no automatic
-local Docker/Linux-build fallback. Compatible local Docker/devcontainer development
+**Execution placement:** Run Linux-compatible builds, tests, dependency
+resolution, lint, type checks, coverage, CI reproduction and Docker Engine or
+Compose workloads on `pulseplate-rdev01` as `dev`. Use explicit SSH or the
+named Docker context for each operation. Keep Codex Desktop, Computer Use,
+the browser, Apple Container Oracle, Xcode, Simulator, Apple builds and
+lightweight control operations on the Mac. A VPS outage or busy host does
+not authorize a local Linux workload or duplicate verification.
+
+Complete coordinator, preflight and role admission for the exact source and
+owned workspace. Independent PRs may run heavy jobs concurrently after a
+[capacity and isolation check](docs/dev/REMOTE_DEVELOPMENT.md#bounded-resource-observation-and-validation)
+immediately before launch. Preserve exclusive operations, role order and
+other jobs. Reduce parallelism or queue the new job if resources or isolation
+are uncertain.
+
+Compatible local Docker/devcontainer development
 remains a future option only after applicable explicit owner approval and per-task
 coordinator admission, qualified host/guest platform, SDK, locks and ABI, available
 capacity, existing budgets and normal gates. This does not admit local execution
@@ -109,7 +112,9 @@ scoped first attempt. Preserve earlier results and resource charges; they do
 not create a permanent prohibition on required follow-through. The coordinator
 uses the owner's continuing authorization, identifies the actual problem,
 material and operation, and applies the relevant per-invocation budget without
-asking again for permission already granted. Do not duplicate active or healthy
+asking again for permission already granted. For interrupted or ambiguous
+operations, verify whether the original operation started, is active, or
+already produced its result before any retry. Do not duplicate active or healthy
 work for context, blindly repeat an unchanged unresolved cause, or relabel an
 old invocation to reuse its exclusive claim. Source/evidence checks, workload
 limits, protected-operation ownership, and separate merge/release/deployment
