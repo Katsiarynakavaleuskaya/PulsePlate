@@ -289,6 +289,13 @@ qualifying another controller.
 
 Ordinary publisher repairs use the maintenance files listed by
 `_PUBLISHER_REPAIR_FILES`. At least one controller file must change.
+For #2508 on `codex/caddy-retained-ordinary-consumer`, bind the one reviewed
+publication-test query replacement to its regular Git blob pair and the changed
+Alertmanager helper. Compare the complete live B-to-K and historical B-to-W
+path sets at their respective checks. For the #2513 publication, enumerate
+main CD dispatches at its authenticated squash without a status filter.
+Require the original successful native run, publication job and retained evidence.
+Earlier generations keep their existing lookup.
 The post-CAB Prometheus repair has a separate exact path set. Its history
 check binds the previously published controller, caller and native harness
 before accepting corrected material. A change confined to documentation or
@@ -456,12 +463,20 @@ attempts, the package and tag inventory, and the original compiler artifact.
 For a separately designated incident, the owner can dispatch the existing CD
 workflow on protected main with `caddy_compiler_recovery` set to
 `v1:<squash SHA of PR 2513>:<original CD run ID>` and other operation modes
-disabled. The job authenticates the squash and loads its checked-out code in
-isolated Python. The current main may be the squash or a verified descendant
-with identical governed files. Any earlier started recovery used as
-skipped-writer evidence must have the same protected CD workflow. This
-operation recovers only the pinned compiler and has no staging or deployment
-steps.
+disabled. The introducing #2513 squash and original CD run remain the source of
+the compiler, qualifications and writer history. Authenticate the merged #2508
+repair and its exact final tree before checkout. Execute only that clean squash
+in isolated Python. Revalidate the historical B/K/W grant, the two reviewed
+compiler blob pairs and the exact recovery job change. Protected inputs must
+match from #2513 to the repair base and from the repair squash to current main.
+For prior skipped writers, require the original CD caller or the verified
+repair caller on its authenticated lineage. Any uncertain writer start blocks
+the first copy. Recovery has no staging or deployment steps.
+
+The recovery job defaults to 75 minutes. An override must be an integer from
+75 through 360. Its three 63-minute work steps share one 3600-second deadline
+from preparation, bounded by both the monotonic start and native preparation
+age. Keep 60 seconds for cleanup. Ordinary CD retains its 900-second budget.
 
 Preparation and verification precede the dedicated writer step. A first
 copy requires complete matching native observations proving the earlier
@@ -1027,6 +1042,20 @@ A same-repository verifier change may consume the original D from an independent
 merged publisher repair. Update the verifier and the matching digest in both
 deployment wrappers. The bounded receiver also admits the existing verifier test,
 its operational instructions and ledger, and the direct per-PR mapping closeout.
+The distinct PostgreSQL OpenSSL receiver on `codex/pg-main-openssl-20261215`
+uses the same reviewed twenty-file change for Caddy and Alertmanager. Keep both
+deployment wrappers executable and retain the actual base's Alertmanager helper
+digest. Only the reviewed PostgreSQL blocks and two Compose image lines may
+change in those shared files. Recheck the reviewed Git object pairs, including
+the ledger and signed index, if the base advances. The optional native scanner
+baseline must retain its projection, except for the exact three public staging
+Compose fingerprints. Bind those rows to the actual old and new Compose SHA-256,
+the full quoted value in the pinned observer and its two quoted halves in the
+pinned test. Preserve all other settings and findings. Allow only a direct
+regular mapping-only closeout. Bind the original PR tree to its first-parent squash
+before using the later Compose templates. Neither ordinary receiver can
+authorize a publisher dispatch.
+
 Keep every Caddy build input identical. The current base's two controller pins
 identify the merged issuer. Its original CI/CD reads, successful main import
 and retained archive must bind the same original D. The receiver also verifies
