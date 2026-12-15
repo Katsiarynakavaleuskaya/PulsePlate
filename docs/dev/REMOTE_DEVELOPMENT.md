@@ -1150,7 +1150,8 @@ host checkout. An earlier approval grants no access for a new run.
    The [candidate reader](../../scripts/orchestration/pr_review_evidence.py)
    requires `0644`. Stop on any difference. Keep the workspace private and
    retain `umask 077` for logs and drafts.
-3. Confirm that only the expected mapping is modified and unstaged.
+3. Confirm that the expected mapping is the only change. It can be a new
+   untracked file or a modification to the tracked file. Nothing may be staged.
    Use a separate temporary credential scoped to read this repository.
    Other processes running as the same user may see its environment.
    Stop if the host or concurrent processes are outside the trust boundary.
