@@ -106,7 +106,7 @@ services:
       start_period: 10s
 
   alertmanager:
-    image: ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:873bc6cfae14edcf9f2acf2d81f9863f98ee8f78623125a7e02642a66e3bbe27
+    image: ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:724c028fae280538578a5a47051ede5c2fc81b8f9bc93ace6700194d50a67017
     platform: linux/amd64
     user: "65534:65534"
     profiles: ["alerting"]
