@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 
-# prepare/build accept an optional directory containing the six retained Alpine files.
+# prepare/build accept an optional directory containing the five retained Alpine APKs.
 # materialize reopens an existing canonical archive without starting Docker.
 if [[ $# -lt 2 || $# -gt 3 || $2 != /* ]]; then
   echo "usage: produce.sh prepare|build FRESH_ABSOLUTE_DIR [APK_DIR] | materialize FRESH_ABSOLUTE_DIR ARCHIVE" >&2
@@ -27,9 +27,9 @@ verify_file() {
   printf '%s  %s\n' "$digest" "$path" | sha256sum -c -
 }
 
-archive_sha=81b7af78bcd7592b7d830774e1f5b16cf9f029e1b4e73141376e50d326948d1e
-manifest_sha=ab4ed51017cf6e1a81329ec8a25a60cc860c50eaaed48e618f9b518e7e886c92
-config_sha=562adb144d70571bcbdcb75f614159d858e209938324d5d5ef489e970d608037
+archive_sha=7d8fb4fc70f2c8252e5d935efed7a0e889fb8129ed62601a3ce6b555c9e76f75
+manifest_sha=b07c4ffeb19edb75ab2d5e367aaa288abae4d7735cfe6f171d2f06166bee6bb3
+config_sha=34870505a15069ffdbff5ec7e2a4c68bf2af439dd99265d00dc27e48d35d7e59
 go_layer=6dbc954da649613d4c282586205a0e44ab2d9d17be5dfde8d18d13f7461fad21
 
 materialize() {

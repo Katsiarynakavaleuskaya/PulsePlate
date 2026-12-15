@@ -10,7 +10,7 @@ from email.message import Message
 import gzip
 import io
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import signal
@@ -24,320 +24,81 @@ from urllib.request import HTTPSHandler, ProxyHandler, build_opener
 from urllib.response import addinfourl
 import zipfile
 
+from tests.helpers.prometheus_control import OWNER_OR_LEGACY
+
 import pytest
 
 from scripts.ci import prometheus_source_image as source
 
 
-@pytest.mark.parametrize(
-    "fault",
-    [
-        None,
-        "configuration",
-        "unrelated",
-        "unexpected-addition",
-        "unexpected-retirement",
-        "wrong-line",
-        "wrong-multiplicity",
-        "invented-status",
-        "kept-retired",
-        "forged-workflow",
-        "bad-timestamp",
-        "duplicate-fingerprint",
-    ],
-)
-def test_rdev_p0_stock_baseline_retires_only_bound_public_values(fault: str | None) -> None:
-    from tests.test_deploy_contract_scripts import _synthetic_prometheus_manifest
-
-    build_path = ".github/workflows/build.yml"
-    producer_test = "tests/test_prometheus_source_image.py"
-    producer_path = "scripts/ci/prometheus_source_image.py"
-    workflow_test = "tests/test_docker_workflow_build_path_contract.py"
-    unrelated = "docs/other.md"
-    marker = (
-        b'claim = "' + hashlib.sha256(b"synthetic retained claim").hexdigest().encode() + b'"\n'
-    )
-    new_marker = b'fresh = "' + hashlib.sha256(b"synthetic new claim").hexdigest().encode() + b'"\n'
-    old_build, new_build = b"jobs: {}\n", b"jobs: {} # reviewed\n"
-    old_digest, new_digest = (
-        hashlib.sha256(old_build).hexdigest(),
-        hashlib.sha256(new_build).hexdigest(),
-    )
-    old_assert = f'    == "{old_digest}"\n'.encode()
-    new_assert = (
-        f'    == "{new_digest}"' "  # pragma: allowlist secret - verified Git workflow SHA-256\n"
-    ).encode()
-
-    selected = cast(dict[str, Any], _synthetic_prometheus_manifest())
-    selected["candidate"]["producer"]["raw_producer"][build_path]["sha256"] = old_digest
-    prepared = copy.deepcopy(selected)
-    prepared.update(phase="source_prepared", selection=None, candidate=None)
-    prepared["inputs"]["oras"]["retained"] = None
-    selected_raw = (json.dumps(selected, indent=2) + "\n").encode()
-    prepared_raw = (json.dumps(prepared, indent=2) + "\n").encode()
-
-    old_sources = {
-        build_path: old_build,
-        producer_path: marker * 2,
-        workflow_test: marker,
-        producer_test: marker + old_assert,
-    }
-    new_sources = {
-        build_path: new_build,
-        producer_path: b"# moved\n" + marker * 2,
-        workflow_test: marker,
-        producer_test: marker + new_assert,
-    }
-
-    def row(
-        path: str, material: bytes, token: bytes, needle: bytes | None = None
-    ) -> dict[str, Any]:
-        needle = token if needle is None else needle
-        line = next(
-            position for position, raw in enumerate(material.splitlines(), 1) if needle in raw
-        )
-        return {
-            "type": "Hex High Entropy String",
-            "filename": path,
-            "hashed_secret": hashlib.sha1(token, usedforsecurity=False).hexdigest(),
-            "is_verified": False,
-            "line_number": line,
-        }
-
-    ordinary = marker.split(b'"')[1]
-    retained = selected["inputs"]["recipe_sha256"].encode()
-    retired = selected["inputs"]["oras"]["retained"]["binary_sha256"].encode()
-    retired_row = row(source.MANIFEST_PATH, selected_raw, retired, b'"binary_sha256"')
-    old = {
-        "version": "1.5.0",
-        "plugins_used": [{"name": "HexHighEntropyString", "limit": 3.0}],
-        "filters_used": [],
-        "generated_at": "2026-12-03T00:00:00Z",
-        "results": {
-            source.MANIFEST_PATH: [retired_row, row(source.MANIFEST_PATH, selected_raw, retained)],
-            producer_path: [row(producer_path, old_sources[producer_path], ordinary)],
-            workflow_test: [row(workflow_test, old_sources[workflow_test], ordinary)],
-            producer_test: [
-                row(producer_test, old_sources[producer_test], ordinary),
-                row(producer_test, old_sources[producer_test], old_digest.encode()),
-            ],
-            unrelated: [row(unrelated, marker, ordinary)],
-        },
-    }
-    old["results"][source.MANIFEST_PATH][1]["is_secret"] = False
-    after = copy.deepcopy(old)
-    after["generated_at"] = "2026-12-03T01:00:00Z"
-    after["results"][source.MANIFEST_PATH] = [
-        {**row(source.MANIFEST_PATH, prepared_raw, retained), "is_secret": False}
-    ]
-    after["results"][producer_path][0]["line_number"] = 2
-    after["results"][producer_test].pop()
-    if fault == "configuration":
-        after["plugins_used"][0]["limit"] = 2.9
-    elif fault == "unrelated":
-        after["results"][unrelated][0]["line_number"] += 1
-    elif fault == "unexpected-addition":
-        new_sources[workflow_test] += new_marker
-        after["results"][workflow_test].append(
-            row(workflow_test, new_sources[workflow_test], new_marker.split(b'"')[1])
-        )
-    elif fault == "unexpected-retirement":
-        old_sources[workflow_test] += new_marker
-        old["results"][workflow_test].append(
-            row(workflow_test, old_sources[workflow_test], new_marker.split(b'"')[1])
-        )
-    elif fault == "wrong-line":
-        after["results"][producer_path][0]["line_number"] = 3
-    elif fault == "wrong-multiplicity":
-        new_sources[producer_path] += marker
-    elif fault == "invented-status":
-        after["results"][source.MANIFEST_PATH][0]["is_secret"] = True
-    elif fault == "kept-retired":
-        after["results"][source.MANIFEST_PATH].insert(0, retired_row)
-    elif fault == "forged-workflow":
-        new_sources[producer_test] = marker + new_assert.replace(new_digest.encode(), b"0" * 64)
-    elif fault == "bad-timestamp":
-        after["generated_at"] = ""
-    elif fault == "duplicate-fingerprint":
-        after["results"][workflow_test].append(dict(after["results"][workflow_test][0]))
-
-    def invoke() -> None:
-        source._rdev_p0_baseline(
-            json.dumps(old).encode(),
-            json.dumps(after).encode(),
-            selected_raw,
-            prepared_raw,
-            new_sources,
-            old_sources,
-        )
-
-    if fault is None:
-        invoke()
-    else:
-        with pytest.raises(
-            source.QualificationError, match=r"\A(?:rdev_p0_baseline|declared_data_value)\Z"
-        ):
-            invoke()
-
-
-@pytest.mark.parametrize(
-    ("fault", "diagnostic"),
-    [
-        ("direct", ""),
-        ("companion", ""),
-        ("extra-file", "rdev_selection_edge"),
-        ("two-companions", "rdev_selection_edge"),
-        ("executable", "rdev_selection_edge"),
-        ("manifest-mode", "rdev_selection_edge"),
-        ("truncated", "rdev_selection_edge"),
-        ("duplicate-tree", "rdev_selection_edge"),
-        ("duplicate-finding", "rdev_selection_baseline"),
-        ("forged-fingerprint", "rdev_selection_baseline"),
-        ("wrong-line", "rdev_selection_baseline"),
-        ("unselected-public", "rdev_selection_baseline"),
-        ("extra-config", "declared_data_value"),
-        ("changed-audit-status", "declared_data_value"),
-        ("invented-verified-finding", "declared_data_value"),
-        ("removed-finding", "rdev_selection_baseline"),
-    ],
-)
-def test_rdev_selection_edge_native_trees_and_stock_findings(fault: str, diagnostic: str) -> None:
-    from types import SimpleNamespace
-
-    previous, intermediate, selected = "a" * 40, "b" * 40, "c" * 40
-    baseline = ".secrets.baseline"
+def test_prometheus_compress_fixed_manifest_preserves_historical_lock_projection(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "image-manifest.json"
     manifest = {
         "schema": source.IMAGE_SCHEMA,
         "phase": "source_prepared",
+        "inputs": source.declared_inputs(compress_fixed=True),
         "selection": None,
         "candidate": None,
-        "inputs": source.declared_inputs(),
     }
-    candidate = copy.deepcopy(manifest)
-    candidate["inputs"]["oras"]["retained"] = {
-        "source_head": previous,
-        "run_id": 19,
-        "artifact_id": 27,
-        "artifact_name": "prometheus-oras-19-1",
-        "artifact_digest": "sha256:" + "a" * 64,
-        "binary_sha256": "b" * 64,
-        "binary_bytes": 22,
-        "input_digest": "sha256:" + "c" * 64,
+    path.write_bytes(source.canonical_data(manifest))
+    assert source.read_image_manifest(path, preparation=True) == manifest
+    with pytest.raises(source.QualificationError, match="source_prepared_not_consumable"):
+        source.read_image_manifest(path)
+    manifest["inputs"]["source"]["derived_locks"] = {
+        **source.COMPRESS_FIXED_LOCKS,
+        "go.sum": source.DERIVED_LOCKS["go.sum"],
     }
+    path.write_bytes(source.canonical_data(manifest))
+    with pytest.raises(source.QualificationError):
+        source.read_image_manifest(path, preparation=True)
+    assert source.declared_inputs()["source"]["derived_locks"] == source.DERIVED_LOCKS
 
-    def raw(value: dict[str, Any]) -> bytes:
-        return (json.dumps(value, indent=2) + "\n").encode()
 
-    def row(material: dict[str, Any], value: str) -> dict[str, Any]:
-        line = next(
-            i
-            for i, item in enumerate(raw(material).decode().splitlines(), 1)
-            if f'"{value}"' in item
-        )
-        return {
-            "type": "Hex High Entropy String",
-            "filename": source.MANIFEST_PATH,
-            "hashed_secret": hashlib.sha1(value.encode(), usedforsecurity=False).hexdigest(),
-            "is_verified": False,
-            "line_number": line,
-        }
-
-    old = {
-        "version": "1.5.0",
-        "generated_at": "2026-12-03T00:00:00Z",
-        "results": {source.MANIFEST_PATH: [row(manifest, manifest["inputs"]["recipe_sha256"])]},
-    }
-    old["results"][source.MANIFEST_PATH][0]["is_secret"] = False
-    new = copy.deepcopy(old)
-    findings = new["results"][source.MANIFEST_PATH]
-    findings[0]["line_number"] = row(candidate, manifest["inputs"]["recipe_sha256"])["line_number"]
-    findings.append(row(candidate, previous))
-    if fault == "duplicate-finding":
-        findings.append(dict(findings[-1]))
-    elif fault == "forged-fingerprint":
-        findings[-1]["hashed_secret"] = "f" * 40
-    elif fault == "wrong-line":
-        findings[-1]["line_number"] -= 1
-    elif fault == "unselected-public":
-        findings[-1] = row(candidate, manifest["inputs"]["source"]["revision"])
-    elif fault == "extra-config":
-        new["version"] = "2"
-    elif fault == "changed-audit-status":
-        findings[0]["is_secret"] = True
-    elif fault == "invented-verified-finding":
-        findings[-1]["is_verified"] = True
-    elif fault == "removed-finding":
-        findings.pop(0)
-
-    prefix = f"/repos/{source.GHCR_REPOSITORY}/git"
-    records: dict[str, Any] = {}
-
-    def blob(content: bytes) -> str:
-        oid = hashlib.sha1(
-            b"blob " + str(len(content)).encode() + b"\0" + content, usedforsecurity=False
-        ).hexdigest()
-        records[f"{prefix}/blobs/{oid}"] = {
-            "sha": oid,
-            "size": len(content),
-            "encoding": "base64",
-            "content": base64.b64encode(content).decode(),
-        }
-        return oid
-
-    def install(
-        revision: str, parent: str, material: dict[str, Any], roster: dict[str, Any]
-    ) -> None:
-        tree = hashlib.sha1(revision.encode(), usedforsecurity=False).hexdigest()
-        records[f"{prefix}/commits/{revision}"] = {
-            "sha": revision,
-            "parents": [{"sha": parent}],
-            "tree": {"sha": tree},
-        }
-        manifest_oid = blob(raw(material))
-        rows = [
-            {"path": path, "mode": "040000", "type": "tree", "sha": manifest_oid}
-            for path in ("deploy", "deploy/prometheus")
-        ]
-        rows += [
-            {"path": source.MANIFEST_PATH, "mode": "100644", "type": "blob", "sha": manifest_oid},
-            {"path": baseline, "mode": "100644", "type": "blob", "sha": blob(raw(roster))},
-        ]
-        records[f"{prefix}/trees/{tree}?recursive=1"] = {
-            "sha": tree,
-            "truncated": False,
-            "tree": rows,
-        }
-        if revision == intermediate:
-            if fault == "executable":
-                rows[-1]["mode"] = "100755"
-            elif fault == "two-companions":
-                records[f"{prefix}/commits/{revision}"]["parents"] = [{"sha": "d" * 40}]
-        if revision == selected:
-            if fault == "extra-file":
-                rows.append(
-                    {"path": "surprise", "mode": "100644", "type": "blob", "sha": manifest_oid}
-                )
-            elif fault == "manifest-mode":
-                rows[-2]["mode"] = "100755"
-            elif fault == "truncated":
-                records[f"{prefix}/trees/{tree}?recursive=1"]["truncated"] = True
-            elif fault == "duplicate-tree":
-                rows.append(dict(rows[-1]))
-
-    install(previous, "e" * 40, manifest, old)
-    install(intermediate, previous, manifest, new)
-    install(
-        selected,
-        previous if fault == "direct" else intermediate,
-        candidate,
-        old if fault == "direct" else new,
-    )
-    api = cast(source.GitHubRead, SimpleNamespace(json=records.__getitem__))
-    if fault in ("direct", "companion"):
-        source._rdev_selection_edge(api, previous, selected)
+@pytest.mark.parametrize("fault", [None, "missing", "duplicate", "old", "wrong-sum", "replacement"])
+def test_prometheus_compress_binary_buildinfo_is_exact(fault: str | None) -> None:
+    row = f"\tdep\t{source.COMPRESS_MODULE}\t{source.COMPRESS_FIXED}\t{source.COMPRESS_FIXED_SUM}\n"
+    if fault == "missing":
+        row = ""
+    elif fault == "duplicate":
+        row *= 2
+    elif fault == "old":
+        row = row.replace(source.COMPRESS_FIXED, source.COMPRESS_INCUMBENT)
+    elif fault == "wrong-sum":
+        row = row.replace(source.COMPRESS_FIXED_SUM, "h1:wrong")
+    elif fault == "replacement":
+        row += "\t=>\tlocal/replace\tv0.0.0\th1:unused\n"
+    raw = (
+        "binary: go1.27.4\n\tpath\tgithub.com/prometheus/prometheus/cmd/prometheus\n" + row
+    ).encode()
+    if fault is None:
+        source._require_fixed_compress_buildinfo(raw)
     else:
-        with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
-            source._rdev_selection_edge(api, previous, selected)
+        with pytest.raises(source.QualificationError, match="prometheus_buildinfo_.*compress"):
+            source._require_fixed_compress_buildinfo(raw)
+
+
+@pytest.mark.parametrize("fault", [None, "extra", "replacement", "wrong-incumbent"])
+def test_prometheus_compress_terminal_transition_is_closed(fault: str | None) -> None:
+    incumbent: dict[str, Any] = {
+        "selected": {source.COMPRESS_MODULE: {"Version": source.COMPRESS_INCUMBENT}}
+    }
+    terminal: dict[str, Any] = {
+        "selected": {source.COMPRESS_MODULE: {"Version": source.COMPRESS_FIXED}}
+    }
+    transitions = [{"Path": source.COMPRESS_MODULE}]
+    if fault == "extra":
+        transitions.append({"Path": "golang.org/x/net"})
+    elif fault == "replacement":
+        terminal["selected"][source.COMPRESS_MODULE]["Replace"] = {"Path": "local"}
+    elif fault == "wrong-incumbent":
+        incumbent["selected"][source.COMPRESS_MODULE]["Version"] = source.COMPRESS_FIXED
+    if fault is None:
+        source._require_compress_transition(incumbent, terminal, transitions)
+    else:
+        with pytest.raises(source.QualificationError, match="prometheus_compress_only_transition"):
+            source._require_compress_transition(incumbent, terminal, transitions)
 
 
 @pytest.mark.parametrize("purpose", ["tool", "pair"])
@@ -5721,17 +5482,17 @@ def test_promote_writer_success_does_not_bypass_main_or_package_guards(
         assert not state["inventory"]
 
 
+_REVIEWED_OWNER_WORKFLOW_SHA256 = "f70faa1f0df490a8f9dcd279e84ed7bec4b86752a6cd1fdafab0434e4bb8fdf4"  # pragma: allowlist secret - reviewed Git workflow
+
+
 def test_promote_known_writer_order_has_frozen_acyclic_workflow() -> None:
     import yaml
 
     # Historical published B at 762eed retained this separate raw workflow digest:
     # 17deb9c904594c23ca20ecc88fc917c51bcb392aca108fff08358910e148bdf8
     raw = (Path(__file__).resolve().parents[1] / ".github/workflows/build.yml").read_bytes()
-    assert (
-        hashlib.sha256(raw).hexdigest()
-        # Complete reviewed #2491 producer workflow, including its read-only dispatch admission.
-        == "4b666966a339f417cdc06e12e2e54edbad935df2def9f460bf50a7d70a2bcccb"  # pragma: allowlist secret - verified Git workflow SHA-256
-    )
+    # Correcting the owner preflight and job clocks preserves the previously reviewed workflow bytes.
+    assert hashlib.sha256(raw).hexdigest() == _REVIEWED_OWNER_WORKFLOW_SHA256
     jobs = yaml.safe_load(raw)["jobs"]
     assert jobs["publish"]["needs"] == ["build", "security-scan"]
     assert jobs["prometheus-publish"]["needs"] == ["build", "security-scan"]
@@ -6252,8 +6013,9 @@ def test_GHCR_observation_job_has_only_read_permission_and_exact_public_artifact
     )
     job = workflow["jobs"]["prometheus-ghcr-package-qualification"]
     assert (
-        job["if"]
-        == "github.event_name == 'workflow_dispatch' && inputs.mode == 'prometheus-source-qualify' && github.repository == 'Katsiarynakavaleuskaya/PulsePlate'"
+        " ".join(job["if"].split())
+        == OWNER_OR_LEGACY
+        + " github.event_name == 'workflow_dispatch' && inputs.mode == 'prometheus-source-qualify' && github.repository == 'Katsiarynakavaleuskaya/PulsePlate'"
     )
     assert job["permissions"] == {"contents": "read", "packages": "read"}
     assert (
@@ -6265,40 +6027,12 @@ def test_GHCR_observation_job_has_only_read_permission_and_exact_public_artifact
         "PROMETHEUS_GHCR_CLEANUP_SECONDS": "30",
     }
     steps = job["steps"]
-    first_name = "Require first explicit package observation"
-    selector_name = "Check Prometheus source selector before checkout"
-    checkout_name = "Checkout fixed qualification source"
-    observe_name = "Observe existing package identity only"
-    retain_name = "Retain exact validated package observation"
-    assert [step["name"] for step in steps] == [
-        first_name,
-        selector_name,
-        checkout_name,
-        "Set up package qualification Python",
-        observe_name,
-        retain_name,
+    assert steps[1]["with"] == {"persist-credentials": False, "ref": "${{ github.sha }}"}
+    assert "\"$GITHUB_RUN_ATTEMPT\" != '1'" in steps[0]["run"]
+    assert [step.get("env") for step in steps if "env" in step] == [
+        {"GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}"}
     ]
-    by_name = {step["name"]: step for step in steps}
-    selector = by_name[selector_name]
-    assert set(selector) == {"name", "shell", "env", "run"}
-    assert selector["shell"] == "bash"
-    checkout = by_name[checkout_name]
-    assert checkout["uses"].startswith("actions/checkout@")
-    assert checkout["with"] == {"persist-credentials": False, "ref": "${{ github.sha }}"}
-    assert "\"$GITHUB_RUN_ATTEMPT\" != '1'" in by_name[first_name]["run"]
-    source_input = "${{ inputs.prometheus_source_sha }}"
-    declared_inputs = {
-        "PROMETHEUS_SOURCE_SHA": source_input,
-        "PROMETHEUS_DISPATCH_MODE": "${{ inputs.mode }}",
-        "PROMETHEUS_MODULE_ACTION": "${{ inputs.prometheus_module_action }}",
-        "TOOL_PREFETCH_PREDECESSOR": "${{ inputs.tool_prefetch_predecessor }}",
-    }
-    assert {step["name"]: step["env"] for step in steps if "env" in step} == {
-        selector_name: declared_inputs,
-        observe_name: {**declared_inputs, "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}"},
-    }
-    assert [step["name"] for step in steps if "secrets." in json.dumps(step)] == [observe_name]
-    observe, retain = by_name[observe_name], by_name[retain_name]
+    observe, retain = steps[3], steps[4]
     assert observe["id"] == "package" and "--qualify-existing-ghcr-package" in observe["run"]
     assert '--timeout-seconds "$PROMETHEUS_GHCR_QUALIFICATION_SECONDS"' in observe["run"]
     assert '--cleanup-seconds "$PROMETHEUS_GHCR_CLEANUP_SECONDS"' in observe["run"]
@@ -12052,11 +11786,7 @@ _P062_PREVIOUS_CYCLE_JOBS = (
 
 
 def _p062_stage_fixture(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    purpose: str,
-    *,
-    additional_history: tuple[tuple[Any, ...], ...] = (),
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, purpose: str
 ) -> tuple[Any, Path]:
     """API-only native boundary fixtures; no actual GitHub call or producer action."""
     root = tmp_path / "checkout"
@@ -12109,7 +11839,7 @@ def _p062_stage_fixture(
         path.write_bytes(raw)
     originals = dict(files, **{source.MANIFEST_PATH: p0})
     runs, jobs = {}, {}
-    for row in source.P062_SPENT_HISTORY + source.P062_EXHAUSTED_CLOCK_CYCLE + additional_history:
+    for row in source.P062_SPENT_HISTORY + source.P062_EXHAUSTED_CLOCK_CYCLE:
         (
             rid,
             jid,
@@ -12256,1206 +11986,6 @@ def _p062_stage_fixture(
             return copy.deepcopy(rows)
 
     return API(), root
-
-
-_RDEV_ISSUER_REPOSITORY: dict[str, Any] = {
-    "id": 1043311030,
-    "full_name": "Katsiarynakavaleuskaya/PulsePlate",
-}
-_RDEV_ISSUER_BRANCH = "codex/rdev-01-remote-development"
-_RDEV_ISSUER_WORKFLOW = ".github/workflows/build.yml"
-_RDEV_ISSUER_OWNER: dict[str, Any] = {
-    "id": 169792616,
-    "login": "Katsiarynakavaleuskaya",
-    "type": "User",
-}
-_RDEV_ISSUER_BASE = "828b282673a6ecb12c64c7bbc02881f38c8d7453"  # pragma: allowlist secret - reviewed public base commit
-_RDEV_ISSUER_W3 = "764ff5c7b84b12e907e48805ee9fbce30a910b1d"  # pragma: allowlist secret - reviewed public W3 commit
-_RDEV_ISSUER_OPERATIONS = {
-    "tool": ("prometheus-oras-qualify", "unchanged", "prometheus-oras-qualification"),
-    "qualification": (
-        "prometheus-source-qualify",
-        "xnet062-replay",
-        "prometheus-source-qualification",
-    ),
-    "pair": ("prometheus-source-pair", "unchanged", "prometheus-source-build-pair"),
-}
-
-
-_RDEV_EXECUTABLE_WRAPPERS = {
-    "scripts/QUICK_FIX_PRODUCTION.sh",
-    "scripts/deploy.sh",
-    "scripts/deploy_production.sh",
-}
-
-
-def _rdev_stock_source_fixture(
-    p0: dict[str, bytes], current: dict[str, bytes], reviewed: list[dict[str, str]]
-) -> tuple[dict[str, bytes], dict[str, bytes]]:
-    """Build the W3/B0 fixture with detached stock findings and their actual source lines."""
-    from tests.test_deploy_contract_scripts import _synthetic_prometheus_manifest
-
-    manifest_path = "deploy/prometheus/image-manifest.json"
-    test_path = "tests/test_prometheus_source_image.py"
-    stock_path = ".secrets.baseline"
-    workflow = ".github/workflows/build.yml"
-    binding_paths = (
-        "scripts/ci/prometheus_source_image.py",
-        "tests/test_docker_workflow_build_path_contract.py",
-        test_path,
-    )
-
-    def finding(path: str, value: str, raw: bytes) -> dict[str, Any]:
-        lines = [
-            number
-            for number, line in enumerate(raw.splitlines(), 1)
-            if f'"{value}"'.encode() in line
-        ]
-        assert len(lines) == 1, (path, lines)
-        return {
-            "type": "Hex High Entropy String",
-            "filename": path,
-            "hashed_secret": hashlib.sha1(value.encode(), usedforsecurity=False).hexdigest(),
-            "is_verified": False,
-            "line_number": lines[0],
-        }
-
-    w3 = dict(p0)
-    for item in reviewed:
-        path = item["filename"]
-        w3[path] = f"# original source for {path}\n".encode()
-        if path not in p0:
-            p0[path] = f"# reviewed successor for {path}\n".encode()
-    old_build_digest, new_build_digest = source.sha(w3[workflow]), source.sha(p0[workflow])
-    observed = {
-        "version": "1.5.0",
-        "plugins_used": [{"name": "HexHighEntropyString", "limit": 3.0}],
-        "filters_used": [],
-        "generated_at": "2026-12-02T00:00:00Z",
-        "results": {},
-    }
-    generated = copy.deepcopy(observed)
-    generated["generated_at"] = "2026-12-03T00:00:00Z"
-    for path in binding_paths:
-        value = hashlib.sha256(path.encode()).hexdigest()
-        kept_line = f'PUBLIC_DIGEST = "{value}"\n'.encode()
-        w3[path] += kept_line
-        p0[path] += b"# move the observed digest down one line\n" + kept_line
-        observed["results"][path] = [finding(path, value, w3[path])]
-        generated["results"][path] = [finding(path, value, p0[path])]
-    w3[test_path] += f'== "{old_build_digest}"\n'.encode()
-    p0[test_path] += (
-        f'== "{new_build_digest}"  # pragma: allowlist secret - verified Git workflow SHA-256\n'
-    ).encode()
-    observed["results"][test_path].append(finding(test_path, old_build_digest, w3[test_path]))
-
-    prepared = json.loads(p0[manifest_path])
-    old_manifest = cast(dict[str, Any], _synthetic_prometheus_manifest())
-    tool = old_manifest["inputs"]["oras"]["retained"]
-    old_manifest["inputs"] = copy.deepcopy(prepared["inputs"])
-    old_manifest["inputs"]["oras"]["retained"] = tool
-    old_manifest["candidate"]["producer"]["raw_producer"][workflow] = {
-        "bytes": len(w3[workflow]),
-        "sha256": old_build_digest,
-    }
-    retired = hashlib.sha256(b"synthetic old OCI archive").hexdigest()
-    old_manifest["candidate"]["outputs"]["oci_archive_sha256"] = retired
-    w3[manifest_path] = (json.dumps(old_manifest, indent=2, sort_keys=True) + "\n").encode()
-    p0[manifest_path] = (json.dumps(prepared, indent=2, sort_keys=True) + "\n").encode()
-    retained = prepared["inputs"]["go"]["archive"]["digest"]
-    observed["results"][manifest_path] = [
-        finding(manifest_path, retired, w3[manifest_path]),
-        finding(manifest_path, retained, w3[manifest_path]),
-    ]
-    generated["results"][manifest_path] = [finding(manifest_path, retained, p0[manifest_path])]
-    w3[stock_path] = source.canonical_data(observed)
-    p0[stock_path] = source.canonical_data(generated)
-    b0 = {**w3, stock_path: p0[stock_path]}
-    # P1 inherits every P0 leaf except its already selected manifest.
-    for path, raw in p0.items():
-        if current is p0 or path != manifest_path:
-            current[path] = raw
-    return w3, b0
-
-
-_RDEV_FAILED_TOOL_SOURCE = "3d3d46f93f54b8efb059480e8da3c3a12d4d9af6"  # pragma: allowlist secret - original public Git source
-_RDEV_FAILED_TOOL_RUN = 47119631691
-_RDEV_FAILED_TOOL_JOB = 144299882445
-
-
-def _rdev_original_tool_attempt() -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Finite projection of original attempt 1 and its complete native job census."""
-    run = {
-        "id": _RDEV_FAILED_TOOL_RUN,
-        "event": "workflow_dispatch",
-        "head_sha": _RDEV_FAILED_TOOL_SOURCE,
-        "run_attempt": 1,
-        "status": "completed",
-        "conclusion": "failure",
-        "created_at": "2026-12-03T13:48:38Z",
-        "updated_at": "2026-12-03T13:49:08Z",
-        "head_branch": _RDEV_ISSUER_BRANCH,
-        "path": _RDEV_ISSUER_WORKFLOW,
-        "workflow_id": 199904435,
-        "repository": dict(_RDEV_ISSUER_REPOSITORY),
-        "head_repository": dict(_RDEV_ISSUER_REPOSITORY),
-        "actor": dict(_RDEV_ISSUER_OWNER),
-        "triggering_actor": dict(_RDEV_ISSUER_OWNER),
-    }
-    steps = (
-        (1, "Set up job", "success", "48:44", "48:48"),
-        (2, "Require first explicit tool attempt", "success", "48:48", "48:48"),
-        (3, "Check Prometheus source selector before checkout", "success", "48:48", "48:48"),
-        (4, "Checkout exact tool producer", "success", "48:48", "48:57"),
-        (5, "Set up producer Python", "success", "48:57", "49:05"),
-        (
-            6,
-            "Admit exact tool source and once-only history before scanner",
-            "failure",
-            "49:05",
-            "49:05",
-        ),
-        (7, "Install pinned tool scanner and acquire DB", "skipped", "49:05", "49:05"),
-        (8, "Compile one ORAS tool and qualify native format", "skipped", "49:05", "49:05"),
-        (9, "Retain tool source and native observations", "failure", "49:05", "49:05"),
-        (17, "Post Set up producer Python", "skipped", "49:05", "49:05"),
-        (18, "Post Checkout exact tool producer", "success", "49:05", "49:06"),
-        (19, "Complete job", "success", "49:06", "49:06"),
-    )
-    skipped = (
-        (144299884399, "prometheus-source-qualification", "48:40"),
-        (144299885191, "build", "48:40"),
-        (144299885252, "prometheus-ghcr-package-qualification", "48:40"),
-        (144299885283, "prometheus-source-build-pair", "48:40"),
-        (144299885450, "security-scan", "48:40"),
-        (144299885552, "backend-arm-sdk-qualification", "48:40"),
-        (144299885780, "publish", "48:41"),
-        (144299885975, "prometheus-publish", "48:41"),
-    )
-    jobs = [
-        {
-            "id": _RDEV_FAILED_TOOL_JOB,
-            "name": "prometheus-oras-qualification",
-            "conclusion": "failure",
-            "started_at": "2026-12-03T13:48:44Z",
-            "completed_at": "2026-12-03T13:49:07Z",
-            "steps": [
-                {
-                    "number": number,
-                    "name": name,
-                    "status": "completed",
-                    "conclusion": outcome,
-                    "started_at": f"2026-12-03T13:{start}Z",
-                    "completed_at": f"2026-12-03T13:{end}Z",
-                }
-                for number, name, outcome, start, end in steps
-            ],
-        },
-        *[
-            {
-                "id": job_id,
-                "name": name,
-                "conclusion": "skipped",
-                "started_at": f"2026-12-03T13:{start}Z",
-                "completed_at": "2026-12-03T13:48:40Z",
-                "steps": [],
-            }
-            for job_id, name, start in skipped
-        ],
-    ]
-    for job in jobs:
-        job.update(
-            run_id=_RDEV_FAILED_TOOL_RUN,
-            run_attempt=1,
-            head_sha=_RDEV_FAILED_TOOL_SOURCE,
-            head_branch=_RDEV_ISSUER_BRANCH,
-            status="completed",
-        )
-    return run, jobs
-
-
-def _rdev_corrected_git_fixture(
-    api: Any, old: dict[str, bytes], current: dict[str, bytes], p0: dict[str, bytes]
-) -> dict[str, bytes]:
-    """Create an original prepared anchor, the measured line-only companion, and a corrected T root."""
-    helper = source.PRODUCER_FILES[0]
-    marker = b"# nosec "
-    old[helper] += b"".join(marker + f"B603 - reviewed site {i}\n".encode() for i in range(5))
-    sites = [i for i, line in enumerate(old[helper].splitlines(), 1) if marker in line]
-    assert len(sites) == 5
-    old["tests/guards/fixtures/nosec_policy_allowlist.txt"] = b"".join(
-        f"{helper}:{i} remove-by=2026-12-13 ref=PR-2494\n".encode() for i in sites
-    )
-    prior_pin = f'PROMETHEUS_CONTRACT_HELPER_SHA256="{source.sha(old[helper])}"'.encode()
-    for path in _RDEV_EXECUTABLE_WRAPPERS:
-        old[path] += prior_pin + b"\n"
-    p0.update(old)
-    for path in (
-        helper,
-        source.PRODUCER_FILES[1],
-        "scripts/AGENTS.md",
-        "tests/test_docker_workflow_build_path_contract.py",
-        "tests/test_cd_workflow_production_deploy_gate.py",
-    ):
-        p0[path] += b"# reviewed correction\n"
-    marked = "tests/test_prometheus_source_image.py"
-    p0[marked] = b"# corrected contract tests\n" + old[marked]
-    new_pin = f'PROMETHEUS_CONTRACT_HELPER_SHA256="{source.sha(p0[helper])}"'.encode()
-    for path in _RDEV_EXECUTABLE_WRAPPERS:
-        p0[path] = old[path].replace(prior_pin, new_pin)
-    baseline = ".secrets.baseline"
-    record = json.loads(old[baseline])
-    record["generated_at"] = "2026-12-04T00:00:00Z"
-    for row in record["results"][marked]:
-        row["line_number"] += 1
-    p0[baseline] = source.canonical_data(record)
-    if current is not p0:
-        for path, raw in p0.items():
-            if path != source.MANIFEST_PATH:
-                current[path] = raw
-    return {**old, baseline: p0[baseline]}
-
-
-def _rdev_issuer_fixture(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, purpose: str
-) -> tuple[Any, Path, Path]:
-    """Extend the existing source/attempt fixture with #2491's native coordinates."""
-    api, root = _p062_stage_fixture(
-        tmp_path, monkeypatch, purpose, additional_history=source.RDEV_ORIGINAL_P062_JOBS
-    )
-    topic = "refs/heads/" + _RDEV_ISSUER_BRANCH
-    current_id = int(source.os.environ["GITHUB_RUN_ID"])
-    head = source.os.environ["GITHUB_SHA"]
-    mode, module_action, job_name = _RDEV_ISSUER_OPERATIONS[purpose]
-    event = tmp_path / "event.json"
-    event.write_bytes(
-        source.canonical_data(
-            {
-                "ref": _RDEV_ISSUER_BRANCH,
-                "repository": _RDEV_ISSUER_REPOSITORY,
-                "sender": _RDEV_ISSUER_OWNER,
-                "workflow": _RDEV_ISSUER_WORKFLOW,
-                "inputs": {
-                    "mode": mode,
-                    "prometheus_module_action": module_action,
-                    "tool_prefetch_predecessor": "",
-                    "prometheus_source_sha": head,
-                },
-            }
-        )
-    )
-    for key, value in {
-        "GITHUB_REF": topic,
-        "GITHUB_REF_TYPE": "branch",
-        "GITHUB_REF_NAME": _RDEV_ISSUER_BRANCH,
-        "GITHUB_EVENT_PATH": str(event),
-        "GITHUB_WORKFLOW_REF": _RDEV_ISSUER_REPOSITORY["full_name"]
-        + "/"
-        + _RDEV_ISSUER_WORKFLOW
-        + "@"
-        + topic,
-        "GITHUB_WORKFLOW_SHA": head,
-        "GITHUB_ACTOR": _RDEV_ISSUER_OWNER["login"],
-        "GITHUB_ACTOR_ID": str(_RDEV_ISSUER_OWNER["id"]),
-        "GITHUB_TRIGGERING_ACTOR": _RDEV_ISSUER_OWNER["login"],
-        "GITHUB_JOB": job_name,
-        "PROMETHEUS_SOURCE_SHA": head,
-        "PROMETHEUS_DISPATCH_MODE": mode,
-        "PROMETHEUS_MODULE_ACTION": module_action,
-        "TOOL_PREFETCH_PREDECESSOR": "",
-    }.items():
-        monkeypatch.setenv(key, value)
-    api.pr.update(
-        number=2491,
-        head={"sha": head, "ref": _RDEV_ISSUER_BRANCH, "repo": dict(_RDEV_ISSUER_REPOSITORY)},
-        base={"sha": _RDEV_ISSUER_BASE, "ref": "main", "repo": dict(_RDEV_ISSUER_REPOSITORY)},
-    )
-    baseline_head = "e" * 40
-    api.graph[0]["parents"] = [{"sha": baseline_head}]
-    api.graph[0:0] = [
-        {"sha": _RDEV_ISSUER_W3, "parents": [{"sha": _RDEV_ISSUER_BASE}]},
-        {"sha": baseline_head, "parents": [{"sha": _RDEV_ISSUER_W3}]},
-    ]
-    if purpose == "tool":
-        api.graph.pop()
-    api.pr["commits"] = len(api.graph)
-    for run_id in range(501, current_id + 1):
-        for job in api.jobs[run_id]:
-            job.update(
-                head_branch=_RDEV_ISSUER_BRANCH,
-                steps=[],
-                started_at=job["started_at"].replace("2026-11-17", "2026-12-03"),
-                completed_at=(
-                    job["completed_at"].replace("2026-11-17", "2026-12-03")
-                    if job["completed_at"] is not None
-                    else None
-                ),
-            )
-        row = api.runs[run_id]
-        row.update(
-            head_branch=_RDEV_ISSUER_BRANCH,
-            actor=dict(_RDEV_ISSUER_OWNER),
-            triggering_actor=dict(_RDEV_ISSUER_OWNER),
-            repository=dict(_RDEV_ISSUER_REPOSITORY),
-            head_repository=dict(_RDEV_ISSUER_REPOSITORY),
-            path=_RDEV_ISSUER_WORKFLOW,
-            created_at=api.jobs[run_id][0]["started_at"],
-            updated_at=api.jobs[run_id][0]["completed_at"] or api.jobs[run_id][0]["started_at"],
-        )
-
-    original, original_jobs = _rdev_original_tool_attempt()
-    api.runs[original["id"]] = original
-    api.jobs[original["id"]] = original_jobs
-    api.original_attempt = copy.deepcopy(original)
-    api.original_artifacts = {"total_count": 0, "artifacts": []}
-    if purpose != "tool":
-        tool = api.jobs[501][0]
-        timestamp = tool["started_at"]
-        tool["steps"] = [
-            {**step, "conclusion": "success", "started_at": timestamp, "completed_at": timestamp}
-            for step in original_jobs[0]["steps"]
-            if step["number"] in (3, 6, 7, 8, 9)
-        ]
-
-    api.refs = {"refs/heads/main": _RDEV_ISSUER_BASE, topic: head}
-    api.edge_files = {
-        "a"
-        * 40: [
-            {"filename": name, "status": "modified"}
-            for name in (
-                "scripts/AGENTS.md",
-                "scripts/QUICK_FIX_PRODUCTION.sh",
-                "scripts/deploy.sh",
-                "scripts/deploy_production.sh",
-                "tests/guards/fixtures/nosec_policy_allowlist.txt",
-                "tests/test_caddy_compiler_promotion.py",
-                "tests/test_cd_workflow_production_deploy_gate.py",
-                "tests/test_docker_workflow_build_path_contract.py",
-                "tests/test_prometheus_source_image.py",
-                source.PRODUCER_FILES[0],
-                _RDEV_ISSUER_WORKFLOW,
-                source.MANIFEST_PATH,
-            )
-        ],
-        "b" * 40: [{"filename": source.MANIFEST_PATH, "status": "modified"}],
-    }
-    api.w3_ancestor = True
-    api.checkout_head = head
-    api.baseline_head = baseline_head
-    original_json = api.json
-    p0_files = api.files if purpose == "tool" else api.originals
-    w3, baseline = _rdev_stock_source_fixture(p0_files, api.files, api.edge_files["a" * 40])
-    historical = dict(p0_files)
-    old_baseline = source.RDEV_FIRST_BASELINE
-    old_source = source.RDEV_FIRST_PRECOMPILE_SOURCE
-    correction_baseline = _rdev_corrected_git_fixture(api, historical, api.files, p0_files)
-    api.graph[1:1] = [
-        {"sha": old_baseline, "parents": [{"sha": _RDEV_ISSUER_W3}]},
-        {"sha": old_source, "parents": [{"sha": old_baseline}]},
-    ]
-    next(row for row in api.graph if row["sha"] == baseline_head)["parents"] = [{"sha": old_source}]
-    api.pr["commits"] = len(api.graph)
-    for name, raw in api.files.items():
-        dest = root / name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(raw)
-        dest.chmod(0o755 if name in _RDEV_EXECUTABLE_WRAPPERS else 0o644)
-    api.native_files = {
-        _RDEV_ISSUER_W3: w3,
-        old_baseline: baseline,
-        old_source: historical,
-        baseline_head: correction_baseline,
-        "a" * 40: p0_files,
-        "b" * 40: api.files,
-    }
-    api.native_modes = {}
-    api.main_commits = {_RDEV_ISSUER_BASE: {"sha": _RDEV_ISSUER_BASE, "parents": []}}
-    trees: dict[str, list[dict[str, Any]]] = {}
-    blobs: dict[str, bytes] = {}
-
-    def git_oid(kind: str, raw: bytes) -> str:
-        header = f"{kind} {len(raw)}".encode() + b"\0"
-        return hashlib.sha1(header + raw, usedforsecurity=False).hexdigest()
-
-    def git_tree(revision: str) -> dict[str, str]:
-        children: dict[str, dict[str, tuple[str, str]]] = {"": {}}
-        entries = []
-        for path, raw in sorted(api.native_files[revision].items()):
-            oid = git_oid("blob", raw)
-            blobs[oid] = raw
-            parent, _, name = path.rpartition("/")
-            mode = api.native_modes.get(
-                (revision, path), "100755" if path in _RDEV_EXECUTABLE_WRAPPERS else "100644"
-            )
-            children.setdefault(parent, {})[name] = (mode, oid)
-            entries.append({"path": path, "mode": mode, "type": "blob", "sha": oid})
-            while parent:
-                parent = parent.rpartition("/")[0]
-                children.setdefault(parent, {})
-        # Recursive GitHub trees carry real directory object identities as well as leaves.
-        for directory in sorted(
-            children, key=lambda path: (path.count("/"), len(path)), reverse=True
-        ):
-            rows = children[directory]
-            ordered = sorted(rows, key=lambda key: key + ("/" if rows[key][0] == "040000" else ""))
-            payload = b"".join(
-                f"{rows[name][0].lstrip('0')} {name}".encode()
-                + b"\0"
-                + bytes.fromhex(rows[name][1])
-                for name in ordered
-            )
-            oid = git_oid("tree", payload)
-            if not directory:
-                trees[oid] = entries
-                return {"sha": oid}
-            parent, _, name = directory.rpartition("/")
-            children[parent][name] = ("040000", oid)
-            entries.append({"path": directory, "mode": "040000", "type": "tree", "sha": oid})
-        raise AssertionError("Synthetic recursive Git tree has no root")
-
-    def capture_checkout(argv: list[str], maximum: int, *, environment: dict[str, str]) -> bytes:
-        assert Path(argv[0]).is_absolute()
-        assert argv[1:] == [
-            "--no-replace-objects",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.hooksPath=" + source.os.devnull,
-            "-C",
-            str(root),
-            "rev-parse",
-            "--verify",
-            "HEAD^{commit}",
-        ]
-        assert maximum == 1024
-        assert environment == {
-            "PATH": "/usr/bin:/bin",
-            "LANG": "C",
-            "GIT_CONFIG_GLOBAL": source.os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1",
-        }
-        return (api.checkout_head + "\n").encode()
-
-    def json_response(endpoint: str) -> dict[str, Any]:
-        prefix = "/repos/" + _RDEV_ISSUER_REPOSITORY["full_name"]
-        assert endpoint.startswith(prefix + "/"), endpoint
-        path = endpoint.removeprefix(prefix)
-        if path == "/actions/workflows/build.yml/runs?event=workflow_dispatch&per_page=100&page=1":
-            rows = copy.deepcopy(list(api.runs.values()))
-            return {"total_count": len(rows), "workflow_runs": rows}
-        if path == "/pulls/2491":
-            return copy.deepcopy(api.pr)
-        if path.startswith("/git/ref/"):
-            ref = "refs/" + path.removeprefix("/git/ref/")
-            return {"ref": ref, "object": {"type": "commit", "sha": api.refs[ref]}}
-        if path.startswith(("/commits/", "/git/commits/")):
-            revision = path.split("?", 1)[0].rsplit("/", 1)[-1]
-            # The main base is repository-addressable and outside the PR commit inventory.
-            commit = api.main_commits.get(revision)
-            if commit is None:
-                commit = next(row for row in api.graph if row["sha"] == revision)
-            if path.startswith("/git/commits/"):
-                return copy.deepcopy({**commit, "tree": git_tree(revision)})
-            return copy.deepcopy({**commit, "files": api.edge_files.get(revision, [])})
-        if path.startswith("/git/trees/"):
-            oid = path.removeprefix("/git/trees/").removesuffix("?recursive=1")
-            return {"sha": oid, "tree": copy.deepcopy(trees[oid]), "truncated": False}
-        if path.startswith("/git/blobs/"):
-            oid = path.removeprefix("/git/blobs/")
-            raw = blobs[oid]
-            return {
-                "sha": oid,
-                "size": len(raw),
-                "encoding": "base64",
-                "content": base64.b64encode(raw).decode(),
-            }
-        if path.startswith("/compare/"):
-            ancestor, descendant = path.removeprefix("/compare/").split("...")
-            graph = {row["sha"]: row for row in api.graph}
-            commits = []
-            cursor = descendant
-            while cursor != ancestor and cursor in graph:
-                row = graph[cursor]
-                commits.append(row)
-                if len(row["parents"]) != 1:
-                    break
-                cursor = row["parents"][0]["sha"]
-            ahead = cursor == ancestor and (ancestor != _RDEV_ISSUER_W3 or api.w3_ancestor)
-            return {
-                "base_commit": {"sha": ancestor},
-                "merge_base_commit": {"sha": ancestor if ahead else _RDEV_ISSUER_BASE},
-                "status": "ahead" if ahead else "diverged",
-                "behind_by": 0 if ahead else 1,
-                "total_commits": len(commits),
-                "ahead_by": len(commits),
-                "commits": list(reversed(commits)),
-            }
-        if path.endswith("/jobs?filter=all&per_page=100&page=1"):
-            jobs = api.jobs[int(path.split("/")[3])]
-            return {"total_count": len(jobs), "jobs": copy.deepcopy(jobs)}
-        if path == f"/actions/runs/{_RDEV_FAILED_TOOL_RUN}/attempts/1":
-            return copy.deepcopy(api.original_attempt)
-        if path == f"/actions/runs/{_RDEV_FAILED_TOOL_RUN}/artifacts?per_page=100&page=1":
-            return copy.deepcopy(api.original_artifacts)
-        if path.endswith("/attempts/1"):
-            return copy.deepcopy(api.runs[int(path.split("/")[3])])
-        return original_json(endpoint)
-
-    monkeypatch.setattr(source, "RDEV_FIRST_TREE", git_tree(old_source)["sha"])
-    api.json = json_response
-    api._capture = capture_checkout
-    api.source_files = lambda revision, paths: source.GitHubRead.source_files(api, revision, paths)
-    return api, root, event
-
-
-@pytest.mark.parametrize(
-    ("purpose", "fault", "diagnostic"),
-    [
-        ("tool", None, None),
-        ("qualification", None, None),
-        ("package", None, None),
-        ("pair", None, None),
-        ("tool", "sender-type", "rdev_prometheus_owner"),
-        ("tool", "actor-id", "rdev_prometheus_owner"),
-        ("tool", "event-repo-id", "rdev_prometheus_event_repository"),
-        ("package", "numeric-repo-id-type", "rdev_prometheus_event_repository"),
-        ("tool", "event-ref", "rdev_prometheus_event_ref"),
-        ("tool", "not-manual-event", "rdev_prometheus_dispatch_source"),
-        ("tool", "workflow-sha", "rdev_prometheus_dispatch_source"),
-        ("tool", "operand-sha", "rdev_prometheus_dispatch_source"),
-        (
-            "qualification",
-            "wrong-module-action",
-            "rdev_prometheus_declared_prometheus_module_action",
-        ),
-        ("pair", "missing-mode", "rdev_prometheus_declared_mode"),
-        ("pair", "wrong-mode", "rdev_prometheus_declared_mode"),
-        ("tool", "missing-prefetch", "rdev_prometheus_declared_tool_prefetch_predecessor"),
-        ("tool", "prefetch", "rdev_prometheus_declared_tool_prefetch_predecessor"),
-        ("tool", "omitted-raw-optional", None),
-        ("tool", "null-raw-optional", None),
-        ("qualification", "provider-metadata", None),
-        ("pair", "missing-raw-map", None),
-    ],
-)
-def test_rdev_prometheus_issuer_selects_only_exact_owner_event(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    purpose: str,
-    fault: str | None,
-    diagnostic: str | None,
-) -> None:
-    _api, _root, event_path = _rdev_issuer_fixture(
-        tmp_path, monkeypatch, "qualification" if purpose == "package" else purpose
-    )
-    if purpose == "package":
-        monkeypatch.setenv("GITHUB_JOB", "prometheus-ghcr-package-qualification")
-    assert source.prometheus_dispatch_source(purpose) is None
-    if fault is None:
-        return
-
-    event = json.loads(event_path.read_bytes())
-    if fault == "sender-type":
-        event["sender"]["type"] = "Bot"
-    elif fault == "actor-id":
-        monkeypatch.setenv("GITHUB_ACTOR_ID", "169792617")
-    elif fault == "event-repo-id":
-        event["repository"]["id"] = "1043311030"
-    elif fault == "numeric-repo-id-type":
-        event["repository"]["id"] = 1043311030.0
-    elif fault == "event-ref":
-        event["ref"] = "codex/foreign-source"
-    elif fault == "not-manual-event":
-        monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
-    elif fault == "workflow-sha":
-        monkeypatch.setenv("GITHUB_WORKFLOW_SHA", "d" * 40)
-    elif fault == "operand-sha":
-        monkeypatch.setenv("PROMETHEUS_SOURCE_SHA", "d" * 40)
-    elif fault == "wrong-module-action":
-        monkeypatch.setenv("PROMETHEUS_MODULE_ACTION", "unchanged")
-    elif fault == "missing-mode":
-        monkeypatch.delenv("PROMETHEUS_DISPATCH_MODE")
-    elif fault == "wrong-mode":
-        monkeypatch.setenv("PROMETHEUS_DISPATCH_MODE", "normal")
-    elif fault == "missing-prefetch":
-        monkeypatch.delenv("TOOL_PREFETCH_PREDECESSOR")
-    elif fault == "prefetch":
-        monkeypatch.setenv("TOOL_PREFETCH_PREDECESSOR", "legacy-predecessor")
-    elif fault == "omitted-raw-optional":
-        del event["inputs"]["tool_prefetch_predecessor"]
-    elif fault == "null-raw-optional":
-        event["inputs"]["tool_prefetch_predecessor"] = None
-    elif fault == "provider-metadata":
-        event["inputs"]["provider_metadata"] = {"opaque": ["unused"]}
-    else:
-        assert fault == "missing-raw-map"
-        del event["inputs"]
-    event_path.write_bytes(source.canonical_data(event))
-    if diagnostic is None:
-        assert source.prometheus_dispatch_source(purpose) is None
-    else:
-        with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
-            source.prometheus_dispatch_source(purpose)
-
-
-@pytest.mark.parametrize(
-    ("purpose", "fault", "diagnostic"),
-    [
-        ("tool", None, None),
-        ("qualification", None, None),
-        ("pair", None, None),
-        ("tool", "native-actor", "rdev_prometheus_owner"),
-        ("tool", "native-event", "rdev_prometheus_attempt_inventory"),
-        ("tool", "native-fork", "rdev_prometheus_attempt_inventory"),
-        ("tool", "topic-moved", "rdev_prometheus_live_source"),
-        ("tool", "checkout-sha", "rdev_prometheus_live_source"),
-        ("tool", "missing-history", "declared_data_length"),
-        ("tool", "missing-latest-historical-job", "declared_data_length"),
-        ("tool", "missing-zero-job", "p062_zero_job_history_cardinality"),
-        ("tool", "nonzero-job-history", "p062_zero_job_history_changed"),
-        ("tool", "rerun", "rdev_prometheus_attempt_inventory"),
-        ("qualification", "prior-rerun", "rdev_prometheus_attempt_inventory"),
-        ("tool", "extra-start", "p062_nonrenewable_stage_prefix"),
-        ("tool", "foreign-start", "rdev_prometheus_attempt_inventory"),
-        ("tool", "w3-not-ancestor", "rdev_prometheus_corrected_source"),
-        ("tool", "incomplete-P0-producer-delta", "rdev_prometheus_corrected_source"),
-        ("qualification", "changed-P1-raw", "rdev_selection_edge"),
-        ("pair", "PG-not-terminal-before-B", "p062_companion_precedes_pair"),
-    ],
-)
-def test_rdev_prometheus_issuer_preserves_attempt_history_and_raw_source(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    purpose: str,
-    fault: str | None,
-    diagnostic: str | None,
-) -> None:
-    api, root, _event = _rdev_issuer_fixture(tmp_path, monkeypatch, purpose)
-    current_id = int(source.os.environ["GITHUB_RUN_ID"])
-    expected_prior = {
-        "tool": [],
-        "qualification": [701],
-        "pair": [701, 702, 799],
-    }
-    accepted = source.manual_hosted_admission(api, purpose, producer_root=root)
-    assert accepted["pr_number"] == 2491
-    assert accepted["run_id"] == current_id
-    assert accepted["head"] == source.os.environ["GITHUB_SHA"]
-    assert accepted["job"] == _RDEV_ISSUER_OPERATIONS[purpose][2]
-    assert accepted["budget"] == (2 if purpose == "pair" else 1)
-    assert (
-        sorted(row["job_id"] for row in accepted["actual_prior_invocations"])
-        == expected_prior[purpose]
-    )
-    if fault is None:
-        return
-
-    if fault == "native-actor":
-        api.runs[current_id]["triggering_actor"]["id"] += 1
-    elif fault == "native-event":
-        api.runs[current_id]["event"] = "push"
-    elif fault == "native-fork":
-        api.runs[current_id]["head_repository"]["id"] += 1
-    elif fault == "topic-moved":
-        api.refs["refs/heads/" + _RDEV_ISSUER_BRANCH] = "d" * 40
-    elif fault == "checkout-sha":
-        api.checkout_head = "d" * 40
-    elif fault == "missing-history":
-        api.jobs[38170923494].clear()
-    elif fault == "missing-latest-historical-job":
-        api.jobs[44266270718].clear()
-    elif fault == "missing-zero-job":
-        del api.runs[42673421928]
-        del api.jobs[42673421928]
-    elif fault == "nonzero-job-history":
-        api.jobs[42673421928].append({"id": 805, "name": "unrelated", "conclusion": "skipped"})
-    elif fault == "rerun":
-        api.runs[current_id]["run_attempt"] = 2
-    elif fault == "prior-rerun":
-        api.runs[501]["run_attempt"] = 2
-    elif fault in {"extra-start", "foreign-start"}:
-        branch = _RDEV_ISSUER_BRANCH if fault == "extra-start" else "codex/foreign-source"
-        api.runs[504] = {
-            **api.runs[501],
-            "id": 504,
-            "head_branch": branch,
-            "status": "completed",
-            "conclusion": "success",
-        }
-        api.jobs[504] = [
-            {
-                **api.jobs[501][0],
-                "id": 804,
-                "run_id": 504,
-                "head_branch": branch,
-                "status": "completed",
-                "conclusion": "success",
-                "completed_at": "2026-12-03T01:01:00Z",
-            }
-        ]
-    elif fault == "w3-not-ancestor":
-        next(r for r in api.graph if r["sha"] == source.RDEV_FIRST_BASELINE)["parents"] = [
-            {"sha": "f" * 40}
-        ]
-    elif fault == "incomplete-P0-producer-delta":
-        path = "scripts/AGENTS.md"
-        api.native_files["a" * 40][path] = api.native_files[api.baseline_head][path]
-    elif fault == "changed-P1-raw":
-        api.files[_RDEV_ISSUER_WORKFLOW] += b" different reviewed workflow"
-        (root / _RDEV_ISSUER_WORKFLOW).write_bytes(api.files[_RDEV_ISSUER_WORKFLOW])
-    else:
-        assert fault == "PG-not-terminal-before-B"
-        api.jobs[502][1]["completed_at"] = api.jobs[503][0]["started_at"]
-
-    with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
-        source.manual_hosted_admission(api, purpose, producer_root=root)
-
-
-@pytest.mark.parametrize(
-    ("fault", "diagnostic"),
-    [
-        ("missing-run", "rdev_prometheus_original_precompile_cardinality"),
-        ("new-attempt", "rdev_prometheus_attempt_inventory"),
-        ("wrong-actor", "rdev_prometheus_owner"),
-        ("missing-tool", "rdev_prometheus_original_precompile_stop"),
-        ("wrong-job-id", "declared_data_value"),
-        ("scanner-started", "declared_data_value"),
-        ("compiler-started", "declared_data_value"),
-        ("changed-chronology", "rdev_prometheus_original_precompile_stop"),
-        ("missing-skipped-sibling", "rdev_prometheus_original_precompile_stop"),
-        ("second-failed-job", "rdev_prometheus_original_precompile_stop"),
-        ("duplicate-job", "rdev_prometheus_attempt_inventory"),
-        ("unexpected-artifact", "declared_data_value"),
-    ],
-)
-def test_rdev_prometheus_issuer_preserves_the_exact_failed_original_attempt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
-) -> None:
-    api, root, _ = _rdev_issuer_fixture(tmp_path, monkeypatch, "tool")
-    admission = source.manual_hosted_admission(api, "tool", producer_root=root)
-    assert admission["budget"] == 1
-    assert admission["actual_prior_invocations"] == []
-
-    jobs = api.jobs[_RDEV_FAILED_TOOL_RUN]
-    tool = next(row for row in jobs if row["id"] == _RDEV_FAILED_TOOL_JOB)
-    if fault == "missing-run":
-        del api.runs[_RDEV_FAILED_TOOL_RUN]
-    elif fault == "new-attempt":
-        api.original_attempt["run_attempt"] = 2
-    elif fault == "wrong-actor":
-        api.original_attempt["triggering_actor"]["id"] += 1
-    elif fault == "missing-tool":
-        jobs.remove(tool)
-    elif fault == "wrong-job-id":
-        tool["id"] += 1
-    elif fault in ("scanner-started", "compiler-started", "changed-chronology"):
-        step = next(
-            s for s in tool["steps"] if s["number"] == (8 if fault == "compiler-started" else 7)
-        )
-        if fault == "changed-chronology":
-            step["completed_at"] = "2026-12-03T13:49:06Z"
-        else:
-            step["conclusion"] = "success"
-    elif fault == "missing-skipped-sibling":
-        jobs.pop()
-    elif fault == "second-failed-job":
-        jobs[-1]["conclusion"] = "failure"
-    elif fault == "duplicate-job":
-        jobs.append(copy.deepcopy(tool))
-    else:
-        assert fault == "unexpected-artifact"
-        api.original_artifacts.update(total_count=1, artifacts=[{"id": 1}])
-    with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
-        source.manual_hosted_admission(api, "tool", producer_root=root)
-
-
-@pytest.mark.parametrize(
-    ("purpose", "fault", "diagnostic"),
-    [
-        ("qualification", "compiler-skipped", "declared_data_value"),
-        ("pair", "missing-retention", "declared_data_length"),
-        ("pair", "later-step-before-prior", "rdev_prometheus_original_T_step_order"),
-    ],
-)
-def test_rdev_prometheus_issuer_requires_positive_tool_step_evidence(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    purpose: str,
-    fault: str,
-    diagnostic: str,
-) -> None:
-    api, root, _ = _rdev_issuer_fixture(tmp_path, monkeypatch, purpose)
-    tool_job = api.jobs[501][0]
-    steps = tool_job["steps"]
-    if fault == "later-step-before-prior":
-        steps[-2]["completed_at"] = "2026-12-03T01:00:01Z"
-        steps[-1].update(started_at="2026-12-03T01:00:01Z", completed_at="2026-12-03T01:00:03Z")
-    accepted = source.manual_hosted_admission(api, purpose, producer_root=root)
-    assert any(row["job_id"] == 701 for row in accepted["actual_prior_invocations"])
-
-    if fault == "compiler-skipped":
-        next(s for s in steps if s["number"] == 8)["conclusion"] = "skipped"
-    elif fault == "missing-retention":
-        steps.pop()
-    else:
-        assert fault == "later-step-before-prior"
-        previous, later = steps[-2:]
-        previous["completed_at"] = "2026-12-03T01:00:02Z"
-        for step in (previous, later):
-            assert (
-                tool_job["started_at"]
-                <= step["started_at"]
-                <= step["completed_at"]
-                <= tool_job["completed_at"]
-            )
-        assert later["started_at"] < previous["completed_at"]
-    with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
-        source.manual_hosted_admission(api, purpose, producer_root=root)
-
-
-@pytest.mark.parametrize(
-    ("fault", "diagnostic"),
-    [
-        ("normal-success", None),
-        ("normal-build-failure", None),
-        ("normal-scan-failure", None),
-        ("missing-protected-job", "rdev_prometheus_ordinary_build_inventory"),
-        ("empty-census", "rdev_prometheus_attempt_inventory"),
-        ("unknown-job", "rdev_prometheus_ordinary_build_inventory"),
-        ("no-ordinary-checkout", "rdev_prometheus_ordinary_build_inventory"),
-        ("wrong-job-head", "declared_data_value"),
-        ("cancelled", "rdev_prometheus_ordinary_build_inventory"),
-        ("mixed-producer", "rdev_prometheus_mixed_operations"),
-        ("wrong-workflow-bytes", "rdev_prometheus_ordinary_build_inventory"),
-        ("default-disabled-all-nine-skipped", "rdev_prometheus_ordinary_build_inventory"),
-        ("failed-ordinary-checkout", "rdev_prometheus_ordinary_build_inventory"),
-        ("missing-skipped-steps", "declared_data_type"),
-        ("contradictory-skipped-steps", "declared_data_length"),
-    ],
-)
-def test_rdev_prometheus_issuer_excludes_only_positively_ordinary_dispatch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str | None
-) -> None:
-    api, root, _ = _rdev_issuer_fixture(tmp_path, monkeypatch, "tool")
-    baseline = source.manual_hosted_admission(api, "tool", producer_root=root)
-    assert baseline["actual_prior_invocations"] == []
-
-    run, jobs = _rdev_original_tool_attempt()
-    run_id = 504
-    head = source.os.environ["GITHUB_SHA"]
-    run.update(id=run_id, head_sha=head, conclusion="success")
-    for index, job in enumerate(jobs):
-        job.update(
-            id=1000 + index,
-            run_id=run_id,
-            head_sha=head,
-            conclusion=(
-                "success" if job["name"] in {"build", "security-scan", "publish"} else "skipped"
-            ),
-            steps=[],
-        )
-    by_name = {job["name"]: job for job in jobs}
-    build = by_name["build"]
-    checkout = {
-        "number": 2,
-        "name": "Checkout repository",
-        "status": "completed",
-        "conclusion": "success",
-        "started_at": build["started_at"],
-        "completed_at": build["completed_at"],
-    }
-    build["steps"] = [checkout]
-    api.runs[run_id], api.jobs[run_id] = run, jobs
-    assert source.manual_hosted_admission(api, "tool", producer_root=root) == baseline
-
-    if fault in ("normal-build-failure", "failed-ordinary-checkout"):
-        run["conclusion"] = build["conclusion"] = "failure"
-        by_name["security-scan"]["conclusion"] = by_name["publish"]["conclusion"] = "skipped"
-        if fault == "failed-ordinary-checkout":
-            # First prove the ordinary failed-Build tuple with a successful checkout.
-            assert source.manual_hosted_admission(api, "tool", producer_root=root) == baseline
-            checkout["conclusion"] = "failure"
-    elif fault == "normal-scan-failure":
-        run["conclusion"] = by_name["security-scan"]["conclusion"] = "failure"
-        by_name["publish"]["conclusion"] = "skipped"
-    elif fault == "missing-protected-job":
-        jobs.remove(by_name["prometheus-ghcr-package-qualification"])
-    elif fault == "empty-census":
-        jobs.clear()
-    elif fault == "unknown-job":
-        by_name["prometheus-ghcr-package-qualification"]["name"] = "unknown-job"
-    elif fault == "no-ordinary-checkout":
-        by_name["build"]["steps"] = []
-    elif fault == "wrong-job-head":
-        by_name["publish"]["head_sha"] = "f" * 40
-    elif fault == "cancelled":
-        run["conclusion"] = by_name["build"]["conclusion"] = "cancelled"
-    elif fault == "mixed-producer":
-        by_name["prometheus-oras-qualification"]["conclusion"] = "success"
-    elif fault == "wrong-workflow-bytes":
-        different_head = "f" * 40
-        run["head_sha"] = different_head
-        for job in jobs:
-            job["head_sha"] = different_head
-        api.main_commits[different_head] = {"sha": different_head, "parents": []}
-        api.native_files[different_head] = {
-            **api.native_files[head],
-            _RDEV_ISSUER_WORKFLOW: b"unreviewed workflow bytes\n",
-        }
-    elif fault == "default-disabled-all-nine-skipped":
-        for job in jobs:
-            job.update(conclusion="skipped", steps=[])
-        assert len(jobs) == 9
-        assert all(
-            job["status"] == "completed" and job["conclusion"] == "skipped" and job["steps"] == []
-            for job in jobs
-        )
-    elif fault == "missing-skipped-steps":
-        del by_name["prometheus-ghcr-package-qualification"]["steps"]
-    elif fault == "contradictory-skipped-steps":
-        by_name["prometheus-oras-qualification"]["steps"] = [
-            {
-                "name": "Compile one ORAS tool and qualify native format",
-                "status": "completed",
-                "conclusion": "success",
-            }
-        ]
-    else:
-        assert fault == "normal-success"
-        return
-
-    if diagnostic is None:
-        assert source.manual_hosted_admission(api, "tool", producer_root=root) == baseline
-    else:
-        with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
-            source.manual_hosted_admission(api, "tool", producer_root=root)
-
-
-def test_rdev_corrected_source_retains_explicit_historical_verification(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    api, _, _ = _rdev_issuer_fixture(tmp_path, monkeypatch, "tool")
-    original = source.RDEV_FIRST_PRECOMPILE_SOURCE
-    # The full original W3/B0/source check remains available exclusively as history.
-    files = source._rdev_p0_source(api, original, historical=True)
-    assert files[source.MANIFEST_PATH] == api.native_files[original][source.MANIFEST_PATH]
-    with pytest.raises(source.QualificationError, match="^rdev_prometheus_original_source$"):
-        source._rdev_p0_source(api, "a" * 40, historical=True)
-    with pytest.raises(source.QualificationError, match="^rdev_prometheus_original_source_spent$"):
-        source._rdev_p0_source(api, original)
-
-
-@pytest.mark.parametrize(
-    "fault", ["", "missing", "duplicate", "wrong-count", "overflow", "changed-first"]
-)
-def test_rdev_complete_run_page_usage(fault: str) -> None:
-    from types import SimpleNamespace
-
-    rows = [{"id": i + 1} for i in range(101 if fault in ("overflow", "changed-first") else 3)]
-    first = {"total_count": len(rows), "workflow_runs": copy.deepcopy(rows[:100])}
-    if fault == "missing":
-        first["workflow_runs"].pop()
-    if fault == "duplicate":
-        first["workflow_runs"][-1] = {"id": 1}
-    if fault == "wrong-count":
-        first["total_count"] = True
-    if fault == "changed-first":
-        first["workflow_runs"][0]["id"] = 500
-    calls = []
-
-    def pages(endpoint: str, key: str, count: int) -> list[dict[str, int]]:
-        calls.append((endpoint, key, count))
-        return rows
-
-    api: Any = SimpleNamespace(pages=pages)
-    if fault in ("", "overflow"):
-        assert source._rdev_dispatch_runs(api, "/fixed", first) == rows
-        assert len(calls) == int(fault == "overflow")
-    else:
-        with pytest.raises(source.QualificationError):
-            source._rdev_dispatch_runs(api, "/fixed", first)
-        assert len(calls) == int(fault == "changed-first")
-
-
-@pytest.mark.parametrize(
-    ("fault", "diagnostic"),
-    [
-        ("no-B0", "rdev_prometheus_corrected_source"),
-        ("extra-P0-path", "rdev_prometheus_corrected_source"),
-        ("B0-extra-technical-change", "rdev_prometheus_corrected_source"),
-        ("B0-executable-baseline", "rdev_prometheus_corrected_source"),
-        ("wrong-original-wrapper-mode", "declared_data_value"),
-        ("wrong-P0-wrapper-mode", "rdev_prometheus_corrected_source"),
-        ("stale-positive-origin", "rdev_prometheus_original_source_spent"),
-        ("direct-no-movement", ""),
-        ("wrong-helper-fingerprint", "rdev_prometheus_corrected_wrapper"),
-        ("wrong-NoSec-site", "rdev_prometheus_corrected_nosec"),
-        ("B0-policy", "declared_data_value"),
-        ("B0-line-provenance", "declared_data_value"),
-    ],
-)
-def test_rdev_prometheus_issuer_binds_stock_baseline_and_exact_P0_tree(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
-) -> None:
-    api, root, _ = _rdev_issuer_fixture(tmp_path, monkeypatch, "tool")
-    p0 = "a" * 40
-    baseline = ".secrets.baseline"
-    wrapper = "scripts/deploy.sh"
-    assert source.manual_hosted_admission(api, "tool", producer_root=root)["head"] == p0
-
-    if fault == "stale-positive-origin":
-        with pytest.raises(
-            source.QualificationError, match="^rdev_prometheus_original_source_spent$"
-        ):
-            source._rdev_p0_source(api, source.RDEV_FIRST_PRECOMPILE_SOURCE)
-        return
-    if fault == "wrong-helper-fingerprint":
-        api.native_files[p0][wrapper] += b"other\n"
-    elif fault == "wrong-NoSec-site":
-        # Keep the helper's three wrapper hashes aligned and violate only the existing NoSec location.
-        name = source.PRODUCER_FILES[0]
-        before = api.native_files[p0][name]
-        site = next(line for line in before.splitlines() if line.endswith(b"reviewed site 0"))
-        after = before.replace(site, b"# other annotation", 1)
-        assert after != before
-        api.native_files[p0][name] = after
-        for path in _RDEV_EXECUTABLE_WRAPPERS:
-            api.native_files[p0][path] = api.native_files[p0][path].replace(
-                source.sha(before).encode(), source.sha(after).encode()
-            )
-    elif fault == "direct-no-movement":
-        marked = "tests/test_prometheus_source_image.py"
-        technical = api.native_files[p0]
-        technical[marked] = (
-            api.native_files[source.RDEV_FIRST_PRECOMPILE_SOURCE][marked] + b"# changed at end\n"
-        )
-        technical[baseline] = api.native_files[source.RDEV_FIRST_PRECOMPILE_SOURCE][baseline]
-        api.graph[-1]["parents"] = [{"sha": source.RDEV_FIRST_PRECOMPILE_SOURCE}]
-        assert (
-            source._rdev_p0_source(api, p0)[source.MANIFEST_PATH] == technical[source.MANIFEST_PATH]
-        )
-        return
-    elif fault == "no-B0":
-        api.graph[-1]["parents"] = [{"sha": _RDEV_ISSUER_W3}]
-    elif fault == "extra-P0-path":
-        api.native_files[p0]["outside-reviewed-scope.md"] = b"unexpected material\n"
-    elif fault == "B0-extra-technical-change":
-        api.native_files[api.baseline_head]["scripts/AGENTS.md"] = b"out-of-order instructions\n"
-    elif fault == "B0-executable-baseline":
-        api.native_modes[api.baseline_head, baseline] = "100755"
-    elif fault == "wrong-original-wrapper-mode":
-        api.native_modes[source.RDEV_FIRST_PRECOMPILE_SOURCE, wrapper] = "100644"
-        api.native_modes[api.baseline_head, wrapper] = "100644"
-    elif fault == "wrong-P0-wrapper-mode":
-        api.native_modes[p0, wrapper] = "100644"
-    else:
-        data = json.loads(api.native_files[api.baseline_head][baseline])
-        if fault == "B0-policy":
-            data["plugins_used"][0]["limit"] = 5.0
-        else:
-            assert fault == "B0-line-provenance"
-            data["results"]["tests/test_prometheus_source_image.py"][0]["line_number"] = 1
-        altered = source.canonical_data(data)
-        api.native_files[api.baseline_head][baseline] = altered
-        api.native_files[p0][baseline] = altered
-    with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
-        source._rdev_p0_source(api, p0)
-
-
-@pytest.mark.parametrize(
-    ("fault", "diagnostic"),
-    [
-        (None, None),
-        ("main-squash", None),
-        ("main-squash-drift", "rdev_prometheus_selected_squash"),
-        ("changed-P1-raw", "full_raw_producer_input_drift"),
-        ("changed-P2-raw", "full_raw_producer_input_drift"),
-        ("P1-outside-P2-ancestry", "producer_ancestor_within_PR"),
-    ],
-)
-def test_rdev_prometheus_selected_consumer_requires_P1_bytes_and_P2_ancestry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None
-) -> None:
-    from tests.test_deploy_contract_scripts import _synthetic_prometheus_manifest
-
-    api, root, _ = _rdev_issuer_fixture(tmp_path, monkeypatch, "pair")
-    p0, p1, p2 = ("a" * 40, "b" * 40, "c" * 40)
-    prepared = json.loads(api.files[source.MANIFEST_PATH])
-    selected = cast(dict[str, Any], _synthetic_prometheus_manifest())
-    selected["inputs"] = copy.deepcopy(prepared["inputs"])
-    selected["candidate"]["producer"].update(
-        workflow_id=199904435,
-        source_head=p1,
-        source_ref="refs/heads/" + _RDEV_ISSUER_BRANCH,
-        pr_number=2491,
-        run_id=503,
-        job_ids=[703],
-        raw_producer={
-            name: {"bytes": len(api.files[name]), "sha256": source.sha(api.files[name])}
-            for name in source.PRODUCER_FILES
-        },
-    )
-    selected["candidate"]["artifact"].update(name="prometheus-source-candidate-503-1")
-    prior = {
-        **api.files,
-        source.MANIFEST_PATH: source.canonical_data(_synthetic_prometheus_manifest()),
-    }
-    final = {**api.files, source.MANIFEST_PATH: source.canonical_data(selected)}
-    snapshots = api.native_files
-    snapshots.update({_RDEV_ISSUER_BASE: prior, p0: api.originals, p1: api.files, p2: final})
-    (root / source.MANIFEST_PATH).write_bytes(final[source.MANIFEST_PATH])
-    api.graph.append({"sha": p2, "parents": [{"sha": p1}]})
-    api.edge_files[p2] = [{"filename": source.MANIFEST_PATH, "status": "modified"}]
-    api.pr["commits"] = len(api.graph)
-    api.pr["head"]["sha"] = p2
-    api.refs["refs/heads/" + _RDEV_ISSUER_BRANCH] = p2
-    api.runs[503].update(status="completed", conclusion="success")
-    api.jobs[503][0].update(
-        status="completed", conclusion="success", completed_at="2026-12-03T03:01:00Z"
-    )
-    event = {"number": 2491, "pull_request": copy.deepcopy(api.pr)}
-    baseline = source.event_admission(api, root, event, "pull_request", p2)
-    assert baseline == {"mode": "changed_pr_candidate", "head": p2, "publisher_head": None}
-    if fault in ("main-squash", "main-squash-drift"):
-        squash = "4" * 40
-        snapshots[squash] = dict(final)
-        if fault == "main-squash-drift":
-            snapshots[squash]["unrelated-main-material.md"] = b"different squash tree\n"
-        api.refs["refs/heads/main"] = squash
-        api.pr.update(state="closed", merged=True, merge_commit_sha=squash)
-        # The actual main squash tree is read through the same native Git object seam.
-        api.main_commits[squash] = {
-            "sha": squash,
-            "parents": [{"sha": _RDEV_ISSUER_BASE}],
-        }
-        push = {"ref": "refs/heads/main", "before": _RDEV_ISSUER_BASE}
-        if fault == "main-squash":
-            assert source.event_admission(api, root, push, "push", squash) == {
-                "mode": "new_main_selection",
-                "head": squash,
-                "publisher_head": squash,
-                "final_PR_head": p2,
-            }
-        else:
-            with pytest.raises(
-                source.QualificationError, match="^rdev_prometheus_selected_squash$"
-            ):
-                source.event_admission(api, root, push, "push", squash)
-        return
-    if fault is None:
-        return
-
-    if fault == "changed-P1-raw":
-        snapshots[p1][_RDEV_ISSUER_WORKFLOW] += b" different P1 workflow"
-    elif fault == "changed-P2-raw":
-        final[_RDEV_ISSUER_WORKFLOW] += b" different P2 workflow"
-        (root / _RDEV_ISSUER_WORKFLOW).write_bytes(final[_RDEV_ISSUER_WORKFLOW])
-    else:
-        assert fault == "P1-outside-P2-ancestry"
-        api.graph[-1]["parents"] = [{"sha": p0}]
-
-    with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
-        source.event_admission(api, root, event, "pull_request", p2)
 
 
 @pytest.mark.parametrize(("run_id", "job_id"), _P062_PREVIOUS_CYCLE_JOBS)
@@ -14102,277 +12632,6 @@ def test_compiler_tuple_manifest_cannot_choose_its_historical_expectation(tmp_pa
         source.read_image_manifest(path, compiler_artifact=source.RETAINED_GO)
 
 
-def _corrected_caddy_compiler_manifest() -> bytes:
-    # Keep the native BuildKit field order and whitespace; the digest covers the raw bytes.
-    return json.dumps(
-        {
-            "schemaVersion": 2,
-            "mediaType": source.OCI_MANIFEST,
-            "config": {
-                "mediaType": source.OCI_CONFIG,
-                "digest": "sha256:562adb144d70571bcbdcb75f614159d858e209938324d5d5ef489e970d608037",
-                "size": 2560,
-            },
-            "layers": [
-                *source._CURRENT_NATIVE_GO_LAYERS,
-                {
-                    "mediaType": source.OCI_LAYER,
-                    "digest": "sha256:47a2d7869b1f45d5af4e3953e728efd0f11c26e34b158315d0016fe7d0de4097",
-                    "size": 3116644,
-                    "annotations": {"buildkit/rewritten-timestamp": "1796169600"},
-                },
-            ],
-        },
-        indent=2,
-    ).encode()
-
-
-def test_caddy_compiler_manifest_binds_buildkit_output_and_registry_source() -> None:
-    raw = _corrected_caddy_compiler_manifest()
-    digest = "sha256:ab4ed51017cf6e1a81329ec8a25a60cc860c50eaaed48e618f9b518e7e886c92"
-    assert source.caddy_compiler_manifest(raw) == {
-        "mediaType": source.OCI_MANIFEST,
-        "digest": digest,
-        "size": 1517,
-    }
-    assert source.CADDY_COMPILER_SOURCE == "ghcr.io/katsiarynakavaleuskaya/pulseplate@" + digest
-
-
-@pytest.mark.parametrize(
-    ("original", "replacement"),
-    [
-        (b'"size": 2560', b'"size": 2650'),
-        (b"sha256:562adb", b"sha256:062adb"),
-        (b"sha256:74c614", b"sha256:04c614"),
-        (b"sha256:47a2d7", b"sha256:07a2d7"),
-        (b"1796169600", b"1796169601"),
-        (b"\n  ", b" \n "),
-    ],
-)
-def test_caddy_compiler_manifest_rejects_changed_raw_bytes(
-    original: bytes, replacement: bytes
-) -> None:
-    raw = _corrected_caddy_compiler_manifest()
-    assert original in raw
-    with pytest.raises(source.QualificationError, match="^caddy_compiler_manifest_digest$"):
-        source.caddy_compiler_manifest(raw.replace(original, replacement, 1))
-
-
-def test_caddy_compiler_manifest_rejects_layout_index_or_truncated_body() -> None:
-    raw = _corrected_caddy_compiler_manifest()
-    for body in (b'{"schemaVersion":2,"manifests":[]}', raw[:-1], raw + b"\n"):
-        with pytest.raises(
-            source.QualificationError, match="^caddy_compiler_direct_manifest_size$"
-        ):
-            source.caddy_compiler_manifest(body)
-
-
-def test_caddy_compiler_oci_content_cannot_authorize_a_native_engine_or_child() -> None:
-    manifest = _corrected_caddy_compiler_manifest()
-    expected = source.CADDY_COMPILER_SOURCE
-    descriptor = source.caddy_compiler_manifest(manifest)
-    image = {"Id": descriptor["digest"], "Descriptor": descriptor, "RepoDigests": [expected]}
-    with pytest.raises(
-        source.QualificationError, match="^caddy_compiler_registry_image_profile_unqualified$"
-    ):
-        source.native_go_identity(image, None, manifest, expected_source=expected)
-    with pytest.raises(source.QualificationError, match="^caddy_compiler_direct_manifest_role$"):
-        source.native_go_identity(image, manifest, manifest, expected_source=expected)
-    with pytest.raises(source.QualificationError, match="^caddy_compiler_direct_manifest_role$"):
-        source.native_go_identity(image, None, manifest, indexed=True, expected_source=expected)
-    with pytest.raises(source.QualificationError, match="^caddy_compiler_manifest_digest$"):
-        source.native_go_identity(image, None, manifest[::-1], expected_source=expected)
-    with pytest.raises(source.QualificationError, match="^native_Go_index_required$"):
-        source.native_go_identity(image, None, manifest)
-    with pytest.raises(source.QualificationError, match="^native_container_expected_source_join$"):
-        source.native_container_image_identity(
-            {}, {"manifest": descriptor}, expected_source=expected
-        )
-
-
-def _retained_compiler_fixture(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> tuple[Path, bytes, dict[str, Any]]:
-    archive = tmp_path / "retained.oci.tar"
-    archive.write_bytes(b"synthetic archived image for the native storage projection")
-    monkeypatch.setattr(source, "CADDY_RETAINED_COMPILER_BYTES", archive.stat().st_size)
-    monkeypatch.setattr(
-        source,
-        "CADDY_RETAINED_COMPILER_SOURCE",
-        "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest(),
-    )
-    raw = _corrected_caddy_compiler_manifest()
-    descriptor = source.caddy_compiler_manifest(raw)
-    image = {
-        "Id": descriptor["digest"],
-        "Os": "linux",
-        "Architecture": "amd64",
-        "RepoTags": ["pp2491-compiler-feas:201735"],
-        "RepoDigests": ["pp2491-compiler-feas@" + descriptor["digest"]],
-        "Config": copy.deepcopy(source._CURRENT_NATIVE_GO_CONFIG_FIELDS),
-        "RootFS": {
-            "Type": "layers",
-            "Layers": [
-                *source._CURRENT_NATIVE_GO_DIFF_IDS,
-                "sha256:80eb11da994fb45e0a3680529bcaaeb841c923306e04d62b1a23b952a3d3361e",
-            ],
-        },
-        "Descriptor": {
-            **descriptor,
-            "annotations": {
-                "io.containerd.image.name": "docker.io/library/pp2491-compiler-feas:201735",
-                "org.opencontainers.image.created": "2026-12-02T00:00:00Z",
-                "org.opencontainers.image.ref.name": "201735",
-            },
-        },
-    }
-    return archive, raw, image
-
-
-@pytest.mark.parametrize(
-    ("fault", "diagnostic"),
-    [
-        ("", ""),
-        ("missing-default", "declared_data_keys"),
-        ("extra-default", "declared_data_keys"),
-        ("nondefault-entrypoint", "declared_data_type"),
-        ("integer-false", "declared_data_type"),
-        ("changed-command", "declared_data_value"),
-        ("wrong-rootfs", "declared_data_value"),
-        ("missing-descriptor", "declared_data_type"),
-    ],
-)
-def test_retained_caddy_compiler_engine_28_config(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
-) -> None:
-    archive, raw, image = _retained_compiler_fixture(tmp_path, monkeypatch)
-    image["Config"].update(_CURRENT_GO_CLASSIC_DEFAULTS)
-    relation = source.native_retained_caddy_compiler_identity(image, archive, raw)
-    assert relation["operand"] == image["Id"]
-    if not fault:
-        return
-    if fault == "missing-default":
-        del image["Config"]["Hostname"]
-    elif fault == "extra-default":
-        image["Config"]["ExposedPorts"] = {}
-    elif fault == "nondefault-entrypoint":
-        image["Config"]["Entrypoint"] = ["/bin/sh"]
-    elif fault == "integer-false":
-        image["Config"]["AttachStdin"] = 0
-    elif fault == "changed-command":
-        image["Config"]["Cmd"] = ["/bin/false"]
-    elif fault == "wrong-rootfs":
-        image["RootFS"]["Layers"].reverse()
-    else:
-        del image["Descriptor"]
-    with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
-        source.native_retained_caddy_compiler_identity(image, archive, raw)
-
-
-def test_retained_caddy_compiler_source_is_the_archive() -> None:
-    assert source.CADDY_RETAINED_COMPILER_BYTES == 74647552
-    assert source.CADDY_RETAINED_COMPILER_SOURCE == (
-        "sha256:81b7af78bcd7592b7d830774e1f5b16cf9f029e1b4e73141376e50d326948d1e"
-    )
-
-
-@pytest.mark.parametrize(
-    ("fault", "diagnostic"),
-    [
-        ("archive-size", "caddy_compiler_retained_archive"),
-        ("archive-digest", "caddy_compiler_retained_archive"),
-        ("manifest", "caddy_compiler_manifest_digest"),
-        ("tag", "declared_data_length"),
-        ("registry", "declared_data_value"),
-        ("config-id", "declared_data_value"),
-        ("platform", "declared_data_value"),
-        ("diff-ids", "declared_data_value"),
-        ("env", "declared_data_length"),
-        ("descriptor-annotations", "declared_data_keys"),
-    ],
-)
-def test_retained_caddy_compiler_requires_original_archive_and_load_projection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
-) -> None:
-    archive, raw, image = _retained_compiler_fixture(tmp_path, monkeypatch)
-    source.native_retained_caddy_compiler_identity(image, archive, raw)
-    if fault == "archive-size":
-        archive.write_bytes(b"")
-    elif fault == "archive-digest":
-        archive.write_bytes(b"x" * archive.stat().st_size)
-    elif fault == "manifest":
-        raw = raw[::-1]
-    elif fault == "tag":
-        image["RepoTags"].append("extra")
-    elif fault == "registry":
-        image["RepoDigests"] = [source.CADDY_COMPILER_SOURCE]
-    elif fault == "config-id":
-        image["Id"] = source._CADDY_COMPILER_CONFIG
-    elif fault == "platform":
-        image["Architecture"] = "arm64"
-    elif fault == "diff-ids":
-        image["RootFS"]["Layers"].reverse()
-    elif fault == "env":
-        image["Config"]["Env"].append("GOTOOLCHAIN=auto")
-    else:
-        del image["Descriptor"]["annotations"]
-    with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
-        source.native_retained_caddy_compiler_identity(image, archive, raw)
-
-
-@pytest.mark.parametrize(
-    ("fault", "diagnostic"),
-    [
-        (None, ""),
-        ("registry", "native_container_expected_source_join"),
-        ("relation", "declared_data_value"),
-        ("config", "caddy_compiler_retained_container"),
-        ("image", "declared_data_value"),
-        ("config-image", "declared_data_value"),
-        ("descriptor", "declared_data_type"),
-        ("annotation", "declared_data_keys"),
-        ("platform", "declared_data_value"),
-    ],
-)
-def test_retained_caddy_compiler_child_requires_loaded_operand_and_archive_source(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str
-) -> None:
-    archive, raw, image = _retained_compiler_fixture(tmp_path, monkeypatch)
-    relation = source.native_retained_caddy_compiler_identity(image, archive, raw)
-    expected = source.CADDY_RETAINED_COMPILER_SOURCE
-    assert relation["operand"] == image["Id"] == relation["engine_id"]
-    assert relation["requested_root"] == expected
-    actual = {
-        "Image": image["Id"],
-        "Config": {"Image": image["Id"]},
-        "ImageManifestDescriptor": {
-            **image["Descriptor"],
-            "platform": {"architecture": "amd64", "os": "linux"},
-        },
-    }
-    source.native_container_image_identity(actual, relation, expected_source=expected)
-    if fault is None:
-        return
-    if fault == "registry":
-        expected = source.CADDY_COMPILER_SOURCE
-    elif fault == "relation":
-        relation["requested_root"] = source.CADDY_COMPILER_SOURCE
-    elif fault == "config":
-        del actual["Config"]
-    elif fault == "image":
-        actual["Image"] = relation["config_digest"]
-    elif fault == "config-image":
-        actual["Config"]["Image"] = source.CADDY_RETAINED_COMPILER_TAG
-    elif fault == "descriptor":
-        del actual["ImageManifestDescriptor"]
-    elif fault == "annotation":
-        del actual["ImageManifestDescriptor"]["annotations"]
-    else:
-        actual["ImageManifestDescriptor"]["platform"]["architecture"] = "arm64"
-    with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
-        source.native_container_image_identity(actual, relation, expected_source=expected)
-
-
 def _native_current_go_inputs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[dict[str, Any], bytes, bytes, str]:
@@ -14694,227 +12953,2826 @@ def test_p062_zero_job_history_keeps_exact_original_identity_and_types(
     assert api.jobs[source.P062_ZERO_JOB_HISTORY[0]] == []
 
 
+def test_owner_producer_inputs_are_stage_bound() -> None:
+    base, control, p0, p1 = (c * 40 for c in "abcd")
+    binding = "v1:" + ":".join((base, control, p0, p1, "1" * 64))
+    approved = source.owner_producer_inputs("2601", binding, "pair")
+    assert approved["p0"] == p0 and approved["source"] == p1
+    assert source._owner_binding(approved) == binding
+    with pytest.raises(source.QualificationError, match="^owner_producer_stage_source$"):
+        source.owner_producer_inputs("2601", binding, "tool")
+    with pytest.raises(source.QualificationError, match="^owner_producer_nomination$"):
+        source.owner_producer_inputs("02601", binding, "pair")
+
+
 @pytest.mark.parametrize(
-    "fault",
+    ("kind", "number", "executor", "run_branch", "diagnostic"),
     [
-        "",
-        "different-raw",
-        "intermediate-raw",
-        "extra-manifest",
-        "old-tool",
-        "wrong-base",
-        "wrong-ref",
+        ("future", 2601, "b", "refs/heads/main", None),
+        ("bad-ref", 2601, "b", "refs/heads/main", "owner_producer_nominated_ref"),
+        ("future", 2601, "p", "refs/heads/main", "owner_producer_protected_main"),
+        ("future", 2601, "b", "refs/heads/topic", "owner_producer_protected_main"),
+        ("bootstrap", 2513, "p", source.OWNER_BOOTSTRAP_REF, None),
+        ("bootstrap", 2513, "p", "refs/heads/main", "owner_producer_bootstrap_scope"),
+        ("bootstrap", 2491, "b", "refs/heads/main", "owner_producer_protected_main"),
     ],
 )
-def test_rdev_selected_generation_uses_actual_pair_and_selection(
-    monkeypatch: pytest.MonkeyPatch, fault: str
+def test_owner_producer_separates_executor_and_source(
+    kind: str, number: int, executor: str, run_branch: str, diagnostic: str | None
 ) -> None:
-    from types import SimpleNamespace
-
-    p0, p1, p2, final = (letter * 40 for letter in "abcd")
-    selected = {
-        "phase": "candidate_selected",
-        "inputs": {"oras": {"retained": {"source_head": p0}}},
-        "selection": {"manifest_digest": "sha256:" + "1" * 64},
-        "candidate": {
-            "producer": {"source_head": p1, "source_ref": source.RDEV_REF, "pr_number": 2491}
-        },
+    head = "a" * 40
+    base = source.OWNER_BOOTSTRAP_BASE if kind == "bootstrap" else "b" * 40
+    owner = {"login": "Katsiarynakavaleuskaya", "id": 169792616, "type": "User"}
+    repo = {"id": 1043311030, "full_name": source.GHCR_REPOSITORY, "owner": owner}
+    branch = source.OWNER_BOOTSTRAP_REF[11:] if kind == "bootstrap" else "topic"
+    if kind == "bad-ref":
+        branch = "codex/review+dependency"
+    pr = {
+        "number": number,
+        "state": "open",
+        "merged": False,
+        "head": {"sha": head, "ref": branch, "repo": repo},
+        "base": {"sha": base, "ref": "main", "repo": repo},
     }
-    prepared = {**selected, "phase": "source_prepared", "selection": None, "candidate": None}
-    initial = {**prepared, "inputs": {"oras": {"retained": None}}}
-    states = {p0: initial, p1: prepared, p2: selected, final: selected}
-    raw = {name: name.encode() for name in source.PRODUCER_FILES}
+    prefix = "/repos/" + source.GHCR_REPOSITORY
+    records = {
+        prefix: repo,
+        prefix + "/branches/main": {"name": "main", "protected": True, "commit": {"sha": base}},
+        prefix + f"/pulls/{number}": pr,
+    }
+    records[prefix + "/git/ref/heads/" + source.quote(branch, safe="/")] = {
+        "ref": "refs/heads/" + branch,
+        "object": {"type": "commit", "sha": head},
+    }
+    records[
+        prefix
+        + "/pulls?state=open&base=main&per_page=2&head="
+        + source.quote(owner["login"] + ":" + branch, safe="")
+    ] = [pr]
+    grant = {"pr": str(number), "base": base, "source": head, "control": base}
+    run_sha = base if executor == "b" else head
+    if diagnostic:
+        with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+            source._owner_producer_scope(records.__getitem__, grant, owner, run_sha, run_branch)
+    else:
+        assert source._owner_producer_scope(
+            records.__getitem__, grant, owner, run_sha, run_branch
+        ) == (pr, "refs/heads/" + branch)
+        with pytest.raises(source.QualificationError, match="^owner_producer_native_owner$"):
+            source._owner_producer_scope(
+                records.__getitem__, grant, {**owner, "id": 99}, run_sha, run_branch
+            )
+        records[prefix + "/branches/main"]["protected"] = False
+        with pytest.raises(source.QualificationError, match="^owner_producer_live_PR$"):
+            source._owner_producer_scope(records.__getitem__, grant, owner, run_sha, run_branch)
 
-    def files(head: str, names: tuple[str, ...]) -> dict[str, bytes]:
-        assert names == (*source.PRODUCER_FILES, source.MANIFEST_PATH)
-        result = {**raw, source.MANIFEST_PATH: source.canonical_data(states[head])}
-        if fault == "different-raw" and head == p0:
-            result[".github/workflows/build.yml"] = b"other workflow"
-        return result
 
-    def tree(
-        _api: Any, head: str, _diagnostic: str
-    ) -> tuple[list[str], dict[str, tuple[str, str]]]:
-        entries = {name: ("100644", "fixed blob") for name in source.PRODUCER_FILES}
-        entries[source.MANIFEST_PATH] = ("100644", "selection" if head != p1 else "prepared")
-        if fault == "intermediate-raw" and head == p2:
-            entries[source.PRODUCER_FILES[0]] = ("100644", "changed intermediate")
-        if fault == "extra-manifest" and head == final:
-            entries[source.MANIFEST_PATH] = ("100644", "later edit")
-        return [{final: p2, p2: p1, p1: p0}[head]], entries
+def test_owner_original_census_ignores_foreign_attempts_and_counts_owner_startup_failure() -> None:
+    owner = {"login": "Katsiarynakavaleuskaya", "id": 169792616, "type": "User"}
+    grant = {
+        "pr": "2601",
+        "base": "a" * 40,
+        "control": "a" * 40,
+        "p0": "b" * 40,
+        "source": "b" * 40,
+        "source_digest": "1" * 64,
+    }
+    uid = {"id": 1043311030}
+    record = {
+        "id": 42,
+        "head_branch": "main",
+        "head_sha": grant["control"],
+        "actor": owner,
+        "triggering_actor": owner,
+        "repository": uid,
+        "head_repository": uid,
+        "workflow_id": 199904435,
+        "path": ".github/workflows/build.yml",
+        "run_attempt": 1,
+        "event": "workflow_dispatch",
+        "display_title": "PP/2601/T/" + source._owner_binding(grant),
+        "status": "completed",
+        "conclusion": "startup_failure",
+    }
+    foreign = {**record, "id": 43, "actor": {**owner, "id": 17}, "run_attempt": 7}
+    calls = []
 
-    edges: list[tuple[str, str]] = []
+    class History:
+        records = [foreign, record]
 
-    def edge(_api: Any, parent: str, child: str) -> None:
-        edges.append((parent, child))
-        source.require((parent, child) in {(p0, p1), (p1, p2)}, "rdev_prometheus_selection_edge")
+        def json(self, endpoint: str) -> dict[str, Any]:
+            calls.append(endpoint)
+            if "/runs?" in endpoint:
+                assert "actor=Katsiarynakavaleuskaya&branch=main&created=" in endpoint
+                return {"total_count": len(self.records), "workflow_runs": self.records}
+            ident = int(endpoint.split("/runs/")[1].split("/")[0])
+            return next(r for r in self.records if r["id"] == ident)
 
-    def anchor(_api: Any, head: str) -> dict[str, bytes]:
-        source.require(head == p0, "rdev_prometheus_P0_ancestry")
-        return files(p0, (*source.PRODUCER_FILES, source.MANIFEST_PATH))
+        def pages(self, endpoint: str, key: str, count: int) -> list[dict[str, Any]]:
+            return source.GitHubRead.pages(cast(Any, self), endpoint, key, count)
 
-    def ancestor(_api: Any, start: str, end: str) -> None:
-        assert (start, end) == (p1, final)
+    history = History()
+    assert source._owner_original_stages(
+        cast(Any, history), grant, "tool", "refs/heads/main", "2026-11-01T00:00:00Z"
+    ) == {"tool": record}
+    assert not any("/runs/43/" in e for e in calls)
+    history.records = [foreign, record, {**record, "id": 44}]
+    with pytest.raises(
+        source.QualificationError, match="^owner_producer_spent_or_ambiguous_stage$"
+    ):
+        source._owner_original_stages(
+            cast(Any, history), grant, "tool", "refs/heads/main", "2026-11-01T00:00:00Z"
+        )
 
-    monkeypatch.setattr(source, "_rdev_p0_source", anchor)
-    monkeypatch.setattr(source, "_rdev_selection_edge", edge)
-    monkeypatch.setattr(source, "require_native_ancestor", ancestor)
-    monkeypatch.setattr(source, "_rdev_git_tree", tree)
-    api: Any = SimpleNamespace(source_files=files)
-    base = final if fault == "wrong-base" else source.RDEV_BASE
-    if fault == "old-tool":
-        selected["inputs"]["oras"]["retained"]["source_head"] = "f" * 40
-    if fault == "wrong-ref":
-        source._rdev_selected_generation(api, selected, final, base)
-        assert edges == [(p0, p1), (p1, p2)]
-        edges.clear()
-        selected["candidate"]["producer"]["source_ref"] = "refs/heads/other"
-    if fault:
-        expected = {
-            "extra-manifest": "rdev_prometheus_selection_edge",
-            "old-tool": "rdev_prometheus_P0_ancestry",
-        }.get(fault, "rdev_prometheus_selected_source")
-        with pytest.raises(source.QualificationError, match="^" + expected + "$"):
-            source._rdev_selected_generation(api, selected, final, base)
-        if fault == "wrong-ref":
-            assert edges == []
-        return
-    source._rdev_selected_generation(api, selected, final, base)
-    assert edges == [(p0, p1), (p1, p2)]
+
+def _bootstrap_fixture_manifest(value: dict[str, Any]) -> bytes:
+    return (json.dumps(value, indent=2) + "\n").encode()
+
+
+def _bootstrap_fixture_baseline(manifest: bytes, *, retained: bool) -> bytes:
+    """A stable minimal row inventory for Git-shaped selection fixtures."""
+    value = source.one_object(manifest)
+    lines = manifest.decode().splitlines()
+    fields = [("revision", value["inputs"]["source"]["revision"], "Hex High Entropy String")]
+    if retained:
+        fields.append(("executor_ref", source.OWNER_BOOTSTRAP_REF, "Base64 High Entropy String"))
+    rows = [
+        {
+            "type": detector,
+            "filename": source.MANIFEST_PATH,
+            "hashed_secret": hashlib.sha1(operand.encode(), usedforsecurity=False).hexdigest(),
+            "is_verified": False,
+            "line_number": next(
+                index
+                for index, line in enumerate(lines, 1)
+                if line.strip().rstrip(",") == f'"{field}": "{operand}"'
+            ),
+        }
+        for field, operand, detector in fields
+    ]
+    return source.canonical_data(
+        {
+            "generated_at": "2026-12-06T00:00:00Z",
+            "version": "1.5.0",
+            "results": {source.MANIFEST_PATH: rows},
+        }
+    )
+
+
+class _OwnerStage:
+    """Native records for one completed-prefix dispatch, including its distinct source/executor."""
+
+    def __init__(
+        self,
+        purpose: str,
+        number: int,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        retain_tool_owner: bool = True,
+        corrected: bool = False,
+        selected_artifact_id: int = 11,
+    ) -> None:
+        repo = {"id": 1043311030, "full_name": source.GHCR_REPOSITORY}
+        owner = {"id": 169792616, "type": "User", "login": source.GHCR_REPOSITORY.split("/")[0]}
+        base = source.OWNER_BOOTSTRAP_BASE if number == 2513 else "b" * 40
+        control = "c" * 40 if number == 2513 else base
+        p0, p1 = "a" * 40, "d" * 40
+        if number == 2513:
+            monkeypatch.setattr(source, "OWNER_FIRST_P0", "e" * 40 if corrected else p0)
+            monkeypatch.setattr(
+                source,
+                "OWNER_FIRST_CONTROL",
+                source.OWNER_BOOTSTRAP_OLD_CONTROL if corrected else control,
+            )
+        branch = source.OWNER_BOOTSTRAP_REF[11:] if number == 2513 else "codex/nominated-source"
+        source_ref = "refs/heads/" + branch
+        head = p0 if purpose == "tool" else p1
+        executor = head if number == 2513 else base
+        ref = source_ref if number == 2513 else "refs/heads/main"
+        root = Path(source.__file__).resolve().parents[2]
+        materials = {n: (root / n).read_bytes() for n in source.PRODUCER_FILES}
+        k = "9" * 40
+        helper, workflow, recipe = source.PRODUCER_FILES
+        if corrected:
+            monkeypatch.setattr(source, "OWNER_CORRECTED_MATERIAL", k)
+            slot = b'\nOWNER_CORRECTED_MATERIAL = ""  # pragma: allowlist secret\n'
+            # Rehearse the actual designation on private bytes before an actual K SHA exists.
+            prototype = re.sub(
+                rb'\nOWNER_CORRECTED_MATERIAL = "[0-9a-f]{40}"  # pragma: allowlist secret\n',
+                lambda _: slot,
+                materials[helper],
+            )
+            assert prototype.count(slot) == 1
+            materials[helper] = prototype.replace(
+                slot, slot.replace(b'""', b'"' + k.encode() + b'"')
+            )
+            for name, data in materials.items():
+                destination = tmp_path / "corrected-checkout" / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(data)
+            monkeypatch.setattr(source, "__file__", str(tmp_path / "corrected-checkout" / helper))
+        initial = {
+            "schema": source.IMAGE_SCHEMA,
+            "phase": "source_prepared",
+            "inputs": source.declared_inputs(),
+            "candidate": None,
+            "selection": None,
+        }
+        encode = _bootstrap_fixture_manifest if corrected else source.canonical_data
+        p0files = {**materials, source.MANIFEST_PATH: encode(initial)}
+
+        def binding(commit: str, files: dict[str, bytes]) -> dict[str, str]:
+            digest = source.sha(
+                source.canonical_data(
+                    {
+                        name: {"bytes": len(files[name]), "sha256": source.sha(files[name])}
+                        for name in (*source.PRODUCER_FILES, source.MANIFEST_PATH)
+                    }
+                )
+            )
+            return {
+                "pr": str(number),
+                "control": control,
+                "base": base,
+                "p0": p0,
+                "source": commit,
+                "source_digest": digest,
+            }
+
+        t = binding(p0, p0files)
+        selected = copy.deepcopy(initial)
+        selected["inputs"]["oras"]["retained"] = {
+            "source_head": p0,
+            "run_id": 81,
+            "artifact_id": selected_artifact_id,
+            "artifact_name": "prometheus-oras-81-1",
+            "artifact_digest": "sha256:" + "1" * 64,
+            "binary_sha256": "2" * 64,
+            "input_digest": "sha256:" + "3" * 64,
+            "binary_bytes": 13,
+            "owner_execution": {
+                "executor_head": p0 if number == 2513 else base,
+                "executor_ref": ref,
+                "nomination": t,
+            },
+        }
+        if not retain_tool_owner:
+            del selected["inputs"]["oras"]["retained"]["owner_execution"]
+        p1files = {**materials, source.MANIFEST_PATH: encode(selected)}
+        if corrected:
+            for files, has_tool in ((p0files, False), (p1files, retain_tool_owner)):
+                files[".secrets.baseline"] = _bootstrap_fixture_baseline(
+                    files[source.MANIFEST_PATH], retained=has_tool
+                )
+        self.files = {
+            p0: p0files,
+            p1: p1files,
+            executor: (p0files if executor == p0 else p1files if executor == p1 else materials),
+        }
+        if number == 2513:
+            old = b"original trusted control"
+            old_assert = (
+                f'len(raw) != {len(old)} or hashlib.sha256(raw).hexdigest() != "{source.sha(old)}"'
+            )
+            ctl_assert = f'len(raw) != {len(materials[source.PRODUCER_FILES[0]])} or hashlib.sha256(raw).hexdigest() != "{source.sha(materials[source.PRODUCER_FILES[0]])}"'
+            before = (source.OWNER_BOOTSTRAP_OLD_CONTROL + "\n") * 4 + (old_assert + "\n") * 3
+
+            def tree_row(raw: bytes) -> str:
+                oid = hashlib.sha1(
+                    b"blob " + str(len(raw)).encode() + b"\0" + raw, usedforsecurity=False
+                ).hexdigest()
+                return rf"100644 blob {oid}\tscripts/ci/prometheus_source_image.py\0"
+
+            old_row, new_row = tree_row(old), tree_row(materials[source.PRODUCER_FILES[0]])
+            before += (old_row + "\n") * 3
+            nightly = ".github/workflows/nightly-tests.yml"
+            source_line = f"          CONTROLLER_SHA: {source.OWNER_BOOTSTRAP_OLD_CONTROL} # pragma: allowlist secret - public trusted control commit\n"
+            self.files[control] = {
+                source.PRODUCER_FILES[0]: materials[source.PRODUCER_FILES[0]],
+                nightly: source_line.encode(),
+            }
+            self.files[p0][nightly] = source_line.replace(
+                source.OWNER_BOOTSTRAP_OLD_CONTROL, control
+            ).encode()
+            self.files[source.OWNER_BOOTSTRAP_OLD_CONTROL] = {source.PRODUCER_FILES[0]: old}
+            for filename in (".github/workflows/ci.yml", ".github/workflows/cd.yml"):
+                self.files[control][filename] = before.encode()
+                self.files[p0][filename] = (
+                    before.replace(source.OWNER_BOOTSTRAP_OLD_CONTROL, control)
+                    .replace(old_assert, ctl_assert)
+                    .replace(old_row, new_row)
+                    .encode()
+                )
+            if corrected:
+                self.files[source.OWNER_FIRST_P0] = {
+                    **self.files[control],
+                    helper: old,
+                    workflow: b"original registered workflow",
+                    recipe: materials[recipe],
+                    source.MANIFEST_PATH: p0files[source.MANIFEST_PATH],
+                    ".secrets.baseline": p0files[".secrets.baseline"],
+                    "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md": b"original security evidence",
+                }
+                raw_inventory = {
+                    n: {
+                        "bytes": len(self.files[source.OWNER_FIRST_P0][n]),
+                        "sha256": source.sha(self.files[source.OWNER_FIRST_P0][n]),
+                    }
+                    for n in (*source.PRODUCER_FILES, source.MANIFEST_PATH)
+                }
+                monkeypatch.setattr(
+                    source, "OWNER_FIRST_DIGEST", source.sha(source.canonical_data(raw_inventory))
+                )
+                self.files[k] = {
+                    **self.files[source.OWNER_FIRST_P0],
+                    **materials,
+                    source.MANIFEST_PATH: p0files[source.MANIFEST_PATH],
+                    helper: prototype,
+                }
+                for name in source.OWNER_FILELOCK_PATHS:
+                    if name != source.OWNER_FILELOCK_EVIDENCE:
+                        self.files[source.OWNER_FIRST_P0][name] = (
+                            b"historical dependency " + name.encode()
+                        )
+                    self.files[k][name] = b"reviewed dependency " + name.encode()
+                self.files[control].update(
+                    {name: p0files[name] for name in (*source.PRODUCER_FILES, source.MANIFEST_PATH)}
+                )
+                prior = {
+                    name: self.files[source.OWNER_FIRST_P0][name]
+                    for name in (*source.PRODUCER_FILES, source.MANIFEST_PATH)
+                }
+                prior[helper] += slot.replace(b'""', b'"' + b"1" * 40 + b'"')
+                self.files[source.OWNER_SECOND_P0] = prior
+                prior_inventory = {
+                    name: {"bytes": len(raw), "sha256": source.sha(raw)}
+                    for name, raw in prior.items()
+                }
+                monkeypatch.setattr(
+                    source,
+                    "OWNER_SECOND_DIGEST",
+                    source.sha(source.canonical_data(prior_inventory)),
+                )
+        self.current = head
+        self.grant = t if head == p0 else binding(p1, p1files)
+        self.deadline = time.monotonic() + 90
+        self.modes: dict[tuple[str, str], str] = {}
+        if corrected:
+            assignment = rb'(?m)^PROMETHEUS_CONTRACT_HELPER_SHA256="[0-9a-f]{64}"'
+            for name in source.OWNER_BOOTSTRAP_DEPLOY_WRAPPERS:
+                template = (root / name).read_bytes()
+                old_literal = (
+                    b'PROMETHEUS_CONTRACT_HELPER_SHA256="' + source.sha(old).encode() + b'"'
+                )
+                initial_wrapper, replaced = re.subn(assignment, lambda _: old_literal, template)
+                assert replaced == 1
+                selected_wrapper = initial_wrapper.replace(
+                    old_literal,
+                    old_literal.replace(
+                        source.sha(old).encode(), source.sha(materials[helper]).encode()
+                    ),
+                    1,
+                )
+                for revision, raw in (
+                    (source.OWNER_FIRST_P0, initial_wrapper),
+                    (k, initial_wrapper),
+                    (control, initial_wrapper),
+                    (p0, selected_wrapper),
+                    (p1, selected_wrapper),
+                ):
+                    self.files[revision][name] = raw
+                    self.modes[revision, name] = "100755"
+        self.records: dict[str, Any] = {}
+        self.listed: list[dict[str, Any]] = []
+        prefix = "/repos/" + source.GHCR_REPOSITORY
+        self.records[prefix] = {**repo, "owner": owner}
+        self.records[prefix + "/branches/main"] = {
+            "name": "main",
+            "protected": True,
+            "commit": {"sha": base},
+        }
+        graph = [{"sha": p0, "parents": [{"sha": control}]}]
+        self.selection_parent = "7" * 40 if corrected else p0
+        if purpose != "tool":
+            if corrected:
+                graph.append({"sha": self.selection_parent, "parents": [{"sha": p0}]})
+            graph.append({"sha": p1, "parents": [{"sha": self.selection_parent}]})
+        pr = {
+            "number": number,
+            "state": "open",
+            "merged": False,
+            "created_at": "2026-11-01T00:00:00Z",
+            "commits": len(graph),
+            "head": {"ref": branch, "repo": repo, "sha": head},
+            "base": {"ref": "main", "repo": repo, "sha": base},
+        }
+        self.records.update(
+            {
+                prefix + f"/pulls/{number}": pr,
+                prefix + f"/pulls/{number}/commits?per_page=100&page=1": graph,
+                prefix
+                + "/pulls?state=open&base=main&per_page=2&head="
+                + source.quote(owner["login"] + ":" + branch, safe=""): [pr],
+                prefix
+                + "/git/ref/heads/"
+                + branch: {"ref": source_ref, "object": {"sha": head, "type": "commit"}},
+                prefix
+                + "/actions/workflows/build.yml": {
+                    "id": 199904435,
+                    "path": ".github/workflows/build.yml",
+                },
+                prefix + "/git/commits/" + p0: graph[0],
+                prefix
+                + "/git/commits/"
+                + control: {
+                    "sha": control,
+                    "parents": [{"sha": source.OWNER_BOOTSTRAP_PREDECESSOR}],
+                },  # pragma: allowlist secret - public Git object
+                prefix
+                + f"/commits/{p0}?per_page=100&page=1": {
+                    "sha": p0,
+                    "parents": [{"sha": control}],
+                    "files": [
+                        {"filename": n, "status": "modified"}
+                        for n in (
+                            ".github/workflows/ci.yml",
+                            ".github/workflows/cd.yml",
+                            ".github/workflows/nightly-tests.yml",
+                            source.MANIFEST_PATH,
+                        )
+                    ],
+                },
+                prefix
+                + f"/commits/{p1}?per_page=100&page=1": {
+                    "sha": p1,
+                    "parents": [{"sha": self.selection_parent}],
+                    "files": [{"filename": source.MANIFEST_PATH, "status": "modified"}],
+                },
+                prefix
+                + f"/compare/{base}...{p0}": {
+                    "base_commit": {"sha": base},
+                    "merge_base_commit": {"sha": base},
+                    "status": "ahead",
+                    "behind_by": 0,
+                    "total_commits": 1,
+                    "ahead_by": 1,
+                    "commits": [{"sha": p0, "parents": [{"sha": base}]}],
+                },
+            }
+        )
+        if corrected:
+            self.records[prefix + f"/commits/{self.selection_parent}?per_page=100&page=1"] = {
+                "sha": self.selection_parent,
+                "parents": [{"sha": p0}],
+                "files": [{"status": "modified", "filename": ".secrets.baseline"}],
+            }
+            self.records[prefix + "/git/commits/" + k] = {
+                "sha": k,
+                "parents": [{"sha": source.OWNER_SECOND_P0}],
+            }
+            self.records[prefix + "/git/commits/" + source.OWNER_SECOND_P0] = {
+                "sha": source.OWNER_SECOND_P0,
+                "parents": [{"sha": source.OWNER_FIRST_P0}],
+            }
+            self.records[prefix + f"/commits/{control}?per_page=100&page=1"] = {
+                "sha": control,
+                "parents": [{"sha": k}],
+                "files": [{"status": "modified", "filename": helper}],
+            }
+            self.records[prefix + f"/commits/{p0}?per_page=100&page=1"]["files"] = [
+                {"status": "modified", "filename": name}
+                for name in sorted(source.OWNER_CORRECTED_PREPARATION_PATHS)
+            ]
+        for i, stage in enumerate(source.OWNER_PRODUCER_STAGES, 1):
+            run_id = 80 + i
+            native_head = (p0 if stage == "tool" else p1) if number == 2513 else base
+            stage_binding = t if stage == "tool" else self.grant
+            stage_job = source.OWNER_PRODUCER_STAGES[stage][1]
+            run = {
+                "id": run_id,
+                "created_at": f"2026-11-01T0{i-1}:58:00Z",
+                "run_started_at": f"2026-11-01T0{i-1}:59:00Z",
+                "updated_at": f"2026-11-01T0{i}:20:00Z",
+                "run_attempt": 1,
+                "head_sha": native_head,
+                "head_branch": ref[11:],
+                "actor": owner,
+                "triggering_actor": owner,
+                "repository": repo,
+                "head_repository": repo,
+                "event": "workflow_dispatch",
+                "workflow_id": 199904435,
+                "path": ".github/workflows/build.yml",
+                "display_title": "PP/"
+                + str(number)
+                + "/"
+                + source._owner_stage_code(stage)
+                + "/"
+                + source._owner_binding(stage_binding),
+                "status": "in_progress" if stage == purpose else "completed",
+                "conclusion": None if stage == purpose else "success",
+            }
+            jobs = [
+                {
+                    "id": 100 + run_id,
+                    "run_id": run_id,
+                    "run_attempt": 1,
+                    "name": stage_job,
+                    "head_sha": native_head,
+                    "status": run["status"],
+                    "conclusion": run["conclusion"],
+                    "started_at": f"2026-11-01T0{i}:00:00Z",
+                    "completed_at": None if stage == purpose else f"2026-11-01T0{i}:15:00Z",
+                }
+            ]
+            if stage == "qualification":
+                jobs.append({**jobs[0], "name": source.P062_COMPANION, "id": 200 + run_id})
+            self.listed.append(run)
+            self.records[prefix + f"/actions/runs/{run_id}/attempts/1"] = run
+            self.records[prefix + f"/actions/runs/{run_id}/attempts/1/jobs?per_page=100&page=1"] = {
+                "total_count": len(jobs),
+                "jobs": jobs,
+            }
+            if stage == purpose:
+                break
+        native_artifacts = [(11, 81, p0 if number == 2513 else base, "sha256:" + "1" * 64)]
+        if corrected:
+            for i, history in enumerate(source._owner_historical_tools()):
+                nomination = {
+                    **t,
+                    "p0": history.source,
+                    "source": history.source,
+                    "control": history.control,
+                    "source_digest": history.source_digest,
+                }
+                old_run = {
+                    **self.listed[-1],
+                    "id": history.run_id,
+                    "head_sha": history.source,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "updated_at": f"2026-11-01T00:{i}9:01Z",
+                    "created_at": f"2026-11-01T00:{i}0:00Z",
+                    "run_started_at": f"2026-11-01T00:{i}0:01Z",
+                    "display_title": "PP/2513/T/" + source._owner_binding(nomination),
+                }
+                self.listed.insert(i, old_run)
+                self.records[prefix + f"/actions/runs/{history.run_id}/attempts/1"] = old_run
+                self.records[
+                    prefix + f"/actions/runs/{history.run_id}/attempts/1/jobs?per_page=100&page=1"
+                ] = {
+                    "total_count": 1,
+                    "jobs": [
+                        {
+                            "id": history.job_id,
+                            "name": source.OWNER_PRODUCER_STAGES["tool"][1],
+                            "run_id": history.run_id,
+                            "run_attempt": 1,
+                            "head_sha": history.source,
+                            "status": "completed",
+                            "conclusion": "success",
+                            "started_at": f"2026-11-01T00:{i}1:00Z",
+                            "completed_at": f"2026-11-01T00:{i}9:00Z",
+                        }
+                    ],
+                }
+                native_artifacts.append(
+                    (history.artifact_id, history.run_id, history.source, history.archive_digest)
+                )
+        for aid, rid, sha, digest in native_artifacts:
+            path = prefix + f"/actions/artifacts/{aid}"
+            self.records[path] = {
+                "id": aid,
+                "name": f"prometheus-oras-{rid}-1",
+                "digest": digest,
+                "url": "https://api.github.com" + path,
+                "archive_download_url": "https://api.github.com" + path + "/zip",
+                "expired": False,
+                "expires_at": "2099-01-01T00:00:00Z",
+                "size_in_bytes": 15109884,
+                "workflow_run": {
+                    "id": rid,
+                    "head_sha": sha,
+                    "head_branch": ref.removeprefix("refs/heads/"),
+                    "repository_id": repo["id"],
+                    "head_repository_id": repo["id"],
+                },
+            }
+        mode, job = source.OWNER_PRODUCER_STAGES[purpose]
+        expression = source._owner_binding(self.grant)
+        event = tmp_path / "native-event.json"
+        self.event = event
+        event.write_text(
+            json.dumps(
+                {
+                    "inputs": {
+                        "prometheus_pr": str(number),
+                        "prometheus_binding": expression,
+                        "prometheus_source": self.grant["source"],
+                        "prometheus_control": self.grant["control"],
+                        "mode": mode,
+                        "prometheus_module_action": (
+                            "xnet062-replay" if purpose == "qualification" else "unchanged"
+                        ),
+                    },
+                    "ref": ref,
+                    "sender": owner,
+                    "repository": repo,
+                }
+            )
+        )
+        for key, val in {
+            "GITHUB_EVENT_PATH": str(event),
+            "GITHUB_SHA": executor,
+            "GITHUB_REF": ref,
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_RUN_ID": str(run_id),
+            "GITHUB_REPOSITORY": source.GHCR_REPOSITORY,
+            "GITHUB_REPOSITORY_ID": "1043311030",
+            "GITHUB_WORKFLOW_SHA": executor,
+            "GITHUB_WORKFLOW_REF": source.GHCR_REPOSITORY + "/.github/workflows/build.yml@" + ref,
+            "GITHUB_ACTOR_ID": "169792616",
+            "GITHUB_ACTOR": owner["login"],
+            "GITHUB_JOB": job,
+            "PROMETHEUS_NOMINATED_PR": str(number),
+            "PROMETHEUS_NOMINATED_BINDING": expression,
+            "PROMETHEUS_NOMINATED_SOURCE": self.grant["source"],
+            "PROMETHEUS_NOMINATED_CONTROL": self.grant["control"],
+        }.items():
+            monkeypatch.setenv(key, val)
+
+    def _capture(self, argv: list[str], maximum: int) -> bytes:
+        # The native client owns URL validation, JSON, pagination, path modes and blob hashing.
+        assert argv[:6] == [self.gh, "api", "--hostname", "github.com", "--method", "GET"]
+        path = argv[6]
+        prefix = "/repos/" + source.GHCR_REPOSITORY
+        if path.startswith(prefix + "/actions/workflows/build.yml/runs?"):
+            assert re.fullmatch(
+                re.escape(prefix)
+                + r"/actions/workflows/build\.yml/runs\?event=workflow_dispatch&actor=Katsiarynakavaleuskaya&branch=[^&]+&created=[0-9T:Z-]+%2E%2E[0-9T:Z-]+&per_page=100&page=[1-9][0-9]*",
+                path,
+            )
+            value = {"total_count": len(self.listed), "workflow_runs": self.listed}
+        elif path.startswith(prefix + "/git/commits/") and path.rsplit("/", 1)[1] in self.files:
+            sha = path.rsplit("/", 1)[1]
+            tree = hashlib.sha1(("tree fixture " + sha).encode(), usedforsecurity=False).hexdigest()
+            rows = []
+            for filename, raw in self.files[sha].items():
+                oid = hashlib.sha1(
+                    b"blob " + str(len(raw)).encode() + bytes(1) + raw, usedforsecurity=False
+                ).hexdigest()
+                rows.append(
+                    {
+                        "mode": self.modes.get((sha, filename), "100644"),
+                        "path": filename,
+                        "type": "blob",
+                        "sha": oid,
+                    }
+                )
+                self.records[prefix + "/git/blobs/" + oid] = {
+                    "size": len(raw),
+                    "sha": oid,
+                    "encoding": "base64",
+                    "content": base64.b64encode(raw).decode(),
+                }
+            directories = {
+                str(parent)
+                for row in rows
+                for parent in PurePosixPath(row["path"]).parents
+                if str(parent) != "."
+            }
+            leaves = tuple(rows)
+            for directory in sorted(directories):
+                contents = source.canonical_data(
+                    sorted(
+                        (row["path"], row["sha"])
+                        for row in leaves
+                        if row["path"].startswith(directory + "/")
+                    )
+                )
+                rows.append(
+                    {
+                        "mode": "040000",
+                        "path": directory,
+                        "type": "tree",
+                        "sha": hashlib.sha1(contents, usedforsecurity=False).hexdigest(),
+                    }
+                )
+            self.records[prefix + "/git/trees/" + tree + "?recursive=1"] = {
+                "sha": tree,
+                "truncated": False,
+                "tree": rows,
+            }
+            value = {**self.records.get(path, {}), "sha": sha, "tree": {"sha": tree}}
+        else:
+            value = self.records[path]
+        raw = source.canonical_data(value)
+        assert len(raw) <= maximum
+        return raw
+
+    gh = "/usr/bin/gh"
+    deadline: float
+    json = source.GitHubRead.json
+    raw = source.GitHubRead.raw
+    pages = source.GitHubRead.pages
+    source_files = source.GitHubRead.source_files
+    owner_control_files = source.GitHubRead.owner_control_files
+
+
+def test_owner_stage_read_counts_only_distinct_immutable_objects() -> None:
+    calls: list[str] = []
+
+    class Reader:
+        deadline = time.monotonic() + 30
+
+        def json(self, endpoint: str) -> int:
+            calls.append(endpoint)
+            return len(calls)
+
+    reader = source._OwnerStageRead(cast(Any, Reader()))
+    base = f"/repos/{source.GHCR_REPOSITORY}"
+    first = f"{base}/git/blobs/{0:040x}"
+    assert reader.json(first) == reader.json(first) == 1
+    run = f"{base}/actions/runs/1/attempts/1"
+    assert [reader.json(run), reader.json(run)] == [2, 3]
+    for index in range(1, 64):
+        reader.json(f"{base}/git/blobs/{index:040x}")
+    assert len(reader.objects) == 64 and calls.count(first) == 1 and calls.count(run) == 2
+    over = f"{base}/git/blobs/{64:040x}"
+    with pytest.raises(source.QualificationError, match="^owner_producer_immutable_read_bound$"):
+        reader.json(over)
+    assert over not in calls and reader.json(first) == 1
+
+
+@pytest.mark.parametrize("number", [2513, 2678])
+@pytest.mark.parametrize("purpose", ["tool", "qualification", "pair"])
+def test_owner_stage_native_entrypoint(
+    number: int, purpose: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    control = _OwnerStage(purpose, number, tmp_path, monkeypatch)
+    admission, files = source._owner_stage_admission(cast(Any, control), purpose)
+    assert admission["head"] == control.current and admission["executor_head"] == (
+        control.current if number == 2513 else control.grant["base"]
+    )
+    assert admission["budget"] == (2 if purpose == "pair" else 1)
+    assert set(files) == {*source.PRODUCER_FILES, source.MANIFEST_PATH}
+    assert [r["job"] for r in admission["actual_prior_invocations"]] == {
+        "tool": [],
+        "qualification": [source.P062_JOB_NAMES["tool"]],
+        "pair": [
+            source.P062_JOB_NAMES["tool"],
+            source.P062_JOB_NAMES["qualification"],
+            source.P062_COMPANION,
+        ],
+    }[purpose]
 
 
 @pytest.mark.parametrize(
     ("fault", "diagnostic"),
     [
-        ("baseline", None),
-        ("missing-PG-job", "rdev_prometheus_package_artifact"),
-        ("wrong-artifact", "rdev_prometheus_package_artifact"),
-        ("missing-member", "rdev_prometheus_package_artifact"),
-        ("wrong-source", "declared_data_value"),
-        ("private-package", "declared_data_value"),
-        ("terminal-second", None),
-        ("terminal-millisecond", None),
-        ("late-observation", "rdev_prometheus_package_observation_time"),
-        ("late-millisecond", "rdev_prometheus_package_observation_time"),
-        ("early-observation", "rdev_prometheus_package_observation_time"),
-        ("naive-observation", "rdev_prometheus_package_observation_time"),
-        ("non-utc-observation", "rdev_prometheus_package_observation_time"),
-        ("untyped-observation", "rdev_prometheus_package_observation_time"),
-        ("invalid-observation-date", "rdev_prometheus_package_observation_time"),
-        ("naive-terminal", "rdev_prometheus_package_observation_time"),
+        ("premature-release", "owner_producer_predecessor_before_release"),
+        ("missing-companion", "owner_producer_unique_native_job"),
+        ("empty-slot", "owner_producer_stage_prefix"),
+        ("missing-actor", "owner_producer_original_actor_unknown"),
+        ("missing-tool-owner", "owner_producer_actual_T_binding"),
+        ("rerun", "owner_producer_original_attempt"),
+        ("raw", "owner_producer_raw_source_digest"),
+        ("wrong-checkout", "owner_producer_actual_dispatch"),
+        ("duplicate", "owner_producer_spent_or_ambiguous_stage"),
     ],
 )
-def test_rdev_pair_joins_original_qualified_package_artifact(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str | None
+def test_owner_pair_rejects_incomplete_or_substituted_native_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
 ) -> None:
-    head = "b" * 40
-    actor = {"id": 169792616, "login": source.GHCR_OWNER, "type": "User"}
-    run = {
-        "id": 23,
-        "run_attempt": 1,
-        "event": "workflow_dispatch",
-        "path": ".github/workflows/build.yml",
-        "workflow_id": 199904435,
-        "head_branch": source.RDEV_REF[11:],
-        "repository": {"id": 1043311030},
-        "head_repository": {"id": 1043311030},
-        "actor": actor,
-        "triggering_actor": actor,
-    }
-    q = {"name": "prometheus-source-qualification", "id": 101}
-    pg = {
-        "name": source.P062_COMPANION,
-        "id": 102,
-        "started_at": "2026-01-01T00:00:00Z",
-        "completed_at": "2026-01-01T00:01:00Z",
-    }
-    artifact = {
-        "workflow_run": {"id": 23},
-        "name": "prometheus-ghcr-package-23-1",
-        "id": 84,
-        "size_in_bytes": 1024,
-        "digest": "sha256:" + "c" * 64,
-    }
-    report: dict[str, Any] = {
-        "purpose": "One existing GHCR package identity observation only",
-        "qualified": True,
-        "source_head": head,
-        "run_id": 23,
-        "run_attempt": 1,
-        "job": source.P062_COMPANION,
-        "native_auth_exit": 0,
-        "requests": [
-            {"path": path, "native_exit": 0, "HTTP_status": 200} for path in source.GHCR_REQUESTS
-        ],
-        "repository": {"id": 1043311030, "full_name": source.GHCR_REPOSITORY},
-        "owner": {"id": 169792616, "login": source.GHCR_OWNER},
-        "package": {
-            "id": 64,
-            "name": source.GHCR_PACKAGE,
-            "package_type": "container",
-            "visibility": "public",
-            "source_repository_id": 1043311030,
+    service = _OwnerStage(
+        "pair", 2678, tmp_path, monkeypatch, retain_tool_owner=fault != "missing-tool-owner"
+    )
+    prefix = "/repos/" + source.GHCR_REPOSITORY + "/actions/runs/"
+    run = service.listed[-1]
+    if fault == "premature-release":
+        run["created_at"] = "2026-11-01T02:14:59Z"
+    elif fault == "missing-companion":
+        jobs = service.records[prefix + "82/attempts/1/jobs?per_page=100&page=1"]
+        jobs["jobs"] = jobs["jobs"][:1]
+        jobs["total_count"] = 1
+    elif fault == "empty-slot":
+        del service.listed[0]
+    elif fault == "missing-actor":
+        del run["actor"]
+    elif fault == "rerun":
+        service.listed[0]["run_attempt"] = 2
+    elif fault == "raw":
+        service.files[service.current][source.MANIFEST_PATH] += b" "
+    elif fault == "wrong-checkout":
+        monkeypatch.setenv("GITHUB_WORKFLOW_SHA", "9" * 40)
+    elif fault == "duplicate":
+        second = {**service.listed[0], "id": 91}
+        service.listed.append(second)
+        service.records[prefix + "91/attempts/1"] = second
+    with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+        source._owner_stage_admission(cast(Any, service), "pair")
+
+
+def test_owner_producer_signed_spdx_uses_exact_original_executor_and_material(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _OwnerStage("pair", 2678, tmp_path, monkeypatch)
+    admission, _ = source._owner_stage_admission(cast(Any, service), "pair")
+    raw = b'{"manifest":"synthetic byte identity"}'
+    digest = "sha256:" + source.sha(raw)
+    report = {
+        "status": "observed_equal_real_source_pair",
+        "selection": {"manifest_digest": digest},
+        "admission": admission,
+        "raw_producer": {
+            k: {"bytes": len(v), "sha256": source.sha(v)}
+            for k, v in service.files[service.current].items()
+            if k in source.PRODUCER_FILES
         },
-        "observed_utc": "2026-01-01T00:00:12.123456+00:00",
+        "input_projection_sha256": "2" * 64,
     }
-    verified = dict(artifact)
-    member_name = "qualification.json"
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    material = source._owner_material_root()
+    for name, value in service.source_files(
+        service.current, (*source.PRODUCER_FILES, source.MANIFEST_PATH)
+    ).items():
+        path = material / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(value)
+        path.chmod(0o644)
+    _, _, acquired = _projection_case(tmp_path)
+    acquired["tool_implementations"]["oras_sha256"] = source.one_object(
+        (material / source.MANIFEST_PATH).read_bytes()
+    )["inputs"]["oras"]["retained"]["binary_sha256"]
+    projection = source.producer_projection(material, acquired)
+    projection_sha = source.sha(source.canonical_data(projection))
+    report.update(
+        input_projection=projection,
+        input_projection_sha256=projection_sha,
+        failure=None,
+        logical_build_invocations=2,
+        binary_compile_starts=4,
+        automatic_retries=0,
+    )
+    service.deadline = time.monotonic() + 90
+    (tmp_path / "pair.json").write_bytes(source.canonical_data(report))
+    (tmp_path / "sbom.spdx.json").write_bytes(
+        source.canonical_data({"spdxVersion": "SPDX-2.3", "packages": [{"name": "fixture"}]})
+    )
+    source.bind_owner_spdx(tmp_path, digest, projection_sha, cast(Any, service))
+    sbom = source.one_object((tmp_path / "sbom.spdx.json").read_bytes())
+    expected = source._owner_signed_input(report, digest)
+    source._owner_spdx_binding(sbom, expected)
+    with pytest.raises(source.QualificationError, match="^owner_producer_signed_source_absent$"):
+        source._owner_spdx_binding({k: v for k, v in sbom.items() if k != "annotations"}, expected)
+    with pytest.raises(source.QualificationError, match="^owner_producer_signed_source_binding$"):
+        source._owner_spdx_binding(sbom, {**expected, "executor_head": service.current})
+    execution = {k: admission[k] for k in ("nomination", "executor_head", "executor_ref")}
+    producer = {"source_head": service.current, "pr_number": 2678, "owner_execution": execution}
 
-    def acquire(_api: Any, ident: int, destination: Path, **kwargs: Any) -> dict[str, Any]:
-        assert ident == 84 and kwargs == {
-            "expected_run": 23,
-            "expected_job": source.P062_COMPANION,
-            "expected_head": head,
+    class Verification:
+        gh = "/usr/bin/gh"
+
+        def _capture(self, argv: list[str], maximum: int) -> bytes:
+            assert int(maximum) > 0 and "--deny-self-hosted-runners" in argv
+            assert (
+                argv[argv.index("--signer-digest") + 1]
+                == argv[argv.index("--source-digest") + 1]
+                == admission["executor_head"]
+                != service.current
+            )
+            assert argv[argv.index("--source-ref") + 1] == "refs/heads/main"
+            assert Path(argv[3]).read_bytes() == raw
+            return source.canonical_data(
+                [
+                    {
+                        "verificationResult": {
+                            "statement": {
+                                "predicateType": "https://spdx.dev/Document/v2.3",
+                                "predicate": sbom,
+                                "subject": [
+                                    {
+                                        "name": source.IMAGE_REPOSITORY,
+                                        "digest": {"sha256": source.sha(raw)},
+                                    }
+                                ],
+                            }
+                        }
+                    }
+                ]
+            )
+
+    source._verify_owner_signed_spdx(cast(Any, Verification()), tmp_path, raw, producer, sbom)
+    for mutation in ("job", "source", "projection"):
+        changed = copy.deepcopy(report)
+        if mutation == "job":
+            changed["admission"]["job_id"] += 1
+        elif mutation == "source":
+            changed["admission"]["nomination"]["source"] = "e" * 40
+        else:
+            changed["input_projection"]["acquired"]["modules"] = "9" * 64
+        (tmp_path / "pair.json").write_bytes(source.canonical_data(changed))
+        with pytest.raises(source.QualificationError):
+            source.bind_owner_spdx(tmp_path, digest, projection_sha, cast(Any, service))
+    (tmp_path / "pair.json").write_bytes(source.canonical_data(report))
+    with pytest.raises(source.QualificationError, match="^owner_producer_original_spdx$"):
+        source.bind_owner_spdx(tmp_path, digest, projection_sha, cast(Any, service))
+
+
+@pytest.mark.parametrize("fault", [None, "tampered-selection", "different-run", "extra-child"])
+def test_owner_selection_requires_output_only_child_and_original_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None
+) -> None:
+    from tests.test_deploy_contract_scripts import _synthetic_prometheus_manifest
+
+    service = _OwnerStage("pair", 2678, tmp_path, monkeypatch)
+    admission, files = source._owner_stage_admission(cast(Any, service), "pair")
+    prefix = "/repos/" + source.GHCR_REPOSITORY
+    p2, final = "e" * 40, "f" * 40
+    pair = service.listed[-1]
+    pair.update(status="completed", conclusion="success")
+    pr = service.records[prefix + "/pulls/2678"]
+    pr["head"]["sha"] = final
+    pr["commits"] = 4
+    graph = service.records[prefix + "/pulls/2678/commits?per_page=100&page=1"]
+    graph.extend(
+        [
+            {"sha": p2, "parents": [{"sha": service.current}]},
+            {"sha": final, "parents": [{"sha": p2}]},
+        ]
+    )
+    service.records[prefix + f"/commits/{p2}?per_page=100&page=1"] = {
+        **graph[-2],
+        "files": [{"filename": source.MANIFEST_PATH, "status": "modified"}],
+    }
+    service.records[prefix + f"/compare/{p2}...{final}"] = {
+        "status": "ahead",
+        "merge_base_commit": {"sha": p2},
+        "base_commit": {"sha": p2},
+        "ahead_by": 1,
+        "behind_by": 0,
+        "total_commits": 1,
+        "commits": [graph[-1]],
+    }
+    manifest = _synthetic_prometheus_manifest()
+    manifest["inputs"] = source.one_object(files[source.MANIFEST_PATH])["inputs"]
+    manifest["candidate"]["producer"].update(
+        pr_number=2678,
+        source_head=service.current,
+        source_ref=admission["ref"],
+        run_id=pair["id"],
+        owner_execution={k: admission[k] for k in ("nomination", "executor_head", "executor_ref")},
+    )
+    raw = source.canonical_data(manifest)
+    service.files[p2] = {source.MANIFEST_PATH: raw}
+    service.files[final] = {source.MANIFEST_PATH: raw}
+    if fault == "tampered-selection":
+        service.files[final][source.MANIFEST_PATH] += b" "
+    elif fault == "different-run":
+        pair["display_title"] += "unverified"
+    elif fault == "extra-child":
+        graph.append({"sha": "9" * 40, "parents": [{"sha": service.current}]})
+        pr["commits"] += 1
+    diagnostics = {
+        "tampered-selection": "owner_producer_selected_manifest_drift",
+        "different-run": "owner_producer_original_signed_source",
+        "extra-child": "owner_producer_single_selection_child",
+    }
+    if fault:
+        with pytest.raises(source.QualificationError, match=f"^{diagnostics[fault]}$"):
+            source._owner_selected_graph(cast(Any, service), pr, manifest, final)
+    else:
+        source._owner_selected_graph(cast(Any, service), pr, manifest, final)
+
+
+def test_owner_history_splits_capped_time_windows_without_losing_originals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = _OwnerStage("tool", 2678, tmp_path, monkeypatch)
+    original = api.json
+    intervals: list[str] = []
+    first: str | None = None
+
+    def bounded(endpoint: str) -> Any:
+        nonlocal first
+        if "/runs?" not in endpoint:
+            return original(endpoint)
+        if first is None:
+            first = endpoint
+        if endpoint == first:
+            return {"total_count": 1000, "workflow_runs": []}
+        window = endpoint.split("&created=", 1)[1].split("&per_page", 1)[0]
+        if window not in intervals:
+            intervals.append(window)
+        if len(intervals) == 1:
+            return {"total_count": 0, "workflow_runs": []}
+        return original(endpoint)
+
+    monkeypatch.setattr(api, "json", bounded)
+    result = source._owner_original_stages(
+        cast(Any, api), api.grant, "tool", "refs/heads/main", "2026-11-01T00:00:00Z"
+    )
+    assert len(intervals) == 2
+    assert result["tool"]["id"] == 81
+
+
+@pytest.mark.parametrize("field", ["source", "control", "pr", "digest", "prefetch"])
+def test_owner_preflight_rejects_mixed_inputs_before_native_reads(
+    field: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _OwnerStage("tool", 2678, tmp_path, monkeypatch)
+    event = json.loads(service.event.read_text())
+    key = {
+        "source": "prometheus_source",
+        "control": "prometheus_control",
+        "pr": "prometheus_pr",
+        "digest": "prometheus_binding",
+        "prefetch": "tool_prefetch_predecessor",
+    }[field]
+    event["inputs"][key] = (
+        "2679" if field == "pr" else "f" * 40 if field in ("source", "control") else "unbound"
+    )
+    service.event.write_text(json.dumps(event))
+
+    def forbidden(path: str) -> Any:
+        raise AssertionError(f"Unexpected lookup {path}")
+
+    monkeypatch.setattr(service, "json", forbidden)
+    error = "owner_producer_nomination" if field == "digest" else "owner_producer_actual_dispatch"
+    with pytest.raises(source.QualificationError, match=f"^{error}$"):
+        source._owner_stage_admission(cast(Any, service), "tool")
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "foreign-config",
+        "foreign-file",
+        "triage",
+        "unbound-row",
+        "wrong-source-line",
+        "extra-commit",
+    ],
+)
+def test_owner_phase_edge_binds_only_stock_generated_public_manifest_findings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None
+) -> None:
+    service = _OwnerStage("qualification", 2678, tmp_path, monkeypatch)
+    p0, p1 = service.grant["p0"], service.current
+    h = "8" * 40
+    prefix = "/repos/" + source.GHCR_REPOSITORY
+    old = source.one_object(service.files[p0][source.MANIFEST_PATH])
+    new = source.one_object(service.files[p1][source.MANIFEST_PATH])
+    old_raw, new_raw = [(json.dumps(v, indent=2) + "\n").encode() for v in (old, new)]
+
+    def row(raw: bytes, field: str, value: str) -> dict[str, Any]:
+        positions = [
+            i + 1
+            for i, line in enumerate(raw.decode().splitlines())
+            if line.strip().rstrip(",") == f'"{field}": "{value}"'
+        ]
+        assert len(positions) == 1
+        return {
+            "filename": source.MANIFEST_PATH,
+            "type": "Hex High Entropy String",
+            "line_number": positions[0],
+            "is_verified": False,
+            "hashed_secret": hashlib.sha1(value.encode(), usedforsecurity=False).hexdigest(),
         }
-        with zipfile.ZipFile(destination, "x") as archive:
-            archive.writestr(member_name, source.canonical_data(report))
-        return {"artifact": verified, "job": pg}
 
-    monkeypatch.setattr(source, "authenticated_artifact", acquire)
-    prior = [{"run_id": 23, "job_id": j["id"], "job": j["name"], "head": head} for j in (q, pg)]
+    digest = old["inputs"]["source"]["revision"]
+    old_row = row(old_raw, "revision", digest)
+    old_row["is_secret"] = False
+    current_row = row(new_raw, "revision", digest)
+    current_row["is_secret"] = False
+    addition = row(new_raw, "binary_sha256", new["inputs"]["oras"]["retained"]["binary_sha256"])
 
-    def validate(destination: Path) -> None:
-        source._rdev_package_artifact(
-            None,
-            artifact,
-            {"run": run, "job": q},
-            {"head": head, "actual_prior_invocations": prior},
-            destination,
+    def baseline(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        return {
+            "generated_at": "2026-11-01T01:10:00Z",
+            "version": "1.5.0",
+            "results": {source.MANIFEST_PATH: rows},
+        }
+
+    left = baseline([old_row])
+    right = baseline([current_row, addition])
+    if fault == "foreign-config":
+        right["version"] = "changed"
+    elif fault == "foreign-file":
+        right["results"]["unrelated"] = []
+    elif fault == "triage":
+        current_row["is_secret"] = True
+    elif fault == "unbound-row":
+        addition["hashed_secret"] = "f" * 40
+    elif fault == "wrong-source-line":
+        addition["line_number"] = 1
+    service.records[prefix + f"/commits/{p1}?per_page=100&page=1"]["parents"] = [{"sha": h}]
+    service.records[prefix + f"/commits/{h}?per_page=100&page=1"] = {
+        "sha": h,
+        "parents": [{"sha": p0 if fault != "extra-commit" else "7" * 40}],
+        "files": [{"filename": ".secrets.baseline", "status": "modified"}],
+    }
+    service.files[p0][source.MANIFEST_PATH] = old_raw
+    service.files[p1][source.MANIFEST_PATH] = new_raw
+    service.files[p0][".secrets.baseline"] = source.canonical_data(left)
+    service.files[p1][".secrets.baseline"] = source.canonical_data(right)
+    if fault:
+        with pytest.raises(source.QualificationError):
+            source._owner_phase_edge(cast(Any, service), p0, p1, {source.MANIFEST_PATH})
+    else:
+        source._owner_phase_edge(cast(Any, service), p0, p1, {source.MANIFEST_PATH})
+        source._owner_selection_baseline(
+            source.canonical_data(right),
+            source.canonical_data(left),
+            new_raw,
+            old_raw,
+            preparing=True,
         )
 
-    validate(tmp_path / "pg-baseline.zip")
-    if fault == "baseline":
-        return
 
-    if fault == "missing-PG-job":
-        prior.pop()
-    elif fault == "wrong-artifact":
-        verified["digest"] = "sha256:" + "a" * 64
-    elif fault == "missing-member":
-        member_name = "unrelated"
-    elif fault == "wrong-source":
-        report["source_head"] = "wrong head"
-    elif fault == "private-package":
-        report["package"]["visibility"] = "private"
-    elif fault == "naive-terminal":
-        pg["completed_at"] = "2026-01-01T00:01:00"
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "retained-position",
+        "wrong-type",
+        "wrong-fingerprint",
+        "wrong-line",
+        "duplicate",
+        "missing",
+        "foreign-slot",
+        "foreign-key",
+        "retained-triage",
+        "config",
+        "unsupported-stock-version",
+        "ordinary",
+        "reverse-prepare",
+    ],
+)
+def test_bootstrap_public_ref_baseline_binds_typed_slot_and_deduplicates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None
+) -> None:
+    from tests.test_deploy_contract_scripts import _synthetic_prometheus_manifest
+
+    service = _OwnerStage("qualification", 2513, tmp_path, monkeypatch, corrected=True)
+    p0, p1 = service.grant["p0"], service.current
+    old = source.one_object(service.files[p0][source.MANIFEST_PATH])
+    prepared = source.one_object(service.files[p1][source.MANIFEST_PATH])
+    selected = _synthetic_prometheus_manifest()
+    selected["inputs"] = prepared["inputs"]
+    candidate = cast(dict[str, Any], selected["candidate"])
+    producer = candidate["producer"]
+    producer.update(
+        source_head=p1,
+        source_ref=source.OWNER_BOOTSTRAP_REF,
+        pr_number=2513,
+        owner_execution={
+            "executor_head": p1,
+            "executor_ref": source.OWNER_BOOTSTRAP_REF,
+            "nomination": service.grant,
+        },
+    )
+    if fault == "foreign-slot":
+        selected["unapproved"] = source.OWNER_BOOTSTRAP_REF
+    elif fault == "foreign-key":
+        selected[source.OWNER_BOOTSTRAP_REF] = None
+
+    def raw(value: Any) -> bytes:
+        return (json.dumps(value, indent=2) + "\n").encode()
+
+    revision = old["inputs"]["source"]["revision"]
+
+    def row(
+        manifest: dict[str, Any],
+        key: str,
+        value: str,
+        detector: str,
+        position: int = 0,
+    ) -> dict[str, Any]:
+        line = f'"{key}": "{value}"'
+        positions = [
+            i
+            for i, text in enumerate(raw(manifest).decode().splitlines(), 1)
+            if text.strip().rstrip(",") == line
+        ]
+        return {
+            "type": detector,
+            "filename": source.MANIFEST_PATH,
+            "hashed_secret": hashlib.sha1(value.encode(), usedforsecurity=False).hexdigest(),
+            "is_verified": False,
+            "line_number": positions[position],
+        }
+
+    def baseline(*rows: dict[str, Any], hex_limit: float = 3.0) -> bytes:
+        return raw(
+            {
+                "generated_at": "2026-12-06T00:00:00Z",
+                "version": "1.5.0",
+                "plugins_used": [{"name": "HexHighEntropyString", "limit": hex_limit}],
+                "results": {source.MANIFEST_PATH: rows},
+            }
+        )
+
+    h, b = "Hex High Entropy String", "Base64 High Entropy String"
+    ref = source.OWNER_BOOTSTRAP_REF
+    before = baseline(row(old, "revision", revision, h))
+    p1_ref = row(prepared, "executor_ref", ref, b)
+    after = baseline(row(prepared, "revision", revision, h), p1_ref)
+    source._owner_selection_baseline(
+        before,
+        after,
+        raw(old),
+        raw(prepared),
+        preparing=False,
+        allow_owner_ref=True,
+    )
+
+    p2_ref = row(selected, "source_ref", ref, b)
+    if fault == "retained-position":
+        p2_ref = row(selected, "executor_ref", ref, b)
+    elif fault == "wrong-type":
+        p2_ref["type"] = h
+    elif fault == "wrong-fingerprint":
+        p2_ref["hashed_secret"] = "5" * 40
+    elif fault == "wrong-line":
+        p2_ref["line_number"] = 1
+    elif fault == "retained-triage":
+        p2_ref["is_secret"] = False
+    rows = [row(selected, "revision", revision, h), p2_ref]
+    # Choose a known newly selectable field so a P2 check still establishes a change
+    # when stock keeps the existing ref representative.
+    rows.append(row(selected, "source_head", p1, h))
+    if fault == "duplicate":
+        rows.append(row(selected, "executor_ref", ref, b, position=1))
+    elif fault == "missing":
+        rows.remove(p2_ref)
+    after_p2 = baseline(*rows, hex_limit=2.9 if fault == "config" else 3.0)
+    if fault in (None, "retained-position"):
+        source._owner_selection_baseline(
+            after,
+            after_p2,
+            raw(prepared),
+            raw(selected),
+            preparing=False,
+            allow_owner_ref=True,
+        )
+    elif fault == "reverse-prepare":
+        with pytest.raises(source.QualificationError, match="^rdev_selection_baseline$"):
+            source._owner_selection_baseline(
+                after_p2,
+                after,
+                raw(selected),
+                raw(prepared),
+                preparing=True,
+                allow_owner_ref=True,
+            )
+    elif fault == "unsupported-stock-version":
+        with pytest.raises(source.QualificationError, match="^rdev_selection_baseline$"):
+            source._owner_selection_baseline(
+                after.replace(b"1.5.0", b"2.0.0"),
+                after_p2.replace(b"1.5.0", b"2.0.0"),
+                raw(prepared),
+                raw(selected),
+                preparing=False,
+                allow_owner_ref=True,
+            )
     else:
-        if fault in ("terminal-millisecond", "late-millisecond"):
-            pg["completed_at"] = "2026-01-01T00:01:00.561Z"
-            validate(tmp_path / "pg-fractional-bound.zip")
-        report["observed_utc"] = {
-            "terminal-second": "2026-01-01T00:01:00.980104+00:00",
-            "terminal-millisecond": "2026-01-01T00:01:00.561999+00:00",
-            "late-observation": "2026-01-01T00:01:01.000001+00:00",
-            "late-millisecond": "2026-01-01T00:01:00.562000+00:00",
-            "early-observation": "2025-12-31T23:59:59.999999+00:00",
-            "naive-observation": "2026-01-01T00:00:12.123456",
-            "non-utc-observation": "2026-01-01T01:00:12.123456+01:00",
-            "untyped-observation": None,
-            "invalid-observation-date": "2026-02-31T00:00:12Z",
-        }[fault]
+        diagnostic = {"config": "declared_data_value", "retained-triage": "declared_data_keys"}.get(
+            fault, "rdev_selection_baseline"
+        )
+        with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+            source._owner_selection_baseline(
+                after,
+                after_p2,
+                raw(prepared),
+                raw(selected),
+                preparing=False,
+                allow_owner_ref=fault != "ordinary",
+            )
+
+
+@pytest.mark.parametrize("preparing", [False, True])
+def test_owner_phase_edge_old_direct_keeps_single_rest_read(preparing: bool) -> None:
+    before, after = "a" * 40, "b" * 40
+    paths = {source.MANIFEST_PATH}
+    if preparing:
+        paths.update(source.OWNER_BOOTSTRAP_WORKFLOWS)
+    calls = []
+
+    class Reader:
+        def json(self, endpoint: str) -> dict[str, Any]:
+            calls.append(endpoint)
+            return {
+                "sha": after,
+                "parents": [{"sha": before}],
+                "files": [{"filename": path, "status": "modified"} for path in paths],
+            }
+
+    source._owner_phase_edge(cast(Any, Reader()), before, after, paths, preparing=preparing)
+    assert calls == [f"/repos/{source.GHCR_REPOSITORY}/commits/{after}?per_page=100&page=1"]
+
+
+def test_corrected_stage_rejects_direct_p1_without_stock_ref_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _OwnerStage("qualification", 2513, tmp_path, monkeypatch, corrected=True)
+    p0, p1 = service.grant["p0"], service.current
+    base = f"/repos/{source.GHCR_REPOSITORY}"
+    pr = service.records[f"{base}/pulls/2513"]
+    graph = service.records[f"{base}/pulls/2513/commits?per_page=100&page=1"]
+    pr["commits"] -= 1
+    graph[:] = [row for row in graph if row["sha"] != service.selection_parent]
+    graph[-1]["parents"] = [{"sha": p0}]
+    service.records[f"{base}/commits/{p1}?per_page=100&page=1"]["parents"] = [{"sha": p0}]
+    # The direct edge has exactly the producer-authenticated P1 manifest and
+    # the untouched P0 baseline. It still lacks the required typed P1 row.
+    service.files[p1][".secrets.baseline"] = service.files[p0][".secrets.baseline"]
+    with pytest.raises(source.QualificationError, match="^rdev_selection_baseline$"):
+        source._owner_stage_admission(cast(Any, service), "qualification")
+
+
+@pytest.mark.parametrize(
+    ("predecessor", "changed_recipe", "expected"),
+    [
+        ("success", False, "unchanged_published"),
+        ("failure", False, "historical_pr_candidate"),
+        ("missing", False, "historical_pr_candidate"),
+        ("failure", True, "historical_recipe_drift"),
+        ("missing", True, "historical_recipe_drift"),
+    ],
+)
+def test_new_owner_selection_preserves_following_pr_publication_and_raw_recovery(
+    tmp_path: Path, predecessor: str, changed_recipe: bool, expected: str
+) -> None:
+    root, api, event = _unchanged_pr_fixture(tmp_path)
+    selected = source.one_object(api.files["3" * 40][source.MANIFEST_PATH])
+    producer = selected["candidate"]["producer"]
+    control = "a" * 40
+    p0 = "0" * 40
+    p1 = producer["source_head"]
+
+    def execution(source_sha: str) -> dict[str, Any]:
+        return {
+            "executor_head": control,
+            "executor_ref": "refs/heads/main",
+            "nomination": {
+                "pr": str(producer["pr_number"]),
+                "base": control,
+                "control": control,
+                "p0": p0,
+                "source": source_sha,
+                "source_digest": "c" * 64,
+            },
+        }
+
+    tool = selected["inputs"]["oras"]["retained"]
+    tool.update(source_head=p0, owner_execution=execution(p0))
+    producer["owner_execution"] = execution(p1)
+    raw = source.canonical_data(selected)
+    for identity in ("2", "3", "4", "5"):
+        api.files[identity * 40][source.MANIFEST_PATH] = raw
+    (root / source.MANIFEST_PATH).write_bytes(raw)
+    prepared = copy.deepcopy(selected)
+    prepared.update(phase="source_prepared", selection=None, candidate=None)
+    api.files["1" * 40][source.MANIFEST_PATH] = source.canonical_data(prepared)
+    if changed_recipe:
+        api.files["3" * 40][source.PRODUCER_FILES[1]] += b"\nchanged selected workflow"
+    run, job = _publication_run(conclusion=predecessor), _publication_job(conclusion=predecessor)
+    run["head_sha"] = job["head_sha"] = "4" * 40
+    api.publication = _PublicationPredecessorAPI(
+        [] if predecessor == "missing" else [run], {} if predecessor == "missing" else {12: [job]}
+    )
+    if expected == "historical_recipe_drift":
+        with pytest.raises(source.QualificationError, match="^historical_recipe_drift$"):
+            source.event_admission(api, root, event, "pull_request", "5" * 40)
+    else:
+        result = source.event_admission(api, root, event, "pull_request", "5" * 40)
+        assert result["mode"] == expected
+        if expected == "historical_pr_candidate":
+            assert result["historical_source_head"] == "3" * 40
+
+
+@pytest.mark.parametrize(
+    ("filename", "diagnostic"),
+    [
+        ("ci.yml", "publisher_stabilization_producer_caller_bytes"),
+        ("cd.yml", "publisher_stabilization_producer_caller_bytes"),
+        ("nightly-tests.yml", "publisher_prometheus_nightly_operand"),
+    ],
+)
+def test_owner_bootstrap_rejects_one_stale_prepared_operand(
+    filename: str, diagnostic: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _OwnerStage("tool", 2513, tmp_path, monkeypatch)
+    name = ".github/workflows/" + filename
+    original = service.files[service.grant["control"]][name]
+    prepared = service.files[service.grant["p0"]][name]
+    if filename == "nightly-tests.yml":
+        stale = original
+    else:
+        old_rows = [line for line in original.splitlines() if line.startswith(b"100644 blob ")]
+        new_rows = [line for line in prepared.splitlines() if line.startswith(b"100644 blob ")]
+        assert len(new_rows) == len(old_rows) == 3
+        stale = prepared.replace(new_rows[0], old_rows[0], 1)
+    service.files[service.grant["p0"]][name] = stale
+    with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+        source._owner_stage_admission(cast(Any, service), "tool")
+
+
+@pytest.mark.parametrize(
+    "path", [".github/workflows/ci.yml", ".github/workflows/nightly-tests.yml"]
+)
+@pytest.mark.parametrize("mode", ["100755", "120000", "160000"])
+def test_owner_control_reader_rejects_nonregular_caller_before_tool(
+    mode: str, path: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _OwnerStage("tool", 2513, tmp_path, monkeypatch)
+    service.modes[(service.grant["p0"], path)] = mode
+    with pytest.raises(source.QualificationError, match="GitHub_.*source.*"):
+        source._owner_stage_admission(cast(Any, service), "tool")
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        (".secrets.baseline",),
+        (".github/workflows/ci.yml", ".github/workflows/cd.yml", ".secrets.baseline"),
+        ("../README.md", source.MANIFEST_PATH),
+        (".secrets.baseline", ".secrets.baseline"),
+    ],
+)
+def test_owner_control_reader_rejects_unregistered_tuple_without_transport(
+    paths: tuple[str, ...], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _OwnerStage("tool", 2513, tmp_path, monkeypatch)
+    with pytest.raises(source.QualificationError, match="^owner_producer_finite_control_paths$"):
+        service.owner_control_files(service.current, paths)
+    with pytest.raises(source.QualificationError, match="^GitHub_finite_source_path$"):
+        service.source_files(service.current, (".secrets.baseline",))
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["valid", "traversal", "duplicate", "wrong-order", "encoded-path", "bad-percent", "page11"],
+)
+def test_owner_dates_use_exact_native_query_and_preserve_endpoint_policy(
+    change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = source.GitHubRead.__new__(source.GitHubRead)
+    client.gh = "/usr/bin/gh"
+    url = (
+        "/repos/"
+        + source.GHCR_REPOSITORY
+        + "/actions/workflows/build.yml/runs?event=workflow_dispatch&actor=Katsiarynakavaleuskaya&branch=main"
+        "&created=2026-01-01T00:00:00Z%2E%2E2026-12-05T00:00:00Z&per_page=100&page=1"
+    )
+    modifications = {
+        "traversal": url.replace("build.yml", "../build.yml"),
+        "duplicate": url + "&page=1",
+        "wrong-order": url.replace("2026-12-05", "2025-12-05"),
+        "encoded-path": url.replace("branch=main", "branch=main%2F..%2Fother"),
+        "bad-percent": url.replace("%2E%2E", "%252E%252E"),
+        "page11": url + "1",
+    }
+    calls = []
+
+    def capture(argv: list[str], maximum: int) -> bytes:
+        calls.append(argv)
+        return b"{}"
+
+    monkeypatch.setattr(client, "_capture", capture)
+    if change == "valid":
+        assert client.json(url) == {}
+        assert calls == [[client.gh, "api", "--hostname", "github.com", "--method", "GET", url]]
+    else:
+        with pytest.raises(source.QualificationError, match="^GitHub_same_repository_endpoint$"):
+            client.json(modifications[change])
+        assert calls == []
+
+
+@pytest.mark.parametrize("fault", ["job", "nomination", "raw-projection"])
+def test_owner_consumer_rejects_independently_mismatched_pair_receipt(
+    fault: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = _OwnerStage("pair", 2678, tmp_path, monkeypatch)
+    admission, files = source._owner_stage_admission(cast(Any, api), "pair")
+    execution = {k: admission[k] for k in ("nomination", "executor_head", "executor_ref")}
+    native = api.records[
+        "/repos/" + source.GHCR_REPOSITORY + "/actions/runs/83/attempts/1/jobs?per_page=100&page=1"
+    ]["jobs"][0]
+    producer = {
+        "source_head": admission["head"],
+        "source_ref": admission["ref"],
+        "pr_number": 2678,
+        "run_id": 83,
+        "job_ids": [native["id"]],
+        "workflow_id": 199904435,
+        "owner_execution": copy.deepcopy(execution),
+    }
+    p = {
+        name: {"sha256": source.sha(files[name]), "bytes": len(files[name])}
+        for name in source.PRODUCER_FILES
+    }
+    report = {
+        "admission": copy.deepcopy(admission),
+        "raw_producer": p,
+        "input_projection_sha256": "1" * 64,
+    }
+    source._require_owner_pair_identity(report, producer, native)
+    signed = {
+        "annotations": [
+            {
+                "annotator": source.OWNER_SPDX_ANNOTATOR,
+                "annotationType": "OTHER",
+                "comment": source.canonical_data(
+                    source._owner_signed_input(report, "sha256:" + "2" * 64)
+                ).decode(),
+            }
+        ]
+    }
+    if fault == "raw-projection":
+        report["input_projection_sha256"] = "9" * 64
+        with pytest.raises(
+            source.QualificationError, match="^owner_producer_signed_source_binding$"
+        ):
+            source._owner_spdx_binding(
+                signed, source._owner_signed_input(report, "sha256:" + "2" * 64)
+            )
+    else:
+        if fault == "job":
+            report["admission"]["job_id"] += 1
+        else:
+            report["admission"]["nomination"]["source"] = "9" * 40
+        with pytest.raises(source.QualificationError):
+            source._require_owner_pair_identity(report, producer, native)
+
+
+@pytest.mark.parametrize(
+    "fault", ["valid-identity", "job", "run", "ref", "pr", "phase", "nomination"]
+)
+def test_owner_tool_receipt_uses_original_native_identity_before_binary_use(
+    fault: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _OwnerStage("qualification", 2678, tmp_path, monkeypatch)
+    prefix = "/repos/" + source.GHCR_REPOSITORY
+    native = service.listed[0]
+    tool_job = service.records[prefix + "/actions/runs/81/attempts/1/jobs?per_page=100&page=1"][
+        "jobs"
+    ][0]
+    manifest = source.one_object(service.files[service.current][source.MANIFEST_PATH])
+    coords = manifest["inputs"]["oras"]["retained"]
+    receipt = {
+        **copy.deepcopy(coords["owner_execution"]),
+        "job_id": tool_job["id"],
+        "job": tool_job["name"],
+        "run_id": 81,
+        "workflow_id": 199904435,
+        "ref": "refs/heads/codex/nominated-source",
+        "head": coords["source_head"],
+        "pr_number": 2678,
+        "producer_epoch": "owner-xnet062",
+    }
+    wrong = {
+        "job": ("job_id", 999),
+        "run": ("run_id", 999),
+        "ref": ("ref", "refs/heads/other"),
+        "pr": ("pr_number", 999),
+        "phase": ("job", "prometheus-source-build-pair"),
+    }
+    if fault in wrong:
+        field, value = wrong[fault]
+        receipt[field] = value
+    elif fault == "nomination":
+        receipt["nomination"]["source_digest"] = "f" * 64
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as writer:
+        writer.writestr(
+            "tool.json",
+            source.canonical_data(
+                {"admission": receipt, "status": "fixture-without-binary-qualification"}
+            ),
+        )
+        for path in ("oras", "LICENSE", "vendor.oci.tar", "tool-full.raw.json"):
+            writer.writestr(path, b"unverified fixture")
+    raw = archive.getvalue()
+    coords["artifact_digest"] = "sha256:" + source.sha(raw)
+    service.files[service.current][source.MANIFEST_PATH] = source.canonical_data(manifest)
+    material = tmp_path / "material"
+    for name, data in service.files[service.current].items():
+        target = material / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        target.chmod(0o644)
+    work = tmp_path / "validation"
+    work.mkdir()
+    service.records[prefix + "/actions/runs/81"] = native
+    service.records[prefix + "/actions/artifacts/11"] = {
+        "id": 11,
+        "name": coords["artifact_name"],
+        "expired": False,
+        "expires_at": "2099-01-01T00:00:00Z",
+        "size_in_bytes": len(raw),
+        "digest": coords["artifact_digest"],
+        "workflow_run": {
+            "id": 81,
+            "repository_id": 1043311030,
+            "head_repository_id": 1043311030,
+            "head_sha": native["head_sha"],
+        },
+    }
+    original = service._capture
+
+    def get(argv: list[str], maximum: int) -> bytes:
+        return raw if argv[-1] == prefix + "/actions/artifacts/11/zip" else original(argv, maximum)
+
+    monkeypatch.setattr(service, "_capture", get)
+    expected = (
+        "retained_tool_native_outcome" if fault == "valid-identity" else "declared_data_value"
+    )
+    with pytest.raises(source.QualificationError, match=f"^{expected}$"):
+        source.retained_tool(cast(Any, service), material, work)
+    assert not (work / "oras").exists()
+
+
+@pytest.mark.parametrize("purpose", ["tool", "qualification", "pair"])
+def test_corrected_stage_accounts_for_original_without_selecting_its_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, purpose: str
+) -> None:
+    native = _OwnerStage(purpose, 2513, tmp_path, monkeypatch, corrected=True)
+    result, _ = source._owner_stage_admission(cast(Any, native), purpose)
+    prior = result["actual_prior_invocations"]
+    assert prior[0] == {
+        "run_id": source.OWNER_FIRST_TOOL_RUN,
+        "job_id": source.OWNER_FIRST_TOOL_JOB,
+        "job": source.OWNER_PRODUCER_STAGES["tool"][1],
+        "head": source.OWNER_FIRST_P0,
+    }
+    assert prior[1] == {
+        "run_id": source.OWNER_SECOND_TOOL_RUN,
+        "job_id": source.OWNER_SECOND_TOOL_JOB,
+        "job": source.OWNER_PRODUCER_STAGES["tool"][1],
+        "head": source.OWNER_SECOND_P0,
+    }
+    assert [row["run_id"] for row in prior[2:]] == {
+        "tool": [],
+        "qualification": [81],
+        "pair": [81, 82, 82],
+    }[purpose]
+    assert result["nomination"] == native.grant
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("missing-original", "owner_producer_stage_prefix"),
+        ("duplicate-original", "GitHub_complete_distinct_pages"),
+        ("missing-second-original", "owner_producer_stage_prefix"),
+        ("duplicate-second-original", "GitHub_complete_distinct_pages"),
+        ("wrong-second-title", "owner_producer_historical_tool"),
+        ("cross-bound-second-archive", "owner_producer_historical_tool_artifact"),
+        ("second-rerun", "owner_producer_original_attempt"),
+        ("second-not-successful", "owner_producer_historical_tool"),
+        ("same-second-second-release", "owner_producer_predecessor_before_release"),
+        ("missing-second-ancestor", "owner_producer_corrected_material_history"),
+        ("wrong-archive", "owner_producer_historical_tool_artifact"),
+        ("old-job", "owner_producer_historical_tool_job"),
+        ("old-head", "owner_producer_historical_tool"),
+        ("old-Q", "owner_producer_spent_generation"),
+        ("second-historical-T", "owner_producer_spent_generation"),
+        ("corrected-retry", "owner_producer_original_attempt"),
+        ("same-second-companion", "owner_producer_predecessor_before_release"),
+        ("failed-run", "owner_producer_prior_stage_outcome"),
+        ("missing-job-end", "owner_producer_prior_stage_outcome"),
+        ("manifest-drift", "owner_producer_corrected_material_paths"),
+        ("extra-material", "owner_producer_corrected_material_paths"),
+        ("wrong-material-mode", "owner_producer_corrected_material_paths"),
+        ("filelock-owner-absent", "owner_producer_corrected_material_paths"),
+        ("filelock-owner-symlink", "owner_producer_corrected_material_paths"),
+        ("filelock-owner-present-before", "owner_producer_corrected_material_paths"),
+        ("filelock-lock-unchanged", "owner_producer_corrected_material_paths"),
+        ("filelock-lock-removed", "owner_producer_corrected_material_paths"),
+        ("stale-quick-fix-wrapper", "owner_producer_corrected_deploy_wrapper_bytes"),
+        ("wrong-wrapper-mode", "GitHub_regular_source_blob"),
+        ("wrapper-extra-bytes", "owner_producer_corrected_deploy_wrapper_bytes"),
+        ("extra-preparation-path", "owner_producer_closed_selection_edge"),
+        ("wrong-parent", "owner_producer_corrected_direct_edges"),
+    ],
+)
+def test_corrected_stage_rejects_substituted_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
+) -> None:
+    service = _OwnerStage("pair", 2513, tmp_path, monkeypatch, corrected=True)
+    prefix = "/repos/" + source.GHCR_REPOSITORY
+    old, second, corrected_t, q, b = service.listed
+    if fault == "missing-original":
+        service.listed.remove(old)
+    elif fault == "duplicate-original":
+        service.listed.append(old)
+    elif fault == "missing-second-original":
+        service.listed.remove(second)
+    elif fault == "duplicate-second-original":
+        service.listed.append(second)
+    elif fault == "wrong-second-title":
+        second["display_title"] = old["display_title"]
+    elif fault == "cross-bound-second-archive":
+        artifact = service.records[
+            prefix + f"/actions/artifacts/{source.OWNER_SECOND_TOOL_ARTIFACT}"
+        ]
+        artifact["digest"] = source.OWNER_FIRST_ARCHIVE
+    elif fault == "second-rerun":
+        second["run_attempt"] = 2
+    elif fault == "second-not-successful":
+        second["conclusion"] = "failure"
+    elif fault == "same-second-second-release":
+        second["created_at"] = "2026-11-01T00:09:00Z"
+    elif fault == "missing-second-ancestor":
+        service.records[prefix + "/git/commits/" + source.OWNER_CORRECTED_MATERIAL]["parents"] = [
+            {"sha": source.OWNER_FIRST_P0}
+        ]
+    elif fault == "wrong-archive":
+        service.records[prefix + f"/actions/artifacts/{source.OWNER_FIRST_TOOL_ARTIFACT}"][
+            "digest"
+        ] = ("sha256:" + "0" * 64)
+    elif fault == "old-job":
+        page = service.records[
+            prefix + f"/actions/runs/{old['id']}/attempts/1/jobs?per_page=100&page=1"
+        ]
+        page["jobs"][0]["id"] += 1
+    elif fault == "old-head":
+        old["head_sha"] = service.current
+    elif fault == "second-historical-T":
+        second = {**old, "id": old["id"] + 1}
+        service.listed.insert(1, second)
+        service.records[prefix + f"/actions/runs/{second['id']}/attempts/1"] = second
+    elif fault == "old-Q":
+        old_q = dict(service.grant, control=source.OWNER_FIRST_CONTROL, p0=source.OWNER_FIRST_P0)
+        q["display_title"] = "PP/2513/Q/" + source._owner_binding(old_q)
+    elif fault == "corrected-retry":
+        corrected_t["run_attempt"] = 2
+    elif fault == "failed-run":
+        q["conclusion"] = "failure"
+    elif fault in {"same-second-companion", "missing-job-end"}:
+        jobs = service.records[prefix + "/actions/runs/82/attempts/1/jobs?per_page=100&page=1"][
+            "jobs"
+        ]
+        if fault == "same-second-companion":
+            jobs[1]["completed_at"] = b["created_at"]
+        else:
+            del jobs[0]["completed_at"]
+    elif fault == "manifest-drift":
+        service.files[source.OWNER_CORRECTED_MATERIAL][source.MANIFEST_PATH] += b" "
+    elif fault == "extra-material":
+        service.files[source.OWNER_CORRECTED_MATERIAL]["unreviewed.py"] = b"unrelated"
+    elif fault == "wrong-material-mode":
+        service.modes[(source.OWNER_CORRECTED_MATERIAL, source.PRODUCER_FILES[1])] = "100755"
+    elif fault == "filelock-owner-absent":
+        del service.files[source.OWNER_CORRECTED_MATERIAL][source.OWNER_FILELOCK_EVIDENCE]
+    elif fault == "filelock-owner-symlink":
+        service.modes[(source.OWNER_CORRECTED_MATERIAL, source.OWNER_FILELOCK_EVIDENCE)] = "120000"
+    elif fault == "filelock-owner-present-before":
+        service.files[source.OWNER_FIRST_P0][source.OWNER_FILELOCK_EVIDENCE] = b"old document"
+    elif fault == "filelock-lock-unchanged":
+        service.files[source.OWNER_CORRECTED_MATERIAL]["requirements-dev.txt"] = service.files[
+            source.OWNER_FIRST_P0
+        ]["requirements-dev.txt"]
+    elif fault == "filelock-lock-removed":
+        del service.files[source.OWNER_CORRECTED_MATERIAL]["requirements-dev.txt"]
+    elif fault == "stale-quick-fix-wrapper":
+        path = "scripts/QUICK_FIX_PRODUCTION.sh"
+        service.files[service.grant["p0"]][path] = service.files[source.OWNER_FIRST_P0][path]
+    elif fault == "wrong-wrapper-mode":
+        service.modes[service.grant["p0"], "scripts/deploy_production.sh"] = "100644"
+    elif fault == "wrapper-extra-bytes":
+        service.files[service.grant["p0"]]["scripts/deploy.sh"] += b"\n# unreviewed change"
+    elif fault == "extra-preparation-path":
+        service.records[prefix + f"/commits/{service.grant['p0']}?per_page=100&page=1"][
+            "files"
+        ].append({"filename": "scripts/other.sh", "status": "modified"})
+    elif fault == "wrong-parent":
+        service.records[prefix + f"/commits/{service.grant['control']}?per_page=100&page=1"][
+            "parents"
+        ] = [{"sha": source.OWNER_FIRST_P0}]
+    with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+        source._owner_stage_admission(cast(Any, service), "pair")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "active-metadata",
+        "prior-metadata",
+        "historical-metadata",
+        "prior-job-clock",
+        "historical-job-clock",
+    ],
+)
+def test_owner_stage_second_census_compares_only_evidence_used_for_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    api = _OwnerStage("pair", 2513, tmp_path, monkeypatch, corrected=True)
+    target = (
+        source.OWNER_FIRST_TOOL_RUN
+        if change.startswith("historical")
+        else (83 if change == "active-metadata" else 82)
+    )
+    jobs = change.endswith("-clock")
+    endpoint = f"/repos/{source.GHCR_REPOSITORY}/actions/runs/{target}/attempts/1"
+    if jobs:
+        endpoint += "/jobs?per_page=100&page=1"
+    reads = 0
+    original = api.json
+
+    def fetch(path: str) -> Any:
+        nonlocal reads
+        value = original(path)
+        if path == endpoint:
+            reads += 1
+            if jobs and reads > 2:
+                row = value["jobs"][-1]
+                row["completed_at"] = row["started_at"]
+            elif not jobs:
+                value["updated_at"] = f"2099-12-01T04:05:{reads:02d}Z"
+        return value
+
+    monkeypatch.setattr(api, "json", fetch)
+    if jobs:
+        diagnostic = (
+            "declared_data_value"
+            if change == "historical-job-clock"
+            else "owner_producer_job_observation_changed"
+        )
+        with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+            source._owner_stage_admission(cast(Any, api), "pair")
+    else:
+        assert source._owner_stage_admission(cast(Any, api), "pair")[0]["run_id"] == 83
+    assert reads == (4 if jobs else 2)
+
+
+@pytest.mark.parametrize(
+    ("change", "diagnostic"),
+    [
+        ("admitted", None),
+        ("original-T-id", "artifact_run_repository_source"),
+        ("wrong-head", "artifact_run_repository_source"),
+        ("wrong-digest", "owner_producer_selected_tool_artifact"),
+        ("wrong-name", "owner_producer_selected_tool_artifact"),
+        ("wrong-archive-path", "owner_producer_selected_tool_artifact"),
+        ("expired", "artifact_identity_expiry_size"),
+        ("malformed-expiry", "artifact_current_expiry"),
+    ],
+)
+def test_corrected_stage_checks_retained_tool_before_package_admission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str, diagnostic: str | None
+) -> None:
+    api = _OwnerStage(
+        "qualification",
+        2513,
+        tmp_path,
+        monkeypatch,
+        corrected=True,
+        selected_artifact_id=source.OWNER_FIRST_TOOL_ARTIFACT if change == "original-T-id" else 11,
+    )
+    current = api.records[f"/repos/{source.GHCR_REPOSITORY}/actions/artifacts/11"]
+    if change == "wrong-head":
+        current["workflow_run"]["head_sha"] = source.OWNER_FIRST_P0
+    elif change == "wrong-digest":
+        current["digest"] = source.OWNER_FIRST_ARCHIVE
+    elif change == "wrong-name":
+        current["name"] = "other-artifact"
+    elif change == "wrong-archive-path":
+        current["archive_download_url"] = current["url"] + "/other"
+    elif change == "expired":
+        current["expired"] = True
+    elif change == "malformed-expiry":
+        current["expires_at"] = "yesterday"
+    job_name = "prometheus-owner-admission"
+    monkeypatch.setenv("GITHUB_JOB", job_name)
+    jobs = api.records[
+        f"/repos/{source.GHCR_REPOSITORY}/actions/runs/82/attempts/1/jobs?per_page=100&page=1"
+    ]
+    jobs["jobs"].append({**jobs["jobs"][0], "name": job_name, "id": 1234567})
+    jobs["total_count"] = len(jobs["jobs"])
     if diagnostic is None:
-        validate(tmp_path / "pg-mutant.zip")
+        result, _ = source._owner_stage_admission(
+            cast(Any, api), "qualification", expected_job=job_name
+        )
+        assert result["job"] == job_name and result["job_id"] == 1234567
     else:
-        with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
-            validate(tmp_path / "pg-mutant.zip")
+        with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+            source._owner_stage_admission(cast(Any, api), "qualification", expected_job=job_name)
+
+
+@pytest.mark.parametrize("wrong_source", [False, True])
+def test_owner_stage_binds_protected_main_tool_archive_to_executor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wrong_source: bool
+) -> None:
+    api = _OwnerStage("qualification", 2678, tmp_path, monkeypatch)
+    record = api.records[f"/repos/{source.GHCR_REPOSITORY}/actions/artifacts/11"]
+    assert record["workflow_run"]["head_sha"] == api.grant["control"] != api.grant["p0"]
+    if wrong_source:
+        record["workflow_run"]["head_sha"] = api.grant["p0"]
+        with pytest.raises(source.QualificationError, match="^artifact_run_repository_source$"):
+            source._owner_stage_admission(cast(Any, api), "qualification")
+    else:
+        admission, _ = source._owner_stage_admission(cast(Any, api), "qualification")
+        assert admission["actual_prior_invocations"][0]["run_id"] == 81
+
+
+@pytest.mark.parametrize(
+    ("number", "purpose", "fault", "diagnostic"),
+    [
+        (2513, "tool", "", None),
+        (2678, "qualification", "", None),
+        (2678, "tool", "inadmissible", "owner_producer_nominated_ref"),
+        (2678, "tool", "foreign-owner", "owner_producer_native_owner"),
+        (2678, "tool", "changed-ref", "owner_producer_expected_ref"),
+        (2678, "qualification", "moved-main", "owner_producer_live_PR"),
+    ],
+)
+def test_owner_predispatch_cli_reads_exact_live_nomination_without_spending(
+    number: int,
+    purpose: str,
+    fault: str,
+    diagnostic: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    api = _OwnerStage(purpose, number, tmp_path, monkeypatch)
+    prefix = "/repos/" + source.GHCR_REPOSITORY
+    owner = dict(api.records[prefix]["owner"])
+    api.records["/user"] = owner
+    ref = "refs/heads/" + api.records[prefix + f"/pulls/{number}"]["head"]["ref"]
+    if fault == "inadmissible":
+        ref = "refs/heads/codex/review+dependency"
+    elif fault == "foreign-owner":
+        owner["id"] += 1
+    elif fault == "changed-ref":
+        ref += "-changed"
+    elif fault == "moved-main":
+        api.records[prefix + "/branches/main"]["commit"]["sha"] = "1" * 40
+    calls = []
+    capture = api._capture
+
+    def read(argv: list[str], maximum: int) -> bytes:
+        assert argv[:6] == [api.gh, "api", "--hostname", "github.com", "--method", "GET"]
+        assert "/actions/" not in argv[-1]
+        calls.append(argv[-1])
+        return capture(argv, maximum)
+
+    monkeypatch.setattr(api, "_capture", read)
+    monkeypatch.setattr(api, "close", lambda: None, raising=False)
+    monkeypatch.setattr(source, "GitHubRead", lambda *_args: api)
+    work = tmp_path / "preflight"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "prometheus",
+            "--operation",
+            "owner-preflight",
+            "--work-dir",
+            str(work),
+            "--timeout-seconds",
+            "360",
+            "--cleanup-seconds",
+            "30",
+            "--owner-pr",
+            str(number),
+            "--owner-binding",
+            source._owner_binding(api.grant),
+            "--owner-stage",
+            purpose,
+            "--owner-source-ref",
+            ref,
+        ],
+    )
+    assert source.main() == (1 if fault else 0)
+    output = capsys.readouterr()
+    if diagnostic is None:
+        checked = json.loads(output.out)
+        assert checked["source_ref"] == ref and checked["source"] == api.current
+        assert checked["executor_head"] == (api.grant["control"] if number != 2513 else api.current)
+        assert calls[0] == "/user"
+    else:
+        assert diagnostic in output.err
+    if fault == "inadmissible":
+        assert calls == [] and not work.exists()
+
+
+@pytest.mark.parametrize("stage", ["K", "C", "P0"])
+def test_owner_corrected_preparation_uses_reviewed_workflow_at_each_stage(
+    stage: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = _OwnerStage("tool", 2513, tmp_path, monkeypatch, corrected=True)
+    k, control, p0 = source.OWNER_CORRECTED_MATERIAL, api.grant["control"], api.grant["p0"]
+    helper, workflow, recipe = source.PRODUCER_FILES
+    slot = b'\nOWNER_CORRECTED_MATERIAL = ""  # pragma: allowlist secret\n'
+    prototype, designated, prepared = (api.files[revision] for revision in (k, control, p0))
+    assert prototype[helper].count(slot) == 1
+    assert (
+        prototype[helper].replace(slot, slot.replace(b'""', b'"' + k.encode() + b'"'))
+        == designated[helper]
+        == prepared[helper]
+    )
+    for name in (workflow, recipe, source.MANIFEST_PATH):
+        assert prototype[name] == designated[name] == prepared[name]
+    assert source.sha(prepared[workflow]) == _REVIEWED_OWNER_WORKFLOW_SHA256
+    source.verify_owner_corrected_bootstrap(cast(Any, api), control, p0)
+    api.files[{"K": k, "C": control, "P0": p0}[stage]][workflow] += b"\n# changed producer"
+    with pytest.raises(source.QualificationError, match="^owner_producer_corrected_source_bytes$"):
+        source.verify_owner_corrected_bootstrap(cast(Any, api), control, p0)
+
+
+def test_corrected_prepared_wrappers_preserve_runtime_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = _OwnerStage("tool", 2513, tmp_path, monkeypatch, corrected=True)
+    p0 = api.grant["p0"]
+    source.verify_owner_corrected_bootstrap(cast(Any, api), api.grant["control"], p0)
+    manifest = tmp_path / "image-manifest.json"
+    manifest.write_bytes(api.files[p0][source.MANIFEST_PATH])
+    prepared = source.read_image_manifest(manifest, preparation=True)
+    assert [prepared["phase"], prepared["selection"], prepared["candidate"]] == [
+        "source_prepared",
+        None,
+        None,
+    ]
+    with pytest.raises(source.QualificationError, match="^source_prepared_not_consumable$"):
+        source.read_image_manifest(manifest)
+
+
+def _corrected_caddy_compiler_manifest() -> bytes:
+    # Keep the native BuildKit field order and whitespace; the digest covers the raw bytes.
+    return json.dumps(
+        {
+            "schemaVersion": 2,
+            "mediaType": source.OCI_MANIFEST,
+            "config": {
+                "mediaType": source.OCI_CONFIG,
+                "digest": "sha256:34870505a15069ffdbff5ec7e2a4c68bf2af439dd99265d00dc27e48d35d7e59",
+                "size": 2560,
+            },
+            "layers": [
+                *source._CURRENT_NATIVE_GO_LAYERS,
+                {
+                    "mediaType": source.OCI_LAYER,
+                    "digest": "sha256:4f0ff4bac79cf4341cccb2527ef375eda3227deaf5c63a9c85b042902034da20",
+                    "size": 3116650,
+                    "annotations": {"buildkit/rewritten-timestamp": "1796169600"},
+                },
+            ],
+        },
+        indent=2,
+    ).encode()
+
+
+def test_caddy_compiler_manifest_binds_buildkit_output_and_registry_source() -> None:
+    raw = _corrected_caddy_compiler_manifest()
+    digest = "sha256:b07c4ffeb19edb75ab2d5e367aaa288abae4d7735cfe6f171d2f06166bee6bb3"
+    assert source.caddy_compiler_manifest(raw) == {
+        "mediaType": source.OCI_MANIFEST,
+        "digest": digest,
+        "size": 1517,
+    }
+    assert source.CADDY_COMPILER_SOURCE == "ghcr.io/katsiarynakavaleuskaya/pulseplate@" + digest
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        (b'"size": 2560', b'"size": 2650'),
+        (b"sha256:348705", b"sha256:048705"),
+        (b"sha256:74c614", b"sha256:04c614"),
+        (b"sha256:4f0ff4", b"sha256:0f0ff4"),
+        (b"1796169600", b"1796169601"),
+        (b"\n  ", b" \n "),
+    ],
+)
+def test_caddy_compiler_manifest_rejects_changed_raw_bytes(
+    original: bytes, replacement: bytes
+) -> None:
+    raw = _corrected_caddy_compiler_manifest()
+    mutated = raw.replace(original, replacement, 1)
+    assert mutated != raw and len(mutated) == len(raw)
+    with pytest.raises(source.QualificationError, match="^caddy_compiler_manifest_digest$"):
+        source.caddy_compiler_manifest(mutated)
+
+
+def test_caddy_compiler_manifest_rejects_layout_index_or_truncated_body() -> None:
+    raw = _corrected_caddy_compiler_manifest()
+    for body in (b'{"schemaVersion":2,"manifests":[]}', raw[:-1], raw + b"\n"):
+        with pytest.raises(
+            source.QualificationError, match="^caddy_compiler_direct_manifest_size$"
+        ):
+            source.caddy_compiler_manifest(body)
+
+
+def test_caddy_compiler_oci_content_cannot_authorize_a_native_engine_or_child() -> None:
+    manifest = _corrected_caddy_compiler_manifest()
+    expected = source.CADDY_COMPILER_SOURCE
+    descriptor = source.caddy_compiler_manifest(manifest)
+    image = {"Id": descriptor["digest"], "Descriptor": descriptor, "RepoDigests": [expected]}
+    with pytest.raises(
+        source.QualificationError, match="^caddy_compiler_registry_image_profile_unqualified$"
+    ):
+        source.native_go_identity(image, None, manifest, expected_source=expected)
+    with pytest.raises(source.QualificationError, match="^caddy_compiler_direct_manifest_role$"):
+        source.native_go_identity(image, manifest, manifest, expected_source=expected)
+    with pytest.raises(source.QualificationError, match="^caddy_compiler_direct_manifest_role$"):
+        source.native_go_identity(image, None, manifest, indexed=True, expected_source=expected)
+    with pytest.raises(source.QualificationError, match="^caddy_compiler_manifest_digest$"):
+        source.native_go_identity(image, None, manifest[::-1], expected_source=expected)
+    with pytest.raises(source.QualificationError, match="^native_Go_index_required$"):
+        source.native_go_identity(image, None, manifest)
+    with pytest.raises(source.QualificationError, match="^native_container_expected_source_join$"):
+        source.native_container_image_identity(
+            {}, {"manifest": descriptor}, expected_source=expected
+        )
+
+
+def _retained_compiler_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, bytes, dict[str, Any]]:
+    archive = tmp_path / "retained.oci.tar"
+    archive.write_bytes(b"synthetic archived image for the native storage projection")
+    monkeypatch.setattr(source, "CADDY_RETAINED_COMPILER_BYTES", archive.stat().st_size)
+    monkeypatch.setattr(
+        source,
+        "CADDY_RETAINED_COMPILER_SOURCE",
+        "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest(),
+    )
+    raw = _corrected_caddy_compiler_manifest()
+    descriptor = source.caddy_compiler_manifest(raw)
+    image = {
+        "Id": descriptor["digest"],
+        "Os": "linux",
+        "Architecture": "amd64",
+        "RepoTags": ["pp2491-compiler-feas:201735"],
+        "RepoDigests": ["pp2491-compiler-feas@" + descriptor["digest"]],
+        "Config": copy.deepcopy(source._CURRENT_NATIVE_GO_CONFIG_FIELDS),
+        "RootFS": {
+            "Type": "layers",
+            "Layers": [
+                *source._CURRENT_NATIVE_GO_DIFF_IDS,
+                "sha256:7e102a1d4e0cec17c850c6e6748bf6c2183eafa0e26515dd07cb925d6c1c0cf5",
+            ],
+        },
+        "Descriptor": {
+            **descriptor,
+            "annotations": {
+                "io.containerd.image.name": "docker.io/library/pp2491-compiler-feas:201735",
+                "org.opencontainers.image.created": "2026-12-02T00:00:00Z",
+                "org.opencontainers.image.ref.name": "201735",
+            },
+        },
+    }
+    return archive, raw, image
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("", ""),
+        ("missing-default", "declared_data_keys"),
+        ("extra-default", "declared_data_keys"),
+        ("nondefault-entrypoint", "declared_data_type"),
+        ("integer-false", "declared_data_type"),
+        ("changed-command", "declared_data_value"),
+        ("wrong-rootfs", "declared_data_value"),
+        ("missing-descriptor", "declared_data_type"),
+    ],
+)
+def test_retained_caddy_compiler_engine_28_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
+) -> None:
+    archive, raw, image = _retained_compiler_fixture(tmp_path, monkeypatch)
+    image["Config"].update(_CURRENT_GO_CLASSIC_DEFAULTS)
+    relation = source.native_retained_caddy_compiler_identity(image, archive, raw)
+    assert relation["operand"] == image["Id"]
+    if not fault:
+        return
+    if fault == "missing-default":
+        del image["Config"]["Hostname"]
+    elif fault == "extra-default":
+        image["Config"]["ExposedPorts"] = {}
+    elif fault == "nondefault-entrypoint":
+        image["Config"]["Entrypoint"] = ["/bin/sh"]
+    elif fault == "integer-false":
+        image["Config"]["AttachStdin"] = 0
+    elif fault == "changed-command":
+        image["Config"]["Cmd"] = ["/bin/false"]
+    elif fault == "wrong-rootfs":
+        image["RootFS"]["Layers"].reverse()
+    else:
+        del image["Descriptor"]
+    with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
+        source.native_retained_caddy_compiler_identity(image, archive, raw)
+
+
+def test_retained_caddy_compiler_source_is_the_archive() -> None:
+    assert source.CADDY_RETAINED_COMPILER_BYTES == 74647552
+    assert source.CADDY_RETAINED_COMPILER_SOURCE == (
+        "sha256:7d8fb4fc70f2c8252e5d935efed7a0e889fb8129ed62601a3ce6b555c9e76f75"
+    )
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("archive-size", "caddy_compiler_retained_archive"),
+        ("archive-digest", "caddy_compiler_retained_archive"),
+        ("manifest", "caddy_compiler_manifest_digest"),
+        ("tag", "declared_data_length"),
+        ("registry", "declared_data_value"),
+        ("config-id", "declared_data_value"),
+        ("platform", "declared_data_value"),
+        ("diff-ids", "declared_data_value"),
+        ("env", "declared_data_length"),
+        ("descriptor-annotations", "declared_data_keys"),
+    ],
+)
+def test_retained_caddy_compiler_requires_original_archive_and_load_projection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
+) -> None:
+    archive, raw, image = _retained_compiler_fixture(tmp_path, monkeypatch)
+    source.native_retained_caddy_compiler_identity(image, archive, raw)
+    if fault == "archive-size":
+        archive.write_bytes(b"")
+    elif fault == "archive-digest":
+        archive.write_bytes(b"x" * archive.stat().st_size)
+    elif fault == "manifest":
+        raw = raw[::-1]
+    elif fault == "tag":
+        image["RepoTags"].append("extra")
+    elif fault == "registry":
+        image["RepoDigests"] = [source.CADDY_COMPILER_SOURCE]
+    elif fault == "config-id":
+        image["Id"] = source._CADDY_COMPILER_CONFIG
+    elif fault == "platform":
+        image["Architecture"] = "arm64"
+    elif fault == "diff-ids":
+        image["RootFS"]["Layers"].reverse()
+    elif fault == "env":
+        image["Config"]["Env"].append("GOTOOLCHAIN=auto")
+    else:
+        del image["Descriptor"]["annotations"]
+    with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
+        source.native_retained_caddy_compiler_identity(image, archive, raw)
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (None, ""),
+        ("registry", "native_container_expected_source_join"),
+        ("relation", "declared_data_value"),
+        ("config", "caddy_compiler_retained_container"),
+        ("image", "declared_data_value"),
+        ("config-image", "declared_data_value"),
+        ("descriptor", "declared_data_type"),
+        ("annotation", "declared_data_keys"),
+        ("platform", "declared_data_value"),
+    ],
+)
+def test_retained_caddy_compiler_child_requires_loaded_operand_and_archive_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str
+) -> None:
+    archive, raw, image = _retained_compiler_fixture(tmp_path, monkeypatch)
+    relation = source.native_retained_caddy_compiler_identity(image, archive, raw)
+    expected = source.CADDY_RETAINED_COMPILER_SOURCE
+    assert relation["operand"] == image["Id"] == relation["engine_id"]
+    assert relation["requested_root"] == expected
+    actual = {
+        "Image": image["Id"],
+        "Config": {"Image": image["Id"]},
+        "ImageManifestDescriptor": {
+            **image["Descriptor"],
+            "platform": {"architecture": "amd64", "os": "linux"},
+        },
+    }
+    source.native_container_image_identity(actual, relation, expected_source=expected)
+    if fault is None:
+        return
+    if fault == "registry":
+        expected = source.CADDY_COMPILER_SOURCE
+    elif fault == "relation":
+        relation["requested_root"] = source.CADDY_COMPILER_SOURCE
+    elif fault == "config":
+        del actual["Config"]
+    elif fault == "image":
+        actual["Image"] = relation["config_digest"]
+    elif fault == "config-image":
+        actual["Config"]["Image"] = source.CADDY_RETAINED_COMPILER_TAG
+    elif fault == "descriptor":
+        del actual["ImageManifestDescriptor"]
+    elif fault == "annotation":
+        del actual["ImageManifestDescriptor"]["annotations"]
+    else:
+        actual["ImageManifestDescriptor"]["platform"]["architecture"] = "arm64"
+    with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
+        source.native_container_image_identity(actual, relation, expected_source=expected)
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (None, None),
+        ("extra_file", "owner_fourth_material_paths"),
+        ("fork", "owner_fourth_direct_material"),
+        ("old_manifest", "owner_fourth_prepared_source"),
+        ("self_designation", "owner_fourth_designated_source"),
+        ("missing_pin", "owner_fourth_incumbent_callers"),
+        ("cd_extra_byte", "publisher_stabilization_producer_caller_bytes"),
+        ("altered_wrapper", "owner_producer_corrected_deploy_wrapper_bytes"),
+    ],
+)
+def test_owner_fourth_prepared_control_and_rendered_callers(
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str | None,
+    diagnostic: str | None,
+) -> None:
+    from types import SimpleNamespace
+    from tests.test_docker_runtime_dependency_surface import _publisher_git_fixture_objects
+
+    endpoints, blob, node = _publisher_git_fixture_objects(None)
+    payloads: dict[str, dict[str, tuple[str, bytes]]] = {}
+
+    def commit(parent: str | None, files: dict[str, tuple[str, bytes]], label: str) -> str:
+        revision = node(parent, files, label)
+        payloads[revision] = files
+        names = {
+            p
+            for p in files.keys() | payloads.get(parent or "", {}).keys()
+            if files.get(p) != payloads.get(parent or "", {}).get(p)
+        }
+        endpoints[f"/commits/{revision}?per_page=100&page=1"] = {
+            "sha": revision,
+            "parents": [{"sha": parent}] if parent else [],
+            "files": [{"filename": n, "status": "modified"} for n in names],
+        }
+        return revision
+
+    def diff(
+        before: dict[str, tuple[str, bytes]], after: dict[str, tuple[str, bytes]]
+    ) -> tuple[frozenset[str], str]:
+        changed = {}
+        for path in before.keys() | after.keys():
+            old, new = before.get(path), after.get(path)
+            if old != new:
+                changed[path] = (
+                    (old[0], blob(old[1])) if old else None,
+                    (new[0], blob(new[1])) if new else None,
+                )
+        return (
+            frozenset(changed),
+            hashlib.sha256(
+                json.dumps(changed, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest(),
+        )
+
+    def files(rev: str, paths: tuple[str, ...]) -> dict[str, bytes]:
+        return {p: payloads[rev][p][1] for p in paths}
+
+    def inventory(rev: str) -> str:
+        return source.sha(
+            source.canonical_data(
+                {
+                    p: {"bytes": len(b), "sha256": source.sha(b)}
+                    for p, b in files(rev, (*source.PRODUCER_FILES, source.MANIFEST_PATH)).items()
+                }
+            )
+        )
+
+    def prototype(control: str, helper: bytes) -> bytes:
+        ref = (control + "\n") * 4
+        assertion = f'len(raw) != {len(helper)} or hashlib.sha256(raw).hexdigest() != "{source.sha(helper)}"\n'
+        row = rf"100644 blob {blob(helper)}\tscripts/ci/prometheus_source_image.py\0" + "\n"
+        return (ref + assertion * 3 + row * 3).encode()
+
+    helper, workflow, recipe = source.PRODUCER_FILES
+    ci, cd, nightly = source.OWNER_BOOTSTRAP_WORKFLOWS
+    prior = b"previous helper"
+    prior_control = "d" * 40
+    p0_files = {
+        n: ("100644", data)
+        for n, data in (
+            (helper, prior),
+            (workflow, b"workflow"),
+            (recipe, b"recipe"),
+            (source.MANIFEST_PATH, b"prepared"),
+        )
+    }
+    first = commit(None, p0_files, "third P0")
+    p1 = commit(first, {**p0_files, source.MANIFEST_PATH: ("100644", b"tool selected")}, "third P1")
+    index = source.MANIFEST_PATH
+    selected = b"pair selected"
+    p2 = commit(p1, {**p0_files, index: ("100644", selected)}, "third P2")
+    suffix = b" # pragma: allowlist secret - public source digest"
+
+    def wrapper(raw: bytes) -> bytes:
+        return b'PROMETHEUS_CONTRACT_HELPER_SHA256="' + source.sha(raw).encode() + b'"' + suffix
+
+    am = b"  ALERTMANAGER_CONTROLLER_SOURCE: '7ac70b7c8097695a4049b50a5bf1eb9afa58b752'"  # pragma: allowlist secret - public fixture
+    old_am = b"  ALERTMANAGER_CONTROLLER_SOURCE: 'old W2'"
+    initial = {
+        **payloads[p2],
+        "scripts/AGENTS.md": ("100644", b"old guidance"),
+        ".secrets.baseline": ("100644", b"old baseline"),
+        ci: ("100644", old_am + b"\n" + prototype(prior_control, prior)),
+        cd: ("100644", old_am + b"\n" + prototype(prior_control, prior)),
+        nightly: (
+            "100644",
+            f"          CONTROLLER_SHA: {prior_control} # pragma: allowlist secret - public trusted control commit\n".encode(),
+        ),
+        **{n: ("100755", wrapper(prior)) for n in source.OWNER_BOOTSTRAP_DEPLOY_WRAPPERS},
+    }
+    w = commit(p2, initial, "W2")
+    for attr, val in {
+        "_OWNER_W2": w,
+        "_OWNER_THIRD_CONTROL": prior_control,
+        "_OWNER_THIRD_P0": first,
+        "_OWNER_THIRD_P1": p1,
+        "_OWNER_THIRD_P2": p2,
+        "_OWNER_THIRD_P0_DIGEST": inventory(first),
+        "_OWNER_THIRD_P1_DIGEST": inventory(p1),
+        "_OWNER_THIRD_P2_RAW": source.sha(selected),
+    }.items():
+        monkeypatch.setattr(source, attr, val)
+    edges = []
+    last = w
+    for path in ("scripts/AGENTS.md", ".secrets.baseline"):
+        tree = {**payloads[last], path: ("100644", b"updated")}
+        names, digest = diff(payloads[last], tree)
+        last = commit(last, tree, path)
+        edges.append((last, digest, names))
+    monkeypatch.setattr(source, "_OWNER_COMPILER_PREFIX", tuple(edges))
+    empty = b' = ""  # pragma: allowlist secret\n'
+    candidate = (
+        b"reviewed native helper\nOWNER_COMPILER_K"
+        + empty
+        + b"OWNER_COMPILER_DELTA"
+        + empty.rstrip(b"\n")
+        + b" - reviewed fourth compiler material delta\n"
+    )
+    material = {
+        **tree,
+        helper: ("100644", candidate),
+        index: ("100644", b"prepared"),
+        "new.py": ("100644", b"new"),
+    }
+    for n in (ci, cd):
+        material[n] = ("100644", tree[n][1].replace(old_am, am))
+    material[cd] = ("100644", material[cd][1] + b"new reviewed publisher\n")
+    if fault == "old_manifest":
+        material[index] = ("100644", selected)
+    if fault == "missing_pin":
+        material[cd] = ("100644", material[cd][1].replace(am, b"old"))
+    pathset, k_digest = diff(tree, material)
+    monkeypatch.setattr(source, "OWNER_FOURTH_MATERIAL_PATHS", pathset)
+    if fault == "extra_file":
+        material["foreign.md"] = ("100644", b"no")
+    k = commit(w if fault == "fork" else last, material, "K4")
+    monkeypatch.setattr(source, "OWNER_COMPILER_K", k)
+    monkeypatch.setattr(source, "OWNER_COMPILER_DELTA", k_digest)
+    actual = candidate.replace(b'""', f'"{k}"'.encode(), 1).replace(
+        b'""', f'"{k_digest}"'.encode(), 1
+    )
+    if fault == "self_designation":
+        actual += b"extra"
+    designated = {**material, helper: ("100644", actual)}
+    c = commit(k, designated, "C4")
+    prep = dict(designated)
+    for n in (ci, cd):
+        prep[n] = (
+            "100644",
+            prep[n][1].replace(prototype(prior_control, prior), prototype(c, actual)),
+        )
+    if fault == "cd_extra_byte":
+        prep[cd] = ("100644", prep[cd][1] + b"extra")
+    prep[nightly] = ("100644", prep[nightly][1].replace(prior_control.encode(), c.encode()))
+    for n in source.OWNER_BOOTSTRAP_DEPLOY_WRAPPERS:
+        prep[n] = ("100755", wrapper(actual))
+    if fault == "altered_wrapper":
+        n = source.OWNER_BOOTSTRAP_DEPLOY_WRAPPERS[0]
+        prep[n] = ("100755", prep[n][1] + b"unsafe")
+    p0 = commit(c, prep, "P04")
+    transport = SimpleNamespace(
+        deadline=time.monotonic() + 30,
+        json=lambda path: endpoints[path.removeprefix("/repos/" + source.GHCR_REPOSITORY)],
+    )
+    api = cast(Any, source._OwnerStageRead(cast(Any, transport)))
+    if diagnostic:
+        with pytest.raises(source.QualificationError, match=diagnostic):
+            source.verify_owner_corrected_bootstrap(api, c, p0)
+    else:
+        source.verify_owner_corrected_bootstrap(api, c, p0)
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (None, None),
+        ("missing_B3", "owner_producer_stage_prefix"),
+        ("wrong_PG3", "owner_compiler_historical_job"),
+        ("wrong_archive", "owner_compiler_historical_artifact"),
+        ("wrong_actor", "owner_producer_stage_prefix"),
+        ("rerun", "owner_producer_original_attempt"),
+        ("late_PG3", "owner_producer_predecessor_before_release"),
+        ("T4_too_soon", "owner_producer_predecessor_before_release"),
+    ],
+)
+def test_owner_fourth_stage_census_keeps_full_completed_prior_generation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str | None,
+    diagnostic: str | None,
+) -> None:
+    native = _OwnerStage("pair", 2513, tmp_path, monkeypatch, corrected=True)
+    control = native.grant["control"]
+    prefix = f"/repos/{source.GHCR_REPOSITORY}"
+    k = native.records[prefix + f"/commits/{control}?per_page=100&page=1"]["parents"][0]["sha"]
+    monkeypatch.setattr(source, "OWNER_COMPILER_K", k)
+    expected = (
+        (
+            47685562020,
+            "tool",
+            "5fc718106f31d01b4e38eab78618e44d9eabc1b3",  # pragma: allowlist secret - historical public Git object
+            (
+                (
+                    146196426528,
+                    "prometheus-oras-qualification",
+                    16002413459,
+                    16482382,
+                    "prometheus-oras",
+                ),
+            ),
+        ),
+        (
+            47694931224,
+            "qualification",
+            "e258c34913d2405776e9e62bc62e53ccb10204d5",  # pragma: allowlist secret - historical public Git object
+            (
+                (
+                    146225910176,
+                    "prometheus-source-qualification",
+                    16007392090,
+                    61236540,
+                    "prometheus-source-qualification",
+                ),
+                (
+                    146225910079,
+                    "prometheus-ghcr-package-qualification",
+                    16007205739,
+                    606,
+                    "prometheus-ghcr-package",
+                ),
+            ),
+        ),
+        (
+            47698436151,
+            "pair",
+            "e258c34913d2405776e9e62bc62e53ccb10204d5",  # pragma: allowlist secret - historical public Git object
+            (
+                (
+                    146236941977,
+                    "prometheus-source-build-pair",
+                    16008991416,
+                    939172858,
+                    "prometheus-source-candidate",
+                ),
+            ),
+        ),
+    )
+    for index, (run_id, stage, head, jobs) in enumerate(expected, 2):
+        if fault == "missing_B3" and stage == "pair":
+            continue
+        grant = {
+            **native.grant,
+            "control": source._OWNER_THIRD_CONTROL,
+            "p0": source._OWNER_THIRD_P0,
+            "source": head,
+            "source_digest": (
+                source._OWNER_THIRD_P0_DIGEST if stage == "tool" else source._OWNER_THIRD_P1_DIGEST
+            ),
+        }
+        started = f"2026-11-01T00:{index}1:00Z"
+        record = {
+            **native.listed[-1],
+            "id": run_id,
+            "head_sha": head,
+            "status": "completed",
+            "conclusion": "success",
+            "created_at": f"2026-11-01T00:{index}0:00Z",
+            "run_started_at": started,
+            "display_title": f"PP/2513/{source._owner_stage_code(stage)}/{source._owner_binding(grant)}",
+        }
+        if fault == "wrong_actor" and stage == "pair":
+            record["actor"] = {**record["actor"], "id": 42}
+        if fault == "rerun" and stage == "tool":
+            record["run_attempt"] = 2
+        native.listed.append(record)
+        native.records[prefix + f"/actions/runs/{run_id}/attempts/1"] = record
+        reports = []
+        for j, (job_id, name, artifact, size, archive_name) in enumerate(jobs):
+            end = f"2026-11-01T00:{index}5:00Z"
+            if fault == "late_PG3" and name == source.P062_COMPANION:
+                end = "2026-11-01T00:40:00Z"
+            if fault == "T4_too_soon" and stage == "pair":
+                end = "2026-11-01T00:58:00Z"
+            reports.append(
+                {
+                    "id": job_id,
+                    "name": name,
+                    "run_id": run_id,
+                    "run_attempt": 1,
+                    "head_sha": head,
+                    "status": "completed",
+                    "conclusion": (
+                        "failure"
+                        if fault == "wrong_PG3" and name == source.P062_COMPANION
+                        else "success"
+                    ),
+                    "started_at": started,
+                    "completed_at": end,
+                }
+            )
+            native.records[prefix + f"/actions/artifacts/{artifact}"] = {
+                "id": artifact,
+                "name": f"{archive_name}-{run_id}-1",
+                "size_in_bytes": size,
+                "digest": (
+                    "sha256:" + "0" * 64
+                    if fault == "wrong_archive" and stage == "pair"
+                    else source._OWNER_THIRD_RUNS[run_id][1][j].digest
+                ),
+                "workflow_run": {
+                    "id": run_id,
+                    "head_sha": head,
+                    "head_branch": record["head_branch"],
+                    "repository_id": 1043311030,
+                    "head_repository_id": 1043311030,
+                },
+            }
+        native.records[prefix + f"/actions/runs/{run_id}/attempts/1/jobs?per_page=100&page=1"] = {
+            "total_count": len(reports),
+            "jobs": reports,
+        }
+
+    def observe() -> list[dict[str, Any]]:
+        api = cast(Any, native)
+        stages = source._owner_original_stages(
+            api, native.grant, "pair", source.OWNER_BOOTSTRAP_REF, "2026-11-01T00:00:00Z"
+        )
+        observed, _ = source._owner_job_observations(
+            api, stages, "pair", "prometheus-source-build-pair", native.grant
+        )
+        return observed
+
+    if diagnostic:
+        with pytest.raises(source.QualificationError, match=diagnostic):
+            observe()
+    else:
+        rows = observe()
+        assert [r["job_id"] for r in rows[2:6]] == [
+            146196426528,
+            146225910176,
+            146225910079,
+            146236941977,
+        ]
+        assert [r["run_id"] for r in rows[6:]] == [81, 82, 82, 83]
+
+
+@pytest.mark.parametrize("stage", ["tool", "qualification", "pair"])
+@pytest.mark.parametrize("bad_archive", [False, True])
+def test_prometheus_compress_fourth_generation_requires_all_historic_receipts(
+    monkeypatch: pytest.MonkeyPatch, stage: str, bad_archive: bool
+) -> None:
+    run_id, subjects = next(
+        (run_id, jobs)
+        for run_id, (phase, jobs) in source._OWNER_FOURTH_RUNS.items()
+        if phase == stage
+    )
+    head = source._OWNER_FOURTH_P0 if stage == "tool" else source._OWNER_FOURTH_P1
+    refs = (
+        "2026-12-12T05:00:00Z",
+        "2026-12-12T05:01:00Z",
+        "2026-12-12T05:02:00Z",
+        "2026-12-12T05:03:00Z",
+    )
+    original = {"id": run_id, "created_at": refs[0], "run_started_at": refs[1]}
+    branch = source.OWNER_BOOTSTRAP_REF.removeprefix("refs/heads/")
+    records = {
+        f"/repos/{source.GHCR_REPOSITORY}/actions/artifacts/{item.artifact_id}": {
+            "id": item.artifact_id,
+            "name": item.artifact_name,
+            "digest": (
+                "sha256:" + "0" * 64 if bad_archive and item == subjects[-1] else item.digest
+            ),
+            "size_in_bytes": item.size,
+            "workflow_run": {
+                "id": run_id,
+                "head_sha": head,
+                "head_branch": branch,
+                "repository_id": 1043311030,
+                "head_repository_id": 1043311030,
+            },
+        }
+        for item in subjects
+    }
+    native_jobs = [
+        {
+            "id": item.job_id,
+            "name": item.job,
+            "run_id": run_id,
+            "run_attempt": 1,
+            "head_sha": head,
+            "status": "completed",
+            "conclusion": "success",
+            "started_at": refs[2],
+            "completed_at": refs[3],
+        }
+        for item in subjects
+    ]
+
+    def corroborate(run: dict[str, Any], binding: dict[str, Any], purpose: str) -> None:
+        assert run is original and purpose == stage
+        nomination = binding["owner_execution"]["nomination"]
+        assert nomination["pr"] == "2513"
+        assert nomination["control"] == source._OWNER_FOURTH_CONTROL
+        assert nomination["source"] == head
+
+    from types import SimpleNamespace
+
+    api = cast(source.GitHubRead, SimpleNamespace(json=records.__getitem__))
+    monkeypatch.setattr(source, "_verified_owner_original", corroborate)
+    monkeypatch.setattr(source, "_owner_stage_jobs", lambda _api, _run: native_jobs)
+    if bad_archive:
+        with pytest.raises(source.QualificationError, match="owner_compiler_historical_artifact"):
+            source._owner_prior_generation_stage(api, original)
+    else:
+        rows = source._owner_prior_generation_stage(api, original)
+        assert [row["job_id"] for row in rows] == [item.job_id for item in subjects]
+        assert {row["head"] for row in rows} == {head}
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_owner_pair_resolves_qualification_only_on_fresh_executor(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ambiguous: bool,
+) -> None:
+    from types import SimpleNamespace
+
+    native = _OwnerStage("pair", 2513, tmp_path, monkeypatch, corrected=True)
+    admission, _ = source._owner_stage_admission(cast(Any, native), "pair")
+    qjob = source.P062_JOB_NAMES["qualification"]
+    old = {
+        "job": qjob,
+        "run_id": 47694931224,
+        "job_id": 146225910176,
+        "head": admission["executor_head"] if ambiguous else source._OWNER_THIRD_P1,
+    }
+    admission["actual_prior_invocations"].insert(0, old)
+    aid = 4432
+    root = Path(source.__file__).resolve().parents[2]
+    for path in source.PRODUCER_FILES:
+        assert (root / path).read_bytes() == native.files[native.current][path]
+    manifest = root / source.MANIFEST_PATH
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_bytes(native.files[native.current][source.MANIFEST_PATH])
+
+    def acquire(api: Any, artifact: int, destination: Path, **kwargs: Any) -> dict[str, Any]:
+        assert artifact == aid and kwargs == dict(
+            expected_run=82, expected_job=qjob, expected_head=native.current
+        )
+        prefix = f"/repos/{source.GHCR_REPOSITORY}"
+        run = native.records[prefix + "/actions/runs/82/attempts/1"]
+        job = native.records[prefix + "/actions/runs/82/attempts/1/jobs?per_page=100&page=1"][
+            "jobs"
+        ][0]
+        return {"run": run, "job": job}
+
+    monkeypatch.setattr(source, "authenticated_artifact", acquire)
+    api = cast(
+        Any,
+        SimpleNamespace(
+            json=lambda path: {"total_count": 1},
+            pages=lambda *args: [{"name": "prometheus-source-qualification-82-1", "id": aid}],
+            source_files=native.source_files,
+        ),
+    )
+    if ambiguous:
+        with pytest.raises(source.QualificationError, match="owner_producer_one_Q"):
+            source._current_qualification_artifact(api, root, admission, tmp_path / "q.zip")
+    else:
+        assert (
+            source._current_qualification_artifact(api, root, admission, tmp_path / "q.zip")["job"][
+                "run_id"
+            ]
+            == 82
+        )

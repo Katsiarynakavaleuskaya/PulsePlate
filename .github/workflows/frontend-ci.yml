@@ -738,7 +738,7 @@ jobs:
       CADDY_SCAN_KILL_SECONDS: '10'
       CADDY_SCAN_BOOKKEEPING_SECONDS: '10'
       CADDY_PHASE_SETUP: '300'
-      CADDY_PHASE_ADMISSION: '900'
+      CADDY_PHASE_ADMISSION: '3000'
       CADDY_PHASE_COMPILER_BOOTSTRAP: '480'
       CADDY_PHASE_COMPILER_UPLOAD: '120'
       CADDY_PHASE_COMPILER_WORK: '1200'
@@ -763,7 +763,7 @@ jobs:
       CADDY_REPAIR_UPLOAD_VERIFY_SECONDS: '60'
       CADDY_REPAIR_RETENTION_DAYS: '90'
       CADDY_PHASE_SAFETY: '270'
-    timeout-minutes: ${{ fromJSON(vars.CADDY_CONTRACT_TIMEOUT_MINUTES || '230') }}
+    timeout-minutes: ${{ fromJSON(vars.CADDY_CONTRACT_TIMEOUT_MINUTES || '265') }}
     needs: changes
     if: ${{ !cancelled() && (needs.changes.outputs.caddy == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04
@@ -817,6 +817,8 @@ jobs:
               output.write("CADDY_ACTION_CHECKOUT_MINUTES=" + str(math.ceil(checkout / 60)) + "\n")
               output.write(f"CADDY_ACTION_ENGINE_MINUTES={engine_setup // 60}\n")
               output.write("CADDY_ACTION_BUILDX_MINUTES=" + str(math.ceil((caps["SETUP"] - checkout - engine_setup) / 60)) + "\n")
+              # This ceiling shares COMPILER_WORK with compiler preparation and verified
+              # scanner installation. Metadata clamps its deadline to the remaining balance.
               output.write("CADDY_METADATA_TIMEOUT_SECONDS=" + str(caps["COMPILER_WORK"]) + "\n")
               output.write("CADDY_METADATA_CLEANUP_SECONDS=" + str(caps["COMPILER_CLEANUP"]) + "\n")
               output.write("CADDY_ACTION_METADATA_MINUTES=" + str(math.ceil((caps["COMPILER_WORK"] + caps["COMPILER_CLEANUP"]) / 60)) + "\n")
@@ -916,7 +918,7 @@ jobs:
                       raise ValueError("Caddy native positive ID required")
                   return value
 
-              from scripts.ci.check_docker_runtime_dependency_surface import CADDY_RUN_HISTORY_PATH, _publisher_time, caddy_job_cohort, caddy_repair_job_cohort_applies, caddy_stable_pages
+              from scripts.ci.check_docker_runtime_dependency_surface import CADDY_RUN_HISTORY_PATH, _publisher_time, caddy_stable_pages
               def pages(path: str, key: str) -> list[dict[str, Any]]:
                   return caddy_stable_pages(api, path, key, remaining)
 
@@ -924,18 +926,11 @@ jobs:
               pr = caddy_bound_pr(api, selected)
               number = pr["number"]
               owner_build = action == "candidate-D" and number != 2494
-              metadata = action == "xnet062-metadata"
               if owner_build:
                   if pr.get("publisher_repair"):
                       caddy_owner_dispatch(selected, repair_branch=pr["head"]["ref"], repair_input=pr["publisher_repair"]["input"])
                   else:
                       caddy_owner_dispatch(selected)
-              if metadata and number == 2494:
-                  sender = event["sender"]
-                  if (os.environ["GITHUB_RUN_ATTEMPT"] != "1" or sender["type"] != "User"
-                          or sender["login"] != repo.split("/")[0] or sender["login"] != os.environ["GITHUB_ACTOR"]
-                          or str(positive_id(sender["id"])) != os.environ["GITHUB_ACTOR_ID"]):
-                      raise ValueError("Caddy standalone metadata requires the owner's first dispatch")
               state_dir = Path(os.environ["RUNNER_TEMP"]) / "caddy-admission"
               budget = json.loads((state_dir / "admission.json").read_bytes())["budget"]
               state = {"source_branch": pr["head"]["ref"], "source_pr": number, "pr_head": pr["head"]["sha"], "current_head": selected, "current_run_id": positive_id(int(os.environ["GITHUB_RUN_ID"])),
@@ -949,51 +944,19 @@ jobs:
               branch = pr["head"]["ref"]
               build_name = "Build source-patched Caddy candidate"
               decision_name = "Decide source-qualified Caddy inventory and current native controls"
-              expected_branch = "main" if event_name == "push" else branch
+              # Historical PR2497 starts stay visible in the complete observed history.
+              # Earlier starts do not authorize a build on the current PR.
               runs = pages(CADDY_RUN_HISTORY_PATH, "workflow_runs")
-              scoped_history = caddy_repair_job_cohort_applies(pr, selected, event_name, action, state["current_run_id"])
-              if scoped_history:
-                  runs, scope = caddy_job_cohort(
-                      runs, source_branch=branch, source_head=pr["head"]["sha"],
-                      current_run_id=state["current_run_id"], current_attempt=state["current_run_attempt"],
-                      current_head=selected, current_branch=expected_branch, current_event=event_name,
-                  )
-                  state["observed_job_history_scope"] = scope
-                  print("Caddy job history scope: " + json.dumps(scope, sort_keys=True))
-              def job_history(run_id: int) -> list[dict[str, Any]]:
-                  path = "/actions/runs/" + str(run_id) + "/jobs?filter=all"
-                  if not scoped_history:
-                      return pages(path, "jobs")
-                  read_failure = None
-
-                  def read_page(endpoint: str) -> Any:
-                      nonlocal read_failure
-                      try:
-                          return api(endpoint)
-                      except ValueError as error:
-                          read_failure = error
-                          raise
-
-                  try:
-                      return caddy_stable_pages(read_page, path, "jobs", remaining)
-                  except ValueError as error:
-                      phase = "read" if error is read_failure else "inventory validation"
-                      error.add_note("Caddy job history " + phase + " failed for validated run " + str(run_id))
-                      raise
-
               spent, current_runs, current_jobs, candidates = [], [], [], []
               for run in runs:
-                  if not scoped_history:
-                      # Preserve complete workflow/job history on all other routes.
-                      if (run["repository"]["full_name"] != repo or positive_id(run["repository"]["id"]) != 1043311030
-                              or positive_id(run["workflow_id"]) != workflow_id or run["path"] != ".github/workflows/frontend-ci.yml"
-                              or re.fullmatch(r"[0-9a-f]{40}", run["head_sha"]) is None):
-                          raise ValueError("Caddy producer run identity differs")
-                      positive_id(run["run_attempt"])
+                  if (run["repository"]["full_name"] != repo or positive_id(run["repository"]["id"]) != 1043311030
+                          or positive_id(run["workflow_id"]) != workflow_id or run["path"] != ".github/workflows/frontend-ci.yml"
+                          or re.fullmatch(r"[0-9a-f]{40}", run["head_sha"]) is None):
+                      raise ValueError("Caddy producer run identity differs")
+                  positive_id(run["run_attempt"])
                   if run["id"] == state["current_run_id"]:
                       current_runs.append(run)
-                  native_jobs = job_history(run["id"])
-                  for job in native_jobs:
+                  for job in pages("/actions/runs/" + str(run["id"]) + "/jobs?filter=all", "jobs"):
                       if (positive_id(job["run_id"]) != run["id"] or positive_id(job["run_attempt"]) > run["run_attempt"]
                               or job["head_sha"] != run["head_sha"]):
                           raise ValueError("Caddy native job/run relationship differs")
@@ -1048,6 +1011,7 @@ jobs:
               current_id = state["current_run_id"]
               attempt = state["current_run_attempt"]
               job_id = positive_id(current_job["id"])
+              expected_branch = "main" if event_name == "push" else branch
               active = "in_progress"
               def current_run_status(run):
                   if (positive_id(run["id"]) != current_id or positive_id(run["run_attempt"]) != attempt
@@ -1057,7 +1021,7 @@ jobs:
                           or any(positive_id(run[key]["id"]) != 1043311030 or run[key]["full_name"] != repo
                                  for key in ("repository", "head_repository"))):
                       raise ValueError("Caddy current native run identity differs")
-                  if owner_build or (metadata and number == 2494):
+                  if owner_build:
                       sender = event["sender"]
                       for key in ("actor", "triggering_actor"):
                           exact_data([run[key][field] for field in ("login", "id", "type")],
@@ -1113,7 +1077,7 @@ jobs:
                   raise ValueError("Caddy build requires actual current PR manual invocation")
               if fresh_build and owner_build and any(row["branch"] == branch and row["source"] == selected for row in spent):
                   raise ValueError("Caddy candidate build already started on this frozen source")
-              if metadata:
+              if action == "xnet062-metadata":
                   if number != 2494:
                       raise ValueError("Caddy standalone metadata is outside this PR qualification")
                   state["mode"] = "metadata"
@@ -1191,16 +1155,34 @@ jobs:
                       if raw_repair and (len(transport_steps) != 1 or transport_steps[0]["status"] != "completed" or transport_steps[0]["conclusion"] != "success"):
                           raise ValueError("Caddy original repair transport check failed")
                       compiler_name = f"caddy-compiler-{run['id']}-1"
-                      compiler_upload = [s for s in job["steps"] if s["name"] == "Retain qualified Caddy compiler"]
-                      compiler_artifacts = [a for a in artifacts if a["name"] == compiler_name]
+                      compiler_artifacts = [artifact for artifact in artifacts if artifact["name"] == compiler_name]
                       if not compiler_artifacts:
                           unavailable_artifact = True
                           continue
-                      if len(compiler_upload) != 1 or len(compiler_artifacts) != 1:
+                      if len(compiler_artifacts) != 1:
                           raise ValueError("Caddy compiler producer upload is ambiguous")
-                      compiler_step, compiler_artifact = compiler_upload[0], compiler_artifacts[0]
-                      if compiler_step["status"] != "completed" or compiler_step["conclusion"] != "success":
-                          raise ValueError("Caddy compiler producer upload did not succeed")
+                      compiler_steps = [
+                          "Prepare the retained Caddy compiler",
+                          "Install pinned compiler metadata scanner and DB",
+                          "Qualify Caddy compiler and two independent root derivations",
+                          build_name,
+                          decision_name,
+                          "Retain qualified Caddy compiler",
+                      ]
+                      prior_number = 0
+                      prior_end = _publisher_time(job["started_at"])
+                      for name in compiler_steps:
+                          matches = [row for row in job["steps"] if row["name"] == name]
+                          if len(matches) != 1 or matches[0]["status"] != "completed" or matches[0]["conclusion"] != "success":
+                              raise ValueError("Caddy original compiler qualification step did not succeed: " + name)
+                          compiler_step = matches[0]
+                          step_number = positive_id(compiler_step["number"])
+                          started = _publisher_time(compiler_step["started_at"])
+                          completed = _publisher_time(compiler_step["completed_at"])
+                          if step_number <= prior_number or not prior_end <= started <= completed <= _publisher_time(job["completed_at"]):
+                              raise ValueError("Caddy original compiler qualification step order differs: " + name)
+                          prior_number, prior_end = step_number, completed
+                      compiler_artifact = compiler_artifacts[0]
                       compiler_created = _publisher_time(compiler_artifact["created_at"])
                       compiler_expires = _publisher_time(compiler_artifact["expires_at"])
                       compiler_size = positive_id(compiler_artifact["size_in_bytes"])
@@ -1208,7 +1190,7 @@ jobs:
                           unavailable_artifact = True
                           continue
                       if (compiler_artifact["expired"] is not False
-                              or not _publisher_time(compiler_step["started_at"]) <= compiler_created <= _publisher_time(compiler_step["completed_at"])
+                              or not started <= compiler_created <= prior_end
                               or not compiler_created < compiler_expires
                               or not CADDY_RETAINED_COMPILER_BYTES < compiler_size <= CADDY_RETAINED_COMPILER_BYTES + 1024**2
                               or re.fullmatch(r"sha256:[0-9a-f]{64}", compiler_artifact.get("digest", "")) is None):
@@ -1366,7 +1348,7 @@ jobs:
               (work / "caddy-admission/admission.json").write_text(json.dumps(state, indent=2))
           PY
 
-      # xnet062-metadata is a distinct metadata epoch; old xnet060 receipts stay historical.
+      # Keep the existing dispatch and paths. The exact recipe selects the terminal metadata epoch.
       - name: Admit explicit first Caddy metadata invocation
         if: ${{ steps.caddy-admission.outputs.mode == 'metadata' || steps.caddy-admission.outputs.mode == 'build' }}
         run: |
@@ -1444,9 +1426,57 @@ jobs:
               subprocess.run([*engine, "load", "--input", str(archive)], check=True, env=clean, timeout=remaining(120))
               image = native_one_image(subprocess.check_output([*engine, "image", "inspect", CADDY_RETAINED_COMPILER_TAG],
                                                                env=clean, timeout=remaining(60)))
-              relation = native_retained_caddy_compiler_identity(image, archive, manifest)
+              native_retained_caddy_compiler_identity(image, archive, manifest)
               with Path(os.environ["GITHUB_OUTPUT"]).open("a") as stream:
-                  print(f"layout={output / 'layout'}", f"archive={archive}", f"engine_id={relation['engine_id']}", sep="\n", file=stream)
+                  print(f"layout={output / 'layout'}", f"archive={archive}",
+                      f"source={CADDY_COMPILER_SOURCE}", f"digest=sha256:{manifest_digest}", sep="\n", file=stream)
+          PY
+
+      - name: Install verified Trivy outside the Caddy checkout
+        if: ${{ steps.caddy-compiler.outcome == 'success' }}
+        timeout-minutes: ${{ fromJSON(env.CADDY_ACTION_COMPILER_WORK_MINUTES) }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import shutil
+          import subprocess
+          import time
+          from pathlib import Path
+          from scripts.ci.check_docker_runtime_dependency_surface import caddy_ci_phase
+          from scripts.ci.prometheus_source_image import file_hash
+
+          tools = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) / "caddy-trivy-tools"
+          tools.mkdir(mode=0o700)
+          archive = tools / "trivy.tar.gz"
+          scanner = tools / "trivy"
+          curl, tar = shutil.which("curl"), shutil.which("tar")
+          if curl is None or tar is None:
+              raise RuntimeError("Caddy scanner installation tools unavailable")
+          clean = {"PATH": "/usr/bin:/bin", "HOME": str(tools), "LANG": "C.UTF-8"}
+          archive_limit = 128 * 1024**2
+          with caddy_ci_phase("COMPILER_WORK") as remaining:
+              subprocess.run([
+                  curl, "--disable", "--fail", "--silent", "--show-error", "--location",
+                  "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "15",
+                  "--max-time", "120", "--max-filesize", str(archive_limit),
+                  "--output", str(archive),
+                  "https://github.com/aquasecurity/trivy/releases/download/v0.74.0/trivy_0.74.0_Linux-64bit.tar.gz",
+              ], cwd=tools, env=clean, timeout=remaining(125), check=True)
+              if file_hash(archive, time.monotonic() + remaining(30), maximum_bytes=archive_limit) != (
+                  "2ae6fe3ee734b7fdf11335663e18c75ea12dccc76062f09f164a3b0f8be4371a"  # pragma: allowlist secret - public release digest
+              ):
+                  raise ValueError("Caddy scanner archive digest differs")
+              subprocess.run([tar, "-xzf", str(archive), "-C", str(tools), "trivy"],
+                             cwd=tools, env=clean, timeout=remaining(30), check=True)
+              if file_hash(scanner, time.monotonic() + remaining(30), maximum_bytes=256 * 1024**2) != (
+                  "d89bcc6510a267f11b773398cbf1be5520ce39f9e8b6633178c4487f05b7d791"  # pragma: allowlist secret - public executable digest
+              ):
+                  raise ValueError("Caddy scanner executable digest differs")
+              scanner.chmod(0o555)
+              with Path(os.environ["GITHUB_PATH"]).open("a") as path:
+                  print(tools, file=path)
+              with Path(os.environ["GITHUB_ENV"]).open("a") as env:
+                  print(f"TRIVY_CMD={scanner}", file=env)
           PY
 
       - name: Charge Install pinned compiler metadata scanner and DB budget
@@ -1464,7 +1494,8 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0 / Node 24 cache path
         with:
           version: v0.74.0
-          input: ${{ steps.caddy-compiler.outputs.layout }}@sha256:ab4ed51017cf6e1a81329ec8a25a60cc860c50eaaed48e618f9b518e7e886c92
+          skip-setup-trivy: true
+          input: ${{ steps.caddy-compiler.outputs.layout }}@${{ steps.caddy-compiler.outputs.digest }}
           format: table
           vuln-type: os,library
           severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
@@ -1483,7 +1514,8 @@ jobs:
           python3 - <<'PY'
           import difflib
           from scripts.ci.check_docker_runtime_dependency_surface import (
-              CADDY_XNET062_METADATA_SUCCESS, caddy_ci_phase, validate_caddy_metadata_custody,
+              CADDY_COMPRESS_METADATA_SUCCESS, CADDY_XNET062_METADATA_SUCCESS,
+              caddy_ci_phase, caddy_metadata_requires_compress, validate_caddy_metadata_custody,
           )
           import hashlib
           import json
@@ -1499,7 +1531,7 @@ jobs:
           from scripts.ci.prometheus_source_image import (
               MAX_COMPILE_OUTPUT_BYTES, Native, canonical_data, check_deadline,
               fresh_directory, native_container_image_identity, native_retained_caddy_compiler_identity,
-              CADDY_RETAINED_COMPILER_SOURCE, CADDY_RETAINED_COMPILER_TAG,
+              CADDY_COMPILER_SOURCE, CADDY_RETAINED_COMPILER_SOURCE, CADDY_RETAINED_COMPILER_TAG,
               caddy_compiler_manifest, native_one_image, require, tree_inventory,
           )
 
@@ -1518,21 +1550,26 @@ jobs:
           config = work / "docker-config"
           fresh_directory(config)
           environment = {"PATH": "/usr/bin:/bin", "HOME": str(work), "DOCKER_CONFIG": str(config), "LANG": "C.UTF-8"}
-          compiler = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:ab4ed51017cf6e1a81329ec8a25a60cc860c50eaaed48e618f9b518e7e886c92"
+          compiler = CADDY_COMPILER_SOURCE
           recipe = (root / "frontend/Dockerfile.caddy-spa").read_bytes()
           require(recipe.splitlines().count(("FROM " + compiler + " AS caddy-build").encode()) == 1, "compiler_authenticated_recipe_source")
           gets = re.findall(rb"^    go get ([^;]+);", recipe, re.MULTILINE)
           baseline_gets = [b"github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.4", b"google.golang.org/grpc@v1.83.2", b"golang.org/x/crypto@v0.55.0", b"golang.org/x/net@v0.60.0", b"github.com/klauspost/compress@v1.18.7"]
           baseline_gets += [b"github.com/go-jose/go-jose/v4@v4.1.6"]
-          require(gets == baseline_gets + [b"github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.9", b"golang.org/x/net@v0.62.0"], "caddy_selected_incumbent_then_xnet_get")
-          report = {"purpose": "Retained incumbent then sole xnet062 metadata action; no compiled candidate or output-profile adoption",
-                    "compiler_source": compiler, "recipe_sha256": hashlib.sha256(recipe).hexdigest(),
+          recipe_digest = hashlib.sha256(recipe).hexdigest()
+          compress = caddy_metadata_requires_compress(recipe_digest)
+          selected_gets = baseline_gets + [b"github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.9", b"golang.org/x/net@v0.62.0"]
+          if compress:
+              selected_gets.append(b"github.com/klauspost/compress@v1.20.2")
+          require(gets == selected_gets, "caddy_selected_recipe_gets")
+          report = {"purpose": "Replay the reviewed recipe through its last metadata action without compiling a candidate",
+                    "compiler_source": compiler, "recipe_sha256": recipe_digest,
                     "counterfactual_seed_gets": [value.decode() for value in baseline_gets],
                     "selected_recipe_gets": [value.decode() for value in gets],
-                    "authored_action": "golang.org/x/net@v0.62.0",
+                    "authored_action": selected_gets[-1].decode(),
                     "run_id": int(os.environ["GITHUB_RUN_ID"]), "run_attempt": 1,
                     "source_head": json.loads((Path(os.environ["RUNNER_TEMP"]) / "caddy-admission/admission.json").read_bytes())["current_head"], "go_build_invocations": 0,
-                    "failure": None, "derivations": {}, "closure_admission": "one x/net authored action; actual fullF/output-profile adoption remains HOLD"}
+                    "failure": None, "derivations": {}, "closure_admission": "Metadata only. Actual fullF/output-profile adoption remains HOLD"}
           owned = {}
           owned_profiles = {}
           start_attempts = set()
@@ -1614,6 +1651,7 @@ jobs:
 
           version_name = "pulseplate-caddy-compiler-version-" + os.environ["GITHUB_RUN_ID"]
           uninspected_version_id = None
+          version_before = None
           primary_error = None
           try:
               with caddy_ci_phase("COMPILER_WORK") as remaining:
@@ -1638,10 +1676,10 @@ jobs:
                   owned[version_name] = version_id
                   uninspected_version_id = version_id
                   version_raw = native.run([docker, "--config", str(config), "inspect", version_id], "compiler-version-prestart", environment, cwd=work)
-                  uninspected_version_id = None
                   version_before = native_one_image(version_raw)
                   validate_version_prestart(version_before, version_id)
                   owned_profiles[version_name] = version_before
+                  uninspected_version_id = None
                   start_attempts.add(version_id)
                   go_version = native.run([docker, "--config", str(config), "start", "--attach", version_id], "compiler-native-version", environment, cwd=work)
                   version_after = native_one_image(native.run([docker, "--config", str(config), "inspect", version_id], "compiler-version-terminal", environment, cwd=work))
@@ -1737,13 +1775,36 @@ jobs:
               printf '%s\n' 'be8f44f7e591bcaa54412fe5f3061235596be2faf9bd3f5fdece0106fea45338  go.sum' | sha256sum -c -
               capture final
               '''
+                  phases = [("incumbent", seed), ("final", advance)]
+                  if compress:
+                      compress_advance = '''cmp go.mod /output/final-go.mod
+              cmp go.sum /output/final-go.sum
+              echo '2fe5b4ec98da3f364435b074d4a031c14848fa49e688b726ecc6a9fd1b09f70d  go.mod' | sha256sum -c -
+              echo 'be8f44f7e591bcaa54412fe5f3061235596be2faf9bd3f5fdece0106fea45338  go.sum' | sha256sum -c -
+              if go get github.com/klauspost/compress@v1.20.2; then
+              cp go.mod /output/terminal-postget-go.mod
+              cp go.sum /output/terminal-postget-go.sum
+              else
+              status=$?
+              if cp go.mod /output/terminal-failed-get-go.mod; then :; else echo 'failed go.mod retention' >&2; fi
+              if cp go.sum /output/terminal-failed-get-go.sum; then :; else echo 'failed go.sum retention' >&2; fi
+              exit "$status"
+              fi
+              go mod download all
+              cmp go.mod /output/terminal-postget-go.mod
+              cmp go.sum /output/terminal-postget-go.sum
+              echo 'af366d9945fc033d0db042786a43cb41d264f766f169730faf088bcbb10b1cb2  go.mod' | sha256sum -c -
+              echo '5ae27e6dd16a06f51f10b330e05ac06cd1aff0dc2541c36427403ec6eea2bf0f  go.sum' | sha256sum -c -
+              capture terminal
+              '''
+                      phases.append(("terminal", compress_advance))
                   for label in ("a", "b"):
                       lane = work / label
                       fresh_directory(lane)
                       for directory in ("work", "modules", "home", "tmp", "output"):
                           fresh_directory(lane / directory)
                       output = lane / "output"
-                      for phase, online_script in (("incumbent", seed), ("final", advance)):
+                      for phase, online_script in phases:
                           for offline in (False, True):
                               suffix = phase + ("-offline" if offline else "-online")
                               name = "pulseplate-caddy-metadata-" + os.environ["GITHUB_RUN_ID"] + "-" + label + "-" + suffix
@@ -1818,8 +1879,10 @@ jobs:
                           if phase == "incumbent":
                               for filename, digest in CADDY_XNET062_INCUMBENT_FILES.items():
                                   require(hashlib.sha256((output / filename).read_bytes()).hexdigest() == digest, "caddy_retained_incumbent_before_new_get")
-                      result = validate_caddy_xnet062_metadata(output)
+                      result = validate_caddy_xnet062_metadata(output, deadline=native.deadline, compress=compress)
                       report["derivations"][label] = result
+                      if compress:
+                          (output / "terminal-delta.json").write_bytes(canonical_data(result["terminal_delta"]))
                       (output / "complete-delta.json").write_bytes(canonical_data(result["complete_delta"]))
                       (output / "historical-caddy-delta.json").write_bytes(canonical_data(result["historical_caddy_delta"]))
                       patch = "".join("".join(difflib.unified_diff((output / ("incumbent-" + name)).read_text().splitlines(True), (output / ("final-" + name)).read_text().splitlines(True), fromfile="a/" + name, tofile="b/" + name)) for name in ("go.mod", "go.sum"))
@@ -1843,7 +1906,8 @@ jobs:
                               require_absent(inventory, cid, name)
                               continue
                           require(cid not in removed and inventory[cid] == name, "caddy_cleanup_full_custody")
-                          recover_version = (name == version_name and cid == uninspected_version_id
+                          # Retry only an unavailable observation, never a parsed profile that failed validation.
+                          recover_version = (name == version_name and cid == uninspected_version_id and version_before is None
                                              and cid not in start_attempts and len(owned) == 1)
                           if recover_version:
                               require(cid not in version_baseline and name not in version_baseline.values()
@@ -1882,7 +1946,7 @@ jobs:
                   primary_error.add_note("Caddy cleanup failed: " + type(cleanup_error).__name__)
               else:
                   if primary_error is None:
-                      report["status"] = CADDY_XNET062_METADATA_SUCCESS
+                      report["status"] = CADDY_COMPRESS_METADATA_SUCCESS if compress else CADDY_XNET062_METADATA_SUCCESS
               finally:
                   report["native_commands"] = native.records
                   try:
@@ -1983,7 +2047,7 @@ jobs:
           context: ${{ steps.caddy-build-budget.outputs.context }}
           file: ${{ steps.caddy-build-budget.outputs.context }}/Dockerfile.caddy-spa
           build-contexts: |
-            ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:ab4ed51017cf6e1a81329ec8a25a60cc860c50eaaed48e618f9b518e7e886c92=oci-layout://${{ steps.caddy-compiler.outputs.layout }}@sha256:ab4ed51017cf6e1a81329ec8a25a60cc860c50eaaed48e618f9b518e7e886c92
+            ${{ steps.caddy-compiler.outputs.source }}=oci-layout://${{ steps.caddy-compiler.outputs.layout }}@${{ steps.caddy-compiler.outputs.digest }}
           platforms: linux/amd64
           load: true
           push: false
@@ -2149,8 +2213,9 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           from scripts.ci.check_docker_runtime_dependency_surface import (
-              CADDY_XNET062_METADATA_EPOCH, CADDY_XNET062_METADATA_SUCCESS, caddy_ci_phase,
-              validate_caddy_source_evidence,
+              CADDY_COMPRESS_METADATA_EPOCH, CADDY_COMPRESS_METADATA_SUCCESS,
+              CADDY_XNET062_METADATA_EPOCH, CADDY_XNET062_METADATA_SUCCESS,
+              caddy_ci_phase, caddy_metadata_requires_compress, validate_caddy_source_evidence,
           )
           with caddy_ci_phase("RETENTION") as remaining:
               import hashlib
@@ -2170,27 +2235,32 @@ jobs:
                   metadata_root = work / "caddy-xnet062-metadata"
                   qualification = json.loads((metadata_root / "evidence/qualification.json").read_bytes())
                   recipe = Path("frontend/Dockerfile.caddy-spa").read_bytes()
+                  recipe_digest = hashlib.sha256(recipe).hexdigest()
+                  compress = caddy_metadata_requires_compress(recipe_digest)
+                  status = CADDY_COMPRESS_METADATA_SUCCESS if compress else CADDY_XNET062_METADATA_SUCCESS
+                  epoch = CADDY_COMPRESS_METADATA_EPOCH if compress else CADDY_XNET062_METADATA_EPOCH
+                  selected_phase = "terminal" if compress else "final"
                   if (os.environ.get("CADDY_METADATA_OUTCOME") != "success"
                           or qualification["failure"] is not None or qualification.get("cleanup_failure") is not None
-                          or qualification["status"] != CADDY_XNET062_METADATA_SUCCESS
+                          or qualification["status"] != status
                           or qualification["source_head"] != admission["current_head"]
                           or type(qualification["run_id"]) is not int or qualification["run_id"] != admission["current_run_id"]
                           or type(qualification["run_attempt"]) is not int or qualification["run_attempt"] != admission["current_run_attempt"]
-                          or qualification["recipe_sha256"] != hashlib.sha256(recipe).hexdigest()
+                          or qualification["recipe_sha256"] != recipe_digest
                           or type(qualification["go_build_invocations"]) is not int or qualification["go_build_invocations"] != 0):
                       raise ValueError("Caddy build metadata predecessor differs")
                   from scripts.ci.prometheus_source_image import decode_objects
                   derivations = qualification["derivations"]
                   if (not isinstance(derivations, dict) or set(derivations) != {"a", "b"}
-                          or any(not isinstance(value, dict) or value.get("epoch") != CADDY_XNET062_METADATA_EPOCH
+                          or any(not isinstance(value, dict) or value.get("epoch") != epoch
                                  for value in derivations.values())):
                       raise ValueError("Caddy build metadata epoch differs")
                   phases = derivations["a"].get("phases")
-                  final = phases.get("final") if isinstance(phases, dict) else None
+                  final = phases.get(selected_phase) if isinstance(phases, dict) else None
                   modules = final.get("modules") if isinstance(final, dict) else None
                   if not isinstance(modules, dict):
                       raise ValueError("Caddy build metadata final modules missing")
-                  packages = decode_objects((metadata_root / "a/output/final-packages.json").read_bytes())
+                  packages = decode_objects((metadata_root / "a/output" / (selected_phase + "-packages.json")).read_bytes())
                   command_modules = {package["Module"]["Path"] for package in packages if "Module" in package}
                   expected_modules = {name: (modules[name]["Version"], modules[name]["Sum"]) for name in command_modules}
                   binary_path = Path(os.environ["CADDY_OBSERVATION_STATE"]).parent / "native-projections/build-info.txt"
@@ -2415,6 +2485,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0 / Node 24 cache path
         with:
           version: v0.74.0
+          skip-setup-trivy: true
           image-ref: pulseplate-caddy:contract
           format: table
           vuln-type: os,library

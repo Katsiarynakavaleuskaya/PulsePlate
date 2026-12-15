@@ -55,5 +55,5 @@ pytest~=9.1.1
 # Required by the focused Coverage HTML security canary selected by pre-commit.
 coverage>=7.15.4,<7.15.5
 
-# Security: the October 24 filelock advisory cohort is fixed in 4.2.1.
-filelock>=4.2.1,<5.0.0
+# Security: retain the filelock floor for the December advisory cohort.
+filelock>=4.3.0,<5.0.0

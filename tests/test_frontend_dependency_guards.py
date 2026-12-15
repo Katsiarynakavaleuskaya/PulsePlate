@@ -354,6 +354,7 @@ FRONTEND_BRACE_EXPANSION_SURFACES = frozenset(
 NPM_READINESS_ADVISORY_RANGES = {
     "dompurify": {
         "GHSA-39q2-94rc-95cp": ("<=3.3.3",),
+        "GHSA-4w3q-35jp-p934": ("<=3.3.3",),
         "GHSA-55q2-fjhq-7xh7": ("<=3.4.12",),
         "GHSA-63q7-h895-m982": ("<2.0.17",),
         "GHSA-6688-9rhm-gjv2": ("<=3.4.15",),
@@ -361,6 +362,7 @@ NPM_READINESS_ADVISORY_RANGES = {
         "GHSA-87xg-pxx2-7hvx": ("==3.4.4",),
         "GHSA-8hgg-xxm5-3873": ("<1.0.11",),
         "GHSA-94h2-9755-qfgp": ("<3.4.18",),
+        "GHSA-9p3w-6h5p-cv75": ("<=3.3.3",),
         "GHSA-c2j3-45gr-mqc4": ("<=3.4.11",),
         "GHSA-c6gr-qvv4-5v3f": ("<=3.4.16",),
         "GHSA-cg2g-xh64-v4q7": (">=3.4.4,<=3.4.16",),
@@ -395,6 +397,8 @@ NPM_READINESS_ADVISORY_RANGES = {
 }
 
 NPM_READINESS_ADVISORY_CONTROLS = (
+    ("dompurify", "GHSA-9p3w-6h5p-cv75", "<=3.3.3", ("3.3.2", "3.3.3"), ("3.3.4", "3.5.0")),
+    ("dompurify", "GHSA-4w3q-35jp-p934", "<=3.3.3", ("3.3.2", "3.3.3"), ("3.3.4", "3.5.0")),
     ("dompurify", "GHSA-hrxw-jjj6-2g2j", "<3.5.0", ("3.4.17", "3.4.18"), ("3.5.0", "3.5.1")),
     ("dompurify", "GHSA-qm7q-q8h9-jg8q", "<3.4.18", ("3.4.16", "3.4.17"), ("3.4.18", "3.5.0")),
     ("dompurify", "GHSA-94h2-9755-qfgp", "<3.4.18", ("3.4.16", "3.4.17"), ("3.4.18", "3.5.0")),
@@ -2039,10 +2043,10 @@ def _assert_npm_readiness_advisory_inventory() -> None:
         assert affected and unaffected
         expected[target].setdefault(advisory, set()).add(interval)
     assert {target: len(rows) for target, rows in expected.items()} == {
-        "dompurify": 37,
+        "dompurify": 39,
         "zod": 2,
     }, "NPM readiness advisory inventory drift"
-    assert len(NPM_READINESS_ADVISORY_CONTROLS) == 43
+    assert len(NPM_READINESS_ADVISORY_CONTROLS) == 45
     for target, rows in expected.items():
         actual = FRONTEND_SECURITY_TARGETS[target]["advisories"]
         assert {

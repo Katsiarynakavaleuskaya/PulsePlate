@@ -32,35 +32,17 @@ host would also need to qualify its selected Linux guest or emulation path.
 On the current MacBook, send Linux builds to the development VPS and keep
 Xcode and Simulator local. Close the Apple tools after the check finishes.
 
-## Caddy compiler first publication for PR #2491
+## Published image prerequisites
 
-Before merging, verify custody of a window in which the introducing push can
-stay at the tip of `main` through the first compiler publication and digest
-pullback. Coordinate other merges with their owners. Check the successor's
-original successful Caddy build and compiler upload, their artifact IDs and
-expiry times, the remaining original qualification/support/candidate artifact
-horizon, and the staging prerequisites. Reserve enough time for the bounded
-staging operation. If the window or the artifacts cannot be verified, hold
-the merge. Workflow concurrency alone cannot reserve this window.
-
-For the #2491 selected Prometheus generation, verify the original source,
-package companion and pair jobs and the selected output before qualifying the
-Caddy caller. The CI and CD prototypes include the shell corrections and the
-staging preparation step. Independently compare their complete bytes and
-Nightly's test-only prefetch, then derive all three caller pins from the same
-reviewed controller. Preserve the original Caddy and Alertmanager evidence
-and the new Prometheus producer's own selection and publication records.
-
-The trusted-main staging job owns first publication. Record its run, attempt,
-job, write step and digest pullback. After an interruption, use the existing
-retry only when the original write was affirmatively skipped and the tag is
-absent. Hold on an uncertain write, an intervening main update before first
-publication, or unavailable original compiler evidence. Preserve those
-observations for a separately authorized recovery. A metadata artifact,
-orphaned Caddy evidence ZIP or existing tag cannot establish a successful
-original compiler upload. After verified publication, ordinary later staging
-uses the immutable Dockerfile digest. The Prometheus retention cycle applies
-to its own artifacts.
+[PR #2513](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2513)
+introduced the current publisher on main. This lane consumes the upstream
+image selection. Do not restore the earlier RDEV-specific producer,
+compiler, or controller pins during a base update. Follow the existing
+[publisher procedure](../../scripts/AGENTS.md#publisher-repair-designation)
+for the deployed generation. Check the current main commit, the original
+publication and immutable pullback, then verify the selected consumers
+on the actual updated PR. A historical candidate build alone does not
+establish publication. Stop a dependent check if its evidence is missing.
 
 ## Agent/operator quick path
 
@@ -192,8 +174,9 @@ interpolated Compose, homes or auth data. Reconnect to the same run before any
 retry; SSH/tmux completion proves neither guest completion nor child termination.
 
 Follow the existing [off-VPS checkpoint and recovery procedure](#off-vps-checkpoint-before-a-long-run-and-recovery-after-reboot).
-Verify returned logs/results and recovery checkpoints outside the VPS before the
-next long phase or removal. Then use supported runtime commands only for
+Verify the current source capture, both patches, reviewed untracked bytes,
+manifests and completed results outside the VPS before the next long phase
+or removal. Then use supported runtime commands only for
 positively task-owned disposable resources, preserving the original command
 result if cleanup fails. Remove images/volumes only when unneeded by other
 runs/recovery and containing no unique data; record disk free before/after and
@@ -369,14 +352,15 @@ These future instructions are not observed transfer or test evidence.
 ```bash
 set -euo pipefail
 RDEV_SOURCE="$PWD"
-RDEV_CAPTURE=<new-private-owned-capture-directory>
+RDEV_CAPTURE="$HOME/.codex/artifacts/rdev01/REPLACE-FRESH-CAPTURE"
 RDEV_BRANCH="$(git branch --show-current)"
 RDEV_HEAD="$(git rev-parse HEAD)"
-RDEV_BASE=<coordinator-admitted-current-main-sha>
+RDEV_BASE="REPLACE-COORDINATOR-ADMITTED-MAIN-SHA"
 # This is a real source ref, not an alias manufactured to steer test selection.
 test "$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')" = "$RDEV_BASE"
 umask 077
-mkdir "$RDEV_CAPTURE"   # Collision stops; never reuse an old capture.
+test "$RDEV_CAPTURE" != "$HOME/.codex/artifacts/rdev01/REPLACE-FRESH-CAPTURE"
+mkdir "$RDEV_CAPTURE"   # Collision stops. Never reuse an old capture.
 # EXAMPLE ONLY: replace with this run's complete coordinator-admitted source paths,
 # including inherited pending-merge I/W changes needed for the selected source.
 RDEV_SELECTED=(CONTRIBUTING.md docs/dev/CODEX_SKILLS.md docs/dev/REMOTE_DEVELOPMENT.md docs/roadmap/BACKLOG_LEDGER.md frontend/AGENTS.md frontend/vite.config.ts frontend/src/config/__tests__/remoteDevelopmentProxy.test.ts)
@@ -409,6 +393,22 @@ or EOL/filter normalization preventing exact bytes stop transfer for scope revie
 No home, `.git` administration, `.env`, credentials/auth, private keys/browser
 profiles, `.venv` or dependency caches. No follow-link copy, `--delete` or two-way
 sync. This bounded cooperative freeze does not promise hostile same-user exclusion.
+
+After reviewing the complete list and before transferring the capture,
+preserve the untracked bytes alongside the two patches. The capture
+directory must be outside the checkout. Keep both trees frozen during
+the copy. Compare every selected regular file to the reviewed manifest
+before and after copying. An absent payload directory is a failed capture
+even if the list is empty.
+
+```bash
+# MAC, after path and content review in the same strict shell
+mkdir "$RDEV_CAPTURE/untracked"
+if test -s "$RDEV_CAPTURE/newfiles.z"; then
+  rsync -rtp --from0 --files-from="$RDEV_CAPTURE/newfiles.z" \
+    "$RDEV_SOURCE/" "$RDEV_CAPTURE/untracked/"
+fi
+```
 
 ### Receive and verify in the selected Linux container
 
@@ -517,11 +517,20 @@ empty transition: omit only its check/apply pair after both files' type,
 readability and captured hash checks. Missing input is never empty input, and a
 failed nonempty check/apply stops. Keep the source/receiver freeze and reviewed
 real parent paths throughout; these checks do not exclude a hostile same-UID
-writer. No unsafe-path apply. Once the receiver exists, copy selected regular
-new files from frozen Mac:
+writer. No unsafe-path apply. After both patches, copy only the reviewed
+new files from the verified Mac capture. Check the destination parents
+again and reject existing leaves before copying.
 
 ```bash
-rsync -rtp --from0 --files-from="$RDEV_CAPTURE/newfiles.z" "$RDEV_SOURCE/" pulseplate-rdev01:/home/dev/work/PulsePlate/worktrees/<owned-receiver>/
+# MAC, set the inspected name of the existing receiver on the host
+RDEV_HOST_RECEIVER_NAME="REPLACE-OWNED-RECEIVER"
+test "$RDEV_HOST_RECEIVER_NAME" != "REPLACE-OWNED-RECEIVER"
+[[ "$RDEV_HOST_RECEIVER_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
+test -d "$RDEV_CAPTURE/untracked"
+if test -s "$RDEV_CAPTURE/newfiles.z"; then
+  rsync -rtp --from0 --files-from="$RDEV_CAPTURE/newfiles.z" \
+    "$RDEV_CAPTURE/untracked/" "pulseplate-rdev01:/home/dev/work/PulsePlate/worktrees/$RDEV_HOST_RECEIVER_NAME/"
+fi
 ```
 
 At BOTH ends compare bundle/patch/list hashes, recorded source branch provenance,
@@ -899,11 +908,13 @@ VITE_API_BASE=/api/v1 ./scripts/frontend_npm.sh --prefix frontend run dev -- --m
 ```
 
 Only **development serve in mode remote**, explicitly excluding preview, enables
-the Vite proxy. It forwards canonical `/api/v1` and descendants unchanged to
+the HTTP proxy. It forwards canonical `/api/v1` and descendants unchanged to
 `http://127.0.0.1:8001` inside the same container. `/api/v10` and non-API paths do
 not match. Default dev, build, test and `preview --mode remote` retain their
 existing behavior. The target is fixed, with no rewrite, WS, auth injection or
-external redirect following. The backend retains auth/error/entitlement authority.
+external redirect following. RD01-05 covers HTTP preview and does not
+forward WebSocket upgrades for `/api/v1/pro/ws` or `/ws`. The backend retains
+authentication, error handling and entitlement checks.
 
 ## Explicit private SSH preview and local iOS Simulator
 
@@ -1194,8 +1205,11 @@ rsync -rtp --from0 --files-from="$RDEV_BACKUP_LIST" \
 
 At both ends compare the complete selected inventory, bytes, modes and SHA-256
 for every file, not just archive size or rsync exit0. Verify the copied bundle
-natively on the Mac and check all seven original I/W source states still match
-the frozen source. Preserve the before/after inventories, both-end equality and
+natively on the Mac. Verify every path in the admitted index and working
+tree inventories, including additions, staged deletions and same-path
+re-additions. Compare the bundle, both patches, all NUL lists and every
+file in the untracked payload to the original private capture. Confirm
+all selected paths still match the frozen source. Preserve the before/after inventories, both-end equality and
 copy exit in a separate private receipt. A partial/failed/unverified copy leaves
 the long run pending; never rerun it on the Mac as a fallback. Keep originals.
 

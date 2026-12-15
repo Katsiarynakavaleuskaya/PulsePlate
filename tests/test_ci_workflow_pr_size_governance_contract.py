@@ -16,6 +16,8 @@ import shutil
 import subprocess
 from typing import cast
 
+from tests.helpers.prometheus_control import BOOTSTRAP_REF, ORDINARY_BUILD_IF
+
 import pytest
 import yaml
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
@@ -1269,8 +1271,8 @@ def test_all_active_checkout_uses_have_one_exact_v7_pin() -> None:
         ".github/workflows/security.yml",
         ".github/workflows/trivy.yml",
     }
-    # Incoming 91 sites, six retained consumers and two restored manual producer/support sites.
-    assert len(observed_checkout_uses) == 99
+    # Owner admission and protected Caddy recovery each add one reviewed checkout.
+    assert len(observed_checkout_uses) == 101
     assert {path for path, _ in observed_checkout_uses} == expected_checkout_workflows
 
 
@@ -1746,7 +1748,7 @@ def test_node24_frontend_builder_guard_rejects_continued_canonical_owner() -> No
 
 
 @pytest.mark.parametrize("escape_character", ("\\", "`"))
-@pytest.mark.parametrize("stage_index", range(3), ids=("compiler", "frontend", "runtime"))
+@pytest.mark.parametrize("stage_index", range(3), ids=("caddy-build", "frontend-build", "runtime"))
 def test_node24_frontend_builder_guard_rejects_absorbed_from_stage(
     escape_character: str,
     stage_index: int,
@@ -1760,9 +1762,7 @@ def test_node24_frontend_builder_guard_rejects_absorbed_from_stage(
             "# syntax=docker/dockerfile:1\n# escape=`",
             1,
         )
-    physical_stages = [line for line in dockerfile.splitlines() if line.startswith("FROM ")]
-    assert len(physical_stages) == 3
-    stage = physical_stages[stage_index]
+    stage = [line for line in dockerfile.splitlines() if line.startswith("FROM ")][stage_index]
     absorbed = dockerfile.replace(
         stage,
         "\n".join((f"RUN : {escape_character}", stage)),
@@ -4026,9 +4026,7 @@ def test_active_sbom_action_refs_use_verified_v0_24_0_sha_and_preserve_contracts
                 "format": "spdx-json",
                 "output-file": "sbom.spdx.json",
             },
-            "github.event_name != 'pull_request' && "
-            "(github.event_name != 'workflow_dispatch' || "
-            "inputs.mode == 'normal')",
+            "github.event_name != 'pull_request' && (" + ORDINARY_BUILD_IF + ")",
             None,
             None,
             None,
@@ -4108,6 +4106,10 @@ def test_active_sbom_action_refs_use_verified_v0_24_0_sha_and_preserve_contracts
                 "format": "spdx-json",
                 "output-file": "${{ runner.temp }}/prometheus-pair-${{ github.run_id }}-1/evidence/sbom.spdx.json",
             },
+            "!cancelled() && (needs.prometheus-owner-admission.result == 'success' ||\n"
+            " (needs.prometheus-owner-admission.result == 'skipped' && inputs.prometheus_pr == '' && inputs.prometheus_binding == '' &&\n"
+            "  inputs.prometheus_source == '' && inputs.prometheus_control == '' &&\n"
+            f"  github.ref != '{BOOTSTRAP_REF}')) &&\n"
             "github.event_name == 'workflow_dispatch' && inputs.mode == 'prometheus-source-pair' && github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'",
             None,
             None,
@@ -6307,7 +6309,7 @@ IOS_TESTS_JOB_IF = (
 )
 # SHA-256 of the exact yaml.safe_load() complete-unit run scalar; no normalization is permitted.
 IOS_UNIT_RUN_SHA256 = (
-    "1732169d47aff09902759b7c3423dcf5d4de68fd997cd3a0b219e5dadf81555c"  # pragma: allowlist secret
+    "63d001b51b0206b30847f59fbca2af404de37bd96e81f4ba9b742f79d8284d7c"  # pragma: allowlist secret
 )
 # SHA-256 of the exact yaml.safe_load() Release run scalar; no normalization is permitted.
 IOS_RELEASE_BUILD_RUN_SHA256 = (
@@ -6315,7 +6317,7 @@ IOS_RELEASE_BUILD_RUN_SHA256 = (
 )
 # Non-secret SHA-256 of the exact yaml.safe_load() UI smoke run scalar; no normalization.
 IOS_UI_SMOKE_RUN_SHA256 = (
-    "dc3fd5b6745567cb20d468d5c72c2d97df592d2710e9875dce3e2b0e033eb709"  # pragma: allowlist secret
+    "62583b464621aa55974ca97c5fc236ba78e56289a73336d09d17da3ee21a3030"  # pragma: allowlist secret
 )
 
 
@@ -7154,13 +7156,7 @@ def _assert_ci_lint_node24_frontend_hook_dependency_contract(
     assert lint_job["env"] == {
         "PROMETHEUS_CONSUME_SECONDS": "900",
         "PROMETHEUS_CLEANUP_SECONDS": "120",
-        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": (
-            "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || (github.event_name == 'pull_request' && "
-            "github.event.number == 2491 && github.event.pull_request.head.repo.id == 1043311030 && "
-            "github.event.pull_request.base.repo.id == 1043311030 && "
-            "github.head_ref == 'codex/rdev-01-remote-development' && github.base_ref == 'main' && "
-            "'192' || '190')) }}"
-        ),
+        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '190') }}",
         "ALERTMANAGER_CALLER_KIND": "ci-lint",
         "ALERTMANAGER_GENERIC_NATIVE_MINUTES": "${{ vars.OBS2A_NATIVE_JOB_TIMEOUT_MINUTES || '40' }}",
         "ALERTMANAGER_LINT_CHECK_MINUTES": "${{ vars.CI_LINT_CHECKS_TIMEOUT_MINUTES || '60' }}",

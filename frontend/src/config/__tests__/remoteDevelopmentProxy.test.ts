@@ -187,7 +187,7 @@ describe.sequential("remote development native API transport", () => {
       "serve",
     );
     expect(Object.keys(resolved.server.proxy ?? {})).toEqual(["^/api/v1(?:[/?]|$)"]);
-    expect(resolved.server.proxy?.["^/api/v1(?:[/?]|$)"]).toMatchObject({
+    expect(resolved.server.proxy?.["^/api/v1(?:[/?]|$)"]).toEqual({
       target: "http://127.0.0.1:8001",
     });
   });
@@ -281,7 +281,7 @@ describe.sequential("remote development native API transport", () => {
         "serve",
       );
       expect(Object.keys(resolved.server.proxy ?? {})).toEqual(["^/api/v1(?:[/?]|$)"]);
-      expect(resolved.server.proxy?.["^/api/v1(?:[/?]|$)"]).toMatchObject({
+      expect(resolved.server.proxy?.["^/api/v1(?:[/?]|$)"]).toEqual({
         target: "http://127.0.0.1:8001",
       });
       const inline = {
