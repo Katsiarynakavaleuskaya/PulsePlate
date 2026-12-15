@@ -19,7 +19,13 @@ import pytest
 import yaml
 
 from scripts import verify_premium_alias_telemetry as verifier
-from tests.helpers.prometheus_control import pinned_prometheus_control_bytes
+from tests.helpers.prometheus_control import (
+    BOOTSTRAP_REF,
+    ORDINARY_BUILD_IF,
+    OWNER_DISPATCH_HOST,
+    OWNER_OR_LEGACY,
+    pinned_prometheus_control_bytes,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CD_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "cd.yml"
@@ -38,6 +44,7 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
         "build",
         "security-scan",
         "publish",
+        "prometheus-owner-admission",
         "prometheus-source-qualification",
         "prometheus-ghcr-package-qualification",
         "backend-arm-sdk-qualification",
@@ -68,6 +75,15 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
             "default": "unchanged",
             "options": ["unchanged", "xnet060-replay", "xnet062-replay"],
         },
+        **{
+            key: {"description": desc, "type": "string", "required": False, "default": ""}
+            for key, desc in {
+                "prometheus_pr": "Open same-repository PR approved by the repository owner for this producer stage",
+                "prometheus_binding": "Owner-reviewed v1 base, controller, P0, stage source and raw inventory SHA-256",
+                "prometheus_source": "Exact independently reviewed P0 or P1 commit for this stage",
+                "prometheus_control": "Independently reviewed bootstrap controller or exact protected main executor",
+            }.items()
+        },
         "tool_prefetch_predecessor": {
             "description": "Exact failed precompile run:artifact evidence selector; no dispatch authorization",
             "type": "string",
@@ -75,10 +91,31 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
             "default": "",
         },
     }
-    assert workflow["concurrency"] == {
-        "group": "ghcr-build-push-${{ github.sha }}",
-        "cancel-in-progress": False,
+    admission = jobs["prometheus-owner-admission"]
+    assert " ".join(admission["if"].split()) == OWNER_DISPATCH_HOST
+    assert admission["permissions"] == {"actions": "read", "contents": "read"}
+    assert (
+        admission["steps"][0]["name"] == "Require the literal reviewed native ref before checkout"
+    )
+    assert "secrets." not in str(admission["steps"][0])
+    assert admission["steps"][1]["with"] == {
+        "ref": "${{ github.sha }}",
+        "persist-credentials": False,
     }
+    assert admission["outputs"] == {"qualified_pr": "${{ steps.release.outputs.qualified_pr }}"}
+    assert " ".join(workflow["concurrency"]["group"].split()) == (
+        "${{ "
+        + OWNER_DISPATCH_HOST
+        + " && format('prometheus-owner-admission-{0}', github.run_id) || format('ghcr-build-push-{0}', github.sha) }}"
+    )
+    assert " ".join(workflow["run-name"].split()) == (
+        "${{ "
+        + OWNER_DISPATCH_HOST
+        + " && format('PP/{0}/{1}/{2}', inputs.prometheus_pr, "
+        + "(inputs.mode == 'prometheus-oras-qualify' && 'T' || inputs.mode == 'prometheus-source-qualify' && 'Q' || 'B'), "
+        + "inputs.prometheus_binding) || (github.event_name == 'workflow_dispatch' && 'Docker Build and Push (manual)' || '') }}"
+    )
+    assert workflow["concurrency"]["cancel-in-progress"] is False
     assert jobs["security-scan"]["needs"] == "build"
     assert jobs["publish"]["needs"] == ["build", "security-scan"]
     assert jobs["build"]["permissions"] == {"actions": "read", "contents": "read"}
@@ -112,9 +149,9 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
         ("prometheus-ghcr-package-qualification", {"contents": "read", "packages": "read"}),
     ):
         job = jobs[name]
-        assert " ".join(job["if"].split()) == qualification_condition
+        assert " ".join(job["if"].split()) == OWNER_OR_LEGACY + " " + qualification_condition
         assert job["permissions"] == permissions
-        assert "needs" not in job
+        assert job["needs"] == "prometheus-owner-admission"
         assert "environment" not in job
         assert "continue-on-error" not in job
         steps = job["steps"]
@@ -143,8 +180,21 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
         ),
         "PROMETHEUS_MODULE_ACTION": "${{ inputs.prometheus_module_action }}",
     }
+    owner_step = next(
+        step
+        for step in source_steps
+        if step["name"] == "Bind the nominated producer data without executing it"
+    )
+    assert owner_step["if"] == "inputs.prometheus_pr != ''"
+    assert owner_step["env"] == {
+        "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+        "GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+    }
+    assert source_steps.index(owner_step) < source_steps.index(metadata_step)
     assert all(
-        str(step).count("secrets.") == (1 if step is metadata_step else 0) for step in source_steps
+        str(step).count("secrets.")
+        == (2 if step is owner_step else 1 if step is metadata_step else 0)
+        for step in source_steps
     )
     package_steps = jobs["prometheus-ghcr-package-qualification"]["steps"]
     package = next(step for step in package_steps if step.get("id") == "package")
@@ -181,7 +231,7 @@ def test_build_manual_mode_cannot_fall_through_to_ordinary_publication(
     event: str, mode: str | None, ordinary: bool, publish: bool
 ) -> None:
     jobs = yaml.safe_load((REPO_ROOT / ".github/workflows/build.yml").read_text())["jobs"]
-    ordinary_expression = "github.event_name != 'workflow_dispatch' || inputs.mode == 'normal'"
+    ordinary_expression = ORDINARY_BUILD_IF
     assert " ".join(jobs["build"]["if"].split()) == ordinary_expression
     assert " ".join(jobs["security-scan"]["if"].split()) == ordinary_expression
     assert " ".join(jobs["publish"]["if"].split()) == (
@@ -197,6 +247,106 @@ def test_build_manual_mode_cannot_fall_through_to_ordinary_publication(
 PRODUCTION_ENV_READY_ENV_FETCH = (
     'get_actions_variable "environments/production/variables" "PRODUCTION_ENV_READY"'
 )
+
+
+def test_caddy_compiler_recovery_shares_build_lock_without_deploying() -> None:
+    workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_text())
+    inputs = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]
+    assert inputs["caddy_compiler_recovery"]["type"] == "string"
+    assert inputs["caddy_compiler_recovery"]["required"] is False
+    assert "PP/CADDY-COMPILER-RECOVERY/{0}" in workflow["run-name"]
+
+    jobs = workflow["jobs"]
+    ordinary = jobs["build"]
+    recovery = jobs["caddy-compiler-recovery"]
+    assert (
+        recovery["concurrency"]
+        == ordinary["concurrency"]
+        == {
+            "group": "cd-build-${{ github.ref_name }}",
+            "cancel-in-progress": False,
+        }
+    )
+    assert " ".join(recovery["if"].split()) == (
+        "github.event_name == 'workflow_dispatch' "
+        "&& github.repository == 'Katsiarynakavaleuskaya/PulsePlate' "
+        "&& github.repository_id == '1043311030' "
+        "&& github.ref == 'refs/heads/main' && github.run_attempt == 1 "
+        "&& inputs.caddy_compiler_recovery != '' "
+        "&& inputs.alertmanager_mode == 'disabled' && inputs.postgres_mode == 'disabled'"
+    )
+    assert "github.event_name == 'push'" in ordinary["if"]
+    assert recovery["permissions"] == {
+        "actions": "read",
+        "contents": "read",
+        "pull-requests": "read",
+        "packages": "write",
+    }
+    source, checkout, bootstrap, *compiler_steps = recovery["steps"]
+    assert source["id"] == "compiler-source"
+    assert source["env"]["CADDY_RECOVERY_BINDING"] == "${{ inputs.caddy_compiler_recovery }}"
+    assert "repos/Katsiarynakavaleuskaya/PulsePlate/pulls/2513" in source["run"]
+    assert 'test "$expected" = "$source"' in source["run"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"] == {
+        "ref": "${{ steps.compiler-source.outputs.source }}",
+        "persist-credentials": False,
+    }
+    assert (
+        bootstrap["env"]["CADDY_RECOVERY_SOURCE"] == "${{ steps.compiler-source.outputs.source }}"
+    )
+    _, start, heredoc = bootstrap["run"].partition("<<'PYTHON'\n")
+    python_source, end, remainder = heredoc.partition("\nPYTHON")
+    assert start and end and not remainder.strip()
+    authorization, path_setup, launch = [], [], []
+    for statement in ast.parse(python_source).body:
+        match statement:
+            case ast.If(test=check, body=[ast.Raise()]):
+                if any(
+                    isinstance(node, ast.Constant) and node.value == "rev-parse"
+                    for node in ast.walk(check)
+                ):
+                    authorization.append(statement.lineno)
+            case ast.Expr(
+                value=ast.Call(
+                    func=ast.Attribute(
+                        value=ast.Attribute(value=ast.Name(id="sys"), attr="path"), attr="insert"
+                    )
+                )
+            ):
+                path_setup.append(statement.lineno)
+            case ast.Expr(
+                value=ast.Call(func=ast.Attribute(value=ast.Name(id="runpy"), attr="run_module"))
+            ):
+                launch.append(statement.lineno)
+    assert len(authorization) == len(path_setup) == len(launch) == 1
+    assert authorization[0] < path_setup[0] < launch[0]
+
+    prep_index = next(
+        i for i, step in enumerate(ordinary["steps"]) if step.get("id") == "compiler-prepare"
+    )
+    ordinary_steps = ordinary["steps"][prep_index : prep_index + 4]
+    for recover, push, phase in zip(
+        compiler_steps, ordinary_steps, ("prepare", "check", "publish", "cleanup"), strict=True
+    ):
+        assert {key: value for key, value in recover.items() if key not in {"run", "env"}} == {
+            key: value for key, value in push.items() if key not in {"run", "env"}
+        }
+        assert recover["env"] == {
+            **push["env"],
+            "CADDY_RECOVERY_SOURCE": "${{ steps.compiler-source.outputs.source }}",
+        }
+        assert recover["run"] == (
+            'python3 -I -S -B "$RUNNER_TEMP/caddy-compiler-recovery.py" '
+            f'"$CADDY_RECOVERY_SOURCE" {phase}'
+        )
+    assert [step.get("id") for step in compiler_steps] == [
+        "compiler-prepare",
+        "compiler-check",
+        "compiler-publisher",
+        None,
+    ]
+    assert all("caddy-compiler-recovery" not in str(job.get("needs", [])) for job in jobs.values())
 
 
 def test_production_deploy_jobs_use_bridge_job_outputs() -> None:
@@ -513,6 +663,7 @@ def test_cd_has_no_prometheus_candidate_publication_carrier() -> None:
     dispatch = triggers["workflow_dispatch"]
     assert set(dispatch) == {"inputs"}
     assert set(dispatch["inputs"]) == {
+        "caddy_compiler_recovery",
         "postgres_mode",
         "source_sha",
         "alertmanager_mode",
@@ -545,7 +696,7 @@ def test_cd_has_no_prometheus_candidate_publication_carrier() -> None:
     assert "github.event_name == 'workflow_dispatch'" in alert["if"]
     assert "github.run_attempt == 1" in alert["if"]
     assert "github.repository == 'Katsiarynakavaleuskaya/PulsePlate'" in alert["if"]
-    assert alert["permissions"] == {"contents": "read", "actions": "read"}
+    assert alert["permissions"] == {"contents": "read", "actions": "read", "pull-requests": "read"}
     assert 'test "$ALERTMANAGER_MODE" = module-qualify' in alert["steps"][0]["run"]
     assert "prometheus-grpc-candidate-publish" not in jobs
     assert workflow["permissions"] == {
@@ -966,22 +1117,34 @@ def test_am_current_Q_S_producer_have_closed_sources_and_complete_owned_budgets(
     """This is producer qualification; the separate publisher retains its own admission."""
     workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
-    for name in (
-        "alertmanager-module-qualification",
-        "alertmanager-input-inspection",
-        "alertmanager-candidate-build",
+    for name, mode in (
+        ("alertmanager-module-qualification", "module-qualify"),
+        ("alertmanager-input-inspection", "support-inspect"),
+        ("alertmanager-candidate-build", "build"),
     ):
         job = jobs[name]
-        assert "github.event_name == 'workflow_dispatch'" in job["if"]
-        assert "github.run_attempt == 1" in job["if"]
-        assert "refs/heads/codex/dependency-alertmanager-remediation" in job["if"]
-        assert "refs/heads/main" in job["if"]
-        assert "refs/heads/codex/python-setup-security-stabilization" not in job["if"]
-        clean = next(
-            step
-            for step in job["steps"]
-            if step["name"] == "Require clean AM source before executable imports"
+        assert job["if"] == (
+            f"github.event_name == 'workflow_dispatch' && inputs.alertmanager_mode == '{mode}' "
+            "&& github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030' "
+            "&& github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616' "
+            "&& github.triggering_actor == github.actor && github.run_attempt == 1 "
+            "&& (github.ref == 'refs/heads/codex/stabilize-main-docker-proxy-20261204' || github.ref == 'refs/heads/main') "  # pragma: allowlist secret - public Git ref
+            "&& inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled' "
+            "&& inputs.caddy_compiler_recovery == ''"
         )
+        assert job["env"]["ALERTMANAGER_PRODUCER_PR"] == "2513"
+        assert set(job["permissions"].values()) == {"read"}
+        assert "needs" not in job and "environment" not in job
+        checkout, clean = job["steps"][1:3] if mode == "module-qualify" else job["steps"][:2]
+        assert checkout["uses"] == "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+        assert checkout["with"] == {
+            "ref": "${{ github.sha }}",
+            "fetch-depth": 0,
+            "persist-credentials": False,
+        }
+        assert clean["name"] == "Require clean AM source before executable imports"
+        assert clean["env"] == {"GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}"}
+        assert clean["run"] == jobs["alertmanager-module-qualification"]["steps"][2]["run"]
         assert "--others --ignored --exclude-standard" in clean["run"]
         assert "--others --exclude-standard" in clean["run"]
         assert "git clean" not in clean["run"]
@@ -1043,12 +1206,178 @@ def test_am_current_Q_S_producer_have_closed_sources_and_complete_owned_budgets(
         if step["name"] == "Select AM Python without dependency or SDK installation"
     )
     assert install["with"]["skip-base-install"] == "true"
+    candidate = producer["steps"][-2]
+    assert candidate["env"]["SOURCE_SHA"] == "${{ inputs.source_sha }}"
+    assert candidate["env"]["AM_HOST_PYTHON"] == "${{ steps.am-python.outputs.python }}"
+    assert 'test "$checkout_sha" = "$SOURCE_SHA"' in candidate["run"]
+    for kind in ("qualification", "support"):
+        for field in ("run", "artifact", "source"):
+            operand = f"{kind}_{field}"
+            expected = "${{ inputs.alertmanager_" + operand + " }}"
+            assert candidate["env"][operand.upper()] == expected
+            assert f'--alertmanager-{kind}-{field} "${operand.upper()}"' in candidate["run"]
+    assert producer["steps"][-1]["with"]["include-hidden-files"] is True
     assert producer["permissions"] == {
         "contents": "read",
         "actions": "read",
         "pull-requests": "read",
         "packages": "read",
     }
+
+
+@pytest.mark.parametrize(
+    ("job", "mode"),
+    [
+        ("alertmanager-module-qualification", "module-qualify"),
+        ("alertmanager-input-inspection", "support-inspect"),
+        ("alertmanager-candidate-build", "build"),
+    ],
+)
+def test_alertmanager_producer_authenticates_the_native_dispatch(
+    tmp_path: Path, job: str, mode: str
+) -> None:
+    """Run the shared admission with native jq, synthetic API replies and a fixed Git graph."""
+    bash = shutil.which("bash", path=os.defpath)
+    assert bash and shutil.which("jq", path=os.defpath)
+    workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_bytes())
+    guard = workflow["jobs"][job]["steps"][2 if mode == "module-qualify" else 1]
+    source = "a" * 40
+    base = "828b282673a6ecb12c64c7bbc02881f38c8d7453"  # pragma: allowlist secret - public Git SHA
+    owner = "Katsiarynakavaleuskaya"
+    repo = {"id": 1043311030, "full_name": owner + "/PulsePlate"}
+    branch = "codex/stabilize-main-docker-proxy-20261204"
+    event = tmp_path / "dispatch.json"
+    selectors = {"source_sha": source, "alertmanager_mode": mode, "postgres_mode": "disabled"}
+    if mode != "module-qualify":
+        selectors.update(
+            alertmanager_qualification_run="101",
+            alertmanager_qualification_artifact="102",
+            alertmanager_qualification_source=source,
+        )
+    if mode == "build":
+        selectors.update(
+            alertmanager_support_run="201",
+            alertmanager_support_artifact="202",
+            alertmanager_support_source=source,
+        )
+    stubs = r"""
+    gh() {
+      test "$GH_TOKEN" = synthetic
+      case "$*" in
+        "api repos/$GITHUB_REPOSITORY/pulls/2513") printf '%s\n' "$PR_JSON" ;;
+        "api repos/$GITHUB_REPOSITORY/git/ref/${GITHUB_REF#refs/}") printf '%s\n' "$REF_JSON" ;;
+        *) return 64 ;;
+      esac
+      return "$API_EXIT"
+    }
+    git() {
+      test -z "${GH_TOKEN+x}" || return 65
+      case "$*" in
+        "rev-parse HEAD") printf '%s\n' "$GITHUB_SHA" ;;
+        "show -s --format=%P HEAD") printf '%s\n' "$PARENTS" ;;
+        "merge-base --is-ancestor 5fd5c2cfb0e8ebf88059cd40f7c73ba23a6e07d3 HEAD") return "$ANCESTRY_EXIT" ;;
+        "diff --quiet 5fd5c2cfb0e8ebf88059cd40f7c73ba23a6e07d3 HEAD -- deploy/docker-compose.staging.yaml deploy/docker-compose.production.yaml deploy/docker-compose.production.selfhosted.yaml") return "$COMPOSE_EXIT" ;;
+        "-c core.fsmonitor=false "*) return 0 ;;
+        *) return 64 ;;
+      esac
+    }
+    """
+    faults = [
+        "actor",
+        "mixed",
+        "other-pr",
+        "old-branch",
+        "wrong-ref",
+        "api-failure",
+        "ancestry",
+        "selected",
+        "source",
+        "publication",
+        "wrong-mode",
+        "main-parent",
+        "main-later",
+        "main-open",
+    ]
+    if mode != "module-qualify":
+        faults.extend(("wrong-q", "missing-q"))
+    if mode == "build":
+        faults.extend(("empty-s", "same-run", "invalid-s"))
+    for fault in ("branch", "main", *faults):
+        main = fault.startswith("main")
+        topic = "codex/dependency-alertmanager-remediation" if fault == "old-branch" else branch
+        ref = "refs/heads/" + ("main" if main else topic)
+        merged = main and fault != "main-open"
+        pr = {
+            "number": 2494 if fault == "other-pr" else 2513,
+            "state": "closed" if merged else "open",
+            "merged": merged,
+            "merge_commit_sha": "b" * 40 if fault == "main-later" else source,
+            "base": {"ref": "main", "sha": base, "repo": repo},
+            "head": {"ref": topic, "sha": source, "repo": repo},
+        }
+        live_ref = {
+            "ref": ref,
+            "object": {"type": "commit", "sha": "b" * 40 if fault == "wrong-ref" else source},
+        }
+        overrides = {
+            "mixed": {"caddy_compiler_recovery": "unexpected"},
+            "publication": {"alertmanager_pr": "2513"},
+            "wrong-mode": {"alertmanager_mode": "publish"},
+            "wrong-q": {"alertmanager_qualification_source": "b" * 40},
+            "missing-q": {"alertmanager_qualification_run": ""},
+            "empty-s": {"alertmanager_support_artifact": ""},
+            "same-run": {"alertmanager_support_run": "101"},
+            "invalid-s": {"alertmanager_support_run": "202\n"},
+            "source": {"source_sha": "b" * 40},
+        }
+        event.write_text(
+            json.dumps(
+                {
+                    "repository": repo,
+                    "ref": ref,
+                    "sender": {"type": "User", "login": owner, "id": 169792616},
+                    "inputs": {
+                        "caddy_compiler_recovery": "",
+                        **selectors,
+                        **overrides.get(fault, {}),
+                    },
+                }
+            )
+        )
+        run = subprocess.run(
+            [bash, "-c", stubs + guard["run"]],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+            env={
+                "PATH": os.defpath,
+                "GH_TOKEN": "synthetic",
+                "ALERTMANAGER_PRODUCER_PR": "2513",
+                "GITHUB_EVENT_NAME": "workflow_dispatch",
+                "GITHUB_EVENT_PATH": str(event),
+                "GITHUB_SHA": source,
+                "GITHUB_WORKFLOW_SHA": source,
+                "GITHUB_WORKFLOW_REF": f"{owner}/PulsePlate/.github/workflows/cd.yml@{ref}",
+                "GITHUB_REPOSITORY": owner + "/PulsePlate",
+                "GITHUB_REPOSITORY_ID": "1043311030",
+                "GITHUB_REF": ref,
+                "GITHUB_REF_PROTECTED": "true",
+                "GITHUB_JOB": job,
+                "GITHUB_ACTOR": owner,
+                "GITHUB_ACTOR_ID": "169792616",
+                "GITHUB_TRIGGERING_ACTOR": "other" if fault == "actor" else owner,
+                "GITHUB_RUN_ATTEMPT": "1",
+                "PR_JSON": json.dumps(pr),
+                "REF_JSON": json.dumps(live_ref),
+                "PARENTS": "b" * 40 if fault == "main-parent" else base,
+                "API_EXIT": "1" if fault == "api-failure" else "0",
+                "ANCESTRY_EXIT": "1" if fault == "ancestry" else "0",
+                "COMPOSE_EXIT": "1" if fault == "selected" else "0",
+            },
+        )
+        assert (run.returncode == 0) is (fault in ("branch", "main")), (fault, run.stderr)
 
 
 def test_alertmanager_publication_owns_complete_budget_without_other_job_changes() -> None:
@@ -1060,6 +1389,7 @@ def test_alertmanager_publication_owns_complete_budget_without_other_job_changes
         == "${{ fromJSON(vars.ALERTMANAGER_PUBLISHER_JOB_MINUTES || '240') }}"
     )
     assert env["ALERTMANAGER_PUBLISHER_JOB_MINUTES"] == job["timeout-minutes"]
+    assert job["env"]["ALERTMANAGER_PRODUCER_PR"] == "2513"
     native = int(env["ALERTMANAGER_NATIVE_SECONDS"]) + int(
         env["ALERTMANAGER_NATIVE_CLEANUP_SECONDS"]
     )
@@ -1319,3 +1649,87 @@ def test_pinned_prometheus_git_read_rejects_uncertain_native_identity(
     monkeypatch.setattr(subprocess, "run", run)
     with pytest.raises(AssertionError, match="Pinned controller"):
         pinned_prometheus_control_bytes(REPO_ROOT, revision)
+
+
+@pytest.mark.parametrize(
+    ("branch", "protected", "native", "requested", "control", "expected"),
+    [
+        ("refs/heads/main", "true", "a", "b", "a", 0),
+        ("refs/heads/main", "false", "a", "b", "a", 1),
+        ("refs/heads/main", "true", "c", "b", "a", 1),
+        ("refs/heads/Main", "true", "a", "b", "a", 1),
+        (BOOTSTRAP_REF, "false", "b", "b", "a", 0),
+        (BOOTSTRAP_REF, "false", "c", "b", "a", 1),
+        ("refs/heads/unrelated", "true", "b", "b", "a", 1),
+    ],
+)
+def test_producer_precheckout_script_requires_literal_native_source(
+    branch: str, protected: str, native: str, requested: str, control: str, expected: int
+) -> None:
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/build.yml").read_text())
+    steps = workflow["jobs"]["prometheus-owner-admission"]["steps"]
+    assert steps[0]["name"] == "Require the literal reviewed native ref before checkout"
+    assert (
+        steps[1]["uses"].startswith("actions/checkout@")
+        and steps[1]["with"]["persist-credentials"] is False
+    )
+    bash = shutil.which("bash", path=os.defpath)
+    assert bash
+    run = subprocess.run(
+        [bash, "-c", steps[0]["run"]],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+        env={
+            "PATH": os.defpath,
+            "REVIEWED_P": requested * 40,
+            "REVIEWED_C": control * 40,
+            "GITHUB_SHA": native * 40,
+            "GITHUB_WORKFLOW_SHA": native * 40,
+            "GITHUB_REF": branch,
+            "GITHUB_REF_PROTECTED": protected,
+        },
+    )
+    assert run.returncode == expected
+
+
+def test_nominated_stages_keep_time_for_native_readback_outside_compute() -> None:
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/build.yml").read_bytes())
+    env = workflow["env"]
+    call, cleanup, step = (
+        int(env["PROMETHEUS_OWNER_ADMISSION_" + key])
+        for key in ("SECONDS", "CLEANUP_SECONDS", "MINUTES")
+    )
+    assert (call, cleanup, step) == (360, 30, 8)
+    assert call + cleanup < step * 60
+    for name, limit, minimum in (
+        ("prometheus-oras-qualification", 65, 30 + 2 + 8 + 10),
+        ("prometheus-source-qualification", 60, 30 + 2 + 8 + 10),
+        ("prometheus-source-build-pair", 220, 15 + 2 * 60 + 2 * 5 + 2 + 2 * 8 + 20),
+    ):
+        job = workflow["jobs"][name]
+        assert f"inputs.prometheus_pr && '{limit}' || " in job["timeout-minutes"]
+        assert limit > minimum
+        binding = next(
+            s
+            for s in job["steps"]
+            if s["name"] == "Bind the nominated producer data without executing it"
+        )
+        assert (
+            binding["timeout-minutes"] == "${{ fromJSON(env.PROMETHEUS_OWNER_ADMISSION_MINUTES) }}"
+        )
+        assert (
+            '--timeout-seconds "$PROMETHEUS_OWNER_ADMISSION_SECONDS" --cleanup-seconds "$PROMETHEUS_OWNER_ADMISSION_CLEANUP_SECONDS"'
+            in binding["run"]
+        )
+    signer = next(
+        s
+        for s in workflow["jobs"]["prometheus-source-build-pair"]["steps"]
+        if s["name"] == "Bind owner-reviewed source and executor in the signed SPDX predicate"
+    )
+    assert signer["timeout-minutes"] == binding["timeout-minutes"]
+    assert (
+        signer["env"]["PROMETHEUS_PAIR_INPUT"]
+        == "${{ steps.pair.outputs.input_projection_sha256 }}"
+    )

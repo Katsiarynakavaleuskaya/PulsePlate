@@ -357,6 +357,17 @@ CADDY_XNET062_INCUMBENT_FILES = {
 }
 CADDY_XNET062_METADATA_EPOCH = "caddy2.11.9-xnet062-metadata"
 CADDY_XNET062_METADATA_SUCCESS = "observed_xnet062_metadata_only"
+CADDY_COMPRESS_RECIPE_SHA256 = "6818105cae7a4f0bc883ecd6f41a7d2952e384e5060181d38ba19ddeaf28f1f2"  # pragma: allowlist secret - public Dockerfile digest
+CADDY_COMPRESS_METADATA_EPOCH = "caddy2.11.9-compress1202-metadata"
+CADDY_COMPRESS_METADATA_SUCCESS = "observed_compress1202_metadata_only"
+CADDY_COMPRESS_LOCKS = {
+    "final-go.mod": "2fe5b4ec98da3f364435b074d4a031c14848fa49e688b726ecc6a9fd1b09f70d",  # pragma: allowlist secret - verified public Go lock checksum
+    "final-go.sum": "be8f44f7e591bcaa54412fe5f3061235596be2faf9bd3f5fdece0106fea45338",  # pragma: allowlist secret - verified public Go lock checksum
+    "terminal-go.mod": "af366d9945fc033d0db042786a43cb41d264f766f169730faf088bcbb10b1cb2",  # pragma: allowlist secret - verified public Go lock checksum
+    "terminal-go.sum": "5ae27e6dd16a06f51f10b330e05ac06cd1aff0dc2541c36427403ec6eea2bf0f",  # pragma: allowlist secret - verified public Go lock checksum
+}
+_CADDY_STOCK_RECIPE = "5c3425b7d668dd4a768ddca65f4b483b97c3dfdf8735bfb2a0520b711e68540c"
+_CADDY_MAINTAINED_RECIPE = "5925aea3c1420a977e58393647bcb49a1514c30ff53669f84e813da0c80f0ab6"  # pragma: allowlist secret - public Dockerfile digest
 _CADDY_METADATA_NEVER_STARTED = "0001-01-01T00:00:00Z"
 
 
@@ -445,8 +456,17 @@ def validate_caddy_metadata_custody(
     exact_data(new_host, old_host)
 
 
+def caddy_metadata_requires_compress(recipe: str) -> bool:
+    """Select the complete replay from the reviewed Dockerfile, never from the report."""
+    if recipe == CADDY_COMPRESS_RECIPE_SHA256:
+        return True
+    if recipe in (_CADDY_STOCK_RECIPE, _CADDY_MAINTAINED_RECIPE):
+        return False
+    raise ValueError("Caddy qualification identity or cleanup differs")
+
+
 def validate_caddy_xnet062_metadata(
-    output: Path, *, deadline: float | None = None
+    output: Path, *, deadline: float | None = None, compress: bool = False
 ) -> dict[str, Any]:
     """Inspect one complete new-action replay; no build/profile adoption or native call."""
     from scripts.ci.prometheus_source_image import (
@@ -466,7 +486,8 @@ def validate_caddy_xnet062_metadata(
         "verify.txt",
     )
     raw: dict[str, bytes] = {}
-    for phase in ("baseline", "incumbent", "incumbent-offline", "final", "final-offline"):
+    replay = ("incumbent", "final", "terminal") if compress else ("incumbent", "final")
+    for phase in ("baseline", *replay, *(name + "-offline" for name in replay)):
         for suffix in suffixes:
             name = phase + "-" + suffix
             path = output / name
@@ -484,14 +505,14 @@ def validate_caddy_xnet062_metadata(
     for name, digest in CADDY_XNET062_INCUMBENT_FILES.items():
         if hashlib.sha256(raw[name]).hexdigest() != digest:
             raise ValueError("Caddy retained incumbent metadata differs: " + name)
-    for phase in ("incumbent", "final"):
+    for phase in replay:
         for suffix in suffixes:
             if raw[phase + "-" + suffix] != raw[phase + "-offline-" + suffix]:
                 raise ValueError("Caddy online/offline metadata differs")
     phases = {}
     root = "github.com/caddyserver/caddy/v2"
     command = root + "/cmd/caddy"
-    for phase in ("baseline", "incumbent", "final"):
+    for phase in ("baseline", *replay):
         modules = decode_selected_modules(
             raw[phase + "-modules.json"], root_module="pulseplate.local/caddy-build"
         )
@@ -554,7 +575,7 @@ def validate_caddy_xnet062_metadata(
         for path in sorted(set(original) | set(before))
         if original.get(path) != before.get(path)
     ]
-    return {
+    result: dict[str, Any] = {
         "epoch": CADDY_XNET062_METADATA_EPOCH,
         "phases": phases,
         "historical_caddy_delta": historical,
@@ -562,11 +583,37 @@ def validate_caddy_xnet062_metadata(
         "build_profile_admission": "HOLD pending actual closure/fullF and output-profile adoption",
     }
 
+    if compress:
+        module = "github.com/klauspost/compress"
+        terminal = phases["terminal"]["modules"]
+        if (
+            after.get(module, {}).get("Version") != "v1.20.1"
+            or terminal.get(module, {}).get("Version") != "v1.20.2"
+            or terminal != {**after, module: terminal[module]}
+        ):
+            raise ValueError("Caddy terminal compress selection or closure differs")
+        if any(
+            hashlib.sha256(raw[name]).hexdigest() != digest
+            for name, digest in CADDY_COMPRESS_LOCKS.items()
+        ) or any(
+            _xnet062_member(output, "terminal-postget-" + name, deadline) != raw["terminal-" + name]
+            for name in ("go.mod", "go.sum")
+        ):
+            raise ValueError("Caddy terminal compress lock transition differs")
+        result["epoch"] = CADDY_COMPRESS_METADATA_EPOCH
+        result["terminal_delta"] = [
+            {"path": module, "before": after[module], "after": terminal[module], "class": "I_R"}
+        ]
+    return result
+
 
 # Historical anchor: metadata run 42614729223, artifact 13672158177.
 # Current expected Go1.26.11 DATA projection includes required future offline lock equality.
 # Same profile algorithm; all39/native/offline/A-B observations remain required.
 CADDY_XNET062_PROFILE_SHA256 = "3c20d7520c469a5f5d02fee4c12205a434e9e22088320791c45e95a4f5f50b74"
+
+
+CADDY_COMPRESS_PROFILE_SHA256 = "e6d73103071fdd0588b591cd4ad19c86924f236c79e0b0491a450bf26af8cc22"  # pragma: allowlist secret - reviewed Caddy metadata profile
 
 
 def _caddy_xnet062_profile(
@@ -608,11 +655,30 @@ def _caddy_xnet062_profile(
             ]
         edges = sorted(member(phase + "-module-graph.txt").decode().splitlines())
         phases[phase] = {"modules": modules, "edges": edges, "command_packages": packages}
-    profile = {"members": [row["path"] for row in inventory], "stable": stable, "phases": phases}
+    profile: dict[str, Any] = {
+        "members": [row["path"] for row in inventory],
+        "stable": stable,
+        "phases": phases,
+    }
     profile["transitions"] = {
         kind: [[row["path"], row["class"]] for row in derivation[kind]]
         for kind in ("complete_delta", "historical_caddy_delta")
     }
+    if "terminal" in phases:
+        prior = {
+            "members": [name for name in profile["members"] if not name.startswith("terminal-")],
+            "stable": {k: v for k, v in stable.items() if not k.startswith("terminal-")},
+            "phases": {k: v for k, v in phases.items() if k != "terminal"},
+            "transitions": profile["transitions"],
+        }
+        if hashlib.sha256(canonical_data(prior)).hexdigest() != CADDY_XNET062_PROFILE_SHA256:
+            raise ValueError("Caddy historical selected-source profile differs")
+        for kind in ("complete_delta", "historical_caddy_delta", "terminal_delta"):
+            if member(kind.replace("_", "-") + ".json") != canonical_data(derivation[kind]):
+                raise ValueError("Caddy retained transition differs")
+        profile["transitions"]["terminal_delta"] = [
+            [row["path"], row["class"]] for row in derivation["terminal_delta"]
+        ]
     return hashlib.sha256(canonical_data(profile)).hexdigest()
 
 
@@ -753,31 +819,12 @@ def _publisher_git_blob(read: Callable[[str], Any], oid: str) -> bytes:
 
 def _publisher_baseline_projection(read: Callable[[str], Any], oid: str) -> bytes:
     """Preserve all finding fields and configuration except generated time and line position."""
-    from scripts.ci.prometheus_source_image import canonical_data, one_object, require
+    from scripts.ci.prometheus_source_image import native_baseline_projection
 
-    raw = _publisher_git_blob(read, oid)
-    data = one_object(raw)
-    stamp = data.pop("generated_at")
-    require(
-        isinstance(stamp, str)
-        and re.fullmatch(_REPAIR_UTC, stamp) is not None
-        and type(data.get("results")) is dict,
-        "publisher_repair_baseline_schema",
-    )
-    for filename, rows in data["results"].items():
-        require(type(rows) is list, "publisher_repair_baseline_rows")
-        for row in rows:
-            require(
-                type(row) is dict
-                and row.get("filename") == filename
-                and type(row.get("line_number")) is int
-                and row["line_number"] > 0,
-                "publisher_repair_baseline_position",
-            )
-            del row["line_number"]
-        rows.sort(key=canonical_data)
-    normalized: bytes = canonical_data(data)
-    return normalized
+    projection: object = native_baseline_projection(_publisher_git_blob(read, oid))
+    if not isinstance(projection, bytes):
+        raise ValueError("publisher_repair_baseline_schema")
+    return projection
 
 
 def _publisher_baseline_change(
@@ -938,7 +985,7 @@ def _prometheus_test_control_source(
     read: Callable[[str], Any], blobs: dict[str, tuple[str, str]]
 ) -> bytes:
     """Bind CI's annotated YAML alias and the sole public Git prefetch substitution in Nightly."""
-    from scripts.ci.prometheus_source_image import require
+    from scripts.ci.prometheus_source_image import require, verify_prometheus_nightly_operand
 
     diagnostic = "publisher_prometheus_baseline_alias"
     before, after = (_publisher_git_blob(read, oid) for oid in blobs[".github/workflows/ci.yml"])
@@ -957,16 +1004,8 @@ def _prometheus_test_control_source(
         diagnostic,
     )
     old: bytes = old_refs[0]
-    prefix = b"          CONTROLLER_SHA: "
-    source_line = prefix + old + b" " + marker
-    replacement = prefix + _PROM_REPAIR_SOURCE.encode("ascii") + b" " + marker
     prior, current = (_publisher_git_blob(read, oid) for oid in blobs[_PROM_NIGHTLY])
-    require(
-        prior.splitlines().count(source_line) == 1
-        and prior.count(old) == 1
-        and prior.replace(source_line, replacement, 1) == current,
-        "publisher_prometheus_nightly_operand",
-    )
+    verify_prometheus_nightly_operand(prior, current, old.decode("ascii"), _PROM_REPAIR_SOURCE)
     return old
 
 
@@ -1201,21 +1240,1516 @@ def _prometheus_repair_edges(
     )
 
 
+_STABILIZATION_PR = 2513
+_STABILIZATION_BRANCH = "codex/stabilize-main-docker-proxy-20261204"
+_STABILIZATION_BASE = (
+    "828b282673a6ecb12c64c7bbc02881f38c8d7453"  # pragma: allowlist secret - public Git object
+)
+_STABILIZATION_PREDECESSOR = "9b0a3e9d1354b78f177e50d182f40153cd00612d"  # pragma: allowlist secret - previously reviewed public callers
+_STABILIZATION_TECHNICAL = "e6520acc653d933c30756b7e59565fa60f3cf442"  # pragma: allowlist secret
+_STABILIZATION_SOURCE_DIGEST = "96d6b2b4fb746f6c19b6b3f8cbba6a662246eb1b274a4ff3677f626978859945"  # pragma: allowlist secret - reviewed Git blob inventory
+_STABILIZATION_BASELINE = "23b766192d96ea4402f5852fd4689c4251d13f0e"  # pragma: allowlist secret - reviewed generated Git blob
+_STABILIZATION_CHECKER = "scripts/ci/check_docker_runtime_dependency_surface.py"
+_STABILIZATION_CHECKPOINT_P0 = (
+    "5fc718106f31d01b4e38eab78618e44d9eabc1b3"  # pragma: allowlist secret - published source
+)
+_STABILIZATION_CHECKPOINT_P2 = "45b55e4a88506a945b50399f9f6e1494ec4c2df4"  # pragma: allowlist secret - fill from the actual selected source
+_STABILIZATION_CHECKPOINT_BLOBS = {
+    "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md": "21d05213a5323aef8dcb3046476ce7c6a12df4b2",  # pragma: allowlist secret - reviewed public Git blob
+    "scripts/AGENTS.md": "aea750b8764d7ceafe36b60e90dfd2c1d4a9217d",  # pragma: allowlist secret - reviewed public Git blob
+    "tests/test_prometheus_source_image.py": "b3086629c94689b295ab2170c792ddfef5709606",  # pragma: allowlist secret - reviewed public Git blob
+}
+_STABILIZATION_NPM_OWNER = "docs/security/PR_2513_NPM_TRIVY_REMEDIATION.md"
+_STABILIZATION_CALLERS = frozenset({".github/workflows/ci.yml", ".github/workflows/cd.yml"})
+_STABILIZATION_SOURCES = frozenset(
+    {
+        *_STABILIZATION_CALLERS,
+        _PROM_NIGHTLY,
+        _STABILIZATION_NPM_OWNER,
+        ".dockerignore",
+        ".github/workflows/build.yml",
+        "AGENTS.md",
+        "Dockerfile",
+        "RUNBOOK_AGENT.md",
+        "docs/orchestration/PR_ORCHESTRATION_CONTRACT_MATRIX.md",
+        "docs/roadmap/BACKLOG_LEDGER.md",
+        "deploy/prometheus/image-manifest.json",
+        "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md",
+        "docs/security/CVE-2026-sqlite-runtime-removal.md",
+        "frontend/package-lock.json",
+        "frontend/package.json",
+        "scripts/ci/check_jwt_fastlane_unblock.py",
+        "scripts/ci/check_pr_merge_readiness.py",
+        "scripts/ci/check_private_python_proxy_health.py",
+        "scripts/ci/docker_source_artifacts.json",
+        "scripts/ci/fetch_docker_source_artifacts.py",
+        "scripts/deploy.sh",
+        "scripts/deploy_production.sh",
+        "scripts/orchestration/pr_review_evidence.py",
+        "scripts/orchestration/review_mapping_artifact.py",
+        "scripts/playwright_mcp.py",
+        "scripts/ci/prometheus_source_image.py",
+        "scripts/QUICK_FIX_PRODUCTION.sh",
+        "tests/helpers/prometheus_control.py",
+        "tests/test_cd_workflow_production_deploy_gate.py",
+        "tests/test_ci_workflow_pr_size_governance_contract.py",
+        "tests/test_docker_workflow_build_path_contract.py",
+        "tests/test_frontend_dependency_guards.py",
+        "tests/test_jwt_fastlane_unblock_guard.py",
+        "tests/test_pr_merge_readiness_gate.py",
+        "tests/test_pr_review_material_seal.py",
+        "tests/test_private_python_proxy_health.py",
+        "tests/test_review_mapping_artifact.py",
+        "tests/test_prometheus_source_image.py",
+        "tests/test_root_npm_dependency_guards.py",
+        "tests/test_trivy_ignore_policy_expiry.py",
+    }
+)
+_STABILIZATION_NOSEC = "tests/guards/fixtures/nosec_policy_allowlist.txt"
+_STABILIZATION_COMPANIONS = {
+    _STABILIZATION_NOSEC,
+    ".secrets.baseline",
+    "scripts/AGENTS.md",
+    _STABILIZATION_CHECKER,
+    "tests/test_docker_runtime_dependency_surface.py",
+}
+
+
+# #2513 alone can extend the reviewed W through the following closed Git history.
+_STABILIZATION_FIRST_K = (
+    "84f721bdef5096d98294ec37da989e08066cd6c6"  # pragma: allowlist secret - published Git commit
+)
+_STABILIZATION_FIRST_W = (
+    "66bb4cf281ca4291d8339c73cb9323c12de11e04"  # pragma: allowlist secret - published Git commit
+)
+_STABILIZATION_PACKAGE_PATHS = frozenset(
+    {
+        ".dockerignore",
+        "Dockerfile",
+        "docs/roadmap/BACKLOG_LEDGER.md",
+        "docs/security/CVE-2026-124851-libzstd.md",
+        "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md",
+        "scripts/AGENTS.md",
+        "scripts/ci/build_bookworm_libzstd.sh",
+        "tests/test_docker_workflow_build_path_contract.py",
+        "trivy/ignore-policy.rego",
+    }
+)
+# Each pair binds the single commit and the hash of its complete path -> (old,new)
+# mode/blob delta. A missing designation leaves the new generation inadmissible.
+_STABILIZATION_SUCCESSOR_EDGES = (
+    (
+        "1537db7f87f1d363f425aef4098036997807960a",  # pragma: allowlist secret - reviewed Git commit
+        "c081bd43d1b8eef18af309054cada3913d257772bb1528cfc6be967bfa9fcfa0",  # pragma: allowlist secret - reviewed delta
+        frozenset({"Dockerfile", "tests/test_docker_workflow_build_path_contract.py"}),
+    ),
+    (
+        "27f3ca03e3872aa1029e3898579ea705f301a042",  # pragma: allowlist secret - reviewed Git commit
+        "b81c43c1f2dfd3d719e2b506108926d5700cc5b962bf41021a7ada9a3dfd7d52",  # pragma: allowlist secret - reviewed delta
+        frozenset(
+            {
+                "docs/orchestration/PR_ORCHESTRATION_CONTRACT_MATRIX.md",
+                "scripts/ci/check_pr_merge_readiness.py",
+                "scripts/orchestration/pr_review_evidence.py",
+                "tests/test_pr_merge_readiness_gate.py",
+                "tests/test_pr_review_material_seal.py",
+            }
+        ),
+    ),
+    (
+        "c8e3219b57b636a8fc0d8ded56536dde369d7562",  # pragma: allowlist secret - stock package baseline commit
+        "78014c9457abed54bb58fc2e513657cf563f780239e3b8ac4ca927cc0ac8bd3f",  # pragma: allowlist secret - reviewed regular baseline delta
+        frozenset({".secrets.baseline"}),
+    ),
+    (
+        "9c1057a9b6a9c9b24fb7ebe6b936a758c1eadf8e",  # pragma: allowlist secret - reviewed package commit
+        "19458e3c3bfe3e29bc313069dc477e0a95889fe31817b63d4bdf8fc8ab655960",  # pragma: allowlist secret - reviewed package delta
+        _STABILIZATION_PACKAGE_PATHS,
+    ),
+    (
+        "3b1d7c3d424d349119a543eb14d74844cce07c31",  # pragma: allowlist secret - successor instruction commit
+        "3a0d3a394699e154c2eb315b13a979f3ba1aae36de0b60cf891435166779725f",  # pragma: allowlist secret - reviewed instruction delta
+        frozenset({"scripts/AGENTS.md"}),
+    ),
+)
+_STABILIZATION_SUCCESSOR_RESET = "57eb7b2275c3a01b225536bd826238d1ef248b0b"  # pragma: allowlist secret - reviewed caller restoration
+# The hook output precedes the verifier commit. Fill these two physical slots
+# without changing line numbers, then rerun the stock hook on the exact verifier.
+_STABILIZATION_VERIFIER_BASELINE = (
+    "620740ea04638eb59f1ea0f6c734592d2d0c8def",  # pragma: allowlist secret - stock verifier baseline commit
+    "e084bf3427505bb654d42848ec6bf14313ac71e7b17521d73cd7575587d70f30",  # pragma: allowlist secret - reviewed regular baseline delta
+)
+_STABILIZATION_TECH_V2 = "b25ad4ddaf8016836a30f373b95dfd33c62b8fbe"  # pragma: allowlist secret
+_STABILIZATION_SUCCESSOR_VERIFIER_PATHS = frozenset(
+    {_STABILIZATION_CHECKER, "tests/test_docker_runtime_dependency_surface.py"}
+)
+
+
+_STABILIZATION_PRIOR_K = (
+    "535a4bc23fff078fbb2e220d33b083e0e6288381"  # pragma: allowlist secret - public W1 controller
+)
+_STABILIZATION_PRIOR_W = (
+    "bcb0971063b754d8241cdb64faf3769f3964348d"  # pragma: allowlist secret - public W1 callers
+)
+_STABILIZATION_EXCON_PATHS = frozenset(
+    {
+        ".github/workflows/frontend-ci.yml",
+        "docs/security/PR_2513_EXCON_REMEDIATION.md",
+        "ios/Gemfile.lock",
+        "scripts/ci/check_rubyzip_fastlane.rb",
+        "tests/test_caddy_deploy_provenance.py",
+        "tests/test_rubyzip_fastlane.rb",
+    }
+)
+_STABILIZATION_EXCON_EDGES = (
+    (
+        "65789ea0d3905e3046b7f4b4855d251a170254c9",  # pragma: allowlist secret - reviewed inputs and both restored caller templates
+        "04b550182a187eb02f76f145e543d09b0d444e50ad6d37b4fb8f450ebbf03fff",  # pragma: allowlist secret - reviewed eight-path delta
+        _STABILIZATION_EXCON_PATHS | _STABILIZATION_CALLERS,
+    ),
+    (
+        "5284911b5c3f62eb9323c68b3ba5c5765733537d",  # pragma: allowlist secret - reviewed instruction commit
+        "7b473767c738a902a94d8a130658665fd13b5bb4f7eb739145a67b8dede0111d",  # pragma: allowlist secret - reviewed instruction delta
+        frozenset({"scripts/AGENTS.md"}),
+    ),
+    (
+        "26e8028897adf4a87e324799f92975e9126ddad8",  # pragma: allowlist secret - stock verifier baseline commit
+        "c5e0f86b9dca83dd95203772763cbbeb8fb36a84e7c6aacd4cce531e7e4b5c68",  # pragma: allowlist secret - reviewed stock baseline delta
+        frozenset({".secrets.baseline"}),
+    ),
+)
+_STABILIZATION_LIBZSTD_DOC = "docs/security/CVE-2026-124851-libzstd.md"
+_STABILIZATION_LIBZSTD_DOC_EDIT = (
+    (
+        "100644",
+        "b8a5825271853ffc85abf7cfaa71fee257a9b960",  # pragma: allowlist secret - original public Git blob
+    ),
+    (
+        "100644",
+        "0b8f9d46b6006acca574271735d53f04423a2842",  # pragma: allowlist secret - reviewed public Git blob
+    ),
+)
+_STABILIZATION_TECH_V3 = "cd5a2e286d6b55c87ab80a37e1b01dae9fab64d2"  # pragma: allowlist secret
+_STABILIZATION_TECH_V4 = "fcd64d39a8d185ca7370f477288f6dc050895385"  # pragma: allowlist secret
+_STABILIZATION_TECH_V5 = "5a9e69de86f0a4c692d2f38a01c1e17f40a80d4d"  # pragma: allowlist secret
+_STABILIZATION_SCANNER_PRIOR_K = (
+    "3500b8bf7b08991ed59a0b52b3a60c4536d3c0ce"  # pragma: allowlist secret - original W3 controller
+)
+_STABILIZATION_SCANNER_PRIOR_W = (
+    "4bed8da1c756acb0dcf704f249ab4555c628a935"  # pragma: allowlist secret - original W3 callers
+)
+_STABILIZATION_SCANNER_FIX_PATHS = frozenset(
+    {".github/workflows/frontend-ci.yml", "tests/test_caddy_deploy_provenance.py"}
+)
+_STABILIZATION_SCANNER_EDGES = (
+    (
+        "30b318960aa15182309bda090cec770cb956d407",  # pragma: allowlist secret - scanner instruction commit
+        "75ca2625da83257158dc15146e9bd6c430b2150dcdc26ea4a7c9658d04f53d8e",  # pragma: allowlist secret - scanner instruction delta
+        frozenset({"scripts/AGENTS.md"}),
+    ),
+    (
+        "b0fa97276f02853f243ca41fbd611df200912932",  # pragma: allowlist secret - scanner stock baseline commit
+        "7f8a90e64ac77750536223cf63cbfbc36e9864060402d763673ed73ab44d12dc",  # pragma: allowlist secret - scanner stock baseline delta
+        frozenset({".secrets.baseline"}),
+    ),
+    (
+        "076bbe7240824df80dc69d3348e42a7b4a57fe35",  # pragma: allowlist secret - scanner repair commit
+        "abec4bfbd2df26c27776797cbc0abeba9a80489c5cfb405d709d82abe7695dfe",  # pragma: allowlist secret - scanner repair delta
+        _STABILIZATION_SCANNER_FIX_PATHS | _STABILIZATION_CALLERS,
+    ),
+)
+_STABILIZATION_TECH_V6 = "27d0f737a569cf5425d25f19a464bd35cd537397"  # pragma: allowlist secret
+_STABILIZATION_BUDGET_PRIOR_K = (
+    "1c049c7093d2f12cb3152c50fef082606aac3453"  # pragma: allowlist secret - scanner controller
+)
+_STABILIZATION_BUDGET_PRIOR_W = (
+    "af543667ab09a9377e98240075db6a60e998f0db"  # pragma: allowlist secret - scanner callers
+)
+_STABILIZATION_BUDGET_EDGES = (
+    (
+        "a9d367fedbac2d10e77e8d49f261bc77bd2b12ea",  # pragma: allowlist secret - admission budget instruction commit
+        "ce07a6eaba92af75f2d1387bd5b271bc60bfb2bbab149c2378b0d58485fd4ff7",  # pragma: allowlist secret - admission budget instruction delta
+        frozenset({"scripts/AGENTS.md"}),
+    ),
+    (
+        "1e081caa6d6627636d85cc4eb8c64c3673fae896",  # pragma: allowlist secret - admission budget stock baseline commit
+        "30b262a4e2036a9c33b67a13df2e7abf08afa8c57ae9d7b06ebc5d6af3ccb172",  # pragma: allowlist secret - admission budget stock baseline delta
+        frozenset({".secrets.baseline"}),
+    ),
+    (
+        "d545d5115460f976283c509f95ca2c8ba108bc80",  # pragma: allowlist secret - admission budget repair commit
+        "172cce046a9307a25818ba1a6c543f9957794625faa9b67a8ce0a4bcc449abd3",  # pragma: allowlist secret - admission budget repair delta
+        _STABILIZATION_SCANNER_FIX_PATHS | _STABILIZATION_CALLERS,
+    ),
+)
+_STABILIZATION_TECH_V7 = "785d5bc2d6efcba976035d482f8bf42ffee35f40"  # pragma: allowlist secret
+_STABILIZATION_COMPRESS_PRIOR_K = (
+    "417c34bf75ecfcfe64c8cb410f1947cc12be06c7"  # pragma: allowlist secret - W6 controller
+)
+_STABILIZATION_COMPRESS_PRIOR_W = (
+    "aee36e0a49fb6f9e3678741b5dc61ea54fa6542f"  # pragma: allowlist secret - W6 callers
+)
+_STABILIZATION_COMPRESS_PATHS = _STABILIZATION_SCANNER_FIX_PATHS | frozenset(
+    {
+        "frontend/Dockerfile.caddy-spa",
+        "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md",
+        "scripts/ci/caddy_compiler/promote.py",
+        _STABILIZATION_CHECKER,
+        "tests/test_docker_runtime_dependency_surface.py",
+        "scripts/ci/check_pr_merge_readiness.py",
+        "scripts/orchestration/pr_review_evidence.py",
+        "tests/test_pr_merge_readiness_gate.py",
+        "tests/test_caddy_compiler_promotion.py",
+        "tests/test_docker_workflow_build_path_contract.py",
+        "tests/test_rubyzip_fastlane.rb",
+    }
+)
+_STABILIZATION_COMPRESS_EDGES = (
+    (
+        "5daeff08249689beca6f81f7aafd561247e640fb",  # pragma: allowlist secret - runtime instruction commit
+        "0849b5d02f5b1a2e38e2879686d47cc478f54a4c812bd381924dd76f70fbcee8",  # pragma: allowlist secret - runtime instruction delta
+        frozenset({"scripts/AGENTS.md"}),
+    ),
+    (
+        "ba2b525a7181cc7fb7ed9e54d7f1149704984031",  # pragma: allowlist secret - runtime stock baseline commit
+        "4a512d14ab63c3b7ab578fa8d58d697213065f52e0b0c18bfeaa8eb301b49ea7",  # pragma: allowlist secret - runtime stock baseline delta
+        frozenset({".secrets.baseline"}),
+    ),
+    (
+        "3c85851bc89afd6610aefc74cbe15ac5c6608135",  # pragma: allowlist secret - runtime combined baseline commit
+        "85cbace36ef2db53a5ea37d36e55f5b2afab83a303f8e6d29a3e554914509cd9",  # pragma: allowlist secret - runtime combined baseline delta
+        frozenset({".secrets.baseline"}),
+    ),
+    (
+        "13d66eaff3b1dbad3bc7ab628af84e02b1120876",  # pragma: allowlist secret - runtime fixture baseline commit
+        "7b4adf2fba4c440ba88ca63da9cd899b3598a5a893fe1722b99f3567a02c7ad0",  # pragma: allowlist secret - runtime fixture baseline delta
+        frozenset({".secrets.baseline"}),
+    ),
+    (
+        "9ba06d88bf32c2070dac501ba52d070967eaaff4",  # pragma: allowlist secret - runtime repair commit
+        "29854bbac2d3d3ad2548115e03de393936a07c1db8186d1e83881eabbfd86f81",  # pragma: allowlist secret - runtime repair delta
+        _STABILIZATION_COMPRESS_PATHS | _STABILIZATION_CALLERS,
+    ),
+)
+_STABILIZATION_TECH_V8 = "2720c67d7029e13be06f96bc6c693e174f2da6be"  # pragma: allowlist secret
+_STABILIZATION_TECH_V9 = "b028ad83091058b9771f1aa30b64c8a53190ed8a"  # pragma: allowlist secret
+_STABILIZATION_RECOVERY_K9 = "8fe65811b7a54410b6ed5e6912ca174f7be300a3"  # pragma: allowlist secret
+_STABILIZATION_RECOVERY_W9 = "d1241b615ce5d56403ac02127dd8dd4462460017"  # pragma: allowlist secret
+_STABILIZATION_RECOVERY_EDGES: tuple[tuple[str, str, frozenset[str]], ...] = (
+    (
+        "e8d2c79ddfcd3f5fabf365abafd7f20f0c8b2a3d",  # pragma: allowlist secret - reviewed Caddy recovery commit
+        "36649395681386a102a52d4fd58673f3950b29f0cb0dcbc3f3a5378346b97354",  # pragma: allowlist secret - reviewed Caddy recovery delta
+        frozenset(
+            {
+                ".github/workflows/cd.yml",
+                ".github/workflows/ci.yml",
+            }
+        ),
+    ),
+    (
+        "e306cd580f9d56ac264ba0b49a2aa117120b06d7",  # pragma: allowlist secret - reviewed Caddy recovery commit
+        "9f961558948e465e3875547bc7c680e59d872ce17291efbac404f9599d8df980",  # pragma: allowlist secret - reviewed Caddy recovery delta
+        frozenset(
+            {
+                "scripts/AGENTS.md",
+            }
+        ),
+    ),
+    (
+        "dbf486b78debf962db633e0414c6d5ad8d98e711",  # pragma: allowlist secret - reviewed Caddy recovery commit
+        "6800870c5a91cbfbd269236b40556da89144235f3091db09f3dfb80dc5493b4c",  # pragma: allowlist secret - reviewed Caddy recovery delta
+        frozenset(
+            {
+                ".secrets.baseline",
+            }
+        ),
+    ),
+    (
+        "fc9b0bfc41f278fd87e96599518a1d2f61524fad",  # pragma: allowlist secret - reviewed Caddy recovery commit
+        "2d023ea1455fa18947bd1b0face75cb7e5c20fe16f6f641223b009f25aedc984",  # pragma: allowlist secret - reviewed Caddy recovery delta
+        frozenset(
+            {
+                ".github/workflows/cd.yml",
+                "docs/roadmap/BACKLOG_LEDGER.md",
+                "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md",
+                "scripts/ci/caddy_compiler/promote.py",
+                "tests/test_caddy_compiler_promotion.py",
+                "tests/test_cd_workflow_production_deploy_gate.py",
+            }
+        ),
+    ),
+    (
+        "02c7f003036eaa6c3943356e428dcbd34426c499",  # pragma: allowlist secret - reviewed Caddy recovery commit
+        "2b7daa6011649050ab2ded6d75ae0b8ea33f49546930a9d5ae0b711c230b5bb8",  # pragma: allowlist secret - reviewed Caddy recovery delta
+        frozenset(
+            {
+                "tests/test_ci_workflow_pr_size_governance_contract.py",
+            }
+        ),
+    ),
+    (
+        "a11d68affa944ec314601b18d8a6d501b9f4b475",  # pragma: allowlist secret - reviewed Caddy recovery commit
+        "4f1b2c8b6534e1ce7b2869c3259aaade1a36f37e4eaca1501f8969357c28b548",  # pragma: allowlist secret - reviewed Caddy recovery delta
+        frozenset(
+            {
+                ".secrets.baseline",
+            }
+        ),
+    ),
+)
+_STABILIZATION_TECH_V10 = "f86df28fec7a9159601d8262ebcbe19d588348b2"  # pragma: allowlist secret
+_STABILIZATION_GUARD_K10 = "8fefedaf72ecbcf3a8181dc05df445e60774efa8"  # pragma: allowlist secret
+_STABILIZATION_GUARD_W10 = "a360d969351e3c4a112ebb899db67043a08810dd"  # pragma: allowlist secret
+_STABILIZATION_GUARD_EDGES: tuple[tuple[str, str, frozenset[str]], ...] = (
+    (
+        "32b38d01bd21c9a4b0c1d0d1061e06b4ac214aeb",  # pragma: allowlist secret - reviewed guard correction commit
+        "7f0243c70e615545a96f052a60ebe835c6eae7d2582a14f214ba57160e652255",  # pragma: allowlist secret - reviewed guard correction delta
+        frozenset(
+            {
+                ".github/workflows/cd.yml",
+                ".github/workflows/ci.yml",
+                "tests/test_cd_workflow_production_deploy_gate.py",
+            }
+        ),
+    ),
+    (
+        "b6989c245d79de8725b3b8b67a6d59033642a6d0",  # pragma: allowlist secret - reviewed guard correction commit
+        "45dc140a0a769aa7c1a1dc7aa129dbce58d410004bf198b9c6b59dc5c3ecfbfe",  # pragma: allowlist secret - reviewed guard correction delta
+        frozenset(
+            {
+                ".secrets.baseline",
+            }
+        ),
+    ),
+)
+_STABILIZATION_TECH_V11 = "e616e7d9d14bf78501d7cff8069ea81d1c9064a0"  # pragma: allowlist secret
+_STABILIZATION_AM_K11 = "5a3472cd1e45b57f96efe3a9e82df65e50043d36"  # pragma: allowlist secret
+_STABILIZATION_AM_W11 = "5fd5c2cfb0e8ebf88059cd40f7c73ba23a6e07d3"  # pragma: allowlist secret
+_STABILIZATION_AM_EDGES: tuple[tuple[str, str, frozenset[str]], ...] = (
+    (
+        "08988af810edfcbaa872f7a94ac3fbfb23895661",  # pragma: allowlist secret - reviewed Git commit
+        "b0a00bb5fd979c0691c79e34dbc3e90661991c8ba454ed061cd25ef15d35ba98",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".secrets.baseline",
+            }
+        ),
+    ),
+    (
+        "d274a2de92258ec44fd5a0d9bf66061c377f2ee1",  # pragma: allowlist secret - reviewed Git commit
+        "be1abd5695fe98bd8e09f85724e8ed75114a07c9253465a2ad3ff654d40e2ab3",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                "RUNBOOK_AGENT.md",
+                "scripts/AGENTS.md",
+            }
+        ),
+    ),
+    (
+        "a6d2073f844758b0551d28ee356f9df4da97e6d3",  # pragma: allowlist secret - reviewed Git commit
+        "30e29af5762dfb7e16c79ee46834e7925a6ca10902867d072c17c29af70c885b",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".github/workflows/cd.yml",
+                "docs/roadmap/BACKLOG_LEDGER.md",
+                "docs/security/CVE-2026-84445-alertmanager.md",
+                "scripts/ci/fetch_docker_source_artifacts.py",
+                "scripts/deploy.sh",
+                "scripts/deploy_production.sh",
+                "tests/test_alertmanager_compress_admission.py",
+                "tests/test_alertmanager_compress_controls.py",
+                "tests/test_alertmanager_compress_qualification.py",
+                "tests/test_caddy_deploy_provenance.py",
+                "tests/test_cd_workflow_production_deploy_gate.py",
+                "tests/test_docker_workflow_build_path_contract.py",
+            }
+        ),
+    ),
+    (
+        "a95660532ae8086260c167fcab5dffe6a878e7ad",  # pragma: allowlist secret - reviewed Git commit
+        "e90d05f5b554d1b9a31bfd1195fb06817f68aaf3b7c49edb38d1237e31b8d550",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                "docs/roadmap/BACKLOG_LEDGER.md",
+                "docs/security/CVE-2026-84445-alertmanager.md",
+                "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md",
+                "scripts/ci/fetch_docker_source_artifacts.py",
+                "scripts/deploy.sh",
+                "scripts/deploy_production.sh",
+                "tests/guards/fixtures/nosec_policy_allowlist.txt",
+            }
+        ),
+    ),
+    (
+        "c701b42a223f118b2eede3ba38e18189bf492dab",  # pragma: allowlist secret - reviewed Git commit
+        "d74e58944df3d0b2fbf8e6740799d7a294f067181e943b8d10b9e9fcc59dd84e",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                "docs/security/CVE-2026-84445-alertmanager.md",
+                "scripts/ci/fetch_docker_source_artifacts.py",
+                "scripts/deploy.sh",
+                "scripts/deploy_production.sh",
+                "tests/test_deploy_contract_scripts.py",
+            }
+        ),
+    ),
+    (
+        "52b3923567faadeedbcabe98f3d514d1e2a8fb96",  # pragma: allowlist secret - reviewed Git commit
+        "3623edd32ef6c26070943cef260e938927c8856e3b4477c51dd6be7c9547c7f3",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".secrets.baseline",
+            }
+        ),
+    ),
+    (
+        "354e97c2742c00ef2eeb35b05373e4351567f0ab",  # pragma: allowlist secret - reviewed Git commit
+        "2600b2c046d394ffe8b208aa57bc5db4f5549f9802225a8657e820c6bcfd3121",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".secrets.baseline",
+            }
+        ),
+    ),
+    (
+        "f09cfbb4355586b56b6e3cd5708542feb7f20f29",  # pragma: allowlist secret - reviewed Git commit
+        "c79cf5b094939c7ab80739c7bdb1b57933427f992ff081ab4ba55bddd74dfa96",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".github/workflows/cd.yml",
+                ".github/workflows/ci.yml",
+                "deploy/docker-compose.production.selfhosted.yaml",
+                "deploy/docker-compose.production.yaml",
+                "deploy/docker-compose.staging.yaml",
+                "docs/roadmap/BACKLOG_LEDGER.md",
+                "docs/security/CVE-2026-84445-alertmanager.md",
+                "scripts/ci/fetch_docker_source_artifacts.py",
+                "scripts/deploy.sh",
+                "scripts/deploy_production.sh",
+                "tests/test_alertmanager_compress_publication.py",
+                "tests/test_alertmanager_compress_reader.py",
+                "tests/test_caddy_deploy_provenance.py",
+                "tests/test_cd_workflow_production_deploy_gate.py",
+                "tests/test_docker_workflow_build_path_contract.py",
+                "tests/test_notify_premium_alias_checkpoint_failure.py",
+            }
+        ),
+    ),
+    (
+        "d30e95047015251d956608899591e54278384cdf",  # pragma: allowlist secret - reviewed Git commit
+        "260691b75912a4e746fd1c158eb1272440e869d5c01119243cc1b02e1515cdd4",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".secrets.baseline",
+            }
+        ),
+    ),
+    (
+        "fe53e841870ffe6a614eb9777026b17ae7453c3d",  # pragma: allowlist secret - reviewed Git commit
+        "9791645394b4f4a594b58dcfa8fb970d0f9511375ff31368836cf79f90504008",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                "scripts/ci/check_docker_runtime_dependency_surface.py",
+                "tests/test_docker_runtime_dependency_surface.py",
+            }
+        ),
+    ),
+    (
+        "ab89dd167c7df23e667a75b2fdfab5995209e283",  # pragma: allowlist secret - reviewed Git commit
+        "98b25f88ed2e8f7e0e2e9b036882058d04372e75833ed24828169adde4ddd02d",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                "scripts/ci/check_docker_runtime_dependency_surface.py",
+            }
+        ),
+    ),
+    (
+        "18ac89a36b358ab5d6d2cb3b75b1b959c1edc71d",  # pragma: allowlist secret - reviewed Git commit
+        "02f4d84ed67a225d0383aad78ae17123d32e91282e277487b856fca3983c72ad",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".github/workflows/cd.yml",
+                ".github/workflows/ci.yml",
+            }
+        ),
+    ),
+    (
+        "a23bc00da41f3055b1630c4c5bb596d0576da827",  # pragma: allowlist secret - reviewed Git commit
+        "d9c1094ee17bed991ae1456111b3aafdb8908f3c38a1235178c79b04503c3818",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".secrets.baseline",
+            }
+        ),
+    ),
+    (
+        "f41390fb1da19440d420ac260fcb33f6b1f0f55e",  # pragma: allowlist secret - reviewed Git commit
+        "e25d1a2ad32bcc90b8bbff96b7407656545c23741f28f08b0165fb8fdad32d9e",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".github/workflows/cd.yml",
+                ".github/workflows/ci.yml",
+                "docs/deploy/STAGING.md",
+                "scripts/ops/staging_runtime_diagnostics.py",
+                "tests/test_staging_runtime_diagnostics.py",
+            }
+        ),
+    ),
+    (
+        "53ff4a3c3b5dc6db5e9008f3f28a966ef5f850fe",  # pragma: allowlist secret - reviewed Git commit
+        "969d735d2cde4e0d884ebf04d19db75d7d2e58ec414e7d4f1c3c56a9cf7a2e9d",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                "scripts/AGENTS.md",
+            }
+        ),
+    ),
+    (
+        "42d3b0df631fcda3a17d481077edcba375dcd98e",  # pragma: allowlist secret - reviewed Git commit
+        "82dcf77454ddf6a1227b0b365520d1e17a43b0437cd9c479857f7507aafb4131",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".secrets.baseline",
+            }
+        ),
+    ),
+    (
+        "63077002daba57c0160778c22659ba1b81f8616a",  # pragma: allowlist secret - reviewed Git commit
+        "2138744913253f58f0e6a6625947cf89951f0e231bb3e3a8406e045a9b017179",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                "scripts/ci/check_docker_runtime_dependency_surface.py",
+                "tests/test_docker_runtime_dependency_surface.py",
+            }
+        ),
+    ),
+    (
+        "b1f787735353584d2410ade6d26a63ef5531a38c",  # pragma: allowlist secret - reviewed Git commit
+        "75111529507d536a54495cce8b1e86d73febb8a756a2f24ff3c5a721f9bd424d",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                "scripts/ci/check_docker_runtime_dependency_surface.py",
+            }
+        ),
+    ),
+    (
+        "084604ba7dbb7487a7a2f244d7eee0bbbcaaac50",  # pragma: allowlist secret - reviewed Git commit
+        "7ec786aaf20b42164d1fb32e6dc2fa3acedcc9a7fea0ea266ed3b639b79a4904",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".github/workflows/cd.yml",
+                ".github/workflows/ci.yml",
+            }
+        ),
+    ),
+    (
+        "0b9fbdc17cfff87bc2ab62476f4ab9a7b73475cb",  # pragma: allowlist secret - reviewed Git commit
+        "69ae06434decebacd3ebf931e04347064ec6b20e89f21a995c92c7e7d27203e3",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".github/workflows/cd.yml",
+                ".github/workflows/ci.yml",
+                "scripts/ci/fetch_docker_source_artifacts.py",
+                "scripts/deploy.sh",
+                "scripts/deploy_production.sh",
+                "tests/test_docker_workflow_build_path_contract.py",
+            }
+        ),
+    ),
+    (
+        "b8907304758673e7c26abedfa9b753473b196a8e",  # pragma: allowlist secret - reviewed Git commit
+        "f97a1a6202030cf33c9b45ac3abca14e7fb03b2d5e1b16af74b9cb973aa5c581",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                "scripts/AGENTS.md",
+            }
+        ),
+    ),
+    (
+        "cf610b280875cd5da5e8d8316c670cd878c1ea72",  # pragma: allowlist secret - reviewed Git commit
+        "49a1ed14e1b9ea4cca0215d6ba714cdead929720295e90981b46d391e1591c2d",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".secrets.baseline",
+            }
+        ),
+    ),
+    (
+        "03965e07794cb2e7214c38a83816569c4eb1b4fb",  # pragma: allowlist secret - reviewed Git commit
+        "0875b60be070c16cb7879a36f823ac2a1f7314efc0175d1cd981a50dc97ee0fa",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                "scripts/ci/check_docker_runtime_dependency_surface.py",
+                "tests/test_docker_runtime_dependency_surface.py",
+            }
+        ),
+    ),
+    (
+        "7254ee7c9560febed6443df90cb1129bba408906",  # pragma: allowlist secret - reviewed Git commit
+        "6602d50bb7f1aaefed942cc7543da0afc32447f7419102c2394846bb10567aed",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                "scripts/ci/check_docker_runtime_dependency_surface.py",
+            }
+        ),
+    ),
+    (
+        "5832a81b8f701d74b07166c86ea9dd35eea88a86",  # pragma: allowlist secret - reviewed Git commit
+        "1b65685c24fe203d448c5bb94a18ce34350b63bcc11ad893b3bc1199924ff9c1",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".github/workflows/cd.yml",
+                ".github/workflows/ci.yml",
+            }
+        ),
+    ),
+    (
+        "ddd23593eef3942c2e6064f66a10f6d12750c408",  # pragma: allowlist secret - reviewed Git commit
+        "e1f4655a14057e1ace37f1c5eef50b659e32de7e04948293a4c688eed532c8b9",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".secrets.baseline",
+            }
+        ),
+    ),
+    (
+        "66bc981817d964a93960965da2cfe248c7dfc17e",  # pragma: allowlist secret - reviewed Git commit
+        "7b6f19a2110a9c5dfd8abe2af08415bbc398e68ff20cb79d6ec72e1f4574ee8c",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".github/workflows/cd.yml",
+                ".github/workflows/ci.yml",
+                "scripts/ci/fetch_docker_source_artifacts.py",
+                "scripts/deploy.sh",
+                "scripts/deploy_production.sh",
+                "tests/test_alertmanager_compress_controls.py",
+            }
+        ),
+    ),
+    (
+        "39fb625c1cc7dd705148d2308cd85d70196cbd72",  # pragma: allowlist secret - reviewed Git commit
+        "51670c607d05b2b5abbe67bf77888a166d95c45d6489353eb70116ed0bd23ddc",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                "scripts/AGENTS.md",
+            }
+        ),
+    ),
+    (
+        "501090dbfcffc0014b7d2d175526aa6f96b66574",  # pragma: allowlist secret - reviewed Git commit
+        "211bcba2a943ea22e4df85d828c4d99c3c1ad3c3d086dd71e1bb2393a0c63ea2",  # pragma: allowlist secret - exact Git delta
+        frozenset(
+            {
+                ".secrets.baseline",
+            }
+        ),
+    ),
+)
+_STABILIZATION_TECH_V12 = "b5ff29c08e61cfc81500513981009246efcd53b7"  # pragma: allowlist secret
+_STABILIZATION_AM_SOURCE = (
+    "c701b42a223f118b2eede3ba38e18189bf492dab"  # pragma: allowlist secret - public content identity
+)
+_STABILIZATION_AM_ACCEPTED_SHA256 = "dac4d7558eb7143b13693e8ca4dee09ed0eff04cee82a656704dad93ae19cbf3"  # pragma: allowlist secret - public content identity
+_STABILIZATION_AM_INPUTS: dict[str, tuple[str, str, str]] = {
+    "qualification": ("49203102376", "16713278916", _STABILIZATION_AM_SOURCE),
+    "support": ("49203800694", "16713523831", _STABILIZATION_AM_SOURCE),
+    "candidate": ("49204495209", "16714354817", _STABILIZATION_AM_SOURCE),
+}
+_STABILIZATION_READER_PRIOR_K = (
+    "b1544987b2b69578546ea3ed9cfbf4129f2bd8e7"  # pragma: allowlist secret - W7 controller
+)
+_STABILIZATION_READER_PRIOR_W = (
+    "a9c1bce5dbe0da66ae5654abe6e3cd7df5e941fe"  # pragma: allowlist secret - W7 callers
+)
+_STABILIZATION_READER_PATHS = frozenset(
+    {
+        "scripts/ci/fetch_docker_source_artifacts.py",
+        "scripts/deploy.sh",
+        "scripts/deploy_production.sh",
+        "tests/test_docker_workflow_build_path_contract.py",
+    }
+)
+_STABILIZATION_READER_EDGES: tuple[tuple[str, str, frozenset[str]], ...] = (
+    (
+        "a84dd92b282a5c94382e4975441d3cdc52791512",  # pragma: allowlist secret - AM reader instructions commit
+        "d138cb746116212ae61ecedaaa62827f0fabc88504a9f587969d3fa6b0f191fa",  # pragma: allowlist secret - AM reader instructions delta
+        frozenset({"scripts/AGENTS.md"}),
+    ),
+    (
+        "82ffad5133b22d283656dac43a068981b7f817c5",  # pragma: allowlist secret - AM reader baseline commit
+        "a73652d25b90a9be8f594fd21892a07706529ce8406077363ddcb1f4fb65deac",  # pragma: allowlist secret - AM reader baseline delta
+        frozenset({".secrets.baseline"}),
+    ),
+    (
+        "50fbd8108a67fdd61863890370ffcd97eb797b9f",  # pragma: allowlist secret - AM reader reader-reset commit
+        "974ad1502579f255bcb69c99b5ee89dca999775dc92055750fb6435c8cd90dc2",  # pragma: allowlist secret - AM reader reader-reset delta
+        _STABILIZATION_READER_PATHS | _STABILIZATION_CALLERS,
+    ),
+)
+_STABILIZATION_EXCON_K = (
+    "d33d4111e4a288c4cead005ce5f1b20315ff2d5e"  # pragma: allowlist secret - public W2 controller
+)
+_STABILIZATION_EXCON_W = (
+    "7bc9432d8caea520b3bfc407f64495f4cc196b68"  # pragma: allowlist secret - public W2 callers
+)
+
+
+def _stabilization_sources() -> frozenset[str]:
+    from scripts.ci.prometheus_source_image import OWNER_FILELOCK_PATHS
+
+    filelock_paths: frozenset[str] = OWNER_FILELOCK_PATHS
+    return _STABILIZATION_SOURCES | filelock_paths
+
+
+def _stabilization_producer_chain(
+    read: Callable[[str], Any], technical: str
+) -> tuple[str, str, dict[str, str]]:
+    """Check the sole selected bootstrap lineage. The Prometheus reader authenticates its artifacts."""
+    from types import SimpleNamespace
+    from typing import cast
+    from scripts.ci import prometheus_source_image as prom
+
+    manifest = prom.MANIFEST_PATH
+    p2 = _prometheus_repair_parent(read, technical)
+    selected = prom.one_object(_publisher_source_files(read, p2, (manifest,))[manifest])
+    prom.require(
+        selected.get("schema") == prom.IMAGE_SCHEMA
+        and selected.get("phase") == "candidate_selected",
+        "publisher_stabilization_selected_phase",
+    )
+    producer = selected["candidate"]["producer"]
+    pair = prom._owner_execution(producer, "pair")
+    prom.require(
+        pair is not None and producer.get("pr_number") == _STABILIZATION_PR,
+        "publisher_stabilization_real_producer",
+    )
+    if pair is None:
+        raise ValueError("publisher_stabilization_real_producer")
+    n = pair["nomination"]
+    c, p0, p1 = n["control"], n["p0"], n["source"]
+    corrected = p0 != prom.OWNER_FIRST_P0
+    prom.require(
+        producer.get("source_ref") == prom.OWNER_BOOTSTRAP_REF
+        and n["base"] == _STABILIZATION_BASE
+        and _prometheus_repair_parent(read, prom.OWNER_FIRST_CONTROL) == _STABILIZATION_PREDECESSOR,
+        "publisher_stabilization_producer_lineage",
+    )
+    prefix = "/repos/" + CADDY_REPOSITORY
+
+    def load_files(revision: str, paths: tuple[str, ...]) -> dict[str, bytes]:
+        if paths == prom.OWNER_BOOTSTRAP_DEPLOY_WRAPPERS:
+            return _publisher_source_files(read, revision, paths, leaf_mode="100755")
+        return _publisher_source_files(read, revision, paths)
+
+    git_api = SimpleNamespace(
+        json=lambda ep: read(ep.removeprefix(prefix)),
+        owner_control_files=load_files,
+        source_files=load_files,
+    )
+    if corrected:
+        prom.verify_owner_corrected_bootstrap(cast(prom.GitHubRead, git_api), c, p0)
+    else:
+        prom.require(c == prom.OWNER_FIRST_CONTROL, "publisher_stabilization_producer_lineage")
+    edges = [
+        (
+            prom.OWNER_FIRST_CONTROL,
+            prom.OWNER_FIRST_P0,
+            {*prom.OWNER_BOOTSTRAP_WORKFLOWS, manifest},
+        ),
+        (p0, p1, {manifest}),
+        (p1, p2, {manifest}),
+    ]
+    for previous, stage, paths in edges:
+        prom._owner_phase_edge(
+            cast(prom.GitHubRead, git_api),
+            previous,
+            stage,
+            paths,
+            preparing=stage == prom.OWNER_FIRST_P0,
+            allow_owner_ref=corrected and stage != prom.OWNER_FIRST_P0,
+        )
+        direct = _prometheus_repair_parent(read, stage)
+        deltas = [(_publisher_tree_delta(read, direct, stage, paths), paths)]
+        if direct != previous:
+            deltas.append(
+                (
+                    _publisher_tree_delta(read, previous, direct, {".secrets.baseline"}),
+                    {".secrets.baseline"},
+                )
+            )
+        for evidence, expected in deltas:
+            prom.require(
+                evidence.keys() == expected
+                and all(
+                    old and new and old[0] == new[0] == "100644" for old, new in evidence.values()
+                ),
+                "publisher_stabilization_exact_producer_edge",
+            )
+    own = {_STABILIZATION_CHECKER, "tests/test_docker_runtime_dependency_surface.py"}
+    checkpoint = p0 == _STABILIZATION_CHECKPOINT_P0
+    if checkpoint:
+        prom.require(p2 == _STABILIZATION_CHECKPOINT_P2, "publisher_stabilization_checkpoint_P2")
+        own.update(_STABILIZATION_CHECKPOINT_BLOBS)
+    final = _publisher_tree_delta(read, p2, technical, own | {".secrets.baseline"})
+    prom.require(
+        set(final) in (own, own | {".secrets.baseline"})
+        and all(old and new and old[0] == new[0] == "100644" for old, new in final.values()),
+        "publisher_stabilization_exact_producer_edge",
+    )
+    p2_members = {}
+    if checkpoint:
+        for path, expected_blob_oid in _STABILIZATION_CHECKPOINT_BLOBS.items():
+            old, new = final[path]
+            prom.require(
+                old is not None and new is not None and new[1] == expected_blob_oid,
+                "publisher_stabilization_checkpoint_blob",
+            )
+            if old is not None and path in _stabilization_sources():
+                p2_members[path] = old[1]
+    original = _publisher_source_files(
+        read, prom.OWNER_FIRST_CONTROL, prom.OWNER_BOOTSTRAP_WORKFLOWS
+    )
+    pinned = _publisher_source_files(read, prom.OWNER_FIRST_P0, prom.OWNER_BOOTSTRAP_WORKFLOWS)
+    helper = prom.PRODUCER_FILES[0]
+    old_control = _publisher_source_files(read, _PROM_REPAIR_SOURCE, (helper,))[helper]
+    new_control = _publisher_source_files(read, prom.OWNER_FIRST_CONTROL, (helper,))[helper]
+
+    prom.verify_owner_bootstrap_callers(
+        original, pinned, _PROM_REPAIR_SOURCE, prom.OWNER_FIRST_CONTROL, old_control, new_control
+    )
+    inputs = (*prom.PRODUCER_FILES, manifest)
+    zero = _publisher_source_files(read, p0, inputs)
+    one = _publisher_source_files(read, p1, inputs)
+    prepared = prom.one_object(zero[manifest])
+    ready = prom.one_object(one[manifest])
+    prom.exact_data(
+        prepared,
+        {
+            "schema": prom.IMAGE_SCHEMA,
+            "phase": "source_prepared",
+            "inputs": prom.declared_inputs(),
+            "candidate": None,
+            "selection": None,
+        },
+    )
+    retained = ready["inputs"]["oras"]["retained"]
+    prom.validate_tool_coordinates(retained)
+    tool = prom._owner_execution(retained, "tool")
+    prom.require(tool is not None, "publisher_stabilization_real_tool")
+    if tool is None:
+        raise ValueError("publisher_stabilization_real_tool")
+    for grant, files, stage in ((tool, zero, p0), (pair, one, p1)):
+        digest = prom.sha(
+            prom.canonical_data(
+                {path: {"bytes": len(raw), "sha256": prom.sha(raw)} for path, raw in files.items()}
+            )
+        )
+        prom.exact_data(
+            grant["nomination"],
+            {
+                "pr": str(_STABILIZATION_PR),
+                "base": _STABILIZATION_BASE,
+                "control": c,
+                "p0": p0,
+                "source": stage,
+                "source_digest": digest,
+            },
+        )
+    prepared["inputs"]["oras"]["retained"] = retained
+    prom.exact_data(ready, prepared)
+    prom.exact_data(selected["inputs"], ready["inputs"])
+    prom.validate_selection(selected["selection"])
+    prom.validate_candidate_coordinates(selected["candidate"])
+    return prom.OWNER_FIRST_CONTROL, p2, p2_members
+
+
+def _stabilization_publisher_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str
+) -> None:
+    """Verify the reviewed upstream source, one literal designation and both rendered callers."""
+    from scripts.ci.prometheus_source_image import OWNER_FILELOCK_EVIDENCE, canonical_data, require
+
+    technical = _STABILIZATION_TECHNICAL
+    require(
+        base == _STABILIZATION_BASE
+        and re.fullmatch(_REPAIR_SHA, technical) is not None
+        and _prometheus_repair_parent(read, controller) == technical
+        and _prometheus_repair_parent(read, callers) == controller,
+        "publisher_stabilization_designation",
+    )
+    initial_control, selected_head, p2_members = _stabilization_producer_chain(read, technical)
+    source_paths = _stabilization_sources()
+    paths = source_paths | _STABILIZATION_COMPANIONS
+    delta = _publisher_tree_delta(read, base, technical, paths)
+    require(delta.keys() == paths, "publisher_stabilization_complete_material")
+    sources = {}
+    wrappers = {
+        "scripts/deploy.sh",
+        "scripts/deploy_production.sh",
+        "scripts/QUICK_FIX_PRODUCTION.sh",
+    }
+    for path, (old, new) in delta.items():
+        mode = "100755" if path in wrappers else "100644"
+        old_mode = old[0] if old is not None else None
+        expected_old_mode = (
+            None if path in {_STABILIZATION_NPM_OWNER, OWNER_FILELOCK_EVIDENCE} else mode
+        )
+        if old_mode != expected_old_mode or new is None or new[0] != mode:
+            raise ValueError("publisher_stabilization_regular_material")
+        if path in source_paths:
+            sources[path] = new[1]
+        elif path == _STABILIZATION_NOSEC:
+            if old is None:
+                raise ValueError("publisher_stabilization_nosec_coordinates")
+            prior = _publisher_git_blob(read, old[1])
+            updated = prior
+            for previous, current in (
+                (30, 31),
+                (1153, 1154),
+                (2973, 2983),
+                (3202, 3212),
+                (5290, 5373),
+            ):
+
+                def row(line: int) -> bytes:
+                    return f"scripts/ci/prometheus_source_image.py:{line} remove-by=2026-12-13 ref=PR-2494\n".encode()
+
+                require(
+                    updated.splitlines(keepends=True).count(row(previous)) == 1,
+                    "publisher_stabilization_nosec_coordinates",
+                )
+                updated = updated.replace(row(previous), row(current), 1)
+            require(
+                _publisher_git_blob(read, new[1]) == updated,
+                "publisher_stabilization_nosec_coordinates",
+            )
+        elif path == ".secrets.baseline":
+
+            def reviewed_projection(revision: str) -> bytes:
+                raw = _publisher_source_files(read, revision, (path,))[path]
+                oid = hashlib.sha1(
+                    b"blob " + str(len(raw)).encode() + bytes(1) + raw, usedforsecurity=False
+                ).hexdigest()
+                return _publisher_baseline_projection(read, oid)
+
+            require(
+                reviewed_projection(initial_control)
+                == _publisher_baseline_projection(read, _STABILIZATION_BASELINE)
+                and _publisher_baseline_projection(read, new[1])
+                == reviewed_projection(selected_head),
+                "publisher_stabilization_reviewed_baseline",
+            )
+    require(
+        # The complete P2→technical tree delta proves equality for all other source members.
+        hashlib.sha256(canonical_data(sources | p2_members)).hexdigest()
+        == _STABILIZATION_SOURCE_DIGEST,
+        "publisher_stabilization_reviewed_sources",
+    )
+    _stabilization_designation_and_callers(
+        read,
+        base,
+        technical,
+        controller,
+        callers,
+        b'\n_STABILIZATION_TECHNICAL = ""  # pragma: allowlist secret\n',
+    )
+
+
+def _stabilization_designation_and_callers(
+    read: Callable[[str], Any],
+    base: str,
+    technical: str,
+    controller: str,
+    callers: str,
+    slot: bytes,
+) -> None:
+    from scripts.ci.prometheus_source_image import require
+
+    designation = _publisher_tree_delta(read, technical, controller, {_STABILIZATION_CHECKER})
+    old, new = designation.get(_STABILIZATION_CHECKER, (None, None))
+    if old is None or new is None or old[0] != "100644" or new[0] != "100644":
+        raise ValueError("publisher_stabilization_designation")
+    prototype, selected = (_publisher_git_blob(read, entry[1]) for entry in (old, new))
+    require(
+        prototype.count(slot) == 1
+        and prototype.replace(slot, slot.replace(b'""', b'"' + technical.encode() + b'"'))
+        == selected,
+        "publisher_stabilization_designation_bytes",
+    )
+    caller_delta = _publisher_tree_delta(read, controller, callers, _STABILIZATION_CALLERS)
+    require(caller_delta.keys() == _STABILIZATION_CALLERS, "publisher_stabilization_callers")
+    # Also proves the actual regular caller bytes, accepted source and stock Compose image.
+    _publisher_git_inputs(read, base, controller, callers)
+
+
+def _stabilization_reviewed_edge(
+    read: Callable[[str], Any], parent: str, revision: str, digest: str, paths: frozenset[str]
+) -> str:
+    from scripts.ci.prometheus_source_image import canonical_data, require
+
+    require(
+        re.fullmatch(_REPAIR_SHA, revision) is not None
+        and _prometheus_repair_parent(read, revision) == parent,
+        "publisher_stabilization_successor_edge",
+    )
+    delta = _publisher_tree_delta(read, parent, revision, paths)
+    require(
+        delta.keys() == paths and hashlib.sha256(canonical_data(delta)).hexdigest() == digest,
+        "publisher_stabilization_successor_delta",
+    )
+    return revision
+
+
+def _stabilization_successor_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str
+) -> None:
+    from scripts.ci.prometheus_source_image import require
+
+    parent = _STABILIZATION_FIRST_W
+    _stabilization_publisher_material(read, base, _STABILIZATION_FIRST_K, parent)
+    for revision, digest, paths in _STABILIZATION_SUCCESSOR_EDGES:
+        parent = _stabilization_reviewed_edge(read, parent, revision, digest, paths)
+    reset = _STABILIZATION_SUCCESSOR_RESET
+    technical = _STABILIZATION_TECH_V2
+    require(
+        re.fullmatch(_REPAIR_SHA, reset) is not None
+        and _prometheus_repair_parent(read, reset) == parent,
+        "publisher_stabilization_successor_order",
+    )
+    original = _publisher_tree_delta(
+        read, _STABILIZATION_FIRST_K, _STABILIZATION_FIRST_W, _STABILIZATION_CALLERS
+    )
+    restored = _publisher_tree_delta(read, parent, reset, _STABILIZATION_CALLERS)
+    require(
+        restored == {path: (new, old) for path, (old, new) in original.items()},
+        "publisher_stabilization_restore_callers",
+    )
+    # The independently designated T1 in K1 binds the entire verifier and regression bytes.
+    # T1 must not contain a commitment to its own bytes or to a future Git object.
+    baseline, baseline_digest = _STABILIZATION_VERIFIER_BASELINE
+    _stabilization_reviewed_edge(
+        read, reset, baseline, baseline_digest, frozenset({".secrets.baseline"})
+    )
+    _stabilization_verifier_successor(
+        read,
+        base,
+        baseline,
+        technical,
+        controller,
+        callers,
+        b'\n_STABILIZATION_TECH_V2 = ""  # pragma: allowlist secret\n',
+    )
+
+
+def _stabilization_excon_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str
+) -> None:
+    from scripts.ci.prometheus_source_image import require
+
+    prior_k, prior_w = _STABILIZATION_PRIOR_K, _STABILIZATION_PRIOR_W
+    _stabilization_successor_material(read, base, prior_k, prior_w)
+    parent = prior_w
+    for revision, digest, paths in _STABILIZATION_EXCON_EDGES:
+        parent = _stabilization_reviewed_edge(read, parent, revision, digest, paths)
+    # The first edge reverses the entire original two-template render in addition
+    # to the six independently reviewed Excon and Caddy inputs.
+    templates = tuple(sorted(_STABILIZATION_CALLERS))
+    restored = _STABILIZATION_EXCON_EDGES[0][0]
+    require(
+        _publisher_source_files(read, prior_k, templates)
+        == _publisher_source_files(read, restored, templates),
+        "publisher_stabilization_restore_callers",
+    )
+    _stabilization_verifier_successor(
+        read,
+        base,
+        parent,
+        _STABILIZATION_TECH_V3,
+        controller,
+        callers,
+        b'\n_STABILIZATION_TECH_V3 = ""  # pragma: allowlist secret\n',
+        libzstd_doc_edit=True,
+    )
+
+
+def _stabilization_verifier_successor(
+    read: Callable[[str], Any],
+    base: str,
+    parent: str,
+    technical: str,
+    controller: str,
+    callers: str,
+    slot: bytes,
+    *,
+    libzstd_doc_edit: bool = False,
+) -> None:
+    from scripts.ci.prometheus_source_image import require
+
+    require(
+        _prometheus_repair_parent(read, technical) == parent
+        and _prometheus_repair_parent(read, controller) == technical
+        and _prometheus_repair_parent(read, callers) == controller,
+        "publisher_stabilization_successor_order",
+    )
+    paths = _STABILIZATION_SUCCESSOR_VERIFIER_PATHS
+    if libzstd_doc_edit:
+        paths |= {_STABILIZATION_LIBZSTD_DOC}
+    verifier = _publisher_tree_delta(read, parent, technical, paths)
+    if libzstd_doc_edit:
+        require(
+            verifier.pop(_STABILIZATION_LIBZSTD_DOC, None) == _STABILIZATION_LIBZSTD_DOC_EDIT,
+            "publisher_stabilization_libzstd_doc_edit",
+        )
+    require(
+        verifier.keys() == _STABILIZATION_SUCCESSOR_VERIFIER_PATHS
+        and all(old and new and old[0] == new[0] == "100644" for old, new in verifier.values()),
+        "publisher_stabilization_successor_verifier",
+    )
+    _stabilization_designation_and_callers(read, base, technical, controller, callers, slot)
+
+
+def _stabilization_maintained_material(
+    read: Callable[[str], Any],
+    base: str,
+    controller: str,
+    callers: str,
+    *,
+    compress_fixed: bool = False,
+) -> None:
+    from types import SimpleNamespace
+    from typing import cast
+
+    from scripts.ci import prometheus_source_image as prom
+
+    if compress_fixed:
+        _stabilization_reader_material(read, base, prom._OWNER_K8, prom._OWNER_W8)
+        selected = _STABILIZATION_TECH_V9
+        slot = b'\n_STABILIZATION_TECH_V9 = ""  # pragma: allowlist secret\n'
+    else:
+        _stabilization_excon_material(read, base, _STABILIZATION_EXCON_K, _STABILIZATION_EXCON_W)
+        selected = _STABILIZATION_TECH_V4
+        slot = b'\n_STABILIZATION_TECH_V4 = ""  # pragma: allowlist secret\n'
+    raw = _publisher_source_files(read, selected, (prom.MANIFEST_PATH,))[prom.MANIFEST_PATH]
+    manifest = prom.one_object(raw)
+    prom.require(manifest["phase"] == "candidate_selected", "publisher_maintained_selected_phase")
+    if compress_fixed:
+        prom.exact_data(manifest["inputs"]["source"]["derived_locks"], prom.COMPRESS_FIXED_LOCKS)
+    tool = manifest["inputs"]["oras"]["retained"]
+    candidate = manifest["candidate"]
+    prom.validate_tool_coordinates(tool)
+    prom.validate_candidate_coordinates(candidate)
+    prom.validate_selection(manifest["selection"])
+    tool_execution = prom._owner_execution(tool, "tool")
+    pair_execution = prom._owner_execution(candidate["producer"], "pair")
+    if tool_execution is None or pair_execution is None:
+        raise ValueError("publisher_maintained_owner_outputs")
+    pair = pair_execution["nomination"]
+    p0, p1, producer = pair["p0"], pair["source"], pair["control"]
+    expected_tool = tool_execution["nomination"]
+    prom.require(
+        pair["pr"] == "2513"
+        and pair["base"] == base
+        and {key: pair[key] for key in ("pr", "base", "control", "p0")}
+        == {key: expected_tool[key] for key in ("pr", "base", "control", "p0")}
+        and expected_tool["source"] == tool["source_head"] == tool_execution["executor_head"] == p0
+        and candidate["producer"]["source_head"] == pair_execution["executor_head"] == p1
+        and pair_execution["executor_ref"]
+        == tool_execution["executor_ref"]
+        == prom.OWNER_BOOTSTRAP_REF,
+        "publisher_maintained_owner_bindings",
+    )
+    prefix = "/repos/" + CADDY_REPOSITORY
+
+    def load_files(revision: str, paths: tuple[str, ...]) -> dict[str, bytes]:
+        leaf_mode = "100755" if paths == prom.OWNER_BOOTSTRAP_DEPLOY_WRAPPERS else "100644"
+        return _publisher_source_files(read, revision, paths, leaf_mode=leaf_mode)
+
+    git_api = cast(
+        prom.GitHubRead,
+        SimpleNamespace(
+            json=lambda endpoint: read(endpoint.removeprefix(prefix)),
+            owner_control_files=load_files,
+            source_files=load_files,
+        ),
+    )
+    if compress_fixed:
+        prom.verify_owner_compress_bootstrap(git_api, producer, p0)
+    else:
+        prom.verify_owner_fourth_bootstrap(git_api, producer, p0)
+    for older, newer in ((p0, p1), (p1, selected)):
+        prom._owner_phase_edge(git_api, older, newer, {prom.MANIFEST_PATH}, allow_owner_ref=True)
+    prom.require(
+        _prometheus_repair_parent(read, controller) == selected
+        and _prometheus_repair_parent(read, callers) == controller,
+        "publisher_maintained_designation_order",
+    )
+    _stabilization_designation_and_callers(
+        read,
+        base,
+        selected,
+        controller,
+        callers,
+        slot,
+    )
+
+
+def _stabilization_final_head(read: Callable[[str], Any], callers: str, pr: dict[str, Any]) -> None:
+    from scripts.ci.prometheus_source_image import require
+
+    final = pr["head"]["sha"]
+    if final != callers:
+        mapping = f"docs/review/PR_{pr['number']}_FIXED_MAPPING.md"
+        require(
+            _prometheus_repair_parent(read, final) == callers,
+            "publisher_stabilization_mapping_only",
+        )
+        _, leaf = _publisher_tree_delta(read, callers, final, {mapping}).get(mapping, (None, None))
+        require(leaf is not None and leaf[0] == "100644", "publisher_stabilization_mapping_only")
+
+
+def _stabilization_reviewed_caller_reset(
+    read: Callable[[str], Any],
+    prior_k: str,
+    prior_w: str,
+    edges: tuple[tuple[str, str, frozenset[str]], ...],
+    diagnostic: str,
+) -> str:
+    """Rebuild the inspected prefix and require the incumbent caller templates."""
+    from scripts.ci.prometheus_source_image import require
+
+    parent = prior_w
+    for revision, digest, paths in edges:
+        parent = _stabilization_reviewed_edge(read, parent, revision, digest, paths)
+    templates = tuple(sorted(_STABILIZATION_CALLERS))
+    require(
+        _publisher_source_files(read, prior_k, templates)
+        == _publisher_source_files(read, parent, templates),
+        diagnostic,
+    )
+    return parent
+
+
+def _stabilization_scanner_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str
+) -> None:
+    prior_k, prior_w = _STABILIZATION_SCANNER_PRIOR_K, _STABILIZATION_SCANNER_PRIOR_W
+    _stabilization_maintained_material(read, base, prior_k, prior_w)
+    parent = _stabilization_reviewed_caller_reset(
+        read,
+        prior_k,
+        prior_w,
+        _STABILIZATION_SCANNER_EDGES,
+        "publisher_stabilization_scanner_restore_callers",
+    )
+    _stabilization_verifier_successor(
+        read,
+        base,
+        parent,
+        _STABILIZATION_TECH_V5,
+        controller,
+        callers,
+        b'\n_STABILIZATION_TECH_V5 = ""  # pragma: allowlist secret\n',
+    )
+
+
+def _stabilization_budget_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str
+) -> None:
+    prior_k, prior_w = _STABILIZATION_BUDGET_PRIOR_K, _STABILIZATION_BUDGET_PRIOR_W
+    _stabilization_scanner_material(read, base, prior_k, prior_w)
+    parent = _stabilization_reviewed_caller_reset(
+        read,
+        prior_k,
+        prior_w,
+        _STABILIZATION_BUDGET_EDGES,
+        "publisher_stabilization_budget_restore_callers",
+    )
+    _stabilization_verifier_successor(
+        read,
+        base,
+        parent,
+        _STABILIZATION_TECH_V6,
+        controller,
+        callers,
+        b'\n_STABILIZATION_TECH_V6 = ""  # pragma: allowlist secret\n',
+    )
+
+
+def _stabilization_compress_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str
+) -> None:
+    prior_k, prior_w = _STABILIZATION_COMPRESS_PRIOR_K, _STABILIZATION_COMPRESS_PRIOR_W
+    _stabilization_budget_material(read, base, prior_k, prior_w)
+    parent = _stabilization_reviewed_caller_reset(
+        read,
+        prior_k,
+        prior_w,
+        _STABILIZATION_COMPRESS_EDGES,
+        "publisher_stabilization_compress_restore_callers",
+    )
+    _stabilization_verifier_successor(
+        read,
+        base,
+        parent,
+        _STABILIZATION_TECH_V7,
+        controller,
+        callers,
+        b'\n_STABILIZATION_TECH_V7 = ""  # pragma: allowlist secret\n',
+    )
+
+
+def _stabilization_reader_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str
+) -> None:
+    prior_k, prior_w = _STABILIZATION_READER_PRIOR_K, _STABILIZATION_READER_PRIOR_W
+    _stabilization_compress_material(read, base, prior_k, prior_w)
+    parent = _stabilization_reviewed_caller_reset(
+        read,
+        prior_k,
+        prior_w,
+        _STABILIZATION_READER_EDGES,
+        "publisher_stabilization_reader_restore_callers",
+    )
+    _stabilization_verifier_successor(
+        read,
+        base,
+        parent,
+        _STABILIZATION_TECH_V8,
+        controller,
+        callers,
+        b'\n_STABILIZATION_TECH_V8 = ""  # pragma: allowlist secret\n',
+    )
+
+
+def _stabilization_caddy_recovery_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str
+) -> None:
+    from scripts.ci.prometheus_source_image import require
+
+    prior_k, prior_w = _STABILIZATION_RECOVERY_K9, _STABILIZATION_RECOVERY_W9
+    _stabilization_maintained_material(read, base, prior_k, prior_w, compress_fixed=True)
+    require(bool(_STABILIZATION_RECOVERY_EDGES), "publisher_stabilization_recovery_edges")
+    parent = _stabilization_reviewed_caller_reset(
+        read,
+        prior_k,
+        prior_w,
+        _STABILIZATION_RECOVERY_EDGES[:1],
+        "publisher_stabilization_recovery_restore_callers",
+    )
+    for revision, digest, paths in _STABILIZATION_RECOVERY_EDGES[1:]:
+        parent = _stabilization_reviewed_edge(read, parent, revision, digest, paths)
+    _stabilization_verifier_successor(
+        read,
+        base,
+        parent,
+        _STABILIZATION_TECH_V10,
+        controller,
+        callers,
+        b'\n_STABILIZATION_TECH_V10 = ""  # pragma: allowlist secret\n',
+    )
+
+
+def _stabilization_workflow_guard_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str
+) -> None:
+    from scripts.ci.prometheus_source_image import require
+
+    prior_k, prior_w = _STABILIZATION_GUARD_K10, _STABILIZATION_GUARD_W10
+    _stabilization_caddy_recovery_material(read, base, prior_k, prior_w)
+    require(bool(_STABILIZATION_GUARD_EDGES), "publisher_stabilization_guard_edges")
+    parent = _stabilization_reviewed_caller_reset(
+        read,
+        prior_k,
+        prior_w,
+        _STABILIZATION_GUARD_EDGES,
+        "publisher_stabilization_guard_restore_callers",
+    )
+    _stabilization_verifier_successor(
+        read,
+        base,
+        parent,
+        _STABILIZATION_TECH_V11,
+        controller,
+        callers,
+        b'\n_STABILIZATION_TECH_V11 = ""  # pragma: allowlist secret\n',
+    )
+
+
+def _stabilization_alertmanager_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str
+) -> None:
+    """Bind both the published preparation and real selection to the prior approved callers."""
+    from scripts.ci.prometheus_source_image import require
+
+    _stabilization_workflow_guard_material(read, base, _STABILIZATION_AM_K11, _STABILIZATION_AM_W11)
+    parent = _STABILIZATION_AM_W11
+    reviewed = [revision for revision, _, _ in _STABILIZATION_AM_EDGES]
+    require(
+        reviewed.count(_STABILIZATION_AM_SOURCE) == 1 and reviewed[-1] != _STABILIZATION_AM_SOURCE,
+        "publisher_stabilization_AM_preparation_and_selection",
+    )
+    for child, digest, paths in _STABILIZATION_AM_EDGES:
+        parent = _stabilization_reviewed_edge(read, parent, child, digest, paths)
+    _stabilization_verifier_successor(
+        read,
+        base,
+        parent,
+        _STABILIZATION_TECH_V12,
+        controller,
+        callers,
+        b'\n_STABILIZATION_TECH_V12 = ""  # pragma: allowlist secret\n',
+    )
+
+
 def _publisher_repair_material(
     read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
 ) -> None:
     from functools import cache
     from types import SimpleNamespace
     from typing import cast
-    from scripts.ci.prometheus_source_image import GitHubRead, require_native_ancestor
+    from scripts.ci.prometheus_source_image import GitHubRead, require, require_native_ancestor
 
     special = pr["head"]["ref"] == _PROM_REPAIR_BRANCH
-    if special:
+    stabilization = pr.get("number") == _STABILIZATION_PR
+    require(
+        stabilization == (pr["head"]["ref"] == _STABILIZATION_BRANCH)
+        and (not stabilization or (type(pr["number"]) is int and base == _STABILIZATION_BASE)),
+        "publisher_stabilization_identity",
+    )
+    if special or stabilization:
         # Only immutable Git data is cached within this material check.
         read = cache(read)
     prefix = "/repos/" + CADDY_REPOSITORY
     proof = SimpleNamespace(json=lambda path: read(path.removeprefix(prefix)))
     require_native_ancestor(cast(GitHubRead, proof), base, controller)
+    if stabilization:
+        technical = _prometheus_repair_parent(read, controller)
+        if technical == _STABILIZATION_TECH_V12:
+            _stabilization_alertmanager_material(read, base, controller, callers)
+        elif technical == _STABILIZATION_TECH_V11:
+            _stabilization_workflow_guard_material(read, base, controller, callers)
+        elif technical == _STABILIZATION_TECH_V10:
+            _stabilization_caddy_recovery_material(read, base, controller, callers)
+        elif technical == _STABILIZATION_TECH_V9:
+            _stabilization_maintained_material(read, base, controller, callers, compress_fixed=True)
+        elif technical == _STABILIZATION_TECH_V8:
+            _stabilization_reader_material(read, base, controller, callers)
+        elif technical == _STABILIZATION_TECH_V7:
+            _stabilization_compress_material(read, base, controller, callers)
+        elif technical == _STABILIZATION_TECH_V6:
+            _stabilization_budget_material(read, base, controller, callers)
+        elif technical == _STABILIZATION_TECH_V5:
+            _stabilization_scanner_material(read, base, controller, callers)
+        elif technical == _STABILIZATION_TECH_V4:
+            _stabilization_maintained_material(read, base, controller, callers)
+        elif technical == _STABILIZATION_TECH_V3:
+            _stabilization_excon_material(read, base, controller, callers)
+        elif technical == _STABILIZATION_TECH_V2:
+            _stabilization_successor_material(read, base, controller, callers)
+        else:
+            _stabilization_publisher_material(read, base, controller, callers)
+        _stabilization_final_head(read, callers, pr)
+        return
     if special:
         rows = read(f"/compare/{base}...{controller}")["commits"]
         _prometheus_repair_material(
@@ -1246,6 +2780,88 @@ def require_dispatched_publisher_repair_paths(
     """Cross-check AM's local full path set against the same authenticated B/K/W coordinates."""
     from scripts.ci.prometheus_source_image import require
 
+    if number == _STABILIZATION_PR or grant.get("pr") == str(_STABILIZATION_PR):
+        require(
+            type(number) is int
+            and number == _STABILIZATION_PR
+            and grant.get("pr") == str(number)
+            and grant["base"] == _STABILIZATION_BASE,
+            "publisher_stabilization_identity",
+        )
+        pr = read(f"/pulls/{number}")
+        require(
+            type(pr["number"]) is int
+            and pr["number"] == number
+            and pr["head"]["ref"] == _STABILIZATION_BRANCH,
+            "publisher_stabilization_identity",
+        )
+        require(
+            publisher_repair_head(read, pr, historical=historical)
+            == (grant["base"], grant["controller"], grant["callers"]),
+            "publisher_stabilization_complete_material",
+        )
+        _publisher_repair_material(read, grant["base"], grant["controller"], grant["callers"], pr)
+        expected = _stabilization_sources() | _STABILIZATION_COMPANIONS
+        technical = _prometheus_repair_parent(read, grant["controller"])
+        if technical == _STABILIZATION_TECH_V12:
+            for _, _, paths in _STABILIZATION_AM_EDGES:
+                expected |= paths
+            technical = _STABILIZATION_TECH_V9
+        elif technical in (_STABILIZATION_TECH_V10, _STABILIZATION_TECH_V11):
+            technical = _STABILIZATION_TECH_V9
+        if technical in (
+            _STABILIZATION_TECH_V2,
+            _STABILIZATION_TECH_V3,
+            _STABILIZATION_TECH_V4,
+            _STABILIZATION_TECH_V5,
+            _STABILIZATION_TECH_V6,
+            _STABILIZATION_TECH_V7,
+            _STABILIZATION_TECH_V8,
+            _STABILIZATION_TECH_V9,
+        ):
+            # Compare BASE to K for the live reader and to W for the validated squash.
+            # Intermediate caller reversions and same-path edits count only at the endpoint.
+            allowed = (
+                expected | _STABILIZATION_PACKAGE_PATHS | _STABILIZATION_SUCCESSOR_VERIFIER_PATHS
+            )
+            if technical in (
+                _STABILIZATION_TECH_V3,
+                _STABILIZATION_TECH_V4,
+                _STABILIZATION_TECH_V5,
+                _STABILIZATION_TECH_V6,
+                _STABILIZATION_TECH_V7,
+                _STABILIZATION_TECH_V8,
+                _STABILIZATION_TECH_V9,
+            ):
+                allowed |= _STABILIZATION_EXCON_PATHS
+            if technical in (
+                _STABILIZATION_TECH_V4,
+                _STABILIZATION_TECH_V5,
+                _STABILIZATION_TECH_V6,
+                _STABILIZATION_TECH_V7,
+                _STABILIZATION_TECH_V8,
+                _STABILIZATION_TECH_V9,
+            ):
+                from scripts.ci.prometheus_source_image import OWNER_FOURTH_MATERIAL_PATHS
+
+                allowed |= OWNER_FOURTH_MATERIAL_PATHS
+            if technical in (
+                _STABILIZATION_TECH_V7,
+                _STABILIZATION_TECH_V8,
+                _STABILIZATION_TECH_V9,
+            ):
+                allowed |= _STABILIZATION_COMPRESS_PATHS
+            if technical == _STABILIZATION_TECH_V9:
+                from scripts.ci.prometheus_source_image import OWNER_COMPRESS_MATERIAL_PATHS
+
+                allowed |= OWNER_COMPRESS_MATERIAL_PATHS
+            endpoint = grant["callers"] if historical else grant["controller"]
+            expected = frozenset(_publisher_tree_delta(read, grant["base"], endpoint, allowed))
+        require(
+            changed == expected,
+            "publisher_stabilization_complete_material",
+        )
+        return
     if grant["base"] == _PROM_REPAIR_BASE:
         pr = read(f"/pulls/{number}")
         if pr["head"]["ref"] == _PROM_REPAIR_BRANCH:
@@ -1371,7 +2987,11 @@ def publisher_repair_head(
 
 
 def _publisher_source_files(
-    read: Callable[[str], Any], revision: str, paths: tuple[str, ...]
+    read: Callable[[str], Any],
+    revision: str,
+    paths: tuple[str, ...],
+    *,
+    leaf_mode: str = "100644",
 ) -> dict[str, bytes]:
     """Load only the requested regular, content-addressed source files."""
     from scripts.ci.prometheus_source_image import require
@@ -1398,7 +3018,7 @@ def _publisher_source_files(
             leaf = index == len(parts) - 1
             require(
                 (entry["mode"], entry["type"])
-                == (("100644", "blob") if leaf else ("040000", "tree"))
+                == ((leaf_mode, "blob") if leaf else ("040000", "tree"))
                 and re.fullmatch(_REPAIR_SHA, entry["sha"]) is not None,
                 "publisher_repair_source_regular_blob",
             )
@@ -1429,6 +3049,13 @@ def _publisher_git_inputs(
     base = _publisher_source_files(read, b, callers + compose + (helper,))
     control = _publisher_source_files(read, k, callers + (helper,))
     successor = _publisher_source_files(read, w, callers)
+    new_selection = (
+        b == _STABILIZATION_BASE
+        and bool(_STABILIZATION_TECH_V12)
+        and bool(_STABILIZATION_AM_SOURCE)
+        and all(_STABILIZATION_AM_SOURCE.encode() in control[path] for path in callers)
+        and _prometheus_repair_parent(read, k) == _STABILIZATION_TECH_V12
+    )
     pin = _PUBLISHER_CONTROLLER_PIN
     slots: dict[str, set[tuple[str, str, str]]] = {}
     incumbents = set()
@@ -1457,13 +3084,21 @@ def _publisher_git_inputs(
                 + rb"source ([0-9a-f]{40})(?=\s)"
             )
             original = set(re.findall(pattern, base[path]))
+            observed = set(re.findall(pattern, control[path]))
             require(
-                len(original) == 1 and original == set(re.findall(pattern, control[path])),
-                "publisher_repair_original_caller_coordinates",
+                len(original) == len(observed) == 1, "publisher_repair_original_caller_coordinates"
             )
-            slots.setdefault(kind, set()).add(
-                tuple(field.decode() for field in next(iter(original)))
-            )
+            actual = tuple(field.decode() for field in next(iter(observed)))
+            if new_selection:
+                require(
+                    actual == _STABILIZATION_AM_INPUTS.get(kind)
+                    and actual[2] == _STABILIZATION_AM_SOURCE
+                    and observed != original,
+                    "publisher_repair_AM_candidate_coordinates",
+                )
+            else:
+                require(observed == original, "publisher_repair_original_caller_coordinates")
+            slots.setdefault(kind, set()).add((actual[0], actual[1], actual[2]))
     require(
         len(incumbents) == 1 and all(len(rows) == 1 for rows in slots.values()),
         "publisher_repair_original_caller_coordinates",
@@ -1492,9 +3127,20 @@ def _publisher_git_inputs(
 
     from scripts.ci.prometheus_source_image import exact_data
 
-    accepted = declared_producer(base[helper])
-    exact_data(accepted, declared_producer(control[helper]))
-    image = accepted["graph"]["manifest"]["digest"]
+    incumbent = declared_producer(base[helper])
+    accepted = declared_producer(control[helper])
+    if new_selection:
+        from scripts.ci.prometheus_source_image import canonical_data
+
+        require(
+            accepted["source"] == _STABILIZATION_AM_SOURCE
+            and hashlib.sha256(canonical_data(accepted)).hexdigest()
+            == _STABILIZATION_AM_ACCEPTED_SHA256,
+            "publisher_repair_AM_new_selection",
+        )
+    else:
+        exact_data(accepted, incumbent)
+    image = incumbent["graph"]["manifest"]["digest"]
     require(re.fullmatch(_REPAIR_DIGEST, image) is not None, "publisher_repair_accepted_manifest")
     for path in compose:
         images = re.findall(
@@ -1505,6 +3151,19 @@ def _publisher_git_inputs(
         require(
             base[path].splitlines().count(b"  alertmanager:") == 1 and images == [image.encode()],
             "publisher_repair_base_compose_manifest",
+        )
+    if new_selection:
+        current = _publisher_source_files(read, k, compose)
+        replacement = accepted["graph"]["manifest"]["digest"]
+        require(
+            re.fullmatch(_REPAIR_DIGEST, replacement) is not None
+            and replacement != image
+            and all(
+                base[path].count(image.encode()) == 1
+                and base[path].replace(image.encode(), replacement.encode()) == current[path]
+                for path in compose
+            ),
+            "publisher_repair_AM_exact_compose_change",
         )
     return accepted, slots
 
@@ -1562,7 +3221,11 @@ def _publisher_input_source(
             and production["conclusion"] == native_job["conclusion"] == "success"
             and production["head_branch"]
             == meta["workflow_run"]["head_branch"]
-            == "codex/dependency-alertmanager-remediation"
+            == (
+                _STABILIZATION_BRANCH
+                if source == _STABILIZATION_AM_SOURCE
+                else "codex/dependency-alertmanager-remediation"
+            )
             and (label != "c" or native_job["id"] == accepted["job"]),
             "publisher_repair_original_native_producer",
         )
@@ -4013,23 +5676,33 @@ def validate_caddy_prebuild(
     metadata = work / "caddy-xnet062-metadata"
     report, report_hash = read_object(metadata / "evidence/qualification.json", 16 * 1024**2)
     recipe = inputs["frontend/Dockerfile.caddy-spa"]["sha256"]
+    if not isinstance(recipe, str):
+        raise ValueError("Caddy qualification identity or cleanup differs")
+    compress = caddy_metadata_requires_compress(recipe)
     expected_report = {
-        "status": CADDY_XNET062_METADATA_SUCCESS,
+        "status": CADDY_COMPRESS_METADATA_SUCCESS if compress else CADDY_XNET062_METADATA_SUCCESS,
         "failure": None,
         "go_build_invocations": 0,
-        "authored_action": "golang.org/x/net@v0.62.0",
+        "authored_action": (
+            "github.com/klauspost/compress@v1.20.2" if compress else "golang.org/x/net@v0.62.0"
+        ),
         "source_head": checked_head,
         "run_id": run_id,
         "run_attempt": 1,
         "recipe_sha256": recipe,
     }
     exact_data({key: report[key] for key in expected_report}, expected_report)
+    from scripts.ci.prometheus_source_image import CADDY_COMPILER_SOURCE
+
+    compiler_digest = (
+        "sha256:6fa4e6dc2fc42920e53eb6b6a7e928155dc68282060f0901ec3cdd134c3a0eb5"
+        if recipe == _CADDY_STOCK_RECIPE
+        else CADDY_COMPILER_SOURCE.partition("@")[2]
+    )
     if (
-        recipe != "5c3425b7d668dd4a768ddca65f4b483b97c3dfdf8735bfb2a0520b711e68540c"
+        report["compiler_platform"]["digest"] != compiler_digest
         or report.get("cleanup_failure") is not None
         or set(report["derivations"]) != {"a", "b"}
-        or report["compiler_platform"]["digest"]
-        != "sha256:6fa4e6dc2fc42920e53eb6b6a7e928155dc68282060f0901ec3cdd134c3a0eb5"
         or report["compiler_go_version_sha256"]
         != "3008ffc50874cac169bf0446997798346d244c5c1ff94af771a02191f465a4b1"
         or type(report["compiler_scan"]["Secrets_fields_absent"]) is not int
@@ -4038,15 +5711,16 @@ def validate_caddy_prebuild(
         raise ValueError("Caddy qualification identity or cleanup differs")
 
     # The current successful producer validates the native commands and cleanup, then
-    # exports its report/inventory binding. Require evidence of all eight distinct starts.
+    # exports its report/inventory binding. Require every distinct replay and version start.
     native = report["native_commands"]
     if not isinstance(native, list) or not native:
         raise ValueError("Caddy native evidence missing")
     starts = [row for row in native if row["argv"][3:5] == ["start", "--attach"]]
+    replay = ("incumbent", "final", "terminal") if compress else ("incumbent", "final")
     channels = {
         f"{lane}-{phase}-{network}-native.stdout"
         for lane in ("a", "b")
-        for phase in ("incumbent", "final")
+        for phase in replay
         for network in ("online", "offline")
     } | {"compiler-native-version.stdout"}
     ids = {row["argv"][-1] for row in starts}
@@ -4069,15 +5743,21 @@ def validate_caddy_prebuild(
     if left.samefile(right):
         raise ValueError("Caddy replay roots alias")
     previous = None
+    expected_members = 54 if compress else 39
+    expected_profile = CADDY_COMPRESS_PROFILE_SHA256 if compress else CADDY_XNET062_PROFILE_SHA256
     for label, output in (("a", left), ("b", right)):
-        # The native capture emits exactly 39 flat, single-link regular files.
+        # The terminal action adds two six-member captures, two post-get locks and its delta.
         with os.scandir(output) as entries:
             count = 0
             for entry in entries:
                 count += 1
-                if count > 39 or not entry.is_file(follow_symlinks=False):
+                if (
+                    count > expected_members
+                    or not entry.is_file(follow_symlinks=False)
+                    or entry.stat(follow_symlinks=False).st_nlink != 1
+                ):
                     raise ValueError("Caddy replay member inventory differs")
-        if count != 39:
+        if count != expected_members:
             raise ValueError("Caddy replay member inventory differs")
         inventory = tree_inventory(output, maximum=64 * 1024**2, deadline=deadline)
         if previous is not None:
@@ -4086,12 +5766,9 @@ def validate_caddy_prebuild(
         binding = hashlib.sha256(canonical_data([report_hash, inventory])).hexdigest()
         if binding != env["CADDY_METADATA_BINDING"]:
             raise ValueError("Caddy metadata step binding differs")
-        result = validate_caddy_xnet062_metadata(output, deadline=deadline)
+        result = validate_caddy_xnet062_metadata(output, deadline=deadline, compress=compress)
         exact_data(result, report["derivations"][label])
-        if (
-            _caddy_xnet062_profile(output, inventory, result, deadline)
-            != CADDY_XNET062_PROFILE_SHA256
-        ):
+        if _caddy_xnet062_profile(output, inventory, result, deadline) != expected_profile:
             raise ValueError("Caddy reviewed selected-source profile differs")
     return state
 
@@ -4295,6 +5972,11 @@ CADDY_CI_FIXED_SOURCES = {
     "deploy/Caddyfile.production",
     "scripts/ci/check_docker_runtime_dependency_surface.py",
     "scripts/ci/prometheus_source_image.py",
+    "scripts/ci/caddy_compiler/Dockerfile",
+    "scripts/ci/caddy_compiler/payload.pinned",
+    "scripts/ci/caddy_compiler/produce.sh",
+    "scripts/ci/caddy_compiler/repair.sh",
+    "scripts/ci/caddy_compiler/retained.py",
     "scripts/ci/check_trivy_ignore_policy_expiry.py",
     "trivy/ignore-policy.rego",
 }
@@ -5694,6 +7376,7 @@ def require_caddy_build_window(state: dict[str, Any]) -> None:
         "CONVERSION",
         "CONTROL_CLEANUP",
         "RETENTION",
+        "COMPILER_UPLOAD",
         "UPLOAD",
         "SAFETY",
     )
@@ -7097,6 +8780,253 @@ def validate_caddy_control_reports(
     }
 
 
+def _terminal_owner_stage(
+    api: Any, run: dict[str, Any], names: tuple[str, ...], *, executor: str, after: datetime | None
+) -> tuple[dict[str, Any], ...]:
+    from scripts.ci import prometheus_source_image as prom
+
+    released = prom._owner_stage_time(run.get("created_at"))
+    started = prom._owner_stage_time(run.get("run_started_at"))
+    prom.require(
+        run.get("status") == "completed"
+        and run.get("conclusion") == "success"
+        and run.get("head_sha") == executor
+        and released <= started
+        and (after is None or after < released),
+        "pre_send_terminal_original",
+    )
+    jobs = prom._owner_stage_jobs(api, run["id"])
+    observed = []
+    for name in names:
+        matches = [j for j in jobs if j.get("name") == name]
+        prom.require(len(matches) == 1, "pre_send_required_job")
+        job = matches[0]
+        prom.require(
+            type(job.get("id")) is int
+            and job["id"] > 0
+            and job["run_id"] == run["id"]
+            and type(job.get("run_attempt")) is int
+            and job["run_attempt"] == 1
+            and job.get("head_sha") == executor
+            and job.get("status") == "completed"
+            and job.get("conclusion") == "success"
+            and started
+            <= prom._owner_stage_time(job.get("started_at"))
+            <= prom._owner_stage_time(job.get("completed_at")),
+            "pre_send_required_job",
+        )
+        observed.append(
+            {
+                field: job[field]
+                for field in ("id", "run_id", "name", "started_at", "completed_at", "head_sha")
+            }
+        )
+    return tuple(observed)
+
+
+def _pre_send_observation(api: Any, scope: dict[str, str], stage: str) -> dict[str, Any]:
+    from scripts.ci import prometheus_source_image as prom
+
+    n = {k: scope[k] for k in ("pr", "base", "control", "p0", "source", "source_digest")}
+    prefix = "/repos/" + prom.GHCR_REPOSITORY
+    pr = prom.authenticate_pr_source(api, int(n["pr"]), n["p0"], n["source"], scope["source_ref"])
+    workflow = api.json(prefix + "/actions/workflows/build.yml")
+    prom.exact_data([workflow["id"], workflow["path"]], [199904435, ".github/workflows/build.yml"])
+    prior = "tool" if stage == "qualification" else "qualification"
+    runs = prom._owner_original_stages(api, n, prior, scope["executor_ref"], pr["created_at"])
+    material_paths = (*prom.PRODUCER_FILES, prom.MANIFEST_PATH)
+    zero, one = (api.source_files(n[k], material_paths) for k in ("p0", "source"))
+
+    def digest(blobs: dict[str, bytes]) -> str:
+        return hashlib.sha256(
+            prom.canonical_data(
+                {p: {"bytes": len(v), "sha256": prom.sha(v)} for p, v in blobs.items()}
+            )
+        ).hexdigest()
+
+    prom.exact_data(digest(one), n["source_digest"])
+    bootstrap = int(n["pr"]) == prom.OWNER_BOOTSTRAP_PR
+    if bootstrap:
+        prom.require(n["p0"] != prom.OWNER_FIRST_P0, "pre_send_corrected_preparation")
+        prom.verify_owner_corrected_bootstrap(api, n["control"], n["p0"])
+    hosted = api.source_files(scope["executor_head"], prom.PRODUCER_FILES)
+    prom.exact_data(hosted, {p: one[p] for p in prom.PRODUCER_FILES})
+    prom._owner_phase_edge(
+        api, n["p0"], n["source"], {prom.MANIFEST_PATH}, allow_owner_ref=bootstrap
+    )
+    prom.exact_data({p: zero[p] for p in prom.PRODUCER_FILES}, hosted)
+    manifest = prom.one_object(one[prom.MANIFEST_PATH])
+    compress_fixed = bootstrap and prom._owner_compress_control(api, n["control"])
+    prepared = {
+        "schema": prom.IMAGE_SCHEMA,
+        "phase": "source_prepared",
+        "inputs": prom.declared_inputs(compress_fixed=compress_fixed),
+        "selection": None,
+        "candidate": None,
+    }
+    prom.exact_data(prepared, prom.one_object(zero[prom.MANIFEST_PATH]))
+    retained = manifest["inputs"]["oras"]["retained"]
+    prom.validate_tool_coordinates(retained)
+    prepared["inputs"]["oras"]["retained"] = retained
+    prom.exact_data(prepared, manifest)
+    tool = prom._owner_execution(retained, "tool")
+    prom.require(tool is not None, "pre_send_tool_nomination")
+    if tool is None:
+        raise ValueError("pre_send_tool_nomination")
+    prom.exact_data(tool["nomination"], {**n, "source": n["p0"], "source_digest": digest(zero)})
+    prom.exact_data(retained["run_id"], runs["tool"]["id"])
+    prom._verified_owner_original(runs["tool"], retained, "tool")
+    tool_head = n["p0"] if bootstrap else n["control"]
+    prom.exact_data(
+        [tool["executor_head"], tool["executor_ref"]], [tool_head, scope["executor_ref"]]
+    )
+    meta = prom._read_artifact_metadata(
+        api, retained["artifact_id"], expected_run=runs["tool"]["id"], expected_head=tool_head
+    )
+    url = f"https://api.github.com{prefix}/actions/artifacts/{retained['artifact_id']}"
+    prom.exact_data(
+        [
+            meta["name"],
+            meta["digest"],
+            meta["url"],
+            meta["archive_download_url"],
+            meta["workflow_run"]["head_branch"],
+        ],
+        [
+            retained["artifact_name"],
+            retained["artifact_digest"],
+            url,
+            url + "/zip",
+            scope["executor_ref"].removeprefix("refs/heads/"),
+        ],
+    )
+    _, historical_end = prom._owner_historical_jobs(runs)
+    jobs = _terminal_owner_stage(
+        api,
+        runs["tool"],
+        (prom.OWNER_PRODUCER_STAGES["tool"][1],),
+        executor=tool_head,
+        after=historical_end,
+    )
+    if stage == "pair":
+        jobs += _terminal_owner_stage(
+            api,
+            runs["qualification"],
+            (prom.OWNER_PRODUCER_STAGES["qualification"][1], prom.P062_COMPANION),
+            executor=scope["executor_head"],
+            after=prom._owner_stage_time(jobs[0]["completed_at"]),
+        )
+    prom.require(
+        all(
+            prom._owner_stage_time(job["completed_at"])
+            < datetime.now(timezone.utc).replace(microsecond=0)
+            for job in jobs
+        ),
+        "pre_send_later_UTC_second",
+    )
+    return {
+        "jobs": list(jobs),
+        "retained_tool": {"id": meta["id"], "digest": meta["digest"]},
+        "originals": {s: r["id"] for s, r in runs.items()},
+        "historical_jobs": {
+            item.stage: runs[item.stage]["historical_job"]
+            for item in prom._owner_historical_tools()
+            if item.stage in runs
+        },
+    }
+
+
+def _pre_send_control_imports(root: Path, interpreter: Path) -> None:
+    """Admit the verified operator checkout before importing any project module."""
+    if (
+        not sys.flags.isolated
+        or not sys.flags.no_site
+        or not root.is_absolute()
+        or not interpreter.is_absolute()
+        or Path(sys.executable) != interpreter
+        or root != root.resolve(strict=True)
+        or Path.cwd() != root
+        or Path(__file__).resolve(strict=True)
+        != root / "scripts/ci/check_docker_runtime_dependency_surface.py"
+    ):
+        raise ValueError("pre_send_verified_control_required")
+    # -I -S keeps cwd, PYTHONPATH, site packages and startup customizations out.
+    # Only this independently verified root is added after the interpreter's stdlib.
+    sys.path.append(str(root))
+
+
+def owner_pre_send(argv: list[str]) -> int:
+    """Perform a bounded read-only prerequisite check before emitting public Q or B operands."""
+    parser = argparse.ArgumentParser(prog="owner-pre-send", allow_abbrev=False)
+    parser.add_argument("--stage", choices=("qualification", "pair"), required=True)
+    parser.add_argument("--pr", required=True)
+    parser.add_argument("--binding", required=True)
+    parser.add_argument("--source-ref", required=True)
+    parser.add_argument("--work-dir", required=True, type=Path)
+    parser.add_argument("--control-root", required=True, type=Path)
+    parser.add_argument("--control-python", required=True, type=Path)
+    args = parser.parse_args(argv)
+    try:
+        _pre_send_control_imports(args.control_root, args.control_python)
+    except (ValueError, OSError) as exc:
+        print("Owner pre-send stopped: " + str(exc), file=sys.stderr)
+        return 1
+    from scripts.ci import prometheus_source_image as prom
+
+    try:
+        prom.fresh_directory(args.work_dir)
+
+        def scope(label: str) -> dict[str, str]:
+            result: dict[str, str] = prom.preflight_owner_nomination(
+                args.work_dir / label,
+                360,
+                30,
+                pr=args.pr,
+                binding=args.binding,
+                purpose=args.stage,
+                source_ref=args.source_ref,
+            )
+            return result
+
+        initial = scope("preflight")
+        evidence = args.work_dir / "evidence"
+        prom.fresh_directory(evidence)
+        api = prom.GitHubRead(
+            args.work_dir / "GitHub-private", evidence, time.monotonic() + 360, 30
+        )
+        try:
+            read = prom._OwnerStageRead(api)
+            first = _pre_send_observation(read, initial, args.stage)
+            final = _pre_send_observation(read, initial, args.stage)
+            prom.exact_data(first, final)
+        finally:
+            api.close()
+        prom.exact_data(scope("final-preflight"), initial)
+        inputs = {
+            "mode": prom.OWNER_PRODUCER_STAGES[args.stage][0],
+            "prometheus_pr": args.pr,
+            "prometheus_control": initial["control"],
+            "prometheus_source": initial["source"],
+            "prometheus_binding": args.binding,
+            "prometheus_module_action": (
+                "xnet062-replay" if args.stage == "qualification" else "unchanged"
+            ),
+        }
+        print(
+            json.dumps(
+                {"ref": initial["executor_ref"], "inputs": inputs, "observed": final},
+                sort_keys=True,
+            )
+        )
+        return 0
+    except (ValueError, RuntimeError, OSError, KeyError, TypeError) as exc:
+        print(
+            "Owner pre-send stopped: " + (prom.diagnostic_code(exc) or type(exc).__name__),
+            file=sys.stderr,
+        )
+        return 1
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse CLI arguments."""
 
@@ -7139,6 +9069,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint."""
 
+    arguments = sys.argv[1:] if argv is None else argv
+    if arguments[:1] == ["owner-pre-send"]:
+        return owner_pre_send(arguments[1:])
     args = parse_args(argv)
     if args.trivy_report is not None:
         validate_trivy_image_report(args.image, args.trivy_report)

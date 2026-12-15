@@ -7,15 +7,15 @@ ARG PIP_VERSION_RANGE="pip>=26.2.2,<27.0"
 # SQLite source pins are intentionally mirrored in scripts/ci/docker_source_artifacts.json.
 # Docker COPY source paths are literal, so a SQLite bump must update the manifest,
 # the COPY filename below, and these SHA3 parts together.
-ARG SQLITE_AUTOCONF_VERSION="3530200"
-ARG SQLITE_AUTOCONF_SHA3_256_PART_1="025328da"
-ARG SQLITE_AUTOCONF_SHA3_256_PART_2="165109f4"
-ARG SQLITE_AUTOCONF_SHA3_256_PART_3="8abccc6e"
-ARG SQLITE_AUTOCONF_SHA3_256_PART_4="74785080"
-ARG SQLITE_AUTOCONF_SHA3_256_PART_5="60804412"
-ARG SQLITE_AUTOCONF_SHA3_256_PART_6="bed2bd81"
-ARG SQLITE_AUTOCONF_SHA3_256_PART_7="d47e98ba"
-ARG SQLITE_AUTOCONF_SHA3_256_PART_8="1b72983b"
+ARG SQLITE_AUTOCONF_VERSION="3540100"
+ARG SQLITE_AUTOCONF_SHA3_256_PART_1="b6ced585"
+ARG SQLITE_AUTOCONF_SHA3_256_PART_2="c750916b"
+ARG SQLITE_AUTOCONF_SHA3_256_PART_3="10526672"
+ARG SQLITE_AUTOCONF_SHA3_256_PART_4="39a12c25"
+ARG SQLITE_AUTOCONF_SHA3_256_PART_5="a7ff34e7"
+ARG SQLITE_AUTOCONF_SHA3_256_PART_6="f06e1e6e"
+ARG SQLITE_AUTOCONF_SHA3_256_PART_7="01ecb042"
+ARG SQLITE_AUTOCONF_SHA3_256_PART_8="7657d9c4"
 
 # The default SDK image selects amd64. Production and staging require linux/amd64
 # even though the pinned runtime Python image index supports multiple architectures.
@@ -25,7 +25,7 @@ ARG SDK_SOURCE_ARCHIVES_IMAGE=sdk-checkout-source-archives
 
 # Ordinary builds retain the exact checkout inputs. Compose can supply the same files.
 FROM scratch AS sdk-checkout-source-archives
-COPY build/docker-sources/zlib-71747d1d39168833e0cae8ed84b8ce77cb049699.tar.gz build/docker-sources/ncurses-snapshots-dc909d77781ef5c2a0684e9ad9eb9f0c0baf5ecc.tar.gz build/docker-sources/openssl-3.5.9.tar.gz build/docker-sources/postgresql-18.6.tar.gz /input/native/
+COPY build/docker-sources/zlib-99623ef7097352da7993ba614161fd6a311e046e.tar.gz build/docker-sources/ncurses-snapshots-9880187faeae0ce1fbcac694f744a2959b1a9af4.tar.gz build/docker-sources/openssl-3.5.10.tar.gz build/docker-sources/postgresql-18.6.tar.gz /input/native/
 
 # A named build context overrides this stage. Older Compose uses its local image.
 FROM ${SDK_SOURCE_ARCHIVES_IMAGE} AS sdk-source-archives
@@ -60,12 +60,12 @@ for name in ("zlib", "ncurses", "openssl", "postgresql"):
 PY
 RUN --network=none <<'SH'
 set -eu
-cd /build/source/zlib-71747d1d39168833e0cae8ed84b8ce77cb049699
+cd /build/source/zlib-99623ef7097352da7993ba614161fd6a311e046e
 ./configure --prefix=/usr/local --libdir=/usr/local/lib --shared
 make -j2
 make DESTDIR=/native install
 cp -a /native/usr/local/. /usr/local/
-cd /build/source/ncurses-snapshots-dc909d77781ef5c2a0684e9ad9eb9f0c0baf5ecc
+cd /build/source/ncurses-snapshots-9880187faeae0ce1fbcac694f744a2959b1a9af4
 ./configure --prefix=/usr/local --with-shared --without-debug --without-ada \
     --enable-widec --with-abi-version=6 --with-termlib=tinfo --with-versioned-syms --enable-pc-files \
     --with-pkg-config-libdir=/usr/local/lib/pkgconfig
@@ -86,7 +86,7 @@ sys.stderr.write(result.stderr)
 if result.returncode != 0 or result.stderr or result.stdout != "pulseplate terminal ABI\n":
     raise SystemExit("Debian bash rejected the replacement terminal ABI")
 PY
-cd /build/source/openssl-openssl-45e844f
+cd /build/source/openssl-openssl-938b2b4
 openssl_target="$(python -I -c 'import sys; sys.path.insert(0, "/tooling/scripts/ci"); from install_locked_python_requirements import _psycopg_sdk_target; print(_psycopg_sdk_target().openssl_target)')"
 perl ./Configure "$openssl_target" shared --prefix=/usr/local --libdir=lib --openssldir=/usr/lib/ssl
 make -j2 build_sw
@@ -113,10 +113,10 @@ install -m 644 src/include/libpq/libpq-fs.h /native/usr/local/include/libpq/
 cp -a /native/usr/local/. /usr/local/
 ldconfig
 install -d /native/usr/local/share/doc/pulseplate-native
-install -m 644 /build/source/zlib-71747d1d39168833e0cae8ed84b8ce77cb049699/LICENSE /native/usr/local/share/doc/pulseplate-native/ZLIB-LICENSE
-install -m 644 /build/source/ncurses-snapshots-dc909d77781ef5c2a0684e9ad9eb9f0c0baf5ecc/COPYING /native/usr/local/share/doc/pulseplate-native/NCURSES-COPYING
-install -m 644 /build/source/openssl-openssl-45e844f/LICENSE.txt /native/usr/local/share/doc/pulseplate-native/OPENSSL-LICENSE
-install -m 644 /build/source/openssl-openssl-45e844f/apps/openssl.cnf /native/usr/local/share/doc/pulseplate-native/openssl.cnf
+install -m 644 /build/source/zlib-99623ef7097352da7993ba614161fd6a311e046e/LICENSE /native/usr/local/share/doc/pulseplate-native/ZLIB-LICENSE
+install -m 644 /build/source/ncurses-snapshots-9880187faeae0ce1fbcac694f744a2959b1a9af4/COPYING /native/usr/local/share/doc/pulseplate-native/NCURSES-COPYING
+install -m 644 /build/source/openssl-openssl-938b2b4/LICENSE.txt /native/usr/local/share/doc/pulseplate-native/OPENSSL-LICENSE
+install -m 644 /build/source/openssl-openssl-938b2b4/apps/openssl.cnf /native/usr/local/share/doc/pulseplate-native/openssl.cnf
 install -m 644 /build/source/postgresql-18.6/COPYRIGHT /native/usr/local/share/doc/pulseplate-native/LIBPQ-COPYRIGHT
 install -m 644 /tooling/scripts/ci/docker_source_artifacts.json /native/usr/local/share/doc/pulseplate-native/docker_source_artifacts.json
 SH
@@ -336,7 +336,7 @@ PY
 # Stage 1b: SQLite runtime library stage
 # SECURITY (CVE-2026-11822, CVE-2026-11824):
 # Debian bookworm libsqlite3-0 is currently flagged by Trivy with no fixed
-# package metadata. Build SQLite 3.53.2 from a pre-fetched official autoconf
+# package metadata. Build SQLite 3.54.1 from a pre-fetched official autoconf
 # source tarball with SHA3 verification, then copy only the shared runtime
 # library into runtime-base. The tarball is prepared outside Docker by
 # scripts/ci/fetch_docker_source_artifacts.py so Docker builds do not perform
@@ -360,7 +360,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 
-COPY build/docker-sources/sqlite-autoconf-3530200.tar.gz /tmp/sqlite-autoconf.tar.gz
+COPY build/docker-sources/sqlite-autoconf-3540100.tar.gz /tmp/sqlite-autoconf.tar.gz
 
 RUN python - <<'PY'
 from hashlib import sha3_256
@@ -383,7 +383,7 @@ RUN tar -xzf /tmp/sqlite-autoconf.tar.gz -C /tmp \
     && ./configure --prefix=/usr/local --disable-static --enable-shared \
     && make -j"$(nproc)" \
     && make install \
-    && /usr/local/bin/sqlite3 -version | grep '^3\.53\.2 ' \
+    && /usr/local/bin/sqlite3 -version | grep '^3\.54\.1 ' \
     && rm -rf "/tmp/sqlite-autoconf-${SQLITE_AUTOCONF_VERSION}" /tmp/sqlite-autoconf.tar.gz
 
 # Build only the reviewed shared UUID library; reuse the existing Bookworm toolchain.
@@ -520,7 +520,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 #
 # Security hardening:
 # Explicitly install libc6/libc-bin from the current bookworm repositories and
-# fail the build unless the image reaches Debian's fixed line for CVE-2025-8058.
+# fail the build unless the image reaches Debian's fixed line for CVE-2026-136270.
 # Explicitly install libgnutls30, alongside the existing OpenSSL packages, so
 # runtime-base/development layers take Debian's latest available bookworm-security
 # package instead of a stale base-layer copy. The final production target then
@@ -534,17 +534,23 @@ RUN apt-get update \
         libgnutls30 \
         libpcre2-8-0 \
         libssl3 \
+        libzstd1 \
         openssl \
     && for package in libc6 libc-bin; do \
         version="$(dpkg-query -W -f='${Version}' "${package}")"; \
-        if ! dpkg --compare-versions "${version}" ge "2.36-9+deb12u13"; then \
-            echo "${package} ${version} is below fixed glibc line 2.36-9+deb12u13" >&2; \
+        if ! dpkg --compare-versions "${version}" ge "2.36-9+deb12u15"; then \
+            echo "${package} ${version} is below fixed glibc line 2.36-9+deb12u15" >&2; \
             exit 1; \
         fi; \
     done \
     && pcre2_version="$(dpkg-query -W -f='${Version}' libpcre2-8-0)" \
     && if ! dpkg --compare-versions "${pcre2_version}" ge "10.42-1+deb12u1"; then \
         echo "libpcre2-8-0 ${pcre2_version} is below fixed PCRE2 line 10.42-1+deb12u1" >&2; \
+        exit 1; \
+    fi \
+    && zstd_version="$(dpkg-query -W -f='${Version}' libzstd1)" \
+    && if ! dpkg --compare-versions "${zstd_version}" ge "1.5.4+dfsg2-5+deb12u1"; then \
+        echo "libzstd1 ${zstd_version} is below fixed Bookworm line 1.5.4+dfsg2-5+deb12u1" >&2; \
         exit 1; \
     fi \
     && rm -rf /var/lib/apt/lists/* \
@@ -558,9 +564,9 @@ import sqlite3
 import sys
 
 version = tuple(int(part) for part in sqlite3.sqlite_version.split("."))
-if version < (3, 53, 2):
+if version < (3, 54, 1):
     sys.stderr.write(
-        f"Python sqlite3 loaded SQLite {sqlite3.sqlite_version}, expected >= 3.53.2\n"
+        f"Python sqlite3 loaded SQLite {sqlite3.sqlite_version}, expected >= 3.54.1\n"
     )
     sys.exit(1)
 PY
@@ -617,17 +623,6 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
 # ensure scripts/CI pass DATABASE_URL/API_KEY envs as needed)
 CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
-# Build Debian's corrected source against Bookworm, without donor binary packages.
-FROM python:3.13.14-slim-bookworm@sha256:9d7f287598e1a5a978c015ee176d8216435aaf335ed69ac3c38dd1bbb10e8d64 AS libzstd-bookworm-build
-COPY --chmod=0644 scripts/ci/build_bookworm_libzstd.sh /tmp/build_bookworm_libzstd.sh
-RUN /bin/bash /tmp/build_bookworm_libzstd.sh prepare
-ENV HOME=/home/pulseplate-zstd-build
-USER pulseplate-zstd-build
-RUN --network=none /bin/bash /tmp/build_bookworm_libzstd.sh build
-
-FROM scratch AS libzstd-bookworm-package
-COPY --chown=0:0 --from=libzstd-bookworm-build /opt/pulseplate-libzstd/ /
-
 # Stage 3: Production stage (hardened)
 FROM runtime-base AS production
 
@@ -635,26 +630,26 @@ FROM runtime-base AS production
 # EN: Temporarily switch back to root only for production-only slimming/hardening.
 USER root
 
-# The local revision replaces only the qualified Bookworm package. Rebuild
-# without this backport when a reviewed official Bookworm fix is available.
-RUN --network=none --mount=type=bind,from=libzstd-bookworm-package,source=/,target=/opt/pulseplate-libzstd <<'SH'
+# Verify the package-owned official Bookworm library used by retained dpkg-deb.
+RUN --network=none <<'SH'
 set -eu
-test "$(dpkg-query -W -f='${Version}' libzstd1)" = 1.5.4+dfsg2-5
-(cd /opt/pulseplate-libzstd && sha256sum -c SHA256SUMS)
-dpkg -i /opt/pulseplate-libzstd/libzstd1.deb
-test "$(dpkg-query -W -f='${Status} ${source:Package} ${Version}' libzstd1)" = 'install ok installed libzstd 1.5.7+dfsg-1+deb13u1~pulseplate12+1'
-scratch="$(mktemp -d)"
-trap 'rm -rf "$scratch"' EXIT
-library_file=/usr/lib/x86_64-linux-gnu/libzstd.so.1.5.7
-dpkg-deb --extract /opt/pulseplate-libzstd/libzstd1.deb "$scratch/packaged"
-test "$(dpkg-query -S "$library_file")" = "libzstd1:amd64: $library_file"
-cmp "$scratch/packaged$library_file" "$library_file"
+test "$(dpkg-query -W -f='${Status} ${source:Package}' libzstd1)" = 'install ok installed libzstd'
+version="$(dpkg-query -W -f='${Version}' libzstd1)"
+dpkg --compare-versions "$version" ge '1.5.4+dfsg2-5+deb12u1'
 linked="$(ldd /usr/bin/dpkg-deb)"
 library="$(printf '%s\n' "$linked" | awk '$1 == "libzstd.so.1" && $2 == "=>" { print $3 }')"
 test -n "$library"
-test "$(readlink -f "$library")" = "$library_file"
-# Bind the temporarily excepted scanner identity to the qualified loaded DSO.
-printf '%s  %s\n' a0a281900c6fd880b754ff0fb453c8914927aff6aab2862b2925a89507510f72 "$library_file" | sha256sum -c -
+resolved="$(readlink -f "$library")"
+test -f "$resolved"
+architecture="$(dpkg-query -W -f='${Architecture}' libzstd1)"
+test "$(dpkg-query -S "$resolved")" = "libzstd1:$architecture: $resolved"
+# Verify the loaded ELF against installed package metadata. Slim images omit package docs.
+checksums="$(dpkg-query --control-show "libzstd1:$architecture" md5sums)"
+checksum="$(printf '%s\n' "$checksums" | awk -v path="$resolved" '$2 == substr(path, 2) { print $1 }')"
+test -n "$checksum"
+printf '%s  %s\n' "$checksum" "$resolved" | md5sum --check -
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
 
 mkdir -p "$scratch/input/DEBIAN" "$scratch/input/usr/share/pulseplate-check"
 cat > "$scratch/input/DEBIAN/control" <<'CONTROL'
@@ -789,9 +784,9 @@ if not ssl.OPENSSL_VERSION:
     sys.stderr.write("Python ssl module is unavailable after production package pruning\n")
     sys.exit(1)
 version = tuple(int(part) for part in sqlite3.sqlite_version.split("."))
-if version < (3, 53, 2):
+if version < (3, 54, 1):
     sys.stderr.write(
-        f"Python sqlite3 loaded SQLite {sqlite3.sqlite_version}, expected >= 3.53.2\n"
+        f"Python sqlite3 loaded SQLite {sqlite3.sqlite_version}, expected >= 3.54.1\n"
     )
     sys.exit(1)
 payload = b"pulseplate gzip stdlib smoke"
@@ -838,14 +833,14 @@ def check_native_empty_panel_stack(panel: ctypes.CDLL) -> None:
             raise SystemExit("Native panel empty-stack boundary returned a non-NULL panel")
 
 print("Native versions", zlib.ZLIB_RUNTIME_VERSION, ssl.OPENSSL_VERSION)
-if zlib.ZLIB_RUNTIME_VERSION != "1.3.2.1-motley" or not ssl.OPENSSL_VERSION.startswith("OpenSSL 3.5.9 "):
+if zlib.ZLIB_RUNTIME_VERSION != "1.4" or not ssl.OPENSSL_VERSION.startswith("OpenSSL 3.5.10 "):
     raise SystemExit("System native replacement version mismatch")
 ncurses = ctypes.CDLL("libncursesw.so.6")
 ncurses.curses_version.argtypes = []
 ncurses.curses_version.restype = ctypes.c_char_p
 actual_ncurses = ncurses.curses_version().decode("ascii")
 print("Ncurses runtime", actual_ncurses)
-if actual_ncurses != "ncurses 6.6.20261024":
+if actual_ncurses != "ncurses 6.6.20261121":
     raise SystemExit("Ncurses replacement version mismatch")
 print("Ncurses runtime", actual_ncurses, "Python metadata", tuple(curses.ncurses_version))
 payload = b"pulseplate native compression round trip"
@@ -926,7 +921,7 @@ if cryptography.__version__ != "50.0.2" or not backend.openssl_version_text().st
 if psycopg.__version__ != "3.3.4" or pq.__impl__ != "c" or pq.version() != 180006:
     raise SystemExit("Psycopg C/system client mismatch")
 print("Loaded shared OpenSSL", ssl.OPENSSL_VERSION_INFO, ssl.OPENSSL_VERSION, hex(ssl.OPENSSL_VERSION_NUMBER))
-if ssl.OPENSSL_VERSION_INFO != (3, 5, 0, 9, 0):
+if ssl.OPENSSL_VERSION_INFO != (3, 5, 0, 10, 0):
     raise SystemExit("Psycopg runtime shared OpenSSL mismatch")
 gss_probe = pq.PGconn.connect_start(b"host=/tmp gssencmode=require")
 try:

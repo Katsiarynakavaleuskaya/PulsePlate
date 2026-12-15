@@ -1168,6 +1168,65 @@ Go manifest, alternate image selector or replacement-module mechanism is added.
 
 Evidence anchor: `frontend/Dockerfile.caddy-spa:22`.
 
+## December 12 Caddy runtime security repair for PR #2513
+
+The operator explicitly admitted the eight HIGH records in the original
+[Caddy job 150691860630](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/48993046020/job/150691860630)
+and its [diagnostic archive 16625951801](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/48993046020/artifacts/16625951801).
+The admitted set is the complete HIGH/CRITICAL inventory of the immutable
+strict runtime report. The compiler report has zero HIGH/CRITICAL records.
+The native runtime scanner exited 0 and the strict decision failed before
+candidate retention. The two retained runtime JSON files contain identical
+bytes with SHA-256 `7022ffae2d35794d8703863ccf9bd582d2f5cc0ae8f63667462e1190a231106f`.
+The runtime Docker config ID is
+`sha256:49b6daab80ce7527c20056aee709cfbd10dc32e9eab47fd0d78c63c450e1e37a`.
+
+| Advisory | Exact package occurrences | Observed version | Admitted replacement floor |
+| --- | --- | --- | --- |
+| CVE-2026-140044 | `busybox`, `busybox-binsh`, `ssl_client` | `1.37.0-r31` | `1.37.0-r32` |
+| CVE-2026-107494 | `libcrypto3`, `libssl3` | `3.5.9-r0` | `3.5.10-r0` |
+| CVE-2026-124709 | `libcrypto3`, `libssl3` | `3.5.9-r0` | `3.5.10-r0` covers the earlier `3.5.9-r2` boundary |
+| CVE-2026-116591 | `github.com/klauspost/compress` in `usr/bin/caddy` | `v1.20.1` | `v1.20.2` |
+
+The [Alpine 3.24 security database](https://secdb.alpinelinux.org/v3.24/main.json)
+records the three native advisory floors. The official signed repository
+serves all five target APKs. The existing final-stage transaction applies
+those floors to the runtime image. The compiler OCI input has its own
+separate qualification and retains its verified digest. The OpenSSL floors
+also clear lower-severity records on the same two package instances.
+
+The Go module is selected in the governed Caddy recipe and represented in
+the derived `go.mod`, `go.sum`, full module and package metadata, and
+runtime build information. The GitHub advisory census for that exact Go
+identity includes [GHSA-fpmh-frq8-7rj8](https://github.com/advisories/GHSA-fpmh-frq8-7rj8)
+and [GHSA-259r-337f-4rfw](https://github.com/advisories/GHSA-259r-337f-4rfw).
+The historical seed `v1.18.7` already clears the older advisory. The
+previous final `v1.20.1` remains affected by the first advisory. The authored
+terminal operation is `go get github.com/klauspost/compress@v1.20.2` after
+the previously proven x/net selection. The two 598-module selections differ
+only at this identity. The exact new lock SHA-256 values are
+`af366d9945fc033d0db042786a43cb41d264f766f169730faf088bcbb10b1cb2` for
+`go.mod` and `5ae27e6dd16a06f51f10b330e05ac06cd1aff0dc2541c36427403ec6eea2bf0f`
+for `go.sum`. The original and new resolver phases each retain their own
+raw and offline replay evidence. The two native terminal replays on Go
+1.26.11 agree online and offline. Their complete projection combines the
+original W6 metadata with the measured terminal files and has 54 members
+per lane, with SHA-256
+`e6d73103071fdd0588b591cd4ad19c86924f236c79e0b0491a450bf26af8cc22`.
+The protected successor will replay all the phases on its exact source.
+
+The postcondition requires the final Go build information and installed APK
+inventory to reconcile with the newly built runtime image, plus clean
+HIGH/CRITICAL decisions under the existing original full and strict scans.
+Run the canonical candidate, reader, security and review gates before merge.
+If a new candidate fails qualification, preserve the original failure and
+hold publication from that source. Maintain the last qualified artifact
+until a successor has actual admission evidence.
+
+Evidence anchors: `frontend/Dockerfile.caddy-spa:100`,
+`frontend/Dockerfile.caddy-spa:272`,
+`scripts/ci/check_docker_runtime_dependency_surface.py:448`.
+
 ## Scanner parity and review decisions
 
 Backend PR and publication both scan the actual production image with Trivy
@@ -1604,7 +1663,7 @@ Debian security advisory DSA-6657-1 fixes the Trixie source `libzstd 1.5.7+dfsg-
 
 The Bookworm build ran the Debian package suite as an unprivileged user with network access disabled. The resulting local package is `1.5.7+dfsg-1+deb13u1~pulseplate12+1` for amd64 and declares `libc6 (>= 2.34)`. The 305,264-byte `.deb` has SHA-256 `174b97a5f04f090e5b4d66fd5a809994756b938844c6fe56935e19b4b76b46a7`. Its library has SHA-256 `a0a281900c6fd880b754ff0fb453c8914927aff6aab2862b2925a89507510f72`. The archive records root ownership for the regular library and its SONAME symlink. These fingerprints identify the qualified build.
 
-The package builder verifies the signed source inputs and compiles offline. Installation checks Debian ownership and compares the installed ELF with the library extracted from the verified package. The normal production build installs the package before removing package-management support libraries. [Build helper](../../scripts/ci/build_bookworm_libzstd.sh) · [Production stage](../../Dockerfile)
+The historical package builder verified the signed source inputs and compiled offline. Installation checked Debian ownership and compared the installed ELF with the library extracted from the verified package. The historical production build installed the package before removing package-management support libraries. [Original build helper](https://github.com/Katsiarynakavaleuskaya/PulsePlate/blob/27f3ca03e3872aa1029e3898579ea705f301a042/scripts/ci/build_bookworm_libzstd.sh#L115) · [Original production stage](https://github.com/Katsiarynakavaleuskaya/PulsePlate/blob/27f3ca03e3872aa1029e3898579ea705f301a042/Dockerfile#L640)
 
 The controlled Linux/amd64 qualification started from the exported original image. One package layer produced `sha256:9559b90ae282e9aae674c0a566bd1f5c940a04ffaf1557b796794c41b51a805e`. The package inventory changed only for `libzstd1`. For this replay, installation used the original pre-pruning ACL library through a temporary read-only mount. The subsequent application and ABI checks ran without that mount. The new ELF retained all 183 original exported symbols, added four, kept SONAME `libzstd.so.1`, and required GLIBC versions available in the image. The same client compiled against the old headers passed on both images. The non-root `dpkg-deb` process returned the expected control and filesystem tar streams for a valid zstd-compressed package. Health, readiness and OpenAPI returned HTTP 200 on both local subjects.
 
@@ -1622,3 +1681,208 @@ Each gate reported the same CVE and recorded the package version actually instal
 The standalone `trivy.yml` image audit selects Trivy CLI 0.76.2 through the existing pinned Aqua Action v0.36.0. Its main, scheduled and manual triggers keep their existing SARIF settings. The required pre-publication scan in `build.yml` and its native policy checks keep the independently qualified 0.74.0 executable. The complete build workflow is part of the accepted Prometheus producer identity. The Alertmanager and Caddy records also retain the scanner version used for their actual evidence. [Trivy 0.76.2 release](https://github.com/aquasecurity/trivy/releases/tag/v0.76.2) [Official CLI release](https://github.com/aquasecurity/trivy/releases/tag/v0.76.2)
 
 DevOps and security own retirement. Once Debian publishes an applicable Bookworm update, remove the local backport in a reviewed clean rebuild and repeat ABI, application and strict image checks. Restoring the original library reintroduces the affected code. PostgreSQL and Prometheus publication and digest pullback retain their existing gates.
+
+
+## PR #2513 producer bootstrap and protected-main nominations
+
+The owner authorized one new source qualification for #2513 after confirming
+that its workflow bytes differ from the historical selected recipe. The old
+selected source remains bound to all four original Git inputs. Original
+attempts, including #2494's completed T, Q and B, stay with their own
+generations.
+
+The source PR and execution control have separate identities. For the first
+#2513 release the owner reviews actual C and P0 before exposure, holds
+exclusive ref/dispatch custody and later reviews actual P1 after T. A future
+nomination executes from the independently authenticated protected-main
+workflow and consumes an open PR's reviewed source as regular files. Both
+identities are carried into the native run inventory and signed SPDX evidence.
+The finite producer's executable closure is independently checked before
+credentialed work. No token, registry permission or signing authority follows
+from a candidate's manifest or from a matching image digest.
+
+The private contract tests use synthetic native events for still-unreleased
+stages. Each real stage requires its independent owner release and actual
+native evidence. Existing positive publication, historical raw-byte recovery,
+and immutable registry readback remain required. See the owner procedure in
+`scripts/AGENTS.md` and the stage controls in
+`scripts/ci/prometheus_source_image.py:7630`.
+
+### December 5 corrected #2513 generation
+
+Original T ran on `94357c124634d740a5e78636f6aefcf638d4b3ce` under
+controller `89da3e4867104f8cc2d9f44a612b8683321458ef`. Run
+47536098669 attempt 1, job 145723912650 and artifact 15939252757 retain
+the successful original ORAS compile. Its archived SHA-256 is
+`85274f573c1c163924c81539e1817dfb450ed5a24475d95df60b915a416589c9`.
+The operator granted one additional original ORAS compile on the independently
+reviewed corrected source. Q with its package companion and B with two images
+and four compiles each retain their original single release. The first T archive
+supplies historical accounting. The new source must qualify its own tool.
+[Original workflow run](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/47536098669).
+
+The first corrected preparation was exposed for review at
+`26eaee6c63037f104cf8fef2990a59b98d6639f5` before the replacement T.
+The subsequent review repair retains that exposure in history and restores
+the original caller operands in its new private K. Its controller designates
+that actual K. Its prepared child renders the three caller bindings and
+retains the prepared manifest. The standalone owner preflight uses a fixed
+authenticated `GET /user` and the existing repository GET reader to bind the
+expected live PR and ref before dispatch. An ordinary nomination stops if
+protected main changes. The December 5 replacement T allowance required
+review of the source actually released. Before Q and B, require observed successful
+predecessor runs and strict later-second release relative to the required
+jobs' native `completed_at` values. Run `updated_at` can change after success.
+
+The initial #2513 source moves five existing N7 sites. The module import
+and coordinate-free AST of each complete native primitive match main
+`828b282673a6ecb12c64c7bbc02881f38c8d7453` and the inspected #2491
+head `2f1738a85d8b886b7734bac3727621f5c70e323a`. Its own fixture
+coordinates apply only to its source. In PR #2513 rebind 30→31 for B404,
+1153→1154 for Native.run, 2973→2983 for process_census, 3202→3212 for
+the package qualification capture and 5290→5373 for GitHubRead._capture.
+The new admission reads use the existing fixed same-repository GitHub
+GET/JSON and pagination interfaces. Native process ownership, credential
+isolation, monitored output and process-group cleanup retain their original
+implementation. On December 5 the VPS ran Bandit 1.9.4 against the six named
+sources with their existing configuration. For the repaired Prometheus source
+with SHA-256 `001c0dd15258ef1583784ff0a4f978c59f877095345f9afd47c0d2a3b1430e8d`,
+the ordinary run exited 0 with zero findings. With inline suppressions ignored,
+the scanner exited 1 and reported exactly six B404 and nine B603 findings,
+each LOW severity and HIGH confidence. Both reports covered all six files
+without scan errors. The four real-date policy tests passed on the same source.
+The retained report digests are
+`61de20bc58dc6154f87ba0dcd08d0bb9c90a0bf7bdd0d7cefa73b1726a25f455`
+(ordinary) and
+`931b7cd4cea3c8fa8ba25b76e3ed5d3b3a6d6500e9bc6e7cf650cb0bdb466502`
+(unignored). The original
+PR-2494 cohort, manual December 6 checkpoint, December 13 inclusive deadline
+and open retirement work apply. See `tests/guards/test_nosec_policy_guard.py:201`.
+
+### December 6 #2513 validator repair
+
+The December 5 authorization was consumed by successful T run 47589524794
+attempt 1, job 145892556530 and artifact 15961219281. It ran on prepared
+source `2a4ea442646a14f81d330c249d58be4c60ace16b` under controller
+`414e5fa3b007288dbcf02ccb5484051708a92efb`. Its archive SHA-256 is
+`eef1c8327a53610328e3a9ecda4c542f8edb90b9233de59307fd108cc13fa672`.
+The original 47536098669/1 and this second attempt each remain charged and
+retain their independent native records. [Second successful T](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/47589524794).
+
+The real proposed P1 with SHA-256
+`6d2217512db5f36ce26c9d594530c7d1ce8e576dd49dda92983522092f393e71`
+stopped before selection. The stock detect-secrets v1.5.0 baseline reported
+one `Base64 High Entropy String` row for the whole public
+`refs/heads/codex/stabilize-main-docker-proxy-20261204` value. Its physical
+line was 336 and its fingerprint was
+`851d6b9c230856328c79162dda58d7f55f89ea8a`. The earlier Hex-only validator
+rejected that row. The raw failure and second T artifact belong to their
+original source.
+
+The owner authorized one further original ORAS compile for this genuinely
+changed validator source after actual P1 and P2 rehearsals and independent
+review of the published preparation. The repaired source selects only its
+own new tool artifact. The shared allowance remains one Q with its package
+companion and one B covering two images and four compiles. An unchanged
+attempt is never retried. See the typed selection proof in
+`_rdev_selection_baseline` at `scripts/ci/prometheus_source_image.py:7943` and the owner procedure in
+`scripts/AGENTS.md`.
+
+After the published review corrections and filelock replay, the VPS repeated
+the paired check on Prometheus source
+`2ac75bac2a2a77bdf9c551ed2605fe4c244dcdb0e2e91454ac05c59f5cf56d90`.
+Bandit 1.9.4 reported zero ordinary findings and exactly the same six B404
+and nine B603 findings with suppressions ignored. The ordinary report SHA-256
+was `bd33f1bdcda824e48ccd2773d552bfe80c4b24f22bccfbb4751897a5444a6b74`.
+The unignored report SHA-256 was
+`b6d45e4b054a6bbbd305509c87c692ff02aa8a11ffe6060a198f57d52d3a19e3`.
+The four policy tests passed with the current date.
+
+## December 13 Prometheus image correction for PR 2513
+
+The native CD scan on `cbc3f50d` reported the same HIGH vulnerability,
+`CVE-2026-116591`, in both `usr/bin/prometheus` and `usr/bin/promtool`.
+Both used `github.com/klauspost/compress v1.20.0`. The scan covered OS and
+library packages and secrets with an empty ignore file. The authenticated
+runtime config digest was
+`sha256:4e023bf562b1737886be0127ad177f397221b7d54a57adf283484c4f26870a81`.
+The base and PR selected that same immutable image. See
+`scripts/ci/prometheus_source_image.py:4883` for selection validation and
+`.github/workflows/cd.yml:2191` for the runtime scan environment.
+[Native CD result](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/49066502277/job/150930102237)
+
+The operator admitted the two Prometheus occurrences. The sole new
+authored change is `github.com/klauspost/compress@v1.20.2` on the existing
+Prometheus 3.15.0 x/net 0.62 predecessor.
+[Upstream fixed release](https://github.com/klauspost/compress/releases/tag/v1.20.2)
+
+The diagnostic run used pinned Go 1.27.4 and two independent writable
+copies of the previously qualified lock files, each with a separate
+Go module cache. The archived W8 lock files matched the SHA-256 in the
+P24 manifest. Both runs used the exact same authored get command and
+reported the one selected module transition out of 415 selected module
+objects. Both terminal module lists reproduced offline.
+
+- Command `go get github.com/klauspost/compress@v1.20.2`
+- Observed output `go: upgraded github.com/klauspost/compress v1.20.0 => v1.20.2`
+- Observed exit code `0` for both lanes
+- Terminal `go.mod` SHA-256 `a43e6b3de86c0f1b0de184c9f0a98d4f008583d60e19d02a1eef5fa42b19f991`
+- Terminal `go.sum` SHA-256 `035e64917b63e1dab8db9ab76d77e60e091328c29ccdcd7aa21fe0d5bc6c896a`
+
+The native producer must reconstruct both historical x/net stages, bind
+the exact new lock and package projections in both independent lanes,
+and check the exact module build information in all four binaries.
+Use the reviewed P0 tool qualification, P1 source and package
+qualification, same-P1 image pair and selected immutable outputs.
+The selected image must pass native Trivy and promtool before
+publication. See `scripts/ci/prometheus_source_image.py:1721`.
+
+## Caddy first-publication recovery in PR 2513
+
+Two CodeRabbit findings concerned staging availability. A failure before the
+copy could strand the original squash, and an intervening main push could
+leave the compiler unpublished. Ordinary main verifies the immutable
+subject and stops dependent staging when verification fails. The recovery
+path uses the protected CD job and the original reviewed compiler and tool
+artifacts. It checks the introducing squash, the live main and the governed
+material independently. See `scripts/ci/caddy_compiler/promote.py:151` for the
+retained compiler binding and `.github/workflows/cd.yml:5208` for the
+protected recovery job.
+
+A positive skipped-writer record preserves a single first write. A prior
+started or uncertain write with absent output stays on hold. Existing exact
+objects receive read-only OCI pullback and alias checks. The recovery job
+shares serialization with the normal CD build and has no staging or deploy
+step. The runner verifies the history and the package again before copying.
+An inconclusive read cannot authorize a write.
+
+[Failure before copy](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2513#discussion_r4899410159)
+· [Intervening main push](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2513#discussion_r4899410170)
+
+### December 14 Bandit reassessment for PR 2513
+
+The owner approved one month for the same 18 annotations. Review each site
+by **2027-01-06** and remove it by **2027-01-13 inclusive**, or earlier when
+the operation retires or a safer equivalent passes the same controls.
+The December 13 and December 15 deadlines remain in the historical record.
+This decision does not establish that the December 6 review occurred.
+
+| Existing scope | Reason for the limited extension |
+| --- | --- |
+| Eight native CLI sites at `tests/guards/fixtures/nosec_policy_allowlist.txt:6`–13 | The pgvector, scheduler, staging PostgreSQL and staging security checks require native commands. Each retains its import and one bounded subprocess call. The scheduler limits output during collection. The other three retain buffering and host environment risks. |
+| Seven sites at `tests/guards/fixtures/nosec_policy_allowlist.txt:16`–22 | The Trivy control and Prometheus producer still require native execution, process inspection and bounded capture. Keep their reviewed source bytes and the qualified Prometheus inputs intact. |
+| Three inline annotations in the Alertmanager helper | The synthetic password at `scripts/ci/fetch_docker_source_artifacts.py:12407` satisfies configuration-only Compose interpolation. The subprocess import and Docker call at lines 17316 and 17378 preserve the isolated collector, fixed arguments, timeout, bounded capture and descendant cleanup. Both deployment scripts pin the resulting helper bytes. |
+
+The first 15 entries match comment coordinates. Bandit can report a different
+line inside a multiline call. Review both positions against that same call.
+The helper keeps its three inline annotations outside the fixture. No new
+site, severity change or scanner exclusion is approved. The expiration check
+remains in `tests/guards/test_nosec_policy_guard.py:181`.
+
+Recheck any caller, source, executable, credential, timeout or cleanup change
+immediately. A new finding, missing input or failed control blocks reuse.
+Require a clean ordinary scan of all seven files and exactly seven B404,
+ten B603 and one B105 with annotations ignored. Retain the original failures
+and the native collector and Compose checks. To roll back, revert this
+renewal and its two deployment pins together and hold on expired entries.
+The three retirement items remain open.
