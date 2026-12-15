@@ -5273,7 +5273,7 @@ jobs:
       && inputs.caddy_compiler_recovery != ''
       && inputs.alertmanager_mode == 'disabled' && inputs.postgres_mode == 'disabled'
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ fromJSON(vars.CADDY_COMPILER_RECOVERY_JOB_TIMEOUT_MINUTES || '26') }}
+    timeout-minutes: ${{ fromJSON(vars.CADDY_COMPILER_RECOVERY_JOB_TIMEOUT_MINUTES || '75') }}
     permissions:
       actions: read
       contents: read
@@ -5284,27 +5284,78 @@ jobs:
       group: cd-build-${{ github.ref_name }}
       cancel-in-progress: false
     env:
-      CADDY_COMPILER_PUBLICATION_SECONDS: '900'
+      CADDY_COMPILER_PUBLICATION_SECONDS: '3600'
       CADDY_COMPILER_CLEANUP_SECONDS: '60'
     steps:
       - name: Authenticate the introducing squash before checkout
         id: compiler-source
-        timeout-minutes: 2
+        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CADDY_RECOVERY_BINDING: ${{ inputs.caddy_compiler_recovery }}
+          RECOVERY_JOB_MINUTES: ${{ vars.CADDY_COMPILER_RECOVERY_JOB_TIMEOUT_MINUTES }}
+          RECOVERY_API_SECONDS: '15'
+          RECOVERY_KILL_SECONDS: '2'
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = refs/heads/main
           test "$GITHUB_REF_PROTECTED" = true
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          if [ -n "$RECOVERY_JOB_MINUTES" ]; then
+            [[ "$RECOVERY_JOB_MINUTES" =~ ^[1-9][0-9]{1,2}$ ]]
+            (( RECOVERY_JOB_MINUTES >= 75 && RECOVERY_JOB_MINUTES <= 360 ))
+          fi
+          read_recovery_record() {
+            timeout --kill-after="${RECOVERY_KILL_SECONDS}s" "${RECOVERY_API_SECONDS}s" \
+              gh api --hostname github.com --method GET "$@"
+          }
           [[ "$CADDY_RECOVERY_BINDING" =~ ^v1:([0-9a-f]{40}):[1-9][0-9]{0,18}$ ]]
           expected="${BASH_REMATCH[1]}"
-          source=$(gh api --hostname github.com --method GET repos/Katsiarynakavaleuskaya/PulsePlate/pulls/2513 \
+          source=$(read_recovery_record repos/Katsiarynakavaleuskaya/PulsePlate/pulls/2513 \
             --jq 'select(.number == 2513 and .state == "closed" and .merged == true and .base.ref == "main" and .head.repo.id == 1043311030 and .base.repo.id == 1043311030) | .merge_commit_sha')
           test "$expected" = "$source"
-          printf 'source=%s\n' "$source" >> "$GITHUB_OUTPUT"
+          # Keep the original compiler at #2513 and execute only the reviewed #2508 squash.
+          repo=Katsiarynakavaleuskaya/PulsePlate
+          repair=$(read_recovery_record "repos/$repo/pulls/2508")
+          recovery=$(jq -er --arg repo "$repo" '
+            select(.number == 2508 and .state == "closed" and .merged == true
+              and .base.ref == "main" and .head.ref == "codex/caddy-retained-ordinary-consumer"
+              and .head.repo.id == 1043311030 and .base.repo.id == 1043311030
+              and .head.repo.full_name == $repo and .base.repo.full_name == $repo)
+            | .merge_commit_sha' <<< "$repair")
+          final=$(jq -er '.head.sha' <<< "$repair")
+          [[ "$recovery" =~ ^[0-9a-f]{40}$ && "$final" =~ ^[0-9a-f]{40}$ ]]
+          test "$source" != "$recovery"
+          squash=$(read_recovery_record "repos/$repo/git/commits/$recovery")
+          tree=$(jq -er --arg sha "$recovery" '
+            select(.sha == $sha and (.parents | length) == 1) | .tree.sha' <<< "$squash")
+          [[ "$tree" =~ ^[0-9a-f]{40}$ ]]
+          read_recovery_record "repos/$repo/git/commits/$final" |
+            jq -e --arg sha "$final" --arg tree "$tree" '.sha == $sha and .tree.sha == $tree' >/dev/null
+          parent=$(jq -er '.parents[0].sha' <<< "$squash")
+          [[ "$parent" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$parent" != "$source" ]; then
+            read_recovery_record "repos/$repo/compare/$source...$parent" |
+              jq -e --arg sha "$source" '.status == "ahead" and .behind_by == 0
+                and .base_commit.sha == $sha and .merge_base_commit.sha == $sha' >/dev/null
+          fi
+          if [ "$GITHUB_SHA" != "$recovery" ]; then
+            read_recovery_record "repos/$repo/compare/$recovery...$GITHUB_SHA" |
+              jq -e --arg sha "$recovery" '.status == "ahead" and .behind_by == 0
+                and .base_commit.sha == $sha and .merge_base_commit.sha == $sha' >/dev/null
+            caller="repos/$repo/contents/.github/workflows/cd.yml"
+            expected_blob=$(read_recovery_record "$caller?ref=$recovery" --jq 'select(.type == "file") | .sha')
+            [[ "$expected_blob" =~ ^[0-9a-f]{40}$ ]]
+            read_recovery_record "$caller?ref=$GITHUB_SHA" |
+              jq -e --arg blob "$expected_blob" '.type == "file" and .sha == $blob' >/dev/null
+          fi
+          read_recovery_record "repos/$repo/git/ref/heads/main" |
+            jq -e --arg sha "$GITHUB_SHA" '.ref == "refs/heads/main" and .object.type == "commit"
+              and .object.sha == $sha' >/dev/null
+          printf 'source=%s\n' "$recovery" >> "$GITHUB_OUTPUT"
 
-      - name: Checkout authenticated introducing squash
+      - name: Checkout authenticated recovery squash
+        timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.compiler-source.outputs.source }}
@@ -5340,6 +5391,14 @@ jobs:
               ) != (raw + "\n").encode()
           ):
               raise SystemExit("Invalid authenticated compiler checkout")
+          if check_output(
+              ["/usr/bin/git", "--no-replace-objects", "-c", "core.fsmonitor=false",
+               "status", "--porcelain", "--untracked-files=all", "--ignored"],
+              cwd=root,
+              env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"},
+              timeout=30,
+          ):
+              raise SystemExit("Dirty compiler checkout")
           sys.argv = [sys.argv[0], sys.argv[2]]
           sys.path.insert(0, str(root))
           runpy.run_module("scripts.ci.caddy_compiler.promote", run_name="__main__")
@@ -5347,7 +5406,7 @@ jobs:
 
       - name: Prepare the verified Caddy compiler publication inputs
         id: compiler-prepare
-        timeout-minutes: 18
+        timeout-minutes: 63
         env:
           CADDY_RECOVERY_SOURCE: ${{ steps.compiler-source.outputs.source }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -5355,7 +5414,7 @@ jobs:
 
       - name: Verify Caddy compiler inputs before publication
         id: compiler-check
-        timeout-minutes: 18
+        timeout-minutes: 63
         env:
           CADDY_RECOVERY_SOURCE: ${{ steps.compiler-source.outputs.source }}
           CADDY_PREPARED_DIRECTORY: ${{ steps.compiler-prepare.outputs.directory }}
@@ -5366,7 +5425,7 @@ jobs:
       - name: Promote or verify the retained Caddy compiler
         id: compiler-publisher
         if: ${{ success() && steps.compiler-check.outputs.copy_required == 'true' }}
-        timeout-minutes: 18
+        timeout-minutes: 63
         env:
           CADDY_RECOVERY_SOURCE: ${{ steps.compiler-source.outputs.source }}
           CADDY_CHECKED_SOURCE: ${{ steps.compiler-check.outputs.source_digest }}

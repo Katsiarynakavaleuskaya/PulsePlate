@@ -19045,3 +19045,346 @@ def test_prometheus_same_pr_corrected_controller_uses_new_grant(
     grant = authority.publisher_repair_dispatch(read, pr)
     assert grant is not None
     assert (grant["controller"], grant["callers"]) == (material["controller"], material["callers"])
+
+
+@pytest.mark.parametrize(
+    "fault,reason",
+    [
+        (None, None),
+        ("mixed", "AM_postgres_ordinary_PR"),
+        ("historical", "AM_postgres_ordinary_PR"),
+        ("incomplete", "native_ancestor_inventory"),
+        ("cd", "postgres_receiver_exact_bytes"),
+        ("extra", "publisher_repair_complete_maintenance_delta"),
+    ],
+)
+def test_alertmanager_postgres_receiver_before_login(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    historical_alertmanager_selection: dict[str, Any],
+    fault: str | None,
+    reason: str | None,
+) -> None:
+    from argparse import Namespace
+    from tests.test_docker_runtime_dependency_surface import _postgres_receiver_fixture
+
+    if fault != "historical":
+        monkeypatch.setattr(
+            docker_sources,
+            "_ALERT_ACCEPTED_CANDIDATE",
+            historical_alertmanager_selection["accepted"],
+        )
+        monkeypatch.setattr(
+            docker_sources, "_ALERT_CURRENT_SCAN_ORACLE", historical_alertmanager_selection["scan"]
+        )
+    rows, pr = _postgres_receiver_fixture(monkeypatch, fault)
+    if fault == "incomplete":
+        rows[f"/compare/{pr['base']['sha']}...{pr['head']['sha']}"]["commits"] = []
+    prefix = "/repos/" + source_image.GHCR_REPOSITORY
+
+    class API:
+        def json(self, path: str) -> Any:
+            assert path.startswith(prefix)
+            return rows[path.removeprefix(prefix)]
+
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_REF", "refs/pull/999/merge")
+    monkeypatch.delenv("ALERTMANAGER_REPAIR_PIN_CHANGED", raising=False)
+    if fault == "mixed":
+        monkeypatch.setenv("ALERTMANAGER_REPAIR_PIN_CHANGED", "true")
+    monkeypatch.setattr(docker_sources, "_alertmanager_upstream_identity", lambda **kw: "0.34.2")
+    args = Namespace(source_sha=pr["head"]["sha"])
+    event = {"repository": pr["base"]["repo"], "number": 999, "pull_request": pr}
+
+    def route() -> dict[str, Any]:
+        return docker_sources._alertmanager_reader_route(API(), args, event, tmp_path, 100)
+
+    if reason:
+        with pytest.raises(source_image.QualificationError, match=f"^{reason}$"):
+            route()
+    else:
+        assert route() == {
+            "mode": "ordinary_published_PR",
+            "consumer_postgres": True,
+            "upstream_version": "0.34.2",
+            "pr": 999,
+            "head": args.source_sha,
+            "base": pr["base"]["sha"],
+        }
+
+
+@pytest.mark.parametrize(
+    "fault,reason",
+    [
+        (None, None),
+        ("extra", "publisher_repair_complete_maintenance_delta"),
+        ("wrong-squash", "AM_history_postgres_squash"),
+        ("missing-history", "AM_postgres_history_missing"),
+    ],
+)
+def test_alertmanager_postgres_receiver_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None, reason: str | None
+) -> None:
+    from tests.test_docker_runtime_dependency_surface import _postgres_receiver_fixture
+
+    root = tmp_path / "native"
+    rows, pr = _postgres_receiver_fixture(monkeypatch, fault, root)
+    prefix = "/repos/" + source_image.GHCR_REPOSITORY
+
+    class API:
+        def json(self, path: str) -> Any:
+            assert path.startswith(prefix)
+            return rows[path.removeprefix(prefix)]
+
+        def _capture(self, argv: list[str], maximum: int, *, environment: dict[str, str]) -> bytes:
+            assert argv[0] == shutil.which("git")
+            data = subprocess.run(
+                argv, env=environment, capture_output=True, check=True, timeout=10
+            ).stdout
+            assert len(data) <= maximum
+            return data
+
+    base = pr["base"]["sha"]
+    end = base if fault == "missing-history" else pr["merge_commit_sha"]
+
+    def history() -> str:
+        return docker_sources._alertmanager_publisher_history(
+            API(), root, base, end, "c" * 40, require_postgres=True
+        )
+
+    if reason:
+        with pytest.raises(source_image.QualificationError, match=f"^{reason}$"):
+            history()
+    else:
+        assert history() == "c" * 40
+
+
+@pytest.mark.parametrize(
+    "case", ["pr", "subsequent", "missing-side", "wrong-helper", "extra-byte", "stale-pr"]
+)
+def test_alertmanager_postgres_template_join(
+    alertmanager_published_reader_io: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    from scripts.ci import check_docker_runtime_dependency_surface as authority
+
+    data = alertmanager_published_reader_io
+    paths = (
+        "deploy/docker-compose.staging.yaml",
+        "deploy/docker-compose.production.selfhosted.yaml",
+    )
+    base = data["sources"]
+    for path in paths:
+        base[path] += b"\n" + authority._POSTGRES_OLD
+    templates = {path: base[path] for path in docker_sources._ALERT_SELECTION_FILES[:5]}
+    target = base.copy()
+    for path in paths:
+        target[path] = base[path].replace(authority._POSTGRES_OLD, authority._POSTGRES_NEW)
+    if case == "missing-side":
+        target[paths[1]] = base[paths[1]]
+    if case == "wrong-helper":
+        target["scripts/ci/fetch_docker_source_artifacts.py"] += b" "
+    if case == "extra-byte":
+        target[paths[0]] += b" "
+    route = data["route"]
+    if case == "subsequent":
+        base.update(target)
+    else:
+        data["args"].source_sha = "d" * 40
+        route.update(consumer_postgres=True, head="d" * 40, mode="ordinary_published_PR")
+    monkeypatch.setattr(docker_sources, "_alertmanager_source_snapshot", lambda *a, **kw: templates)
+    observed = []
+
+    def render(*args: Any, **kwargs: Any) -> None:
+        assert kwargs["controller_templates"] == {path: base[path] for path in templates}
+        observed.append("BASE")
+
+    def predecessor(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        assert kwargs == (
+            {"require_postgres": True} if case == "subsequent" else {"postgres_head": "d" * 40}
+        )
+        observed.append("predecessor")
+        if case == "stale-pr":
+            return {"upstream_version": "0.34.1"}
+        raise RuntimeError("stop before registry")
+
+    def changed(*args: Any) -> None:
+        observed.append("fresh PR")
+        raise RuntimeError("AM_postgres_live_PR")
+
+    monkeypatch.setattr(docker_sources, "_alertmanager_render_source_contract", render)
+    monkeypatch.setattr(docker_sources, "_alertmanager_publication_predecessor", predecessor)
+    monkeypatch.setattr(docker_sources, "_alertmanager_postgres_recheck", changed)
+    valid = case in ("pr", "subsequent")
+    reason = "stop before registry" if valid else "AM_published_complete_BASE_HEAD_selection"
+    if case == "stale-pr":
+        reason = "AM_postgres_live_PR"
+    with pytest.raises(RuntimeError, match=f"^{reason}$"):
+        docker_sources._alertmanager_pull_published(
+            data["api"], data["args"], route, target, data["output"], data["deadline"]
+        )
+    if case == "stale-pr":
+        assert observed == ["BASE", "predecessor", "fresh PR"]
+    else:
+        assert observed == (["BASE", "predecessor"] if valid else ["BASE"])
+    assert not any(isinstance(call, list) and "login" in call for call in data["calls"])
+
+
+@pytest.mark.parametrize(
+    "fault,reason",
+    [
+        (None, None),
+        ("head", "AM_postgres_live_PR"),
+        ("base", "publisher_repair_live_base"),
+        ("ci", "AM_postgres_current_callers"),
+        ("cd", "AM_postgres_current_callers"),
+        ("controller", "AM_postgres_executing_controller"),
+    ],
+)
+def test_alertmanager_postgres_receiver_last_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None, reason: str | None
+) -> None:
+    from argparse import Namespace
+    from tests.test_docker_runtime_dependency_surface import _publisher_git_fixture_objects
+
+    rows, _, node = _publisher_git_fixture_objects(None)
+    pin = "c" * 40
+    files = {}
+    for name in ("ci", "cd"):
+        path = f".github/workflows/{name}.yml"
+        raw = f"  ALERTMANAGER_CONTROLLER_SOURCE: '{pin}'\n{name}\n".encode()
+        files[path] = ("100644", raw)
+        leaf = tmp_path / path
+        leaf.parent.mkdir(parents=True, exist_ok=True)
+        leaf.write_bytes(raw + (b"drift" if name == fault else b""))
+    base = "b" * 40
+    head = node(base, files, "PG caller")
+    repo = {"full_name": source_image.GHCR_REPOSITORY, "id": 1043311030}
+    rows["/pulls/999"] = {
+        "number": 999,
+        "state": "open",
+        "merged": False,
+        "base": {"ref": "main", "repo": repo, "sha": base},
+        "head": {
+            "ref": "codex/pg-main-openssl-20261215",
+            "repo": repo,
+            "sha": head if fault != "head" else "a" * 40,
+        },
+    }
+    rows["/git/ref/heads/main"] = {
+        "ref": "refs/heads/main",
+        "object": {"type": "commit", "sha": base if fault != "base" else "a" * 40},
+    }
+
+    class API:
+        def json(self, endpoint: str) -> Any:
+            return rows[endpoint.removeprefix("/repos/" + source_image.GHCR_REPOSITORY)]
+
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_REF", "refs/pull/999/merge")
+    monkeypatch.setenv("ALERTMANAGER_CONTROLLER_SOURCE", pin if fault != "controller" else "d" * 40)
+    args = Namespace(material_root=tmp_path, alertmanager_controller_source=pin, source_sha=head)
+    route = {"base": base, "head": head, "pr": 999}
+    if reason:
+        with pytest.raises(source_image.QualificationError, match=f"^{reason}$"):
+            docker_sources._alertmanager_postgres_recheck(API(), args, route)
+    else:
+        docker_sources._alertmanager_postgres_recheck(API(), args, route)
+
+
+@pytest.mark.parametrize(
+    "scenario,diagnostic",
+    [
+        ("mixed", "original H proof"),
+        ("no-writer", "AM_positive_publication_predecessor_missing"),
+        ("empty", "AM_positive_publication_predecessor_missing"),
+        ("duplicate-run", "GitHub_complete_distinct_pages"),
+        ("duplicate-writer", "AM_publication_unique_job"),
+        ("wrong-run", "AM_publication_job_binding"),
+        ("wrong-squash", "AM_positive_publication_predecessor_missing"),
+        ("rerun", "AM_positive_publication_predecessor_missing"),
+    ],
+)
+def test_alertmanager_2513_squash_publication_inventory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    historical_alertmanager_selection: dict[str, Any],
+    scenario: str,
+    diagnostic: str,
+) -> None:
+    """Only an original successful publication job may reach retained H validation."""
+    import time
+    from unittest.mock import Mock
+    from tests.test_alertmanager_compress_publication import _H, _REPO, _merged_pr, _run
+
+    selected = historical_alertmanager_selection["accepted"]
+    monkeypatch.setattr(docker_sources, "_ALERT_ACCEPTED_CANDIDATE", selected)
+    monkeypatch.setattr(
+        docker_sources, "_ALERT_CURRENT_SCAN_ORACLE", historical_alertmanager_selection["scan"]
+    )
+    assert docker_sources._alertmanager_compress_source(selected)
+    monkeypatch.setattr(docker_sources, "_alertmanager_upstream_identity", lambda **kw: "0.34.2")
+    monkeypatch.setattr(docker_sources, "_alertmanager_original_lineage", lambda *_: "0.34.2")
+    native = Mock(records=[])
+    native.run.return_value = b"false\n"
+    monkeypatch.setattr(source_image, "Native", Mock(return_value=native))
+    snapshot = Mock(side_effect=RuntimeError("original H proof"))
+    monkeypatch.setattr(docker_sources, "_alertmanager_source_snapshot", snapshot)
+
+    workflow = _REPO + "/actions/workflows/cd.yml"
+    listing = workflow + "/runs?branch=main&event=workflow_dispatch&head_sha=" + _H
+    current = _run(31, _H)
+    runs = [
+        dict(_run(28, _H), conclusion="failure"),
+        _run(29, _H),
+        _run(30, _H),
+        current,
+    ]
+    if scenario == "empty":
+        runs.clear()
+    elif scenario == "duplicate-run":
+        runs.append(current.copy())
+    elif scenario == "wrong-squash":
+        current["head_sha"] = "e" * 40
+    elif scenario == "rerun":
+        current["run_attempt"] = 2
+    responses = {
+        _REPO + "/pulls/2513": _merged_pr(),
+        workflow: {"id": 30, "path": ".github/workflows/cd.yml"},
+        listing + "&per_page=100&page=1": {"total_count": len(runs), "workflow_runs": runs},
+    }
+    for run_id, outcome in ((29, "skipped"), (30, "failure"), (31, "success")):
+        job = dict(
+            _run(run_id + 100, _H),
+            run_id=run_id,
+            name="alertmanager-main-publication",
+            conclusion=outcome,
+        )
+        jobs = [job]
+        if run_id == 31:
+            if scenario == "no-writer":
+                jobs.clear()
+            elif scenario == "duplicate-writer":
+                jobs.append(dict(job, id=201))
+            elif scenario == "wrong-run":
+                job["run_id"] = 30
+        endpoint = _REPO + f"/actions/runs/{run_id}/attempts/1/jobs?per_page=100&page=1"
+        responses[endpoint] = {"total_count": len(jobs), "jobs": jobs}
+
+    class API:
+        def json(self, endpoint: str) -> Any:
+            return responses[endpoint]
+
+        def pages(self, endpoint: str, key: str, count: int) -> list[dict[str, Any]]:
+            return source_image.GitHubRead.pages(self, endpoint, key, count)
+
+    api = API()
+    with pytest.raises(RuntimeError, match=f"^{diagnostic}$"):
+        docker_sources._alertmanager_publication_predecessor(
+            api, tmp_path, "d" * 40, tmp_path / "proof", time.monotonic() + 60
+        )
+    if scenario == "mixed":
+        snapshot.assert_called_once_with(api, _H)
+    else:
+        snapshot.assert_not_called()

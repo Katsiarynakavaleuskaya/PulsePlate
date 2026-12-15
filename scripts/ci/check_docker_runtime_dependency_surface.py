@@ -2701,6 +2701,134 @@ def _stabilization_alertmanager_material(
     )
 
 
+_AM_READER_TEST = "tests/test_alertmanager_compress_publication.py"
+_AM_READER_BRANCH = "codex/caddy-retained-ordinary-consumer"
+_AM_READER_TEST_EDIT = (
+    (
+        "100644",
+        "05004ac90766428caf7a290be3a875364970b8db",  # pragma: allowlist secret - public Git blob
+    ),
+    (
+        "100644",
+        "debbb34fed8a7ee6344ebc4a6e348196c126b341",  # pragma: allowlist secret - public Git blob
+    ),
+)
+
+
+_COMPILER_REPAIR_BLOBS = {
+    "scripts/ci/caddy_compiler/promote.py": (
+        "75b21b543d3e318309fc9042192f13434c10c93d",  # pragma: allowlist secret - public Git blob
+        "b8d23a9544819da48ae0bd5c4737718bba09ac44",  # pragma: allowlist secret - public Git blob
+    ),
+    "tests/test_caddy_compiler_promotion.py": (
+        "e5bbe74eb2c6b5b759382337743df18b88fff8a7",  # pragma: allowlist secret - public Git blob
+        "3ae506ed523d489fb64c8a5e2cf8fe80eef4516c",  # pragma: allowlist secret - public Git blob
+    ),
+}
+_COMPILER_RECOVERY_BLOCK = (
+    "8f9aea26139d92ac6632d853d282162fd07cc1680fd684f5b3007bcf7d97270f",  # pragma: allowlist secret - public CD block SHA-256
+    "e5d7a9e910d842333692df813761e317966d2965fbff4a8e8d17fbb8d2d4d7c0",  # pragma: allowlist secret - public CD block SHA-256
+)
+
+
+def _compiler_recovery_amendment(
+    read: Callable[[str], Any], delta: _PublisherDelta, controller: str | None
+) -> None:
+    """Only the reviewed #2508 recovery job can change between B and K."""
+    from scripts.ci.prometheus_source_image import require
+
+    cd = ".github/workflows/cd.yml"
+    files = {
+        *_COMPILER_REPAIR_BLOBS,
+        _AM_READER_TEST,
+        cd,
+        ".github/workflows/frontend-ci.yml",
+        "scripts/AGENTS.md",
+        "scripts/ci/check_docker_runtime_dependency_surface.py",
+        "scripts/ci/fetch_docker_source_artifacts.py",
+        "scripts/deploy.sh",
+        "scripts/deploy_production.sh",
+        "tests/test_caddy_deploy_provenance.py",
+        "tests/test_cd_workflow_production_deploy_gate.py",
+        "tests/test_docker_runtime_dependency_surface.py",
+        "tests/test_docker_workflow_build_path_contract.py",
+    }
+    if controller is not None:
+        files.add(".github/workflows/ci.yml")
+    require(set(delta) - {".secrets.baseline"} == files, "publisher_2508_recovery_inventory")
+    for path, (old, new) in delta.items():
+        mode = "100755" if path in _CHECKPOINT_WRAPPERS else "100644"
+        if old is None or new is None or old[0] != mode or new[0] != mode:
+            raise ValueError("publisher_2508_recovery_regular")
+        if path in _COMPILER_REPAIR_BLOBS:
+            require(
+                (old[1], new[1]) == _COMPILER_REPAIR_BLOBS[path],
+                "publisher_2508_recovery_blobs",
+            )
+        if path != cd:
+            continue
+        before, after = (_publisher_git_blob(read, row[1]) for row in (old, new))
+        if controller is not None:
+            # Historical AM reads compare B→W. Undo only its verified caller pin;
+            # _publisher_git_inputs independently requires both exact K→W pins.
+            prior = re.findall(_PUBLISHER_CONTROLLER_PIN, before, re.M)
+            pin = b"  ALERTMANAGER_CONTROLLER_SOURCE: '"
+            require(
+                len(prior) == 1
+                and prior != [controller.encode()]
+                and re.findall(_PUBLISHER_CONTROLLER_PIN, after, re.M) == [controller.encode()]
+                and after.count(pin + controller.encode() + b"'") == 1,
+                "publisher_2508_recovery_caller",
+            )
+            after = after.replace(pin + controller.encode(), pin + prior[0], 1)
+        start = b"\n  caddy-compiler-recovery:\n"
+        end = b"\n  build:\n"
+        left, _, tail = before.partition(start)
+        first, boundary, right = tail.partition(end)
+        other, _, rest = after.partition(start)
+        second, other_boundary, suffix = rest.partition(end)
+        require(
+            all(raw.count(start) == raw.count(end) == 1 for raw in (before, after))
+            and boundary == other_boundary == end
+            and left == other
+            and right == suffix
+            and (hashlib.sha256(first).hexdigest(), hashlib.sha256(second).hexdigest())
+            == _COMPILER_RECOVERY_BLOCK,
+            "publisher_2508_recovery_CD",
+        )
+
+
+def _publisher_maintenance_delta(
+    read: Callable[[str], Any],
+    base: str,
+    endpoint: str,
+    pr: dict[str, Any],
+    *,
+    controller: str | None = None,
+) -> _PublisherDelta:
+    """Only #2508 may replace the exact published-reader query fixture alongside its helper."""
+    from scripts.ci.prometheus_source_image import require
+
+    allowed = _PUBLISHER_REPAIR_FILES
+    if (
+        type(pr.get("number")) is int
+        and pr["number"] == 2508
+        and pr["head"]["ref"] == _AM_READER_BRANCH
+    ):
+        allowed = allowed | {_AM_READER_TEST, *_COMPILER_REPAIR_BLOBS}
+    delta = _publisher_tree_delta(read, base, endpoint, allowed)
+    if _COMPILER_REPAIR_BLOBS.keys() & delta.keys():
+        _compiler_recovery_amendment(read, delta, controller)
+    if _AM_READER_TEST in delta:
+        require(
+            delta[_AM_READER_TEST] == _AM_READER_TEST_EDIT
+            and "scripts/ci/fetch_docker_source_artifacts.py" in delta,
+            "publisher_2508_exact_reader_fixture",
+        )
+    require_publisher_repair_paths(set(delta) - {_AM_READER_TEST, *_COMPILER_REPAIR_BLOBS})
+    return delta
+
+
 def _publisher_repair_material(
     read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
 ) -> None:
@@ -2756,8 +2884,7 @@ def _publisher_repair_material(
             read, base, controller, callers, pr, {row["sha"] for row in rows}
         )
         return
-    delta = _publisher_tree_delta(read, base, controller, _PUBLISHER_REPAIR_FILES)
-    require_publisher_repair_paths(set(delta))
+    delta = _publisher_maintenance_delta(read, base, controller, pr)
     if ".secrets.baseline" in delta:
         _publisher_baseline_change(
             read,
@@ -2874,6 +3001,30 @@ def require_dispatched_publisher_repair_paths(
                 "publisher_prometheus_exact_material",
             )
             return
+    if number == 2508 or grant.get("pr") == "2508" or _AM_READER_TEST in changed:
+        require(
+            type(number) is int and number == 2508 and grant.get("pr") == "2508",
+            "publisher_2508_reader_identity",
+        )
+        pr = read("/pulls/2508")
+        require(
+            type(pr["number"]) is int
+            and pr["number"] == number
+            and pr["head"]["ref"] == _AM_READER_BRANCH
+            and publisher_repair_head(read, pr, historical=historical)
+            == (grant["base"], grant["controller"], grant["callers"]),
+            "publisher_2508_reader_identity",
+        )
+        endpoint = grant["callers"] if historical else grant["controller"]
+        reviewed = _publisher_maintenance_delta(
+            read,
+            grant["base"],
+            endpoint,
+            pr,
+            controller=grant["controller"] if historical else None,
+        )
+        require(changed == set(reviewed), "publisher_2508_complete_reader_delta")
+        return
     require_publisher_repair_paths(changed)
 
 
@@ -4315,6 +4466,7 @@ def publisher_repair_dispatch(
 ) -> dict[str, str] | None:
     from scripts.ci.prometheus_source_image import QualificationError, exact_data, require
 
+    require(pr["head"].get("ref") != _POSTGRES_RECEIVER_BRANCH, "postgres_receiver_no_dispatch")
     base, controller, callers = publisher_repair_head(read, pr, historical=historical)
     _publisher_repair_material(read, base, controller, callers, pr)
     horizons: list[datetime] = []
@@ -5022,12 +5174,286 @@ _CHECKPOINT_FILES = frozenset(
 )
 
 
+# Reviewed PostgreSQL OpenSSL repair on a1e7300d. Compare regular Git objects
+# directly, including the signed APK index and ledger above the blob read limit.
+_POSTGRES_RECEIVER_BRANCH = "codex/pg-main-openssl-20261215"
+_POSTGRES_RECEIVER_BLOBS = {
+    ".pre-commit-config.yaml": (
+        "fac56b3d0c6cdea1262605b78246134db55cfd39",  # pragma: allowlist secret - public Git blob
+        "7297ad2cdd567bb9548a372be18ef677365c1b71",  # pragma: allowlist secret - public Git blob
+    ),
+    "deploy/AGENTS.md": (
+        "97f82aa0b6ae99375770387ddd213320bc48c9ad",  # pragma: allowlist secret - public Git blob
+        "904d3767c72ad397bce64d695649402c353378da",  # pragma: allowlist secret - public Git blob
+    ),
+    "deploy/postgres-pgvector/Containerfile": (
+        "e88dc847a2f03296da9cee26f4b43ac7d759acf5",  # pragma: allowlist secret - public Git blob
+        "ce9f8ce1e3a5b3c9409bd80519d7057fa383bf07",  # pragma: allowlist secret - public Git blob
+    ),
+    "deploy/postgres-pgvector/builder-apk-index.tar.gz": (
+        "a571d465c21fa0f48b28c87f88b37469710c76df",  # pragma: allowlist secret - public Git blob
+        "df2443e02d33c58e483302605c815f6119204994",  # pragma: allowlist secret - public Git blob
+    ),
+    "deploy/postgres-pgvector/builder-apk-inputs.tsv": (
+        "e9e83d4497b2e2b81cd1c2f9f1c830c794ad750e",  # pragma: allowlist secret - public Git blob
+        "d171d7b218584053ecde5447f91307ae27657e73",  # pragma: allowlist secret - public Git blob
+    ),
+    "deploy/postgres-pgvector/image-manifest.json": (
+        "b3be8996db26b986b680562023456803df46a98c",  # pragma: allowlist secret - public Git blob
+        "2777c7ed15d2a01f2d21b989e615b64417b8d425",  # pragma: allowlist secret - public Git blob
+    ),
+    "docs/deploy/OPERATIONAL_SIGNALS.md": (
+        "1983bfc9ac42190205af5e0fb7c990a5f71eb3f3",  # pragma: allowlist secret - public Git blob
+        "5317c3fdb47269c835b21ca73336021a4c1b6dd2",  # pragma: allowlist secret - public Git blob
+    ),
+    "docs/deploy/STAGING.md": (
+        "efe6d13dc96d837f37dc88f217b45cc2170c2992",  # pragma: allowlist secret - public Git blob
+        "28e836a527248f389a92fe5f498d32dd9dd5bfa1",  # pragma: allowlist secret - public Git blob
+    ),
+    "docs/roadmap/BACKLOG_LEDGER.md": (
+        "405df713b87f23c4d8527be4a9d97bf8520c17b7",  # pragma: allowlist secret - public Git blob
+        "e346ae8ebcff5103cd65417e6fc673a2eecc9f4d",  # pragma: allowlist secret - public Git blob
+    ),
+    "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md": (
+        "fdf4c1f768b26263a31c9236a14262c645838317",  # pragma: allowlist secret - public Git blob
+        "cd5fd21b3f3405a02669365a61761a3d3e12324e",  # pragma: allowlist secret - public Git blob
+    ),
+    "scripts/ops/staging_runtime_diagnostics.py": (
+        "eaf3b7fdcc0a3402d797602bf535468a3bb86ebd",  # pragma: allowlist secret - public Git blob
+        "05c3eb8a2a708c0c1add2ff266bae284e4d2f16f",  # pragma: allowlist secret - public Git blob
+    ),
+    "tests/test_deploy_contract_scripts.py": (
+        "522b61ad7bf7ce0af0b97bf5eebe2f3edc189d49",  # pragma: allowlist secret - public Git blob
+        "26531b1d5e7decb2dc08bffd84f799f22197f545",  # pragma: allowlist secret - public Git blob
+    ),
+    "tests/test_pgvector_attestations.py": (
+        "61d0fd7587a3be43eef80a5e2f48e07f48bfde84",  # pragma: allowlist secret - public Git blob
+        "562ba72320886cda31fe26fd6b576424eb6de8ad",  # pragma: allowlist secret - public Git blob
+    ),
+    "tests/test_pgvector_compat.py": (
+        "aac4d0b608574fd76604db7d152777fe1cebbf1f",  # pragma: allowlist secret - public Git blob
+        "436cfd737b9d8f84a62360e63fd452e69e2ededd",  # pragma: allowlist secret - public Git blob
+    ),
+    "tests/test_staging_runtime_diagnostics.py": (
+        "22650100912bc6290334a1b101d748c1b52323b6",  # pragma: allowlist secret - public Git blob
+        "9fc8d2e06d2e5c563ce02ef000d0014d934df208",  # pragma: allowlist secret - public Git blob
+    ),
+}
+_POSTGRES_CD = ".github/workflows/cd.yml"
+_POSTGRES_COMPOSE = (
+    "deploy/docker-compose.staging.yaml",
+    "deploy/docker-compose.production.selfhosted.yaml",
+)
+_POSTGRES_IMAGE_LINE = (
+    b"    image: ghcr.io/katsiarynakavaleuskaya/pulseplate:"
+    b"postgres-15.20-pgvector0.8.6-alpine3.23@sha256:"
+)
+_POSTGRES_OLD = (
+    _POSTGRES_IMAGE_LINE + b"5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc\n"
+)
+_POSTGRES_NEW = (
+    _POSTGRES_IMAGE_LINE + b"517ec996837b1ccacf9f21921e736f7b2c2b99d91a713a466fd98acefb7b8741\n"
+)
+_POSTGRES_BLOCK_DIGESTS = (
+    (
+        "5e9ea3323598cfcdbf5aa1722276219528003f8be291d893ce572413a3e01c72",  # pragma: allowlist secret - public PG block SHA-256
+        "620ef34ea0fd9dee83781a5d9d78f1c7e33902a671520e97466026848bd57a06",  # pragma: allowlist secret - public PG block SHA-256
+    ),
+    (
+        "192bd745978bf1747ceba6739c5caf5eae68a07da9d30aa3feece44f0e1952bc",  # pragma: allowlist secret - public PG block SHA-256
+        "44cb0e2a6b4d702951117c90a95aeb04497be49b25dd16e90e8e8e303a7799d8",  # pragma: allowlist secret - public PG block SHA-256
+    ),
+    (
+        "018703490f30217c54ee2eb08b0b2066ed353c8800a2c90b9cf12655f94f2740",  # pragma: allowlist secret - public PG block SHA-256
+        "2b74ee7f7c689b96b18ec31d61bb536b6f7adc3b898483e1e2814ba9feaff2bb",  # pragma: allowlist secret - public PG block SHA-256
+    ),
+    (
+        "deb4ebed249243a9bf8c6bec5d1fb80e0b89944fbe1fa5ccb25e83f7feaf1ba4",  # pragma: allowlist secret - public PG block SHA-256
+        "84f36bb79feb52b73bc4834113b4018e33f4d6d0deb287da77da0695de98d9b1",  # pragma: allowlist secret - public PG block SHA-256
+    ),
+)
+
+
+def _postgres_receiver_bytes(path: str, old: bytes, new: bytes) -> bool:
+    """Compare each reviewed replacement and every byte outside it, including caller pins."""
+    if path in _POSTGRES_COMPOSE:
+        return (
+            old.count(_POSTGRES_IMAGE_LINE) == 1
+            and _POSTGRES_OLD in old.splitlines(keepends=True)
+            and old.replace(_POSTGRES_OLD, _POSTGRES_NEW, 1) == new
+        )
+    if path == _POSTGRES_CD:
+        blocks = [(b"  postgres-pgvector-contract:", b"  postgres-pgvector-reuse:", 0)]
+    elif path in _CHECKPOINT_WRAPPERS:
+        blocks = [
+            (
+                (
+                    b"validate_postgres_image_manifest() {",
+                    b"validate_postgres_compose_identity() {",
+                    1,
+                )
+                if path == _CHECKPOINT_WRAPPERS[0]
+                else (
+                    b"read_postgres_runtime_ref() {",
+                    b"validate_prometheus_compose_identity() {",
+                    1,
+                )
+            ),
+            (b"validate_postgres_image_metadata() {", b"validate_pulled_postgres_image() {", 2),
+            (
+                b"validate_existing_postgres_image_identity() {",
+                b"read_existing_postgres_runtime_state() {",
+                3,
+            ),
+        ]
+    else:
+        return False
+    for first, last, index in blocks:
+        start, end = b"\n" + first + b"\n", b"\n" + last + b"\n"
+        if any(raw.count(start) != 1 or raw.count(end) != 1 for raw in (old, new)):
+            return False
+        left, _, before = old.partition(start)
+        other, _, after = new.partition(start)
+        original, boundary, old = before.partition(end)
+        replacement, other_boundary, new = after.partition(end)
+        if (
+            left != other
+            or boundary != end
+            or other_boundary != end
+            or (hashlib.sha256(original).hexdigest(), hashlib.sha256(replacement).hexdigest())
+            != _POSTGRES_BLOCK_DIGESTS[index]
+        ):
+            return False
+    return old == new
+
+
+def _postgres_receiver_baseline(read: Callable[[str], Any], delta: _PublisherDelta) -> None:
+    """Accept only native equivalence or the three reviewed public Compose fingerprints."""
+    from scripts.ci.prometheus_source_image import canonical_data, one_object, require
+
+    failure = "postgres_receiver_baseline"
+
+    def raw(path: str, side: int) -> bytes:
+        entry = delta[path][side]
+        if entry is None or entry[0] != "100644":
+            raise ValueError(failure)
+        return _publisher_git_blob(read, entry[1])
+
+    prior, current = delta[".secrets.baseline"]
+    if prior is None or current is None:
+        raise ValueError(failure)
+    projections = [_publisher_baseline_projection(read, entry[1]) for entry in (prior, current)]
+    if projections[0] == projections[1]:
+        return
+    remaining = []
+    for side, projection in enumerate(projections):
+        # These two diagnostic blobs are independently pinned by the full receiver tree.
+        digest = hashlib.sha256(raw("deploy/docker-compose.staging.yaml", side)).hexdigest()
+        baseline = one_object(projection)
+        original = one_object(raw(".secrets.baseline", side))
+        for path, positions in (
+            ("scripts/ops/staging_runtime_diagnostics.py", [(79, digest)]),
+            ("tests/test_staging_runtime_diagnostics.py", [(60, digest[:32]), (61, digest[32:])]),
+        ):
+            lines = raw(path, side).splitlines()
+            rows = original["results"].get(path)
+            require(type(rows) is list and len(rows) == len(positions), failure)
+            for line, value in positions:
+                quoted = f'"{value}"'.encode()
+                require(len(lines) >= line and lines[line - 1].count(quoted) == 1, failure)
+                expected = canonical_data(
+                    {
+                        "type": "Hex High Entropy String",
+                        "filename": path,
+                        "line_number": line,
+                        "hashed_secret": hashlib.sha1(
+                            value.encode("ascii"), usedforsecurity=False
+                        ).hexdigest(),
+                        "is_verified": False,
+                    }
+                )
+                require(sum(canonical_data(row) == expected for row in rows) == 1, failure)
+            del baseline["results"][path]
+        remaining.append(canonical_data(baseline))
+    require(remaining[0] == remaining[1], failure)
+
+
+def _postgres_receiver_material(
+    read: Callable[[str], Any], pr: dict[str, Any], base: str, head: str
+) -> None:
+    """One complete receiver delta for both ordinary PR readers and their squash checks."""
+    from functools import cache
+    from scripts.ci.prometheus_source_image import require
+
+    read = cache(read)  # Only immutable Git objects in this proof.
+
+    require(
+        pr["head"]["ref"] == _POSTGRES_RECEIVER_BRANCH
+        and pr["head"]["sha"] == head
+        and pr["base"]["ref"] == "main"
+        and type(pr["number"]) is int
+        and pr["number"] > 0
+        and pr["number"] not in (2484, 2494, 2495, 2497, 2501, 2513)
+        and all(type(sha) is str and re.fullmatch(_REPAIR_SHA, sha) for sha in (base, head))
+        and all(
+            pr[side]["repo"]["full_name"] == CADDY_REPOSITORY
+            and type(pr[side]["repo"]["id"]) is int
+            and pr[side]["repo"]["id"] == 1043311030
+            for side in ("head", "base")
+        ),
+        "postgres_receiver_identity",
+    )
+    mapping = f"docs/review/PR_{pr['number']}_FIXED_MAPPING.md"
+    paths = {*_POSTGRES_RECEIVER_BLOBS, *_POSTGRES_COMPOSE, *_CHECKPOINT_WRAPPERS, _POSTGRES_CD}
+    delta = _publisher_tree_delta(read, base, head, paths | {mapping, ".secrets.baseline"})
+    require(paths <= set(delta), "postgres_receiver_complete_inventory")
+    if mapping in delta:
+        parent = _prometheus_repair_parent(read, head)
+        old, new = delta.pop(mapping)
+        require(
+            old is None
+            and new is not None
+            and new[0] == "100644"
+            and _publisher_tree_delta(read, parent, head, {mapping}) == {mapping: (old, new)},
+            "postgres_receiver_direct_mapping",
+        )
+    helper = "scripts/ci/fetch_docker_source_artifacts.py"
+    digest = hashlib.sha256(_publisher_source_files(read, base, (helper,))[helper]).hexdigest()
+    pin = (
+        f'\nALERTMANAGER_CONTRACT_HELPER_SHA256="{digest}"'
+        "  # pragma: allowlist secret - public AM helper SHA-256\n"
+    ).encode()
+    for path, (old, new) in delta.items():
+        mode = "100755" if path in _CHECKPOINT_WRAPPERS else "100644"
+        if old is None or new is None or old[0] != mode or new[0] != mode:
+            raise ValueError("postgres_receiver_regular_delta")
+        if path == ".secrets.baseline":
+            _postgres_receiver_baseline(read, delta)
+        elif path in _POSTGRES_RECEIVER_BLOBS:
+            require(
+                (old[1], new[1]) == _POSTGRES_RECEIVER_BLOBS[path],
+                "postgres_receiver_reviewed_blobs",
+            )
+        else:
+            before, after = (_publisher_git_blob(read, row[1]) for row in (old, new))
+            if path in _CHECKPOINT_WRAPPERS:
+                require(
+                    before.count(b"ALERTMANAGER_CONTRACT_HELPER_SHA256=") == 1
+                    and before.count(pin) == 1,
+                    "postgres_receiver_incumbent_helper",
+                )
+            require(_postgres_receiver_bytes(path, before, after), "postgres_receiver_exact_bytes")
+
+
 def _caddy_receiver_material(
     read: Callable[[str], Any], pr: dict[str, Any], base: str, head: str
 ) -> bool:
-    """A changed regular verifier selects the ordinary class. Every other predicate is mandatory."""
+    """PostgreSQL and verifier receivers are disjoint and never fall back after selection."""
     from scripts.ci.prometheus_source_image import require
 
+    if pr["head"]["ref"] == _POSTGRES_RECEIVER_BRANCH:
+        _postgres_receiver_material(read, pr, base, head)
+        return True
     sources = [
         _publisher_source_files(read, revision, (_CHECKPOINT_VERIFIER,))[_CHECKPOINT_VERIFIER]
         for revision in (base, head)

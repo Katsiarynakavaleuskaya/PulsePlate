@@ -166,7 +166,7 @@ def test_ordinary_reader_never_reuses_2503_publication(
     historical = _run(45309200335, am._ALERT_PRIOR_REPAIR_MERGES[2503])
     runs = [historical, _run(31, _H)] if with_h else [historical]
     endpoint = _REPO + "/actions/workflows/cd.yml"
-    listing = endpoint + "/runs?branch=main&event=workflow_dispatch&status=success"
+    listing = endpoint + "/runs?branch=main&event=workflow_dispatch&head_sha=" + _H
     jobs = _REPO + "/actions/runs/31/attempts/1/jobs"
     api = Mock()
     api.json.side_effect = {

@@ -287,6 +287,21 @@ def test_caddy_compiler_recovery_shares_build_lock_without_deploying() -> None:
     assert source["env"]["CADDY_RECOVERY_BINDING"] == "${{ inputs.caddy_compiler_recovery }}"
     assert "repos/Katsiarynakavaleuskaya/PulsePlate/pulls/2513" in source["run"]
     assert 'test "$expected" = "$source"' in source["run"]
+    assert recovery["timeout-minutes"] == (
+        "${{ fromJSON(vars.CADDY_COMPILER_RECOVERY_JOB_TIMEOUT_MINUTES || '75') }}"
+    )
+    assert recovery["env"]["CADDY_COMPILER_PUBLICATION_SECONDS"] == "3600"
+    assert recovery["env"]["CADDY_COMPILER_CLEANUP_SECONDS"] == "60"
+    assert ordinary["env"]["CADDY_COMPILER_PUBLICATION_SECONDS"] == "900"
+    assert 517 + 383 == int(ordinary["env"]["CADDY_COMPILER_PUBLICATION_SECONDS"])
+    assert [s["timeout-minutes"] for s in compiler_steps] == [63, 63, 63, 1]
+    assert 3600 + 60 < 63 * 60
+    setup = sum(step["timeout-minutes"] for step in (source, checkout, bootstrap))
+    assert setup + 63 + compiler_steps[-1]["timeout-minutes"] < 75
+    assert source["run"].count("read_recovery_record ") == 9
+    call = int(source["env"]["RECOVERY_API_SECONDS"])
+    kill = int(source["env"]["RECOVERY_KILL_SECONDS"])
+    assert 9 * (call + kill) < source["timeout-minutes"] * 60
     assert checkout["uses"].startswith("actions/checkout@")
     assert checkout["with"] == {
         "ref": "${{ steps.compiler-source.outputs.source }}",
@@ -321,6 +336,7 @@ def test_caddy_compiler_recovery_shares_build_lock_without_deploying() -> None:
                 launch.append(statement.lineno)
     assert len(authorization) == len(path_setup) == len(launch) == 1
     assert authorization[0] < path_setup[0] < launch[0]
+    assert python_source.index("Dirty compiler checkout") < python_source.index("sys.path.insert")
 
     prep_index = next(
         i for i, step in enumerate(ordinary["steps"]) if step.get("id") == "compiler-prepare"
@@ -329,8 +345,10 @@ def test_caddy_compiler_recovery_shares_build_lock_without_deploying() -> None:
     for recover, push, phase in zip(
         compiler_steps, ordinary_steps, ("prepare", "check", "publish", "cleanup"), strict=True
     ):
-        assert {key: value for key, value in recover.items() if key not in {"run", "env"}} == {
-            key: value for key, value in push.items() if key not in {"run", "env"}
+        distinct = {"run", "env", "timeout-minutes"}
+        assert push["timeout-minutes"] == (1 if phase == "cleanup" else 18)
+        assert {key: value for key, value in recover.items() if key not in distinct} == {
+            key: value for key, value in push.items() if key not in distinct
         }
         assert recover["env"] == {
             **push["env"],
@@ -1733,3 +1751,111 @@ def test_nominated_stages_keep_time_for_native_readback_outside_compute() -> Non
         signer["env"]["PROMETHEUS_PAIR_INPUT"]
         == "${{ steps.pair.outputs.input_projection_sha256 }}"
     )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "valid",
+        "larger",
+        "low",
+        "too-large",
+        "non-integer",
+        "foreign",
+        "wrong-tree",
+        "unknown-parent",
+        "unrelated",
+        "other-caller",
+        "moved",
+    ],
+)
+def test_caddy_compiler_recovery_authenticates_checkout_before_repository_code(
+    tmp_path: Path, fault: str
+) -> None:
+    """Execute the real pre-checkout shell with only synthetic GitHub responses."""
+    bash = shutil.which("bash")
+    assert bash is not None
+    job = yaml.safe_load(CD_WORKFLOW_PATH.read_text())["jobs"]["caddy-compiler-recovery"]
+    step = job["steps"][0]
+    merge, base, repair, final, head, tree, blob = (c * 40 for c in "abcdef0")
+    repository = {"full_name": "Katsiarynakavaleuskaya/PulsePlate", "id": 1043311030}
+    pr = {
+        "number": 2508,
+        "state": "closed",
+        "merged": True,
+        "merge_commit_sha": repair,
+        "head": {
+            "ref": "codex/caddy-retained-ordinary-consumer",
+            "repo": repository if fault != "foreign" else {"full_name": "other", "id": 42},
+            "sha": final,
+        },
+        "base": {"repo": repository, "ref": "main"},
+    }
+    squash = {
+        "sha": repair,
+        "parents": [] if fault == "unknown-parent" else [{"sha": base}],
+        "tree": {"sha": tree},
+    }
+    original = {"sha": final, "tree": {"sha": tree if fault != "wrong-tree" else head}}
+    current = {
+        "ref": "refs/heads/main",
+        "object": {"type": "commit", "sha": head if fault != "moved" else base},
+    }
+    caller = {"type": "file", "sha": blob if fault != "other-caller" else tree}
+    comparison = {
+        "status": "ahead" if fault != "unrelated" else "diverged",
+        "behind_by": 0,
+        "base_commit": {"sha": repair},
+        "merge_base_commit": {"sha": repair},
+    }
+    previous = {**comparison, "base_commit": {"sha": merge}, "merge_base_commit": {"sha": merge}}
+    gh = tmp_path / "gh"
+    gh.write_text(
+        "#!/bin/sh\n"
+        'test "$5" = GET || exit 82\n'
+        'case "$6" in\n'
+        f"*/pulls/2513) echo {merge} ;;\n"
+        f"*/pulls/2508) echo '{json.dumps(pr)}' ;;\n"
+        f"*/git/commits/{repair}) echo '{json.dumps(squash)}' ;;\n"
+        f"*/git/commits/{final}) echo '{json.dumps(original)}' ;;\n"
+        f"*/compare/{merge}...{base}) echo '{json.dumps(previous)}' ;;\n"
+        f"*/compare/{repair}...{head}) echo '{json.dumps(comparison)}' ;;\n"
+        f"*/contents/.github/workflows/cd.yml?ref={repair}) echo {blob} ;;\n"
+        f"*/contents/.github/workflows/cd.yml?ref={head}) echo '{json.dumps(caller)}' ;;\n"
+        f"*/git/ref/heads/main) echo '{json.dumps(current)}' ;;\n"
+        "*) exit 83 ;;\nesac\n"
+    )
+    gh.chmod(0o700)
+    output = tmp_path / "output"
+    result = subprocess.run(
+        [bash, "-c", step["run"]],
+        cwd=tmp_path,
+        env={
+            "PATH": str(tmp_path) + os.pathsep + os.defpath,
+            "GITHUB_REF": "refs/heads/main",
+            "GITHUB_REF_PROTECTED": "true",
+            "GITHUB_SHA": head,
+            "GITHUB_WORKFLOW_SHA": head,
+            "GITHUB_OUTPUT": str(output),
+            "GH_TOKEN": "synthetic",
+            "CADDY_RECOVERY_BINDING": f"v1:{merge}:123",
+            "RECOVERY_API_SECONDS": step["env"]["RECOVERY_API_SECONDS"],
+            "RECOVERY_KILL_SECONDS": step["env"]["RECOVERY_KILL_SECONDS"],
+            "RECOVERY_JOB_MINUTES": {
+                "larger": "120",
+                "low": "74",
+                "too-large": "361",
+                "non-integer": "abc",
+            }.get(fault, ""),
+        },
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    if fault in ("valid", "larger"):
+        assert result.returncode == 0, result.stderr
+        assert output.read_text() == f"source={repair}\n"
+    else:
+        assert result.returncode != 0
+        assert not output.exists()

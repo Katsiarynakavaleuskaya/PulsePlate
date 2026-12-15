@@ -5246,6 +5246,8 @@ def _alertmanager_publication_predecessor(
     deadline: float,
     *,
     consumer_2495: bool = False,
+    postgres_head: str | None = None,
+    require_postgres: bool = False,
 ) -> dict[str, Any]:
     """Bind durable AM reads to the actual merged PR's successful native CD publication.
 
@@ -5266,6 +5268,11 @@ def _alertmanager_publication_predecessor(
         )
     require(upstream in ("0.34.1", "0.34.2"), "AM_publication_authenticated_source_epoch_HOLD")
     compress = _alertmanager_compress_source(accepted)
+    if postgres_head is not None or require_postgres:
+        require(
+            compress and not consumer_2495 and not (postgres_head is not None and require_postgres),
+            "AM_postgres_publication_context",
+        )
     if compress:
         require(upstream == "0.34.2" and not consumer_2495, "AM_compress_publication_context")
         selected_pr, selected_branch = 2513, _ALERT_COMPRESS_BRANCH
@@ -5348,9 +5355,16 @@ def _alertmanager_publication_predecessor(
             "AM_H_reviewed_source_members",
         )
         if revision == publisher:
+            require(not require_postgres, "AM_postgres_history_missing")
             _alertmanager_copy_merge(api, root, revision)
         else:
-            _alertmanager_copy_merge(api, root, revision, predecessor=publisher)
+            _alertmanager_copy_merge(
+                api,
+                root,
+                revision,
+                predecessor=publisher,
+                **({"require_postgres": True} if require_postgres else {}),
+            )
         for name, raw in source.items():
             leaf = root / name
             require(
@@ -5362,6 +5376,17 @@ def _alertmanager_publication_predecessor(
             base_blob = (
                 raw if revision == publisher else query("cat-file", "blob", revision + ":" + name)
             )
+            if postgres_head is not None and name == ".github/workflows/cd.yml":
+                from scripts.ci.check_docker_runtime_dependency_surface import (
+                    _postgres_receiver_bytes,
+                )
+
+                require(
+                    actual == query("cat-file", "blob", postgres_head + ":" + name)
+                    and _postgres_receiver_bytes(name, base_blob, actual),
+                    "AM_postgres_consumer_CD",
+                )
+                continue
             if actual == base_blob:
                 continue
             if not consumer_2495 or not _alertmanager_2495_publisher_consumer_bytes(
@@ -5746,10 +5771,12 @@ def _alertmanager_publication_predecessor(
             and workflow.get("path") == ".github/workflows/cd.yml",
             "AM_publication_actual_CD_workflow",
         )
+        # The status-filtered listing omitted the successful #2513 publication.
+        # Enumerate its exact authenticated squash, then qualify run and job below.
         runs_endpoint = (
-            endpoint
-            + "/actions/workflows/cd.yml/runs?branch=main&event=workflow_dispatch&status=success"
+            endpoint + "/actions/workflows/cd.yml/runs?branch=main&event=workflow_dispatch"
         )
+        runs_endpoint += "&head_sha=" + merge if compress else "&status=success"
         page = api.json(runs_endpoint + "&per_page=100&page=1")
         require(type(page) is dict, "AM_publication_runs")
         count = page.get("total_count")
@@ -13280,12 +13307,21 @@ _ALERT_PRIOR_REPAIR_MERGES = {
 
 
 def _alertmanager_publisher_history(
-    api: GitHubRead, root: Path, base: str, end: str, controller: str
+    api: GitHubRead,
+    root: Path,
+    base: str,
+    end: str,
+    controller: str,
+    *,
+    require_postgres: bool = False,
 ) -> str:
-    """Walk actual first-parent edges; only reviewed repairs and the exact #2495 changes may advance protected inputs."""
+    """Check each protected first-parent change, including ordinary consumer squashes."""
     import shutil
-    from scripts.ci.prometheus_source_image import require
+    from scripts.ci.prometheus_source_image import require, require_native_ancestor
     from scripts.ci.check_docker_runtime_dependency_surface import (
+        _POSTGRES_COMPOSE,
+        _POSTGRES_RECEIVER_BRANCH,
+        _postgres_receiver_material,
         publisher_repair_dispatch,
         require_dispatched_publisher_repair_paths,
     )
@@ -13359,6 +13395,7 @@ def _alertmanager_publisher_history(
         len(history) <= 256 and len(set(history)) == len(history),
         "AM_history_protected_change_bound",
     )
+    postgres_seen = False
     for sha in reversed(history):
         require(re.fullmatch(r"[0-9a-f]{40}", sha) is not None, "AM_history_protected_SHA")
         parents = query("show", "--no-patch", "--format=%P", sha).decode().split()
@@ -13420,6 +13457,24 @@ def _alertmanager_publisher_history(
                 contents[path] = query("cat-file", "blob", revision + ":" + path)
             return contents
 
+        if pr["head"]["ref"] == _POSTGRES_RECEIVER_BRANCH:
+            head = pr["head"]["sha"]
+            require(
+                not postgres_seen and names == {_ALERT_CALLERS[1], *_POSTGRES_COMPOSE},
+                "AM_history_postgres_paths",
+            )
+            require_native_ancestor(api, old, head)
+            original = read("/git/commits/" + head)
+            require(
+                original["sha"] == head
+                and original["tree"]["sha"] == query("rev-parse", sha + "^{tree}").decode().strip()
+                and read("/git/commits/" + old)["tree"]["sha"]
+                == query("rev-parse", old + "^{tree}").decode().strip(),
+                "AM_history_postgres_squash",
+            )
+            _postgres_receiver_material(read, pr, old, head)
+            postgres_seen = True
+            continue
         before, after = blobs(old), blobs(sha)
         if pr["number"] == 2495:
             original = read("/git/commits/" + pr["head"]["sha"])
@@ -13531,11 +13586,17 @@ def _alertmanager_publisher_history(
                 "AM_history_regular_exact_caller_pins",
             )
         controller = grant["controller"]
+    require(not require_postgres or postgres_seen, "AM_postgres_history_missing")
     return controller
 
 
 def _alertmanager_copy_merge(
-    api: GitHubRead, root: Path, publisher: str, *, predecessor: str | None = None
+    api: GitHubRead,
+    root: Path,
+    publisher: str,
+    *,
+    predecessor: str | None = None,
+    require_postgres: bool = False,
 ) -> None:
     """Bind a later main publisher to the actual corrective squash and its reviewed K/W trees."""
     import base64
@@ -13630,9 +13691,10 @@ def _alertmanager_copy_merge(
     controller = controllers.pop()
     require_native_ancestor(api, _ALERT_COPY_BASE, controller)
     executing_controller = controller
+    require(not require_postgres or publisher != merge, "AM_postgres_history_missing")
     if publisher != merge:
         executing_controller = _alertmanager_publisher_history(
-            api, root, merge, publisher, controller
+            api, root, merge, publisher, controller, require_postgres=require_postgres
         )
     if os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
         require(
@@ -14016,6 +14078,41 @@ def _alertmanager_reader_route(
             (number == _ALERT_TRANSITION_PR) == (pr["head"].get("ref") == _ALERT_TRANSITION_BRANCH),
             "AM_transition_PR_identity",
         )
+        from scripts.ci.check_docker_runtime_dependency_surface import (
+            _POSTGRES_RECEIVER_BRANCH,
+            _postgres_receiver_material,
+        )
+
+        if pr["head"].get("ref") == _POSTGRES_RECEIVER_BRANCH:
+            from scripts.ci.prometheus_source_image import require_native_ancestor
+
+            require(
+                compress
+                and pr["merged"] is False
+                and type(event_pr) is dict
+                and event_pr["state"] == "open"
+                and type(event_pr["number"]) is int
+                and event_pr["number"] == number
+                and all(
+                    event_pr[side]["repo"]["full_name"] == pr[side]["repo"]["full_name"]
+                    for side in ("base", "head")
+                )
+                and os.environ.get("GITHUB_REF") == f"refs/pull/{number}/merge"
+                and "ALERTMANAGER_REPAIR_PIN_CHANGED" not in os.environ,
+                "AM_postgres_ordinary_PR",
+            )
+            require_native_ancestor(api, current_main, args.source_sha)
+            _postgres_receiver_material(
+                _alertmanager_repair_reader(api), pr, current_main, args.source_sha
+            )
+            return {
+                "mode": "ordinary_published_PR",
+                "consumer_postgres": True,
+                "upstream_version": upstream,
+                "pr": number,
+                "head": args.source_sha,
+                "base": current_main,
+            }
         corrective = pr["head"].get("ref") == _ALERT_COPY_BRANCH
         if compress:
             require(
@@ -14454,6 +14551,79 @@ def _alertmanager_2495_compose_sources(base: dict[str, bytes], head: dict[str, b
     return expected == head
 
 
+def _alertmanager_postgres_sources(base: dict[str, bytes], head: dict[str, bytes]) -> bool:
+    """Only the same two PostgreSQL substitutions in otherwise identical AM inputs."""
+    from scripts.ci.check_docker_runtime_dependency_surface import (
+        _POSTGRES_COMPOSE,
+        _postgres_receiver_bytes,
+    )
+
+    return (
+        base.keys() == head.keys()
+        and set(base) in (set(_ALERT_SELECTION_FILES), set(_ALERT_SELECTION_FILES[:5]))
+        and all(
+            (
+                _postgres_receiver_bytes(path, raw, head[path])
+                if path in _POSTGRES_COMPOSE
+                else raw == head[path]
+            )
+            for path, raw in base.items()
+        )
+    )
+
+
+def _alertmanager_postgres_recheck(
+    api: GitHubRead, args: argparse.Namespace, route: dict[str, Any]
+) -> None:
+    """Rebind the two immutable callers and live PR after slow predecessor acquisition."""
+    from scripts.ci.check_docker_runtime_dependency_surface import (
+        _POSTGRES_RECEIVER_BRANCH,
+        _PUBLISHER_CONTROLLER_PIN,
+        _publisher_live_base,
+        _publisher_source_files,
+    )
+    from scripts.ci.prometheus_source_image import GHCR_REPOSITORY, require
+
+    read = _alertmanager_repair_reader(api)
+    controller = args.alertmanager_controller_source
+    require(
+        os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+        and os.environ.get("GITHUB_REF") == f"refs/pull/{route['pr']}/merge"
+        and controller == os.environ.get("ALERTMANAGER_CONTROLLER_SOURCE")
+        and re.fullmatch(r"[0-9a-f]{40}", controller) is not None
+        and route["head"] == args.source_sha,
+        "AM_postgres_executing_controller",
+    )
+    callers = _publisher_source_files(read, route["head"], _ALERT_CALLERS)
+    for path, expected in callers.items():
+        actual = args.material_root / path
+        require(
+            not actual.is_symlink()
+            and actual.is_file()
+            and actual.read_bytes() == expected
+            and re.findall(_PUBLISHER_CONTROLLER_PIN, expected, re.M) == [controller.encode()],
+            "AM_postgres_current_callers",
+        )
+    pr = read(f"/pulls/{route['pr']}")
+    require(
+        type(pr["number"]) is int
+        and pr["number"] == route["pr"]
+        and pr["state"] == "open"
+        and pr["merged"] is False
+        and pr["base"]["ref"] == "main"
+        and pr["head"]["ref"] == _POSTGRES_RECEIVER_BRANCH
+        and all(
+            pr[side]["sha"] == route[side]
+            and pr[side]["repo"]["full_name"] == GHCR_REPOSITORY
+            and type(pr[side]["repo"]["id"]) is int
+            and pr[side]["repo"]["id"] == 1043311030
+            for side in ("base", "head")
+        ),
+        "AM_postgres_live_PR",
+    )
+    _publisher_live_base(read, route["base"])
+
+
 def _alertmanager_pull_published(
     api: GitHubRead,
     args: argparse.Namespace,
@@ -14478,7 +14648,14 @@ def _alertmanager_pull_published(
         api, os.environ.get("ALERTMANAGER_CONTROLLER_SOURCE", ""), controller_templates=True
     )
     base_templates = {path: base[path] for path in _ALERT_SELECTION_FILES[:5]}
-    if base_templates != templates and _alertmanager_2495_compose_sources(
+    postgres = route.get("consumer_postgres") is True
+    # Require the actual reviewed squash in the native protected history before login.
+    advanced = base_templates != templates and _alertmanager_postgres_sources(
+        templates, base_templates
+    )
+    if advanced:
+        templates = base_templates
+    elif base_templates != templates and _alertmanager_2495_compose_sources(
         templates, base_templates
     ):
         _alertmanager_merged_ref(
@@ -14492,12 +14669,26 @@ def _alertmanager_pull_published(
         expected_case="accepted",
         controller_templates=templates,
     )
-    require(
-        (
-            base == sources
-            or route.get("consumer_2495") is True
-            and _alertmanager_2495_compose_sources(base, sources)
+    options: dict[str, Any] = {}
+    if postgres:
+        require(
+            not advanced
+            and "consumer_2495" not in route
+            and route["mode"] == "ordinary_published_PR"
+            and route["head"] == args.source_sha,
+            "AM_postgres_route",
         )
+        options["postgres_head"] = route["head"]
+        matched = _alertmanager_postgres_sources(base, sources)
+    else:
+        matched = base == sources
+        if route.get("consumer_2495") is True:
+            options["consumer_2495"] = True
+            matched = matched or _alertmanager_2495_compose_sources(base, sources)
+        if advanced:
+            options["require_postgres"] = True
+    require(
+        matched
         and base["scripts/ci/fetch_docker_source_artifacts.py"] == Path(__file__).read_bytes(),
         "AM_published_complete_BASE_HEAD_selection",
     )
@@ -14507,7 +14698,7 @@ def _alertmanager_pull_published(
         route["base"],
         output / "github-read-evidence/published-predecessor-Git",
         deadline,
-        **({"consumer_2495": True} if route.get("consumer_2495") is True else {}),
+        **options,
     )
     accepted = _alertmanager_accepted_producer()
     upstream = predecessor.get("upstream_version")
@@ -14519,6 +14710,8 @@ def _alertmanager_pull_published(
     require(
         immutable_tag_state(versions, tag, digest) is True, "AM_positive_published_tag_required"
     )
+    if postgres:
+        _alertmanager_postgres_recheck(api, args, route)
     # All positive source/package/publication bindings precede this first login.
     registry = api.private / "config" / "AM-registry"
     registry.mkdir(mode=0o700)

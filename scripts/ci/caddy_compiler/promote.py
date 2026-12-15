@@ -19,6 +19,7 @@ from scripts.ci import prometheus_source_image as native
 from scripts.ci.caddy_compiler.retained import ZIP_LIMIT, compiler_member
 from scripts.ci.check_docker_runtime_dependency_surface import (
     CADDY_CI_FIXED_SOURCES,
+    _AM_READER_BRANCH,
     _publisher_account,
     _publisher_attempt_job,
     _publisher_source_files,
@@ -248,16 +249,76 @@ def uploaded_compiler(
     return path, receipt
 
 
+def recovery_repair(read: Read, revision: str) -> dict[str, Any]:
+    """Authenticate R independently of the immutable #2513 compiler selection."""
+    repair = read("/pulls/2508")
+    native.require(
+        type(repair["number"]) is int
+        and repair["number"] == 2508
+        and repair["state"] == "closed"
+        and repair["merged"] is True
+        and repair["base"]["ref"] == "main"
+        and repair["head"]["ref"] == _AM_READER_BRANCH
+        and all(
+            type(repair[side]["repo"]["id"]) is int
+            and repair[side]["repo"]["id"] == 1043311030
+            and repair[side]["repo"]["full_name"] == REPOSITORY
+            for side in ("base", "head")
+        )
+        and re.fullmatch(r"[0-9a-f]{40}", revision) is not None
+        and repair["merge_commit_sha"] == revision,
+        "compiler_recovery_repair_PR",
+    )
+    return dict(repair)
+
+
+def recovery_material(
+    api: native.GitHubRead, read: Read, merge: str, revision: str, head: str
+) -> dict[str, bytes]:
+    """Authenticate M→B, the reviewed repair squash R, and R→H without executing H."""
+    repair = recovery_repair(read, revision)
+    grant = publisher_repair_dispatch(read, repair, historical=True)
+    if grant is None or grant["pr"] != "2508":
+        raise native.QualificationError("compiler_recovery_repair_grant")
+    base = grant["base"]
+    native.require_native_ancestor(api, merge, base)
+    native.require_native_ancestor(api, revision, head)
+    original = _publisher_source_files(read, merge, PROTECTED_PATHS)
+    repaired: dict[str, bytes] = _publisher_source_files(read, revision, PROTECTED_PATHS)
+    native.require(
+        original == _publisher_source_files(read, base, PROTECTED_PATHS)
+        and repaired == _publisher_source_files(read, head, PROTECTED_PATHS),
+        "compiler_recovery_protected_drift",
+    )
+    # The publisher grant owns exact B/K/W changes. Its controller cannot
+    # substitute a recipe, compiler producer, manifest or any other protected input.
+    changed = {name for name in PROTECTED_PATHS if original[name] != repaired[name]}
+    native.require(
+        changed
+        == {
+            ".github/workflows/cd.yml",
+            ".github/workflows/ci.yml",
+            ".github/workflows/frontend-ci.yml",
+            "scripts/ci/check_docker_runtime_dependency_surface.py",
+            "scripts/ci/caddy_compiler/promote.py",
+            "scripts/ci/fetch_docker_source_artifacts.py",
+        },
+        "compiler_recovery_repair_inventory",
+    )
+    return repaired
+
+
 def recovery_selection(
     api: native.GitHubRead,
     root: Path,
     pr: dict[str, Any],
     head: str,
     selected: dict[str, Any],
+    read: Read | None = None,
 ) -> None:
     """Authenticate the original selection at M separately from the real dispatch at H."""
     merge, final = pr["merge_commit_sha"], pr["head"]["sha"]
-    native.require_native_ancestor(api, merge, head)
+    revision = os.environ.get("CADDY_RECOVERY_SOURCE", merge)
     git = shutil.which("git")
     if git is None:
         raise native.QualificationError("compiler_native_git")
@@ -267,16 +328,22 @@ def recovery_selection(
             128,
             environment={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1"},
         )
-        == (merge + "\n").encode(),
+        == (revision + "\n").encode(),
         "compiler_actual_main_checkout",
     )
-    read = _alertmanager_repair_reader(api, reuse_git_objects=True)
-    paths = PROTECTED_PATHS
-    original = _publisher_source_files(read, merge, paths)
-    native.require(
-        original == _publisher_source_files(read, head, paths), "compiler_recovery_protected_drift"
-    )
-    for name, data in original.items():
+    if read is None:
+        read = _alertmanager_repair_reader(api, reuse_git_objects=True)
+    if revision == merge:
+        # The original workflow checked out M. Never retry this case on a failed repair.
+        native.require_native_ancestor(api, merge, head)
+        material = _publisher_source_files(read, merge, PROTECTED_PATHS)
+        native.require(
+            material == _publisher_source_files(read, head, PROTECTED_PATHS),
+            "compiler_recovery_protected_drift",
+        )
+    else:
+        material = recovery_material(api, read, merge, revision, head)
+    for name, data in material.items():
         path = root / name
         native.real_directory(path.parent)
         native.require(
@@ -285,7 +352,7 @@ def recovery_selection(
             "compiler_recovery_checkout",
         )
     producers = (*native.PRODUCER_FILES, native.MANIFEST_PATH)
-    merged = {name: original[name] for name in producers}
+    merged = {name: material[name] for name in producers}
     native.authenticate_material_files(root, merged, api.deadline)
     previous = api.source_files(native.OWNER_BOOTSTRAP_BASE, producers)
     native.require(
@@ -307,7 +374,7 @@ def recovery_selection(
 
 
 def copier_coordinates(
-    api: native.GitHubRead, root: Path, pr: dict[str, Any], head: str
+    api: native.GitHubRead, root: Path, pr: dict[str, Any], head: str, read: Read
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Bind the selected P2 and its tool to the actual merged checkout."""
     event = native.one_object(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
@@ -337,7 +404,7 @@ def copier_coordinates(
         "compiler_copier_owner_generation",
     )
     if recovery:
-        recovery_selection(api, root, pr, head, selected)
+        recovery_selection(api, root, pr, head, selected, read)
     else:
         native.exact_data(
             native.event_admission(api, root, event, "push", head),
@@ -779,11 +846,20 @@ def require_unspent_attempts(
                 require_skipped(run, job)
                 if run_id != original and job["steps"] and row["head_sha"] != merge:
                     caller = (".github/workflows/cd.yml",)
-                    native.require(
-                        _publisher_source_files(read, row["head_sha"], caller)
-                        == _publisher_source_files(read, merge, caller),
-                        "compiler_prior_recovery_caller_drift",
-                    )
+                    previous = _publisher_source_files(read, row["head_sha"], caller)
+                    if previous != _publisher_source_files(read, merge, caller):
+                        # A later caller must be the same reviewed CD workflow in
+                        # the checked repair lineage. The original push stays at M.
+                        revision = os.environ.get("CADDY_RECOVERY_SOURCE", merge)
+                        native.require(
+                            recovery
+                            and revision != merge
+                            and previous == _publisher_source_files(read, revision, caller),
+                            "compiler_prior_recovery_caller_drift",
+                        )
+                        recovery_repair(read, revision)
+                        native.require_native_ancestor(api, revision, row["head_sha"])
+                        native.require_native_ancestor(api, row["head_sha"], head)
             evidence.append((args, run, job))
     for args, run, job in evidence:
         observed, step_job = _publisher_attempt_job(read, *args, workflow_record=workflow)
@@ -876,7 +952,7 @@ def prepare_inputs(
 ) -> None:
     read, pr, before, head = live_source(api, "prepare", seconds)
     archive, receipt = uploaded_compiler(api, read, pr, before, scratch)
-    candidate, coordinates = copier_coordinates(api, root, pr, head)
+    candidate, coordinates = copier_coordinates(api, root, pr, head, read)
     tool = qualified_copier(api, root, scratch, coordinates)
     (scratch / "candidate" / "pair.json").rename(stage / "pair.json")
     verify_qualification(api, read, stage, candidate)
@@ -951,7 +1027,7 @@ def promote(
     metadata = stage / "artifacts.json"
     if phase == "check":
         compiler, receipt = original_compiler(api, read, pr, before)
-        candidate, copier = copier_coordinates(api, root, pr, head)
+        candidate, copier = copier_coordinates(api, root, pr, head, read)
         qualification = verify_qualification(api, read, stage, candidate)
         pair, tool_record = verify_copier_predecessors(api, read, candidate, copier)
         native.exact_data(prepared, {"compiler": receipt, "tool": copier})
@@ -968,6 +1044,7 @@ def promote(
         native.canonical_data(
             {
                 "checkout": checkout_digest(api, root),
+                "checkout_revision": os.environ.get("CADDY_RECOVERY_SOURCE", head),
                 "source": prepared,
                 "artifacts": artifacts,
                 "pr_head": pr["head"]["sha"],
@@ -1071,6 +1148,10 @@ def promote(
         (not present or confirmed) and aliases <= current_aliases,
         "compiler_package_changed_before_copy",
     )
+    if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+        revision = os.environ["CADDY_RECOVERY_SOURCE"]
+        if revision != pr["merge_commit_sha"]:
+            recovery_repair(read, revision)
     current(read, head)
     native.check_deadline(api.deadline)
     if not confirmed:
@@ -1212,7 +1293,12 @@ def main(phase: str = "publish") -> None:
     event = native.one_object(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     recovery = os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
     if recovery:
-        recovery_binding(event, os.environ)
+        merge, _ = recovery_binding(event, os.environ)
+        revision = os.environ.get("CADDY_RECOVERY_SOURCE", "")
+        native.require(
+            re.fullmatch(r"[0-9a-f]{40}", revision) is not None and revision != merge,
+            "compiler_recovery_checkout_source",
+        )
         head = os.environ["GITHUB_SHA"]
     else:
         head = main_push(event, os.environ)
@@ -1242,7 +1328,14 @@ def main(phase: str = "publish") -> None:
         native.fresh_directory(evidence)
         seconds = int(os.environ["CADDY_COMPILER_PUBLICATION_SECONDS"])
         cleanup = int(os.environ["CADDY_COMPILER_CLEANUP_SECONDS"])
-        native.require(0 < seconds <= 1800 and 0 < cleanup <= 120, "compiler_publisher_budget")
+        native.require(
+            (
+                (seconds == 3600 and cleanup == 60)
+                if recovery
+                else (0 < seconds <= 1800 and 0 < cleanup <= 120)
+            ),
+            "compiler_publisher_budget",
+        )
         started = time.monotonic_ns()
         deadline = started / 1e9 + seconds
         if phase in ("check", "publish") and identity:
