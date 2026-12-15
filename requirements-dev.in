@@ -43,5 +43,5 @@ black~=26.10.1
 ruff~=0.16.4
 nh3>=0.3.2  # HTML sanitization (required for data_sanitizer security tests)
 
-# Security: the October 24 filelock advisory cohort is fixed in 4.2.1.
-filelock>=4.2.1,<5.0.0
+# Security: retain the filelock floor for the December advisory cohort.
+filelock>=4.3.0,<5.0.0
