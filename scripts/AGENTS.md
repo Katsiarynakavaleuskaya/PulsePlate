@@ -469,7 +469,7 @@ disabled. The introducing #2513 squash and original CD run remain the source of
 the compiler, qualifications and writer history. Authenticate the merged #2508
 repair and its exact final tree before checkout. Execute only that clean squash
 in isolated Python. Revalidate the historical B/K/W grant, reviewed file pairs
-and exact recovery job change. Protected inputs must match from the introducing
+and the exact recovery and staging scan changes. Protected inputs must match from the introducing
 squash M (#2513) to the repair base and from the repair squash R (#2508) to
 current main. Bind R's changed Rego policy and Prometheus helper to the reviewed
 repair. Keep the original recipe and manifest unchanged. For both preparation
@@ -1138,6 +1138,12 @@ retains its manual route.
   malformed or extra executable policies never inherit that exemption; active
   suppressions retain review and hard-expiry validation. Scanner/decode errors
   are errors, never successful negative controls or native-remediation proof.
+  Keep the shared dpkg rule inactive. Only the reviewed backend image jobs
+  may enable a private scan copy after checking the final configuration ID,
+  installed packages and source extraction paths. Bind the build report to
+  the same ID and use the attested backend digest for staging. A layer ID
+  alone cannot qualify another image. Require a negative control for an
+  unqualified image that inherits the same package layer.
   Keep the 122 retired controls separate from the temporary
   [dpkg controls](../docs/security/CVE-2026-91094-dpkg.md). Run the exact finding,
   individual mismatches, decoder negatives and UTC cutoff cases with the
