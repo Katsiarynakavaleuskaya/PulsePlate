@@ -369,6 +369,82 @@ def _run_contract(binary: str, scan_copy: Path, private: Path) -> int:
     return _run_cases(binary, scan_copy, private, cases)
 
 
+SHARED_POLICY_SHA256 = "f839ec7a30938b2143a2ada0efe7cd5c2b884c1098399e351aa05412b42e45b0"  # pragma: allowlist secret - reviewed shared Rego
+_DISABLED = b"    false  # backend-image: disabled\n"
+_ENABLED = b"    true  # backend-image: "
+
+
+def backend_policy_bytes(shared: bytes, image_id: str) -> bytes:
+    """Enable the reviewed rule only in a copy for one prequalified Docker config."""
+    if (
+        type(shared) is not bytes
+        or shared.count(_DISABLED) != 1
+        or hashlib.sha256(shared).hexdigest() != SHARED_POLICY_SHA256
+    ):
+        raise ValueError("Trivy shared policy differs from reviewed source")
+    if (
+        type(image_id) is not str
+        or not image_id.startswith("sha256:")
+        or len(image_id) != 71
+        or any(char not in "0123456789abcdef" for char in image_id[7:])
+    ):
+        raise ValueError("Invalid backend image ID")
+    return shared.replace(_DISABLED, _ENABLED + image_id.encode("ascii") + b"\n", 1)
+
+
+def backend_policy_image_id(shared: bytes, active: bytes) -> str:
+    """Recover the binding for independent comparison with the inspected and scanned ID."""
+    if type(active) is not bytes or active.count(_ENABLED) != 1:
+        raise ValueError("Trivy backend policy differs from expected activation")
+    raw = active.partition(_ENABLED)[2].partition(b"\n")[0]
+    if not raw.isascii():
+        raise ValueError("Invalid backend image ID")
+    image_id = raw.decode("ascii")
+    if active != backend_policy_bytes(shared, image_id):
+        raise ValueError("Trivy backend policy differs from expected activation")
+    return image_id
+
+
+def recover_shared_policy(active: bytes) -> bytes:
+    """Recover only the reviewed source after setup-trivy removes its checkout."""
+    if type(active) is not bytes or active.count(_ENABLED) != 1:
+        raise ValueError("Trivy backend policy differs from expected activation")
+    before, _, binding = active.partition(_ENABLED)
+    shared = before + _DISABLED + binding.partition(b"\n")[2]
+    # Revalidate the reviewed hash, full ID and exact forward transform.
+    backend_policy_image_id(shared, active)
+    try:
+        if SOURCE_POLICY.parent.is_symlink():
+            raise ValueError("Trivy shared policy directory must not be a symlink")
+        SOURCE_POLICY.lstat()
+    except FileNotFoundError:
+        return shared
+    except OSError as exc:
+        raise ValueError("Unable to inspect tracked Trivy policy") from exc
+    if _policy_bytes(SOURCE_POLICY) != shared:
+        raise ValueError("Trivy shared policy differs from reviewed source")
+    return shared
+
+
+def _active_control_policy(scan_copy: Path, private: Path) -> Path:
+    """Bind both disposable convert inputs before invoking either scanner."""
+    scanned = _policy_bytes(scan_copy)
+    if hashlib.sha256(scanned).hexdigest() == SHARED_POLICY_SHA256:
+        _verify_policy_copy(SOURCE_POLICY, scan_copy)
+        shared = scanned
+        # Only the synthetic controls for a generic scan use a fixture ID.
+        active = backend_policy_bytes(shared, "sha256:" + "0" * 64)
+    else:
+        shared = recover_shared_policy(scanned)
+        active = scanned
+    with (private / "shared-control.rego").open("xb") as stream:
+        stream.write(shared)
+    policy = private / "backend-control.rego"
+    with policy.open("xb") as stream:
+        stream.write(active)
+    return policy
+
+
 DPKG_CUTOFF = "2027-01-16T00:00:00Z"
 
 
@@ -436,7 +512,10 @@ def _run_dpkg_contract(binary: str, scan_copy: Path, private: Path) -> int:
     for malformed in malformed_values:
         label = "dpkg/malformed-" + type(malformed).__name__
         cases.append((label, {**exact, "FixedVersion": malformed}, None))
-    count = _run_cases(binary, scan_copy, private, cases)
+    # The same package and layer in an unqualified image must still be reported.
+    generic = private / "shared-control.rego"
+    count = _run_cases(binary, generic, private, [("dpkg/shared-visible", exact, 1)])
+    count += _run_cases(binary, scan_copy, private, cases)
     # Replace only the clock in disposable copies, never the scanner's input policy.
     for offset, expected in ((-1, 0), (0, 1), (1, 1)):
         fixed = private / f"dpkg-clock-{offset}.rego"
@@ -448,15 +527,15 @@ def _run_dpkg_contract(binary: str, scan_copy: Path, private: Path) -> int:
 
 def main() -> int:
     try:
-        _verify_policy_copy(SOURCE_POLICY, SCAN_POLICY)
-        binary = _trivy_binary()
         with tempfile.TemporaryDirectory(prefix="pulseplate-trivy-convert-") as directory:
             private = Path(directory).resolve(strict=True)
             (private / "tmp").mkdir(mode=0o700)
             (private / "cache").mkdir(mode=0o700)
+            control = _active_control_policy(SCAN_POLICY, private)
+            binary = _trivy_binary()
             _require_version(binary, private)
-            case_count = _run_contract(binary, SCAN_POLICY, private)
-            dpkg_count = _run_dpkg_contract(binary, SCAN_POLICY, private)
+            case_count = _run_contract(binary, control, private)
+            dpkg_count = _run_dpkg_contract(binary, control, private)
     except (ValueError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

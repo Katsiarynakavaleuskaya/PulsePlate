@@ -111,7 +111,7 @@ env:
   IMAGE_NAME: ${{ github.repository }}
   # Phase values are workflow-owned. Code validates ceilings without fallback values.
   # ROOT creates C, independently reviews/designates it, then pins C before one normal C,H push.
-  ALERTMANAGER_CONTROLLER_SOURCE: '6545aad5f490e99a52afb6373f5ca8d6364ad2de' # pragma: allowlist secret - public immutable controller commit
+  ALERTMANAGER_CONTROLLER_SOURCE: '5fb99b5f9d1ead2b5eaaf1431cd46dc4dd14795e' # pragma: allowlist secret - public immutable controller commit
   ALERTMANAGER_PREPARATION_MINUTES: '14'
   ALERTMANAGER_NATIVE_STEP_MINUTES: '42'
   ALERTMANAGER_LIVE_SECURITY_MINUTES: '32'
@@ -5763,6 +5763,9 @@ jobs:
           retention-days: 14
 
       - name: Prepare Trivy ignore policy
+        env:
+          BACKEND_REF: ${{ steps.staging-image-refs.outputs.backend_ref }}
+          BACKEND_DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           set -euo pipefail
           test -f .trivyignore
@@ -5775,6 +5778,7 @@ jobs:
           test -f .trivyignore-caddy
           test ! -L .trivyignore-caddy
           test ! -s .trivyignore-caddy
+          python3 scripts/ci/check_docker_runtime_dependency_surface.py --prepare-staging-policy "$BACKEND_REF"
 
       - name: Scan staged backend image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0 / Node 24 cache path

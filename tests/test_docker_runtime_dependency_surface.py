@@ -9692,8 +9692,14 @@ def test_publisher_2508_compiler_recovery_amendment(
         (hashlib.sha256(old).hexdigest(), hashlib.sha256(new).hexdigest()),
     )
     source[ci] = target[ci] = ("100644", prior)
-    source[cd] = ("100644", prior + start + old + end + b"ordinary")
-    body = prior + start + new + end + b"ordinary"
+    staging_before, staging_after = b"ordinary", b"verified backend only"
+    monkeypatch.setattr(
+        runtime_surface,
+        "_BACKEND_SCAN_SUFFIX",
+        (hashlib.sha256(staging_before).hexdigest(), hashlib.sha256(staging_after).hexdigest()),
+    )
+    source[cd] = ("100644", prior + start + old + end + staging_before)
+    body = prior + start + new + end + staging_after
     if fault == "before":
         body = b"drift\n" + body
     elif fault == "after":
@@ -9804,3 +9810,269 @@ def test_publisher_2508_recovery_does_not_reclassify_other_cd_callers(
     assert set(runtime_surface._publisher_maintenance_delta(rows.__getitem__, base, head, pr)) == {
         cd
     }
+
+
+class _BackendPolicyFixture:
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, job: str) -> None:
+        repository = "Katsiarynakavaleuskaya/PulsePlate"
+        package = "ghcr.io/katsiarynakavaleuskaya/pulseplate"
+        revision = "1" * 40
+        ref = "refs/heads/main"
+        digest = "sha256:" + "b" * 64
+        self.image_id = "sha256:" + "a" * 64
+        self.staging = job == "staging"
+        workflow = "cd.yml" if self.staging else "build.yml"
+        self.image = {
+            "build": "pulseplate:test",
+            "publish": f"{package}:sha-{revision}",
+            "staging": f"{package}@{digest}",
+        }[job]
+        labels = None if job == "build" else {"org.opencontainers.image.revision": revision}
+        self.inspect: dict[str, Any] = {
+            "Id": self.image_id,
+            "Os": "linux",
+            "Architecture": "amd64",
+            "Config": {"Labels": labels},
+            "RepoDigests": [f"{package}@{digest}"] if self.staging else [],
+        }
+        self.report = {
+            **_native_image_report(),
+            "ArtifactName": self.image,
+            "Metadata": {"ImageID": self.image_id},
+        }
+        self.calls: list[list[str]] = []
+        self.packages = "dpkg\t1.21.23\nbase-files\t12\n"
+        self.probe_error: RuntimeError | None = None
+        self.inert = (
+            Path(__file__).resolve().parents[1] / "trivy" / "ignore-policy.rego"
+        ).read_bytes()
+        self.tracked = tmp_path / "trivy" / "ignore-policy.rego"
+        self.policy = tmp_path / ".trivy-ignore-policy.rego"
+        self.tracked.parent.mkdir()
+        self.tracked.write_bytes(self.inert)
+        self.policy.write_bytes(self.inert)
+        self.origin = tmp_path / "backend-native-images-123-1" / "origin.json"
+        if job == "build":
+            self.origin.parent.mkdir()
+            self.origin.write_text(
+                json.dumps(
+                    {
+                        "repository_id": 1043311030,
+                        "repository": repository,
+                        "source_head": revision,
+                        "source_ref": ref,
+                        "job": "build",
+                        "run_id": 123,
+                        "run_attempt": 1,
+                        "images": {
+                            "production": {
+                                "image_config_id": self.image_id,
+                                "platform": "linux/amd64",
+                            },
+                            "staging": {
+                                "image_config_id": "sha256:" + "c" * 64,
+                                "platform": "linux/amd64",
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+        monkeypatch.chdir(tmp_path)
+        for key, value in {
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_REPOSITORY": repository,
+            "GITHUB_REPOSITORY_ID": "1043311030",
+            "GITHUB_EVENT_NAME": "push",
+            "GITHUB_JOB": "build" if self.staging else job,
+            "GITHUB_SHA": revision,
+            "GITHUB_REF": ref,
+            "GITHUB_WORKFLOW_REF": f"{repository}/.github/workflows/{workflow}@{ref}",
+            "GITHUB_RUN_ID": "123",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "RUNNER_TEMP": str(tmp_path),
+        }.items():
+            monkeypatch.setenv(key, value)
+        monkeypatch.delenv("BACKEND_REF", raising=False)
+        monkeypatch.delenv("BACKEND_DIGEST", raising=False)
+        if self.staging:
+            monkeypatch.setenv("BACKEND_REF", self.image)
+            monkeypatch.setenv("BACKEND_DIGEST", digest)
+        monkeypatch.setattr(runtime_surface, "_run_docker", self.docker)
+
+    def docker(
+        self, args: list[str], *, preserve_newlines: bool = False
+    ) -> subprocess.CompletedProcess[str]:
+        self.calls.append(args)
+        if args == ["image", "inspect", self.image]:
+            stdout = json.dumps([self.inspect])
+        elif args == ["image", "inspect", "--format", "{{.Id}}", self.image]:
+            stdout = self.inspect["Id"] + "\n"
+        else:
+            assert args[0] == "run", args
+            assert self.image not in args, args
+            assert args[-3] == self.image_id, args
+            assert {
+                "--entrypoint=/bin/sh",
+                "--network=none",
+                "--read-only",
+                "--cap-drop=ALL",
+                "--security-opt=no-new-privileges",
+                "--pull=never",
+            }.issubset(args[1:-3]), args
+            if self.probe_error is not None:
+                raise self.probe_error
+            stdout = self.packages
+        return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
+
+    def prepare(self) -> None:
+        runtime_surface._prepare_backend_policy(self.image, staging=self.staging)
+
+    def assert_activated(self) -> None:
+        inactive = b"false  # backend-image: disabled"
+        active = b"true  # backend-image: " + self.image_id.encode()
+        assert self.inert.count(inactive) == 1
+        assert self.policy.read_bytes() == self.inert.replace(inactive, active)
+        assert self.tracked.read_bytes() == self.inert
+        assert sum(call[0] == "run" for call in self.calls) == 1
+
+
+@pytest.mark.parametrize("job", ("build", "publish", "staging"))
+def test_backend_policy_binds_verified_job_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, job: str
+) -> None:
+    case = _BackendPolicyFixture(tmp_path, monkeypatch, job)
+    if case.staging:
+        assert runtime_surface.main(["--prepare-staging-policy", case.image]) == 0
+    else:
+        monkeypatch.setattr(runtime_surface, "inspect_image_packages", lambda image: ("fastapi",))
+        assert runtime_surface.main(["--image", case.image, "--output-json", "surface.json"]) == 0
+    case.assert_activated()
+    if case.staging:
+        return
+    report = tmp_path / "trivy-image.json"
+    report.write_text(json.dumps(case.report), encoding="utf-8")
+    assert runtime_surface.main(["--image", case.image, "--trivy-report", str(report)]) == 0
+    assert case.policy.read_bytes() == case.inert
+    assert case.tracked.read_bytes() == case.inert
+
+
+@pytest.mark.parametrize(
+    ("job", "fault", "diagnostic"),
+    (
+        ("build", "missing-run", "Backend native export"),
+        ("build", "foreign-repository", "Backend workflow"),
+        ("build", "foreign-workflow", "Backend workflow"),
+        ("build", "foreign-image", "Backend image reference"),
+        ("build", "missing-export", "Backend native export"),
+        ("build", "foreign-export", "Backend native export"),
+        ("build", "export-symlink", "Backend native export"),
+        ("build", "arm64", "Backend image identity"),
+        ("publish", "wrong-revision", "Backend image identity"),
+        ("staging", "missing-digest", "Backend image reference"),
+        ("staging", "wrong-digest", "Backend image reference"),
+        ("staging", "wrong-local-digest", "Backend image identity"),
+    ),
+    ids=lambda value: value,
+)
+def test_backend_policy_keeps_invalid_image_inert(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, job: str, fault: str, diagnostic: str
+) -> None:
+    case = _BackendPolicyFixture(tmp_path, monkeypatch, job)
+    image = case.image
+    if fault == "missing-run":
+        monkeypatch.delenv("GITHUB_RUN_ID")
+    elif fault == "foreign-repository":
+        monkeypatch.setenv("GITHUB_REPOSITORY_ID", "42")
+    elif fault == "foreign-workflow":
+        monkeypatch.setenv(
+            "GITHUB_WORKFLOW_REF",
+            "Katsiarynakavaleuskaya/PulsePlate/.github/workflows/other.yml@refs/heads/main",
+        )
+    elif fault == "foreign-image":
+        image = "pulseplate:staging-native"
+    elif fault == "missing-export":
+        case.origin.unlink()
+    elif fault == "foreign-export":
+        origin = json.loads(case.origin.read_bytes())
+        origin["images"]["production"]["image_config_id"] = "sha256:" + "d" * 64
+        case.origin.write_text(json.dumps(origin), encoding="utf-8")
+    elif fault == "export-symlink":
+        other = case.origin.with_name("other.json")
+        case.origin.rename(other)
+        case.origin.symlink_to(other)
+    elif fault == "arm64":
+        case.inspect["Architecture"] = "arm64"
+    elif fault == "wrong-revision":
+        case.inspect["Config"]["Labels"]["org.opencontainers.image.revision"] = "2" * 40
+    elif fault == "missing-digest":
+        monkeypatch.delenv("BACKEND_DIGEST")
+    elif fault == "wrong-digest":
+        monkeypatch.setenv("BACKEND_DIGEST", "sha256:" + "d" * 64)
+    elif fault == "wrong-local-digest":
+        case.inspect["RepoDigests"] = [
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "d" * 64
+        ]
+
+    with pytest.raises(ValueError, match=diagnostic):
+        runtime_surface._prepare_backend_policy(image, staging=case.staging)
+    assert case.policy.read_bytes() == case.inert
+    assert case.tracked.read_bytes() == case.inert
+    assert all(call[0] != "run" for call in case.calls)
+
+
+@pytest.mark.parametrize("source_signal", ("dpkg-dev", "libdpkg-perl", "path"))
+def test_backend_policy_rejects_source_extraction_before_activation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_signal: str
+) -> None:
+    case = _BackendPolicyFixture(tmp_path, monkeypatch, "build")
+    if source_signal == "path":
+        case.probe_error = RuntimeError("simulated source path found")
+        expected_error: type[Exception] = RuntimeError
+        diagnostic = "simulated source path found"
+    else:
+        case.packages += f"{source_signal}\t1.21.23\n"
+        expected_error = ValueError
+        diagnostic = "Backend source packages"
+
+    with pytest.raises(expected_error, match=diagnostic):
+        case.prepare()
+    (probe,) = (call for call in case.calls if call[0] == "run")
+    assert "/usr/bin/dpkg-source" in probe[-1]
+    assert "/usr/share/perl5/Dpkg/Source" in probe[-1]
+    assert case.policy.read_bytes() == case.inert
+    assert case.tracked.read_bytes() == case.inert
+
+
+def test_backend_policy_rejects_active_policy_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _BackendPolicyFixture(tmp_path, monkeypatch, "build")
+    case.policy.unlink()
+    case.policy.symlink_to(case.tracked)
+
+    with pytest.raises(ValueError, match="Trivy policy must be a real single-link file"):
+        case.prepare()
+    assert case.policy.is_symlink()
+    assert case.tracked.read_bytes() == case.inert
+
+
+@pytest.mark.parametrize("fault", ("retagged", "report-id", "report-image"))
+def test_backend_policy_rejects_scan_subject_swap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    case = _BackendPolicyFixture(tmp_path, monkeypatch, "publish")
+    case.prepare()
+    case.assert_activated()
+    foreign_image_id = "sha256:" + "d" * 64
+    if fault == "retagged":
+        case.inspect["Id"] = foreign_image_id
+        case.report["Metadata"] = {"ImageID": foreign_image_id}
+    elif fault == "report-id":
+        case.report["Metadata"] = {"ImageID": foreign_image_id}
+    else:
+        case.report["ArtifactName"] = "another:image"
+
+    with pytest.raises(ValueError, match="Backend scan binding"):
+        runtime_surface._finish_backend_policy(case.image, case.report)
+    assert case.tracked.read_bytes() == case.inert

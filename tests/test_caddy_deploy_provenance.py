@@ -943,7 +943,14 @@ def test_cd_builds_attests_scans_and_deploys_both_same_job_digests() -> None:
     assert "staging-caddy-${{ github.sha }}" in caddy_with["tags"]
 
     prepare_policy = _named_step(steps, "Prepare Trivy ignore policy")
-    assert prepare_policy.get("continue-on-error") is not True
+    assert prepare_policy.get("continue-on-error") is None
+    assert "if" not in prepare_policy
+    prepare_policy_env = prepare_policy.get("env")
+    assert isinstance(prepare_policy_env, dict)
+    assert prepare_policy_env == {
+        "BACKEND_REF": "${{ steps.staging-image-refs.outputs.backend_ref }}",
+        "BACKEND_DIGEST": "${{ steps.build.outputs.digest }}",
+    }
     assert prepare_policy["run"].splitlines() == [
         "set -euo pipefail",
         "test -f .trivyignore",
@@ -956,6 +963,8 @@ def test_cd_builds_attests_scans_and_deploys_both_same_job_digests() -> None:
         "test -f .trivyignore-caddy",
         "test ! -L .trivyignore-caddy",
         "test ! -s .trivyignore-caddy",
+        "python3 scripts/ci/check_docker_runtime_dependency_surface.py "
+        '--prepare-staging-policy "$BACKEND_REF"',
     ]
     assert _step_index(steps, "Prepare Trivy ignore policy") + 1 == _step_index(
         steps, "Scan staged backend image"
@@ -987,7 +996,7 @@ def test_cd_builds_attests_scans_and_deploys_both_same_job_digests() -> None:
     for name, digest_ref, cache_dir, policy_contract in (
         (
             "Scan staged backend image",
-            "steps.staging-image-refs.outputs.backend_ref",
+            prepare_policy_env["BACKEND_REF"],
             "/tmp/trivy-cache-staging-backend",
             {
                 "trivyignores": ".trivyignore",
@@ -996,7 +1005,7 @@ def test_cd_builds_attests_scans_and_deploys_both_same_job_digests() -> None:
         ),
         (
             "Scan staged Caddy image",
-            "steps.staging-image-refs.outputs.caddy_ref",
+            "${{ steps.staging-image-refs.outputs.caddy_ref }}",
             "/tmp/trivy-cache-staging-caddy",
             {"trivyignores": ".trivyignore-caddy"},
         ),
@@ -1011,16 +1020,21 @@ def test_cd_builds_attests_scans_and_deploys_both_same_job_digests() -> None:
         assert isinstance(with_block, dict)
         assert with_block == {
             **common_scan_contract,
-            "image-ref": "${{ " + digest_ref + " }}",
+            "image-ref": digest_ref,
             **policy_contract,
             "cache-dir": cache_dir,
         }
 
     image_refs = _named_step(steps, "Validate immutable staging image references")
+    assert image_refs["id"] == "staging-image-refs"
     image_refs_env = image_refs.get("env")
     assert isinstance(image_refs_env, dict)
-    assert image_refs_env["BACKEND_DIGEST"] == "${{ steps.build.outputs.digest }}"
+    assert image_refs_env["BACKEND_DIGEST"] == prepare_policy_env["BACKEND_DIGEST"]
     assert image_refs_env["CADDY_DIGEST"] == "${{ steps.build-caddy.outputs.digest }}"
+    assert (
+        'echo "backend_ref=${IMAGE_REPOSITORY}@${BACKEND_DIGEST}" >> "$GITHUB_OUTPUT"'
+        in image_refs["run"].splitlines()
+    )
 
     preflight = _named_step(steps, "Verify remote staging deploy contract")
     preflight_env = preflight.get("env")

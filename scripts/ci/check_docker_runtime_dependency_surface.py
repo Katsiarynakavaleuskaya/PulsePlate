@@ -2736,11 +2736,11 @@ _COMPILER_REPAIR_BLOBS: dict[str, tuple[str | None, str]] = {
     ),
     "docs/security/CVE-2026-91094-dpkg.md": (
         None,
-        "7837b333d8f552b86ed7c030657386ae5799f2ca",  # pragma: allowlist secret - public Git blob
+        "987cc13956ba1ccda2af893d5dc7612b5ba3116f",  # pragma: allowlist secret - public Git blob
     ),
     "scripts/AGENTS.md": (
         "e4b771ea34f16bcd2497ef0f622fdbb5b7b87914",  # pragma: allowlist secret - public Git blob
-        "71bf69bbb34d470e679a8691e71ca256db0496dc",  # pragma: allowlist secret - public Git blob
+        "c8a3b831f581f3d6a304c576613527da3bd470b8",  # pragma: allowlist secret - public Git blob
     ),
     "scripts/QUICK_FIX_PRODUCTION.sh": (
         "3bdb423ddaa01a60bb67524e7b8d41772ed7c614",  # pragma: allowlist secret - public Git blob
@@ -2752,7 +2752,7 @@ _COMPILER_REPAIR_BLOBS: dict[str, tuple[str | None, str]] = {
     ),
     "scripts/ci/check_trivy_ignore_policy_native.py": (
         "2c741b3317849b74720b9c4832fea75beef262ce",  # pragma: allowlist secret - public Git blob
-        "248308860b0eff729947a265abf0415df231ed94",  # pragma: allowlist secret - public Git blob
+        "bc36544f308ec9d34d0058ae46a833200222c229",  # pragma: allowlist secret - public Git blob
     ),
     "scripts/ci/fetch_docker_source_artifacts.py": (
         "c981cb3fb604d9b62a66765c5cae7721c430574a",  # pragma: allowlist secret - public Git blob
@@ -2772,7 +2772,7 @@ _COMPILER_REPAIR_BLOBS: dict[str, tuple[str | None, str]] = {
     ),
     "tests/fixtures/check_trivy_bookworm_backport.py": (
         "31208f628a16fa03e905bcef8219f222a585ba20",  # pragma: allowlist secret - public Git blob
-        "d17fb2870152e66d6d59d85d826f83e14ee3350b",  # pragma: allowlist secret - public Git blob
+        "8b5d2a66918690e462db5104398b14fe4cf92f2b",  # pragma: allowlist secret - public Git blob
     ),
     "tests/test_caddy_compiler_promotion.py": (
         "e5bbe74eb2c6b5b759382337743df18b88fff8a7",  # pragma: allowlist secret - public Git blob
@@ -2780,7 +2780,7 @@ _COMPILER_REPAIR_BLOBS: dict[str, tuple[str | None, str]] = {
     ),
     "tests/test_caddy_deploy_provenance.py": (
         "90b7c3a4810503256b03deb899ceee9f5af3f5c6",  # pragma: allowlist secret - public Git blob
-        "4d9e4e1ff55a49ab80cad75020b182f01dfb8024",  # pragma: allowlist secret - public Git blob
+        "0c3b4e394054e760dad32f6a6881a23465bacaa8",  # pragma: allowlist secret - public Git blob
     ),
     "tests/test_cd_workflow_production_deploy_gate.py": (
         "23dc1998bd18dbf46fe918673214cde2a914a9eb",  # pragma: allowlist secret - public Git blob
@@ -2792,7 +2792,7 @@ _COMPILER_REPAIR_BLOBS: dict[str, tuple[str | None, str]] = {
     ),
     "tests/test_docker_workflow_build_path_contract.py": (
         "67813f099ba6800bd0238ba07f485dc33f5b9728",  # pragma: allowlist secret - public Git blob
-        "0430a1ea5266f8e34cab16feb454c414deb9697e",  # pragma: allowlist secret - public Git blob
+        "fd172ec424bec61e2eff706626992c0845320d70",  # pragma: allowlist secret - public Git blob
     ),
     "tests/test_prometheus_source_image.py": (
         "c8bb276d7eddd7c8e6ec3eeee38d0a2addd3b288",  # pragma: allowlist secret - public Git blob
@@ -2800,11 +2800,11 @@ _COMPILER_REPAIR_BLOBS: dict[str, tuple[str | None, str]] = {
     ),
     "tests/test_trivy_ignore_policy_expiry.py": (
         "29ee224b231c23bd37dcd06dbd50888daacdcc65",  # pragma: allowlist secret - public Git blob
-        "3ec8568a7e14aca8c2ed464031f3dcadd35f1e5b",  # pragma: allowlist secret - public Git blob
+        "8a8855fab2d94217abffade2dcc50d7e7f3c7236",  # pragma: allowlist secret - public Git blob
     ),
     "trivy/ignore-policy.rego": (
         "09e5eacf7584d28206aaea8efb15857b77aa0e11",  # pragma: allowlist secret - public Git blob
-        "aee0fae121d93e2b6ab21a5ff0499e6cfeb13aab",  # pragma: allowlist secret - public Git blob
+        "ccb2643286bc89ea35a04af14164892cf663c76f",  # pragma: allowlist secret - public Git blob
     ),
 }
 # Keep the older query-only receiver and its pin-only W disjoint. A change to
@@ -2821,7 +2821,7 @@ _COMPILER_RECOVERY_BLOCK = (
 def _compiler_recovery_amendment(
     read: Callable[[str], Any], delta: _PublisherDelta, controller: str | None
 ) -> None:
-    """Only the reviewed #2508 recovery job can change between B and K."""
+    """Require the exact reviewed recovery and staging scan changes from B to K."""
     from scripts.ci.prometheus_source_image import require
 
     cd = ".github/workflows/cd.yml"
@@ -2893,7 +2893,7 @@ def _compiler_recovery_amendment(
             all(raw.count(start) == raw.count(end) == 1 for raw in (before, after))
             and boundary == other_boundary == end
             and left == other
-            and right == suffix
+            and _staging_policy_change(right, suffix)
             and (hashlib.sha256(first).hexdigest(), hashlib.sha256(second).hexdigest())
             == _COMPILER_RECOVERY_BLOCK,
             "publisher_2508_recovery_CD",
@@ -9563,6 +9563,198 @@ def owner_pre_send(argv: list[str]) -> int:
         return 1
 
 
+# Exact CD bytes after the recovery job. Only the reviewed staging policy
+# preparation differs. A different digest or a missing edit blocks admission.
+_BACKEND_SCAN_SUFFIX = (
+    "2241d7709f8ada2c686beb0043391306dd9240764defcaa5c5a5d384ec7af1f9",  # pragma: allowlist secret - public workflow digest
+    "1fbc29d9f263f91b298bf336564ccb625f9a43bd030b5c8e2dafd8440e58d8ce",  # pragma: allowlist secret - public workflow digest
+)
+
+
+def _staging_policy_change(before: bytes, after: bytes) -> bool:
+    return (
+        hashlib.sha256(before).hexdigest(),
+        hashlib.sha256(after).hexdigest(),
+    ) == _BACKEND_SCAN_SUFFIX
+
+
+# Trivy's Rego input is one finding. Only the backend scanner control can
+# qualify its final image. No other job receives an enabled copy.
+_BACKEND_REGISTRY = "ghcr.io/katsiarynakavaleuskaya/pulseplate"
+_BACKEND_ID = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def _backend_build_job() -> bool:
+    return (
+        os.environ.get("GITHUB_ACTIONS") == "true"
+        and os.environ.get("GITHUB_JOB") in {"build", "publish"}
+        and os.environ.get("GITHUB_WORKFLOW_REF", "").startswith(
+            f"{CADDY_REPOSITORY}/.github/workflows/build.yml@"
+        )
+    )
+
+
+def _backend_image_id(image: str, *, staging: bool) -> str:
+    env = os.environ
+    job = env.get("GITHUB_JOB")
+    revision = env.get("GITHUB_SHA", "")
+    workflow = "cd" if staging else "build"
+    ref = env.get("GITHUB_REF", "")
+    if (
+        env.get("GITHUB_ACTIONS") != "true"
+        or env.get("GITHUB_REPOSITORY_ID") != "1043311030"
+        or env.get("GITHUB_REPOSITORY") != CADDY_REPOSITORY
+        or not re.fullmatch(r"[0-9a-f]{40}", revision)
+        or not ref.startswith("refs/")
+        or env.get("GITHUB_WORKFLOW_REF")
+        != f"{CADDY_REPOSITORY}/.github/workflows/{workflow}.yml@{ref}"
+        or job not in ({"build"} if staging else {"build", "publish"})
+    ):
+        raise ValueError("Backend workflow identity differs")
+    if staging:
+        digest = env.get("BACKEND_DIGEST", "")
+        if not _BACKEND_ID.fullmatch(digest) or image != env.get("BACKEND_REF"):
+            raise ValueError("Backend image reference is not the selected staging digest")
+        expected = f"{_BACKEND_REGISTRY}@{digest}"
+    else:
+        expected = "pulseplate:test" if job == "build" else f"{_BACKEND_REGISTRY}:sha-{revision}"
+    if image != expected:
+        raise ValueError("Backend image reference differs")
+    rows = json.loads(_run_docker(["image", "inspect", image]).stdout)
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        raise ValueError("Backend image identity is ambiguous")
+    row = rows[0]
+    image_id = row.get("Id")
+    if (
+        not isinstance(image_id, str)
+        or not _BACKEND_ID.fullmatch(image_id)
+        or (row.get("Os"), row.get("Architecture")) != ("linux", "amd64")
+    ):
+        raise ValueError("Backend image identity or platform differs")
+    if staging or job == "publish":
+        config = row.get("Config")
+        labels = config.get("Labels") if isinstance(config, dict) else None
+        if (
+            not isinstance(labels, dict)
+            or labels.get("org.opencontainers.image.revision") != revision
+        ):
+            raise ValueError("Backend image identity has a different revision")
+        if staging and (
+            not isinstance(row.get("RepoDigests"), list) or image not in row["RepoDigests"]
+        ):
+            raise ValueError("Backend image identity lacks the selected registry digest")
+    else:
+        run, attempt = env.get("GITHUB_RUN_ID", ""), env.get("GITHUB_RUN_ATTEMPT", "")
+        if not all(re.fullmatch(r"[1-9][0-9]{0,18}", v) for v in (run, attempt)):
+            raise ValueError("Backend native export coordinates differ")
+        path = Path(env["RUNNER_TEMP"]) / f"backend-native-images-{run}-{attempt}" / "origin.json"
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Backend native export missing")
+        origin = json.loads(path.read_bytes())
+        if (
+            not isinstance(origin, dict)
+            or origin.get("repository_id") != 1043311030
+            or origin.get("repository") != CADDY_REPOSITORY
+            or origin.get("job") != job
+            or origin.get("source_head") != revision
+            or origin.get("source_ref") != ref
+            or str(origin.get("run_id")) != run
+            or str(origin.get("run_attempt")) != attempt
+            or origin.get("images", {}).get("production", {}).get("image_config_id") != image_id
+        ):
+            raise ValueError("Backend native export differs from the image")
+    return image_id
+
+
+def _check_backend_source_absence(image_id: str) -> None:
+    """Probe the final filesystem by immutable config ID, including dangling links."""
+    if not _BACKEND_ID.fullmatch(image_id):
+        raise ValueError("Backend image identity required")
+    probe = r"""
+if command -v dpkg-source >/dev/null 2>&1; then exit 1; fi
+for path in /usr/bin/dpkg-source /usr/local/bin/dpkg-source \
+    /usr/share/perl5/Dpkg/Source /usr/share/perl5/Dpkg/Source/Package/V3/Quilt.pm; do
+    if [ -e "$path" ] || [ -L "$path" ]; then exit 1; fi
+done
+exec /usr/bin/dpkg-query -W -f='${Package}\t${Version}\n'
+"""
+    result = _run_docker(
+        [
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network=none",
+            "--read-only",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--entrypoint=/bin/sh",
+            image_id,
+            "-ec",
+            probe,
+        ]
+    )
+    packages: set[str] = set()
+    for line in result.stdout.splitlines():
+        name, _, version = line.partition("\t")
+        if (
+            not re.fullmatch(r"[a-z0-9][a-z0-9+.-]+", name)
+            or not re.fullmatch(r"[^\s]+", version)
+            or name in packages
+        ):
+            raise ValueError("Backend source packages inventory malformed")
+        packages.add(name)
+    if "dpkg" not in packages or packages & {"dpkg-dev", "libdpkg-perl"}:
+        raise ValueError("Backend source packages present or inventory missing")
+
+
+def _backend_scan_record() -> Path:
+    return Path(os.environ["RUNNER_TEMP"]) / "pulseplate-backend-trivy.config-id"
+
+
+def _prepare_backend_policy(image: str, *, staging: bool = False) -> None:
+    from scripts.ci import check_trivy_ignore_policy_native as policy
+
+    shared = Path("trivy/ignore-policy.rego")
+    scan = Path(".trivy-ignore-policy.rego")
+    policy._verify_policy_copy(shared, scan)
+    image_id = _backend_image_id(image, staging=staging)
+    _check_backend_source_absence(image_id)
+    if _backend_image_id(image, staging=staging) != image_id:
+        raise ValueError("Backend image identity changed during inspection")
+    active = policy.backend_policy_bytes(policy._policy_bytes(shared), image_id)
+    if not staging:
+        with _backend_scan_record().open("x", encoding="ascii") as record:
+            record.write(image_id)
+    # Do not follow a replaced symlink or mutate the tracked policy through an alias.
+    with tempfile.TemporaryDirectory(dir=scan.parent) as directory:
+        candidate = Path(directory) / "backend.rego"
+        candidate.write_bytes(active)
+        candidate.replace(scan)
+
+
+def _finish_backend_policy(image: str, report: dict[str, Any]) -> None:
+    from scripts.ci import check_trivy_ignore_policy_native as policy
+
+    scan = Path(".trivy-ignore-policy.rego")
+    active = policy._policy_bytes(scan)
+    # setup-trivy can remove its checkout under trivy/ on a cache miss.
+    shared = policy.recover_shared_policy(active)
+    image_id = policy.backend_policy_image_id(shared, active)
+    record = _backend_scan_record()
+    if (
+        policy._policy_bytes(record) != image_id.encode("ascii")
+        or report.get("ArtifactName") != image
+        or not isinstance(report.get("Metadata"), dict)
+        or report["Metadata"].get("ImageID") != image_id
+        or _backend_image_id(image, staging=False) != image_id
+    ):
+        raise ValueError("Backend scan binding differs")
+    scan.unlink()
+    record.unlink()
+    with scan.open("xb") as restored:
+        restored.write(shared)
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse CLI arguments."""
 
@@ -9608,9 +9800,17 @@ def main(argv: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv
     if arguments[:1] == ["owner-pre-send"]:
         return owner_pre_send(arguments[1:])
+    if len(arguments) == 2 and arguments[0] == "--prepare-staging-policy":
+        _prepare_backend_policy(arguments[1], staging=True)
+        return 0
     args = parse_args(argv)
     if args.trivy_report is not None:
-        validate_trivy_image_report(args.image, args.trivy_report)
+        if _backend_build_job():
+            _finish_backend_policy(
+                args.image, _read_trivy_image_report(args.image, args.trivy_report)
+            )
+        else:
+            validate_trivy_image_report(args.image, args.trivy_report)
     extra_blocked_prefixes = tuple(args.blocked_prefixes or ())
     blocked_prefixes = DEFAULT_BLOCKED_PREFIXES + extra_blocked_prefixes
     blocked_debian_packages = tuple(args.blocked_debian_packages or ())
@@ -9621,6 +9821,8 @@ def main(argv: list[str] | None = None) -> int:
         blocked_debian_packages,
         blocked_debian_prefixes,
     )
+    if result.passed and args.trivy_report is None and _backend_build_job():
+        _prepare_backend_policy(args.image)
     payload = json.dumps(asdict(result), indent=2)
 
     if args.output_json is not None:
@@ -9632,4 +9834,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    if not __package__:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     raise SystemExit(main())

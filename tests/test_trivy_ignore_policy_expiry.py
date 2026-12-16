@@ -1068,13 +1068,20 @@ def test_native_trivy_integer_case_rejects_unrelated_process_error(
     assert calls == 9
 
 
+@pytest.mark.parametrize("activated", [False, True])
 def test_native_trivy_main_fails_closed_and_passes_bound_inputs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    activated: bool,
 ) -> None:
     source = tmp_path / "tracked.rego"
     scan_copy = tmp_path / "copy.rego"
-    source.write_bytes(b"package trivy\n")
-    scan_copy.write_bytes(source.read_bytes())
+    shared = POLICY_PATH.read_bytes()
+    image_id = "sha256:" + ("a" if activated else "0") * 64
+    active = native_policy.backend_policy_bytes(shared, image_id)
+    source.write_bytes(shared)
+    scan_copy.write_bytes(active if activated else shared)
     monkeypatch.setattr(native_policy, "SOURCE_POLICY", source)
     monkeypatch.setattr(native_policy, "SCAN_POLICY", scan_copy)
     monkeypatch.setattr(native_policy, "_trivy_binary", lambda: "/usr/bin/trivy")
@@ -1087,13 +1094,15 @@ def test_native_trivy_main_fails_closed_and_passes_bound_inputs(
         assert (private / "cache").is_dir() and (private / "tmp").is_dir()
 
     def contract(_binary: str, policy: Path, private: Path) -> int:
-        assert contexts[-1] == private and policy == scan_copy
+        assert contexts[-1] == private == policy.parent
+        assert policy.read_bytes() == active
         checks.append("retirement")
         return 122
 
     def dpkg_contract(binary: str, policy: Path, private: Path) -> int:
         assert binary == "/usr/bin/trivy"
-        assert contexts[-1] == private and policy == scan_copy
+        assert contexts[-1] == private == policy.parent
+        assert policy.read_bytes() == active
         checks.append("dpkg")
         return 0
 
@@ -1102,11 +1111,14 @@ def test_native_trivy_main_fails_closed_and_passes_bound_inputs(
     monkeypatch.setattr(native_policy, "_run_dpkg_contract", dpkg_contract)
     assert native_policy.main() == 0
     assert "passed: 122 cases" in capsys.readouterr().out
+    assert source.read_bytes() == shared
+    assert scan_copy.read_bytes() == (active if activated else shared)
     assert len(contexts) == 1 and not contexts[0].exists()
     assert checks == ["retirement", "dpkg"]
 
     def reject(_binary: str, policy: Path, private: Path) -> int:
-        assert contexts[-1] == private and policy == scan_copy
+        assert contexts[-1] == private == policy.parent
+        assert policy.read_bytes() == active
         raise ValueError("synthetic conversion failure")
 
     monkeypatch.setattr(native_policy, "_run_contract", reject)
@@ -1699,7 +1711,7 @@ def test_current_policy_uses_only_supported_ignore_rule_heads() -> None:
     assert evaluate_policy_file(POLICY_PATH, today=date(2026, 7, 27)) == []
 
 
-def test_shared_policy_allows_only_the_time_bound_w8_dpkg_finding() -> None:
+def test_shared_policy_keeps_the_time_bound_w8_dpkg_rule_disabled() -> None:
     policy = _policy_text()
     trivyignore = TRIVYIGNORE_PATH.read_text(encoding="utf-8")
     assert "CVE-2026-124851" not in trivyignore
@@ -1719,6 +1731,7 @@ def test_shared_policy_allows_only_the_time_bound_w8_dpkg_finding() -> None:
     ]
     assert rule[0] == "ignore if {" and rule[-1] == "}"
     expected_predicates = {
+        "false  # backend-image: disabled",
         'input.VulnerabilityID == "CVE-2026-91094"',
         'input.PkgName == "dpkg"',
         'input.PkgID == "dpkg@1.21.23"',
@@ -1741,6 +1754,179 @@ def test_shared_policy_allows_only_the_time_bound_w8_dpkg_finding() -> None:
     assert len(expired) == 2
     assert expired[0].startswith("Expired Trivy ignore policy:")
     assert expired[1].startswith("Stale Trivy suppression review date:")
+
+
+def test_backend_policy_binds_only_the_reviewed_copy_to_one_config(tmp_path: Path) -> None:
+    shared = POLICY_PATH.read_bytes()
+    image_id = "sha256:" + "abcdef01" * 8
+    active = native_policy.backend_policy_bytes(shared, image_id)
+    disabled = b"    false  # backend-image: disabled\n"
+    enabled = f"    true  # backend-image: {image_id}\n".encode()
+    assert shared.count(disabled) == 1
+    assert active == shared.replace(disabled, enabled)
+    assert native_policy.backend_policy_image_id(shared, active) == image_id
+    other = "sha256:" + "b" * 64
+    rebound = native_policy.backend_policy_bytes(shared, other)
+    assert rebound != active and native_policy.backend_policy_image_id(shared, rebound) == other
+    standalone = tmp_path / "standalone.rego"
+    standalone.write_bytes(active)
+    with pytest.raises(ValueError, match="differs from tracked policy"):
+        native_policy._verify_policy_copy(POLICY_PATH, standalone)
+
+    for wrong in (
+        shared.replace(disabled, b""),
+        shared + disabled,
+        shared.replace(b"2027-01-16", b"2027-01-17"),
+        active,
+    ):
+        with pytest.raises(ValueError, match="differs from reviewed source"):
+            native_policy.backend_policy_bytes(wrong, image_id)
+        with pytest.raises(ValueError, match="differs from reviewed source"):
+            native_policy.backend_policy_image_id(wrong, active)
+    for wrong in (
+        shared,
+        active + enabled,
+        active.replace(b"fix_deferred", b"affected"),
+        active + b"ignore if { true }\n",
+        active.replace(enabled, enabled + b"ignore if { true }\n"),
+        active.rstrip(),
+    ):
+        with pytest.raises(ValueError, match="differs from expected activation"):
+            native_policy.backend_policy_image_id(shared, wrong)
+    with pytest.raises(ValueError, match="Invalid backend image ID"):
+        native_policy.backend_policy_image_id(shared, active.replace(image_id.encode(), b"\xff"))
+
+
+@pytest.mark.parametrize(
+    "image_id",
+    [
+        "",
+        "sha256:" + "0" * 63,
+        "sha256:" + "0" * 65,
+        "sha256:" + "A" * 64,
+        "sha256:" + "g" * 64,
+        "sha256:" + "\uff10" * 64,
+        "SHA256:" + "0" * 64,
+        "sha256:" + "0" * 64 + "\r",
+    ],
+)
+def test_backend_policy_rejects_malformed_image_ids(image_id: str) -> None:
+    shared = POLICY_PATH.read_bytes()
+    with pytest.raises(ValueError, match="Invalid backend image ID"):
+        native_policy.backend_policy_bytes(shared, image_id)
+    valid = "sha256:" + "1" * 64
+    active = native_policy.backend_policy_bytes(shared, valid)
+    mutated = active.replace(valid.encode(), image_id.encode())
+    with pytest.raises(ValueError, match="Invalid backend image ID"):
+        native_policy.backend_policy_image_id(shared, mutated)
+
+
+def test_backend_policy_recovery_requires_an_exact_activation_after_cache_miss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "trivy" / "ignore-policy.rego"
+    monkeypatch.setattr(native_policy, "SOURCE_POLICY", source)
+    shared = POLICY_PATH.read_bytes()
+    image_id = "sha256:" + "a" * 64
+    active = native_policy.backend_policy_bytes(shared, image_id)
+    assert native_policy.recover_shared_policy(active) == shared
+    assert not source.parent.exists()
+    scan = tmp_path / "scan.rego"
+    scan.write_bytes(shared)
+    with pytest.raises(ValueError, match="Unable to read Trivy policy"):
+        native_policy._active_control_policy(scan, tmp_path)
+    for damaged in (shared, active + active, active.replace(b"fix_deferred", b"affected")):
+        with pytest.raises(ValueError, match="differs"):
+            native_policy.recover_shared_policy(damaged)
+    with pytest.raises(ValueError, match="Invalid backend image ID"):
+        native_policy.recover_shared_policy(active.replace(image_id.encode(), b"invalid"))
+
+
+def test_backend_policy_recovery_rejects_substituted_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "trivy" / "ignore-policy.rego"
+    monkeypatch.setattr(native_policy, "SOURCE_POLICY", source)
+    shared = POLICY_PATH.read_bytes()
+    active = native_policy.backend_policy_bytes(shared, "sha256:" + "a" * 64)
+    source.parent.symlink_to(tmp_path / "missing", target_is_directory=True)
+    with pytest.raises(ValueError, match="directory must not be a symlink"):
+        native_policy.recover_shared_policy(active)
+    source.parent.unlink()
+    source.parent.mkdir()
+    target = tmp_path / "other.rego"
+    source.symlink_to(target)
+    with pytest.raises(ValueError, match="real single-link file"):
+        native_policy.recover_shared_policy(active)
+    target.write_bytes(shared)
+    with pytest.raises(ValueError, match="real single-link file"):
+        native_policy.recover_shared_policy(active)
+    source.unlink()
+    source.hardlink_to(target)
+    with pytest.raises(ValueError, match="real single-link file"):
+        native_policy.recover_shared_policy(active)
+    source.unlink()
+    source.write_bytes(shared + b"\n")
+    with pytest.raises(ValueError, match="differs from reviewed source"):
+        native_policy.recover_shared_policy(active)
+    source.write_bytes(shared)
+    assert native_policy.recover_shared_policy(active) == shared
+
+
+@pytest.mark.parametrize("standalone", [False, True])
+def test_dpkg_native_control_policy_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, standalone: bool
+) -> None:
+    shared = POLICY_PATH.read_bytes()
+    scan = tmp_path / "copy.rego"
+    image_id = "sha256:" + ("0" if standalone else "a") * 64
+    active = native_policy.backend_policy_bytes(shared, image_id)
+    scan.write_bytes(shared if standalone else active)
+    observed: dict[str, tuple[bytes, dict[str, object], int | None]] = {}
+
+    def capture(
+        _binary: str,
+        policy: Path,
+        _private: Path,
+        cases: list[tuple[str, dict[str, object], int | None]],
+    ) -> int:
+        for label, finding, expected in cases:
+            assert label not in observed
+            observed[label] = (policy.read_bytes(), finding, expected)
+        return len(cases)
+
+    async def retired(
+        _binary: str,
+        policy: Path,
+        _private: Path,
+        label: str,
+        _finding: dict[str, object],
+        expected: int | None,
+    ) -> None:
+        assert policy == scan and label == "retired" and expected == 1
+
+    monkeypatch.setattr(native_policy, "_run_cases", capture)
+    if standalone:
+        monkeypatch.setattr(backport_policy, "_check_case", retired)
+        assert asyncio.run(backport_policy._run_backport_contract("trivy", scan, tmp_path)) == 151
+        assert len(observed) == 150
+    else:
+        removed = tmp_path / "trivy" / "ignore-policy.rego"
+        monkeypatch.setattr(native_policy, "SOURCE_POLICY", removed)
+        control = native_policy._active_control_policy(scan, tmp_path)
+        assert not removed.parent.exists()
+        assert native_policy._run_dpkg_contract("trivy", control, tmp_path) == 28
+        assert len(observed) == 28
+    exact = observed["dpkg/missing-fix"][1]
+    assert observed["dpkg/shared-visible"] == (shared, exact, 1)
+    for label, (policy_bytes, _, _) in observed.items():
+        if label != "dpkg/shared-visible" and not label.startswith("dpkg/clock-"):
+            assert policy_bytes == active
+    for offset, expected in ((-1, 0), (0, 1), (1, 1)):
+        clock_policy, finding, count = observed[f"dpkg/clock-{offset}"]
+        assert (finding, count) == (exact, expected)
+        assert clock_policy != active and b"time.now_ns()" not in clock_policy
+    assert scan.read_bytes() == (shared if standalone else active)
 
 
 @pytest.mark.parametrize("now_ns,visible", [(1798329599999999999, 0), (1798329600000000000, 1)])

@@ -9,6 +9,7 @@ default ignore := false
 # Review-by: 2027-01-15
 # Suppression expires: 2027-01-15
 ignore if {
+    false  # backend-image: disabled
     input.VulnerabilityID == "CVE-2026-91094"
     input.PkgName == "dpkg"
     input.PkgID == "dpkg@1.21.23"

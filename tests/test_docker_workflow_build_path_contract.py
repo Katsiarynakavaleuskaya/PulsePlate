@@ -3341,27 +3341,48 @@ def test_pcre2_source_download_rejects_wrong_actual_bytes(
 def test_backend_runtime_installs_official_bookworm_shadow_packages_at_fixed_floor() -> None:
     dockerfile = (REPO_ROOT / "Dockerfile").read_text()
     runtime = dockerfile.split(" AS runtime-base\n", 1)[1].split("\nFROM ", 1)[0]
-    install = runtime.split("apt-get install -y --no-install-recommends", 1)[1].split("&&", 1)[0]
-    installed_packages = install.replace("\\", "").split()
+    install_run = runtime.split("\nRUN apt-get update \\\n", 1)[1].split("\n\n", 1)[0]
+    install = install_run.split("    && apt-get install -y --no-install-recommends \\\n", 1)[1]
+    packages, version_guard = install.split("\n    && ", 1)
+    installed_packages = packages.replace("\\", "").split()
     assert {"login", "passwd"} <= set(installed_packages)
-    version_guard = runtime.split("for package in login passwd; do", 1)[1].split("done", 1)[0]
-    assert "dpkg-query -W -f='${Version}'" in version_guard
-    assert 'dpkg --compare-versions "${version}" ge "1:4.13.1+dfsg1-0+deb12u1"' in version_guard
-    assert "exit 1" in version_guard
+    # Require the complete fail-closed loop immediately after the apt install.
+    assert version_guard.startswith(r"""for package in login passwd; do \
+        test "$(dpkg-query -W -f='${Status} ${source:Package}' "${package}")" = "install ok installed shadow" || exit 1; \
+        version="$(dpkg-query -W -f='${Version}' "${package}")" || exit 1; \
+        if ! dpkg --compare-versions "${version}" ge "1:4.13.1+dfsg1-0+deb12u1"; then \
+            echo "${package} ${version} is below the fixed Bookworm shadow version" >&2; \
+            exit 1; \
+        fi; \
+    done \
+    && """)
 
 
 def test_backend_production_checks_absence_of_dpkg_source_packages_and_files() -> None:
     dockerfile = (REPO_ROOT / "Dockerfile").read_text()
     production = dockerfile.split("FROM runtime-base AS production\n", 1)[1].split("\nFROM ", 1)[0]
-    pruned = production.split("# SECURITY: production-package-pruning-start", 1)[1]
-    package_guard = pruned.split("for package in dpkg-dev libdpkg-perl; do", 1)[1].split("done", 1)[
-        0
-    ]
-    assert "dpkg-query" in package_guard
-    assert "exit 1" in package_guard
-    assert "command -v dpkg-source" in pruned
-    assert "/usr/bin/dpkg-source" in pruned
-    assert "/usr/share/perl5/Dpkg/Source/Package/V3/Quilt.pm" in pruned
+    pruned = production.split("\n# SECURITY: production-package-pruning-start\n", 1)[1]
+    package_guard = pruned.split(
+        "\n# CVE-2026-91094: retain the binary package manager only without source extraction.\n", 1
+    )[1].split("\n# SECURITY: production-package-pruning-end\n", 1)[0]
+    # A dangling link fails -e, so -L must independently trigger the same failure.
+    assert package_guard == r"""RUN set -eu; \
+    for package in dpkg-dev libdpkg-perl; do \
+        inventory="$(dpkg-query -W -f=':${Package}:')" || exit 1; \
+        case "$inventory" in \
+            *":${package}:"*) echo "${package} is present in production" >&2; exit 1 ;; \
+            *:dpkg:*) ;; \
+            *) echo "Missing dpkg package inventory" >&2; exit 1 ;; \
+        esac; \
+    done; \
+    if command -v dpkg-source >/dev/null 2>&1; then exit 1; fi; \
+    for path in /usr/bin/dpkg-source /usr/local/bin/dpkg-source \
+        /usr/share/perl5/Dpkg/Source /usr/share/perl5/Dpkg/Source/Package/V3/Quilt.pm; do \
+        if [ -e "$path" ] || [ -L "$path" ]; then \
+            echo "Unexpected source extraction path: $path" >&2; \
+            exit 1; \
+        fi; \
+    done"""
 
 
 def test_runtime_and_production_require_the_official_fixed_bookworm_libzstd() -> None:
