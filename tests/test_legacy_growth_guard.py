@@ -1983,7 +1983,142 @@ def test_metadata_openapi_ownership_guard_fails_closed_on_syntax_error() -> None
     assert errors == ["app/bootstrap/openapi.py:1: syntax error: invalid syntax"]
 
 
-@pytest.mark.parametrize("symbol", ["get_api_key", "_get_api_key_dynamic"])
+_API_KEY_DECLARATIONS = {
+    "api_key_header": "api_key_header = object()\n",
+    **{
+        name: f"def {name}(): pass\n"
+        for name in (
+            "get_api_key",
+            "_get_api_key_dynamic",
+            "validate_app_api_key",
+            "require_app_api_key",
+        )
+    },
+}
+
+
+def _api_key_sources() -> dict[str, str]:
+    """Start each synthetic mutation from an independent, complete owner."""
+    sources = {"app/routers/api_key.py": "".join(_API_KEY_DECLARATIONS.values())}
+    assert legacy_guard.validate_api_key_dependency_ownership("", sources) == []
+    return sources
+
+
+def _validate_synthetic_api_key_ownership(
+    legacy_source: str, app_sources: dict[str, str]
+) -> list[str]:
+    """Keep the actual owner check enabled when testing synthetic consumers."""
+    return legacy_guard.validate_api_key_dependency_ownership(
+        legacy_source, _api_key_sources() | app_sources
+    )
+
+
+def test_api_key_ownership_guard_requires_canonical_owner_source() -> None:
+    sources = _api_key_sources()
+    sources["app/routers/other.py"] = sources.pop("app/routers/api_key.py")
+
+    assert legacy_guard.validate_api_key_dependency_ownership("", sources) == [
+        "app/routers/api_key.py: canonical API-key owner source is missing"
+    ]
+
+
+@pytest.mark.parametrize("symbol", tuple(_API_KEY_DECLARATIONS))
+def test_api_key_ownership_guard_requires_every_canonical_owner_symbol(symbol: str) -> None:
+    sources = _api_key_sources()
+    path = "app/routers/api_key.py"
+    sources[path] = sources[path].replace(_API_KEY_DECLARATIONS[symbol], "")
+
+    assert legacy_guard.validate_api_key_dependency_ownership("", sources) == [
+        f"{path}: canonical API-key owner symbol is missing: {symbol}"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("symbol", "replacement"),
+    [
+        ("api_key_header", "api_key_header: object"),
+        ("api_key_header", "def api_key_header(): pass"),
+        ("api_key_header", "holder.api_key_header = object()"),
+        ("api_key_header", "if enabled:\n    api_key_header = object()"),
+        ("get_api_key", "async def get_api_key(): pass"),
+        ("_get_api_key_dynamic", "def local():\n    def _get_api_key_dynamic(): pass"),
+        ("validate_app_api_key", "from other import validate_app_api_key"),
+        ("require_app_api_key", "require_app_api_key = replacement"),
+        ("require_app_api_key", "class require_app_api_key: pass"),
+    ],
+    ids=[
+        "bare-annotation",
+        "header-function",
+        "attribute",
+        "conditional",
+        "async",
+        "nested",
+        "import",
+        "assignment",
+        "class",
+    ],
+)
+def test_api_key_ownership_guard_rejects_wrong_declaration(symbol: str, replacement: str) -> None:
+    sources = _api_key_sources()
+    path = "app/routers/api_key.py"
+    sources[path] = sources[path].replace(_API_KEY_DECLARATIONS[symbol], replacement + "\n")
+
+    assert legacy_guard.validate_api_key_dependency_ownership("", sources) == [
+        f"{path}: canonical API-key owner symbol is missing: {symbol}"
+    ]
+
+
+def test_api_key_ownership_guard_reports_empty_owner_in_sorted_order() -> None:
+    assert _validate_synthetic_api_key_ownership("", {"app/routers/api_key.py": ""}) == [
+        f"app/routers/api_key.py: canonical API-key owner symbol is missing: {symbol}"
+        for symbol in sorted(_API_KEY_DECLARATIONS)
+    ]
+
+
+def test_api_key_ownership_guard_preserves_owner_syntax_error() -> None:
+    sources = {"app/routers/api_key.py": "def broken(:\n"}
+    assert _validate_synthetic_api_key_ownership("", sources) == [
+        "app/routers/api_key.py:1: syntax error: invalid syntax"
+    ]
+
+
+def test_api_key_ownership_guard_accepts_valued_annotation_and_app_override() -> None:
+    sources = _api_key_sources()
+    path = "app/routers/api_key.py"
+    sources[path] = sources[path].replace("api_key_header =", "api_key_header: object =")
+    sources[path] += (
+        "import sys\n"
+        'app_package = sys.modules.get("app")\n'
+        'guard = getattr(app_package, "get_api_key", get_api_key)\n'
+    )
+
+    assert legacy_guard.validate_api_key_dependency_ownership("", sources) == []
+
+
+@pytest.mark.parametrize(
+    ("statement", "symbol"),
+    [
+        ("from .app.routers.api_key import get_api_key", "get_api_key"),
+        (
+            "if enabled:\n    from app.routers.api_key import _get_api_key_dynamic",
+            "_get_api_key_dynamic",
+        ),
+        (
+            "from app.routers.api_key import get_api_key as _get_api_key_dynamic",
+            "_get_api_key_dynamic",
+        ),
+    ],
+    ids=["relative", "conditional", "renamed"],
+)
+def test_api_key_ownership_guard_limits_legacy_import_exception(
+    statement: str, symbol: str
+) -> None:
+    assert _validate_synthetic_api_key_ownership(statement, {}) == [
+        f"legacy_app.py: canonical API-key compatibility re-export must not be rebound: {symbol}"
+    ]
+
+
+@pytest.mark.parametrize("symbol", tuple(_API_KEY_DECLARATIONS))
 def test_api_key_ownership_guard_rejects_legacy_implementation(symbol: str) -> None:
     legacy_source = (
         "from app.routers.api_key import (\n"
@@ -1993,7 +2128,7 @@ def test_api_key_ownership_guard_rejects_legacy_implementation(symbol: str) -> N
         f"def {symbol}():\n    return 'legacy'\n"
     )
 
-    errors = legacy_guard.validate_api_key_dependency_ownership(legacy_source, {})
+    errors = _validate_synthetic_api_key_ownership(legacy_source, {})
 
     assert errors == [f"legacy_app.py: API-key dependency must not be defined locally: {symbol}"]
 
@@ -2022,10 +2157,57 @@ def test_api_key_ownership_guard_rejects_legacy_rebinding(
         f"{rebind_statement.format(symbol=symbol)}\n"
     )
 
-    errors = legacy_guard.validate_api_key_dependency_ownership(legacy_source, {})
+    errors = _validate_synthetic_api_key_ownership(legacy_source, {})
 
     assert errors == [
         f"legacy_app.py: canonical API-key compatibility re-export must not be rebound: {symbol}"
+    ]
+
+
+@pytest.mark.parametrize(
+    "symbol", ["api_key_header", "validate_app_api_key", "require_app_api_key"]
+)
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "{symbol} = object()",
+        "{symbol}: object = object()",
+        "from app.routers.api_key import {symbol}",
+    ],
+    ids=["assign", "annotated-assign", "canonical-import"],
+)
+def test_api_key_ownership_guard_rejects_legacy_binding(symbol: str, statement: str) -> None:
+    assert _validate_synthetic_api_key_ownership(statement.format(symbol=symbol), {}) == [
+        f"legacy_app.py: canonical API-key dependency must not be bound: {symbol}"
+    ]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "[api_key_header for api_key_header in headers]",
+        "{get_api_key for get_api_key in guards}",
+        "{key: validate_app_api_key for key, validate_app_api_key in pairs}",
+        "(require_app_api_key for require_app_api_key in guards)",
+    ],
+    ids=["list", "set", "dict-unpacking", "generator"],
+)
+def test_api_key_ownership_guard_allows_comprehension_targets(source: str) -> None:
+    assert _validate_synthetic_api_key_ownership(source, {}) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "symbol"),
+    [
+        ("[(api_key_header := item) for item in headers]", "api_key_header"),
+        ("[item for item in items if (require_app_api_key := item)]", "require_app_api_key"),
+        ("for api_key_header in headers:\n    pass", "api_key_header"),
+    ],
+    ids=["walrus-result", "walrus-filter", "module-for"],
+)
+def test_api_key_ownership_guard_rejects_loop_module_bindings(source: str, symbol: str) -> None:
+    assert _validate_synthetic_api_key_ownership(source, {}) == [
+        f"legacy_app.py: canonical API-key dependency must not be bound: {symbol}"
     ]
 
 
@@ -2051,27 +2233,28 @@ def test_api_key_ownership_guard_rejects_bounded_module_bindings(
         f"{rebind_statement}\n"
     )
 
-    assert legacy_guard.validate_api_key_dependency_ownership(legacy_source, {}) == [
+    assert _validate_synthetic_api_key_ownership(legacy_source, {}) == [
         "legacy_app.py: canonical API-key compatibility re-export must not be rebound: get_api_key"
     ]
 
 
-def test_api_key_ownership_guard_allows_nested_local_binding() -> None:
+@pytest.mark.parametrize("symbol", ("local_value", *_API_KEY_DECLARATIONS))
+def test_api_key_ownership_guard_allows_nested_local_binding(symbol: str) -> None:
     legacy_source = (
         "from app.routers.api_key import (\n"
         "    _get_api_key_dynamic,\n"
         "    get_api_key,\n"
         ")\n"
         "def local_scope():\n"
-        "    local_value = object()\n"
-        "    return local_value\n"
+        f"    {symbol} = object()\n"
+        f"    return {symbol}\n"
     )
 
-    assert legacy_guard.validate_api_key_dependency_ownership(legacy_source, {}) == []
+    assert _validate_synthetic_api_key_ownership(legacy_source, {}) == []
 
 
 @pytest.mark.parametrize("keyword", ["def", "async def"])
-@pytest.mark.parametrize("symbol", ["get_api_key", "_get_api_key_dynamic"])
+@pytest.mark.parametrize("symbol", tuple(_API_KEY_DECLARATIONS))
 def test_api_key_ownership_guard_allows_nested_local_function(
     keyword: str,
     symbol: str,
@@ -2087,11 +2270,11 @@ def test_api_key_ownership_guard_allows_nested_local_function(
         f"    return {symbol}\n"
     )
 
-    assert legacy_guard.validate_api_key_dependency_ownership(legacy_source, {}) == []
+    assert _validate_synthetic_api_key_ownership(legacy_source, {}) == []
 
 
 @pytest.mark.parametrize("keyword", ["def", "async def"])
-@pytest.mark.parametrize("symbol", ["get_api_key", "_get_api_key_dynamic"])
+@pytest.mark.parametrize("symbol", tuple(_API_KEY_DECLARATIONS))
 @pytest.mark.parametrize(
     "compound_template",
     [
@@ -2117,7 +2300,7 @@ def test_api_key_ownership_guard_rejects_conditional_module_definitions(
         f"{compound_template.format(definition=definition)}\n"
     )
 
-    assert legacy_guard.validate_api_key_dependency_ownership(legacy_source, {}) == [
+    assert _validate_synthetic_api_key_ownership(legacy_source, {}) == [
         f"legacy_app.py: API-key dependency must not be defined locally: {symbol}"
     ]
 
@@ -2131,7 +2314,7 @@ def test_legacy_growth_guard_rejects_api_key_header_reintroduction() -> None:
     ]
 
 
-@pytest.mark.parametrize("symbol", ["get_api_key", "_get_api_key_dynamic"])
+@pytest.mark.parametrize("symbol", tuple(_API_KEY_DECLARATIONS))
 def test_api_key_ownership_guard_rejects_reverse_import(symbol: str) -> None:
     legacy_source = (
         "from app.routers.api_key import (\n"
@@ -2140,7 +2323,7 @@ def test_api_key_ownership_guard_rejects_reverse_import(symbol: str) -> None:
         ")\n"
     )
 
-    errors = legacy_guard.validate_api_key_dependency_ownership(
+    errors = _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/routers/example.py": f"from legacy_app import {symbol}\n"},
     )
@@ -2151,30 +2334,26 @@ def test_api_key_ownership_guard_rejects_reverse_import(symbol: str) -> None:
     ]
 
 
-def test_api_key_ownership_guard_rejects_dynamic_legacy_lookup() -> None:
+@pytest.mark.parametrize("symbol", tuple(_API_KEY_DECLARATIONS))
+@pytest.mark.parametrize("filename", ["app/main.py", "app/routers/api_key.py"])
+def test_api_key_ownership_guard_rejects_dynamic_legacy_lookup(symbol: str, filename: str) -> None:
     legacy_source = (
         "from app.routers.api_key import (\n"
         "    _get_api_key_dynamic as _get_api_key_dynamic,\n"
         "    get_api_key as get_api_key,\n"
         ")\n"
     )
-
-    errors = legacy_guard.validate_api_key_dependency_ownership(
-        legacy_source,
-        {
-            "app/main.py": (
-                "import legacy_app as legacy\n"
-                'dependency = getattr(legacy, "_get_api_key_dynamic", None)\n'
-            )
-        },
+    sources = _api_key_sources()
+    sources[filename] = sources.get(filename, "") + (
+        f'import legacy_app as legacy\ndependency = getattr(legacy, "{symbol}", None)\n'
     )
 
-    assert errors == [
-        "app/main.py: dynamic legacy API-key dependency lookup is forbidden: _get_api_key_dynamic"
+    assert legacy_guard.validate_api_key_dependency_ownership(legacy_source, sources) == [
+        f"{filename}: dynamic legacy API-key dependency lookup is forbidden: {symbol}"
     ]
 
 
-@pytest.mark.parametrize("symbol", ["get_api_key", "_get_api_key_dynamic"])
+@pytest.mark.parametrize("symbol", tuple(_API_KEY_DECLARATIONS))
 def test_api_key_ownership_guard_rejects_legacy_module_attribute_access(symbol: str) -> None:
     legacy_source = (
         "from app.routers.api_key import (\n"
@@ -2183,7 +2362,7 @@ def test_api_key_ownership_guard_rejects_legacy_module_attribute_access(symbol: 
         ")\n"
     )
 
-    errors = legacy_guard.validate_api_key_dependency_ownership(
+    errors = _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": f"import legacy_app as legacy\ndependency = legacy.{symbol}\n"},
     )
@@ -2198,20 +2377,23 @@ def test_api_key_ownership_guard_rejects_legacy_star_import() -> None:
         "from app.routers.api_key import (\n    _get_api_key_dynamic,\n    get_api_key,\n)\n"
     )
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
+    assert _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": "from legacy_app import *\ndependency = get_api_key\n"},
     ) == ["app/main.py: canonical code must not use a legacy_app star import"]
 
 
-def test_api_key_ownership_guard_rejects_legacy_namespace_lookup() -> None:
+@pytest.mark.parametrize("symbol", tuple(_API_KEY_DECLARATIONS))
+@pytest.mark.parametrize("lookup", ['["{symbol}"]', '.get("{symbol}")', '.__getitem__("{symbol}")'])
+def test_api_key_ownership_guard_rejects_legacy_namespace_lookup(symbol: str, lookup: str) -> None:
     legacy_source = "from app.routers.api_key import _get_api_key_dynamic, get_api_key\n"
-    source = 'import legacy_app as legacy\ndependency = legacy.__dict__["get_api_key"]\n'
+    source = "import legacy_app as legacy\ndependency = legacy.__dict__" + lookup.format(
+        symbol=symbol
+    )
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
-        legacy_source,
-        {"app/main.py": source},
-    ) == ["app/main.py: legacy API-key dependency namespace lookup is forbidden: get_api_key"]
+    assert _validate_synthetic_api_key_ownership(legacy_source, {"app/main.py": source}) == [
+        f"app/main.py: legacy API-key dependency namespace lookup is forbidden: {symbol}"
+    ]
 
 
 def test_api_key_ownership_guard_allows_unrelated_star_import() -> None:
@@ -2220,7 +2402,7 @@ def test_api_key_ownership_guard_allows_unrelated_star_import() -> None:
     )
 
     assert (
-        legacy_guard.validate_api_key_dependency_ownership(
+        _validate_synthetic_api_key_ownership(
             legacy_source,
             {"app/main.py": "from unrelated_module import *\n"},
         )
@@ -2250,7 +2432,7 @@ def test_api_key_ownership_guard_rejects_dynamic_import_legacy_lookup(source: st
         ")\n"
     )
 
-    errors = legacy_guard.validate_api_key_dependency_ownership(
+    errors = _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     )
@@ -2309,7 +2491,7 @@ def test_api_key_ownership_guard_rejects_nested_legacy_aliases(
 ) -> None:
     legacy_source = "from app.routers.api_key import _get_api_key_dynamic, get_api_key\n"
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
+    assert _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     ) == [expected_error]
@@ -2332,23 +2514,17 @@ def test_api_key_ownership_guard_respects_parameter_shadowing_and_sibling_scopes
         "_get_api_key_dynamic"
     ]
 
-    assert (
-        legacy_guard.validate_api_key_dependency_ownership(legacy_source, {"app/main.py": source})
-        == expected
-    )
-    assert (
-        legacy_guard.validate_api_key_dependency_ownership(legacy_source, {"app/main.py": source})
-        == expected
-    )
+    assert _validate_synthetic_api_key_ownership(legacy_source, {"app/main.py": source}) == expected
+    assert _validate_synthetic_api_key_ownership(legacy_source, {"app/main.py": source}) == expected
 
 
 def test_api_key_ownership_guard_rejects_maybe_legacy_conditional_alias() -> None:
     legacy_source = "from app.routers.api_key import _get_api_key_dynamic, get_api_key\n"
     source = "if enabled:\n" "    import legacy_app as legacy\n" "dependency = legacy.get_api_key\n"
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
-        legacy_source, {"app/main.py": source}
-    ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
+    assert _validate_synthetic_api_key_ownership(legacy_source, {"app/main.py": source}) == [
+        "app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"
+    ]
 
 
 def test_api_key_ownership_guard_transfers_legacy_loop_target() -> None:
@@ -2359,9 +2535,9 @@ def test_api_key_ownership_guard_transfers_legacy_loop_target() -> None:
         "    dependency = legacy.get_api_key\n"
     )
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
-        legacy_source, {"app/main.py": source}
-    ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
+    assert _validate_synthetic_api_key_ownership(legacy_source, {"app/main.py": source}) == [
+        "app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -2455,9 +2631,9 @@ def test_api_key_ownership_guard_transfers_legacy_loop_target() -> None:
 def test_api_key_ownership_guard_preserves_loop_control_aliases(source: str) -> None:
     legacy_source = "from app.routers.api_key import _get_api_key_dynamic, get_api_key\n"
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
-        legacy_source, {"app/main.py": source}
-    ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
+    assert _validate_synthetic_api_key_ownership(legacy_source, {"app/main.py": source}) == [
+        "app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"
+    ]
 
 
 def test_api_key_ownership_guard_applies_finally_to_loop_break_alias() -> None:
@@ -2476,7 +2652,7 @@ def test_api_key_ownership_guard_applies_finally_to_loop_break_alias() -> None:
         value = alias.get_api_key
         """)
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
+    assert _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
@@ -2499,7 +2675,7 @@ def test_api_key_ownership_guard_allows_finally_to_clear_loop_break_alias() -> N
         """)
 
     assert (
-        legacy_guard.validate_api_key_dependency_ownership(
+        _validate_synthetic_api_key_ownership(
             legacy_source,
             {"app/main.py": source},
         )
@@ -2569,7 +2745,7 @@ def test_api_key_ownership_guard_preserves_loop_control_precision(source: str) -
     legacy_source = "from app.routers.api_key import _get_api_key_dynamic, get_api_key\n"
 
     assert (
-        legacy_guard.validate_api_key_dependency_ownership(
+        _validate_synthetic_api_key_ownership(
             legacy_source,
             {"app/main.py": source},
         )
@@ -2610,7 +2786,7 @@ def test_api_key_ownership_guard_respects_exhaustive_match_loop_control(
     legacy_source = "from app.routers.api_key import _get_api_key_dynamic, get_api_key\n"
 
     assert (
-        legacy_guard.validate_api_key_dependency_ownership(
+        _validate_synthetic_api_key_ownership(
             legacy_source,
             {"app/main.py": source},
         )
@@ -2631,7 +2807,7 @@ def test_api_key_ownership_guard_keeps_guarded_match_fallthrough() -> None:
         value = alias.get_api_key
         """)
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
+    assert _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
@@ -2647,7 +2823,7 @@ def test_api_key_ownership_guard_visits_match_value_patterns() -> None:
                 pass
         """)
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
+    assert _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
@@ -2666,7 +2842,7 @@ def test_api_key_ownership_guard_carries_failed_match_guard_side_effects() -> No
                 value = alias.get_api_key
         """)
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
+    assert _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
@@ -2682,7 +2858,7 @@ def test_api_key_ownership_guard_transfers_match_capture_subject() -> None:
                 value = captured.get_api_key
         """)
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
+    assert _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
@@ -2710,7 +2886,7 @@ def test_api_key_ownership_guard_transfers_nested_match_capture(
     legacy_source = "from app.routers.api_key import _get_api_key_dynamic, get_api_key\n"
     source = "import legacy_app as legacy\n" + match_statement
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
+    assert _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
@@ -2728,7 +2904,7 @@ def test_api_key_ownership_guard_treats_match_mapping_rest_as_local_binding() ->
         """)
 
     assert (
-        legacy_guard.validate_api_key_dependency_ownership(
+        _validate_synthetic_api_key_ownership(
             legacy_source,
             {"app/main.py": source},
         )
@@ -2772,7 +2948,7 @@ def test_api_key_ownership_guard_respects_constant_match_guards(
         """)
 
     assert (
-        legacy_guard.validate_api_key_dependency_ownership(
+        _validate_synthetic_api_key_ownership(
             legacy_source,
             {"app/main.py": source},
         )
@@ -2810,7 +2986,7 @@ def test_api_key_ownership_guard_applies_finally_control_override(
         """)
 
     assert (
-        legacy_guard.validate_api_key_dependency_ownership(
+        _validate_synthetic_api_key_ownership(
             legacy_source,
             {"app/main.py": source},
         )
@@ -2855,7 +3031,7 @@ def test_api_key_ownership_guard_ignores_statically_unreachable_aliases(source: 
     legacy_source = "from app.routers.api_key import _get_api_key_dynamic, get_api_key\n"
 
     assert (
-        legacy_guard.validate_api_key_dependency_ownership(
+        _validate_synthetic_api_key_ownership(
             legacy_source,
             {"app/main.py": source},
         )
@@ -2878,7 +3054,7 @@ def test_api_key_ownership_guard_replays_terminal_state_through_finally(
                 value = alias.get_api_key
         """)
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
+    assert _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
@@ -2913,7 +3089,7 @@ def test_api_key_ownership_guard_applies_terminal_finally_override(
         """)
 
     assert (
-        legacy_guard.validate_api_key_dependency_ownership(
+        _validate_synthetic_api_key_ownership(
             legacy_source,
             {"app/main.py": source},
         )
@@ -2941,7 +3117,7 @@ def test_api_key_ownership_guard_distinguishes_provably_caught_raise_paths(
             finally:
                 value = alias.get_api_key
         """)
-    actual = legacy_guard.validate_api_key_dependency_ownership(
+    actual = _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     )
@@ -2986,7 +3162,7 @@ def test_api_key_ownership_guard_preserves_try_exception_entry_state(
         "        value = alias.get_api_key\n"
     )
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
+    assert _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
@@ -3042,7 +3218,7 @@ def test_api_key_ownership_guard_replays_implicit_exceptions_through_finally(
 ) -> None:
     legacy_source = "from app.routers.api_key import _get_api_key_dynamic, get_api_key\n"
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
+    assert _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
@@ -3059,7 +3235,7 @@ def test_api_key_ownership_guard_visits_exception_handler_type() -> None:
             pass
         """)
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
+    assert _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
@@ -3104,7 +3280,7 @@ def test_api_key_ownership_guard_visits_exception_handler_type() -> None:
 def test_api_key_ownership_guard_transfers_structural_bindings(source: str) -> None:
     legacy_source = "from app.routers.api_key import _get_api_key_dynamic, get_api_key\n"
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
+    assert _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
@@ -3121,7 +3297,7 @@ def test_api_key_ownership_guard_visits_parameter_annotations(
         "    pass\n"
     )
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
+    assert _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
@@ -3135,7 +3311,7 @@ def test_api_key_ownership_guard_joins_conditional_expression_alias() -> None:
         value = alias.get_api_key
         """)
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
+    assert _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
@@ -3171,7 +3347,7 @@ def test_api_key_ownership_guard_joins_conditional_expression_alias() -> None:
 def test_api_key_ownership_guard_preserves_late_bound_aliases(source: str) -> None:
     legacy_source = "from app.routers.api_key import _get_api_key_dynamic, get_api_key\n"
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
+    assert _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
@@ -3195,7 +3371,7 @@ def test_api_key_ownership_guard_inspects_deferred_lambda_execution(
     legacy_source = "from app.routers.api_key import _get_api_key_dynamic, get_api_key\n"
     source = "import legacy_app as legacy\n" f"{deferred}\n"
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
+    assert _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
@@ -3211,7 +3387,7 @@ def test_api_key_ownership_guard_joins_boolean_short_circuit_state(operator: str
         "value = alias.get_api_key\n"
     )
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
+    assert _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
@@ -3242,7 +3418,7 @@ def test_api_key_ownership_guard_resolves_named_expression_value(
     legacy_source = "from app.routers.api_key import _get_api_key_dynamic, get_api_key\n"
     source = f"import legacy_app as legacy\nvalue = {lookup}\n"
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
+    assert _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     ) == [f"app/main.py: {expected_kind} is forbidden: get_api_key"]
@@ -3259,7 +3435,7 @@ def test_api_key_ownership_guard_preserves_intra_expression_exception_state() ->
             value = alias.get_api_key
         """)
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
+    assert _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
@@ -3277,7 +3453,7 @@ def test_api_key_ownership_guard_isolates_deferred_lambda_exception_state() -> N
         """)
 
     assert (
-        legacy_guard.validate_api_key_dependency_ownership(
+        _validate_synthetic_api_key_ownership(
             legacy_source,
             {"app/main.py": source},
         )
@@ -3298,7 +3474,7 @@ def test_api_key_ownership_guard_chains_exception_handler_type_state() -> None:
             value = alias.get_api_key
         """)
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
+    assert _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
@@ -3317,7 +3493,7 @@ def test_api_key_ownership_guard_chains_exception_group_handlers() -> None:
             value = alias.get_api_key
         """)
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
+    assert _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
@@ -3343,7 +3519,7 @@ def test_api_key_ownership_guard_handles_dynamic_namespace_subscript(
     )
 
     assert (
-        legacy_guard.validate_api_key_dependency_ownership(
+        _validate_synthetic_api_key_ownership(
             legacy_source,
             {"app/main.py": source},
         )
@@ -3370,7 +3546,7 @@ def test_api_key_ownership_guard_fails_closed_on_loop_iteration_budget() -> None
         RuntimeError,
         match=r"loop binding analysis did not converge within 32 iterations",
     ):
-        legacy_guard.validate_api_key_dependency_ownership(
+        _validate_synthetic_api_key_ownership(
             legacy_source,
             {"app/main.py": source},
         )
@@ -3383,7 +3559,7 @@ def test_api_key_ownership_guard_enforces_global_loop_iteration_budget() -> None
         return "".join(f"for item_{index} in values:\n    pass\n" for index in range(count))
 
     assert (
-        legacy_guard.validate_api_key_dependency_ownership(
+        _validate_synthetic_api_key_ownership(
             legacy_source,
             {"app/main.py": source_with_loops(128)},
         )
@@ -3393,7 +3569,7 @@ def test_api_key_ownership_guard_enforces_global_loop_iteration_budget() -> None
         legacy_guard.LegacyGrowthAnalysisError,
         match=r"app/main.py: loop binding analysis exceeded 128 total iterations",
     ):
-        legacy_guard.validate_api_key_dependency_ownership(
+        _validate_synthetic_api_key_ownership(
             legacy_source,
             {"app/main.py": source_with_loops(129)},
         )
@@ -3406,7 +3582,7 @@ def test_api_key_ownership_guard_preserves_budget_for_loop_body_bindings() -> No
     )
 
     assert (
-        legacy_guard.validate_api_key_dependency_ownership(
+        _validate_synthetic_api_key_ownership(
             legacy_source,
             {"app/main.py": source},
         )
@@ -3421,9 +3597,9 @@ def test_api_key_ownership_guard_rejects_namespace_mapping_calls(method: str) ->
         "import legacy_app as legacy\n" f'dependency = legacy.__dict__.{method}("get_api_key")\n'
     )
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
-        legacy_source, {"app/main.py": source}
-    ) == ["app/main.py: legacy API-key dependency namespace lookup is forbidden: get_api_key"]
+    assert _validate_synthetic_api_key_ownership(legacy_source, {"app/main.py": source}) == [
+        "app/main.py: legacy API-key dependency namespace lookup is forbidden: get_api_key"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -3440,9 +3616,9 @@ def test_api_key_ownership_guard_rejects_explicitly_dynamic_member_lookup(
     legacy_source = "from app.routers.api_key import _get_api_key_dynamic, get_api_key\n"
     source = "import legacy_app as legacy\nsymbol = get_name()\ndependency = " f"{lookup}\n"
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
-        legacy_source, {"app/main.py": source}
-    ) == [f"app/main.py: {error_kind} is forbidden: <dynamic>"]
+    assert _validate_synthetic_api_key_ownership(legacy_source, {"app/main.py": source}) == [
+        f"app/main.py: {error_kind} is forbidden: <dynamic>"
+    ]
 
 
 def test_api_key_ownership_guard_preserves_try_prefix_state_in_handler() -> None:
@@ -3455,9 +3631,9 @@ def test_api_key_ownership_guard_preserves_try_prefix_state_in_handler() -> None
             dependency = legacy.get_api_key
         """)
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
-        legacy_source, {"app/main.py": source}
-    ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
+    assert _validate_synthetic_api_key_ownership(legacy_source, {"app/main.py": source}) == [
+        "app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"
+    ]
 
 
 def test_api_key_ownership_guard_resolves_nonlocal_alias_before_reassignment() -> None:
@@ -3475,9 +3651,9 @@ def test_api_key_ownership_guard_resolves_nonlocal_alias_before_reassignment() -
             return inner
         """)
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
-        legacy_source, {"app/main.py": source}
-    ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
+    assert _validate_synthetic_api_key_ownership(legacy_source, {"app/main.py": source}) == [
+        "app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"
+    ]
 
 
 def test_api_key_ownership_guard_accepts_direct_identity_preserving_reexports() -> None:
@@ -3486,13 +3662,13 @@ def test_api_key_ownership_guard_accepts_direct_identity_preserving_reexports() 
         "from app.routers.api_key import (\n    _get_api_key_dynamic,\n    get_api_key,\n)\n"
     )
 
-    assert legacy_guard.validate_api_key_dependency_ownership(legacy_source, {}) == []
+    assert _validate_synthetic_api_key_ownership(legacy_source, {}) == []
 
 
 def test_api_key_ownership_guard_accepts_retired_legacy_surface() -> None:
     """Accept absent Legacy aliases when application consumers import the canonical owner."""
     assert (
-        legacy_guard.validate_api_key_dependency_ownership(
+        _validate_synthetic_api_key_ownership(
             "",
             {
                 "app/main.py": (
@@ -3540,7 +3716,7 @@ def test_api_key_ownership_guard_rejects_bounded_ordinary_aliases(
         ")\n"
     )
 
-    errors = legacy_guard.validate_api_key_dependency_ownership(
+    errors = _validate_synthetic_api_key_ownership(
         legacy_source,
         {"app/main.py": source},
     )
@@ -3573,7 +3749,7 @@ def test_api_key_ownership_guard_allows_bounded_ordinary_alias_controls(source: 
     )
 
     assert (
-        legacy_guard.validate_api_key_dependency_ownership(
+        _validate_synthetic_api_key_ownership(
             legacy_source,
             {"app/main.py": source},
         )
@@ -3592,9 +3768,9 @@ def test_api_key_ownership_guard_rejects_lookup_before_safe_reassignment() -> No
         "compat = object()\n"
     )
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
-        legacy_source, {"app/main.py": source}
-    ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
+    assert _validate_synthetic_api_key_ownership(legacy_source, {"app/main.py": source}) == [
+        "app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"
+    ]
 
 
 def test_api_key_ownership_guard_allows_lookup_before_legacy_assignment() -> None:
@@ -3608,10 +3784,7 @@ def test_api_key_ownership_guard_allows_lookup_before_legacy_assignment() -> Non
         "compat = legacy\n"
     )
 
-    assert (
-        legacy_guard.validate_api_key_dependency_ownership(legacy_source, {"app/main.py": source})
-        == []
-    )
+    assert _validate_synthetic_api_key_ownership(legacy_source, {"app/main.py": source}) == []
 
 
 def test_api_key_ownership_guard_rejects_single_alias_used_in_expression() -> None:
@@ -3620,9 +3793,9 @@ def test_api_key_ownership_guard_rejects_single_alias_used_in_expression() -> No
     )
     source = "import legacy_app as legacy\ncompat = legacy\nregister(compat.get_api_key)\n"
 
-    assert legacy_guard.validate_api_key_dependency_ownership(
-        legacy_source, {"app/main.py": source}
-    ) == ["app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"]
+    assert _validate_synthetic_api_key_ownership(legacy_source, {"app/main.py": source}) == [
+        "app/main.py: legacy API-key dependency attribute access is forbidden: get_api_key"
+    ]
 
 
 def test_api_key_ownership_guard_allows_safe_alias_used_in_expression() -> None:
@@ -3631,10 +3804,7 @@ def test_api_key_ownership_guard_allows_safe_alias_used_in_expression() -> None:
     )
     source = "import legacy_app as legacy\ncompat = object()\nregister(compat.get_api_key)\n"
 
-    assert (
-        legacy_guard.validate_api_key_dependency_ownership(legacy_source, {"app/main.py": source})
-        == []
-    )
+    assert _validate_synthetic_api_key_ownership(legacy_source, {"app/main.py": source}) == []
 
 
 @pytest.mark.parametrize(

@@ -25,7 +25,11 @@ CANONICAL_APPLICATION_METADATA = "app/application_metadata.py"
 CANONICAL_OPENAPI = "app/bootstrap/openapi.py"
 CANONICAL_MAIN = "app/main.py"
 APP_FACADE = "app/__init__.py"
-CANONICAL_API_KEY_SYMBOLS = frozenset({"get_api_key", "_get_api_key_dynamic"})
+CANONICAL_API_KEY_FUNCTIONS = frozenset(
+    {"get_api_key", "_get_api_key_dynamic", "validate_app_api_key", "require_app_api_key"}
+)
+CANONICAL_API_KEY_SYMBOLS = CANONICAL_API_KEY_FUNCTIONS | {"api_key_header"}
+LEGACY_API_KEY_REEXPORTS = frozenset({"get_api_key", "_get_api_key_dynamic"})
 CANONICAL_OPENAPI_SYMBOLS = frozenset(
     {
         "_OPENAPI_ALLOWED_PREFIXES",
@@ -8189,9 +8193,7 @@ class _ApiKeyLookupVisitor(ast.NodeVisitor):
                     f"{symbol_name if symbol_name in CANONICAL_API_KEY_SYMBOLS else '<dynamic>'}"
                 )
         if (
-            self.filename != CANONICAL_API_KEY
-            and self._resolve_reference(node.func)
-            in {"builtins.getattr", _POSSIBLE_GETATTR_REFERENCE}
+            self._resolve_reference(node.func) in {"builtins.getattr", _POSSIBLE_GETATTR_REFERENCE}
             and len(node.args) >= 2
             and self._is_legacy_module_reference(self._resolve_reference(node.args[0]))
         ):
@@ -9242,11 +9244,26 @@ def _collect_lexical_binding_snapshots(
     return reference_snapshots, string_snapshots, call_result_snapshots
 
 
+def _missing_api_key_declarations(tree: ast.Module) -> list[str]:
+    """Check direct declaration shapes without inferring runtime object identity."""
+    missing = set(CANONICAL_API_KEY_SYMBOLS)
+    for statement in tree.body:
+        if isinstance(statement, ast.FunctionDef) and statement.name in CANONICAL_API_KEY_FUNCTIONS:
+            missing.discard(statement.name)
+        elif isinstance(statement, (ast.Assign, ast.AnnAssign)) and statement.value is not None:
+            targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+            if any(
+                isinstance(target, ast.Name) and target.id == "api_key_header" for target in targets
+            ):
+                missing.discard("api_key_header")
+    return sorted(missing)
+
+
 def validate_api_key_dependency_ownership(
     legacy_source: str,
     app_sources: Mapping[str, str],
 ) -> list[str]:
-    """Keep client API-key dependency ownership canonical and identity-preserving."""
+    """Require canonical declarations and reject bounded Legacy bindings and lookups."""
 
     errors: list[str] = []
     legacy_tree, parse_errors = _parse_source(legacy_source, filename=LEGACY_APP)
@@ -9288,8 +9305,11 @@ def validate_api_key_dependency_ownership(
             def visit_Lambda(self, node: ast.Lambda) -> None:
                 return
 
+        direct_imports: set[ast.ImportFrom] = set()
         definition_visitor = _ModuleApiKeyDefinitionVisitor()
         for statement in legacy_tree.body:
+            if isinstance(statement, ast.ImportFrom):
+                direct_imports.add(statement)
             definition_visitor.visit(statement)
         for name in sorted(locally_defined):
             errors.append(f"{LEGACY_APP}: API-key dependency must not be defined locally: {name}")
@@ -9313,6 +9333,12 @@ def validate_api_key_dependency_ownership(
                 if isinstance(node.ctx, ast.Store):
                     rebound_names.add(node.id)
 
+            def visit_comprehension(self, node: ast.comprehension) -> None:
+                # Only the iteration target is local. Filters can bind names via :=.
+                self.visit(node.iter)
+                for condition in node.ifs:
+                    self.visit(condition)
+
             def visit_Import(self, node: ast.Import) -> None:
                 for alias in node.names:
                     rebound_names.add(alias.asname or alias.name.split(".", maxsplit=1)[0])
@@ -9321,8 +9347,10 @@ def validate_api_key_dependency_ownership(
                 for alias in node.names:
                     bound_name = alias.asname or alias.name
                     if (
-                        node.module == "app.routers.api_key"
-                        and alias.name in CANONICAL_API_KEY_SYMBOLS
+                        node in direct_imports
+                        and node.level == 0
+                        and node.module == "app.routers.api_key"
+                        and alias.name in LEGACY_API_KEY_REEXPORTS
                         and bound_name == alias.name
                     ):
                         continue
@@ -9339,15 +9367,27 @@ def validate_api_key_dependency_ownership(
         for statement in legacy_tree.body:
             binding_visitor.visit(statement)
         for name in sorted(rebound_names & CANONICAL_API_KEY_SYMBOLS):
-            errors.append(
-                f"{LEGACY_APP}: canonical API-key compatibility re-export must not be "
-                f"rebound: {name}"
-            )
+            if name in LEGACY_API_KEY_REEXPORTS:
+                errors.append(
+                    f"{LEGACY_APP}: canonical API-key compatibility re-export must not be "
+                    f"rebound: {name}"
+                )
+            else:
+                errors.append(
+                    f"{LEGACY_APP}: canonical API-key dependency must not be bound: {name}"
+                )
 
+    if CANONICAL_API_KEY not in app_sources:
+        errors.append(f"{CANONICAL_API_KEY}: canonical API-key owner source is missing")
     for filename, source_text in sorted(app_sources.items()):
         tree, source_errors = _parse_source(source_text, filename=filename)
         errors.extend(source_errors)
         if tree is not None:
+            if filename == CANONICAL_API_KEY:
+                for name in _missing_api_key_declarations(tree):
+                    errors.append(
+                        f"{CANONICAL_API_KEY}: canonical API-key owner symbol is missing: {name}"
+                    )
             module_late_references, module_late_strings = _collect_module_final_bindings(
                 tree,
                 filename=filename,
