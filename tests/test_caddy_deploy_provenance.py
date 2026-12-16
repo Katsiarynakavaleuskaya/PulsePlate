@@ -8186,6 +8186,7 @@ def test_caddy_checkout_inventory_rejects_unbound_native_input(
         "2495-build",
         "2495-reuse",
         "receiver-reuse",
+        "receiver-wrong-ancestor",
         "receiver-wrong-artifact",
         "receiver-directory",
         "receiver-compiler-missing-step",
@@ -8352,7 +8353,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
     if case == "source-alias":
         tracked.append("frontend/../trivy/ignore-policy.rego")
     repository = {"id": 1043311030, "full_name": repo}
-    pr = {
+    pr: dict[str, Any] = {
         "number": 2497 if case == "wrong-PR" else number,
         "state": "closed" if main else "open",
         "commits": 2,
@@ -8410,7 +8411,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         event_name = "workflow_dispatch"
         action = "contract" if case == "reuse" else "candidate-D"
     event = runner / "event.json"
-    payload = (
+    payload: dict[str, Any] = (
         {"number": True if case == "bad-event" else number, "pull_request": pr}
         if event_name == "pull_request"
         else {
@@ -8435,15 +8436,17 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             },
         )
     if lane == "receiver":
+        issuer_head = "6" * 40  # The issuer's mapping-only successor to the original producer.
         issuer = {
             **pr,
             "number": 1001,
-            "head": {**pr["head"], "sha": old_head, "ref": "actual-issuer"},
+            "commits": 2,
+            "head": {**pr["head"], "sha": issuer_head, "ref": "actual-issuer"},
         }
         ordinary = {
             "issuer_branch": "actual-issuer",
             "issuer_pr": 1001,
-            "issuer_head": old_head,
+            "issuer_head": issuer_head,
             "producer_run": "12",
             "producer_job": "22",
             "producer_head": old_head,
@@ -8482,7 +8485,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         "GITHUB_EVENT_PATH": str(event),
         "GITHUB_EVENT_NAME": event_name,
         "GITHUB_REF": "refs/heads/other" if case == "wrong-ref" else ref,
-        "GITHUB_ACTOR": sender["login"],
+        "GITHUB_ACTOR": str(sender["login"]),
         "GITHUB_ACTOR_ID": str(sender["id"]),
         "GITHUB_RUN_ID": "11",
         "GITHUB_RUN_ATTEMPT": str(attempt),
@@ -8507,7 +8510,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         "conclusion": None,
         "created_at": "2026-10-31T01:00:00Z",
     }
-    current_job = {
+    current_job: dict[str, Any] = {
         "id": 21,
         "run_id": 11,
         "run_attempt": attempt,
@@ -8550,6 +8553,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             path.write_text(json.dumps(ledger))
     runs = [current_run]
     jobs = {11: [] if case == "missing-job" else [current_job]}
+    candidate_created = "2026-10-31T00:29:55Z" if lane == "receiver" else "2026-10-31T00:29:00Z"
     if reuse or case in {"active-producer", "spent"}:
         prior_sha = "5" * 40 if case == "superseded-unfetchable" else old_head
         prior = {
@@ -8567,7 +8571,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                 else "failure" if case == "failed-producer" else "success"
             ),
         }
-        prior_job = {
+        prior_job: dict[str, Any] = {
             **current_job,
             "id": 22,
             "run_id": 12,
@@ -8628,23 +8632,22 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             prior_job["steps"][2]["conclusion"] = "failure"
         elif case == "compiler-early-upload":
             prior_job["steps"][3]["number"] = 21
-        if lane == "receiver" and case != "directory":
-            for n, step_name in enumerate(
-                (
-                    "Verify delegated publisher repair input",
-                    "Upload Caddy contract evidence",
-                    "Verify published repair evidence transport",
-                ),
-                25,
-            ):
+        if lane == "receiver":
+            upload_completed = "00:29:57"
+            repair_steps = [
+                (1, "Verify delegated publisher repair input", "00:00:02", "00:00:10"),
+                (25, "Upload Caddy contract evidence", "00:29:51", upload_completed),
+                (26, "Verify published repair evidence transport", "00:29:58", "00:29:59"),
+            ]
+            for n, step_name, started, completed in repair_steps:
                 prior_job["steps"].append(
                     {
                         "number": n,
                         "name": step_name,
                         "status": "completed",
                         "conclusion": "success",
-                        "started_at": "2026-10-31T00:29:00Z",
-                        "completed_at": "2026-10-31T00:30:00Z",
+                        "started_at": f"2026-10-31T{started}Z",
+                        "completed_at": f"2026-10-31T{completed}Z",
                     }
                 )
         if case == "reuse":
@@ -8658,6 +8661,16 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                     "completed_at": "2026-10-30T17:29:01.123000-07:00",
                 }
             )
+        if lane == "receiver":
+            prior_job["steps"].sort(key=lambda step: step["number"])
+            upload_start, verification_end = caddy_surface._publisher_checked_upload_window(
+                prior_job
+            )
+            created = caddy_surface._publisher_time(candidate_created)
+            upload_end = caddy_surface._publisher_time(f"2026-10-31T{upload_completed}Z")
+            assert upload_start < created < upload_end < verification_end
+            if case == "directory":
+                prior_job["steps"].pop()  # The directory upload has no raw transport verification.
         runs.append(prior)
         jobs[12] = [prior_job]
         if case in {
@@ -8676,7 +8689,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
     blob_requests: list[list[str]] = []
 
     class Response:
-        def __init__(self, url: str, value: dict) -> None:
+        def __init__(self, url: str, value: dict[str, Any] | list[Any]) -> None:
             self.url, self.value = url, value
 
         def __enter__(self) -> "Response":
@@ -8698,10 +8711,17 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             assert 0 < timeout <= 30
             url = request.full_url
             calls.append(url)
+            value: dict[str, Any] | list[Any]
             if lane == "receiver" and url.endswith("/pulls/1001"):
-                value = {**issuer, "commits": 1}
+                value = issuer
             elif lane == "receiver" and "/pulls/1001/commits?" in url:
-                value = [{"sha": old_head, "parents": []}]
+                value = [
+                    {"sha": old_head, "parents": []},
+                    {
+                        "sha": issuer_head,
+                        "parents": [] if case == "wrong-ancestor" else [{"sha": old_head}],
+                    },
+                ]
             elif lane == "receiver" and url.endswith(("/actions/runs/11", "/actions/runs/12")):
                 value = next(run for run in runs if str(run["id"]) == url.rsplit("/", 1)[1])
             elif url.endswith(f"/pulls/{number}"):
@@ -8816,7 +8836,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                                 if lane == "receiver" and case != "directory"
                                 else "caddy-contract-evidence"
                             ),
-                            "created_at": "2026-10-31T00:29:00Z",
+                            "created_at": candidate_created,
                             "expired": case == "expired-artifact"
                             or (case == "expired-and-current" and artifact_run == 13),
                             "digest": "sha256:" + "a" * 64,
@@ -8991,6 +9011,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             assert "compiler_artifact_id=32" in output.read_text().splitlines()
             if lane == "receiver":
                 assert result["ordinary_reader"] == ordinary
+                assert result["producer"]["head"] == old_head and fetched == [old_head]
                 assert not any("/actions/workflows/frontend-ci.yml/runs?" in url for url in calls)
             issuer_number = 1001 if lane == "receiver" else number
             assert any(f"/pulls/{issuer_number}/commits?" in url for url in calls)
@@ -9069,6 +9090,9 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         with pytest.raises((ValueError, transport.QualificationError), match=expected_error):
             exec(compile(code, "<actual-Caddy-current-admission>", "exec"), {})
         assert output.read_text() == ""
+        if lane == "receiver" and case == "wrong-ancestor":
+            assert any("/pulls/1001/commits?" in url for url in calls)
+            assert not fetched and not any("/artifacts?" in url for url in calls)
         if case == "frontend-change":
             assert fetched == [old_head] and len(blob_requests) == 1
             assert len(blob_requests[0]) == 2 and blob in blob_requests[0]

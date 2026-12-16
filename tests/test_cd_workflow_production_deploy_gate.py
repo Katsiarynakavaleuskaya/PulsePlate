@@ -1787,10 +1787,12 @@ def test_nominated_stages_keep_time_for_native_readback_outside_compute() -> Non
         "low",
         "too-large",
         "non-integer",
+        "unmerged-introducer",
         "foreign",
         "wrong-tree",
         "unknown-parent",
         "unrelated",
+        "unrelated-recovery",
         "other-caller",
         "moved",
     ],
@@ -1805,6 +1807,14 @@ def test_caddy_compiler_recovery_authenticates_checkout_before_repository_code(
     step = job["steps"][0]
     merge, base, repair, final, head, tree, blob = (c * 40 for c in "abcdef0")
     repository = {"full_name": "Katsiarynakavaleuskaya/PulsePlate", "id": 1043311030}
+    introducing_pr = {
+        "number": 2513,
+        "state": "closed",
+        "merged": fault != "unmerged-introducer",
+        "merge_commit_sha": merge,
+        "head": {"repo": repository, "ref": "codex/stabilize-main-docker-proxy-20261204"},
+        "base": {"repo": repository, "ref": "main"},
+    }
     pr = {
         "number": 2508,
         "state": "closed",
@@ -1827,30 +1837,43 @@ def test_caddy_compiler_recovery_authenticates_checkout_before_repository_code(
         "ref": "refs/heads/main",
         "object": {"type": "commit", "sha": head if fault != "moved" else base},
     }
-    caller = {"type": "file", "sha": blob if fault != "other-caller" else tree}
+    original_caller = {"type": "file", "sha": blob}
+    current_caller = (
+        {**original_caller, "sha": tree} if fault == "other-caller" else original_caller
+    )
     comparison = {
-        "status": "ahead" if fault != "unrelated" else "diverged",
+        "status": "diverged" if fault == "unrelated-recovery" else "ahead",
         "behind_by": 0,
         "base_commit": {"sha": repair},
         "merge_base_commit": {"sha": repair},
     }
-    previous = {**comparison, "base_commit": {"sha": merge}, "merge_base_commit": {"sha": merge}}
+    previous = {
+        **comparison,
+        "status": "diverged" if fault == "unrelated" else "ahead",
+        "base_commit": {"sha": merge},
+        "merge_base_commit": {"sha": merge},
+    }
     gh = tmp_path / "gh"
     gh.write_text(
         "#!/bin/sh\n"
         'test "$5" = GET || exit 82\n'
         'echo "$6" >> "$CALL_LOG"\n'
         'case "$6" in\n'
-        f"*/pulls/2513) echo {merge} ;;\n"
-        f"*/pulls/2508) echo '{json.dumps(pr)}' ;;\n"
-        f"*/git/commits/{repair}) echo '{json.dumps(squash)}' ;;\n"
-        f"*/git/commits/{final}) echo '{json.dumps(original)}' ;;\n"
-        f"*/compare/{merge}...{base}) echo '{json.dumps(previous)}' ;;\n"
-        f"*/compare/{repair}...{head}) echo '{json.dumps(comparison)}' ;;\n"
-        f"*/contents/.github/workflows/cd.yml?ref={repair}) echo {blob} ;;\n"
-        f"*/contents/.github/workflows/cd.yml?ref={head}) echo '{json.dumps(caller)}' ;;\n"
-        f"*/git/ref/heads/main) echo '{json.dumps(current)}' ;;\n"
+        f"*/pulls/2513) record='{json.dumps(introducing_pr)}' ;;\n"
+        f"*/pulls/2508) record='{json.dumps(pr)}' ;;\n"
+        f"*/git/commits/{repair}) record='{json.dumps(squash)}' ;;\n"
+        f"*/git/commits/{final}) record='{json.dumps(original)}' ;;\n"
+        f"*/compare/{merge}...{base}) record='{json.dumps(previous)}' ;;\n"
+        f"*/compare/{repair}...{head}) record='{json.dumps(comparison)}' ;;\n"
+        f"*/contents/.github/workflows/cd.yml?ref={repair}) record='{json.dumps(original_caller)}' ;;\n"
+        f"*/contents/.github/workflows/cd.yml?ref={head}) record='{json.dumps(current_caller)}' ;;\n"
+        f"*/git/ref/heads/main) record='{json.dumps(current)}' ;;\n"
         "*) exit 83 ;;\nesac\n"
+        'if [ "$#" -eq 6 ]; then\n'
+        '  printf "%s\\n" "$record"\n'
+        'elif [ "$#" -eq 8 ] && [ "$7" = --jq ]; then\n'
+        '  printf "%s\\n" "$record" | jq -r "$8"\n'
+        "else\n  exit 84\nfi\n"
     )
     gh.chmod(0o700)
     # Resolve prerequisites before isolating PATH. No real gh is visible to the shell.
@@ -1899,10 +1922,12 @@ def test_caddy_compiler_recovery_authenticates_checkout_before_repository_code(
             assert not log.exists()
         else:
             endpoint = {
+                "unmerged-introducer": "pulls/2513",
                 "foreign": "pulls/2508",
                 "wrong-tree": f"git/commits/{final}",
                 "unknown-parent": f"git/commits/{repair}",
                 "unrelated": f"compare/{merge}...{base}",
+                "unrelated-recovery": f"compare/{repair}...{head}",
                 "other-caller": f"contents/.github/workflows/cd.yml?ref={head}",
                 "moved": "git/ref/heads/main",
             }[fault]

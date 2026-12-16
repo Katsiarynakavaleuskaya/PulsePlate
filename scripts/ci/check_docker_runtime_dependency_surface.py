@@ -2780,11 +2780,11 @@ _COMPILER_REPAIR_BLOBS: dict[str, tuple[str | None, str]] = {
     ),
     "tests/test_caddy_deploy_provenance.py": (
         "90b7c3a4810503256b03deb899ceee9f5af3f5c6",  # pragma: allowlist secret - public Git blob
-        "e4380db621220e3797f3d850ab479615cdf5bf5e",  # pragma: allowlist secret - public Git blob
+        "4d9e4e1ff55a49ab80cad75020b182f01dfb8024",  # pragma: allowlist secret - public Git blob
     ),
     "tests/test_cd_workflow_production_deploy_gate.py": (
         "23dc1998bd18dbf46fe918673214cde2a914a9eb",  # pragma: allowlist secret - public Git blob
-        "9a0d46be2d6015eb0ab71f4165942706f778f5e9",  # pragma: allowlist secret - public Git blob
+        "0ca5cb7be1af714d949d9d57ce056893b8f71cb7",  # pragma: allowlist secret - public Git blob
     ),
     "tests/test_deploy_contract_scripts.py": (
         "522b61ad7bf7ce0af0b97bf5eebe2f3edc189d49",  # pragma: allowlist secret - public Git blob
