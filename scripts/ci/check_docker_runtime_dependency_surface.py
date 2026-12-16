@@ -5226,8 +5226,8 @@ _POSTGRES_RECEIVER_BLOBS = {
         "28e836a527248f389a92fe5f498d32dd9dd5bfa1",  # pragma: allowlist secret - public Git blob
     ),
     "docs/roadmap/BACKLOG_LEDGER.md": (
-        "405df713b87f23c4d8527be4a9d97bf8520c17b7",  # pragma: allowlist secret - public Git blob
-        "e346ae8ebcff5103cd65417e6fc673a2eecc9f4d",  # pragma: allowlist secret - public Git blob
+        "5d6537304da43e184af988b62e7abf79dc0c8209",  # pragma: allowlist secret - public Git blob
+        "4bed65b82c2adbb88baf8805b29f65330362c639",  # pragma: allowlist secret - public Git blob
     ),
     "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md": (
         "fdf4c1f768b26263a31c9236a14262c645838317",  # pragma: allowlist secret - public Git blob
