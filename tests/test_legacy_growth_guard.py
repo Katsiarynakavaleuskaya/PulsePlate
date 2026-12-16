@@ -2183,6 +2183,35 @@ def test_api_key_ownership_guard_rejects_legacy_binding(symbol: str, statement: 
 
 
 @pytest.mark.parametrize(
+    "source",
+    [
+        "[api_key_header for api_key_header in headers]",
+        "{get_api_key for get_api_key in guards}",
+        "{key: validate_app_api_key for key, validate_app_api_key in pairs}",
+        "(require_app_api_key for require_app_api_key in guards)",
+    ],
+    ids=["list", "set", "dict-unpacking", "generator"],
+)
+def test_api_key_ownership_guard_allows_comprehension_targets(source: str) -> None:
+    assert _validate_synthetic_api_key_ownership(source, {}) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "symbol"),
+    [
+        ("[(api_key_header := item) for item in headers]", "api_key_header"),
+        ("[item for item in items if (require_app_api_key := item)]", "require_app_api_key"),
+        ("for api_key_header in headers:\n    pass", "api_key_header"),
+    ],
+    ids=["walrus-result", "walrus-filter", "module-for"],
+)
+def test_api_key_ownership_guard_rejects_loop_module_bindings(source: str, symbol: str) -> None:
+    assert _validate_synthetic_api_key_ownership(source, {}) == [
+        f"legacy_app.py: canonical API-key dependency must not be bound: {symbol}"
+    ]
+
+
+@pytest.mark.parametrize(
     "rebind_statement",
     [
         "import other as get_api_key",

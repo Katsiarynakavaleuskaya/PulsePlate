@@ -9333,6 +9333,12 @@ def validate_api_key_dependency_ownership(
                 if isinstance(node.ctx, ast.Store):
                     rebound_names.add(node.id)
 
+            def visit_comprehension(self, node: ast.comprehension) -> None:
+                # Only the iteration target is local. Filters can bind names via :=.
+                self.visit(node.iter)
+                for condition in node.ifs:
+                    self.visit(condition)
+
             def visit_Import(self, node: ast.Import) -> None:
                 for alias in node.names:
                     rebound_names.add(alias.asname or alias.name.split(".", maxsplit=1)[0])
