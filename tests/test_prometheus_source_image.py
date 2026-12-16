@@ -9242,6 +9242,40 @@ def test_historical_candidate_root_is_one_authenticated_data_snapshot(tmp_path: 
         source.authenticate_producer_inputs(api, selected, "1" * 40)
 
 
+@pytest.mark.parametrize("fault", ["missing", "extra", "empty", "oversized"])
+def test_historical_candidate_rejects_unbounded_original_before_materialization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    root, api, event = _historical_fixture(tmp_path)
+    admission = source.event_admission(api, root, event, "pull_request", "5" * 40)
+    assert admission["mode"] == "historical_pr_candidate"
+    historical_head = admission["historical_source_head"]
+    original = dict(api.files[historical_head])
+    helper = _HISTORICAL_SOURCE_PATHS[0]
+    if fault == "missing":
+        del original[helper]
+    elif fault == "extra":
+        original["unexpected-source.txt"] = b"unexpected source file"
+    elif fault == "empty":
+        original[helper] = b""
+    else:
+        original[helper] = b"x" * (1024**2 + 1)
+    read_files = api.source_files
+
+    def selected_files(revision: str, paths: tuple[str, ...]) -> dict[str, bytes]:
+        if revision == historical_head:
+            assert set(paths) == set(_HISTORICAL_SOURCE_PATHS)
+            return original
+        return read_files(revision, paths)
+
+    monkeypatch.setattr(api, "source_files", selected_files)
+    work = tmp_path / "consumer-work"
+    work.mkdir()
+    with pytest.raises(source.QualificationError, match="^source_change_inventory$"):
+        source.candidate_source_root(api, root, work, admission)
+    assert list(work.iterdir()) == []
+
+
 @pytest.mark.parametrize("mode", ["historical_pr_candidate", "historical_main_recovery"])
 @pytest.mark.parametrize("admission", ["success", "skipped", "failure", "cancelled", "unknown"])
 @pytest.mark.parametrize("promotion", ["success", "skipped", "failure", "cancelled", "unknown"])

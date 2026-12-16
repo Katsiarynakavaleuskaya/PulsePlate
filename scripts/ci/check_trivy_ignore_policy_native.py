@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check retired native findings and strict decoding with native Trivy 0.74.0."""
+"""Verify retired findings, the bounded dpkg rule and strict native Trivy decoding."""
 
 from __future__ import annotations
 
@@ -318,7 +318,12 @@ def _visible_source_cases() -> list[tuple[str, dict[str, object], int | None]]:
     ]
 
 
-def _run_contract(binary: str, scan_copy: Path, private: Path) -> int:
+def _run_cases(
+    binary: str,
+    scan_copy: Path,
+    private: Path,
+    cases: list[tuple[str, dict[str, object], int | None]],
+) -> int:
     argv = [
         binary,
         "convert",
@@ -331,13 +336,6 @@ def _run_contract(binary: str, scan_copy: Path, private: Path) -> int:
         "/dev/null",
         "/dev/stdin",
     ]
-    cases = (
-        _cases()
-        + _openssl_cases()
-        + _identity_cases()
-        + _retired_util_linux_cases()
-        + _visible_source_cases()
-    )
     for case_id, finding, expected in cases:
         result = _invoke(argv, private, payload=_report_bytes(finding))
         if expected is None:
@@ -353,8 +351,99 @@ def _run_contract(binary: str, scan_copy: Path, private: Path) -> int:
             continue
         if result.returncode != 0:
             raise ValueError(f"{case_id}: native Trivy conversion failed")
-        _validate_output(result.stdout, finding, expected)
+        try:
+            _validate_output(result.stdout, finding, expected)
+        except ValueError as exc:
+            raise ValueError(f"{case_id}: {exc}") from exc
     return len(cases)
+
+
+def _run_contract(binary: str, scan_copy: Path, private: Path) -> int:
+    cases = (
+        _cases()
+        + _openssl_cases()
+        + _identity_cases()
+        + _retired_util_linux_cases()
+        + _visible_source_cases()
+    )
+    return _run_cases(binary, scan_copy, private, cases)
+
+
+DPKG_CUTOFF = "2027-01-16T00:00:00Z"
+
+
+def _run_dpkg_contract(binary: str, scan_copy: Path, private: Path) -> int:
+    """Challenge the W8 rule against the real scanner, including both sides of its UTC cutoff."""
+    from datetime import datetime
+    import time
+
+    policy = _policy_bytes(scan_copy)
+    clock = b"time.now_ns()"
+    bound = f'time.now_ns() < time.parse_rfc3339_ns("{DPKG_CUTOFF}")'.encode()
+    if policy.count(clock) != 1 or policy.count(bound) != 1:
+        raise ValueError("Expected exactly one strict native dpkg cutoff")
+    cutoff = int(datetime.fromisoformat(DPKG_CUTOFF).timestamp()) * 1_000_000_000
+    identifier = {
+        "PURL": "pkg:deb/debian/dpkg@1.21.23?arch=amd64&distro=debian-12.15",
+        "UID": "2e1d958a3913bf70",  # pragma: allowlist secret - public W8 package UID
+    }
+    source = {
+        "ID": "debian",
+        "Name": "Debian Security Tracker",
+        "URL": "https://salsa.debian.org/security-tracker-team/security-tracker",
+    }
+    layer = {
+        "Digest": "sha256:597c6c618d36213af657a6a8444a5d87801f9a219682b206ad21ccb8f3e57bbd",  # pragma: allowlist secret - public W8 layer
+        "DiffID": "sha256:81f823b9617547261c907396f63f770deaa554748ff739bedfa650e3bb74595a",  # pragma: allowlist secret - public W8 layer
+    }
+    exact: dict[str, object] = {
+        "VulnerabilityID": "CVE-2026-91094",
+        "PkgName": "dpkg",
+        "PkgID": "dpkg@1.21.23",
+        "InstalledVersion": "1.21.23",
+        "PkgIdentifier": identifier,
+        "Layer": layer,
+        "DataSource": source,
+        "Severity": "HIGH",
+        "Status": "fix_deferred",
+    }
+    visible = int(time.time_ns() >= cutoff)
+    cases: list[tuple[str, dict[str, object], int | None]] = [
+        ("dpkg/missing-fix", exact, visible),
+        ("dpkg/empty-fix", {**exact, "FixedVersion": ""}, visible),
+        ("dpkg/null-fix", {**exact, "FixedVersion": None}, visible),
+    ]
+    for key, value in (
+        ("VulnerabilityID", "CVE-2026-150246"),
+        ("PkgName", "dpkg-dev"),
+        ("PkgID", "dpkg@1.21.24"),
+        ("InstalledVersion", "1.21.24"),
+        ("Severity", "CRITICAL"),
+        ("Status", "affected"),
+        ("FixedVersion", "1.21.24"),
+        ("Layer", {**layer, "DiffID": "sha256:" + "0" * 64}),
+    ):
+        cases.append((f"dpkg/wrong-{key}", {**exact, key: value}, 1))
+    cases.append(("dpkg/missing-diff", {**exact, "Layer": {"Digest": layer["Digest"]}}, 1))
+    cases.append(("dpkg/whitespace-fix", {**exact, "FixedVersion": " "}, 1))
+    for field, part in source.items():
+        changed = {**source, field: part + "-different"}
+        cases.append((f"dpkg/vendor-{field}", {**exact, "DataSource": changed}, 1))
+    for old, new in (("amd64", "arm64"), ("12.15", "12.16"), ("debian/", "ubuntu/")):
+        other = {**identifier, "PURL": identifier["PURL"].replace(old, new)}
+        cases.append((f"dpkg/purl-{old}", {**exact, "PkgIdentifier": other}, 1))
+    malformed_values: tuple[object, ...] = (7, 7.5, True, [], {})
+    for malformed in malformed_values:
+        label = "dpkg/malformed-" + type(malformed).__name__
+        cases.append((label, {**exact, "FixedVersion": malformed}, None))
+    count = _run_cases(binary, scan_copy, private, cases)
+    # Replace only the clock in disposable copies, never the scanner's input policy.
+    for offset, expected in ((-1, 0), (0, 1), (1, 1)):
+        fixed = private / f"dpkg-clock-{offset}.rego"
+        with fixed.open("xb") as stream:
+            stream.write(policy.replace(clock, str(cutoff + offset).encode(), 1))
+        count += _run_cases(binary, fixed, private, [(f"dpkg/clock-{offset}", exact, expected)])
+    return count
 
 
 def main() -> int:
@@ -367,10 +456,12 @@ def main() -> int:
             (private / "cache").mkdir(mode=0o700)
             _require_version(binary, private)
             case_count = _run_contract(binary, SCAN_POLICY, private)
-    except ValueError as exc:
+            dpkg_count = _run_dpkg_contract(binary, SCAN_POLICY, private)
+    except (ValueError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     print(f"Native Trivy retirement contract passed: {case_count} cases")
+    print(f"Native Trivy dpkg contract passed: {dpkg_count} cases")
     return 0
 
 

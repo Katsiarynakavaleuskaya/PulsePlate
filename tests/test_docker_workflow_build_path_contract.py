@@ -3338,6 +3338,32 @@ def test_pcre2_source_download_rejects_wrong_actual_bytes(
     assert list(output.iterdir()) == []
 
 
+def test_backend_runtime_installs_official_bookworm_shadow_packages_at_fixed_floor() -> None:
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text()
+    runtime = dockerfile.split(" AS runtime-base\n", 1)[1].split("\nFROM ", 1)[0]
+    install = runtime.split("apt-get install -y --no-install-recommends", 1)[1].split("&&", 1)[0]
+    installed_packages = install.replace("\\", "").split()
+    assert {"login", "passwd"} <= set(installed_packages)
+    version_guard = runtime.split("for package in login passwd; do", 1)[1].split("done", 1)[0]
+    assert "dpkg-query -W -f='${Version}'" in version_guard
+    assert 'dpkg --compare-versions "${version}" ge "1:4.13.1+dfsg1-0+deb12u1"' in version_guard
+    assert "exit 1" in version_guard
+
+
+def test_backend_production_checks_absence_of_dpkg_source_packages_and_files() -> None:
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text()
+    production = dockerfile.split("FROM runtime-base AS production\n", 1)[1].split("\nFROM ", 1)[0]
+    pruned = production.split("# SECURITY: production-package-pruning-start", 1)[1]
+    package_guard = pruned.split("for package in dpkg-dev libdpkg-perl; do", 1)[1].split("done", 1)[
+        0
+    ]
+    assert "dpkg-query" in package_guard
+    assert "exit 1" in package_guard
+    assert "command -v dpkg-source" in pruned
+    assert "/usr/bin/dpkg-source" in pruned
+    assert "/usr/share/perl5/Dpkg/Source/Package/V3/Quilt.pm" in pruned
+
+
 def test_runtime_and_production_require_the_official_fixed_bookworm_libzstd() -> None:
     dockerfile = (REPO_ROOT / "Dockerfile").read_text()
     runtime = dockerfile.split(" AS runtime-base\n", 1)[1].split("\nFROM ", 1)[0]

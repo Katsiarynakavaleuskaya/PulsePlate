@@ -2715,19 +2715,102 @@ _AM_READER_TEST_EDIT = (
 )
 
 
-_COMPILER_REPAIR_BLOBS = {
+# The checker and its own regression file stay in the complete authenticated
+# tree. Caller substitutions, the query fixture and the baseline have separate proofs.
+_COMPILER_REPAIR_BLOBS: dict[str, tuple[str | None, str]] = {
+    ".github/workflows/frontend-ci.yml": (
+        "21bcf5dcdaccea10081fdec7470ad9f297c63d75",  # pragma: allowlist secret - public Git blob
+        "2c8c4bcd34b3821333671944185d59a4585de90a",  # pragma: allowlist secret - public Git blob
+    ),
+    "AGENTS.md": (
+        "1f5dcf3bdda04abf053f1e9940ef39965c7ed928",  # pragma: allowlist secret - public Git blob
+        "3a44bffebcec4157eb97e8fe4da7a0f324d70395",  # pragma: allowlist secret - public Git blob
+    ),
+    "Dockerfile": (
+        "94236b52cc4043c78fbb800007e33ae2e57f6038",  # pragma: allowlist secret - public Git blob
+        "c238ebb7bc96863df182065ceddb69bdeac23a77",  # pragma: allowlist secret - public Git blob
+    ),
+    "docs/security/CVE-2026-150246-shadow.md": (
+        None,
+        "b90f640d9e9697be7ef1aba3a97b75689d92b7b2",  # pragma: allowlist secret - public Git blob
+    ),
+    "docs/security/CVE-2026-91094-dpkg.md": (
+        None,
+        "7837b333d8f552b86ed7c030657386ae5799f2ca",  # pragma: allowlist secret - public Git blob
+    ),
+    "scripts/AGENTS.md": (
+        "e4b771ea34f16bcd2497ef0f622fdbb5b7b87914",  # pragma: allowlist secret - public Git blob
+        "71bf69bbb34d470e679a8691e71ca256db0496dc",  # pragma: allowlist secret - public Git blob
+    ),
+    "scripts/QUICK_FIX_PRODUCTION.sh": (
+        "3bdb423ddaa01a60bb67524e7b8d41772ed7c614",  # pragma: allowlist secret - public Git blob
+        "a791852cfcfbecbc39175e1cdecdd628818236c6",  # pragma: allowlist secret - public Git blob
+    ),
+    "scripts/ci/caddy_compiler/promote.py": (
+        "75b21b543d3e318309fc9042192f13434c10c93d",  # pragma: allowlist secret - public Git blob
+        "99a98023ef4791cdf71a225c986f8f6d9eafe2b7",  # pragma: allowlist secret - public Git blob
+    ),
+    "scripts/ci/check_trivy_ignore_policy_native.py": (
+        "2c741b3317849b74720b9c4832fea75beef262ce",  # pragma: allowlist secret - public Git blob
+        "248308860b0eff729947a265abf0415df231ed94",  # pragma: allowlist secret - public Git blob
+    ),
+    "scripts/ci/fetch_docker_source_artifacts.py": (
+        "c981cb3fb604d9b62a66765c5cae7721c430574a",  # pragma: allowlist secret - public Git blob
+        "c847729a189c8d733fbad8cea5073877ffe368df",  # pragma: allowlist secret - public Git blob
+    ),
+    "scripts/ci/prometheus_source_image.py": (
+        "6af4c12bb7e81d1e8aecbe22acc24245e99ca1c7",  # pragma: allowlist secret - public Git blob
+        "3fc0474e60967b746043ea643ca7cbfe63d419d4",  # pragma: allowlist secret - public Git blob
+    ),
+    "scripts/deploy.sh": (
+        "633a2e6e9ec94ecb7c1b11cebae695ea93a801ce",  # pragma: allowlist secret - public Git blob
+        "edd6cf3fc649df1cab2f1bc8d302f35b58ceb54a",  # pragma: allowlist secret - public Git blob
+    ),
+    "scripts/deploy_production.sh": (
+        "8a0a29fa03ad7dd5dae69958450cc2a8bbab2cb0",  # pragma: allowlist secret - public Git blob
+        "2418d16ca28bb21ee5d68e92856f0a11222e2252",  # pragma: allowlist secret - public Git blob
+    ),
+    "tests/fixtures/check_trivy_bookworm_backport.py": (
+        "31208f628a16fa03e905bcef8219f222a585ba20",  # pragma: allowlist secret - public Git blob
+        "d17fb2870152e66d6d59d85d826f83e14ee3350b",  # pragma: allowlist secret - public Git blob
+    ),
+    "tests/test_caddy_compiler_promotion.py": (
+        "e5bbe74eb2c6b5b759382337743df18b88fff8a7",  # pragma: allowlist secret - public Git blob
+        "0b3594638282f42244f95fdec16c99428b2f36e4",  # pragma: allowlist secret - public Git blob
+    ),
+    "tests/test_caddy_deploy_provenance.py": (
+        "90b7c3a4810503256b03deb899ceee9f5af3f5c6",  # pragma: allowlist secret - public Git blob
+        "e4380db621220e3797f3d850ab479615cdf5bf5e",  # pragma: allowlist secret - public Git blob
+    ),
+    "tests/test_cd_workflow_production_deploy_gate.py": (
+        "23dc1998bd18dbf46fe918673214cde2a914a9eb",  # pragma: allowlist secret - public Git blob
+        "9a0d46be2d6015eb0ab71f4165942706f778f5e9",  # pragma: allowlist secret - public Git blob
+    ),
     "tests/test_deploy_contract_scripts.py": (
         "522b61ad7bf7ce0af0b97bf5eebe2f3edc189d49",  # pragma: allowlist secret - public Git blob
         "afa8db5f66737e9d5c65e16b76822ffed147b253",  # pragma: allowlist secret - public Git blob
     ),
-    "scripts/ci/caddy_compiler/promote.py": (
-        "75b21b543d3e318309fc9042192f13434c10c93d",  # pragma: allowlist secret - public Git blob
-        "b8d23a9544819da48ae0bd5c4737718bba09ac44",  # pragma: allowlist secret - public Git blob
+    "tests/test_docker_workflow_build_path_contract.py": (
+        "67813f099ba6800bd0238ba07f485dc33f5b9728",  # pragma: allowlist secret - public Git blob
+        "0430a1ea5266f8e34cab16feb454c414deb9697e",  # pragma: allowlist secret - public Git blob
     ),
-    "tests/test_caddy_compiler_promotion.py": (
-        "e5bbe74eb2c6b5b759382337743df18b88fff8a7",  # pragma: allowlist secret - public Git blob
-        "3ae506ed523d489fb64c8a5e2cf8fe80eef4516c",  # pragma: allowlist secret - public Git blob
+    "tests/test_prometheus_source_image.py": (
+        "c8bb276d7eddd7c8e6ec3eeee38d0a2addd3b288",  # pragma: allowlist secret - public Git blob
+        "e2d93148bbc9f8a671eac11ff9fcd844d0abdd1e",  # pragma: allowlist secret - public Git blob
     ),
+    "tests/test_trivy_ignore_policy_expiry.py": (
+        "29ee224b231c23bd37dcd06dbd50888daacdcc65",  # pragma: allowlist secret - public Git blob
+        "3ec8568a7e14aca8c2ed464031f3dcadd35f1e5b",  # pragma: allowlist secret - public Git blob
+    ),
+    "trivy/ignore-policy.rego": (
+        "09e5eacf7584d28206aaea8efb15857b77aa0e11",  # pragma: allowlist secret - public Git blob
+        "aee0fae121d93e2b6ab21a5ff0499e6cfeb13aab",  # pragma: allowlist secret - public Git blob
+    ),
+}
+# Keep the older query-only receiver and its pin-only W disjoint. A change to
+# any additional protected path selects the complete compiler/security delta.
+_COMPILER_REPAIR_PATHS = (_COMPILER_REPAIR_BLOBS.keys() - _PUBLISHER_REPAIR_FILES) | {
+    "tests/test_deploy_contract_scripts.py",
 }
 _COMPILER_RECOVERY_BLOCK = (
     "8f9aea26139d92ac6632d853d282162fd07cc1680fd684f5b3007bcf7d97270f",  # pragma: allowlist secret - public CD block SHA-256
@@ -2742,41 +2825,46 @@ def _compiler_recovery_amendment(
     from scripts.ci.prometheus_source_image import require
 
     cd = ".github/workflows/cd.yml"
+    ci = ".github/workflows/ci.yml"
     files = {
         *_COMPILER_REPAIR_BLOBS,
         _AM_READER_TEST,
         cd,
-        ".github/workflows/frontend-ci.yml",
-        "scripts/AGENTS.md",
+        ".secrets.baseline",
         "scripts/ci/check_docker_runtime_dependency_surface.py",
-        "scripts/ci/fetch_docker_source_artifacts.py",
-        "scripts/deploy.sh",
-        "scripts/deploy_production.sh",
-        "tests/test_caddy_deploy_provenance.py",
-        "tests/test_cd_workflow_production_deploy_gate.py",
         "tests/test_docker_runtime_dependency_surface.py",
-        "tests/test_docker_workflow_build_path_contract.py",
     }
     if controller is not None:
-        files.add(".github/workflows/ci.yml")
-    compiler_edit = bool(_COMPILER_REPAIR_BLOBS.keys() & delta.keys())
+        files.add(ci)
+    compiler_edit = bool(_COMPILER_REPAIR_PATHS & delta.keys())
     if compiler_edit:
-        require(set(delta) - {".secrets.baseline"} == files, "publisher_2508_recovery_inventory")
+        require(set(delta) == files, "publisher_2508_recovery_inventory")
     else:
         # Only an older W can have a changed CD caller without the compiler pair.
         require(controller is not None and cd in delta, "publisher_2508_recovery_inventory")
     for path, (old, new) in delta.items():
-        if not compiler_edit and path != cd:
+        if not compiler_edit and path not in (cd, ci):
             continue
-        mode = "100755" if path in _CHECKPOINT_WRAPPERS else "100644"
-        if old is None or new is None or old[0] != mode or new[0] != mode:
+        mode = "100755" if path in _PROM_REPAIR_WRAPPERS else "100644"
+        if new is None or new[0] != mode:
             raise ValueError("publisher_2508_recovery_regular")
         if path in _COMPILER_REPAIR_BLOBS:
+            original_oid, current = _COMPILER_REPAIR_BLOBS[path]
+            expected = None if original_oid is None else (mode, original_oid)
             require(
-                (old[1], new[1]) == _COMPILER_REPAIR_BLOBS[path],
+                old == expected and new[1] == current,
                 "publisher_2508_recovery_blobs",
             )
-        if path != cd:
+            continue
+        if old is None or old[0] != mode:
+            raise ValueError("publisher_2508_recovery_regular")
+        if path == ".secrets.baseline":
+            require(
+                _publisher_baseline_projection(read, old[1])
+                == _publisher_baseline_projection(read, new[1]),
+                "publisher_2508_recovery_baseline",
+            )
+        if path not in (cd, ci):
             continue
         before, after = (_publisher_git_blob(read, row[1]) for row in (old, new))
         if controller is not None:
@@ -2792,7 +2880,7 @@ def _compiler_recovery_amendment(
                 "publisher_2508_recovery_caller",
             )
             after = after.replace(pin + controller.encode(), pin + prior[0], 1)
-        if not compiler_edit:
+        if not compiler_edit or path == ci:
             require(before == after, "publisher_2508_recovery_inventory")
             continue
         start = b"\n  caddy-compiler-recovery:\n"
@@ -2830,9 +2918,9 @@ def _publisher_maintenance_delta(
         and pr["head"]["ref"] == _AM_READER_BRANCH
     )
     if reader_repair:
-        allowed = allowed | {_AM_READER_TEST, *_COMPILER_REPAIR_BLOBS}
+        allowed = allowed | {_AM_READER_TEST, *_COMPILER_REPAIR_PATHS}
     delta = _publisher_tree_delta(read, base, endpoint, allowed)
-    if reader_repair and ({".github/workflows/cd.yml", *_COMPILER_REPAIR_BLOBS} & delta.keys()):
+    if reader_repair and ({".github/workflows/cd.yml", *_COMPILER_REPAIR_PATHS} & delta.keys()):
         _compiler_recovery_amendment(read, delta, controller)
     if _AM_READER_TEST in delta:
         require(
@@ -2840,7 +2928,7 @@ def _publisher_maintenance_delta(
             and "scripts/ci/fetch_docker_source_artifacts.py" in delta,
             "publisher_2508_exact_reader_fixture",
         )
-    require_publisher_repair_paths(set(delta) - {_AM_READER_TEST, *_COMPILER_REPAIR_BLOBS})
+    require_publisher_repair_paths(set(delta) - {_AM_READER_TEST, *_COMPILER_REPAIR_PATHS})
     return delta
 
 

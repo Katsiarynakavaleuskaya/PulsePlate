@@ -9579,6 +9579,21 @@ def test_publisher_2508_exact_reader_amendment(historical: bool, fault: str | No
         ("wrong-pr", "publisher_repair_complete_maintenance_delta"),
         ("missing-test", "publisher_2508_recovery_inventory"),
         ("missing-history", "publisher_2508_recovery_inventory"),
+        ("missing-doc", "publisher_2508_recovery_inventory"),
+        ("missing-helper", "publisher_2508_recovery_inventory"),
+        ("missing-baseline", "publisher_2508_recovery_inventory"),
+        ("changed-baseline", "publisher_2508_recovery_baseline"),
+        ("ci-tamper", "publisher_2508_recovery_inventory"),
+        ("helper", "publisher_2508_recovery_blobs"),
+        ("rego", "publisher_2508_recovery_blobs"),
+        ("old-rego", "publisher_2508_recovery_blobs"),
+        ("dockerfile", "publisher_2508_recovery_blobs"),
+        ("doc-bytes", "publisher_2508_recovery_blobs"),
+        ("existing-doc", "publisher_2508_recovery_blobs"),
+        ("doc-mode", "publisher_2508_recovery_regular"),
+        ("quick-mode", "publisher_2508_recovery_regular"),
+        ("wrapper", "publisher_2508_recovery_blobs"),
+        ("unrelated", "publisher_repair_complete_maintenance_delta"),
         ("history-drift", "publisher_2508_recovery_blobs"),
         ("block-only", "publisher_2508_recovery_inventory"),
         ("cd-only", "publisher_2508_recovery_inventory"),
@@ -9603,27 +9618,63 @@ def test_publisher_2508_compiler_recovery_amendment(
     fixture = "tests/test_alertmanager_compress_publication.py"
     cd = ".github/workflows/cd.yml"
     ci = ".github/workflows/ci.yml"
-    source, target = {}, {}
-    for path in (
+    helper = "scripts/ci/prometheus_source_image.py"
+    rego = "trivy/ignore-policy.rego"
+    quick = "scripts/QUICK_FIX_PRODUCTION.sh"
+    doc = "docs/security/CVE-2026-91094-dpkg.md"
+    additions = {doc, "docs/security/CVE-2026-150246-shadow.md"}
+    approved = {
         ".github/workflows/frontend-ci.yml",
+        "AGENTS.md",
+        "Dockerfile",
         "scripts/AGENTS.md",
-        "scripts/ci/check_docker_runtime_dependency_surface.py",
+        "scripts/ci/check_trivy_ignore_policy_native.py",
         "scripts/ci/fetch_docker_source_artifacts.py",
         "scripts/deploy.sh",
         "scripts/deploy_production.sh",
+        "tests/fixtures/check_trivy_bookworm_backport.py",
         "tests/test_caddy_deploy_provenance.py",
         "tests/test_cd_workflow_production_deploy_gate.py",
-        "tests/test_docker_runtime_dependency_surface.py",
         "tests/test_docker_workflow_build_path_contract.py",
+        "tests/test_prometheus_source_image.py",
+        "tests/test_trivy_ignore_policy_expiry.py",
         compiler,
         test,
         history,
+        helper,
+        rego,
+        quick,
+        *additions,
+    }
+    assert set(runtime_surface._COMPILER_REPAIR_BLOBS) == approved
+    assert {
+        name
+        for name, (old_id, _) in runtime_surface._COMPILER_REPAIR_BLOBS.items()
+        if old_id is None
+    } == additions
+    source, target = {}, {}
+    for path in (
+        *sorted(approved),
         fixture,
+        "scripts/ci/check_docker_runtime_dependency_surface.py",
+        "tests/test_docker_runtime_dependency_surface.py",
     ):
         mode = "100755" if path.endswith(".sh") else "100644"
-        source[path] = (mode, b"before " + path.encode())
+        if path not in additions:
+            source[path] = (mode, b"before " + path.encode())
         target[path] = (mode, b"after " + path.encode())
-    pins = {p: (blob(source[p][1]), blob(target[p][1])) for p in (compiler, test, history)}
+    pins = {
+        p: (None if p in additions else blob(source[p][1]), blob(target[p][1])) for p in approved
+    }
+    for index, files in enumerate((source, target)):
+        policy = {
+            "generated_at": f"2026-12-16T00:00:0{index}Z",
+            "results": {},
+            "version": "1.5.0",
+        }
+        if fault == "changed-baseline" and index:
+            policy["version"] = "other"
+        files[".secrets.baseline"] = ("100644", json.dumps(policy).encode())
     monkeypatch.setattr(runtime_surface, "_COMPILER_REPAIR_BLOBS", pins)
     monkeypatch.setattr(
         runtime_surface,
@@ -9663,7 +9714,33 @@ def test_publisher_2508_compiler_recovery_amendment(
     elif fault == "history-drift":
         target[history] = ("100644", b"unreviewed history fixture")
     elif fault == "extra":
-        target["AGENTS.md"] = ("100644", b"extra file")
+        target["docs/roadmap/BACKLOG_LEDGER.md"] = ("100644", b"extra file")
+    elif fault == "unrelated":
+        target["app/main.py"] = ("100644", b"outside the maintenance set")
+    elif fault == "missing-doc":
+        del target[doc]
+    elif fault == "missing-helper":
+        target[helper] = source[helper]
+    elif fault == "missing-baseline":
+        target[".secrets.baseline"] = source[".secrets.baseline"]
+    elif fault == "existing-doc":
+        source[doc] = ("100644", b"already existed")
+    elif fault == "doc-mode":
+        target[doc] = ("100755", target[doc][1])
+    elif fault == "quick-mode":
+        source[quick] = ("100644", source[quick][1])
+        target[quick] = ("100644", target[quick][1])
+    elif fault == "old-rego":
+        source[rego] = ("100644", b"another base")
+    elif fault in ("helper", "rego", "dockerfile", "doc-bytes", "wrapper"):
+        path = {
+            "helper": helper,
+            "rego": rego,
+            "dockerfile": "Dockerfile",
+            "doc-bytes": doc,
+            "wrapper": quick,
+        }[fault]
+        target[path] = (target[path][0], target[path][1] + b"drift")
     if fault in ("block-only", "cd-only"):
         target = source.copy()
         if fault == "cd-only":
@@ -9674,14 +9751,30 @@ def test_publisher_2508_compiler_recovery_amendment(
     if historical:
         for name in (ci, cd):
             target[name] = ("100644", target[name][1].replace(b"a" * 40, controller.encode()))
+    if fault == "ci-tamper":
+        target[ci] = ("100644", target[ci][1] + b"extra CI instruction")
+        if not historical:
+            controller = node(base, target, "changed controller")
     endpoint = node(controller, target, "callers") if historical else controller
     branch = "other" if fault == "foreign" else "codex/caddy-retained-ordinary-consumer"
     pr = {"head": {"ref": branch}, "number": 2509 if fault == "wrong-pr" else 2508}
 
     def verify() -> None:
-        runtime_surface._publisher_maintenance_delta(
+        result = runtime_surface._publisher_maintenance_delta(
             rows.__getitem__, base, endpoint, pr, controller=controller if historical else None
         )
+        expected = {
+            *approved,
+            fixture,
+            cd,
+            ".secrets.baseline",
+            "scripts/ci/check_docker_runtime_dependency_surface.py",
+            "tests/test_docker_runtime_dependency_surface.py",
+        }
+        if historical:
+            expected.add(ci)
+        assert set(result) == expected
+        assert len(result) == (28 if historical else 27)
 
     if reason is None:
         verify()
@@ -9691,7 +9784,7 @@ def test_publisher_2508_compiler_recovery_amendment(
                     rows.__getitem__, base, endpoint, pr, controller="e" * 40
                 )
     else:
-        error = ValueError if fault == "mode" else QualificationError
+        error = ValueError if reason == "publisher_2508_recovery_regular" else QualificationError
         with pytest.raises(error, match=f"^{reason}$"):
             verify()
 

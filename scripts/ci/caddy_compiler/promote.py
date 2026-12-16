@@ -274,7 +274,7 @@ def recovery_repair(read: Read, revision: str) -> dict[str, Any]:
 
 def recovery_material(
     api: native.GitHubRead, read: Read, merge: str, revision: str, head: str
-) -> dict[str, bytes]:
+) -> tuple[str, dict[str, bytes], dict[str, bytes]]:
     """Authenticate M→B, the reviewed repair squash R, and R→H without executing H."""
     repair = recovery_repair(read, revision)
     grant = publisher_repair_dispatch(read, repair, historical=True)
@@ -283,7 +283,7 @@ def recovery_material(
     base = grant["base"]
     native.require_native_ancestor(api, merge, base)
     native.require_native_ancestor(api, revision, head)
-    original = _publisher_source_files(read, merge, PROTECTED_PATHS)
+    original: dict[str, bytes] = _publisher_source_files(read, merge, PROTECTED_PATHS)
     repaired: dict[str, bytes] = _publisher_source_files(read, revision, PROTECTED_PATHS)
     native.require(
         original == _publisher_source_files(read, base, PROTECTED_PATHS)
@@ -302,10 +302,12 @@ def recovery_material(
             "scripts/ci/check_docker_runtime_dependency_surface.py",
             "scripts/ci/caddy_compiler/promote.py",
             "scripts/ci/fetch_docker_source_artifacts.py",
+            "scripts/ci/prometheus_source_image.py",
+            "trivy/ignore-policy.rego",
         },
         "compiler_recovery_repair_inventory",
     )
-    return repaired
+    return base, original, repaired
 
 
 def recovery_selection(
@@ -314,9 +316,10 @@ def recovery_selection(
     pr: dict[str, Any],
     head: str,
     selected: dict[str, Any],
+    work: Path,
     read: Read | None = None,
-) -> None:
-    """Authenticate the original selection at M separately from the real dispatch at H."""
+) -> Path:
+    """Use M as producer data only while executing the authenticated recovery checkout."""
     merge, final = pr["merge_commit_sha"], pr["head"]["sha"]
     revision = os.environ.get("CADDY_RECOVERY_SOURCE", merge)
     git = shutil.which("git")
@@ -333,6 +336,7 @@ def recovery_selection(
     )
     if read is None:
         read = _alertmanager_repair_reader(api, reuse_git_objects=True)
+    base = merge
     if revision == merge:
         # The original workflow checked out M. Never retry this case on a failed repair.
         native.require_native_ancestor(api, merge, head)
@@ -341,8 +345,9 @@ def recovery_selection(
             material == _publisher_source_files(read, head, PROTECTED_PATHS),
             "compiler_recovery_protected_drift",
         )
+        original = material
     else:
-        material = recovery_material(api, read, merge, revision, head)
+        base, original, material = recovery_material(api, read, merge, revision, head)
     for name, data in material.items():
         path = root / name
         native.real_directory(path.parent)
@@ -352,8 +357,10 @@ def recovery_selection(
             "compiler_recovery_checkout",
         )
     producers = (*native.PRODUCER_FILES, native.MANIFEST_PATH)
-    merged = {name: material[name] for name in producers}
-    native.authenticate_material_files(root, merged, api.deadline)
+    merged = {name: original[name] for name in producers}
+    native.authenticate_material_files(
+        root, {name: material[name] for name in producers}, api.deadline
+    )
     previous = api.source_files(native.OWNER_BOOTSTRAP_BASE, producers)
     native.require(
         native.classify_source_change(previous, merged) == "manifest_changed",
@@ -370,12 +377,39 @@ def recovery_selection(
         "compiler_recovery_original_PR",
     )
     native._owner_selected_graph(api, authenticated, selected, final)
-    native.authenticate_producer_inputs(api, root, producer["source_head"])
+    if revision == merge:
+        native.authenticate_producer_inputs(api, root, producer["source_head"])
+        return root
+    # The canonical reader authenticates producer inputs against the selected
+    # original before returning this private data directory. Never import it.
+    data_root: Path = native.candidate_source_root(
+        api,
+        root,
+        work,
+        {
+            "mode": "historical_main_recovery",
+            "head": head,
+            "publisher_head": head,
+            "comparison_base": base,
+            "historical_source_head": merge,
+        },
+    )
+    if not isinstance(data_root, Path) or data_root != work / "historical-source":
+        raise native.QualificationError("compiler_recovery_data_root")
+    for name, raw in merged.items():
+        leaf = data_root / name
+        native.real_directory(leaf.parent)
+        native.require(
+            stat.S_IMODE(leaf.lstat().st_mode) == 0o600
+            and native.file_hash(leaf, api.deadline, maximum_bytes=1024**2) == native.sha(raw),
+            "compiler_recovery_original_data",
+        )
+    return data_root
 
 
 def copier_coordinates(
-    api: native.GitHubRead, root: Path, pr: dict[str, Any], head: str, read: Read
-) -> tuple[dict[str, Any], dict[str, Any]]:
+    api: native.GitHubRead, root: Path, pr: dict[str, Any], head: str, read: Read, work: Path
+) -> tuple[dict[str, Any], dict[str, Any], Path]:
     """Bind the selected P2 and its tool to the actual merged checkout."""
     event = native.one_object(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     actual, merge = main_source(event, os.environ, pr)
@@ -404,8 +438,9 @@ def copier_coordinates(
         "compiler_copier_owner_generation",
     )
     if recovery:
-        recovery_selection(api, root, pr, head, selected, read)
+        data_root = recovery_selection(api, root, pr, head, selected, work, read)
     else:
+        data_root = root
         native.exact_data(
             native.event_admission(api, root, event, "push", head),
             {
@@ -421,7 +456,7 @@ def copier_coordinates(
         "compiler_merged_manifest_bytes",
     )
     native.exact_data(native.one_object(original), selected)
-    return candidate, tool
+    return candidate, tool, data_root
 
 
 def qualified_copier(
@@ -952,8 +987,8 @@ def prepare_inputs(
 ) -> None:
     read, pr, before, head = live_source(api, "prepare", seconds)
     archive, receipt = uploaded_compiler(api, read, pr, before, scratch)
-    candidate, coordinates = copier_coordinates(api, root, pr, head, read)
-    tool = qualified_copier(api, root, scratch, coordinates)
+    candidate, coordinates, data_root = copier_coordinates(api, root, pr, head, read, scratch)
+    tool = qualified_copier(api, data_root, scratch, coordinates)
     (scratch / "candidate" / "pair.json").rename(stage / "pair.json")
     verify_qualification(api, read, stage, candidate)
     verify_copier_predecessors(api, read, candidate, coordinates)
@@ -1027,7 +1062,7 @@ def promote(
     metadata = stage / "artifacts.json"
     if phase == "check":
         compiler, receipt = original_compiler(api, read, pr, before)
-        candidate, copier = copier_coordinates(api, root, pr, head, read)
+        candidate, copier, _ = copier_coordinates(api, root, pr, head, read, work / "inputs")
         qualification = verify_qualification(api, read, stage, candidate)
         pair, tool_record = verify_copier_predecessors(api, read, candidate, copier)
         native.exact_data(prepared, {"compiler": receipt, "tool": copier})
@@ -1377,11 +1412,13 @@ def main(phase: str = "publish") -> None:
             if phase == "prepare":
                 native.fresh_directory(stage)
                 owned_stage = directory_id(stage)
+            if phase == "prepare" or (phase == "check" and recovery):
                 native.fresh_directory(scratch)
                 scratch_identity = directory_id(scratch)
                 cleanup_steps.append(
                     ("Compiler input cleanup", partial(remove_owned, scratch, scratch_identity))
                 )
+            if phase == "prepare":
                 prepare_inputs(api, root, scratch, stage, seconds)
             else:
                 if phase == "check":

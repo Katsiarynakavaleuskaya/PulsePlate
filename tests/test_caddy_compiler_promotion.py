@@ -357,10 +357,10 @@ def test_recovery_binds_the_squash_and_advanced_main_independently(
             else "compiler_recovery_checkout"
         )
         with pytest.raises(n.QualificationError, match=diagnostic):
-            publisher.recovery_selection(api, tmp_path, pr, live, selected)
+            publisher.recovery_selection(api, tmp_path, pr, live, selected, tmp_path)
         assert observed == [("ancestry", merge, live)]
     else:
-        publisher.recovery_selection(api, tmp_path, pr, live, selected)
+        publisher.recovery_selection(api, tmp_path, pr, live, selected, tmp_path)
         assert observed == [("ancestry", merge, live), ("graph", final), ("source", producer_head)]
 
 
@@ -1943,6 +1943,11 @@ def test_ordinary_main_after_251_commits_does_not_read_expired_pr_artifacts(
         ("post-repair", "compiler_recovery_protected_drift"),
         ("recipe", "compiler_recovery_repair_inventory"),
         ("missing-promoter", "compiler_recovery_repair_inventory"),
+        ("missing-prometheus", "compiler_recovery_repair_inventory"),
+        ("missing-rego", "compiler_recovery_repair_inventory"),
+        ("manifest", "compiler_recovery_repair_inventory"),
+        ("producer-recipe", "compiler_recovery_repair_inventory"),
+        ("build-workflow", "compiler_recovery_repair_inventory"),
     ],
 )
 def test_compiler_recovery_exact_repair_lineage(
@@ -1969,12 +1974,24 @@ def test_compiler_recovery_exact_repair_lineage(
         "scripts/ci/check_docker_runtime_dependency_surface.py",
         "scripts/ci/caddy_compiler/promote.py",
         "scripts/ci/fetch_docker_source_artifacts.py",
+        "scripts/ci/prometheus_source_image.py",
+        "trivy/ignore-policy.rego",
     ):
         repaired[name] = b"reviewed"
     if fault == "recipe":
         repaired["frontend/Dockerfile.caddy-spa"] = b"foreign recipe"
     if fault == "missing-promoter":
         repaired["scripts/ci/caddy_compiler/promote.py"] = b"original"
+    if fault == "missing-prometheus":
+        repaired["scripts/ci/prometheus_source_image.py"] = b"original"
+    if fault == "missing-rego":
+        repaired["trivy/ignore-policy.rego"] = b"original"
+    if fault == "manifest":
+        repaired[publisher.native.MANIFEST_PATH] = b"changed selection"
+    if fault == "producer-recipe":
+        repaired["deploy/prometheus/Containerfile"] = b"changed recipe"
+    if fault == "build-workflow":
+        repaired[".github/workflows/build.yml"] = b"changed workflow"
     files = {merge: original, base: original.copy(), revision: repaired, head: repaired.copy()}
     if fault == "pre-repair":
         files[base]["scripts/ci/prometheus_source_image.py"] = b"drift"
@@ -2003,7 +2020,11 @@ def test_compiler_recovery_exact_repair_lineage(
         with pytest.raises(publisher.native.QualificationError, match=f"^{error}$"):
             publisher.recovery_material(api, read, merge, revision, head)
     else:
-        assert publisher.recovery_material(api, read, merge, revision, head) == repaired
+        assert publisher.recovery_material(api, read, merge, revision, head) == (
+            base,
+            original,
+            repaired,
+        )
         assert ancestry == [(merge, base), (revision, head)]
 
 
@@ -2132,3 +2153,125 @@ def test_recovery_prepared_clock_not_reset(
         publisher.native.QualificationError, match="compiler_recovery_checkout_source"
     ):
         publisher.main("prepare")
+
+
+@pytest.mark.parametrize(
+    "fault,diagnostic",
+    [
+        (None, "qualified copier received original data"),
+        ("source", "full_raw_producer_input_drift"),
+        ("recipe", "historical_recipe_drift"),
+        ("selection", "historical_selected_manifest"),
+        ("rebound", "compiler_recovery_original_data"),
+        ("checkout", "compiler_recovery_checkout"),
+        ("missing", "source_change_inventory"),
+    ],
+)
+def test_recovery_copier_uses_original_prometheus_data_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fault: str | None, diagnostic: str
+) -> None:
+    """Use the real historical materializer and the real producer-input comparison."""
+    n = publisher.native
+    event, env, pr = recovery_source()
+    merge, head = pr["merge_commit_sha"], env["GITHUB_SHA"]
+    base, revision, final = ("c" * 40, "d" * 40, "e" * 40)
+    pr["head"]["sha"] = final
+    pr["commits"] = 2
+    event_path = tmp_path / "event.json"
+    event_path.write_text(json.dumps(event))
+    for name, value in {
+        **env,
+        "GITHUB_EVENT_PATH": str(event_path),
+        "CADDY_RECOVERY_SOURCE": revision,
+    }.items():
+        monkeypatch.setenv(name, value)
+    root = tmp_path / "checkout"
+    work = tmp_path / "private"
+    work.mkdir(mode=0o700)
+    selected = n.read_image_manifest(Path(__file__).resolve().parents[1] / n.MANIFEST_PATH)
+    producer = selected["candidate"]["producer"]
+    source = producer["source_head"]
+    original = dict.fromkeys(publisher.PROTECTED_PATHS, b"reviewed source")
+    original[n.MANIFEST_PATH] = n.canonical_data(selected)
+    helper = n.PRODUCER_FILES[0]
+    original[helper] = b"raise AssertionError('original data must never execute')\n"
+    repaired = {**original, helper: b"new consumer helper", "trivy/ignore-policy.rego": b"new"}
+    for path, raw in repaired.items():
+        leaf = root / path
+        leaf.parent.mkdir(parents=True, exist_ok=True)
+        leaf.write_bytes(raw)
+        leaf.chmod(0o644)
+    if fault == "checkout":
+        (root / helper).write_bytes(original[helper])
+    prepared = {**selected, "phase": "source_prepared", "selection": None, "candidate": None}
+    introduced = original.copy()
+    producing = {**original, n.MANIFEST_PATH: n.canonical_data(prepared)}
+    if fault == "source":
+        producing[helper] = repaired[helper]
+    if fault == "recipe":
+        introduced[n.PRODUCER_FILES[2]] = b"substituted recipe"
+    if fault == "selection":
+        introduced[n.MANIFEST_PATH] += b" "
+    if fault == "rebound":
+        introduced[helper] = producing[helper] = b"different historical helper"
+    if fault == "missing":
+        del introduced[helper]
+    originals = {
+        n.OWNER_BOOTSTRAP_BASE: producing,
+        source: producing,
+        merge: introduced,
+        head: repaired,
+    }
+    calls = []
+
+    class API:
+        deadline = time.monotonic() + 60
+
+        def _capture(self, argv: list[str], *args: Any, **kwargs: Any) -> bytes:
+            assert argv[-2:] == ["rev-parse", "HEAD"]
+            return (revision + "\n").encode()
+
+        def source_files(self, sha: str, paths: tuple[str, ...]) -> dict[str, bytes]:
+            calls.append(sha)
+            return {path: originals[sha][path] for path in paths if path in originals[sha]}
+
+        def json(self, path: str) -> dict[str, Any]:
+            assert path == f"/repos/{publisher.REPOSITORY}/pulls/2513"
+            return pr
+
+        def pages(self, path: str, key: None, count: int) -> list[dict[str, Any]]:
+            assert path.endswith("/pulls/2513/commits") and key is None and count == 2
+            return [{"sha": source, "parents": []}, {"sha": final, "parents": [{"sha": source}]}]
+
+    api = API()
+    ancestry = []
+    monkeypatch.setattr(n, "require_native_ancestor", lambda _, a, b: ancestry.append((a, b)))
+    monkeypatch.setattr(n, "_owner_selected_graph", lambda *_: None)
+    monkeypatch.setattr(
+        publisher, "live_source", lambda *_: (dict().__getitem__, pr, n.OWNER_BOOTSTRAP_BASE, head)
+    )
+    monkeypatch.setattr(publisher, "uploaded_compiler", lambda *_: (work / "original.tar", {}))
+    monkeypatch.setattr(publisher, "recovery_material", lambda *_: (base, original, repaired))
+
+    def payload(reader: Any, checkout: Path, scratch: Path) -> dict[str, Any]:
+        assert reader is api and scratch == work
+        assert checkout == work / "historical-source"
+        assert set(
+            p.relative_to(checkout).as_posix() for p in checkout.rglob("*") if p.is_file()
+        ) == {
+            *n.PRODUCER_FILES,
+            n.MANIFEST_PATH,
+        }
+        for name in (*n.PRODUCER_FILES, n.MANIFEST_PATH):
+            assert (checkout / name).read_bytes() == original[name]
+            assert (checkout / name).stat().st_mode & 0o777 == 0o600
+        assert (root / helper).read_bytes() == repaired[helper]
+        assert ancestry == [(merge, base), (base, head)]
+        assert source in calls
+        raise RuntimeError("qualified copier received original data")
+
+    monkeypatch.setattr(n, "candidate_payload", payload)
+    with pytest.raises(RuntimeError, match=f"^{diagnostic}$"):
+        publisher.prepare_inputs(api, root, work, tmp_path / "stage", 3600)
+    if fault in ("missing", "selection", "checkout", "recipe"):
+        assert not (work / "historical-source").exists()

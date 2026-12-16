@@ -5995,7 +5995,9 @@ def authenticate_producer_inputs(
     }
 
 
-def classify_source_change(base: dict[str, bytes], head: dict[str, bytes]) -> str:
+def classify_source_change(
+    base: dict[str, bytes], head: dict[str, bytes], *, historical: bool = False
+) -> str:
     """Select one closed raw-source case; classification grants no image validity."""
     paths = {*PRODUCER_FILES, MANIFEST_PATH}
     require(
@@ -6010,14 +6012,15 @@ def classify_source_change(base: dict[str, bytes], head: dict[str, bytes]) -> st
         "source_change_inventory",
     )
     if base[MANIFEST_PATH] != head[MANIFEST_PATH]:
+        require(not historical, "historical_selected_manifest")
         return "manifest_changed"
-    if base[PRODUCER_FILES[0]] == head[PRODUCER_FILES[0]]:
-        return "unchanged_published"
-    require(
-        all(base[name] == head[name] for name in PRODUCER_FILES[1:]),
-        "source_change_recipe_drift",
-    )
-    return "historical_helper_change"
+    same_helper = base[PRODUCER_FILES[0]] == head[PRODUCER_FILES[0]]
+    if historical or not same_helper:
+        require(
+            all(base[name] == head[name] for name in PRODUCER_FILES[1:]),
+            "historical_recipe_drift" if historical else "source_change_recipe_drift",
+        )
+    return "unchanged_published" if same_helper else "historical_helper_change"
 
 
 def require_native_ancestor(api: GitHubRead, ancestor: str, head: str) -> None:
@@ -6133,11 +6136,8 @@ def _historical_selected_files(
     require_native_ancestor(api, selected, base)
     require_native_ancestor(api, base, head)
     files = api.source_files(selected, (*PRODUCER_FILES, MANIFEST_PATH))
-    require(files[MANIFEST_PATH] == current[MANIFEST_PATH], "historical_selected_manifest")
-    require(
-        all(files[name] == current[name] for name in PRODUCER_FILES[1:]),
-        "historical_recipe_drift",
-    )
+    # Check the same closed inventory before any supplied path can reach materialization.
+    classify_source_change(files, current, historical=True)
     return selected, files
 
 

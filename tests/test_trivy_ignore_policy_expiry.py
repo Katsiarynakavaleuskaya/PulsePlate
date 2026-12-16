@@ -1079,6 +1079,7 @@ def test_native_trivy_main_fails_closed_and_passes_bound_inputs(
     monkeypatch.setattr(native_policy, "SCAN_POLICY", scan_copy)
     monkeypatch.setattr(native_policy, "_trivy_binary", lambda: "/usr/bin/trivy")
     contexts: list[Path] = []
+    checks: list[str] = []
 
     def version(_binary: str, private: Path) -> None:
         contexts.append(private)
@@ -1087,13 +1088,22 @@ def test_native_trivy_main_fails_closed_and_passes_bound_inputs(
 
     def contract(_binary: str, policy: Path, private: Path) -> int:
         assert contexts[-1] == private and policy == scan_copy
+        checks.append("retirement")
         return 122
+
+    def dpkg_contract(binary: str, policy: Path, private: Path) -> int:
+        assert binary == "/usr/bin/trivy"
+        assert contexts[-1] == private and policy == scan_copy
+        checks.append("dpkg")
+        return 0
 
     monkeypatch.setattr(native_policy, "_require_version", version)
     monkeypatch.setattr(native_policy, "_run_contract", contract)
+    monkeypatch.setattr(native_policy, "_run_dpkg_contract", dpkg_contract)
     assert native_policy.main() == 0
     assert "passed: 122 cases" in capsys.readouterr().out
     assert len(contexts) == 1 and not contexts[0].exists()
+    assert checks == ["retirement", "dpkg"]
 
     def reject(_binary: str, policy: Path, private: Path) -> int:
         assert contexts[-1] == private and policy == scan_copy
@@ -1106,6 +1116,7 @@ def test_native_trivy_main_fails_closed_and_passes_bound_inputs(
     scan_copy.write_bytes(b"drift")
     assert native_policy.main() == 1
     assert "differs" in capsys.readouterr().err
+    assert checks == ["retirement", "dpkg"]
 
 
 def test_retired_util_linux_3184_suppression_stays_absent() -> None:
@@ -1688,41 +1699,45 @@ def test_current_policy_uses_only_supported_ignore_rule_heads() -> None:
     assert evaluate_policy_file(POLICY_PATH, today=date(2026, 7, 27)) == []
 
 
-def test_shared_policy_allows_only_the_time_bound_bookworm_backport() -> None:
+def test_shared_policy_allows_only_the_time_bound_w8_dpkg_finding() -> None:
     policy = _policy_text()
     trivyignore = TRIVYIGNORE_PATH.read_text(encoding="utf-8")
     assert "CVE-2026-124851" not in trivyignore
+    assert "CVE-2026-150246" not in trivyignore
+    assert "CVE-2026-91094" not in trivyignore
     terminal = expiry_guard._CANONICAL_NEVER_IGNORE_POLICY
-    if policy == terminal:
-        return
-
     assert policy.startswith(terminal)
     remaining = policy.removeprefix(terminal).splitlines()
     assert [line for line in remaining if line.startswith("# Suppression expires:")] == [
-        "# Suppression expires: 2026-12-26"
+        "# Suppression expires: 2027-01-15"
     ]
     assert [line for line in remaining if line.startswith("# Review-by:")] == [
-        "# Review-by: 2026-12-26"
+        "# Review-by: 2027-01-15"
     ]
-    assert [line.strip() for line in remaining if line and not line.startswith("#")] == [
-        "ignore if {",
-        'input.VulnerabilityID == "CVE-2026-124851"',
-        'input.PkgName == "libzstd1"',
-        'input.PkgID == "libzstd1@1.5.7+dfsg-1+deb13u1~pulseplate12+1"',
-        'input.InstalledVersion == "1.5.7+dfsg-1+deb13u1~pulseplate12+1"',
-        'input.PkgIdentifier.PURL == "pkg:deb/debian/libzstd1@'
-        '1.5.7%2Bdfsg-1%2Bdeb13u1~pulseplate12%2B1?arch=amd64&distro=debian-12.15"',
+    rule = [
+        line.strip() for line in remaining if line.strip() and not line.lstrip().startswith("#")
+    ]
+    assert rule[0] == "ignore if {" and rule[-1] == "}"
+    expected_predicates = {
+        'input.VulnerabilityID == "CVE-2026-91094"',
+        'input.PkgName == "dpkg"',
+        'input.PkgID == "dpkg@1.21.23"',
+        'input.InstalledVersion == "1.21.23"',
+        'input.PkgIdentifier.PURL == "pkg:deb/debian/dpkg@1.21.23?arch=amd64&distro=debian-12.15"',
+        "input.Layer.DiffID == "
+        '"sha256:81f823b9617547261c907396f63f770deaa554748ff739bedfa650e3bb74595a"',
         'input.DataSource.ID == "debian"',
         'input.DataSource.Name == "Debian Security Tracker"',
         'input.DataSource.URL == "https://salsa.debian.org/security-tracker-team/security-tracker"',
         'input.Severity == "HIGH"',
-        'input.Status == "affected"',
+        'input.Status == "fix_deferred"',
         'object.get(input, "FixedVersion", "") == ""',
-        'time.now_ns() < time.parse_rfc3339_ns("2026-12-27T00:00:00Z")',
-        "}",
-    ]
-    assert evaluate_policy_file(POLICY_PATH, today=date(2026, 12, 26)) == []
-    expired = evaluate_policy_file(POLICY_PATH, today=date(2026, 12, 27))
+        'time.now_ns() < time.parse_rfc3339_ns("2027-01-16T00:00:00Z")',
+    }
+    assert set(rule[1:-1]) == expected_predicates
+    assert len(rule[1:-1]) == len(expected_predicates)
+    assert evaluate_policy_file(POLICY_PATH, today=date(2027, 1, 15)) == []
+    expired = evaluate_policy_file(POLICY_PATH, today=date(2027, 1, 16))
     assert len(expired) == 2
     assert expired[0].startswith("Expired Trivy ignore policy:")
     assert expired[1].startswith("Stale Trivy suppression review date:")
