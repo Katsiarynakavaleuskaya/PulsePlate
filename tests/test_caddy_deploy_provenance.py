@@ -1011,6 +1011,7 @@ def test_cd_builds_attests_scans_and_deploys_both_same_job_digests() -> None:
         ),
     ):
         step = _named_step(steps, name)
+        assert "if" not in step
         assert step.get("continue-on-error") is None
         assert step["uses"] == TRIVY_ACTION
         assert step["env"] == {

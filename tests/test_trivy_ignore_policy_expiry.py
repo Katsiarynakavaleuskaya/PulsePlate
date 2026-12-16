@@ -1873,6 +1873,65 @@ def test_backend_policy_recovery_rejects_substituted_source(
     assert native_policy.recover_shared_policy(active) == shared
 
 
+@pytest.mark.parametrize("cache_miss", [False, True])
+def test_native_retired_policy_runs_visible_controls_without_activation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cache_miss: bool
+) -> None:
+    retired = expiry_guard._CANONICAL_NEVER_IGNORE_POLICY.encode()
+    assert retired == native_policy.RETIRED_POLICY == backport_policy._RETIRED_POLICY
+    source = tmp_path / "trivy" / "ignore-policy.rego"
+    if not cache_miss:
+        source.parent.mkdir()
+        source.write_bytes(retired)
+    scan = tmp_path / "scan.rego"
+    scan.write_bytes(retired)
+    monkeypatch.setattr(native_policy, "SOURCE_POLICY", source)
+    monkeypatch.setattr(native_policy, "SCAN_POLICY", scan)
+    monkeypatch.setattr(native_policy, "_trivy_binary", lambda: "/usr/bin/trivy")
+    monkeypatch.setattr(native_policy, "_require_version", lambda _binary, _private: None)
+    observed: dict[str, int | None] = {}
+
+    def capture(
+        _binary: str,
+        policy: Path,
+        _private: Path,
+        cases: list[tuple[str, dict[str, object], int | None]],
+    ) -> int:
+        assert policy.read_bytes() == retired
+        for label, _, expected in cases:
+            assert label not in observed
+            observed[label] = expected
+        return len(cases)
+
+    monkeypatch.setattr(native_policy, "_run_cases", capture)
+    assert native_policy.main() == 0
+    assert len(observed) == 122 + 24
+    assert list(observed.values()).count(None) == 15 + 5
+    assert set(observed.values()) == {1, None}
+    for kind in ("missing", "empty", "null"):
+        assert observed[f"dpkg/{kind}-fix"] == 1
+    assert scan.read_bytes() == retired
+    assert source.exists() == (not cache_miss)
+
+
+def test_native_retired_policy_rejects_arbitrary_bytes_and_substitution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    retired = native_policy.RETIRED_POLICY
+    source = tmp_path / "tracked.rego"
+    monkeypatch.setattr(native_policy, "SOURCE_POLICY", source)
+    for wrong in (b"", retired.rstrip(), retired + b"\n", retired + b"ignore if { true }\n"):
+        with pytest.raises(ValueError, match="differs from canonical source"):
+            native_policy.verify_retired_policy(wrong)
+    source.symlink_to(tmp_path / "missing.rego")
+    with pytest.raises(ValueError, match="real single-link file"):
+        native_policy.verify_retired_policy(retired)
+    source.unlink()
+    source.write_bytes(retired + b"\n")
+    with pytest.raises(ValueError, match="differs from reviewed source"):
+        native_policy.verify_retired_policy(retired)
+
+
 @pytest.mark.parametrize("standalone", [False, True])
 def test_dpkg_native_control_policy_selection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, standalone: bool
@@ -1918,14 +1977,20 @@ def test_dpkg_native_control_policy_selection(
         assert native_policy._run_dpkg_contract("trivy", control, tmp_path) == 28
         assert len(observed) == 28
     exact = observed["dpkg/missing-fix"][1]
-    assert observed["dpkg/shared-visible"] == (shared, exact, 1)
+    before = b"1800057599999999999"
+    clock = b"time.now_ns()"
+    assert observed["dpkg/shared-visible"] == (shared.replace(clock, before), exact, 1)
     for label, (policy_bytes, _, _) in observed.items():
-        if label != "dpkg/shared-visible" and not label.startswith("dpkg/clock-"):
+        if not label.startswith("dpkg/"):
             assert policy_bytes == active
+        elif label != "dpkg/shared-visible" and not label.startswith("dpkg/clock-"):
+            assert policy_bytes == active.replace(clock, before)
+    for kind in ("missing", "empty", "null"):
+        assert observed[f"dpkg/{kind}-fix"][2] == 0
     for offset, expected in ((-1, 0), (0, 1), (1, 1)):
         clock_policy, finding, count = observed[f"dpkg/clock-{offset}"]
         assert (finding, count) == (exact, expected)
-        assert clock_policy != active and b"time.now_ns()" not in clock_policy
+        assert clock_policy == active.replace(clock, str(1800057600000000000 + offset).encode())
     assert scan.read_bytes() == (shared if standalone else active)
 
 

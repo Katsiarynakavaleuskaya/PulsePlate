@@ -8022,6 +8022,14 @@ def test_owner_pre_send_documented_launch_checks_trusted_checkout_before_read(
     scripts.mkdir(parents=True)
     for filename in ("check_docker_runtime_dependency_surface.py", "prometheus_source_image.py"):
         (scripts / filename).write_bytes((repo / "scripts" / "ci" / filename).read_bytes())
+    # A standalone owner command may add this verified root only after the stdlib.
+    (scripts.parent / "__init__.py").write_text(
+        "import sys, pathlib, os\n"
+        "root = str(pathlib.Path(__file__).resolve().parents[1])\n"
+        "stdlib = str(pathlib.Path(os.__file__).resolve().parent)\n"
+        "assert sys.path.count(root) == 1 and sys.path.index(root) > sys.path.index(stdlib)\n",
+        encoding="utf-8",
+    )
     _fixture_git(control, "init", "-q")
     _fixture_git(control, "add", "scripts")
     _fixture_git(
@@ -10065,9 +10073,9 @@ def test_backend_policy_rejects_scan_subject_swap(
     case.prepare()
     case.assert_activated()
     foreign_image_id = "sha256:" + "d" * 64
+    case.calls.clear()
     if fault == "retagged":
         case.inspect["Id"] = foreign_image_id
-        case.report["Metadata"] = {"ImageID": foreign_image_id}
     elif fault == "report-id":
         case.report["Metadata"] = {"ImageID": foreign_image_id}
     else:
@@ -10075,4 +10083,28 @@ def test_backend_policy_rejects_scan_subject_swap(
 
     with pytest.raises(ValueError, match="Backend scan binding"):
         runtime_surface._finish_backend_policy(case.image, case.report)
+    assert case.calls == ([["image", "inspect", case.image]] if fault == "retagged" else [])
     assert case.tracked.read_bytes() == case.inert
+
+
+@pytest.mark.parametrize("job", ["build", "publish", "staging"])
+def test_retired_backend_policy_preserves_strict_image_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, job: str
+) -> None:
+    from scripts.ci import check_trivy_ignore_policy_native as policy
+
+    case = _BackendPolicyFixture(tmp_path, monkeypatch, job)
+    monkeypatch.setattr(policy, "SOURCE_POLICY", case.tracked)
+    strict = b"package trivy\n\nimport rego.v1\n\ndefault ignore := false\n"
+    case.tracked.write_bytes(strict)
+    case.policy.write_bytes(strict)
+    case.prepare()
+    assert case.policy.read_bytes() == strict
+    assert sum(call[0] == "run" for call in case.calls) == 1
+    if not case.staging:
+        with pytest.raises(ValueError, match="Backend scan binding"):
+            runtime_surface._finish_backend_policy(case.image, {**case.report, "Metadata": {}})
+        case.tracked.unlink()
+        runtime_surface._finish_backend_policy(case.image, case.report)
+        assert case.policy.read_bytes() == strict
+        assert not runtime_surface._backend_scan_record().exists()

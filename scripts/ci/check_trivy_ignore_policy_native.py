@@ -369,6 +369,7 @@ def _run_contract(binary: str, scan_copy: Path, private: Path) -> int:
     return _run_cases(binary, scan_copy, private, cases)
 
 
+RETIRED_POLICY = b"package trivy\n\nimport rego.v1\n\ndefault ignore := false\n"
 SHARED_POLICY_SHA256 = "f839ec7a30938b2143a2ada0efe7cd5c2b884c1098399e351aa05412b42e45b0"  # pragma: allowlist secret - reviewed shared Rego
 _DISABLED = b"    false  # backend-image: disabled\n"
 _ENABLED = b"    true  # backend-image: "
@@ -413,23 +414,38 @@ def recover_shared_policy(active: bytes) -> bytes:
     shared = before + _DISABLED + binding.partition(b"\n")[2]
     # Revalidate the reviewed hash, full ID and exact forward transform.
     backend_policy_image_id(shared, active)
+    _verify_tracked_source(shared)
+    return shared
+
+
+def verify_retired_policy(scan: bytes) -> None:
+    """Admit only the complete canonical never-ignore policy after retirement."""
+    if type(scan) is not bytes or scan != RETIRED_POLICY:
+        raise ValueError("Trivy retired policy differs from canonical source")
+    _verify_tracked_source(scan)
+
+
+def _verify_tracked_source(shared: bytes) -> None:
+    """Allow setup-trivy checkout removal only after independent byte validation."""
     try:
         if SOURCE_POLICY.parent.is_symlink():
             raise ValueError("Trivy shared policy directory must not be a symlink")
         SOURCE_POLICY.lstat()
     except FileNotFoundError:
-        return shared
+        return
     except OSError as exc:
         raise ValueError("Unable to inspect tracked Trivy policy") from exc
     if _policy_bytes(SOURCE_POLICY) != shared:
         raise ValueError("Trivy shared policy differs from reviewed source")
-    return shared
 
 
 def _active_control_policy(scan_copy: Path, private: Path) -> Path:
     """Bind both disposable convert inputs before invoking either scanner."""
     scanned = _policy_bytes(scan_copy)
-    if hashlib.sha256(scanned).hexdigest() == SHARED_POLICY_SHA256:
+    if scanned == RETIRED_POLICY:
+        verify_retired_policy(scanned)
+        shared = active = scanned
+    elif hashlib.sha256(scanned).hexdigest() == SHARED_POLICY_SHA256:
         _verify_policy_copy(SOURCE_POLICY, scan_copy)
         shared = scanned
         # Only the synthetic controls for a generic scan use a fixture ID.
@@ -451,14 +467,9 @@ DPKG_CUTOFF = "2027-01-16T00:00:00Z"
 def _run_dpkg_contract(binary: str, scan_copy: Path, private: Path) -> int:
     """Challenge the W8 rule against the real scanner, including both sides of its UTC cutoff."""
     from datetime import datetime
-    import time
 
     policy = _policy_bytes(scan_copy)
-    clock = b"time.now_ns()"
-    bound = f'time.now_ns() < time.parse_rfc3339_ns("{DPKG_CUTOFF}")'.encode()
-    if policy.count(clock) != 1 or policy.count(bound) != 1:
-        raise ValueError("Expected exactly one strict native dpkg cutoff")
-    cutoff = int(datetime.fromisoformat(DPKG_CUTOFF).timestamp()) * 1_000_000_000
+    retired = policy == RETIRED_POLICY
     identifier = {
         "PURL": "pkg:deb/debian/dpkg@1.21.23?arch=amd64&distro=debian-12.15",
         "UID": "2e1d958a3913bf70",  # pragma: allowlist secret - public W8 package UID
@@ -483,7 +494,7 @@ def _run_dpkg_contract(binary: str, scan_copy: Path, private: Path) -> int:
         "Severity": "HIGH",
         "Status": "fix_deferred",
     }
-    visible = int(time.time_ns() >= cutoff)
+    visible = int(retired)
     cases: list[tuple[str, dict[str, object], int | None]] = [
         ("dpkg/missing-fix", exact, visible),
         ("dpkg/empty-fix", {**exact, "FixedVersion": ""}, visible),
@@ -512,15 +523,26 @@ def _run_dpkg_contract(binary: str, scan_copy: Path, private: Path) -> int:
     for malformed in malformed_values:
         label = "dpkg/malformed-" + type(malformed).__name__
         cases.append((label, {**exact, "FixedVersion": malformed}, None))
-    # The same package and layer in an unqualified image must still be reported.
-    generic = private / "shared-control.rego"
-    count = _run_cases(binary, generic, private, [("dpkg/shared-visible", exact, 1)])
-    count += _run_cases(binary, scan_copy, private, cases)
-    # Replace only the clock in disposable copies, never the scanner's input policy.
+    if retired:
+        return _run_cases(binary, scan_copy, private, cases)
+
+    # Freeze only disposable convert policies. Image scans retain the live UTC clock.
+    generic = _policy_bytes(private / "shared-control.rego")
+    clock = b"time.now_ns()"
+    bound = f'time.now_ns() < time.parse_rfc3339_ns("{DPKG_CUTOFF}")'.encode()
+    if any(raw.count(clock) != 1 or raw.count(bound) != 1 for raw in (policy, generic)):
+        raise ValueError("Expected exactly one strict native dpkg cutoff")
+    cutoff = int(datetime.fromisoformat(DPKG_CUTOFF).timestamp()) * 1_000_000_000
+    shared = private / "dpkg-shared-before.rego"
+    with shared.open("xb") as stream:
+        stream.write(generic.replace(clock, str(cutoff - 1).encode(), 1))
+    count = _run_cases(binary, shared, private, [("dpkg/shared-visible", exact, 1)])
     for offset, expected in ((-1, 0), (0, 1), (1, 1)):
         fixed = private / f"dpkg-clock-{offset}.rego"
         with fixed.open("xb") as stream:
             stream.write(policy.replace(clock, str(cutoff + offset).encode(), 1))
+        if offset == -1:
+            count += _run_cases(binary, fixed, private, cases)
         count += _run_cases(binary, fixed, private, [(f"dpkg/clock-{offset}", exact, expected)])
     return count
 

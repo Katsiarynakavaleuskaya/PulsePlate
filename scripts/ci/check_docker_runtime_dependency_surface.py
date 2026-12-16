@@ -2736,7 +2736,7 @@ _COMPILER_REPAIR_BLOBS: dict[str, tuple[str | None, str]] = {
     ),
     "docs/security/CVE-2026-91094-dpkg.md": (
         None,
-        "987cc13956ba1ccda2af893d5dc7612b5ba3116f",  # pragma: allowlist secret - public Git blob
+        "69cc913d98004fa8597d50e3fa524fe2c20522c8",  # pragma: allowlist secret - public Git blob
     ),
     "scripts/AGENTS.md": (
         "e4b771ea34f16bcd2497ef0f622fdbb5b7b87914",  # pragma: allowlist secret - public Git blob
@@ -2752,7 +2752,7 @@ _COMPILER_REPAIR_BLOBS: dict[str, tuple[str | None, str]] = {
     ),
     "scripts/ci/check_trivy_ignore_policy_native.py": (
         "2c741b3317849b74720b9c4832fea75beef262ce",  # pragma: allowlist secret - public Git blob
-        "bc36544f308ec9d34d0058ae46a833200222c229",  # pragma: allowlist secret - public Git blob
+        "d879d53f6039c1af2ac995f5c5d69800aeae22ab",  # pragma: allowlist secret - public Git blob
     ),
     "scripts/ci/fetch_docker_source_artifacts.py": (
         "c981cb3fb604d9b62a66765c5cae7721c430574a",  # pragma: allowlist secret - public Git blob
@@ -2780,7 +2780,7 @@ _COMPILER_REPAIR_BLOBS: dict[str, tuple[str | None, str]] = {
     ),
     "tests/test_caddy_deploy_provenance.py": (
         "90b7c3a4810503256b03deb899ceee9f5af3f5c6",  # pragma: allowlist secret - public Git blob
-        "0c3b4e394054e760dad32f6a6881a23465bacaa8",  # pragma: allowlist secret - public Git blob
+        "ce830cf1529959e369853be8d3e58a7cc3c46cc7",  # pragma: allowlist secret - public Git blob
     ),
     "tests/test_cd_workflow_production_deploy_gate.py": (
         "23dc1998bd18dbf46fe918673214cde2a914a9eb",  # pragma: allowlist secret - public Git blob
@@ -2800,7 +2800,7 @@ _COMPILER_REPAIR_BLOBS: dict[str, tuple[str | None, str]] = {
     ),
     "tests/test_trivy_ignore_policy_expiry.py": (
         "29ee224b231c23bd37dcd06dbd50888daacdcc65",  # pragma: allowlist secret - public Git blob
-        "8a8855fab2d94217abffade2dcc50d7e7f3c7236",  # pragma: allowlist secret - public Git blob
+        "7dbce09ea742fcd4cd86c75d9e9aa6a87e3c5613",  # pragma: allowlist secret - public Git blob
     ),
     "trivy/ignore-policy.rego": (
         "09e5eacf7584d28206aaea8efb15857b77aa0e11",  # pragma: allowlist secret - public Git blob
@@ -9721,10 +9721,17 @@ def _prepare_backend_policy(image: str, *, staging: bool = False) -> None:
     _check_backend_source_absence(image_id)
     if _backend_image_id(image, staging=staging) != image_id:
         raise ValueError("Backend image identity changed during inspection")
-    active = policy.backend_policy_bytes(policy._policy_bytes(shared), image_id)
+    source = policy._policy_bytes(shared)
+    if source == policy.RETIRED_POLICY:
+        policy.verify_retired_policy(source)
+        active = source
+    else:
+        active = policy.backend_policy_bytes(source, image_id)
     if not staging:
         with _backend_scan_record().open("x", encoding="ascii") as record:
-            record.write(image_id)
+            record.write(image_id + "\n" + hashlib.sha256(active).hexdigest())
+    if active == source:
+        return
     # Do not follow a replaced symlink or mutate the tracked policy through an alias.
     with tempfile.TemporaryDirectory(dir=scan.parent) as directory:
         candidate = Path(directory) / "backend.rego"
@@ -9738,21 +9745,30 @@ def _finish_backend_policy(image: str, report: dict[str, Any]) -> None:
     scan = Path(".trivy-ignore-policy.rego")
     active = policy._policy_bytes(scan)
     # setup-trivy can remove its checkout under trivy/ on a cache miss.
-    shared = policy.recover_shared_policy(active)
-    image_id = policy.backend_policy_image_id(shared, active)
     record = _backend_scan_record()
+    image_id, _, fingerprint = policy._policy_bytes(record).decode("ascii").partition("\n")
+    if not _BACKEND_ID.fullmatch(image_id) or hashlib.sha256(active).hexdigest() != fingerprint:
+        raise ValueError("Backend scan binding differs")
+    if active == policy.RETIRED_POLICY:
+        policy.verify_retired_policy(active)
+        shared = active
+    else:
+        shared = policy.recover_shared_policy(active)
+        if policy.backend_policy_image_id(shared, active) != image_id:
+            raise ValueError("Backend scan binding differs")
     if (
-        policy._policy_bytes(record) != image_id.encode("ascii")
+        not isinstance(report, dict)
         or report.get("ArtifactName") != image
         or not isinstance(report.get("Metadata"), dict)
         or report["Metadata"].get("ImageID") != image_id
         or _backend_image_id(image, staging=False) != image_id
     ):
         raise ValueError("Backend scan binding differs")
-    scan.unlink()
     record.unlink()
-    with scan.open("xb") as restored:
-        restored.write(shared)
+    if active != shared:
+        scan.unlink()
+        with scan.open("xb") as restored:
+            restored.write(shared)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -9800,7 +9816,11 @@ def main(argv: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv
     if arguments[:1] == ["owner-pre-send"]:
         return owner_pre_send(arguments[1:])
-    if len(arguments) == 2 and arguments[0] == "--prepare-staging-policy":
+    staging_scan = len(arguments) == 2 and arguments[0] == "--prepare-staging-policy"
+    if not __package__ and (staging_scan or _backend_build_job()):
+        # Only the backend CLI needs the sibling policy module. Keep stdlib first.
+        sys.path.append(str(Path(__file__).resolve().parents[2]))
+    if staging_scan:
         _prepare_backend_policy(arguments[1], staging=True)
         return 0
     args = parse_args(argv)
@@ -9834,6 +9854,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    if not __package__:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     raise SystemExit(main())
