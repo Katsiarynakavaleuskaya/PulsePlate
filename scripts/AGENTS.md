@@ -468,9 +468,15 @@ workflow on protected main with `caddy_compiler_recovery` set to
 disabled. The introducing #2513 squash and original CD run remain the source of
 the compiler, qualifications and writer history. Authenticate the merged #2508
 repair and its exact final tree before checkout. Execute only that clean squash
-in isolated Python. Revalidate the historical B/K/W grant, the two reviewed
-compiler blob pairs and the exact recovery job change. Protected inputs must
-match from #2513 to the repair base and from the repair squash to current main.
+in isolated Python. Revalidate the historical B/K/W grant, reviewed file pairs
+and exact recovery job change. Protected inputs must match from the introducing
+squash M (#2513) to the repair base and from the repair squash R (#2508) to
+current main. Bind R's changed Rego policy and Prometheus helper to the reviewed
+repair. Keep the original recipe and manifest unchanged. For both preparation
+and verification, authenticate M's four producer files as private data. Use
+those bytes for the original selection and copier payload. Never import the
+historical helper. Refresh the helper digests in all three deployment scripts
+when the current helper changes. Preserve the independent trusted CI/CD pins.
 For prior skipped writers, require the original CD caller or the verified
 repair caller on its authenticated lineage. Any uncertain writer start blocks
 the first copy. Recovery has no staging or deployment steps.
@@ -1013,18 +1019,22 @@ or claim that passing this probe validates the application on Python 3.14.
 
 ## Native Docker image evidence
 
-Before changing a source-image recipe, compiler or standard-library input, or
-producer/consumer checker, record in the existing task notes each affected consumer,
-which exact evidence remains reusable or becomes invalid, and the real producer
-needed to replace it. Distinguish a PR candidate, the first trusted-main publisher,
-and an ordinary published-image reader; verify that each prerequisite is achievable
-without requiring its own dependent consumer to pass first. If the producer requires
-published source, separate that prerequisite publication from dependent subject
-adoption or publication admission. Consume the required fresh native proof before
-admitting the dependent result, and reuse historical proof only after positively
-verifying its unchanged governed inputs. Preserve failed and pending consumers
-honestly; neither relabeling old success nor adding workflow needs or retries supplies
-missing producer evidence.
+Before changing an image input or its verifier and after **every** advance of
+`main`, identify the new head and its immediate predecessor. Inspect the
+actual publication runs, jobs, conclusions and immutable pullbacks at both
+revisions. In the existing task notes, record the backend, Prometheus,
+Alertmanager, Caddy and PostgreSQL producers and each downstream consumer.
+For each, identify its required source, caller, artifact, expiry, current
+publication state and any missing prerequisite. Equal input bytes alone
+cannot establish publication. Preserve earlier failures and pending results.
+
+Distinguish a PR candidate, the first trusted-main publisher and ordinary
+registry reads. Check that no producer depends on its own downstream success.
+Require the backend publication before dependent Prometheus recovery. After
+merge, verify each affected publisher and its consuming jobs on the actual
+squash, including digest-bound reads and required native controls. If a
+prerequisite failed, identify its owner and the specific recovery operation
+before retrying.
 
 Before pushing Caddy source changes, compare the complete canonical Caddy input
 inventory (paths, modes, byte counts and SHA-256) with the authenticated original
@@ -1128,6 +1138,13 @@ retains its manual route.
   malformed or extra executable policies never inherit that exemption; active
   suppressions retain review and hard-expiry validation. Scanner/decode errors
   are errors, never successful negative controls or native-remediation proof.
+  Keep the 122 retired controls separate from the temporary
+  [dpkg controls](../docs/security/CVE-2026-91094-dpkg.md). Run the exact finding,
+  individual mismatches, decoder negatives and UTC cutoff cases with the
+  verified Trivy 0.74.0 and standalone 0.76.2 binaries. The standalone audit
+  filters unfixed findings before the policy, so require the strict image
+  scan and independent package and path checks. Remove the temporary rule
+  on fix availability or expiry.
 
 - Keep the client-only PostgreSQL SDK limited to configured password/SCRAM and
   verified TLS consumers. Unused GSS/LDAP features and their native package
