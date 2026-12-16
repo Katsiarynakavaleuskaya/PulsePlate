@@ -11,6 +11,13 @@
 - Prefer small, focused edits; update any dependent docs or Make targets if needed.
 - Avoid adding network calls to scripts used in CI unless explicitly required.
 
+- In `check_legacy_growth_guard.py`, check the four direct synchronous API-key
+  functions and the valued `api_key_header` assignment in the existing
+  `app/routers/api_key.py` AST. Keep all five names subject to Legacy binding
+  and reverse lookup checks. The ownership check alone tolerates unchanged
+  direct absolute imports of the two retired names. The aggregate guard still
+  rejects both. These checks establish declaration shapes only.
+
 - The backend Dockerfile installs official Bookworm security `libzstd1` and
   enforces Debian's fixed package floor. The production build verifies that
   retained `dpkg-deb` loads its package-owned library and passes an offline
