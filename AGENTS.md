@@ -56,6 +56,46 @@ dead interpreter. Missing scripts are OK; see
 - `scripts/quick_check.sh` delegates to `make validate-min`, then adds staged-file format/import/syntax checks.
 - Use `. .venv/bin/activate` before direct local `pytest` runs outside Make targets.
 
+**Execution placement:** Run Linux-compatible builds, tests, dependency
+resolution, lint, type checks, coverage, CI reproduction and Docker Engine or
+Compose workloads on `pulseplate-rdev01` as `dev`. Use explicit SSH or the
+named Docker context for each operation. Keep Codex Desktop, Computer Use,
+the browser, Apple Container Oracle, Xcode, Simulator, Apple builds and
+lightweight control operations on the Mac. A VPS outage or busy host does
+not authorize a local Linux workload or duplicate verification.
+
+Complete coordinator, preflight and role admission for the exact source and
+owned workspace. Independent PRs may run heavy jobs concurrently after a
+[capacity and isolation check](docs/dev/REMOTE_DEVELOPMENT.md#bounded-resource-observation-and-validation)
+immediately before launch. Preserve exclusive operations, role order and
+other jobs. Reduce parallelism or queue the new job if resources or isolation
+are uncertain.
+
+Compatible local Docker/devcontainer development
+remains a future option only after applicable explicit owner approval and per-task
+coordinator admission, qualified host/guest platform, SDK, locks and ABI, available
+capacity, existing budgets and normal gates. This does not admit local execution
+now; a Linux guest does not establish native Darwin SDK support. Follow the
+[remote-development runbook](docs/dev/REMOTE_DEVELOPMENT.md) for explicit routing,
+integrity, evidence return and owned cleanup. A Docker context routes Docker API
+calls only; it does not move shell commands, Apple Container, running chats or
+remote Codex account selection. Full local `make verify` retains its existing
+one-invocation human-override rule.
+
+Admitted VPS results for Linux-compatible narrow-bundle gates count as local
+validation only for their declared exact HEAD/index/worktree input view.
+`make validate-changed` does not filter Docker-dependent tests. If any selected
+test needs the daemon, run the entire unchanged gate in a separately qualified
+workspace on the VPS host through strict SSH. Keep the installed pre-push hook
+and its real Git input together in that environment. Follow the
+[validation placement procedure](docs/dev/REMOTE_DEVELOPMENT.md#choose-the-validation-environment)
+before launch. Stop if the required host execution is not admitted. Never
+mount the daemon socket in the devcontainer or drop selected tests.
+For every gate, return command/cwd, source view, host/container/PID,
+actual selected targets, stdout/stderr, native terminal exit, source comparison
+and hash-verified artifacts. Required native Apple checks remain on the Mac;
+Linux platform skips are not Apple proof, and current-head CI stays separate.
+
 **Command results and failure scope:**
 
 Classify the result before choosing the next action:
@@ -74,7 +114,9 @@ scoped first attempt. Preserve earlier results and resource charges; they do
 not create a permanent prohibition on required follow-through. The coordinator
 uses the owner's continuing authorization, identifies the actual problem,
 material and operation, and applies the relevant per-invocation budget without
-asking again for permission already granted. Do not duplicate active or healthy
+asking again for permission already granted. For interrupted or ambiguous
+operations, verify whether the original operation started, is active, or
+already produced its result before any retry. Do not duplicate active or healthy
 work for context, blindly repeat an unchanged unresolved cause, or relabel an
 old invocation to reuse its exclusive claim. Source/evidence checks, workload
 limits, protected-operation ownership, and separate merge/release/deployment
