@@ -4381,7 +4381,11 @@ def _repair_subject_fixture() -> tuple[dict[str, str], dict[str, Any]]:
         qualification, support = "901/1901", "902/1902"
     else:
         # The original publisher-repair fixtures predate the compress transition.
-        assert active == fetch._ALERT_HISTORICAL_0342 or fetch._alertmanager_compress_source(active)
+        assert (
+            active == fetch._ALERT_HISTORICAL_0342
+            or fetch._alertmanager_compress_source(active)
+            or fetch._alertmanager_xnet064_source(active)
+        )
         selected = fetch._ALERT_HISTORICAL_0342
         qualification, support = "43808505545/14199242996", "43810186398/14200227448"
     return {
@@ -8300,8 +8304,9 @@ def test_stabilization_successor_preserves_predecessor_and_exact_designation(
         ("wrong-parent", "publisher_repair_original_caller_coordinates"),
     ],
 )
+@pytest.mark.parametrize("go_repair", [False, True])
 def test_alertmanager_replacement_binds_both_callers_and_only_three_images(
-    monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None
+    monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None, go_repair: bool
 ) -> None:
     from scripts.ci.prometheus_source_image import QualificationError, canonical_data
 
@@ -8354,20 +8359,35 @@ def test_alertmanager_replacement_binds_both_callers_and_only_three_images(
     current[helper] = ("100644", declaration(record))
     for path in callers:
         current[path] = ("100644", workflow(pin, True, path == callers[-1]))
+    checker = runtime_surface._STABILIZATION_CHECKER
+    slot = b'\n_GO_REPAIR_TECHNICAL = ""  # pragma: allowlist secret\n'
+    if go_repair:
+        current[checker] = ("100644", slot)
     technical = node(base, current, "technical")
+    if go_repair:
+        current[checker] = ("100644", slot.replace(b'""', b'"' + technical.encode() + b'"'))
     controller = node(technical, current, "controller")
     for path in callers:
         current[path] = ("100644", workflow(controller, True, path == callers[-1]))
     wired = node(controller, current, "callers")
-    monkeypatch.setattr(runtime_surface, "_STABILIZATION_BASE", base)
-    monkeypatch.setattr(
-        runtime_surface, "_STABILIZATION_TECH_V12", base if fault == "wrong-parent" else technical
-    )
-    monkeypatch.setattr(runtime_surface, "_STABILIZATION_AM_SOURCE", source)
-    monkeypatch.setattr(runtime_surface, "_STABILIZATION_AM_INPUTS", inputs)
+    prefix = "_GO_REPAIR" if go_repair else "_STABILIZATION"
+    monkeypatch.setattr(runtime_surface, prefix + "_BASE", base)
     monkeypatch.setattr(
         runtime_surface,
-        "_STABILIZATION_AM_ACCEPTED_SHA256",
+        "_GO_REPAIR_TECHNICAL" if go_repair else "_STABILIZATION_TECH_V12",
+        base if fault == "wrong-parent" else technical,
+    )
+    monkeypatch.setattr(runtime_surface, prefix + "_AM_SOURCE", source)
+    monkeypatch.setattr(runtime_surface, prefix + "_AM_INPUTS", inputs)
+    if go_repair:
+        monkeypatch.setattr(
+            runtime_surface,
+            "_STABILIZATION_AM_ACCEPTED_SHA256",
+            hashlib.sha256(canonical_data(previous)).hexdigest(),
+        )
+    monkeypatch.setattr(
+        runtime_surface,
+        prefix + "_AM_ACCEPTED_SHA256",
         hashlib.sha256(canonical_data(accepted)).hexdigest(),
     )
     if diagnostic:
@@ -8378,6 +8398,37 @@ def test_alertmanager_replacement_binds_both_callers_and_only_three_images(
             endpoints.__getitem__, base, controller, wired
         )
         assert result == accepted and observed == {k: {value} for k, value in inputs.items()}
+        if go_repair:
+            paths = frozenset(current)
+            monkeypatch.setattr(runtime_surface, "_GO_REPAIR_PATHS", paths)
+            delta = runtime_surface._publisher_tree_delta(
+                endpoints.__getitem__, base, technical, paths
+            )
+            del delta[checker]
+            material_hash = hashlib.sha256(canonical_data(delta)).hexdigest()
+            monkeypatch.setattr(runtime_surface, "_GO_REPAIR_DELTA_SHA256", material_hash)
+            pr = {"number": 2508, "head": {"ref": runtime_surface._AM_READER_BRANCH}}
+
+            def verify(subject: dict[str, Any]) -> None:
+                runtime_surface._go_repair_material(
+                    endpoints.__getitem__, base, controller, wired, subject
+                )
+
+            verify(pr)
+            with pytest.raises(QualificationError, match="publisher_2508_designated_chain"):
+                verify({**pr, "number": 2513})
+            with monkeypatch.context() as altered:
+                altered.setattr(runtime_surface, "_GO_REPAIR_TECHNICAL", "")
+                with pytest.raises(QualificationError, match="publisher_2508_designated_chain"):
+                    verify(pr)
+            with monkeypatch.context() as altered:
+                altered.setattr(runtime_surface, "_GO_REPAIR_PATHS", paths | {"extra.md"})
+                with pytest.raises(QualificationError, match="publisher_2508_designated_tree"):
+                    verify(pr)
+            with monkeypatch.context() as altered:
+                altered.setattr(runtime_surface, "_GO_REPAIR_DELTA_SHA256", "0" * 64)
+                with pytest.raises(QualificationError, match="publisher_2508_designated_tree"):
+                    verify(pr)
 
 
 @pytest.mark.parametrize(
@@ -9630,7 +9681,9 @@ def test_postgres_receiver_rejects_concurrent_caddy_change(
         "extra-path",
     ],
 )
-def test_publisher_2508_exact_reader_amendment(historical: bool, fault: str | None) -> None:
+def test_publisher_2508_exact_reader_amendment(
+    historical: bool, fault: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Both the authenticated controller and the AM Git reader enforce the same one-line edit."""
     from scripts.ci.prometheus_source_image import QualificationError
 
@@ -9643,6 +9696,26 @@ def test_publisher_2508_exact_reader_amendment(historical: bool, fault: str | No
     old = b'    listing = endpoint + "/runs?branch=main&event=workflow_dispatch&status=success"\n'
     assert after.count(new) == 1
     before = after.replace(new, old)
+    # The live test now covers two generations. Keep the historical blob identities
+    # immutable and bind this fixture to the exact one-line edit before any fault.
+    assert runtime_surface._AM_READER_TEST_EDIT == (
+        (
+            "100644",
+            "05004ac90766428caf7a290be3a875364970b8db",  # pragma: allowlist secret - public Git blob
+        ),
+        (
+            "100644",
+            "debbb34fed8a7ee6344ebc4a6e348196c126b341",  # pragma: allowlist secret - public Git blob
+        ),
+    )
+    monkeypatch.setattr(
+        runtime_surface,
+        "_AM_READER_TEST_EDIT",
+        (
+            ("100644", _fixture_git_object_id("blob", before)),
+            ("100644", _fixture_git_object_id("blob", after)),
+        ),
+    )
     if fault == "wrong-base-bytes":
         before += b"extra"
     elif fault == "extra-byte":

@@ -514,3 +514,36 @@ def test_xnet064_dynamic_candidate_rejects_any_residual(target: int, identifier:
     selected["Packages"][3]["Version"] = "v0.62.0"
     with pytest.raises(source.QualificationError, match="AM_xnet064_candidate_package"):
         check()
+
+
+@pytest.mark.parametrize("target", [1, 2], ids=_COMMANDS)
+def test_xnet064_retained_live_profile_requires_exact_epoch_and_compiler(target: int) -> None:
+    from tests.test_docker_workflow_build_path_contract import _alertmanager_current_scan_report
+
+    report = _alertmanager_current_scan_report()
+    image = report["Metadata"]["ImageID"]
+
+    def check(plan: dict[str, Any] | None, compiler: object) -> dict[str, Any]:
+        return am._alertmanager_candidate_inventory(
+            report,
+            image,
+            None,
+            None,
+            proof_mode="accepted-live",
+            current=True,
+            upstream_version="0.34.2",
+            compiler_artifact=compiler,
+            qualification_plan=plan,
+        )
+
+    assert check(_xnet064_plan(), source.CURRENT_GO)["findings"] == []
+    for plan in (None, _plan()):
+        with pytest.raises(source.QualificationError, match="AM_live_compress_source_epoch"):
+            check(plan, source.CURRENT_GO)
+    with pytest.raises(source.QualificationError, match="AM_compress_candidate_context"):
+        check(_xnet064_plan(), source.PREVIOUS_GO)
+    packages = report["Results"][target]["Packages"]
+    package = next(p for p in packages if p["Name"] == "golang.org/x/net")
+    package["Version"] = "v0.62.0"
+    with pytest.raises(source.QualificationError, match="AM_xnet064_candidate_package"):
+        check(_xnet064_plan(), source.CURRENT_GO)

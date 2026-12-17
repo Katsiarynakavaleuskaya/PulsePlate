@@ -81,16 +81,19 @@ def test_current_selected_images_match_live_identity_consumers(
     with monkeypatch.context() as current:
         current.setattr(docker_sources, "_ALERT_ACCEPTED_CANDIDATE", selected)
         current.setattr(docker_sources, "_ALERT_CURRENT_SCAN_ORACLE", oracle)
-        if selected is None:
-            from scripts.ci.prometheus_source_image import QualificationError, read_image_manifest
-
-            with pytest.raises(QualificationError, match="UNCONFIGURED_HOLD"):
-                docker_sources._alertmanager_accepted_producer()
-            manifest_path = REPO_ROOT / "deploy/prometheus/image-manifest.json"
-            manifest = read_image_manifest(manifest_path)
-            assert manifest["selection"] is not None
-            assert manifest["phase"] != "source_prepared"
-            return
+        assert selected is not None
+        assert selected["source"] == (
+            "54dc9d25d821a70a9e667bc5f420336d9ee9b47e"  # pragma: allowlist secret - public Git SHA
+        )
+        assert (selected["run"], selected["attempt"], selected["job"], selected["artifact"]) == (
+            50038304182,
+            1,
+            154253578466,
+            17110447930,
+        )
+        assert selected["zip_sha256"] == (
+            "e971c5af974623e34d6d1f33db20fc2af5d6f0c45f4b2ed2d6a5235367ad5a03"  # pragma: allowlist secret - public archive digest
+        )
         assert docker_sources._alertmanager_accepted_producer() == selected
         assert docker_sources._alertmanager_accepted_live_profile() == (selected, "0.34.2")
         runtime_ref, config_id = docker_sources._alertmanager_contract_subject()
@@ -122,8 +125,8 @@ def test_current_selected_images_match_live_identity_consumers(
             raw = (WORKFLOWS_DIR / workflow).read_text()
             assert raw.count(tuple_text) == raw.count(source_text) == expected_count
             for kind, run_id, artifact_id in (
-                ("qualification", 49203102376, 16713278916),
-                ("support", 49203800694, 16713523831),
+                ("qualification", 50035475499, 17107860381),
+                ("support", 50036894860, 17106228256),
             ):
                 selector = (
                     f"--alertmanager-{kind}-run {run_id} "
@@ -135,7 +138,8 @@ def test_current_selected_images_match_live_identity_consumers(
                     == expected_count
                 )
         for name in ("alertmanager", "amtool"):
-            assert oracle["expected_modules"][name]["stdlib"] == "v1.27.4"
+            assert oracle["expected_modules"][name]["stdlib"] == "v1.27.5"
+            assert oracle["expected_modules"][name]["golang.org/x/net"] == "v0.64.0"
             assert oracle["expected_modules"][name]["github.com/klauspost/compress"] == "v1.20.2"
 
 
@@ -227,7 +231,8 @@ def test_historical_AM_fixture_copy_does_not_change_current_selection(
             assert (
                 oracle["expected_modules"][name]["github.com/prometheus/alertmanager"] == "0.34.2"
             )
-            assert oracle["expected_modules"][name]["stdlib"] == "v1.27.4"
+            assert oracle["expected_modules"][name]["stdlib"] == "v1.27.5"
+            assert oracle["expected_modules"][name]["golang.org/x/net"] == "v0.64.0"
             assert historical["expected_modules"][name] != oracle["expected_modules"][name]
         old_ref = (
             "ghcr.io/katsiarynakavaleuskaya/pulseplate@"
@@ -436,12 +441,11 @@ def test_current_alertmanager_build_orders_real_input_seams_and_retains_spent_fa
     monkeypatch.setattr(signal, "setitimer", lambda *_: (0.0, 0.0))
     head = "a" * 40
     branch = "main" if mode == "H" else docker_sources._ALERT_XNET064_BRANCH
-    compiler = transport.PREVIOUS_GO if mode == "H" else transport.CURRENT_GO
-    epoch = (
-        docker_sources._ALERT_COMPRESS_EPOCH if mode == "H" else docker_sources._ALERT_XNET064_EPOCH
-    )
-    monkeypatch.setenv("ALERTMANAGER_PRODUCER_PR", "2513" if mode == "H" else "2508")
+    compiler = transport.CURRENT_GO
+    epoch = docker_sources._ALERT_XNET064_EPOCH
+    monkeypatch.setenv("ALERTMANAGER_PRODUCER_PR", "2508")
     monkeypatch.setenv("GITHUB_REF", "refs/heads/" + branch)
+    monkeypatch.setenv("GITHUB_REF_PROTECTED", "true" if mode == "H" else "false")
     clock_offset = [0.0]
     original_clock = time.monotonic
     monkeypatch.setattr(time, "monotonic", lambda: original_clock() + clock_offset[0])
@@ -4439,8 +4443,8 @@ def test_alertmanager_bootstrap_has_one_aggregate_setup_budget() -> None:
         assert "github.event_name == 'workflow_dispatch'" in job["if"]
         assert "github.run_attempt == 1" in job["if"]
         topic = "refs/heads/codex/caddy-retained-ordinary-consumer"  # pragma: allowlist secret
-        assert f"github.ref == '{topic}'" in job["if"]
-        assert "refs/heads/main" not in job["if"]
+        assert topic not in job["if"]
+        assert "github.ref == 'refs/heads/main' && github.ref_protected == true" in job["if"]
         assert job["permissions"] == {
             "contents": "read",
             "actions": "read",
@@ -8402,7 +8406,11 @@ def _alertmanager_062_binary_fixture(
         {
             "Path": p,
             "Version": v,
-            "Sum": "h1:" + base64.b64encode(sha256(p.encode()).digest()).decode(),
+            "Sum": (
+                docker_sources._ALERT_XNET064_SUM
+                if selected_modules is not None and p == "golang.org/x/net"
+                else "h1:" + base64.b64encode(sha256(p.encode()).digest()).decode()
+            ),
         }
         for p, v in versions.items()
     ]
@@ -8420,11 +8428,12 @@ def _alertmanager_062_binary_fixture(
             line for line in prefix.splitlines(keepends=True) if not line.startswith(b"\tdep\t")
         ) + b"".join(f'\tdep\t{m["Path"]}\t{m["Version"]}\t{m["Sum"]}\n'.encode() for m in modules)
     inputs = docker_sources._alertmanager_062_link_inputs(
-        {"modules": rows, "packages": packages, "derived": {"go.sum": lock}}
+        {"modules": rows, "packages": packages, "derived": {"go.sum": lock}},
+        xnet064=selected_modules is not None,
     )
     return {
         "derivation_epoch": (
-            docker_sources._ALERT_COMPRESS_EPOCH
+            docker_sources._ALERT_XNET064_EPOCH
             if selected_modules is not None
             else docker_sources._ALERT_XNET062_METADATA_EPOCH
         ),
@@ -10759,7 +10768,11 @@ def test_alertmanager_target_CVE_postcondition_is_severity_independent_in_curren
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The finite target-ID predicate is independent of the existing generic severity gate."""
+    plan = None
     if current_epoch:
+        plan, _ = _alertmanager_062_binary_fixture(
+            selected_modules=historical_alertmanager_selection["scan"]["expected_modules"]
+        )
         monkeypatch.setattr(
             docker_sources,
             "_ALERT_ACCEPTED_CANDIDATE",
@@ -10768,7 +10781,7 @@ def test_alertmanager_target_CVE_postcondition_is_severity_independent_in_curren
         monkeypatch.setattr(
             docker_sources, "_ALERT_CURRENT_SCAN_ORACLE", historical_alertmanager_selection["scan"]
         )
-    compiler = source_image.PREVIOUS_GO if current_epoch else source_image.GO
+    compiler = source_image.CURRENT_GO if current_epoch else source_image.GO
     upstream_version = "0.34.2" if current_epoch else "0.34.1"
     report = _alertmanager_current_scan_report()
     arguments = (report, docker_sources._ALERT_CURRENT_SCAN_ORACLE["subject"]["config"], None, None)
@@ -10778,6 +10791,7 @@ def test_alertmanager_target_CVE_postcondition_is_severity_independent_in_curren
             current=current_epoch,
             proof_mode="accepted-live",
             upstream_version=upstream_version,
+            qualification_plan=plan,
             compiler_artifact=compiler,
         )["findings"]
         == []
@@ -10796,6 +10810,7 @@ def test_alertmanager_target_CVE_postcondition_is_severity_independent_in_curren
                 current=current_epoch,
                 proof_mode="accepted-live",
                 upstream_version=upstream_version,
+                qualification_plan=plan,
                 compiler_artifact=compiler,
             )
     elif current_epoch and identifier == "CVE-2026-111943":
@@ -10805,6 +10820,7 @@ def test_alertmanager_target_CVE_postcondition_is_severity_independent_in_curren
                 current=True,
                 proof_mode="accepted-live",
                 upstream_version=upstream_version,
+                qualification_plan=plan,
                 compiler_artifact=compiler,
             )
     else:
@@ -10813,6 +10829,7 @@ def test_alertmanager_target_CVE_postcondition_is_severity_independent_in_curren
             current=current_epoch,
             proof_mode="accepted-live",
             upstream_version=upstream_version,
+            qualification_plan=plan,
             compiler_artifact=compiler,
         )
         assert observed["findings"] == [finding]
@@ -18527,7 +18544,7 @@ def test_alertmanager_062_maintained_compiler_does_not_waive_surviving_stdlib_fi
     qualification_plan, synthetic_streams = _alertmanager_062_binary_fixture(
         selected_modules=historical_alertmanager_selection["scan"]["expected_modules"]
     )
-    compiler_version = source_image.PREVIOUS_GO.go_version.split()[2]
+    compiler_version = source_image.CURRENT_GO.go_version.split()[2]
     build_information: dict[str, Any] = {
         binary: docker_sources._alertmanager_build_information(
             raw.replace(b": go1.27.3\n", b": " + compiler_version.encode("ascii") + b"\n", 1),
@@ -18535,7 +18552,7 @@ def test_alertmanager_062_maintained_compiler_does_not_waive_surviving_stdlib_fi
             current=True,
             upstream_version="0.34.2",
             qualification_plan=qualification_plan,
-            compiler_artifact=source_image.PREVIOUS_GO,
+            compiler_artifact=source_image.CURRENT_GO,
         )
         for binary, raw in synthetic_streams.items()
     }
@@ -18557,7 +18574,7 @@ def test_alertmanager_062_maintained_compiler_does_not_waive_surviving_stdlib_fi
             proof_mode="accepted-live",
             upstream_version="0.34.2",
             qualification_plan=qualification_plan,
-            compiler_artifact=source_image.PREVIOUS_GO,
+            compiler_artifact=source_image.CURRENT_GO,
         )["findings"]
         == []
     )
@@ -18565,7 +18582,7 @@ def test_alertmanager_062_maintained_compiler_does_not_waive_surviving_stdlib_fi
         {
             "VulnerabilityID": "CVE-2026-97054",
             "PkgName": "stdlib",
-            "InstalledVersion": "v1.27.4",
+            "InstalledVersion": "v1.27.5",
             "Severity": severity,
         }
     ]
@@ -18581,7 +18598,7 @@ def test_alertmanager_062_maintained_compiler_does_not_waive_surviving_stdlib_fi
             proof_mode="accepted-live",
             upstream_version="0.34.2",
             qualification_plan=qualification_plan,
-            compiler_artifact=source_image.PREVIOUS_GO,
+            compiler_artifact=source_image.CURRENT_GO,
         )
 
 
@@ -18595,6 +18612,9 @@ def test_alertmanager_062_accepted_live_scan_rejects_crossed_compiler_context(
         docker_sources, "_ALERT_CURRENT_SCAN_ORACLE", historical_alertmanager_selection["scan"]
     )
     report = _alertmanager_current_scan_report()
+    plan, _ = _alertmanager_062_binary_fixture(
+        selected_modules=historical_alertmanager_selection["scan"]["expected_modules"]
+    )
     assert (
         docker_sources._alertmanager_candidate_inventory(
             report,
@@ -18604,10 +18624,22 @@ def test_alertmanager_062_accepted_live_scan_rejects_crossed_compiler_context(
             current=True,
             proof_mode="accepted-live",
             upstream_version="0.34.2",
-            compiler_artifact=source_image.PREVIOUS_GO,
+            qualification_plan=plan,
+            compiler_artifact=source_image.CURRENT_GO,
         )["findings"]
         == []
     )
+    with pytest.raises(source_image.QualificationError, match="^AM_live_compress_source_epoch$"):
+        docker_sources._alertmanager_candidate_inventory(
+            report,
+            report["Metadata"]["ImageID"],
+            None,
+            None,
+            current=True,
+            proof_mode="accepted-live",
+            upstream_version="0.34.2",
+            compiler_artifact=source_image.CURRENT_GO,
+        )
     with pytest.raises(source_image.QualificationError, match="AM_compress_candidate_context"):
         docker_sources._alertmanager_candidate_inventory(
             report,
@@ -18617,7 +18649,8 @@ def test_alertmanager_062_accepted_live_scan_rejects_crossed_compiler_context(
             current=True,
             proof_mode="accepted-live",
             upstream_version="0.34.2",
-            compiler_artifact=source_image.RETAINED_GO,
+            qualification_plan=plan,
+            compiler_artifact=source_image.PREVIOUS_GO,
         )
 
 
@@ -19360,10 +19393,12 @@ def test_alertmanager_postgres_receiver_last_read(
         ("rerun", "AM_positive_publication_predecessor_missing"),
     ],
 )
+@pytest.mark.parametrize("owner", [2513, 2508])
 def test_alertmanager_2513_squash_publication_inventory(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     historical_alertmanager_selection: dict[str, Any],
+    owner: int,
     scenario: str,
     diagnostic: str,
 ) -> None:
@@ -19372,12 +19407,18 @@ def test_alertmanager_2513_squash_publication_inventory(
     from unittest.mock import Mock
     from tests.test_alertmanager_compress_publication import _H, _REPO, _merged_pr, _run
 
-    selected = historical_alertmanager_selection["accepted"]
+    pr = _merged_pr()
+    pr["number"] = owner
+    if owner == 2508:
+        selected = historical_alertmanager_selection["accepted"]
+        pr["head"]["ref"] = docker_sources._ALERT_XNET064_BRANCH
+        pr["base"]["sha"] = docker_sources._ALERT_XNET064_BASE
+    else:
+        selected = docker_sources._ALERT_HISTORICAL_2513
+        pr["head"]["ref"] = docker_sources._ALERT_COMPRESS_BRANCH
+        pr["base"]["sha"] = docker_sources._ALERT_COMPRESS_BASE
     monkeypatch.setattr(docker_sources, "_ALERT_ACCEPTED_CANDIDATE", selected)
-    monkeypatch.setattr(
-        docker_sources, "_ALERT_CURRENT_SCAN_ORACLE", historical_alertmanager_selection["scan"]
-    )
-    assert docker_sources._alertmanager_compress_source(selected)
+    assert docker_sources._alertmanager_repair_owner(selected) == (owner, pr["head"]["ref"])
     monkeypatch.setattr(docker_sources, "_alertmanager_upstream_identity", lambda **kw: "0.34.2")
     monkeypatch.setattr(docker_sources, "_alertmanager_original_lineage", lambda *_: "0.34.2")
     native = Mock(records=[])
@@ -19404,7 +19445,7 @@ def test_alertmanager_2513_squash_publication_inventory(
     elif scenario == "rerun":
         current["run_attempt"] = 2
     responses = {
-        _REPO + "/pulls/2513": _merged_pr(),
+        _REPO + f"/pulls/{owner}": pr,
         workflow: {"id": 30, "path": ".github/workflows/cd.yml"},
         listing + "&per_page=100&page=1": {"total_count": len(runs), "workflow_runs": runs},
     }

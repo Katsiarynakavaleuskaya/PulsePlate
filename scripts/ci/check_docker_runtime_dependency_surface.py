@@ -2805,6 +2805,33 @@ def _stabilization_alertmanager_material(
 
 _AM_READER_TEST = "tests/test_alertmanager_compress_publication.py"
 _AM_READER_BRANCH = "codex/caddy-retained-ordinary-consumer"
+_GO_REPAIR_BASE = (
+    "81500b693bc4e7b7186829182e49712a0dc6a33a"  # pragma: allowlist secret - verified Git base
+)
+_GO_REPAIR_AM_SOURCE = (
+    "54dc9d25d821a70a9e667bc5f420336d9ee9b47e"  # pragma: allowlist secret - verified Q/S/C source
+)
+_GO_REPAIR_AM_ACCEPTED_SHA256 = "eae8d9bbaca608384cd955bb1050faa95318c9d42df51e3023bebc5578e18ccc"  # pragma: allowlist secret - verified producer declaration
+_GO_REPAIR_TECHNICAL = ""  # pragma: allowlist secret
+_GO_REPAIR_AM_INPUTS: dict[str, tuple[str, str, str]] = {
+    "qualification": ("50035475499", "17107860381", _GO_REPAIR_AM_SOURCE),
+    "support": ("50036894860", "17106228256", _GO_REPAIR_AM_SOURCE),
+    "candidate": ("50038304182", "17110447930", _GO_REPAIR_AM_SOURCE),
+}
+_GO_REPAIR_AM_ARCHIVES = {
+    "q": (
+        "154243863010",
+        "sha256:def58b2c66ae43b6aa29b76c88f97733c01c41c28afe85f1752913eadbfbcab7",
+    ),
+    "s": (
+        "154248767596",
+        "sha256:526352e6cd098cdf663e965862866c4fbb4eac6b28cc3eea9e00556aadb30618",
+    ),
+    "c": (
+        "154253578466",
+        "sha256:e971c5af974623e34d6d1f33db20fc2af5d6f0c45f4b2ed2d6a5235367ad5a03",
+    ),
+}
 _AM_READER_TEST_EDIT = (
     (
         "100644",
@@ -2922,6 +2949,92 @@ _COMPILER_RECOVERY_BLOCK = (
     "8f9aea26139d92ac6632d853d282162fd07cc1680fd684f5b3007bcf7d97270f",  # pragma: allowlist secret - public CD block SHA-256
     "e5d7a9e910d842333692df813761e317966d2965fbff4a8e8d17fbb8d2d4d7c0",  # pragma: allowlist secret - public CD block SHA-256
 )
+
+
+# The prior #2508 attempt remains immutable. A different controller may be
+# selected only after review of the full replacement tree and both exact calls.
+_GO_REPAIR_PATHS = frozenset(
+    {
+        *_COMPILER_REPAIR_BLOBS,
+        _STABILIZATION_CHECKER,
+        *_STABILIZATION_CALLERS,
+        ".github/workflows/build.yml",
+        ".github/workflows/nightly-tests.yml",
+        ".secrets.baseline",
+        "deploy/docker-compose.production.selfhosted.yaml",
+        "deploy/docker-compose.production.yaml",
+        "deploy/docker-compose.staging.yaml",
+        "deploy/prometheus/image-manifest.json",
+        "docs/deploy/STAGING.md",
+        "docs/roadmap/BACKLOG_LEDGER.md",
+        "docs/security/CVE-2026-97044-go.md",
+        "docs/security/CVE-2026-97047-go.md",
+        "docs/security/CVE-2026-97048-go.md",
+        "docs/security/CVE-2026-97049-go.md",
+        "docs/security/CVE-2026-97050-go.md",
+        "docs/security/CVE-2026-97053-go.md",
+        "frontend/AGENTS.md",
+        "frontend/Dockerfile.caddy-spa",
+        "scripts/ci/caddy_compiler/Dockerfile",
+        "scripts/ci/caddy_compiler/payload.pinned",
+        "scripts/ci/caddy_compiler/produce.sh",
+        "scripts/ci/caddy_compiler/repair.sh",
+        "scripts/ops/staging_runtime_diagnostics.py",
+        "tests/guards/fixtures/nosec_policy_allowlist.txt",
+        "tests/guards/test_subprocess_uses_absolute_binaries.py",
+        "tests/helpers/prometheus_control.py",
+        "tests/test_alertmanager_compress_admission.py",
+        "tests/test_alertmanager_compress_controls.py",
+        "tests/test_alertmanager_compress_publication.py",
+        "tests/test_alertmanager_compress_qualification.py",
+        "tests/test_alertmanager_compress_reader.py",
+        "tests/test_ci_workflow_pr_size_governance_contract.py",
+        "tests/test_docker_runtime_dependency_surface.py",
+        "tests/test_legacy_growth_guard.py",
+        "tests/test_notify_premium_alias_checkpoint_failure.py",
+        "tests/test_staging_runtime_diagnostics.py",
+    }
+)
+_GO_REPAIR_DELTA_SHA256 = (
+    "4f4505c98e70d856df1dbf878f31f85f4e4fa8f4672029286aaa8353c28b6217"  # pragma: allowlist secret
+)
+
+
+def _go_repair_material(
+    read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
+) -> None:
+    """Verify the designated post-selection commit and its only two permitted successors."""
+    from scripts.ci.prometheus_source_image import canonical_data, require
+
+    technical = _GO_REPAIR_TECHNICAL
+    require(
+        type(pr.get("number")) is int
+        and pr["number"] == 2508
+        and pr["head"]["ref"] == _AM_READER_BRANCH
+        and base == _GO_REPAIR_BASE
+        and re.fullmatch(_REPAIR_SHA, technical) is not None
+        and _prometheus_repair_parent(read, controller) == technical
+        and _prometheus_repair_parent(read, callers) == controller,
+        "publisher_2508_designated_chain",
+    )
+    delta = _publisher_tree_delta(read, base, technical, _GO_REPAIR_PATHS)
+    # The complete technical commit binds the checker itself. Its own embedded
+    # digest covers every other path, including the scanner baseline and tests.
+    material = {path: row for path, row in delta.items() if path != _STABILIZATION_CHECKER}
+    require(
+        delta.keys() == _GO_REPAIR_PATHS
+        and all(new is not None for _, new in delta.values())
+        and hashlib.sha256(canonical_data(material)).hexdigest() == _GO_REPAIR_DELTA_SHA256,
+        "publisher_2508_designated_tree",
+    )
+    _stabilization_designation_and_callers(
+        read,
+        base,
+        technical,
+        controller,
+        callers,
+        b'\n_GO_REPAIR_TECHNICAL = ""  # pragma: allowlist secret\n',
+    )
 
 
 def _compiler_recovery_amendment(
@@ -3053,12 +3166,18 @@ def _publisher_repair_material(
         and (not stabilization or (type(pr["number"]) is int and base == _STABILIZATION_BASE)),
         "publisher_stabilization_identity",
     )
-    if special or stabilization:
+    go_repair = base == _GO_REPAIR_BASE and (
+        pr.get("number") == 2508 or pr["head"]["ref"] == _AM_READER_BRANCH
+    )
+    if special or stabilization or go_repair:
         # Only immutable Git data is cached within this material check.
         read = cache(read)
     prefix = "/repos/" + CADDY_REPOSITORY
     proof = SimpleNamespace(json=lambda path: read(path.removeprefix(prefix)))
     require_native_ancestor(cast(GitHubRead, proof), base, controller)
+    if go_repair:
+        _go_repair_material(read, base, controller, callers, pr)
+        return
     if stabilization:
         technical = _prometheus_repair_parent(read, controller)
         if technical == _STABILIZATION_TECH_V12:
@@ -3224,6 +3343,12 @@ def require_dispatched_publisher_repair_paths(
             == (grant["base"], grant["controller"], grant["callers"]),
             "publisher_2508_reader_identity",
         )
+        if grant["base"] == _GO_REPAIR_BASE:
+            _publisher_repair_material(
+                read, grant["base"], grant["controller"], grant["callers"], pr
+            )
+            require(changed == _GO_REPAIR_PATHS, "publisher_2508_complete_reader_delta")
+            return
         endpoint = grant["callers"] if historical else grant["controller"]
         reviewed = _publisher_maintenance_delta(
             read,
@@ -3409,7 +3534,17 @@ def _publisher_git_inputs(
     base = _publisher_source_files(read, b, callers + compose + (helper,))
     control = _publisher_source_files(read, k, callers + (helper,))
     successor = _publisher_source_files(read, w, callers)
-    new_selection = (
+    go_repair = (
+        b == _GO_REPAIR_BASE
+        and re.fullmatch(_REPAIR_SHA, _GO_REPAIR_TECHNICAL) is not None
+        and _prometheus_repair_parent(read, k) == _GO_REPAIR_TECHNICAL
+    )
+    selected_source = _GO_REPAIR_AM_SOURCE if go_repair else _STABILIZATION_AM_SOURCE
+    selected_inputs = _GO_REPAIR_AM_INPUTS if go_repair else _STABILIZATION_AM_INPUTS
+    selected_hash = (
+        _GO_REPAIR_AM_ACCEPTED_SHA256 if go_repair else _STABILIZATION_AM_ACCEPTED_SHA256
+    )
+    new_selection = go_repair or (
         b == _STABILIZATION_BASE
         and bool(_STABILIZATION_TECH_V12)
         and bool(_STABILIZATION_AM_SOURCE)
@@ -3451,8 +3586,8 @@ def _publisher_git_inputs(
             actual = tuple(field.decode() for field in next(iter(observed)))
             if new_selection:
                 require(
-                    actual == _STABILIZATION_AM_INPUTS.get(kind)
-                    and actual[2] == _STABILIZATION_AM_SOURCE
+                    actual == selected_inputs.get(kind)
+                    and actual[2] == selected_source
                     and observed != original,
                     "publisher_repair_AM_candidate_coordinates",
                 )
@@ -3493,9 +3628,13 @@ def _publisher_git_inputs(
         from scripts.ci.prometheus_source_image import canonical_data
 
         require(
-            accepted["source"] == _STABILIZATION_AM_SOURCE
-            and hashlib.sha256(canonical_data(accepted)).hexdigest()
-            == _STABILIZATION_AM_ACCEPTED_SHA256,
+            accepted["source"] == selected_source
+            and hashlib.sha256(canonical_data(accepted)).hexdigest() == selected_hash
+            and (
+                not go_repair
+                or hashlib.sha256(canonical_data(incumbent)).hexdigest()
+                == _STABILIZATION_AM_ACCEPTED_SHA256
+            ),
             "publisher_repair_AM_new_selection",
         )
     else:
@@ -3575,20 +3714,31 @@ def _publisher_input_source(
         production, native_job = _publisher_attempt_job(
             read, int(run), 1, source, "cd.yml", job_name, "workflow_dispatch"
         )
+        if native_job is None:
+            raise ValueError("publisher_repair_original_native_producer")
         require(
-            native_job is not None
-            and production["status"] == native_job["status"] == "completed"
+            production["status"] == native_job["status"] == "completed"
             and production["conclusion"] == native_job["conclusion"] == "success"
             and production["head_branch"]
             == meta["workflow_run"]["head_branch"]
             == (
-                _STABILIZATION_BRANCH
-                if source == _STABILIZATION_AM_SOURCE
-                else "codex/dependency-alertmanager-remediation"
+                _AM_READER_BRANCH
+                if source == _GO_REPAIR_AM_SOURCE
+                else (
+                    _STABILIZATION_BRANCH
+                    if source == _STABILIZATION_AM_SOURCE
+                    else "codex/dependency-alertmanager-remediation"
+                )
             )
             and (label != "c" or native_job["id"] == accepted["job"]),
             "publisher_repair_original_native_producer",
         )
+        if source == _GO_REPAIR_AM_SOURCE:
+            require(
+                (str(native_job["id"]), meta["digest"]) == _GO_REPAIR_AM_ARCHIVES[label]
+                and (run, artifact, source) == _GO_REPAIR_AM_INPUTS[kind],
+                "publisher_2508_original_job_archive",
+            )
         if label == "c":
             require(
                 (int(run), int(artifact), meta["digest"])

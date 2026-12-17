@@ -111,7 +111,7 @@ env:
   IMAGE_NAME: ${{ github.repository }}
   # Phase values are workflow-owned. Code validates ceilings without fallback values.
   # ROOT creates C, independently reviews/designates it, then pins C before one normal C,H push.
-  ALERTMANAGER_CONTROLLER_SOURCE: '81e11c96262873b4b98af82e1446925b26ef0472' # pragma: allowlist secret - public immutable controller commit
+  ALERTMANAGER_CONTROLLER_SOURCE: '5fb99b5f9d1ead2b5eaaf1431cd46dc4dd14795e' # pragma: allowlist secret - public immutable controller commit
   ALERTMANAGER_PREPARATION_MINUTES: '14'
   ALERTMANAGER_NATIVE_STEP_MINUTES: '42'
   ALERTMANAGER_LIVE_SECURITY_MINUTES: '32'
@@ -137,7 +137,7 @@ jobs:
       && github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'
       && github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616'
       && github.triggering_actor == github.actor && github.run_attempt == 1
-      && github.ref == 'refs/heads/codex/caddy-retained-ordinary-consumer'
+      && github.ref == 'refs/heads/main' && github.ref_protected == true
       && inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled'
       && inputs.caddy_compiler_recovery == ''
     runs-on: ubuntu-24.04
@@ -194,14 +194,17 @@ jobs:
           test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/cd.yml@$GITHUB_REF"
           branch=codex/caddy-retained-ordinary-consumer
           base=81500b693bc4e7b7186829182e49712a0dc6a33a # pragma: allowlist secret - reviewed main
-          prior=a9a3dd4418e34feb18c961ac96cb50d5c64bc0cb # pragma: allowlist secret - accepted predecessor before Go remediation
-          case "$GITHUB_REF" in
-            "refs/heads/$branch"|refs/heads/main) ;;
-            *) exit 1 ;;
-          esac
-          # Only the CLI receives the credential. No checked-out code runs during admission.
+          candidate=54dc9d25d821a70a9e667bc5f420336d9ee9b47e # pragma: allowlist secret - verified PR 2508 candidate
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_REF_PROTECTED" = true
+          # The PR ref may be deleted after squash. Compare C to the merged PR head, never to main.
           pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/2508")"
-          ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/${GITHUB_REF#refs/}")"
+          head="$(unset GH_TOKEN; jq -er '.head.sha' <<<"$pr")"
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]]
+          test "$head" != "$GITHUB_SHA"
+          head_commit="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$head")"
+          ancestry="$(gh api "repos/$GITHUB_REPOSITORY/compare/$candidate...$head?per_page=1")"
+          ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main")"
           unset GH_TOKEN
           jq -e '
             .repository.id == 1043311030 and .repository.full_name == env.GITHUB_REPOSITORY
@@ -220,6 +223,9 @@ jobs:
                  {alertmanager_mode: "support-inspect"} + triple("qualification")
                elif env.GITHUB_JOB == "alertmanager-candidate-build" then
                  {alertmanager_mode: "build"} + triple("qualification") + triple("support")
+               elif env.GITHUB_JOB == "alertmanager-main-publication" then
+                 {alertmanager_mode: "publish", alertmanager_pr: "2508"}
+                 + triple("qualification") + triple("support") + triple("candidate")
                else error("unknown AM producer") end) as $stage |
               (keys - ["alertmanager_mode", "postgres_mode", "source_sha", "caddy_compiler_recovery",
                        "alertmanager_qualification_run", "alertmanager_qualification_artifact", "alertmanager_qualification_source",
@@ -228,35 +234,31 @@ jobs:
                        "alertmanager_pr"] == [])
               and (with_entries(select(.value != "")) == ($common + $stage))
               and all($stage | to_entries[] | select(.key | endswith("_run") or endswith("_artifact")); .value | positive)
-              and (env.GITHUB_JOB != "alertmanager-candidate-build" or
-                   (.alertmanager_qualification_run != .alertmanager_support_run and
-                    .alertmanager_qualification_artifact != .alertmanager_support_artifact))
+              and all("_run", "_artifact";
+                      . as $suffix | [$stage | to_entries[] | select(.key | endswith($suffix)) | .value]
+                      | length == (unique | length))
             )
           ' "$GITHUB_EVENT_PATH" >/dev/null
           jq -e '.ref == env.GITHUB_REF and .object.type == "commit" and .object.sha == env.GITHUB_SHA' <<<"$ref" >/dev/null
-          jq -e --arg branch "$branch" --arg base "$base" '
+          jq -e --arg branch "$branch" '
             .number == 2508 and .head.ref == $branch and .base.ref == "main"
             and .head.repo.id == 1043311030 and .base.repo.id == 1043311030
-            and (if env.GITHUB_REF == "refs/heads/main" then
-                   .state == "closed" and .merged == true and .merge_commit_sha == env.GITHUB_SHA
-                 else
-                   .state == "open" and .merged == false and .head.sha == env.GITHUB_SHA and .base.sha == $base
-                 end)
+            and .head.repo.full_name == env.GITHUB_REPOSITORY and .base.repo.full_name == env.GITHUB_REPOSITORY
+            and .state == "closed" and .merged == true and .merge_commit_sha == env.GITHUB_SHA
           ' <<<"$pr" >/dev/null
+          jq -e --arg candidate "$candidate" '
+            .base_commit.sha == $candidate and .merge_base_commit.sha == $candidate and .status == "ahead"
+          ' <<<"$ancestry" >/dev/null
           export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1
           checkout_sha="$(git rev-parse HEAD)"
           test "$checkout_sha" = "$GITHUB_SHA"
-          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
-            test "$GITHUB_REF_PROTECTED" = true
-            parents="$(git show -s --format=%P HEAD)"
-            test "$parents" = "$base"
-          else
-            test "$GITHUB_SHA" != "$prior"
-            git merge-base --is-ancestor "$prior" HEAD
-            # No new PR producer after the three Compose consumers select the candidate.
-            git diff --quiet "$prior" HEAD -- deploy/docker-compose.staging.yaml \
-              deploy/docker-compose.production.yaml deploy/docker-compose.production.selfhosted.yaml
-          fi
+          parents="$(git show -s --format=%P HEAD)"
+          test "$parents" = "$base"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          [[ "$tree" =~ ^[0-9a-f]{40}$ ]]
+          jq -e --arg head "$head" --arg tree "$tree" '
+            .sha == $head and .tree.sha == $tree
+          ' <<<"$head_commit" >/dev/null
           untracked_bytes="$(git -c core.fsmonitor=false ls-files --others --exclude-standard -z | wc -c)"
           ignored_bytes="$(git -c core.fsmonitor=false ls-files --others --ignored --exclude-standard -z | wc -c)"
           test "$untracked_bytes" -eq 0
@@ -289,7 +291,7 @@ jobs:
       && github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'
       && github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616'
       && github.triggering_actor == github.actor && github.run_attempt == 1
-      && github.ref == 'refs/heads/codex/caddy-retained-ordinary-consumer'
+      && github.ref == 'refs/heads/main' && github.ref_protected == true
       && inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled'
       && inputs.caddy_compiler_recovery == ''
     runs-on: ubuntu-24.04
@@ -457,7 +459,7 @@ jobs:
       && github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'
       && github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616'
       && github.triggering_actor == github.actor && github.run_attempt == 1
-      && github.ref == 'refs/heads/codex/caddy-retained-ordinary-consumer'
+      && github.ref == 'refs/heads/main' && github.ref_protected == true
       && inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled'
       && inputs.caddy_compiler_recovery == ''
     runs-on: ubuntu-24.04
@@ -697,9 +699,9 @@ jobs:
       ALERTMANAGER_JOB_TIMEOUT_MINUTES: '80'
       ALERTMANAGER_CALLER_KIND: standalone
       # Real retained coordinates are set only after the separately admitted candidate exists.
-      AM_CANDIDATE_RUN: '49204495209'
-      AM_CANDIDATE_ARTIFACT: '16714354817'
-      AM_CANDIDATE_SOURCE: 'c701b42a223f118b2eede3ba38e18189bf492dab'  # pragma: allowlist secret - verified public Git SHA
+      AM_CANDIDATE_RUN: '50038304182'
+      AM_CANDIDATE_ARTIFACT: '17110447930'
+      AM_CANDIDATE_SOURCE: '54dc9d25d821a70a9e667bc5f420336d9ee9b47e'  # pragma: allowlist secret - verified public Git SHA
     steps:
       - name: Checkout exact current AM PR source
         timeout-minutes: 1
@@ -764,12 +766,12 @@ jobs:
             --artifact alertmanager --alertmanager-stage candidate-check --alertmanager-prepare-only \
             --source-sha "$SOURCE_SHA" --material-root "$material" \
             --alertmanager-controller-source "$ALERTMANAGER_CONTROLLER_SOURCE" \
-            --alertmanager-qualification-run 49203102376 --alertmanager-qualification-artifact 16713278916 \
-            --alertmanager-qualification-source c701b42a223f118b2eede3ba38e18189bf492dab \
-            --alertmanager-support-run 49203800694 --alertmanager-support-artifact 16713523831 \
-            --alertmanager-support-source c701b42a223f118b2eede3ba38e18189bf492dab \
-            --alertmanager-candidate-run 49204495209 --alertmanager-candidate-artifact 16714354817 \
-            --alertmanager-candidate-source c701b42a223f118b2eede3ba38e18189bf492dab \
+            --alertmanager-qualification-run 50035475499 --alertmanager-qualification-artifact 17107860381 \
+            --alertmanager-qualification-source 54dc9d25d821a70a9e667bc5f420336d9ee9b47e \
+            --alertmanager-support-run 50036894860 --alertmanager-support-artifact 17106228256 \
+            --alertmanager-support-source 54dc9d25d821a70a9e667bc5f420336d9ee9b47e \
+            --alertmanager-candidate-run 50038304182 --alertmanager-candidate-artifact 17110447930 \
+            --alertmanager-candidate-source 54dc9d25d821a70a9e667bc5f420336d9ee9b47e \
             --output-dir "$RUNNER_TEMP/alertmanager-consumer-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - name: Remove designated AM controller after credential cleanup
@@ -957,11 +959,15 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.alertmanager_mode == 'publish'
       && github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'
-      && github.ref == 'refs/heads/main' && github.run_attempt == 1 && inputs.postgres_mode == 'disabled'
+      && github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616'
+      && github.triggering_actor == github.actor && github.run_attempt == 1
+      && github.ref == 'refs/heads/main' && github.ref_protected == true
+      && inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled'
+      && inputs.caddy_compiler_recovery == '' && inputs.alertmanager_pr == '2508'
     runs-on: ubuntu-24.04
     timeout-minutes: &am-publisher-job-timeout ${{ fromJSON(vars.ALERTMANAGER_PUBLISHER_JOB_MINUTES || '240') }}
     env:
-      ALERTMANAGER_PRODUCER_PR: '2513'
+      ALERTMANAGER_PRODUCER_PR: '2508'
       ALERTMANAGER_PUBLISHER_JOB_MINUTES: *am-publisher-job-timeout
       ALERTMANAGER_PUBLISHER_STEP_MINUTES: '176'
       ALERTMANAGER_PUBLISHER_SECONDS: '10440'
@@ -983,6 +989,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
+      - *am-source-admission
       - name: Validate existing credential-free AM native Python proxy
         env:
           PULSEPLATE_PYTHON_INDEX_URL: ${{ vars.PULSEPLATE_PYTHON_INDEX_URL }}
@@ -2162,12 +2169,12 @@ jobs:
             --artifact alertmanager --alertmanager-stage candidate-check --alertmanager-prepare-only \
             --source-sha "$SOURCE_SHA" --material-root "$material" \
             --alertmanager-controller-source "$controller_source" \
-            --alertmanager-qualification-run 49203102376 --alertmanager-qualification-artifact 16713278916 \
-            --alertmanager-qualification-source c701b42a223f118b2eede3ba38e18189bf492dab \
-            --alertmanager-support-run 49203800694 --alertmanager-support-artifact 16713523831 \
-            --alertmanager-support-source c701b42a223f118b2eede3ba38e18189bf492dab \
-            --alertmanager-candidate-run 49204495209 --alertmanager-candidate-artifact 16714354817 \
-            --alertmanager-candidate-source c701b42a223f118b2eede3ba38e18189bf492dab \
+            --alertmanager-qualification-run 50035475499 --alertmanager-qualification-artifact 17107860381 \
+            --alertmanager-qualification-source 54dc9d25d821a70a9e667bc5f420336d9ee9b47e \
+            --alertmanager-support-run 50036894860 --alertmanager-support-artifact 17106228256 \
+            --alertmanager-support-source 54dc9d25d821a70a9e667bc5f420336d9ee9b47e \
+            --alertmanager-candidate-run 50038304182 --alertmanager-candidate-artifact 17110447930 \
+            --alertmanager-candidate-source 54dc9d25d821a70a9e667bc5f420336d9ee9b47e \
             --output-dir "$RUNNER_TEMP/alertmanager-consumer-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           printf 'controller_source=%s\n' "$controller_source" >> "$GITHUB_OUTPUT"
 
@@ -2943,12 +2950,12 @@ jobs:
             --artifact alertmanager --alertmanager-stage candidate-check --alertmanager-prepare-only \
             --source-sha "$SOURCE_SHA" --material-root "$material" \
             --alertmanager-controller-source "$controller_source" \
-            --alertmanager-qualification-run 49203102376 --alertmanager-qualification-artifact 16713278916 \
-            --alertmanager-qualification-source c701b42a223f118b2eede3ba38e18189bf492dab \
-            --alertmanager-support-run 49203800694 --alertmanager-support-artifact 16713523831 \
-            --alertmanager-support-source c701b42a223f118b2eede3ba38e18189bf492dab \
-            --alertmanager-candidate-run 49204495209 --alertmanager-candidate-artifact 16714354817 \
-            --alertmanager-candidate-source c701b42a223f118b2eede3ba38e18189bf492dab \
+            --alertmanager-qualification-run 50035475499 --alertmanager-qualification-artifact 17107860381 \
+            --alertmanager-qualification-source 54dc9d25d821a70a9e667bc5f420336d9ee9b47e \
+            --alertmanager-support-run 50036894860 --alertmanager-support-artifact 17106228256 \
+            --alertmanager-support-source 54dc9d25d821a70a9e667bc5f420336d9ee9b47e \
+            --alertmanager-candidate-run 50038304182 --alertmanager-candidate-artifact 17110447930 \
+            --alertmanager-candidate-source 54dc9d25d821a70a9e667bc5f420336d9ee9b47e \
             --output-dir "$RUNNER_TEMP/alertmanager-consumer-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           printf 'controller_source=%s\n' "$controller_source" >> "$GITHUB_OUTPUT"
 

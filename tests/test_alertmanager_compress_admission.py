@@ -387,8 +387,8 @@ def test_am12_live_inputs_before_and_after_selection(
         ("base", "AM_xnet064_actual_PR2508_branch"),
         ("head", "AM_actual_open_PR2508_C"),
         ("old", "AM_xnet064_actual_PR2508_branch"),
-        ("2513", "AM_xnet064_open_producer_only"),
-        ("main", "AM_xnet064_open_producer_only"),
+        ("2513", "AM_xnet064_designated_producer"),
+        ("main", "AM_xnet064_designated_producer"),
         ("omission", "AM_compress_exact_spent_history"),
         ("missing-H", "AM_compress_exact_spent_history"),
         ("unexpected", "AM_compress_exact_spent_history"),
@@ -412,6 +412,8 @@ def test_xnet064_admission_requires_actual_branch_and_all_spent_starts(
                 return {"ref": "refs/heads/" + self.branch, "object": {"type": "commit", "sha": _H}}
             return super().json(endpoint)
 
+    # At the branch producer, #2513 was still the accepted candidate.
+    monkeypatch.setattr(am, "_ALERT_ACCEPTED_CANDIDATE", am._ALERT_HISTORICAL_2513)
     api = NewSource(tmp_path, False, fault)
     api.branch = "codex/caddy-retained-ordinary-consumer"
     api.starts[49204495209] = (
@@ -468,3 +470,201 @@ def test_xnet064_admission_requires_actual_branch_and_all_spent_starts(
         assert result["mode"] == "C"
         assert result["expected_C"] is None
         assert len(result["prior_builds"]) == 22
+
+
+@pytest.mark.parametrize(
+    "fault,diagnostic",
+    [
+        ("", ""),
+        ("wrong-pr", "AM_xnet064_designated_producer"),
+        ("unprotected", "AM_xnet064_designated_producer"),
+        ("wrong-parent", "AM_xnet064_actual_PR2508_squash"),
+        ("missing-C", "AM_compress_exact_spent_history"),
+        ("prior-H", "AM_compress_exact_spent_history"),
+        ("cross-branch", "AM_compress_exact_spent_history"),
+    ],
+)
+def test_xnet064_first_main_requires_its_own_c_and_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
+) -> None:
+    selected = am._alertmanager_accepted_producer()
+
+    class Squash(_API):
+        def json(self, endpoint: str) -> dict[str, Any]:
+            if endpoint.endswith("/pulls/2508"):
+                pull = super().json("/pulls/2513")
+                pull["number"] = 2508
+                pull["head"].update(ref=am._ALERT_XNET064_BRANCH, sha=selected["source"])
+                pull["base"]["sha"] = am._ALERT_XNET064_BASE
+                return pull
+            if endpoint.endswith("/git/commits/" + _H) and fault != "wrong-parent":
+                return {"sha": _H, "parents": [{"sha": am._ALERT_XNET064_BASE}]}
+            return super().json(endpoint)
+
+        def pages(self, endpoint: str, key: str | None, count: int) -> list[dict[str, Any]]:
+            if endpoint.endswith("/pulls/2508/commits"):
+                return [{"sha": selected["source"]}, {"sha": _C}]
+            return super().pages(endpoint, key, count)
+
+    api = Squash(tmp_path, True, "missing-C")
+    for row in am._ALERT_PR2513_BUILD_STARTS:
+        if not (fault == "prior-H" and row[4] == "main"):
+            api.starts[row[0]] = row
+    if fault != "missing-C":
+        api.starts[50038304182] = (
+            50038304182,
+            154253578466,
+            selected["source"],
+            "success",
+            am._ALERT_COMPRESS_BRANCH if fault == "cross-branch" else am._ALERT_XNET064_BRANCH,
+        )
+    ref = "refs/heads/main"
+    for key, value in {
+        "ALERTMANAGER_PRODUCER_PR": "2513" if fault == "wrong-pr" else "2508",
+        "GITHUB_ACTOR": _OWNER["login"],
+        "GITHUB_ACTOR_ID": str(_OWNER["id"]),
+        "GITHUB_TRIGGERING_ACTOR": _OWNER["login"],
+        "GITHUB_REPOSITORY": _REPO,
+        "GITHUB_REPOSITORY_ID": "1043311030",
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_RUN_ID": "200",
+        "GITHUB_SHA": _H,
+        "GITHUB_REF": ref,
+        "GITHUB_REF_PROTECTED": "false" if fault == "unprotected" else "true",
+        "GITHUB_WORKFLOW_SHA": _H,
+        "GITHUB_WORKFLOW_REF": _REPO + "/.github/workflows/cd.yml@" + ref,
+    }.items():
+        monkeypatch.setenv(key, str(value))
+    monkeypatch.setattr(am, "_alertmanager_native_ancestor", lambda *args: None)
+
+    def retained(
+        reader: GitHubRead, run: int, artifact: int, source: str, path: Path, **kwargs: Any
+    ) -> dict[str, Any]:
+        assert (run, artifact, source) == (50038304182, 17110447930, selected["source"])
+        assert kwargs["kind"] == "candidate"
+        assert kwargs["source_branch"] == "codex/caddy-retained-ordinary-consumer"
+        return selected
+
+    monkeypatch.setattr(am, "_alertmanager_authenticated_inputs", retained)
+
+    def admit() -> dict[str, Any]:
+        return am._alertmanager_new_source_admission(cast(GitHubRead, api), _H, support_only=False)
+
+    if diagnostic:
+        with pytest.raises(RuntimeError, match="^" + diagnostic + "$"):
+            admit()
+        return
+    result = admit()
+    assert result["mode"] == "H"
+    assert result["expected_C"] == selected
+    assert result["prior_builds"] == sorted(api.starts.values())
+    assert len(result["prior_builds"]) == 23
+
+
+@pytest.mark.parametrize("kind", ["qualification", "support", "candidate"])
+@pytest.mark.parametrize(
+    "fault,diagnostic",
+    [
+        ("", "verified source handoff"),
+        ("branch", "AM_xnet064_exact_source_branch"),
+        ("actor", "AM_compress_dispatch_owner"),
+        ("job", "AM_qualification_successful_unique_job"),
+        ("tuple", "AM_xnet064_retained_input"),
+    ],
+)
+def test_retained_2508_job_authentication_before_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, fault: str, diagnostic: str
+) -> None:
+    selected = am._alertmanager_accepted_producer()
+    branch = "codex/caddy-retained-ordinary-consumer"
+    source = selected["source"]
+    coordinates = {
+        "qualification": (
+            50035475499,
+            17107860381,
+            154243863010,
+            "alertmanager-module-qualification",
+        ),
+        "support": (50036894860, 17106228256, 154248767596, "alertmanager-input-inspection"),
+        "candidate": (50038304182, 17110447930, 154253578466, _JOB),
+    }
+    run, artifact, job, name = coordinates[kind]
+    monkeypatch.setenv("GITHUB_REF", "refs/pull/2508/merge")
+    monkeypatch.setenv("GITHUB_SHA", _H)
+
+    class Retained(_API):
+        def json(self, endpoint: str) -> dict[str, Any]:
+            if endpoint.endswith(f"/actions/runs/{run}"):
+                record = _run(run, source, branch, "success")
+                if fault == "actor":
+                    record["actor"] = dict(_OWNER, id=9)
+                return record
+            if "/contents/" in endpoint:
+                assert endpoint.endswith("?ref=" + source)
+                raise RuntimeError("verified source handoff")
+            return super().json(endpoint)
+
+        def pages(self, endpoint: str, key: str | None, count: int) -> list[dict[str, Any]]:
+            assert endpoint.endswith(f"/actions/runs/{run}/attempts/1/jobs")
+            return [
+                {
+                    "id": job + (1 if fault == "job" else 0),
+                    "name": name,
+                    "run_id": run,
+                    "head_sha": source,
+                    "status": "completed",
+                    "conclusion": "success",
+                }
+            ]
+
+    options: dict[str, Any] = {}
+    if kind != "candidate":
+        options["current_source_files"] = {
+            k: selected["source_files"][k] for k in am._ALERT_Q_SOURCE_FILES
+        }
+        options["current_artifact_digest"] = "sha256:" + am._ALERT_XNET064_INPUTS[kind][3]
+    elif fault == "tuple":
+        diagnostic = "AM_accepted_producer_exact_selectors"
+    with pytest.raises(RuntimeError, match="^" + diagnostic + "$"):
+        am._alertmanager_authenticated_inputs(
+            cast(GitHubRead, Retained(tmp_path, False, "")),
+            run,
+            artifact + (1 if fault == "tuple" else 0),
+            source,
+            tmp_path / "retained.zip",
+            kind=kind,
+            source_branch=am._ALERT_COMPRESS_BRANCH if fault == "branch" else branch,
+            upstream_version="0.34.2",
+            **options,
+        )
+
+
+def test_retained_2508_prior_builds_match_the_observed_census() -> None:
+    starts = am._alertmanager_compress_starts(xnet064=True)
+    assert len(starts) == 22
+    assert sha256(json.dumps(sorted(starts), separators=(",", ":")).encode()).hexdigest() == (
+        "4ef89df85e7d2a025d58c8719742cea6ff145c4f65331cc8ed2f2117bf660cd8"  # pragma: allowlist secret - C prior builds
+    )
+
+
+def test_selected_2508_only_allows_explicit_protected_main_rebuild(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GITHUB_SHA", _H)
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setenv("GITHUB_REF_PROTECTED", "true")
+    monkeypatch.setenv("ALERTMANAGER_PRODUCER_PR", "2508")
+    binding = {"source": _H, "source_files": _file_hashes()}
+    assert am._alertmanager_xnet064_source(binding)
+    assert not am._alertmanager_compress_source(binding)
+    for key, value in (
+        ("GITHUB_REF", "refs/heads/" + am._ALERT_XNET064_BRANCH),
+        ("GITHUB_REF_PROTECTED", "false"),
+        ("ALERTMANAGER_PRODUCER_PR", "2513"),
+        ("ALERTMANAGER_PRODUCER_PR", ""),
+    ):
+        with monkeypatch.context() as changed:
+            changed.setenv(key, value)
+            assert not am._alertmanager_xnet064_source(binding)
+            assert not am._alertmanager_compress_source(binding)

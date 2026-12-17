@@ -437,6 +437,15 @@ If it is not recorded here — it does not exist.
   - Ownership continuity: This remains the separate eight-site native-CLI cohort, not N7 or AM05. PR #2494 implements this prospective instance; PR #2491 retains its distinct staging PostgreSQL platform/consumer work. No ownership transfer follows from a shared file.
   - Current rollback / evidence boundary: Revert only the prospective renewal data to restore expired inline enforcement; retain original evidence and spent runs. Source files/pins, scanner/guard mechanisms and producer inputs stay unchanged. Same-source paired Bandit evidence is reusable for its exact six-file inventory, not current-head hosted or native success. Actual retirement and all original publication/pullback/native/downstream/same-ID recovery-before-cleanup obligations remain open.
 
+<a id="ledger-p1-otel-go-128085"></a>
+- [ ] P1: Update OpenTelemetry Go modules in the monitoring images for CVE-2026-128085
+  - Owner: Security and DevOps (@Katsiarynakavaleuskaya)
+  - Priority: P1
+  - Target PR: [#2507](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2507), alongside the rolling 30-day staging checkpoint, after [#2508](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2508) and verified main publications.
+  - Reason for deferral: The owner kept #2508 scoped to the admitted HIGH/CRITICAL findings on 2026-12-17. This MEDIUM finding affects the independently qualified module graphs. Keep the finding visible without an ignore or an expiry extension.
+  - Evidence: [Go advisory GO-2026-6974](https://pkg.go.dev/vuln/GO-2026-6974), [upstream remediation](https://github.com/open-telemetry/opentelemetry-go/security/advisories/GHSA-q7gw-24fr-5p69), [Alertmanager candidate](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50038304182/job/154253578466) and [previous observation](../security/CVE-2026-84445-alertmanager.md). Trivy identified SDK and trace v1.45.0 in both Alertmanager commands. The retained Prometheus pair and rebuilt Caddy include affected v1.46.0 modules. Caddy also includes sdk/log v0.22.0.
+  - DoD: Recheck all three actual image inputs on the merged base. Select sdk and trace v1.47.0 or a later verified fix, including sdk/log for Caddy. Reproduce each dependency graph, verify linked versions in all five binaries and repeat native security and negative controls. Confirm no CVE-2026-128085 findings without suppression. Preserve the corrected Go, x/net and compress versions or verified successors. Require new source-bound candidates, publication and digest pullback before consumption. Verify daily staging checkpoints use the latest 30 days and preserve earlier results.
+
 <a id="ledger-p1-main-recovery-1-image-publication"></a>
 - [ ] P1: MAIN-RECOVERY-1 restore exact-main image and publication checks
   - Owner: @katsiaryna_kavaleuskaya (Dependency / CI security recovery)

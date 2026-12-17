@@ -3850,17 +3850,20 @@ def test_caddy_full_observation_keeps_native_diagnostics_without_inventing_secre
     assert 'row["Secrets"] = []' not in publication
 
 
-@pytest.mark.parametrize("mode", ["publish"])
+@pytest.mark.parametrize("mode", ["build", "publish"])
 def test_alertmanager_executable_stages_have_exact_manual_events_and_no_Q(mode: str) -> None:
     workflow = _workflow(CD_WORKFLOW)
     name = "alertmanager-candidate-build" if mode == "build" else "alertmanager-main-publication"
     job = _job(workflow, name)
-    ref = "codex/dependency-alertmanager-remediation" if mode == "build" else "main"
+    publication = " && inputs.alertmanager_pr == '2508'" if mode == "publish" else ""
     assert job["if"] == (
         "github.event_name == 'workflow_dispatch' && inputs.alertmanager_mode == '" + mode + "' "
         "&& github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030' "
-        "&& github.ref == 'refs/heads/" + ref + "' "
-        "&& github.run_attempt == 1 && inputs.postgres_mode == 'disabled'"
+        "&& github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616' "
+        "&& github.triggering_actor == github.actor && github.run_attempt == 1 "
+        "&& github.ref == 'refs/heads/main' && github.ref_protected == true "
+        "&& inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled' "
+        "&& inputs.caddy_compiler_recovery == ''" + publication
     )
     assert "needs" not in job
     assert job["permissions"] == {
@@ -4009,9 +4012,9 @@ def test_alertmanager_PR_retained_candidate_has_no_registry_or_compiler_authorit
     assert job["env"] == {
         "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "80",
         "ALERTMANAGER_CALLER_KIND": "standalone",
-        "AM_CANDIDATE_RUN": "49204495209",
-        "AM_CANDIDATE_ARTIFACT": "16714354817",
-        "AM_CANDIDATE_SOURCE": "c701b42a223f118b2eede3ba38e18189bf492dab",  # pragma: allowlist secret - verified public Git SHA
+        "AM_CANDIDATE_RUN": "50038304182",
+        "AM_CANDIDATE_ARTIFACT": "17110447930",
+        "AM_CANDIDATE_SOURCE": "54dc9d25d821a70a9e667bc5f420336d9ee9b47e",  # pragma: allowlist secret - verified public Git SHA
     }
     runs = "\n".join(step.get("run", "") for step in _steps(job))
     assert "--alertmanager-stage candidate-check" in runs
@@ -4146,7 +4149,7 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
         monkeypatch.delenv(key, raising=False)
     workflow = _workflow(CD_WORKFLOW)
     publisher = _job(workflow, "alertmanager-main-publication")
-    assert publisher["env"]["ALERTMANAGER_PRODUCER_PR"] == "2513"
+    assert publisher["env"]["ALERTMANAGER_PRODUCER_PR"] == "2508"
     for key, value in {**workflow["env"], **publisher["env"]}.items():
         if key.startswith("ALERTMANAGER_"):
             if key == "ALERTMANAGER_PUBLISHER_JOB_MINUTES":
@@ -4157,7 +4160,7 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
                 assert matched is not None
                 value = matched[1]
             monkeypatch.setenv(key, str(value))
-    # This fixture replays the #2494 publication, before the #2513-only selector existed.
+    # This fixture replays the #2494 publication, before the PR selector existed.
     # Current publication binding is exercised in test_alertmanager_compress_publication.py.
     monkeypatch.delenv("ALERTMANAGER_PRODUCER_PR", raising=False)
     h, c = "a" * 40, "c" * 40
@@ -5839,7 +5842,7 @@ def test_alertmanager_input_support_job_is_independent_manual_read_permissions_w
         "&& github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030' "
         "&& github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616' "
         "&& github.triggering_actor == github.actor && github.run_attempt == 1 "
-        "&& github.ref == 'refs/heads/codex/caddy-retained-ordinary-consumer' "  # pragma: allowlist secret - public Git ref
+        "&& github.ref == 'refs/heads/main' && github.ref_protected == true "
         "&& inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled' "
         "&& inputs.caddy_compiler_recovery == ''"
     )
