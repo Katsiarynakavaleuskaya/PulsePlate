@@ -770,7 +770,7 @@ _CADDY_PATCHED_LISTING = (
 )
 _CADDY_FIXTURE_MODULES = (
     '[{"Path": "pulseplate.local/caddy-build", "Main": true, "Dir": "/tmp/tmp'
-    '.hfKfLO", "GoMod": "/tmp/tmp.hfKfLO/go.mod", "GoVersion": "1.26.10"}, {"'
+    '.hfKfLO", "GoMod": "/tmp/tmp.hfKfLO/go.mod", "GoVersion": "1.26.12"}, {"'
     'Path": "github.com/caddyserver/caddy/v2", "Version": "v2.11.9", "Time": '
     '"2026-06-01T19:35:02Z", "Indirect": true, "Dir": "/go/pkg/mod/github.com'
     '/caddyserver/caddy/v2@v2.11.9", "GoMod": "/go/pkg/mod/cache/download/git'
@@ -829,7 +829,7 @@ _CADDY_FIXTURE_IMPORTS = (
     "tep.sm/crypto@v0.81.0/jose|github.com/go-jose/go-jose/v3\n"
 )
 _CADDY_FIXTURE_BINARY = (
-    b"/go/bin/caddy: go1.26.11\n\tmod\tgithub.com/caddyserver/caddy/v2\tv2.11.9\th1"
+    b"/go/bin/caddy: go1.26.12\n\tmod\tgithub.com/caddyserver/caddy/v2\tv2.11.9\th1"
     b":bhZtcRKQOq0fuLvEgCdPYvUxXyGn9kzjG4lh2332DTE=\n\tdep\tgithub.com/coreos/go-"
     b"oidc/v3\tv3.17.0\th1:hWBGaQfbi0iVviX4ibC7bk8OKT5qNr4klBaCHVNvehc=\n\tdep\tgit"
     b"hub.com/go-jose/go-jose/v3\tv3.0.5\n\t=>\t/opt/go-jose-v3.0.5-patched\t(devel"
@@ -1037,7 +1037,7 @@ def _caddy_source_report() -> dict:
         for row in json.loads(_CADDY_FIXTURE_MODULES)
         if row["Path"] not in ("pulseplate.local/caddy-build", "github.com/go-jose/go-jose/v3", v4)
     ]
-    ordinary.append({"Name": "stdlib", "Version": "v1.26.11", "ID": "stdlib@v1.26.11"})
+    ordinary.append({"Name": "stdlib", "Version": "v1.26.12", "ID": "stdlib@v1.26.12"})
     return {
         "SchemaVersion": 2,
         "ArtifactType": "container_image",
@@ -2433,7 +2433,7 @@ def _caddy_control_fixture(directory: Path, *, local_layer: bool = False) -> tup
     }
     official_binary = b"static test binary"
     metadata = (
-        "go version go1.26.11 linux/amd64\n"
+        "go version go1.26.12 linux/amd64\n"
         "/tmp/caddy-static: go1.26.10\n"
         "mod github.com/caddyserver/caddy/v2 v2.11.4\n"
         "dep github.com/go-jose/go-jose/v3 v3.0.5 h1:BLLJWbC4nMZOfuPVxoZIxeYsn6Nl2r1fITaJ78UQlVQ=\n"
@@ -2688,7 +2688,7 @@ def test_caddy_static_subjects_bind_original_metadata_and_both_native_inventorie
     elif fault in ("reader-version", "module-version", "replacement"):
         text = metadata.read_text()
         if fault == "reader-version":
-            text = text.replace("go1.26.11", "go1.26.10")
+            text = text.replace("go1.26.12", "go1.26.11", 1)
         elif fault == "module-version":
             text = text.replace("v2.11.4", "v2.11.9")
         else:
@@ -3449,7 +3449,110 @@ def test_caddy062_metadata_rejects_semantically_invalid_final_observations(
         runtime_surface.validate_caddy_xnet062_metadata(caddy062_metadata)
 
 
-def test_caddy062_recipe_and_workflow_preserve_seed_then_one_new_action() -> None:
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("skip-compress", "requires the compress predecessor"),
+        ("unreviewed-version", "selection or closure differs"),
+        ("extra-change", "selection or closure differs"),
+        ("missing-closure", "selection or closure differs"),
+        ("postget-mod", "post-get go.mod differs"),
+        ("postget-sum", "xnet064 lock transition differs"),
+        ("offline", "online/offline metadata differs"),
+    ],
+)
+def test_caddy064_requires_exact_ordered_solver_transition(
+    caddy062_metadata: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+    diagnostic: str,
+) -> None:
+    base = caddy062_metadata
+    monkeypatch.setattr(
+        runtime_surface,
+        "CADDY_XNET064_INCUMBENT_FILES",
+        runtime_surface.CADDY_XNET062_INCUMBENT_FILES,
+    )
+    for phase in ("final", "terminal", "xnet064"):
+        for suffix in (
+            "go.mod",
+            "go.sum",
+            "module-graph.txt",
+            "modules.json",
+            "packages.json",
+            "verify.txt",
+        ):
+            data = (base / ("final-" + suffix)).read_bytes()
+            if suffix == "modules.json":
+                modules = {
+                    row["Path"]: row for row in (json.loads(line) for line in data.splitlines())
+                }
+                compress = "github.com/klauspost/compress"
+                modules[compress] = {
+                    "Path": compress,
+                    "Version": "v1.20.1" if phase == "final" else "v1.20.2",
+                }
+                for name, versions in runtime_surface.CADDY_XNET064_TRANSITIONS.items():
+                    version = versions[1] if phase == "xnet064" else versions[0]
+                    modules[name] = {"Path": name, "Version": version}
+                data = b"".join(json.dumps(row).encode() + b"\n" for row in modules.values())
+            if suffix in ("go.mod", "go.sum") and phase != "final":
+                data += phase.encode() + b"\n"
+                (base / f"{phase}-postget-{suffix}").write_bytes(data)
+                if phase == "xnet064" and suffix == "go.sum":
+                    data += b"telemetry/go.mod checksum\n"
+            (base / f"{phase}-{suffix}").write_bytes(data)
+            (base / f"{phase}-offline-{suffix}").write_bytes(data)
+    monkeypatch.setattr(
+        runtime_surface,
+        "CADDY_XNET064_LOCKS",
+        {
+            name: hashlib.sha256((base / name).read_bytes()).hexdigest()
+            for name in runtime_surface.CADDY_XNET064_LOCKS
+        },
+    )
+    result = runtime_surface.validate_caddy_xnet062_metadata(base, compress=True, xnet064=True)
+    assert result["epoch"] == runtime_surface.CADDY_XNET064_METADATA_EPOCH
+    delta = {row["path"]: row for row in result["xnet064_delta"]}
+    assert {path.removeprefix("golang.org/x/") for path in delta} == {
+        "crypto",
+        "mod",
+        "net",
+        "sync",
+        "sys",
+        "telemetry",
+        "term",
+        "text",
+        "tools",
+    }
+    authored = delta.pop("golang.org/x/net")
+    assert authored["class"] == "I_R"
+    assert authored["before"]["Version"] == "v0.62.0"
+    assert authored["after"]["Version"] == "v0.64.0"
+    assert {row["class"] for row in delta.values()} == {"C_R_candidate"}
+    if fault in ("unreviewed-version", "extra-change", "missing-closure"):
+        for phase in ("xnet064", "xnet064-offline"):
+            path = base / (phase + "-modules.json")
+            raw = path.read_bytes()
+            if fault == "unreviewed-version":
+                raw = raw.replace(b"v0.64.0", b"v0.63.0")
+            elif fault == "extra-change":
+                raw = raw.replace(b"v1.20.2", b"v1.20.3")
+            else:
+                raw = raw.replace(b"v0.42.0", b"v0.41.0")
+            path.write_bytes(raw)
+    elif fault == "offline":
+        (base / "xnet064-offline-module-graph.txt").write_bytes(b"missing edge\n")
+    elif fault.startswith("postget-"):
+        suffix = fault.removeprefix("postget-")
+        (base / ("xnet064-postget-go." + suffix)).write_bytes(b"unexpected change\n")
+    with pytest.raises(ValueError, match=diagnostic):
+        runtime_surface.validate_caddy_xnet062_metadata(
+            base, compress=fault != "skip-compress", xnet064=True
+        )
+
+
+def test_caddy064_recipe_and_workflow_preserve_ordered_predecessors() -> None:
     import re
 
     root = Path(__file__).resolve().parents[1]
@@ -3465,11 +3568,20 @@ def test_caddy062_recipe_and_workflow_preserve_seed_then_one_new_action() -> Non
         "github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.9",
         "golang.org/x/net@v0.62.0",
         "github.com/klauspost/compress@v1.20.2",
+        "golang.org/x/net@v0.64.0",
     ]
     workflow = (root / ".github/workflows/frontend-ci.yml").read_text()
     assert "options: [contract, xnet062-metadata, candidate-D]" in workflow
     assert 'phases = [("incumbent", seed), ("final", advance)]' in workflow
-    assert 'phases.append(("terminal", compress_advance))' in workflow
+    assert (
+        workflow.index('phases.append(("terminal", compress_advance))')
+        < workflow.index("if go get golang.org/x/net@v0.64.0; then")
+        < workflow.index("cmp go.mod /output/xnet064-postget-go.mod")
+        < workflow.index('phases.append(("xnet064", xnet064_advance))')
+    )
+    assert 'locks["xnet064-postget-go.sum"]' in workflow
+    assert 'locks["xnet064-go.sum"]' in workflow
+    assert 'selected_phase = "xnet064"' in workflow
     assert "for phase, online_script in phases:" in workflow
     assert "for offline in (False, True)" in workflow
     assert '"caddy_retained_incumbent_before_new_get"' in workflow
@@ -3511,13 +3623,22 @@ def test_caddy062_current_generated_metadata_bindings_match_exact_observed_DATA(
     assert runtime_surface.CADDY_XNET062_PROFILE_SHA256 == (
         "3c20d7520c469a5f5d02fee4c12205a434e9e22088320791c45e95a4f5f50b74"
     )
+    assert runtime_surface.CADDY_COMPRESS_RECIPE_SHA256 == (
+        "6818105cae7a4f0bc883ecd6f41a7d2952e384e5060181d38ba19ddeaf28f1f2"  # pragma: allowlist secret - historical Dockerfile checksum
+    )
     recipe = Path(__file__).resolve().parents[1] / "frontend/Dockerfile.caddy-spa"
     assert (
         hashlib.sha256(recipe.read_bytes()).hexdigest()
         == (
-            "6818105cae7a4f0bc883ecd6f41a7d2952e384e5060181d38ba19ddeaf28f1f2"  # pragma: allowlist secret - public Dockerfile checksum
+            "59713712178be2c7ca2a4cb9e22ea067a02bc89bbacfc31ac271f015370b82d4"  # pragma: allowlist secret - public Dockerfile checksum
         )
-        == runtime_surface.CADDY_COMPRESS_RECIPE_SHA256
+        == runtime_surface.CADDY_XNET064_RECIPE_SHA256
+    )
+    assert runtime_surface.caddy_metadata_requires_compress(
+        runtime_surface.CADDY_XNET064_RECIPE_SHA256
+    )
+    assert runtime_surface.caddy_metadata_requires_compress(
+        runtime_surface.CADDY_COMPRESS_RECIPE_SHA256
     )
 
 
@@ -7016,7 +7137,8 @@ def test_stabilization_publisher_checks_complete_sources_without_dispatch(
         stage_zero = {
             "schema": prom.IMAGE_SCHEMA,
             "phase": "source_prepared",
-            "inputs": prom.declared_inputs(),
+            # The original stabilization chain used the Go 1.27.4 archive.
+            "inputs": prom.declared_inputs(compiler_artifact=prom.PREVIOUS_GO),
             "candidate": None,
             "selection": None,
         }

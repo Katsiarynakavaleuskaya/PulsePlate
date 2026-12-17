@@ -1,4 +1,4 @@
-"""Publish the retained PR 2513 compiler once, under the protected main CD lock."""
+"""Publish the #2508 compiler under the protected CD lock with the original #2513 copier."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ STEP = "Promote or verify the retained Caddy compiler"
 UPLOAD = "Retain qualified Caddy compiler"
 SUBJECT = native.CADDY_COMPILER_SOURCE
 DIGEST = SUBJECT.partition("@")[2]
-TAG = "caddy-compiler-go1.26.11-alpine3.23-" + DIGEST.removeprefix("sha256:")[:12]
+TAG = "caddy-compiler-go1.26.12-alpine3.25-" + DIGEST.removeprefix("sha256:")[:12]
 REPOSITORY = native.GHCR_REPOSITORY
 Read = Callable[[str], Any]
 PROTECTED_PATHS = tuple(
@@ -155,22 +155,50 @@ def original_compiler(
     api: native.GitHubRead, read: Read, pr: dict[str, Any], before: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     grant = publisher_repair_dispatch(read, pr, historical=True)
-    if grant is None or grant["base"] != before or grant["pr"] != str(PR):
+    if (
+        grant is None
+        or grant["base"] != before
+        or grant["pr"] != str(PR)
+        or grant["producer_head"] != grant["callers"]
+    ):
         raise native.QualificationError("compiler_original_candidate_required")
+    # M identifies the historical writer and copier. Only the separately merged
+    # repair's designated W can supply the replacement compiler archive.
+    revision = os.environ.get("CADDY_RECOVERY_SOURCE", "")
+    native.require(
+        os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+        and revision != pr["merge_commit_sha"],
+        "compiler_recovery_checkout_source",
+    )
+    repair = recovery_repair(read, revision)
+    grant = replacement_grant(read, repair)
     run_id, source = int(grant["producer_run"]), grant["producer_head"]
     run, job = _publisher_attempt_job(
         read, run_id, 1, source, "frontend-ci.yml", "caddy-contract", "workflow_dispatch"
     )
     if job is None:
         raise native.QualificationError("compiler_original_job_missing")
+    latest = read(f"/actions/runs/{run_id}")
+    native.require(
+        type(latest["run_attempt"]) is int
+        and latest["run_attempt"] == 1
+        and latest["id"] == run_id
+        and latest["head_sha"] == source
+        and latest["status"] == "completed"
+        and latest["conclusion"] == run["conclusion"],
+        "compiler_original_attempt_only",
+    )
     native.require(
         run["status"] == job["status"] == "completed"
         and run["conclusion"] == job["conclusion"] == "success"
-        and run["head_branch"] == job["head_branch"] == BRANCH
-        and source == grant["callers"]
+        and run["head_branch"] == job["head_branch"] == _AM_READER_BRANCH
+        and str(job["id"]) == grant["job"]
+        and _publisher_time(grant["started"]) <= _publisher_time(job["started_at"])
+        and _publisher_time(job["completed_at"]) == _publisher_time(grant["created"])
+        and _publisher_time(job["completed_at"]) < _publisher_time(grant["expires"])
         and _publisher_account(run["actor"])
         and _publisher_account(run["triggering_actor"])
-        and _publisher_time(job["completed_at"]) < _publisher_time(pr["merged_at"]),
+        and _publisher_time(job["completed_at"]) < _publisher_time(repair["merged_at"]),
         "compiler_original_candidate_job",
     )
     required_steps = ("Qualify Caddy compiler and two independent root derivations", UPLOAD)
@@ -221,7 +249,7 @@ def original_compiler(
         and 0 < artifact["size_in_bytes"] <= ZIP_LIMIT
         and wr["id"] == run_id
         and wr["head_sha"] == source
-        and wr["head_branch"] == BRANCH
+        and wr["head_branch"] == _AM_READER_BRANCH
         and wr["repository_id"] == wr["head_repository_id"] == 1043311030
         and _publisher_time(upload["started_at"])
         <= _publisher_time(artifact["created_at"])
@@ -250,7 +278,7 @@ def uploaded_compiler(
 
 
 def recovery_repair(read: Read, revision: str) -> dict[str, Any]:
-    """Authenticate R independently of the immutable #2513 compiler selection."""
+    """Authenticate the repair squash independently of the historical #2513 source."""
     repair = read("/pulls/2508")
     native.require(
         type(repair["number"]) is int
@@ -272,15 +300,26 @@ def recovery_repair(read: Read, revision: str) -> dict[str, Any]:
     return dict(repair)
 
 
+def replacement_grant(read: Read, repair: dict[str, Any]) -> dict[str, str]:
+    """Use only the successful original build on W with both pre-merge reads."""
+    grant = publisher_repair_dispatch(read, repair, historical=True)
+    if (
+        grant is None
+        or grant["pr"] != "2508"
+        or grant["action"] != "candidate-D"
+        or grant["producer_run"] != grant["run"]
+        or grant["producer_head"] != grant["callers"]
+    ):
+        raise native.QualificationError("compiler_recovery_repair_grant")
+    return dict(grant)
+
+
 def recovery_material(
     api: native.GitHubRead, read: Read, merge: str, revision: str, head: str
 ) -> tuple[str, dict[str, bytes], dict[str, bytes]]:
     """Authenticate M→B, the reviewed repair squash R, and R→H without executing H."""
     repair = recovery_repair(read, revision)
-    grant = publisher_repair_dispatch(read, repair, historical=True)
-    if grant is None or grant["pr"] != "2508":
-        raise native.QualificationError("compiler_recovery_repair_grant")
-    base = grant["base"]
+    base = replacement_grant(read, repair)["base"]
     native.require_native_ancestor(api, merge, base)
     native.require_native_ancestor(api, revision, head)
     original: dict[str, bytes] = _publisher_source_files(read, merge, PROTECTED_PATHS)
@@ -290,8 +329,8 @@ def recovery_material(
         and repaired == _publisher_source_files(read, head, PROTECTED_PATHS),
         "compiler_recovery_protected_drift",
     )
-    # The publisher grant owns exact B/K/W changes. Its controller cannot
-    # substitute a recipe, compiler producer, manifest or any other protected input.
+    # The independent publisher grant authenticates the reviewed B/K/W bytes.
+    # This generation also requires the exact compiler and P2 transition paths.
     changed = {name for name in PROTECTED_PATHS if original[name] != repaired[name]}
     native.require(
         changed
@@ -299,6 +338,13 @@ def recovery_material(
             ".github/workflows/cd.yml",
             ".github/workflows/ci.yml",
             ".github/workflows/frontend-ci.yml",
+            ".github/workflows/build.yml",
+            "frontend/Dockerfile.caddy-spa",
+            "scripts/ci/caddy_compiler/Dockerfile",
+            "scripts/ci/caddy_compiler/payload.pinned",
+            "scripts/ci/caddy_compiler/produce.sh",
+            "scripts/ci/caddy_compiler/repair.sh",
+            native.MANIFEST_PATH,
             "scripts/ci/check_docker_runtime_dependency_surface.py",
             "scripts/ci/caddy_compiler/promote.py",
             "scripts/ci/fetch_docker_source_artifacts.py",
@@ -308,6 +354,25 @@ def recovery_material(
         "compiler_recovery_repair_inventory",
     )
     return base, original, repaired
+
+
+def verify_replacement_selection(
+    api: native.GitHubRead, read: Read, root: Path, revision: str, base: str
+) -> None:
+    """Prove the new P2 independently. Its tool cannot replace the historical copier."""
+    repair = recovery_repair(read, revision)
+    selected = native.read_image_manifest(root / native.MANIFEST_PATH)
+    producer = selected["candidate"]["producer"]
+    execution = native._owner_execution(producer, "pair")
+    native.require(
+        producer["pr_number"] == 2508
+        and producer["source_ref"] == "refs/heads/" + _AM_READER_BRANCH
+        and execution is not None
+        and execution["nomination"]["base"] == base,
+        "compiler_replacement_selected_PR",
+    )
+    native._owner_selected_graph(api, repair, selected, repair["head"]["sha"])
+    native.authenticate_producer_inputs(api, root, producer["source_head"])
 
 
 def recovery_selection(
@@ -378,32 +443,40 @@ def recovery_selection(
     )
     native._owner_selected_graph(api, authenticated, selected, final)
     if revision == merge:
-        native.authenticate_producer_inputs(api, root, producer["source_head"])
+        native.authenticate_producer_inputs(
+            api, root, producer["source_head"], compiler_artifact=native.PREVIOUS_GO
+        )
         return root
-    # The canonical reader authenticates producer inputs against the selected
-    # original before returning this private data directory. Never import it.
-    data_root: Path = native.candidate_source_root(
-        api,
-        root,
-        work,
-        {
-            "mode": "historical_main_recovery",
-            "head": head,
-            "publisher_head": head,
-            "comparison_base": base,
-            "historical_source_head": merge,
-        },
-    )
-    if not isinstance(data_root, Path) or data_root != work / "historical-source":
-        raise native.QualificationError("compiler_recovery_data_root")
+    verify_replacement_selection(api, read, root, revision, base)
+    # R has its own P2. Authenticate the original M data independently against
+    # both native Git views and the original P1, never executing historical code.
+    observed = api.source_files(merge, producers)
+    native.classify_source_change(merged, observed, historical=True)
+    native.require(merged == observed, "compiler_recovery_original_data")
+    native.exact_data(native.one_object(merged[native.MANIFEST_PATH]), selected)
+    data_root = work / "historical-source"
+    native.fresh_directory(data_root)
     for name, raw in merged.items():
         leaf = data_root / name
+        leaf.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         native.real_directory(leaf.parent)
+        with leaf.open("xb") as stream:
+            stream.write(raw)
+        leaf.chmod(0o600)
         native.require(
             stat.S_IMODE(leaf.lstat().st_mode) == 0o600
             and native.file_hash(leaf, api.deadline, maximum_bytes=1024**2) == native.sha(raw),
             "compiler_recovery_original_data",
         )
+    native.exact_data(
+        native.read_image_manifest(
+            data_root / native.MANIFEST_PATH, compiler_artifact=native.PREVIOUS_GO
+        ),
+        selected,
+    )
+    native.authenticate_producer_inputs(
+        api, data_root, producer["source_head"], compiler_artifact=native.PREVIOUS_GO
+    )
     return data_root
 
 
@@ -416,7 +489,11 @@ def copier_coordinates(
     recovery = os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
     native.require(actual == head and (recovery or head == merge), "compiler_copier_merged_source")
     name = native.MANIFEST_PATH
-    selected = native.read_image_manifest(root / name)
+    selected = (
+        native.one_object(api.source_files(merge, (name,))[name])
+        if recovery
+        else native.read_image_manifest(root / name, compiler_artifact=native.PREVIOUS_GO)
+    )
     candidate = selected["candidate"]
     producer = candidate["producer"]
     tool = selected["inputs"]["oras"]["retained"]
@@ -450,9 +527,10 @@ def copier_coordinates(
                 "final_PR_head": pr["head"]["sha"],
             },
         )
-    original = api.source_files(head, (name,))[name]
+    original = api.source_files(merge, (name,))[name]
     native.require(
-        native.file_hash(root / name, api.deadline, maximum_bytes=1024**2) == native.sha(original),
+        native.file_hash(data_root / name, api.deadline, maximum_bytes=1024**2)
+        == native.sha(original),
         "compiler_merged_manifest_bytes",
     )
     native.exact_data(native.one_object(original), selected)
@@ -463,7 +541,7 @@ def qualified_copier(
     api: native.GitHubRead, root: Path, work: Path, coordinates: dict[str, Any]
 ) -> Path:
     # The candidate checks the original B outputs and downloads and verifies its retained T.
-    payload = native.candidate_payload(api, root, work)
+    payload = native.candidate_payload(api, root, work, compiler_artifact=native.PREVIOUS_GO)
     native.exact_data(payload["tool_record"]["coordinates"], coordinates)
     tool = payload["tool"]
     if not isinstance(tool, Path) or not verified_copier(api, tool, coordinates):
@@ -599,7 +677,9 @@ def check_pullback(layout: Path) -> list[str]:
     native.caddy_compiler_manifest(manifest)
     graph = native.one_object(manifest)
     descriptors = [graph["config"], *graph["layers"]]
-    native.require(len(descriptors) == 7, "compiler_pullback_config_layers")
+    native.require(
+        len(descriptors) == 1 + native.CADDY_RETAINED_LAYER_COUNT, "compiler_pullback_config_layers"
+    )
     for item in descriptors:
         native._blob(layout, item)
     return [item["digest"] for item in descriptors]

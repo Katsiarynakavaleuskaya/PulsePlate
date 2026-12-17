@@ -1536,6 +1536,8 @@ jobs:
           import difflib
           from scripts.ci.check_docker_runtime_dependency_surface import (
               CADDY_COMPRESS_METADATA_SUCCESS, CADDY_XNET062_METADATA_SUCCESS,
+              CADDY_XNET064_METADATA_SUCCESS, CADDY_XNET064_RECIPE_SHA256,
+              CADDY_COMPRESS_LOCKS, CADDY_XNET064_LOCKS,
               caddy_ci_phase, caddy_metadata_requires_compress, validate_caddy_metadata_custody,
           )
           import hashlib
@@ -1579,9 +1581,12 @@ jobs:
           baseline_gets += [b"github.com/go-jose/go-jose/v4@v4.1.6"]
           recipe_digest = hashlib.sha256(recipe).hexdigest()
           compress = caddy_metadata_requires_compress(recipe_digest)
+          xnet064 = recipe_digest == CADDY_XNET064_RECIPE_SHA256
           selected_gets = baseline_gets + [b"github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.9", b"golang.org/x/net@v0.62.0"]
           if compress:
               selected_gets.append(b"github.com/klauspost/compress@v1.20.2")
+          if xnet064:
+              selected_gets.append(b"golang.org/x/net@v0.64.0")
           require(gets == selected_gets, "caddy_selected_recipe_gets")
           report = {"purpose": "Replay the reviewed recipe through its last metadata action without compiling a candidate",
                     "compiler_source": compiler, "recipe_sha256": recipe_digest,
@@ -1709,7 +1714,7 @@ jobs:
                   require(version_after["State"]["Status"] == "exited" and version_after["State"]["Running"] is False
                           and type(version_after["State"]["ExitCode"]) is int and version_after["State"]["ExitCode"] == 0
                           and version_after["State"]["OOMKilled"] is False, "compiler_version_terminal")
-                  require(go_version == b"go version go1.26.11 linux/amd64\n", "compiler_native_version")
+                  require(go_version == b"go version go1.26.12 linux/amd64\n", "compiler_native_version")
                   report["compiler_go_version_sha256"] = hashlib.sha256(go_version).hexdigest()
                   scanner = shutil.which("trivy")
                   require(scanner is not None and Path(scanner).is_absolute(), "compiler_native_scanner_missing")
@@ -1744,7 +1749,9 @@ jobs:
                       "scanner_sha256": hashlib.sha256(Path(scanner).read_bytes()).hexdigest(), "DB": db,
                       "Secrets_fields_absent": sum("Secrets" not in row for row in full["Results"]),
                       "boundary": "Native vuln,secret command and listed inventory; omitted Secrets fields are not a forced zero claim"}
-                  from scripts.ci.check_docker_runtime_dependency_surface import CADDY_XNET062_INCUMBENT_FILES, validate_caddy_xnet062_metadata
+                  from scripts.ci.check_docker_runtime_dependency_surface import (
+                      CADDY_XNET062_INCUMBENT_FILES, CADDY_XNET064_INCUMBENT_FILES, validate_caddy_xnet062_metadata,
+                  )
                   require(os.getuid() > 0 and os.getgid() > 0, "caddy_metadata_nonroot_owner")
                   capture = '''capture() {
               phase="$1"
@@ -1760,7 +1767,7 @@ jobs:
               }
               '''
                   seed = '''go version > /output/compiler-version.txt
-              test "$(cat /output/compiler-version.txt)" = "go version go1.26.11 linux/amd64"
+              test "$(cat /output/compiler-version.txt)" = "go version go1.26.12 linux/amd64"
               cat /etc/alpine-release > /output/alpine-release.txt
               go mod init pulseplate.local/caddy-build
               go get github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.4
@@ -1798,10 +1805,11 @@ jobs:
               '''
                   phases = [("incumbent", seed), ("final", advance)]
                   if compress:
-                      compress_advance = '''cmp go.mod /output/final-go.mod
+                      locks = CADDY_XNET064_LOCKS if xnet064 else CADDY_COMPRESS_LOCKS
+                      compress_advance = f'''cmp go.mod /output/final-go.mod
               cmp go.sum /output/final-go.sum
-              echo '2fe5b4ec98da3f364435b074d4a031c14848fa49e688b726ecc6a9fd1b09f70d  go.mod' | sha256sum -c -
-              echo 'be8f44f7e591bcaa54412fe5f3061235596be2faf9bd3f5fdece0106fea45338  go.sum' | sha256sum -c -
+              echo '{locks["final-go.mod"]}  go.mod' | sha256sum -c -
+              echo '{locks["final-go.sum"]}  go.sum' | sha256sum -c -
               if go get github.com/klauspost/compress@v1.20.2; then
               cp go.mod /output/terminal-postget-go.mod
               cp go.sum /output/terminal-postget-go.sum
@@ -1814,11 +1822,33 @@ jobs:
               go mod download all
               cmp go.mod /output/terminal-postget-go.mod
               cmp go.sum /output/terminal-postget-go.sum
-              echo 'af366d9945fc033d0db042786a43cb41d264f766f169730faf088bcbb10b1cb2  go.mod' | sha256sum -c -
-              echo '5ae27e6dd16a06f51f10b330e05ac06cd1aff0dc2541c36427403ec6eea2bf0f  go.sum' | sha256sum -c -
+              echo '{locks["terminal-go.mod"]}  go.mod' | sha256sum -c -
+              echo '{locks["terminal-go.sum"]}  go.sum' | sha256sum -c -
               capture terminal
               '''
                       phases.append(("terminal", compress_advance))
+                  if xnet064:
+                      xnet064_advance = f'''cmp go.mod /output/terminal-go.mod
+              cmp go.sum /output/terminal-go.sum
+              echo '{locks["terminal-go.mod"]}  go.mod' | sha256sum -c -
+              echo '{locks["terminal-go.sum"]}  go.sum' | sha256sum -c -
+              if go get golang.org/x/net@v0.64.0; then
+              cp go.mod /output/xnet064-postget-go.mod
+              cp go.sum /output/xnet064-postget-go.sum
+              else
+              status=$?
+              if cp go.mod /output/xnet064-failed-get-go.mod; then :; else echo 'failed go.mod retention' >&2; fi
+              if cp go.sum /output/xnet064-failed-get-go.sum; then :; else echo 'failed go.sum retention' >&2; fi
+              exit "$status"
+              fi
+              go mod download all
+              cmp go.mod /output/xnet064-postget-go.mod
+              echo '{locks["xnet064-postget-go.sum"]}  /output/xnet064-postget-go.sum' | sha256sum -c -
+              echo '{locks["xnet064-go.mod"]}  go.mod' | sha256sum -c -
+              echo '{locks["xnet064-go.sum"]}  go.sum' | sha256sum -c -
+              capture xnet064
+              '''
+                      phases.append(("xnet064", xnet064_advance))
                   for label in ("a", "b"):
                       lane = work / label
                       fresh_directory(lane)
@@ -1898,10 +1928,13 @@ jobs:
                                           "caddy_metadata_offline_input_changed")
                                   (evidence / (label + "-" + phase + "-readonly-inputs.json")).write_bytes(canonical_data({"work": frozen_work, "modules": frozen_modules, "after_equal": True}))
                           if phase == "incumbent":
-                              for filename, digest in CADDY_XNET062_INCUMBENT_FILES.items():
+                              incumbent = CADDY_XNET064_INCUMBENT_FILES if xnet064 else CADDY_XNET062_INCUMBENT_FILES
+                              for filename, digest in incumbent.items():
                                   require(hashlib.sha256((output / filename).read_bytes()).hexdigest() == digest, "caddy_retained_incumbent_before_new_get")
-                      result = validate_caddy_xnet062_metadata(output, deadline=native.deadline, compress=compress)
+                      result = validate_caddy_xnet062_metadata(output, deadline=native.deadline, compress=compress, xnet064=xnet064)
                       report["derivations"][label] = result
+                      if xnet064:
+                          (output / "xnet064-delta.json").write_bytes(canonical_data(result["xnet064_delta"]))
                       if compress:
                           (output / "terminal-delta.json").write_bytes(canonical_data(result["terminal_delta"]))
                       (output / "complete-delta.json").write_bytes(canonical_data(result["complete_delta"]))
@@ -1967,7 +2000,8 @@ jobs:
                   primary_error.add_note("Caddy cleanup failed: " + type(cleanup_error).__name__)
               else:
                   if primary_error is None:
-                      report["status"] = CADDY_COMPRESS_METADATA_SUCCESS if compress else CADDY_XNET062_METADATA_SUCCESS
+                      report["status"] = (CADDY_XNET064_METADATA_SUCCESS if xnet064 else
+                                          CADDY_COMPRESS_METADATA_SUCCESS if compress else CADDY_XNET062_METADATA_SUCCESS)
               finally:
                   report["native_commands"] = native.records
                   try:
@@ -2004,7 +2038,7 @@ jobs:
             ${{ runner.temp }}/caddy-xnet062-metadata/evidence
             ${{ runner.temp }}/caddy-xnet062-metadata/a/output
             ${{ runner.temp }}/caddy-xnet062-metadata/b/output
-            ${{ runner.temp }}/caddy-retained-compiler/context/repo/x86_64
+            ${{ runner.temp }}/caddy-retained-compiler/context/payload.pinned
           if-no-files-found: error
           retention-days: 30
 
@@ -2236,6 +2270,7 @@ jobs:
           from scripts.ci.check_docker_runtime_dependency_surface import (
               CADDY_COMPRESS_METADATA_EPOCH, CADDY_COMPRESS_METADATA_SUCCESS,
               CADDY_XNET062_METADATA_EPOCH, CADDY_XNET062_METADATA_SUCCESS,
+              CADDY_XNET064_METADATA_EPOCH, CADDY_XNET064_METADATA_SUCCESS, CADDY_XNET064_RECIPE_SHA256,
               caddy_ci_phase, caddy_metadata_requires_compress, validate_caddy_source_evidence,
           )
           with caddy_ci_phase("RETENTION") as remaining:
@@ -2261,6 +2296,10 @@ jobs:
                   status = CADDY_COMPRESS_METADATA_SUCCESS if compress else CADDY_XNET062_METADATA_SUCCESS
                   epoch = CADDY_COMPRESS_METADATA_EPOCH if compress else CADDY_XNET062_METADATA_EPOCH
                   selected_phase = "terminal" if compress else "final"
+                  if recipe_digest == CADDY_XNET064_RECIPE_SHA256:
+                      status = CADDY_XNET064_METADATA_SUCCESS
+                      epoch = CADDY_XNET064_METADATA_EPOCH
+                      selected_phase = "xnet064"
                   if (os.environ.get("CADDY_METADATA_OUTCOME") != "success"
                           or qualification["failure"] is not None or qualification.get("cleanup_failure") is not None
                           or qualification["status"] != status
@@ -2390,7 +2429,7 @@ jobs:
                   raise ValueError("Caddy version differs")
               (evidence / "version.txt").write_text(version)
               info = _run_docker([*common, image, "caddy", "build-info"]).stdout
-              if ["go", "go1.26.11"] not in [line.split() for line in info.splitlines()]:
+              if ["go", "go1.26.12"] not in [line.split() for line in info.splitlines()]:
                   raise ValueError("Caddy compiler differs")
               (evidence / "build-info.txt").write_text(info)
               caps = _run_docker([*common, image, "getcap", "/usr/bin/caddy"]).stdout

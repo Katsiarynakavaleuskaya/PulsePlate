@@ -137,7 +137,7 @@ jobs:
       && github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'
       && github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616'
       && github.triggering_actor == github.actor && github.run_attempt == 1
-      && (github.ref == 'refs/heads/codex/stabilize-main-docker-proxy-20261204' || github.ref == 'refs/heads/main')
+      && github.ref == 'refs/heads/codex/caddy-retained-ordinary-consumer'
       && inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled'
       && inputs.caddy_compiler_recovery == ''
     runs-on: ubuntu-24.04
@@ -147,7 +147,7 @@ jobs:
       actions: read
       pull-requests: read
     env:
-      ALERTMANAGER_PRODUCER_PR: '2513'
+      ALERTMANAGER_PRODUCER_PR: '2508'
       PYTHONDONTWRITEBYTECODE: '1'
       PYTHONNOUSERSITE: '1'
       ALERTMANAGER_QUALIFY_SECONDS: '825'
@@ -184,7 +184,7 @@ jobs:
           test "$GITHUB_EVENT_NAME" = workflow_dispatch
           test "$GITHUB_REPOSITORY" = Katsiarynakavaleuskaya/PulsePlate
           test "$GITHUB_REPOSITORY_ID" = 1043311030
-          test "$ALERTMANAGER_PRODUCER_PR" = 2513
+          test "$ALERTMANAGER_PRODUCER_PR" = 2508
           test "$GITHUB_ACTOR" = Katsiarynakavaleuskaya
           test "$GITHUB_ACTOR_ID" = 169792616
           test "$GITHUB_TRIGGERING_ACTOR" = "$GITHUB_ACTOR"
@@ -192,15 +192,15 @@ jobs:
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
           test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/cd.yml@$GITHUB_REF"
-          branch=codex/stabilize-main-docker-proxy-20261204
-          base=828b282673a6ecb12c64c7bbc02881f38c8d7453 # pragma: allowlist secret - reviewed main
-          prior=5fd5c2cfb0e8ebf88059cd40f7c73ba23a6e07d3 # pragma: allowlist secret - reviewed W11
+          branch=codex/caddy-retained-ordinary-consumer
+          base=81500b693bc4e7b7186829182e49712a0dc6a33a # pragma: allowlist secret - reviewed main
+          prior=a9a3dd4418e34feb18c961ac96cb50d5c64bc0cb # pragma: allowlist secret - accepted predecessor before Go remediation
           case "$GITHUB_REF" in
             "refs/heads/$branch"|refs/heads/main) ;;
             *) exit 1 ;;
           esac
           # Only the CLI receives the credential. No checked-out code runs during admission.
-          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/2513")"
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/2508")"
           ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/${GITHUB_REF#refs/}")"
           unset GH_TOKEN
           jq -e '
@@ -235,7 +235,7 @@ jobs:
           ' "$GITHUB_EVENT_PATH" >/dev/null
           jq -e '.ref == env.GITHUB_REF and .object.type == "commit" and .object.sha == env.GITHUB_SHA' <<<"$ref" >/dev/null
           jq -e --arg branch "$branch" --arg base "$base" '
-            .number == 2513 and .head.ref == $branch and .base.ref == "main"
+            .number == 2508 and .head.ref == $branch and .base.ref == "main"
             and .head.repo.id == 1043311030 and .base.repo.id == 1043311030
             and (if env.GITHUB_REF == "refs/heads/main" then
                    .state == "closed" and .merged == true and .merge_commit_sha == env.GITHUB_SHA
@@ -289,7 +289,7 @@ jobs:
       && github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'
       && github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616'
       && github.triggering_actor == github.actor && github.run_attempt == 1
-      && (github.ref == 'refs/heads/codex/stabilize-main-docker-proxy-20261204' || github.ref == 'refs/heads/main')
+      && github.ref == 'refs/heads/codex/caddy-retained-ordinary-consumer'
       && inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled'
       && inputs.caddy_compiler_recovery == ''
     runs-on: ubuntu-24.04
@@ -300,7 +300,7 @@ jobs:
       pull-requests: read
       packages: read
     env:
-      ALERTMANAGER_PRODUCER_PR: '2513'
+      ALERTMANAGER_PRODUCER_PR: '2508'
       PYTHONDONTWRITEBYTECODE: '1'
       PYTHONNOUSERSITE: '1'
       ALERTMANAGER_TOOL_CONNECT_SECONDS: '15'
@@ -457,7 +457,7 @@ jobs:
       && github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'
       && github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616'
       && github.triggering_actor == github.actor && github.run_attempt == 1
-      && (github.ref == 'refs/heads/codex/stabilize-main-docker-proxy-20261204' || github.ref == 'refs/heads/main')
+      && github.ref == 'refs/heads/codex/caddy-retained-ordinary-consumer'
       && inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled'
       && inputs.caddy_compiler_recovery == ''
     runs-on: ubuntu-24.04
@@ -468,7 +468,7 @@ jobs:
       pull-requests: read
       packages: read
     env:
-      ALERTMANAGER_PRODUCER_PR: '2513'
+      ALERTMANAGER_PRODUCER_PR: '2508'
       ALERTMANAGER_PRODUCER_JOB_MINUTES: *am-producer-job-timeout
       ALERTMANAGER_PRODUCER_STEP_MINUTES: '138'
       ALERTMANAGER_PRODUCER_SECONDS: '8160'
@@ -5314,7 +5314,7 @@ jobs:
           source=$(read_recovery_record repos/Katsiarynakavaleuskaya/PulsePlate/pulls/2513 \
             --jq 'select(.number == 2513 and .state == "closed" and .merged == true and .base.ref == "main" and .head.repo.id == 1043311030 and .base.repo.id == 1043311030) | .merge_commit_sha')
           test "$expected" = "$source"
-          # Keep the original compiler at #2513 and execute only the reviewed #2508 squash.
+          # Keep the #2513 attempt history and execute only the reviewed #2508 squash.
           repo=Katsiarynakavaleuskaya/PulsePlate
           repair=$(read_recovery_record "repos/$repo/pulls/2508")
           recovery=$(jq -er --arg repo "$repo" '

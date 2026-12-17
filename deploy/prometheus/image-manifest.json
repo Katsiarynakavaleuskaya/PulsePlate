@@ -1,6 +1,6 @@
 {
   "schema": "pulseplate.prometheus_image_manifest.v3",
-  "phase": "candidate_selected",
+  "phase": "source_prepared",
   "inputs": {
     "source": {
       "version": "3.15.0",
@@ -23,23 +23,23 @@
         "go.sum": "2b0f11cdccdc6605922c8f48d7afc68ae44fdc90df6b5d2f6f677b447b07d99e"
       },
       "derived_locks": {
-        "go.mod": "a43e6b3de86c0f1b0de184c9f0a98d4f008583d60e19d02a1eef5fa42b19f991",
-        "go.sum": "035e64917b63e1dab8db9ab76d77e60e091328c29ccdcd7aa21fe0d5bc6c896a"
+        "go.mod": "ebb78468befb3d082daa576bae8314fbaf9b6889da76661134e2fdb9e18ae4f5",
+        "go.sum": "6ee83506fdfc08d9e4b9cf7d9dea92b80374b5397ad0f494135e20aa2b192711"
       }
     },
     "go": {
       "archive": {
         "name": "go",
-        "url": "https://dl.google.com/go/go1.27.4.linux-amd64.tar.gz",
-        "size": 70680823,
-        "digest": "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840",
+        "url": "https://dl.google.com/go/go1.27.5.linux-amd64.tar.gz",
+        "size": 70771336,
+        "digest": "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91",
         "root": "go",
-        "members": 17375,
-        "files": 15659,
+        "members": 17391,
+        "files": 15674,
         "expanded": 314572800,
         "release": false
       },
-      "version": "go version go1.27.4 linux/amd64\n"
+      "version": "go version go1.27.5 linux/amd64\n"
     },
     "ui": {
       "archive": {
@@ -313,7 +313,7 @@
         "go.sum": "4f30ae58ea70de3be56e6befa2d9b737dc37379261fd812a8b51236a216d654f"
       },
       "license_sha256": "eccb04b94c71454ea03f00ecb518b997952c4f2f23aca50baab98230f5c8dc00",
-      "compiler": "go1.27.4 linux/amd64 CGO_ENABLED=0",
+      "compiler": "go1.27.5 linux/amd64 CGO_ENABLED=0",
       "command": "oras.land/oras/cmd/oras",
       "flags": [
         "-mod=readonly",
@@ -322,28 +322,7 @@
         "-buildvcs=false",
         "-ldflags=-X oras.land/oras/internal/version.Version=1.3.4 -X oras.land/oras/internal/version.GitCommit=db9e29505c3059f2b8fde34ae8cae266c5c765e9 -X oras.land/oras/internal/version.BuildMetadata= -X oras.land/oras/internal/version.GitTreeState=clean"
       ],
-      "retained": {
-        "source_head": "bcf92d1b2f0bbcfcf02de492723e819e717a8923",
-        "run_id": 49089698935,
-        "artifact_id": 16665224362,
-        "artifact_name": "prometheus-oras-49089698935-1",
-        "artifact_digest": "sha256:dc34b655984e97d4a4788c226e941c488407eec0cf2a5cebd2521630438491fd",
-        "binary_sha256": "fd0f289bb157b3bc2daf79af5387ad0ff5100c41aee4c521aa90e4c9939fdb61",
-        "binary_bytes": 18509383,
-        "input_digest": "sha256:670c86a7f925eddd0f2346fb10d1d1653b748f773b774743a706808689ba60bd",
-        "owner_execution": {
-          "executor_head": "bcf92d1b2f0bbcfcf02de492723e819e717a8923",
-          "executor_ref": "refs/heads/codex/stabilize-main-docker-proxy-20261204",
-          "nomination": {
-            "pr": "2513",
-            "base": "828b282673a6ecb12c64c7bbc02881f38c8d7453",
-            "control": "c42b40d08a5ba0b9319c3df52cfabaedeb8288e7",
-            "p0": "bcf92d1b2f0bbcfcf02de492723e819e717a8923",
-            "source": "bcf92d1b2f0bbcfcf02de492723e819e717a8923",
-            "source_digest": "f9d33923d8564846d0c074a95064b237b965eb17178061b664305b5ad9987bb1"
-          }
-        }
-      }
+      "retained": null
     },
     "platform": "linux/amd64",
     "recipe_sha256": "9608dfd00932fcec4c8be42bece02782aaf61936d957cb9b6c3eae6fa6273aa8",
@@ -368,175 +347,6 @@
       "automatic_retries": 0
     }
   },
-  "selection": {
-    "repository": "ghcr.io/katsiarynakavaleuskaya/pulseplate",
-    "platform": "linux/amd64",
-    "root_media_type": "application/vnd.oci.image.manifest.v1+json",
-    "manifest_digest": "sha256:a46c9ebeb1cdc716e675b9c91ab46eada271d4d063c6ee8d7c837ee9248f19a7",
-    "config_digest": "sha256:5f379c475e311852ebc0ef122b2349963c3c3182354cacc6deed5b02da27aa67",
-    "layers": [
-      {
-        "digest": "sha256:2cc7ee286bf3a9e6af5f71756d7fc8e22e23ce65fec9047d774511ffcef79fa8",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 124525
-      },
-      {
-        "digest": "sha256:c172f21841dff4c8cf45cde46589c1c2616cefe7e819965e92e6d3475c428aa0",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 12675
-      },
-      {
-        "digest": "sha256:617b009a71d625ef77982b400cb9939dd5ed9809ebf50681a0520b7c08c0ca89",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 289427
-      },
-      {
-        "digest": "sha256:a99dd1dd5eaf3e2099256f1a75c8e4c02a1d3a81b8e2bfd1735b1dd166b68a12",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 256689
-      },
-      {
-        "digest": "sha256:d6b1b89eccacc15c2420b2776d72c1dae334a00805ed9af54bf2f71e4d536f28",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 32093
-      },
-      {
-        "digest": "sha256:2780920e5dbfbe103d03a583ed75345306e572ec5a48cb10361f046767d9f29a",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 67
-      },
-      {
-        "digest": "sha256:7c12895b777bcaa8ccae0605b4de635b68fc32d60fa08f421dc3818bf55ee212",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 188
-      },
-      {
-        "digest": "sha256:3214acf345c0cc6bbdb56b698a41ccdefc624a09d6beb0d38b5de0b2303ecaf4",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 123
-      },
-      {
-        "digest": "sha256:52630fc75a18675c530ed9eba5f55eca09b03e91bd5bc15307918bbc1a7e7296",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 162
-      },
-      {
-        "digest": "sha256:dd64bf2dd177757451a98fcdc999a339c35dee5d9872d8f4dc69c8f3c4dd0112",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 80
-      },
-      {
-        "digest": "sha256:b839dfae01f66e15c6a8b63520557ed315bdfe036342fa7a0c537259f10d7a9a",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 351
-      },
-      {
-        "digest": "sha256:ebddc55facdc6b1f7e0f30816a5fc7cc62f38abdf76c0a8b0a0ce52085754795",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 311
-      },
-      {
-        "digest": "sha256:ec1b04bf2eb2122e86781f791b03ea0cf6588694e0f4a88245250224c186cdf0",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 142002
-      },
-      {
-        "digest": "sha256:437d8a574db7d88e172e819b6cb178b9da8efb319ad83a06223eb3f389fc088d",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 111559907
-      }
-    ],
-    "diff_ids": [
-      "sha256:9486261b5a13f63ca6904b36721527ac8f19df53d300560138d69ae9b4c203de",
-      "sha256:621c35e751a51a9a9dc3e80aa0b7fe8be2a93402ea6ccd307d30852cd7776cda",
-      "sha256:92a3b02188b326c1b10a0a375d3c0019dff4ee8ff02a4b51a7e640bb9400932f",
-      "sha256:ef430e4865b6130e131d5777c1d072fdcc89478668d10ab41a18549e0fdc88b5",
-      "sha256:275a30dd8ce958b21daa9ad962c6fbc09f98306ee2f486b65c9075dc257b1412",
-      "sha256:4d049f83d9cf21d1f5cc0e11deaf36df02790d0e60c1a3829538fb4b61685368",
-      "sha256:af5aa97ebe6ce1604747ec1e21af7136ded391bcabe4acef882e718a87c86bcc",
-      "sha256:6f1cdceb6a3146f0ccb986521156bef8a422cdbb0863396f7f751f575ba308f4",
-      "sha256:bd3cdfae1d3fdd83a2231d608969b38b82349777c2fff9a7c12d54f8ac5c9b38",
-      "sha256:4cde6b0bb6f50a5f255eef7b2a42162c661cf776b803225dcac9a659e396bb6b",
-      "sha256:ad51d0769d16ba578106a177987dfe3d2e02c1668c852b795b2f6b024068242a",
-      "sha256:187cfc6d1e3e8a40a5e64653bcd3239c140807dcf1c09e48021178705a5a6139",
-      "sha256:0762a1f6557d1e88a761ab05aa7f65a10dc0e559913ea13befb873d907e1a396",
-      "sha256:052ff4814779929224cd7481c3ba359a8782c0f6ff3bdc3656a90dde83d64e1d"
-    ],
-    "runtime_ref": "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:a46c9ebeb1cdc716e675b9c91ab46eada271d4d063c6ee8d7c837ee9248f19a7",
-    "binaries": {
-      "prometheus": {
-        "sha256": "a84c58f0acfbe085f4ea0598219d58747ac3057b7503979f1452f06acd5454ae",
-        "version": "3.15.0"
-      },
-      "promtool": {
-        "sha256": "e05d54d67659c68323b4adeb45aa091bd732189295845205c73baf9a1736c791",
-        "version": "3.15.0"
-      }
-    },
-    "ui_inventory_sha256": "4b2cc436986f469e58640ef3a4cf61d0920bb0d28405e7289924bc5c81472fa3",
-    "source_revision": "5241a27fe3c6983549fccc32f6e65917408c63cd",
-    "version": "3.15.0"
-  },
-  "candidate": {
-    "repository": {
-      "id": 1043311030,
-      "full_name": "Katsiarynakavaleuskaya/PulsePlate"
-    },
-    "producer": {
-      "workflow_id": 199904435,
-      "workflow_path": ".github/workflows/build.yml",
-      "source_head": "57ad589c84483d5f91dfb295fcb69cd70f5912b2",
-      "source_ref": "refs/heads/codex/stabilize-main-docker-proxy-20261204",
-      "pr_number": 2513,
-      "run_id": 49100098985,
-      "run_attempt": 1,
-      "job_ids": [
-        151036432945
-      ],
-      "raw_producer": {
-        ".github/workflows/build.yml": {
-          "bytes": 90818,
-          "sha256": "f70faa1f0df490a8f9dcd279e84ed7bec4b86752a6cd1fdafab0434e4bb8fdf4"
-        },
-        "deploy/prometheus/Containerfile": {
-          "bytes": 587,
-          "sha256": "9608dfd00932fcec4c8be42bece02782aaf61936d957cb9b6c3eae6fa6273aa8"
-        },
-        "scripts/ci/prometheus_source_image.py": {
-          "bytes": 624502,
-          "sha256": "ed45db64af308c787b4dd9996044439052144259a64e891ae29af9a76dbbd059"
-        }
-      },
-      "input_projection_sha256": "1ec121703adc3fc836258dff2f2d072b6d38140bfb5b1096fbe0c9cb575ed312",
-      "owner_execution": {
-        "executor_head": "57ad589c84483d5f91dfb295fcb69cd70f5912b2",
-        "executor_ref": "refs/heads/codex/stabilize-main-docker-proxy-20261204",
-        "nomination": {
-          "pr": "2513",
-          "base": "828b282673a6ecb12c64c7bbc02881f38c8d7453",
-          "control": "c42b40d08a5ba0b9319c3df52cfabaedeb8288e7",
-          "p0": "bcf92d1b2f0bbcfcf02de492723e819e717a8923",
-          "source": "57ad589c84483d5f91dfb295fcb69cd70f5912b2",
-          "source_digest": "20055efbe1a2afd0a989756593681395d1d51f81f6de6e1d85d859291e6d02c5"
-        }
-      }
-    },
-    "artifact": {
-      "id": 16670674307,
-      "name": "prometheus-source-candidate-49100098985-1",
-      "size": 927730558,
-      "digest": "sha256:93edf12c2118ac95fd306b0e41c747922bd278d8ed821da717be97cf143b50a1",
-      "archive_sha256": "93edf12c2118ac95fd306b0e41c747922bd278d8ed821da717be97cf143b50a1",
-      "expires_at": "2027-03-13T10:46:57Z"
-    },
-    "outputs": {
-      "oci_archive_sha256": "d0efabd5730be27aea90cd027620ea9fd3c5dfcf81994cfb7e865c9b06e990f2",
-      "docker_archive_sha256": "f433a61a2b42c2a7dcb26157532d01790e6450bf964948f7201ed9cc5a7cf70f",
-      "pair_report_sha256": "f5352e866b7a104014daf450130179895ec4e49324c509ba3051749c2aed38f3",
-      "native_report_sha256": "7e0b686d37d0cfd912fc20ce2e79e3e005b372770f4e63dda8671a3557044afa",
-      "spdx_sha256": "5b33fb27c49d00a53a9c855ca0fd6439fa5d7ca0fedd2c59204ae62da6c65e4f",
-      "provenance_bundle_sha256": "de2985674b655a8346293b0ec650d04266b87a1de265ad697a2db836b60d86cb",
-      "sbom_bundle_sha256": "e8298e4f7b9fe52db29fe523236166e65fff0f82c171b60b3492f664e9883447"
-    }
-  }
+  "selection": null,
+  "candidate": null
 }

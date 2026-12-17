@@ -3184,6 +3184,7 @@ def native_alertmanager_main(
                         for item in (
                             prometheus_image.GO,
                             prometheus_image.RETAINED_GO,
+                            prometheus_image.PREVIOUS_GO,
                             prometheus_image.CURRENT_GO,
                         )
                         if item.digest == digest
@@ -5843,10 +5844,14 @@ def _synthetic_current_native_selection(
         (True, "0.34.1", False, "retained", "go1.27.3"),
         (True, "0.34.2", False, "retained", "go1.27.3"),
         (True, "0.34.2", True, "retained", "go1.27.3"),
-        (False, "0.34.1", False, "current", "go1.27.4"),
-        (True, "0.34.1", False, "current", "go1.27.4"),
-        (True, "0.34.2", False, "current", "go1.27.4"),
-        (True, "0.34.2", True, "current", "go1.27.4"),
+        (False, "0.34.1", False, "previous", "go1.27.4"),
+        (True, "0.34.1", False, "previous", "go1.27.4"),
+        (True, "0.34.2", False, "previous", "go1.27.4"),
+        (True, "0.34.2", True, "previous", "go1.27.4"),
+        (False, "0.34.1", False, "current", "go1.27.5"),
+        (True, "0.34.1", False, "current", "go1.27.5"),
+        (True, "0.34.2", False, "current", "go1.27.5"),
+        (True, "0.34.2", True, "current", "go1.27.5"),
         (False, "0.34.1", False, "historical", "go1.27.2"),
     ],
 )
@@ -5908,10 +5913,13 @@ def test_alertmanager_full_native_entry_checks_both_real_stamped_version_outputs
                 "go-toolchain.tar.gz": prometheus_image.GO.digest,
             },
         }
+    elif compiler_profile == "previous":
+        evidence["root_inputs"]["go-toolchain.tar.gz"] = prometheus_image.PREVIOUS_GO.digest
     elif compiler_profile == "current":
         evidence["root_inputs"]["go-toolchain.tar.gz"] = prometheus_image.CURRENT_GO.digest
     # Corroborating output cannot choose the compiler expected by the consumer.
-    evidence["build_information"] = {"Go": "go1.27.3" if expected_go == "go1.27.4" else "go1.27.4"}
+    wrong_go = "go1.27.3" if expected_go == "go1.27.4" else "go1.27.4"
+    evidence["build_information"] = {"Go": wrong_go}
     if merged_H:
         assert producer_image and upstream_version == "0.34.2"
         selected_C = json.loads(json.dumps(fetcher._ALERT_ACCEPTED_CANDIDATE))
@@ -5972,7 +5980,7 @@ def test_alertmanager_full_native_entry_checks_both_real_stamped_version_outputs
                     "branch": ("branch: HEAD", "branch: unrelated"),
                     "user": ("pulseplate@builder", "unreviewed@builder"),
                     "date": ("19700101-00:00:00", "20261017-00:00:00"),
-                    "Go": (expected_go, "go1.27.3" if expected_go == "go1.27.4" else "go1.27.4"),
+                    "Go": (expected_go, wrong_go),
                     "name": (actual + ", version", "other, version"),
                     "platform": ("linux/amd64", "linux/arm64"),
                     "tags": ("tags: netgo", "tags: unknown"),
@@ -6014,7 +6022,12 @@ def test_alertmanager_full_native_entry_checks_both_real_stamped_version_outputs
         lambda *a, **k: calls.append("smtp-" + k.get("tls_failure", "matching")),
     )
     if fault:
-        with pytest.raises(AssertionError):
+        diagnostic = (
+            "actual stamped native metadata differs from frozen compiler command"
+            if fault == "Go"
+            else None
+        )
+        with pytest.raises(AssertionError, match=diagnostic):
             native_alertmanager_main(
                 image,
                 "5dc1025c293763618febeb74c17edcb126ad943f9b20c2296c67847e9f977549",
@@ -7779,6 +7792,7 @@ def test_native_consumer_incomplete_profile_rejects_before_setup(
         "wrong-role",
         "current-historical",
         "historical-retained",
+        "historical-previous",
         "historical-current",
         "historical-graph",
     ],
@@ -7799,11 +7813,11 @@ def test_native_consumer_compiler_root_rejects_before_setup(
         if fault == "historical-graph":
             evidence["graph"]["default_CA_sha256"] = "f" * 64
         else:
-            evidence["root_inputs"]["go-toolchain.tar.gz"] = (
-                prometheus_image.RETAINED_GO.digest
-                if fault == "historical-retained"
-                else prometheus_image.CURRENT_GO.digest
-            )
+            evidence["root_inputs"]["go-toolchain.tar.gz"] = {
+                "historical-retained": prometheus_image.RETAINED_GO.digest,
+                "historical-previous": prometheus_image.PREVIOUS_GO.digest,
+                "historical-current": prometheus_image.CURRENT_GO.digest,
+            }[fault]
     else:
         roots = evidence["root_inputs"]
         if fault == "missing":

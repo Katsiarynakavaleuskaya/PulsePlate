@@ -45,8 +45,10 @@ TREE = "ffa0c7e9512071483f6c40a95aba9b97fbd86583"
 GO_VERSION = "go version go1.27.2 linux/amd64\n"
 RETAINED_GO_VERSION = "go version go1.27.3 linux/amd64\n"
 RETAINED_GO_VERSION_FILE = b"go1.27.3\ntime 2026-10-19T22:20:36Z\n"
-CURRENT_GO_VERSION = "go version go1.27.4 linux/amd64\n"
-CURRENT_GO_VERSION_FILE = b"go1.27.4\ntime 2026-11-02T20:36:20Z\n"
+PREVIOUS_GO_VERSION = "go version go1.27.4 linux/amd64\n"
+PREVIOUS_GO_VERSION_FILE = b"go1.27.4\ntime 2026-11-02T20:36:20Z\n"
+CURRENT_GO_VERSION = "go version go1.27.5 linux/amd64\n"
+CURRENT_GO_VERSION_FILE = b"go1.27.5\ntime 2026-12-04T21:51:27Z\n"
 HISTORICAL_BASE = "gcr.io/distroless/static-debian13@sha256:2293b36c7c9082bf4115aab724b4d2cddec82c8eba39bf27ac0517e159acf150"
 BASE = "gcr.io/distroless/static-debian13@sha256:433bb346cd0b6b8346462f879adaa4ac0fbb463a72901b46736ede4aeca3dadc"
 HISTORICAL_BASE_CONFIG = "sha256:55a757dc8ab862a4eb634c434261dcd26f17c186b54f7bce845404a335456110"
@@ -72,6 +74,22 @@ COMPRESS_FIXED_LOCKS = {
     "go.sum": "035e64917b63e1dab8db9ab76d77e60e091328c29ccdcd7aa21fe0d5bc6c896a",  # pragma: allowlist secret - observed public Go lock digest
 }
 COMPRESS_FIXED_PATCH_SHA256 = "219ecf17511c5de4055e7dfadb9bcad0e35359d3b2c457207026ad12d6b96752"  # pragma: allowlist secret - observed public lock patch digest
+XNET064_LOCKS = {
+    "go.mod": "ebb78468befb3d082daa576bae8314fbaf9b6889da76661134e2fdb9e18ae4f5",  # pragma: allowlist secret - observed Go lock digest
+    "go.sum": "6ee83506fdfc08d9e4b9cf7d9dea92b80374b5397ad0f494135e20aa2b192711",  # pragma: allowlist secret - observed Go lock digest
+}
+XNET064_PATCH_SHA256 = "2b367499dfb385e5350b5859c527db38d00c63cf28c2ab77426356409ca3d083"  # pragma: allowlist secret - observed Go lock patch
+XNET064_SUM = "h1:53ifrhEzp+ONK30skBCpjs0ucZyn/eIpWUhqQQjrFNM="  # pragma: allowlist secret - public Go module checksum
+XNET064_TRANSITIONS = {
+    "golang.org/x/crypto": ("v0.58.0", "v0.60.0"),
+    "golang.org/x/mod": ("v0.41.0", "v0.42.0"),
+    "golang.org/x/net": ("v0.62.0", "v0.64.0"),
+    "golang.org/x/sync": ("v0.24.0", "v0.25.0"),
+    "golang.org/x/sys": ("v0.49.0", "v0.50.0"),
+    "golang.org/x/term": ("v0.47.0", "v0.48.0"),
+    "golang.org/x/text": ("v0.43.0", "v0.44.0"),
+    "golang.org/x/tools": ("v0.51.0", "v0.52.0"),
+}
 # Selected D209 input for the new transition; later output-pin adoption must not
 # move this historical baseline.
 XNET060_INCUMBENT_LOCKS = {
@@ -481,7 +499,16 @@ class Artifact:
         data = cast(dict[str, Any], data)
         matches = [
             item
-            for item in (SOURCE, GO, RETAINED_GO, CURRENT_GO, UI, CHECKSUMS, ORAS_SOURCE)
+            for item in (
+                SOURCE,
+                GO,
+                RETAINED_GO,
+                PREVIOUS_GO,
+                CURRENT_GO,
+                UI,
+                CHECKSUMS,
+                ORAS_SOURCE,
+            )
             if item.digest == data["digest"] and item.size == data["size"]
         ]
         require(len(matches) == 1, "artifact_exact_named_tuple")
@@ -496,12 +523,16 @@ class Artifact:
             return GO_VERSION
         if artifact.digest == RETAINED_GO.digest:
             return RETAINED_GO_VERSION
+        if artifact.digest == PREVIOUS_GO.digest:
+            return PREVIOUS_GO_VERSION
         return CURRENT_GO_VERSION
 
     @property
     def go_version_file(self) -> bytes:
         artifact = Artifact.canonical(self)
         require(artifact.name == "go" and artifact.digest != GO.digest, "artifact_VERSION_observed")
+        if artifact.digest == PREVIOUS_GO.digest:
+            return PREVIOUS_GO_VERSION_FILE
         return (
             RETAINED_GO_VERSION_FILE
             if artifact.digest == RETAINED_GO.digest
@@ -539,7 +570,7 @@ RETAINED_GO = Artifact(
     15657,
     300 * 1024**2,
 )
-CURRENT_GO = Artifact(
+PREVIOUS_GO = Artifact(
     "go",
     "https://dl.google.com/go/go1.27.4.linux-amd64.tar.gz",
     70680823,
@@ -547,6 +578,16 @@ CURRENT_GO = Artifact(
     "go",
     17375,
     15659,
+    300 * 1024**2,
+)
+CURRENT_GO = Artifact(
+    "go",
+    "https://dl.google.com/go/go1.27.5.linux-amd64.tar.gz",
+    70771336,
+    "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91",  # pragma: allowlist secret - public archive SHA-256
+    "go",
+    17391,
+    15674,
     300 * 1024**2,
 )
 UI = Artifact(
@@ -1742,6 +1783,30 @@ def _require_compress_transition(
     )
 
 
+def _require_xnet064_transition(
+    incumbent: dict[str, Any], terminal: dict[str, Any], transitions: list[dict[str, Any]]
+) -> None:
+    """Compare the whole native selection against the reviewed eight-module delta."""
+    before, after = incumbent["selected"], terminal["selected"]
+    require(
+        len(before) == 415
+        and before.keys() == after.keys()
+        and [row["Path"] for row in transitions] == sorted(XNET064_TRANSITIONS)
+        and all(
+            (before[name].get("Version"), after[name].get("Version")) == versions
+            and "Replace" not in before[name]
+            and "Replace" not in after[name]
+            for name, versions in XNET064_TRANSITIONS.items()
+        )
+        and after["golang.org/x/net"].get("Sum") == XNET064_SUM
+        and before.get(COMPRESS_MODULE) == after.get(COMPRESS_MODULE)
+        and after.get(COMPRESS_MODULE, {}).get("Version") == COMPRESS_FIXED
+        and after[COMPRESS_MODULE].get("Sum") == COMPRESS_FIXED_SUM
+        and "Replace" not in after[COMPRESS_MODULE],
+        "prometheus_xnet064_exact_transition",
+    )
+
+
 def derive_xnet_observe(
     native: Native,
     work: Path,
@@ -1767,7 +1832,10 @@ def derive_xnet_observe(
     exact_data(vars(compiler_artifact), vars(CURRENT_GO))
     import difflib
 
-    require(target_version in ("v0.60.0", "v0.62.0"), "unsupported_xnet_derivation_target")
+    xnet064 = target_version == "v0.64.0"
+    require(
+        target_version in ("v0.60.0", "v0.62.0", "v0.64.0"), "unsupported_xnet_derivation_target"
+    )
     require(not compress_fixed or target_version == "v0.62.0", "compress_derivation_baseline")
     owner = uuid.uuid4().hex
     before_names = (
@@ -1796,7 +1864,11 @@ def derive_xnet_observe(
     )
     native_base_identity(image)
     report["runtime_base_native"] = image
-    report["module_action"] = "xnet060-replay" if target_version == "v0.60.0" else "xnet062-replay"
+    report["module_action"] = {
+        "v0.60.0": "xnet060-replay",
+        "v0.62.0": "xnet062-replay",
+        "v0.64.0": "xnet064-replay",
+    }[target_version]
     authored_module = COMPRESS_MODULE if compress_fixed else "golang.org/x/net"
     authored_action = authored_module + "@" + (COMPRESS_FIXED if compress_fixed else target_version)
     report["module_derivation"] = {"authored_action": authored_action, "replays": []}
@@ -1849,7 +1921,7 @@ def derive_xnet_observe(
         )
         writable = dict(online, GOFLAGS="")
         incumbent: dict[str, Any] | None = None
-        if target_version == "v0.62.0":
+        if target_version == "v0.62.0" or xnet064:
             original_before = before
             report["derivation_stage"] = label + "-incumbent-reconstruction"
             try:
@@ -1870,7 +1942,7 @@ def derive_xnet_observe(
                 "incumbent_selected_lock_identity",
             )
             incumbent_xnet = "v0.60.0"
-            if compress_fixed:
+            if compress_fixed or xnet064:
                 for name, raw in incumbent_locks.items():
                     (native.evidence / (label + "-xnet060-" + name)).write_bytes(raw)
                 _derivation_guard(
@@ -1885,6 +1957,22 @@ def derive_xnet_observe(
                 incumbent_locks = _derivation_locks(source)
                 incumbent_xnet = "v0.62.0"
                 exact_data({name: sha(raw) for name, raw in incumbent_locks.items()}, DERIVED_LOCKS)
+            if xnet064:
+                for name, raw in incumbent_locks.items():
+                    (native.evidence / (label + "-xnet062-" + name)).write_bytes(raw)
+                _derivation_guard(
+                    source, incumbent_locks, original_remainder, go, go_hash, native.deadline
+                )
+                native.run(
+                    [str(go / "bin/go"), "get", COMPRESS_MODULE + "@" + COMPRESS_FIXED],
+                    label + "-compress-get",
+                    writable,
+                    cwd=source,
+                )
+                incumbent_locks = _derivation_locks(source)
+                exact_data(
+                    {name: sha(raw) for name, raw in incumbent_locks.items()}, COMPRESS_FIXED_LOCKS
+                )
             for name, raw in incumbent_locks.items():
                 (native.evidence / (label + "-incumbent-" + name)).write_bytes(raw)
             before = _derivation_phase(
@@ -1936,7 +2024,11 @@ def derive_xnet_observe(
             _retain_xnet062_arrays(native, label, incumbent_offline)
             incumbent = {
                 "role": "historical selected-base reconstruction; not new authored intent",
-                "action": "golang.org/x/net@" + incumbent_xnet,
+                "action": (
+                    COMPRESS_MODULE + "@" + COMPRESS_FIXED
+                    if xnet064
+                    else "golang.org/x/net@" + incumbent_xnet
+                ),
                 "original_before": original_before,
                 "locks": {name: sha(raw) for name, raw in incumbent_locks.items()},
                 "offline": incumbent_offline,
@@ -2013,6 +2105,10 @@ def derive_xnet_observe(
             exact_data({name: sha(raw) for name, raw in derived.items()}, COMPRESS_FIXED_LOCKS)
             exact_data(sha(patch), COMPRESS_FIXED_PATCH_SHA256)
             _require_compress_transition(before, after, transitions)
+        if xnet064:
+            exact_data({name: sha(raw) for name, raw in derived.items()}, XNET064_LOCKS)
+            exact_data(sha(patch), XNET064_PATCH_SHA256)
+            _require_xnet064_transition(before, after, transitions)
         report["derivation_stage"] = label + "-offline-both-commands"
         offline = _derivation_offline(
             native,
@@ -2184,6 +2280,7 @@ def _check_xnet062_report(
     *,
     complete: bool,
     compress_fixed: bool = False,
+    xnet064: bool = False,
     files: dict[str, bytes] | None = None,
 ) -> None:
     """Check finite serialization preservation, never admit locks or alleged originals.
@@ -2342,10 +2439,12 @@ def _check_xnet062_report(
     lanes = [record["replay"] for record in before_replays]
     require(lanes == (["a", "b"] if complete else ["a", "b"][: len(lanes)]), "xnet062_replay_slots")
     require(
-        original.get("module_action") == "xnet062-replay"
+        original.get("module_action") == ("xnet064-replay" if xnet064 else "xnet062-replay")
         and original["module_derivation"].get("authored_action")
         == (
-            COMPRESS_MODULE + "@" + COMPRESS_FIXED if compress_fixed else "golang.org/x/net@v0.62.0"
+            COMPRESS_MODULE + "@" + COMPRESS_FIXED
+            if compress_fixed
+            else "golang.org/x/net@" + ("v0.64.0" if xnet064 else "v0.62.0")
         ),
         "xnet062_report_action",
     )
@@ -2382,6 +2481,7 @@ def _xnet062_report_view(
     *,
     complete: bool,
     compress_fixed: bool = False,
+    xnet064: bool = False,
 ) -> dict[str, Any]:
     def binding(name: str) -> dict[str, Any]:
         raw = _xnet062_member(native.evidence, name, native.cleanup_deadline)
@@ -2432,6 +2532,7 @@ def _xnet062_report_view(
         config,
         complete=complete,
         compress_fixed=compress_fixed,
+        xnet064=xnet064,
     )
     return view
 
@@ -2445,6 +2546,7 @@ def _finalize_xnet062_report(
     *,
     derive_completed: bool,
     compress_fixed: bool = False,
+    xnet064: bool = False,
 ) -> dict[str, Any]:
     """Finalize within the one cleanup allowance; the caller preserves primary errors."""
     require(native.cleanup_deadline is not None, "cleanup_deadline_not_started")
@@ -2458,7 +2560,14 @@ def _finalize_xnet062_report(
     )
     report["status"] = "failed_or_unknown"
     view = _xnet062_report_view(
-        report, native, owned, docker, config, complete=success, compress_fixed=compress_fixed
+        report,
+        native,
+        owned,
+        docker,
+        config,
+        complete=success,
+        compress_fixed=compress_fixed,
+        xnet064=xnet064,
     )
     if success:
         require(
@@ -2514,6 +2623,7 @@ def qualify(
     *,
     derive_xnet060: bool = False,
     derive_xnet062: bool = False,
+    derive_xnet064: bool = False,
     compiler_artifact: Artifact | None = None,
 ) -> dict[str, Any]:
     compiler_artifact = Artifact.canonical(
@@ -2522,10 +2632,15 @@ def qualify(
     require(compiler_artifact.name == "go", "compiler_artifact_role")
     exact_data(vars(compiler_artifact), vars(CURRENT_GO))
     require(
-        type(derive_xnet060) is bool and type(derive_xnet062) is bool,
+        all(type(v) is bool for v in (derive_xnet060, derive_xnet062, derive_xnet064)),
         "xnet_derivation_selector_type",
     )
-    require(not (derive_xnet060 and derive_xnet062), "conflicting_xnet_derivation_targets")
+    require(
+        sum((derive_xnet060, derive_xnet062, derive_xnet064)) <= 1,
+        "conflicting_xnet_derivation_targets",
+    )
+    compact = derive_xnet062 or derive_xnet064
+    require(not derive_xnet064 or _owner_nomination_enabled(), "owner_2508_Q_nomination")
     require(
         platform.system() == "Linux"
         and platform.machine() in ("x86_64", "amd64")
@@ -2535,7 +2650,7 @@ def qualify(
     )
     require(
         type(seconds) is int
-        and 0 < seconds <= (1800 if derive_xnet062 else 900)
+        and 0 < seconds <= (1800 if compact else 900)
         and type(cleanup) is int
         and 0 < cleanup <= 120,
         "qualification_budget",
@@ -2578,7 +2693,7 @@ def qualify(
     compact_report: dict[str, Any] | None = None
     try:
         if os.environ.get("GITHUB_REF") == P062_REF or _owner_nomination_enabled():
-            require(derive_xnet062, "p062_Q_exact_selector")
+            require(compact, "p062_Q_exact_selector")
             stage = "authenticated_P1_and_retained_T"
             root = (
                 _owner_material_root()
@@ -2593,6 +2708,12 @@ def qualify(
                 )
                 prepared = read_image_manifest(
                     root / MANIFEST_PATH, preparation=True, compiler_artifact=compiler_artifact
+                )
+                require(
+                    derive_xnet064
+                    == (prepared["inputs"]["source"]["derived_locks"] == XNET064_LOCKS)
+                    == (report["admission"].get("producer_epoch") == "owner-xnet064"),
+                    "owner_2508_Q_generation",
                 )
                 compress_fixed = (
                     prepared["inputs"]["source"]["derived_locks"] == COMPRESS_FIXED_LOCKS
@@ -2655,8 +2776,12 @@ def qualify(
         report["UI_transform"] = stage_ui(source, ui, deadline)
         locks_unchanged(source)
         initial_source = tree_inventory(source, deadline=deadline)
-        if derive_xnet060 or derive_xnet062:
-            stage = "xnet062_replay" if derive_xnet062 else "xnet060_replay"
+        if derive_xnet060 or compact:
+            stage = (
+                "xnet064_replay"
+                if derive_xnet064
+                else ("xnet062_replay" if derive_xnet062 else "xnet060_replay")
+            )
             derive_xnet_observe(
                 native,
                 work,
@@ -2669,15 +2794,25 @@ def qualify(
                 config,
                 docker_env,
                 report,
-                target_version="v0.62.0" if derive_xnet062 else "v0.60.0",
+                target_version=(
+                    "v0.64.0" if derive_xnet064 else ("v0.62.0" if derive_xnet062 else "v0.60.0")
+                ),
                 compiler_artifact=compiler_artifact,
                 **({"compress_fixed": True} if compress_fixed else {}),
             )
-            if report.get("admission", {}).get("producer_epoch") in ("xnet062", "owner-xnet062"):
+            if report.get("admission", {}).get("producer_epoch") in (
+                "xnet062",
+                "owner-xnet062",
+                "owner-xnet064",
+            ):
                 for replay in report["module_derivation"]["replays"]:
                     exact_data(
                         replay["derived_locks"],
-                        COMPRESS_FIXED_LOCKS if compress_fixed else DERIVED_LOCKS,
+                        (
+                            XNET064_LOCKS
+                            if derive_xnet064
+                            else (COMPRESS_FIXED_LOCKS if compress_fixed else DERIVED_LOCKS)
+                        ),
                     )
             derive_completed = True
         else:
@@ -2837,7 +2972,7 @@ def qualify(
             report["cleanup"] = removals
             report["native_operations"] = native.records
             report["interruptions"] = list(INTERRUPTIONS)
-            if derive_xnet062:
+            if compact:
                 compact_report = _finalize_xnet062_report(
                     report,
                     native,
@@ -2846,6 +2981,7 @@ def qualify(
                     config,
                     derive_completed=derive_completed,
                     compress_fixed=compress_fixed,
+                    xnet064=derive_xnet064,
                 )
             else:
                 report["status"] = (
@@ -2859,7 +2995,7 @@ def qualify(
                     json.dumps(report, indent=2, sort_keys=True) + "\n"
                 )
         except BaseException as reporting_error:
-            if not derive_xnet062:
+            if not compact:
                 raise
             # A partially written file is retained, never overwritten as success.
             # If no output was created, retain a bounded diagnostic without
@@ -2893,7 +3029,7 @@ def qualify(
                 raise
         finally:
             CLEANING = False
-    if derive_xnet062:
+    if compact:
         if compact_report is None:
             raise QualificationError("qualification_or_cleanup_failed")
         require(
@@ -3689,33 +3825,50 @@ def native_base_identity(image: dict[str, Any], *, current: bool = True) -> dict
     }
 
 
-# The directly addressed amd64 manifest from the two identical five-APK #2513 derivations.
+# The directly addressed amd64 manifest from the two identical offline #2508 derivations.
 CADDY_COMPILER_SOURCE = (
-    IMAGE_REPOSITORY + "@sha256:b07c4ffeb19edb75ab2d5e367aaa288abae4d7735cfe6f171d2f06166bee6bb3"
+    IMAGE_REPOSITORY + "@sha256:7a98818e36855681dc116d5166b30aa4efb7d8f6f7ece6d37d9653ab7e4bd215"
 )
 
 
 # A retained OCI load has a distinct archive, local name and native source relation.
 CADDY_RETAINED_COMPILER_SOURCE = (
-    "sha256:7d8fb4fc70f2c8252e5d935efed7a0e889fb8129ed62601a3ce6b555c9e76f75"
+    "sha256:9a8d9932f37e5c29329020adf79039633440c3ca1e3b1f91e8278765127e825e"
 )
-CADDY_RETAINED_COMPILER_BYTES = 74647552
-CADDY_RETAINED_COMPILER_TAG = "pp2491-compiler-feas:201735"
+CADDY_RETAINED_COMPILER_BYTES = 71666176
+CADDY_RETAINED_COMPILER_TAG = "pp2508-caddy-compiler:go1.26.12-alpine3.25"
 _CADDY_COMPILER_MANIFEST = CADDY_COMPILER_SOURCE.partition("@")[2]
-_CADDY_COMPILER_CONFIG = "sha256:34870505a15069ffdbff5ec7e2a4c68bf2af439dd99265d00dc27e48d35d7e59"
-_CADDY_COMPILER_REPAIR_DIFF_ID = (
-    "sha256:7e102a1d4e0cec17c850c6e6748bf6c2183eafa0e26515dd07cb925d6c1c0cf5"
-)
+_CADDY_COMPILER_CONFIG = "sha256:2dbac8dc2b997911a9fd53e07708bdb3f69676cb1ad5149f3a5446837fe69ded"
+# BuildKit emits the empty layer twice. The final verification RUN has no filesystem delta.
+_CADDY_RETAINED_DIFF_IDS = [
+    "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3",  # pragma: allowlist secret - verified public compiler layer
+    "sha256:5ec647e662fa6ce9f30d9bd610efae60f72f703ef71403b5116e9a43169cb0cc",  # pragma: allowlist secret - verified public compiler layer
+    "sha256:18f594b20d4bda479e13770613eabd4404faa771a028980752b1862dbb0e681e",  # pragma: allowlist secret - verified public compiler layer
+    "sha256:57f53a29b6d96081e8e4b7bf710b895eec3748c3535a113aa15ae4ec84d6dce7",  # pragma: allowlist secret - verified public compiler layer
+    "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",  # pragma: allowlist secret - verified public compiler layer
+    "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",  # pragma: allowlist secret - verified public compiler layer
+]
+CADDY_RETAINED_LAYER_COUNT = len(_CADDY_RETAINED_DIFF_IDS)
+_CADDY_RETAINED_CONFIG_FIELDS = {
+    "Env": [
+        "PATH=/go/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "GOLANG_VERSION=1.26.12",
+        "GOTOOLCHAIN=local",
+        "GOPATH=/go",
+    ],
+    "Cmd": ["/bin/sh"],
+    "WorkingDir": "/go",
+}
 _CADDY_RETAINED_ANNOTATIONS = {
     "io.containerd.image.name": "docker.io/library/" + CADDY_RETAINED_COMPILER_TAG,
-    "org.opencontainers.image.created": "2026-12-02T00:00:00Z",
-    "org.opencontainers.image.ref.name": "201735",
+    "org.opencontainers.image.created": "2026-12-17T00:00:00Z",
+    "org.opencontainers.image.ref.name": "go1.26.12-alpine3.25",
 }
 
 
 def caddy_compiler_manifest(raw: bytes) -> dict[str, Any]:
     """Bind the raw direct manifest, including the config and all six ordered layer descriptors."""
-    require(type(raw) is bytes and len(raw) == 1517, "caddy_compiler_direct_manifest_size")
+    require(type(raw) is bytes and len(raw) == 1512, "caddy_compiler_direct_manifest_size")
     digest = "sha256:" + sha(raw)
     require(
         IMAGE_REPOSITORY + "@" + digest == CADDY_COMPILER_SOURCE, "caddy_compiler_manifest_digest"
@@ -3731,7 +3884,7 @@ def _retained_caddy_relation() -> dict[str, Any]:
         "operand": _CADDY_COMPILER_MANIFEST,
         "config_digest": _CADDY_COMPILER_CONFIG,
         "requested_root": CADDY_RETAINED_COMPILER_SOURCE,
-        "manifest": {"mediaType": OCI_MANIFEST, "digest": _CADDY_COMPILER_MANIFEST, "size": 1517},
+        "manifest": {"mediaType": OCI_MANIFEST, "digest": _CADDY_COMPILER_MANIFEST, "size": 1512},
     }
 
 
@@ -3759,7 +3912,7 @@ def native_retained_caddy_compiler_identity(
     exact_data(image.get("RepoDigests"), [repository + "@" + descriptor["digest"]])
     # Engine 28.0.4 expands the OCI config into container.Config on its containerd store.
     config = image.get("Config")
-    expected_config: dict[str, object] = dict(_CURRENT_NATIVE_GO_CONFIG_FIELDS)
+    expected_config: dict[str, object] = dict(_CADDY_RETAINED_CONFIG_FIELDS)
     if isinstance(config, dict) and config.keys() & _CURRENT_NATIVE_GO_CLASSIC_DEFAULTS.keys():
         expected_config = {**expected_config, **_CURRENT_NATIVE_GO_CLASSIC_DEFAULTS}
     exact_data(config, expected_config)
@@ -3767,7 +3920,7 @@ def native_retained_caddy_compiler_identity(
         image.get("RootFS"),
         {
             "Type": "layers",
-            "Layers": [*_CURRENT_NATIVE_GO_DIFF_IDS, _CADDY_COMPILER_REPAIR_DIFF_ID],
+            "Layers": _CADDY_RETAINED_DIFF_IDS,
         },
     )
     exact_data(image.get("Descriptor"), {**descriptor, "annotations": _CADDY_RETAINED_ANNOTATIONS})
@@ -4147,18 +4300,28 @@ def declared_inputs(
     *,
     historical_xnet060: bool = False,
     compress_fixed: bool = False,
+    xnet064: bool = False,
     compiler_artifact: Artifact | None = None,
 ) -> dict[str, Any]:
+    if compress_fixed and compiler_artifact is None:
+        compiler_artifact = PREVIOUS_GO
     compiler_artifact = Artifact.canonical(
         CURRENT_GO if compiler_artifact is None else compiler_artifact
     )
     require(compiler_artifact.name == "go", "compiler_artifact_role")
-    require(not (historical_xnet060 and compress_fixed), "image_input_lock_epoch")
+    require(
+        sum((historical_xnet060, compress_fixed, xnet064)) <= 1
+        and (not xnet064 or compiler_artifact == CURRENT_GO)
+        and (not compress_fixed or compiler_artifact == PREVIOUS_GO),
+        "image_input_lock_epoch",
+    )
     derived_locks = DERIVED_LOCKS
     if historical_xnet060:
         derived_locks = XNET060_INCUMBENT_LOCKS
     elif compress_fixed:
         derived_locks = COMPRESS_FIXED_LOCKS
+    elif xnet064:
+        derived_locks = XNET064_LOCKS
     return {
         "source": {
             "version": "3.15.0",
@@ -4276,6 +4439,7 @@ def read_image_manifest(
     expected = declared_inputs(
         historical_xnet060=derived_locks == XNET060_INCUMBENT_LOCKS,
         compress_fixed=derived_locks == COMPRESS_FIXED_LOCKS,
+        xnet064=derived_locks == XNET064_LOCKS,
         compiler_artifact=compiler_artifact,
     )
     retained = value["inputs"]["oras"].get("retained")
@@ -4293,6 +4457,22 @@ def read_image_manifest(
         require(retained is not None, "candidate_requires_retained_tool")
         validate_selection(value["selection"])
         validate_candidate_coordinates(value["candidate"])
+        producer = value["candidate"]["producer"]
+        if derived_locks == XNET064_LOCKS or producer["pr_number"] == OWNER_2508_PR:
+            tool = _owner_execution(retained, "tool")
+            pair = _owner_execution(producer, "pair")
+            require(
+                derived_locks == XNET064_LOCKS
+                and producer["pr_number"] == OWNER_2508_PR
+                and producer["source_ref"] == OWNER_2508_REF
+                and tool is not None
+                and pair is not None
+                and all(
+                    tool["nomination"][key] == pair["nomination"][key]
+                    for key in ("pr", "base", "control", "p0")
+                ),
+                "owner_2508_selected_generation",
+            )
     return value
 
 
@@ -4317,7 +4497,15 @@ def _owner_execution(value: dict[str, Any], purpose: str) -> dict[str, Any] | No
     exact_data(n, decoded)
     require(n["source"] == value["source_head"], "owner_producer_selected_source")
     head, ref = execution["executor_head"], execution["executor_ref"]
-    if n["pr"] == str(OWNER_BOOTSTRAP_PR):
+    if n["pr"] == str(OWNER_2508_PR):
+        require(
+            head == n["source"]
+            and ref == OWNER_2508_REF
+            and n["base"] == OWNER_2508_BASE
+            and n["control"] not in (head, n["base"], n["p0"]),
+            "owner_2508_recorded_bootstrap",
+        )
+    elif n["pr"] == str(OWNER_BOOTSTRAP_PR):
         require(
             head == n["source"]
             and ref == OWNER_BOOTSTRAP_REF
@@ -5724,7 +5912,8 @@ class GitHubRead:
                     + "/actions/workflows/build.yml/runs?event=workflow_dispatch&actor="
                     + GHCR_REPOSITORY.split("/")[0]
                 )
-                + r"&branch=(?:main|codex%2Fstabilize-main-docker-proxy-20261204)&created=("
+                + r"&branch=(?:main|codex%2Fstabilize-main-docker-proxy-20261204"
+                + r"|codex%2Fcaddy-retained-ordinary-consumer)&created=("
                 + stamp
                 + r")%2E%2E("
                 + stamp
@@ -5981,6 +6170,7 @@ def authenticate_producer_inputs(
     if not tool and current_inputs.get("source", {}).get("derived_locks") in (
         DERIVED_LOCKS,
         COMPRESS_FIXED_LOCKS,
+        XNET064_LOCKS,
     ):
         require(
             source_manifest.get("phase") == "source_prepared"
@@ -6180,6 +6370,14 @@ def _owner_selected_graph(
         producer["pr_number"] == number and pr["head"]["sha"] == final and p1 != final,
         "owner_producer_selected_descendant",
     )
+    if number == OWNER_2508_PR:
+        require(
+            producer["source_ref"] == OWNER_2508_REF
+            and manifest["inputs"]["source"]["derived_locks"] == XNET064_LOCKS,
+            "owner_2508_selected_generation",
+        )
+        verify_owner_2508_bootstrap(api, selection["control"], p0)
+        _owner_phase_edge(api, p0, p1, {MANIFEST_PATH}, allow_owner_ref=True)
     authenticate_pr_source(api, number, p0, final, producer["source_ref"])
     prefix = "/repos/" + GHCR_REPOSITORY
     graph = api.pages(prefix + f"/pulls/{number}/commits", None, pr["commits"])
@@ -6218,7 +6416,7 @@ def _owner_selected_graph(
         p1,
         selected,
         {MANIFEST_PATH},
-        allow_owner_ref=number == OWNER_BOOTSTRAP_PR and p0 != OWNER_FIRST_P0,
+        allow_owner_ref=number in (OWNER_BOOTSTRAP_PR, OWNER_2508_PR) and p0 != OWNER_FIRST_P0,
     )
 
 
@@ -6280,7 +6478,11 @@ def event_admission(
         require(number == producer["pr_number"], "changed_PR_original_producer")
         authenticate_pr_source(api, number, producer["source_head"], head, producer["source_ref"])
         authenticate_producer_inputs(api, root, producer["source_head"])
-        if manifest["inputs"]["source"]["derived_locks"] in (DERIVED_LOCKS, COMPRESS_FIXED_LOCKS):
+        if manifest["inputs"]["source"]["derived_locks"] in (
+            DERIVED_LOCKS,
+            COMPRESS_FIXED_LOCKS,
+            XNET064_LOCKS,
+        ):
             owner = _owner_execution(producer, "pair")
             if owner:
                 _owner_selected_graph(api, pr, manifest, head)
@@ -6690,7 +6892,7 @@ def _current_qualification_artifact(
     api: GitHubRead, root: Path, admission: dict[str, Any], destination: Path
 ) -> dict[str, Any]:
     """Resolve one real same-producer qualification; never choose latest success."""
-    if admission.get("producer_epoch") == "owner-xnet062":
+    if admission.get("producer_epoch") in ("owner-xnet062", "owner-xnet064"):
         prior = [
             row
             for row in admission["actual_prior_invocations"]
@@ -6722,9 +6924,16 @@ def _current_qualification_artifact(
             "head": admission["head"],
             "ref": admission["ref"],
             "pr_number": admission["pr_number"],
-            "producer_epoch": "owner-xnet062",
+            "producer_epoch": admission["producer_epoch"],
         }
-        authenticate_producer_inputs(api, root, admission["head"])
+        authenticate_producer_inputs(
+            api,
+            root,
+            admission["head"],
+            compiler_artifact=(
+                PREVIOUS_GO if admission["pr_number"] == OWNER_BOOTSTRAP_PR else CURRENT_GO
+            ),
+        )
         return result
     head = admission["head"]
     require(
@@ -6830,18 +7039,27 @@ def _qualification_xnet062(
     )
     terminal_locks = manifest["inputs"]["source"]["derived_locks"]
     compress_fixed = terminal_locks == COMPRESS_FIXED_LOCKS
+    xnet064 = terminal_locks == XNET064_LOCKS
     require(
-        terminal_locks == DERIVED_LOCKS or (compress_fixed and bool(owner_admission)),
+        xnet064 == ((owner_admission or {}).get("producer_epoch") == "owner-xnet064")
+        and (
+            terminal_locks == DERIVED_LOCKS
+            or (compress_fixed and bool(owner_admission))
+            or (xnet064 and (owner_admission or {}).get("pr_number") == OWNER_2508_PR)
+        ),
         "p062_Q_current_epoch",
     )
     incumbent_locks = DERIVED_LOCKS if compress_fixed else XNET060_INCUMBENT_LOCKS
-    incumbent_xnet = "v0.62.0" if compress_fixed else "v0.60.0"
+    if xnet064:
+        incumbent_locks = COMPRESS_FIXED_LOCKS
+    incumbent_xnet = "v0.62.0" if compress_fixed or xnet064 else "v0.60.0"
+    target = "v0.64.0" if xnet064 else "v0.62.0"
     authored_module = COMPRESS_MODULE if compress_fixed else "golang.org/x/net"
-    authored_action = authored_module + "@" + (COMPRESS_FIXED if compress_fixed else "v0.62.0")
+    authored_action = authored_module + "@" + (COMPRESS_FIXED if compress_fixed else target)
     for key, expected_scalar in (
         ("source_revision", REVISION),
         ("source_tree", TREE),
-        ("module_action", "xnet062-replay"),
+        ("module_action", "xnet064-replay" if xnet064 else "xnet062-replay"),
         ("heavy_build_invocations", 0),
         ("publication_commands", 0),
         ("automatic_retries", 0),
@@ -7062,7 +7280,10 @@ def _qualification_xnet062(
         ):
             lock_epochs[label] = {name: member(lane + "-" + label + "-" + name) for name in LOCKS}
             exact_data({name: sha(raw) for name, raw in lock_epochs[label].items()}, expected)
-        if compress_fixed:
+        if xnet064:
+            for name, digest in DERIVED_LOCKS.items():
+                exact_data(sha(member(lane + "-xnet062-" + name)), digest)
+        if compress_fixed or xnet064:
             for name, digest in XNET060_INCUMBENT_LOCKS.items():
                 exact_data(sha(member(lane + "-xnet060-" + name)), digest)
         exact_data(replay.get("original_locks"), LOCKS)
@@ -7082,7 +7303,11 @@ def _qualification_xnet062(
         require(
             member(lane + "-module-derivation.patch") == patch
             and sha(patch)
-            == (COMPRESS_FIXED_PATCH_SHA256 if compress_fixed else XNET062_PATCH_SHA256)
+            == (
+                XNET064_PATCH_SHA256
+                if xnet064
+                else (COMPRESS_FIXED_PATCH_SHA256 if compress_fixed else XNET062_PATCH_SHA256)
+            )
             and replay.get("patch_sha256") == sha(patch),
             "p062_Q_materialization_patch",
         )
@@ -7331,10 +7556,17 @@ def _qualification_xnet062(
             writable,
             source,
         )
-        if compress_fixed:
+        if compress_fixed or xnet064:
             record(
                 lane + "-xnet062-get",
                 [str(go / "bin/go"), "get", "golang.org/x/net@v0.62.0"],
+                writable,
+                source,
+            )
+        if xnet064:
+            record(
+                lane + "-compress-get",
+                [str(go / "bin/go"), "get", COMPRESS_MODULE + "@" + COMPRESS_FIXED],
                 writable,
                 source,
             )
@@ -7350,7 +7582,14 @@ def _qualification_xnet062(
         )
         exact_data(inc.get("original_before"), original)
         exact_data(inc.get("locks"), incumbent_locks)
-        exact_data(inc.get("action"), "golang.org/x/net@" + incumbent_xnet)
+        exact_data(
+            inc.get("action"),
+            (
+                COMPRESS_MODULE + "@" + COMPRESS_FIXED
+                if xnet064
+                else "golang.org/x/net@" + incumbent_xnet
+            ),
+        )
         require(
             incumbent_phase["selected"].get("golang.org/x/net", {}).get("Version") == incumbent_xnet
             and "Replace" not in incumbent_phase["selected"]["golang.org/x/net"],
@@ -7365,7 +7604,7 @@ def _qualification_xnet062(
         )
         final = phase(lane + "-derived")
         require(
-            final["selected"].get("golang.org/x/net", {}).get("Version") == "v0.62.0"
+            final["selected"].get("golang.org/x/net", {}).get("Version") == target
             and "Replace" not in final["selected"]["golang.org/x/net"],
             "p062_Q_current_epoch",
         )
@@ -7387,6 +7626,8 @@ def _qualification_xnet062(
         ]
         if compress_fixed:
             _require_compress_transition(incumbent_phase, final, transitions)
+        if xnet064:
+            _require_xnet064_transition(incumbent_phase, final, transitions)
         exact_data(replay.get("complete_module_transitions"), transitions)
         final_offline = offline(lane, replay["offline"], incumbent=False)
         comparisons.append(
@@ -8115,6 +8356,21 @@ P062_EXHAUSTED_CLOCK_CYCLE = (
 )
 
 
+OWNER_2508_PR = 2508
+OWNER_2508_REF = (
+    "refs/heads/codex/caddy-retained-ordinary-consumer"  # pragma: allowlist secret - public Git ref
+)
+OWNER_2508_BASE = (
+    "81500b693bc4e7b7186829182e49712a0dc6a33a"  # pragma: allowlist secret - protected main
+)
+OWNER_2508_PREDECESSOR = (
+    "a9a3dd4418e34feb18c961ac96cb50d5c64bc0cb"  # pragma: allowlist secret - prior published source
+)
+OWNER_2508_OLD_CONTROL = (
+    "c42b40d08a5ba0b9319c3df52cfabaedeb8288e7"  # pragma: allowlist secret - previous controller
+)
+OWNER_2508_MATERIAL = ""  # pragma: allowlist secret
+OWNER_2513_BUILD_SHA256 = "f70faa1f0df490a8f9dcd279e84ed7bec4b86752a6cd1fdafab0434e4bb8fdf4"  # pragma: allowlist secret - historical owner workflow
 OWNER_BOOTSTRAP_PR = 2513
 OWNER_BOOTSTRAP_REF = "refs/heads/codex/stabilize-main-docker-proxy-20261204"  # pragma: allowlist secret - public Git ref
 OWNER_BOOTSTRAP_PREDECESSOR = (
@@ -8298,7 +8554,7 @@ def _rdev_selection_baseline(
 
 
 def _owner_public_ref_slots(value: dict[str, Any]) -> tuple[tuple[str, ...], ...]:
-    """Only the decoded owner transport slots on the nominated #2513 branch."""
+    """Only the decoded owner transport slots on the nominated source branch."""
     require(
         set(value) == {"schema", "phase", "inputs", "selection", "candidate"}
         and value.get("schema") == IMAGE_SCHEMA
@@ -8307,8 +8563,14 @@ def _owner_public_ref_slots(value: dict[str, Any]) -> tuple[tuple[str, ...], ...
     )
     paths: list[tuple[str, ...]] = []
     tool = value["inputs"]["oras"]["retained"]
+    locks = value["inputs"]["source"]["derived_locks"]
+    xnet064 = locks == XNET064_LOCKS
+    branch = OWNER_2508_REF if xnet064 else OWNER_BOOTSTRAP_REF
+    number = OWNER_2508_PR if xnet064 else OWNER_BOOTSTRAP_PR
     expected = declared_inputs(
-        compress_fixed=value["inputs"]["source"]["derived_locks"] == COMPRESS_FIXED_LOCKS
+        compress_fixed=locks == COMPRESS_FIXED_LOCKS,
+        xnet064=xnet064,
+        compiler_artifact=CURRENT_GO if xnet064 else PREVIOUS_GO,
     )
     expected["oras"]["retained"] = tool
     exact_data(value["inputs"], expected)
@@ -8317,8 +8579,8 @@ def _owner_public_ref_slots(value: dict[str, Any]) -> tuple[tuple[str, ...], ...
         execution = _owner_execution(tool, "tool")
         require(
             execution is not None
-            and execution["nomination"]["pr"] == str(OWNER_BOOTSTRAP_PR)
-            and execution["executor_ref"] == OWNER_BOOTSTRAP_REF,
+            and execution["nomination"]["pr"] == str(number)
+            and execution["executor_ref"] == branch,
             "rdev_selection_baseline",
         )
         paths.append(("inputs", "oras", "retained", "owner_execution", "executor_ref"))
@@ -8331,8 +8593,8 @@ def _owner_public_ref_slots(value: dict[str, Any]) -> tuple[tuple[str, ...], ...
         require(
             tool is not None
             and execution is not None
-            and execution["nomination"]["pr"] == str(OWNER_BOOTSTRAP_PR)
-            and execution["executor_ref"] == producer["source_ref"] == OWNER_BOOTSTRAP_REF,
+            and execution["nomination"]["pr"] == str(number)
+            and execution["executor_ref"] == producer["source_ref"] == branch,
             "rdev_selection_baseline",
         )
         paths.extend(
@@ -8351,16 +8613,18 @@ def _owner_public_ref_slots(value: dict[str, Any]) -> tuple[tuple[str, ...], ...
     ) -> Iterator[tuple[str | int, ...]]:
         if type(node) is dict:
             for key, item in node.items():
-                require(key != OWNER_BOOTSTRAP_REF, "rdev_selection_baseline")
+                require(key != branch, "rdev_selection_baseline")
                 yield from occurrences(item, (*prefix, key))
         elif type(node) is list:
             for index, item in enumerate(node):
                 yield from occurrences(item, (*prefix, index))
-        elif node == OWNER_BOOTSTRAP_REF:
+        elif node == branch:
             yield prefix
 
     require(set(occurrences(value)) == set(paths), "rdev_selection_baseline")
-    return tuple(paths)
+    # Stock detect-secrets 1.5.0 emits no Base64 finding for the #2508 ref.
+    # Only #2513 can add that exact finding to the manifest baseline.
+    return () if xnet064 else tuple(paths)
 
 
 def _owner_public_ref_position(
@@ -8846,6 +9110,79 @@ OWNER_COMPRESS_MATERIAL_PATHS = frozenset(
 )
 
 
+def verify_owner_2508_bootstrap(api: GitHubRead, control: str, p0: str) -> None:
+    """Reconstruct M -> C -> P0 only after the owner independently nominates C and P0."""
+    material = OWNER_2508_MATERIAL
+    helper, workflow, recipe = PRODUCER_FILES
+    require(
+        re.fullmatch(r"[0-9a-f]{40}", material) is not None
+        and material != OWNER_2508_PREDECESSOR
+        and _owner_edge_parent(api, control, {helper}) == material
+        and _owner_edge_parent(api, p0, set(OWNER_CORRECTED_PREPARATION_PATHS)) == control,
+        "owner_2508_designated_control_edges",
+    )
+    require_native_ancestor(api, OWNER_2508_PREDECESSOR, material)
+    names = (*PRODUCER_FILES, MANIFEST_PATH)
+    original = api.source_files(OWNER_2508_PREDECESSOR, names)
+    source = api.source_files(material, names)
+    require(
+        source[recipe] == original[recipe] == finite_recipe()
+        and sha(original[workflow]) == OWNER_2513_BUILD_SHA256
+        and source[workflow] != original[workflow]
+        and source[helper] != original[helper],
+        "owner_2508_prepared_producer_inputs",
+    )
+    exact_data(
+        one_object(source[MANIFEST_PATH]),
+        {
+            "schema": IMAGE_SCHEMA,
+            "phase": "source_prepared",
+            "inputs": declared_inputs(xnet064=True),
+            "candidate": None,
+            "selection": None,
+        },
+    )
+    slot = b'\nOWNER_2508_MATERIAL = ""  # pragma: allowlist secret\n'
+    require(source[helper].count(slot) == 1, "owner_2508_designation_slot")
+    designated = source[helper].replace(slot, slot.replace(b'""', b'"' + material.encode() + b'"'))
+    expected = {**source, helper: designated}
+    exact_data(api.source_files(control, names), expected)
+    exact_data(api.source_files(p0, names), expected)
+    callers = OWNER_BOOTSTRAP_WORKFLOWS
+    verify_owner_bootstrap_callers(
+        api.owner_control_files(control, callers),
+        api.owner_control_files(p0, callers),
+        OWNER_2508_OLD_CONTROL,
+        control,
+        api.source_files(OWNER_2508_OLD_CONTROL, (helper,))[helper],
+        designated,
+    )
+    wrappers = OWNER_BOOTSTRAP_DEPLOY_WRAPPERS
+    original_wrappers = api.owner_control_files(OWNER_2508_PREDECESSOR, wrappers)
+    quick = "scripts/QUICK_FIX_PRODUCTION.sh"
+    require(original_wrappers[quick].count(b"1.26.11") == 4, "owner_2508_caddy_wrapper")
+    original_wrappers = {
+        **original_wrappers,
+        quick: original_wrappers[quick].replace(b"1.26.11", b"1.26.12"),
+    }
+    am = "scripts/ci/fetch_docker_source_artifacts.py"
+
+    def am_pin(revision: str) -> bytes:
+        raw = GitHubRead._regular_files(api, revision, (am,), (am,))[am]
+        return b'ALERTMANAGER_CONTRACT_HELPER_SHA256="' + sha(raw).encode() + b'"'
+
+    old_am, new_am = am_pin(OWNER_2508_PREDECESSOR), am_pin(material)
+    require(old_am != new_am, "owner_2508_am_helper_transition")
+    for path in ("scripts/deploy.sh", "scripts/deploy_production.sh"):
+        require(original_wrappers[path].count(old_am) == 1, "owner_2508_am_wrapper")
+        original_wrappers[path] = original_wrappers[path].replace(old_am, new_am, 1)
+    exact_data(api.owner_control_files(material, wrappers), original_wrappers)
+    exact_data(api.owner_control_files(control, wrappers), original_wrappers)
+    verify_owner_bootstrap_wrappers(
+        original_wrappers, api.owner_control_files(p0, wrappers), original[helper], designated
+    )
+
+
 def verify_owner_compress_bootstrap(api: GitHubRead, control: str, p0: str) -> None:
     """Bind the fixed lock inputs to the reviewed successor of the W8 selection."""
     prior = _OwnerStageRead(api.api) if isinstance(api, _OwnerStageRead) else api
@@ -9173,7 +9510,15 @@ def _owner_producer_scope(
         and matches[0]["base"]["sha"] == base,
         "owner_producer_unique_open_PR",
     )
-    if number == OWNER_BOOTSTRAP_PR:
+    if number == OWNER_2508_PR:
+        require(
+            execution_ref == source_ref == OWNER_2508_REF
+            and base == OWNER_2508_BASE
+            and executor == source
+            and nomination["control"] not in (base, source, nomination["p0"]),
+            "owner_2508_bootstrap_scope",
+        )
+    elif number == OWNER_BOOTSTRAP_PR:
         require(
             execution_ref == source_ref == OWNER_BOOTSTRAP_REF
             and base == OWNER_BOOTSTRAP_BASE
@@ -9186,6 +9531,7 @@ def _owner_producer_scope(
             and source_ref
             not in (
                 OWNER_BOOTSTRAP_REF,
+                OWNER_2508_REF,
                 P062_REF,
                 "refs/heads/codex/python-setup-security-stabilization",
                 "refs/heads/codex/rdev-01-remote-development",
@@ -9842,7 +10188,7 @@ def _owner_job_observations(
             row = matches[0]
             expected_executor = (
                 (p0 if stage == "tool" else source)
-                if pr_number == OWNER_BOOTSTRAP_PR
+                if pr_number in (OWNER_BOOTSTRAP_PR, OWNER_2508_PR)
                 else nomination["control"]
             )
             require(
@@ -9934,7 +10280,11 @@ def _owner_stage_admission(
         == nomination["control"]
         and inputs.get("tool_prefetch_predecessor", "") == ""
         and inputs.get("prometheus_module_action", "unchanged")
-        == ("xnet062-replay" if purpose == "qualification" else "unchanged")
+        == (
+            ("xnet064-replay" if number == str(OWNER_2508_PR) else "xnet062-replay")
+            if purpose == "qualification"
+            else "unchanged"
+        )
         and re.fullmatch(r"[1-9][0-9]{0,18}", run_text) is not None
         and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
         and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"
@@ -9983,7 +10333,9 @@ def _owner_stage_admission(
         "owner_producer_registered_workflow",
     )
     require_native_ancestor(api, nomination["base"], p0)
-    if pr_number == OWNER_BOOTSTRAP_PR and p0 != OWNER_FIRST_P0:
+    if pr_number == OWNER_2508_PR:
+        verify_owner_2508_bootstrap(api, nomination["control"], p0)
+    elif pr_number == OWNER_BOOTSTRAP_PR and p0 != OWNER_FIRST_P0:
         verify_owner_corrected_bootstrap(api, nomination["control"], p0)
     elif pr_number == OWNER_BOOTSTRAP_PR:
         require(nomination["control"] == OWNER_FIRST_CONTROL, "owner_producer_first_control")
@@ -10017,8 +10369,10 @@ def _owner_stage_admission(
         "schema": IMAGE_SCHEMA,
         "phase": "source_prepared",
         "inputs": declared_inputs(
+            xnet064=pr_number == OWNER_2508_PR,
+            compiler_artifact=PREVIOUS_GO if pr_number == OWNER_BOOTSTRAP_PR else CURRENT_GO,
             compress_fixed=pr_number == OWNER_BOOTSTRAP_PR
-            and _owner_compress_control(api, nomination["control"])
+            and _owner_compress_control(api, nomination["control"]),
         ),
         "candidate": None,
         "selection": None,
@@ -10087,7 +10441,8 @@ def _owner_stage_admission(
             p0,
             source,
             {MANIFEST_PATH},
-            allow_owner_ref=pr_number == OWNER_BOOTSTRAP_PR and p0 != OWNER_FIRST_P0,
+            allow_owner_ref=pr_number in (OWNER_BOOTSTRAP_PR, OWNER_2508_PR)
+            and p0 != OWNER_FIRST_P0,
         )
     checked_jobs, clocks = _owner_job_observations(api, stages, purpose, job, nomination)
     # Repeat the mutable source and original-attempt checks before admitting work.
@@ -10133,7 +10488,7 @@ def _owner_stage_admission(
         "job": job,
         "job_id": checked_jobs[-1]["job_id"],
         "pr_number": pr_number,
-        "producer_epoch": "owner-xnet062",
+        "producer_epoch": "owner-xnet064" if pr_number == OWNER_2508_PR else "owner-xnet062",
         "budget": 2 if purpose == "pair" else 1,
         "actual_prior_invocations": checked_jobs[:-1],
         "nomination": nomination,
@@ -10179,11 +10534,20 @@ def preflight_owner_nomination(
                 [api.gh, "api", "--hostname", "github.com", "--method", "GET", "/user"], 1024**2
             )
         )
-        bootstrap = int(pr) == OWNER_BOOTSTRAP_PR
+        bootstrap = int(pr) in (OWNER_BOOTSTRAP_PR, OWNER_2508_PR)
         executor = nomination["source"] if bootstrap else nomination["control"]
-        execution_ref = OWNER_BOOTSTRAP_REF if bootstrap else "refs/heads/main"
+        execution_ref = {
+            OWNER_BOOTSTRAP_PR: OWNER_BOOTSTRAP_REF,
+            OWNER_2508_PR: OWNER_2508_REF,
+        }.get(int(pr), "refs/heads/main")
         _, observed = _owner_producer_scope(api.json, nomination, actor, executor, execution_ref)
         require(observed == source_ref, "owner_producer_expected_ref")
+        if int(pr) == OWNER_2508_PR and purpose == "tool":
+            read = cast(GitHubRead, _OwnerStageRead(api))
+            verify_owner_2508_bootstrap(read, nomination["control"], nomination["p0"])
+            files = read.source_files(nomination["p0"], (*PRODUCER_FILES, MANIFEST_PATH))
+            inventory = {n: {"bytes": len(raw), "sha256": sha(raw)} for n, raw in files.items()}
+            exact_data(sha(canonical_data(inventory)), nomination["source_digest"])
         return {
             **nomination,
             "source_ref": observed,
@@ -10214,7 +10578,13 @@ def prepare_owner_stage(work: Path, seconds: int, cleanup: int) -> dict[str, Any
                 stream.write(raw)
             target.chmod(0o644)
         authenticate_material_files(root, files, api.deadline)
-        read_image_manifest(root / MANIFEST_PATH, preparation=True)
+        read_image_manifest(
+            root / MANIFEST_PATH,
+            preparation=True,
+            compiler_artifact=(
+                PREVIOUS_GO if admission["pr_number"] == OWNER_BOOTSTRAP_PR else CURRENT_GO
+            ),
+        )
         return admission
     finally:
         api.close()
@@ -11740,7 +12110,7 @@ def manual_hosted_admission(
     }
 
 
-def _require_fixed_compress_buildinfo(raw: bytes) -> None:
+def _require_fixed_compress_buildinfo(raw: bytes, *, xnet064: bool = False) -> None:
     """Verify the selected module in one actual compiler output."""
     rows = raw.decode("utf-8", errors="strict").splitlines()
     matches = [
@@ -11755,6 +12125,19 @@ def _require_fixed_compress_buildinfo(raw: bytes) -> None:
         and (index + 1 == len(rows) or rows[index + 1].split("\t")[:2] != ["", "=>"]),
         "prometheus_buildinfo_exact_compress",
     )
+    if xnet064:
+        network = [
+            (i, fields)
+            for i, row in enumerate(rows)
+            if (fields := row.split("\t"))[:3] == ["", "dep", "golang.org/x/net"]
+        ]
+        require(len(network) == 1, "prometheus_buildinfo_xnet_cardinality")
+        index, fields = network[0]
+        require(
+            fields == ["", "dep", "golang.org/x/net", "v0.64.0", XNET064_SUM]
+            and (index + 1 == len(rows) or rows[index + 1].split("\t")[:2] != ["", "=>"]),
+            "prometheus_buildinfo_exact_xnet",
+        )
 
 
 def finite_go(
@@ -13000,7 +13383,7 @@ def qualify_tool(
         )
         require(
             admission.get("ref") == "refs/heads/codex/python-setup-security-stabilization"
-            or admission.get("producer_epoch") in ("xnet062", "owner-xnet062"),
+            or admission.get("producer_epoch") in ("xnet062", "owner-xnet062", "owner-xnet064"),
             "current_tool_requires_stabilization_admission",
         )
         authenticate_producer_inputs(
@@ -13356,7 +13739,7 @@ def retained_tool(
             ref=ref,
             head=coordinates["source_head"],
             pr_number=int(n["pr"]),
-            producer_epoch="owner-xnet062",
+            producer_epoch="owner-xnet064" if int(n["pr"]) == OWNER_2508_PR else "owner-xnet062",
         )
         exact_data({key: report["admission"].get(key) for key in expected}, expected)
     projection = tool_input_projection(root, compiler_artifact=compiler_artifact)
@@ -13498,7 +13881,7 @@ def build_pair(
         admission = manual_hosted_admission(api, "pair", producer_root=root)
         require(
             admission.get("ref") == "refs/heads/codex/python-setup-security-stabilization"
-            or admission.get("producer_epoch") in ("xnet062", "owner-xnet062"),
+            or admission.get("producer_epoch") in ("xnet062", "owner-xnet062", "owner-xnet064"),
             "current_pair_requires_stabilization_admission",
         )
         authenticate_producer_inputs(
@@ -13507,7 +13890,11 @@ def build_pair(
         tool, tool_record = retained_tool(api, root, work, compiler_artifact=compiler_artifact)
         qualification = work / "xnet-qualified-input.zip"
         qualified = _current_qualification_artifact(api, root, admission, qualification)
-        current_epoch = admission.get("producer_epoch") in ("xnet062", "owner-xnet062")
+        current_epoch = admission.get("producer_epoch") in (
+            "xnet062",
+            "owner-xnet062",
+            "owner-xnet064",
+        )
         qroot = None
         if current_epoch:
             # Both hosted jobs use the same explicit runner layout; report argv/cwd
@@ -13519,7 +13906,7 @@ def build_pair(
                 and root
                 == (
                     _owner_material_root()
-                    if admission.get("producer_epoch") == "owner-xnet062"
+                    if admission.get("producer_epoch") in ("owner-xnet062", "owner-xnet064")
                     else Path("/home/runner/work/PulsePlate/PulsePlate")
                 ),
                 "p062_Q_hosted_layout_HOLD",
@@ -13713,8 +14100,9 @@ def build_pair(
                     ["version", "-m", "/output/" + binary],
                     output=output,
                 )
-                if manifest["inputs"]["source"]["derived_locks"] == COMPRESS_FIXED_LOCKS:
-                    _require_fixed_compress_buildinfo(buildinfo)
+                locks = manifest["inputs"]["source"]["derived_locks"]
+                if locks in (COMPRESS_FIXED_LOCKS, XNET064_LOCKS):
+                    _require_fixed_compress_buildinfo(buildinfo, xnet064=locks == XNET064_LOCKS)
             require(
                 tree_inventory(source) == source_inventory
                 and tree_inventory(modules) == module_inventory
@@ -14039,8 +14427,14 @@ def _verify_owner_signed_spdx(
     )
 
 
-def candidate_payload(api: GitHubRead, root: Path, work: Path) -> dict[str, Any]:
-    manifest = read_image_manifest(root / MANIFEST_PATH)
+def candidate_payload(
+    api: GitHubRead,
+    root: Path,
+    work: Path,
+    *,
+    compiler_artifact: Artifact | None = None,
+) -> dict[str, Any]:
+    manifest = read_image_manifest(root / MANIFEST_PATH, compiler_artifact=compiler_artifact)
     candidate, selection = manifest["candidate"], manifest["selection"]
     producer, coordinates = candidate["producer"], candidate["artifact"]
     archive = work / "candidate.zip"
@@ -14065,7 +14459,9 @@ def candidate_payload(api: GitHubRead, root: Path, work: Path) -> dict[str, Any]
         "candidate_native_API_coordinates",
     )
     require(file_hash(archive) == coordinates["archive_sha256"], "candidate_transport_SHA")
-    authenticate_producer_inputs(api, root, producer["source_head"])
+    authenticate_producer_inputs(
+        api, root, producer["source_head"], compiler_artifact=compiler_artifact
+    )
     files = _zip_members(archive)
     required = {
         "image.oci.tar",
@@ -14122,7 +14518,10 @@ def candidate_payload(api: GitHubRead, root: Path, work: Path) -> dict[str, Any]
         "candidate_projection_positive_equivalence",
     )
     projection = cast(dict[str, Any], projection)
-    exact_data(projection, producer_projection(root, projection.get("acquired")))
+    exact_data(
+        projection,
+        producer_projection(root, projection.get("acquired"), compiler_artifact=compiler_artifact),
+    )
     exact_data(report.get("admission", {}).get("head"), producer["source_head"])
     exact_data(report["admission"].get("ref"), producer["source_ref"])
     exact_data(report["admission"].get("run_id"), producer["run_id"])
@@ -14178,7 +14577,7 @@ def candidate_payload(api: GitHubRead, root: Path, work: Path) -> dict[str, Any]
             output.write(files[name])
         (payload / name).chmod(0o600)
     # The base comes from the independently retained, already qualified tool input.
-    tool, tool_record = retained_tool(api, root, work)
+    tool, tool_record = retained_tool(api, root, work, compiler_artifact=compiler_artifact)
     layout = payload / "oci"
     unpack_layout(files["image.oci.tar"], layout)
     graph = validate_oci_graph(layout, tool_record["base"])
@@ -15121,6 +15520,7 @@ def main() -> int:
     derivation = parser.add_mutually_exclusive_group()
     derivation.add_argument("--derive-xnet060", action="store_true")
     derivation.add_argument("--derive-xnet062", action="store_true")
+    derivation.add_argument("--derive-xnet064", action="store_true")
     parser.add_argument("--work-dir", type=Path)
     parser.add_argument("--timeout-seconds", type=int)
     parser.add_argument("--cleanup-seconds", type=int)
@@ -15146,6 +15546,7 @@ def main() -> int:
     if args.operation != "metadata" and (
         args.derive_xnet060
         or args.derive_xnet062
+        or args.derive_xnet064
         or args.qualify_existing_ghcr_package
         or args.public_output is not None
     ):
@@ -15156,7 +15557,7 @@ def main() -> int:
         parser.error(
             "An owned work directory, operation deadline and cleanup deadline are required"
         )
-    if (args.derive_xnet060 or args.derive_xnet062) and (
+    if (args.derive_xnet060 or args.derive_xnet062 or args.derive_xnet064) and (
         args.qualify_existing_ghcr_package or args.public_output is not None
     ):
         parser.error("Module derivation cannot combine with GHCR/public output")
@@ -15214,7 +15615,11 @@ def main() -> int:
                 args.work_dir, args.public_output, args.timeout_seconds, args.cleanup_seconds
             )
         elif args.operation == "metadata":
-            if args.derive_xnet062:
+            if args.derive_xnet064:
+                qualify(
+                    args.work_dir, args.timeout_seconds, args.cleanup_seconds, derive_xnet064=True
+                )
+            elif args.derive_xnet062:
                 qualify(
                     args.work_dir, args.timeout_seconds, args.cleanup_seconds, derive_xnet062=True
                 )

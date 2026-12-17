@@ -94,7 +94,7 @@ PROMETHEUS_RULES_HASH_CHECK = (
 
 GO_BUILDER = (
     "ghcr.io/katsiarynakavaleuskaya/pulseplate@"
-    "sha256:b07c4ffeb19edb75ab2d5e367aaa288abae4d7735cfe6f171d2f06166bee6bb3"
+    "sha256:7a98818e36855681dc116d5166b30aa4efb7d8f6f7ece6d37d9653ab7e4bd215"
 )
 NODE_BUILDER = (
     "node:24.22.1-bookworm-slim@"
@@ -104,7 +104,7 @@ CADDY_BASE = (
     "caddy:2.11.9-alpine@" "sha256:0bbb055bda6793c999bde78b1b5ce3e89f829fb031af2cf50056ea1246559fee"
 )
 EXPECTED_CADDY_BUILDER_STAGE = (
-    "FROM ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:b07c4ffeb19edb75ab2d5e367aaa288abae4d7735cfe6f171d2f06166bee6bb3 AS caddy-build\n"
+    f"FROM {GO_BUILDER} AS caddy-build\n"
     "\n"
     "ENV CGO_ENABLED=0 \\\n"
     "    GOTOOLCHAIN=local \\\n"
@@ -128,25 +128,25 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     "    set -o pipefail; \\\n"
     "    evidence=/caddy-build-evidence; \\\n"
     '    mkdir "$evidence"; \\\n'
-    "    test \"$(sha256sum /usr/local/go/bin/go | cut -d' ' -f1)\" = 95499375c24b610cdc9e3684cec920174ec4c4f3f66d35b4332107f0f7d3d27d; \\\n"
+    "    test \"$(sha256sum /usr/local/go/bin/go | cut -d' ' -f1)\" = 1ab3b2ed59d179838467f14adbbbb9d0a852b203653aead268356465c3d4039f; \\\n"
     "    echo '9beb880c561244794fda6176ac17f3f9c1690ae31fc26ac069afbf452e1c3f22  /opt/go1.26.10-http-connection-nominations.patch' | sha256sum -c -; \\\n"
     "    echo '2dc6f44b2e7a95a1b970cdbbcf70ddc532c35921c4b83ff80ca6e48b20a1c32e  /opt/go_http_connection_nominations_test.go' | sha256sum -c -; \\\n"
     '    verify_stdlib() { ( test ! -L "$1"; test -d "$1"; cd "$1"; test -z "$(find . -mindepth 1 ! -type d ! -type f -print)"; find . -type f -exec sha256sum {} + | LC_ALL=C sort > "$evidence/$2"; test "$(sha256sum "$evidence/$2" | cut -d\' \' -f1)" = "$3"; ); }; \\\n'
-    "    verify_stdlib /usr/local/go stdlib-original-tree.sha256 cd0e29a237713551aba930d7f3976b03b361fb7b1e885ad308266d3b19c63ea4; \\\n"
-    "    test ! -e /opt/go1.26.11-http-baseline; \\\n"
-    "    test ! -L /opt/go1.26.11-http-baseline; \\\n"
-    "    cp -R /usr/local/go /opt/go1.26.11-http-baseline; \\\n"
-    "    cp /opt/go_http_connection_nominations_test.go /opt/go1.26.11-http-baseline/src/net/http/go_http_connection_nominations_test.go; \\\n"
-    "    test ! -e /opt/go1.26.11-http-patched; \\\n"
-    "    test ! -L /opt/go1.26.11-http-patched; \\\n"
-    "    cp -R /usr/local/go /opt/go1.26.11-http-patched; \\\n"
-    "    cp /opt/go_http_connection_nominations_test.go /opt/go1.26.11-http-patched/src/net/http/go_http_connection_nominations_test.go; \\\n"
-    "    verify_stdlib /opt/go1.26.11-http-baseline stdlib-baseline-tree.sha256 81610504883937e37f0d618a8e0e8f88de644a86d9522dc8c5f20a8900b86bc2; \\\n"
-    "    echo '51b8bad342f6c505b1be224bf7074f293fb2b2a36f4a0bacc28ad27329a585f4  /opt/go1.26.11-http-patched/src/net/http/transfer.go' | sha256sum -c -; \\\n"
-    "    (cd /opt/go1.26.11-http-patched; env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CEILING_DIRECTORIES=/opt /usr/bin/git apply --no-index --check --whitespace=error-all /opt/go1.26.10-http-connection-nominations.patch; env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CEILING_DIRECTORIES=/opt /usr/bin/git apply --no-index --whitespace=error-all /opt/go1.26.10-http-connection-nominations.patch); \\\n"
-    "    echo '2e8683b4bbfda8eef2517ad67566d766b93beffc7516f290dd12efa062a72823  /opt/go1.26.11-http-patched/src/net/http/transfer.go' | sha256sum -c -; \\\n"
-    "    verify_stdlib /opt/go1.26.11-http-patched stdlib-patched-tree.sha256 ce66b041c82c993b0a8ecff307fff975dab42b50e6f25c296c55f1bec550224c; \\\n"
-    '    sha256sum /opt/go1.26.10-http-connection-nominations.patch /opt/go_http_connection_nominations_test.go /usr/local/go/bin/go /usr/local/go/src/net/http/transfer.go /opt/go1.26.11-http-patched/src/net/http/transfer.go /usr/local/go/src/net/http/internal/ascii/print.go /usr/local/go/src/net/http/server.go /usr/local/go/src/net/textproto/reader.go /usr/local/go/src/net/textproto/textproto.go /usr/local/go/src/vendor/golang.org/x/net/http/httpguts/httplex.go | LC_ALL=C sort > "$evidence/stdlib-inputs.sha256"; \\\n'
+    "    verify_stdlib /usr/local/go stdlib-original-tree.sha256 8e2c8b62260d331663e556555c58e065b516114e283e1dd21a244f5e14ba9222; \\\n"
+    "    test ! -e /opt/go1.26.12-http-baseline; \\\n"
+    "    test ! -L /opt/go1.26.12-http-baseline; \\\n"
+    "    cp -R /usr/local/go /opt/go1.26.12-http-baseline; \\\n"
+    "    cp /opt/go_http_connection_nominations_test.go /opt/go1.26.12-http-baseline/src/net/http/go_http_connection_nominations_test.go; \\\n"
+    "    test ! -e /opt/go1.26.12-http-patched; \\\n"
+    "    test ! -L /opt/go1.26.12-http-patched; \\\n"
+    "    cp -R /usr/local/go /opt/go1.26.12-http-patched; \\\n"
+    "    cp /opt/go_http_connection_nominations_test.go /opt/go1.26.12-http-patched/src/net/http/go_http_connection_nominations_test.go; \\\n"
+    "    verify_stdlib /opt/go1.26.12-http-baseline stdlib-baseline-tree.sha256 c0c302993cf428af95981aa52080846bfe1f5e21968be9b6e83ec3c5b1c0a978; \\\n"
+    "    echo '51b8bad342f6c505b1be224bf7074f293fb2b2a36f4a0bacc28ad27329a585f4  /opt/go1.26.12-http-patched/src/net/http/transfer.go' | sha256sum -c -; \\\n"
+    "    (cd /opt/go1.26.12-http-patched; env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CEILING_DIRECTORIES=/opt /usr/bin/git apply --no-index --check --whitespace=error-all /opt/go1.26.10-http-connection-nominations.patch; env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CEILING_DIRECTORIES=/opt /usr/bin/git apply --no-index --whitespace=error-all /opt/go1.26.10-http-connection-nominations.patch); \\\n"
+    "    echo '2e8683b4bbfda8eef2517ad67566d766b93beffc7516f290dd12efa062a72823  /opt/go1.26.12-http-patched/src/net/http/transfer.go' | sha256sum -c -; \\\n"
+    "    verify_stdlib /opt/go1.26.12-http-patched stdlib-patched-tree.sha256 b54452b42c5eb16148285741b76674e00b7c7d90e2cd4bbcb813720a51d8e447; \\\n"
+    '    sha256sum /opt/go1.26.10-http-connection-nominations.patch /opt/go_http_connection_nominations_test.go /usr/local/go/bin/go /usr/local/go/src/net/http/transfer.go /opt/go1.26.12-http-patched/src/net/http/transfer.go /usr/local/go/src/net/http/internal/ascii/print.go /usr/local/go/src/net/http/server.go /usr/local/go/src/net/textproto/reader.go /usr/local/go/src/net/textproto/textproto.go /usr/local/go/src/vendor/golang.org/x/net/http/httpguts/httplex.go | LC_ALL=C sort > "$evidence/stdlib-inputs.sha256"; \\\n'
     '    : > "$evidence/stdlib-test-commands.txt"; \\\n'
     '    : > "$evidence/stdlib-test-inventory.txt"; \\\n'
     "    test ! -e /opt/caddy-stdlib-baseline-cache; \\\n"
@@ -154,19 +154,19 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     "    test ! -e /opt/caddy-stdlib-patched-cache; \\\n"
     "    mkdir -m 700 /opt/caddy-stdlib-patched-cache; \\\n"
     "    printf 'BASELINE_NATIVE_LIST\\n' >> \"$evidence/stdlib-test-inventory.txt\"; \\\n"
-    '    ( export GOROOT=/opt/go1.26.11-http-baseline GOCACHE=/opt/caddy-stdlib-baseline-cache GOPROXY=off GOSUMDB=off; test "$(go env GOROOT)" = "$GOROOT"; test "$(go env GOCACHE)" = "$GOCACHE"; if /usr/local/go/bin/go test -count=1 -p=2 -list \'^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$\' net/http net/http/httputil >> "$evidence/stdlib-test-inventory.txt" 2>&1; then native_status=0; else native_status=$?; fi; printf \'%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\' baseline-list "$native_status" "$GOROOT" "$GOCACHE" "$GOPROXY" "$GOSUMDB" \'["/usr/local/go/bin/go","test","-count=1","-p=2","-list","^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$","net/http","net/http/httputil"]\' >> "$evidence/stdlib-test-commands.txt"; if test "$native_status" != 0; then cat "$evidence/stdlib-test-inventory.txt"; exit 1; fi; ); \\\n'
-    '    ( export GOROOT=/opt/go1.26.11-http-baseline GOCACHE=/opt/caddy-stdlib-baseline-cache GOPROXY=off GOSUMDB=off; test "$(go env GOROOT)" = "$GOROOT"; test "$(go env GOCACHE)" = "$GOCACHE"; if /usr/local/go/bin/go test -count=1 -p=2 -parallel=2 -timeout=90s -json -run \'^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPBoundaryControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPMalformedReaderControls|TestPPHTTPPersistenceBoundaryControls|TestReverseProxyStripHeadersPresentInConnection)$\' net/http net/http/httputil > "$evidence/stdlib-baseline-controls.jsonl" 2>&1; then native_status=0; else native_status=$?; fi; printf \'%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\' baseline-controls "$native_status" "$GOROOT" "$GOCACHE" "$GOPROXY" "$GOSUMDB" \'["/usr/local/go/bin/go","test","-count=1","-p=2","-parallel=2","-timeout=90s","-json","-run","^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPBoundaryControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPMalformedReaderControls|TestPPHTTPPersistenceBoundaryControls|TestReverseProxyStripHeadersPresentInConnection)$","net/http","net/http/httputil"]\' >> "$evidence/stdlib-test-commands.txt"; if test "$native_status" != 0; then cat "$evidence/stdlib-baseline-controls.jsonl"; exit 1; fi; ); \\\n'
-    '    ( export GOROOT=/opt/go1.26.11-http-baseline GOCACHE=/opt/caddy-stdlib-baseline-cache GOPROXY=off GOSUMDB=off; test "$(go env GOROOT)" = "$GOROOT"; test "$(go env GOCACHE)" = "$GOCACHE"; if /usr/local/go/bin/go test -count=1 -p=2 -parallel=2 -timeout=90s -json -run \'^(TestPPHTTPConnectionBaseline)$\' net/http > "$evidence/stdlib-baseline-red.jsonl" 2>&1; then native_status=0; else native_status=$?; fi; printf \'%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\' baseline-red "$native_status" "$GOROOT" "$GOCACHE" "$GOPROXY" "$GOSUMDB" \'["/usr/local/go/bin/go","test","-count=1","-p=2","-parallel=2","-timeout=90s","-json","-run","^(TestPPHTTPConnectionBaseline)$","net/http"]\' >> "$evidence/stdlib-test-commands.txt"; if test "$native_status" != 1; then cat "$evidence/stdlib-baseline-red.jsonl"; exit 1; fi; ); \\\n'
+    '    ( export GOROOT=/opt/go1.26.12-http-baseline GOCACHE=/opt/caddy-stdlib-baseline-cache GOPROXY=off GOSUMDB=off; test "$(go env GOROOT)" = "$GOROOT"; test "$(go env GOCACHE)" = "$GOCACHE"; if /usr/local/go/bin/go test -count=1 -p=2 -list \'^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$\' net/http net/http/httputil >> "$evidence/stdlib-test-inventory.txt" 2>&1; then native_status=0; else native_status=$?; fi; printf \'%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\' baseline-list "$native_status" "$GOROOT" "$GOCACHE" "$GOPROXY" "$GOSUMDB" \'["/usr/local/go/bin/go","test","-count=1","-p=2","-list","^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$","net/http","net/http/httputil"]\' >> "$evidence/stdlib-test-commands.txt"; if test "$native_status" != 0; then cat "$evidence/stdlib-test-inventory.txt"; exit 1; fi; ); \\\n'
+    '    ( export GOROOT=/opt/go1.26.12-http-baseline GOCACHE=/opt/caddy-stdlib-baseline-cache GOPROXY=off GOSUMDB=off; test "$(go env GOROOT)" = "$GOROOT"; test "$(go env GOCACHE)" = "$GOCACHE"; if /usr/local/go/bin/go test -count=1 -p=2 -parallel=2 -timeout=90s -json -run \'^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPBoundaryControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPMalformedReaderControls|TestPPHTTPPersistenceBoundaryControls|TestReverseProxyStripHeadersPresentInConnection)$\' net/http net/http/httputil > "$evidence/stdlib-baseline-controls.jsonl" 2>&1; then native_status=0; else native_status=$?; fi; printf \'%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\' baseline-controls "$native_status" "$GOROOT" "$GOCACHE" "$GOPROXY" "$GOSUMDB" \'["/usr/local/go/bin/go","test","-count=1","-p=2","-parallel=2","-timeout=90s","-json","-run","^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPBoundaryControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPMalformedReaderControls|TestPPHTTPPersistenceBoundaryControls|TestReverseProxyStripHeadersPresentInConnection)$","net/http","net/http/httputil"]\' >> "$evidence/stdlib-test-commands.txt"; if test "$native_status" != 0; then cat "$evidence/stdlib-baseline-controls.jsonl"; exit 1; fi; ); \\\n'
+    '    ( export GOROOT=/opt/go1.26.12-http-baseline GOCACHE=/opt/caddy-stdlib-baseline-cache GOPROXY=off GOSUMDB=off; test "$(go env GOROOT)" = "$GOROOT"; test "$(go env GOCACHE)" = "$GOCACHE"; if /usr/local/go/bin/go test -count=1 -p=2 -parallel=2 -timeout=90s -json -run \'^(TestPPHTTPConnectionBaseline)$\' net/http > "$evidence/stdlib-baseline-red.jsonl" 2>&1; then native_status=0; else native_status=$?; fi; printf \'%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\' baseline-red "$native_status" "$GOROOT" "$GOCACHE" "$GOPROXY" "$GOSUMDB" \'["/usr/local/go/bin/go","test","-count=1","-p=2","-parallel=2","-timeout=90s","-json","-run","^(TestPPHTTPConnectionBaseline)$","net/http"]\' >> "$evidence/stdlib-test-commands.txt"; if test "$native_status" != 1; then cat "$evidence/stdlib-baseline-red.jsonl"; exit 1; fi; ); \\\n'
     "    grep -F 'PP_BASELINE_SETUP_BODY_CLOSE_OK' \"$evidence/stdlib-baseline-red.jsonl\"; \\\n"
     "    grep -F 'PP_EXPECTED_NOMINATION_MISMATCH' \"$evidence/stdlib-baseline-red.jsonl\"; \\\n"
     "    printf 'PATCHED_NATIVE_LIST\\n' >> \"$evidence/stdlib-test-inventory.txt\"; \\\n"
-    '    ( export GOROOT=/opt/go1.26.11-http-patched GOCACHE=/opt/caddy-stdlib-patched-cache GOPROXY=off GOSUMDB=off; test "$(go env GOROOT)" = "$GOROOT"; test "$(go env GOCACHE)" = "$GOCACHE"; if /usr/local/go/bin/go test -count=1 -p=2 -list \'^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$\' net/http net/http/httputil >> "$evidence/stdlib-test-inventory.txt" 2>&1; then native_status=0; else native_status=$?; fi; printf \'%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\' patched-list "$native_status" "$GOROOT" "$GOCACHE" "$GOPROXY" "$GOSUMDB" \'["/usr/local/go/bin/go","test","-count=1","-p=2","-list","^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$","net/http","net/http/httputil"]\' >> "$evidence/stdlib-test-commands.txt"; if test "$native_status" != 0; then cat "$evidence/stdlib-test-inventory.txt"; exit 1; fi; ); \\\n'
-    '    ( export GOROOT=/opt/go1.26.11-http-patched GOCACHE=/opt/caddy-stdlib-patched-cache GOPROXY=off GOSUMDB=off; test "$(go env GOROOT)" = "$GOROOT"; test "$(go env GOCACHE)" = "$GOCACHE"; if /usr/local/go/bin/go test -count=1 -p=2 -parallel=2 -timeout=90s -json -run \'^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$\' net/http net/http/httputil > "$evidence/stdlib-patched-tests.jsonl" 2>&1; then native_status=0; else native_status=$?; fi; printf \'%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\' patched-tests "$native_status" "$GOROOT" "$GOCACHE" "$GOPROXY" "$GOSUMDB" \'["/usr/local/go/bin/go","test","-count=1","-p=2","-parallel=2","-timeout=90s","-json","-run","^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$","net/http","net/http/httputil"]\' >> "$evidence/stdlib-test-commands.txt"; if test "$native_status" != 0; then cat "$evidence/stdlib-patched-tests.jsonl"; exit 1; fi; ); \\\n'
-    "    verify_stdlib /opt/go1.26.11-http-baseline stdlib-baseline-tree.sha256 81610504883937e37f0d618a8e0e8f88de644a86d9522dc8c5f20a8900b86bc2; \\\n"
-    "    verify_stdlib /opt/go1.26.11-http-patched stdlib-post-tests-tree.sha256 ce66b041c82c993b0a8ecff307fff975dab42b50e6f25c296c55f1bec550224c; \\\n"
-    "    rm -rf /opt/go1.26.11-http-baseline /opt/caddy-stdlib-baseline-cache\n"
+    '    ( export GOROOT=/opt/go1.26.12-http-patched GOCACHE=/opt/caddy-stdlib-patched-cache GOPROXY=off GOSUMDB=off; test "$(go env GOROOT)" = "$GOROOT"; test "$(go env GOCACHE)" = "$GOCACHE"; if /usr/local/go/bin/go test -count=1 -p=2 -list \'^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$\' net/http net/http/httputil >> "$evidence/stdlib-test-inventory.txt" 2>&1; then native_status=0; else native_status=$?; fi; printf \'%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\' patched-list "$native_status" "$GOROOT" "$GOCACHE" "$GOPROXY" "$GOSUMDB" \'["/usr/local/go/bin/go","test","-count=1","-p=2","-list","^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$","net/http","net/http/httputil"]\' >> "$evidence/stdlib-test-commands.txt"; if test "$native_status" != 0; then cat "$evidence/stdlib-test-inventory.txt"; exit 1; fi; ); \\\n'
+    '    ( export GOROOT=/opt/go1.26.12-http-patched GOCACHE=/opt/caddy-stdlib-patched-cache GOPROXY=off GOSUMDB=off; test "$(go env GOROOT)" = "$GOROOT"; test "$(go env GOCACHE)" = "$GOCACHE"; if /usr/local/go/bin/go test -count=1 -p=2 -parallel=2 -timeout=90s -json -run \'^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$\' net/http net/http/httputil > "$evidence/stdlib-patched-tests.jsonl" 2>&1; then native_status=0; else native_status=$?; fi; printf \'%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\' patched-tests "$native_status" "$GOROOT" "$GOCACHE" "$GOPROXY" "$GOSUMDB" \'["/usr/local/go/bin/go","test","-count=1","-p=2","-parallel=2","-timeout=90s","-json","-run","^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$","net/http","net/http/httputil"]\' >> "$evidence/stdlib-test-commands.txt"; if test "$native_status" != 0; then cat "$evidence/stdlib-patched-tests.jsonl"; exit 1; fi; ); \\\n'
+    "    verify_stdlib /opt/go1.26.12-http-baseline stdlib-baseline-tree.sha256 c0c302993cf428af95981aa52080846bfe1f5e21968be9b6e83ec3c5b1c0a978; \\\n"
+    "    verify_stdlib /opt/go1.26.12-http-patched stdlib-post-tests-tree.sha256 b54452b42c5eb16148285741b76674e00b7c7d90e2cd4bbcb813720a51d8e447; \\\n"
+    "    rm -rf /opt/go1.26.12-http-baseline /opt/caddy-stdlib-baseline-cache\n"
     "\n"
-    "ENV GOROOT=/opt/go1.26.11-http-patched \\\n"
+    "ENV GOROOT=/opt/go1.26.12-http-patched \\\n"
     "    GOCACHE=/opt/caddy-stdlib-patched-cache\n"
     "\n"
     "RUN set -eux; \\\n"
@@ -185,7 +185,7 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     "    go get github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.9; \\\n"
     "    go mod download all; \\\n"
     "    go mod verify; \\\n"
-    "    echo '4a11def21d6670163e30e911b160c48f1ad5af8eb946a4388b86d60c473f7bda  go.mod' | sha256sum -c -; \\\n"
+    "    echo 'e01c2f452e3f7ac531c6aa4b53319fa3355292c78019c2cdc54bcad274f88c4c  go.mod' | sha256sum -c -; \\\n"
     "    echo 'bc1def232f1f0a8d205b39c38fa9b0159d481c05f90933bc975659ec0c0317c8  go.sum' | sha256sum -c -; \\\n"
     "    go get golang.org/x/net@v0.62.0; \\\n"
     "    cp go.mod /tmp/caddy-xnet062-postget.mod; \\\n"
@@ -194,7 +194,7 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     "    go mod verify; \\\n"
     "    cmp go.mod /tmp/caddy-xnet062-postget.mod; \\\n"
     "    echo 'f5d9289fa0e27604a936ed5e35368db876398dac62154b9a6af9d0d2a891f7d9  /tmp/caddy-xnet062-postget.sum' | sha256sum -c -; \\\n"
-    "    echo '2fe5b4ec98da3f364435b074d4a031c14848fa49e688b726ecc6a9fd1b09f70d  go.mod' | sha256sum -c -; \\\n"
+    "    echo '3372f7c85eeed1d9c373085f3591fac26eebaab3697a7bdcef0efe5138842e12  go.mod' | sha256sum -c -; \\\n"
     "    echo 'be8f44f7e591bcaa54412fe5f3061235596be2faf9bd3f5fdece0106fea45338  go.sum' | sha256sum -c -; \\\n"
     "    go get github.com/klauspost/compress@v1.20.2; \\\n"
     "    cp go.mod /tmp/caddy-compress1202-postget.mod; \\\n"
@@ -203,8 +203,17 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     "    go mod verify; \\\n"
     "    cmp go.mod /tmp/caddy-compress1202-postget.mod; \\\n"
     "    cmp go.sum /tmp/caddy-compress1202-postget.sum; \\\n"
-    "    echo 'af366d9945fc033d0db042786a43cb41d264f766f169730faf088bcbb10b1cb2  go.mod' | sha256sum -c -; \\\n"
+    "    echo 'e6bb5736796fee9db72cf1306e990744ea77ffad67e94d88b92a4333eeb8c071  go.mod' | sha256sum -c -; \\\n"
     "    echo '5ae27e6dd16a06f51f10b330e05ac06cd1aff0dc2541c36427403ec6eea2bf0f  go.sum' | sha256sum -c -; \\\n"
+    "    go get golang.org/x/net@v0.64.0; \\\n"
+    "    cp go.mod /tmp/caddy-xnet064-postget.mod; \\\n"
+    "    cp go.sum /tmp/caddy-xnet064-postget.sum; \\\n"
+    "    go mod download all; \\\n"
+    "    go mod verify; \\\n"
+    "    cmp go.mod /tmp/caddy-xnet064-postget.mod; \\\n"
+    "    echo 'a879b6cb7b7953edd90c4a5de07019899be23a9a540121997e0d68ed5de8f172  /tmp/caddy-xnet064-postget.sum' | sha256sum -c -; \\\n"
+    "    echo '1221f1483e28f8c70fe669641fe85187e610fa98b8254b7097d6a47e555366f7  go.mod' | sha256sum -c -; \\\n"
+    "    echo '620c6071eb02ecd06b76314e608a46bf216b09f05c7ee5cef4b9527181e0708e  go.sum' | sha256sum -c -; \\\n"
     "    test -z \"$(go list -m -f '{{if .Replace}}{{.Path}} => {{.Replace.Path}}{{end}}' all)\"; \\\n"
     "    evidence=/caddy-build-evidence; \\\n"
     '    test -d "$evidence"; \\\n'
@@ -265,15 +274,15 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     "      'github.com/go-jose/go-jose/v3 v3.0.5' \\\n"
     "      'github.com/go-jose/go-jose/v4 v4.1.6' \\\n"
     "      'github.com/klauspost/compress v1.20.2' \\\n"
-    "      'golang.org/x/crypto v0.58.0' \\\n"
-    "      'golang.org/x/mod v0.41.0' \\\n"
-    "      'golang.org/x/net v0.62.0' \\\n"
-    "      'golang.org/x/sync v0.24.0' \\\n"
-    "      'golang.org/x/sys v0.49.0' \\\n"
-    "      'golang.org/x/telemetry v0.0.0-20260924152758-ed294f943157' \\\n"
-    "      'golang.org/x/term v0.47.0' \\\n"
-    "      'golang.org/x/text v0.43.0' \\\n"
-    "      'golang.org/x/tools v0.51.0' \\\n"
+    "      'golang.org/x/crypto v0.60.0' \\\n"
+    "      'golang.org/x/mod v0.42.0' \\\n"
+    "      'golang.org/x/net v0.64.0' \\\n"
+    "      'golang.org/x/sync v0.25.0' \\\n"
+    "      'golang.org/x/sys v0.50.0' \\\n"
+    "      'golang.org/x/telemetry v0.0.0-20261009151841-97e8ea77aa2a' \\\n"
+    "      'golang.org/x/term v0.48.0' \\\n"
+    "      'golang.org/x/text v0.44.0' \\\n"
+    "      'golang.org/x/tools v0.52.0' \\\n"
     "      'google.golang.org/grpc v1.83.2' \\\n"
     "      | LC_ALL=C sort > /tmp/caddy-expected-graph; \\\n"
     "    test \"$(wc -l < /tmp/caddy-governed-graph | tr -d '[:space:]')\" = '14'; \\\n"
@@ -293,12 +302,12 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     "      'dep github.com/go-jose/go-jose/v3 v3.0.5' \\\n"
     "      'dep github.com/go-jose/go-jose/v4 v4.1.6' \\\n"
     "      'dep github.com/klauspost/compress v1.20.2' \\\n"
-    "      'dep golang.org/x/crypto v0.58.0' \\\n"
-    "      'dep golang.org/x/net v0.62.0' \\\n"
-    "      'dep golang.org/x/sync v0.24.0' \\\n"
-    "      'dep golang.org/x/sys v0.49.0' \\\n"
-    "      'dep golang.org/x/term v0.47.0' \\\n"
-    "      'dep golang.org/x/text v0.43.0' \\\n"
+    "      'dep golang.org/x/crypto v0.60.0' \\\n"
+    "      'dep golang.org/x/net v0.64.0' \\\n"
+    "      'dep golang.org/x/sync v0.25.0' \\\n"
+    "      'dep golang.org/x/sys v0.50.0' \\\n"
+    "      'dep golang.org/x/term v0.48.0' \\\n"
+    "      'dep golang.org/x/text v0.44.0' \\\n"
     "      'dep google.golang.org/grpc v1.83.2' \\\n"
     "      | LC_ALL=C sort > /tmp/caddy-expected-binary; \\\n"
     "    test \"$(wc -l < /tmp/caddy-governed-binary | tr -d '[:space:]')\" = '11'; \\\n"
@@ -307,8 +316,8 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     '    verify_jose_source /opt/go-jose-v3.0.5-patched 72 "$patched_tree" post-build; \\\n'
     '    verify_jose_source "$original_dir" 71 "$original_tree" original-post-build; \\\n'
     '    verify_stdlib() { ( test ! -L "$1"; test -d "$1"; cd "$1"; test -z "$(find . -mindepth 1 ! -type d ! -type f -print)"; find . -type f -exec sha256sum {} + | LC_ALL=C sort > "$evidence/$2"; test "$(sha256sum "$evidence/$2" | cut -d\' \' -f1)" = "$3"; ); }; \\\n'
-    '    verify_stdlib "$GOROOT" stdlib-post-build-tree.sha256 ce66b041c82c993b0a8ecff307fff975dab42b50e6f25c296c55f1bec550224c; \\\n'
-    "    verify_stdlib /usr/local/go stdlib-original-post-build-tree.sha256 cd0e29a237713551aba930d7f3976b03b361fb7b1e885ad308266d3b19c63ea4; \\\n"
+    '    verify_stdlib "$GOROOT" stdlib-post-build-tree.sha256 b54452b42c5eb16148285741b76674e00b7c7d90e2cd4bbcb813720a51d8e447; \\\n'
+    "    verify_stdlib /usr/local/go stdlib-original-post-build-tree.sha256 8e2c8b62260d331663e556555c58e065b516114e283e1dd21a244f5e14ba9222; \\\n"
     '    cp /tmp/caddy-binary-metadata "$evidence/build-info.txt"; \\\n'
     '    sha256sum /go/bin/caddy > "$evidence/binary.sha256"; \\\n'
     '    rm "$evidence/packages.json"; \\\n'
@@ -346,7 +355,7 @@ EXPECTED_CADDY_FINAL_STAGE = (
             'LABEL org.opencontainers.image.title="PulsePlate Caddy SPA shell" \\',
             (
                 '      org.opencontainers.image.description="Caddy 2.11.9 rebuilt with '
-                'Go 1.26.11 and PulsePlate frontend assets"'
+                'Go 1.26.12 and PulsePlate frontend assets"'
             ),
             "",
             "# Compare the standard module surface before replacing the upstream binary.",
@@ -390,7 +399,7 @@ EXPECTED_CADDY_FINAL_STAGE = (
             ),
             (
                 "    caddy build-info | awk -F '\\t' '$1 == \"go\" && $2 == "
-                '"go1.26.11" { found=1 } END { exit found ? 0 : 1 }\'; \\'
+                '"go1.26.12" { found=1 } END { exit found ? 0 : 1 }\'; \\'
             ),
             "    rm -f /tmp/caddy-official-modules /tmp/caddy-rebuilt-modules",
             "",
@@ -544,6 +553,15 @@ def test_caddy_dockerfile_owns_exact_hardened_build_recipe() -> None:
         < text.index(compress_upgrade)
         < text.index("go mod verify", text.index(compress_upgrade))
     )
+    fixed_xnet_get = "go get golang.org/x/net@v0.64.0"
+    assert text.count(fixed_xnet_get) == 1
+    fixed_xnet_start = text.index(fixed_xnet_get)
+    assert (
+        text.index("go mod verify", text.index(compress_upgrade))
+        < fixed_xnet_start
+        < text.index("go mod download all", fixed_xnet_start)
+        < text.index("go mod verify", fixed_xnet_start)
+    )
     assert '"musl>=1.2.6-r3"' in text and '"musl-utils>=1.2.6-r3"' in text
     assert '"GOPROXY=https://proxy.golang.org,direct"' not in text
     for exact_graph_identity in (
@@ -552,15 +570,15 @@ def test_caddy_dockerfile_owns_exact_hardened_build_recipe() -> None:
         "github.com/go-jose/go-jose/v4 v4.1.6",
         "github.com/klauspost/compress v1.20.2",
         "google.golang.org/grpc v1.83.2",
-        "golang.org/x/crypto v0.58.0",
-        "golang.org/x/mod v0.41.0",
-        "golang.org/x/net v0.62.0",
-        "golang.org/x/sync v0.24.0",
-        "golang.org/x/sys v0.49.0",
-        "golang.org/x/telemetry v0.0.0-20260924152758-ed294f943157",
-        "golang.org/x/term v0.47.0",
-        "golang.org/x/text v0.43.0",
-        "golang.org/x/tools v0.51.0",
+        "golang.org/x/crypto v0.60.0",
+        "golang.org/x/mod v0.42.0",
+        "golang.org/x/net v0.64.0",
+        "golang.org/x/sync v0.25.0",
+        "golang.org/x/sys v0.50.0",
+        "golang.org/x/telemetry v0.0.0-20261009151841-97e8ea77aa2a",
+        "golang.org/x/term v0.48.0",
+        "golang.org/x/text v0.44.0",
+        "golang.org/x/tools v0.52.0",
     ):
         assert f"'{exact_graph_identity}'" in text
     assert "test -z \"$(go list -m -f '{{if .Replace}}" in text
@@ -575,12 +593,12 @@ def test_caddy_dockerfile_owns_exact_hardened_build_recipe() -> None:
         "dep github.com/go-jose/go-jose/v4 v4.1.6",
         "dep github.com/klauspost/compress v1.20.2",
         "dep google.golang.org/grpc v1.83.2",
-        "dep golang.org/x/crypto v0.58.0",
-        "dep golang.org/x/net v0.62.0",
-        "dep golang.org/x/sync v0.24.0",
-        "dep golang.org/x/sys v0.49.0",
-        "dep golang.org/x/term v0.47.0",
-        "dep golang.org/x/text v0.43.0",
+        "dep golang.org/x/crypto v0.60.0",
+        "dep golang.org/x/net v0.64.0",
+        "dep golang.org/x/sync v0.25.0",
+        "dep golang.org/x/sys v0.50.0",
+        "dep golang.org/x/term v0.48.0",
+        "dep golang.org/x/text v0.44.0",
     ):
         assert f"'{exact_binary_identity}'" in text
     assert '"c-ares>=1.34.8-r0"' in text
@@ -703,6 +721,13 @@ def test_caddy_cve_owner_and_ledger_remain_one_bounded_contract() -> None:
         "final-sum-unbound",
         "xnet062-floating",
         "xnet062-reordered",
+        "xnet064-omitted",
+        "xnet064-duplicate",
+        "xnet064-downgraded",
+        "xnet064-floating",
+        "xnet064-post-get-sum-unbound",
+        "xnet064-final-sum-unbound",
+        "xnet064-final-go-mod-unbound",
         "post-get-sum-omitted",
         "final-sum-omitted",
         "final-go-mod-unbound",
@@ -753,7 +778,7 @@ def test_caddy_builder_stage_snapshot_rejects_dependency_contract_drift(case: st
         )
     elif case == "graph-fixed-binary-stale":
         candidate = source.replace(
-            "      'dep golang.org/x/crypto v0.58.0' \\\n",
+            "      'dep golang.org/x/crypto v0.60.0' \\\n",
             "      'dep golang.org/x/crypto v0.54.0' \\\n",
             1,
         )
@@ -778,6 +803,15 @@ def test_caddy_builder_stage_snapshot_rejects_dependency_contract_drift(case: st
         action = "    go get golang.org/x/net@v0.62.0; \\\n"
         incumbent = "    go get github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.9; \\\n"
         candidate = source.replace(action, "", 1).replace(incumbent, action + incumbent, 1)
+    elif case in ("xnet064-omitted", "xnet064-duplicate", "xnet064-downgraded", "xnet064-floating"):
+        action = "    go get golang.org/x/net@v0.64.0; \\\n"
+        replacement = {
+            "xnet064-omitted": "",
+            "xnet064-duplicate": action * 2,
+            "xnet064-downgraded": action.replace("v0.64.0", "v0.62.0"),
+            "xnet064-floating": action.replace("v0.64.0", "latest"),
+        }[case]
+        candidate = source.replace(action, replacement, 1)
     elif case in ("post-get-sum-omitted", "final-sum-omitted"):
         expected_check = {
             "post-get-sum-omitted": "    echo 'f5d9289fa0e27604a936ed5e35368db876398dac62154b9a6af9d0d2a891f7d9  /tmp/caddy-xnet062-postget.sum' | sha256sum -c -; \\\n",
@@ -786,7 +820,7 @@ def test_caddy_builder_stage_snapshot_rejects_dependency_contract_drift(case: st
         candidate = source.replace(expected_check, "", 1)
     elif case == "final-go-mod-unbound":
         candidate = source.replace(
-            "2fe5b4ec98da3f364435b074d4a031c14848fa49e688b726ecc6a9fd1b09f70d", "0" * 64, 1
+            "3372f7c85eeed1d9c373085f3591fac26eebaab3697a7bdcef0efe5138842e12", "0" * 64, 1
         )
     elif case == "go-mod-comparison-omitted":
         candidate = source.replace("    cmp go.mod /tmp/caddy-xnet062-postget.mod; \\\n", "", 1)
@@ -796,10 +830,17 @@ def test_caddy_builder_stage_snapshot_rejects_dependency_contract_drift(case: st
             "final-sum-unbound": "be8f44f7e591bcaa54412fe5f3061235596be2faf9bd3f5fdece0106fea45338",
         }[case]
         candidate = source.replace(digest, "0" * 64, 1)
+    elif case.startswith("xnet064-"):
+        digest = {
+            "xnet064-post-get-sum-unbound": "a879b6cb7b7953edd90c4a5de07019899be23a9a540121997e0d68ed5de8f172",
+            "xnet064-final-sum-unbound": "620c6071eb02ecd06b76314e608a46bf216b09f05c7ee5cef4b9527181e0708e",
+            "xnet064-final-go-mod-unbound": "1221f1483e28f8c70fe669641fe85187e610fa98b8254b7097d6a47e555366f7",
+        }[case]
+        candidate = source.replace(digest, "0" * 64, 1)
     else:
         assert case == "binary-fixed-graph-stale"
         candidate = source.replace(
-            "      'golang.org/x/crypto v0.58.0' \\\n",
+            "      'golang.org/x/crypto v0.60.0' \\\n",
             "      'golang.org/x/crypto v0.54.0' \\\n",
             1,
         )
@@ -1396,16 +1437,17 @@ def test_production_quick_fix_rebuilds_and_verifies_hardened_caddy() -> None:
     assert pull_index < build_index < up_index < version_index < build_info_index < success_index
     assert "dc pull ||" not in text
     assert 'CADDY_VERSION_TOKEN" != "v2.11.9"' in text
-    assert 'CADDY_GO_VERSION" != "go1.26.11"' in text
+    assert 'CADDY_GO_VERSION" != "go1.26.12"' in text
     assert "*v2.11.9*" not in text
-    assert "*go1.26.11*" not in text
+    assert "*go1.26.12*" not in text
 
 
 @pytest.mark.parametrize(
     ("caddy_version", "build_info", "expected_error"),
     (
-        ("v2.11.90 h1:test", "go\tgo1.26.11\n", "Expected Caddy v2.11.9"),
-        ("v2.11.9 h1:test", "go\tgo1.26.110\n", "Expected Caddy built with Go 1.26.11"),
+        ("v2.11.90 h1:test", "go\tgo1.26.12\n", "Expected Caddy v2.11.9"),
+        ("v2.11.9 h1:test", "go\tgo1.26.11\n", "Expected Caddy built with Go 1.26.12"),
+        ("v2.11.9 h1:test", "go\tgo1.26.120\n", "Expected Caddy built with Go 1.26.12"),
     ),
 )
 def test_production_quick_fix_rejects_inexact_caddy_identity(
@@ -1429,7 +1471,7 @@ def test_production_quick_fix_fails_closed_when_readiness_fails(tmp_path: Path) 
     completed = _run_production_quick_fix(
         tmp_path,
         caddy_version="v2.11.9 h1:test",
-        go_version="go1.26.11",
+        go_version="go1.26.12",
         curl_exit=22,
     )
 
@@ -1444,7 +1486,7 @@ def test_production_quick_fix_redacts_duplicate_secret_values(tmp_path: Path) ->
     completed = _run_production_quick_fix(
         tmp_path,
         caddy_version="v2.11.9 h1:test",
-        go_version="go1.26.11",
+        go_version="go1.26.12",
         extra_env=(
             f"POSTGRES_PASSWORD={password_sentinel}\n"
             f"DATABASE_URL=postgresql+psycopg://pulseplate:{dsn_sentinel}@db/pulseplate\n"
@@ -1475,7 +1517,7 @@ def test_production_quick_fix_rejects_compose_normalized_duplicate_keys(
     completed = _run_production_quick_fix(
         tmp_path,
         caddy_version="v2.11.9 h1:test",
-        go_version="go1.26.11",
+        go_version="go1.26.12",
         extra_env=f"{duplicate_line}\n",
     )
 
@@ -1496,7 +1538,7 @@ def test_production_quick_fix_fails_closed_when_env_file_is_missing(tmp_path: Pa
     completed = _run_production_quick_fix(
         tmp_path,
         caddy_version="v2.11.9 h1:test",
-        go_version="go1.26.11",
+        go_version="go1.26.12",
         create_env=False,
     )
 
@@ -1510,7 +1552,7 @@ def test_production_quick_fix_replaces_env_atomically_with_preserved_mode(tmp_pa
     completed = _run_production_quick_fix(
         tmp_path,
         caddy_version="v2.11.9 h1:test",
-        go_version="go1.26.11",
+        go_version="go1.26.12",
     )
 
     env_path = tmp_path / "production" / ".env"
@@ -1548,7 +1590,7 @@ def test_production_quick_fix_normalizes_managed_flag_cleanup(
     completed = _run_production_quick_fix(
         tmp_path,
         caddy_version="v2.11.9 h1:test",
-        go_version="go1.26.11",
+        go_version="go1.26.12",
         extra_env=f"{legacy_line}\n",
     )
 
@@ -3362,7 +3404,7 @@ def test_caddy_counterfactual_metadata_owns_no_compiler_or_final_recipe_mutation
     assert 'for label in ("a", "b")' in source
     assert '"go_build_invocations": 0' in source
     assert (
-        "validate_caddy_xnet062_metadata(output, deadline=native.deadline, compress=compress)"
+        "validate_caddy_xnet062_metadata(output, deadline=native.deadline, compress=compress, xnet064=xnet064)"
         in source
     )
     checker = inspect.getsource(caddy_surface.validate_caddy_xnet062_metadata)
@@ -3372,6 +3414,7 @@ def test_caddy_counterfactual_metadata_owns_no_compiler_or_final_recipe_mutation
     assert '"/output/$phase-packages.json"' in source
     assert "post-get-go.mod" in source and "module-derivation.patch" in source
     assert 'result["complete_delta"]' in source and 'result["historical_caddy_delta"]' in source
+    assert 'result["xnet064_delta"]' in source
     assert '"v2.11.4"' in checker and '"v2.11.9"' in checker
     assert "vendor_script" not in source and "secdb_url" not in source
     assert (
@@ -3381,6 +3424,9 @@ def test_caddy_counterfactual_metadata_owns_no_compiler_or_final_recipe_mutation
         < source.index("capture incumbent")
         < source.index("go get golang.org/x/net@v0.62.0")
         < source.index("capture final")
+        < source.index("capture terminal")
+        < source.index("go get golang.org/x/net@v0.64.0")
+        < source.index("capture xnet064")
     )
     build = _named_step(steps, "Build source-patched Caddy candidate")
     assert (
@@ -3441,148 +3487,112 @@ def test_caddy_counterfactual_metadata_owns_no_compiler_or_final_recipe_mutation
     assert retention["with"]["name"] == "caddy-compiler-${{ github.run_id }}-1"
     assert retention["with"]["path"] == "${{ steps.caddy-compiler.outputs.archive }}"
     metadata_upload = _named_step(steps, "Upload counterfactual Caddy metadata")
-    assert (
-        "${{ runner.temp }}/caddy-retained-compiler/context/repo/x86_64"
-        in metadata_upload["with"]["path"]
+    metadata_paths = metadata_upload["with"]["path"].splitlines()
+    assert "${{ runner.temp }}/caddy-retained-compiler/context/payload.pinned" in metadata_paths
+    assert all(
+        "context/repo" not in path and "compiler.oci.tar" not in path for path in metadata_paths
     )
-    assert "compiler.oci.tar" not in metadata_upload["with"]["path"]
+
+
+def test_caddy_compiler_verifies_stock_go_and_alpine_inventory_offline() -> None:
+    directory = REPO_ROOT / "scripts/ci/caddy_compiler"
+    dockerfile = (directory / "Dockerfile").read_text(encoding="utf-8").splitlines()
+    assert dockerfile == [
+        "FROM golang@sha256:22fd5e8c283a9b316d354936249e36b061c10f6861331230732988d7c39ad3af",
+        "ARG SOURCE_DATE_EPOCH",
+        "RUN --network=none --mount=type=tmpfs,target=/root "
+        "--mount=type=bind,target=/inputs,readonly sh /inputs/repair.sh",
+    ]
+    pins = (directory / "payload.pinned").read_text(encoding="utf-8").splitlines()
+    assert pins == [
+        "1ab3b2ed59d179838467f14adbbbb9d0a852b203653aead268356465c3d4039f  /usr/local/go/bin/go",
+        "51b8bad342f6c505b1be224bf7074f293fb2b2a36f4a0bacc28ad27329a585f4  /usr/local/go/src/net/http/transfer.go",
+        "6930ec308b7355a45486f56baa9c39723ce10ce50584aa03667755b074770db4  /usr/local/go/VERSION",
+    ]
+    repair = (directory / "repair.sh").read_text(encoding="utf-8").splitlines()
+    assert [line for line in repair if line and not line.startswith("#")] == [
+        "set -eu",
+        "set -o pipefail",
+        'test "$(cat /etc/alpine-release)" = 3.25.1',
+        'test "$(go version)" = "go version go1.26.12 linux/amd64"',
+        "sha256sum -c /inputs/payload.pinned",
+        "inventory=$(apk --no-network --no-cache --repositories-file /dev/null info -v "
+        "| LC_ALL=C sort | sha256sum | cut -d' ' -f1)",
+        'test "$inventory" = 40fdf39beffaee4b96413ea975e1e2d38f7f6cc6bee0de07ccb6b0371572c9cf',
+    ]
+
+
+def test_caddy_compiler_producer_pins_reproducible_output_before_materializing() -> None:
+    script = (REPO_ROOT / "scripts/ci/caddy_compiler/produce.sh").read_text(encoding="utf-8")
+    for line in (
+        "archive_sha=9a8d9932f37e5c29329020adf79039633440c3ca1e3b1f91e8278765127e825e",
+        "manifest_sha=7a98818e36855681dc116d5166b30aa4efb7d8f6f7ece6d37d9653ab7e4bd215",
+        "config_sha=2dbac8dc2b997911a9fd53e07708bdb3f69676cb1ad5149f3a5446837fe69ded",
+        "go_layer=c47c3303b1366b81636a10ea5346d0373fdfc43f512a0221b170c41406674d1c",
+    ):
+        assert script.splitlines().count(line) == 1
+    materialize = script.split("\nmaterialize() {\n", 1)[1].split("\n}\n", 1)[0]
+    assert (
+        materialize.index('verify_file "$archive_sha" compiler.partial.tar')
+        < materialize.index("tar -xf compiler.partial.tar")
+        < materialize.index('verify_file "$manifest_sha"')
+        < materialize.index('verify_file "$config_sha"')
+        < materialize.index("mv compiler.partial.tar compiler.oci.tar")
+    )
+    assert "-eq 71666176" in script
+    assert "--network=none --no-cache --platform linux/amd64" in script
+    assert "--build-arg SOURCE_DATE_EPOCH=1797465600" in script
+    assert "--tag pp2508-caddy-compiler:go1.26.12-alpine3.25 context" in script
+    assert script.endswith(
+        '\njq -e --arg digest "sha256:$manifest_sha" '
+        "'.\"containerimage.digest\" == $digest' build-metadata.json >/dev/null\nmaterialize\n"
+    )
+    assert "context/repo" not in script and "APK_DIR" not in script
 
 
 @pytest.mark.parametrize(
-    "case", ["later", "original", "missing", "duplicate", "nonnumeric", "other-change"]
+    ("operation", "extra_input"), [("prepare", False), ("prepare", True), ("build", True)]
 )
-def test_caddy_compiler_freezes_only_the_generated_klogd_day(tmp_path: Path, case: str) -> None:
-    repair = (REPO_ROOT / "scripts/ci/caddy_compiler/repair.sh").read_text(encoding="utf-8")
-    start = "build_day=$((SOURCE_DATE_EPOCH / 86400))"
-    assert repair.count(start) == 1
-    normalization = start + repair.split(start, 1)[1]
-    # Redirect the real shell operation into the synthetic root and bind its own expected bytes.
-    approved = "2d860daee2b439f4ee3398871721dbb2140846410d0550ae4f7d1ff9b96e5a26"  # pragma: allowlist secret - public compiler image file SHA-256
-    expected = b"other:!:20000::::::\nklogd:!:20789::::::\n"
-    assert normalization.count(approved) == 1
-    assert normalization.count("/etc/shadow") == 2
-    normalization = normalization.replace(approved, hashlib.sha256(expected).hexdigest())
-    normalization = normalization.replace("/etc/shadow", '"$1"')
-    shadow = tmp_path / "synthetic-accounts"
-    later = expected.replace(b"20789", b"20790")
-    material = {
-        "later": later,
-        "original": expected,
-        "missing": b"other:!:20000::::::\n",
-        "duplicate": later + b"klogd:!:20791::::::\n",
-        "nonnumeric": later.replace(b"20790", b"invalid"),
-        "other-change": later.replace(b"20000", b"20222"),
-    }[case]
-    candidates = tmp_path / "candidates"
-    candidates.mkdir()
-    # Give the real mktemp an explicit owned destination on both macOS and Linux.
-    creation = "shadow=$(mktemp)"
-    assert normalization.count(creation) == 1
-    normalization = normalization.replace(creation, 'shadow=$(mktemp "$2/normalized.XXXXXXXX")')
-    checksum = shutil.which("sha256sum")
-    if checksum is None:
-        shasum = shutil.which("shasum")
-        assert shasum is not None
-        normalization = normalization.replace(
-            "sha256sum -c -", shlex.quote(shasum) + " -a 256 -c -"
-        )
-    else:
-        normalization = normalization.replace("sha256sum -c -", shlex.quote(checksum) + " -c -")
-    shell = shutil.which("sh")
-    assert shell is not None
-
-    def run_normalization() -> subprocess.CompletedProcess[bytes]:
-        return subprocess.run(
-            [shell, "-eu", "-c", normalization, "repair", str(shadow), str(candidates)],
-            env={
-                "PATH": "/usr/bin:/bin",
-                "LC_ALL": "C",
-                "SOURCE_DATE_EPOCH": "1796169600",
-                "TMPDIR": str(candidates),
-            },
-            capture_output=True,
-            check=False,
-        )
-
-    shadow.write_bytes(later)
-    shadow.chmod(0o640)
-    inode = shadow.stat().st_ino
-    baseline = run_normalization()
-    assert baseline.returncode == 0, (baseline.stdout, baseline.stderr)
-    assert shadow.read_bytes() == expected
-    assert shadow.stat().st_ino == inode
-    assert stat.S_IMODE(shadow.stat().st_mode) == 0o640
-    assert not list(candidates.iterdir())
-    if case == "later":
-        return
-
-    shadow.write_bytes(material)
-    result = run_normalization()
-    if case == "original":
-        assert result.returncode == 0, result.stderr
-        assert shadow.read_bytes() == expected
-    else:
-        assert result.returncode == 1, (result.stdout, result.stderr)
-        (candidate,) = candidates.iterdir()
-        if case == "other-change":
-            # AWK finished and retained the unrelated change. The real checksum rejected it.
-            assert candidate.read_bytes() == expected.replace(b"20000", b"20222")
-            assert result.stdout == os.fsencode(candidate) + b": FAILED\n"
-        else:
-            # AWK rejected malformed account rows before the checksum could report anything.
-            partial = {
-                "missing": material,
-                "duplicate": expected + b"klogd:!:20789::::::\n",
-                "nonnumeric": b"other:!:20000::::::\n",
-            }
-            assert candidate.read_bytes() == partial[case]
-            assert (result.stdout, result.stderr) == (b"", b"")
-        assert shadow.read_bytes() == material
-    assert shadow.stat().st_ino == inode
-    assert stat.S_IMODE(shadow.stat().st_mode) == 0o640
-
-
-def test_caddy_compiler_installs_only_five_pinned_offline_apks() -> None:
-    directory = REPO_ROOT / "scripts/ci/caddy_compiler"
-    producer = (directory / "produce.sh").read_text(encoding="utf-8")
-    pins = (directory / "payload.pinned").read_text(encoding="utf-8").splitlines()
-    expected = {
-        "busybox-1.37.0-r31.apk",
-        "busybox-binsh-1.37.0-r31.apk",
-        "libcrypto3-3.5.10-r0.apk",
-        "libssl3-3.5.10-r0.apk",
-        "ssl_client-1.37.0-r31.apk",
-    }
-    assert len(pins) == len(expected)
-    assert all(re.fullmatch(r"[a-f0-9]{64}  [a-z0-9_.-]+\.apk", pin) for pin in pins)
-    assert {pin.split()[1] for pin in pins} == expected
-    dockerfile = (directory / "Dockerfile").read_text(encoding="utf-8")
-    assert (
-        "RUN --network=none --mount=type=bind,target=/inputs,readonly sh /inputs/repair.sh"
-        in dockerfile
+def test_caddy_compiler_producer_rejects_the_retired_apk_argument(
+    tmp_path: Path, operation: str, extra_input: bool
+) -> None:
+    bash = shutil.which("bash")
+    assert bash is not None
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for name in ("dirname", "mkdir", "install"):
+        executable = shutil.which(name)
+        assert executable is not None
+        (tools / name).symlink_to(executable)
+    source = REPO_ROOT / "scripts/ci/caddy_compiler"
+    dest = tmp_path / "output"
+    arguments = [bash, str(source / "produce.sh"), operation, str(dest)]
+    if extra_input:
+        apk_dir = tmp_path / "retained-apks"
+        apk_dir.mkdir()
+        arguments.append(str(apk_dir))
+    result = subprocess.run(
+        arguments,
+        cwd=tmp_path,
+        env={"PATH": str(tools), "HOME": str(tmp_path), "LC_ALL": "C"},
+        capture_output=True,
+        timeout=5,
+        check=False,
     )
-    repair = (directory / "repair.sh").read_text(encoding="utf-8").splitlines()
-    assert "sha256sum -c /inputs/payload.pinned" in repair
-    assert "apk verify --verbose ./*.apk" in repair
-    commands = [shlex.split(line) for line in repair if line.startswith("apk --")]
-    assert len(commands) == 1
-    install = commands[0]
-    assert install[:7] == [
-        "apk",
-        "--no-logfile",
-        "--no-network",
-        "--no-cache",
-        "--repositories-file",
-        "/dev/null",
-        "add",
-    ]
-    assert len(install[7:]) == len(expected)
-    assert set(install[7:]) == {"./" + package for package in expected}
-    commands = producer.replace("\\\n", " ").splitlines()
-    fetch_prefixes = [shlex.split(line)[:5] for line in commands if "--max-filesize" in line]
-    assert fetch_prefixes == [
-        ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "/usr/bin/curl", "--disable"]
-    ]
+    if extra_input:
+        assert result.returncode == 2
+        assert result.stderr.startswith(b"usage: produce.sh prepare|build FRESH_ABSOLUTE_DIR")
+        assert not dest.exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        context = dest / "context"
+        paths = sorted(context.iterdir())
+        assert all(path.is_file() and not path.is_symlink() for path in paths)
+        members = {path.name: path.read_bytes() for path in paths}
+        assert members == {
+            name: (source / name).read_bytes()
+            for name in ("Dockerfile", "repair.sh", "payload.pinned")
+        }
 
 
 @pytest.mark.parametrize(
@@ -5647,7 +5657,7 @@ def test_caddy_unit_download_preserves_original_module_inputs() -> None:
     assert "go mod download all" not in unit
     assert unit.index("go mod download;") < unit.index("go mod verify;")
     assert unit.index("go mod verify;") < unit.index("go test -mod=readonly")
-    assert recipe.count("go mod download all;") == 4
+    assert recipe.count("go mod download all;") == 5
     assert recipe.index("go mod download all;") < start
     assert '72 "$patched_tree" post-build;' in recipe
     # Returning to the scratch acquisition command must fail the current recipe
@@ -5829,7 +5839,7 @@ def test_alertmanager_input_support_job_is_independent_manual_read_permissions_w
         "&& github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030' "
         "&& github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616' "
         "&& github.triggering_actor == github.actor && github.run_attempt == 1 "
-        "&& (github.ref == 'refs/heads/codex/stabilize-main-docker-proxy-20261204' || github.ref == 'refs/heads/main') "  # pragma: allowlist secret - public Git ref
+        "&& github.ref == 'refs/heads/codex/caddy-retained-ordinary-consumer' "  # pragma: allowlist secret - public Git ref
         "&& inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled' "
         "&& inputs.caddy_compiler_recovery == ''"
     )
@@ -6781,7 +6791,7 @@ def test_caddy_official_controls_use_one_bound_acquisition(
             else:
                 stdout = {
                     "version": "v2.11.9",
-                    "build-info": "go go1.26.11",
+                    "build-info": "go go1.26.12",
                     "/usr/bin/caddy": "cap_net_bind_service=ep",
                 }[argv[-1]]
             return subprocess.CompletedProcess(argv, 0, stdout)
@@ -6876,25 +6886,45 @@ def _caddy_budget_fixture(
     return json.loads((runner / "caddy-admission/admission.json").read_text())
 
 
+@pytest.mark.parametrize("epoch", ["xnet062", "xnet064"])
 @pytest.mark.parametrize("fault", [None, "post-get", "post-download", "go.mod", "swapped"])
 def test_caddy_metadata_advance_checks_each_raw_sum_before_capture(
-    tmp_path: Path, fault: str | None
+    tmp_path: Path, epoch: str, fault: str | None
 ) -> None:
     source = _caddy_inline("Qualify Caddy compiler and two independent root derivations")
-    advance = source.split("advance = '''", 1)[1].split("'''", 1)[0]
     original, final = "post get witness\n", "post download witness\n"
-    pinned = (
-        "f5d9289fa0e27604a936ed5e35368db876398dac62154b9a6af9d0d2a891f7d9",
-        "be8f44f7e591bcaa54412fe5f3061235596be2faf9bd3f5fdece0106fea45338",
-    )
-    for digest, value in zip(pinned, (original, final), strict=True):
-        assert advance.count(digest) == 1
-        advance = advance.replace(digest, hashlib.sha256(value.encode()).hexdigest())
     output = tmp_path / "output"
     output.mkdir()
+    if epoch == "xnet064":
+        advance = source.split("xnet064_advance = f'''", 1)[1].split("'''", 1)[0]
+        assert "if go get golang.org/x/net@v0.64.0; then" in advance
+        terminal_mod = b"terminal module witness\n"
+        terminal_sum = b"terminal sum witness\n"
+        for filename, value in (("go.mod", terminal_mod), ("go.sum", terminal_sum)):
+            (tmp_path / filename).write_bytes(value)
+            (output / f"terminal-{filename}").write_bytes(value)
+        pins = {
+            '{locks["terminal-go.mod"]}': terminal_mod,
+            '{locks["terminal-go.sum"]}': terminal_sum,
+            '{locks["xnet064-postget-go.sum"]}': original.encode(),
+            '{locks["xnet064-go.mod"]}': b"original",
+            '{locks["xnet064-go.sum"]}': final.encode(),
+        }
+        phase, post_get = "xnet064", "xnet064-postget-go.sum"
+    else:
+        advance = source.split("advance = '''", 1)[1].split("'''", 1)[0]
+        pins = {
+            "f5d9289fa0e27604a936ed5e35368db876398dac62154b9a6af9d0d2a891f7d9": original.encode(),
+            "be8f44f7e591bcaa54412fe5f3061235596be2faf9bd3f5fdece0106fea45338": final.encode(),
+        }
+        phase, post_get = "final", "post-get-go.sum"
+    for pin, value in pins.items():
+        assert advance.count(pin) == 1
+        advance = advance.replace(pin, hashlib.sha256(value).hexdigest())
     env = {
         "PATH": os.defpath + ":/sbin",
         "OUTPUT": str(output),
+        "CAPTURE_PHASE": phase,
         "POST_GET_SUM": (
             final if fault == "swapped" else original + ("drift" if fault == "post-get" else "")
         ),
@@ -6916,7 +6946,7 @@ def test_caddy_metadata_advance_checks_each_raw_sum_before_capture(
             return 88
         fi
     }
-    capture() { [ "$1" = final ] && : > "$OUTPUT/captured-final"; }
+    capture() { [ "$1" = "$CAPTURE_PHASE" ] && : > "$OUTPUT/captured-final"; }
     """
     result = subprocess.run(
         ["/bin/bash", "-euc", stubs + advance.replace("/output", "output")],
@@ -6926,7 +6956,7 @@ def test_caddy_metadata_advance_checks_each_raw_sum_before_capture(
         timeout=5,
         check=False,
     )
-    assert (output / "post-get-go.sum").read_text() == env["POST_GET_SUM"]
+    assert (output / post_get).read_text() == env["POST_GET_SUM"]
     if fault is None:
         assert result.returncode == 0, result.stderr
         assert (output / "captured-final").exists()
@@ -6936,7 +6966,7 @@ def test_caddy_metadata_advance_checks_each_raw_sum_before_capture(
         if fault == "go.mod":
             assert b"go.mod" in result.stdout + result.stderr
         else:
-            name = b"go.sum" if fault == "post-download" else b"post-get-go.sum"
+            name = b"go.sum" if fault == "post-download" else post_get.encode()
             assert name + b": FAILED" in result.stdout
 
 
@@ -7024,7 +7054,7 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
     monkeypatch.setattr(Path, "read_bytes", read_bytes)
     manifest_raw = b'{"fixture":"direct compiler manifest"}'
     image = (
-        "sha256:34870505a15069ffdbff5ec7e2a4c68bf2af439dd99265d00dc27e48d35d7e59"
+        "sha256:2dbac8dc2b997911a9fd53e07708bdb3f69676cb1ad5149f3a5446837fe69ded"
         if native_form == "config"
         else GO_BUILDER.split("@")[1]
     )
@@ -7040,7 +7070,7 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
         return {
             "mediaType": "application/vnd.oci.image.manifest.v1+json",
             "digest": current_compiler.split("@")[1],
-            "size": 1517,
+            "size": 1512,
         }
 
     monkeypatch.setattr(native_owner, "caddy_compiler_manifest", compiler_manifest)
@@ -7057,13 +7087,15 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
     monkeypatch.setattr(native_owner, "native_retained_caddy_compiler_identity", retained_identity)
     monkeypatch.setattr(caddy_surface, "validate_trivy_image_report", lambda *_: None)
     monkeypatch.setattr(caddy_surface, "CADDY_XNET062_INCUMBENT_FILES", {})
+    monkeypatch.setattr(caddy_surface, "CADDY_XNET064_INCUMBENT_FILES", {})
     monkeypatch.setattr(
         caddy_surface,
         "validate_caddy_xnet062_metadata",
-        lambda _, *, deadline, compress: {
+        lambda _, *, deadline, compress, xnet064: {
             "complete_delta": [],
             "historical_caddy_delta": [],
             "terminal_delta": [],
+            "xnet064_delta": [],
         },
     )
 
@@ -7251,7 +7283,7 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
                     assert "watched_output" not in kwargs
                     if fault == "version-profile":
                         container["HostConfig"]["PidsLimit"] = 129
-                    return b"go version go1.26.11 linux/amd64\n"
+                    return b"go version go1.26.12 linux/amd64\n"
                 paths = {m["Destination"]: Path(m["Source"]) for m in container["Mounts"]}
                 watch.append((channel, kwargs["watched_output"]))
                 assert kwargs["watched_output"] == paths["/work"].parent
@@ -7325,8 +7357,8 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
             assert channels[-1] == "cleanup-absence"
         return
     if fault is None:
-        assert len(watch) == 12 and set(path.name for _, path in watch) == {"a", "b"}
-        assert snapshots.count(("modules", 4 * 1024**3)) == snapshots.count(("work", None)) == 12
+        assert len(watch) == 16 and set(path.name for _, path in watch) == {"a", "b"}
+        assert snapshots.count(("modules", 4 * 1024**3)) == snapshots.count(("work", None)) == 16
         assert not list(root.glob("*/cache-*")) and not active
         assert all(
             (root / lane / directory).is_dir()
@@ -7334,7 +7366,7 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
             for directory in ("work", "modules", "output")
         )
         assert channels[-1] == "cleanup-absence"
-        assert report["status"] == caddy_surface.CADDY_COMPRESS_METADATA_SUCCESS
+        assert report["status"] == caddy_surface.CADDY_XNET064_METADATA_SUCCESS
     else:
         assert "status" not in report
         cleanup_faults = {"cleanup-rename", "cleanup-replacement", "cleanup-truncated"}
@@ -7368,6 +7400,7 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
         ("float-zero", "metadata predecessor"),
         ("wrong-b-epoch", "metadata epoch"),
         ("flat-phase", "final modules missing"),
+        ("stale-xnet", "ordinary modules differ"),
         ("wrong-sum", "ordinary modules differ"),
         ("duplicate-binary-module", "ordinary modules differ"),
         ("missing-binary-module", "ordinary modules differ"),
@@ -7415,14 +7448,14 @@ def test_caddy_retention_requires_current_completed_metadata_before_candidate_sa
     )
     modules = {
         root: {"Version": "v2.11.9", "Sum": "h1:caddy"},
-        net: {"Version": "v0.62.0", "Sum": "h1:net"},
+        net: {"Version": "v0.64.0", "Sum": "h1:net"},
         original_v3: {"Version": "v3.0.5", "Sum": "h1:v3"},
     }
     packages = "".join(json.dumps({"Module": {"Path": name}}) + "\n" for name in modules)
     for lane in ("a", "b"):
-        (metadata / lane / "output/terminal-packages.json").write_text(packages)
+        (metadata / lane / "output/xnet064-packages.json").write_text(packages)
     qualification: dict[str, Any] = {
-        "status": caddy_surface.CADDY_COMPRESS_METADATA_SUCCESS,
+        "status": caddy_surface.CADDY_XNET064_METADATA_SUCCESS,
         "failure": None,
         "source_head": "9" * 40,
         "run_id": 9,
@@ -7431,8 +7464,8 @@ def test_caddy_retention_requires_current_completed_metadata_before_candidate_sa
         "go_build_invocations": 0,
         "derivations": {
             lane: {
-                "epoch": caddy_surface.CADDY_COMPRESS_METADATA_EPOCH,
-                "phases": {"terminal": {"modules": modules}},
+                "epoch": caddy_surface.CADDY_XNET064_METADATA_EPOCH,
+                "phases": {"xnet064": {"modules": modules}},
             }
             for lane in ("a", "b")
         },
@@ -7459,10 +7492,12 @@ def test_caddy_retention_requires_current_completed_metadata_before_candidate_sa
     rows = [
         f"mod {root} v2.11.9 h1:caddy",
         f"dep {original_v3} v3.0.5",
-        f"dep {net} v0.62.0 h1:net",
+        f"dep {net} v0.64.0 h1:net",
     ]
-    if fault == "wrong-sum":
-        rows[-1] = f"dep {net} v0.62.0 h1:other"
+    if fault == "stale-xnet":
+        rows[-1] = f"dep {net} v0.62.0 h1:net"
+    elif fault == "wrong-sum":
+        rows[-1] = f"dep {net} v0.64.0 h1:other"
     elif fault == "duplicate-binary-module":
         rows.append(rows[-1])
     elif fault == "missing-binary-module":
@@ -7797,6 +7832,7 @@ def test_caddy_actual_scan_runner_contains_work_term_kill_in_one_envelope(
     [
         None,
         "source",
+        "stale-compiler",
         "HC",
         "secret",
         "fingerprint",
@@ -7907,6 +7943,9 @@ def test_caddy_candidate_release_requires_current_source_control_and_cleanup_con
     evidence = runner / "caddy-contract"
     full = evidence / "full-observation"
     (full / "native-projections").mkdir(parents=True)
+    if fault == "stale-compiler":
+        assert binary.count(b"go1.26.12") == 1
+        binary = binary.replace(b"go1.26.12", b"go1.26.11", 1)
     (full / "native-projections/build-info.txt").write_bytes(binary)
     raw = full / "full.raw.json"
     raw.write_text(json.dumps(report))
@@ -8002,7 +8041,7 @@ def test_caddy_candidate_release_requires_current_source_control_and_cleanup_con
         return subprocess.CompletedProcess(args, 0, args[-1] + "\n", "")
 
     def runtime(decision: dict, directory: Path, **kwargs: Any) -> dict:
-        assert fault not in ("source", "HC", "secret", "policy")
+        assert fault not in ("source", "stale-compiler", "HC", "secret", "policy")
         assert decision["image"] == decision["controls"]["subjects"]["candidate"]["image"]
         assert (
             decision["source"]["binary_sha256"]
@@ -8135,6 +8174,8 @@ def test_caddy_candidate_release_requires_current_source_control_and_cleanup_con
             identity_error = "Caddy complete source changed before release"
         elif fault == "merged-drift":
             identity_error = "Caddy observation requires one exact accepted PR or main merge"
+        elif fault == "stale-compiler":
+            identity_error = "Caddy source: Go compiler"
         with pytest.raises(ValueError, match=identity_error):
             exec(compile(script, "<actual-current-Caddy-release>", "exec"), {})
         assert not (evidence / "candidate.docker.tar").exists()
@@ -9998,24 +10039,67 @@ def test_am062_metadata_fixed_get_and_immediate_lock_capture_contract() -> None:
     from scripts.ci import fetch_docker_source_artifacts as fetcher
 
     phase = inspect.getsource(fetcher._alertmanager_module_phase)
-    get = phase.index('["get", "golang.org/x/net@v0.62.0"]')
-    freeze = phase.index("post_get_locks = {name: (source / name).read_bytes()", get)
-    retain = phase.index('"-post-get-" + lock', freeze)
-    bind = phase.index("expected_locks = post_get_locks", retain)
-    verify = phase.index('command(["mod", "download", "-json"], "xnet062-download")', bind)
-    second = phase.index('["get", _ALERT_COMPRESS_MODULE + "@" + _ALERT_COMPRESS_VERSION]', verify)
-    capture = phase.index("final_locks = {name: (source / name).read_bytes()", second)
-    persist = phase.index('f"replay{number}-compress-post-get-{lock}"', capture)
-    final_bind = phase.index("expected_locks = final_locks", persist)
-    download = phase.index('command(["mod", "download", "-json"], "derived-download")', final_bind)
-    final = phase.index("derived_locks = {name: (source / name).read_bytes()", download)
-    assert phase.index('"baseline-" + cmd') < get < freeze < retain < bind < verify
-    assert verify < phase.index('"xnet062-" + cmd') < second < capture < persist < final_bind
-    assert final_bind < download < final
-    assert phase.index('"-derived-" + lock', final) > final
-    assert phase.count('["get",') == 2
-    assert '"xnet062-authored-get",\n                    solver=True,' in phase
-    assert '"compress-authored-get",\n                    solver=True,' in phase
+    tree = ast.parse(phase)
+    stages = (
+        (
+            '["get", "golang.org/x/net@v0.62.0"]',
+            "xnet062-authored-get",
+            "post_get_locks",
+            '"-post-get-" + lock',
+            "_ALERT_XNET062_LOCK_HASHES",
+            "xnet062-download",
+            '"xnet062-" + cmd',
+        ),
+        (
+            '["get", _ALERT_COMPRESS_MODULE + "@" + _ALERT_COMPRESS_VERSION]',
+            "compress-authored-get",
+            "incumbent_locks",
+            'f"replay{number}-compress-post-get-{lock}"',
+            "_ALERT_COMPRESS_LOCK_HASHES",
+            "compress-download",
+            '"compress-" + cmd',
+        ),
+        (
+            '["get", "golang.org/x/net@v0.64.0"]',
+            "xnet064-authored-get",
+            "final_locks",
+            'f"replay{number}-xnet064-post-get-{lock}"',
+            "_ALERT_XNET064_LOCK_HASHES",
+            "derived-download",
+            '"online-" + cmd',
+        ),
+    )
+    get_calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "command"
+        and node.args
+        and isinstance(node.args[0], ast.List)
+        and node.args[0].elts
+        and isinstance(node.args[0].elts[0], ast.Constant)
+        and node.args[0].elts[0].value == "get"
+    ]
+    assert len(get_calls) == len(stages)
+    cursor = phase.index('"baseline-" + cmd')
+    for get, label, locks, retain, hashes, download, packages in stages:
+        expected_get = ast.parse(f'command({get}, "{label}", solver=True)', mode="eval").body
+        assert any(ast.dump(node) == ast.dump(expected_get) for node in get_calls)
+        anchors = (
+            get,
+            f"{locks} = {{name: (source / name).read_bytes()",
+            retain,
+            f"_alertmanager_compress_locks({locks}, {hashes})",
+            f"expected_locks = {locks}",
+            f'command(["mod", "download", "-json"], "{download}")',
+            packages,
+        )
+        for anchor in anchors:
+            cursor = phase.index(anchor, cursor) + len(anchor)
+    derived = phase.index("derived_locks = {name: (source / name).read_bytes()", cursor)
+    assert derived < phase.index("if derived_locks != final_locks:", derived)
+    assert phase.index('"-derived-" + lock', derived) > derived
     assert 'dict(env, GOFLAGS="") if solver else env' in phase
     assert "or before_locks != expected_locks" in phase
     assert '"GOFLAGS": "-mod=readonly"' in phase
@@ -10026,10 +10110,10 @@ def test_am062_metadata_fixed_get_and_immediate_lock_capture_contract() -> None:
     ).body
     assert any(
         ast.dump(node) == ast.dump(retained_error_note)
-        for node in ast.walk(ast.parse(phase))
+        for node in ast.walk(tree)
         if isinstance(node, ast.Call)
     )
-    assert '"derivation_epoch": _ALERT_COMPRESS_EPOCH' in phase
+    assert '"derivation_epoch": _ALERT_XNET064_EPOCH' in phase
     assert 'for cmd in ("alertmanager", "amtool")' in phase
     assert '["list", "-mod=readonly", "-tags=netgo", "-deps", "-json", "./cmd/" + cmd]' in phase
 
