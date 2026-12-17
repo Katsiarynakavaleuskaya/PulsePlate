@@ -422,6 +422,36 @@ selecting the new output. Qualify Caddy once after the final controller
 and caller selection. The original Alertmanager subject and Q/S/C
 artifacts identify the preceding selection through `5fd5c2cf`.
 
+### Go toolchain and module repair on PR 2508
+
+Use the [four retained inputs](../docs/security/CVE-2026-97044-go.md#frozen-scanner-inputs)
+to reproduce all six HIGH findings. Preserve the failed compiler admission
+on `a9a3dd441`. Retain #2513 as historical evidence. Its Alpine 3.23 overlay
+cannot qualify the new Alpine 3.25 supplier. Verify the pinned amd64 image,
+package inventory and payload offline, compare two fresh compiler exports,
+and check the patched Go 1.26.12 tree, module locks and actual Caddy binary.
+Reproduce the x/net 0.62.0 and compress 1.20.2 stages before selecting x/net
+0.64.0 for each runtime. Both monitoring pairs require Go 1.27.5.
+
+Keep qualification on `codex/caddy-retained-ordinary-consumer` at base
+`81500b69`. Freeze the reviewed material with an empty Prometheus designation
+and a prepared manifest with no selected outputs. The direct control commit
+fills only `OWNER_2508_MATERIAL` with that real parent. Its preparation child
+binds the CI, CD and Nightly callers and the three deployment wrappers.
+Verify those exact edges and the independent owner designation before tool
+dispatch. Select only the observed tool, then prove `xnet064-replay` and
+the read-only package check on the same source before the pair build.
+Select only the verified pair in the resulting manifest.
+
+For Alertmanager, bind `module-qualify`, `support-inspect` and `build`
+to a single reviewed source. Verify each successful original run and its
+artifacts before the next step. Keep Compose unchanged until the owner
+accepts the actual candidate. Reconcile the three producers before fixing
+the final controller and both caller pins. Qualify Caddy on the resulting
+source and verify both PR readers. No preparation, candidate or historical
+receipt authorizes registry writes. Apply the separate protected-main
+publication and immutable readback checks before ordinary consumption.
+
 ### Alertmanager compress correction on PR 2513
 
 The new generation keeps upstream 0.34.2. On the exact reviewed branch
