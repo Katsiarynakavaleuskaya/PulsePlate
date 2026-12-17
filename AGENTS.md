@@ -1169,7 +1169,8 @@ make diff-cov   # Diff-coverage ≥97% on changed lines
 - Keep the retired `legacy_app` Python module, package and runtime imports absent.
 - Use `app.main:app` for ASGI. The singleton is constructed in
   `app/bootstrap/application.py` and composed in `app/main.py`.
-- Middleware and instrumentation belong in bootstrap modules. Retained HTTP
+- Implement HTTP middleware in `app/middleware/`. Register it through
+  `app/bootstrap/http_stack.py` from `app/main.py`. Retained HTTP
   compatibility routes and their alias counters belong in `app/routers/`.
 - Run `python3 scripts/ci/check_application_ownership.py` from the repository root.
 
@@ -1285,7 +1286,7 @@ make lint
 pytest -q tests/<failing_surface>.py --maxfail=20
 
 # 5. Docker entrypoint sanity
-rg -n "COPY .*app\.py" Dockerfile
+rg -n 'app\.main:app' Dockerfile
 ```
 
 ## CI PR scope guard (scripts/ci/pr_scope_guard.sh)

@@ -1444,7 +1444,7 @@ The 132 historical exports remain documented above. Their canonical owners
 are checked in `tests/test_legacy_bmi_shims.py`. The CLI scans application,
 core, provider and root Python sources for imports of the retired module.
 The canonical owner checks still run when the module is absent.
-See `scripts/ci/check_application_ownership.py:8657`.
+See `scripts/ci/check_application_ownership.py:8648`.
 
 ## Validation
 

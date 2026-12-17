@@ -2226,36 +2226,33 @@ def test_legacy_seam_doc_rejects_missing_marker() -> None:
     )
 
 
-def test_legacy_repo_validation_rejects_empty_doc(tmp_path: Path) -> None:
-    doc_path = tmp_path / "docs/architecture/LEGACY_COMPATIBILITY_SEAM.md"
-    doc_path.parent.mkdir(parents=True)
+def test_legacy_repo_validation_rejects_empty_doc(ownership_repo: Path) -> None:
+    doc_path = ownership_repo / guard.LEGACY_SEAM_DOC
     doc_path.write_text("", encoding="utf-8")
+    errors = guard.validate_repo(ownership_repo)
+    assert f"{guard.LEGACY_SEAM_DOC}: missing marker LEGACY_SEAM_STATUS" in errors
 
-    errors = guard.validate_repo(tmp_path)
 
-    assert (
-        "docs/architecture/LEGACY_COMPATIBILITY_SEAM.md: missing marker LEGACY_SEAM_STATUS"
-        in errors
+@pytest.mark.parametrize("package", ["app", "core", "providers"])
+def test_missing_scan_root_is_rejected(ownership_repo: Path, package: str) -> None:
+    (ownership_repo / package).rename(ownership_repo / "removed")
+    assert f"{package}: canonical source scan root is missing" in guard.validate_repo(
+        ownership_repo
     )
-    assert "app: canonical source scan root is missing" in errors
 
 
 def test_application_ownership_cli_reports_global_loop_budget_without_traceback(
-    tmp_path: Path,
+    ownership_repo: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    main_path = tmp_path / "app/main.py"
-    main_path.parent.mkdir(parents=True)
-    main_path.write_text(
-        "".join(f"for item_{index} in values:\n    pass\n" for index in range(129)),
-        encoding="utf-8",
-    )
+    with (ownership_repo / guard.CANONICAL_MAIN).open("a", encoding="utf-8") as stream:
+        stream.write("".join(f"for item_{index} in values:\n    pass\n" for index in range(129)))
 
-    exit_code = guard.main(["--repo-root", str(tmp_path)])
+    exit_code = guard.main(["--repo-root", str(ownership_repo)])
 
     captured = capsys.readouterr()
     assert exit_code == 1
-    assert "ERROR: app/main.py: loop binding analysis exceeded 128 total iterations" in captured.err
+    assert "ERROR: loop binding analysis exceeded its iteration budget" in captured.err
     assert "Traceback" not in captured.err
 
 
@@ -2394,6 +2391,8 @@ def test_live_checks_run_without_legacy(
 @pytest.mark.parametrize(
     "source",
     [
+        "from importlib import import_module\nimport_module('.child', package='core')",
+        "load = str if flag else repr\nload('legacy_app')",
         "def import_module(value): return value\nimport_module('legacy_app')",
         "import importlib\nother.import_module('legacy_app')",
         "from importlib import import_module as load\nload = str\nload('legacy_app')",
@@ -2409,7 +2408,7 @@ def test_unrelated_loader_names_are_allowed(ownership_repo: Path, source: str) -
 def test_unrelated_loader_avoids_replaying_large_modules(ownership_repo: Path) -> None:
     consumer = ownership_repo / "core/consumer.py"
     consumer.write_text(
-        "import importlib\nimportlib.import_module('time')\n"
+        "import importlib\nimportlib.import_module('time')\nlabels = ('l', 'legacy', 'legacy_app')\n"
         + "".join(f"for item_{index} in values:\n    pass\n" for index in range(129)),
         encoding="utf-8",
     )
@@ -2420,3 +2419,59 @@ def test_unrelated_loader_avoids_replaying_large_modules(ownership_repo: Path) -
         "core/consumer.py: loop binding analysis exceeded" in error
         for error in guard.validate_repo(ownership_repo)
     )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import importlib\nimportlib.__dict__['import_module']('legacy_app')",
+        "import importlib\nimportlib.__dict__.get('import_module')('legacy_app')",
+        "import importlib\ngetattr(importlib, 'import_' + 'module')('legacy_app')",
+        "from importlib import import_module as load\nload('.child', package='legacy_app')",
+        "import importlib\nimportlib.import_module('.child', 'legacy_app')",
+        "from importlib import import_module\nload = import_module if flag else str\nload('legacy_app')",
+        "__builtins__['__import__']('legacy_app')",
+        "import builtins\nvars(builtins)['__import__']('legacy_app')",
+        "if flag:\n    load = __import__\nelse:\n    load = str\nload('legacy_app')",
+    ],
+)
+def test_retired_loader_aliases_are_rejected(ownership_repo: Path, source: str) -> None:
+    (ownership_repo / "core/consumer.py").write_text(source, encoding="utf-8")
+    assert guard.validate_repo(ownership_repo) == [
+        "core/consumer.py: import of retired legacy_app is forbidden"
+    ]
+
+
+@pytest.mark.parametrize("relative", ["app", "app/routers", guard.CANONICAL_API_KEY])
+def test_symlink_cannot_replace_owner(ownership_repo: Path, relative: str) -> None:
+    owner = ownership_repo / relative
+    moved = owner.rename(ownership_repo / "substitute")
+    owner.symlink_to(moved, target_is_directory=moved.is_dir())
+    errors = guard.validate_repo(ownership_repo)
+    assert any("symbolic link" in error for error in errors)
+
+
+def test_cli_does_not_echo_source_values(
+    ownership_repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    doc = ownership_repo / guard.LEGACY_SEAM_DOC
+    doc.write_text(
+        doc.read_text(encoding="utf-8").replace("python_module_retired", "PRIVATE_MARKER_VALUE"),
+        encoding="utf-8",
+    )
+    assert guard.main(["--repo-root", str(ownership_repo)]) == 1
+    captured = capsys.readouterr()
+    assert "PRIVATE_MARKER_VALUE" not in captured.out + captured.err
+    assert "ERROR: compatibility document check failed" in captured.err
+
+
+def test_cli_reports_ownership_failures_without_raw_diagnostics(
+    ownership_repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (ownership_repo / guard.CANONICAL_API_KEY).unlink()
+    (ownership_repo / "legacy_app.py").touch()
+    assert guard.main(["--repo-root", str(ownership_repo)]) == 1
+    captured = capsys.readouterr()
+    assert "ERROR: API-key ownership check failed" in captured.err
+    assert "ERROR: retired module or import detected" in captured.err
+    assert "ERROR: application ownership validation failed" in captured.err

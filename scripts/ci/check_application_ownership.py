@@ -573,7 +573,7 @@ def _dynamic_import_module_arg(call: ast.Call) -> ast.AST | None:
     if call.args:
         return call.args[0]
     for keyword in call.keywords:
-        if keyword.arg == "name":
+        if keyword.arg in {"name", "module"}:
             return keyword.value
     return None
 
@@ -7169,10 +7169,6 @@ def _collect_lexical_binding_snapshots(
     tree: ast.Module,
     *,
     filename: str,
-    initial_references: Mapping[str, str],
-    preserve_fastapi_conflicts: bool = False,
-    preserve_lifecycle_conflicts: bool = False,
-    preserve_route_method_conflicts: bool = False,
 ) -> tuple[
     Mapping[int, Mapping[str, str]],
     Mapping[int, Mapping[str, str]],
@@ -7180,6 +7176,13 @@ def _collect_lexical_binding_snapshots(
 ]:
     """Collect statement-ordered reference/string environments at call sites."""
 
+    initial_references = {
+        "__builtins__": "builtins",
+        "__import__": "builtins.__import__",
+        "dict": "builtins.dict",
+        "getattr": "builtins.getattr",
+        "vars": "builtins.vars",
+    }
     reference_snapshots: dict[int, dict[str, str]] = {}
     string_snapshots: dict[int, dict[str, str]] = {}
     call_result_snapshots: dict[int, _ResolvedBinding] = {}
@@ -7187,9 +7190,7 @@ def _collect_lexical_binding_snapshots(
         tree,
         filename=filename,
         initial_references=initial_references,
-        preserve_fastapi_conflicts=preserve_fastapi_conflicts,
-        preserve_lifecycle_conflicts=preserve_lifecycle_conflicts,
-        preserve_route_method_conflicts=preserve_route_method_conflicts,
+        preserve_lifecycle_conflicts=True,
     )
     _ApiKeyLookupVisitor(
         filename=filename,
@@ -7198,9 +7199,7 @@ def _collect_lexical_binding_snapshots(
         reference_snapshots=reference_snapshots,
         string_snapshots=string_snapshots,
         call_result_snapshots=call_result_snapshots,
-        preserve_fastapi_conflicts=preserve_fastapi_conflicts,
-        preserve_lifecycle_conflicts=preserve_lifecycle_conflicts,
-        preserve_route_method_conflicts=preserve_route_method_conflicts,
+        preserve_lifecycle_conflicts=True,
         module_late_references=module_late_references,
         module_late_strings=module_late_strings,
     ).visit(tree)
@@ -7888,18 +7887,34 @@ def _is_facade_module_name(module_name: str) -> bool:
     return module_name in {"app", "legacy_app"} or module_name.startswith(("app.", "legacy_app."))
 
 
+def _import_target(
+    call: ast.Call, argument: ast.AST, loader: str, strings: Mapping[str, str]
+) -> str | None:
+    """Resolve known module names using Python's package-relative import rules."""
+    name = _resolve_static_string(argument, strings)
+    if name is None or not name.startswith("."):
+        return name
+    if loader not in {"importlib.import_module", _POSSIBLE_IMPORT_CALLABLE_REFERENCE}:
+        return None
+    package_arg = call.args[1] if len(call.args) >= 2 else None
+    for keyword in call.keywords:
+        if keyword.arg == "package":
+            package_arg = keyword.value
+    if package_arg is None:
+        return None
+    package = _resolve_static_string(package_arg, strings)
+    if not package:
+        return None
+    try:
+        return resolve_name(name, package)
+    except ImportError:
+        return None
+
+
 def _uses_dynamic_facade_lookup(tree: ast.Module) -> bool:
     reference_snapshots, string_snapshots, _call_results = _collect_lexical_binding_snapshots(
         tree,
         filename=CANONICAL_LIFESPAN,
-        initial_references={
-            "__builtins__": "builtins",
-            "__import__": "builtins.__import__",
-            "dict": "builtins.dict",
-            "getattr": "builtins.getattr",
-            "vars": "builtins.vars",
-        },
-        preserve_lifecycle_conflicts=True,
     )
     for node in ast.walk(tree):
         node_id = id(node)
@@ -7921,37 +7936,17 @@ def _uses_dynamic_facade_lookup(tree: ast.Module) -> bool:
             references=scoped_references,
             static_string_bindings=scoped_strings,
         )
-        if function_reference not in {
+        if function_reference is None or function_reference not in {
             "builtins.__import__",
             "importlib.import_module",
             _POSSIBLE_IMPORT_CALLABLE_REFERENCE,
             _DYNAMIC_LIFECYCLE_REFERENCE,
         }:
             continue
-        module_node = node.args[0] if node.args else None
-        package_node = (
-            node.args[1]
-            if function_reference == "importlib.import_module" and len(node.args) >= 2
-            else None
-        )
-        for keyword in node.keywords:
-            if keyword.arg in {"name", "module"}:
-                module_node = keyword.value
-            elif keyword.arg == "package" and function_reference == "importlib.import_module":
-                package_node = keyword.value
-        if module_node is None:
+        argument = _dynamic_import_module_arg(node)
+        if argument is None:
             continue
-        module_name = _resolve_static_string(module_node, scoped_strings)
-        if module_name is not None and module_name.startswith("."):
-            if package_node is None:
-                return True
-            package_name = _resolve_static_string(package_node, scoped_strings)
-            if package_name is None:
-                return True
-            try:
-                module_name = resolve_name(module_name, package_name)
-            except ImportError:
-                return True
+        module_name = _import_target(node, argument, function_reference, scoped_strings)
         if module_name is None or _is_facade_module_name(module_name):
             return True
     return False
@@ -8573,7 +8568,7 @@ def validate_legacy_seam_doc(text: str, *, filename: str = LEGACY_SEAM_DOC) -> l
         if actual is None:
             errors.append(f"{filename}: missing marker {key}")
         elif actual != expected:
-            errors.append(f"{filename}: marker {key} must be {expected}, got {actual}")
+            errors.append(f"{filename}: marker {key} must be {expected}")
     lowered = text.casefold()
     for token in REQUIRED_DOC_TOKENS:
         if token.casefold() not in lowered:
@@ -8589,6 +8584,9 @@ def _display(path: Path, repo_root: Path) -> str:
 
 
 def _read(path: Path, repo_root: Path, errors: list[str]) -> str | None:
+    if path.is_symlink():
+        errors.append(f"{path.relative_to(repo_root)}: symbolic link cannot own source")
+        return None
     try:
         return path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
@@ -8602,54 +8600,47 @@ def _imports_retired_module(tree: ast.Module, filename: str) -> bool:
     def retired(name: str | None) -> bool:
         return name is not None and name.partition(".")[0] == "legacy_app"
 
-    calls: list[ast.Call] = []
-    has_loader = False
-    has_candidate_literal = False
+    calls: list[tuple[ast.Call, ast.AST]] = []
+    missing = set("legacy_app")
     for node in ast.walk(tree):
         if isinstance(node, ast.Import) and any(retired(alias.name) for alias in node.names):
             return True
         if isinstance(node, ast.ImportFrom) and node.level == 0 and retired(node.module):
             return True
-        # The static string grammar builds names from literals. The first
-        # nonempty part must start the target or already contain its full name.
-        # Avoid replaying unrelated control flow just because a loader exists.
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value:
-            if "legacy_app".startswith(node.value) or node.value.startswith("legacy_app"):
-                has_candidate_literal = True
+        # Every supported static spelling is assembled from literal fragments.
+        # Avoid expensive lexical replay only when the target cannot be formed.
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            fragment = node.value.partition(".")[0]
+            if fragment in "legacy_app":
+                missing.difference_update(fragment)
         if isinstance(node, ast.Call):
-            calls.append(node)
-        if (
-            isinstance(node, ast.Name)
-            and node.id == "__import__"
-            or isinstance(node, ast.Attribute)
-            and node.attr in {"import_module", "__import__"}
-            or isinstance(node, ast.alias)
-            and node.name in {"import_module", "__import__"}
-        ):
-            has_loader = True
-
-    if not has_candidate_literal or not has_loader or not calls:
+            argument = _dynamic_import_module_arg(node)
+            if argument is None:
+                continue
+            literal = _resolve_static_string(argument, {})
+            if literal is None or literal.startswith(".") or retired(literal):
+                calls.append((node, argument))
+    if missing or not calls:
         return False
-    references, strings, _ = _collect_lexical_binding_snapshots(
-        tree,
-        filename=filename,
-        initial_references={"__import__": "builtins.__import__"},
-    )
-    for call in calls:
-        argument = _dynamic_import_module_arg(call)
-        if argument is None or id(call) not in references:
+
+    references, strings, _ = _collect_lexical_binding_snapshots(tree, filename=filename)
+    for call, argument in calls:
+        if id(call) not in references:
             continue
         bindings = strings[id(call)]
-        if not retired(_resolve_static_string(argument, bindings)):
-            continue
         loader = _resolve_lifecycle_reference(
             call.func, references=references[id(call)], static_string_bindings=bindings
         )
-        if loader in {
-            "builtins.__import__",
-            "importlib.import_module",
-            _POSSIBLE_IMPORT_CALLABLE_REFERENCE,
-        }:
+        if (
+            loader is not None
+            and loader
+            in {
+                "builtins.__import__",
+                "importlib.import_module",
+                _POSSIBLE_IMPORT_CALLABLE_REFERENCE,
+            }
+            and retired(_import_target(call, argument, loader, bindings))
+        ):
             return True
     return False
 
@@ -8669,11 +8660,19 @@ def validate_repo(repo_root: Path) -> list[str]:
     app_sources: dict[str, str] = {}
     for package in ("app", "core", "providers"):
         root = repo_root / package
+        if root.is_symlink():
+            errors.append(f"{package}: symbolic link cannot own a source tree")
+            continue
         if not root.is_dir():
             errors.append(f"{package}: canonical source scan root is missing")
             continue
-        for path in sorted(root.rglob("*.py")):
+        for path in sorted(root.rglob("*")):
             filename = path.relative_to(repo_root).as_posix()
+            if path.is_symlink():
+                errors.append(f"{filename}: symbolic link in canonical source tree")
+                continue
+            if path.suffix != ".py":
+                continue
             source = _read(path, repo_root, errors)
             if source is None:
                 continue
@@ -8750,8 +8749,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     repo_root = Path(args.repo_root).resolve()
     errors = validate_repo(repo_root)
     if errors:
-        for error in errors:
-            print(f"ERROR: {error}", file=sys.stderr)
+        # Never log source-derived text, filenames or exception payloads.
+        if any(error.startswith(LEGACY_SEAM_DOC + ":") for error in errors):
+            print("ERROR: compatibility document check failed", file=sys.stderr)
+        if any("loop binding analysis exceeded" in error for error in errors):
+            print("ERROR: loop binding analysis exceeded its iteration budget", file=sys.stderr)
+        if any("API-key" in error for error in errors):
+            print("ERROR: API-key ownership check failed", file=sys.stderr)
+        if any("retired" in error for error in errors):
+            print("ERROR: retired module or import detected", file=sys.stderr)
+        print("ERROR: application ownership validation failed", file=sys.stderr)
         return 1
     print("application ownership guard passed")
     return 0
