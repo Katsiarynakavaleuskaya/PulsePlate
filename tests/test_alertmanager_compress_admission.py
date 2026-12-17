@@ -310,24 +310,27 @@ def test_am12_owner_and_source_admission(
 
 
 @pytest.mark.parametrize("kind", ["qualification", "support"])
-@pytest.mark.parametrize("on_main", [False, True])
+@pytest.mark.parametrize("lane", ["2513", "main", "2508"])
 def test_am12_live_inputs_before_and_after_selection(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     selected: dict[str, Any],
     kind: str,
-    on_main: bool,
+    lane: str,
 ) -> None:
     """Exercise complete Q/S discovery with actual source hashes on each production route."""
-    if not on_main:
+    on_main = lane == "main"
+    if lane == "2513":
         monkeypatch.setattr(am, "_ALERT_COMPRESS_PRODUCER_SHA256", None)
         monkeypatch.setattr(am, "_ALERT_ACCEPTED_CANDIDATE", None)
-    source = _H if on_main else _C
-    branch = "main" if on_main else am._ALERT_COMPRESS_BRANCH
+    source = _C if lane == "2513" else _H
+    branch = {"main": "main", "2513": am._ALERT_COMPRESS_BRANCH, "2508": am._ALERT_XNET064_BRANCH}[
+        lane
+    ]
     monkeypatch.setenv("GITHUB_SHA", source)
     monkeypatch.setenv("GITHUB_REF", "refs/heads/" + branch)
     monkeypatch.setenv("GITHUB_RUN_ID", "200")
-    monkeypatch.setenv("ALERTMANAGER_PRODUCER_PR", "2513")
+    monkeypatch.setenv("ALERTMANAGER_PRODUCER_PR", "2508" if lane == "2508" else "2513")
     name = (
         "alertmanager-module-qualification"
         if kind == "qualification"
@@ -365,4 +368,103 @@ def test_am12_live_inputs_before_and_after_selection(
         source_branch=branch,
     )
     assert (binding["run"], binding["artifact"], binding["source"]) == (101, 102, source)
-    assert am._alertmanager_compress_source(binding)
+    assert am._alertmanager_compress_source(binding) == (lane != "2508")
+    assert am._alertmanager_xnet064_source(binding) == (lane == "2508")
+    if lane == "2508":
+        assert not am._alertmanager_producer_selectors((None,) * 3, binding, branch)
+        assert not am._alertmanager_xnet064_source(dict(binding, source=_C))
+        drift = dict(binding, source_files={**_file_hashes(), _FETCHER: "a" * 64})
+        assert not am._alertmanager_xnet064_source(drift)
+        monkeypatch.setenv("ALERTMANAGER_PRODUCER_PR", "2513")
+        assert not am._alertmanager_xnet064_source(binding)
+
+
+@pytest.mark.parametrize(
+    "fault,diagnostic",
+    [
+        ("", ""),
+        ("actor", "AM_compress_dispatch_owner"),
+        ("base", "AM_xnet064_actual_PR2508_branch"),
+        ("head", "AM_actual_open_PR2508_C"),
+        ("old", "AM_xnet064_actual_PR2508_branch"),
+        ("2513", "AM_xnet064_open_producer_only"),
+        ("main", "AM_xnet064_open_producer_only"),
+        ("omission", "AM_compress_exact_spent_history"),
+        ("missing-H", "AM_compress_exact_spent_history"),
+        ("unexpected", "AM_compress_exact_spent_history"),
+    ],
+)
+def test_xnet064_admission_requires_actual_branch_and_all_spent_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
+) -> None:
+    class NewSource(_API):
+        def json(self, endpoint: str) -> dict[str, Any]:
+            if endpoint.endswith("/pulls/2508"):
+                pull = super().json("/pulls/2513")
+                pull["number"] = 2508
+                pull["head"]["ref"] = self.branch
+                if fault != "base":
+                    pull["base"][
+                        "sha"
+                    ] = "81500b693bc4e7b7186829182e49712a0dc6a33a"  # pragma: allowlist secret - public main SHA
+                return pull
+            if endpoint.endswith("/git/ref/heads/" + self.branch) and fault == "old":
+                return {"ref": "refs/heads/" + self.branch, "object": {"type": "commit", "sha": _H}}
+            return super().json(endpoint)
+
+    api = NewSource(tmp_path, False, fault)
+    api.branch = "codex/caddy-retained-ordinary-consumer"
+    api.starts[49204495209] = (
+        49204495209,
+        151369496592,
+        "c701b42a223f118b2eede3ba38e18189bf492dab",  # pragma: allowlist secret - public PR SHA
+        "success",
+        "codex/stabilize-main-docker-proxy-20261204",
+    )
+    if fault != "missing-H":
+        api.starts[49484527243] = (
+            49484527243,
+            152335890534,
+            "a1e7300d1236fd1f8c775a9b84672bde8ec6e983",  # pragma: allowlist secret - public main SHA
+            "success",
+            "main",
+        )
+    ref = "refs/heads/" + ("main" if fault == "main" else api.branch)
+    for key, value in {
+        "ALERTMANAGER_PRODUCER_PR": "2513" if fault == "2513" else "2508",
+        "GITHUB_ACTOR": _OWNER["login"],
+        "GITHUB_ACTOR_ID": str(_OWNER["id"]),
+        "GITHUB_TRIGGERING_ACTOR": _OWNER["login"],
+        "GITHUB_REPOSITORY": _REPO,
+        "GITHUB_REPOSITORY_ID": "1043311030",
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_RUN_ID": "200",
+        "GITHUB_SHA": api.source,
+        "GITHUB_REF": ref,
+        "GITHUB_WORKFLOW_SHA": api.source,
+        "GITHUB_WORKFLOW_REF": _REPO + "/.github/workflows/cd.yml@" + ref,
+    }.items():
+        monkeypatch.setenv(key, str(value))
+    edges: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        am, "_alertmanager_native_ancestor", lambda _, root, a, b: edges.append((a, b))
+    )
+
+    def admit() -> dict[str, Any]:
+        return am._alertmanager_new_source_admission(
+            cast(GitHubRead, api), api.source, support_only=False
+        )
+
+    if diagnostic:
+        with pytest.raises(RuntimeError, match="^" + diagnostic + "$"):
+            admit()
+    else:
+        result = admit()
+        prior = (
+            "a9a3dd4418e34feb18c961ac96cb50d5c64bc0cb"  # pragma: allowlist secret - public PR SHA
+        )
+        assert edges == [(prior, _C)]
+        assert result["mode"] == "C"
+        assert result["expected_C"] is None
+        assert len(result["prior_builds"]) == 22

@@ -21,6 +21,7 @@ import yaml
 from scripts import verify_premium_alias_telemetry as verifier
 from tests.helpers.prometheus_control import (
     BOOTSTRAP_REF,
+    HISTORICAL_BOOTSTRAP_REF,
     ORDINARY_BUILD_IF,
     OWNER_DISPATCH_HOST,
     OWNER_OR_LEGACY,
@@ -73,7 +74,7 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
             "type": "choice",
             "required": True,
             "default": "unchanged",
-            "options": ["unchanged", "xnet060-replay", "xnet062-replay"],
+            "options": ["unchanged", "xnet060-replay", "xnet062-replay", "xnet064-replay"],
         },
         **{
             key: {"description": desc, "type": "string", "required": False, "default": ""}
@@ -176,7 +177,7 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
     )
     assert metadata_step["env"] == {
         "GH_TOKEN": (
-            "${{ inputs.prometheus_module_action == 'xnet062-replay' && secrets.GITHUB_TOKEN || '' }}"
+            "${{ (inputs.prometheus_module_action == 'xnet062-replay' || inputs.prometheus_module_action == 'xnet064-replay') && secrets.GITHUB_TOKEN || '' }}"
         ),
         "PROMETHEUS_MODULE_ACTION": "${{ inputs.prometheus_module_action }}",
     }
@@ -1172,11 +1173,11 @@ def test_am_current_Q_S_producer_have_closed_sources_and_complete_owned_budgets(
             "&& github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030' "
             "&& github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616' "
             "&& github.triggering_actor == github.actor && github.run_attempt == 1 "
-            "&& (github.ref == 'refs/heads/codex/stabilize-main-docker-proxy-20261204' || github.ref == 'refs/heads/main') "  # pragma: allowlist secret - public Git ref
+            "&& github.ref == 'refs/heads/codex/caddy-retained-ordinary-consumer' "  # pragma: allowlist secret - public Git ref
             "&& inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled' "
             "&& inputs.caddy_compiler_recovery == ''"
         )
-        assert job["env"]["ALERTMANAGER_PRODUCER_PR"] == "2513"
+        assert job["env"]["ALERTMANAGER_PRODUCER_PR"] == "2508"
         assert set(job["permissions"].values()) == {"read"}
         assert "needs" not in job and "environment" not in job
         checkout, clean = job["steps"][1:3] if mode == "module-qualify" else job["steps"][:2]
@@ -1285,30 +1286,29 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
     assert bash and shutil.which("jq", path=os.defpath)
     workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_bytes())
     guard = workflow["jobs"][job]["steps"][2 if mode == "module-qualify" else 1]
-    source = "a" * 40
-    base = "828b282673a6ecb12c64c7bbc02881f38c8d7453"  # pragma: allowlist secret - public Git SHA
+    base = "81500b693bc4e7b7186829182e49712a0dc6a33a"  # pragma: allowlist secret - reviewed main
+    prior = "a9a3dd4418e34feb18c961ac96cb50d5c64bc0cb"  # pragma: allowlist secret - public Git SHA
+    historical_base = "828b282673a6ecb12c64c7bbc02881f38c8d7453"  # pragma: allowlist secret - #2513
     owner = "Katsiarynakavaleuskaya"
     repo = {"id": 1043311030, "full_name": owner + "/PulsePlate"}
-    branch = "codex/stabilize-main-docker-proxy-20261204"
+    branch = "codex/caddy-retained-ordinary-consumer"
     event = tmp_path / "dispatch.json"
-    selectors = {"source_sha": source, "alertmanager_mode": mode, "postgres_mode": "disabled"}
+    selectors = {"alertmanager_mode": mode, "postgres_mode": "disabled"}
     if mode != "module-qualify":
         selectors.update(
             alertmanager_qualification_run="101",
             alertmanager_qualification_artifact="102",
-            alertmanager_qualification_source=source,
         )
     if mode == "build":
         selectors.update(
             alertmanager_support_run="201",
             alertmanager_support_artifact="202",
-            alertmanager_support_source=source,
         )
     stubs = r"""
     gh() {
       test "$GH_TOKEN" = synthetic
       case "$*" in
-        "api repos/$GITHUB_REPOSITORY/pulls/2513") printf '%s\n' "$PR_JSON" ;;
+        "api repos/$GITHUB_REPOSITORY/pulls/2508") printf '%s\n' "$PR_JSON" ;;
         "api repos/$GITHUB_REPOSITORY/git/ref/${GITHUB_REF#refs/}") printf '%s\n' "$REF_JSON" ;;
         *) return 64 ;;
       esac
@@ -1319,8 +1319,8 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
       case "$*" in
         "rev-parse HEAD") printf '%s\n' "$GITHUB_SHA" ;;
         "show -s --format=%P HEAD") printf '%s\n' "$PARENTS" ;;
-        "merge-base --is-ancestor 5fd5c2cfb0e8ebf88059cd40f7c73ba23a6e07d3 HEAD") return "$ANCESTRY_EXIT" ;;
-        "diff --quiet 5fd5c2cfb0e8ebf88059cd40f7c73ba23a6e07d3 HEAD -- deploy/docker-compose.staging.yaml deploy/docker-compose.production.yaml deploy/docker-compose.production.selfhosted.yaml") return "$COMPOSE_EXIT" ;;
+        "merge-base --is-ancestor $EXPECTED_PRIOR HEAD") return "$ANCESTRY_EXIT" ;;
+        "diff --quiet $EXPECTED_PRIOR HEAD -- deploy/docker-compose.staging.yaml deploy/docker-compose.production.yaml deploy/docker-compose.production.selfhosted.yaml") return "$COMPOSE_EXIT" ;;
         "-c core.fsmonitor=false "*) return 0 ;;
         *) return 64 ;;
       esac
@@ -1330,6 +1330,11 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
         "actor",
         "mixed",
         "other-pr",
+        "historic-pr",
+        "historic-env",
+        "historic-branch",
+        "historic-base",
+        "prior-as-source",
         "old-branch",
         "wrong-ref",
         "api-failure",
@@ -1341,6 +1346,7 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
         "main-parent",
         "main-later",
         "main-open",
+        "main-unprotected",
     ]
     if mode != "module-qualify":
         faults.extend(("wrong-q", "missing-q"))
@@ -1348,15 +1354,28 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
         faults.extend(("empty-s", "same-run", "invalid-s"))
     for fault in ("branch", "main", *faults):
         main = fault.startswith("main")
-        topic = "codex/dependency-alertmanager-remediation" if fault == "old-branch" else branch
+        source = prior if fault == "prior-as-source" else "a" * 40
+        current_inputs = {**selectors, "source_sha": source}
+        if mode != "module-qualify":
+            current_inputs["alertmanager_qualification_source"] = source
+        if mode == "build":
+            current_inputs["alertmanager_support_source"] = source
+        topic = {
+            "old-branch": "codex/dependency-alertmanager-remediation",
+            "historic-branch": "codex/stabilize-main-docker-proxy-20261204",
+        }.get(fault, branch)
         ref = "refs/heads/" + ("main" if main else topic)
         merged = main and fault != "main-open"
         pr = {
-            "number": 2494 if fault == "other-pr" else 2513,
+            "number": {"other-pr": 2494, "historic-pr": 2513}.get(fault, 2508),
             "state": "closed" if merged else "open",
             "merged": merged,
             "merge_commit_sha": "b" * 40 if fault == "main-later" else source,
-            "base": {"ref": "main", "sha": base, "repo": repo},
+            "base": {
+                "ref": "main",
+                "sha": historical_base if fault == "historic-base" else base,
+                "repo": repo,
+            },
             "head": {"ref": topic, "sha": source, "repo": repo},
         }
         live_ref = {
@@ -1365,7 +1384,7 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
         }
         overrides = {
             "mixed": {"caddy_compiler_recovery": "unexpected"},
-            "publication": {"alertmanager_pr": "2513"},
+            "publication": {"alertmanager_pr": "2508"},
             "wrong-mode": {"alertmanager_mode": "publish"},
             "wrong-q": {"alertmanager_qualification_source": "b" * 40},
             "missing-q": {"alertmanager_qualification_run": ""},
@@ -1382,7 +1401,7 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
                     "sender": {"type": "User", "login": owner, "id": 169792616},
                     "inputs": {
                         "caddy_compiler_recovery": "",
-                        **selectors,
+                        **current_inputs,
                         **overrides.get(fault, {}),
                     },
                 }
@@ -1398,7 +1417,8 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
             env={
                 "PATH": os.defpath,
                 "GH_TOKEN": "synthetic",
-                "ALERTMANAGER_PRODUCER_PR": "2513",
+                "ALERTMANAGER_PRODUCER_PR": "2513" if fault == "historic-env" else "2508",
+                "EXPECTED_PRIOR": prior,
                 "GITHUB_EVENT_NAME": "workflow_dispatch",
                 "GITHUB_EVENT_PATH": str(event),
                 "GITHUB_SHA": source,
@@ -1407,7 +1427,7 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
                 "GITHUB_REPOSITORY": owner + "/PulsePlate",
                 "GITHUB_REPOSITORY_ID": "1043311030",
                 "GITHUB_REF": ref,
-                "GITHUB_REF_PROTECTED": "true",
+                "GITHUB_REF_PROTECTED": "false" if fault == "main-unprotected" else "true",
                 "GITHUB_JOB": job,
                 "GITHUB_ACTOR": owner,
                 "GITHUB_ACTOR_ID": "169792616",
@@ -1703,6 +1723,7 @@ def test_pinned_prometheus_git_read_rejects_uncertain_native_identity(
         ("refs/heads/main", "true", "c", "b", "a", 1),
         ("refs/heads/Main", "true", "a", "b", "a", 1),
         (BOOTSTRAP_REF, "false", "b", "b", "a", 0),
+        (HISTORICAL_BOOTSTRAP_REF, "false", "b", "b", "a", 1),
         (BOOTSTRAP_REF, "false", "c", "b", "a", 1),
         ("refs/heads/unrelated", "true", "b", "b", "a", 1),
     ],
