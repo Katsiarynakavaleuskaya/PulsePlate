@@ -13562,6 +13562,16 @@ class _OwnerStage:
                 "ahead_by": 1,
                 "commits": [{"sha": k, "parents": [{"sha": predecessor}]}],
             }
+            spent = "436aab93c7c09f1385e7d0f8cc34c8922a9e89d7"  # pragma: allowlist secret - public Git object
+            self.records[prefix + f"/compare/{spent}...{k}"] = {
+                "base_commit": {"sha": spent},
+                "merge_base_commit": {"sha": spent},
+                "status": "ahead",
+                "behind_by": 0,
+                "total_commits": 1,
+                "ahead_by": 1,
+                "commits": [{"sha": k, "parents": [{"sha": spent}]}],
+            }
         if corrected:
             self.records[prefix + f"/commits/{self.selection_parent}?per_page=100&page=1"] = {
                 "sha": self.selection_parent,
@@ -13586,6 +13596,7 @@ class _OwnerStage:
                 {"status": "modified", "filename": name}
                 for name in sorted(source.OWNER_CORRECTED_PREPARATION_PATHS)
             ]
+        dispatch_date = "2026-12-18" if repair else "2026-11-01"
         for i, stage in enumerate(source.OWNER_PRODUCER_STAGES, 1):
             run_id = 80 + i
             native_head = (p0 if stage == "tool" else p1) if bootstrap else base
@@ -13593,9 +13604,9 @@ class _OwnerStage:
             stage_job = source.OWNER_PRODUCER_STAGES[stage][1]
             run = {
                 "id": run_id,
-                "created_at": f"2026-11-01T0{i-1}:58:00Z",
-                "run_started_at": f"2026-11-01T0{i-1}:59:00Z",
-                "updated_at": f"2026-11-01T0{i}:20:00Z",
+                "created_at": f"{dispatch_date}T0{i-1}:58:00Z",
+                "run_started_at": f"{dispatch_date}T0{i-1}:59:00Z",
+                "updated_at": f"{dispatch_date}T0{i}:20:00Z",
                 "run_attempt": 1,
                 "head_sha": native_head,
                 "head_branch": ref[11:],
@@ -13624,8 +13635,8 @@ class _OwnerStage:
                     "head_sha": native_head,
                     "status": run["status"],
                     "conclusion": run["conclusion"],
-                    "started_at": f"2026-11-01T0{i}:00:00Z",
-                    "completed_at": None if stage == purpose else f"2026-11-01T0{i}:15:00Z",
+                    "started_at": f"{dispatch_date}T0{i}:00:00Z",
+                    "completed_at": None if stage == purpose else f"{dispatch_date}T0{i}:15:00Z",
                 }
             ]
             if stage == "qualification":
@@ -13638,6 +13649,8 @@ class _OwnerStage:
             }
             if stage == purpose:
                 break
+        if repair:
+            self._add_2508_spent_runs(prefix)
         native_artifacts = [(11, 81, p0 if bootstrap else base, "sha256:" + "1" * 64)]
         if corrected:
             for i, history in enumerate(source._owner_historical_tools()):
@@ -13747,6 +13760,120 @@ class _OwnerStage:
             "PROMETHEUS_NOMINATED_CONTROL": self.grant["control"],
         }.items():
             monkeypatch.setenv(key, val)
+
+    def _add_2508_spent_runs(self, prefix: str) -> None:
+        """Original Dec 17 dispatches and jobs as returned by GitHub's Actions API."""
+        base = "81500b693bc4e7b7186829182e49712a0dc6a33a"  # pragma: allowlist secret - public Git object
+        control = "c8d5dc59e04830876e1bcf5f5fe3862b55f06c1d"  # pragma: allowlist secret - public Git object
+        p0 = "54dc9d25d821a70a9e667bc5f420336d9ee9b47e"  # pragma: allowlist secret - public Git object
+        p1 = "436aab93c7c09f1385e7d0f8cc34c8922a9e89d7"  # pragma: allowlist secret - public Git object
+        tool_digest = "10d626b2a5f7865897bceb33d258673196e7b70b733c995e857fe5363b214f0a"  # pragma: allowlist secret - public input digest
+        pair_digest = "7fdbd36dabcc5c045e49a4c1559725fe3d94a7ab1155617202b3586cc88228c8"  # pragma: allowlist secret - public input digest
+        admission = "prometheus-owner-admission"
+        tool = "prometheus-oras-qualification"
+        qualification = "prometheus-source-qualification"
+        companion = "prometheus-ghcr-package-qualification"
+        pair = "prometheus-source-build-pair"
+        observations = (
+            (
+                50035396882,
+                "T",
+                p0,
+                tool_digest,
+                "10:49:28",
+                "10:49:28",
+                "10:52:33",
+                "10:52:33",
+                "success",
+                (
+                    (154243584239, admission, "success", "10:49:32", "10:50:03"),
+                    (154243904515, tool, "success", "10:50:09", "10:52:32"),
+                ),
+            ),
+            (
+                50068988606,
+                "Q",
+                p1,
+                pair_digest,
+                "13:54:16",
+                "13:54:16",
+                "14:13:37",
+                "14:13:37",
+                "success",
+                (
+                    (154359187395, admission, "success", "13:54:21", "13:55:07"),
+                    (154359744566, qualification, "success", "13:55:10", "14:13:36"),
+                    (154359744764, companion, "success", "13:55:10", "13:55:29"),
+                ),
+            ),
+            (
+                50073879673,
+                "B",
+                p1,
+                pair_digest,
+                "14:18:29",
+                "14:18:30",
+                "14:19:16",
+                "14:19:17",
+                "failure",
+                (
+                    (154376310392, admission, "failure", "14:18:37", "14:19:16"),
+                    (154376821713, pair, "skipped", "14:19:16", "14:19:16"),
+                    (154376820341, qualification, "skipped", "14:19:16", "14:19:16"),
+                ),
+            ),
+        )
+        template = self.listed[0]
+        for index, row in enumerate(observations):
+            (
+                run_id,
+                stage,
+                head,
+                digest,
+                listed_at,
+                attempt_at,
+                listed_updated,
+                attempt_updated,
+                result,
+                jobs,
+            ) = row
+            title = f"PP/2508/{stage}/v1:{base}:{control}:{p0}:{head}:{digest}"
+            run = {
+                **template,
+                "id": run_id,
+                "head_sha": head,
+                "created_at": f"2026-12-17T{listed_at}Z",
+                "run_started_at": f"2026-12-17T{listed_at}Z",
+                "updated_at": f"2026-12-17T{listed_updated}Z",
+                "name": title,
+                "display_title": title,
+                "status": "completed",
+                "conclusion": result,
+            }
+            self.listed.insert(index, run)
+            endpoint = prefix + f"/actions/runs/{run_id}/attempts/1"
+            self.records[endpoint] = {
+                **run,
+                "created_at": f"2026-12-17T{attempt_at}Z",
+                "updated_at": f"2026-12-17T{attempt_updated}Z",
+            }
+            self.records[endpoint + "/jobs?per_page=100&page=1"] = {
+                "total_count": len(jobs),
+                "jobs": [
+                    {
+                        "id": job_id,
+                        "run_id": run_id,
+                        "run_attempt": 1,
+                        "head_sha": head,
+                        "name": name,
+                        "status": "completed",
+                        "conclusion": conclusion,
+                        "started_at": f"2026-12-17T{started}Z",
+                        "completed_at": f"2026-12-17T{completed}Z",
+                    }
+                    for job_id, name, conclusion, started, completed in jobs
+                ],
+            }
 
     def _capture(self, argv: list[str], maximum: int) -> bytes:
         # The native client owns URL validation, JSON, pagination, path modes and blob hashing.
@@ -13869,7 +13996,18 @@ def test_owner_stage_native_entrypoint(
     assert admission["producer_epoch"] == ("owner-xnet064" if number == 2508 else "owner-xnet062")
     assert admission["budget"] == (2 if purpose == "pair" else 1)
     assert set(files) == {*source.PRODUCER_FILES, source.MANIFEST_PATH}
-    assert [r["job"] for r in admission["actual_prior_invocations"]] == {
+    prior = admission["actual_prior_invocations"]
+    if number == 2508:
+        assert [(row["run_id"], row["job_id"], row["job"]) for row in prior[:6]] == [
+            (50035396882, 154243584239, "prometheus-owner-admission"),
+            (50035396882, 154243904515, "prometheus-oras-qualification"),
+            (50068988606, 154359187395, "prometheus-owner-admission"),
+            (50068988606, 154359744566, "prometheus-source-qualification"),
+            (50068988606, 154359744764, "prometheus-ghcr-package-qualification"),
+            (50073879673, 154376310392, "prometheus-owner-admission"),
+        ]
+        prior = prior[6:]
+    assert [r["job"] for r in prior] == {
         "tool": [],
         "qualification": [source.P062_JOB_NAMES["tool"]],
         "pair": [
@@ -16073,7 +16211,17 @@ def test_prometheus_xnet064_exact_selection_delta(fault: str | None) -> None:
 
 
 @pytest.mark.parametrize(
-    "fault", ["designation", "wrong-parent", "recipe", "old-Q", "caller", "mixed-pins", "stale-AM"]
+    "fault",
+    [
+        "designation",
+        "wrong-parent",
+        "missing-spent-ancestor",
+        "recipe",
+        "old-Q",
+        "caller",
+        "mixed-pins",
+        "stale-AM",
+    ],
 )
 def test_owner_2508_requires_separate_designation_and_exact_preparation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
@@ -16087,6 +16235,9 @@ def test_owner_2508_requires_separate_designation_and_exact_preparation(
         fixture.records[prefix + f"/commits/{control}?per_page=100&page=1"]["parents"] = [
             {"sha": source.OWNER_2508_PREDECESSOR}
         ]
+    elif fault == "missing-spent-ancestor":
+        endpoint = prefix + f"/compare/{source.OWNER_2508_SPENT_P1}...{source.OWNER_2508_MATERIAL}"
+        fixture.records[endpoint]["merge_base_commit"]["sha"] = source.OWNER_2508_PREDECESSOR
     elif fault == "recipe":
         fixture.files[source.OWNER_2508_MATERIAL][source.PRODUCER_FILES[2]] += b"# drift\n"
     elif fault == "old-Q":
@@ -16107,6 +16258,7 @@ def test_owner_2508_requires_separate_designation_and_exact_preparation(
         match={
             "designation": "owner_2508_designated_control_edges",
             "wrong-parent": "owner_2508_designated_control_edges",
+            "missing-spent-ancestor": "native_ancestor_relation",
             "recipe": "owner_2508_prepared_producer_inputs",
             "old-Q": "owner_producer_actual_dispatch",
             "caller": "publisher_stabilization_producer_caller_bytes",
@@ -16115,6 +16267,154 @@ def test_owner_2508_requires_separate_designation_and_exact_preparation(
         }[fault],
     ):
         source._owner_stage_admission(cast(Any, fixture), "qualification")
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("missing-original-pair", "owner_producer_stage_prefix"),
+        ("rerun-original-pair", "owner_producer_original_attempt"),
+        ("original-title", "owner_2508_spent_generation"),
+        ("original-listing-creation", "owner_2508_spent_generation"),
+        ("original-attempt-creation", "owner_2508_spent_generation"),
+        ("original-start", "owner_2508_spent_generation"),
+        ("original-outcome", "owner_2508_spent_generation"),
+        ("listing-outcome", "owner_2508_spent_generation"),
+        ("unexpected-executed-job", "owner_2508_spent_generation"),
+        ("changed-admission-job", "owner_2508_spent_generation"),
+        ("missing-skipped-pair", "owner_2508_spent_generation"),
+        ("changed-skipped-pair-start", "owner_2508_spent_generation"),
+    ],
+)
+def test_owner_2508_rejects_altered_spent_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
+) -> None:
+    fixture = _OwnerStage("tool", 2508, tmp_path, monkeypatch)
+    original_pair = next(row for row in fixture.listed if row["id"] == 50073879673)
+    endpoint = f"/repos/{source.GHCR_REPOSITORY}/actions/runs/50073879673/attempts/1"
+    attempt = fixture.records[endpoint]
+    jobs = fixture.records[endpoint + "/jobs?per_page=100&page=1"]
+    skipped_pair = next(job for job in jobs["jobs"] if job["id"] == 154376821713)
+    if fault == "missing-original-pair":
+        fixture.listed.remove(original_pair)
+    elif fault == "rerun-original-pair":
+        original_pair["run_attempt"] = 2
+    elif fault == "original-title":
+        for row in (original_pair, attempt):
+            row["display_title"] = row["display_title"][:-1] + "9"
+    elif fault == "original-listing-creation":
+        original_pair["created_at"] = "2026-12-17T14:18:28Z"
+    elif fault == "original-attempt-creation":
+        attempt["created_at"] = "2026-12-17T14:18:31Z"
+    elif fault == "original-start":
+        for row in (original_pair, attempt):
+            row["run_started_at"] = "2026-12-17T14:18:30Z"
+    elif fault == "listing-outcome":
+        original_pair["conclusion"] = "success"
+    elif fault == "original-outcome":
+        for row in (original_pair, attempt):
+            row["conclusion"] = "success"
+    elif fault == "unexpected-executed-job":
+        unrelated = next(job for job in jobs["jobs"] if job["id"] == 154376820341)
+        unrelated["conclusion"] = "success"
+    elif fault == "changed-admission-job":
+        jobs["jobs"][0]["id"] += 1
+    elif fault == "missing-skipped-pair":
+        jobs["jobs"].remove(skipped_pair)
+        jobs["total_count"] -= 1
+    elif fault == "changed-skipped-pair-start":
+        skipped_pair["started_at"] = "2026-12-17T14:19:15Z"
+    with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+        source._owner_stage_admission(cast(Any, fixture), "tool")
+
+
+@pytest.mark.parametrize(
+    ("listed_at", "attempt_at", "started_at", "diagnostic"),
+    [
+        pytest.param(
+            "2026-12-18T00:59:00Z",
+            "2026-12-18T00:59:01Z",
+            "2026-12-18T00:59:00Z",
+            None,
+            id="valid-original-clock-difference",
+        ),
+        pytest.param(
+            "2026-12-17T14:19:16Z",
+            "2026-12-17T14:19:18Z",
+            "2026-12-17T14:19:17Z",
+            "owner_producer_predecessor_before_release",
+            id="premature-listing",
+        ),
+        pytest.param(
+            "2026-12-17T14:19:18Z",
+            "2026-12-17T14:19:16Z",
+            "2026-12-17T14:19:17Z",
+            "owner_producer_predecessor_before_release",
+            id="premature-attempt",
+        ),
+        pytest.param(
+            "2026-12-17T14:19:17Z",
+            "2026-12-17T14:19:18Z",
+            "2026-12-17T14:19:16Z",
+            "owner_producer_predecessor_before_release",
+            id="premature-run-start",
+        ),
+        pytest.param(
+            "2026-12-18T01:00:01Z",
+            "2026-12-18T00:58:00Z",
+            "2026-12-18T00:59:00Z",
+            "owner_producer_stage_binding",
+            id="listing-after-job",
+        ),
+        pytest.param(
+            "2026-12-18T00:58:00Z",
+            "2026-12-18T01:00:01Z",
+            "2026-12-18T00:59:00Z",
+            "owner_producer_stage_binding",
+            id="attempt-after-job",
+        ),
+        pytest.param(
+            "2026-12-18T00:58:00Z",
+            "2026-12-18T00:58:00Z",
+            "2026-12-18T01:00:01Z",
+            "owner_producer_stage_binding",
+            id="run-start-after-job",
+        ),
+    ],
+)
+def test_owner_2508_bounds_all_live_release_clocks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    listed_at: str,
+    attempt_at: str,
+    started_at: str,
+    diagnostic: str | None,
+) -> None:
+    fixture = _OwnerStage("tool", 2508, tmp_path, monkeypatch)
+    listing = fixture.listed[-1]
+    endpoint = f"/repos/{source.GHCR_REPOSITORY}/actions/runs/81/attempts/1"
+    fixture.records[endpoint] = {**listing, "created_at": attempt_at, "run_started_at": started_at}
+    listing.update(created_at=listed_at, run_started_at=started_at)
+    if diagnostic is None:
+        admission, _ = source._owner_stage_admission(cast(Any, fixture), "tool")
+        assert admission["run_id"] == 81
+        assert len(admission["actual_prior_invocations"]) == 6
+    else:
+        with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+            source._owner_stage_admission(cast(Any, fixture), "tool")
+
+
+def test_owner_2508_rejects_disagreement_on_live_run_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = _OwnerStage("tool", 2508, tmp_path, monkeypatch)
+    endpoint = f"/repos/{source.GHCR_REPOSITORY}/actions/runs/81/attempts/1"
+    fixture.records[endpoint] = {
+        **fixture.listed[-1],
+        "run_started_at": "2026-12-18T00:59:01Z",
+    }
+    with pytest.raises(source.QualificationError, match="^declared_data_value$"):
+        source._owner_stage_admission(cast(Any, fixture), "tool")
 
 
 def test_owner_2508_historical_compiler_cannot_select_current_locks(tmp_path: Path) -> None:
@@ -16184,11 +16484,12 @@ def test_owner_2508_retained_q_replays_exact_incumbent(
             source._qualification_xnet062(files, root, qualified, work, vendor)
 
 
-@pytest.mark.parametrize("drift", [False, True])
+@pytest.mark.parametrize("fault", [None, "source-drift", "missing-spent-pair"])
 def test_owner_2508_preflight_binds_actual_prepared_source_before_tool_dispatch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, drift: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None
 ) -> None:
     fixture = _OwnerStage("tool", 2508, tmp_path, monkeypatch)
+    fixture.listed = [row for row in fixture.listed if row["id"] != 81]
     fixture.records["/user"] = fixture.records["/repos/" + source.GHCR_REPOSITORY]["owner"]
     closed: list[bool] = []
 
@@ -16203,8 +16504,10 @@ def test_owner_2508_preflight_binds_actual_prepared_source_before_tool_dispatch(
     monkeypatch.setattr(source.GitHubRead, "_capture", capture)
     monkeypatch.setattr(source.GitHubRead, "close", lambda _self: closed.append(True))
     grant = dict(fixture.grant)
-    if drift:
+    if fault == "source-drift":
         grant["source_digest"] = "1" * 64
+    elif fault == "missing-spent-pair":
+        fixture.listed = [row for row in fixture.listed if row["id"] != 50073879673]
 
     def preflight() -> dict[str, str]:
         return source.preflight_owner_nomination(
@@ -16217,8 +16520,12 @@ def test_owner_2508_preflight_binds_actual_prepared_source_before_tool_dispatch(
             source_ref=source.OWNER_2508_REF,
         )
 
-    if drift:
-        with pytest.raises(source.QualificationError, match="^declared_data_value$"):
+    if fault is not None:
+        diagnostic = {
+            "source-drift": "declared_data_value",
+            "missing-spent-pair": "owner_producer_stage_prefix",
+        }[fault]
+        with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
             preflight()
     else:
         result = preflight()

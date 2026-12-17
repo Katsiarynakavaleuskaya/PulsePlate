@@ -7976,6 +7976,8 @@ def test_stabilization_publisher_pins_match_reviewed_inventory() -> None:
         ("pair", "running-Q"),
         ("pair", "already-dispatched"),
         ("pair", "second-job-drift"),
+        ("pair", "clock-inversion"),
+        ("pair", "second-clock-drift"),
         ("pair", "protected-main-moved"),
     ],
 )
@@ -7989,12 +7991,31 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
     from scripts.ci import prometheus_source_image as prom
     from tests.test_prometheus_source_image import _OwnerStage
 
+    repair = fault in {"clock-inversion", "second-clock-drift"}
     number = 2678 if fault == "protected-main-moved" else 2513
+    if repair:
+        from datetime import datetime, timezone
+
+        class CompletedClock(datetime):
+            @classmethod
+            def now(cls, tz: Any = None) -> datetime:
+                return cls(2026, 12, 19, tzinfo=timezone.utc)
+
+        monkeypatch.setattr(runtime_surface, "datetime", CompletedClock)
+        number = 2508
     api = _OwnerStage(purpose, number, tmp_path, monkeypatch, corrected=number == 2513)
     prefix = "/repos/" + prom.GHCR_REPOSITORY
     api.records["/user"] = api.records[prefix]["owner"]
     if fault != "already-dispatched":
         api.listed.pop()  # only the real predecessor originals are visible prior to dispatch
+    if repair:
+        q = api.listed[-1]
+        assert q["id"] == 82
+        q["created_at"] = q["run_started_at"]
+        api.records[prefix + "/actions/runs/82/attempts/1"] = {
+            **q,
+            "created_at": "2026-12-18T01:59:01Z",
+        }
     if fault == "running-Q":
         q = api.listed[-1]
         assert q["id"] == 82
@@ -8007,6 +8028,9 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
         assert argv[:6] == [api.gh, "api", "--hostname", "github.com", "--method", "GET"]
         calls.append(argv[-1])
         artifact = prefix + "/actions/artifacts/11"
+        if argv[-1] == artifact and calls.count(artifact) == 1 and fault == "second-clock-drift":
+            # The first census is decoded. Only the second listing will change.
+            api.listed[-1]["created_at"] = "2026-12-18T01:58:59Z"
         if argv[-1] == artifact and calls.count(artifact) == 2:
             if fault == "second-job-drift":
                 jobs = api.records[prefix + "/actions/runs/82/attempts/1/jobs?per_page=100&page=1"][
@@ -8046,12 +8070,13 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
     )
     captured = capsys.readouterr()
     assert calls[0] == "/user"
-    if fault:
+    if fault and fault != "clock-inversion":
         assert rc == 1 and not captured.out
         diagnostic = {
             "running-Q": "pre_send_terminal_original",
             "already-dispatched": "owner_producer_stage_prefix",
             "second-job-drift": "declared_data_value",
+            "second-clock-drift": "declared_data_value",
             "protected-main-moved": "owner_producer_live_PR",
         }[fault]
         assert diagnostic in captured.err
@@ -8068,6 +8093,14 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
         assert [j["run_id"] for j in result["observed"]["jobs"]] == (
             [81] if purpose == "qualification" else [81, 82, 82]
         )
+        if repair:
+            assert result["observed"]["release_clocks"]["qualification"] == [
+                "2026-12-18T01:59:00Z",
+                "2026-12-18T01:59:01Z",
+                "2026-12-18T01:59:00Z",
+            ]
+            assert result["observed"]["originals"]["spent_50073879673"] == 50073879673
+            return
         assert set(result["observed"]["historical_jobs"]) == {
             "historical_tool",
             "historical_corrected_tool",

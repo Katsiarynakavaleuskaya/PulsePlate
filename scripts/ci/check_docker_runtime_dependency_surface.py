@@ -9440,8 +9440,7 @@ def _terminal_owner_stage(
 ) -> tuple[dict[str, Any], ...]:
     from scripts.ci import prometheus_source_image as prom
 
-    released = prom._owner_stage_time(run.get("created_at"))
-    started = prom._owner_stage_time(run.get("run_started_at"))
+    released, started = prom._owner_release_window(run)
     prom.require(
         run.get("status") == "completed"
         and run.get("conclusion") == "success"
@@ -9590,6 +9589,11 @@ def _pre_send_observation(api: Any, scope: dict[str, str], stage: str) -> dict[s
         "jobs": list(jobs),
         "retained_tool": {"id": meta["id"], "digest": meta["digest"]},
         "originals": {s: r["id"] for s, r in runs.items()},
+        "release_clocks": {
+            stage: [run["listed_created_at"], run["created_at"], run["run_started_at"]]
+            for stage, run in runs.items()
+            if "listed_created_at" in run
+        },
         "historical_jobs": {
             item.stage: runs[item.stage]["historical_job"]
             for item in prom._owner_historical_tools()

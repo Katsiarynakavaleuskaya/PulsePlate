@@ -8369,7 +8369,8 @@ OWNER_2508_PREDECESSOR = (
 OWNER_2508_OLD_CONTROL = (
     "c42b40d08a5ba0b9319c3df52cfabaedeb8288e7"  # pragma: allowlist secret - previous controller
 )
-OWNER_2508_MATERIAL = "f7978b1303b999637c7cfae4ca6f4426aebf2148"  # pragma: allowlist secret
+OWNER_2508_SPENT_P1 = "436aab93c7c09f1385e7d0f8cc34c8922a9e89d7"  # pragma: allowlist secret - published original source
+OWNER_2508_MATERIAL = ""  # pragma: allowlist secret
 OWNER_2513_BUILD_SHA256 = "f70faa1f0df490a8f9dcd279e84ed7bec4b86752a6cd1fdafab0434e4bb8fdf4"  # pragma: allowlist secret - historical owner workflow
 OWNER_BOOTSTRAP_PR = 2513
 OWNER_BOOTSTRAP_REF = "refs/heads/codex/stabilize-main-docker-proxy-20261204"  # pragma: allowlist secret - public Git ref
@@ -9122,6 +9123,7 @@ def verify_owner_2508_bootstrap(api: GitHubRead, control: str, p0: str) -> None:
         "owner_2508_designated_control_edges",
     )
     require_native_ancestor(api, OWNER_2508_PREDECESSOR, material)
+    require_native_ancestor(api, OWNER_2508_SPENT_P1, material)
     names = (*PRODUCER_FILES, MANIFEST_PATH)
     original = api.source_files(OWNER_2508_PREDECESSOR, names)
     source = api.source_files(material, names)
@@ -9919,6 +9921,82 @@ def _owner_prior_generation_stage(api: GitHubRead, run: dict[str, Any]) -> list[
     return verified
 
 
+# Original #2508 dispatches, in release order. These commitments cover the
+# native run and attempt clocks, source, full binding and actual job inventory
+# below, including the failed admission and its skipped pair. No output transfers.
+_OWNER_2508_SPENT = {
+    50035396882: "b6182dcb2e93ac35af52396e70b8ef993e4a4a0e561821375786dd7f84d86ab2",  # pragma: allowlist secret - T
+    50068988606: "995bdc18cfa26ad3ecb5d8daf4295424ed2b1bbdf270579c82697acd46a6b0ac",  # pragma: allowlist secret - Q
+    50073879673: "e8f1abdcf35eca4e1897c4ffcf168a6855e3fe8e07b7671a5c74a07a9c835249",  # pragma: allowlist secret - B
+}
+
+
+def _owner_2508_spent_jobs(
+    api: GitHubRead, listed: dict[str, Any], run: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Bind prior work without turning skipped jobs into invocations."""
+    run_id = run["id"]
+    jobs = sorted(
+        (
+            job
+            for job in _owner_stage_jobs(api, run_id)
+            if job.get("conclusion") != "skipped"
+            or (run_id == 50073879673 and job.get("name") == OWNER_PRODUCER_STAGES["pair"][1])
+        ),
+        key=lambda job: job["id"],
+    )
+    job_fields = (
+        "id",
+        "run_id",
+        "run_attempt",
+        "head_sha",
+        "name",
+        "status",
+        "conclusion",
+        "started_at",
+        "completed_at",
+    )
+    observed = [
+        listed.get("created_at"),
+        listed.get("run_started_at"),
+        run["id"],
+        run["head_sha"],
+        run["display_title"],
+        run.get("created_at"),
+        run.get("run_started_at"),
+        run.get("status"),
+        run.get("conclusion"),
+        [[job.get(field) for field in job_fields] for job in jobs],
+    ]
+    require(
+        listed.get("status") == run.get("status")
+        and listed.get("conclusion") == run.get("conclusion")
+        and sha(canonical_data(observed)) == _OWNER_2508_SPENT[run_id],
+        "owner_2508_spent_generation",
+    )
+    return [
+        {
+            "run_id": run_id,
+            "job_id": job["id"],
+            "job": job["name"],
+            "head": job["head_sha"],
+            "completed_at": job["completed_at"],
+        }
+        for job in jobs
+        if job["conclusion"] != "skipped"
+    ]
+
+
+def _owner_release_window(run: dict[str, Any]) -> tuple[datetime, datetime]:
+    """Bracket every observed release clock between prior completion and native job start."""
+    created = _owner_stage_time(run.get("created_at"))
+    started = _owner_stage_time(run.get("run_started_at"))
+    if "listed_created_at" not in run:
+        return created, started
+    clocks = (created, started, _owner_stage_time(run["listed_created_at"]))
+    return min(clocks), max(clocks)
+
+
 def _owner_original_stages(
     api: GitHubRead, nomination: dict[str, str], purpose: str, execution_ref: str, created_at: str
 ) -> dict[str, dict[str, Any]]:
@@ -9971,6 +10049,9 @@ def _owner_original_stages(
     title_prefix = "PP/" + nomination["pr"] + "/"
     records: dict[str, dict[str, Any]] = {}
     historical = {}
+    repair = nomination["pr"] == str(OWNER_2508_PR)
+    if repair:
+        historical.update({rid: f"spent_{rid}" for rid in _OWNER_2508_SPENT})
     if nomination["pr"] == str(OWNER_BOOTSTRAP_PR):
         for descriptor in _owner_historical_tools():
             if descriptor.source == nomination["p0"]:
@@ -10034,6 +10115,12 @@ def _owner_original_stages(
             continue
         if row["id"] in historical:
             stage = historical[row["id"]]
+            if repair:
+                records[stage] = {
+                    **row,
+                    "historical_job": _owner_2508_spent_jobs(api, listed, row),
+                }
+                continue
             records[stage] = {
                 **row,
                 "historical_job": (
@@ -10055,9 +10142,14 @@ def _owner_original_stages(
             and (phases[0] == "tool" or prior == nomination),
             "owner_producer_spent_generation",
         )
+        require("listed_created_at" not in row, "owner_producer_original_clock_fields")
+        if repair:
+            exact_data(listed["run_started_at"], row["run_started_at"])
+            row = {**row, "listed_created_at": listed["created_at"]}
         records[phases[0]] = row
     order = list(OWNER_PRODUCER_STAGES)
-    expected = set(order[: order.index(purpose) + 1]) | set(historical.values())
+    size = 0 if repair and purpose == "before_tool" else order.index(purpose) + 1
+    expected = set(order[:size]) | set(historical.values())
     require(set(records) == expected, "owner_producer_stage_prefix")
     return records
 
@@ -10152,6 +10244,15 @@ def _owner_historical_jobs(
             jobs.extend(
                 {key: row[key] for key in ("run_id", "job_id", "job", "head")} for row in verified
             )
+    for run_id in _OWNER_2508_SPENT:
+        prior = stages.get(f"spent_{run_id}")
+        if prior is None:
+            continue
+        verified = prior["historical_job"]
+        previous_end = max(_owner_stage_time(row["completed_at"]) for row in verified)
+        jobs.extend(
+            {key: row[key] for key in ("run_id", "job_id", "job", "head")} for row in verified
+        )
     return jobs, previous_end
 
 
@@ -10169,8 +10270,7 @@ def _owner_job_observations(
     clocks = []
     for stage in OWNER_PRODUCER_STAGES:
         run = stages[stage]
-        released = _owner_stage_time(run.get("created_at"))
-        started = _owner_stage_time(run.get("run_started_at"))
+        released, started = _owner_release_window(run)
         require(
             released <= started and (previous_end is None or previous_end < released),
             "owner_producer_predecessor_before_release",
@@ -10470,6 +10570,7 @@ def _owner_stage_admission(
         return {
             stage: [
                 *(row[field] for field in fields),
+                row.get("listed_created_at"),
                 row.get("historical_job") if stage not in OWNER_PRODUCER_STAGES else None,
             ]
             for stage, row in history.items()
@@ -10540,7 +10641,9 @@ def preflight_owner_nomination(
             OWNER_BOOTSTRAP_PR: OWNER_BOOTSTRAP_REF,
             OWNER_2508_PR: OWNER_2508_REF,
         }.get(int(pr), "refs/heads/main")
-        _, observed = _owner_producer_scope(api.json, nomination, actor, executor, execution_ref)
+        pr_record, observed = _owner_producer_scope(
+            api.json, nomination, actor, executor, execution_ref
+        )
         require(observed == source_ref, "owner_producer_expected_ref")
         if int(pr) == OWNER_2508_PR and purpose == "tool":
             read = cast(GitHubRead, _OwnerStageRead(api))
@@ -10548,6 +10651,9 @@ def preflight_owner_nomination(
             files = read.source_files(nomination["p0"], (*PRODUCER_FILES, MANIFEST_PATH))
             inventory = {n: {"bytes": len(raw), "sha256": sha(raw)} for n, raw in files.items()}
             exact_data(sha(canonical_data(inventory)), nomination["source_digest"])
+            _owner_original_stages(
+                read, nomination, "before_tool", execution_ref, pr_record["created_at"]
+            )
         return {
             **nomination,
             "source_ref": observed,
