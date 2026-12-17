@@ -463,6 +463,29 @@ source and verify both PR readers. No preparation, candidate or historical
 receipt authorizes registry writes. Apply the separate protected-main
 publication and immutable readback checks before ordinary consumption.
 
+For the selected #2508 candidate, verify the three original run and archive
+pairs against the six source files, the OCI manifest and both executable
+hashes. Preserve #2513 as the previous generation. Use the protected main
+jobs only after confirming the #2508 squash, its single parent and the
+tree of the merged PR. Keep all 22 prior build attempts and the #2508
+candidate in the history for the next main build. The new main observations
+must come from that squash before the publisher can use them.
+
+The final technical commit binds the complete base-to-technical Git delta
+by path, mode and blob, excluding only the checker that carries that digest.
+The independently reviewed controller changes only the checker designation
+to that technical commit. Its direct child replaces only the Alertmanager
+controller pins in the two caller workflows. Verify the resulting paths,
+including the generated baseline and tests, before candidate qualification.
+The later review mapping has its own single-file validation.
+
+For Python 3.12 diagnostics, compare the exact shard, exit code, time of
+the traceback, JUnit and dependency identity before attributing a failure
+to an adjacent test in concurrent output. Keep the complete legacy scan
+and each independent restoration as separately timed cases. Run every
+part of the absolute-binary scan against the same sorted inventory within
+each worker. Keep the 300-second diagnostic and the parent watchdog.
+
 ### Alertmanager compress correction on PR 2513
 
 The new generation keeps upstream 0.34.2. On the exact reviewed branch
