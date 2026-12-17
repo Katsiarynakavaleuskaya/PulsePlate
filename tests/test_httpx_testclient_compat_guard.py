@@ -145,8 +145,7 @@ def test_guard_scopes_rebound_names_to_function_body(tmp_path: Path) -> None:
     assert [violation.line for violation in violations] == [7]
 
 
-def test_default_scan_excludes_legacy_generated_and_local_noise(tmp_path: Path) -> None:
-    _write(tmp_path, "legacy_app.py", "import httpx\nhttpx.Client(app=object())\n")
+def test_default_scan_excludes_generated_and_local_noise(tmp_path: Path) -> None:
     _write(
         tmp_path, "tests/disabled_hypothesis/bad.py", "import httpx\nhttpx.Client(app=object())\n"
     )
@@ -192,7 +191,6 @@ def test_guard_main_reports_violating_scan(
 
 def test_guard_default_scan_paths_include_root_backend_modules() -> None:
     assert {
-        "legacy_app.py",
         "llm.py",
         "main.py",
         "mcp_pulseplate_server.py",

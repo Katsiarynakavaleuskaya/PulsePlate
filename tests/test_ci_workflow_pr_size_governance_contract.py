@@ -4918,6 +4918,8 @@ def test_contract_risk_suite_blocks_stay_in_sync_and_cover_required_targets() ->
     assert test_pr_groups["merge_governance"] == MERGE_GOVERNANCE_OWNER_TARGETS
     for groups in (test_pr_groups, test_feature_groups):
         route_targets = groups["route_contract_safety"]
+        assert "tests/test_application_ownership.py" in route_targets
+        assert "tests/test_legacy_growth_guard.py" not in route_targets
         db_targets = tuple(
             target
             for target in route_targets

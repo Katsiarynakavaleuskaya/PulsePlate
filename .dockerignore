@@ -44,7 +44,6 @@
 !alembic.ini
 
 # Root-level Python modules copied by Dockerfile
-!legacy_app.py
 !main.py
 !settings.py
 !bmi_core.py

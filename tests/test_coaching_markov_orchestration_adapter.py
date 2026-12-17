@@ -967,7 +967,6 @@ def test_adapter_source_stays_service_only_without_runtime_or_write_wiring() -> 
 def test_public_route_runtime_and_client_surfaces_do_not_import_adapter() -> None:
     public_paths = [
         REPO_ROOT / "app/main.py",
-        REPO_ROOT / "legacy_app.py",
         *sorted((REPO_ROOT / "app/routers").glob("*.py")),
     ]
     public_text = "\n".join(path.read_text(encoding="utf-8") for path in public_paths)

@@ -560,7 +560,6 @@ def test_artifact_guard_ignores_comments_and_plain_strings() -> None:
 
 
 def test_artifact_guard_fails_closed_on_missing_target(tmp_path: Path) -> None:
-    (tmp_path / "legacy_app.py").write_text("", encoding="utf-8")
     (tmp_path / "app").mkdir()
     (tmp_path / "core").mkdir()
 
@@ -595,7 +594,6 @@ def test_artifact_boundary_doc_rejects_missing_marker() -> None:
 
 
 def test_artifact_repo_validation_rejects_empty_doc(tmp_path: Path) -> None:
-    (tmp_path / "legacy_app.py").write_text("", encoding="utf-8")
     (tmp_path / "app").mkdir()
     (tmp_path / "core").mkdir()
     (tmp_path / "providers").mkdir()

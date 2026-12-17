@@ -135,7 +135,6 @@ def test_application_metadata_preserves_exact_development_description() -> None:
 def test_canonical_bootstrap_metadata_matches_application_projection() -> None:
     import app.bootstrap.application as application
     import app.main as app_main
-    import legacy_app
 
     metadata = application.APPLICATION_METADATA
     expected_description = EXPECTED_BASE_DESCRIPTION
@@ -160,7 +159,6 @@ def test_canonical_bootstrap_metadata_matches_application_projection() -> None:
     assert application.app.license_info == {"name": "MIT"}
     assert metadata.openapi_tags_list() == EXPECTED_TAGS
     assert app_main.app.openapi_tags == [tag for tag in EXPECTED_TAGS if tag["name"] != "users"]
-    assert legacy_app.app is application.app
 
 
 def test_application_metadata_projection_returns_fresh_nested_mutables() -> None:
