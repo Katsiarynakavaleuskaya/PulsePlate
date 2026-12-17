@@ -2802,6 +2802,10 @@ _COMPILER_REPAIR_BLOBS: dict[str, tuple[str | None, str]] = {
         "29ee224b231c23bd37dcd06dbd50888daacdcc65",  # pragma: allowlist secret - public Git blob
         "7dbce09ea742fcd4cd86c75d9e9aa6a87e3c5613",  # pragma: allowlist secret - public Git blob
     ),
+    "tests/test_vip_coverage_97_final.py": (
+        "0bff7d0253ed76e8ba0d9322d6ed8451bc2c1080",  # pragma: allowlist secret - public Git blob
+        "3d936f8705b7d45d9c3a3a86e121e99d1b0366d1",  # pragma: allowlist secret - public Git blob
+    ),
     "trivy/ignore-policy.rego": (
         "09e5eacf7584d28206aaea8efb15857b77aa0e11",  # pragma: allowlist secret - public Git blob
         "ccb2643286bc89ea35a04af14164892cf663c76f",  # pragma: allowlist secret - public Git blob

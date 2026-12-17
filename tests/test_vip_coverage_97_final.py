@@ -11,6 +11,7 @@ from tests._helpers.vip_contracts import (
     assert_json_response_payload,
     build_weekly_recipes_request_payload,
 )
+from tests._route_patch import patch_route_dependency
 
 
 class TestVIPCoverage97Final:
@@ -255,18 +256,25 @@ class TestVIPCoverage97Final:
         vip_headers: dict[str, str],
     ) -> None:
         """Test VIP auto-repair weekly coverage for lines 530."""
-        monkeypatch.setattr("app.routers.vip.auto_repair_week_plan", None)
-
-        # Test auto-repair weekly endpoint
+        path = "/api/v1/vip/auto-repair/weekly"
+        patch_route_dependency(
+            app=client.app,
+            monkeypatch=monkeypatch,
+            path=path,
+            method="POST",
+            symbol="auto_repair_week_plan",
+            value=None,
+        )
         response = client.post(
-            "/api/v1/vip/auto-repair/weekly",
+            path,
             json={"menu": {"days": []}},
             headers=vip_headers,
         )
         assert response.status_code == 200
         data = assert_json_response_payload(response)
-        assert data["status"] == "error"  # Fallback when auto_repair_week_plan is unavailable
-        assert "repair_result" in data
+        assert data["status"] == "error"
+        assert data["code"] == "auto_repair_unavailable"
+        assert data["repair_result"] == {}
 
     def test_vip_auto_repair_suggestions_coverage_lines_589(
         self,

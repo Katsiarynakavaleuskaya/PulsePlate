@@ -9589,6 +9589,7 @@ def test_publisher_2508_exact_reader_amendment(historical: bool, fault: str | No
         ("missing-history", "publisher_2508_recovery_inventory"),
         ("missing-doc", "publisher_2508_recovery_inventory"),
         ("missing-helper", "publisher_2508_recovery_inventory"),
+        ("vip-test-drift", "publisher_2508_recovery_blobs"),
         ("missing-baseline", "publisher_2508_recovery_inventory"),
         ("changed-baseline", "publisher_2508_recovery_baseline"),
         ("ci-tamper", "publisher_2508_recovery_inventory"),
@@ -9646,6 +9647,7 @@ def test_publisher_2508_compiler_recovery_amendment(
         "tests/test_docker_workflow_build_path_contract.py",
         "tests/test_prometheus_source_image.py",
         "tests/test_trivy_ignore_policy_expiry.py",
+        "tests/test_vip_coverage_97_final.py",
         compiler,
         test,
         history,
@@ -9721,6 +9723,8 @@ def test_publisher_2508_compiler_recovery_amendment(
     elif fault == "mode":
         source[test] = ("100755", source[test][1])
         target[test] = ("100755", target[test][1])
+    elif fault == "vip-test-drift":
+        target["tests/test_vip_coverage_97_final.py"] = ("100644", b"other test edit")
     elif fault == "missing-test":
         target[test] = source[test]
     elif fault == "missing-history":
@@ -9788,7 +9792,7 @@ def test_publisher_2508_compiler_recovery_amendment(
         if historical:
             expected.add(ci)
         assert set(result) == expected
-        assert len(result) == (28 if historical else 27)
+        assert len(result) == (29 if historical else 28)
 
     if reason is None:
         verify()
