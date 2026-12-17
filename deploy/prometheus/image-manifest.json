@@ -322,7 +322,28 @@
         "-buildvcs=false",
         "-ldflags=-X oras.land/oras/internal/version.Version=1.3.4 -X oras.land/oras/internal/version.GitCommit=db9e29505c3059f2b8fde34ae8cae266c5c765e9 -X oras.land/oras/internal/version.BuildMetadata= -X oras.land/oras/internal/version.GitTreeState=clean"
       ],
-      "retained": null
+      "retained": {
+        "source_head": "e2427eb4a60c4add20c25b914d1ff25276efaf41",
+        "run_id": 50115551585,
+        "artifact_id": 17146055381,
+        "artifact_name": "prometheus-oras-50115551585-1",
+        "artifact_digest": "sha256:aa36419b87f5a8df171cae12cee725131999c4c121990e6565bcab441834d61f",
+        "binary_sha256": "8dfa238e7d55b3cb896aac1973560ce63c70db464dec418fe776a360251a2243",
+        "binary_bytes": 18540995,
+        "input_digest": "sha256:3d13a091fa490fed5b217261c87beb9071d57f21e1b5b6ecbe1b322fc38ccfbe",
+        "owner_execution": {
+          "executor_head": "e2427eb4a60c4add20c25b914d1ff25276efaf41",
+          "executor_ref": "refs/heads/codex/caddy-retained-ordinary-consumer",
+          "nomination": {
+            "base": "81500b693bc4e7b7186829182e49712a0dc6a33a",
+            "control": "1b2369221f0573b98f251f65e3adeb4bf7f91d59",
+            "p0": "e2427eb4a60c4add20c25b914d1ff25276efaf41",
+            "pr": "2508",
+            "source": "e2427eb4a60c4add20c25b914d1ff25276efaf41",
+            "source_digest": "12271c7c1a7d33ec65dd121a2bcf12070993a238bc0ad8616b3f9ea4e32bb99c"
+          }
+        }
+      }
     },
     "platform": "linux/amd64",
     "recipe_sha256": "9608dfd00932fcec4c8be42bece02782aaf61936d957cb9b6c3eae6fa6273aa8",
