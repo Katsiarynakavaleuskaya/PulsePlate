@@ -443,6 +443,17 @@ dispatch. Select only the observed tool, then prove `xnet064-replay` and
 the read-only package check on the same source before the pair build.
 Select only the verified pair in the resulting manifest.
 
+For the corrected Prometheus controller, keep the original tool run
+`50035396882`, qualification `50068988606` and failed pair admission
+`50073879673` in the census. The skipped pair produced no build.
+Start from the published source `436aab93c` and repeat the designation
+sequence above with fresh inputs and no inherited output selections.
+For this generation verify that the preceding jobs all finished strictly
+before the run creation, attempt creation and shared run start reported
+by GitHub. Each clock must be no later than the relevant native job start.
+The two creation fields can differ. Never infer a grace interval or use
+a rerun to replace the original attempt.
+
 For Alertmanager, bind `module-qualify`, `support-inspect` and `build`
 to a single reviewed source. Verify each successful original run and its
 artifacts before the next step. Keep Compose unchanged until the owner
