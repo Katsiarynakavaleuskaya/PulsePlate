@@ -8369,7 +8369,7 @@ OWNER_2508_PREDECESSOR = (
 OWNER_2508_OLD_CONTROL = (
     "c42b40d08a5ba0b9319c3df52cfabaedeb8288e7"  # pragma: allowlist secret - previous controller
 )
-OWNER_2508_MATERIAL = ""  # pragma: allowlist secret
+OWNER_2508_MATERIAL = "4050a4e797f82e263012d8571e0d6768f8421f06"  # pragma: allowlist secret
 OWNER_2513_BUILD_SHA256 = "f70faa1f0df490a8f9dcd279e84ed7bec4b86752a6cd1fdafab0434e4bb8fdf4"  # pragma: allowlist secret - historical owner workflow
 OWNER_BOOTSTRAP_PR = 2513
 OWNER_BOOTSTRAP_REF = "refs/heads/codex/stabilize-main-docker-proxy-20261204"  # pragma: allowlist secret - public Git ref
