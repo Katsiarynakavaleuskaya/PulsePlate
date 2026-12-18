@@ -2812,7 +2812,7 @@ _GO_REPAIR_AM_SOURCE = (
     "54dc9d25d821a70a9e667bc5f420336d9ee9b47e"  # pragma: allowlist secret - verified Q/S/C source
 )
 _GO_REPAIR_AM_ACCEPTED_SHA256 = "eae8d9bbaca608384cd955bb1050faa95318c9d42df51e3023bebc5578e18ccc"  # pragma: allowlist secret - verified producer declaration
-_GO_REPAIR_TECHNICAL = ""  # pragma: allowlist secret
+_GO_REPAIR_TECHNICAL = "73104a4d258793334d97aa1eb2b804dcedc1a133"  # pragma: allowlist secret
 _GO_REPAIR_AM_INPUTS: dict[str, tuple[str, str, str]] = {
     "qualification": ("50035475499", "17107860381", _GO_REPAIR_AM_SOURCE),
     "support": ("50036894860", "17106228256", _GO_REPAIR_AM_SOURCE),
