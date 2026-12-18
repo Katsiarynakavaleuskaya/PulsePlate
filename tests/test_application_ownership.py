@@ -2529,3 +2529,80 @@ def test_cli_ignores_words_in_diagnostic_paths(
     (ownership_repo / "core/retired_API-key_notes.py").write_text("def (", encoding="utf-8")
     assert guard.main(["--repo-root", str(ownership_repo)]) == 1
     assert capsys.readouterr().err == "ERROR: application ownership validation failed\n"
+
+
+@pytest.mark.parametrize("module", ["legacy_app", "time"])
+def test_unpacking_matches_direct_lookup_across_owners(module: str) -> None:
+    prelude = "from importlib import import_module as load\n"
+    for expression in (f"load({module!r})", f"load(**{{'name': {module!r}}})"):
+        app_sources = _api_key_sources()
+        app_sources[guard.CANONICAL_API_KEY] += f"\n{prelude}getattr({expression}, 'get_api_key')\n"
+        errors = guard.validate_api_key_dependency_ownership(app_sources)
+        assert errors == (
+            [
+                f"{guard.CANONICAL_API_KEY}: dynamic legacy API-key dependency lookup is forbidden: get_api_key"
+            ]
+            if module == "legacy_app"
+            else []
+        )
+        owners = list(_openapi_ownership_sources())
+        owners[2] += f"\n{prelude}{expression}.openapi\n"
+        errors = guard.validate_application_metadata_openapi_ownership(*owners)
+        assert errors == (
+            ["app/main.py: OpenAPI symbol must not be accessed through legacy: openapi"]
+            if module == "legacy_app"
+            else []
+        )
+
+
+def test_unrelated_app_parse_error_does_not_claim_owner_failure(
+    ownership_repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (ownership_repo / "app/consumer.py").write_text("def (", encoding="utf-8")
+    assert guard.main(["--repo-root", str(ownership_repo)]) == 1
+    assert capsys.readouterr().err == "ERROR: application ownership validation failed\n"
+
+
+@pytest.mark.parametrize("module", ["legacy_app", "app"])
+def test_loader_observes_argument_evaluation_order(ownership_repo: Path, module: str) -> None:
+    prefix = "from importlib import import_module as load\ntarget = 'time'\n"
+    unchanged = prefix + f"load(package={module!r}, name=target)\n"
+    changed = prefix + f"load(package=(target := {module!r}), name=target)\n"
+    if module == "legacy_app":
+        path = ownership_repo / "core/consumer.py"
+        path.write_text(unchanged, encoding="utf-8")
+        assert guard.validate_repo(ownership_repo) == []
+        path.write_text(changed, encoding="utf-8")
+        assert guard.validate_repo(ownership_repo) == [
+            "core/consumer.py: import of retired legacy_app is forbidden"
+        ]
+    else:
+        assert guard.validate_lifecycle_ownership("pass", unchanged) == []
+        assert guard.validate_lifecycle_ownership("pass", changed) == [
+            "app/bootstrap/lifespan.py: dynamic facade lookup is forbidden"
+        ]
+
+
+def test_unproven_relative_context_is_not_assumed_builtin(ownership_repo: Path) -> None:
+    path = ownership_repo / "core/consumer.py"
+    call = "__import__('child', globals(), level=1)\n"
+    path.write_text(call, encoding="utf-8")
+    assert guard.validate_repo(ownership_repo) == []
+    path.write_text(
+        "def globals(): return {'__package__': 'legacy_app'}\n" + call, encoding="utf-8"
+    )
+    assert any("relative import context" in error for error in guard.validate_repo(ownership_repo))
+
+
+def test_rebound_import_flag_cannot_prove_branch_correlation(ownership_repo: Path) -> None:
+    path = ownership_repo / "core/consumer.py"
+    path.write_text(
+        "from importlib import import_module as load\n"
+        "from typing import TYPE_CHECKING as flag\n"
+        "fn = str if flag else load\n"
+        "from builtins import str as flag\n"
+        "name = 'legacy_app' if flag else 'time'\n"
+        "fn(name)\n",
+        encoding="utf-8",
+    )
+    assert any("conditional import" in error for error in guard.validate_repo(ownership_repo))

@@ -385,28 +385,7 @@ def _static_module_reference(
     )
     if not is_import_module:
         return None
-    module_node = node.args[0] if node.args else None
-    package_node = node.args[1] if len(node.args) >= 2 else None
-    for keyword in node.keywords:
-        if keyword.arg == "name":
-            module_node = keyword.value
-        elif keyword.arg == "package":
-            package_node = keyword.value
-    if module_node is None:
-        return None
-
-    module_name = _resolve_static_string(module_node, static_string_bindings)
-    if module_name is None or not module_name.startswith("."):
-        return module_name
-    if package_node is None:
-        return None
-    package_name = _resolve_static_string(package_node, static_string_bindings)
-    if not package_name:
-        return None
-    try:
-        return resolve_name(module_name, package_name)
-    except ImportError:
-        return None
+    return _import_target(node, "importlib.import_module", static_string_bindings)
 
 
 def _collect_static_string_bindings(tree: ast.Module) -> Mapping[str, str]:
@@ -7924,7 +7903,10 @@ def _import_target(
     call: ast.Call,
     loader: str,
     strings: Mapping[str, str],
-    filename: str,
+    filename: str | None = None,
+    *,
+    snapshots: Mapping[int, Mapping[str, str]] | None = None,
+    references: Mapping[int, Mapping[str, str]] | None = None,
 ) -> str | None:
     """Bind the real loader signature and resolve a known relative package."""
     arguments = _import_arguments(call)
@@ -7935,7 +7917,14 @@ def _import_target(
         bound = _IMPORT_SIGNATURES[loader].bind(*args, **keywords).arguments
     except TypeError:
         return None
-    name = _resolve_static_string(bound["name"], strings)
+
+    def value_at(argument: ast.AST) -> str | None:
+        # The visitor snapshots each expression before evaluating it. Earlier
+        # arguments can already have rebound names used by later arguments.
+        visible = snapshots.get(id(argument), strings) if snapshots is not None else strings
+        return _resolve_static_string(argument, visible)
+
+    name = value_at(bound["name"])
     package: str | None
     if name is None:
         return None
@@ -7945,7 +7934,8 @@ def _import_target(
             return name
         context = bound.get("globals")
         if not (
-            isinstance(level, int)
+            filename is not None
+            and isinstance(level, int)
             and 0 < level <= len(Path(filename).parts)
             and isinstance(context, ast.Call)
             and isinstance(context.func, ast.Name)
@@ -7954,6 +7944,13 @@ def _import_target(
             and not context.keywords
         ):
             return None
+        if (
+            references is None
+            or references.get(id(context), {}).get("globals") != "builtins.globals"
+        ):
+            raise ApplicationOwnershipAnalysisError(
+                f"{filename}: relative import context cannot be established"
+            )
         package = ".".join(Path(filename).parent.parts)
         name = "." * level + name
     else:
@@ -7962,7 +7959,7 @@ def _import_target(
         package_arg = bound.get("package")
         if package_arg is None:
             return None
-        package = _resolve_static_string(package_arg, strings)
+        package = value_at(package_arg)
     if not package:
         return None
     try:
@@ -8003,7 +8000,14 @@ def _uses_dynamic_facade_lookup(tree: ast.Module) -> bool:
             _DYNAMIC_LIFECYCLE_REFERENCE,
         }:
             continue
-        module_name = _import_target(node, function_reference, scoped_strings, CANONICAL_LIFESPAN)
+        module_name = _import_target(
+            node,
+            function_reference,
+            scoped_strings,
+            CANONICAL_LIFESPAN,
+            snapshots=string_snapshots,
+            references=reference_snapshots,
+        )
         if module_name is None or _is_facade_module_name(module_name):
             return True
     return False
@@ -8679,7 +8683,13 @@ def _imports_retired_module(tree: ast.Module, filename: str) -> bool:
             if argument is None:
                 continue
             literal = _resolve_static_string(argument, {})
-            if literal is None or literal.startswith(".") or retired(literal):
+            if (
+                literal is None
+                or literal.startswith(".")
+                or retired(literal)
+                or "level" in keywords
+                or len(args) >= 5
+            ):
                 candidates = True
     if missing or not candidates:
         return False
@@ -8699,7 +8709,12 @@ def _imports_retired_module(tree: ast.Module, filename: str) -> bool:
                 _IMPORT_SIGNATURES if loader == _POSSIBLE_IMPORT_CALLABLE_REFERENCE else (loader,)
             )
             if any(
-                choice is not None and retired(_import_target(call, choice, bindings, filename))
+                choice is not None
+                and retired(
+                    _import_target(
+                        call, choice, bindings, filename, snapshots=strings, references=references
+                    )
+                )
                 for choice in choices
             ):
                 return True
@@ -8716,6 +8731,8 @@ def _import_branches(tree: ast.Module) -> tuple[ast.Module, ...]:
     if len(flags) != 1:
         return (tree,)
     flag = next(iter(flags))
+    if _collect_binding_counts(tree)[flag] > 1:
+        raise ApplicationOwnershipAnalysisError("conditional import flag has multiple bindings")
     if any(
         isinstance(node, ast.Name) and node.id == flag and not isinstance(node.ctx, ast.Load)
         for node in ast.walk(tree)
@@ -8797,7 +8814,8 @@ def _validate_repo(repo_root: Path, categories: set[str]) -> list[str]:
 
     try:
         owner_errors = validate_api_key_dependency_ownership(app_sources)
-        if owner_errors:
+        # All syntax errors were already recorded by the source scan.
+        if set(owner_errors).difference(errors):
             categories.add("owner")
         errors.extend(owner_errors)
     except ApplicationOwnershipAnalysisError as exc:
