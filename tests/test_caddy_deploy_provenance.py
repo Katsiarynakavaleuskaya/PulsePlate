@@ -2447,7 +2447,7 @@ def _assert_checkpoint_pr_native_job(workflow: dict[str, object]) -> None:
         "PROMETHEUS_ROUTE_HEAD": "${{ steps.checkpoint-route.outputs.head }}",
         "PROMETHEUS_ROUTE_BASE": "${{ steps.checkpoint-route.outputs.base }}",
         "PROMETHEUS_CLASSIFIED_MODE": "${{ steps.checkpoint-route.outputs.mode }}",
-        "PROMETHEUS_SELECT_SECONDS": "60",
+        "PROMETHEUS_SELECT_SECONDS": "100",
     }
     for variable, field in (
         ("PROMETHEUS_ROUTE_HEAD", "head"),
@@ -5437,6 +5437,14 @@ def test_alertmanager_actual_caller_steps_fit_distinct_enclosing_budgets_and_ret
     assert (
         lint_selector["timeout-minutes"] == 4 and "reserved_minutes = 90 +" in lint_selector["run"]
     )
+    for selector_step, job in (
+        (selector, _job(workflow, "prometheus-image-security-pr")),
+        (lint_selector, lint),
+    ):
+        work = int(selector_step["env"]["PROMETHEUS_SELECT_SECONDS"])
+        cleanup = int(job["env"]["PROMETHEUS_CLEANUP_SECONDS"])
+        assert (work, cleanup) == (100, 120)
+        assert selector_step["timeout-minutes"] * 60 - work - cleanup >= 20
     assert sum(map(minutes, _steps(_job(workflow, "alertmanager-retained-candidate")))) == 79
     assert sum(map(minutes, _steps(_job(workflow, "obs2a-checkpoint-native")))) <= 102
     assert (

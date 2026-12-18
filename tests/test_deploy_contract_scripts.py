@@ -4456,7 +4456,7 @@ def test_prometheus_cd_uses_authenticated_finite_consumer_and_retains_strict_sca
     assert selector["env"] == {
         "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
         "GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
-        "PROMETHEUS_SELECT_SECONDS": "60",
+        "PROMETHEUS_SELECT_SECONDS": "100",
         "PROMETHEUS_ROUTE_HEAD": "${{ steps.prometheus-route.outputs.head }}",
         "PROMETHEUS_ROUTE_BASE": "${{ steps.prometheus-route.outputs.base }}",
         "PROMETHEUS_CLASSIFIED_MODE": "${{ steps.prometheus-route.outputs.mode }}",
@@ -4567,7 +4567,7 @@ class GitHubRead(GitHubRead):
         if self.selecting:
             assert os.environ["GH_TOKEN"] == os.environ["GITHUB_TOKEN"] == "synthetic.ephemeral.reader"
             assert not os.environ.get("GHCR_READ_TOKEN")
-            assert cleanup == 120 and 0 < deadline-time.monotonic() <= 60
+            assert cleanup == 120 and 60 < deadline-time.monotonic() <= 100
             private.mkdir()
             with Path(os.environ["SYNTHETIC_TRACE"]).open("a") as stream: print(json.dumps("CONTROL-select"), file=stream)
     def source_files(self, ref, names):
@@ -4960,7 +4960,7 @@ def _run_prometheus_pr_selector(
         PROMETHEUS_ROUTE_HEAD=classified["head"],
         PROMETHEUS_ROUTE_BASE=classified["base"],
         PROMETHEUS_CLASSIFIED_MODE=classified["mode"],
-        PROMETHEUS_SELECT_SECONDS="60",
+        PROMETHEUS_SELECT_SECONDS=step["env"]["PROMETHEUS_SELECT_SECONDS"],
         ALERTMANAGER_JOB_TIMEOUT_MINUTES=str(budget),
         ALERTMANAGER_GENERIC_NATIVE_MINUTES="40",
         ALERTMANAGER_LINT_CHECK_MINUTES="60",
@@ -4971,7 +4971,11 @@ def _run_prometheus_pr_selector(
         "GITHUB_TOKEN": "synthetic.ephemeral.reader",
     }
     outcome = env["SYNTHETIC_OUTCOME"]
-    if outcome == "selector-registry-env":
+    if outcome == "selector-old-budget":
+        env["PROMETHEUS_SELECT_SECONDS"] = "60"
+    elif outcome == "selector-oversized-budget":
+        env["PROMETHEUS_SELECT_SECONDS"] = "101"
+    elif outcome == "selector-registry-env":
         env["GHCR_READ_TOKEN"] = "synthetic.registry.reader"
     elif outcome == "selector-missing-api":
         env.pop("GH_TOKEN")
@@ -5023,6 +5027,8 @@ def _run_prometheus_pr_selector(
         ("selector-cleanup-error", "synthetic_selector_cleanup"),
         ("selector-private-remains", "Prometheus_selection_cleanup_HOLD"),
         ("selector-small-budget", "Prometheus_selection_enclosing_budget_HOLD"),
+        ("selector-old-budget", "Prometheus_selection_budget_HOLD"),
+        ("selector-oversized-budget", "Prometheus_selection_budget_HOLD"),
         ("changed-selector-control-object", "Prometheus_control_object_HOLD"),
         ("metadata-failure", "synthetic_docker_metadata_failed"),
         ("changed-control-bytes", "Prometheus_control_bytes_HOLD"),
@@ -5262,6 +5268,8 @@ def test_prometheus_cd_classifies_before_pr_code_and_binds_trusted_handoff(
         ("selector-cleanup-error", "synthetic_selector_cleanup"),
         ("selector-private-remains", "Prometheus_selection_cleanup_HOLD"),
         ("selector-small-budget", "Prometheus_selection_enclosing_budget_HOLD"),
+        ("selector-old-budget", "Prometheus_selection_budget_HOLD"),
+        ("selector-oversized-budget", "Prometheus_selection_budget_HOLD"),
         ("changed-selector-control-object", "Prometheus_control_object_HOLD"),
         ("unselected", None),
         ("changed-control-bytes", "Prometheus_control_bytes_HOLD"),

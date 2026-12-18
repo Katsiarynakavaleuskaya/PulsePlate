@@ -2812,7 +2812,7 @@ _GO_REPAIR_AM_SOURCE = (
     "54dc9d25d821a70a9e667bc5f420336d9ee9b47e"  # pragma: allowlist secret - verified Q/S/C source
 )
 _GO_REPAIR_AM_ACCEPTED_SHA256 = "eae8d9bbaca608384cd955bb1050faa95318c9d42df51e3023bebc5578e18ccc"  # pragma: allowlist secret - verified producer declaration
-_GO_REPAIR_TECHNICAL = "73104a4d258793334d97aa1eb2b804dcedc1a133"  # pragma: allowlist secret
+_GO_REPAIR_TECHNICAL = ""  # pragma: allowlist secret
 _GO_REPAIR_AM_INPUTS: dict[str, tuple[str, str, str]] = {
     "qualification": ("50035475499", "17107860381", _GO_REPAIR_AM_SOURCE),
     "support": ("50036894860", "17106228256", _GO_REPAIR_AM_SOURCE),
@@ -2996,7 +2996,7 @@ _GO_REPAIR_PATHS = frozenset(
     }
 )
 _GO_REPAIR_DELTA_SHA256 = (
-    "f7dc4b30c9d31fa5a91f8973179c92e5cf7ef37a68f218b3a794d5d5431443aa"  # pragma: allowlist secret
+    "e42157d3dbed23b222554f17ce73bbb8fee8fb0897e0ff8c811a98a0700866ea"  # pragma: allowlist secret
 )
 
 
@@ -5582,8 +5582,8 @@ _POSTGRES_RECEIVER_BLOBS = {
         "13827af46c3ccded5a510c5fd1bf58328613377c",  # pragma: allowlist secret - public Git blob
     ),
     "tests/test_deploy_contract_scripts.py": (
-        "afa8db5f66737e9d5c65e16b76822ffed147b253",  # pragma: allowlist secret - public Git blob
-        "e53bac5737e3d6a1196a88ff24b091aa338313d4",  # pragma: allowlist secret - public Git blob
+        "177671476c4e11955cef9de7577b03dfc028a9b9",  # pragma: allowlist secret - public Git blob
+        "1eb4759c57c4a23d4c622b96ad1f45293eb49f69",  # pragma: allowlist secret - public Git blob
     ),
     "tests/test_pgvector_attestations.py": (
         "61d0fd7587a3be43eef80a5e2f48e07f48bfde84",  # pragma: allowlist secret - public Git blob

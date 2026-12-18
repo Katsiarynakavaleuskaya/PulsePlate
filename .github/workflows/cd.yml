@@ -111,7 +111,7 @@ env:
   IMAGE_NAME: ${{ github.repository }}
   # Phase values are workflow-owned. Code validates ceilings without fallback values.
   # ROOT creates C, independently reviews/designates it, then pins C before one normal C,H push.
-  ALERTMANAGER_CONTROLLER_SOURCE: 'f42323eba7e2c75a0cef54e22a8badb5d510da40' # pragma: allowlist secret - public immutable controller commit
+  ALERTMANAGER_CONTROLLER_SOURCE: '5fb99b5f9d1ead2b5eaaf1431cd46dc4dd14795e' # pragma: allowlist secret - public immutable controller commit
   ALERTMANAGER_PREPARATION_MINUTES: '14'
   ALERTMANAGER_NATIVE_STEP_MINUTES: '42'
   ALERTMANAGER_LIVE_SECURITY_MINUTES: '32'
@@ -1804,7 +1804,7 @@ jobs:
           PROMETHEUS_ROUTE_HEAD: ${{ steps.prometheus-route.outputs.head }}
           PROMETHEUS_ROUTE_BASE: ${{ steps.prometheus-route.outputs.base }}
           PROMETHEUS_CLASSIFIED_MODE: ${{ steps.prometheus-route.outputs.mode }}
-          PROMETHEUS_SELECT_SECONDS: "60"
+          PROMETHEUS_SELECT_SECONDS: "100"
         run: |
           set -euo pipefail
           python3 -I -S - <<'PY'
@@ -1867,7 +1867,7 @@ jobs:
           reserved_minutes = 168
           if int(os.environ["ALERTMANAGER_JOB_TIMEOUT_MINUTES"]) < reserved_minutes:
               raise SystemExit("Prometheus_selection_enclosing_budget_HOLD")
-          if seconds != 60 or cleanup != 120:
+          if seconds != 100 or cleanup != 120:
               raise SystemExit("Prometheus_selection_budget_HOLD")
           deadline = time.monotonic() + seconds
           work = Path(os.environ["RUNNER_TEMP"]) / ("prometheus-pr-selection-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"])
