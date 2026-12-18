@@ -6,10 +6,12 @@ from dataclasses import replace
 import base64
 import hashlib
 import copy
+import errno
 from email.message import Message
 import gzip
 import io
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -4127,6 +4129,9 @@ def _fixed_native_capture_fixture(
     repository, package = ghcr_synthetic_responses()
     trace = runner / "synthetic-command-trace.jsonl"
     gh = runner / "synthetic-gh"
+    release_fifo = trace.with_suffix(".exec-release")
+    if mode == "owned_residual_exec_exit":
+        os.mkfifo(release_fifo, mode=0o600)
     child_code = (
         "import os,signal,time\nfrom pathlib import Path\n"
         + "marker=Path("
@@ -4144,7 +4149,12 @@ def _fixed_native_capture_fixture(
         )
         + "def terminate(signum, frame):\n marker.write_text('SIGTERM\\n')\n"
         + (
-            " os.execv('/bin/sleep', ['/bin/sleep', '0.2'])\n"
+            # Keep the changed executable alive through every cleanup observation.
+            # The alarm also bounds the native child if the assertion fails.
+            " signal.alarm(5)\n"
+            + " os.execv('/bin/cat', ['/bin/cat', "
+            + repr(str(release_fifo))
+            + "])\n"
             if mode == "owned_residual_exec_exit"
             else (
                 " while not release.exists():\n"
@@ -4272,6 +4282,22 @@ def _fixed_native_capture_fixture(
     )
     gh.chmod(0o700)
     return runner, trace, gh
+
+
+def _release_exec_fixture(trace: Path) -> None:
+    """Give the exec'd child EOF only after the test witnessed retained private state."""
+    fifo = trace.with_suffix(".exec-release")
+    deadline = time.monotonic() + 1
+    while True:
+        try:
+            writer = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError as exc:
+            if exc.errno != errno.ENXIO or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+        else:
+            os.close(writer)
+            return
 
 
 def _coordinate_residual_fixture_exit(
@@ -4538,6 +4564,7 @@ def test_ghcr_fixed_native_capture_and_hygiene(
             "GHCR cleanup also failed:GHCR_unknown_or_reused_group_member"
             in capsys.readouterr().err
         )
+        _release_exec_fixture(trace)
     assert not list(runner.glob("**/*.stdout")) and not list(runner.glob("**/*.stderr"))
     if mode in {"owned_residual", "owned_residual_exec_exit"}:
         child_pid = int(trace.with_suffix(".child-pid").read_text())
@@ -4765,6 +4792,7 @@ def test_github_fixed_native_capture_and_hygiene(
                     "GitHub cleanup also failed:GHCR_unknown_or_reused_group_member"
                     in capsys.readouterr().err
                 )
+                _release_exec_fixture(trace)
             group = int(trace.with_suffix(".child-group").read_text())
             cleanup_deadline = adapter.cleanup_deadline
             deadline = (
