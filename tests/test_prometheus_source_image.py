@@ -43,6 +43,9 @@ def test_prometheus_compress_fixed_manifest_preserves_historical_lock_projection
         "candidate": None,
     }
     path.write_bytes(source.canonical_data(manifest))
+    # Only an explicit historical reader may select the previous compiler.
+    with pytest.raises(source.QualificationError, match="^image_input_lock_epoch$"):
+        source.read_image_manifest(path, preparation=True)
     assert (
         source.read_image_manifest(path, preparation=True, compiler_artifact=source.PREVIOUS_GO)
         == manifest
@@ -16404,6 +16407,33 @@ def test_owner_2508_bounds_all_live_release_clocks(
             source._owner_stage_admission(cast(Any, fixture), "tool")
 
 
+def test_owner_2508_spent_release_floor_covers_every_executed_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = _OwnerStage("tool", 2508, tmp_path, monkeypatch)
+    fixture.listed = [row for row in fixture.listed if row["id"] != 81]
+    prefix = f"/repos/{source.GHCR_REPOSITORY}"
+    stages = source._owner_original_stages(
+        cast(Any, fixture),
+        fixture.grant,
+        "before_tool",
+        source.OWNER_2508_REF,
+        fixture.records[prefix + "/pulls/2508"]["created_at"],
+    )
+    jobs, release_floor = source._owner_historical_jobs(stages)
+    observed = [
+        row
+        for run in fixture.listed
+        for row in fixture.records[
+            prefix + f"/actions/runs/{run['id']}/attempts/1/jobs?per_page=100&page=1"
+        ]["jobs"]
+        if row["conclusion"] != "skipped"
+    ]
+    assert len(observed) == 6
+    assert {job["job_id"] for job in jobs} == {row["id"] for row in observed}
+    assert release_floor == max(source._owner_stage_time(row["completed_at"]) for row in observed)
+
+
 def test_owner_2508_rejects_disagreement_on_live_run_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -16451,10 +16481,20 @@ def test_xnet064_requires_owner_before_qualification(
 
 
 @pytest.mark.parametrize(
-    "fault", [None, "old-action", "stale-epoch", "omit-compress", "swapped-lock"]
+    ("fault", "diagnostic"),
+    [
+        (None, None),
+        ("old-action", "declared_data_value"),
+        ("stale-epoch", "p062_Q_current_epoch"),
+        ("omit-compress", "declared_data_length"),
+        ("swapped-lock", "declared_data_value"),
+    ],
 )
 def test_owner_2508_retained_q_replays_exact_incumbent(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str | None,
+    diagnostic: str | None,
 ) -> None:
     files, root, qualified, work, vendor = _p062_retained_q_fixture(
         tmp_path, monkeypatch, xnet064=True
@@ -16480,8 +16520,41 @@ def test_owner_2508_retained_q_replays_exact_incumbent(
             name: ("v0.64.0 " + name + "\n").encode() for name in ("go.mod", "go.sum")
         }
     else:
-        with pytest.raises(source.QualificationError):
+        rejected_comparisons: list[tuple[Any, Any]] = []
+        original_exact_data = source.exact_data
+
+        def observe_exact_data(actual: Any, expected: Any) -> None:
+            try:
+                original_exact_data(actual, expected)
+            except source.QualificationError:
+                rejected_comparisons.append((actual, expected))
+                raise
+
+        monkeypatch.setattr(source, "exact_data", observe_exact_data)
+        with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
             source._qualification_xnet062(files, root, qualified, work, vendor)
+        if fault == "old-action":
+            assert rejected_comparisons == [("xnet062-replay", "xnet064-replay")]
+        elif fault == "stale-epoch":
+            assert not rejected_comparisons
+        elif fault == "omit-compress":
+            actual, expected = rejected_comparisons[-1]
+            assert actual["stdout"] == str(work / "evidence/b-incumbent-version.stdout")
+            assert expected["stdout"] == str(work / "evidence/b-compress-get.stdout")
+            assert actual["argv"] == [str(work / "go/bin/go"), "version"]
+            assert expected["argv"] == [
+                str(work / "go/bin/go"),
+                "get",
+                source.COMPRESS_MODULE + "@" + source.COMPRESS_FIXED,
+            ]
+        elif fault == "swapped-lock":
+            assert rejected_comparisons[-1] == (
+                {
+                    "go.mod": source.sha(files["a-incumbent-go.mod"]),
+                    "go.sum": source.sha(files["a-xnet062-go.sum"]),
+                },
+                source.COMPRESS_FIXED_LOCKS,
+            )
 
 
 @pytest.mark.parametrize("fault", [None, "source-drift", "missing-spent-pair"])

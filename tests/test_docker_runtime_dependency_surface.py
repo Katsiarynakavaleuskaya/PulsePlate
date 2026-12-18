@@ -3468,6 +3468,21 @@ def test_caddy064_requires_exact_ordered_solver_transition(
     diagnostic: str,
 ) -> None:
     base = caddy062_metadata
+    # Independent expectations for both the input fixture and the observed solver delta.
+    transitions = {
+        "golang.org/x/crypto": ("v0.58.0", "v0.60.0"),
+        "golang.org/x/mod": ("v0.41.0", "v0.42.0"),
+        "golang.org/x/net": ("v0.62.0", "v0.64.0"),
+        "golang.org/x/sync": ("v0.24.0", "v0.25.0"),
+        "golang.org/x/sys": ("v0.49.0", "v0.50.0"),
+        "golang.org/x/telemetry": (
+            "v0.0.0-20260924152758-ed294f943157",
+            "v0.0.0-20261009151841-97e8ea77aa2a",
+        ),
+        "golang.org/x/term": ("v0.47.0", "v0.48.0"),
+        "golang.org/x/text": ("v0.43.0", "v0.44.0"),
+        "golang.org/x/tools": ("v0.51.0", "v0.52.0"),
+    }
     monkeypatch.setattr(
         runtime_surface,
         "CADDY_XNET064_INCUMBENT_FILES",
@@ -3492,7 +3507,7 @@ def test_caddy064_requires_exact_ordered_solver_transition(
                     "Path": compress,
                     "Version": "v1.20.1" if phase == "final" else "v1.20.2",
                 }
-                for name, versions in runtime_surface.CADDY_XNET064_TRANSITIONS.items():
+                for name, versions in transitions.items():
                     version = versions[1] if phase == "xnet064" else versions[0]
                     modules[name] = {"Path": name, "Version": version}
                 data = b"".join(json.dumps(row).encode() + b"\n" for row in modules.values())
@@ -3514,17 +3529,9 @@ def test_caddy064_requires_exact_ordered_solver_transition(
     result = runtime_surface.validate_caddy_xnet062_metadata(base, compress=True, xnet064=True)
     assert result["epoch"] == runtime_surface.CADDY_XNET064_METADATA_EPOCH
     delta = {row["path"]: row for row in result["xnet064_delta"]}
-    assert {path.removeprefix("golang.org/x/") for path in delta} == {
-        "crypto",
-        "mod",
-        "net",
-        "sync",
-        "sys",
-        "telemetry",
-        "term",
-        "text",
-        "tools",
-    }
+    assert {
+        path: (row["before"]["Version"], row["after"]["Version"]) for path, row in delta.items()
+    } == transitions
     authored = delta.pop("golang.org/x/net")
     assert authored["class"] == "I_R"
     assert authored["before"]["Version"] == "v0.62.0"
@@ -7982,6 +7989,15 @@ def test_stabilization_publisher_pins_match_reviewed_inventory() -> None:
         ("pair", "second-job-drift"),
         ("pair", "clock-inversion"),
         ("pair", "second-clock-drift"),
+        ("pair", "early-listed"),
+        ("pair", "early-attempt"),
+        ("pair", "early-start"),
+        ("pair", "late-qualification-listed"),
+        ("pair", "late-qualification-attempt"),
+        ("pair", "late-qualification-start"),
+        ("pair", "late-companion-listed"),
+        ("pair", "late-companion-attempt"),
+        ("pair", "late-companion-start"),
         ("pair", "protected-main-moved"),
     ],
 )
@@ -7995,7 +8011,9 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
     from scripts.ci import prometheus_source_image as prom
     from tests.test_prometheus_source_image import _OwnerStage
 
-    repair = fault in {"clock-inversion", "second-clock-drift"}
+    early_clock = fault.startswith("early-")
+    late_clock = fault.startswith("late-")
+    repair = early_clock or late_clock or fault in {"clock-inversion", "second-clock-drift"}
     number = 2678 if fault == "protected-main-moved" else 2513
     if repair:
         from datetime import datetime, timezone
@@ -8016,10 +8034,54 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
         q = api.listed[-1]
         assert q["id"] == 82
         q["created_at"] = q["run_started_at"]
-        api.records[prefix + "/actions/runs/82/attempts/1"] = {
+        attempt = {
             **q,
             "created_at": "2026-12-18T01:59:01Z",
         }
+        api.records[prefix + "/actions/runs/82/attempts/1"] = attempt
+        q_job, companion = api.records[
+            prefix + "/actions/runs/82/attempts/1/jobs?per_page=100&page=1"
+        ]["jobs"]
+        assert q_job["name"] == prom.OWNER_PRODUCER_STAGES["qualification"][1]
+        assert companion["name"] == prom.P062_COMPANION
+        q_job["started_at"] = "2026-12-18T02:00:05Z"
+        companion["started_at"] = "2026-12-18T02:00:08Z"
+        tool_job = api.records[prefix + "/actions/runs/81/attempts/1/jobs?per_page=100&page=1"][
+            "jobs"
+        ][0]
+        tool_end = tool_job["completed_at"]
+        if early_clock or late_clock:
+            clock = fault.rsplit("-", 1)[1]
+            if early_clock:
+                changed = tool_end
+            else:
+                if fault.startswith("late-companion-"):
+                    # The qualification itself must pass before checking the companion.
+                    q_job["started_at"], companion["started_at"] = (
+                        companion["started_at"],
+                        q_job["started_at"],
+                    )
+                changed = "2026-12-18T02:00:06Z"
+            if clock == "listed":
+                q["created_at"] = changed
+            elif clock == "attempt":
+                attempt["created_at"] = changed
+            else:
+                assert clock == "start"
+                q["run_started_at"] = attempt["run_started_at"] = changed
+            release_clocks = (q["created_at"], attempt["created_at"], q["run_started_at"])
+            if early_clock:
+                assert min(release_clocks) == tool_end
+                assert sum(clock <= tool_end for clock in release_clocks) == 1
+                assert max(release_clocks) <= min(q_job["started_at"], companion["started_at"])
+            else:
+                assert tool_end < min(release_clocks)
+                rejected_job = companion if fault.startswith("late-companion-") else q_job
+                accepted_job = q_job if rejected_job is companion else companion
+                assert sum(clock > rejected_job["started_at"] for clock in release_clocks) == 1
+                assert (
+                    rejected_job["started_at"] < max(release_clocks) <= accepted_job["started_at"]
+                )
     if fault == "running-Q":
         q = api.listed[-1]
         assert q["id"] == 82
@@ -8076,14 +8138,22 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
     assert calls[0] == "/user"
     if fault and fault != "clock-inversion":
         assert rc == 1 and not captured.out
-        diagnostic = {
-            "running-Q": "pre_send_terminal_original",
-            "already-dispatched": "owner_producer_stage_prefix",
-            "second-job-drift": "declared_data_value",
-            "second-clock-drift": "declared_data_value",
-            "protected-main-moved": "owner_producer_live_PR",
-        }[fault]
-        assert diagnostic in captured.err
+        if early_clock:
+            diagnostic = "pre_send_terminal_original"
+        elif late_clock:
+            diagnostic = "pre_send_required_job"
+        else:
+            diagnostic = {
+                "running-Q": "pre_send_terminal_original",
+                "already-dispatched": "owner_producer_stage_prefix",
+                "second-job-drift": "declared_data_value",
+                "second-clock-drift": "declared_data_value",
+                "protected-main-moved": "owner_producer_live_PR",
+            }[fault]
+        assert captured.err.strip() == "Owner pre-send stopped: " + diagnostic
+        if early_clock or late_clock:
+            q_jobs = prefix + "/actions/runs/82/attempts/1/jobs?per_page=100&page=1"
+            assert (q_jobs in calls) is late_clock
         if fault in {"second-job-drift", "protected-main-moved"}:
             assert calls.count(prefix + "/actions/artifacts/11") == 2
         if fault == "protected-main-moved":
@@ -8102,6 +8172,10 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
                 "2026-12-18T01:59:00Z",
                 "2026-12-18T01:59:01Z",
                 "2026-12-18T01:59:00Z",
+            ]
+            assert [job["started_at"] for job in result["observed"]["jobs"][1:]] == [
+                "2026-12-18T02:00:05Z",
+                "2026-12-18T02:00:08Z",
             ]
             assert result["observed"]["originals"]["spent_50073879673"] == 50073879673
             return

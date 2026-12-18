@@ -2812,7 +2812,7 @@ _GO_REPAIR_AM_SOURCE = (
     "54dc9d25d821a70a9e667bc5f420336d9ee9b47e"  # pragma: allowlist secret - verified Q/S/C source
 )
 _GO_REPAIR_AM_ACCEPTED_SHA256 = "eae8d9bbaca608384cd955bb1050faa95318c9d42df51e3023bebc5578e18ccc"  # pragma: allowlist secret - verified producer declaration
-_GO_REPAIR_TECHNICAL = "36b8e2c46ad19bc7ba2c5bc99c7abf6fb6605386"  # pragma: allowlist secret
+_GO_REPAIR_TECHNICAL = ""  # pragma: allowlist secret
 _GO_REPAIR_AM_INPUTS: dict[str, tuple[str, str, str]] = {
     "qualification": ("50035475499", "17107860381", _GO_REPAIR_AM_SOURCE),
     "support": ("50036894860", "17106228256", _GO_REPAIR_AM_SOURCE),
@@ -2996,7 +2996,7 @@ _GO_REPAIR_PATHS = frozenset(
     }
 )
 _GO_REPAIR_DELTA_SHA256 = (
-    "4f4505c98e70d856df1dbf878f31f85f4e4fa8f4672029286aaa8353c28b6217"  # pragma: allowlist secret
+    "7f702b1f4ed66ea7a212bd9738f97a468ca436646f293eef691e63e4c11442bb"  # pragma: allowlist secret
 )
 
 
@@ -5566,20 +5566,20 @@ _POSTGRES_RECEIVER_BLOBS = {
         "5317c3fdb47269c835b21ca73336021a4c1b6dd2",  # pragma: allowlist secret - public Git blob
     ),
     "docs/deploy/STAGING.md": (
-        "efe6d13dc96d837f37dc88f217b45cc2170c2992",  # pragma: allowlist secret - public Git blob
-        "28e836a527248f389a92fe5f498d32dd9dd5bfa1",  # pragma: allowlist secret - public Git blob
+        "5faf47baf91d588ee7b2850646f9a7ad4a2feb10",  # pragma: allowlist secret - public Git blob
+        "5f6b40e4a6f645016e316af02937759e0a696857",  # pragma: allowlist secret - public Git blob
     ),
     "docs/roadmap/BACKLOG_LEDGER.md": (
-        "5d6537304da43e184af988b62e7abf79dc0c8209",  # pragma: allowlist secret - public Git blob
-        "4bed65b82c2adbb88baf8805b29f65330362c639",  # pragma: allowlist secret - public Git blob
+        "be8c8f194f8266df8dd587568a1ff72394b109d9",  # pragma: allowlist secret - public Git blob
+        "c60da0c4f1e8668da86adcdcfa19c52338425713",  # pragma: allowlist secret - public Git blob
     ),
     "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md": (
         "fdf4c1f768b26263a31c9236a14262c645838317",  # pragma: allowlist secret - public Git blob
         "cd5fd21b3f3405a02669365a61761a3d3e12324e",  # pragma: allowlist secret - public Git blob
     ),
     "scripts/ops/staging_runtime_diagnostics.py": (
-        "eaf3b7fdcc0a3402d797602bf535468a3bb86ebd",  # pragma: allowlist secret - public Git blob
-        "05c3eb8a2a708c0c1add2ff266bae284e4d2f16f",  # pragma: allowlist secret - public Git blob
+        "56f1fb19bd2e68c8fe995416ac76c79650cad7c1",  # pragma: allowlist secret - public Git blob
+        "13827af46c3ccded5a510c5fd1bf58328613377c",  # pragma: allowlist secret - public Git blob
     ),
     "tests/test_deploy_contract_scripts.py": (
         "afa8db5f66737e9d5c65e16b76822ffed147b253",  # pragma: allowlist secret - public Git blob
@@ -5594,8 +5594,8 @@ _POSTGRES_RECEIVER_BLOBS = {
         "436cfd737b9d8f84a62360e63fd452e69e2ededd",  # pragma: allowlist secret - public Git blob
     ),
     "tests/test_staging_runtime_diagnostics.py": (
-        "22650100912bc6290334a1b101d748c1b52323b6",  # pragma: allowlist secret - public Git blob
-        "9fc8d2e06d2e5c563ce02ef000d0014d934df208",  # pragma: allowlist secret - public Git blob
+        "0814015cc7dd064afb94cf6813c731f346a2f65e",  # pragma: allowlist secret - public Git blob
+        "be0edcb2666ddb7039f95e0187662ed22f591d3f",  # pragma: allowlist secret - public Git blob
     ),
 }
 _POSTGRES_CD = ".github/workflows/cd.yml"

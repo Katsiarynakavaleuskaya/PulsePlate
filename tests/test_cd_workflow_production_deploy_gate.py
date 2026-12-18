@@ -1314,6 +1314,8 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
             alertmanager_pr="2508",
         )
     stubs = r"""
+    # Capture the failing command in the dispatch shell, including failed API assignments.
+    trap 'printf "failed-command=%s\n" "$BASH_COMMAND" >&2' ERR
     gh() {
       test "$GH_TOKEN" = synthetic
       case "$*" in
@@ -1332,50 +1334,65 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
         "show -s --format=%P HEAD") printf '%s\n' "$PARENTS" ;;
         "rev-parse HEAD^{tree}") printf '%s\n' "$TREE" ;;
         "-c core.fsmonitor=false ls-files --others --ignored --exclude-standard -z") printf %s "$IGNORED" ;;
-        "-c core.fsmonitor=false "*) return "$DIRTY_EXIT" ;;
+        "-c core.fsmonitor=false ls-files --others --exclude-standard -z") return 0 ;;
+        "-c core.fsmonitor=false diff --quiet")
+          if [[ "$DIRTY_EXIT" != 0 ]]; then
+            printf 'git %s\n' "$*" >&2
+            return "$DIRTY_EXIT"
+          fi
+          ;;
+        "-c core.fsmonitor=false diff --cached --quiet") return 0 ;;
         *) return 64 ;;
       esac
     }
     """
-    faults = [
-        "actor",
-        "mixed",
-        "other-pr",
-        "historic-pr",
-        "historic-env",
-        "historic-branch",
-        "historic-base",
-        "branch",
-        "old-branch",
-        "wrong-ref",
-        "api-failure",
-        "ancestry",
-        "wrong-candidate",
-        "candidate-as-head",
-        "head-as-main",
-        "head-missing",
-        "head-commit",
-        "tree-mismatch",
-        "foreign-head",
-        "ignored",
-        "dirty",
-        "source",
-        "publication",
-        "wrong-mode",
-        "main-parent",
-        "multiple-parents",
-        "main-later",
-        "main-open",
-        "main-unprotected",
-        "retry",
-    ]
+    event_check = ".repository.id == 1043311030"
+    pr_check = "jq -e --arg branch"
+    parent_check = 'test "$parents" = "$base"'
+    ancestry_check = "jq -e --arg candidate"
+    tree_check = "jq -e --arg head"
+    failures = {
+        "actor": 'test "$GITHUB_TRIGGERING_ACTOR" = "$GITHUB_ACTOR"',
+        "mixed": event_check,
+        "other-pr": pr_check,
+        "historic-pr": pr_check,
+        "historic-env": 'test "$ALERTMANAGER_PRODUCER_PR" = 2508',
+        "historic-branch": pr_check,
+        "historic-base": parent_check,
+        "branch": 'test "$GITHUB_REF" = refs/heads/main',
+        "old-branch": pr_check,
+        "wrong-ref": "jq -e '.ref == env.GITHUB_REF",
+        "api-failure": "pr=",
+        "ancestry": ancestry_check,
+        "wrong-candidate": ancestry_check,
+        "candidate-as-head": ancestry_check,
+        "head-as-main": 'test "$head" != "$GITHUB_SHA"',
+        "head-missing": "head=",
+        "head-commit": tree_check,
+        "tree-mismatch": tree_check,
+        "foreign-head": pr_check,
+        "ignored": 'test "$ignored_bytes" -eq 0',
+        "dirty": "git -c core.fsmonitor=false diff --quiet",
+        "source": event_check,
+        "publication": event_check,
+        "wrong-mode": event_check,
+        "main-parent": parent_check,
+        "multiple-parents": parent_check,
+        "main-later": pr_check,
+        "main-open": pr_check,
+        "main-unmerged": pr_check,
+        "main-unprotected": 'test "$GITHUB_REF_PROTECTED" = true',
+        "retry": 'test "$GITHUB_RUN_ATTEMPT" = 1',
+    }
     if mode != "module-qualify":
-        faults.extend(("wrong-q", "missing-q"))
+        failures.update(dict.fromkeys(("wrong-q", "missing-q"), event_check))
     if mode in ("build", "publish"):
-        faults.extend(("empty-s", "same-run", "invalid-s"))
+        failures.update(dict.fromkeys(("empty-s", "same-run", "invalid-s"), event_check))
     if mode == "publish":
-        faults.extend(("same-artifact", "wrong-h", "missing-h", "same-h-run"))
-    for fault in ("main", *faults):
+        failures.update(
+            dict.fromkeys(("same-artifact", "wrong-h", "missing-h", "same-h-run"), event_check)
+        )
+    for fault in ("main", *failures):
         source = "a" * 40
         tree = "c" * 40
         head = "d" * 40
@@ -1391,11 +1408,10 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
             "historic-branch": "codex/stabilize-main-docker-proxy-20261204",
         }.get(fault, branch)
         ref = "refs/heads/" + (branch if fault == "branch" else "main")
-        merged = fault not in ("branch", "main-open")
         pr = {
             "number": {"other-pr": 2494, "historic-pr": 2513}.get(fault, 2508),
-            "state": "closed" if merged else "open",
-            "merged": merged,
+            "state": "open" if fault == "main-open" else "closed",
+            "merged": fault != "main-unmerged",
             "merge_commit_sha": "b" * 40 if fault == "main-later" else source,
             "base": {
                 "ref": "main",
@@ -1404,9 +1420,7 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
             },
             "head": {
                 "ref": topic,
-                "sha": {"head-missing": None, "head-as-main": source, "branch": source}.get(
-                    fault, head
-                ),
+                "sha": {"head-missing": None, "head-as-main": source}.get(fault, head),
                 "repo": {**repo, "id": 123} if fault == "foreign-head" else repo,
             },
         }
@@ -1496,7 +1510,12 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
                 "DIRTY_EXIT": "1" if fault == "dirty" else "0",
             },
         )
-        assert (run.returncode == 0) is (fault == "main"), (fault, run.stderr)
+        if fault == "main":
+            assert run.returncode == 0 and not run.stderr, (mode, run.stderr)
+        else:
+            assert run.returncode == 1, (mode, fault, run.stderr)
+            assert "failed-command=" in run.stderr, (mode, fault, run.stderr)
+            assert failures[fault] in run.stderr, (mode, fault, run.stderr)
 
 
 def test_alertmanager_publication_owns_complete_budget_without_other_job_changes() -> None:

@@ -445,9 +445,13 @@ def test_xnet064_control_is_distinct_from_retained_2513(target: int, fresh: bool
         check()
     plan = _xnet064_plan()
     selected = report["Results"][target]
-    selected["Vulnerabilities"][-1]["VulnerabilityID"] = "CVE-2026-97050"
+    finding = selected["Vulnerabilities"][-1]
+    original_id = finding["VulnerabilityID"]
+    finding["VulnerabilityID"] = "CVE-2026-97050"
     with pytest.raises(source.QualificationError, match="inventory_changed_HOLD"):
         check()
+    finding["VulnerabilityID"] = original_id
+    assert check() == 30
     selected["Packages"].append({"Name": "stdlib", "Version": "v1.26.8"})
     with pytest.raises(source.QualificationError, match="AM_xnet064_control_inventory"):
         check()
