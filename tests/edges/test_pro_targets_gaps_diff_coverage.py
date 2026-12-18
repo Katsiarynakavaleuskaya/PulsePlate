@@ -15,7 +15,6 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-import legacy_app
 from app import app
 from app.middleware.api_tiers import TEST_KEY_PRO
 from app.routers import legacy_premium_nutrition
@@ -695,8 +694,6 @@ def test_targets_and_gaps_runtime_owners_do_not_resolve_through_legacy_facades()
 
 
 def test_legacy_targets_gaps_schemas_and_shared_helpers_are_exact_aliases() -> None:
-    assert "NutrientGapsRequest" not in vars(legacy_app)
-    assert "NutrientGapsResponse" not in vars(legacy_app)
     assert NutrientGapsRequest.__module__ == "app.schemas.premium_contracts"
     assert NutrientGapsResponse.__module__ == "app.schemas.premium_contracts"
     assert service.clamp_daily_kcal is clamp_daily_kcal

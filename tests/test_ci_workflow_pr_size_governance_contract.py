@@ -4918,6 +4918,8 @@ def test_contract_risk_suite_blocks_stay_in_sync_and_cover_required_targets() ->
     assert test_pr_groups["merge_governance"] == MERGE_GOVERNANCE_OWNER_TARGETS
     for groups in (test_pr_groups, test_feature_groups):
         route_targets = groups["route_contract_safety"]
+        assert "tests/test_application_ownership.py" in route_targets
+        assert "tests/test_legacy_growth_guard.py" not in route_targets
         db_targets = tuple(
             target
             for target in route_targets
@@ -10080,3 +10082,10 @@ def test_ios_ui_boot_rejects_empty_udid_before_any_child(monkeypatch: pytest.Mon
     with pytest.raises(SystemExit) as caught:
         exec(compile(_ios_ui_boot_python(), "<workflow-ios-ui-boot>", "exec"), {})
     assert caught.value.code == 1
+
+
+def test_route_contract_groups_run_import_semantics() -> None:
+    workflow = _load_ci_workflow()
+    for job in ("test-pr", "test-feature"):
+        targets = _contract_suite_targets_by_group(workflow, job_id=job)
+        assert "tests/test_python_import_semantics.py" in targets["route_contract_safety"]
