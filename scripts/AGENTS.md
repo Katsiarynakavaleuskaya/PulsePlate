@@ -424,6 +424,11 @@ artifacts identify the preceding selection through `5fd5c2cf`.
 
 ### Go toolchain and module repair on PR 2508
 
+Keep the authenticated Prometheus PR evidence selector aligned in CI and CD.
+Its four-minute step reserves 100 seconds for GitHub reads, 120 seconds for
+cleanup and 20 seconds for startup and exit. Check both callers against their
+enclosing budgets and reject stale or oversized limits before creating output.
+
 Use the [four retained inputs](../docs/security/CVE-2026-97044-go.md#frozen-scanner-inputs)
 to reproduce all six HIGH findings. Preserve the failed compiler admission
 on `a9a3dd441`. Retain #2513 as historical evidence. Its Alpine 3.23 overlay
