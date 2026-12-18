@@ -7884,16 +7884,18 @@ _IMPORT_SIGNATURES = {
 
 def _import_arguments(
     call: ast.Call,
-) -> tuple[tuple[ast.expr, ...], dict[str, ast.AST]] | None:
-    """Normalize literal expansions without running the inspected code."""
+) -> tuple[tuple[ast.expr, ...], dict[str, ast.AST], list[ast.AST]] | None:
+    """Keep evaluation order separate from the effective keyword mapping."""
     args, unknown = _expand_static_positional_arguments(call.args)
     if unknown:
         return None
+    evaluation_order: list[ast.AST] = list(args)
     keywords: dict[str, ast.AST] = {}
     for keyword in call.keywords:
         if keyword.arg is not None:
             if keyword.arg in keywords:
                 return None
+            evaluation_order.append(keyword.value)
             keywords[keyword.arg] = keyword.value
             continue
         entries = _resolve_static_mapping(keyword.value, {})
@@ -7903,11 +7905,13 @@ def _import_arguments(
         for key, value in entries:
             if key is None or (name := _resolve_static_string(key, {})) is None:
                 return None
+            # A later duplicate replaces its value but cannot undo its side effects.
+            evaluation_order.extend((key, value))
             unpacked[name] = value
         if keywords.keys() & unpacked.keys():
             return None
         keywords.update(unpacked)
-    return args, keywords
+    return args, keywords, evaluation_order
 
 
 def _import_target(
@@ -7923,7 +7927,7 @@ def _import_target(
     arguments = _import_arguments(call)
     if arguments is None or loader not in _IMPORT_SIGNATURES:
         return None
-    args, keywords = arguments
+    args, keywords, evaluation_order = arguments
     try:
         bound = _IMPORT_SIGNATURES[loader].bind(*args, **keywords).arguments
     except TypeError:
@@ -7933,7 +7937,7 @@ def _import_target(
     # argument sequence once, retaining left-to-right writes only in this call.
     writes: dict[str, str | None] = {}
     values: dict[ast.AST, str | None] = {}
-    for argument in (*args, *keywords.values()):
+    for argument in evaluation_order:
         visible = snapshots.get(id(argument), strings) if snapshots is not None else strings
         values[argument] = _resolve_static_string(argument, visible, writes=writes)
 
@@ -8689,7 +8693,7 @@ def _imports_retired_module(tree: ast.Module, filename: str) -> bool:
             expanded = _import_arguments(node)
             if expanded is None:
                 continue
-            args, keywords = expanded
+            args, keywords, _ = expanded
             argument = args[0] if args else keywords.get("name")
             if argument is None:
                 continue

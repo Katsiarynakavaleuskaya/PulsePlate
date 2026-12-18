@@ -2392,6 +2392,7 @@ def test_live_checks_run_without_legacy(
     "source",
     [
         "from importlib import import_module\nimport_module('.child', package='core')",
+        "flag = False\nflag = True\nif flag: pass\nprint('legacy_app')",
         "load = str if flag else repr\nload('legacy_app')",
         "def import_module(value): return value\nimport_module('legacy_app')",
         "import importlib\nother.import_module('legacy_app')",

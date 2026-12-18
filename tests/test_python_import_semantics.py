@@ -34,6 +34,14 @@ _CASES = MappingProxyType(
         "earlier-write": "target = 'safe_probe'\nload(package=(target := 'legacy_app'), name=target)",
         "later-write": "target = 'safe_probe'\nload(name=target, package=(target := 'legacy_app'))",
         "no-write": "target = 'safe_probe'\nload(package='legacy_app', name=target)",
+        "overwritten-write": (
+            "load(package=(target := 'safe_probe'), "
+            "**{'name': (target := 'legacy_app'), 'name': target})"
+        ),
+        "overwritten-safe": (
+            "load(package=(target := 'legacy_app'), "
+            "**{'name': (target := 'safe_probe'), 'name': target})"
+        ),
         "inner-write": "target = 'safe_probe'\nload((target := '') + target + 'legacy_app')",
         "inner-safe": "target = 'safe_probe'\nload(target + 'legacy_app')",
         "unrelated": "flag = False\nflag = True\nif flag: pass\nstr('legacy_app')",
@@ -147,6 +155,10 @@ class TestPythonImportSemantics(unittest.TestCase):
         self._compare("no-write", "safe_probe")
         self._compare("inner-write", "legacy_app")
         self._compare("inner-safe", "safe_probelegacy_app")
+
+    def test_overwritten_keyword_values(self) -> None:
+        self._compare("overwritten-write", "legacy_app")
+        self._compare("overwritten-safe", "safe_probe")
 
     def test_relative_names_and_levels(self) -> None:
         self._compare("relative", "legacy_app")

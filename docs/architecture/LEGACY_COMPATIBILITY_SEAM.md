@@ -1450,7 +1450,7 @@ a module. Arbitrary execution, nested branch combinations and formatting
 specifications are outside this proof. A negative static result cannot
 establish that a third-party client has migrated. The CLI prints fixed
 diagnostic categories without echoing source values.
-See `scripts/ci/check_application_ownership.py:8773`.
+See `scripts/ci/check_application_ownership.py:8777`.
 
 ## Python import semantics
 
@@ -1460,7 +1460,8 @@ the guard with CPython using the following acceptance criteria.
 - **PS1** Run the same fixed examples on CPython 3.11, 3.12 and 3.13. The
   child observes an attempted module root before loading any synthetic module.
 - **PS2** Earlier argument assignments affect later arguments. A later
-  assignment cannot change a previously evaluated name.
+  assignment cannot change a previously evaluated name. Even a dictionary
+  entry later replaced by the same key evaluates its key and value in order.
 - **PS3** Distinguish absolute and relative imports, including package
   arguments, builtin globals and a shadowed globals function.
 - **PS4** Observe both arms of a stable flag. A rebound flag cannot prove
