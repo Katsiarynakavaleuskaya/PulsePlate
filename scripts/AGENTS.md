@@ -432,8 +432,18 @@ enclosing budgets and reject stale or oversized limits before creating output.
 Use the [four retained inputs](../docs/security/CVE-2026-97044-go.md#frozen-scanner-inputs)
 to reproduce all six HIGH findings. Preserve the failed compiler admission
 on `a9a3dd441`. Retain #2513 as historical evidence. Its Alpine 3.23 overlay
-cannot qualify the new Alpine 3.25 supplier. Verify the pinned amd64 image,
-package inventory and payload offline, compare two fresh compiler exports,
+cannot qualify the new Alpine 3.25 supplier. Use the [BusyBox correction](../docs/security/CVE-2026-124747-busybox.md)
+for the three Alpine 3.25 compiler inputs and the separate Alpine 3.24
+runtime floors. Only the build mode can download the three digest-pinned
+APKs before the offline Docker build. Verify signatures with the pinned
+supplier keys, preserve the APK world and normalize the klogd account date.
+Use `scripts/ci/caddy_compiler/retained.py` for the current archive, manifest,
+native image, container and publication checks. Reject an ordinary compiler
+pin outside that profile. Keep the previous Caddy profile inside the signed
+Prometheus producer unchanged for historical verification.
+
+Verify the pinned amd64 image, package inventory and payload offline,
+compare two fresh compiler exports,
 and check the patched Go 1.26.12 tree, module locks and actual Caddy binary.
 Reproduce the x/net 0.62.0 and compress 1.20.2 stages before selecting x/net
 0.64.0 for each runtime. Both monitoring pairs require Go 1.27.5.
