@@ -2812,7 +2812,7 @@ _GO_REPAIR_AM_SOURCE = (
     "54dc9d25d821a70a9e667bc5f420336d9ee9b47e"  # pragma: allowlist secret - verified Q/S/C source
 )
 _GO_REPAIR_AM_ACCEPTED_SHA256 = "eae8d9bbaca608384cd955bb1050faa95318c9d42df51e3023bebc5578e18ccc"  # pragma: allowlist secret - verified producer declaration
-_GO_REPAIR_TECHNICAL = "8faf3ce1390bb6cbbedb7a09caab195e6d21960a"  # pragma: allowlist secret
+_GO_REPAIR_TECHNICAL = ""  # pragma: allowlist secret
 _GO_REPAIR_AM_INPUTS: dict[str, tuple[str, str, str]] = {
     "qualification": ("50035475499", "17107860381", _GO_REPAIR_AM_SOURCE),
     "support": ("50036894860", "17106228256", _GO_REPAIR_AM_SOURCE),
@@ -2998,7 +2998,7 @@ _GO_REPAIR_PATHS = frozenset(
     }
 )
 _GO_REPAIR_DELTA_SHA256 = (
-    "0a1cd8aa24f80e3311dbe58598739ee58301cb6c6fe7a3576044033679dcc774"  # pragma: allowlist secret
+    "c8513a4957d5c034126f2373b5e78e836ec23da2c5d5eb89268c69845dfc4545"  # pragma: allowlist secret
 )
 
 

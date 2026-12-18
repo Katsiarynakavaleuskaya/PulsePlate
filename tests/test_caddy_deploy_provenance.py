@@ -7404,7 +7404,7 @@ def test_caddy_metadata_advance_checks_each_raw_sum_before_capture(
     ("fault", "diagnostic"),
     [
         (None, None),
-        ("identity-rejected", "synthetic compiler identity rejected"),
+        ("config-id", "^declared_data_value$"),
         ("version-inspect-transient", "synthetic compiler version inspection failed"),
         ("version-inspect-malformed", "native_image_exact_one"),
         ("version-inspect-mismatch", "synthetic compiler version inspection failed"),
@@ -7429,13 +7429,11 @@ def test_caddy_metadata_advance_checks_each_raw_sum_before_capture(
         ("timeout-without-start", "resolver test timeout"),
     ],
 )
-@pytest.mark.parametrize("native_form", ["config", "manifest"])
 def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fault: str | None,
     diagnostic: str | None,
-    native_form: str,
 ) -> None:
     import platform
     import time
@@ -7461,6 +7459,7 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
     assert workflow_step["timeout-minutes"] == "${{ fromJSON(env.CADDY_ACTION_METADATA_MINUTES) }}"
     for key, value in {
         **aliases,
+        "CADDY_CAPTURE_MODE": "metadata",
         "GITHUB_ACTIONS": "true",
         "GITHUB_REPOSITORY": "Katsiarynakavaleuskaya/PulsePlate",
         "GITHUB_RUN_ATTEMPT": "1",
@@ -7483,40 +7482,26 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
         return real_read_bytes(path)
 
     monkeypatch.setattr(Path, "read_bytes", read_bytes)
-    manifest_raw = b'{"fixture":"direct compiler manifest"}'
-    image = (
-        "sha256:f45c6eb00abf7d47419eb45dd80f361f5a747780adaabe1816a9f4fef1968b7b"
-        if native_form == "config"
-        else GO_BUILDER.split("@")[1]
-    )
-    current_compiler = GO_BUILDER
+    archive, manifest_raw, observed = _active_caddy_compiler_fixture(tmp_path, monkeypatch)
     retained_dir = tmp_path / "caddy-retained-compiler"
     blob_dir = retained_dir / "layout/blobs/sha256"
     blob_dir.mkdir(parents=True)
-    (blob_dir / current_compiler.partition("@sha256:")[2]).write_bytes(manifest_raw)
+    (blob_dir / GO_BUILDER.partition("@sha256:")[2]).write_bytes(manifest_raw)
+    archive = archive.rename(retained_dir / "compiler.oci.tar")
+    relation = retained.native_retained_caddy_compiler_identity(observed, archive, manifest_raw)
+    image = GO_BUILDER.split("@")[1]
+    assert relation["operand"] == observed["Id"] == image
+    assert relation["representation"] == "manifest"
+    if fault == "config-id":
+        observed["Id"] = json.loads(manifest_raw)["config"]["digest"]
+        assert observed["Id"] != image
     real_sha256 = hashlib.sha256
 
-    def compiler_manifest(raw: bytes) -> dict[str, object]:
-        assert raw == manifest_raw
-        return {
-            "mediaType": "application/vnd.oci.image.manifest.v1+json",
-            "digest": current_compiler.split("@")[1],
-            "size": 1516,
-        }
+    def inspect_image(args: list[str]) -> subprocess.CompletedProcess[str]:
+        assert args == ["image", "inspect", "--format", "{{.Id}}", image]
+        return subprocess.CompletedProcess(args, 0, stdout=image + "\n")
 
-    monkeypatch.setattr(retained, "caddy_compiler_manifest", compiler_manifest)
-
-    def retained_identity(
-        observed: dict[str, Any], archive: Path, raw: bytes, *, deadline: float
-    ) -> dict[str, str]:
-        assert archive == retained_dir / "compiler.oci.tar"
-        assert deadline > 0 and raw == manifest_raw and observed["Id"] == image
-        if fault == "identity-rejected":
-            raise RuntimeError("synthetic compiler identity rejected")
-        return {"operand": image, "representation": native_form}
-
-    monkeypatch.setattr(retained, "native_retained_caddy_compiler_identity", retained_identity)
-    monkeypatch.setattr(caddy_surface, "validate_trivy_image_report", lambda *_: None)
+    monkeypatch.setattr(caddy_surface, "_run_docker", inspect_image)
     monkeypatch.setattr(caddy_surface, "CADDY_XNET062_INCUMBENT_FILES", {})
     monkeypatch.setattr(caddy_surface, "CADDY_XNET064_INCUMBENT_FILES", {})
     monkeypatch.setattr(
@@ -7529,16 +7514,6 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
             "xnet064_delta": [],
         },
     )
-
-    def native_image_identity(
-        actual: dict[str, Any], relation: dict[str, str], *, expected_source: str
-    ) -> None:
-        assert expected_source == retained.CADDY_RETAINED_COMPILER_SOURCE
-        assert relation["operand"] == image
-        assert relation["representation"] == native_form
-        assert actual["Image"] == actual["Config"]["Image"] == relation["operand"]
-
-    monkeypatch.setattr(retained, "native_container_image_identity", native_image_identity)
 
     @contextmanager
     def phase(name: str) -> Any:
@@ -7601,16 +7576,22 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
             self.records.append({"channel": channel, "argv": argv})
             if argv[0] == "/synthetic/trivy":
                 if "--output" in argv:
-                    Path(argv[argv.index("--output") + 1]).write_text('{"Results":[{}]}')
+                    assert argv[-1] == image
+                    scan = {
+                        "SchemaVersion": 2,
+                        "ArtifactType": "container_image",
+                        "ArtifactName": image,
+                        "Metadata": {"ImageID": image},
+                        "Results": [{"Target": image, "Class": "os-pkgs", "Type": "alpine"}],
+                    }
+                    Path(argv[argv.index("--output") + 1]).write_text(json.dumps(scan))
                     return b""
                 return b"Version: 0.74.0\n"
             assert argv[0] == "/synthetic/docker"
             command = argv[3]
             if command == "image":
                 assert argv[-1] == retained.CADDY_RETAINED_COMPILER_TAG
-                return json.dumps(
-                    [{"Id": image, "Os": "linux", "Architecture": "amd64", "Config": {"Env": []}}]
-                ).encode()
+                return json.dumps([observed]).encode()
             if command == "create":
                 assert argv[argv.index("--entrypoint") + 2] == image
                 entry = argv.index("--entrypoint")
@@ -7628,10 +7609,19 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
                                 "RW": not flags,
                             }
                         )
+                env_values = dict(value.split("=", 1) for value in observed["Config"]["Env"])
+                for index_arg, arg in enumerate(argv):
+                    if arg == "--env":
+                        key, value = argv[index_arg + 1].split("=", 1)
+                        env_values[key] = value
                 active[cid] = {
                     "Id": cid,
                     "Name": "/" + name,
                     "Image": argv[entry + 2],
+                    "ImageManifestDescriptor": {
+                        **observed["Descriptor"],
+                        "platform": {"architecture": "amd64", "os": "linux"},
+                    },
                     "Mounts": mounts,
                     "Config": {
                         "Image": argv[entry + 2],
@@ -7639,7 +7629,7 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
                         "Entrypoint": [argv[entry + 1]],
                         "User": argv[argv.index("--user") + 1],
                         "Labels": {"pulseplate.caddy-metadata": "9"},
-                        "Env": [argv[i + 1] for i, arg in enumerate(argv) if arg == "--env"],
+                        "Env": [f"{key}={value}" for key, value in env_values.items()],
                     },
                     "HostConfig": {
                         "NetworkMode": "none" if "--network" in argv else "default",
@@ -7766,9 +7756,11 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
     root = tmp_path / "caddy-xnet062-metadata"
     report = json.loads((root / "evidence/qualification.json").read_text())
     channels = [channel for channel, _ in commands]
-    if fault == "identity-rejected":
+    if fault == "config-id":
+        assert "compiler-config" in channels
         assert not any(argv[3] in ("create", "start") for _, argv in commands)
-        assert report["failure"] == "RuntimeError" and not active
+        assert report["failure"] == "QualificationError"
+        assert "status" not in report and not active
         return
     if fault is not None and fault.startswith(("version-inspect-", "version-create-")):
         assert "status" not in report
@@ -8675,6 +8667,7 @@ def test_caddy_checkout_inventory_rejects_unbound_native_input(
         "receiver-reuse",
         "receiver-wrong-ancestor",
         "receiver-wrong-artifact",
+        "receiver-wrong-digest",
         "receiver-directory",
         "receiver-compiler-missing-step",
         "receiver-compiler-failed-step",
@@ -8865,6 +8858,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         "bad-event",
         "reuse",
         "wrong-artifact",
+        "wrong-digest",
         "directory",
         "expired-artifact",
         "failed-producer",
@@ -8939,7 +8933,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             "producer_job": "22",
             "producer_head": old_head,
             "producer_artifact": "32" if case == "wrong-artifact" else "31",
-            "producer_digest": "sha256:" + "a" * 64,
+            "producer_digest": "sha256:" + ("b" if case == "wrong-digest" else "a") * 64,
         }
         monkeypatch.setattr(
             caddy_surface,
@@ -9523,7 +9517,8 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             "compiler-early-upload": "Caddy original compiler qualification step order differs",
             "compiler-expired": "Caddy original producer artifact unavailable",
             "directory": "ordinary receiver requires original repair transport",
-            "wrong-artifact": "original artifact differs from trusted main import",
+            "wrong-artifact": "^Caddy original artifact differs from trusted main import$",
+            "wrong-digest": "^Caddy original artifact differs from trusted main import$",
             "wrong-merge": "one exact accepted PR or main merge",
             "ambiguous-merge": "one exact accepted PR or main merge",
             "dispatch-sha": "exact frozen source dispatch",
