@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.ci import prometheus_source_image as native
-from scripts.ci.caddy_compiler.retained import ZIP_LIMIT, compiler_member
+from scripts.ci.caddy_compiler import retained as compiler
 from scripts.ci.check_docker_runtime_dependency_surface import (
     CADDY_CI_FIXED_SOURCES,
     _AM_READER_BRANCH,
@@ -37,7 +37,7 @@ RECOVERY = "caddy-compiler-recovery"
 TITLE = "PP/CADDY-COMPILER-RECOVERY/"
 STEP = "Promote or verify the retained Caddy compiler"
 UPLOAD = "Retain qualified Caddy compiler"
-SUBJECT = native.CADDY_COMPILER_SOURCE
+SUBJECT = compiler.CADDY_COMPILER_SOURCE
 DIGEST = SUBJECT.partition("@")[2]
 TAG = "caddy-compiler-go1.26.12-alpine3.25-" + DIGEST.removeprefix("sha256:")[:12]
 REPOSITORY = native.GHCR_REPOSITORY
@@ -246,7 +246,7 @@ def original_compiler(
         and artifact["expired"] is False
         and _publisher_time(artifact["expires_at"]) > datetime.now(timezone.utc)
         and type(artifact["size_in_bytes"]) is int
-        and 0 < artifact["size_in_bytes"] <= ZIP_LIMIT
+        and 0 < artifact["size_in_bytes"] <= compiler.ZIP_LIMIT
         and wr["id"] == run_id
         and wr["head_sha"] == source
         and wr["head_branch"] == _AM_READER_BRANCH
@@ -269,8 +269,10 @@ def uploaded_compiler(
     api: native.GitHubRead, read: Read, pr: dict[str, Any], before: str, work: Path
 ) -> tuple[Path, dict[str, Any]]:
     artifact, receipt = original_compiler(api, read, pr, before)
-    raw = api.raw(f"/repos/{REPOSITORY}/actions/artifacts/{artifact['id']}/zip", maximum=ZIP_LIMIT)
-    tar = compiler_member(raw, artifact)
+    raw = api.raw(
+        f"/repos/{REPOSITORY}/actions/artifacts/{artifact['id']}/zip", maximum=compiler.ZIP_LIMIT
+    )
+    tar = compiler.compiler_member(raw, artifact)
     path = work / "compiler.oci.tar"
     with path.open("xb") as stream:
         stream.write(tar)
@@ -344,6 +346,7 @@ def recovery_material(
             "scripts/ci/caddy_compiler/payload.pinned",
             "scripts/ci/caddy_compiler/produce.sh",
             "scripts/ci/caddy_compiler/repair.sh",
+            "scripts/ci/caddy_compiler/retained.py",
             native.MANIFEST_PATH,
             "scripts/ci/check_docker_runtime_dependency_surface.py",
             "scripts/ci/caddy_compiler/promote.py",
@@ -674,11 +677,12 @@ def check_pullback(layout: Path) -> list[str]:
         "compiler_pullback_root",
     )
     manifest = native._blob(layout, {"digest": DIGEST, "size": index["manifests"][0]["size"]})
-    native.caddy_compiler_manifest(manifest)
+    compiler.caddy_compiler_manifest(manifest)
     graph = native.one_object(manifest)
     descriptors = [graph["config"], *graph["layers"]]
     native.require(
-        len(descriptors) == 1 + native.CADDY_RETAINED_LAYER_COUNT, "compiler_pullback_config_layers"
+        len(descriptors) == 1 + compiler.CADDY_RETAINED_LAYER_COUNT,
+        "compiler_pullback_config_layers",
     )
     for item in descriptors:
         native._blob(layout, item)
@@ -779,12 +783,7 @@ def verify_ordinary_compiler(root: Path, evidence: Path, deadline: float, head: 
         "compiler_ordinary_recipe_checkout",
     )
     pinned = re.findall(rb"(?m)^FROM ([^ \t]+) AS caddy-build[ \t]*$", recipe)
-    native.require(
-        len(pinned) == 1 and re.fullmatch(rb"[^@]+@sha256:[0-9a-f]{64}", pinned[0]) is not None,
-        "compiler_ordinary_recipe_pin",
-    )
-    if pinned[0] != SUBJECT.encode():
-        return
+    native.require(pinned == [SUBJECT.encode()], "compiler_ordinary_recipe_pin")
     docker = shutil.which("docker")
     if docker is None:
         raise native.QualificationError("compiler_native_tools")
@@ -809,7 +808,7 @@ def verify_ordinary_compiler(root: Path, evidence: Path, deadline: float, head: 
             maximum_seconds=30,
             output_bound=65536,
         )
-        native.caddy_compiler_manifest(raw)
+        compiler.caddy_compiler_manifest(raw)
     except native.QualificationError as error:
         raise native.QualificationError(
             "compiler_ordinary_incumbent_manifest_unverified"
@@ -1141,12 +1140,12 @@ def promote(
     prepared = native.one_object(record.read_bytes())
     metadata = stage / "artifacts.json"
     if phase == "check":
-        compiler, receipt = original_compiler(api, read, pr, before)
+        compiler_artifact, receipt = original_compiler(api, read, pr, before)
         candidate, copier, _ = copier_coordinates(api, root, pr, head, read, work / "inputs")
         qualification = verify_qualification(api, read, stage, candidate)
         pair, tool_record = verify_copier_predecessors(api, read, candidate, copier)
         native.exact_data(prepared, {"compiler": receipt, "tool": copier})
-        artifacts = [compiler, qualification, pair, tool_record]
+        artifacts = [compiler_artifact, qualification, pair, tool_record]
         with metadata.open("xb") as stream:
             stream.write(native.canonical_data({"artifacts": artifacts}))
     else:
@@ -1179,12 +1178,12 @@ def promote(
         )
     archive = stage / "compiler.oci.tar"
     native.require(
-        archive.lstat().st_size == native.CADDY_RETAINED_COMPILER_BYTES
+        archive.lstat().st_size == compiler.CADDY_RETAINED_COMPILER_BYTES
         and "sha256:"
         + native.file_hash(
-            archive, api.deadline, maximum_bytes=native.CADDY_RETAINED_COMPILER_BYTES
+            archive, api.deadline, maximum_bytes=compiler.CADDY_RETAINED_COMPILER_BYTES
         )
-        == native.CADDY_RETAINED_COMPILER_SOURCE,
+        == compiler.CADDY_RETAINED_COMPILER_SOURCE,
         "compiler_prepared_archive",
     )
     tool = stage / "oras"

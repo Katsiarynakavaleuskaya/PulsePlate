@@ -3637,7 +3637,7 @@ def test_caddy062_current_generated_metadata_bindings_match_exact_observed_DATA(
     assert (
         hashlib.sha256(recipe.read_bytes()).hexdigest()
         == (
-            "59713712178be2c7ca2a4cb9e22ea067a02bc89bbacfc31ac271f015370b82d4"  # pragma: allowlist secret - public Dockerfile checksum
+            "d6d4403f1a74d06e46fb8f2e8f5001f9cd1cdfc391f6c88c2a6b54aa9e4fc4a8"  # pragma: allowlist secret - public Dockerfile checksum
         )
         == runtime_surface.CADDY_XNET064_RECIPE_SHA256
     )

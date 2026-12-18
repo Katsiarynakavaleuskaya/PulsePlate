@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 
-# The supplier contains the complete verified Alpine inventory. No APK overlay.
+# Prepare is metadata-only. Materialization consumes only the retained archive.
 if [[ $# -lt 2 || $2 != /* || ( $1 == materialize && $# != 3 ) || ( $1 != materialize && $# != 2 ) ]]; then
   echo "usage: produce.sh prepare|build FRESH_ABSOLUTE_DIR | materialize FRESH_ABSOLUTE_DIR ARCHIVE" >&2
   exit 2
@@ -26,9 +26,9 @@ verify_file() {
   printf '%s  %s\n' "$digest" "$path" | sha256sum -c -
 }
 
-archive_sha=9a8d9932f37e5c29329020adf79039633440c3ca1e3b1f91e8278765127e825e
-manifest_sha=7a98818e36855681dc116d5166b30aa4efb7d8f6f7ece6d37d9653ab7e4bd215
-config_sha=2dbac8dc2b997911a9fd53e07708bdb3f69676cb1ad5149f3a5446837fe69ded
+archive_sha=8af6aae793495e32931a1f56f23cd7eed9b788953ccb8061436b0a88717791e5
+manifest_sha=0a48824ab1969e2aa9fe82800d3961847b8795220ed8ca0bf1c25fcbc3c9fa89
+config_sha=f45c6eb00abf7d47419eb45dd80f361f5a747780adaabe1816a9f4fef1968b7b
 go_layer=c47c3303b1366b81636a10ea5346d0373fdfc43f512a0221b170c41406674d1c
 
 materialize() {
@@ -49,8 +49,8 @@ materialize() {
 }
 
 if [[ "$mode" == materialize ]]; then
-  [[ -f "$retained" && ! -L "$retained" && $(wc -c < "$retained") -eq 71666176 ]] || {
-    echo "expected a regular 71666176-byte compiler archive" >&2; exit 1;
+  [[ -f "$retained" && ! -L "$retained" && $(wc -c < "$retained") -eq 72208384 ]] || {
+    echo "expected a regular 72208384-byte compiler archive" >&2; exit 1;
   }
   cp -- "$retained" compiler.partial.tar
   materialize
@@ -60,6 +60,19 @@ fi
 mkdir context
 install -m 0644 "$source_dir"/{Dockerfile,repair.sh,payload.pinned} context
 if [[ "$mode" == prepare ]]; then exit 0; fi
+
+# Acquire only the three pinned inputs, outside the network-disabled build.
+repo=https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64
+for pkg in busybox busybox-binsh ssl_client; do
+  name="$pkg-1.38.0-r13.apk"
+  target="context/$name"
+  digest=$(awk -v path="/inputs/$name" '$2 == path {print $1}' context/payload.pinned)
+  [[ "$digest" =~ ^[a-f0-9]{64}$ ]] || { echo "invalid compiler input pin: $name" >&2; exit 1; }
+  /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/curl --disable --fail --silent --show-error \
+    --proto '=https' --tlsv1.2 --max-time 45 --max-filesize 2097152 --output "$target" "$repo/$name"
+  verify_file "$digest" "$target"
+  chmod 0644 "$target"
+done
 
 # The qualified build has no registry write, engine load or tag on the host daemon.
 # The empty private client config excludes any runner registry credentials.

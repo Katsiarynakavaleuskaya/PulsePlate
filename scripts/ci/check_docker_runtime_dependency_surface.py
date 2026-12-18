@@ -393,7 +393,7 @@ CADDY_XNET064_TRANSITIONS = {
     "golang.org/x/text": ("v0.43.0", "v0.44.0"),
     "golang.org/x/tools": ("v0.51.0", "v0.52.0"),
 }
-CADDY_XNET064_RECIPE_SHA256 = "59713712178be2c7ca2a4cb9e22ea067a02bc89bbacfc31ac271f015370b82d4"  # pragma: allowlist secret - public Dockerfile digest
+CADDY_XNET064_RECIPE_SHA256 = "d6d4403f1a74d06e46fb8f2e8f5001f9cd1cdfc391f6c88c2a6b54aa9e4fc4a8"  # pragma: allowlist secret - public Dockerfile digest
 
 CADDY_XNET064_INCUMBENT_FILES = {
     "baseline-go.mod": "fc3fca1f28fc1d89be1172fa9d1bf879431778d35c01fd98a9d6c34a631625e9",  # pragma: allowlist secret - observed Caddy metadata checksum
@@ -2812,7 +2812,7 @@ _GO_REPAIR_AM_SOURCE = (
     "54dc9d25d821a70a9e667bc5f420336d9ee9b47e"  # pragma: allowlist secret - verified Q/S/C source
 )
 _GO_REPAIR_AM_ACCEPTED_SHA256 = "eae8d9bbaca608384cd955bb1050faa95318c9d42df51e3023bebc5578e18ccc"  # pragma: allowlist secret - verified producer declaration
-_GO_REPAIR_TECHNICAL = "ca78561a78e4dfb26bec7381c7e5573c0c9b9d91"  # pragma: allowlist secret
+_GO_REPAIR_TECHNICAL = ""  # pragma: allowlist secret
 _GO_REPAIR_AM_INPUTS: dict[str, tuple[str, str, str]] = {
     "qualification": ("50035475499", "17107860381", _GO_REPAIR_AM_SOURCE),
     "support": ("50036894860", "17106228256", _GO_REPAIR_AM_SOURCE),
@@ -2955,6 +2955,8 @@ _COMPILER_RECOVERY_BLOCK = (
 # selected only after review of the full replacement tree and both exact calls.
 _GO_REPAIR_PATHS = frozenset(
     {
+        "scripts/ci/caddy_compiler/retained.py",
+        "docs/security/CVE-2026-124747-busybox.md",
         *_COMPILER_REPAIR_BLOBS,
         _STABILIZATION_CHECKER,
         *_STABILIZATION_CALLERS,
@@ -2996,7 +2998,7 @@ _GO_REPAIR_PATHS = frozenset(
     }
 )
 _GO_REPAIR_DELTA_SHA256 = (
-    "e42157d3dbed23b222554f17ce73bbb8fee8fb0897e0ff8c811a98a0700866ea"  # pragma: allowlist secret
+    "0a1cd8aa24f80e3311dbe58598739ee58301cb6c6fe7a3576044033679dcc774"  # pragma: allowlist secret
 )
 
 
@@ -5570,8 +5572,8 @@ _POSTGRES_RECEIVER_BLOBS = {
         "5f6b40e4a6f645016e316af02937759e0a696857",  # pragma: allowlist secret - public Git blob
     ),
     "docs/roadmap/BACKLOG_LEDGER.md": (
-        "be8c8f194f8266df8dd587568a1ff72394b109d9",  # pragma: allowlist secret - public Git blob
-        "c60da0c4f1e8668da86adcdcfa19c52338425713",  # pragma: allowlist secret - public Git blob
+        "9e643157003e657cfac64060a54a2ca887c1cab9",  # pragma: allowlist secret - public Git blob
+        "32ea22f5e70c453adbb7a15ff252d729fd764a01",  # pragma: allowlist secret - public Git blob
     ),
     "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md": (
         "fdf4c1f768b26263a31c9236a14262c645838317",  # pragma: allowlist secret - public Git blob
@@ -6489,7 +6491,7 @@ def validate_caddy_prebuild(
             status=CADDY_XNET064_METADATA_SUCCESS, authored_action="golang.org/x/net@v0.64.0"
         )
     exact_data({key: report[key] for key in expected_report}, expected_report)
-    from scripts.ci.prometheus_source_image import CADDY_COMPILER_SOURCE
+    from scripts.ci.caddy_compiler.retained import CADDY_COMPILER_SOURCE
 
     compiler_digest = (
         "sha256:6fa4e6dc2fc42920e53eb6b6a7e928155dc68282060f0901ec3cdd134c3a0eb5"

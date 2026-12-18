@@ -881,7 +881,7 @@ jobs:
               import subprocess
               from datetime import datetime, timezone
               from typing import Any
-              from scripts.ci.prometheus_source_image import CADDY_RETAINED_COMPILER_BYTES
+              from scripts.ci.caddy_compiler.retained import CADDY_RETAINED_COMPILER_BYTES
               from scripts.ci.check_docker_runtime_dependency_surface import caddy_ci_checkout_inventory
 
               root = Path.cwd()
@@ -1393,11 +1393,11 @@ jobs:
           import subprocess
           from pathlib import Path
           from scripts.ci.check_docker_runtime_dependency_surface import caddy_ci_phase
-          from scripts.ci.caddy_compiler.retained import ZIP_LIMIT, compiler_member
-          from scripts.ci.prometheus_source_image import (
-              CADDY_COMPILER_SOURCE, CADDY_RETAINED_COMPILER_TAG,
-              native_one_image, native_retained_caddy_compiler_identity,
+          from scripts.ci.caddy_compiler.retained import (
+              ZIP_LIMIT, compiler_member, CADDY_COMPILER_SOURCE, CADDY_RETAINED_COMPILER_TAG,
+              native_retained_caddy_compiler_identity,
           )
+          from scripts.ci.prometheus_source_image import native_one_image
           temp = Path(os.environ["RUNNER_TEMP"])
           output = temp / "caddy-retained-compiler"
           state = json.loads((temp / "caddy-admission/admission.json").read_bytes())
@@ -1553,9 +1553,12 @@ jobs:
           import urllib.request
           from scripts.ci.prometheus_source_image import (
               MAX_COMPILE_OUTPUT_BYTES, Native, canonical_data, check_deadline,
-              fresh_directory, native_container_image_identity, native_retained_caddy_compiler_identity,
+              fresh_directory, native_one_image, require, tree_inventory,
+          )
+          from scripts.ci.caddy_compiler.retained import (
+              native_container_image_identity, native_retained_caddy_compiler_identity,
               CADDY_COMPILER_SOURCE, CADDY_RETAINED_COMPILER_SOURCE, CADDY_RETAINED_COMPILER_TAG,
-              caddy_compiler_manifest, native_one_image, require, tree_inventory,
+              caddy_compiler_manifest,
           )
 
           require(os.environ.get("GITHUB_ACTIONS") == "true" and platform.system() == "Linux"
@@ -2796,7 +2799,7 @@ jobs:
                   raise ValueError("Caddy stopped static binary is not a bounded regular file")
               binary.chmod(0o444)
               binary_hash = digest(binary)
-              from scripts.ci.prometheus_source_image import CADDY_COMPILER_SOURCE, CADDY_RETAINED_COMPILER_TAG, native_retained_caddy_compiler_identity
+              from scripts.ci.caddy_compiler.retained import CADDY_COMPILER_SOURCE, CADDY_RETAINED_COMPILER_TAG, native_retained_caddy_compiler_identity
               reader = inspect(CADDY_RETAINED_COMPILER_TAG, "metadata-reader-image")
               retained = Path(os.environ["RUNNER_TEMP"]) / "caddy-retained-compiler"
               raw_manifest = (retained / "layout/blobs/sha256" / CADDY_COMPILER_SOURCE.partition("@sha256:")[2]).read_bytes()

@@ -5,7 +5,7 @@
 # Or with explicit absolute API base (split-origin / Workers):
 #   docker build -f Dockerfile.caddy-spa --build-arg VITE_API_BASE=https://example.com/api/v1 -t pulseplate-caddy:local .
 
-FROM ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:7a98818e36855681dc116d5166b30aa4efb7d8f6f7ece6d37d9653ab7e4bd215 AS caddy-build
+FROM ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:0a48824ab1969e2aa9fe82800d3961847b8795220ed8ca0bf1c25fcbc3c9fa89 AS caddy-build
 
 ENV CGO_ENABLED=0 \
     GOTOOLCHAIN=local \
@@ -288,9 +288,9 @@ RUN set -eux; \
       "c-ares>=1.34.8-r0" \
       "curl>=8.20.0-r0" \
       "libcurl>=8.20.0-r0" \
-      "busybox>=1.37.0-r32" \
-      "busybox-binsh>=1.37.0-r32" \
-      "ssl_client>=1.37.0-r32" \
+      "busybox>=1.37.0-r35" \
+      "busybox-binsh>=1.37.0-r35" \
+      "ssl_client>=1.37.0-r35" \
       "libcrypto3>=3.5.10-r0" \
       "libssl3>=3.5.10-r0" \
       "zlib>=1.4-r0"; \

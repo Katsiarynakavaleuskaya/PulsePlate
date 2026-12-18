@@ -21,6 +21,7 @@ import pytest
 import yaml
 
 from scripts.ci.caddy_compiler import promote as publisher
+from scripts.ci.caddy_compiler import retained as compiler
 
 
 @pytest.fixture(autouse=True)
@@ -453,6 +454,11 @@ def test_copier_qualification_revalidates_the_q_selected_by_the_pair(
 def test_promotion_binds_expected_main_and_pr() -> None:
     event, env, pr = promotion_source()
     assert publisher.main_source(event, env, pr) == (event["after"], pr["merge_commit_sha"])
+    assert publisher.SUBJECT == compiler.CADDY_COMPILER_SOURCE
+    assert publisher.SUBJECT != publisher.native.CADDY_COMPILER_SOURCE
+    assert (
+        compiler.CADDY_RETAINED_COMPILER_SOURCE != publisher.native.CADDY_RETAINED_COMPILER_SOURCE
+    )
     expected = publisher.SUBJECT.partition("@sha256:")[2][:12]
     assert publisher.TAG == "caddy-compiler-go1.26.12-alpine3.25-" + expected
 
@@ -504,9 +510,9 @@ def test_compiler_archive_requires_one_exact_member(
     monkeypatch: pytest.MonkeyPatch, method: int, fault: str | None
 ) -> None:
     content = b"synthetic retained compiler data"
-    monkeypatch.setattr(publisher.native, "CADDY_RETAINED_COMPILER_BYTES", len(content))
+    monkeypatch.setattr(compiler, "CADDY_RETAINED_COMPILER_BYTES", len(content))
     monkeypatch.setattr(
-        publisher.native,
+        compiler,
         "CADDY_RETAINED_COMPILER_SOURCE",
         "sha256:" + publisher.native.sha(content),
     )
@@ -524,7 +530,7 @@ def test_compiler_archive_requires_one_exact_member(
         "digest": "sha256:" + ("0" * 64 if fault == "zip-digest" else publisher.native.sha(raw)),
     }
     if fault is None:
-        assert publisher.compiler_member(raw, metadata) == content
+        assert compiler.compiler_member(raw, metadata) == content
     else:
         expected = {
             "zip-digest": "compiler_native_zip_digest",
@@ -534,7 +540,7 @@ def test_compiler_archive_requires_one_exact_member(
             "name": "compiler_single_retained_tar",
         }
         with pytest.raises(publisher.native.QualificationError, match=expected[fault]):
-            publisher.compiler_member(raw, metadata)
+            compiler.compiler_member(raw, metadata)
 
 
 @pytest.mark.parametrize(
@@ -553,6 +559,7 @@ def test_compiler_archive_requires_one_exact_member(
         ("wrong-selection", "compiler_original_candidate_job"),
         ("retried", "compiler_original_attempt_only"),
         ("wrong-archive-source", "compiler_native_artifact_binding"),
+        ("prior-archive", "compiler_retained_tar_digest"),
         ("wrong-job", "compiler_original_job_missing"),
         ("failed-original", "compiler_original_candidate_job"),
         ("other-operator", "compiler_original_candidate_job"),
@@ -654,15 +661,23 @@ def test_publisher_requires_the_original_qualified_artifact(
         publisher, "_publisher_attempt_job", lambda *a: (run, None if fault == "wrong-job" else job)
     )
     content = b"synthetic signed inputs"
-    monkeypatch.setattr(publisher.native, "CADDY_RETAINED_COMPILER_BYTES", len(content))
+    prior = b"x" * len(content)
+    if fault == "prior-archive":
+        monkeypatch.setattr(publisher.native, "CADDY_RETAINED_COMPILER_BYTES", len(prior))
+        monkeypatch.setattr(
+            publisher.native,
+            "CADDY_RETAINED_COMPILER_SOURCE",
+            "sha256:" + publisher.native.sha(prior),
+        )
+    monkeypatch.setattr(compiler, "CADDY_RETAINED_COMPILER_BYTES", len(content))
     monkeypatch.setattr(
-        publisher.native,
+        compiler,
         "CADDY_RETAINED_COMPILER_SOURCE",
         "sha256:" + publisher.native.sha(content),
     )
     buf = io.BytesIO()
     with ZipFile(buf, "w", compression=ZIP_STORED) as archive:
-        archive.writestr("compiler.oci.tar", content)
+        archive.writestr("compiler.oci.tar", prior if fault == "prior-archive" else content)
     raw = buf.getvalue()
     artifact = dict(
         id=19,
@@ -701,7 +716,7 @@ def test_publisher_requires_the_original_qualified_artifact(
 
     def download(path: str, *, maximum: int) -> bytes:
         assert path == f"/repos/{publisher.REPOSITORY}/actions/artifacts/19/zip"
-        assert maximum == publisher.ZIP_LIMIT
+        assert maximum == compiler.ZIP_LIMIT
         downloads.append(path)
         return raw
 
@@ -715,7 +730,8 @@ def test_publisher_requires_the_original_qualified_artifact(
         with pytest.raises(publisher.native.QualificationError) as caught:
             publisher.uploaded_compiler(api, read, pr, base, tmp_path)
         assert str(caught.value) == diagnostic
-        assert not downloads and not list(tmp_path.iterdir())
+        assert len(downloads) == int(fault == "prior-archive")
+        assert not list(tmp_path.iterdir())
     else:
         path, receipt = publisher.uploaded_compiler(api, read, pr, base, tmp_path)
         assert path.read_bytes() == content
@@ -732,7 +748,7 @@ def test_publisher_requires_the_original_qualified_artifact(
 @pytest.mark.parametrize("bad", [b"", bytearray(b"wrong")])
 def test_compiler_download_requires_nonempty_native_bytes(bad: Any) -> None:
     with pytest.raises(publisher.native.QualificationError, match="compiler_native_zip_digest"):
-        publisher.compiler_member(
+        compiler.compiler_member(
             bad, {"size_in_bytes": len(bad), "digest": "sha256:" + publisher.native.sha(bad)}
         )
 
@@ -772,6 +788,7 @@ def test_compiler_download_requires_nonempty_native_bytes(bad: Any) -> None:
         ("duplicate-writer", "compiler_successful_prior_preparation"),
         ("failed-check", "compiler_successful_prior_preparation"),
         ("archive-drift", "compiler_prepared_archive"),
+        ("archive-digest-drift", "compiler_prepared_archive"),
         ("source-drift", "declared_data_value"),
         ("checked-source-drift", "compiler_checked_source"),
         ("copier-drift", "compiler_copier_digest"),
@@ -1247,18 +1264,18 @@ def test_main_publisher_native_copy_and_retry(
 
     # The synthetic registry returns real OCI files. Only the fixed production
     # digest oracle is replaced by a synthetic immutable manifest in this test.
-    manifest_blobs = [bytes([v]) for v in range(1 + n.CADDY_RETAINED_LAYER_COUNT)]
+    manifest_blobs = [bytes([v]) for v in range(1 + compiler.CADDY_RETAINED_LAYER_COUNT)]
 
     def digest(data: bytes) -> str:
         return "sha256:" + n.sha(data)
 
     descriptors = [{"digest": digest(b), "size": len(b)} for b in manifest_blobs]
     header = json.dumps({"config": descriptors[0], "layers": descriptors[1:]}).encode()
-    manifest = header.ljust(n._retained_caddy_relation()["manifest"]["size"], b" ")
+    manifest = header.ljust(compiler._retained_caddy_relation()["manifest"]["size"], b" ")
     monkeypatch.setattr(publisher, "DIGEST", digest(manifest))
     subject = n.IMAGE_REPOSITORY + "@" + digest(manifest)
     monkeypatch.setattr(publisher, "SUBJECT", subject)
-    monkeypatch.setattr(n, "CADDY_COMPILER_SOURCE", subject)
+    monkeypatch.setattr(compiler, "CADDY_COMPILER_SOURCE", subject)
     if fault in existing_tags:
         package[0]["name"] = digest(manifest)
 
@@ -1278,8 +1295,10 @@ def test_main_publisher_native_copy_and_retry(
             member.size = len(data)
             archive.addfile(member, io.BytesIO(data))
     archive_bytes = packed.getvalue()
-    monkeypatch.setattr(n, "CADDY_RETAINED_COMPILER_BYTES", len(archive_bytes))
-    monkeypatch.setattr(n, "CADDY_RETAINED_COMPILER_SOURCE", "sha256:" + n.sha(archive_bytes))
+    monkeypatch.setattr(compiler, "CADDY_RETAINED_COMPILER_BYTES", len(archive_bytes))
+    monkeypatch.setattr(
+        compiler, "CADDY_RETAINED_COMPILER_SOURCE", "sha256:" + n.sha(archive_bytes)
+    )
 
     prepare_faults = {"preparation-settles-on-close", "preparation-stays-unsettled"}
     registry_faults = {"registry-cleanup-error", "registry-cleanup-and-readback"}
@@ -1463,6 +1482,8 @@ def test_main_publisher_native_copy_and_retry(
         monkeypatch.setenv("CADDY_PREPARED_DIRECTORY", output["directory"])
         if fault == "archive-drift":
             (stage / "compiler.oci.tar").write_bytes(b"other")
+        if fault == "archive-digest-drift":
+            (stage / "compiler.oci.tar").write_bytes(b"x" * len(archive_bytes))
         if fault == "copier-drift":
             (stage / "oras").write_bytes(b"other")
         if fault == "custody-drift":
@@ -1536,6 +1557,7 @@ def test_main_publisher_native_copy_and_retry(
         appeared = fault == "subject-appears-after-check"
         copied = not already_present and not appeared
         assert output["copies"] == int(copied)
+        assert output["subject"] == subject
         assert output["blobs"] == [r["digest"] for r in descriptors]
         operations = ["materialize", "login"]
         if not already_present:
@@ -1777,7 +1799,8 @@ def test_read_only_compiler_preparation_is_adjacent_to_the_sole_writer() -> None
     ("fault", "diagnostic"),
     [
         (None, None),
-        ("future", None),
+        ("other-compiler", "compiler_ordinary_recipe_pin"),
+        ("prior-compiler", "compiler_ordinary_recipe_pin"),
         ("checkout-modified", "compiler_ordinary_recipe_checkout"),
         ("mutable-pin", "compiler_ordinary_recipe_pin"),
         ("unavailable", "compiler_ordinary_incumbent_manifest_unverified"),
@@ -1796,7 +1819,9 @@ def test_ordinary_caddy_manifest_read_cannot_publish(
     path = tmp_path / recipe_name
     path.parent.mkdir()
     subject = publisher.SUBJECT
-    if fault == "future":
+    if fault == "prior-compiler":
+        subject = n.CADDY_COMPILER_SOURCE
+    elif fault == "other-compiler":
         subject = "ghcr.io/owner/compiler@sha256:" + "f" * 64
     elif fault == "mutable-pin":
         subject = "ghcr.io/owner/compiler:mutable"
@@ -1837,7 +1862,7 @@ def test_ordinary_caddy_manifest_read_cannot_publish(
         return {}
 
     monkeypatch.setattr(n.Native, "run", run)
-    monkeypatch.setattr(n, "caddy_compiler_manifest", manifest)
+    monkeypatch.setattr(compiler, "caddy_compiler_manifest", manifest)
     if diagnostic is None:
         publisher.verify_ordinary_compiler(tmp_path, tmp_path, time.monotonic() + 30, "2" * 40)
     else:
@@ -1845,7 +1870,7 @@ def test_ordinary_caddy_manifest_read_cannot_publish(
             publisher.verify_ordinary_compiler(tmp_path, tmp_path, time.monotonic() + 30, "2" * 40)
     assert observations[:2] == ["ordinary-recipe-tree", "ordinary-recipe-blob"]
     assert ("ordinary-compiler-manifest" in observations) == (
-        fault not in {"future", "checkout-modified", "mutable-pin"}
+        fault not in {"prior-compiler", "other-compiler", "checkout-modified", "mutable-pin"}
     )
 
 
@@ -1994,10 +2019,11 @@ def test_ordinary_main_after_251_commits_does_not_read_expired_pr_artifacts(
         ("wrong-grant", "compiler_recovery_repair_grant"),
         ("pre-repair", "compiler_recovery_protected_drift"),
         ("post-repair", "compiler_recovery_protected_drift"),
+        ("retained-drift", "compiler_recovery_protected_drift"),
         ("recipe", "compiler_recovery_repair_inventory"),
         ("missing-promoter", "compiler_recovery_repair_inventory"),
         ("missing-compiler", "compiler_recovery_repair_inventory"),
-        ("unexpected-retained", "compiler_recovery_repair_inventory"),
+        ("missing-retained", "compiler_recovery_repair_inventory"),
         ("missing-prometheus", "compiler_recovery_repair_inventory"),
         ("missing-rego", "compiler_recovery_repair_inventory"),
         ("manifest", "compiler_recovery_repair_inventory"),
@@ -2032,6 +2058,7 @@ def test_compiler_recovery_exact_repair_lineage(
         "scripts/ci/caddy_compiler/payload.pinned",
         "scripts/ci/caddy_compiler/produce.sh",
         "scripts/ci/caddy_compiler/repair.sh",
+        "scripts/ci/caddy_compiler/retained.py",
         publisher.native.MANIFEST_PATH,
         "scripts/ci/check_docker_runtime_dependency_surface.py",
         "scripts/ci/caddy_compiler/promote.py",
@@ -2046,8 +2073,8 @@ def test_compiler_recovery_exact_repair_lineage(
         repaired["scripts/ci/caddy_compiler/promote.py"] = b"original"
     if fault == "missing-compiler":
         repaired["scripts/ci/caddy_compiler/payload.pinned"] = b"original"
-    if fault == "unexpected-retained":
-        repaired["scripts/ci/caddy_compiler/retained.py"] = b"unexpected change"
+    if fault == "missing-retained":
+        repaired["scripts/ci/caddy_compiler/retained.py"] = b"original"
     if fault == "missing-prometheus":
         repaired["scripts/ci/prometheus_source_image.py"] = b"original"
     if fault == "missing-rego":
@@ -2063,6 +2090,8 @@ def test_compiler_recovery_exact_repair_lineage(
         files[base]["scripts/ci/prometheus_source_image.py"] = b"drift"
     if fault == "post-repair":
         files[head][".github/workflows/cd.yml"] = b"drift"
+    if fault == "retained-drift":
+        files[head]["scripts/ci/caddy_compiler/retained.py"] = b"drift"
     ancestry = []
 
     def grant(read: Any, pr: dict[str, Any], *, historical: bool) -> dict[str, str] | None:

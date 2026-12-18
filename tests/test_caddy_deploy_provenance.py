@@ -94,7 +94,7 @@ PROMETHEUS_RULES_HASH_CHECK = (
 
 GO_BUILDER = (
     "ghcr.io/katsiarynakavaleuskaya/pulseplate@"
-    "sha256:7a98818e36855681dc116d5166b30aa4efb7d8f6f7ece6d37d9653ab7e4bd215"
+    "sha256:0a48824ab1969e2aa9fe82800d3961847b8795220ed8ca0bf1c25fcbc3c9fa89"
 )
 NODE_BUILDER = (
     "node:24.22.1-bookworm-slim@"
@@ -384,9 +384,9 @@ EXPECTED_CADDY_FINAL_STAGE = (
             '      "c-ares>=1.34.8-r0" \\',
             '      "curl>=8.20.0-r0" \\',
             '      "libcurl>=8.20.0-r0" \\',
-            '      "busybox>=1.37.0-r32" \\',
-            '      "busybox-binsh>=1.37.0-r32" \\',
-            '      "ssl_client>=1.37.0-r32" \\',
+            '      "busybox>=1.37.0-r35" \\',
+            '      "busybox-binsh>=1.37.0-r35" \\',
+            '      "ssl_client>=1.37.0-r35" \\',
             '      "libcrypto3>=3.5.10-r0" \\',
             '      "libssl3>=3.5.10-r0" \\',
             '      "zlib>=1.4-r0"; \\',
@@ -864,6 +864,8 @@ def test_caddy_dockerfile_keeps_closed_fixed_openssl_final_stage_recipe() -> Non
         "insert-after-transaction",
         "lower-zlib-floor",
         "lower-busybox-floor",
+        "lower-busybox-binsh-floor",
+        "lower-ssl-client-floor",
     ),
 )
 def test_caddy_openssl_final_stage_snapshot_rejects_representative_byte_drift(
@@ -873,8 +875,13 @@ def test_caddy_openssl_final_stage_snapshot_rejects_representative_byte_drift(
     _assert_caddy_openssl_runtime_floor_contract(source)
     if case == "lower-floor":
         candidate = source.replace("3.5.10-r0", "3.5.9-r0")
-    elif case == "lower-busybox-floor":
-        candidate = source.replace("busybox>=1.37.0-r32", "busybox>=1.37.0-r31", 1)
+    elif case in {"lower-busybox-floor", "lower-busybox-binsh-floor", "lower-ssl-client-floor"}:
+        package = {
+            "lower-busybox-floor": "busybox",
+            "lower-busybox-binsh-floor": "busybox-binsh",
+            "lower-ssl-client-floor": "ssl_client",
+        }[case]
+        candidate = source.replace(f"{package}>=1.37.0-r35", f"{package}>=1.37.0-r34", 1)
     elif case == "lower-zlib-floor":
         candidate = source.replace("zlib>=1.4-r0", "zlib>=1.3.2-r1", 1)
     elif case == "partial-floor":
@@ -3494,6 +3501,67 @@ def test_caddy_counterfactual_metadata_owns_no_compiler_or_final_recipe_mutation
     )
 
 
+@pytest.mark.parametrize(
+    ("step", "active_imports"),
+    [
+        (
+            "Admit existing Caddy producer or exact retained subject",
+            {"CADDY_RETAINED_COMPILER_BYTES"},
+        ),
+        (
+            "Prepare the retained Caddy compiler",
+            {
+                "CADDY_COMPILER_SOURCE",
+                "CADDY_RETAINED_COMPILER_TAG",
+                "native_retained_caddy_compiler_identity",
+                "compiler_member",
+                "ZIP_LIMIT",
+            },
+        ),
+        (
+            "Qualify Caddy compiler and two independent root derivations",
+            {
+                "CADDY_COMPILER_SOURCE",
+                "CADDY_RETAINED_COMPILER_SOURCE",
+                "CADDY_RETAINED_COMPILER_TAG",
+                "native_retained_caddy_compiler_identity",
+                "native_container_image_identity",
+                "caddy_compiler_manifest",
+            },
+        ),
+        (
+            "Observe all-severity Caddy native report",
+            {
+                "CADDY_COMPILER_SOURCE",
+                "CADDY_RETAINED_COMPILER_TAG",
+                "native_retained_caddy_compiler_identity",
+            },
+        ),
+    ],
+)
+def test_caddy_workflow_imports_current_compiler_profile(
+    step: str, active_imports: set[str]
+) -> None:
+    imports = [
+        node
+        for node in ast.walk(ast.parse(_caddy_inline(step)))
+        if isinstance(node, ast.ImportFrom)
+    ]
+    observed = {
+        imported.name
+        for node in imports
+        if node.module == "scripts.ci.caddy_compiler.retained"
+        for imported in node.names
+    }
+    assert observed == active_imports
+    assert not any(
+        imported.name in active_imports
+        for node in imports
+        if node.module == "scripts.ci.prometheus_source_image"
+        for imported in node.names
+    )
+
+
 def test_caddy_compiler_verifies_stock_go_and_alpine_inventory_offline() -> None:
     directory = REPO_ROOT / "scripts/ci/caddy_compiler"
     dockerfile = (directory / "Dockerfile").read_text(encoding="utf-8").splitlines()
@@ -3508,6 +3576,9 @@ def test_caddy_compiler_verifies_stock_go_and_alpine_inventory_offline() -> None
         "1ab3b2ed59d179838467f14adbbbb9d0a852b203653aead268356465c3d4039f  /usr/local/go/bin/go",
         "51b8bad342f6c505b1be224bf7074f293fb2b2a36f4a0bacc28ad27329a585f4  /usr/local/go/src/net/http/transfer.go",
         "6930ec308b7355a45486f56baa9c39723ce10ce50584aa03667755b074770db4  /usr/local/go/VERSION",
+        "c052b732278c0ddae64ae49c1e1c0c0243a2657402a3dbd2028d6e75f24b1c8b  /inputs/busybox-1.38.0-r13.apk",
+        "dff14c9e59422138bc9317b8a6eedaf23aae8ed05b82b02a7d3a1dbf12cad7a4  /inputs/busybox-binsh-1.38.0-r13.apk",
+        "5933ae84f4ad0d1e60752ff39a8016e4a649f0e6817f3cb712f82234a7e97b0f  /inputs/ssl_client-1.38.0-r13.apk",
     ]
     repair = (directory / "repair.sh").read_text(encoding="utf-8").splitlines()
     assert [line for line in repair if line and not line.startswith("#")] == [
@@ -3516,18 +3587,42 @@ def test_caddy_compiler_verifies_stock_go_and_alpine_inventory_offline() -> None
         'test "$(cat /etc/alpine-release)" = 3.25.1',
         'test "$(go version)" = "go version go1.26.12 linux/amd64"',
         "sha256sum -c /inputs/payload.pinned",
+        "set -- /inputs/*.apk",
+        'test "$#" = 3',
+        'apk --no-network verify "$@"',
+        "cp -p /etc/apk/world /tmp/compiler-world",
+        "apk --no-logfile --no-network --no-cache --repositories-file /dev/null add --upgrade \\",
+        "  /inputs/busybox-1.38.0-r13.apk /inputs/busybox-binsh-1.38.0-r13.apk /inputs/ssl_client-1.38.0-r13.apk",
+        "cp -p /tmp/compiler-world /etc/apk/world",
+        "rm /tmp/compiler-world",
+        "shadow=$(mktemp)",
+        """awk -F: -v OFS=: -v day="$((SOURCE_DATE_EPOCH / 86400))" '""",
+        '  $1 == "klogd" {',
+        "    if ($3 !~ /^[0-9]+$/) exit 1",
+        "    $3 = day",
+        "    found++",
+        "  }",
+        "  { print }",
+        "  END { if (found != 1) exit 1 }",
+        '\' /etc/shadow > "$shadow"',
+        'echo "60f2ec72ae6eb1407b8765eb1dc0815b468d8eaf6d5c57da16083548f35a2201  $shadow" | sha256sum -c -',
+        'cat "$shadow" > /etc/shadow',
+        'rm "$shadow"',
+        """test "$(stat -c '%a:%u:%g' /etc/shadow)" = 640:0:42""",
+        'echo "061dc9aee8f82f806558d60fda09690ddc6efd495f24a7b49b2c74cc2f0c486b  /etc/apk/world" | sha256sum -c -',
         "inventory=$(apk --no-network --no-cache --repositories-file /dev/null info -v "
         "| LC_ALL=C sort | sha256sum | cut -d' ' -f1)",
-        'test "$inventory" = 40fdf39beffaee4b96413ea975e1e2d38f7f6cc6bee0de07ccb6b0371572c9cf',
+        'test "$inventory" = 82b3c709a21a01b2a14c4b2b04a3de409552b7a70bbbbd21c3c16454893faa9c',
+        "sha256sum -c /inputs/payload.pinned",
     ]
 
 
 def test_caddy_compiler_producer_pins_reproducible_output_before_materializing() -> None:
     script = (REPO_ROOT / "scripts/ci/caddy_compiler/produce.sh").read_text(encoding="utf-8")
     for line in (
-        "archive_sha=9a8d9932f37e5c29329020adf79039633440c3ca1e3b1f91e8278765127e825e",
-        "manifest_sha=7a98818e36855681dc116d5166b30aa4efb7d8f6f7ece6d37d9653ab7e4bd215",
-        "config_sha=2dbac8dc2b997911a9fd53e07708bdb3f69676cb1ad5149f3a5446837fe69ded",
+        "archive_sha=8af6aae793495e32931a1f56f23cd7eed9b788953ccb8061436b0a88717791e5",
+        "manifest_sha=0a48824ab1969e2aa9fe82800d3961847b8795220ed8ca0bf1c25fcbc3c9fa89",
+        "config_sha=f45c6eb00abf7d47419eb45dd80f361f5a747780adaabe1816a9f4fef1968b7b",
         "go_layer=c47c3303b1366b81636a10ea5346d0373fdfc43f512a0221b170c41406674d1c",
     ):
         assert script.splitlines().count(line) == 1
@@ -3539,7 +3634,7 @@ def test_caddy_compiler_producer_pins_reproducible_output_before_materializing()
         < materialize.index('verify_file "$config_sha"')
         < materialize.index("mv compiler.partial.tar compiler.oci.tar")
     )
-    assert "-eq 71666176" in script
+    assert "-eq 72208384" in script
     assert "--network=none --no-cache --platform linux/amd64" in script
     assert "--build-arg SOURCE_DATE_EPOCH=1797465600" in script
     assert "--tag pp2508-caddy-compiler:go1.26.12-alpine3.25 context" in script
@@ -3548,6 +3643,27 @@ def test_caddy_compiler_producer_pins_reproducible_output_before_materializing()
         "'.\"containerimage.digest\" == $digest' build-metadata.json >/dev/null\nmaterialize\n"
     )
     assert "context/repo" not in script and "APK_DIR" not in script
+    acquisition = script.split("\nrepo=https://", 1)[1].split("\ndone\n", 1)[0]
+    assert acquisition.splitlines() == [
+        "dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64",
+        "for pkg in busybox busybox-binsh ssl_client; do",
+        '  name="$pkg-1.38.0-r13.apk"',
+        '  target="context/$name"',
+        """  digest=$(awk -v path="/inputs/$name" '$2 == path {print $1}' context/payload.pinned)""",
+        '  [[ "$digest" =~ ^[a-f0-9]{64}$ ]] || { echo "invalid compiler input pin: $name" >&2; exit 1; }',
+        "  /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/curl --disable --fail --silent --show-error \\",
+        "    --proto '=https' --tlsv1.2 --max-time 45 --max-filesize 2097152 "
+        '--output "$target" "$repo/$name"',
+        '  verify_file "$digest" "$target"',
+        '  chmod 0644 "$target"',
+    ]
+    assert (
+        script.index('if [[ "$mode" == materialize ]]')
+        < script.index('if [[ "$mode" == prepare ]]; then exit 0; fi')
+        < script.index("repo=https://")
+        < script.index("private=$(mktemp")
+        < script.index("client 300s buildx build")
+    )
 
 
 @pytest.mark.parametrize(
@@ -3595,6 +3711,310 @@ def test_caddy_compiler_producer_rejects_the_retired_apk_argument(
         }
 
 
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "malformed"])
+def test_caddy_compiler_producer_rejects_unusable_apk_pin_before_acquisition(
+    tmp_path: Path, fault: str
+) -> None:
+    bash = shutil.which("bash")
+    assert bash is not None
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for name in ("dirname", "mkdir", "install", "awk"):
+        executable = shutil.which(name)
+        assert executable is not None
+        (tools / name).symlink_to(executable)
+    source = tmp_path / "source"
+    source.mkdir()
+    for name in ("Dockerfile", "repair.sh", "payload.pinned", "produce.sh"):
+        shutil.copyfile(REPO_ROOT / "scripts/ci/caddy_compiler" / name, source / name)
+    # Keep a broken admission path offline too. The sentinel replaces only the external downloader.
+    downloader = tmp_path / "download-sentinel"
+    downloader.write_text("#!/bin/sh\nexit 99\n")
+    downloader.chmod(0o755)
+    producer = source / "produce.sh"
+    script = producer.read_text()
+    assert script.count("/usr/bin/curl") == 1
+    producer.write_text(script.replace("/usr/bin/curl", shlex.quote(str(downloader)), 1))
+    pins = source / "payload.pinned"
+    lines = pins.read_text().splitlines()
+    pin = next(line for line in lines if line.endswith(" /inputs/busybox-1.38.0-r13.apk"))
+    if fault == "missing":
+        lines.remove(pin)
+    elif fault == "duplicate":
+        lines.append(pin)
+    else:
+        lines[lines.index(pin)] = "bad-sha  /inputs/busybox-1.38.0-r13.apk"
+    pins.write_text("\n".join(lines) + "\n")
+    output = tmp_path / "output"
+    result = subprocess.run(
+        [bash, str(source / "produce.sh"), "build", str(output)],
+        cwd=tmp_path,
+        env={"PATH": str(tools), "HOME": str(tmp_path), "LC_ALL": "C"},
+        capture_output=True,
+        timeout=5,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert result.stderr == b"invalid compiler input pin: busybox-1.38.0-r13.apk\n"
+    assert {name.name for name in (output / "context").iterdir()} == {
+        "Dockerfile",
+        "repair.sh",
+        "payload.pinned",
+    }
+    assert not list(output.glob(".compiler-client.*"))
+
+
+def _active_caddy_compiler_manifest() -> bytes:
+    # Actual BuildKit direct manifest; formatting is part of the immutable digest.
+    return b"""{
+  "schemaVersion": 2,
+  "mediaType": "application/vnd.oci.image.manifest.v1+json",
+  "config": {
+    "mediaType": "application/vnd.oci.image.config.v1+json",
+    "digest": "sha256:f45c6eb00abf7d47419eb45dd80f361f5a747780adaabe1816a9f4fef1968b7b",
+    "size": 2560
+  },
+  "layers": [
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:da0a1c98e295b19bf90c5840431e659b00b7b814a34fb0f154b38040131cf2a1",
+      "size": 3873817
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:b4af416520b6a5b613ef975e7395c2a23fc65b68f0181e122b0449f7337534c4",
+      "size": 244469
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:c47c3303b1366b81636a10ea5346d0373fdfc43f512a0221b170c41406674d1c",
+      "size": 67533647
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:bafea23e65354b905b9525c475d3f2bc7b7ca878875cb19f1da66973ead13aee",
+      "size": 126
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:4f4fb700ef54461cfa02571ae0db9a0dc1e0cdb5577484a6d75e68dc38e8acc1",
+      "size": 32
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:5b4d624638223138512d15b82dcf95b60da051591efe1a51e4c47b2654fa86c7",
+      "size": 541676,
+      "annotations": {
+        "buildkit/rewritten-timestamp": "1797465600"
+      }
+    }
+  ]
+}"""
+
+
+def _active_caddy_compiler_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, bytes, dict[str, Any]]:
+    from scripts.ci.caddy_compiler import retained
+
+    raw = _active_caddy_compiler_manifest()
+    digest = GO_BUILDER.split("@")[1]
+    descriptor = {
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "digest": digest,
+        "size": 1516,
+    }
+    assert "sha256:" + hashlib.sha256(raw).hexdigest() == digest
+    assert retained.caddy_compiler_manifest(raw) == descriptor
+    # Small deterministic transport. No approximation of the real manifest or native projection.
+    archive = tmp_path / "fixture-active-compiler.oci.tar"
+    archive.write_bytes(b"inert current Caddy OCI transport")
+    monkeypatch.setattr(retained, "CADDY_RETAINED_COMPILER_BYTES", archive.stat().st_size)
+    monkeypatch.setattr(
+        retained,
+        "CADDY_RETAINED_COMPILER_SOURCE",
+        "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest(),
+    )
+    image = {
+        "Id": digest,
+        "Os": "linux",
+        "Architecture": "amd64",
+        "RepoTags": ["pp2508-caddy-compiler:go1.26.12-alpine3.25"],
+        "RepoDigests": ["pp2508-caddy-compiler@" + digest],
+        "Config": {
+            "Env": [
+                "PATH=/go/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                "GOLANG_VERSION=1.26.12",
+                "GOTOOLCHAIN=local",
+                "GOPATH=/go",
+            ],
+            "Cmd": ["/bin/sh"],
+            "WorkingDir": "/go",
+        },
+        "RootFS": {
+            "Type": "layers",
+            "Layers": [
+                "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3",
+                "sha256:5ec647e662fa6ce9f30d9bd610efae60f72f703ef71403b5116e9a43169cb0cc",
+                "sha256:18f594b20d4bda479e13770613eabd4404faa771a028980752b1862dbb0e681e",
+                "sha256:57f53a29b6d96081e8e4b7bf710b895eec3748c3535a113aa15ae4ec84d6dce7",
+                "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+                "sha256:ed52831b16a28a2c0397196e2d4c1b0d4584bde6afc0caed57896bf850368665",
+            ],
+        },
+        "Descriptor": {
+            **descriptor,
+            "annotations": {
+                "io.containerd.image.name": "docker.io/library/pp2508-caddy-compiler:go1.26.12-alpine3.25",
+                "org.opencontainers.image.created": "2026-12-17T00:00:00Z",
+                "org.opencontainers.image.ref.name": "go1.26.12-alpine3.25",
+            },
+        },
+    }
+    return archive, raw, image
+
+
+def test_active_caddy_compiler_profile_rejects_historical_source(tmp_path: Path) -> None:
+    from scripts.ci import prometheus_source_image as historical
+    from scripts.ci.caddy_compiler import retained
+    from tests.test_prometheus_source_image import _corrected_caddy_compiler_manifest
+
+    assert retained.CADDY_COMPILER_SOURCE == GO_BUILDER
+    assert retained.CADDY_RETAINED_COMPILER_BYTES == 72208384
+    assert retained.CADDY_RETAINED_COMPILER_SOURCE == (
+        "sha256:8af6aae793495e32931a1f56f23cd7eed9b788953ccb8061436b0a88717791e5"
+    )
+    assert retained.ZIP_LIMIT == 72208384 + 1024**2
+    old_manifest = _corrected_caddy_compiler_manifest()
+    assert historical.caddy_compiler_manifest(old_manifest)["digest"] == (
+        historical.CADDY_COMPILER_SOURCE.split("@")[1]
+    )
+    with pytest.raises(
+        historical.QualificationError, match="^caddy_compiler_direct_manifest_size$"
+    ):
+        retained.caddy_compiler_manifest(old_manifest)
+    archive = tmp_path / "old-archive.oci.tar"
+    with archive.open("wb") as output:
+        output.truncate(historical.CADDY_RETAINED_COMPILER_BYTES)
+    with pytest.raises(historical.QualificationError, match="^caddy_compiler_retained_archive$"):
+        retained.native_retained_caddy_compiler_identity(
+            {}, archive, _active_caddy_compiler_manifest()
+        )
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (None, None),
+        ("archive-size", "caddy_compiler_retained_archive"),
+        ("archive-hash", "caddy_compiler_retained_archive"),
+        ("manifest-hash", "caddy_compiler_manifest_digest"),
+        ("not-image", "caddy_compiler_retained_image"),
+        ("old-diff-id", "declared_data_value"),
+        ("config-id", "declared_data_value"),
+        ("tag", "declared_data_value"),
+        ("repo-digest", "declared_data_value"),
+        ("platform", "declared_data_value"),
+        ("classic-config-missing", "declared_data_keys"),
+        ("config-environment", "declared_data_length"),
+        ("annotations", "declared_data_keys"),
+    ],
+)
+def test_active_caddy_compiler_loaded_image_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None
+) -> None:
+    from scripts.ci import prometheus_source_image as historical
+    from scripts.ci.caddy_compiler import retained
+
+    archive, raw, image = _active_caddy_compiler_fixture(tmp_path, monkeypatch)
+    relation = retained.native_retained_caddy_compiler_identity(image, archive, raw)
+    assert relation["engine_id"] == relation["operand"] == image["Id"]
+    assert relation["config_digest"] == json.loads(raw)["config"]["digest"]
+    assert relation["requested_root"] == retained.CADDY_RETAINED_COMPILER_SOURCE
+    image["Config"].update(historical._CURRENT_NATIVE_GO_CLASSIC_DEFAULTS)
+    assert retained.native_retained_caddy_compiler_identity(image, archive, raw) == relation
+    if fault is None:
+        return
+    observed: Any = image
+    if fault == "archive-size":
+        archive.write_bytes(b"")
+    elif fault == "archive-hash":
+        archive.write_bytes(b"X" * archive.stat().st_size)
+    elif fault == "manifest-hash":
+        raw = raw[::-1]
+    elif fault == "not-image":
+        observed = None
+    elif fault == "old-diff-id":
+        image["RootFS"]["Layers"][-1] = historical._CADDY_RETAINED_DIFF_IDS[-1]
+    elif fault == "config-id":
+        image["Id"] = relation["config_digest"]
+    elif fault == "tag":
+        image["RepoTags"] = ["pp2508-caddy-compiler:foreign"]
+    elif fault == "repo-digest":
+        image["RepoDigests"] = [GO_BUILDER]
+    elif fault == "platform":
+        image["Architecture"] = "arm64"
+    elif fault == "classic-config-missing":
+        del image["Config"]["Hostname"]
+    elif fault == "config-environment":
+        image["Config"]["Env"].append("GOTOOLCHAIN=auto")
+    elif fault == "annotations":
+        del image["Descriptor"]["annotations"]
+    with pytest.raises(historical.QualificationError, match=f"^{diagnostic}$"):
+        retained.native_retained_caddy_compiler_identity(observed, archive, raw)
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (None, None),
+        ("old-source", "caddy_compiler_source"),
+        ("old-relation", "declared_data_value"),
+        ("missing-config", "caddy_compiler_retained_container"),
+        ("config-id", "declared_data_value"),
+        ("config-tag", "declared_data_value"),
+        ("descriptor", "declared_data_type"),
+        ("platform", "declared_data_value"),
+    ],
+)
+def test_active_caddy_compiler_container_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None
+) -> None:
+    from scripts.ci import prometheus_source_image as historical
+    from scripts.ci.caddy_compiler import retained
+
+    archive, raw, image = _active_caddy_compiler_fixture(tmp_path, monkeypatch)
+    relation = retained.native_retained_caddy_compiler_identity(image, archive, raw)
+    expected_source = retained.CADDY_RETAINED_COMPILER_SOURCE
+    actual = {
+        "Image": image["Id"],
+        "Config": {"Image": image["Id"]},
+        "ImageManifestDescriptor": {
+            **image["Descriptor"],
+            "platform": {"architecture": "amd64", "os": "linux"},
+        },
+    }
+    retained.native_container_image_identity(actual, relation, expected_source=expected_source)
+    if fault is None:
+        return
+    if fault == "old-source":
+        expected_source = historical.CADDY_RETAINED_COMPILER_SOURCE
+    elif fault == "old-relation":
+        relation = historical._retained_caddy_relation()
+    elif fault == "missing-config":
+        del actual["Config"]
+    elif fault == "config-id":
+        actual["Image"] = relation["config_digest"]
+    elif fault == "config-tag":
+        actual["Config"]["Image"] = retained.CADDY_RETAINED_COMPILER_TAG
+    elif fault == "descriptor":
+        del actual["ImageManifestDescriptor"]
+    elif fault == "platform":
+        actual["ImageManifestDescriptor"]["platform"]["architecture"] = "arm64"
+    with pytest.raises(historical.QualificationError, match=f"^{diagnostic}$"):
+        retained.native_container_image_identity(actual, relation, expected_source=expected_source)
+
+
 @pytest.mark.parametrize(
     ("mode", "action", "number", "event", "attempt", "accepted"),
     [
@@ -3620,7 +4040,7 @@ def test_caddy_compiler_construction_follows_the_admitted_dispatch(
 ) -> None:
     from contextlib import nullcontext
 
-    from scripts.ci import prometheus_source_image as native
+    from scripts.ci.caddy_compiler import retained
 
     head = "a" * 40
     admission = tmp_path / "caddy-admission"
@@ -3687,7 +4107,7 @@ def test_caddy_compiler_construction_follows_the_admitted_dispatch(
 
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(subprocess, "check_output", inspect_image)
-    monkeypatch.setattr(native, "native_retained_caddy_compiler_identity", identify)
+    monkeypatch.setattr(retained, "native_retained_caddy_compiler_identity", identify)
     monkeypatch.chdir(REPO_ROOT)
     script = compile(
         _caddy_inline("Prepare the retained Caddy compiler"), "<Caddy compiler preparation>", "exec"
@@ -3724,9 +4144,8 @@ def test_caddy_retained_compiler_reuse_qualifies_the_original_archive_before_out
 
     from scripts.ci.caddy_compiler import retained
     from scripts.ci import prometheus_source_image as native
-    from tests.test_prometheus_source_image import _retained_compiler_fixture
 
-    fixture_archive, manifest, image = _retained_compiler_fixture(tmp_path, monkeypatch)
+    fixture_archive, manifest, image = _active_caddy_compiler_fixture(tmp_path, monkeypatch)
     content = fixture_archive.read_bytes()
     download = tmp_path / "caddy-original-compiler"
     download.mkdir()
@@ -3803,7 +4222,7 @@ def test_caddy_retained_compiler_reuse_qualifies_the_original_archive_before_out
             if fault == "existing-image":
                 return f"fixture:foreign {image['Id']} <none>\n".encode()
             return b""
-        assert argv[4:] == ["inspect", native.CADDY_RETAINED_COMPILER_TAG]
+        assert argv[4:] == ["inspect", retained.CADDY_RETAINED_COMPILER_TAG]
         operations.append("inspect")
         observed = (
             {**image, "Id": "sha256:" + "f" * 64} if fault == "different-loaded-image" else image
@@ -3821,7 +4240,7 @@ def test_caddy_retained_compiler_reuse_qualifies_the_original_archive_before_out
         assert github_output.read_text().splitlines() == [
             f"layout={layout}",
             f"archive={saved_archive}",
-            f"source={native.CADDY_COMPILER_SOURCE}",
+            f"source={retained.CADDY_COMPILER_SOURCE}",
             f"digest={image['Id']}",
         ]
     else:
@@ -7024,6 +7443,7 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
     from types import SimpleNamespace
 
     from scripts.ci import prometheus_source_image as native_owner
+    from scripts.ci.caddy_compiler import retained
 
     step_name = "Qualify Caddy compiler and two independent root derivations"
     _caddy_budget_fixture(tmp_path, monkeypatch)
@@ -7065,7 +7485,7 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
     monkeypatch.setattr(Path, "read_bytes", read_bytes)
     manifest_raw = b'{"fixture":"direct compiler manifest"}'
     image = (
-        "sha256:2dbac8dc2b997911a9fd53e07708bdb3f69676cb1ad5149f3a5446837fe69ded"
+        "sha256:f45c6eb00abf7d47419eb45dd80f361f5a747780adaabe1816a9f4fef1968b7b"
         if native_form == "config"
         else GO_BUILDER.split("@")[1]
     )
@@ -7081,10 +7501,10 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
         return {
             "mediaType": "application/vnd.oci.image.manifest.v1+json",
             "digest": current_compiler.split("@")[1],
-            "size": 1512,
+            "size": 1516,
         }
 
-    monkeypatch.setattr(native_owner, "caddy_compiler_manifest", compiler_manifest)
+    monkeypatch.setattr(retained, "caddy_compiler_manifest", compiler_manifest)
 
     def retained_identity(
         observed: dict[str, Any], archive: Path, raw: bytes, *, deadline: float
@@ -7095,7 +7515,7 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
             raise RuntimeError("synthetic compiler identity rejected")
         return {"operand": image, "representation": native_form}
 
-    monkeypatch.setattr(native_owner, "native_retained_caddy_compiler_identity", retained_identity)
+    monkeypatch.setattr(retained, "native_retained_caddy_compiler_identity", retained_identity)
     monkeypatch.setattr(caddy_surface, "validate_trivy_image_report", lambda *_: None)
     monkeypatch.setattr(caddy_surface, "CADDY_XNET062_INCUMBENT_FILES", {})
     monkeypatch.setattr(caddy_surface, "CADDY_XNET064_INCUMBENT_FILES", {})
@@ -7113,12 +7533,12 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
     def native_image_identity(
         actual: dict[str, Any], relation: dict[str, str], *, expected_source: str
     ) -> None:
-        assert expected_source == native_owner.CADDY_RETAINED_COMPILER_SOURCE
+        assert expected_source == retained.CADDY_RETAINED_COMPILER_SOURCE
         assert relation["operand"] == image
         assert relation["representation"] == native_form
         assert actual["Image"] == actual["Config"]["Image"] == relation["operand"]
 
-    monkeypatch.setattr(native_owner, "native_container_image_identity", native_image_identity)
+    monkeypatch.setattr(retained, "native_container_image_identity", native_image_identity)
 
     @contextmanager
     def phase(name: str) -> Any:
@@ -7187,7 +7607,7 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
             assert argv[0] == "/synthetic/docker"
             command = argv[3]
             if command == "image":
-                assert argv[-1] == native_owner.CADDY_RETAINED_COMPILER_TAG
+                assert argv[-1] == retained.CADDY_RETAINED_COMPILER_TAG
                 return json.dumps(
                     [{"Id": image, "Os": "linux", "Architecture": "amd64", "Config": {"Env": []}}]
                 ).encode()
@@ -8344,6 +8764,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     from scripts.ci import prometheus_source_image as transport
+    from scripts.ci.caddy_compiler import retained
 
     for key in tuple(os.environ):
         if any(
@@ -8921,7 +9342,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                 compiler.update(
                     id=32,
                     name=f"caddy-compiler-{artifact_run}-1",
-                    size_in_bytes=transport.CADDY_RETAINED_COMPILER_BYTES + 128,
+                    size_in_bytes=retained.CADDY_RETAINED_COMPILER_BYTES + 128,
                     created_at="2026-10-31T00:29:30Z",
                     expires_at="9999-12-31T00:00:00Z",
                 )
