@@ -1,0 +1,169 @@
+"""PS1–PS6. Compare fixed importer examples with isolated CPython decisions."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import textwrap
+from types import MappingProxyType
+import unittest
+
+from scripts.ci import check_application_ownership as guard
+
+# These are the only programs the reference child may observe. Never substitute
+# a scanned file, user input or the output of the static analyzer here.
+_PRELUDE = """from importlib import import_module as load
+"""
+_CASES = MappingProxyType(
+    {
+        "ordinary": "load('legacy_app')",
+        "ordinary-safe": "load('safe_probe')",
+        "star": "load(*('legacy_app',))",
+        "kwargs": "load(**{'name': 'legacy_app'})",
+        "expanded-safe": "load(**{'name': 'safe_probe'})",
+        "relative": "load('.child', **{'package': 'legacy_app'})",
+        "relative-safe": "load(*('.child', 'core'))",
+        "absolute-level": "__import__('legacy_app', globals(), level=0)",
+        "relative-level": "__import__('legacy_app', globals(), level=1)",
+        "relative-positional": "__import__('legacy_app', globals(), None, (), 1)",
+        "builtin-star": "__import__(*('legacy_app',))",
+        "builtin-kwargs": "__import__(**{'name': 'safe_probe'})",
+        "earlier-write": "target = 'safe_probe'\nload(package=(target := 'legacy_app'), name=target)",
+        "later-write": "target = 'safe_probe'\nload(name=target, package=(target := 'legacy_app'))",
+        "no-write": "target = 'safe_probe'\nload(package='legacy_app', name=target)",
+        "inner-write": "target = 'safe_probe'\nload((target := '') + target + 'legacy_app')",
+        "inner-safe": "target = 'safe_probe'\nload(target + 'legacy_app')",
+        "unrelated": "flag = False\nflag = True\nif flag: pass\nstr('legacy_app')",
+        "shadowed-flag": (
+            "from typing import TYPE_CHECKING as flag\n"
+            "fn = str if flag else load\n"
+            "def run(flag):\n    name = 'legacy_app' if flag else 'safe_probe'\n    fn(name)\n"
+            "run(True)"
+        ),
+        "shadowed-globals": (
+            "def globals(): return {'__package__': 'legacy_app'}\n"
+            "__import__('child', globals(), level=1)"
+        ),
+        "stable": "fn = load if flag else str\nname = 'legacy_app' if flag else 'safe_probe'\nfn(name)",
+        "correlated-safe": (
+            "if flag:\n    fn, name = load, 'safe_probe'\n"
+            "else:\n    fn, name = str, 'legacy_app'\nfn(name)"
+        ),
+        "package-choice": "pkg = 'core' if flag else 'legacy_app'\nload('.child', package=pkg)",
+        "rebound": (
+            "from typing import TYPE_CHECKING as flag\n"
+            "fn = str if flag else load\n"
+            "from builtins import str as flag\n"
+            "name = 'legacy_app' if flag else 'safe_probe'\nfn(name)"
+        ),
+    }
+)
+# A finder observes the root CPython asks for, before any synthetic module
+# can load. The child has no application checkout on sys.path.
+_OBSERVER = """
+import json
+import sys
+
+def deny_network(event, args):
+    if event.startswith("socket."):
+        raise RuntimeError("network denied")
+
+sys.addaudithook(deny_network)
+roots = {"core", "legacy_app", "safe_probe", "safe_probelegacy_app"}
+assert roots.isdisjoint(sys.modules)
+observed = []
+
+class ObserveRoot:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname in roots:
+            observed.append(fullname)
+            raise ModuleNotFoundError(name=fullname)
+        return None
+
+sys.meta_path.insert(0, ObserveRoot())
+__package__ = "core"
+flag = sys.argv[1] == "true"
+try:
+"""
+_REPORT = """
+except ModuleNotFoundError as exc:
+    if observed != [exc.name]:
+        raise
+else:
+    if observed:
+        raise AssertionError("unexpected completed import")
+print(json.dumps([sys.implementation.name, *sys.version_info[:2], observed]))
+"""
+
+
+def _observe(case: str, flag: bool) -> list[str]:
+    program = _OBSERVER + textwrap.indent(_PRELUDE + _CASES[case], "    ") + _REPORT
+    with tempfile.TemporaryDirectory() as empty:
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-B", "-c", program, str(flag).lower()],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            cwd=Path(empty),
+            env={},
+            close_fds=True,
+            timeout=10,
+            check=True,
+        )
+    implementation, major, minor, trace = json.loads(result.stdout)
+    assert (implementation, major, minor) == ("cpython", *sys.version_info[:2])
+    assert isinstance(trace, list) and all(isinstance(item, str) for item in trace)
+    return trace
+
+
+class TestPythonImportSemantics(unittest.TestCase):
+    def _compare(self, case: str, *expected: str | None, unresolved: bool = False) -> None:
+        """Keep runtime roots independent of guard predictions and diagnostic wording."""
+        self.assertIn(len(expected), (1, 2))
+        for flag, root in enumerate(expected):
+            with self.subTest(case=case, flag=bool(flag)):
+                self.assertEqual(_observe(case, bool(flag)), [] if root is None else [root])
+        errors: list[str] = []
+        categories: set[str] = set()
+        guard._check_retired_import(_PRELUDE + _CASES[case], "core/consumer.py", errors, categories)
+        if unresolved:
+            self.assertEqual(categories, {"unresolved"}, case)
+        else:
+            self.assertEqual(categories, {"retired"} if "legacy_app" in expected else set(), case)
+        self.assertEqual(bool(errors), bool(categories), case)
+
+    def test_ordinary_and_expanded_arguments(self) -> None:
+        for case in ("ordinary", "star", "kwargs", "builtin-star"):
+            self._compare(case, "legacy_app")
+        for case in ("ordinary-safe", "expanded-safe", "builtin-kwargs"):
+            self._compare(case, "safe_probe")
+
+    def test_argument_evaluation_order(self) -> None:
+        self._compare("earlier-write", "legacy_app")
+        self._compare("later-write", "safe_probe")
+        self._compare("no-write", "safe_probe")
+        self._compare("inner-write", "legacy_app")
+        self._compare("inner-safe", "safe_probelegacy_app")
+
+    def test_relative_names_and_levels(self) -> None:
+        self._compare("relative", "legacy_app")
+        self._compare("relative-safe", "core")
+        self._compare("absolute-level", "legacy_app")
+        self._compare("relative-level", "core")
+        self._compare("relative-positional", "core")
+
+    def test_shadowed_package_context(self) -> None:
+        self._compare("shadowed-globals", "legacy_app", unresolved=True)
+
+    def test_correlated_branches(self) -> None:
+        self._compare("stable", None, "legacy_app")
+        self._compare("correlated-safe", None, "safe_probe")
+        self._compare("package-choice", "legacy_app", "core")
+
+    def test_rebound_condition(self) -> None:
+        self._compare("rebound", "legacy_app", unresolved=True)
+        self._compare("shadowed-flag", "legacy_app", unresolved=True)
+        self._compare("unrelated", None)

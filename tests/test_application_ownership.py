@@ -2533,8 +2533,12 @@ def test_cli_ignores_words_in_diagnostic_paths(
 
 @pytest.mark.parametrize("module", ["legacy_app", "time"])
 def test_unpacking_matches_direct_lookup_across_owners(module: str) -> None:
-    prelude = "from importlib import import_module as load\n"
-    for expression in (f"load({module!r})", f"load(**{{'name': {module!r}}})"):
+    prelude = "from importlib import import_module as load\ntarget = 'time'\n"
+    for expression in (
+        f"load({module!r})",
+        f"load(**{{'name': {module!r}}})",
+        f"load(package=(target := {module!r}), name=target)",
+    ):
         app_sources = _api_key_sources()
         app_sources[guard.CANONICAL_API_KEY] += f"\n{prelude}getattr({expression}, 'get_api_key')\n"
         errors = guard.validate_api_key_dependency_ownership(app_sources)
@@ -2606,3 +2610,18 @@ def test_rebound_import_flag_cannot_prove_branch_correlation(ownership_repo: Pat
         encoding="utf-8",
     )
     assert any("conditional import" in error for error in guard.validate_repo(ownership_repo))
+
+
+def test_cli_distinguishes_unresolved_import_from_proven_target(
+    ownership_repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (ownership_repo / "core/consumer.py").write_text(
+        "def globals(): return {'__package__': 'legacy_app'}\n"
+        "__import__('child', globals(), level=1)\n",
+        encoding="utf-8",
+    )
+    assert guard.main(["--repo-root", str(ownership_repo)]) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        "ERROR: potential retired import cannot be resolved",
+        "ERROR: application ownership validation failed",
+    ]

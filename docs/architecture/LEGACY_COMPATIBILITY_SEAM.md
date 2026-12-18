@@ -1450,7 +1450,32 @@ a module. Arbitrary execution, nested branch combinations and formatting
 specifications are outside this proof. A negative static result cannot
 establish that a third-party client has migrated. The CLI prints fixed
 diagnostic categories without echoing source values.
-See `scripts/ci/check_application_ownership.py:8753`.
+See `scripts/ci/check_application_ownership.py:8773`.
+
+## Python import semantics
+
+The independent cases in `tests/test_python_import_semantics.py:1` compare
+the guard with CPython using the following acceptance criteria.
+
+- **PS1** Run the same fixed examples on CPython 3.11, 3.12 and 3.13. The
+  child observes an attempted module root before loading any synthetic module.
+- **PS2** Earlier argument assignments affect later arguments. A later
+  assignment cannot change a previously evaluated name.
+- **PS3** Distinguish absolute and relative imports, including package
+  arguments, builtin globals and a shadowed globals function.
+- **PS4** Observe both arms of a stable flag. A rebound flag cannot prove
+  that the selected loader and target are safe together.
+- **PS5** Match direct and literal unpacked arguments for both loaders.
+  An observed safe branch cannot cancel a reachable retired import.
+  The two ambiguous contexts above must block validation with a separate
+  unresolved diagnostic. Neither proves that a retired module was imported.
+- **PS6** The child receives only fixed test programs, an empty environment
+  and an empty working directory, with isolated startup and a network denial
+  hook. Never execute text read from files under review. A missing trace,
+  unexpected exception, timeout or interpreter mismatch fails the case.
+
+These controls describe the finite examples. They do not establish behavior
+for arbitrary Python source or prove production use of an HTTP alias.
 
 ## Validation
 

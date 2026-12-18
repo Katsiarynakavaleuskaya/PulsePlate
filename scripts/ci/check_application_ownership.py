@@ -481,16 +481,23 @@ def _collect_binding_counts(tree: ast.Module) -> Counter[str]:
     return counts
 
 
-def _resolve_static_string(node: ast.AST, bindings: Mapping[str, str]) -> str | None:
+def _resolve_static_string(
+    node: ast.AST, bindings: Mapping[str, str], *, writes: dict[str, str | None] | None = None
+) -> str | None:
     if isinstance(node, ast.NamedExpr):
-        return _resolve_static_string(node.value, bindings)
+        assigned = _resolve_static_string(node.value, bindings, writes=writes)
+        if writes is not None and isinstance(node.target, ast.Name):
+            writes[node.target.id] = assigned
+        return assigned
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.Name):
+        if writes is not None and node.id in writes:
+            return writes[node.id]
         return bindings.get(node.id)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left = _resolve_static_string(node.left, bindings)
-        right = _resolve_static_string(node.right, bindings)
+        left = _resolve_static_string(node.left, bindings, writes=writes)
+        right = _resolve_static_string(node.right, bindings, writes=writes)
         if left is not None and right is not None:
             return left + right
         return None
@@ -502,7 +509,7 @@ def _resolve_static_string(node: ast.AST, bindings: Mapping[str, str]) -> str | 
             elif isinstance(value, ast.FormattedValue):
                 if value.format_spec is not None or value.conversion != -1:
                     return None
-                formatted_value = _resolve_static_string(value.value, bindings)
+                formatted_value = _resolve_static_string(value.value, bindings, writes=writes)
                 if formatted_value is None:
                     return None
                 parts.append(formatted_value)
@@ -516,12 +523,12 @@ def _resolve_static_string(node: ast.AST, bindings: Mapping[str, str]) -> str | 
         and len(node.args) == 1
         and isinstance(node.args[0], (ast.List, ast.Tuple))
     ):
-        separator = _resolve_static_string(node.func.value, bindings)
+        separator = _resolve_static_string(node.func.value, bindings, writes=writes)
         if separator is None:
             return None
         items: list[str] = []
         for item in node.args[0].elts:
-            item_value = _resolve_static_string(item, bindings)
+            item_value = _resolve_static_string(item, bindings, writes=writes)
             if item_value is None:
                 return None
             items.append(item_value)
@@ -1289,6 +1296,10 @@ class ApplicationOwnershipAnalysisError(RuntimeError):
 
 class _LoopBudgetError(ApplicationOwnershipAnalysisError):
     """The lexical analyzer exhausted its loop budget."""
+
+
+class _UnresolvedImport(ApplicationOwnershipAnalysisError):
+    """A potential retired import lacks a reliable lexical context."""
 
 
 class _ApiKeyLookupVisitor(ast.NodeVisitor):
@@ -7918,13 +7929,15 @@ def _import_target(
     except TypeError:
         return None
 
-    def value_at(argument: ast.AST) -> str | None:
-        # The visitor snapshots each expression before evaluating it. Earlier
-        # arguments can already have rebound names used by later arguments.
+    # Binding a signature reorders keyword arguments. Evaluate the original
+    # argument sequence once, retaining left-to-right writes only in this call.
+    writes: dict[str, str | None] = {}
+    values: dict[ast.AST, str | None] = {}
+    for argument in (*args, *keywords.values()):
         visible = snapshots.get(id(argument), strings) if snapshots is not None else strings
-        return _resolve_static_string(argument, visible)
+        values[argument] = _resolve_static_string(argument, visible, writes=writes)
 
-    name = value_at(bound["name"])
+    name = values[bound["name"]]
     package: str | None
     if name is None:
         return None
@@ -7948,9 +7961,7 @@ def _import_target(
             references is None
             or references.get(id(context), {}).get("globals") != "builtins.globals"
         ):
-            raise ApplicationOwnershipAnalysisError(
-                f"{filename}: relative import context cannot be established"
-            )
+            raise _UnresolvedImport(f"{filename}: relative import context cannot be established")
         package = ".".join(Path(filename).parent.parts)
         name = "." * level + name
     else:
@@ -7959,7 +7970,7 @@ def _import_target(
         package_arg = bound.get("package")
         if package_arg is None:
             return None
-        package = value_at(package_arg)
+        package = values[package_arg]
     if not package:
         return None
     try:
@@ -8696,7 +8707,8 @@ def _imports_retired_module(tree: ast.Module, filename: str) -> bool:
 
     # One simple, stable condition is sufficient to retain the correlation
     # between loader, target and package. Reuse the lexical visitor per arm.
-    for variant in _import_branches(tree):
+    variants, ambiguous = _import_branches(tree)
+    for variant in variants:
         references, strings, _ = _collect_lexical_binding_snapshots(variant, filename=filename)
         for call in ast.walk(variant):
             if not isinstance(call, ast.Call) or id(call) not in references:
@@ -8705,6 +8717,10 @@ def _imports_retired_module(tree: ast.Module, filename: str) -> bool:
             loader = _resolve_lifecycle_reference(
                 call.func, references=references[id(call)], static_string_bindings=bindings
             )
+            if loader not in _IMPORT_SIGNATURES and loader != _POSSIBLE_IMPORT_CALLABLE_REFERENCE:
+                continue
+            if ambiguous and loader == _POSSIBLE_IMPORT_CALLABLE_REFERENCE:
+                raise _UnresolvedImport("conditional import flag has multiple bindings")
             choices = (
                 _IMPORT_SIGNATURES if loader == _POSSIBLE_IMPORT_CALLABLE_REFERENCE else (loader,)
             )
@@ -8721,7 +8737,7 @@ def _imports_retired_module(tree: ast.Module, filename: str) -> bool:
     return False
 
 
-def _import_branches(tree: ast.Module) -> tuple[ast.Module, ...]:
+def _import_branches(tree: ast.Module) -> tuple[tuple[ast.Module, ...], bool]:
     """Project at most two arms of a single unmodified simple flag."""
     flags = {
         node.test.id
@@ -8729,15 +8745,19 @@ def _import_branches(tree: ast.Module) -> tuple[ast.Module, ...]:
         if isinstance(node, (ast.If, ast.IfExp)) and isinstance(node.test, ast.Name)
     }
     if len(flags) != 1:
-        return (tree,)
+        return (tree,), bool(flags)
     flag = next(iter(flags))
-    if _collect_binding_counts(tree)[flag] > 1:
-        raise ApplicationOwnershipAnalysisError("conditional import flag has multiple bindings")
-    if any(
-        isinstance(node, ast.Name) and node.id == flag and not isinstance(node.ctx, ast.Load)
+    if _collect_binding_counts(tree)[flag] > 1 or any(
+        isinstance(node, ast.arg)
+        and node.arg == flag
+        or isinstance(node, ast.Name)
+        and node.id == flag
+        and not isinstance(node.ctx, ast.Load)
         for node in ast.walk(tree)
     ):
-        return (tree,)
+        # A repeated spelling may refer to unrelated bindings. Only report
+        # uncertainty if lexical resolution finds a possible import callable.
+        return (tree,), True
     variants = (copy.deepcopy(tree), copy.deepcopy(tree))
     for variant, truth in zip(variants, (True, False), strict=True):
         for node in ast.walk(variant):
@@ -8747,7 +8767,7 @@ def _import_branches(tree: ast.Module) -> tuple[ast.Module, ...]:
                 and node.test.id == flag
             ):
                 node.test = ast.Constant(value=truth)
-    return variants
+    return variants, False
 
 
 def validate_repo(repo_root: Path) -> list[str]:
@@ -8832,6 +8852,8 @@ def _validate_repo(repo_root: Path, categories: set[str]) -> list[str]:
         except ApplicationOwnershipAnalysisError as exc:
             if isinstance(exc, _LoopBudgetError):
                 categories.add("budget")
+            elif isinstance(exc, _UnresolvedImport):
+                categories.add("unresolved")
             errors.append(str(exc))
     if all(filename in app_sources for filename in owners[2:]):
         errors.extend(
@@ -8857,6 +8879,8 @@ def _check_retired_import(
     except ApplicationOwnershipAnalysisError as exc:
         if isinstance(exc, _LoopBudgetError):
             categories.add("budget")
+        elif isinstance(exc, _UnresolvedImport):
+            categories.add("unresolved")
         errors.append(str(exc))
 
 
@@ -8882,6 +8906,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("ERROR: loop binding analysis exceeded its iteration budget", file=sys.stderr)
         if "owner" in categories:
             print("ERROR: API-key ownership check failed", file=sys.stderr)
+        if "unresolved" in categories:
+            print("ERROR: potential retired import cannot be resolved", file=sys.stderr)
         if "retired" in categories:
             print("ERROR: retired module or import detected", file=sys.stderr)
         print("ERROR: application ownership validation failed", file=sys.stderr)

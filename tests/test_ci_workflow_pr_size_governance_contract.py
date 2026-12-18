@@ -10082,3 +10082,10 @@ def test_ios_ui_boot_rejects_empty_udid_before_any_child(monkeypatch: pytest.Mon
     with pytest.raises(SystemExit) as caught:
         exec(compile(_ios_ui_boot_python(), "<workflow-ios-ui-boot>", "exec"), {})
     assert caught.value.code == 1
+
+
+def test_route_contract_groups_run_import_semantics() -> None:
+    workflow = _load_ci_workflow()
+    for job in ("test-pr", "test-feature"):
+        targets = _contract_suite_targets_by_group(workflow, job_id=job)
+        assert "tests/test_python_import_semantics.py" in targets["route_contract_safety"]
