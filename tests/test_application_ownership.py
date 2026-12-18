@@ -2475,3 +2475,57 @@ def test_cli_reports_ownership_failures_without_raw_diagnostics(
     assert "ERROR: API-key ownership check failed" in captured.err
     assert "ERROR: retired module or import detected" in captured.err
     assert "ERROR: application ownership validation failed" in captured.err
+
+
+@pytest.mark.parametrize(
+    ("source", "blocked"),
+    [
+        ("load(f\"{'legacy_app'}\")", True),
+        ("load(f\"{'legacy_app':_>11}\")", False),
+        ("load(f\"{'legacy_app'!r}\")", False),
+        ("load(*('legacy_app',))", True),
+        ("load(*('time',))", False),
+        ("load(**{'name': 'legacy_app'})", True),
+        ("load(**{'name': 'time'})", False),
+        ("load('.child', **{'package': 'legacy_app'})", True),
+        ("load(*('.child', 'core'))", False),
+        ("__import__('legacy_app', globals(), level=1)", False),
+        ("__import__('legacy_app', globals(), level=0)", True),
+        ("__import__('legacy_app', globals(), None, (), 1)", False),
+        ("target = 'legacy_app' if flag else 'time'\nload(target)", True),
+        ("target = 'math' if flag else 'time'\nload(target)", False),
+        ("pkg = 'core' if flag else 'legacy_app'\nload('.child', package=pkg)", True),
+        (
+            "if flag:\n    fn, name = load, 'time'\nelse:\n    fn, name = str, 'legacy_app'\nfn(name)",
+            False,
+        ),
+        (
+            "if flag:\n    fn, name = load, 'legacy_app'\nelse:\n    fn, name = str, 'time'\nfn(name)",
+            True,
+        ),
+        ("fn = load if flag else str\nname = 'time' if flag else 'legacy_app'\nfn(name)", False),
+        ("fn = load if flag else str\nname = 'legacy_app' if flag else 'time'\nfn(name)", True),
+    ],
+)
+def test_loader_target_binding(ownership_repo: Path, source: str, blocked: bool) -> None:
+    (ownership_repo / "core/consumer.py").write_text(
+        "from importlib import import_module as load\n" + source, encoding="utf-8"
+    )
+    expected = ["core/consumer.py: import of retired legacy_app is forbidden"] if blocked else []
+    assert guard.validate_repo(ownership_repo) == expected
+
+
+@pytest.mark.parametrize("args", ["**{'name': 'app'}", "*('app',)", "'.mod', **{'package': 'app'}"])
+def test_lifespan_checks_literal_expansions(args: str) -> None:
+    source = f"from importlib import import_module\nimport_module({args})"
+    assert guard.validate_lifecycle_ownership("pass", source) == [
+        "app/bootstrap/lifespan.py: dynamic facade lookup is forbidden"
+    ]
+
+
+def test_cli_ignores_words_in_diagnostic_paths(
+    ownership_repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (ownership_repo / "core/retired_API-key_notes.py").write_text("def (", encoding="utf-8")
+    assert guard.main(["--repo-root", str(ownership_repo)]) == 1
+    assert capsys.readouterr().err == "ERROR: application ownership validation failed\n"

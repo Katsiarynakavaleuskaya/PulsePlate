@@ -9,7 +9,9 @@ import copy
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from importlib import import_module
 from importlib.util import resolve_name
+from inspect import signature
 from pathlib import Path
 import re
 import sys
@@ -519,6 +521,8 @@ def _resolve_static_string(node: ast.AST, bindings: Mapping[str, str]) -> str | 
             if isinstance(value, ast.Constant) and isinstance(value.value, str):
                 parts.append(value.value)
             elif isinstance(value, ast.FormattedValue):
+                if value.format_spec is not None or value.conversion != -1:
+                    return None
                 formatted_value = _resolve_static_string(value.value, bindings)
                 if formatted_value is None:
                     return None
@@ -567,15 +571,6 @@ def _assignment_target_escapes_value(node: ast.AST) -> bool:
     if isinstance(node, (ast.Tuple, ast.List)):
         return any(_assignment_target_escapes_value(element) for element in node.elts)
     return False
-
-
-def _dynamic_import_module_arg(call: ast.Call) -> ast.AST | None:
-    if call.args:
-        return call.args[0]
-    for keyword in call.keywords:
-        if keyword.arg in {"name", "module"}:
-            return keyword.value
-    return None
 
 
 _MAX_ITERABLE_ELEMENT_BINDING_DEPTH = 8
@@ -1311,6 +1306,10 @@ def _indexed_tuple_shape(reference: str | None) -> tuple[int, int] | None:
 
 class ApplicationOwnershipAnalysisError(RuntimeError):
     """Fail-closed diagnostic for bounded lexical analysis exhaustion."""
+
+
+class _LoopBudgetError(ApplicationOwnershipAnalysisError):
+    """The lexical analyzer exhausted its loop budget."""
 
 
 class _ApiKeyLookupVisitor(ast.NodeVisitor):
@@ -2302,7 +2301,7 @@ class _ApiKeyLookupVisitor(ast.NodeVisitor):
 
     def _consume_loop_iteration(self) -> None:
         if self._remaining_loop_iterations <= 0:
-            raise ApplicationOwnershipAnalysisError(
+            raise _LoopBudgetError(
                 f"{self.filename}: loop binding analysis exceeded "
                 f"{_MAX_TOTAL_LOOP_BINDING_ITERATIONS} total iterations"
             )
@@ -4037,7 +4036,7 @@ class _ApiKeyLookupVisitor(ast.NodeVisitor):
                 break
             loop_head = next_head
         else:
-            raise ApplicationOwnershipAnalysisError(
+            raise _LoopBudgetError(
                 f"{self.filename}: loop binding analysis did not converge within "
                 f"{_MAX_LOOP_BINDING_ITERATIONS} iterations"
             )
@@ -4131,7 +4130,7 @@ class _ApiKeyLookupVisitor(ast.NodeVisitor):
                 break
             loop_head = next_head
         else:
-            raise ApplicationOwnershipAnalysisError(
+            raise _LoopBudgetError(
                 f"{self.filename}: loop binding analysis did not converge within "
                 f"{_MAX_LOOP_BINDING_ITERATIONS} iterations"
             )
@@ -7887,22 +7886,83 @@ def _is_facade_module_name(module_name: str) -> bool:
     return module_name in {"app", "legacy_app"} or module_name.startswith(("app.", "legacy_app."))
 
 
-def _import_target(
-    call: ast.Call, argument: ast.AST, loader: str, strings: Mapping[str, str]
-) -> str | None:
-    """Resolve known module names using Python's package-relative import rules."""
-    name = _resolve_static_string(argument, strings)
-    if name is None or not name.startswith("."):
-        return name
-    if loader not in {"importlib.import_module", _POSSIBLE_IMPORT_CALLABLE_REFERENCE}:
+_IMPORT_SIGNATURES = {
+    "importlib.import_module": signature(import_module),
+    "builtins.__import__": signature(__import__),
+}
+
+
+def _import_arguments(
+    call: ast.Call,
+) -> tuple[tuple[ast.expr, ...], dict[str, ast.AST]] | None:
+    """Normalize literal expansions without running the inspected code."""
+    args, unknown = _expand_static_positional_arguments(call.args)
+    if unknown:
         return None
-    package_arg = call.args[1] if len(call.args) >= 2 else None
+    keywords: dict[str, ast.AST] = {}
     for keyword in call.keywords:
-        if keyword.arg == "package":
-            package_arg = keyword.value
-    if package_arg is None:
+        if keyword.arg is not None:
+            if keyword.arg in keywords:
+                return None
+            keywords[keyword.arg] = keyword.value
+            continue
+        entries = _resolve_static_mapping(keyword.value, {})
+        if entries is None:
+            return None
+        unpacked: dict[str, ast.AST] = {}
+        for key, value in entries:
+            if key is None or (name := _resolve_static_string(key, {})) is None:
+                return None
+            unpacked[name] = value
+        if keywords.keys() & unpacked.keys():
+            return None
+        keywords.update(unpacked)
+    return args, keywords
+
+
+def _import_target(
+    call: ast.Call,
+    loader: str,
+    strings: Mapping[str, str],
+    filename: str,
+) -> str | None:
+    """Bind the real loader signature and resolve a known relative package."""
+    arguments = _import_arguments(call)
+    if arguments is None or loader not in _IMPORT_SIGNATURES:
         return None
-    package = _resolve_static_string(package_arg, strings)
+    args, keywords = arguments
+    try:
+        bound = _IMPORT_SIGNATURES[loader].bind(*args, **keywords).arguments
+    except TypeError:
+        return None
+    name = _resolve_static_string(bound["name"], strings)
+    package: str | None
+    if name is None:
+        return None
+    if loader == "builtins.__import__":
+        level = _literal_value(bound["level"]) if "level" in bound else 0
+        if level == 0:
+            return name
+        context = bound.get("globals")
+        if not (
+            isinstance(level, int)
+            and 0 < level <= len(Path(filename).parts)
+            and isinstance(context, ast.Call)
+            and isinstance(context.func, ast.Name)
+            and context.func.id == "globals"
+            and not context.args
+            and not context.keywords
+        ):
+            return None
+        package = ".".join(Path(filename).parent.parts)
+        name = "." * level + name
+    else:
+        if not name.startswith("."):
+            return name
+        package_arg = bound.get("package")
+        if package_arg is None:
+            return None
+        package = _resolve_static_string(package_arg, strings)
     if not package:
         return None
     try:
@@ -7943,10 +8003,7 @@ def _uses_dynamic_facade_lookup(tree: ast.Module) -> bool:
             _DYNAMIC_LIFECYCLE_REFERENCE,
         }:
             continue
-        argument = _dynamic_import_module_arg(node)
-        if argument is None:
-            continue
-        module_name = _import_target(node, argument, function_reference, scoped_strings)
+        module_name = _import_target(node, function_reference, scoped_strings, CANONICAL_LIFESPAN)
         if module_name is None or _is_facade_module_name(module_name):
             return True
     return False
@@ -8600,7 +8657,7 @@ def _imports_retired_module(tree: ast.Module, filename: str) -> bool:
     def retired(name: str | None) -> bool:
         return name is not None and name.partition(".")[0] == "legacy_app"
 
-    calls: list[tuple[ast.Call, ast.AST]] = []
+    candidates = False
     missing = set("legacy_app")
     for node in ast.walk(tree):
         if isinstance(node, ast.Import) and any(retired(alias.name) for alias in node.names):
@@ -8614,48 +8671,87 @@ def _imports_retired_module(tree: ast.Module, filename: str) -> bool:
             if fragment in "legacy_app":
                 missing.difference_update(fragment)
         if isinstance(node, ast.Call):
-            argument = _dynamic_import_module_arg(node)
+            expanded = _import_arguments(node)
+            if expanded is None:
+                continue
+            args, keywords = expanded
+            argument = args[0] if args else keywords.get("name")
             if argument is None:
                 continue
             literal = _resolve_static_string(argument, {})
             if literal is None or literal.startswith(".") or retired(literal):
-                calls.append((node, argument))
-    if missing or not calls:
+                candidates = True
+    if missing or not candidates:
         return False
 
-    references, strings, _ = _collect_lexical_binding_snapshots(tree, filename=filename)
-    for call, argument in calls:
-        if id(call) not in references:
-            continue
-        bindings = strings[id(call)]
-        loader = _resolve_lifecycle_reference(
-            call.func, references=references[id(call)], static_string_bindings=bindings
-        )
-        if (
-            loader is not None
-            and loader
-            in {
-                "builtins.__import__",
-                "importlib.import_module",
-                _POSSIBLE_IMPORT_CALLABLE_REFERENCE,
-            }
-            and retired(_import_target(call, argument, loader, bindings))
-        ):
-            return True
+    # One simple, stable condition is sufficient to retain the correlation
+    # between loader, target and package. Reuse the lexical visitor per arm.
+    for variant in _import_branches(tree):
+        references, strings, _ = _collect_lexical_binding_snapshots(variant, filename=filename)
+        for call in ast.walk(variant):
+            if not isinstance(call, ast.Call) or id(call) not in references:
+                continue
+            bindings = strings[id(call)]
+            loader = _resolve_lifecycle_reference(
+                call.func, references=references[id(call)], static_string_bindings=bindings
+            )
+            choices = (
+                _IMPORT_SIGNATURES if loader == _POSSIBLE_IMPORT_CALLABLE_REFERENCE else (loader,)
+            )
+            if any(
+                choice is not None and retired(_import_target(call, choice, bindings, filename))
+                for choice in choices
+            ):
+                return True
     return False
+
+
+def _import_branches(tree: ast.Module) -> tuple[ast.Module, ...]:
+    """Project at most two arms of a single unmodified simple flag."""
+    flags = {
+        node.test.id
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.If, ast.IfExp)) and isinstance(node.test, ast.Name)
+    }
+    if len(flags) != 1:
+        return (tree,)
+    flag = next(iter(flags))
+    if any(
+        isinstance(node, ast.Name) and node.id == flag and not isinstance(node.ctx, ast.Load)
+        for node in ast.walk(tree)
+    ):
+        return (tree,)
+    variants = (copy.deepcopy(tree), copy.deepcopy(tree))
+    for variant, truth in zip(variants, (True, False), strict=True):
+        for node in ast.walk(variant):
+            if (
+                isinstance(node, (ast.If, ast.IfExp))
+                and isinstance(node.test, ast.Name)
+                and node.test.id == flag
+            ):
+                node.test = ast.Constant(value=truth)
+    return variants
 
 
 def validate_repo(repo_root: Path) -> list[str]:
     """Run independent checks even when the retired module is absent."""
+    return _validate_repo(repo_root, set())
+
+
+def _validate_repo(repo_root: Path, categories: set[str]) -> list[str]:
     errors: list[str] = []
     for name in ("legacy_app.py", "legacy_app", "legacy_app.pyc"):
         path = repo_root / name
         if path.exists() or path.is_symlink():
+            categories.add("retired")
             errors.append(f"{name}: retired Python module must remain absent")
 
     doc_text = _read(repo_root / LEGACY_SEAM_DOC, repo_root, errors)
     if doc_text is not None:
-        errors.extend(validate_legacy_seam_doc(doc_text))
+        doc_errors = validate_legacy_seam_doc(doc_text)
+        if doc_errors:
+            categories.add("document")
+        errors.extend(doc_errors)
 
     app_sources: dict[str, str] = {}
     for package in ("app", "core", "providers"):
@@ -8678,14 +8774,14 @@ def validate_repo(repo_root: Path) -> list[str]:
                 continue
             if package == "app":
                 app_sources[filename] = source
-            _check_retired_import(source, filename, errors)
+            _check_retired_import(source, filename, errors, categories)
 
     for path in sorted(repo_root.glob("*.py")):
         if path.name == "legacy_app.py":
             continue
         source = _read(path, repo_root, errors)
         if source is not None:
-            _check_retired_import(source, path.name, errors)
+            _check_retired_import(source, path.name, errors, categories)
 
     owners = (
         FOOD_SEARCH_BOOTSTRAP,
@@ -8700,8 +8796,13 @@ def validate_repo(repo_root: Path) -> list[str]:
             errors.append(f"{filename}: canonical source is missing or empty")
 
     try:
-        errors.extend(validate_api_key_dependency_ownership(app_sources))
+        owner_errors = validate_api_key_dependency_ownership(app_sources)
+        if owner_errors:
+            categories.add("owner")
+        errors.extend(owner_errors)
     except ApplicationOwnershipAnalysisError as exc:
+        if isinstance(exc, _LoopBudgetError):
+            categories.add("budget")
         errors.append(str(exc))
     if FOOD_SEARCH_BOOTSTRAP in app_sources and CANONICAL_LIFESPAN in app_sources:
         try:
@@ -8711,6 +8812,8 @@ def validate_repo(repo_root: Path) -> list[str]:
                 )
             )
         except ApplicationOwnershipAnalysisError as exc:
+            if isinstance(exc, _LoopBudgetError):
+                categories.add("budget")
             errors.append(str(exc))
     if all(filename in app_sources for filename in owners[2:]):
         errors.extend(
@@ -8724,13 +8827,18 @@ def validate_repo(repo_root: Path) -> list[str]:
     return sorted(set(errors))
 
 
-def _check_retired_import(source: str, filename: str, errors: list[str]) -> None:
+def _check_retired_import(
+    source: str, filename: str, errors: list[str], categories: set[str]
+) -> None:
     tree, parse_errors = _parse_source(source, filename=filename)
     errors.extend(parse_errors)
     try:
         if tree is not None and _imports_retired_module(tree, filename):
+            categories.add("retired")
             errors.append(f"{filename}: import of retired legacy_app is forbidden")
     except ApplicationOwnershipAnalysisError as exc:
+        if isinstance(exc, _LoopBudgetError):
+            categories.add("budget")
         errors.append(str(exc))
 
 
@@ -8747,16 +8855,16 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     repo_root = Path(args.repo_root).resolve()
-    errors = validate_repo(repo_root)
-    if errors:
+    categories: set[str] = set()
+    if _validate_repo(repo_root, categories):
         # Never log source-derived text, filenames or exception payloads.
-        if any(error.startswith(LEGACY_SEAM_DOC + ":") for error in errors):
+        if "document" in categories:
             print("ERROR: compatibility document check failed", file=sys.stderr)
-        if any("loop binding analysis exceeded" in error for error in errors):
+        if "budget" in categories:
             print("ERROR: loop binding analysis exceeded its iteration budget", file=sys.stderr)
-        if any("API-key" in error for error in errors):
+        if "owner" in categories:
             print("ERROR: API-key ownership check failed", file=sys.stderr)
-        if any("retired" in error for error in errors):
+        if "retired" in categories:
             print("ERROR: retired module or import detected", file=sys.stderr)
         print("ERROR: application ownership validation failed", file=sys.stderr)
         return 1

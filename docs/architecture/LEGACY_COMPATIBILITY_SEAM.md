@@ -1444,7 +1444,13 @@ The 132 historical exports remain documented above. Their canonical owners
 are checked in `tests/test_legacy_bmi_shims.py`. The CLI scans application,
 core, provider and root Python sources for imports of the retired module.
 The canonical owner checks still run when the module is absent.
-See `scripts/ci/check_application_ownership.py:8648`.
+The static check binds literal positional and keyword expansions using the
+Python loader signatures. It can follow one simple, unchanged flag within
+a module. Arbitrary execution, nested branch combinations and formatting
+specifications are outside this proof. A negative static result cannot
+establish that a third-party client has migrated. The CLI prints fixed
+diagnostic categories without echoing source values.
+See `scripts/ci/check_application_ownership.py:8736`.
 
 ## Validation
 
