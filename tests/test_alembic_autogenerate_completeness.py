@@ -28,7 +28,7 @@ ENV_PATH = REPO_ROOT / "alembic" / "env.py"
 COMPARISON_PATH = REPO_ROOT / "core" / "db_alembic_comparison.py"
 REMOVED_OWNERSHIP_PATH = REPO_ROOT / "core" / "db_alembic_ownership.py"
 CHECKER_PATH = REPO_ROOT / "scripts" / "ci" / "check_alembic_autogenerate_completeness.py"
-HEAD = "202608290001"
+HEAD = "202612190001"
 
 
 def _fake_connection(

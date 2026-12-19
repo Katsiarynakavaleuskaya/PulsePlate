@@ -602,6 +602,15 @@ Avoid `# type: ignore[no-any-return]` and prefer typed locals over `cast()`.
 - Unexpected validation failures must keep stable generic client envelopes and
   must not log key values, exception messages, or credential-bearing traceback.
 
+### Native account access
+
+Only the Apple exchange may create a permanent owner or issue a native session.
+Use the session resolver from `app/security/account_session.py` for self-read.
+Reject API-key and cookie fallback, and keep opaque session credentials out of
+logs, validation payloads, analytics and tier decisions. The legacy Users API
+and numeric support tools must exclude account records. Account linking,
+history, paid access and consent each require their own reviewed authority.
+
 ### Canonical admin scheduler access
 
 - `core/food_apis/scheduler_runtime.py` owns scheduler-mode resolution and the
