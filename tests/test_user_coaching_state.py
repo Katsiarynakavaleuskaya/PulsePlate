@@ -4,32 +4,42 @@ from __future__ import annotations
 
 import json
 from datetime import date, datetime, timedelta, timezone
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, event, func, select
 from sqlalchemy.orm import Session
 
 from app.models import NutritionEvent
+from app.schemas.account_profile import ConfirmRequest, PreviewRequest, RestrictRequest
 from app.schemas.user_coaching_state import (
+    AccountPlanningGoal,
     AdherenceSnapshot,
     CoachingGoalAuthoritySnapshotV1,
     NoInterventionReason,
+    PlanningUnavailable,
     PromptSafeGoalAuthorityContext,
     RecentBehaviorSnapshot,
     UserCoachingStateV1,
 )
+from app.security import account_session as auth
+from app.services import account_profile as profiles
 from app.services import coaching_state_builder as builder_module
+from app.services.apple_sign_in import AppleClient, InvalidLogin
 from app.services.coaching_state_builder import (
     RECENT_EVENT_SCAN_LIMIT,
+    build_account_planning_context,
     build_user_coaching_state,
     to_prompt_safe_context,
 )
+from core import db
 from core.bayes.adherence_model import AdherenceState
 from core.bayes.adherence_service import DEFAULT_ANALYZER_KEY
-from core.models import AnalyzerStateModel, User
+from core.models import AccountProfileGoal, AnalyzerStateModel, User
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -1102,3 +1112,195 @@ def test_service_only_files_do_not_wire_public_runtime_or_write_paths() -> None:
         "session.flush(",
     ):
         assert forbidden not in target_text
+
+
+_PLANNING_GOAL = {"code": "meal_planning", "starts_on": "2020-01-01", "ends_before": "2099-01-01"}
+_PLANNING_PROFILE = {
+    "sex": "female",
+    "age": 39,
+    "age_observed_on": "2020-01-01",
+    "height_cm": 166.5,
+    "weight_kg": 81.9,
+    "units": "metric",
+    "activity": "moderate",
+    "goal": "maintain",
+}
+
+
+def _session_for(subject: str) -> str:
+    client = AppleClient("test-team", "native.test", uuid4().hex)
+    attempt = auth.consume(client, auth.start(client).state)
+    return auth.issue(sha256(subject.encode()).hexdigest(), attempt).access_token
+
+
+@pytest.fixture
+def planning_owner(monkeypatch: pytest.MonkeyPatch, isolated_sqlite_database: Path) -> str:
+    monkeypatch.setenv("FEATURE_ACCOUNT_APPLE_SIGN_IN", "true")
+    monkeypatch.setenv("ACCOUNT_LEGACY_WORKERS_DRAINED", "true")
+    monkeypatch.setenv("FEATURE_ACCOUNT_PROFILE", "true")
+    return _session_for("planning-owner")
+
+
+def _review(token: str, revision: int, **changes: object) -> ConfirmRequest:
+    request = PreviewRequest.model_validate({"base_revision": revision, **changes})
+    proposal = profiles.preview(token, request)
+    return ConfirmRequest(preview_ref=proposal.preview_ref, operation_id=uuid4().hex)
+
+
+def _grant_goal(token: str) -> ConfirmRequest:
+    request = _review(
+        token, 0, profile=_PLANNING_PROFILE, new_goal=_PLANNING_GOAL, grant="planning_prompts"
+    )
+    profiles.confirm(token, request)
+    return request
+
+
+def test_account_planning_reads_only_current_owner_and_never_joins_history(
+    planning_owner: str,
+) -> None:
+    token = planning_owner
+    other_session = _session_for("planning-owner")
+    other_account = _session_for("another-owner")
+    principal = auth.authenticated(token)
+    proposal = _review(token, 0, profile=_PLANNING_PROFILE)
+    assert build_account_planning_context(token=other_session) == PlanningUnavailable(
+        reason="no_goal"
+    )
+    profiles.confirm(token, proposal)
+    assert build_account_planning_context(token=token) == PlanningUnavailable(reason="no_goal")
+    profiles.confirm(token, _review(token, 1, new_goal=_PLANNING_GOAL))
+    denied = build_account_planning_context(token=other_session)
+    assert denied.model_dump() == {"reason": "no_permission"}
+    accepted = profiles.confirm(token, _review(token, 2, grant="planning_prompts"))
+    assert accepted.current.coaching and accepted.current.coaching.permission
+    statements: list[str] = []
+
+    def observe(
+        conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool
+    ) -> None:
+        statements.append(statement.lower())
+
+    with db.get_session_factory()() as session:
+        bind = session.get_bind()
+        event.listen(bind, "before_cursor_execute", observe)
+        try:
+            context = build_account_planning_context(token=other_session)
+        finally:
+            event.remove(bind, "before_cursor_execute", observe)
+        legacy = build_user_coaching_state(user_id=principal.user_id, session=session)
+        assert not legacy.goal.has_active_authority
+    sql = " ".join(statements)
+    assert "account_profile_goals" in sql
+    for table in (NutritionEvent.__tablename__, AnalyzerStateModel.__tablename__):
+        assert table not in sql
+    assert isinstance(context, AccountPlanningGoal)
+    assert context.revision == 3
+    assert context.goal.has_active_authority
+    assert context.goal.goal_version_ref == accepted.current.coaching.version_ref
+    assert context.permission_ref == accepted.current.coaching.permission.permission_ref
+    assert context.notice_version == profiles.NOTICE_VERSION
+    assert context.purpose == "planning_prompts"
+    assert context.code == "meal_planning"
+    assert context.starts_on == date(2020, 1, 1) and context.ends_before == date(2099, 1, 1)
+    payload = context.model_dump_json()
+    for private in (principal.account_ref, token, other_session, "height_cm", "weight_kg", "age"):
+        assert private not in payload
+    assert build_account_planning_context(token=other_account) == PlanningUnavailable(
+        reason="no_goal"
+    )
+    _grant_goal(other_account)
+    other = build_account_planning_context(token=other_account)
+    assert isinstance(other, AccountPlanningGoal)
+    assert other.goal.goal_ref != context.goal.goal_ref
+    assert other.permission_ref != context.permission_ref
+    auth.logout(token)
+    with pytest.raises(InvalidLogin):
+        build_account_planning_context(token=token)
+    assert build_account_planning_context(token=other_session) == context
+
+
+def test_account_planning_rechecks_permission_revision_and_replacement(
+    planning_owner: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = planning_owner
+    receipt = _grant_goal(token)
+    initial = build_account_planning_context(token=token)
+    assert isinstance(initial, AccountPlanningGoal)
+    with monkeypatch.context() as changed:
+        changed.setattr(profiles, "NOTICE_VERSION", "planning-v2")
+        assert build_account_planning_context(token=token).model_dump() == {
+            "reason": "no_permission"
+        }
+    with monkeypatch.context() as disabled:
+        disabled.setenv("FEATURE_ACCOUNT_PROFILE", "false")
+        assert build_account_planning_context(token=token).model_dump() == {"reason": "disabled"}
+    assert initial.goal.goal_version_ref
+    profiles.restrict(
+        token,
+        RestrictRequest(
+            base_revision=1,
+            action="revoke_permission",
+            goal_version_ref=initial.goal.goal_version_ref,
+            permission_ref=initial.permission_ref,
+        ),
+    )
+    assert profiles.confirm(token, receipt).current.revision == 2
+    assert build_account_planning_context(token=token).model_dump() == {"reason": "no_permission"}
+    profiles.confirm(token, _review(token, 2, grant="planning_prompts"))
+    profiles.confirm(token, _review(token, 3, new_goal=_PLANNING_GOAL))
+    assert build_account_planning_context(token=token).model_dump() == {"reason": "no_permission"}
+    profiles.confirm(token, _review(token, 4, grant="planning_prompts"))
+    current = build_account_planning_context(token=token)
+    assert isinstance(current, AccountPlanningGoal)
+    assert current.goal.goal_ref == initial.goal.goal_ref
+    assert current.goal.goal_version_ref != initial.goal.goal_version_ref
+    assert current.permission_ref != initial.permission_ref
+    profiles.confirm(token, _review(token, 5, profile={"goal": "loss"}))
+    assert build_account_planning_context(token=token).model_dump() == {"reason": "paused"}
+    profiles.confirm(token, _review(token, 6, resume=True))
+    resumed = build_account_planning_context(token=token)
+    assert isinstance(resumed, AccountPlanningGoal)
+    assert resumed.revision == 7
+    assert resumed.goal.goal_version_ref
+    profiles.restrict(
+        token,
+        RestrictRequest(
+            base_revision=7, action="withdraw", goal_version_ref=resumed.goal.goal_version_ref
+        ),
+    )
+    assert build_account_planning_context(token=token).model_dump() == {"reason": "withdrawn"}
+
+
+def test_account_planning_uses_utc_days_and_denies_inconsistent_storage(
+    planning_owner: str,
+) -> None:
+    token = planning_owner
+    _grant_goal(token)
+    today = datetime.now(timezone.utc).date()
+    factory = db.get_session_factory()
+    with factory.begin() as session:
+        row = session.scalars(select(AccountProfileGoal)).one()
+        row.starts_on = today
+    active = build_account_planning_context(token=token)
+    assert isinstance(active, AccountPlanningGoal)
+    with pytest.raises(ValidationError):
+        AccountPlanningGoal.model_validate(
+            {**active.model_dump(), "goal": CoachingGoalAuthoritySnapshotV1()}
+        )
+    with factory.begin() as session:
+        row = session.scalars(select(AccountProfileGoal)).one()
+        row.starts_on = today - timedelta(days=1)
+        row.ends_before = today
+    assert build_account_planning_context(token=token).model_dump() == {"reason": "outside_period"}
+    with factory.begin() as session:
+        row = session.scalars(select(AccountProfileGoal)).one()
+        row.ends_before = today + timedelta(days=10)
+        row.granted_at = None
+    with pytest.raises(auth.AccountUnavailable):
+        build_account_planning_context(token=token)
+    with factory.begin() as session:
+        row = session.scalars(select(AccountProfileGoal)).one()
+        row.granted_at = row.confirmed_at
+        row.goal_ref = "malformed goal"
+    with pytest.raises(auth.AccountUnavailable):
+        build_account_planning_context(token=token)

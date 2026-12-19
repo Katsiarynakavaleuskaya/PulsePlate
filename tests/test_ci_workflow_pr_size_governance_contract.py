@@ -3029,8 +3029,8 @@ def test_changes_job_uses_node24_paths_filter_pin_and_keeps_ios_filters() -> Non
     for path in ios_filters:
         assert f"`{path}`" in agents_text
 
-    assert "Xcode 27.2 (matches the current iOS SDK lane)" in agents_text
-    assert "exact Xcode 27.2 fallback at `/Applications/Xcode.app`" in agents_text
+    assert "Xcode 27.3 (matches the current iOS SDK lane)" in agents_text
+    assert "exact Xcode 27.3 fallback at `/Applications/Xcode.app`" in agents_text
     assert "Xcode 16.x (matches project format)" not in agents_text
     assert "Xcode 16.4 → 16.3 → 16.2" not in agents_text
 
@@ -3050,18 +3050,19 @@ def test_changes_job_uses_node24_paths_filter_pin_and_keeps_ios_filters() -> Non
         )
         priority_positions = [
             executable_xcode_lines.index(f'"/Applications/Xcode_{version}.app/Contents/Developer"')
-            for version in ("27.2.0", "27.2")
+            for version in ("27.3.0", "27.3")
         ]
         priority_positions.append(
             executable_xcode_lines.index('"/Applications/Xcode.app/Contents/Developer"')
         )
         assert priority_positions == sorted(priority_positions)
         assert "for sdk in iphoneos iphonesimulator; do" in executable_xcode_lines
-        assert 'if [ "$XCODE_VERSION" != "27.2" ]; then' in executable_xcode_lines
-        assert 'if [ "$sdk_version" != "27.2" ]; then' in executable_xcode_lines
-        assert "Apple Swift version 6.4" in executable_xcode_lines
+        assert 'if [ "$XCODE_VERSION" != "27.3" ]; then' in executable_xcode_lines
+        assert 'if [ "$sdk_version" != "27.3" ]; then' in executable_xcode_lines
+        assert 'export DEVELOPER_DIR="$SELECTED"' in executable_xcode_lines
+        assert '"Apple Swift version 6.4"([.][0-9]+)?[[:space:]]' in executable_xcode_lines
         assert (
-            'python3 ../scripts/ci/select_ios_simulator.py --family "${{ matrix.family }}"'
+            'python3 ../scripts/ci/select_ios_simulator.py --family "${{ matrix.family }}" --provision'
             in job_steps[3]["run"]
         )
         assert "simctl list devices" not in job_steps[3]["run"]
@@ -6323,7 +6324,7 @@ IOS_RELEASE_BUILD_RUN_SHA256 = (
 )
 # Non-secret SHA-256 of the exact yaml.safe_load() UI smoke run scalar; no normalization.
 IOS_UI_SMOKE_RUN_SHA256 = (
-    "62583b464621aa55974ca97c5fc236ba78e56289a73336d09d17da3ee21a3030"  # pragma: allowlist secret
+    "351169929b6191bb8575bdf017bd398e01091e50e23891e26b6f38d26339b076"  # pragma: allowlist secret
 )
 
 
@@ -6352,7 +6353,7 @@ def _assert_ios_release_build_contract(workflow: dict[str, object]) -> None:
     assert ios_tests["if"] == IOS_TESTS_JOB_IF
     assert "continue-on-error" not in ios_tests
     assert ios_tests["timeout-minutes"] == (
-        "${{ fromJSON(vars.IOS_TESTS_JOB_TIMEOUT_MINUTES || '60') }}"
+        "${{ fromJSON(vars.IOS_TESTS_JOB_TIMEOUT_MINUTES || '75') }}"
     )
 
     steps = ios_tests["steps"]
@@ -6361,7 +6362,7 @@ def _assert_ios_release_build_contract(workflow: dict[str, object]) -> None:
     step_names = [step.get("name") for step in steps]
     assert step_names == [
         "Checkout",
-        "Select Xcode (require exact 27.2 and iOS 27.2 SDK)",
+        "Select Xcode (require exact 27.3 and iOS 27.3 SDK)",
         "Cache SwiftPM packages (SourcePackages only, not Build)",
         "Select iOS simulator destination (stable)",
         IOS_APPSTORE_VERIFY_STEP_NAME,
@@ -6463,15 +6464,18 @@ def _assert_ios_family_matrix_contract(workflow: dict[str, object]) -> None:
         assert isinstance(steps, list)
         selection = next(step for step in steps if step.get("id") == "select-destination")
         assert selection["working-directory"] == "ios"
+        assert selection["timeout-minutes"] == 15
         assert selection["env"] == {
             "DEVELOPER_DIR": "${{ steps.select-xcode.outputs.developer_dir }}"
         }
         assert (
-            'python3 ../scripts/ci/select_ios_simulator.py --family "${{ matrix.family }}"'
+            'python3 ../scripts/ci/select_ios_simulator.py --family "${{ matrix.family }}" --provision'
             in selection["run"]
         )
         if job_id == "ios-ui-smoke":
-            assert job["timeout-minutes"] == 45
+            assert job["timeout-minutes"] == (
+                "${{ fromJSON(vars.IOS_UI_SMOKE_JOB_TIMEOUT_MINUTES || '60') }}"
+            )
             smoke_step = next(
                 step
                 for step in steps
@@ -6800,6 +6804,7 @@ def test_ios_unit_tests_stay_in_blocking_ios_job() -> None:
     assert "exit 0" not in ios_tests_run
     assert 'ONLY_TESTING="$(../scripts/ios_test_targets.sh)"' not in ios_ui_smoke_run
     assert '"-only-testing:PulsePlateUITests/UISmokeTests/testLaunch"' in ios_ui_smoke_run
+    assert '"-only-testing:PulsePlateUITests/AccountProfileUITests"' in ios_ui_smoke_run
     assert "exit 0" not in ios_ui_smoke_run
 
 

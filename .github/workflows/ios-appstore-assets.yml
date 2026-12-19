@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "ios/**"
+      - "scripts/ci/select_ios_simulator.py"
       - ".github/workflows/ios-appstore-assets.yml"
       - "Makefile"
       - ".gitignore"
@@ -38,29 +39,31 @@ jobs:
     # EN: PR validation captures one canonical locale across iPhone + iPad.
     # RU: Полный multi-locale прогон остаётся для workflow_dispatch upload flow.
     # EN: Full multi-locale capture remains available for workflow_dispatch upload flows.
-    timeout-minutes: 75
+    timeout-minutes: ${{ fromJSON(vars.IOS_ASSETS_JOB_TIMEOUT_MINUTES || '90') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 / Node 24
 
       - name: Select Xcode
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           CANDIDATES=(
-            "/Applications/Xcode_27.2.0.app/Contents/Developer"
-            "/Applications/Xcode_27.2.app/Contents/Developer"
+            "/Applications/Xcode_27.3.0.app/Contents/Developer"
+            "/Applications/Xcode_27.3.app/Contents/Developer"
             "/Applications/Xcode.app/Contents/Developer"
           )
 
           for candidate in "${CANDIDATES[@]}"; do
             if [ -d "$candidate" ]; then
+              export DEVELOPER_DIR="$candidate"
               echo "DEVELOPER_DIR=$candidate" >> "$GITHUB_ENV"
               sudo xcode-select -s "$candidate"
               echo "Selected DEVELOPER_DIR: $candidate"
               XCODEBUILD_VERSION="$(xcodebuild -version)"
               XCODE_VERSION="${XCODEBUILD_VERSION#Xcode }"
               XCODE_VERSION="${XCODE_VERSION%%$'\n'*}"
-              if [ "$XCODE_VERSION" != "27.2" ]; then
-                echo "::error::Selected Xcode must be exactly 27.2. Got $XCODE_VERSION"
+              if [ "$XCODE_VERSION" != "27.3" ]; then
+                echo "::error::Selected Xcode must be exactly 27.3. Got $XCODE_VERSION"
                 exit 1
               fi
               echo "Using Xcode at $candidate"
@@ -70,32 +73,24 @@ jobs:
               xcodebuild -version
               SWIFT_VERSION_OUTPUT="$(swift --version)"
               echo "$SWIFT_VERSION_OUTPUT"
-              if [[ "$SWIFT_VERSION_OUTPUT" != *"Apple Swift version 6.4"* ]]; then
-                echo "::error::Expected Apple Swift 6.4 under Xcode 27.2"
+              if [[ ! "$SWIFT_VERSION_OUTPUT" =~ "Apple Swift version 6.4"([.][0-9]+)?[[:space:]] ]]; then
+                echo "::error::Expected Apple Swift 6.4 under Xcode 27.3"
                 exit 1
               fi
               for sdk in iphoneos iphonesimulator; do
                 sdk_version="$(xcrun --sdk "$sdk" --show-sdk-version)"
                 echo "$sdk SDK: $sdk_version"
-                if [ "$sdk_version" != "27.2" ]; then
-                  echo "::error::Expected $sdk SDK 27.2, got $sdk_version"
+                if [ "$sdk_version" != "27.3" ]; then
+                  echo "::error::Expected $sdk SDK 27.3, got $sdk_version"
                   exit 1
                 fi
               done
-              python3 - <<'RUNTIME_CHECK'
-          import json, subprocess, sys
-          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "runtimes", "-j"], text=True))
-          matches = [r for r in data.get("runtimes", []) if r.get("identifier") == "com.apple.CoreSimulator.SimRuntime.iOS-27-2" and r.get("isAvailable")]
-          if len(matches) != 1:
-              print("::error::Expected one available iOS 27.2 simulator runtime", file=sys.stderr)
-              sys.exit(1)
-          print("Selected simulator runtime:", matches[0]["identifier"])
-          RUNTIME_CHECK
+              python3 scripts/ci/select_ios_simulator.py --snapshots --provision
               exit 0
             fi
           done
 
-          echo "::error::No Xcode 27.2 installation found"
+          echo "::error::No Xcode 27.3 installation found"
           echo "Available Xcode installations under /Applications:"
           for xcode_app in /Applications/Xcode*.app; do
             if [ -d "$xcode_app" ]; then
@@ -149,27 +144,29 @@ jobs:
     runs-on: xcode-27
     env:
       BUNDLE_GEMFILE: ${{ github.workspace }}/ios/Gemfile
-    timeout-minutes: 75
+    timeout-minutes: ${{ fromJSON(vars.IOS_ASSETS_JOB_TIMEOUT_MINUTES || '90') }}
     environment: appstore-assets
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 / Node 24
 
       - name: Select Xcode
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           for candidate in \
-            /Applications/Xcode_27.2.0.app/Contents/Developer \
-            /Applications/Xcode_27.2.app/Contents/Developer \
+            /Applications/Xcode_27.3.0.app/Contents/Developer \
+            /Applications/Xcode_27.3.app/Contents/Developer \
             /Applications/Xcode.app/Contents/Developer; do
             if [ -d "$candidate" ]; then
+              export DEVELOPER_DIR="$candidate"
               echo "DEVELOPER_DIR=$candidate" >> "$GITHUB_ENV"
               sudo xcode-select -s "$candidate"
               echo "Selected DEVELOPER_DIR: $candidate"
               XCODEBUILD_VERSION="$(xcodebuild -version)"
               XCODE_VERSION="${XCODEBUILD_VERSION#Xcode }"
               XCODE_VERSION="${XCODE_VERSION%%$'\n'*}"
-              if [ "$XCODE_VERSION" != "27.2" ]; then
-                echo "::error::Selected Xcode must be exactly 27.2. Got $XCODE_VERSION"
+              if [ "$XCODE_VERSION" != "27.3" ]; then
+                echo "::error::Selected Xcode must be exactly 27.3. Got $XCODE_VERSION"
                 exit 1
               fi
               : "${ImageOS:?Runner ImageOS identity unavailable}"
@@ -178,31 +175,23 @@ jobs:
               xcodebuild -version
               SWIFT_VERSION_OUTPUT="$(swift --version)"
               echo "$SWIFT_VERSION_OUTPUT"
-              if [[ "$SWIFT_VERSION_OUTPUT" != *"Apple Swift version 6.4"* ]]; then
-                echo "::error::Expected Apple Swift 6.4 under Xcode 27.2"
+              if [[ ! "$SWIFT_VERSION_OUTPUT" =~ "Apple Swift version 6.4"([.][0-9]+)?[[:space:]] ]]; then
+                echo "::error::Expected Apple Swift 6.4 under Xcode 27.3"
                 exit 1
               fi
               for sdk in iphoneos iphonesimulator; do
                 sdk_version="$(xcrun --sdk "$sdk" --show-sdk-version)"
                 echo "$sdk SDK: $sdk_version"
-                if [ "$sdk_version" != "27.2" ]; then
-                  echo "::error::Expected $sdk SDK 27.2, got $sdk_version"
+                if [ "$sdk_version" != "27.3" ]; then
+                  echo "::error::Expected $sdk SDK 27.3, got $sdk_version"
                   exit 1
                 fi
               done
-              python3 - <<'RUNTIME_CHECK'
-          import json, subprocess, sys
-          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "runtimes", "-j"], text=True))
-          matches = [r for r in data.get("runtimes", []) if r.get("identifier") == "com.apple.CoreSimulator.SimRuntime.iOS-27-2" and r.get("isAvailable")]
-          if len(matches) != 1:
-              print("::error::Expected one available iOS 27.2 simulator runtime", file=sys.stderr)
-              sys.exit(1)
-          print("Selected simulator runtime:", matches[0]["identifier"])
-          RUNTIME_CHECK
+              python3 scripts/ci/select_ios_simulator.py --snapshots --provision
               exit 0
             fi
           done
-          echo "::error::No Xcode 27.2 installation found"
+          echo "::error::No Xcode 27.3 installation found"
           echo "Available Xcode installations under /Applications:"
           for xcode_app in /Applications/Xcode*.app; do
             if [ -d "$xcode_app" ]; then

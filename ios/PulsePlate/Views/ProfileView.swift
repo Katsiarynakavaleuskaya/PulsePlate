@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ProfileView: View {
+    @Environment(AccountProfileModel.self) private var account: AccountProfileModel?
     @ObservedObject var localization = LocalizationManager.shared
     #if DEBUG
     @State private var showAnimationTest = false
@@ -55,42 +56,47 @@ struct ProfileView: View {
                     .frame(maxWidth: .infinity)
                 }
 
-                Section(header: Text(localization.localized("pro.profile.header"))) {
-                    Picker(localization.localized("pro.profile.sex"), selection: $proSex) {
-                        Text(localization.localized("common.not_set")).tag("")
-                        Text(localization.localized("sex.female")).tag(ProProfileSex.female.rawValue)
-                        Text(localization.localized("sex.male")).tag(ProProfileSex.male.rawValue)
+                if let account {
+                    AccountProfileForm(model: account)
+                        .id(account.generation)
+                } else {
+                    Section(header: Text(localization.localized("pro.profile.header"))) {
+                        Picker(localization.localized("pro.profile.sex"), selection: $proSex) {
+                            Text(localization.localized("common.not_set")).tag("")
+                            Text(localization.localized("sex.female")).tag(ProProfileSex.female.rawValue)
+                            Text(localization.localized("sex.male")).tag(ProProfileSex.male.rawValue)
+                        }
+
+                        TextField(localization.localized("pro.profile.age_years"), text: $proAge)
+                            .keyboardType(.numberPad)
+
+                        TextField(localization.localized("pro.profile.height_cm"), text: $proHeightCm)
+                            .keyboardType(.numberPad)
+
+                        TextField(localization.localized("pro.profile.weight_kg"), text: $proWeightKg)
+                            .keyboardType(.numberPad)
+
+                        Picker(localization.localized("pro.profile.activity"), selection: $proActivity) {
+                            Text(localization.localized("activity.sedentary"))
+                                .tag(ProProfileActivity.sedentary.rawValue)
+                            Text(localization.localized("activity.light")).tag(ProProfileActivity.light.rawValue)
+                            Text(localization.localized("activity.moderate"))
+                                .tag(ProProfileActivity.moderate.rawValue)
+                            Text(localization.localized("activity.active")).tag(ProProfileActivity.active.rawValue)
+                            Text(localization.localized("activity.very_active"))
+                                .tag(ProProfileActivity.veryActive.rawValue)
+                        }
+
+                        Picker(localization.localized("pro.profile.goal"), selection: $proGoal) {
+                            Text(localization.localized("goal.loss")).tag(ProProfileGoal.loss.rawValue)
+                            Text(localization.localized("goal.maintain")).tag(ProProfileGoal.maintain.rawValue)
+                            Text(localization.localized("goal.gain")).tag(ProProfileGoal.gain.rawValue)
+                        }
+
+                        Text(localization.localized("pro.profile.footer"))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
-
-                    TextField(localization.localized("pro.profile.age_years"), text: $proAge)
-                        .keyboardType(.numberPad)
-
-                    TextField(localization.localized("pro.profile.height_cm"), text: $proHeightCm)
-                        .keyboardType(.numberPad)
-
-                    TextField(localization.localized("pro.profile.weight_kg"), text: $proWeightKg)
-                        .keyboardType(.numberPad)
-
-                    Picker(localization.localized("pro.profile.activity"), selection: $proActivity) {
-                        Text(localization.localized("activity.sedentary"))
-                            .tag(ProProfileActivity.sedentary.rawValue)
-                        Text(localization.localized("activity.light")).tag(ProProfileActivity.light.rawValue)
-                        Text(localization.localized("activity.moderate"))
-                            .tag(ProProfileActivity.moderate.rawValue)
-                        Text(localization.localized("activity.active")).tag(ProProfileActivity.active.rawValue)
-                        Text(localization.localized("activity.very_active"))
-                            .tag(ProProfileActivity.veryActive.rawValue)
-                    }
-
-                    Picker(localization.localized("pro.profile.goal"), selection: $proGoal) {
-                        Text(localization.localized("goal.loss")).tag(ProProfileGoal.loss.rawValue)
-                        Text(localization.localized("goal.maintain")).tag(ProProfileGoal.maintain.rawValue)
-                        Text(localization.localized("goal.gain")).tag(ProProfileGoal.gain.rawValue)
-                    }
-
-                    Text(localization.localized("pro.profile.footer"))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                 }
                 Section(header: Text(localization.localized("profile_language_section"))) {
                     Label(

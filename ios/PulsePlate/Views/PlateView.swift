@@ -102,6 +102,7 @@ struct NutritionDetailsView: View {
 }
 
 struct PlateViewPP: View {
+  @Environment(AccountProfileModel.self) private var account: AccountProfileModel?
   @StateObject private var nutritionService = NutritionService()
   @State private var selectedSegment: Int? = nil
   @State private var showMealEntry = false
@@ -222,7 +223,7 @@ struct PlateViewPP: View {
           plateHeroImage
 
           // Loading state
-          if nutritionService.isLoading {
+          if nutritionService.isLoading || account?.dataID != nutritionService.dataID {
             ProgressView("Loading nutrition data...")
               .foregroundStyle(PPDesignTokens.ColorToken.textPrimary)
               .padding()
@@ -233,7 +234,7 @@ struct PlateViewPP: View {
                 break
               case .retry:
                 Task {
-                  await nutritionService.fetchNutritionData()
+                  await nutritionService.fetchNutritionData(account: account)
                 }
               case .openProfile:
                 showProfile = true
@@ -302,7 +303,9 @@ struct PlateViewPP: View {
         .padding(.bottom, PPDesignTokens.Spacing.small)
       }
       .accessibilityLabel("Plate Screen")
-      .onAppear {
+      .task(id: account?.dataID) {
+        selectedSegment = nil
+        showNutritionDetails = false
         if isAppStoreScreenshotMode {
           nutritionService.loadMockData()
           return
@@ -310,9 +313,7 @@ struct PlateViewPP: View {
 
         // RU: В обычном runtime загружаем реальные данные; в screenshot-mode запрещаем async jitter.
         // EN: Normal runtime loads live data; screenshot mode stays static to avoid async jitter.
-        Task {
-          await nutritionService.fetchNutritionData(for: Date())
-        }
+        await nutritionService.fetchNutritionData(for: Date(), account: account)
       }
     }
   }

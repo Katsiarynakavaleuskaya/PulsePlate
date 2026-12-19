@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct PulsePlateApp: App {
     @Environment(\.scenePhase) private var scenePhase
+    @State private var account = AccountProfileModel.live()
     @StateObject private var subscriptionManager = SubscriptionManager()
 
     init() {
@@ -13,10 +14,13 @@ struct PulsePlateApp: App {
         WindowGroup {
             rootView
                 .environmentObject(subscriptionManager)
+                .environment(account)
+                .task { await account?.start() }
                 .task {
                     guard AppStoreScreenshotContext.isEnabled == false else {
                         return
                     }
+                    guard account?.isUITest != true else { return }
                     await subscriptionManager.bootstrap()
                 }
                 .onChange(of: scenePhase) { _, newPhase in
@@ -27,6 +31,8 @@ struct PulsePlateApp: App {
                         guard AppStoreScreenshotContext.isEnabled == false else {
                             return
                         }
+                        guard account?.isUITest != true else { return }
+                        await account?.foreground()
                         await subscriptionManager.refreshEntitlement(trigger: .foreground)
                     }
                 }
@@ -38,7 +44,11 @@ struct PulsePlateApp: App {
         if let scenarioView = AppStoreScreenshotContext.scenarioView() {
             scenarioView
         } else {
-            WelcomeGateView()
+            if account?.isUITest == true {
+                ProfileView()
+            } else {
+                WelcomeGateView()
+            }
         }
     }
 }

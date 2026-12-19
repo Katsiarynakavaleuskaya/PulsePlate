@@ -722,6 +722,13 @@ final class HomeExperienceTests: XCTestCase {
         return manager
     }
 
+    func testAccountReadinessRequiresCurrentConfirmedFields() {
+        XCTAssertEqual(HomeExperience.profileReadiness(confirmed: nil), .missingRequiredInputs)
+        XCTAssertEqual(
+            HomeExperience.profileReadiness(confirmed: completeProfile()), .readyForBackendValidation
+        )
+    }
+
     private func completeProfile() -> ProNutritionProfile {
         ProNutritionProfile(
             sex: .female,
