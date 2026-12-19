@@ -13,7 +13,7 @@ import os
 import re
 import shutil
 import stat
-import subprocess  # nosec B404: # stdlib subprocess required for the isolated verifier manifest reader (remove-by: 2026-12-21, ref: PR-2494)
+import subprocess  # nosec B404: # stdlib subprocess required for the isolated verifier manifest reader (remove-by: 2027-01-21, ref: PR-2507)
 import sys
 import tarfile
 from contextlib import suppress
@@ -1088,7 +1088,7 @@ class DockerPromtoolClient:
                 stderr=subprocess.DEVNULL,
                 timeout=COMMAND_TIMEOUT_SECONDS,
                 env={"PATH": os.defpath, "LANG": "C.UTF-8"},
-            )  # nosec B603: # fixed isolated reader argv, closed input, canonical ref and 30s bound before Compose (remove-by: 2026-12-21, ref: PR-2494)
+            )  # nosec B603: # fixed isolated reader argv, closed input, canonical ref and 30s bound before Compose (remove-by: 2027-01-21, ref: PR-2507)
             raw = result.stdout
             if (
                 not 1 < len(raw) <= 512

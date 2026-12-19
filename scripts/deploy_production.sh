@@ -1097,8 +1097,8 @@ prometheus_helper_hash = "sha256:" + sys.argv[27]
 prometheus_helper_source = str(Path(source_backup_helper).parents[2] / prometheus_helper_target) if source_backup_helper else ""
 checkpoint_contracts = {
     "scripts/ci/fetch_docker_source_artifacts.py": "sha256:" + sys.argv[28],
-    'scripts/verify_premium_alias_telemetry.py': 'sha256:62b745363159bafd7cde2f7a8dab1d6989fd353d706a64b9bac806062e9c3fd5',
-    'scripts/ops/notify_premium_alias_checkpoint_failure.py': 'sha256:6d8ab4b1c0b94f7c067d753fd21d69ecde31f669456bdf8724e9435bef09b2cf',
+    'scripts/verify_premium_alias_telemetry.py': 'sha256:eeb2331ef1c882eb8c3b4722aa1b8e770f9b92dad9553ae9104b8c44f6437af7',
+    'scripts/ops/notify_premium_alias_checkpoint_failure.py': 'sha256:b6ddd67147970ef998a4a87a43b9b3d7dabf216ff0dd9531d31c4999c8f26bb0',
     'deploy/systemd/pulseplate-premium-alias-checkpoint.service.example': 'sha256:a52742a89b87d02b3b75834b27db741b72a9c6c4a021711611db2a53b197a030',
     'deploy/systemd/pulseplate-premium-alias-checkpoint.timer.example': 'sha256:f6dd053b986cf68b133cf855208b86f44fc975e84dc7acbf490b35a6bb88c9cf',
     'deploy/systemd/pulseplate-premium-alias-checkpoint-failure.service.example': 'sha256:285c5e05bd72f4c99a22c9657a8443becfda4ff93975a21d70feb01812ed1b6d',
