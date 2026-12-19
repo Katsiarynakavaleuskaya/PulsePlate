@@ -106,7 +106,7 @@ services:
       start_period: 10s
 
   alertmanager:
-    image: prom/alertmanager@sha256:84967b9b7ba45e38a9278d3e594305f43d4993c310df3905b51138b816c365f3
+    image: ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:c3f659a17fae571149a388335df19e7615f6772f4721460d675d519562ef8acf
     platform: linux/amd64
     user: "65534:65534"
     profiles: ["alerting"]

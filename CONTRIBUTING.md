@@ -39,6 +39,30 @@ curl -f http://localhost:8000/health || (docker stop test; exit 1)  # Verify hea
 
 ## Local Development Setup
 
+### Remote Linux development (RDEV-01)
+
+Use [the remote development runbook](docs/dev/REMOTE_DEVELOPMENT.md) for the
+governed Linux VPS workflow: PRIMARY LOCAL Codex/Computer Use with explicit SSH,
+feature-enabled devcontainer CLI, exact index/working-tree transfer, container
+validation/hooks and persistent same-job results. Optional remote CLI is a
+separate worker, not required per check. SSH/material failure stops without silent
+local-heavy fallback. Xcode, Simulator and Apple builds stay on the Mac;
+VS Code is optional. The full-month new-infrastructure ceiling is USD 60 including
+required charges and independent copies. Its opt-in Vite development serve with
+`--mode remote` keeps `/api/v1` on the browser's forwarded origin; default dev,
+preview, build and test retain their existing behavior. Use private
+LOCAL backend `18001` and web `15173` forwards to unchanged container
+ports `8001`/`5173`; existing local Surreal services keep their ports and data.
+Before the next long remote check, retain completed owned results and the current
+source I/W capsule/native bundle outside the VPS. Verify the complete selected
+inventory, modes, SHA-256 and native bundle readback using the
+[runbook checkpoint](docs/dev/REMOTE_DEVELOPMENT.md#off-vps-checkpoint-before-a-long-run-and-recovery-after-reboot).
+`tmux` covers SSH disconnects; a server reboot needs receipt-based recovery.
+An available VM
+or passing transport tests does not establish remote acceptance; the runbook
+retains all ten acceptance criteria and the separate purchase/merge decisions.
+Follow root `AGENTS.md` for the required narrow local bundle and full-verify budget.
+
 ### Dev Container (recommended)
 
 The recommended path for backend/web/docs/orchestration work keeps repository
@@ -51,10 +75,9 @@ export PULSEPLATE_PYTHON_INDEX_URL=https://packages.example.internal/simple
 # Optional, only if the approved proxy requires pip trusted-host behavior:
 export PULSEPLATE_PYTHON_TRUSTED_HOST=
 
-# HOST: from a reviewed/trusted checkout, prepare verified native source inputs first.
-make docker-source-artifacts
+# CLI: from a reviewed/trusted checkout, make docker-source-artifacts is an explicit
+# prerequisite of make dc-up. Run make dc-shell to open the running container.
 # VS Code: Cmd/Ctrl+Shift+P -> "Dev Containers: Reopen in Container"
-# CLI: make dc-up && make dc-shell (dc-up already includes this prerequisite)
 # After reviewing/trusting the workspace, run bootstrap manually inside the container:
 make devcontainer-bootstrap
 [ -f .env ] || cp .env.example .env
@@ -62,13 +85,16 @@ make devcontainer-bootstrap
 make dev
 ```
 
-Run the native-source prerequisite on the host before VS Code attempts its first
-build from a fresh checkout. It uses an existing approved host interpreter via
-`DEV_PYTHON`; override that Make variable if the automatic interpreter selection
-is unavailable. This step delegates source verification/acquisition to the existing
-fetcher only. It does not install a native macOS SDK, create/activate a host venv,
-or transfer the project `.env`, credentials or general host HOME. Repository
-bootstrap remains a separate manual step inside the trusted container.
+VS Code and Codespaces acquire verified sources in an isolated Docker build stage
+when creating this dev container. Compose 2.24.4 or later connects its four SDK
+archives to the native builder. The SDK acquisition service reads the approved
+PulsePlate package index and accepts a scoped netrc through its existing secret
+mount. Source acquisition needs outbound HTTPS. Workspace dependency installation
+remains a manual step inside the container.
+
+For the CLI, `make dc-up` invokes `make docker-source-artifacts` with the chosen
+`DEV_PYTHON` on the host before building. Set the approved package proxy for this
+path as shown above.
 
 Host Docker daemon access is intentionally not enabled by default. If a task
 requires Docker from inside the devcontainer, use a separate reviewed local

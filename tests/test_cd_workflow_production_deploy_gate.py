@@ -2,13 +2,31 @@
 
 from __future__ import annotations
 
+import ast
+import hashlib
+import json
+import os
 import re
+import runpy
+import shutil
+import stat
+import subprocess
+import sys
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 import yaml
 
 from scripts import verify_premium_alias_telemetry as verifier
+from tests.helpers.prometheus_control import (
+    BOOTSTRAP_REF,
+    HISTORICAL_BOOTSTRAP_REF,
+    ORDINARY_BUILD_IF,
+    OWNER_DISPATCH_HOST,
+    OWNER_OR_LEGACY,
+    pinned_prometheus_control_bytes,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CD_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "cd.yml"
@@ -27,6 +45,7 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
         "build",
         "security-scan",
         "publish",
+        "prometheus-owner-admission",
         "prometheus-source-qualification",
         "prometheus-ghcr-package-qualification",
         "backend-arm-sdk-qualification",
@@ -55,7 +74,16 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
             "type": "choice",
             "required": True,
             "default": "unchanged",
-            "options": ["unchanged", "xnet060-replay"],
+            "options": ["unchanged", "xnet060-replay", "xnet062-replay", "xnet064-replay"],
+        },
+        **{
+            key: {"description": desc, "type": "string", "required": False, "default": ""}
+            for key, desc in {
+                "prometheus_pr": "Open same-repository PR approved by the repository owner for this producer stage",
+                "prometheus_binding": "Owner-reviewed v1 base, controller, P0, stage source and raw inventory SHA-256",
+                "prometheus_source": "Exact independently reviewed P0 or P1 commit for this stage",
+                "prometheus_control": "Independently reviewed bootstrap controller or exact protected main executor",
+            }.items()
         },
         "tool_prefetch_predecessor": {
             "description": "Exact failed precompile run:artifact evidence selector; no dispatch authorization",
@@ -64,10 +92,31 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
             "default": "",
         },
     }
-    assert workflow["concurrency"] == {
-        "group": "ghcr-build-push-${{ github.sha }}",
-        "cancel-in-progress": False,
+    admission = jobs["prometheus-owner-admission"]
+    assert " ".join(admission["if"].split()) == OWNER_DISPATCH_HOST
+    assert admission["permissions"] == {"actions": "read", "contents": "read"}
+    assert (
+        admission["steps"][0]["name"] == "Require the literal reviewed native ref before checkout"
+    )
+    assert "secrets." not in str(admission["steps"][0])
+    assert admission["steps"][1]["with"] == {
+        "ref": "${{ github.sha }}",
+        "persist-credentials": False,
     }
+    assert admission["outputs"] == {"qualified_pr": "${{ steps.release.outputs.qualified_pr }}"}
+    assert " ".join(workflow["concurrency"]["group"].split()) == (
+        "${{ "
+        + OWNER_DISPATCH_HOST
+        + " && format('prometheus-owner-admission-{0}', github.run_id) || format('ghcr-build-push-{0}', github.sha) }}"
+    )
+    assert " ".join(workflow["run-name"].split()) == (
+        "${{ "
+        + OWNER_DISPATCH_HOST
+        + " && format('PP/{0}/{1}/{2}', inputs.prometheus_pr, "
+        + "(inputs.mode == 'prometheus-oras-qualify' && 'T' || inputs.mode == 'prometheus-source-qualify' && 'Q' || 'B'), "
+        + "inputs.prometheus_binding) || (github.event_name == 'workflow_dispatch' && 'Docker Build and Push (manual)' || '') }}"
+    )
+    assert workflow["concurrency"]["cancel-in-progress"] is False
     assert jobs["security-scan"]["needs"] == "build"
     assert jobs["publish"]["needs"] == ["build", "security-scan"]
     assert jobs["build"]["permissions"] == {"actions": "read", "contents": "read"}
@@ -97,13 +146,13 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
         "github.repository == 'Katsiarynakavaleuskaya/PulsePlate'"
     )
     for name, permissions in (
-        ("prometheus-source-qualification", {"contents": "read"}),
+        ("prometheus-source-qualification", {"contents": "read", "actions": "read"}),
         ("prometheus-ghcr-package-qualification", {"contents": "read", "packages": "read"}),
     ):
         job = jobs[name]
-        assert " ".join(job["if"].split()) == qualification_condition
+        assert " ".join(job["if"].split()) == OWNER_OR_LEGACY + " " + qualification_condition
         assert job["permissions"] == permissions
-        assert "needs" not in job
+        assert job["needs"] == "prometheus-owner-admission"
         assert "environment" not in job
         assert "continue-on-error" not in job
         steps = job["steps"]
@@ -123,7 +172,31 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
         ):
             assert forbidden not in str(job)
     source_steps = jobs["prometheus-source-qualification"]["steps"]
-    assert "secrets." not in str(source_steps)
+    metadata_step = next(
+        step for step in source_steps if step["name"] == "Qualify Prometheus package metadata only"
+    )
+    assert metadata_step["env"] == {
+        "GH_TOKEN": (
+            "${{ (inputs.prometheus_module_action == 'xnet062-replay' || inputs.prometheus_module_action == 'xnet064-replay') && secrets.GITHUB_TOKEN || '' }}"
+        ),
+        "PROMETHEUS_MODULE_ACTION": "${{ inputs.prometheus_module_action }}",
+    }
+    owner_step = next(
+        step
+        for step in source_steps
+        if step["name"] == "Bind the nominated producer data without executing it"
+    )
+    assert owner_step["if"] == "inputs.prometheus_pr != ''"
+    assert owner_step["env"] == {
+        "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+        "GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+    }
+    assert source_steps.index(owner_step) < source_steps.index(metadata_step)
+    assert all(
+        str(step).count("secrets.")
+        == (2 if step is owner_step else 1 if step is metadata_step else 0)
+        for step in source_steps
+    )
     package_steps = jobs["prometheus-ghcr-package-qualification"]["steps"]
     package = next(step for step in package_steps if step.get("id") == "package")
     assert package["env"] == {"GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}"}
@@ -159,7 +232,7 @@ def test_build_manual_mode_cannot_fall_through_to_ordinary_publication(
     event: str, mode: str | None, ordinary: bool, publish: bool
 ) -> None:
     jobs = yaml.safe_load((REPO_ROOT / ".github/workflows/build.yml").read_text())["jobs"]
-    ordinary_expression = "github.event_name != 'workflow_dispatch' || inputs.mode == 'normal'"
+    ordinary_expression = ORDINARY_BUILD_IF
     assert " ".join(jobs["build"]["if"].split()) == ordinary_expression
     assert " ".join(jobs["security-scan"]["if"].split()) == ordinary_expression
     assert " ".join(jobs["publish"]["if"].split()) == (
@@ -175,6 +248,150 @@ def test_build_manual_mode_cannot_fall_through_to_ordinary_publication(
 PRODUCTION_ENV_READY_ENV_FETCH = (
     'get_actions_variable "environments/production/variables" "PRODUCTION_ENV_READY"'
 )
+
+
+def test_caddy_compiler_recovery_shares_build_lock_without_deploying() -> None:
+    workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_text())
+    inputs = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]
+    assert inputs["caddy_compiler_recovery"]["type"] == "string"
+    assert inputs["caddy_compiler_recovery"]["required"] is False
+    assert "PP/CADDY-COMPILER-RECOVERY/{0}" in workflow["run-name"]
+
+    jobs = workflow["jobs"]
+    ordinary = jobs["build"]
+    recovery = jobs["caddy-compiler-recovery"]
+    assert (
+        recovery["concurrency"]
+        == ordinary["concurrency"]
+        == {
+            "group": "cd-build-${{ github.ref_name }}",
+            "cancel-in-progress": False,
+        }
+    )
+    assert " ".join(recovery["if"].split()) == (
+        "github.event_name == 'workflow_dispatch' "
+        "&& github.repository == 'Katsiarynakavaleuskaya/PulsePlate' "
+        "&& github.repository_id == '1043311030' "
+        "&& github.ref == 'refs/heads/main' && github.run_attempt == 1 "
+        "&& inputs.caddy_compiler_recovery != '' "
+        "&& inputs.alertmanager_mode == 'disabled' && inputs.postgres_mode == 'disabled'"
+    )
+    assert "github.event_name == 'push'" in ordinary["if"]
+    assert recovery["permissions"] == {
+        "actions": "read",
+        "contents": "read",
+        "pull-requests": "read",
+        "packages": "write",
+    }
+    source, checkout, bootstrap, *compiler_steps = recovery["steps"]
+    assert source["id"] == "compiler-source"
+    assert source["env"]["CADDY_RECOVERY_BINDING"] == "${{ inputs.caddy_compiler_recovery }}"
+    assert "repos/Katsiarynakavaleuskaya/PulsePlate/pulls/2513" in source["run"]
+    assert 'test "$expected" = "$source"' in source["run"]
+    assert recovery["timeout-minutes"] == (
+        "${{ fromJSON(vars.CADDY_COMPILER_RECOVERY_JOB_TIMEOUT_MINUTES || '75') }}"
+    )
+    assert recovery["env"]["CADDY_COMPILER_PUBLICATION_SECONDS"] == "3600"
+    assert recovery["env"]["CADDY_COMPILER_CLEANUP_SECONDS"] == "60"
+    assert ordinary["env"]["CADDY_COMPILER_PUBLICATION_SECONDS"] == "900"
+    assert 517 + 383 == int(ordinary["env"]["CADDY_COMPILER_PUBLICATION_SECONDS"])
+    assert [s["timeout-minutes"] for s in compiler_steps] == [63, 63, 63, 1]
+    assert 3600 + 60 < 63 * 60
+    setup = sum(step["timeout-minutes"] for step in (source, checkout, bootstrap))
+    assert setup + 63 + compiler_steps[-1]["timeout-minutes"] < 75
+    assert source["run"].count("read_recovery_record ") == 9
+    call = int(source["env"]["RECOVERY_API_SECONDS"])
+    kill = int(source["env"]["RECOVERY_KILL_SECONDS"])
+    assert 9 * (call + kill) < source["timeout-minutes"] * 60
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"] == {
+        "ref": "${{ steps.compiler-source.outputs.source }}",
+        "persist-credentials": False,
+    }
+    assert (
+        bootstrap["env"]["CADDY_RECOVERY_SOURCE"] == "${{ steps.compiler-source.outputs.source }}"
+    )
+    _, start, heredoc = bootstrap["run"].partition("<<'PYTHON'\n")
+    python_source, end, remainder = heredoc.partition("\nPYTHON")
+    assert start and end and not remainder.strip()
+    authorization, cleanliness, path_setup, launch = [], [], [], []
+    for statement in ast.parse(python_source).body:
+        match statement:
+            case ast.If(
+                test=ast.Call(func=ast.Name(id="check_output"), args=[command], keywords=options),
+                body=[
+                    ast.Raise(
+                        exc=ast.Call(
+                            func=ast.Name(id="SystemExit"),
+                            args=[ast.Constant(value="Dirty compiler checkout")],
+                        )
+                    )
+                ],
+                orelse=[],
+            ):
+                assert ast.literal_eval(command) == [
+                    "/usr/bin/git",
+                    "--no-replace-objects",
+                    "-c",
+                    "core.fsmonitor=false",
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=all",
+                    "--ignored",
+                ]
+                assert any(
+                    kw.arg == "cwd" and isinstance(kw.value, ast.Name) and kw.value.id == "root"
+                    for kw in options
+                )
+                cleanliness.append(statement.lineno)
+            case ast.If(test=check, body=[ast.Raise()]):
+                if any(
+                    isinstance(node, ast.Constant) and node.value == "rev-parse"
+                    for node in ast.walk(check)
+                ):
+                    authorization.append(statement.lineno)
+            case ast.Expr(
+                value=ast.Call(
+                    func=ast.Attribute(
+                        value=ast.Attribute(value=ast.Name(id="sys"), attr="path"), attr="insert"
+                    )
+                )
+            ):
+                path_setup.append(statement.lineno)
+            case ast.Expr(
+                value=ast.Call(func=ast.Attribute(value=ast.Name(id="runpy"), attr="run_module"))
+            ):
+                launch.append(statement.lineno)
+    assert len(authorization) == len(cleanliness) == len(path_setup) == len(launch) == 1
+    assert authorization[0] < cleanliness[0] < path_setup[0] < launch[0]
+
+    prep_index = next(
+        i for i, step in enumerate(ordinary["steps"]) if step.get("id") == "compiler-prepare"
+    )
+    ordinary_steps = ordinary["steps"][prep_index : prep_index + 4]
+    for recover, push, phase in zip(
+        compiler_steps, ordinary_steps, ("prepare", "check", "publish", "cleanup"), strict=True
+    ):
+        distinct = {"run", "env", "timeout-minutes"}
+        assert push["timeout-minutes"] == (1 if phase == "cleanup" else 18)
+        assert {key: value for key, value in recover.items() if key not in distinct} == {
+            key: value for key, value in push.items() if key not in distinct
+        }
+        assert recover["env"] == {
+            **push["env"],
+            "CADDY_RECOVERY_SOURCE": "${{ steps.compiler-source.outputs.source }}",
+        }
+        assert recover["run"] == (
+            'python3 -I -S -B "$RUNNER_TEMP/caddy-compiler-recovery.py" '
+            f'"$CADDY_RECOVERY_SOURCE" {phase}'
+        )
+    assert [step.get("id") for step in compiler_steps] == [
+        "compiler-prepare",
+        "compiler-check",
+        "compiler-publisher",
+        None,
+    ]
+    assert all("caddy-compiler-recovery" not in str(job.get("needs", [])) for job in jobs.values())
 
 
 def test_production_deploy_jobs_use_bridge_job_outputs() -> None:
@@ -233,6 +450,7 @@ def test_production_deploy_syncs_shell_bundle_for_caddy_rebuild() -> None:
         r"\s+deploy/prometheus/prometheus\.yml \\\n"
         r"\s+deploy/prometheus/image-manifest\.json \\\n"
         r"\s+scripts/ci/prometheus_source_image\.py \\\n"
+        r"\s+scripts/ci/fetch_docker_source_artifacts\.py \\\n"
         r"\s+scripts/diagnose_web\.sh \\\n"
         r"\s+scripts/redeploy_caddy\.sh \\\n"
         r"\s+scripts/ops/postgres_backup\.sh \\\n"
@@ -268,7 +486,7 @@ def test_production_deploy_jobs_delegate_registry_login_to_deploy_script() -> No
     self_hosted_section = workflow_text.split("deploy-production-self-hosted:", maxsplit=1)[1]
 
     assert (
-        "envs: DEPLOY_SCRIPT_SHA256,PROMETHEUS_HELPER_SHA256,IMAGE_REF,TAG,PRODUCTION_DOMAIN,DEPLOY_DIR,GHCR_USER,GHCR_TOKEN"
+        "envs: DEPLOY_SCRIPT_SHA256,PROMETHEUS_HELPER_SHA256,ALERTMANAGER_HELPER_SHA256,IMAGE_REF,TAG,PRODUCTION_DOMAIN,DEPLOY_DIR,GHCR_USER,GHCR_TOKEN"
         in ssh_section
     )
     assert (
@@ -343,6 +561,7 @@ def test_prometheus_security_job_owns_only_pr_and_schedule_execution() -> None:
     assert security_job["permissions"] == {
         "contents": "read",
         "actions": "read",
+        "pull-requests": "read",
         "packages": "read",
     }
     assert "environment" not in security_job
@@ -488,7 +707,22 @@ def test_cd_has_no_prometheus_candidate_publication_carrier() -> None:
 
     dispatch = triggers["workflow_dispatch"]
     assert set(dispatch) == {"inputs"}
-    assert set(dispatch["inputs"]) == {"postgres_mode", "source_sha", "alertmanager_mode"}
+    assert set(dispatch["inputs"]) == {
+        "caddy_compiler_recovery",
+        "postgres_mode",
+        "source_sha",
+        "alertmanager_mode",
+        "alertmanager_qualification_run",
+        "alertmanager_qualification_artifact",
+        "alertmanager_qualification_source",
+        "alertmanager_support_run",
+        "alertmanager_support_artifact",
+        "alertmanager_support_source",
+        "alertmanager_candidate_run",
+        "alertmanager_candidate_artifact",
+        "alertmanager_candidate_source",
+        "alertmanager_pr",
+    }
     assert dispatch["inputs"]["postgres_mode"]["options"] == [
         "disabled",
         "synthetic-probe",
@@ -499,13 +733,15 @@ def test_cd_has_no_prometheus_candidate_publication_carrier() -> None:
     assert dispatch["inputs"]["alertmanager_mode"]["options"] == [
         "disabled",
         "module-qualify",
+        "support-inspect",
         "build",
+        "publish",
     ]
     alert = jobs["alertmanager-module-qualification"]
     assert "github.event_name == 'workflow_dispatch'" in alert["if"]
     assert "github.run_attempt == 1" in alert["if"]
     assert "github.repository == 'Katsiarynakavaleuskaya/PulsePlate'" in alert["if"]
-    assert alert["permissions"] == {"contents": "read", "actions": "read"}
+    assert alert["permissions"] == {"contents": "read", "actions": "read", "pull-requests": "read"}
     assert 'test "$ALERTMANAGER_MODE" = module-qualify' in alert["steps"][0]["run"]
     assert "prometheus-grpc-candidate-publish" not in jobs
     assert workflow["permissions"] == {
@@ -555,6 +791,7 @@ def test_prometheus_cd_registry_credential_route_preserves_base_execution_bounda
         initial_pr["name"],
         initial_published["name"],
         "Checkout fixed trusted Prometheus control",
+        "Checkout separately designated AM controller",
     ]
     event = steps["Validate exact Prometheus checkout revisions"]
     assert "secrets." not in str(event)
@@ -583,7 +820,7 @@ def test_prometheus_cd_registry_credential_route_preserves_base_execution_bounda
     consumer = steps["Admit retained PR candidate or published immutable subject"]
     assert consumer["id"] == "prometheus-image"
     assert consumer["env"]["GHCR_READ_TOKEN"] == (
-        "${{ github.event_name == 'pull_request' && steps.prometheus-route.outputs.mode == 'unchanged_pr_published' && secrets.GITHUB_TOKEN || github.event_name != 'pull_request' && steps.prometheus-route.outputs.mode == 'trusted_published' && secrets.GHCR_READ_TOKEN || '' }}"
+        "${{ github.event_name == 'pull_request' && steps.prometheus-evidence.outcome == 'success' && steps.prometheus-evidence.outputs.mode == 'unchanged_pr_published' && secrets.GITHUB_TOKEN || github.event_name != 'pull_request' && steps.prometheus-route.outputs.mode == 'trusted_published' && secrets.GHCR_READ_TOKEN || '' }}"
     )
     assert "changed_pr_candidate | historical_pr_candidate)" in consumer["run"]
     assert "Prometheus_candidate_registry_HOLD" in consumer["run"]
@@ -593,11 +830,7 @@ def test_prometheus_cd_registry_credential_route_preserves_base_execution_bounda
     assert "scripts.ci.prometheus_source_image --operation consume" in consumer["run"]
     control = steps["Checkout fixed trusted Prometheus control"]
     cleanup = steps["Remove fixed trusted Prometheus control checkout"]
-    assert (
-        control["with"]["ref"]
-        # pragma: allowlist nextline secret - public trusted control commit
-        == "ef9e369052751d47c04f651f7d615714d918fc16"
-    )
+    assert re.fullmatch(r"[0-9a-f]{40}", control["with"]["ref"])
     assert control["with"]["persist-credentials"] is False
     assert control["with"]["sparse-checkout"] == "scripts/ci/prometheus_source_image.py"
     assert control["if"] == "${{ success() && github.event_name == 'pull_request' }}"
@@ -606,19 +839,14 @@ def test_prometheus_cd_registry_credential_route_preserves_base_execution_bounda
         "(steps.prometheus-control-checkout.outcome == 'success' || "
         "steps.prometheus-control-checkout.outcome == 'failure') }}"
     )
-    for script in (route["run"], consumer["run"]):
+    control_bytes = pinned_prometheus_control_bytes(REPO_ROOT, control["with"]["ref"])
+    for script in (
+        route["run"],
+        steps["Select authenticated Prometheus PR evidence"]["run"],
+        consumer["run"],
+    ):
         assert "Prometheus_control_interface_HOLD" in script
-        assert "328857" in script
-        assert (
-            # pragma: allowlist nextline secret - public trusted control blob
-            "9d921263edf33797988e0200015f27469ba848ec"
-            in script
-        )
-        assert (
-            # pragma: allowlist nextline secret - public trusted control digest
-            "0fedf3e9ac865fe2b89a3367e5e4065e1c0c28fca88465c7f2b41775dbf4070a"
-            in script
-        )
+        _assert_prometheus_control_tuple(script, control["with"]["ref"], control_bytes)
     assert 'trusted["consume_image"](work, material' in consumer["run"]
     assert 'trusted["one_object"](raw).get("admission")' in consumer["run"]
     assert 'admission != result["admission"]' in consumer["run"]
@@ -632,10 +860,18 @@ def test_prometheus_cd_registry_credential_route_preserves_base_execution_bounda
         initial_published["name"],
         control["name"],
         route["name"],
+        "Select authenticated Prometheus PR evidence",
         "Wait for the exact trusted Prometheus publisher",
         consumer["name"],
         cleanup["name"],
+        "Require separately designated AM controller",
+        "Checkout separately designated AM controller",
+        "Prepare exact AM subject before material execution",
         "Check canonical Prometheus config with exact-image promtool",
+        "Scan exact Prometheus image without suppressions",
+        "Scan accepted AM and execute all four current controls",
+        "Remove designated AM controller after credential cleanup",
+        "Select AM Python without dependency or SDK installation",
     ]
     assert [names.index(name) for name in expected_order] == sorted(
         names.index(name) for name in expected_order
@@ -720,7 +956,12 @@ def test_checkpoint_native_consumer_precedes_secret_free_child(
 ) -> None:
     workflow = yaml.safe_load((REPO_ROOT / ".github/workflows" / filename).read_text())
     selected = workflow["jobs"][job]
-    assert selected["permissions"] == {"contents": "read", "actions": "read", "packages": "read"}
+    assert selected["permissions"] == {
+        "contents": "read",
+        "actions": "read",
+        "pull-requests": "read",
+        "packages": "read",
+    }
     if filename == "ci.yml":
         assert "environment" not in selected
     else:
@@ -736,7 +977,7 @@ def test_checkpoint_native_consumer_precedes_secret_free_child(
         consumer = next(s for s in selected["steps"] if s.get("id") == "checkpoint-image")
         assert consumer["env"]["GH_TOKEN"] == consumer["env"]["GITHUB_TOKEN"] == credential
         assert consumer["env"]["GHCR_READ_TOKEN"] == (
-            "${{ steps.checkpoint-route.outputs.mode == 'unchanged_pr_published' && secrets.GITHUB_TOKEN || '' }}"
+            "${{ steps.checkpoint-evidence.outcome == 'success' && steps.checkpoint-evidence.outputs.mode == 'unchanged_pr_published' && secrets.GITHUB_TOKEN || '' }}"
         )
         assert 'trusted["consume_image"](work, material' in consumer["run"]
         setup = next(
@@ -754,11 +995,22 @@ def test_checkpoint_native_consumer_precedes_secret_free_child(
             < selected["steps"].index(step)
         )
     else:
-        assert step["env"]["GHCR_READ_TOKEN"] == credential
-        assert (
-            step["env"]["GH_TOKEN"] == step["env"]["GITHUB_TOKEN"] == "${{ secrets.GITHUB_TOKEN }}"
+        consumer = next(
+            s
+            for s in selected["steps"]
+            if s.get("name") == "Consume exact Prometheus before main native fixtures"
         )
-        assert script.index("--operation consume") < script.index("sudo /usr/bin/env -i ")
+        assert consumer["env"]["GHCR_READ_TOKEN"] == credential
+        assert (
+            consumer["env"]["GH_TOKEN"]
+            == consumer["env"]["GITHUB_TOKEN"]
+            == "${{ secrets.GITHUB_TOKEN }}"
+        )
+        assert selected["steps"].index(consumer) < selected["steps"].index(step)
+        assert "--operation consume" in consumer["run"] and "--operation consume" not in script
+        assert not {"GH_TOKEN", "GITHUB_TOKEN", "GHCR_READ_TOKEN"} & step["env"].keys()
+        assert consumer["timeout-minutes"] == 18
+        assert step["timeout-minutes"] == "${{ fromJSON(env.ALERTMANAGER_GENERIC_NATIVE_MINUTES) }}"
     child = next(
         line.strip()
         for line in script.splitlines()
@@ -767,6 +1019,1012 @@ def test_checkpoint_native_consumer_precedes_secret_free_child(
     assert not any(
         value in child for value in ("GH_TOKEN", "GITHUB_TOKEN", "GHCR_READ_TOKEN", "DOCKER_CONFIG")
     )
-    assert 'native_python="$(command -v python)"' in script
+    assert (
+        'native_python="$(command -v python)"'
+        if filename == "ci.yml"
+        else 'native_python="$AM_HOST_PYTHON"'
+    ) in script
     assert 'exit "$native_status"' in script and 'exit "$capture_status"' in script
     assert not any("login-action" in str(s.get("uses", "")) for s in selected["steps"])
+
+
+@pytest.mark.parametrize("symlink_position", [None, 0, 1, 2])
+@pytest.mark.parametrize("old_and_list_oracle", [False, True])
+def test_trusted_ssh_file_loop_rejects_matching_symlink_before_file_effects(
+    tmp_path: Path,
+    symlink_position: int | None,
+    old_and_list_oracle: bool,
+) -> None:
+    """Execute only the extracted local boundary with synthetic files, never SSH/deployment."""
+    workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_text())
+    step = next(
+        item
+        for item in workflow["jobs"]["deploy-production"]["steps"]
+        if item.get("name") == "Deploy to production over SSH (pinned digest)"
+    )
+    actual = step["with"]["script"]
+    start = actual.index('for trusted in "$tmp_script"')
+    end = actual.index("\nbundle_name=", start)
+    snippet = actual[start:end]
+    fixed = '[ ! -L "$trusted" ]\n  [ -f "$trusted" ]'
+    assert fixed in snippet
+    if old_and_list_oracle:
+        snippet = snippet.replace(fixed, '[ ! -L "$trusted" ] && [ -f "$trusted" ]')
+    assert '/bin/bash "$tmp_script" --preflight-only' in actual
+    snippet = "set -euo pipefail\n" + snippet + '\n/bin/bash "$tmp_script" --preflight-only\n'
+    tools = tmp_path / "trusted-tools"
+    tools.mkdir(mode=0o700)
+    trace = tmp_path / "effects"
+    contents = [
+        b'#!/bin/sh\nprintf "launch\\n" >> "$CONTROL_TRACE"\n',
+        b"# synthetic Prometheus helper\n",
+        b"# synthetic AM helper\n",
+    ]
+    files = [tools / name for name in ("deploy.sh", "prometheus.py", "alertmanager.py")]
+    for path, content in zip(files, contents):
+        path.write_bytes(content)
+        path.chmod(0o640)
+    target = tmp_path / "owned-target-outside-tool-directory"
+    if symlink_position is not None:
+        target.write_bytes(contents[symlink_position])
+        target.chmod(0o640)
+        files[symlink_position].unlink()
+        files[symlink_position].symlink_to(target)
+        assert files[symlink_position].read_bytes() == contents[symlink_position]
+        assert files[symlink_position].lstat().st_uid == os.geteuid()
+        assert files[symlink_position].lstat().st_nlink == 1
+    commands = tmp_path / "commands"
+    commands.mkdir()
+    native_observer = f"#!{sys.executable}\n" + r"""
+import hashlib
+import os
+from pathlib import Path
+import sys
+name = Path(sys.argv[0]).name
+args = sys.argv[1:]
+trace = Path(os.environ["CONTROL_TRACE"])
+def record(value):
+    with trace.open("a") as stream:
+        stream.write(value + "\n")
+if name == "stat":
+    assert args[:2] == ["-c", "%u:%h"] and len(args) == 3
+    path = Path(args[2])
+    record("stat|" + str(path))
+    value = path.lstat()
+    print(str(value.st_uid) + ":" + str(value.st_nlink))
+elif name == "sha256sum":
+    assert len(args) == 1
+    path = Path(args[0])
+    record("hash|" + str(path))
+    print(hashlib.sha256(path.read_bytes()).hexdigest() + "  " + str(path))
+elif name == "chmod":
+    assert args[:2] == ["600", "--"] and len(args) == 5
+    record("chmod")
+    for raw in args[2:]:
+        path = Path(raw)
+        assert path.resolve().is_relative_to(Path(os.environ["CONTROL_ROOT"]))
+        path.chmod(0o600)
+else:
+    raise AssertionError(name)
+"""
+    for name in ("stat", "sha256sum", "chmod"):
+        command = commands / name
+        command.write_text(native_observer)
+        command.chmod(0o700)
+    environment = {
+        "PATH": str(commands) + os.pathsep + os.defpath,
+        "HOME": str(tmp_path),
+        "LANG": "C",
+        "tmp_script": str(files[0]),
+        "PROMETHEUS_CONTRACT_HELPER": str(files[1]),
+        "ALERTMANAGER_CONTRACT_HELPER": str(files[2]),
+        "DEPLOY_SCRIPT_SHA256": hashlib.sha256(contents[0]).hexdigest(),
+        "PROMETHEUS_HELPER_SHA256": hashlib.sha256(contents[1]).hexdigest(),
+        "ALERTMANAGER_HELPER_SHA256": hashlib.sha256(contents[2]).hexdigest(),
+        "CONTROL_TRACE": str(trace),
+        "CONTROL_ROOT": str(tmp_path),
+    }
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(
+        [bash, "-c", snippet],
+        env=environment,
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    events = trace.read_text().splitlines() if trace.exists() else []
+    if symlink_position is None:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert events == [
+            *("stat|" + str(path) for path in files),
+            *("hash|" + str(path) for path in files),
+            "chmod",
+            "launch",
+        ]
+        assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in files)
+    elif old_and_list_oracle:
+        # Counterfactual reproduces the original bug despite matching hash/owner/link count.
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "stat|" + str(files[symlink_position]) in events
+        assert events[-2:] == ["chmod", "launch"]
+        assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    else:
+        assert result.returncode != 0
+        assert events == ["stat|" + str(path) for path in files[:symlink_position]]
+        assert stat.S_IMODE(target.stat().st_mode) == 0o640
+        assert all(stat.S_IMODE(path.stat().st_mode) == 0o640 for path in files)
+        assert target.read_bytes() == contents[symlink_position]
+
+
+def test_am_current_Q_S_producer_have_closed_sources_and_complete_owned_budgets() -> None:
+    """This is producer qualification; the separate publisher retains its own admission."""
+    workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+    for name, mode in (
+        ("alertmanager-module-qualification", "module-qualify"),
+        ("alertmanager-input-inspection", "support-inspect"),
+        ("alertmanager-candidate-build", "build"),
+    ):
+        job = jobs[name]
+        assert job["if"] == (
+            f"github.event_name == 'workflow_dispatch' && inputs.alertmanager_mode == '{mode}' "
+            "&& github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030' "
+            "&& github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616' "
+            "&& github.triggering_actor == github.actor && github.run_attempt == 1 "
+            "&& github.ref == 'refs/heads/main' && github.ref_protected == true "
+            "&& inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled' "
+            "&& inputs.caddy_compiler_recovery == ''"
+        )
+        assert job["env"]["ALERTMANAGER_PRODUCER_PR"] == "2508"
+        assert set(job["permissions"].values()) == {"read"}
+        assert "needs" not in job and "environment" not in job
+        checkout, clean = job["steps"][1:3] if mode == "module-qualify" else job["steps"][:2]
+        assert checkout["uses"] == "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+        assert checkout["with"] == {
+            "ref": "${{ github.sha }}",
+            "fetch-depth": 0,
+            "persist-credentials": False,
+        }
+        assert clean["name"] == "Require clean AM source before executable imports"
+        assert clean["env"] == {"GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}"}
+        assert clean["run"] == jobs["alertmanager-module-qualification"]["steps"][2]["run"]
+        assert "--others --ignored --exclude-standard" in clean["run"]
+        assert "--others --exclude-standard" in clean["run"]
+        assert "git clean" not in clean["run"]
+    qualification = jobs["alertmanager-module-qualification"]
+    assert qualification["timeout-minutes"] == 25
+    assert sum(step["timeout-minutes"] for step in qualification["steps"]) == 24
+    assert (
+        int(qualification["env"]["ALERTMANAGER_QUALIFY_SECONDS"])
+        + int(workflow["env"]["ALERTMANAGER_CLEANUP_SECONDS"])
+        <= 16 * 60
+    )
+    qualifier = next(
+        step for step in qualification["steps"] if "metadata-only clock" in step["name"]
+    )
+    assert '--output-dir "$RUNNER_TEMP/alertmanager-module-' in qualifier["run"]
+    assert "build/docker-sources" not in qualifier["run"]
+    support = jobs["alertmanager-input-inspection"]
+    assert support["timeout-minutes"] == 61
+    assert (
+        sum(step["timeout-minutes"] for step in support["steps"]) == support["timeout-minutes"] - 1
+    )
+    producer = jobs["alertmanager-candidate-build"]
+    assert (
+        producer["timeout-minutes"]
+        == "${{ fromJSON(vars.ALERTMANAGER_PRODUCER_JOB_MINUTES || '180') }}"
+    )
+    assert producer["env"]["ALERTMANAGER_PRODUCER_JOB_MINUTES"] == producer["timeout-minutes"]
+    limits = {**workflow["env"], **producer["env"]}
+    phases = sum(
+        int(limits["ALERTMANAGER_" + part])
+        for part in (
+            "PREP_SECONDS",
+            "PAIR_SECONDS",
+            "SECURITY_SECONDS",
+            "NATIVE_SECONDS",
+            "NATIVE_CLEANUP_SECONDS",
+        )
+    )
+    helper = (
+        phases
+        + int(limits["ALERTMANAGER_PRODUCER_MATERIAL_SECONDS"])
+        + int(limits["ALERTMANAGER_PRODUCER_OTHER_CLEANUP_SECONDS"])
+    )
+    assert helper == int(limits["ALERTMANAGER_PRODUCER_SECONDS"]) == 136 * 60
+    assert helper + 120 == int(limits["ALERTMANAGER_PRODUCER_STEP_MINUTES"]) * 60
+    assert 4 * int(limits["ALERTMANAGER_CLEANUP_SECONDS"]) + int(
+        limits["ALERTMANAGER_PRODUCER_FAILURE_SECONDS"]
+    ) + int(limits["ALERTMANAGER_PRODUCER_RETENTION_SECONDS"]) + 75 == int(
+        limits["ALERTMANAGER_PRODUCER_OTHER_CLEANUP_SECONDS"]
+    )
+    assert helper // 60 + 1 + 10 + 5 + 12 + 16 == 180
+    checkout = producer["steps"][0]
+    assert checkout["with"]["ref"] == "${{ github.sha }}"
+    assert checkout["with"]["fetch-depth"] == 0
+    assert checkout["with"]["persist-credentials"] is False
+    install = next(
+        step
+        for step in producer["steps"]
+        if step["name"] == "Select AM Python without dependency or SDK installation"
+    )
+    assert install["with"]["skip-base-install"] == "true"
+    candidate = producer["steps"][-2]
+    assert candidate["env"]["SOURCE_SHA"] == "${{ inputs.source_sha }}"
+    assert candidate["env"]["AM_HOST_PYTHON"] == "${{ steps.am-python.outputs.python }}"
+    assert 'test "$checkout_sha" = "$SOURCE_SHA"' in candidate["run"]
+    for kind in ("qualification", "support"):
+        for field in ("run", "artifact", "source"):
+            operand = f"{kind}_{field}"
+            expected = "${{ inputs.alertmanager_" + operand + " }}"
+            assert candidate["env"][operand.upper()] == expected
+            assert f'--alertmanager-{kind}-{field} "${operand.upper()}"' in candidate["run"]
+    assert producer["steps"][-1]["with"]["include-hidden-files"] is True
+    assert producer["permissions"] == {
+        "contents": "read",
+        "actions": "read",
+        "pull-requests": "read",
+        "packages": "read",
+    }
+
+
+@pytest.mark.parametrize(
+    ("job", "mode"),
+    [
+        ("alertmanager-module-qualification", "module-qualify"),
+        ("alertmanager-input-inspection", "support-inspect"),
+        ("alertmanager-candidate-build", "build"),
+        ("alertmanager-main-publication", "publish"),
+    ],
+)
+def test_alertmanager_producer_authenticates_the_native_dispatch(
+    tmp_path: Path, job: str, mode: str
+) -> None:
+    """Run the shared admission with native jq, synthetic API replies and a fixed Git graph."""
+    bash = shutil.which("bash", path=os.defpath)
+    assert bash and shutil.which("jq", path=os.defpath)
+    workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_bytes())
+    guard = workflow["jobs"][job]["steps"][2 if mode == "module-qualify" else 1]
+    base = "81500b693bc4e7b7186829182e49712a0dc6a33a"  # pragma: allowlist secret - reviewed main
+    candidate = (
+        "54dc9d25d821a70a9e667bc5f420336d9ee9b47e"  # pragma: allowlist secret - public Git SHA
+    )
+    historical_base = "828b282673a6ecb12c64c7bbc02881f38c8d7453"  # pragma: allowlist secret - #2513
+    owner = "Katsiarynakavaleuskaya"
+    repo = {"id": 1043311030, "full_name": owner + "/PulsePlate"}
+    branch = "codex/caddy-retained-ordinary-consumer"
+    event = tmp_path / "dispatch.json"
+    selectors = {"alertmanager_mode": mode, "postgres_mode": "disabled"}
+    if mode != "module-qualify":
+        selectors.update(
+            alertmanager_qualification_run="101",
+            alertmanager_qualification_artifact="102",
+        )
+    if mode in ("build", "publish"):
+        selectors.update(
+            alertmanager_support_run="201",
+            alertmanager_support_artifact="202",
+        )
+    if mode == "publish":
+        selectors.update(
+            alertmanager_candidate_run="301",
+            alertmanager_candidate_artifact="302",
+            alertmanager_pr="2508",
+        )
+    stubs = r"""
+    # Capture the failing command in the dispatch shell, including failed API assignments.
+    trap 'printf "failed-command=%s\n" "$BASH_COMMAND" >&2' ERR
+    gh() {
+      test "$GH_TOKEN" = synthetic
+      case "$*" in
+        "api repos/$GITHUB_REPOSITORY/pulls/2508") printf '%s\n' "$PR_JSON" ;;
+        "api repos/$GITHUB_REPOSITORY/git/commits/$EXPECTED_HEAD") printf '%s\n' "$HEAD_JSON" ;;
+        "api repos/$GITHUB_REPOSITORY/compare/$EXPECTED_C...$EXPECTED_HEAD?per_page=1") printf '%s\n' "$ANCESTRY_JSON" ;;
+        "api repos/$GITHUB_REPOSITORY/git/ref/heads/main") printf '%s\n' "$REF_JSON" ;;
+        *) return 64 ;;
+      esac
+      return "$API_EXIT"
+    }
+    git() {
+      test -z "${GH_TOKEN+x}" || return 65
+      case "$*" in
+        "rev-parse HEAD") printf '%s\n' "$GITHUB_SHA" ;;
+        "show -s --format=%P HEAD") printf '%s\n' "$PARENTS" ;;
+        "rev-parse HEAD^{tree}") printf '%s\n' "$TREE" ;;
+        "-c core.fsmonitor=false ls-files --others --ignored --exclude-standard -z") printf %s "$IGNORED" ;;
+        "-c core.fsmonitor=false ls-files --others --exclude-standard -z") return 0 ;;
+        "-c core.fsmonitor=false diff --quiet")
+          if [[ "$DIRTY_EXIT" != 0 ]]; then
+            printf 'git %s\n' "$*" >&2
+            return "$DIRTY_EXIT"
+          fi
+          ;;
+        "-c core.fsmonitor=false diff --cached --quiet") return 0 ;;
+        *) return 64 ;;
+      esac
+    }
+    """
+    event_check = ".repository.id == 1043311030"
+    pr_check = "jq -e --arg branch"
+    parent_check = 'test "$parents" = "$base"'
+    ancestry_check = "jq -e --arg candidate"
+    tree_check = "jq -e --arg head"
+    failures = {
+        "actor": 'test "$GITHUB_TRIGGERING_ACTOR" = "$GITHUB_ACTOR"',
+        "mixed": event_check,
+        "other-pr": pr_check,
+        "historic-pr": pr_check,
+        "historic-env": 'test "$ALERTMANAGER_PRODUCER_PR" = 2508',
+        "historic-branch": pr_check,
+        "historic-base": parent_check,
+        "branch": 'test "$GITHUB_REF" = refs/heads/main',
+        "old-branch": pr_check,
+        "wrong-ref": "jq -e '.ref == env.GITHUB_REF",
+        "api-failure": "pr=",
+        "ancestry": ancestry_check,
+        "wrong-candidate": ancestry_check,
+        "candidate-as-head": ancestry_check,
+        "head-as-main": 'test "$head" != "$GITHUB_SHA"',
+        "head-missing": "head=",
+        "head-commit": tree_check,
+        "tree-mismatch": tree_check,
+        "foreign-head": pr_check,
+        "ignored": 'test "$ignored_bytes" -eq 0',
+        "dirty": "git -c core.fsmonitor=false diff --quiet",
+        "source": event_check,
+        "publication": event_check,
+        "wrong-mode": event_check,
+        "main-parent": parent_check,
+        "multiple-parents": parent_check,
+        "main-later": pr_check,
+        "main-open": pr_check,
+        "main-unmerged": pr_check,
+        "main-unprotected": 'test "$GITHUB_REF_PROTECTED" = true',
+        "retry": 'test "$GITHUB_RUN_ATTEMPT" = 1',
+    }
+    if mode != "module-qualify":
+        failures.update(dict.fromkeys(("wrong-q", "missing-q"), event_check))
+    if mode in ("build", "publish"):
+        failures.update(dict.fromkeys(("empty-s", "same-run", "invalid-s"), event_check))
+    if mode == "publish":
+        failures.update(
+            dict.fromkeys(("same-artifact", "wrong-h", "missing-h", "same-h-run"), event_check)
+        )
+    for fault in ("main", *failures):
+        source = "a" * 40
+        tree = "c" * 40
+        head = "d" * 40
+        current_inputs = {**selectors, "source_sha": source}
+        if mode != "module-qualify":
+            current_inputs["alertmanager_qualification_source"] = source
+        if mode in ("build", "publish"):
+            current_inputs["alertmanager_support_source"] = source
+        if mode == "publish":
+            current_inputs["alertmanager_candidate_source"] = source
+        topic = {
+            "old-branch": "codex/dependency-alertmanager-remediation",
+            "historic-branch": "codex/stabilize-main-docker-proxy-20261204",
+        }.get(fault, branch)
+        ref = "refs/heads/" + (branch if fault == "branch" else "main")
+        pr = {
+            "number": {"other-pr": 2494, "historic-pr": 2513}.get(fault, 2508),
+            "state": "open" if fault == "main-open" else "closed",
+            "merged": fault != "main-unmerged",
+            "merge_commit_sha": "b" * 40 if fault == "main-later" else source,
+            "base": {
+                "ref": "main",
+                "sha": base,
+                "repo": repo,
+            },
+            "head": {
+                "ref": topic,
+                "sha": {"head-missing": None, "head-as-main": source}.get(fault, head),
+                "repo": {**repo, "id": 123} if fault == "foreign-head" else repo,
+            },
+        }
+        live_ref = {
+            "ref": ref,
+            "object": {"type": "commit", "sha": "b" * 40 if fault == "wrong-ref" else source},
+        }
+        overrides = {
+            "mixed": {"caddy_compiler_recovery": "unexpected"},
+            "publication": {"alertmanager_pr": "2513" if mode == "publish" else "2508"},
+            "wrong-mode": {"alertmanager_mode": "disabled"},
+            "wrong-h": {"alertmanager_candidate_source": candidate},
+            "missing-h": {"alertmanager_candidate_artifact": ""},
+            "same-artifact": {"alertmanager_candidate_artifact": "102"},
+            "same-h-run": {"alertmanager_candidate_run": "201"},
+            "wrong-q": {"alertmanager_qualification_source": "b" * 40},
+            "missing-q": {"alertmanager_qualification_run": ""},
+            "empty-s": {"alertmanager_support_artifact": ""},
+            "same-run": {"alertmanager_support_run": "101"},
+            "invalid-s": {"alertmanager_support_run": "202\n"},
+            "source": {"source_sha": "b" * 40},
+        }
+        event.write_text(
+            json.dumps(
+                {
+                    "repository": repo,
+                    "ref": ref,
+                    "sender": {"type": "User", "login": owner, "id": 169792616},
+                    "inputs": {
+                        "caddy_compiler_recovery": "",
+                        **current_inputs,
+                        **overrides.get(fault, {}),
+                    },
+                }
+            )
+        )
+        run = subprocess.run(
+            [bash, "-c", stubs + guard["run"]],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+            env={
+                "PATH": os.defpath,
+                "GH_TOKEN": "synthetic",
+                "ALERTMANAGER_PRODUCER_PR": "2513" if fault == "historic-env" else "2508",
+                "EXPECTED_C": candidate,
+                "EXPECTED_HEAD": head,
+                "TREE": tree,
+                "HEAD_JSON": json.dumps(
+                    {
+                        "sha": source if fault == "head-commit" else head,
+                        "tree": {"sha": "e" * 40 if fault == "tree-mismatch" else tree},
+                    }
+                ),
+                "ANCESTRY_JSON": json.dumps(
+                    {
+                        "base_commit": {"sha": base if fault == "wrong-candidate" else candidate},
+                        "merge_base_commit": {"sha": base if fault == "ancestry" else candidate},
+                        "status": "identical" if fault == "candidate-as-head" else "ahead",
+                    }
+                ),
+                "GITHUB_EVENT_NAME": "workflow_dispatch",
+                "GITHUB_EVENT_PATH": str(event),
+                "GITHUB_SHA": source,
+                "GITHUB_WORKFLOW_SHA": source,
+                "GITHUB_WORKFLOW_REF": f"{owner}/PulsePlate/.github/workflows/cd.yml@{ref}",
+                "GITHUB_REPOSITORY": owner + "/PulsePlate",
+                "GITHUB_REPOSITORY_ID": "1043311030",
+                "GITHUB_REF": ref,
+                "GITHUB_REF_PROTECTED": "false" if fault == "main-unprotected" else "true",
+                "GITHUB_JOB": job,
+                "GITHUB_ACTOR": owner,
+                "GITHUB_ACTOR_ID": "169792616",
+                "GITHUB_TRIGGERING_ACTOR": "other" if fault == "actor" else owner,
+                "GITHUB_RUN_ATTEMPT": "2" if fault == "retry" else "1",
+                "PR_JSON": json.dumps(pr),
+                "REF_JSON": json.dumps(live_ref),
+                "PARENTS": {
+                    "main-parent": "b" * 40,
+                    "historic-base": historical_base,
+                    "multiple-parents": base + " " + head,
+                }.get(fault, base),
+                "API_EXIT": "1" if fault == "api-failure" else "0",
+                "IGNORED": "ignored" if fault == "ignored" else "",
+                "DIRTY_EXIT": "1" if fault == "dirty" else "0",
+            },
+        )
+        if fault == "main":
+            assert run.returncode == 0 and not run.stderr, (mode, run.stderr)
+        else:
+            assert run.returncode == 1, (mode, fault, run.stderr)
+            assert "failed-command=" in run.stderr, (mode, fault, run.stderr)
+            assert failures[fault] in run.stderr, (mode, fault, run.stderr)
+
+
+def test_alertmanager_publication_owns_complete_budget_without_other_job_changes() -> None:
+    workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_text())
+    job = workflow["jobs"]["alertmanager-main-publication"]
+    env = {**workflow["env"], **job["env"]}
+    assert (
+        job["timeout-minutes"]
+        == "${{ fromJSON(vars.ALERTMANAGER_PUBLISHER_JOB_MINUTES || '240') }}"
+    )
+    assert env["ALERTMANAGER_PUBLISHER_JOB_MINUTES"] == job["timeout-minutes"]
+    assert job["env"]["ALERTMANAGER_PRODUCER_PR"] == "2508"
+    assert job["steps"][1] == workflow["jobs"]["alertmanager-module-qualification"]["steps"][2]
+    native = int(env["ALERTMANAGER_NATIVE_SECONDS"]) + int(
+        env["ALERTMANAGER_NATIVE_CLEANUP_SECONDS"]
+    )
+    helper = (
+        int(env["ALERTMANAGER_PREP_SECONDS"])
+        + int(env["ALERTMANAGER_SECURITY_SECONDS"])
+        + 2 * native
+        + int(env["ALERTMANAGER_PUBLISHER_REBIND_SECONDS"])
+        + int(env["ALERTMANAGER_PUBLICATION_SECONDS"])
+        + int(env["ALERTMANAGER_PUBLISHER_OTHER_CLEANUP_SECONDS"])
+    )
+    assert helper == int(env["ALERTMANAGER_PUBLISHER_SECONDS"])
+    other = (
+        3 * int(env["ALERTMANAGER_CLEANUP_SECONDS"])
+        + int(env["ALERTMANAGER_PUBLISHER_API_CLEANUP_SECONDS"])
+        + int(env["ALERTMANAGER_PUBLISHER_FAILURE_SECONDS"])
+        + int(env["ALERTMANAGER_PUBLISHER_RETENTION_SECONDS"])
+    )
+    assert other == int(env["ALERTMANAGER_PUBLISHER_OTHER_CLEANUP_SECONDS"])
+    steps = {step["name"]: step for step in job["steps"]}
+    assert (
+        steps[
+            "Publish the accepted AM bytes after canonical merged-main package and tag admission"
+        ]["timeout-minutes"]
+        == "${{ fromJSON(env.ALERTMANAGER_PUBLISHER_STEP_MINUTES) }}"
+    )
+    assert int(env["ALERTMANAGER_PUBLISHER_STEP_MINUTES"]) * 60 >= helper + 120
+    assert job["permissions"] == {
+        "contents": "read",
+        "actions": "read",
+        "pull-requests": "read",
+        "packages": "write",
+    }
+    assert workflow["jobs"]["alertmanager-retained-candidate"]["timeout-minutes"] == 80
+
+
+def _assert_prometheus_control_tuple(script: str, revision: str, raw: bytes) -> None:
+    """Every fixed execution identity must agree with the actual pinned regular blob."""
+    blob = hashlib.sha1(
+        b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw, usedforsecurity=False
+    ).hexdigest()
+    assert f"len(raw) != {len(raw)}" in script
+    assert hashlib.sha256(raw).hexdigest() in script
+    assert f"100644 blob {blob}\\tscripts/ci/prometheus_source_image.py\\0" in script
+    assert revision in script
+
+
+@pytest.mark.parametrize(
+    "filename,job_name", [("cd.yml", "prometheus-image-security-pr"), ("ci.yml", "lint")]
+)
+@pytest.mark.parametrize("phase", ("classify", "select", "consume"))
+@pytest.mark.parametrize("field", ("length", "digest", "blob", "revision", "mode"))
+def test_fixed_prometheus_controller_tuple_rejects_one_stale_identity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    filename: str,
+    job_name: str,
+    field: str,
+    phase: str,
+) -> None:
+    """Execute each fixed caller's real checks; correct text elsewhere cannot rescue a stale pin."""
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows" / filename).read_text())
+    steps = {step["name"]: step for step in workflow["jobs"][job_name]["steps"] if "name" in step}
+    revision = steps["Checkout fixed trusted Prometheus control"]["with"]["ref"]
+    raw = pinned_prometheus_control_bytes(REPO_ROOT, revision)
+    step_name = {
+        "classify": "Classify the fixed regular Prometheus source blobs",
+        "select": "Select authenticated Prometheus PR evidence",
+        "consume": (
+            "Consume exact Prometheus subject before PR startup"
+            if filename == "ci.yml"
+            else "Admit retained PR candidate or published immutable subject"
+        ),
+    }[phase]
+    run_script = steps[step_name]["run"]
+    program = run_script.split("python3 -I -S - <<'PY'\n", 1)[1].split("\nPY", 1)[0]
+    material = tmp_path / "material"
+    control = material / "artifacts/orchestration/prometheus-control"
+    helper = control / "scripts/ci/prometheus_source_image.py"
+    helper.parent.mkdir(parents=True)
+    helper.write_bytes(raw)
+    helper.chmod(0o644)
+    head, base = "a" * 40, "b" * 40
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"pull_request": {"head": {"sha": head}, "base": {"sha": base}}}))
+    output = tmp_path / "output"
+    sources = {
+        "scripts/ci/prometheus_source_image.py": raw,
+        ".github/workflows/build.yml": b"synthetic producer workflow data\n",
+        "deploy/prometheus/Containerfile": b"synthetic recipe data\n",
+        "deploy/prometheus/image-manifest.json": b"{}\n",
+    }
+
+    def blob(data: bytes) -> str:
+        return hashlib.sha1(
+            b"blob " + str(len(data)).encode() + b"\0" + data, usedforsecurity=False
+        ).hexdigest()
+
+    objects = {blob(data): data for data in sources.values()}
+    trace: list[str] = []
+
+    def git(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        assert argv[0] == "/usr/bin/git" and "--no-replace-objects" in argv
+        assert kwargs["env"]["GIT_CONFIG_GLOBAL"] == "/dev/null"
+        assert kwargs["env"]["GIT_CONFIG_COUNT"] == "0"
+        if "-C" in argv:
+            assert argv[argv.index("-C") + 1] == str(control)
+            if argv[-2:] == ["rev-parse", "HEAD"]:
+                result = revision.encode() + b"\n"
+            else:
+                assert argv[-5:] == [
+                    "ls-tree",
+                    "-z",
+                    "HEAD",
+                    "--",
+                    "scripts/ci/prometheus_source_image.py",
+                ]
+                result = (
+                    "100644 blob " + blob(raw) + "\tscripts/ci/prometheus_source_image.py\0"
+                ).encode()
+        elif "ls-tree" in argv:
+            assert argv[-3] in (head, base) and argv[-2] == "--" and argv[-1] in sources
+            name = argv[-1]
+            result = ("100644 blob " + blob(sources[name]) + "\t" + name + "\0").encode()
+        elif argv[-2:] == ["rev-parse", "HEAD"]:
+            result = head.encode() + b"\n"
+        elif argv[-3:-1] == ["cat-file", "-t"]:
+            assert argv[-1] in (head, base)
+            result = b"commit\n"
+        elif argv[-3:-1] == ["cat-file", "-s"]:
+            result = str(len(objects[argv[-1]])).encode() + b"\n"
+        else:
+            assert argv[-3:-1] == ["cat-file", "blob"]
+            result = objects[argv[-1]]
+        return subprocess.CompletedProcess(argv, 0, result, b"")
+
+    actual_run_path = runpy.run_path
+
+    def namespace(path: str) -> dict[str, Any]:
+        assert path == str(helper)
+        trace.append("namespace")
+        if phase != "classify":
+            raise SystemExit("valid_tuple_before_import")
+        loaded = actual_run_path(path)
+        classify = loaded["classify_source_change"]
+
+        def classify_sources(previous: dict[str, bytes], current: dict[str, bytes]) -> str:
+            assert previous == current == sources
+            trace.append("classification")
+            return cast(str, classify(previous, current))
+
+        loaded["classify_source_change"] = classify_sources
+        return loaded
+
+    for name in (
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GHCR_READ_TOKEN",
+        "GHCR_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+        "DOCKER_CONFIG",
+        "DOCKER_AUTH_CONFIG",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in {
+        "GITHUB_WORKSPACE": str(material),
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_EVENT_PATH": str(event),
+        "PROMETHEUS_EVENT_HEAD": head,
+        "PROMETHEUS_EVENT_BASE": base,
+        "GITHUB_OUTPUT": str(output),
+    }.items():
+        monkeypatch.setenv(name, value)
+    if phase == "select":
+        monkeypatch.setenv("GH_TOKEN", "synthetic.selector.reader")
+        monkeypatch.setenv("GITHUB_TOKEN", "synthetic.selector.reader")
+    monkeypatch.setattr(subprocess, "run", git)
+    monkeypatch.setattr(runpy, "run_path", namespace)
+    label = "<fixed-prometheus-classification>"
+    if phase != "classify":
+        with pytest.raises(SystemExit, match="^valid_tuple_before_import$"):
+            exec(compile(program, label, "exec"), {})
+        assert trace == ["namespace"] and not output.exists()
+    else:
+        exec(compile(program, label, "exec"), {})
+        assert trace == ["namespace", "classification"]
+        assert output.read_text() == (
+            "mode=unchanged_pr_published\nhead=" + head + "\nbase=" + base + "\n"
+        )
+        output.unlink()
+    trace.clear()
+
+    values: dict[str, str | bytes | int] = {
+        "length": len(raw),
+        "digest": hashlib.sha256(raw).hexdigest(),
+        "blob": ("100644 blob " + blob(raw) + "\tscripts/ci/prometheus_source_image.py\0").encode(),
+        "revision": revision.encode(),
+        "mode": 0o644,
+    }
+    selected = values[field]
+    if isinstance(selected, int):
+        stale: str | bytes | int = selected + 1
+    elif isinstance(selected, bytes):
+        stale = b"stale-" + selected
+    else:
+        stale = "stale-" + selected
+    changed = 0
+
+    class StalePin(ast.NodeTransformer):
+        def visit_Constant(self, node: ast.Constant) -> ast.AST:
+            nonlocal changed
+            if type(node.value) is type(selected) and node.value == selected:
+                changed += 1
+                return ast.copy_location(ast.Constant(value=stale), node)
+            return node
+
+    # Unrelated correct tokens remain in an executed string, not just a comment.
+    with_decoy = "unrelated_pin_text = " + repr(repr(values)) + "\n" + program
+    poisoned = StalePin().visit(ast.parse(with_decoy))
+    assert changed == 1
+    diagnostic = {
+        "length": "Prometheus_control_bytes_HOLD",
+        "digest": "Prometheus_control_bytes_HOLD",
+        "blob": "Prometheus_control_object_HOLD",
+        "revision": "Prometheus_control_revision_HOLD",
+        "mode": "Prometheus_control_mode_HOLD",
+    }[field]
+    with pytest.raises(SystemExit, match="^" + diagnostic + "$"):
+        exec(compile(ast.fix_missing_locations(poisoned), label, "exec"), {})
+    assert trace == [] and not output.exists()
+
+
+@pytest.mark.parametrize("fault", ("stderr", "ambiguous", "wrong-resolved"))
+def test_pinned_prometheus_git_read_rejects_uncertain_native_identity(
+    monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_text())
+    steps = {
+        step["name"]: step for step in workflow["jobs"]["prometheus-image-security-pr"]["steps"]
+    }
+    revision = steps["Checkout fixed trusted Prometheus control"]["with"]["ref"]
+    assert pinned_prometheus_control_bytes(REPO_ROOT, revision)
+    original_run = subprocess.run
+
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        result = original_run(argv, **kwargs)
+        if "--disambiguate=" + revision in argv:
+            if fault == "stderr":
+                result.stderr = b"synthetic ambiguous native warning"
+            elif fault == "ambiguous":
+                result.stdout += b"f" * 40 + b"\n"
+        elif fault == "wrong-resolved" and "--verify" in argv:
+            result.stdout = b"f" * 40 + b"\n"
+        return result
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(AssertionError, match="Pinned controller"):
+        pinned_prometheus_control_bytes(REPO_ROOT, revision)
+
+
+@pytest.mark.parametrize(
+    ("branch", "protected", "native", "requested", "control", "expected"),
+    [
+        ("refs/heads/main", "true", "a", "b", "a", 0),
+        ("refs/heads/main", "false", "a", "b", "a", 1),
+        ("refs/heads/main", "true", "c", "b", "a", 1),
+        ("refs/heads/Main", "true", "a", "b", "a", 1),
+        (BOOTSTRAP_REF, "false", "b", "b", "a", 0),
+        (HISTORICAL_BOOTSTRAP_REF, "false", "b", "b", "a", 1),
+        (BOOTSTRAP_REF, "false", "c", "b", "a", 1),
+        ("refs/heads/unrelated", "true", "b", "b", "a", 1),
+    ],
+)
+def test_producer_precheckout_script_requires_literal_native_source(
+    branch: str, protected: str, native: str, requested: str, control: str, expected: int
+) -> None:
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/build.yml").read_text())
+    steps = workflow["jobs"]["prometheus-owner-admission"]["steps"]
+    assert steps[0]["name"] == "Require the literal reviewed native ref before checkout"
+    assert (
+        steps[1]["uses"].startswith("actions/checkout@")
+        and steps[1]["with"]["persist-credentials"] is False
+    )
+    bash = shutil.which("bash", path=os.defpath)
+    assert bash
+    run = subprocess.run(
+        [bash, "-c", steps[0]["run"]],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+        env={
+            "PATH": os.defpath,
+            "REVIEWED_P": requested * 40,
+            "REVIEWED_C": control * 40,
+            "GITHUB_SHA": native * 40,
+            "GITHUB_WORKFLOW_SHA": native * 40,
+            "GITHUB_REF": branch,
+            "GITHUB_REF_PROTECTED": protected,
+        },
+    )
+    assert run.returncode == expected
+
+
+def test_nominated_stages_keep_time_for_native_readback_outside_compute() -> None:
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/build.yml").read_bytes())
+    env = workflow["env"]
+    call, cleanup, step = (
+        int(env["PROMETHEUS_OWNER_ADMISSION_" + key])
+        for key in ("SECONDS", "CLEANUP_SECONDS", "MINUTES")
+    )
+    assert (call, cleanup, step) == (360, 30, 8)
+    assert call + cleanup < step * 60
+    for name, limit, minimum in (
+        ("prometheus-oras-qualification", 65, 30 + 2 + 8 + 10),
+        ("prometheus-source-qualification", 60, 30 + 2 + 8 + 10),
+        ("prometheus-source-build-pair", 220, 15 + 2 * 60 + 2 * 5 + 2 + 2 * 8 + 20),
+    ):
+        job = workflow["jobs"][name]
+        assert f"inputs.prometheus_pr && '{limit}' || " in job["timeout-minutes"]
+        assert limit > minimum
+        binding = next(
+            s
+            for s in job["steps"]
+            if s["name"] == "Bind the nominated producer data without executing it"
+        )
+        assert (
+            binding["timeout-minutes"] == "${{ fromJSON(env.PROMETHEUS_OWNER_ADMISSION_MINUTES) }}"
+        )
+        assert (
+            '--timeout-seconds "$PROMETHEUS_OWNER_ADMISSION_SECONDS" --cleanup-seconds "$PROMETHEUS_OWNER_ADMISSION_CLEANUP_SECONDS"'
+            in binding["run"]
+        )
+    signer = next(
+        s
+        for s in workflow["jobs"]["prometheus-source-build-pair"]["steps"]
+        if s["name"] == "Bind owner-reviewed source and executor in the signed SPDX predicate"
+    )
+    assert signer["timeout-minutes"] == binding["timeout-minutes"]
+    assert (
+        signer["env"]["PROMETHEUS_PAIR_INPUT"]
+        == "${{ steps.pair.outputs.input_projection_sha256 }}"
+    )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "valid",
+        "larger",
+        "low",
+        "too-large",
+        "non-integer",
+        "unmerged-introducer",
+        "foreign",
+        "wrong-tree",
+        "unknown-parent",
+        "unrelated",
+        "unrelated-recovery",
+        "other-caller",
+        "moved",
+    ],
+)
+def test_caddy_compiler_recovery_authenticates_checkout_before_repository_code(
+    tmp_path: Path, fault: str
+) -> None:
+    """Execute the real pre-checkout shell with only synthetic GitHub responses."""
+    bash = shutil.which("bash")
+    assert bash is not None
+    job = yaml.safe_load(CD_WORKFLOW_PATH.read_text())["jobs"]["caddy-compiler-recovery"]
+    step = job["steps"][0]
+    merge, base, repair, final, head, tree, blob = (c * 40 for c in "abcdef0")
+    repository = {"full_name": "Katsiarynakavaleuskaya/PulsePlate", "id": 1043311030}
+    introducing_pr = {
+        "number": 2513,
+        "state": "closed",
+        "merged": fault != "unmerged-introducer",
+        "merge_commit_sha": merge,
+        "head": {"repo": repository, "ref": "codex/stabilize-main-docker-proxy-20261204"},
+        "base": {"repo": repository, "ref": "main"},
+    }
+    pr = {
+        "number": 2508,
+        "state": "closed",
+        "merged": True,
+        "merge_commit_sha": repair,
+        "head": {
+            "ref": "codex/caddy-retained-ordinary-consumer",
+            "repo": repository if fault != "foreign" else {"full_name": "other", "id": 42},
+            "sha": final,
+        },
+        "base": {"repo": repository, "ref": "main"},
+    }
+    squash = {
+        "sha": repair,
+        "parents": [] if fault == "unknown-parent" else [{"sha": base}],
+        "tree": {"sha": tree},
+    }
+    original = {"sha": final, "tree": {"sha": tree if fault != "wrong-tree" else head}}
+    current = {
+        "ref": "refs/heads/main",
+        "object": {"type": "commit", "sha": head if fault != "moved" else base},
+    }
+    original_caller = {"type": "file", "sha": blob}
+    current_caller = (
+        {**original_caller, "sha": tree} if fault == "other-caller" else original_caller
+    )
+    comparison = {
+        "status": "diverged" if fault == "unrelated-recovery" else "ahead",
+        "behind_by": 0,
+        "base_commit": {"sha": repair},
+        "merge_base_commit": {"sha": repair},
+    }
+    previous = {
+        **comparison,
+        "status": "diverged" if fault == "unrelated" else "ahead",
+        "base_commit": {"sha": merge},
+        "merge_base_commit": {"sha": merge},
+    }
+    gh = tmp_path / "gh"
+    gh.write_text(
+        "#!/bin/sh\n"
+        'test "$5" = GET || exit 82\n'
+        'echo "$6" >> "$CALL_LOG"\n'
+        'case "$6" in\n'
+        f"*/pulls/2513) record='{json.dumps(introducing_pr)}' ;;\n"
+        f"*/pulls/2508) record='{json.dumps(pr)}' ;;\n"
+        f"*/git/commits/{repair}) record='{json.dumps(squash)}' ;;\n"
+        f"*/git/commits/{final}) record='{json.dumps(original)}' ;;\n"
+        f"*/compare/{merge}...{base}) record='{json.dumps(previous)}' ;;\n"
+        f"*/compare/{repair}...{head}) record='{json.dumps(comparison)}' ;;\n"
+        f"*/contents/.github/workflows/cd.yml?ref={repair}) record='{json.dumps(original_caller)}' ;;\n"
+        f"*/contents/.github/workflows/cd.yml?ref={head}) record='{json.dumps(current_caller)}' ;;\n"
+        f"*/git/ref/heads/main) record='{json.dumps(current)}' ;;\n"
+        "*) exit 83 ;;\nesac\n"
+        'if [ "$#" -eq 6 ]; then\n'
+        '  printf "%s\\n" "$record"\n'
+        'elif [ "$#" -eq 8 ] && [ "$7" = --jq ]; then\n'
+        '  printf "%s\\n" "$record" | jq -r "$8"\n'
+        "else\n  exit 84\nfi\n"
+    )
+    gh.chmod(0o700)
+    # Resolve prerequisites before isolating PATH. No real gh is visible to the shell.
+    for name in ("jq", "timeout"):
+        binary = shutil.which(name)
+        if binary is None and name == "timeout":
+            binary = shutil.which("gtimeout")
+        assert binary is not None, f"Missing recovery shell prerequisite: {name}"
+        (tmp_path / name).symlink_to(Path(binary).resolve(strict=True))
+    output = tmp_path / "output"
+    log = tmp_path / "requests"
+    result = subprocess.run(
+        [bash, "-c", step["run"]],
+        cwd=tmp_path,
+        env={
+            "PATH": str(tmp_path),
+            "CALL_LOG": str(log),
+            "GITHUB_REF": "refs/heads/main",
+            "GITHUB_REF_PROTECTED": "true",
+            "GITHUB_SHA": head,
+            "GITHUB_WORKFLOW_SHA": head,
+            "GITHUB_OUTPUT": str(output),
+            "GH_TOKEN": "synthetic",
+            "CADDY_RECOVERY_BINDING": f"v1:{merge}:123",
+            "RECOVERY_API_SECONDS": step["env"]["RECOVERY_API_SECONDS"],
+            "RECOVERY_KILL_SECONDS": step["env"]["RECOVERY_KILL_SECONDS"],
+            "RECOVERY_JOB_MINUTES": {
+                "larger": "120",
+                "low": "74",
+                "too-large": "361",
+                "non-integer": "abc",
+            }.get(fault, ""),
+        },
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    if fault in ("valid", "larger"):
+        assert result.returncode == 0, result.stderr
+        assert output.read_text() == f"source={repair}\n"
+    else:
+        assert result.returncode in (1, 4), result.stderr
+        assert not output.exists()
+        if fault in {"low", "too-large", "non-integer"}:
+            assert not log.exists()
+        else:
+            endpoint = {
+                "unmerged-introducer": "pulls/2513",
+                "foreign": "pulls/2508",
+                "wrong-tree": f"git/commits/{final}",
+                "unknown-parent": f"git/commits/{repair}",
+                "unrelated": f"compare/{merge}...{base}",
+                "unrelated-recovery": f"compare/{repair}...{head}",
+                "other-caller": f"contents/.github/workflows/cd.yml?ref={head}",
+                "moved": "git/ref/heads/main",
+            }[fault]
+            assert log.read_text().splitlines()[-1].endswith("/" + endpoint)

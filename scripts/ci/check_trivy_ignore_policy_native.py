@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
-"""Check retired native findings and strict decoding with native Trivy 0.74.0."""
+"""Verify retired findings, the bounded dpkg rule and strict native Trivy decoding."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import stat
-import subprocess  # nosec B404: fixed native Trivy CLI only (remove-by: 2026-10-28, ref: PR-2453)
+import subprocess  # nosec B404 # B404: native Trivy version and Rego conversion require the process API (remove-by: 2026-11-11, ref: PR-2494)
 import sys
+import tempfile
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SOURCE_POLICY = REPO_ROOT / "trivy/ignore-policy.rego"
 SCAN_POLICY = REPO_ROOT / ".trivy-ignore-policy.rego"
 TIMEOUT_SECONDS = 10
+LINUX_X86_64_TRIVY_SHA256 = "d89bcc6510a267f11b773398cbf1be5520ce39f9e8b6633178c4487f05b7d791"
 TUPLES = (
     ("CVE-2026-27171", "zlib1g", "1:1.2.13.dfsg-1", "1:1.3.dfsg+really1.3.2-3"),
     ("CVE-2025-69720", "libncursesw6", "6.4-4", "6.6+20260608-2"),
@@ -55,17 +59,36 @@ def _trivy_binary() -> str:
         raise ValueError("Unable to resolve native Trivy executable") from exc
     if not resolved.is_file() or not os.access(resolved, os.X_OK):
         raise ValueError("Native Trivy executable is not an executable file")
+    if sys.platform == "linux" and platform.machine() == "x86_64":
+        try:
+            with resolved.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        except OSError as exc:
+            raise ValueError("Unable to hash native Trivy executable") from exc
+        if digest != LINUX_X86_64_TRIVY_SHA256:
+            raise ValueError("Native Trivy Linux x86_64 executable SHA-256 differs")
     return str(resolved)
 
 
-def _invoke(argv: list[str], *, payload: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+def _invoke(
+    argv: list[str], private: Path, *, payload: bytes | None = None
+) -> subprocess.CompletedProcess[bytes]:
     try:
-        return subprocess.run(  # nosec B603: absolute CLI and fixed argv, no shell (remove-by: 2026-10-28, ref: PR-2453)
+        return subprocess.run(  # nosec B603 # B603: resolved native Trivy, fixed version/convert argv, synthetic stdin and isolated child environment (remove-by: 2026-11-11, ref: PR-2494)
             argv,
             input=payload,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            cwd=REPO_ROOT,
+            stdin=subprocess.DEVNULL if payload is None else None,
+            cwd=private,
+            env={
+                "PATH": "/usr/bin:/bin",
+                "LANG": "C",
+                "LC_ALL": "C",
+                "HOME": str(private),
+                "XDG_CACHE_HOME": str(private / "cache"),
+                "TMPDIR": str(private / "tmp"),
+            },
             timeout=TIMEOUT_SECONDS,
             check=False,
         )
@@ -75,8 +98,8 @@ def _invoke(argv: list[str], *, payload: bytes | None = None) -> subprocess.Comp
         raise ValueError("Native Trivy command could not start") from exc
 
 
-def _require_version(binary: str) -> None:
-    result = _invoke([binary, "--version"])
+def _require_version(binary: str, private: Path) -> None:
+    result = _invoke([binary, "--version"], private)
     if result.returncode != 0 or result.stdout.splitlines()[:1] != [b"Version: 0.74.0"]:
         raise ValueError("Native Trivy must be exactly version 0.74.0")
 
@@ -295,7 +318,12 @@ def _visible_source_cases() -> list[tuple[str, dict[str, object], int | None]]:
     ]
 
 
-def _run_contract(binary: str, scan_copy: Path) -> int:
+def _run_cases(
+    binary: str,
+    scan_copy: Path,
+    private: Path,
+    cases: list[tuple[str, dict[str, object], int | None]],
+) -> int:
     argv = [
         binary,
         "convert",
@@ -308,15 +336,8 @@ def _run_contract(binary: str, scan_copy: Path) -> int:
         "/dev/null",
         "/dev/stdin",
     ]
-    cases = (
-        _cases()
-        + _openssl_cases()
-        + _identity_cases()
-        + _retired_util_linux_cases()
-        + _visible_source_cases()
-    )
     for case_id, finding, expected in cases:
-        result = _invoke(argv, payload=_report_bytes(finding))
+        result = _invoke(argv, private, payload=_report_bytes(finding))
         if expected is None:
             diagnostic = result.stderr.decode("utf-8", errors="replace")
             if (
@@ -330,20 +351,218 @@ def _run_contract(binary: str, scan_copy: Path) -> int:
             continue
         if result.returncode != 0:
             raise ValueError(f"{case_id}: native Trivy conversion failed")
-        _validate_output(result.stdout, finding, expected)
+        try:
+            _validate_output(result.stdout, finding, expected)
+        except ValueError as exc:
+            raise ValueError(f"{case_id}: {exc}") from exc
     return len(cases)
+
+
+def _run_contract(binary: str, scan_copy: Path, private: Path) -> int:
+    cases = (
+        _cases()
+        + _openssl_cases()
+        + _identity_cases()
+        + _retired_util_linux_cases()
+        + _visible_source_cases()
+    )
+    return _run_cases(binary, scan_copy, private, cases)
+
+
+RETIRED_POLICY = b"package trivy\n\nimport rego.v1\n\ndefault ignore := false\n"
+SHARED_POLICY_SHA256 = "f839ec7a30938b2143a2ada0efe7cd5c2b884c1098399e351aa05412b42e45b0"  # pragma: allowlist secret - reviewed shared Rego
+_DISABLED = b"    false  # backend-image: disabled\n"
+_ENABLED = b"    true  # backend-image: "
+
+
+def backend_policy_bytes(shared: bytes, image_id: str) -> bytes:
+    """Enable the reviewed rule only in a copy for one prequalified Docker config."""
+    if (
+        type(shared) is not bytes
+        or shared.count(_DISABLED) != 1
+        or hashlib.sha256(shared).hexdigest() != SHARED_POLICY_SHA256
+    ):
+        raise ValueError("Trivy shared policy differs from reviewed source")
+    if (
+        type(image_id) is not str
+        or not image_id.startswith("sha256:")
+        or len(image_id) != 71
+        or any(char not in "0123456789abcdef" for char in image_id[7:])
+    ):
+        raise ValueError("Invalid backend image ID")
+    return shared.replace(_DISABLED, _ENABLED + image_id.encode("ascii") + b"\n", 1)
+
+
+def backend_policy_image_id(shared: bytes, active: bytes) -> str:
+    """Recover the binding for independent comparison with the inspected and scanned ID."""
+    if type(active) is not bytes or active.count(_ENABLED) != 1:
+        raise ValueError("Trivy backend policy differs from expected activation")
+    raw = active.partition(_ENABLED)[2].partition(b"\n")[0]
+    if not raw.isascii():
+        raise ValueError("Invalid backend image ID")
+    image_id = raw.decode("ascii")
+    if active != backend_policy_bytes(shared, image_id):
+        raise ValueError("Trivy backend policy differs from expected activation")
+    return image_id
+
+
+def recover_shared_policy(active: bytes) -> bytes:
+    """Recover only the reviewed source after setup-trivy removes its checkout."""
+    if type(active) is not bytes or active.count(_ENABLED) != 1:
+        raise ValueError("Trivy backend policy differs from expected activation")
+    before, _, binding = active.partition(_ENABLED)
+    shared = before + _DISABLED + binding.partition(b"\n")[2]
+    # Revalidate the reviewed hash, full ID and exact forward transform.
+    backend_policy_image_id(shared, active)
+    _verify_tracked_source(shared)
+    return shared
+
+
+def verify_retired_policy(scan: bytes) -> None:
+    """Admit only the complete canonical never-ignore policy after retirement."""
+    if type(scan) is not bytes or scan != RETIRED_POLICY:
+        raise ValueError("Trivy retired policy differs from canonical source")
+    _verify_tracked_source(scan)
+
+
+def _verify_tracked_source(shared: bytes) -> None:
+    """Allow setup-trivy checkout removal only after independent byte validation."""
+    try:
+        if SOURCE_POLICY.parent.is_symlink():
+            raise ValueError("Trivy shared policy directory must not be a symlink")
+        SOURCE_POLICY.lstat()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise ValueError("Unable to inspect tracked Trivy policy") from exc
+    if _policy_bytes(SOURCE_POLICY) != shared:
+        raise ValueError("Trivy shared policy differs from reviewed source")
+
+
+def _active_control_policy(scan_copy: Path, private: Path) -> Path:
+    """Bind both disposable convert inputs before invoking either scanner."""
+    scanned = _policy_bytes(scan_copy)
+    if scanned == RETIRED_POLICY:
+        verify_retired_policy(scanned)
+        shared = active = scanned
+    elif hashlib.sha256(scanned).hexdigest() == SHARED_POLICY_SHA256:
+        _verify_policy_copy(SOURCE_POLICY, scan_copy)
+        shared = scanned
+        # Only the synthetic controls for a generic scan use a fixture ID.
+        active = backend_policy_bytes(shared, "sha256:" + "0" * 64)
+    else:
+        shared = recover_shared_policy(scanned)
+        active = scanned
+    with (private / "shared-control.rego").open("xb") as stream:
+        stream.write(shared)
+    policy = private / "backend-control.rego"
+    with policy.open("xb") as stream:
+        stream.write(active)
+    return policy
+
+
+DPKG_CUTOFF = "2027-01-16T00:00:00Z"
+
+
+def _run_dpkg_contract(binary: str, scan_copy: Path, private: Path) -> int:
+    """Challenge the W8 rule against the real scanner, including both sides of its UTC cutoff."""
+    from datetime import datetime
+
+    policy = _policy_bytes(scan_copy)
+    retired = policy == RETIRED_POLICY
+    identifier = {
+        "PURL": "pkg:deb/debian/dpkg@1.21.23?arch=amd64&distro=debian-12.15",
+        "UID": "2e1d958a3913bf70",  # pragma: allowlist secret - public W8 package UID
+    }
+    source = {
+        "ID": "debian",
+        "Name": "Debian Security Tracker",
+        "URL": "https://salsa.debian.org/security-tracker-team/security-tracker",
+    }
+    layer = {
+        "Digest": "sha256:597c6c618d36213af657a6a8444a5d87801f9a219682b206ad21ccb8f3e57bbd",  # pragma: allowlist secret - public W8 layer
+        "DiffID": "sha256:81f823b9617547261c907396f63f770deaa554748ff739bedfa650e3bb74595a",  # pragma: allowlist secret - public W8 layer
+    }
+    exact: dict[str, object] = {
+        "VulnerabilityID": "CVE-2026-91094",
+        "PkgName": "dpkg",
+        "PkgID": "dpkg@1.21.23",
+        "InstalledVersion": "1.21.23",
+        "PkgIdentifier": identifier,
+        "Layer": layer,
+        "DataSource": source,
+        "Severity": "HIGH",
+        "Status": "fix_deferred",
+    }
+    visible = int(retired)
+    cases: list[tuple[str, dict[str, object], int | None]] = [
+        ("dpkg/missing-fix", exact, visible),
+        ("dpkg/empty-fix", {**exact, "FixedVersion": ""}, visible),
+        ("dpkg/null-fix", {**exact, "FixedVersion": None}, visible),
+    ]
+    for key, value in (
+        ("VulnerabilityID", "CVE-2026-150246"),
+        ("PkgName", "dpkg-dev"),
+        ("PkgID", "dpkg@1.21.24"),
+        ("InstalledVersion", "1.21.24"),
+        ("Severity", "CRITICAL"),
+        ("Status", "affected"),
+        ("FixedVersion", "1.21.24"),
+        ("Layer", {**layer, "DiffID": "sha256:" + "0" * 64}),
+    ):
+        cases.append((f"dpkg/wrong-{key}", {**exact, key: value}, 1))
+    cases.append(("dpkg/missing-diff", {**exact, "Layer": {"Digest": layer["Digest"]}}, 1))
+    cases.append(("dpkg/whitespace-fix", {**exact, "FixedVersion": " "}, 1))
+    for field, part in source.items():
+        changed = {**source, field: part + "-different"}
+        cases.append((f"dpkg/vendor-{field}", {**exact, "DataSource": changed}, 1))
+    for old, new in (("amd64", "arm64"), ("12.15", "12.16"), ("debian/", "ubuntu/")):
+        other = {**identifier, "PURL": identifier["PURL"].replace(old, new)}
+        cases.append((f"dpkg/purl-{old}", {**exact, "PkgIdentifier": other}, 1))
+    malformed_values: tuple[object, ...] = (7, 7.5, True, [], {})
+    for malformed in malformed_values:
+        label = "dpkg/malformed-" + type(malformed).__name__
+        cases.append((label, {**exact, "FixedVersion": malformed}, None))
+    if retired:
+        return _run_cases(binary, scan_copy, private, cases)
+
+    # Freeze only disposable convert policies. Image scans retain the live UTC clock.
+    generic = _policy_bytes(private / "shared-control.rego")
+    clock = b"time.now_ns()"
+    bound = f'time.now_ns() < time.parse_rfc3339_ns("{DPKG_CUTOFF}")'.encode()
+    if any(raw.count(clock) != 1 or raw.count(bound) != 1 for raw in (policy, generic)):
+        raise ValueError("Expected exactly one strict native dpkg cutoff")
+    cutoff = int(datetime.fromisoformat(DPKG_CUTOFF).timestamp()) * 1_000_000_000
+    shared = private / "dpkg-shared-before.rego"
+    with shared.open("xb") as stream:
+        stream.write(generic.replace(clock, str(cutoff - 1).encode(), 1))
+    count = _run_cases(binary, shared, private, [("dpkg/shared-visible", exact, 1)])
+    for offset, expected in ((-1, 0), (0, 1), (1, 1)):
+        fixed = private / f"dpkg-clock-{offset}.rego"
+        with fixed.open("xb") as stream:
+            stream.write(policy.replace(clock, str(cutoff + offset).encode(), 1))
+        if offset == -1:
+            count += _run_cases(binary, fixed, private, cases)
+        count += _run_cases(binary, fixed, private, [(f"dpkg/clock-{offset}", exact, expected)])
+    return count
 
 
 def main() -> int:
     try:
-        _verify_policy_copy(SOURCE_POLICY, SCAN_POLICY)
-        binary = _trivy_binary()
-        _require_version(binary)
-        case_count = _run_contract(binary, SCAN_POLICY)
-    except ValueError as exc:
+        with tempfile.TemporaryDirectory(prefix="pulseplate-trivy-convert-") as directory:
+            private = Path(directory).resolve(strict=True)
+            (private / "tmp").mkdir(mode=0o700)
+            (private / "cache").mkdir(mode=0o700)
+            control = _active_control_policy(SCAN_POLICY, private)
+            binary = _trivy_binary()
+            _require_version(binary, private)
+            case_count = _run_contract(binary, control, private)
+            dpkg_count = _run_dpkg_contract(binary, control, private)
+    except (ValueError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     print(f"Native Trivy retirement contract passed: {case_count} cases")
+    print(f"Native Trivy dpkg contract passed: {dpkg_count} cases")
     return 0
 
 
