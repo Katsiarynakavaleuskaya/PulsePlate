@@ -1,5 +1,4 @@
-import { useState } from 'react';
-import type { ChangeEvent, ReactElement } from 'react';
+import { useState, type ChangeEvent, type ReactElement } from 'react';
 import {
   Alert,
   Badge,

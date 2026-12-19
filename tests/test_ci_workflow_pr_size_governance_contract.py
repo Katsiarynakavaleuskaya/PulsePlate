@@ -2285,6 +2285,14 @@ def _workflow_patterns_match(value: str, patterns: list[object]) -> bool:
     return matched
 
 
+FRONTEND_GOVERNANCE_RUN = (
+    "cd ..\n"
+    "python -m pytest -q \\\n"
+    "  tests/test_ci_workflow_pr_size_governance_contract.py \\\n"
+    "  -k node24\n"
+)
+
+
 def _assert_node24_frontend_builder_workflow_contract(
     workflow: dict[str, object],
 ) -> None:
@@ -2366,12 +2374,7 @@ def _assert_node24_frontend_builder_workflow_contract(
         step_name="Run frontend builder governance guard",
     )
     assert set(step) == {"name", "run"}
-    assert step["run"] == (
-        "cd ..\n"
-        "python -m pytest -q \\\n"
-        "  tests/test_ci_workflow_pr_size_governance_contract.py \\\n"
-        "  -k node24\n"
-    )
+    assert step["run"] == FRONTEND_GOVERNANCE_RUN
 
 
 def test_node24_frontend_builder_guard_runs_for_dockerfile_changes() -> None:
@@ -8744,13 +8747,31 @@ PAGES_FEATURES_LINT_COMMAND = (
     '"src/features/**/*.{ts,tsx}" --max-warnings=0'
 )
 PAGES_FEATURES_LINT_STEP = "Lint pages and features"
+SOURCE_LINT_COMMAND = 'eslint --config eslint.config.js "src/**/*.{ts,tsx}" --max-warnings=0'
+SOURCE_LINT_STEP = "Lint complete frontend source"
+SOURCE_LINT_PREREQUISITES: tuple[dict[str, object], ...] = (
+    {"name": "Run frontend builder governance guard", "run": FRONTEND_GOVERNANCE_RUN},
+    {"name": "Run design token pipeline checks", "run": "cd ..\nmake tokens-check\n"},
+    {
+        "name": "Generate OpenAPI JSON from backend (canonical)",
+        "env": {"APP_ENV": "test", "ENVIRONMENT": "test"},
+        "run": "cd ..\nmake openapi\n",
+    },
+    {
+        "name": "Fail if OpenAPI/types are out of sync",
+        "run": (
+            "cd ..\n"
+            "git diff --exit-code frontend/src/api/openapi.json frontend/src/api/schema.ts\n"
+        ),
+    },
+)
 # Public SHA256 integrity digests bind the tracked config/workflow, not credentials.
 # Native ESLint/npm execution supplies tool semantics; Python does not interpret JS or shell.
 FOUNDATION_CONFIG_SHA256 = (
     "33c678e5f8a86963dae24419a2d2e4f798d300c477ff7756046539edbe3c1214"  # pragma: allowlist secret
 )
 FOUNDATION_NATIVE_RUN_SHA256 = (
-    "307ed3bc8f867e79a6f8b4090dd517072096291c807da42b54717401e3743605"  # pragma: allowlist secret
+    "d861de4e7e9e10c1dffe802b02c94c9c9d15c499d5d877be324b8e1d3ba3c38d"  # pragma: allowlist secret
 )
 
 
@@ -8765,6 +8786,8 @@ def _assert_frontend_node24_foundation_contract(
     assert scripts["lint:foundation"] == FOUNDATION_LINT_COMMAND
     assert scripts["lint:ui"] == UI_LINT_COMMAND
     assert scripts["lint:pages-features"] == PAGES_FEATURES_LINT_COMMAND
+    assert scripts.get("lint") == SOURCE_LINT_COMMAND, "source lint command"
+    assert not {"prelint", "postlint"}.intersection(scripts), "source lint lifecycle"
     assert dependencies["@eslint/js"] == "9.39.3"
     assert dependencies["typescript-eslint"] == "8.71.0"
     assert "type" not in package
@@ -8773,10 +8796,9 @@ def _assert_frontend_node24_foundation_contract(
     assert isinstance(workflow_defaults, dict)
     workflow_run = workflow_defaults.get("run", {})
     assert isinstance(workflow_run, dict)
-    assert "shell" not in workflow_run
+    assert not workflow_run, "source lint workflow defaults"
     workflow_env = workflow.get("env", {})
     assert isinstance(workflow_env, dict)
-    assert not {"NODE_OPTIONS", "NODE_PATH"}.intersection(workflow_env)
     jobs = workflow["jobs"]
     assert isinstance(jobs, dict)
     job = jobs["build-and-test"]
@@ -8786,10 +8808,17 @@ def _assert_frontend_node24_foundation_contract(
         == "${{ github.event_name != 'workflow_dispatch' || inputs.caddy_action != 'xnet062-metadata' }}"
     )
     assert "continue-on-error" not in job
-    assert job["defaults"] == {"run": {"working-directory": "frontend"}}
+    frontend_defaults = {"run": {"working-directory": "frontend"}}
+    assert job.get("defaults") == frontend_defaults, "source lint job defaults"
     job_env = job.get("env", {})
     assert isinstance(job_env, dict)
-    assert not {"NODE_OPTIONS", "NODE_PATH"}.intersection(job_env)
+    forbidden = {"NODE_OPTIONS", "NODE_PATH", "PATH", "BASH_ENV", "ENV"}
+    for scope, env in (("workflow", workflow_env), ("job", job_env)):
+        for variable in env:
+            assert isinstance(variable, str)
+            key = variable.upper().replace("-", "_")
+            blocked = key in forbidden or key.startswith("NPM_CONFIG_")
+            assert not blocked, f"source lint {scope} environment"
     steps = job["steps"]
     assert isinstance(steps, list)
     installs = [
@@ -8825,7 +8854,8 @@ def _assert_frontend_node24_foundation_contract(
     assert native["env"] == {"ESLINT_CONTROL_TIMEOUT_MS": "15000"}
     assert native["name"] == FOUNDATION_NATIVE_STEP
     assert isinstance(native["run"], str)
-    assert hashlib.sha256(native["run"].encode("utf-8")).hexdigest() == FOUNDATION_NATIVE_RUN_SHA256
+    digest = hashlib.sha256(native["run"].encode("utf-8")).hexdigest()
+    assert digest == FOUNDATION_NATIVE_RUN_SHA256, "source lint native controls"
     lint_steps = [
         step
         for step in steps
@@ -8861,6 +8891,31 @@ def _assert_frontend_node24_foundation_contract(
         "name": PAGES_FEATURES_LINT_STEP,
         "run": "npm run lint:pages-features",
     }
+    source_steps = [
+        step
+        for step in steps
+        if isinstance(step, dict)
+        and (step.get("name") == SOURCE_LINT_STEP or step.get("run") == "npm run lint")
+    ]
+    assert len(source_steps) == 1, "source lint step count"
+    source = source_steps[0]
+    expected_step = {"name": SOURCE_LINT_STEP, "run": "npm run lint"}
+    assert source == expected_step, "source lint step fields"
+    previous = steps.index(native)
+    for expected in SOURCE_LINT_PREREQUISITES:
+        label = expected["name"]
+        command = cast(str, expected["run"]).strip()
+        candidates = [
+            (i, step)
+            for i, step in enumerate(steps)
+            if isinstance(step, dict)
+            and (step.get("name") == label or str(step.get("run", "")).strip() == command)
+        ]
+        assert len(candidates) == 1, f"source lint prerequisite count {label}"
+        position, actual = candidates[0]
+        assert actual == expected, f"source lint prerequisite fields {label}"
+        assert previous < position < steps.index(lint), f"source lint prerequisite order {label}"
+        previous = position
     assert (
         steps.index(install)
         < steps.index(native)
@@ -8885,6 +8940,168 @@ def _assert_frontend_node24_foundation_contract(
         assert isinstance(consumer_env, dict)
         assert not {"NODE_OPTIONS", "NODE_PATH"}.intersection(consumer_env)
         assert steps.index(pages_features) < steps.index(consumer)
+        assert steps.index(source) < steps.index(consumer), f"source lint after {name}"
+    assert steps.index(source) == steps.index(pages_features) + 1, "source lint placement"
+
+
+@pytest.mark.parametrize(
+    ("mutation", "reason"),
+    (
+        ("missing_script", "command"),
+        ("narrow_glob", "command"),
+        ("implicit_config", "command"),
+        ("allow_warning", "command"),
+        ("prelint", "lifecycle"),
+        ("postlint", "lifecycle"),
+        ("missing_step", "step count"),
+        ("duplicate", "step count"),
+        ("duplicate_name", "step count"),
+        ("duplicate_command", "step count"),
+        ("name", "step fields"),
+        ("run", "step fields"),
+        ("if", "step fields"),
+        ("continue-on-error", "step fields"),
+        ("env", "step fields"),
+        ("shell", "step fields"),
+        ("working-directory", "step fields"),
+        ("job_cwd", "job defaults"),
+        ("workflow_shell", "workflow defaults"),
+        ("job_npm_config_script_shell", "job environment"),
+        ("workflow_NpM_Config_If_Present", "workflow environment"),
+        ("workflow_NODE_PATH", "workflow environment"),
+        ("job_NODE_OPTIONS", "job environment"),
+        ("job_PATH", "job environment"),
+        ("before_pages_features", "placement"),
+        ("after_vitest", "after Run vitest suite"),
+        ("after_build", "after Build frontend"),
+        ("drift_before_codegen", "prerequisite order Fail if OpenAPI/types are out of sync"),
+        ("skip_index", "native controls"),
+        ("explicit_files", "native controls"),
+        ("skip_cleanup", "native controls"),
+    ),
+)
+def test_frontend_node24_source_lint_rejects_drift(mutation: str, reason: str) -> None:
+    """Mutate one input of a valid checkout and require the targeted assertion."""
+    package = json.loads(FRONTEND_PACKAGE_JSON_PATH.read_text(encoding="utf-8"))
+    workflow = _load_workflow(FRONTEND_CI_WORKFLOW_PATH)
+    config = (REPO_ROOT / "frontend/eslint.config.js").read_text(encoding="utf-8")
+    _assert_frontend_node24_foundation_contract(package, workflow, config)
+    scripts = package["scripts"]
+    job = cast(dict[str, object], cast(dict[str, object], workflow["jobs"])["build-and-test"])
+    steps = cast(list[dict[str, object]], job["steps"])
+
+    def named(name: str) -> dict[str, object]:
+        return next(step for step in steps if step.get("name") == name)
+
+    source = named(SOURCE_LINT_STEP)
+    overrides: dict[str, object] = {
+        "name": "Optional lint",
+        "run": "npm run lint --if-present",
+        "if": "false",
+        "continue-on-error": True,
+        "env": {"NODE_OPTIONS": "--no-warnings"},
+        "shell": "sh",
+        "working-directory": ".",
+    }
+    if mutation == "missing_script":
+        scripts.pop("lint")
+    elif mutation in {"prelint", "postlint"}:
+        scripts[mutation] = "echo unexpected"
+    elif mutation in {"narrow_glob", "implicit_config", "allow_warning"}:
+        old, new = {
+            "narrow_glob": ("src/**/*", "src/*"),
+            "implicit_config": ("--config eslint.config.js ", ""),
+            "allow_warning": ("--max-warnings=0", "--max-warnings=1"),
+        }[mutation]
+        scripts["lint"] = SOURCE_LINT_COMMAND.replace(old, new)
+    elif mutation == "missing_step":
+        steps.remove(source)
+    elif mutation.startswith("duplicate"):
+        duplicate = dict(source)
+        if mutation == "duplicate_name":
+            duplicate["run"] = "echo unexpected"
+        if mutation == "duplicate_command":
+            duplicate["name"] = "Additional lint"
+        steps.append(duplicate)
+    elif mutation in overrides:
+        source[mutation] = overrides[mutation]
+    elif mutation == "job_cwd":
+        job["defaults"] = {"run": {"working-directory": "."}}
+    elif mutation == "workflow_shell":
+        workflow["defaults"] = {"run": {"shell": "sh"}}
+    elif mutation.startswith(("job_", "workflow_")):
+        scope, variable = mutation.split("_", 1)
+        parent = job if scope == "job" else workflow
+        cast(dict[str, object], parent["env"])[variable] = "override"
+    elif mutation == "before_pages_features":
+        steps.remove(source)
+        steps.insert(steps.index(named(PAGES_FEATURES_LINT_STEP)), source)
+    elif mutation in {"after_vitest", "after_build"}:
+        consumer = named("Run vitest suite" if mutation == "after_vitest" else "Build frontend")
+        steps.remove(consumer)
+        steps.insert(steps.index(source), consumer)
+    elif mutation == "drift_before_codegen":
+        drift = named("Fail if OpenAPI/types are out of sync")
+        steps.remove(drift)
+        steps.insert(steps.index(named("Generate OpenAPI JSON from backend (canonical)")), drift)
+    else:
+        native = named(FOUNDATION_NATIVE_STEP)
+        old, new = {
+            "skip_index": ("matchInventory(indexed, originalTree);", ""),
+            "explicit_files": ("engine.lintFiles([sourcePattern])", "engine.lintFiles(inventory)"),
+            "skip_cleanup": ("fs.unlinkSync(file)", "void file"),
+        }[mutation]
+        control = cast(str, native["run"])
+        assert control.count(old) == 1
+        native["run"] = control.replace(old, new)
+    with pytest.raises(AssertionError, match=f"^source lint {reason}"):
+        _assert_frontend_node24_foundation_contract(package, workflow, config)
+
+
+@pytest.mark.parametrize("name", [step["name"] for step in SOURCE_LINT_PREREQUISITES])
+@pytest.mark.parametrize(
+    ("mutation", "reason"),
+    (
+        ("conditional", "fields"),
+        ("masked", "fields"),
+        ("no_op", "fields"),
+        ("env", "fields"),
+        ("renamed_duplicate", "count"),
+        ("before_native", "order"),
+    ),
+)
+def test_frontend_node24_source_lint_prerequisites(
+    name: str,
+    mutation: str,
+    reason: str,
+) -> None:
+    """Reject skipped, substituted, duplicated and misplaced prerequisites individually."""
+    package = json.loads(FRONTEND_PACKAGE_JSON_PATH.read_text(encoding="utf-8"))
+    workflow = _load_workflow(FRONTEND_CI_WORKFLOW_PATH)
+    config = (REPO_ROOT / "frontend/eslint.config.js").read_text(encoding="utf-8")
+    _assert_frontend_node24_foundation_contract(package, workflow, config)
+    job = cast(dict[str, object], cast(dict[str, object], workflow["jobs"])["build-and-test"])
+    steps = cast(list[dict[str, object]], job["steps"])
+    step = _job_step_by_name(workflow, job_id="build-and-test", step_name=name)
+    if mutation == "conditional":
+        step["if"] = "false"
+    elif mutation == "masked":
+        step["run"] = cast(str, step["run"]).rstrip() + " || true\n"
+    elif mutation == "no_op":
+        step["run"] = "echo skipped"
+    elif mutation == "env":
+        step["env"] = {"APP_ENV": "production"}
+    elif mutation == "renamed_duplicate":
+        steps.append({**step, "name": "Duplicate prerequisite"})
+    elif mutation == "before_native":
+        native = _job_step_by_name(
+            workflow, job_id="build-and-test", step_name=FOUNDATION_NATIVE_STEP
+        )
+        steps.remove(step)
+        steps.insert(steps.index(native), step)
+    diagnostic = f"source lint prerequisite {reason} {name}"
+    with pytest.raises(AssertionError, match=f"^{re.escape(diagnostic)}"):
+        _assert_frontend_node24_foundation_contract(package, workflow, config)
 
 
 def test_frontend_node24_foundation_command_and_native_controls_are_blocking() -> None:
@@ -9290,12 +9507,15 @@ def test_frontend_node24_pages_features_guard_rejects_weakened_wiring(mutation: 
                 "assert.ok(files.length > 0, `Authored ${root.name} selection must be nonempty`)",
                 "assert.ok(true)",
             ),
-            "missing_recursion": ("files.push(...enumeratePageFeature(file))", "files.push(file)"),
+            "missing_recursion": (
+                "files.push(...enumerateRegular(file, scope))",
+                "files.push(file)",
+            ),
             "unsupported_entry_accepted": (
                 "assert.ok(stat.isDirectory() || stat.isFile(),",
                 "assert.ok(true,",
             ),
-            "declarations_counted": ("!name.endsWith('.d.ts')", "true"),
+            "declarations_counted": ("!file.endsWith('.d.ts')", "true"),
             "missing_ignore_check": (
                 "assert.ok((await engine.isPathIgnored(file)) === false, "
                 "`Ignored pages/features member:",

@@ -663,7 +663,7 @@ describe(`current Web monetization posture: ${CURRENT_WEB_MONETIZATION_POSTURE}`
       '# Screen dimension presets',
     );
     expect(
-      [...placementOverrideRegistry.matchAll(/^    "([^"]+)": \{$/gm)].map((match) => match[1]),
+      [...placementOverrideRegistry.matchAll(/^[ ]{4}"([^"]+)": \{$/gm)].map((match) => match[1]),
     ).toEqual(['web.home.open_pro']);
     const homePlacementOverride = pythonCtaPlacementOverrideBlock(generator, 'web.home.open_pro');
     expect(pythonOverrideString(homePlacementOverride, 'screen_id')).toBe('web.home');
