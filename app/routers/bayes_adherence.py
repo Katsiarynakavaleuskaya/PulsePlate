@@ -71,7 +71,8 @@ async def run_adherence_write(subject_id: int, operation: Callable[[], _T]) -> _
             raise _busy()
         _write_counts[subject_id] = count + 1
     try:
-        return await run_in_threadpool(operation)
+        result: _T = await run_in_threadpool(operation)
+        return result
     except OperationalError as exc:
         if getattr(exc.orig, "sqlstate", None) == "55P03" or getattr(
             exc.orig, "sqlite_errorcode", None
