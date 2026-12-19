@@ -320,6 +320,21 @@ def _assert_exact_postfix_alembic_residual(connection: Connection) -> None:
 
     from core.db import load_canonical_orm_metadata
 
+    # Both the fresh upgrade and the round-trip run 202608290001 and
+    # 202612190001 in a single transaction. The former leaves pg_catalog first.
+    # Check physical namespaces, independent of the observer's search path.
+    relations = connection.exec_driver_sql(
+        "SELECT n.nspname, c.relname FROM pg_catalog.pg_class AS c "
+        "JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace "
+        "WHERE c.relname IN ('account_attempts', 'account_identities', 'account_sessions') "
+        "AND c.relkind = 'r' ORDER BY c.relname"
+    ).all()
+    assert relations == [
+        ("public", "account_attempts"),
+        ("public", "account_identities"),
+        ("public", "account_sessions"),
+    ]
+
     report = evaluate_alembic_autogenerate_admission(
         connection,
         load_canonical_orm_metadata(),

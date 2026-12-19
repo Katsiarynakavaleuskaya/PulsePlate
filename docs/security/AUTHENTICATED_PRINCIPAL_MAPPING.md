@@ -52,9 +52,10 @@ versions that enforce the same isolation. Downgrade refuses populated account
 data. SQLite migration requires a dedicated offline connection with foreign
 keys off for the parent-table rebuild. Verify child integrity before reopening.
 
-Exercise synthetic signed responses in `tests/test_account_auth.py` and run
-`tests/test_account_auth_postgres.py` with a dedicated, migrated `sec01`
-database via `SEC_AUTH_TEST_DATABASE_URL` and a non-owner `secapp` role.
+Run `python -m pytest -q tests/test_account_auth.py` for S01–S12.
+For the PostgreSQL concurrency and connection reuse case, configure
+`SEC_AUTH_TEST_DATABASE_URL` for a dedicated, migrated `sec01` database
+with the non-owner `secapp` role before running the same command.
 These fixtures do not verify an Apple device, Apple credentials or production.
 
 ## Current Mapping
