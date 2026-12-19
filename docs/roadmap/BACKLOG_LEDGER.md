@@ -1917,8 +1917,8 @@ If it is not recorded here — it does not exist.
 - [ ] P1: First-class authenticated principal mapping for API-key-derived subjects
   - Owner: @katsiaryna_kavaleuskaya (Backend / Security)
   - Priority: P1
-  - Target PR: Follow-up after PR-3 auth/tier/BOLA contract pack
-  - Status: Open
+  - Target PR: SEC-AUTH-01 (`codex/sec-auth-apple-account-session`) for server operations, then the existing Apple, journal and billing work packages
+  - Status: Open. SEC-AUTH-01 covers verified Apple login, independent sessions, self-read, logout and legacy isolation. [Principal contract](../security/AUTHENTICATED_PRINCIPAL_MAPPING.md) governs rollback. Native integration, passkeys, verified history migration, purchase ownership, deletion, recovery and runtime alert validation remain release work.
   - Area: security / auth / subject isolation
   - Reason (EN): Current backend contract derives subject principals from authenticated API keys for adherence, nutrition, feedback, RAG, and paid-tier route isolation. PR-3 records and tests that contract, but the long-term auth model still needs first-class user-authentication mapping and operational alerting for suspicious cross-subject attempts without moving product truth into clients.
   - Links: `docs/security/SEC-001-bayes-adherence-horizontal-privilege-escalation.md`, `docs/security/API_AUTH_TIER_BOLA_CONTRACT_PACK.md`, `tests/security/_api_authz_contracts.py`, `docs/contracts/RAG_CONTRACT.md`

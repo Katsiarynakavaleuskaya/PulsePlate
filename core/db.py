@@ -914,6 +914,9 @@ def load_canonical_orm_metadata() -> MetaData:
 
     expected_classes = {
         core.models.User,
+        core.models.AccountAttempt,
+        core.models.AccountIdentity,
+        core.models.AccountSession,
         core.models.Recipe,
         core.models.Meal,
         core.models.FoodItem,

@@ -11,6 +11,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     CheckConstraint,
     DateTime,
     Float,
@@ -34,14 +35,61 @@ class User(Base):
     """RU: Пользователь приложения. EN: Application user entity."""
 
     __tablename__ = "users"
-    __table_args__ = (Index("ix_users_email", "email", unique=True),)
+    __table_args__ = (
+        Index("ix_users_email", "email", unique=True),
+        UniqueConstraint("account_ref", name="uq_users_account_ref"),
+        CheckConstraint(
+            "(account_ref IS NULL AND email IS NOT NULL AND name IS NOT NULL) OR "
+            "(account_ref IS NOT NULL AND email IS NULL AND name IS NULL)",
+            name="ck_users_contact_origin",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    email: Mapped[str] = mapped_column(String(320), nullable=False)
-    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    email: Mapped[str | None] = mapped_column(String(320))
+    name: Mapped[str | None] = mapped_column(String(255))
+    account_ref: Mapped[str | None] = mapped_column(String(43))
+    account_status: Mapped[str] = mapped_column(String(24), server_default="active")
+    session_generation: Mapped[int] = mapped_column(Integer, server_default="0")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+
+
+class AccountIdentity(Base):
+    """Verified provider binding. Multiple identities can belong to one User."""
+
+    __tablename__ = "account_identities"
+
+    subject_digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    status: Mapped[str] = mapped_column(String(24), server_default="active")
+
+
+class AccountAttempt(Base):
+    """One-time login challenge. Times are UTC Unix seconds."""
+
+    __tablename__ = "account_attempts"
+
+    state_digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    nonce: Mapped[str] = mapped_column(String(43))
+    client_scope: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[int] = mapped_column(BigInteger, index=True)
+
+
+class AccountSession(Base):
+    """Opaque client credentials never enter the database."""
+
+    __tablename__ = "account_sessions"
+
+    token_digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_ref: Mapped[str] = mapped_column(String(43))
+    subject_digest: Mapped[str] = mapped_column(
+        ForeignKey("account_identities.subject_digest"), index=True
+    )
+    generation: Mapped[int] = mapped_column(Integer)
+    expires_at: Mapped[int] = mapped_column(BigInteger, index=True)
+    idle_until: Mapped[int] = mapped_column(BigInteger)
 
 
 class Recipe(Base):
@@ -334,4 +382,14 @@ class AnalyzerStateModel(Base):
     )
 
 
-__all__: list[str] = ["User", "Recipe", "Meal", "FoodItem", "ContextEntry", "AnalyzerStateModel"]
+__all__: list[str] = [
+    "AccountIdentity",
+    "AccountAttempt",
+    "AccountSession",
+    "User",
+    "Recipe",
+    "Meal",
+    "FoodItem",
+    "ContextEntry",
+    "AnalyzerStateModel",
+]

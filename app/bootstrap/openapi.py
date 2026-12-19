@@ -45,7 +45,16 @@ PUBLIC_OPENAPI_POLICY = PublicOpenAPIPolicy(
         "/api/v1/pro/",
         "/api/v1/vip/",
     ),
-    allowed_exact=frozenset({"/api/v1/bmi", "/api/v1/insight"}),
+    allowed_exact=frozenset(
+        {
+            "/api/v1/bmi",
+            "/api/v1/insight",
+            "/api/v1/auth/apple/start",
+            "/api/v1/auth/apple/exchange",
+            "/api/v1/account/me",
+            "/api/v1/auth/logout",
+        }
+    ),
 )
 
 _OPENAPI_ALLOWED_PREFIXES = PUBLIC_OPENAPI_POLICY.allowed_prefixes

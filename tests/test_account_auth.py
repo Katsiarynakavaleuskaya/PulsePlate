@@ -1,0 +1,531 @@
+"""SEC-AUTH S01–S12. Only synthetic keys and an in-memory Apple transport."""
+
+from __future__ import annotations
+
+import base64
+import json
+import time
+import os
+import secrets
+import subprocess
+import sys
+import textwrap
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs
+
+import httpx
+import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, func, select, text
+from sqlalchemy.exc import IntegrityError, OperationalError
+
+from app.security import account_session as auth
+from app.services import apple_sign_in as apple
+from core import db, db_fallback
+from core.models import AccountAttempt, AccountIdentity, AccountSession, User
+from tests._helpers.api_headers import API_KEY_HEADERS
+
+START = "/api/v1/auth/apple/start"
+EXCHANGE = "/api/v1/auth/apple/exchange"
+ME = "/api/v1/account/me"
+LOGOUT = "/api/v1/auth/logout"
+FLAG = "FEATURE_ACCOUNT_APPLE_SIGN_IN"
+
+
+def _encoded(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+@pytest.fixture(scope="module")
+def signing_key() -> rsa.RSAPrivateKey:
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+@dataclass
+class Provider:
+    key: rsa.RSAPrivateKey
+    response: str = ""
+    calls: int = 0
+    failure: str = ""
+
+    def jwk(self) -> dict[str, str]:
+        return {
+            "kid": "current",
+            "alg": "RS256",
+            "kty": "RSA",
+            "use": "sig",
+            "n": _encoded(self.key.public_key().public_numbers().n.to_bytes(256, "big")),
+            "e": "AQAB",
+        }
+
+    def sign(
+        self,
+        nonce: str,
+        subject: str = "owner-a",
+        *,
+        changes: dict[str, object] | None = None,
+        header: bytes = b'{"kid":"current","alg":"RS256"}',
+    ) -> str:
+        now = int(time.time())
+        claims = {
+            "iss": "https://appleid.apple.com",
+            "aud": "native.app",
+            "sub": subject,
+            "iat": now - 1,
+            "exp": now + 300,
+            "nonce": nonce,
+            **(changes or {}),
+        }
+        body = _encoded(header) + "." + _encoded(json.dumps(claims).encode())
+        signature = self.key.sign(body.encode(), padding.PKCS1v15(), hashes.SHA256())
+        return body + "." + _encoded(signature)
+
+    def serve(self, request: httpx.Request) -> httpx.Response:
+        self.calls += 1
+        assert request.url.host == "appleid.apple.com"
+        if self.failure == "timeout":
+            raise httpx.ReadTimeout("unavailable")
+        if self.failure == "redirect":
+            return httpx.Response(302, headers={"Location": "https://example.invalid"})
+        if self.failure == "oversized":
+            return httpx.Response(200, content=b"x" * 32769)
+        if request.url.path == "/auth/keys":
+            return httpx.Response(
+                200, json={"keys": None if self.failure == "missing" else [self.jwk()]}
+            )
+        assert request.method == "POST" and request.url.path == "/auth/token"
+        assert parse_qs(request.content.decode())["client_id"] == ["native.app"]
+        if self.failure == "denied":
+            return httpx.Response(400)
+        return httpx.Response(
+            200, json={"id_token": self.response, "refresh_token": "never-return"}
+        )
+
+
+@pytest.fixture
+def provider(monkeypatch: pytest.MonkeyPatch, signing_key: rsa.RSAPrivateKey) -> Provider:
+    monkeypatch.setenv(FLAG, "true")
+    monkeypatch.setenv("ACCOUNT_APPLE_TEAM_ID", "test-team")
+    monkeypatch.setenv("ACCOUNT_APPLE_CLIENT_ID", "native.app")
+    monkeypatch.setenv("ACCOUNT_APPLE_CLIENT_SECRET", secrets.token_urlsafe(32))
+    provider = Provider(signing_key)
+    original = httpx.AsyncClient
+
+    def transport(**kwargs: Any) -> httpx.AsyncClient:
+        return original(transport=httpx.MockTransport(provider.serve), **kwargs)
+
+    monkeypatch.setattr(apple.httpx, "AsyncClient", transport)
+    return provider
+
+
+def checked(response: httpx.Response, status: int = 200) -> dict[str, Any]:
+    assert response.status_code == status, response.status_code
+    assert response.headers["cache-control"] == "no-store"
+    if status == 204:
+        assert not response.content
+        return {}
+    assert response.headers["content-type"].startswith("application/json")
+    body: dict[str, Any] = response.json()
+    if status >= 400:
+        assert set(body) == {"detail"}
+    return body
+
+
+def make_payload(client: TestClient, provider: Provider, owner: str = "owner-a") -> dict[str, str]:
+    challenge = checked(client.post(START))
+    provider.response = provider.sign(challenge["nonce"], owner)
+    return {
+        "state": challenge["state"],
+        "code": "test-authorization-code",
+        "identity_token": provider.response,
+    }
+
+
+def login(client: TestClient, provider: Provider, owner: str = "owner-a") -> dict[str, str]:
+    body = checked(client.post(EXCHANGE, json=make_payload(client, provider, owner)))
+    assert set(body) == {"token_type", "access_token", "expires_at"}
+    assert body["token_type"] == "Bearer"
+    return {"Authorization": "Bearer " + body["access_token"]}
+
+
+def test_separate_sessions_owners_and_legacy_isolation(
+    isolated_test_client: TestClient,
+    provider: Provider,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client = isolated_test_client
+    first, second, other = (
+        login(client, provider),
+        login(client, provider),
+        login(client, provider, "owner-b"),
+    )
+    assert first != second
+    me = checked(client.get(ME, headers=first))
+    assert set(me) == {"account_ref", "status"}
+    assert me == checked(client.get(ME, headers=second))
+    assert me != checked(client.get(ME, headers=other))
+    with db.get_session_factory()() as session:
+        assert session.scalar(select(func.count()).select_from(User)) == 2
+        assert session.scalar(select(func.count()).select_from(AccountIdentity)) == 2
+        assert session.scalar(select(func.count()).select_from(AccountSession)) == 3
+        user_id = session.scalar(select(User.id).where(User.account_ref == me["account_ref"]))
+        assert user_id
+        assert (
+            first["Authorization"][7:]
+            not in session.scalars(select(AccountSession.token_digest)).all()
+        )
+    created = client.post(
+        "/api/v1/users", headers=API_KEY_HEADERS, json={"email": "one@example.com", "name": "One"}
+    )
+    assert created.status_code == 201
+    page = client.get("/api/v1/users?limit=1", headers=API_KEY_HEADERS)
+    assert page.headers["content-type"].startswith("application/json")
+    assert page.json()[0]["email"] == "one@example.com"
+    assert client.get(f"/api/v1/users/{user_id}", headers=API_KEY_HEADERS).status_code == 404
+    assert client.delete(f"/api/v1/users/{user_id}", headers=API_KEY_HEADERS).status_code == 204
+    assert client.get("/api/v1/bayes/adherence/risk", headers=first).status_code in {401, 403}
+    for _ in range(2):
+        checked(client.post(LOGOUT, headers=first), 204)
+    checked(client.get(ME, headers=first), 401)
+    assert checked(client.get(ME, headers=second)) == me
+    auth.revoke_all(user_id)
+    checked(client.get(ME, headers=second), 401)
+    third = login(client, provider)
+    assert checked(client.get(ME, headers=third)) == me
+    auth.revoke_all(user_id, block=True)
+    checked(client.post(EXCHANGE, json=make_payload(client, provider)), 403)
+    with db.get_session_factory().begin() as session:
+        owner = session.get(User, user_id)
+        assert owner is not None
+        owner.account_status = "active"
+    checked(client.get(ME, headers=third), 401)
+    checked(client.get(ME, headers=other))
+    assert provider.calls == 10
+    for sensitive in (
+        provider.response,
+        first["Authorization"],
+        "test-authorization-code",
+        "never-return",
+    ):
+        assert sensitive not in caplog.text
+
+
+def test_free_bmi_and_account_access_do_not_grant_paid_authority(
+    isolated_test_client: TestClient, provider: Provider
+) -> None:
+    client = isolated_test_client
+    bmi = client.post(
+        "/api/v1/bmi/calculate",
+        headers={},
+        json={
+            "weight_kg": 70.0,
+            "height_cm": 170.0,
+            "age": 30,
+            "gender": "male",
+            "pregnant": "no",
+            "athlete": "no",
+            "lang": "en",
+        },
+    )
+    assert bmi.status_code == 200
+    assert bmi.headers["content-type"].startswith("application/json")
+    assert bmi.json()["bmi"] > 0
+    with db.get_session_factory()() as session:
+        assert session.scalar(select(func.count()).select_from(User)) == 0
+
+    bearer = login(client, provider)
+    checked(client.get(ME, headers=bearer))
+    assert client.get("/api/v1/vip/health", headers=bearer).status_code in {401, 403}
+    status = client.get("/api/v1/pro/payments/ru-by/reconcile/synthetic", headers=bearer)
+    assert status.status_code == 401
+    assert provider.calls == 2
+
+
+def test_replay_failure_and_binding_reassignment(
+    isolated_test_client: TestClient, provider: Provider
+) -> None:
+    client = isolated_test_client
+    payload = make_payload(client, provider)
+    provider.response = provider.sign("wrong")
+    checked(client.post(EXCHANGE, json=payload), 401)
+    checked(client.post(EXCHANGE, json=payload), 401)
+    assert provider.calls == 2
+    a, b = login(client, provider), login(client, provider, "owner-b")
+    owner_b = auth.authenticated(b["Authorization"][7:]).user_id
+    owner_a = auth.authenticated(a["Authorization"][7:]).user_id
+    with db.get_session_factory().begin() as session:
+        binding = session.scalars(
+            select(AccountIdentity).where(AccountIdentity.user_id == owner_a)
+        ).one()
+        binding.user_id = owner_b
+    checked(client.get(ME, headers=a), 401)
+    checked(client.get(ME, headers=b))
+
+
+def test_credential_conflicts_off_switch_and_store_failure(
+    isolated_test_client: TestClient,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = isolated_test_client
+    headers = login(client, provider)
+    checked(client.get(ME), 401)
+    checked(client.get(ME, headers=API_KEY_HEADERS), 401)
+    checked(client.get(ME, headers=list(headers.items()) * 2), 401)
+    checked(client.get(ME, headers={**headers, **API_KEY_HEADERS}), 401)
+    checked(client.get(ME, headers={**headers, "Cookie": "session=opaque"}), 401)
+    checked(client.get(ME + "?user_id=2", headers=headers), 401)
+    checked(client.post(START, headers=headers), 401)
+    monkeypatch.setenv(FLAG, "false")
+    checked(client.post(START), 403)
+    checked(client.get(ME, headers=headers), 403)
+    checked(client.post(LOGOUT, headers=headers), 204)
+    monkeypatch.setenv(FLAG, "true")
+    checked(client.get(ME, headers=headers), 401)
+    with monkeypatch.context() as patch:
+        patch.setattr(db_fallback, "is_fallback_active", lambda: True)
+        checked(client.post(START), 503)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            db,
+            "get_session_factory",
+            lambda: (_ for _ in ()).throw(OperationalError("db", {}, Exception())),
+        )
+        checked(client.post(START), 503)
+    with monkeypatch.context() as patch:
+        patch.setattr(auth, "is_production_like_env", lambda: True)
+        checked(client.post(START), 503)
+    monkeypatch.delenv("ACCOUNT_APPLE_CLIENT_SECRET")
+    checked(client.post(START), 503)
+
+
+def test_exchange_validation_redacts_inputs(
+    isolated_test_client: TestClient, provider: Provider
+) -> None:
+    client = isolated_test_client
+    for content in (
+        b'{"code":"sensitive","extra":"x","state":"invalid"}',
+        b'{"code":"sensitive","code":"x","state":"invalid"}',
+        b'["sensitive"]',
+        b'{"code":"sensitive"',
+        b"sensitive" * 3000,
+    ):
+        response = client.post(
+            EXCHANGE, content=content, headers={"Content-Type": "application/json"}
+        )
+        checked(response, 422)
+        assert "sensitive" not in response.text
+    checked(client.post(EXCHANGE, content=b"not-json"), 422)
+    assert not provider.calls
+
+
+def test_provider_failures(isolated_test_client: TestClient, provider: Provider) -> None:
+    client = isolated_test_client
+    for mode in ("timeout", "redirect", "oversized", "missing", "denied"):
+        provider.failure = mode
+        payload = make_payload(client, provider)
+        checked(client.post(EXCHANGE, json=payload), 401 if mode == "denied" else 503)
+        checked(client.post(EXCHANGE, json=payload), 401)
+    provider.failure = ""
+    challenge = checked(client.post(START))
+    payload = {
+        "code": "code",
+        "state": challenge["state"],
+        "identity_token": provider.sign(challenge["nonce"]),
+    }
+    provider.response = provider.sign(challenge["nonce"], "another-subject")
+    checked(client.post(EXCHANGE, json=payload), 401)
+    payload = make_payload(client, provider)
+    payload["identity_token"] = provider.response.rsplit(".", 1)[0] + "." + _encoded(bytes(256))
+    checked(client.post(EXCHANGE, json=payload), 401)
+    assert provider.calls == 9
+    payload = make_payload(client, provider)
+    payload["identity_token"] = "malformed"
+    checked(client.post(EXCHANGE, json=payload), 401)
+    with db.get_session_factory()() as session:
+        for model in (User, AccountIdentity, AccountSession, AccountAttempt):
+            assert session.scalar(select(func.count()).select_from(model)) == 0
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"iss": "other"},
+        {"aud": ["native.app"]},
+        {"exp": 0},
+        {"sub": ""},
+        {"iat": True},
+        {"iat": int(time.time()) + 100000},
+        {"nbf": "today"},
+        {"nonce": "different"},
+    ],
+)
+def test_signed_invalid_claims(provider: Provider, changes: dict[str, object]) -> None:
+    with pytest.raises(apple.InvalidLogin):
+        apple._verify(
+            provider.sign("nonce", changes=changes), [provider.jwk()], "native.app", "nonce"
+        )
+
+
+def test_strict_apple_profile(provider: Provider) -> None:
+    token = provider.sign("nonce")
+    key = provider.jwk()
+    for keys in ([], [key, key], [{**key, "use": "enc"}], [{**key, "n": "AQAB"}]):
+        with pytest.raises(apple.InvalidLogin):
+            apple._verify(token, list(keys), "native.app", "nonce")
+    for header in (
+        b'{"kid":"current","alg":"none"}',
+        b'{"kid":"current","kid":"current","alg":"RS256"}',
+        b"[]",
+    ):
+        with pytest.raises((ValueError, apple.InvalidLogin)):
+            apple._verify(provider.sign("nonce", header=header), [key], "native.app", "nonce")
+    for raw in (None, "!", "AB"):
+        with pytest.raises(ValueError):
+            apple._decode(raw)
+    with pytest.raises(apple.InvalidLogin):
+        apple._verify(None, [key], "native.app", "nonce")
+
+
+def test_failed_issue_and_expiration_boundaries(
+    isolated_sqlite_database: Path,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 100
+    monkeypatch.setattr(auth, "_now", lambda: now)
+    client = apple.configured_client()
+    expired = auth.start(client)
+    now = expired.expires_at
+    with pytest.raises(apple.InvalidLogin):
+        auth.consume(client, expired.state)
+    attempt = auth.consume(client, auth.start(client).state)
+    now = attempt.expires_at
+    with pytest.raises(apple.InvalidLogin):
+        auth.issue("a" * 64, attempt)
+    with db.get_session_factory()() as session:
+        assert session.scalar(select(func.count()).select_from(User)) == 0
+        assert session.scalar(select(func.count()).select_from(AccountIdentity)) == 0
+    issued = auth.issue("b" * 64, auth.consume(client, auth.start(client).state))
+    now += auth.IDLE_SECONDS
+    with pytest.raises(apple.InvalidLogin):
+        auth.authenticated(issued.access_token)
+    with db.get_session_factory().begin() as session:
+        record = session.scalars(select(AccountSession)).one()
+        record.idle_until = issued.expires_at + 1
+    now = issued.expires_at
+    with pytest.raises(apple.InvalidLogin):
+        auth.authenticated(issued.access_token)
+    auth.start(client)
+    with db.get_session_factory()() as session:
+        assert session.scalar(select(func.count()).select_from(AccountSession)) == 0
+    with pytest.raises(IntegrityError), db.get_session_factory().begin() as session:
+        session.add(User())
+
+
+def test_bounded_login_returns_private_429(tmp_path: Path) -> None:
+    """Observe real decorators and middleware at their import-time configuration."""
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "APP_ENV": "test",
+        "TESTING": "true",
+        "SERVER_SALT": "account-gate-test-salt-with-2-classes",
+        "RATE_LIMITING_IN_TESTS": "true",
+        "RATE_LIMIT_APPLE_VERIFY": "2/minute",
+        "DATABASE_URL": f"sqlite:///{tmp_path / 'limited.sqlite3'}",
+        FLAG: "true",
+        "ACCOUNT_APPLE_TEAM_ID": "team",
+        "ACCOUNT_APPLE_CLIENT_ID": "native.app",
+        "ACCOUNT_APPLE_CLIENT_SECRET": secrets.token_urlsafe(32),
+    }
+    source = """
+        from tests._client import open_test_client
+        from core import db
+        db.init_db()
+        with open_test_client() as client:
+            for expected in (200, 200, 429):
+                result = client.post("/api/v1/auth/apple/start")
+                assert result.status_code == expected, result.status_code
+                assert result.headers["cache-control"] == "no-store"
+                if expected == 429:
+                    assert result.headers["retry-after"] == "60"
+    """
+    completed = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(source)],
+        env=env,
+        timeout=90,
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr[-3000:]
+
+
+def test_session_insert_failure_rolls_back_owner_and_binding(
+    isolated_test_client: TestClient,
+    provider: Provider,
+) -> None:
+    with db.get_session_factory().begin() as session:
+        session.execute(
+            text(
+                "CREATE TRIGGER reject_session BEFORE INSERT ON account_sessions "
+                "BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END"
+            )
+        )
+    payload = make_payload(isolated_test_client, provider)
+    checked(isolated_test_client.post(EXCHANGE, json=payload), 503)
+    checked(isolated_test_client.post(EXCHANGE, json=payload), 401)
+    with db.get_session_factory()() as session:
+        for model in (User, AccountIdentity, AccountSession):
+            assert session.scalar(select(func.count()).select_from(model)) == 0
+
+
+def test_sqlite_migration_preserves_legacy_child_and_refuses_unsafe_downgrade(
+    tmp_path: Path,
+) -> None:
+    from alembic.config import Config
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from alembic.script import ScriptDirectory
+
+    scripts = ScriptDirectory.from_config(
+        Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    )
+    first = scripts.get_revision("202501010001")
+    events = scripts.get_revision("202512220001")
+    revision = scripts.get_revision("202612190001")
+    assert first and events and revision
+    engine = create_engine(f"sqlite:///{tmp_path / 'upgrade.sqlite3'}")
+    try:
+        with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
+            conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+            with pytest.raises(RuntimeError, match="dedicated SQLite"):
+                revision.module.upgrade()
+            conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+            first.module.upgrade()
+            events.module.upgrade()
+            conn.exec_driver_sql(
+                "INSERT INTO users (id, email, name) VALUES (12, 'one@example.com', 'One')"
+            )
+            conn.exec_driver_sql(
+                "INSERT INTO nutrition_events (subject_id, day, source, event_type) VALUES (12, '2026-01-01', 'manual', 'test')"
+            )
+            revision.module.upgrade()
+            revision.module.downgrade()
+            revision.module.upgrade()
+            assert (
+                conn.exec_driver_sql("SELECT subject_id FROM nutrition_events").scalar_one() == 12
+            )
+            assert conn.exec_driver_sql("SELECT name FROM users WHERE id=12").scalar_one() == "One"
+            assert not conn.exec_driver_sql("PRAGMA foreign_key_check").all()
+            conn.exec_driver_sql("INSERT INTO users(account_ref) VALUES ('registered')")
+            with pytest.raises(RuntimeError, match="Cannot downgrade"):
+                revision.module.downgrade()
+    finally:
+        engine.dispose()

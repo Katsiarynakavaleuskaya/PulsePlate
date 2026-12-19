@@ -68,6 +68,7 @@ def test_current_user_and_billing_issuer_share_subject_mapping(
 
 def test_authz_contract_principal_source_policy_pairs_are_consistent() -> None:
     expected_pairs = {
+        PrincipalSource.ACCOUNT_SESSION: {OwnershipPolicy.AUTHENTICATED_SUBJECT},
         PrincipalSource.CREDENTIAL_DERIVED_SUBJECT: {OwnershipPolicy.AUTHENTICATED_SUBJECT},
         PrincipalSource.BILLING_ISSUER: {OwnershipPolicy.ISSUER_SCOPED},
         PrincipalSource.CATALOG_RESOURCE: {OwnershipPolicy.CATALOG_RESOURCE},

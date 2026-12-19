@@ -26,9 +26,12 @@ from app.routers.feedback import get_feedback_user
 from app.routers.plan_export import _require_valid_token
 from app.routers.test import _ensure_non_production
 from app.routers.users import _require_users_api_key
+from app.routers.account import require_login_request, require_session_token
 
 
 class AuthClass(str, Enum):
+    APPLE_LOGIN = "apple_login"
+    ACCOUNT_BEARER = "account_bearer"
     PRO_TIER = "pro_tier"
     VIP_TIER = "vip_tier"
     FEEDBACK_CREDENTIAL = "feedback_credential"
@@ -57,6 +60,7 @@ class MinimumTier(str, Enum):
 
 
 class PrincipalSource(str, Enum):
+    ACCOUNT_SESSION = "account_session"
     NONE = "none"
     CREDENTIAL_DERIVED_SUBJECT = "credential_derived_subject"
     BILLING_ISSUER = "billing_issuer"
@@ -167,6 +171,38 @@ VIP_CATALOG = (
 
 
 API_AUTHZ_CONTRACTS: tuple[ApiAuthzContract, ...] = (
+    _contract(
+        "POST",
+        "/api/v1/auth/apple/start",
+        AuthClass.APPLE_LOGIN,
+        MinimumTier.NONE,
+        PrincipalSource.NONE,
+        OwnershipPolicy.NONE,
+    ),
+    _contract(
+        "POST",
+        "/api/v1/auth/apple/exchange",
+        AuthClass.APPLE_LOGIN,
+        MinimumTier.NONE,
+        PrincipalSource.NONE,
+        OwnershipPolicy.NONE,
+    ),
+    _contract(
+        "POST",
+        "/api/v1/auth/logout",
+        AuthClass.ACCOUNT_BEARER,
+        MinimumTier.NONE,
+        PrincipalSource.ACCOUNT_SESSION,
+        OwnershipPolicy.AUTHENTICATED_SUBJECT,
+    ),
+    _contract(
+        "GET",
+        "/api/v1/account/me",
+        AuthClass.ACCOUNT_BEARER,
+        MinimumTier.NONE,
+        PrincipalSource.ACCOUNT_SESSION,
+        OwnershipPolicy.AUTHENTICATED_SUBJECT,
+    ),
     _contract("POST", "/api/v1/bayes/adherence/event", *PRO_SUBJECT),
     _contract("GET", "/api/v1/bayes/adherence/risk", *PRO_SUBJECT),
     _contract(
@@ -774,6 +810,8 @@ def _dependency_key(call: Callable[..., Any]) -> DependencyKey:
 AUTH_DEPENDENCY_KEYS: frozenset[DependencyKey] = frozenset(
     {
         _dependency_key(require_pro_tier),
+        _dependency_key(require_login_request),
+        _dependency_key(require_session_token),
         _dependency_key(require_vip_tier),
         _dependency_key(get_feedback_user),
         _dependency_key(_require_users_api_key),
@@ -795,6 +833,8 @@ def _has_auth_dependency(route: APIRoute) -> bool:
 
 def _is_sensitive_route(route: APIRoute) -> bool:
     sensitive_prefixes = (
+        "/api/v1/account/",
+        "/api/v1/auth/",
         "/api/v1/bayes/adherence",
         "/api/v1/feedback",
         "/api/v1/internal",
@@ -826,6 +866,8 @@ def _contains_dependency(
 
 EXPECTED_DEPENDENCY_BY_AUTH_CLASS: dict[AuthClass, Callable[..., Any] | None] = {
     AuthClass.PRO_TIER: require_pro_tier,
+    AuthClass.APPLE_LOGIN: require_login_request,
+    AuthClass.ACCOUNT_BEARER: require_session_token,
     AuthClass.VIP_TIER: require_vip_tier,
     AuthClass.FEEDBACK_CREDENTIAL: get_feedback_user,
     AuthClass.USERS_CREDENTIAL: _require_users_api_key,

@@ -13,6 +13,9 @@ from pathlib import Path
 import pytest
 
 EXPECTED_CLASSES = [
+    "AccountAttempt",
+    "AccountIdentity",
+    "AccountSession",
     "AnalyzerStateModel",
     "ContextEntry",
     "DayPlan",
@@ -32,6 +35,9 @@ EXPECTED_CLASSES = [
 ]
 
 EXPECTED_TABLES = [
+    "account_attempts",
+    "account_identities",
+    "account_sessions",
     "analyzer_state",
     "context",
     "day_plans",
@@ -172,6 +178,9 @@ def test_loader_registers_exact_packet_bound_universe_for_import_orders(
 
         expected_class_objects = {{
             core_models.User,
+            core_models.AccountAttempt,
+            core_models.AccountIdentity,
+            core_models.AccountSession,
             core_models.Recipe,
             core_models.Meal,
             core_models.FoodItem,
@@ -191,7 +200,7 @@ def test_loader_registers_exact_packet_bound_universe_for_import_orders(
         mappers = tuple(Base.registry.mappers)
         mapped_class_objects = {{mapper.class_ for mapper in mappers}}
         assert mapped_class_objects == expected_class_objects
-        assert len(mappers) == 16
+        assert len(mappers) == 19
         mapper_registry_identity = all(mapper.registry is Base.registry for mapper in mappers)
         mapper_metadata_identity = all(
             mapper.local_table.metadata is metadata for mapper in mappers
@@ -214,7 +223,7 @@ def test_loader_registers_exact_packet_bound_universe_for_import_orders(
     assert result == {
         "classes": EXPECTED_CLASSES,
         "exact_class_objects": True,
-        "mapper_count": 16,
+        "mapper_count": 19,
         "mapper_metadata_identity": True,
         "mapper_registry_identity": True,
         "metadata_identity": True,

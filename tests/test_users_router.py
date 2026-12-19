@@ -133,6 +133,7 @@ class TestUsersRouter:
         with patch("app.routers.users.db_module.get_session_factory") as mock_factory:
             mock_session = MagicMock()
             mock_user = MagicMock()
+            mock_user.account_ref = None
             mock_user.id = 1
             mock_user.email = "test@example.com"
             mock_user.name = "Test User"
@@ -152,6 +153,7 @@ class TestUsersRouter:
         with patch("app.routers.users.db_module.get_session_factory") as mock_factory:
             mock_session = MagicMock()
             mock_user = MagicMock()
+            mock_user.account_ref = None
             mock_session.get.return_value = mock_user
             mock_factory.return_value = lambda: mock_session
 

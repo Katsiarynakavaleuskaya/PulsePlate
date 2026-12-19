@@ -933,7 +933,16 @@ def test_retired_legacy_python_bindings_are_absent_with_canonical_owners_present
         "/api/v1/vip/",
     )
     assert isinstance(canonical_openapi._OPENAPI_ALLOWED_EXACT, frozenset)
-    assert canonical_openapi._OPENAPI_ALLOWED_EXACT == frozenset({"/api/v1/bmi", "/api/v1/insight"})
+    assert canonical_openapi._OPENAPI_ALLOWED_EXACT == frozenset(
+        {
+            "/api/v1/bmi",
+            "/api/v1/insight",
+            "/api/v1/auth/apple/start",
+            "/api/v1/auth/apple/exchange",
+            "/api/v1/account/me",
+            "/api/v1/auth/logout",
+        }
+    )
     assert (
         canonical_openapi._install_openapi_builder
         is canonical_openapi.install_canonical_openapi_builder

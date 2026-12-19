@@ -18,6 +18,7 @@ from core.db_rls import apply_user_rls_context
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
+    from core.models import User
     from app.models.fitchef_support_outcomes import (
         FitChefSupportOutcomeEvent as FitChefSupportOutcomeEventType,
     )
@@ -33,6 +34,17 @@ def _serialize_timestamp(value: datetime | None) -> str | None:
     return value.isoformat()
 
 
+def _legacy_subject(session: Session, user_id: int) -> User | None:
+    """Check the owner namespace before setting RLS for legacy artifacts."""
+    from core.models import User
+
+    user: User | None = session.get(User, user_id)
+    if user is not None and user.account_ref is not None:
+        raise ValueError("Account data requires verified account ownership")
+    apply_user_rls_context(session, user_id=user_id)
+    return user
+
+
 def export_direct_user_artifacts(
     *,
     session: Session,
@@ -42,10 +54,8 @@ def export_direct_user_artifacts(
     """Export direct-user SQL artifacts for internal support-led DSAR handling."""
 
     from app.models.rag_feedback import RAGFeedback, UserKnowledge
-    from core.models import User
 
-    apply_user_rls_context(session, user_id=user_id)
-    user = session.get(User, user_id)
+    user = _legacy_subject(session, user_id)
     feedback_rows = (
         session.execute(
             select(RAGFeedback).where(RAGFeedback.user_id == user_id).order_by(RAGFeedback.id.asc())
@@ -151,10 +161,8 @@ def build_direct_user_deletion_plan(
     """Return the bounded DSAR deletion plan for direct-user artifacts."""
 
     from app.models.rag_feedback import RAGFeedback, UserKnowledge
-    from core.models import User
 
-    apply_user_rls_context(session, user_id=user_id)
-    user_exists = session.get(User, user_id) is not None
+    user_exists = _legacy_subject(session, user_id) is not None
     feedback_count = session.execute(
         select(func.count()).select_from(RAGFeedback).where(RAGFeedback.user_id == user_id)
     ).scalar_one()
@@ -212,10 +220,8 @@ def delete_direct_user_artifacts(
     """Delete bounded direct-user SQL artifacts for support-led DSAR handling."""
 
     from app.models.rag_feedback import RAGFeedback, UserKnowledge
-    from core.models import User
 
-    apply_user_rls_context(session, user_id=user_id)
-    user_exists = session.get(User, user_id) is not None
+    user_exists = _legacy_subject(session, user_id) is not None
     credential_context_applied = False
     try:
         feedback_result = session.execute(

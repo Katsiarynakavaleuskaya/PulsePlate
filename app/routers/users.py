@@ -218,7 +218,13 @@ async def list_users(
 
     def _action(session: Session) -> List[UserRead]:
         # Use database-level pagination for efficiency
-        query = select(User).order_by(User.id).offset(offset).limit(limit)
+        query = (
+            select(User)
+            .where(User.account_ref.is_(None))
+            .order_by(User.id)
+            .offset(offset)
+            .limit(limit)
+        )
         page_rows = session.execute(query).scalars().all()
         return [_to_user_read(row) for row in page_rows]
 
@@ -237,7 +243,7 @@ async def get_user(user_id: int) -> UserRead:
 
     def _action(session: Session) -> UserRead:
         user = session.get(User, user_id)
-        if user is None:
+        if user is None or user.account_ref is not None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
         return _to_user_read(user)
 
@@ -257,7 +263,7 @@ async def delete_user(user_id: int) -> Response:
 
     def _action(session: Session) -> Response:
         user = session.get(User, user_id)
-        if user is None:
+        if user is None or user.account_ref is not None:
             # Idempotent: user already deleted (or never existed)
             # Return 204 to make retries safe
             return Response(status_code=status.HTTP_204_NO_CONTENT)
