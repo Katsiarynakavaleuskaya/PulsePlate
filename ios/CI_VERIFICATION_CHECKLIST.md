@@ -12,9 +12,9 @@
 
 В логах шага "Select Xcode" должна быть строка:
 ```text
-Selected DEVELOPER_DIR: /Applications/Xcode_27.2.0.app/Contents/Developer
+Selected DEVELOPER_DIR: /Applications/Xcode_27.3.0.app/Contents/Developer
 ```
-(или `Xcode_27.2.app` / `Xcode.app`, только если фактическая версия ровно 27.2)
+(или `Xcode_27.3.app` / `Xcode.app`, только если фактическая версия ровно 27.3)
 
 ### 2. Xcode Version
 
@@ -22,10 +22,10 @@ Selected DEVELOPER_DIR: /Applications/Xcode_27.2.0.app/Contents/Developer
 ```bash
 xcodebuild -version
 ```
-Проверьте точную версию `Xcode 27.2` и запишите фактический `Build version`.
+Проверьте точную версию `Xcode 27.3` и запишите фактический `Build version`.
 На проверенном Mac наблюдались сборка `27B52` и `Apple Swift 6.4.2`.
 В том же отчёте подтвердите семейство Apple Swift 6.4, оба SDK `iphoneos`
-и `iphonesimulator` версии 27.2 и значения `ImageOS` и `ImageVersion` runner.
+и `iphonesimulator` версии 27.3 и значения `ImageOS` и `ImageVersion` runner.
 
 ### 3. Family-specific destinations
 
@@ -33,7 +33,7 @@ xcodebuild -version
 `udid` и UDID-only `destination` из selector output. Выбранный device type
 должен иметь соответствующий `productFamily` в `simctl list devicetypes -j`;
 отсутствующее семейство завершает row ошибкой. В каждой строке
-ожидается `com.apple.CoreSimulator.SimRuntime.iOS-27-2`.
+ожидается `com.apple.CoreSimulator.SimRuntime.iOS-27-3`.
 
 После boot симулятора:
 ```bash
@@ -42,7 +42,7 @@ xcodebuild -showdestinations -project PulsePlate.xcodeproj -scheme PulsePlate
 
 **Ожидаемый результат:**
 - ✅ Должен показать список eligible iOS Simulator destinations
-- ❌ НЕ должно быть "Ineligible destinations" или отсутствующего iOS 27.2 runtime при выбранном Xcode 27.2
+- ❌ НЕ должно быть "Ineligible destinations" или отсутствующего iOS 27.3 runtime при выбранном Xcode 27.3
 
 ### 4. Test Execution
 
@@ -90,8 +90,8 @@ xcodebuild test-without-building -destination platform=iOS Simulator,id=<UDID> .
 - Локально нет warning про Copy Bundle Resources
 
 ✅ **Xcode pinning:**
-- CI шаг "Select Xcode" выбирает точные alias 27.2.0 → 27.2 → `Xcode.app` по приоритету
-- После выбора CI валидирует ровно Xcode 27.2, Swift 6.4 и iOS SDK 27.2; выбор симулятора требует iOS 27.2 и UDID-only destination
+- CI шаг "Select Xcode" выбирает точные alias 27.3.0 → 27.3 → `Xcode.app` по приоритету
+- После выбора CI валидирует ровно Xcode 27.3, Swift 6.4 и iOS SDK 27.3; выбор симулятора требует iOS 27.3 и UDID-only destination
 - CAB-06 разделяет iPhone и iPad в матрице; отсутствие каждого семейства блокирует его row и merge gate
 - `DEVELOPER_DIR` экспортируется через `GITHUB_ENV`
 

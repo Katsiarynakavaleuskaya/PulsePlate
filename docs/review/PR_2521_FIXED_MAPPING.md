@@ -1,0 +1,56 @@
+# PR 2521 — Review Governance
+
+Review-Seal-Version: v1
+
+## Lane Start Provenance
+Packet: `artifacts/orchestration/task_packets/3801b43fc0cb.json`
+
+## Experiment Runner Evidence
+Artifact: `artifacts/orchestration/experiments/results/oracle_attachments/9711863c114b23fe38b15f7fde22509472ed18d69237e8e19cd5033c74122ec3/result.json`
+
+## Discussion Thread Pass
+- [x] Discussion-thread pass completed
+- [x] Fixed in commit mapping completed
+
+## Fixed in Commit Mapping
+
+Disposition: FIXED
+Commit: 2150db9c28ec53f787219419502ab60ef27a024e
+Evidence: ios/PulsePlate/Services/AccountSession.swift:119 and ios/PulsePlateTests/AccountProfileTests.swift:273. A pending Keychain item is restricted to the idempotent logout endpoint until a 204 response. Offline retry passed on both simulator families.
+- https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2521#discussion_r4989532588 -> 2150db9c28ec53f787219419502ab60ef27a024e
+
+Disposition: FIXED
+Commit: 2150db9c28ec53f787219419502ab60ef27a024e
+Evidence: ios/PulsePlate/Services/AccountSession.swift:83 and ios/PulsePlateTests/AccountProfileTests.swift:273,305. Both the pending marker and the revocation-only item prevent session restoration, including after restart and failed Keychain cleanup.
+- https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2521#discussion_r4989532592 -> 2150db9c28ec53f787219419502ab60ef27a024e
+
+Disposition: FIXED
+Commit: 2150db9c28ec53f787219419502ab60ef27a024e
+Evidence: ios/PulsePlate/Views/ProgressView.swift:57,79,291 and ios/PulsePlateTests/AccountProfileTests.swift:385. Initial load and both retries use the current account. The daily request uses its isolated transport, with no bearer forwarded.
+- https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2521#discussion_r4989532596 -> 2150db9c28ec53f787219419502ab60ef27a024e
+
+Disposition: FIXED
+Commit: 2150db9c28ec53f787219419502ab60ef27a024e
+Evidence: scripts/ci/select_ios_simulator.py:130,234,253 and tests/test_select_ios_simulator.py:664,681,728. Honor the six ordered Fastlane models. Verify family, device type and created UDID on iOS 27.3. Fallback reuse and creation tests passed.
+- https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2521#discussion_r4989532598 -> 2150db9c28ec53f787219419502ab60ef27a024e
+
+Disposition: FIXED
+Commit: 2150db9c28ec53f787219419502ab60ef27a024e
+Evidence: ios/PulsePlate/Networking/HTTPClient.swift:83-89 preserves validation for 422 without reflecting rejected input. ios/PulsePlateTests/AccountProfileTests.swift:365-383 asserts the generic message and Open Profile recovery on both iPhone and iPad.
+- https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2521#discussion_r4989533792 -> 2150db9c28ec53f787219419502ab60ef27a024e
+
+Disposition: FIXED
+Commit: 2150db9c28ec53f787219419502ab60ef27a024e
+Evidence: Sourcery aggregate review. The four defects are covered by ios/PulsePlate/Services/AccountSession.swift:119, ios/PulsePlate/Views/ProgressView.swift:79 and scripts/ci/select_ios_simulator.py:234. The separate timeout observation is accounted for by tests/test_ios_appstore_assets_workflow_contract.py:22,195. No additional defect in the summary.
+- https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2521#pullrequestreview-6425817995 -> 2150db9c28ec53f787219419502ab60ef27a024e
+
+Disposition: NOT-A-BUG
+Evidence: tests/test_ios_appstore_assets_workflow_contract.py:22,195. test_screenshot_jobs_require_exact_xcode27_sdk_and_runtime passed in the 131-case focused run and the 2461-case pre-push run on the unquoted workflow value.
+Reason: The test explicitly uses yaml.BaseLoader, which loads scalar values as strings. The current assertion correctly compares the step timeout with the string 15. Comparing it with an integer would reject the valid workflow.
+- https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2521#discussion_r4989532604
+
+## Review Material Seal
+<!-- PULSEPLATE_PR_REVIEW_SEAL_V1_BEGIN -->
+<!-- pragma: allowlist nextline secret -->
+{"authority":"human_asserted_content_receipt","code_review":{"blocking":false,"material_digest":"sha256:b8cf36e4bf205811dd8a456aa92db0354ddbd7338658140ac2daf7dca78f56ff","material_head_sha":"2150db9c28ec53f787219419502ab60ef27a024e","output_required":false,"review_claim":"none"},"codex_security":{"base_revision":"c7b2d9851e0bb0ae1088c7fdb552963550f2bb1b","blocking":false,"head_revision":"2150db9c28ec53f787219419502ab60ef27a024e","material_digest":"sha256:b8cf36e4bf205811dd8a456aa92db0354ddbd7338658140ac2daf7dca78f56ff","no_findings_claim":false,"output_required":false,"scan_claim":"none"},"material":{"base_ref_oid":"c7b2d9851e0bb0ae1088c7fdb552963550f2bb1b","digest":"sha256:b8cf36e4bf205811dd8a456aa92db0354ddbd7338658140ac2daf7dca78f56ff","material_head_sha":"2150db9c28ec53f787219419502ab60ef27a024e","merge_base_sha":"c7b2d9851e0bb0ae1088c7fdb552963550f2bb1b","policy_version":"pulseplate.material-classification/v1"},"pr_number":2521,"repository":"Katsiarynakavaleuskaya/PulsePlate","schema_version":"pulseplate.pr-review-seal/v1","self_review":{"actionable_findings_count":0,"authority":"repo_native_pulseplate_pr_review_advisory","blocking":false,"findings_count":1,"material_digest":"sha256:b8cf36e4bf205811dd8a456aa92db0354ddbd7338658140ac2daf7dca78f56ff","material_head_sha":"2150db9c28ec53f787219419502ab60ef27a024e","report_payload":{"actionable_findings_count":0,"base_ref_oid":"c7b2d9851e0bb0ae1088c7fdb552963550f2bb1b","calibration":{"case_labels":["review-source-degraded","large-diff-risk"],"false_positive_controls":["clean context must produce zero findings","benign fixed-mapping presence must not become a governance finding","warnings and governance uncertainty remain actionable findings, not diagnostic notes","review-source degradation is status/warning only unless an explicit blocking source finding exists","large diff risk is review-planning evidence, not a merge-readiness claim"],"posting_eligible":false,"posting_gate":"GitHub posting remains out of scope until a dedicated calibrated posting PR.","rubric_version":"pr4-2026-04-28"},"coordinator_packet":{"path":"artifacts/orchestration/task_packets/3801b43fc0cb.json","role_order":["agent-coordinator","architecture-specialist","security-auditor","qa-engineer-agent","bug-hunter","data-scientist-agent"],"task_packet_id":"3801b43fc0cb"},"decision_log":["This report is advisory and side-effect free.","This report does not post GitHub comments, resolve review threads, merge PRs, or claim merge readiness.","External CodeRabbit, Sourcery, and Cubic statuses remain separate PR governance signals."],"deferred_followups":[],"findings":[{"category":"tests","diagnostic_code":"large_diff_review_risk","disposition_candidate":"NOT-A-BUG","evidence":"Diff contains 3121 changed lines, above review-risk threshold 800.","file":"docs/roadmap/BACKLOG_LEDGER.md","gate_to_run":"make validate-changed","line":null,"role_agent":"bug-hunter","severity":"note","suggested_fix":"Confirm PR split rationale and targeted deterministic gates before opening review."}],"findings_count":1,"gate_plan":["python3 scripts/orchestration/check_preflight.py","python3 scripts/orchestration/check_agent_consistency.py","python3 -m pytest tests/test_pr_review_report.py tests/test_pr_review_context.py -q","Add and fill docs/review/PR_<N>_FIXED_MAPPING.md before merge-ready loop","make test-fast","make validate-changed"],"generated_at_utc":"2026-12-19T20:16:25Z","material_digest":"sha256:b8cf36e4bf205811dd8a456aa92db0354ddbd7338658140ac2daf7dca78f56ff","material_head_sha":"2150db9c28ec53f787219419502ab60ef27a024e","merge_base_sha":"c7b2d9851e0bb0ae1088c7fdb552963550f2bb1b","mode":"dry-run-report","review_source_status":[{"blocking":false,"evidence":"gh api repos/<repo>/pulls/<pr>","fallback_required":false,"reason":"","source":"github_pr_metadata","source_degraded":false,"status":"available"},{"blocking":false,"evidence":"c7b2d9851e0bb0ae1088c7fdb552963550f2bb1b..2150db9c28ec53f787219419502ab60ef27a024e","fallback_required":false,"reason":"","source":"git_diff","source_degraded":false,"status":"available"},{"blocking":false,"evidence":"docs/review/PR_2521_FIXED_MAPPING.md","fallback_required":true,"reason":"Fixed-mapping artifact unavailable","source":"fixed_mapping_artifact","source_degraded":true,"status":"unavailable"}],"role_review":[{"role_agent":"agent-coordinator","summary":"agent-coordinator has no deterministic findings from the supplied context."},{"role_agent":"architecture-specialist","summary":"architecture-specialist has no deterministic findings from the supplied context."},{"role_agent":"security-auditor","summary":"security-auditor has no deterministic findings from the supplied context."},{"role_agent":"qa-engineer-agent","summary":"qa-engineer-agent has no deterministic findings from the supplied context."},{"role_agent":"bug-hunter","summary":"bug-hunter flagged 1 advisory finding(s) for human review."},{"role_agent":"data-scientist-agent","summary":"data-scientist-agent has no scoring calibration changes in this dry-run report."}],"schema_version":"2.0.0","scope_reviewed":{"changed_files":[".github/workflows/ci.yml",".github/workflows/ios-appstore-assets.yml",".secrets.baseline","AGENTS.md","app/schemas/user_coaching_state.py","app/services/account_profile.py","app/services/coaching_state_builder.py","ios/AGENTS.md","ios/CI_VERIFICATION_CHECKLIST.md","ios/PulsePlate/Models/NutritionData.swift","ios/PulsePlate/Networking/APIClient.swift","ios/PulsePlate/Networking/HTTPClient.swift","ios/PulsePlate/PulsePlate.entitlements","ios/PulsePlate/PulsePlateApp.swift","ios/PulsePlate/Services/AccountProfileService.swift","ios/PulsePlate/Services/AccountSession.swift","ios/PulsePlate/Services/ProDailyNutritionService.swift","ios/PulsePlate/Services/ProfileProvider.swift","ios/PulsePlate/ViewModels/AccountProfileModel.swift","ios/PulsePlate/Views/AccountProfileForm.swift","ios/PulsePlate/Views/Home/HomeExperience.swift","ios/PulsePlate/Views/HomeView.swift","ios/PulsePlate/Views/PlateView.swift","ios/PulsePlate/Views/ProfileView.swift","ios/PulsePlate/Views/ProgressView.swift","ios/PulsePlate/en.lproj/Localizable.strings","ios/PulsePlate/es.lproj/Localizable.strings","ios/PulsePlate/ru.lproj/Localizable.strings","ios/PulsePlateTests/AccountProfileTests.swift","ios/PulsePlateTests/HomeExperienceTests.swift","ios/PulsePlateUITests/UISmokeTests.swift","ios/fastlane/Fastfile","scripts/ci/select_ios_simulator.py","tests/test_ci_workflow_pr_size_governance_contract.py","tests/test_ios_appstore_assets_workflow_contract.py","tests/test_select_ios_simulator.py","tests/test_user_coaching_state.py"],"diff_summary":{"additions":2837,"changed_lines":3121,"deletions":284,"files":37},"fixed_mapping_errors":[],"omitted_surfaces":["GitHub posting","PR thread resolution","merge readiness claims"],"pr_metadata_available":true,"scoped_agents_md":["AGENTS.md","app/AGENTS.md","ios/AGENTS.md","scripts/AGENTS.md","tests/AGENTS.md"]},"warnings":[]},"report_sha256":"sha256:3494429d5b1792beadf7a3497972086d3c08e875d000722fef419e1359874eda","review_claim":"none","review_tool":"pulseplate-pr-review","schema_version":"pulseplate.self-review-advisory/v1","status":"advisory_report_attached"}}
+<!-- PULSEPLATE_PR_REVIEW_SEAL_V1_END -->

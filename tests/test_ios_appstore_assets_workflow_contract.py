@@ -180,17 +180,22 @@ def test_screenshot_jobs_require_exact_xcode27_sdk_and_runtime() -> None:
         run = select["run"]
         assert isinstance(run, str)
         aliases = (
-            "/Applications/Xcode_27.2.0.app/Contents/Developer",
-            "/Applications/Xcode_27.2.app/Contents/Developer",
+            "/Applications/Xcode_27.3.0.app/Contents/Developer",
+            "/Applications/Xcode_27.3.app/Contents/Developer",
             "/Applications/Xcode.app/Contents/Developer",
         )
         positions = [run.index(alias) for alias in aliases]
         assert positions == sorted(positions)
         assert "for sdk in iphoneos iphonesimulator; do" in run
-        assert 'if [ "$XCODE_VERSION" != "27.2" ]; then' in run
-        assert 'if [ "$sdk_version" != "27.2" ]; then' in run
-        assert "Apple Swift version 6.4" in run
-        assert "com.apple.CoreSimulator.SimRuntime.iOS-27-2" in run
+        assert 'if [ "$XCODE_VERSION" != "27.3" ]; then' in run
+        assert 'if [ "$sdk_version" != "27.3" ]; then' in run
+        assert job["timeout-minutes"] == (
+            "${{ fromJSON(vars.IOS_ASSETS_JOB_TIMEOUT_MINUTES || '90') }}"
+        )
+        assert select["timeout-minutes"] == "15"
+        assert 'export DEVELOPER_DIR="$candidate"' in run
+        assert '"Apple Swift version 6.4"([.][0-9]+)?[[:space:]]' in run
+        assert "python3 scripts/ci/select_ios_simulator.py --snapshots --provision" in run
         assert "Runner image:" in run
         assert "Xcode_26" not in run
 
@@ -201,7 +206,8 @@ def test_screenshot_jobs_require_exact_xcode27_sdk_and_runtime() -> None:
         "iPhone 17 Pro Max",
         "iPhone 16 Pro Max",
     ]
-    assert 'ios_version: "27.2"' in fastfile
+    assert 'ios_version: "27.3"' in fastfile
+    assert 'IOS_SNAPSHOT_RUNTIME_ID = "com.apple.CoreSimulator.SimRuntime.iOS-27-3"' in fastfile
 
 
 def test_snapshot_device_resolver_ignores_newer_name_on_old_runtime(tmp_path: Path) -> None:
@@ -211,7 +217,7 @@ def test_snapshot_device_resolver_ignores_newer_name_on_old_runtime(tmp_path: Pa
             "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [
                 {"name": "iPhone 18 Pro Max", "udid": "older-only", "isAvailable": True},
             ],
-            "com.apple.CoreSimulator.SimRuntime.iOS-27-2": [
+            "com.apple.CoreSimulator.SimRuntime.iOS-27-3": [
                 {"name": "iPhone 17 Pro Max", "udid": "current-phone", "isAvailable": True},
                 {"name": "iPad Pro 13-inch (M5)", "udid": "current-ipad", "isAvailable": True},
             ],
@@ -228,21 +234,21 @@ def test_snapshot_device_resolver_fails_without_ios27_candidate(tmp_path: Path) 
             "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [
                 {"name": "iPhone 18 Pro Max", "udid": "older-only", "isAvailable": True},
             ],
-            "com.apple.CoreSimulator.SimRuntime.iOS-27-2": [
+            "com.apple.CoreSimulator.SimRuntime.iOS-27-3": [
                 {"name": "iPhone 18 Pro Max", "udid": "unavailable", "isAvailable": False},
                 {"name": "iPad Pro 13-inch (M5)", "udid": "current-ipad", "isAvailable": True},
             ],
         },
     )
     assert result.returncode != 0
-    assert "No available iOS 27.2 simulator found for iPhone" in result.stderr
+    assert "No available iOS 27.3 simulator found for iPhone" in result.stderr
 
 
 def test_snapshot_device_resolver_prefers_max_over_smaller_pro_on_ios27(tmp_path: Path) -> None:
     result = _resolve_snapshot_devices_with_inventory(
         tmp_path,
         {
-            "com.apple.CoreSimulator.SimRuntime.iOS-27-2": [
+            "com.apple.CoreSimulator.SimRuntime.iOS-27-3": [
                 {"name": "iPhone 16 Pro", "udid": "small-pro", "isAvailable": True},
                 {"name": "iPhone 17 Pro Max", "udid": "eligible-max", "isAvailable": True},
                 {"name": "iPad Pro 13-inch (M5)", "udid": "current-ipad", "isAvailable": True},
@@ -372,3 +378,18 @@ def test_fastlane_bundle_roots_are_exactly_one_per_literal_job() -> None:
             if isinstance(step, dict) and "PULSEPLATE_BUNDLE_ROOT=" in str(step.get("run", ""))
         ]
         assert writers == [_step_by_name(job_name, "Prepare external Bundler root")]
+
+
+def test_snapshot_device_resolver_rejects_duplicate_names(tmp_path: Path) -> None:
+    model = "iPhone 18 Pro Max"
+    result = _resolve_snapshot_devices_with_inventory(
+        tmp_path,
+        {
+            "com.apple.CoreSimulator.SimRuntime.iOS-27-3": [
+                {"name": model, "udid": "first", "isAvailable": True},
+                {"name": model, "udid": "second", "isAvailable": True},
+            ],
+        },
+    )
+    assert result.returncode != 0
+    assert "Ambiguous snapshot simulator" in result.stderr

@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.models import NutritionEvent
 from app.schemas.user_coaching_state import (
+    AccountPlanningContext,
     AdherenceSnapshot,
     ConfidenceBucket,
     PromptSafeAdherenceContext,
@@ -236,6 +237,13 @@ def _build_recent_behavior_snapshot(
         last_day_closed_at=last_day_closed_at,
         last_day_closed_day=last_day_closed_day,
     )
+
+
+def build_account_planning_context(*, token: str) -> AccountPlanningContext:
+    """Read current planning eligibility without opening the legacy history path."""
+    from app.services.account_profile import read_planning_context
+
+    return read_planning_context(token=token)
 
 
 def build_user_coaching_state(

@@ -31,6 +31,12 @@ from app.schemas.account_profile import (
     RestrictRequest,
     profile_day,
 )
+from app.schemas.user_coaching_state import (
+    AccountPlanningContext,
+    AccountPlanningGoal,
+    CoachingGoalAuthoritySnapshotV1,
+    PlanningUnavailable,
+)
 from app.security import account_session as sessions
 from app.utils.feature_flags import is_explicit_truthy_env_var
 
@@ -372,6 +378,53 @@ def read(token: str) -> ProfileRead:
         return ProfileRead(
             status="confirmed" if state else "empty", state=state, writes_enabled=_writes_enabled()
         )
+
+
+def read_planning_context(*, token: str) -> AccountPlanningContext:
+    """Project only the locked owner's current goal, never a preview or historical receipt."""
+    with _profile_transaction(token) as (session, owner, now):
+        if not _writes_enabled():
+            return PlanningUnavailable(reason="disabled")
+        state, row = _load(session, owner)
+        if state is None or state.coaching is None:
+            return PlanningUnavailable(reason="no_goal")
+        current = state.coaching
+        if row is None or row.account_ref != owner or row.version_ref != current.version_ref:
+            raise sessions.AccountUnavailable
+        block = current.planning_block(now=now, notice_version=NOTICE_VERSION)
+        if block == "inactive":
+            return PlanningUnavailable(
+                reason="paused" if current.status == "paused" else "withdrawn"
+            )
+        if block is not None:
+            return PlanningUnavailable(reason=block)
+        grant = current.permission
+        if (
+            grant is None
+            or grant.permission_ref != row.permission_ref
+            or row.granted_at is None
+            or not row.confirmed_at <= row.granted_at <= int(now.timestamp())
+        ):
+            raise sessions.AccountUnavailable
+        try:
+            return AccountPlanningGoal(
+                revision=state.revision,
+                goal=CoachingGoalAuthoritySnapshotV1(
+                    status="active",
+                    source="user_confirmed",
+                    data_status="confirmed",
+                    goal_ref=row.goal_ref,
+                    goal_version_ref=current.version_ref,
+                ),
+                code=current.goal.code,
+                starts_on=current.goal.starts_on,
+                ends_before=current.goal.ends_before,
+                permission_ref=grant.permission_ref,
+                notice_version=grant.notice_version,
+                purpose=grant.purpose,
+            )
+        except ValidationError:
+            raise sessions.AccountUnavailable from None
 
 
 def preview(token: str, request: PreviewRequest) -> ProfilePreview:

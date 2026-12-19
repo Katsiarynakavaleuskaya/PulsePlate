@@ -187,7 +187,11 @@ enum HomeExperience {
     static func profileReadiness(
         using profileProvider: any ProfileProviding
     ) -> HomeProfileReadiness {
-        profileProvider.proNutritionProfile() == nil
+        profileReadiness(confirmed: profileProvider.proNutritionProfile())
+    }
+
+    static func profileReadiness(confirmed: ProNutritionProfile?) -> HomeProfileReadiness {
+        confirmed == nil
             ? .missingRequiredInputs
             : .readyForBackendValidation
     }

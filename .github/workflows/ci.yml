@@ -3556,9 +3556,9 @@ jobs:
       matrix:
         family: [iphone, ipad]
     # Explicit caps total 40m (boot 5m + Debug 10m + unit 15m + Release 10m).
-    # The 60m fallback leaves nominal 20m setup/diagnostic headroom, not a guarantee or SLA;
+    # Allow 15m for simulator setup in addition to the existing 60m job budget.
     # IOS_TESTS_JOB_TIMEOUT_MINUTES may override it.
-    timeout-minutes: ${{ fromJSON(vars.IOS_TESTS_JOB_TIMEOUT_MINUTES || '60') }}
+    timeout-minutes: ${{ fromJSON(vars.IOS_TESTS_JOB_TIMEOUT_MINUTES || '75') }}
     if: |
       needs.changes.outputs.ios == 'true' && (
         github.event_name == 'pull_request' ||
@@ -3569,16 +3569,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Select Xcode (require exact 27.2 and iOS 27.2 SDK)
+      - name: Select Xcode (require exact 27.3 and iOS 27.3 SDK)
         id: select-xcode
         shell: bash
         run: |
           set -euo pipefail
 
-          # Prefer exact Xcode 27.2 aliases; verify the fallback version.
+          # Prefer exact Xcode 27.3 aliases; verify the fallback version.
           CANDIDATES=(
-            "/Applications/Xcode_27.2.0.app/Contents/Developer"
-            "/Applications/Xcode_27.2.app/Contents/Developer"
+            "/Applications/Xcode_27.3.0.app/Contents/Developer"
+            "/Applications/Xcode_27.3.app/Contents/Developer"
             "/Applications/Xcode.app/Contents/Developer"
           )
 
@@ -3591,7 +3591,7 @@ jobs:
           done
 
           if [ -z "$SELECTED" ]; then
-            echo "::error::No Xcode 27.2 installation found in /Applications."
+            echo "::error::No Xcode 27.3 installation found in /Applications."
             echo "::error::Available Xcode apps:"
             for app in /Applications/Xcode*.app; do
               [ -e "$app" ] && echo " - $app"
@@ -3600,6 +3600,7 @@ jobs:
           fi
 
           # Set both GITHUB_ENV and GITHUB_OUTPUT for maximum compatibility
+          export DEVELOPER_DIR="$SELECTED"
           echo "DEVELOPER_DIR=$SELECTED" >> "$GITHUB_ENV"
           echo "developer_dir=$SELECTED" >> "$GITHUB_OUTPUT"
 
@@ -3612,11 +3613,11 @@ jobs:
 
           # Extract Xcode version for cache key (avoid broken pipe from pipe consumers like head/sed)
           XCODEBUILD_VERSION="$(xcodebuild -version)"
-          # First line must be "Xcode 27.2".
+          # First line must be "Xcode 27.3".
           XCODE_VERSION="${XCODEBUILD_VERSION#Xcode }"
           XCODE_VERSION="${XCODE_VERSION%%$'\n'*}"
-          if [ "$XCODE_VERSION" != "27.2" ]; then
-            echo "::error::Selected Xcode must be exactly 27.2. Got $XCODE_VERSION"
+          if [ "$XCODE_VERSION" != "27.3" ]; then
+            echo "::error::Selected Xcode must be exactly 27.3. Got $XCODE_VERSION"
             exit 1
           fi
           echo "xcode_version=$XCODE_VERSION" >> "$GITHUB_OUTPUT"
@@ -3628,15 +3629,15 @@ jobs:
           xcodebuild -version
           SWIFT_VERSION_OUTPUT="$(swift --version)"
           echo "$SWIFT_VERSION_OUTPUT"
-          if [[ "$SWIFT_VERSION_OUTPUT" != *"Apple Swift version 6.4"* ]]; then
-            echo "::error::Expected Apple Swift 6.4 under Xcode 27.2"
+          if [[ ! "$SWIFT_VERSION_OUTPUT" =~ "Apple Swift version 6.4"([.][0-9]+)?[[:space:]] ]]; then
+            echo "::error::Expected Apple Swift 6.4 under Xcode 27.3"
             exit 1
           fi
           for sdk in iphoneos iphonesimulator; do
             sdk_version="$(xcrun --sdk "$sdk" --show-sdk-version)"
             echo "$sdk SDK: $sdk_version"
-            if [ "$sdk_version" != "27.2" ]; then
-              echo "::error::Expected $sdk SDK 27.2, got $sdk_version"
+            if [ "$sdk_version" != "27.3" ]; then
+              echo "::error::Expected $sdk SDK 27.3, got $sdk_version"
               exit 1
             fi
           done
@@ -3656,6 +3657,7 @@ jobs:
       - name: Select iOS simulator destination (stable)
         working-directory: ios
         id: select-destination
+        timeout-minutes: 15
         env:
           DEVELOPER_DIR: ${{ steps.select-xcode.outputs.developer_dir }}
         run: |
@@ -3665,7 +3667,7 @@ jobs:
           xcode-select -p
           xcodebuild -version
           swift --version
-          python3 ../scripts/ci/select_ios_simulator.py --family "${{ matrix.family }}"
+          python3 ../scripts/ci/select_ios_simulator.py --family "${{ matrix.family }}" --provision
 
       - name: iOS App Store repo-local verification
         run: python3 scripts/release/check_ios_appstore_verify.py
@@ -3968,8 +3970,8 @@ jobs:
       fail-fast: false
       matrix:
         family: [iphone, ipad]
-    # iPad sequential caps total 37m; iPhone remains 35m within the same 45m job.
-    timeout-minutes: 45
+    # iPad sequential caps total 37m; iPhone remains 35m. Reserve up to 15m for simulator setup.
+    timeout-minutes: ${{ fromJSON(vars.IOS_UI_SMOKE_JOB_TIMEOUT_MINUTES || '60') }}
     if: |
       needs.changes.outputs.ios == 'true' && (
         github.event_name == 'pull_request' ||
@@ -3980,15 +3982,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Select Xcode (require exact 27.2 and iOS 27.2 SDK)
+      - name: Select Xcode (require exact 27.3 and iOS 27.3 SDK)
         id: select-xcode
         shell: bash
         run: |
           set -euo pipefail
 
           CANDIDATES=(
-            "/Applications/Xcode_27.2.0.app/Contents/Developer"
-            "/Applications/Xcode_27.2.app/Contents/Developer"
+            "/Applications/Xcode_27.3.0.app/Contents/Developer"
+            "/Applications/Xcode_27.3.app/Contents/Developer"
             "/Applications/Xcode.app/Contents/Developer"
           )
 
@@ -4001,7 +4003,7 @@ jobs:
           done
 
           if [ -z "$SELECTED" ]; then
-            echo "::error::No Xcode 27.2 installation found in /Applications."
+            echo "::error::No Xcode 27.3 installation found in /Applications."
             echo "::error::Available Xcode apps:"
             for app in /Applications/Xcode*.app; do
               [ -e "$app" ] && echo " - $app"
@@ -4009,17 +4011,18 @@ jobs:
             exit 1
           fi
 
+          export DEVELOPER_DIR="$SELECTED"
           echo "DEVELOPER_DIR=$SELECTED" >> "$GITHUB_ENV"
           echo "developer_dir=$SELECTED" >> "$GITHUB_OUTPUT"
           sudo xcode-select -s "$SELECTED"
 
           # Extract Xcode version for cache key (avoid broken pipe from pipe consumers like head/sed)
           XCODEBUILD_VERSION="$(xcodebuild -version)"
-          # First line must be "Xcode 27.2".
+          # First line must be "Xcode 27.3".
           XCODE_VERSION="${XCODEBUILD_VERSION#Xcode }"
           XCODE_VERSION="${XCODE_VERSION%%$'\n'*}"
-          if [ "$XCODE_VERSION" != "27.2" ]; then
-            echo "::error::Selected Xcode must be exactly 27.2. Got $XCODE_VERSION"
+          if [ "$XCODE_VERSION" != "27.3" ]; then
+            echo "::error::Selected Xcode must be exactly 27.3. Got $XCODE_VERSION"
             exit 1
           fi
           echo "xcode_version=$XCODE_VERSION" >> "$GITHUB_OUTPUT"
@@ -4031,15 +4034,15 @@ jobs:
           xcodebuild -version
           SWIFT_VERSION_OUTPUT="$(swift --version)"
           echo "$SWIFT_VERSION_OUTPUT"
-          if [[ "$SWIFT_VERSION_OUTPUT" != *"Apple Swift version 6.4"* ]]; then
-            echo "::error::Expected Apple Swift 6.4 under Xcode 27.2"
+          if [[ ! "$SWIFT_VERSION_OUTPUT" =~ "Apple Swift version 6.4"([.][0-9]+)?[[:space:]] ]]; then
+            echo "::error::Expected Apple Swift 6.4 under Xcode 27.3"
             exit 1
           fi
           for sdk in iphoneos iphonesimulator; do
             sdk_version="$(xcrun --sdk "$sdk" --show-sdk-version)"
             echo "$sdk SDK: $sdk_version"
-            if [ "$sdk_version" != "27.2" ]; then
-              echo "::error::Expected $sdk SDK 27.2, got $sdk_version"
+            if [ "$sdk_version" != "27.3" ]; then
+              echo "::error::Expected $sdk SDK 27.3, got $sdk_version"
               exit 1
             fi
           done
@@ -4059,6 +4062,7 @@ jobs:
       - name: Select iOS simulator destination (stable)
         working-directory: ios
         id: select-destination
+        timeout-minutes: 15
         env:
           DEVELOPER_DIR: ${{ steps.select-xcode.outputs.developer_dir }}
         run: |
@@ -4068,7 +4072,7 @@ jobs:
           xcode-select -p
           xcodebuild -version
           swift --version
-          python3 ../scripts/ci/select_ios_simulator.py --family "${{ matrix.family }}"
+          python3 ../scripts/ci/select_ios_simulator.py --family "${{ matrix.family }}" --provision
 
       - name: iOS UI smoke (build-for-testing + test-without-building)
         working-directory: ios
@@ -4227,6 +4231,7 @@ jobs:
               "-project", "PulsePlate.xcodeproj",
               "-scheme", "PulsePlate",
               "-only-testing:PulsePlateUITests/UISmokeTests/testLaunch",
+              "-only-testing:PulsePlateUITests/AccountProfileUITests",
               "-destination", destination,
               "-derivedDataPath", ".derivedData",
               "-clonedSourcePackagesDirPath", ".derivedData/SourcePackages",

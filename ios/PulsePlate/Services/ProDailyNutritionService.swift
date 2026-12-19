@@ -33,6 +33,10 @@ struct ProDailyNutritionRequest: Sendable, Equatable {
         self.lang = lang
     }
 
+    private func formatted(_ value: Double) -> String {
+        String(value).replacingOccurrences(of: #"\.0$"#, with: "", options: .regularExpression)
+    }
+
     func path() -> String {
         var components = URLComponents()
         components.path = "/api/v1/pro/nutrition/daily"
@@ -42,8 +46,8 @@ struct ProDailyNutritionRequest: Sendable, Equatable {
             URLQueryItem(name: "date", value: date),
             URLQueryItem(name: "sex", value: profile.sex.rawValue),
             URLQueryItem(name: "age", value: String(profile.age)),
-            URLQueryItem(name: "height_cm", value: String(profile.heightCm)),
-            URLQueryItem(name: "weight_kg", value: String(profile.weightKg)),
+            URLQueryItem(name: "height_cm", value: formatted(profile.heightCm)),
+            URLQueryItem(name: "weight_kg", value: formatted(profile.weightKg)),
             URLQueryItem(name: "activity", value: profile.activity.rawValue),
             URLQueryItem(name: "goal", value: profile.goal.rawValue),
             URLQueryItem(name: "lang", value: lang),

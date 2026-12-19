@@ -22,6 +22,7 @@ nonisolated struct HomeDestinationDependencies: Sendable {
 }
 
 struct HomeView: View {
+    @Environment(AccountProfileModel.self) private var account: AccountProfileModel?
     @EnvironmentObject private var subscriptionManager: SubscriptionManager
     @ObservedObject private var localization: LocalizationManager
 
@@ -68,7 +69,9 @@ struct HomeView: View {
         HomeExperience.resolve(
             flowState: subscriptionManager.flowState,
             entitlement: subscriptionManager.entitlement,
-            profileReadiness: profileReadiness
+            profileReadiness: account.map {
+                HomeExperience.profileReadiness(confirmed: $0.plateProfile)
+            } ?? profileReadiness
         )
     }
 
