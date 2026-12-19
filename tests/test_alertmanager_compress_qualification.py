@@ -104,3 +104,91 @@ def test_unrelated_ref_stops_before_qualification_writes(
     with pytest.raises(RuntimeError, match="AM_compress_qualification_ref"):
         source._alertmanager_module_phase(output, 100.0, 825)
     assert not output.exists()
+
+
+@pytest.mark.parametrize("fault", ["old", "closure", "history", "duplicate", "owner", "replace"])
+def test_xnet064_reconstructs_ordered_closure(monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+    original = _graph("v0.60.0", "v1.19.1")
+    intermediate = _graph("v0.62.0", "v1.19.1")
+    incumbent = _graph("v0.62.0", "v1.20.2")
+    final = _graph("v0.64.0", "v1.20.2")
+    final["selected_modules"][-1]["Version"] = "v1.0.1"
+    for packages in final["package_graphs"].values():
+        packages.append({"Module": {"Path": "golang.org/x/net", "Version": "v0.64.0"}})
+    hashes = []
+    for graph in (original, intermediate, incumbent, final):
+        rows = [f"{r['Path']} {r.get('Version', '')}".rstrip() for r in graph["selected_modules"]]
+        hashes.append(sha256(("\n".join(sorted(rows)) + "\n").encode()).hexdigest())
+    monkeypatch.setattr(source, "_ALERT_COMPRESS_MODULE_HASHES", tuple(hashes[:3]))
+    monkeypatch.setattr(source, "_ALERT_XNET064_MODULE_HASH", hashes[3])
+
+    def replay() -> list[dict[str, Any]]:
+        return source._alertmanager_xnet064_delta(original, intermediate, incumbent, final)
+
+    delta = replay()
+    assert [row["after"] for row in delta if row["class"] == "authored"] == [
+        "v0.62.0",
+        "v1.20.2",
+        "v0.64.0",
+    ]
+    assert delta[2] == {
+        "path": "example.org/dep311",
+        "before": "v1.0.0",
+        "after": "v1.0.1",
+        "class": "solver_closure_reproduced_by_fixed_get",
+    }
+    rows = final["selected_modules"]
+    if fault == "old":
+        rows[1]["Version"] = "v0.62.0"
+    elif fault == "closure":
+        rows[-1]["Version"] = "v1.0.0"
+    elif fault == "history":
+        incumbent["selected_modules"][3]["Version"] = "v1.19.1"
+    elif fault == "duplicate":
+        rows.append(rows[-1])
+    elif fault == "owner":
+        final["package_graphs"]["amtool"].pop()
+    else:
+        rows[1]["Replace"] = {}
+    with pytest.raises(RuntimeError, match="AM_(compress|xnet064)_"):
+        replay()
+
+
+def test_retained_xnet064_selection_is_disjoint_from_live_and_old_producers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from copy import deepcopy
+
+    selected = source._alertmanager_accepted_producer()
+    monkeypatch.delenv("ALERTMANAGER_PRODUCER_PR", raising=False)
+    monkeypatch.delenv("GITHUB_SHA", raising=False)
+    monkeypatch.delenv("GITHUB_REF", raising=False)
+    assert source._alertmanager_repair_owner(selected) == (
+        2508,
+        "codex/caddy-retained-ordinary-consumer",
+    )
+    assert source._alertmanager_xnet064_source(selected)
+    assert not source._alertmanager_compress_source(selected)
+    assert not source._alertmanager_xnet064_source(source._ALERT_HISTORICAL_2513)
+    binding: dict[str, Any] = {
+        "source": selected["source"],
+        "source_files": {k: selected["source_files"][k] for k in source._ALERT_Q_SOURCE_FILES},
+    }
+    assert source._alertmanager_xnet064_source(binding)
+    assert not source._alertmanager_xnet064_source(dict(binding, source="e" * 40))
+    for path in binding["source_files"]:
+        drift = deepcopy(binding)
+        drift["source_files"][path] = "a" * 64
+        assert not source._alertmanager_xnet064_source(drift)
+    assert source._alertmanager_repair_plan_matches(
+        binding, {"derivation_epoch": source._ALERT_XNET064_EPOCH}
+    )
+    assert not source._alertmanager_repair_plan_matches(
+        binding, {"derivation_epoch": source._ALERT_COMPRESS_EPOCH}
+    )
+    for key in ("graph", "source_files", "source"):
+        drift = deepcopy(selected)
+        drift[key] = source._ALERT_HISTORICAL_2513[key]
+        monkeypatch.setattr(source, "_ALERT_ACCEPTED_CANDIDATE", drift)
+        with pytest.raises(RuntimeError, match="AM_xnet064_exact_accepted_C"):
+            source._alertmanager_accepted_producer()

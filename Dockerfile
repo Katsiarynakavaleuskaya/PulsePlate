@@ -535,7 +535,17 @@ RUN apt-get update \
         libpcre2-8-0 \
         libssl3 \
         libzstd1 \
+        login \
         openssl \
+        passwd \
+    && for package in login passwd; do \
+        test "$(dpkg-query -W -f='${Status} ${source:Package}' "${package}")" = "install ok installed shadow" || exit 1; \
+        version="$(dpkg-query -W -f='${Version}' "${package}")" || exit 1; \
+        if ! dpkg --compare-versions "${version}" ge "1:4.13.1+dfsg1-0+deb12u1"; then \
+            echo "${package} ${version} is below the fixed Bookworm shadow version" >&2; \
+            exit 1; \
+        fi; \
+    done \
     && for package in libc6 libc-bin; do \
         version="$(dpkg-query -W -f='${Version}' "${package}")"; \
         if ! dpkg --compare-versions "${version}" ge "2.36-9+deb12u15"; then \
@@ -795,6 +805,24 @@ if gzip.GzipFile(fileobj=io.BytesIO(compressed), mode="rb").read() != payload:
     sys.stderr.write("Python gzip stdlib smoke failed after production package pruning\n")
     sys.exit(1)
 PY
+# CVE-2026-91094: retain the binary package manager only without source extraction.
+RUN set -eu; \
+    for package in dpkg-dev libdpkg-perl; do \
+        inventory="$(dpkg-query -W -f=':${Package}:')" || exit 1; \
+        case "$inventory" in \
+            *":${package}:"*) echo "${package} is present in production" >&2; exit 1 ;; \
+            *:dpkg:*) ;; \
+            *) echo "Missing dpkg package inventory" >&2; exit 1 ;; \
+        esac; \
+    done; \
+    if command -v dpkg-source >/dev/null 2>&1; then exit 1; fi; \
+    for path in /usr/bin/dpkg-source /usr/local/bin/dpkg-source \
+        /usr/share/perl5/Dpkg/Source /usr/share/perl5/Dpkg/Source/Package/V3/Quilt.pm; do \
+        if [ -e "$path" ] || [ -L "$path" ]; then \
+            echo "Unexpected source extraction path: $path" >&2; \
+            exit 1; \
+        fi; \
+    done
 # SECURITY: production-package-pruning-end
 
 # RU: Финальный runtime остаётся non-root как и в runtime-base.
