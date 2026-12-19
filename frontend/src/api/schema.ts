@@ -4214,11 +4214,8 @@ export interface components {
             grant?: "planning_prompts" | null;
             new_goal?: components["schemas"]["CoachingGoal"] | null;
             profile?: components["schemas"]["ProfileEdit"] | null;
-            /**
-             * Resume
-             * @default false
-             */
-            resume: boolean;
+            /** Resume */
+            resume?: boolean;
         };
         /**
          * ProfileConfirmation
@@ -4236,24 +4233,39 @@ export interface components {
          * @description Patch semantics: only dietary preferences can be explicitly cleared.
          */
         ProfileEdit: {
-            /** Activity */
-            activity?: ("sedentary" | "light" | "moderate" | "active" | "very_active") | null;
+            /**
+             * Activity
+             * @enum {string}
+             */
+            activity?: "sedentary" | "light" | "moderate" | "active" | "very_active";
             /** Age */
-            age?: number | null;
-            /** Age Observed On */
-            age_observed_on?: string | null;
+            age?: number;
+            /**
+             * Age Observed On
+             * Format: date
+             */
+            age_observed_on?: string;
             /** Diet Flags */
             diet_flags?: ("VEG" | "GF" | "DAIRY_FREE" | "LOW_COST" | "HIGH_PROTEIN" | "LOW_CARB" | "MEDITERRANEAN" | "VEGAN" | "KETO" | "PALEO")[] | null;
-            /** Goal */
-            goal?: ("loss" | "maintain" | "gain") | null;
+            /**
+             * Goal
+             * @enum {string}
+             */
+            goal?: "loss" | "maintain" | "gain";
             /** Height Cm */
-            height_cm?: number | null;
-            /** Sex */
-            sex?: ("female" | "male") | null;
-            /** Units */
-            units?: ("metric" | "imperial") | null;
+            height_cm?: number;
+            /**
+             * Sex
+             * @enum {string}
+             */
+            sex?: "female" | "male";
+            /**
+             * Units
+             * @enum {string}
+             */
+            units?: "metric" | "imperial";
             /** Weight Kg */
-            weight_kg?: number | null;
+            weight_kg?: number;
         };
         /**
          * ProfileInput
@@ -4473,6 +4485,8 @@ export interface components {
              * @enum {string}
              */
             action: "pause" | "withdraw" | "revoke_permission";
+            /** Base Revision */
+            base_revision: number;
             /** Goal Version Ref */
             goal_version_ref: string;
             /** Permission Ref */

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from pydantic import ValidationError
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session
 
 from app.schemas.account_profile import (
@@ -39,6 +39,8 @@ if TYPE_CHECKING:
 
 NOTICE_VERSION = "planning-v1"
 PREVIEW_SECONDS = 300
+RECEIPT_SECONDS = 7 * 86400
+MAX_OWNER_RECEIPTS = 1000
 
 
 class ProfileConflict(ValueError):
@@ -165,7 +167,7 @@ def confirm_profile(
 
 
 def restrict_profile(state: ProfileState, request: RestrictRequest) -> ProfileState:
-    """Restrict the named version even when an unrelated nutrition edit has landed."""
+    """Allow a no-op retry, but never change a newer decision from a stale screen."""
     current = state.coaching
     if current is None or current.version_ref != request.goal_version_ref:
         raise ProfileConflict("goal unavailable")
@@ -181,6 +183,8 @@ def restrict_profile(state: ProfileState, request: RestrictRequest) -> ProfileSt
         permission = None
     if status == current.status and permission == current.permission:
         return state
+    if request.base_revision != state.revision:
+        raise ProfileConflict("stale restriction")
     return ProfileState(
         revision=state.revision + 1,
         profile=state.profile,
@@ -213,6 +217,7 @@ def _set_owner(session: Session, owner: str) -> None:
               AND c.relowner <> r.oid AND NOT r.rolsuper AND NOT r.rolbypassrls
               AND c.relforcerowsecurity AND row_security_active(c.oid)
               AND p.polname = 'profile_owner' AND p.polcmd = '*'
+              AND p.polpermissive AND p.polroles = ARRAY[0::oid]
               AND pg_get_expr(p.polqual, c.oid) = :predicate
               AND pg_get_expr(p.polwithcheck, c.oid) = :predicate
               AND NOT EXISTS (
@@ -235,7 +240,7 @@ def _set_owner(session: Session, owner: str) -> None:
 
 @contextmanager
 def _profile_transaction(token: str) -> Iterator[tuple[Session, str, datetime]]:
-    from core.models import AccountProfilePreview
+    from core.models import AccountProfilePreview, AccountProfileReceipt
 
     with sessions.authenticated_transaction(token) as (session, principal):
         owner = principal.account_ref
@@ -245,6 +250,14 @@ def _profile_transaction(token: str) -> Iterator[tuple[Session, str, datetime]]:
             delete(AccountProfilePreview).where(
                 AccountProfilePreview.account_ref == owner,
                 AccountProfilePreview.expires_at <= int(now.timestamp()),
+            )
+        )
+        # The original proposal was consumed when the receipt was created.
+        # Expiring a receipt can never make its proposal usable again.
+        session.execute(
+            delete(AccountProfileReceipt).where(
+                AccountProfileReceipt.account_ref == owner,
+                AccountProfileReceipt.confirmed_at <= int(now.timestamp()) - RECEIPT_SECONDS,
             )
         )
         yield session, owner, now
@@ -325,8 +338,8 @@ def _store(
             previous.superseded_by = current.version_ref
             if previous.status != "withdrawn":
                 previous.status = "superseded"
+                previous.restricted_at = timestamp
             previous.permission_ref = previous.permission_notice = None
-            previous.restricted_at = timestamp
             session.flush()  # Release the partial unique index before inserting its successor.
         goal = AccountProfileGoal(
             account_ref=owner,
@@ -339,7 +352,9 @@ def _store(
         session.add(goal)
     else:
         goal = previous
-        if goal.status != current.status or (goal.permission_ref and not current.permission):
+        if (goal.status != current.status and current.status != "active") or (
+            goal.permission_ref and not current.permission
+        ):
             goal.restricted_at = timestamp
     goal.status = current.status
     if current.permission:
@@ -402,6 +417,15 @@ def confirm(token: str, request: ConfirmRequest) -> ProfileConfirmation:
         record = session.get(AccountProfilePreview, (owner, request.preview_ref))
         if record is None:
             raise ProfileConflict("preview unavailable")
+        # The account lock serializes admission. Preserve every unexpired receipt
+        # rather than evicting one to make room, and never gate restrictive actions.
+        retained = session.scalar(
+            select(func.count())
+            .select_from(AccountProfileReceipt)
+            .where(AccountProfileReceipt.account_ref == owner)
+        )
+        if retained is None or retained >= MAX_OWNER_RECEIPTS:
+            raise sessions.AccountUnavailable
         review = ProfilePreview.model_validate_json(json.dumps(record.reviewed))
         state = confirm_profile(
             state,

@@ -23,7 +23,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import create_engine, delete, select, text
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.orm import sessionmaker
 
@@ -36,6 +36,7 @@ from core.models import (
     AccountProfile,
     AccountProfileGoal,
     AccountProfilePreview,
+    AccountProfileReceipt,
     AccountSession,
     User,
 )
@@ -112,6 +113,7 @@ def active() -> ProfileState:
 def _restrict(state: ProfileState, action: str) -> ProfileState:
     command = RestrictRequest.model_validate(
         {
+            "base_revision": state.revision,
             "action": action,
             "goal_version_ref": "goal-1",
             "permission_ref": "grant-1" if action == "revoke_permission" else None,
@@ -352,7 +354,7 @@ def test_invalid_goal_commands(active: ProfileState) -> None:
     with pytest.raises(ProfileConflict, match="no current goal"):
         _preview(None, profile=PROFILE, grant="planning_prompts")
     with pytest.raises(ValidationError, match="target a permission"):
-        RestrictRequest(action="revoke_permission", goal_version_ref="goal-1")
+        RestrictRequest(base_revision=1, action="revoke_permission", goal_version_ref="goal-1")
     assert active.coaching and active.coaching.permission
     with pytest.raises(ValidationError, match="withdrawn goal"):
         GoalVersion.model_validate({**active.coaching.model_dump(), "status": "withdrawn"})
@@ -466,6 +468,7 @@ def test_api_owner_session_and_exact_retry(
     assert _response(client.get(ROOT, headers=second)) == empty
     operation = {"operation_id": "save", "preview_ref": review["preview_ref"]}
     denied = _response(client.post(ROOT + "/confirm", headers=b, json=operation), 409)
+    assert _response(client.get(ROOT, headers=a)) == empty
     missing = {**operation, "preview_ref": "absent"}
     assert _response(client.post(ROOT + "/confirm", headers=b, json=missing), 409) == denied
     assert _response(client.get(ROOT, headers=b)) == empty
@@ -479,11 +482,13 @@ def test_api_owner_session_and_exact_retry(
     goal = accepted.current.coaching
     assert goal and goal.permission
     revoke = {
+        "base_revision": accepted.current.revision,
         "action": "revoke_permission",
         "goal_version_ref": goal.version_ref,
         "permission_ref": goal.permission.permission_ref,
     }
     assert _response(client.post(ROOT + "/restrict", headers=b, json=revoke), 409) == denied
+    assert ProfileRead.model_validate(_response(client.get(ROOT, headers=a))) == state
     monkeypatch.delenv(WRITES)
     _response(client.post(ROOT + "/preview", headers=second, json=CREATE), 403)
     _response(client.post(ROOT + "/confirm", headers=a, json=operation), 403)
@@ -500,6 +505,98 @@ def test_api_owner_session_and_exact_retry(
     for action in (profiles.export_profile, profiles.purge_profile):
         with pytest.raises(InvalidLogin):
             action(owner)
+
+
+def test_late_restrictions_cannot_undo_resume(
+    isolated_test_client: TestClient, owner: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = isolated_test_client
+    headers = _headers(owner)
+    original = profiles.confirm(owner, _prepare_save(owner)).current
+    assert original.coaching
+    pause = {
+        "base_revision": original.revision,
+        "action": "pause",
+        "goal_version_ref": original.coaching.version_ref,
+    }
+    paused = _response(client.post(ROOT + "/restrict", headers=headers, json=pause))
+    assert paused["revision"] == 2
+    assert _response(client.post(ROOT + "/restrict", headers=headers, json=pause)) == paused
+
+    # A fixed past timestamp distinguishes preservation from a same-second rewrite.
+    with db.get_session_factory().begin() as session:
+        session.scalars(select(AccountProfileGoal)).one().restricted_at = 101
+    resume = _prepare_save(owner, {"base_revision": 2, "resume": True})
+    current = profiles.confirm(owner, resume).current
+    assert current.revision == 3 and current.coaching == original.coaching
+    with db.get_session_factory().begin() as session:
+        assert session.scalar(select(AccountProfileGoal.restricted_at)) == 101
+
+    monkeypatch.delenv(WRITES)
+    for action in ("pause", "withdraw"):
+        stale = {**pause, "action": action}
+        _response(client.post(ROOT + "/restrict", headers=headers, json=stale), 409)
+        assert profiles.read(owner).state == current
+    fresh = {**pause, "base_revision": current.revision, "action": "withdraw"}
+    withdrawn = _response(client.post(ROOT + "/restrict", headers=headers, json=fresh))
+    assert withdrawn["revision"] == 4
+    assert _response(client.post(ROOT + "/restrict", headers=headers, json=fresh)) == withdrawn
+    with db.get_session_factory().begin() as session:
+        session.scalars(select(AccountProfileGoal)).one().restricted_at = 102
+    monkeypatch.setenv(WRITES, "true")
+    replacement = _prepare_save(owner, {"base_revision": 4, "new_goal": CREATE["new_goal"]})
+    profiles.confirm(owner, replacement)
+    with db.get_session_factory().begin() as session:
+        prior = session.scalars(
+            select(AccountProfileGoal).where(AccountProfileGoal.status == "withdrawn")
+        ).one()
+        assert prior.restricted_at == 102
+
+
+def test_receipt_window_is_owner_scoped_and_does_not_block_restriction(
+    owner: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(profiles, "MAX_OWNER_RECEIPTS", 1)
+    other = _login("isolated-receipts")
+    first = _prepare_save(owner)
+    saved = profiles.confirm(owner, first)
+    assert saved.current.coaching
+    other_op = _prepare_save(other)
+    other_saved = profiles.confirm(other, other_op)
+    assert profiles.confirm(owner, first) == saved
+    with pytest.raises(auth.AccountUnavailable):
+        profiles.confirm(
+            owner,
+            _prepare_save(
+                owner, {"base_revision": 1, "profile": {"age": 40, "age_observed_on": "2022-01-01"}}
+            ),
+        )
+    assert profiles.read(owner).state == saved.current
+    paused = profiles.restrict(
+        owner,
+        RestrictRequest(
+            base_revision=1, action="pause", goal_version_ref=saved.current.coaching.version_ref
+        ),
+    )
+    assert paused.revision == 2
+    assert profiles.confirm(owner, first).current == paused
+    with db.get_session_factory().begin() as session:
+        receipt = session.scalars(
+            select(AccountProfileReceipt).where(
+                AccountProfileReceipt.operation_id == first.operation_id
+            )
+        ).one()
+        receipt.confirmed_at -= 7 * 86400
+    assert profiles.confirm(other, other_op) == other_saved
+    with db.get_session_factory().begin() as session:
+        assert len(session.scalars(select(AccountProfileReceipt)).all()) == 2
+    assert profiles.export_profile(owner)["account_profile_receipts"] == []
+    with pytest.raises(ProfileConflict, match="preview unavailable"):
+        profiles.confirm(owner, first)
+    assert profiles.read(owner).state == paused
+    new = _prepare_save(owner, {"base_revision": 2, "profile": {"units": "imperial"}})
+    assert profiles.confirm(owner, new).accepted_revision == 3
+    assert profiles.confirm(other, other_op) == other_saved
 
 
 def test_private_json_errors_and_credential_boundaries(
@@ -581,6 +678,7 @@ def test_version_links_export_and_purge_are_account_scoped(owner: str) -> None:
     serialized = json.dumps(exported)
     assert exported["account_profile_previews"] and exported["account_profile_receipts"]
     assert pending.preview_ref not in serialized and original.preview_ref not in serialized
+    assert auth.authenticated(owner).account_ref not in serialized
     assert owner not in serialized and b.current.coaching.version_ref not in serialized
     profiles.purge_profile(owner)
     assert all(value == [] for value in profiles.export_profile(owner).values())
@@ -608,7 +706,12 @@ def test_restored_copy_requires_reauthorization_and_new_consent(
     ):
         src.backup(dst)
     withdrawn = profiles.restrict(
-        owner, RestrictRequest(action="withdraw", goal_version_ref=saved.coaching.version_ref)
+        owner,
+        RestrictRequest(
+            base_revision=saved.revision,
+            action="withdraw",
+            goal_version_ref=saved.coaching.version_ref,
+        ),
     )
     assert withdrawn.coaching and withdrawn.coaching.status == "withdrawn"
     restored = create_engine(f"sqlite:///{restore}")
@@ -638,7 +741,20 @@ def test_restored_copy_requires_reauthorization_and_new_consent(
 def test_exact_account_routes_and_bearer_schema(app: FastAPI) -> None:
     from app.effective_routes import iter_effective_route_candidates, route_methods, route_path
 
-    paths = app.openapi()["paths"]
+    schema = app.openapi()
+    paths = schema["paths"]
+    models = schema["components"]["schemas"]
+    assert "resume" not in models["PreviewRequest"]["required"]
+    assert "default" not in models["PreviewRequest"]["properties"]["resume"]
+    assert "base_revision" in models["RestrictRequest"]["required"]
+    edit = models["ProfileEdit"]
+    for field in PROFILE:
+        assert field not in edit.get("required", [])
+        assert "null" not in json.dumps(edit["properties"][field])
+        with pytest.raises(ValidationError, match="cannot clear required"):
+            ProfileEdit.model_validate({field: None})
+    assert {"type": "null"} in edit["properties"]["diet_flags"]["anyOf"]
+    assert ProfileEdit(diet_flags=None).model_dump(exclude_unset=True) == {"diet_flags": None}
     routes = list(iter_effective_route_candidates(app.routes))
     for suffix in ("", "/preview", "/confirm", "/restrict"):
         method = "post" if suffix else "get"
@@ -752,6 +868,27 @@ def require_feature(feature_key: str, reason: str) -> NoReturn:
     raise pytest.skip.Exception(f"feature_disabled:{feature_key} {reason}")
 
 
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [("", 5), ("?connect_timeout=2", 2), ("?connect_timeout=0", 5), ("?connect_timeout=60", 5)],
+)
+def test_postgres_connection_and_pool_waits_are_bounded(
+    monkeypatch: pytest.MonkeyPatch, query: str, expected: int
+) -> None:
+    options: dict[str, object] = {}
+
+    def capture(url: str, **kwargs: object) -> Engine:
+        options.update(kwargs)
+        return create_engine("sqlite://")
+
+    monkeypatch.setattr(db, "create_engine", capture)
+    db._create_sync_engine("postgresql+psycopg://localhost/example" + query).dispose()
+    assert options["connect_args"] == {"connect_timeout": expected}
+    assert options["pool_timeout"] == 5
+    with pytest.raises(ValueError, match="single integer"):
+        db._create_sync_engine("postgresql://localhost/example?connect_timeout=2&connect_timeout=4")
+
+
 def test_postgres_owner_locks_and_rls(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two real database sessions and a reused connection on the isolated SEC-AUTH database."""
     url = os.getenv("SEC_AUTH_TEST_DATABASE_URL")
@@ -771,6 +908,19 @@ def test_postgres_owner_locks_and_rls(monkeypatch: pytest.MonkeyPatch) -> None:
         first, second = _login(subjects[0]), _login(subjects[0])
         other = _login(subjects[1])
         a, b = auth.authenticated(first), auth.authenticated(other)
+        with auth.authenticated_transaction(first) as (session, _):
+            settings = dict(
+                session.execute(
+                    text(
+                        "SELECT name, setting::int FROM pg_catalog.pg_settings "
+                        "WHERE name IN ('statement_timeout', 'lock_timeout')"
+                    )
+                )
+                .tuples()
+                .all()
+            )
+            assert 0 < settings["statement_timeout"] <= 5000
+            assert 0 < settings["lock_timeout"] <= 2000
         sync = Barrier(2, timeout=20)
 
         def compete(candidate: tuple[str, ConfirmRequest]) -> int:

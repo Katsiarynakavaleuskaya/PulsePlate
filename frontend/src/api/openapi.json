@@ -5147,7 +5147,6 @@
             ]
           },
           "resume": {
-            "default": false,
             "title": "Resume",
             "type": "boolean"
           }
@@ -5314,47 +5313,26 @@
         "description": "Patch semantics: only dietary preferences can be explicitly cleared.",
         "properties": {
           "activity": {
-            "anyOf": [
-              {
-                "enum": [
-                  "sedentary",
-                  "light",
-                  "moderate",
-                  "active",
-                  "very_active"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
+            "enum": [
+              "sedentary",
+              "light",
+              "moderate",
+              "active",
+              "very_active"
             ],
-            "title": "Activity"
+            "title": "Activity",
+            "type": "string"
           },
           "age": {
-            "anyOf": [
-              {
-                "maximum": 100.0,
-                "minimum": 18.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Age"
+            "maximum": 100.0,
+            "minimum": 18.0,
+            "title": "Age",
+            "type": "integer"
           },
           "age_observed_on": {
-            "anyOf": [
-              {
-                "format": "date",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Age Observed On"
+            "format": "date",
+            "title": "Age Observed On",
+            "type": "string"
           },
           "diet_flags": {
             "anyOf": [
@@ -5384,76 +5362,41 @@
             "title": "Diet Flags"
           },
           "goal": {
-            "anyOf": [
-              {
-                "enum": [
-                  "loss",
-                  "maintain",
-                  "gain"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
+            "enum": [
+              "loss",
+              "maintain",
+              "gain"
             ],
-            "title": "Goal"
+            "title": "Goal",
+            "type": "string"
           },
           "height_cm": {
-            "anyOf": [
-              {
-                "exclusiveMaximum": 250.0,
-                "exclusiveMinimum": 100.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Height Cm"
+            "exclusiveMaximum": 250.0,
+            "exclusiveMinimum": 100.0,
+            "title": "Height Cm",
+            "type": "number"
           },
           "sex": {
-            "anyOf": [
-              {
-                "enum": [
-                  "female",
-                  "male"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
+            "enum": [
+              "female",
+              "male"
             ],
-            "title": "Sex"
+            "title": "Sex",
+            "type": "string"
           },
           "units": {
-            "anyOf": [
-              {
-                "enum": [
-                  "metric",
-                  "imperial"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
+            "enum": [
+              "metric",
+              "imperial"
             ],
-            "title": "Units"
+            "title": "Units",
+            "type": "string"
           },
           "weight_kg": {
-            "anyOf": [
-              {
-                "exclusiveMaximum": 300.0,
-                "exclusiveMinimum": 30.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Weight Kg"
+            "exclusiveMaximum": 300.0,
+            "exclusiveMinimum": 30.0,
+            "title": "Weight Kg",
+            "type": "number"
           }
         },
         "title": "ProfileEdit",
@@ -5877,6 +5820,12 @@
             "title": "Action",
             "type": "string"
           },
+          "base_revision": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Base Revision",
+            "type": "integer"
+          },
           "goal_version_ref": {
             "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
             "title": "Goal Version Ref",
@@ -5896,6 +5845,7 @@
           }
         },
         "required": [
+          "base_revision",
           "action",
           "goal_version_ref"
         ],

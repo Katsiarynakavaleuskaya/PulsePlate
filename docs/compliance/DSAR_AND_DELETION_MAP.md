@@ -36,10 +36,12 @@ Purge removes all four sets of rows together. It leaves login, subscriptions
 and unrelated account data intact. A pause or permission withdrawal preserves
 the owner's ability to read their profile.
 
-Previews cease to authorize confirmation after five minutes. The next successful
-profile transaction for that owner removes expired rows. Inactive accounts may
-therefore retain expired rows until cleanup or purge. Retain confirmed state,
-version links and idempotency receipts through the profile lifetime.
+Previews cease to authorize confirmation after five minutes. Confirmation
+receipts support exact retries for seven days after acceptance. Each account
+can retain at most 1,000 receipts. The next successful profile transaction for
+that owner removes expired previews and receipts. An inactive account may
+therefore retain expired rows until cleanup or purge. Confirmed state and
+version links persist through the profile lifetime.
 Before public enablement, review retention and recovery for the deployment.
 
 ### Recovery from a pre-revocation backup

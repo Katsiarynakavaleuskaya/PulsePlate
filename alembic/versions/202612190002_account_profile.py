@@ -92,22 +92,41 @@ def upgrade() -> None:
         schema=schema,
     )
     if schema:
-        check = "account_ref = NULLIF(current_setting('app.current_account_ref', true), '')"
-        for table in _TABLES:
-            op.execute(f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY")
-            op.execute(f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY")
-            op.execute(
-                f"CREATE POLICY profile_owner ON public.{table} "
-                f"USING ({check}) WITH CHECK ({check})"
-            )
+        for name in _TABLES:
+            table = sa.Table(name, sa.MetaData(), schema=schema)
+            for statement in (
+                "ALTER TABLE %(fullname)s ENABLE ROW LEVEL SECURITY",
+                "ALTER TABLE %(fullname)s FORCE ROW LEVEL SECURITY",
+                "CREATE POLICY profile_owner ON %(fullname)s "
+                "USING (account_ref = NULLIF(current_setting('app.current_account_ref', true), '')) "
+                "WITH CHECK (account_ref = NULLIF(current_setting('app.current_account_ref', true), ''))",
+            ):
+                op.execute(sa.DDL(statement).against(table))
 
 
 def downgrade() -> None:
     bind = op.get_bind()
     schema = "public" if bind.dialect.name == "postgresql" else None
     if schema:
-        # Never mistake rows hidden by FORCE RLS for an empty table.
-        op.execute("SET LOCAL row_security = off")
+        # Block concurrent writers before checking for retained data. A savepoint
+        # restores FORCE on every table even if the caller catches the refusal.
+        with bind.begin_nested():
+            op.execute(
+                "LOCK TABLE public.account_profiles, public.account_profile_goals, "
+                "public.account_profile_previews, public.account_profile_receipts "
+                "IN ACCESS EXCLUSIVE MODE"
+            )
+            for name in _TABLES:
+                table = sa.Table(name, sa.MetaData(), schema=schema)
+                op.execute(
+                    sa.DDL("ALTER TABLE %(fullname)s NO FORCE ROW LEVEL SECURITY").against(table)
+                )
+            _drop_empty_tables(bind, schema)
+        return
+    _drop_empty_tables(bind, schema)
+
+
+def _drop_empty_tables(bind: sa.Connection, schema: str | None) -> None:
     for name in _TABLES:
         table = sa.table(name, schema=schema)
         if bind.execute(sa.select(1).select_from(table).limit(1)).first():

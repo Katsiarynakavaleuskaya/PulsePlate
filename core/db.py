@@ -445,6 +445,18 @@ def _session_local_is_bound(session_local: sessionmaker[Session], engine: "Engin
 
 def _create_sync_engine(db_url: str) -> "Engine":
     """Construct a candidate without publishing it."""
+    url = make_url(db_url)
+    if url.drivername in {"postgresql", "postgresql+psycopg", "postgresql+psycopg2"}:
+        timeout = url.query.get("connect_timeout", "5")
+        if not isinstance(timeout, str) or not timeout.isdecimal():
+            raise ValueError("PostgreSQL connect_timeout must be a single integer")
+        return create_engine(
+            db_url,
+            echo=False,
+            future=True,
+            pool_timeout=5,
+            connect_args={"connect_timeout": min(int(timeout) or 5, 5)},
+        )
     return create_engine(
         db_url,
         echo=False,

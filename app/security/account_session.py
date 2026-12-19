@@ -169,6 +169,15 @@ def authenticated_transaction(token: str) -> Iterator[tuple[Session, AccountPrin
 
     require_enabled()
     with _transaction() as session:
+        if session.get_bind().dialect.name == "postgresql":
+            # pg_settings reports these values in ms. Zero means unlimited.
+            # Apply only within this transaction and retain stricter deployment limits.
+            session.execute(text("""
+                    SELECT set_config(name, LEAST(NULLIF(setting::int, 0),
+                        CASE name WHEN 'lock_timeout' THEN 2000 ELSE 5000 END)::text, true)
+                    FROM pg_catalog.pg_settings
+                    WHERE name IN ('lock_timeout', 'statement_timeout')
+                    """))
         row = session.execute(
             select(User, AccountSession)
             .join(AccountIdentity, AccountIdentity.user_id == User.id)

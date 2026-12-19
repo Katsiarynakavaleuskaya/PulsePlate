@@ -181,6 +181,21 @@ PROFILE_TABLES = (
 # Standalone metadata.create_all() must afford the same isolation as Alembic.
 _OWNER_CHECK = "account_ref = NULLIF(current_setting('app.current_account_ref', true), '')"
 for _table in PROFILE_TABLES:
+    # Managed PostgreSQL stores must run the revision before application startup.
+    # This event runs only if create_all actually tries to create a missing table.
+    event.listen(
+        _table,
+        "before_create",
+        DDL("""
+            DO $profile$
+            BEGIN
+                IF pg_catalog.to_regclass('public.alembic_version') IS NOT NULL THEN
+                    RAISE EXCEPTION 'Run Alembic upgrade before creating account profile tables';
+                END IF;
+            END
+            $profile$
+            """).execute_if(dialect="postgresql"),
+    )
     for _ddl in (
         "ALTER TABLE %(fullname)s ENABLE ROW LEVEL SECURITY",
         "ALTER TABLE %(fullname)s FORCE ROW LEVEL SECURITY",

@@ -14,6 +14,7 @@ from pydantic import (
     Field,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 
 from app.schemas.premium_contracts import Activity, DietFlag, Goal, Sex
 from app.schemas.user_coaching_state import OpaqueGoalRef
@@ -88,14 +89,15 @@ class NutritionProfile(_Contract):
 class ProfileEdit(_Contract):
     """Patch semantics: only dietary preferences can be explicitly cleared."""
 
-    age: Age | None = None
-    age_observed_on: CalendarDay | None = None
-    sex: Sex | None = None
-    height_cm: Height | None = None
-    weight_kg: Weight | None = None
-    activity: Activity | None = None
-    goal: Goal | None = None
-    units: Units | None = None
+    # Omission preserves the stored value. Only diet_flags admits explicit JSON null.
+    age: Age | SkipJsonSchema[None] = Field(default_factory=lambda: None)
+    age_observed_on: CalendarDay | SkipJsonSchema[None] = Field(default_factory=lambda: None)
+    sex: Sex | SkipJsonSchema[None] = Field(default_factory=lambda: None)
+    height_cm: Height | SkipJsonSchema[None] = Field(default_factory=lambda: None)
+    weight_kg: Weight | SkipJsonSchema[None] = Field(default_factory=lambda: None)
+    activity: Activity | SkipJsonSchema[None] = Field(default_factory=lambda: None)
+    goal: Goal | SkipJsonSchema[None] = Field(default_factory=lambda: None)
+    units: Units | SkipJsonSchema[None] = Field(default_factory=lambda: None)
     diet_flags: DietFlags | None = None
 
     @model_validator(mode="after")
@@ -125,7 +127,7 @@ class PreviewRequest(_Contract):
     base_revision: Revision
     profile: ProfileEdit | None = None
     new_goal: CoachingGoal | None = None
-    resume: bool = False
+    resume: bool = Field(default_factory=bool)
     grant: Literal["planning_prompts"] | None = None
 
     @model_validator(mode="after")
@@ -143,6 +145,7 @@ class ConfirmRequest(_Contract):
 
 
 class RestrictRequest(_Contract):
+    base_revision: Revision
     action: Literal["pause", "withdraw", "revoke_permission"]
     goal_version_ref: OpaqueGoalRef
     permission_ref: OpaqueGoalRef | None = None

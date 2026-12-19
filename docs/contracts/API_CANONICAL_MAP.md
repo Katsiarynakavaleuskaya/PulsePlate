@@ -40,7 +40,7 @@ See `app/routers/account.py:48` and the
 | GET `/api/v1/account/profile` | AccountBearer | Empty or confirmed profile, current revision and write availability |
 | POST `/api/v1/account/profile/preview` | AccountBearer, base revision and changes | Validated proposal for five minutes, with no change to confirmed data |
 | POST `/api/v1/account/profile/confirm` | AccountBearer, preview reference and operation ID | Accepted revision and current state, including on exact retry |
-| POST `/api/v1/account/profile/restrict` | AccountBearer, target version and action | Pause or withdraw a goal, or revoke its named permission |
+| POST `/api/v1/account/profile/restrict` | AccountBearer, base revision, target version and action | Pause or withdraw a goal, or revoke its named permission |
 
 The account router owns these operations (`app/routers/account.py:219`).
 The server binds the owner to the locked SEC-AUTH session for each operation.
@@ -56,9 +56,16 @@ Changing the nutrition goal pauses active coaching until a separate review.
 A permission for planning prompts grants no diary, billing or external AI
 access. The profile operations do not invoke FitChef or change a meal plan.
 
-A stale revision, unavailable preview or reused operation ID for another
-preview returns 409. Reload and review again before any conflicting write.
-After a lost response retry the same confirmation with the same ID.
+A restriction that changes state requires the current `base_revision`.
+Repeating a restriction already in effect for that target returns current state.
+After a 409, reload and target the latest revision before trying again.
+
+After a lost response retry the same confirmation with the same operation ID
+within seven days of acceptance. A stale revision, unavailable preview or
+reuse of a retained operation ID for another preview returns 409. Expiry never
+reactivates a consumed preview. At 1,000 unexpired receipts per account, new
+confirmations return 503 until space opens. This limit does not block exact
+retries, reads or restrictions.
 Display the returned current state even if its revision exceeds the receipt.
 Responses are private and use `Cache-Control: no-store`.
 The default-off `FEATURE_ACCOUNT_PROFILE` enables preview and confirm.
