@@ -4721,7 +4721,11 @@ def _synthetic_fixed_prometheus_control(
             " admission={'mode':mode,'head':event['pull_request']['head']['sha'],'publisher_head':event['pull_request']['base']['sha'] if route=='unchanged_pr_published' else None}\n"
             " selection={'manifest_digest':'sha256:'+ '1'*64,'config_digest':'sha256:'+ '2'*64,'source_revision':'3'*40,'runtime_ref':'synthetic@sha256:'+ '1'*64}\n"
             " runtime_ref=selection['runtime_ref'] if route=='unchanged_pr_published' else selection['config_digest']\n"
-            " result={'admission':dict(admission),'selection':selection,'runtime_ref':runtime_ref}\n"
+            " native_id=selection['config_digest']\n"
+            " if route=='unchanged_pr_published' and outcome!='unchanged-published-config':\n"
+            "  native_id=selection['manifest_digest']\n"
+            " result={'admission':dict(admission),'selection':selection,\n"
+            "         'runtime_ref':runtime_ref,'native_image':{'Id':native_id}}\n"
             " if outcome=='missing-runtime-ref': del result['runtime_ref']\n"
             " if outcome=='swapped-runtime-ref': result['runtime_ref']=selection['config_digest'] if route=='unchanged_pr_published' else selection['runtime_ref']\n"
             " if outcome=='head-drift': admission['head']='f'*40\n"
@@ -5051,6 +5055,7 @@ def _run_prometheus_pr_selector(
     [
         ("changed", None),
         ("unchanged", None),
+        ("unchanged-published-config", None),
         ("historical", None),
         ("manifest-and-helper", None),
         ("recipe-only", None),
@@ -5134,6 +5139,9 @@ def test_prometheus_cd_classifies_before_pr_code_and_binds_trusted_handoff(
         ]["steps"]
     }
     output_file = tmp_path / "outputs"
+    fixed_control = repository / "artifacts/orchestration/prometheus-control"
+    scan_control = tmp_path / "prometheus-consumer-123-1/scan-control.py"
+    fixed_control_bytes: bytes | None = None
 
     def python_step(name: str) -> subprocess.CompletedProcess[str]:
         """Execute the actual isolated workflow adapter with synthetic environment."""
@@ -5192,8 +5200,11 @@ def test_prometheus_cd_classifies_before_pr_code_and_binds_trusted_handoff(
             assert mode == "changed_pr_candidate"
         elif variant in {"historical", "unchanged-candidate", "selector-consumer-drift"}:
             assert mode == "historical_pr_candidate"
-        elif variant == "unchanged":
+        elif variant in {"unchanged", "unchanged-published-config", "recipe-only"}:
             assert mode == "unchanged_pr_published"
+        if diagnostic is None:
+            fixed_helper = fixed_control / "scripts/ci/prometheus_source_image.py"
+            fixed_control_bytes = fixed_helper.read_bytes()
         consumer_env = dict(
             environment,
             GH_TOKEN="synthetic.ephemeral.reader",
@@ -5228,7 +5239,7 @@ def test_prometheus_cd_classifies_before_pr_code_and_binds_trusted_handoff(
             check=False,
         )
         assert cleanup.returncode == 0, cleanup.stderr
-        assert not (repository / "artifacts/orchestration/prometheus-control").exists()
+        assert not fixed_control.exists()
     trace = tmp_path / "trace.jsonl"
     observed = (
         [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
@@ -5260,6 +5271,7 @@ def test_prometheus_cd_classifies_before_pr_code_and_binds_trusted_handoff(
         assert not (tmp_path / "synthetic-registry-state").exists()
     if diagnostic is not None:
         assert result.returncode != 0 and diagnostic in result.stderr
+        assert not scan_control.exists() and not scan_control.is_symlink()
         return
     assert result.returncode == 0, result.stderr
     assert observed == [
@@ -5271,8 +5283,24 @@ def test_prometheus_cd_classifies_before_pr_code_and_binds_trusted_handoff(
         "CONTROL-consume",
         "CONTROL-cleanup",
     ]
-    values = dict(line.split("=", 1) for line in output_file.read_text().splitlines())
-    assert {"manifest_digest", "config_digest", "source_revision", "runtime_ref"} <= values.keys()
+    assert fixed_control_bytes is not None
+    assert scan_control.is_file() and not scan_control.is_symlink()
+    assert scan_control.read_bytes() == fixed_control_bytes
+    output_lines = output_file.read_text().splitlines()
+    values = dict(line.split("=", 1) for line in output_lines)
+    assert len(output_lines) == len(values)
+    manifest_digest = "sha256:" + "1" * 64
+    config_digest = "sha256:" + "2" * 64
+    published = variant in {"unchanged", "unchanged-published-config", "recipe-only"}
+    native_id = manifest_digest if variant in {"unchanged", "recipe-only"} else config_digest
+    assert values == {
+        "manifest_digest": manifest_digest,
+        "config_digest": config_digest,
+        "native_image_id": native_id,
+        "scan_control_sha256": hashlib.sha256(fixed_control_bytes).hexdigest(),
+        "source_revision": "3" * 40,
+        "runtime_ref": f"synthetic@{manifest_digest}" if published else config_digest,
+    }
     assert not (tmp_path / "synthetic-registry-state").exists()
     startup = subprocess.run(
         [sys.executable, "-c", "import scripts.ci.prometheus_source_image"],

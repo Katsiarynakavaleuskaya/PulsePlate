@@ -2278,11 +2278,31 @@ def test_docker_promtool_uses_absolute_argv_without_shell(
     expected_contour: str,
     fail_initial_census: bool,
 ) -> None:
-    from tests.test_deploy_contract_scripts import _synthetic_prometheus_manifest
+    from tests.test_deploy_contract_scripts import (
+        PROMETHEUS_RUNTIME_REF,
+        _synthetic_prometheus_manifest,
+    )
 
-    manifest = tmp_path / "prometheus/image-manifest.json"
+    compose = tmp_path / "compose.yaml"
+    if select_staging:
+        checkout = tmp_path.resolve()
+        (checkout / ".git").mkdir()
+        compose = checkout / "deploy" / _STAGING_COMPOSE.name
+        compose.parent.mkdir()
+        compose.touch()
+        # Preserve checkout admission and run the actual isolated reader.
+        verifier_path = checkout / "scripts/verify_premium_alias_telemetry.py"
+        reader_relative_path = Path("ci/prometheus_source_image.py")
+        reader = verifier_path.parent / reader_relative_path
+        reader.parent.mkdir(parents=True)
+        reader.write_bytes(
+            (Path(verifier.__file__).resolve().parent / reader_relative_path).read_bytes()
+        )
+        monkeypatch.setattr(verifier, "__file__", str(verifier_path))
+
+    manifest = compose.parent / "prometheus/image-manifest.json"
     manifest.parent.mkdir()
-    manifest.write_text(json.dumps(_synthetic_prometheus_manifest()))
+    manifest.write_text(json.dumps(_synthetic_prometheus_manifest()), encoding="utf-8")
     config_file = tmp_path / "prometheus.yml"
     host_config_bytes = b"global:\n  scrape_interval: 99s\n"
     container_config_bytes = b"global:\n  scrape_interval: 30s\n"
@@ -2414,7 +2434,6 @@ else:
         encoding="utf-8",
     )
     fake_docker.chmod(0o700)
-    compose = _STAGING_COMPOSE if select_staging else tmp_path / "compose.yaml"
     client = verifier.DockerPromtoolClient(
         docker=os.fspath(fake_docker),
         compose_file=compose,
@@ -2543,11 +2562,10 @@ else:
     child_refs = [
         json.loads(line) for line in (tmp_path / "compose-env.jsonl").read_text().splitlines()
     ]
-    selected_manifest = json.loads((compose.parent / "prometheus/image-manifest.json").read_bytes())
-    assert child_refs == [selected_manifest["selection"]["runtime_ref"]] * 2
-    assert [call[-3:] for call in calls[:2]] == [
-        ["ps", "-q", "app"],
-        ["ps", "-q", "prometheus"],
+    assert child_refs == [PROMETHEUS_RUNTIME_REF] * 2
+    assert calls[:2] == [
+        ["compose", "-f", str(compose), "ps", "-q", "app"],
+        ["compose", "-f", str(compose), "ps", "-q", "prometheus"],
     ]
     assert calls[2] == ["inspect", app_id, prometheus_id]
     assert calls[3] == ["cp", f"{prometheus_id}:/etc/prometheus/prometheus.yml", "-"]
