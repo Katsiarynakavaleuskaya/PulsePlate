@@ -243,12 +243,18 @@ def _build(
     retained: bool = False,
 ) -> dict[str, Any]:
     compiler = "go1.27.3" if retained else "go1.27.4"
+    artifact = source.RETAINED_GO if retained else source.PREVIOUS_GO
+    net, checksum = "v0.62.0", "h1:" + "A" * 43 + "="
+    if plan["derivation_epoch"] == am._ALERT_XNET064_EPOCH:
+        net, checksum = "v0.64.0", _NET_SUM
+        compiler = "go1.27.4" if retained else "go1.27.5"
+        artifact = source.PREVIOUS_GO if retained else source.CURRENT_GO
     stream = (
         f"/out/{binary}: {compiler}\n"
         f"\tpath\tgithub.com/prometheus/alertmanager/cmd/{binary}\n"
         "\tmod\tgithub.com/prometheus/alertmanager\t(devel)\n"
         f"\tdep\t{_MODULE}\t{version}\t{_SUM}\n"
-        f"\tdep\tgolang.org/x/net\tv0.62.0\th1:{'A' * 43}=\n"
+        f"\tdep\tgolang.org/x/net\t{net}\t{checksum}\n"
         "\tbuild\tCGO_ENABLED=0\n\tbuild\tGOOS=linux\n\tbuild\tGOARCH=amd64\n"
         "\tbuild\t-tags=netgo\n\tbuild\t-trimpath=true\n"
     )
@@ -258,7 +264,7 @@ def _build(
         current=True,
         upstream_version="0.34.2",
         qualification_plan=plan,
-        compiler_artifact=source.RETAINED_GO if retained else source.CURRENT_GO,
+        compiler_artifact=artifact,
     )
 
 
@@ -350,7 +356,7 @@ def test_compress_candidate_requires_exact_native_and_static_pair(
             proof_mode="dynamic" if mode == "dynamic" else "accepted-live",
             current=True,
             upstream_version="0.34.2",
-            compiler_artifact=source.CURRENT_GO,
+            compiler_artifact=source.PREVIOUS_GO,
             qualification_plan=None if mode == "static" and not crossed else plan,
         )
 
@@ -389,3 +395,159 @@ def test_compress_candidate_requires_exact_native_and_static_pair(
         ]
     with pytest.raises(source.QualificationError, match=diagnostic):
         check()
+
+
+_NET_SUM = (
+    "h1:53ifrhEzp+ONK30skBCpjs0ucZyn/eIpWUhqQQjrFNM="  # pragma: allowlist secret - public Go sum
+)
+
+
+def _xnet064_plan() -> dict[str, Any]:
+    plan = _plan()
+    plan["derivation_epoch"] = "alertmanager-0.34.2-xnet062-compress1202-xnet064"
+    for name in _COMMANDS:
+        plan["command_module_inputs"][name]["golang.org/x/net"] = ["v0.64.0", _NET_SUM]
+    return plan
+
+
+@pytest.mark.parametrize("target", [0, 1], ids=_COMMANDS)
+@pytest.mark.parametrize("fresh", [False, True])
+def test_xnet064_control_is_distinct_from_retained_2513(target: int, fresh: bool) -> None:
+    report = _control()
+    plan = _xnet064_plan()
+
+    def check() -> int:
+        result = am._alertmanager_vulnerability_control(
+            report, _OLD, current=True, qualification_plan=plan, fresh_scan=fresh
+        )
+        return int(result["known_HIGH_occurrences"])
+
+    with pytest.raises(source.QualificationError, match="inventory_changed_HOLD"):
+        check()
+    for row in report["Results"]:
+        for name, version, ids in (
+            ("stdlib", "v1.26.8", (97044, 97047, 97048, 97049, 97053)),
+            ("golang.org/x/net", "v0.58.0", (97044, 97047)),
+        ):
+            for identifier in ids:
+                row["Vulnerabilities"].append(
+                    {
+                        "VulnerabilityID": "CVE-2026-" + str(identifier),
+                        "PkgName": name,
+                        "InstalledVersion": version,
+                        "PkgIdentifier": {"PURL": f"pkg:golang/{name}@{version}"},
+                        "Severity": "HIGH",
+                    }
+                )
+    assert check() == 30
+    plan = _plan()
+    with pytest.raises(source.QualificationError, match="inventory_changed_HOLD"):
+        check()
+    plan = _xnet064_plan()
+    selected = report["Results"][target]
+    finding = selected["Vulnerabilities"][-1]
+    original_id = finding["VulnerabilityID"]
+    finding["VulnerabilityID"] = "CVE-2026-97050"
+    with pytest.raises(source.QualificationError, match="inventory_changed_HOLD"):
+        check()
+    finding["VulnerabilityID"] = original_id
+    assert check() == 30
+    selected["Packages"].append({"Name": "stdlib", "Version": "v1.26.8"})
+    with pytest.raises(source.QualificationError, match="AM_xnet064_control_inventory"):
+        check()
+
+
+@pytest.mark.parametrize("binary", _COMMANDS)
+def test_xnet064_native_link_and_archive_compiler_are_one_epoch(binary: str) -> None:
+    plan = _xnet064_plan()
+    result = _build(binary, plan)
+    assert result["Go"] == "go1.27.5"
+    assert result["linked_modules"] == plan["command_module_inputs"][binary]
+    with pytest.raises(source.QualificationError, match="AM_compress_build_compiler"):
+        _build(binary, plan, retained=True)
+    plan["command_module_inputs"][binary]["golang.org/x/net"][1] = _SUM
+    with pytest.raises(source.QualificationError, match="AM_xnet064_qualified_module_version"):
+        _build(binary, plan)
+
+
+@pytest.mark.parametrize("target", [1, 2], ids=_COMMANDS)
+@pytest.mark.parametrize("identifier", [97044, 97047, 97048, 97049, 97050, 97053])
+def test_xnet064_dynamic_candidate_rejects_any_residual(target: int, identifier: int) -> None:
+    from tests.test_docker_workflow_build_path_contract import _alertmanager_current_scan_report
+
+    report = _alertmanager_current_scan_report()
+    base = deepcopy(report)
+    base["Metadata"]["ImageID"] = source.BASE_CONFIG
+    base["Results"] = base["Results"][:1]
+    plan = _xnet064_plan()
+    native = {binary: _build(binary, plan) for binary in _COMMANDS}
+    for row in report["Results"][1:]:
+        row["Packages"] = [
+            {"Name": "github.com/prometheus/alertmanager", "Version": "v0.34.2"},
+            {"Name": "stdlib", "Version": "v1.27.5"},
+            {"Name": _MODULE, "Version": "v1.20.2"},
+            {"Name": "golang.org/x/net", "Version": "v0.64.0"},
+        ]
+
+    def check() -> dict[str, Any]:
+        return am._alertmanager_candidate_inventory(
+            report,
+            report["Metadata"]["ImageID"],
+            base,
+            native,
+            proof_mode="dynamic",
+            current=True,
+            upstream_version="0.34.2",
+            compiler_artifact=source.CURRENT_GO,
+            qualification_plan=plan,
+        )
+
+    assert check()["findings"] == []
+    selected = report["Results"][target]
+    selected["Vulnerabilities"] = [
+        {
+            "VulnerabilityID": "CVE-2026-" + str(identifier),
+            "PkgName": "stdlib",
+            "InstalledVersion": "v1.27.5",
+            "Severity": "LOW",
+        }
+    ]
+    with pytest.raises(source.QualificationError, match="AM_xnet064_candidate_finding_persists"):
+        check()
+    selected["Vulnerabilities"].clear()
+    selected["Packages"][3]["Version"] = "v0.62.0"
+    with pytest.raises(source.QualificationError, match="AM_xnet064_candidate_package"):
+        check()
+
+
+@pytest.mark.parametrize("target", [1, 2], ids=_COMMANDS)
+def test_xnet064_retained_live_profile_requires_exact_epoch_and_compiler(target: int) -> None:
+    from tests.test_docker_workflow_build_path_contract import _alertmanager_current_scan_report
+
+    report = _alertmanager_current_scan_report()
+    image = report["Metadata"]["ImageID"]
+
+    def check(plan: dict[str, Any] | None, compiler: object) -> dict[str, Any]:
+        return am._alertmanager_candidate_inventory(
+            report,
+            image,
+            None,
+            None,
+            proof_mode="accepted-live",
+            current=True,
+            upstream_version="0.34.2",
+            compiler_artifact=compiler,
+            qualification_plan=plan,
+        )
+
+    assert check(_xnet064_plan(), source.CURRENT_GO)["findings"] == []
+    for plan in (None, _plan()):
+        with pytest.raises(source.QualificationError, match="AM_live_compress_source_epoch"):
+            check(plan, source.CURRENT_GO)
+    with pytest.raises(source.QualificationError, match="AM_compress_candidate_context"):
+        check(_xnet064_plan(), source.PREVIOUS_GO)
+    packages = report["Results"][target]["Packages"]
+    package = next(p for p in packages if p["Name"] == "golang.org/x/net")
+    package["Version"] = "v0.62.0"
+    with pytest.raises(source.QualificationError, match="AM_xnet064_candidate_package"):
+        check(_xnet064_plan(), source.CURRENT_GO)

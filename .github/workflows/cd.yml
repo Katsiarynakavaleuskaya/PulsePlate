@@ -111,7 +111,7 @@ env:
   IMAGE_NAME: ${{ github.repository }}
   # Phase values are workflow-owned. Code validates ceilings without fallback values.
   # ROOT creates C, independently reviews/designates it, then pins C before one normal C,H push.
-  ALERTMANAGER_CONTROLLER_SOURCE: '5fb99b5f9d1ead2b5eaaf1431cd46dc4dd14795e' # pragma: allowlist secret - public immutable controller commit
+  ALERTMANAGER_CONTROLLER_SOURCE: 'c7ae14119af42d9cd0ee1b8d8dee9ccfd4bac002' # pragma: allowlist secret - public immutable controller commit
   ALERTMANAGER_PREPARATION_MINUTES: '14'
   ALERTMANAGER_NATIVE_STEP_MINUTES: '42'
   ALERTMANAGER_LIVE_SECURITY_MINUTES: '32'
@@ -137,7 +137,7 @@ jobs:
       && github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'
       && github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616'
       && github.triggering_actor == github.actor && github.run_attempt == 1
-      && (github.ref == 'refs/heads/codex/stabilize-main-docker-proxy-20261204' || github.ref == 'refs/heads/main')
+      && github.ref == 'refs/heads/main' && github.ref_protected == true
       && inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled'
       && inputs.caddy_compiler_recovery == ''
     runs-on: ubuntu-24.04
@@ -147,7 +147,7 @@ jobs:
       actions: read
       pull-requests: read
     env:
-      ALERTMANAGER_PRODUCER_PR: '2513'
+      ALERTMANAGER_PRODUCER_PR: '2508'
       PYTHONDONTWRITEBYTECODE: '1'
       PYTHONNOUSERSITE: '1'
       ALERTMANAGER_QUALIFY_SECONDS: '825'
@@ -184,7 +184,7 @@ jobs:
           test "$GITHUB_EVENT_NAME" = workflow_dispatch
           test "$GITHUB_REPOSITORY" = Katsiarynakavaleuskaya/PulsePlate
           test "$GITHUB_REPOSITORY_ID" = 1043311030
-          test "$ALERTMANAGER_PRODUCER_PR" = 2513
+          test "$ALERTMANAGER_PRODUCER_PR" = 2508
           test "$GITHUB_ACTOR" = Katsiarynakavaleuskaya
           test "$GITHUB_ACTOR_ID" = 169792616
           test "$GITHUB_TRIGGERING_ACTOR" = "$GITHUB_ACTOR"
@@ -192,16 +192,19 @@ jobs:
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
           test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/cd.yml@$GITHUB_REF"
-          branch=codex/stabilize-main-docker-proxy-20261204
-          base=828b282673a6ecb12c64c7bbc02881f38c8d7453 # pragma: allowlist secret - reviewed main
-          prior=5fd5c2cfb0e8ebf88059cd40f7c73ba23a6e07d3 # pragma: allowlist secret - reviewed W11
-          case "$GITHUB_REF" in
-            "refs/heads/$branch"|refs/heads/main) ;;
-            *) exit 1 ;;
-          esac
-          # Only the CLI receives the credential. No checked-out code runs during admission.
-          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/2513")"
-          ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/${GITHUB_REF#refs/}")"
+          branch=codex/caddy-retained-ordinary-consumer
+          base=81500b693bc4e7b7186829182e49712a0dc6a33a # pragma: allowlist secret - reviewed main
+          candidate=54dc9d25d821a70a9e667bc5f420336d9ee9b47e # pragma: allowlist secret - verified PR 2508 candidate
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_REF_PROTECTED" = true
+          # The PR ref may be deleted after squash. Compare C to the merged PR head, never to main.
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/2508")"
+          head="$(unset GH_TOKEN; jq -er '.head.sha' <<<"$pr")"
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]]
+          test "$head" != "$GITHUB_SHA"
+          head_commit="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$head")"
+          ancestry="$(gh api "repos/$GITHUB_REPOSITORY/compare/$candidate...$head?per_page=1")"
+          ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main")"
           unset GH_TOKEN
           jq -e '
             .repository.id == 1043311030 and .repository.full_name == env.GITHUB_REPOSITORY
@@ -220,6 +223,9 @@ jobs:
                  {alertmanager_mode: "support-inspect"} + triple("qualification")
                elif env.GITHUB_JOB == "alertmanager-candidate-build" then
                  {alertmanager_mode: "build"} + triple("qualification") + triple("support")
+               elif env.GITHUB_JOB == "alertmanager-main-publication" then
+                 {alertmanager_mode: "publish", alertmanager_pr: "2508"}
+                 + triple("qualification") + triple("support") + triple("candidate")
                else error("unknown AM producer") end) as $stage |
               (keys - ["alertmanager_mode", "postgres_mode", "source_sha", "caddy_compiler_recovery",
                        "alertmanager_qualification_run", "alertmanager_qualification_artifact", "alertmanager_qualification_source",
@@ -228,35 +234,31 @@ jobs:
                        "alertmanager_pr"] == [])
               and (with_entries(select(.value != "")) == ($common + $stage))
               and all($stage | to_entries[] | select(.key | endswith("_run") or endswith("_artifact")); .value | positive)
-              and (env.GITHUB_JOB != "alertmanager-candidate-build" or
-                   (.alertmanager_qualification_run != .alertmanager_support_run and
-                    .alertmanager_qualification_artifact != .alertmanager_support_artifact))
+              and all("_run", "_artifact";
+                      . as $suffix | [$stage | to_entries[] | select(.key | endswith($suffix)) | .value]
+                      | length == (unique | length))
             )
           ' "$GITHUB_EVENT_PATH" >/dev/null
           jq -e '.ref == env.GITHUB_REF and .object.type == "commit" and .object.sha == env.GITHUB_SHA' <<<"$ref" >/dev/null
-          jq -e --arg branch "$branch" --arg base "$base" '
-            .number == 2513 and .head.ref == $branch and .base.ref == "main"
+          jq -e --arg branch "$branch" '
+            .number == 2508 and .head.ref == $branch and .base.ref == "main"
             and .head.repo.id == 1043311030 and .base.repo.id == 1043311030
-            and (if env.GITHUB_REF == "refs/heads/main" then
-                   .state == "closed" and .merged == true and .merge_commit_sha == env.GITHUB_SHA
-                 else
-                   .state == "open" and .merged == false and .head.sha == env.GITHUB_SHA and .base.sha == $base
-                 end)
+            and .head.repo.full_name == env.GITHUB_REPOSITORY and .base.repo.full_name == env.GITHUB_REPOSITORY
+            and .state == "closed" and .merged == true and .merge_commit_sha == env.GITHUB_SHA
           ' <<<"$pr" >/dev/null
+          jq -e --arg candidate "$candidate" '
+            .base_commit.sha == $candidate and .merge_base_commit.sha == $candidate and .status == "ahead"
+          ' <<<"$ancestry" >/dev/null
           export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1
           checkout_sha="$(git rev-parse HEAD)"
           test "$checkout_sha" = "$GITHUB_SHA"
-          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
-            test "$GITHUB_REF_PROTECTED" = true
-            parents="$(git show -s --format=%P HEAD)"
-            test "$parents" = "$base"
-          else
-            test "$GITHUB_SHA" != "$prior"
-            git merge-base --is-ancestor "$prior" HEAD
-            # No new PR producer after the three Compose consumers select the candidate.
-            git diff --quiet "$prior" HEAD -- deploy/docker-compose.staging.yaml \
-              deploy/docker-compose.production.yaml deploy/docker-compose.production.selfhosted.yaml
-          fi
+          parents="$(git show -s --format=%P HEAD)"
+          test "$parents" = "$base"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          [[ "$tree" =~ ^[0-9a-f]{40}$ ]]
+          jq -e --arg head "$head" --arg tree "$tree" '
+            .sha == $head and .tree.sha == $tree
+          ' <<<"$head_commit" >/dev/null
           untracked_bytes="$(git -c core.fsmonitor=false ls-files --others --exclude-standard -z | wc -c)"
           ignored_bytes="$(git -c core.fsmonitor=false ls-files --others --ignored --exclude-standard -z | wc -c)"
           test "$untracked_bytes" -eq 0
@@ -289,7 +291,7 @@ jobs:
       && github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'
       && github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616'
       && github.triggering_actor == github.actor && github.run_attempt == 1
-      && (github.ref == 'refs/heads/codex/stabilize-main-docker-proxy-20261204' || github.ref == 'refs/heads/main')
+      && github.ref == 'refs/heads/main' && github.ref_protected == true
       && inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled'
       && inputs.caddy_compiler_recovery == ''
     runs-on: ubuntu-24.04
@@ -300,7 +302,7 @@ jobs:
       pull-requests: read
       packages: read
     env:
-      ALERTMANAGER_PRODUCER_PR: '2513'
+      ALERTMANAGER_PRODUCER_PR: '2508'
       PYTHONDONTWRITEBYTECODE: '1'
       PYTHONNOUSERSITE: '1'
       ALERTMANAGER_TOOL_CONNECT_SECONDS: '15'
@@ -457,7 +459,7 @@ jobs:
       && github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'
       && github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616'
       && github.triggering_actor == github.actor && github.run_attempt == 1
-      && (github.ref == 'refs/heads/codex/stabilize-main-docker-proxy-20261204' || github.ref == 'refs/heads/main')
+      && github.ref == 'refs/heads/main' && github.ref_protected == true
       && inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled'
       && inputs.caddy_compiler_recovery == ''
     runs-on: ubuntu-24.04
@@ -468,7 +470,7 @@ jobs:
       pull-requests: read
       packages: read
     env:
-      ALERTMANAGER_PRODUCER_PR: '2513'
+      ALERTMANAGER_PRODUCER_PR: '2508'
       ALERTMANAGER_PRODUCER_JOB_MINUTES: *am-producer-job-timeout
       ALERTMANAGER_PRODUCER_STEP_MINUTES: '138'
       ALERTMANAGER_PRODUCER_SECONDS: '8160'
@@ -697,9 +699,9 @@ jobs:
       ALERTMANAGER_JOB_TIMEOUT_MINUTES: '80'
       ALERTMANAGER_CALLER_KIND: standalone
       # Real retained coordinates are set only after the separately admitted candidate exists.
-      AM_CANDIDATE_RUN: '49204495209'
-      AM_CANDIDATE_ARTIFACT: '16714354817'
-      AM_CANDIDATE_SOURCE: 'c701b42a223f118b2eede3ba38e18189bf492dab'  # pragma: allowlist secret - verified public Git SHA
+      AM_CANDIDATE_RUN: '50038304182'
+      AM_CANDIDATE_ARTIFACT: '17110447930'
+      AM_CANDIDATE_SOURCE: '54dc9d25d821a70a9e667bc5f420336d9ee9b47e'  # pragma: allowlist secret - verified public Git SHA
     steps:
       - name: Checkout exact current AM PR source
         timeout-minutes: 1
@@ -764,12 +766,12 @@ jobs:
             --artifact alertmanager --alertmanager-stage candidate-check --alertmanager-prepare-only \
             --source-sha "$SOURCE_SHA" --material-root "$material" \
             --alertmanager-controller-source "$ALERTMANAGER_CONTROLLER_SOURCE" \
-            --alertmanager-qualification-run 49203102376 --alertmanager-qualification-artifact 16713278916 \
-            --alertmanager-qualification-source c701b42a223f118b2eede3ba38e18189bf492dab \
-            --alertmanager-support-run 49203800694 --alertmanager-support-artifact 16713523831 \
-            --alertmanager-support-source c701b42a223f118b2eede3ba38e18189bf492dab \
-            --alertmanager-candidate-run 49204495209 --alertmanager-candidate-artifact 16714354817 \
-            --alertmanager-candidate-source c701b42a223f118b2eede3ba38e18189bf492dab \
+            --alertmanager-qualification-run 50035475499 --alertmanager-qualification-artifact 17107860381 \
+            --alertmanager-qualification-source 54dc9d25d821a70a9e667bc5f420336d9ee9b47e \
+            --alertmanager-support-run 50036894860 --alertmanager-support-artifact 17106228256 \
+            --alertmanager-support-source 54dc9d25d821a70a9e667bc5f420336d9ee9b47e \
+            --alertmanager-candidate-run 50038304182 --alertmanager-candidate-artifact 17110447930 \
+            --alertmanager-candidate-source 54dc9d25d821a70a9e667bc5f420336d9ee9b47e \
             --output-dir "$RUNNER_TEMP/alertmanager-consumer-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - name: Remove designated AM controller after credential cleanup
@@ -957,11 +959,15 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.alertmanager_mode == 'publish'
       && github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'
-      && github.ref == 'refs/heads/main' && github.run_attempt == 1 && inputs.postgres_mode == 'disabled'
+      && github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616'
+      && github.triggering_actor == github.actor && github.run_attempt == 1
+      && github.ref == 'refs/heads/main' && github.ref_protected == true
+      && inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled'
+      && inputs.caddy_compiler_recovery == '' && inputs.alertmanager_pr == '2508'
     runs-on: ubuntu-24.04
     timeout-minutes: &am-publisher-job-timeout ${{ fromJSON(vars.ALERTMANAGER_PUBLISHER_JOB_MINUTES || '240') }}
     env:
-      ALERTMANAGER_PRODUCER_PR: '2513'
+      ALERTMANAGER_PRODUCER_PR: '2508'
       ALERTMANAGER_PUBLISHER_JOB_MINUTES: *am-publisher-job-timeout
       ALERTMANAGER_PUBLISHER_STEP_MINUTES: '176'
       ALERTMANAGER_PUBLISHER_SECONDS: '10440'
@@ -983,6 +989,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
+      - *am-source-admission
       - name: Validate existing credential-free AM native Python proxy
         env:
           PULSEPLATE_PYTHON_INDEX_URL: ${{ vars.PULSEPLATE_PYTHON_INDEX_URL }}
@@ -1674,7 +1681,7 @@ jobs:
         if: ${{ success() && github.event_name == 'pull_request' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: c42b40d08a5ba0b9319c3df52cfabaedeb8288e7 # pragma: allowlist secret - public trusted control commit
+          ref: 1b2369221f0573b98f251f65e3adeb4bf7f91d59 # pragma: allowlist secret - public trusted control commit
           persist-credentials: false
           path: artifacts/orchestration/prometheus-control
           sparse-checkout: scripts/ci/prometheus_source_image.py
@@ -1754,18 +1761,18 @@ jobs:
               if not helper.is_file() or helper.stat().st_nlink != 1 or stat.S_IMODE(helper.stat().st_mode) != 0o644:
                   raise SystemExit("Prometheus_control_mode_HOLD")
               raw = helper.read_bytes()
-              if len(raw) != 624502 or hashlib.sha256(raw).hexdigest() != "ed45db64af308c787b4dd9996044439052144259a64e891ae29af9a76dbbd059":  # pragma: allowlist secret - public trusted control digest
+              if len(raw) != 646038 or hashlib.sha256(raw).hexdigest() != "6fbe050fb982c4853536f1acc65b49c4a8718de24b905f472a279ab17a3bd9a3":  # pragma: allowlist secret - public trusted control digest
                   raise SystemExit("Prometheus_control_bytes_HOLD")
               environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "GIT_NO_REPLACE_OBJECTS": "1",
                              "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_COUNT": "0"}
               revision = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                          "rev-parse", "HEAD"], env=environment, capture_output=True, check=True)
-              if revision.stderr or revision.stdout != b"c42b40d08a5ba0b9319c3df52cfabaedeb8288e7" + b"\n":  # pragma: allowlist secret - public trusted control commit
+              if revision.stderr or revision.stdout != b"1b2369221f0573b98f251f65e3adeb4bf7f91d59" + b"\n":  # pragma: allowlist secret - public trusted control commit
                   raise SystemExit("Prometheus_control_revision_HOLD")
               object_row = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                           "ls-tree", "-z", "HEAD", "--", "scripts/ci/prometheus_source_image.py"],
                                          env=environment, capture_output=True, check=True)
-              if object_row.stderr or object_row.stdout != b"100644 blob 6af4c12bb7e81d1e8aecbe22acc24245e99ca1c7\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
+              if object_row.stderr or object_row.stdout != b"100644 blob 9233cbdcc4c7b71c46b40c0838686392ed475838\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
                   raise SystemExit("Prometheus_control_object_HOLD")
               trusted = runpy.run_path(str(helper))
               if not all(callable(trusted.get(name)) for name in
@@ -1797,7 +1804,7 @@ jobs:
           PROMETHEUS_ROUTE_HEAD: ${{ steps.prometheus-route.outputs.head }}
           PROMETHEUS_ROUTE_BASE: ${{ steps.prometheus-route.outputs.base }}
           PROMETHEUS_CLASSIFIED_MODE: ${{ steps.prometheus-route.outputs.mode }}
-          PROMETHEUS_SELECT_SECONDS: "60"
+          PROMETHEUS_SELECT_SECONDS: "100"
         run: |
           set -euo pipefail
           python3 -I -S - <<'PY'
@@ -1822,18 +1829,18 @@ jobs:
           if not helper.is_file() or helper.stat().st_nlink != 1 or stat.S_IMODE(helper.stat().st_mode) != 0o644:
               raise SystemExit("Prometheus_control_mode_HOLD")
           raw = helper.read_bytes()
-          if len(raw) != 624502 or hashlib.sha256(raw).hexdigest() != "ed45db64af308c787b4dd9996044439052144259a64e891ae29af9a76dbbd059":  # pragma: allowlist secret - public trusted control digest
+          if len(raw) != 646038 or hashlib.sha256(raw).hexdigest() != "6fbe050fb982c4853536f1acc65b49c4a8718de24b905f472a279ab17a3bd9a3":  # pragma: allowlist secret - public trusted control digest
               raise SystemExit("Prometheus_control_bytes_HOLD")
           environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "GIT_NO_REPLACE_OBJECTS": "1",
                          "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_COUNT": "0"}
           revision = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                      "rev-parse", "HEAD"], env=environment, capture_output=True, check=True)
-          if revision.stderr or revision.stdout != b"c42b40d08a5ba0b9319c3df52cfabaedeb8288e7" + b"\n":  # pragma: allowlist secret - public trusted control commit
+          if revision.stderr or revision.stdout != b"1b2369221f0573b98f251f65e3adeb4bf7f91d59" + b"\n":  # pragma: allowlist secret - public trusted control commit
               raise SystemExit("Prometheus_control_revision_HOLD")
           object_row = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                       "ls-tree", "-z", "HEAD", "--", "scripts/ci/prometheus_source_image.py"],
                                      env=environment, capture_output=True, check=True)
-          if object_row.stderr or object_row.stdout != b"100644 blob 6af4c12bb7e81d1e8aecbe22acc24245e99ca1c7\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
+          if object_row.stderr or object_row.stdout != b"100644 blob 9233cbdcc4c7b71c46b40c0838686392ed475838\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
               raise SystemExit("Prometheus_control_object_HOLD")
           trusted = runpy.run_path(str(helper))
           if not all(callable(trusted.get(name)) for name in
@@ -1860,7 +1867,7 @@ jobs:
           reserved_minutes = 168
           if int(os.environ["ALERTMANAGER_JOB_TIMEOUT_MINUTES"]) < reserved_minutes:
               raise SystemExit("Prometheus_selection_enclosing_budget_HOLD")
-          if seconds != 60 or cleanup != 120:
+          if seconds != 100 or cleanup != 120:
               raise SystemExit("Prometheus_selection_budget_HOLD")
           deadline = time.monotonic() + seconds
           work = Path(os.environ["RUNNER_TEMP"]) / ("prometheus-pr-selection-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"])
@@ -2000,18 +2007,18 @@ jobs:
           if not helper.is_file() or helper.stat().st_nlink != 1 or stat.S_IMODE(helper.stat().st_mode) != 0o644:
               raise SystemExit("Prometheus_control_mode_HOLD")
           raw = helper.read_bytes()
-          if len(raw) != 624502 or hashlib.sha256(raw).hexdigest() != "ed45db64af308c787b4dd9996044439052144259a64e891ae29af9a76dbbd059":  # pragma: allowlist secret - public trusted control digest
+          if len(raw) != 646038 or hashlib.sha256(raw).hexdigest() != "6fbe050fb982c4853536f1acc65b49c4a8718de24b905f472a279ab17a3bd9a3":  # pragma: allowlist secret - public trusted control digest
               raise SystemExit("Prometheus_control_bytes_HOLD")
           environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "GIT_NO_REPLACE_OBJECTS": "1",
                          "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_COUNT": "0"}
           revision = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                      "rev-parse", "HEAD"], env=environment, capture_output=True, check=True)
-          if revision.stderr or revision.stdout != b"c42b40d08a5ba0b9319c3df52cfabaedeb8288e7" + b"\n":  # pragma: allowlist secret - public trusted control commit
+          if revision.stderr or revision.stdout != b"1b2369221f0573b98f251f65e3adeb4bf7f91d59" + b"\n":  # pragma: allowlist secret - public trusted control commit
               raise SystemExit("Prometheus_control_revision_HOLD")
           object_row = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                       "ls-tree", "-z", "HEAD", "--", "scripts/ci/prometheus_source_image.py"],
                                      env=environment, capture_output=True, check=True)
-          if object_row.stderr or object_row.stdout != b"100644 blob 6af4c12bb7e81d1e8aecbe22acc24245e99ca1c7\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
+          if object_row.stderr or object_row.stdout != b"100644 blob 9233cbdcc4c7b71c46b40c0838686392ed475838\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
               raise SystemExit("Prometheus_control_object_HOLD")
           trusted = runpy.run_path(str(helper))
           if not all(callable(trusted.get(name)) for name in
@@ -2162,12 +2169,12 @@ jobs:
             --artifact alertmanager --alertmanager-stage candidate-check --alertmanager-prepare-only \
             --source-sha "$SOURCE_SHA" --material-root "$material" \
             --alertmanager-controller-source "$controller_source" \
-            --alertmanager-qualification-run 49203102376 --alertmanager-qualification-artifact 16713278916 \
-            --alertmanager-qualification-source c701b42a223f118b2eede3ba38e18189bf492dab \
-            --alertmanager-support-run 49203800694 --alertmanager-support-artifact 16713523831 \
-            --alertmanager-support-source c701b42a223f118b2eede3ba38e18189bf492dab \
-            --alertmanager-candidate-run 49204495209 --alertmanager-candidate-artifact 16714354817 \
-            --alertmanager-candidate-source c701b42a223f118b2eede3ba38e18189bf492dab \
+            --alertmanager-qualification-run 50035475499 --alertmanager-qualification-artifact 17107860381 \
+            --alertmanager-qualification-source 54dc9d25d821a70a9e667bc5f420336d9ee9b47e \
+            --alertmanager-support-run 50036894860 --alertmanager-support-artifact 17106228256 \
+            --alertmanager-support-source 54dc9d25d821a70a9e667bc5f420336d9ee9b47e \
+            --alertmanager-candidate-run 50038304182 --alertmanager-candidate-artifact 17110447930 \
+            --alertmanager-candidate-source 54dc9d25d821a70a9e667bc5f420336d9ee9b47e \
             --output-dir "$RUNNER_TEMP/alertmanager-consumer-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           printf 'controller_source=%s\n' "$controller_source" >> "$GITHUB_OUTPUT"
 
@@ -2943,12 +2950,12 @@ jobs:
             --artifact alertmanager --alertmanager-stage candidate-check --alertmanager-prepare-only \
             --source-sha "$SOURCE_SHA" --material-root "$material" \
             --alertmanager-controller-source "$controller_source" \
-            --alertmanager-qualification-run 49203102376 --alertmanager-qualification-artifact 16713278916 \
-            --alertmanager-qualification-source c701b42a223f118b2eede3ba38e18189bf492dab \
-            --alertmanager-support-run 49203800694 --alertmanager-support-artifact 16713523831 \
-            --alertmanager-support-source c701b42a223f118b2eede3ba38e18189bf492dab \
-            --alertmanager-candidate-run 49204495209 --alertmanager-candidate-artifact 16714354817 \
-            --alertmanager-candidate-source c701b42a223f118b2eede3ba38e18189bf492dab \
+            --alertmanager-qualification-run 50035475499 --alertmanager-qualification-artifact 17107860381 \
+            --alertmanager-qualification-source 54dc9d25d821a70a9e667bc5f420336d9ee9b47e \
+            --alertmanager-support-run 50036894860 --alertmanager-support-artifact 17106228256 \
+            --alertmanager-support-source 54dc9d25d821a70a9e667bc5f420336d9ee9b47e \
+            --alertmanager-candidate-run 50038304182 --alertmanager-candidate-artifact 17110447930 \
+            --alertmanager-candidate-source 54dc9d25d821a70a9e667bc5f420336d9ee9b47e \
             --output-dir "$RUNNER_TEMP/alertmanager-consumer-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           printf 'controller_source=%s\n' "$controller_source" >> "$GITHUB_OUTPUT"
 
@@ -5273,7 +5280,7 @@ jobs:
       && inputs.caddy_compiler_recovery != ''
       && inputs.alertmanager_mode == 'disabled' && inputs.postgres_mode == 'disabled'
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ fromJSON(vars.CADDY_COMPILER_RECOVERY_JOB_TIMEOUT_MINUTES || '26') }}
+    timeout-minutes: ${{ fromJSON(vars.CADDY_COMPILER_RECOVERY_JOB_TIMEOUT_MINUTES || '75') }}
     permissions:
       actions: read
       contents: read
@@ -5284,27 +5291,78 @@ jobs:
       group: cd-build-${{ github.ref_name }}
       cancel-in-progress: false
     env:
-      CADDY_COMPILER_PUBLICATION_SECONDS: '900'
+      CADDY_COMPILER_PUBLICATION_SECONDS: '3600'
       CADDY_COMPILER_CLEANUP_SECONDS: '60'
     steps:
       - name: Authenticate the introducing squash before checkout
         id: compiler-source
-        timeout-minutes: 2
+        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CADDY_RECOVERY_BINDING: ${{ inputs.caddy_compiler_recovery }}
+          RECOVERY_JOB_MINUTES: ${{ vars.CADDY_COMPILER_RECOVERY_JOB_TIMEOUT_MINUTES }}
+          RECOVERY_API_SECONDS: '15'
+          RECOVERY_KILL_SECONDS: '2'
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = refs/heads/main
           test "$GITHUB_REF_PROTECTED" = true
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          if [ -n "$RECOVERY_JOB_MINUTES" ]; then
+            [[ "$RECOVERY_JOB_MINUTES" =~ ^[1-9][0-9]{1,2}$ ]]
+            (( RECOVERY_JOB_MINUTES >= 75 && RECOVERY_JOB_MINUTES <= 360 ))
+          fi
+          read_recovery_record() {
+            timeout --kill-after="${RECOVERY_KILL_SECONDS}s" "${RECOVERY_API_SECONDS}s" \
+              gh api --hostname github.com --method GET "$@"
+          }
           [[ "$CADDY_RECOVERY_BINDING" =~ ^v1:([0-9a-f]{40}):[1-9][0-9]{0,18}$ ]]
           expected="${BASH_REMATCH[1]}"
-          source=$(gh api --hostname github.com --method GET repos/Katsiarynakavaleuskaya/PulsePlate/pulls/2513 \
+          source=$(read_recovery_record repos/Katsiarynakavaleuskaya/PulsePlate/pulls/2513 \
             --jq 'select(.number == 2513 and .state == "closed" and .merged == true and .base.ref == "main" and .head.repo.id == 1043311030 and .base.repo.id == 1043311030) | .merge_commit_sha')
           test "$expected" = "$source"
-          printf 'source=%s\n' "$source" >> "$GITHUB_OUTPUT"
+          # Keep the #2513 attempt history and execute only the reviewed #2508 squash.
+          repo=Katsiarynakavaleuskaya/PulsePlate
+          repair=$(read_recovery_record "repos/$repo/pulls/2508")
+          recovery=$(jq -er --arg repo "$repo" '
+            select(.number == 2508 and .state == "closed" and .merged == true
+              and .base.ref == "main" and .head.ref == "codex/caddy-retained-ordinary-consumer"
+              and .head.repo.id == 1043311030 and .base.repo.id == 1043311030
+              and .head.repo.full_name == $repo and .base.repo.full_name == $repo)
+            | .merge_commit_sha' <<< "$repair")
+          final=$(jq -er '.head.sha' <<< "$repair")
+          [[ "$recovery" =~ ^[0-9a-f]{40}$ && "$final" =~ ^[0-9a-f]{40}$ ]]
+          test "$source" != "$recovery"
+          squash=$(read_recovery_record "repos/$repo/git/commits/$recovery")
+          tree=$(jq -er --arg sha "$recovery" '
+            select(.sha == $sha and (.parents | length) == 1) | .tree.sha' <<< "$squash")
+          [[ "$tree" =~ ^[0-9a-f]{40}$ ]]
+          read_recovery_record "repos/$repo/git/commits/$final" |
+            jq -e --arg sha "$final" --arg tree "$tree" '.sha == $sha and .tree.sha == $tree' >/dev/null
+          parent=$(jq -er '.parents[0].sha' <<< "$squash")
+          [[ "$parent" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$parent" != "$source" ]; then
+            read_recovery_record "repos/$repo/compare/$source...$parent" |
+              jq -e --arg sha "$source" '.status == "ahead" and .behind_by == 0
+                and .base_commit.sha == $sha and .merge_base_commit.sha == $sha' >/dev/null
+          fi
+          if [ "$GITHUB_SHA" != "$recovery" ]; then
+            read_recovery_record "repos/$repo/compare/$recovery...$GITHUB_SHA" |
+              jq -e --arg sha "$recovery" '.status == "ahead" and .behind_by == 0
+                and .base_commit.sha == $sha and .merge_base_commit.sha == $sha' >/dev/null
+            caller="repos/$repo/contents/.github/workflows/cd.yml"
+            expected_blob=$(read_recovery_record "$caller?ref=$recovery" --jq 'select(.type == "file") | .sha')
+            [[ "$expected_blob" =~ ^[0-9a-f]{40}$ ]]
+            read_recovery_record "$caller?ref=$GITHUB_SHA" |
+              jq -e --arg blob "$expected_blob" '.type == "file" and .sha == $blob' >/dev/null
+          fi
+          read_recovery_record "repos/$repo/git/ref/heads/main" |
+            jq -e --arg sha "$GITHUB_SHA" '.ref == "refs/heads/main" and .object.type == "commit"
+              and .object.sha == $sha' >/dev/null
+          printf 'source=%s\n' "$recovery" >> "$GITHUB_OUTPUT"
 
-      - name: Checkout authenticated introducing squash
+      - name: Checkout authenticated recovery squash
+        timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.compiler-source.outputs.source }}
@@ -5340,6 +5398,14 @@ jobs:
               ) != (raw + "\n").encode()
           ):
               raise SystemExit("Invalid authenticated compiler checkout")
+          if check_output(
+              ["/usr/bin/git", "--no-replace-objects", "-c", "core.fsmonitor=false",
+               "status", "--porcelain", "--untracked-files=all", "--ignored"],
+              cwd=root,
+              env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"},
+              timeout=30,
+          ):
+              raise SystemExit("Dirty compiler checkout")
           sys.argv = [sys.argv[0], sys.argv[2]]
           sys.path.insert(0, str(root))
           runpy.run_module("scripts.ci.caddy_compiler.promote", run_name="__main__")
@@ -5347,7 +5413,7 @@ jobs:
 
       - name: Prepare the verified Caddy compiler publication inputs
         id: compiler-prepare
-        timeout-minutes: 18
+        timeout-minutes: 63
         env:
           CADDY_RECOVERY_SOURCE: ${{ steps.compiler-source.outputs.source }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -5355,7 +5421,7 @@ jobs:
 
       - name: Verify Caddy compiler inputs before publication
         id: compiler-check
-        timeout-minutes: 18
+        timeout-minutes: 63
         env:
           CADDY_RECOVERY_SOURCE: ${{ steps.compiler-source.outputs.source }}
           CADDY_PREPARED_DIRECTORY: ${{ steps.compiler-prepare.outputs.directory }}
@@ -5366,7 +5432,7 @@ jobs:
       - name: Promote or verify the retained Caddy compiler
         id: compiler-publisher
         if: ${{ success() && steps.compiler-check.outputs.copy_required == 'true' }}
-        timeout-minutes: 18
+        timeout-minutes: 63
         env:
           CADDY_RECOVERY_SOURCE: ${{ steps.compiler-source.outputs.source }}
           CADDY_CHECKED_SOURCE: ${{ steps.compiler-check.outputs.source_digest }}
@@ -5704,6 +5770,9 @@ jobs:
           retention-days: 14
 
       - name: Prepare Trivy ignore policy
+        env:
+          BACKEND_REF: ${{ steps.staging-image-refs.outputs.backend_ref }}
+          BACKEND_DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           set -euo pipefail
           test -f .trivyignore
@@ -5716,6 +5785,7 @@ jobs:
           test -f .trivyignore-caddy
           test ! -L .trivyignore-caddy
           test ! -s .trivyignore-caddy
+          python3 scripts/ci/check_docker_runtime_dependency_surface.py --prepare-staging-policy "$BACKEND_REF"
 
       - name: Scan staged backend image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0 / Node 24 cache path

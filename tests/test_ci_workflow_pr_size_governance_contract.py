@@ -16,7 +16,11 @@ import shutil
 import subprocess
 from typing import cast
 
-from tests.helpers.prometheus_control import BOOTSTRAP_REF, ORDINARY_BUILD_IF
+from tests.helpers.prometheus_control import (
+    BOOTSTRAP_REF,
+    HISTORICAL_BOOTSTRAP_REF,
+    ORDINARY_BUILD_IF,
+)
 
 import pytest
 import yaml
@@ -4109,6 +4113,8 @@ def test_active_sbom_action_refs_use_verified_v0_24_0_sha_and_preserve_contracts
             "!cancelled() && (needs.prometheus-owner-admission.result == 'success' ||\n"
             " (needs.prometheus-owner-admission.result == 'skipped' && inputs.prometheus_pr == '' && inputs.prometheus_binding == '' &&\n"
             "  inputs.prometheus_source == '' && inputs.prometheus_control == '' &&\n"
+            "  inputs.prometheus_module_action != 'xnet064-replay' &&\n"
+            f"  github.ref != '{HISTORICAL_BOOTSTRAP_REF}' &&\n"
             f"  github.ref != '{BOOTSTRAP_REF}')) &&\n"
             "github.event_name == 'workflow_dispatch' && inputs.mode == 'prometheus-source-pair' && github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'",
             None,

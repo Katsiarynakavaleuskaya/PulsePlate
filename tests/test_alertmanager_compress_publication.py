@@ -77,15 +77,27 @@ def _run(identity: int, revision: str) -> dict[str, Any]:
         ("historical-plan", "AM_publication_exact_upstream"),
     ],
 )
+@pytest.mark.parametrize("number", [2513, 2508])
 def test_publication_binds_real_squash_and_same_h_inputs(
+    number: int,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    selection: dict[str, Any],
+    request: pytest.FixtureRequest,
     fault: str,
     diagnostic: str,
 ) -> None:
+    if number == 2508:
+        selected = am._alertmanager_accepted_producer()
+        base = am._ALERT_XNET064_BASE
+        epoch = am._ALERT_XNET064_EPOCH
+        diagnostic = diagnostic.replace("compress_actual_PR2513", "xnet064_actual_PR2508")
+    else:
+        selected = request.getfixturevalue("selection")
+        base = am._ALERT_COMPRESS_BASE
+        epoch = am._ALERT_COMPRESS_EPOCH
     for name, value in {
-        "ALERTMANAGER_PRODUCER_PR": "2513",
+        "ALERTMANAGER_PRODUCER_PR": str(number),
+        "GITHUB_REF_PROTECTED": "true",
         "GITHUB_ACTOR_ID": "169792616",
         "GITHUB_ACTOR": "Katsiarynakavaleuskaya",
         "GITHUB_TRIGGERING_ACTOR": "Katsiarynakavaleuskaya",
@@ -93,6 +105,10 @@ def test_publication_binds_real_squash_and_same_h_inputs(
     }.items():
         monkeypatch.setenv(name, value)
     pr = _merged_pr()
+    if number == 2508:
+        pr["number"] = number
+        pr["head"].update(ref=am._ALERT_XNET064_BRANCH, sha=selected["source"])
+        pr["base"]["sha"] = base
     if fault == "old-branch":
         pr["head"]["ref"] = am._ALERT_Q_BRANCH
     if fault == "later-main":
@@ -102,15 +118,15 @@ def test_publication_binds_real_squash_and_same_h_inputs(
         run["run_attempt"] = 2
     if fault == "wrong-owner":
         run["triggering_actor"] = dict(run["actor"], id=1)
-    parent = "a" * 40 if fault == "other-base" else am._ALERT_COMPRESS_BASE
+    parent = "a" * 40 if fault == "other-base" else base
     responses = {
         "/git/ref/heads/main": {"ref": "refs/heads/main", "object": {"sha": _H, "type": "commit"}},
-        "/pulls/2513": pr,
+        f"/pulls/{number}": pr,
         "/actions/workflows/cd.yml": {"id": 30, "path": ".github/workflows/cd.yml"},
         "/actions/runs/31": run,
         "/git/commits/" + _H: {"sha": _H, "parents": [{"sha": parent}]},
     }
-    args = Namespace(alertmanager_pr=2494 if fault == "old-pr" else 2513, source_sha=_H)
+    args = Namespace(alertmanager_pr=2494 if fault == "old-pr" else number, source_sha=_H)
     for i, kind in enumerate(("qualification", "support", "candidate"), start=1):
         responses[f"/actions/artifacts/{i}"] = {"digest": "sha256:" + str(i) * 64}
         setattr(args, f"alertmanager_{kind}_source", _H)
@@ -120,7 +136,7 @@ def test_publication_binds_real_squash_and_same_h_inputs(
         args.alertmanager_qualification_source = _C
     api = Mock(private=tmp_path / "private", deadline=123)
     api.json.side_effect = {_REPO + path: value for path, value in responses.items()}.__getitem__
-    api.pages.return_value = [{"sha": "a" * 40 if fault == "missing-C" else selection["source"]}]
+    api.pages.return_value = [{"sha": "a" * 40 if fault == "missing-C" else selected["source"]}]
     native = Mock(records=[])
     monkeypatch.setattr(transport, "Native", Mock(return_value=native))
     monkeypatch.setattr(am, "_alertmanager_support_space", Mock())
@@ -128,13 +144,12 @@ def test_publication_binds_real_squash_and_same_h_inputs(
     monkeypatch.setattr(am, "_alertmanager_copy_merge", Mock())
     monkeypatch.setattr(am, "_alertmanager_whole_material", Mock(return_value={"source": _H}))
     monkeypatch.setattr(am, "_alertmanager_host_inputs", Mock(return_value={"checked": True}))
-    snapshot = {path: path.encode() for path in selection["source_files"]}
+    snapshot = {path: path.encode() for path in selected["source_files"]}
     monkeypatch.setattr(am, "_alertmanager_source_snapshot", Mock(return_value=snapshot))
     read = Mock(return_value={"source": _H})
     monkeypatch.setattr(am, "_alertmanager_authenticated_inputs", read)
-    epoch = (
-        am._ALERT_XNET062_METADATA_EPOCH if fault == "historical-plan" else am._ALERT_COMPRESS_EPOCH
-    )
+    if fault == "historical-plan":
+        epoch = am._ALERT_COMPRESS_EPOCH if number == 2508 else am._ALERT_XNET062_METADATA_EPOCH
     inspected = {"root_inputs": {}, "plan": {"derivation_epoch": epoch}}
     monkeypatch.setattr(am, "_alertmanager_qualified_payload", Mock(return_value=inspected))
     monkeypatch.setattr(am, "_alertmanager_upstream_identity", Mock(return_value="0.34.2"))
@@ -143,7 +158,7 @@ def test_publication_binds_real_squash_and_same_h_inputs(
     with pytest.raises(RuntimeError, match=diagnostic):
         am._alertmanager_publish(args, api, tmp_path, tmp_path, {}, {"CLEANUP_SECONDS": 45})
     if fault == "none":
-        api.pages.assert_called_once_with(_REPO + "/pulls/2513/commits", None, 1)
+        api.pages.assert_called_once_with(_REPO + f"/pulls/{number}/commits", None, 1)
         assert native.run.call_args.args[0][-2:] == [_H, _H]
         assert [
             (call.kwargs["kind"], *call.args[1:4], call.kwargs["source_branch"])
@@ -166,7 +181,7 @@ def test_ordinary_reader_never_reuses_2503_publication(
     historical = _run(45309200335, am._ALERT_PRIOR_REPAIR_MERGES[2503])
     runs = [historical, _run(31, _H)] if with_h else [historical]
     endpoint = _REPO + "/actions/workflows/cd.yml"
-    listing = endpoint + "/runs?branch=main&event=workflow_dispatch&status=success"
+    listing = endpoint + "/runs?branch=main&event=workflow_dispatch&head_sha=" + _H
     jobs = _REPO + "/actions/runs/31/attempts/1/jobs"
     api = Mock()
     api.json.side_effect = {

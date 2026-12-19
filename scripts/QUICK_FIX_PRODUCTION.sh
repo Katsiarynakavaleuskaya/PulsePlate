@@ -106,7 +106,7 @@ fi
 readonly PYTHON_BIN
 
 PROMETHEUS_CONTRACT_HELPER="$DEPLOY_DIR/scripts/ci/prometheus_source_image.py"
-PROMETHEUS_CONTRACT_HELPER_SHA256="ed45db64af308c787b4dd9996044439052144259a64e891ae29af9a76dbbd059" # pragma: allowlist secret - public source digest
+PROMETHEUS_CONTRACT_HELPER_SHA256="6fbe050fb982c4853536f1acc65b49c4a8718de24b905f472a279ab17a3bd9a3" # pragma: allowlist secret - public source digest
 run_prometheus_contract() {
   "$PYTHON_BIN" -I -c '
 import hashlib
@@ -294,11 +294,11 @@ while IFS=$'\t' read -r build_key build_value _; do
         break
     fi
 done <<< "$CADDY_BUILD_INFO"
-if [ "$CADDY_GO_VERSION" != "go1.26.11" ]; then
-    echo "❌ Expected Caddy built with Go 1.26.11, got: ${CADDY_GO_VERSION:-missing}"
+if [ "$CADDY_GO_VERSION" != "go1.26.12" ]; then
+    echo "❌ Expected Caddy built with Go 1.26.12, got: ${CADDY_GO_VERSION:-missing}"
     exit 1
 fi
-echo "✅ Caddy runtime Go toolchain: go1.26.11"
+echo "✅ Caddy runtime Go toolchain: go1.26.12"
 echo ""
 
 # Check status
@@ -358,7 +358,7 @@ echo "Quick Fix Complete"
 echo "=========================================="
 echo ""
 echo "Expected results:"
-echo "  - Caddy image: PulsePlate Caddy 2.11.9 rebuilt with Go 1.26.11"
+echo "  - Caddy image: PulsePlate Caddy 2.11.9 rebuilt with Go 1.26.12"
 echo "  - APP_ENV: production"
 echo "  - ENVIRONMENT: production"
 echo "  - Readiness endpoint: environment='production'"
