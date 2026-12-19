@@ -6,21 +6,25 @@ EN: Declarative models for core application domain with CHECK constraints.
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Any
+from datetime import date, datetime
+from typing import Any, cast
 
 from sqlalchemy import (
+    DDL,
     JSON,
     BigInteger,
     CheckConstraint,
+    Date,
     DateTime,
     Float,
     ForeignKey,
     Index,
     Integer,
     String,
+    Table,
     Text,
     UniqueConstraint,
+    event,
     func,
     text,
 )
@@ -90,6 +94,100 @@ class AccountSession(Base):
     generation: Mapped[int] = mapped_column(Integer)
     expires_at: Mapped[int] = mapped_column(BigInteger, index=True)
     idle_until: Mapped[int] = mapped_column(BigInteger)
+
+
+class _AccountOwned:
+    """An opaque permanent owner, independent of legacy numeric subjects."""
+
+    account_ref: Mapped[str] = mapped_column(
+        String(43),
+        ForeignKey("users.account_ref", ondelete="CASCADE"),
+        primary_key=True,
+        sort_order=-1,
+    )
+
+
+class AccountProfile(_AccountOwned, Base):
+    __tablename__ = "account_profiles"
+
+    revision: Mapped[int] = mapped_column(BigInteger)
+    sex: Mapped[str] = mapped_column(String(8))
+    age: Mapped[int] = mapped_column(Integer)
+    age_observed_on: Mapped[date] = mapped_column(Date)
+    height_cm: Mapped[float] = mapped_column(Float)
+    weight_kg: Mapped[float] = mapped_column(Float)
+    activity: Mapped[str] = mapped_column(String(16))
+    goal: Mapped[str] = mapped_column(String(16))
+    units: Mapped[str] = mapped_column(String(8))
+    diet_flags: Mapped[list[str] | None] = mapped_column(JSON)
+    updated_at: Mapped[int] = mapped_column(BigInteger)
+
+
+class AccountProfileGoal(_AccountOwned, Base):
+    __tablename__ = "account_profile_goals"
+    __table_args__ = (
+        Index(
+            "uq_account_profile_current_goal",
+            "account_ref",
+            unique=True,
+            postgresql_where=text("superseded_by IS NULL"),
+            sqlite_where=text("superseded_by IS NULL"),
+        ),
+        CheckConstraint(
+            "version_ref <> supersedes AND version_ref <> superseded_by",
+            name="ck_account_goal_not_self",
+        ),
+    )
+
+    version_ref: Mapped[str] = mapped_column(String(32), primary_key=True)
+    goal_ref: Mapped[str] = mapped_column(String(32))
+    supersedes: Mapped[str | None] = mapped_column(String(32))
+    superseded_by: Mapped[str | None] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(16))
+    code: Mapped[str] = mapped_column(String(32))
+    starts_on: Mapped[date] = mapped_column(Date)
+    ends_before: Mapped[date] = mapped_column(Date)
+    confirmed_at: Mapped[int] = mapped_column(BigInteger)
+    permission_ref: Mapped[str | None] = mapped_column(String(32))
+    permission_notice: Mapped[str | None] = mapped_column(String(64))
+    granted_at: Mapped[int | None] = mapped_column(BigInteger)
+    restricted_at: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class AccountProfilePreview(_AccountOwned, Base):
+    __tablename__ = "account_profile_previews"
+
+    preview_ref: Mapped[str] = mapped_column(String(32), primary_key=True)
+    expires_at: Mapped[int] = mapped_column(BigInteger)
+    reviewed: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
+class AccountProfileReceipt(_AccountOwned, Base):
+    __tablename__ = "account_profile_receipts"
+
+    operation_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    preview_ref: Mapped[str] = mapped_column(String(32))
+    revision: Mapped[int] = mapped_column(BigInteger)
+    confirmed_at: Mapped[int] = mapped_column(BigInteger)
+
+
+PROFILE_TABLES = (
+    cast(Table, AccountProfile.__table__),
+    cast(Table, AccountProfileGoal.__table__),
+    cast(Table, AccountProfilePreview.__table__),
+    cast(Table, AccountProfileReceipt.__table__),
+)
+
+# Standalone metadata.create_all() must afford the same isolation as Alembic.
+_OWNER_CHECK = "account_ref = NULLIF(current_setting('app.current_account_ref', true), '')"
+for _table in PROFILE_TABLES:
+    for _ddl in (
+        "ALTER TABLE %(fullname)s ENABLE ROW LEVEL SECURITY",
+        "ALTER TABLE %(fullname)s FORCE ROW LEVEL SECURITY",
+        "CREATE POLICY profile_owner ON %(fullname)s "
+        f"USING ({_OWNER_CHECK}) WITH CHECK ({_OWNER_CHECK})",
+    ):
+        event.listen(_table, "after_create", DDL(_ddl).execute_if(dialect="postgresql"))
 
 
 class Recipe(Base):

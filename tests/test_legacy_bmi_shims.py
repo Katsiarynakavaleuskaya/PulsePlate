@@ -317,7 +317,9 @@ def _run_legacy_retirement_probe(
         for line in completed.stdout.splitlines()
         if line.startswith("LEGACY_RETIREMENT_RESULT=")
     )
-    return json.loads(result_line.removeprefix("LEGACY_RETIREMENT_RESULT="))
+    result = json.loads(result_line.removeprefix("LEGACY_RETIREMENT_RESULT="))
+    assert isinstance(result, dict) and all(isinstance(key, str) for key in result)
+    return result
 
 
 def test_legacy_retirement_probe_excludes_ambient_credentials(
@@ -940,6 +942,10 @@ def test_retired_legacy_python_bindings_are_absent_with_canonical_owners_present
             "/api/v1/auth/apple/start",
             "/api/v1/auth/apple/exchange",
             "/api/v1/account/me",
+            "/api/v1/account/profile",
+            "/api/v1/account/profile/preview",
+            "/api/v1/account/profile/confirm",
+            "/api/v1/account/profile/restrict",
             "/api/v1/auth/logout",
         }
     )

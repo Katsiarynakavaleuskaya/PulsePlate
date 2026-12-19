@@ -162,7 +162,9 @@ def issue(subject_digest: str, attempt: ConsumedAttempt) -> AccountAccess:
     return AccountAccess(access_token=token, expires_at=expiry)
 
 
-def authenticated(token: str) -> AccountPrincipal:
+@contextmanager
+def authenticated_transaction(token: str) -> Iterator[tuple[Session, AccountPrincipal]]:
+    """Keep the account, identity and session locked through owner-scoped work."""
     from core.models import AccountIdentity, AccountSession, User
 
     require_enabled()
@@ -187,7 +189,12 @@ def authenticated(token: str) -> AccountPrincipal:
         if not owner.account_ref or now >= min(record.idle_until, record.expires_at):
             raise InvalidLogin
         record.idle_until = min(now + IDLE_SECONDS, record.expires_at)
-        return AccountPrincipal(owner.id, owner.account_ref, record.token_digest)
+        yield session, AccountPrincipal(owner.id, owner.account_ref, record.token_digest)
+
+
+def authenticated(token: str) -> AccountPrincipal:
+    with authenticated_transaction(token) as (_, principal):
+        return principal
 
 
 def logout(token: str) -> None:

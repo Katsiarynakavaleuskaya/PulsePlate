@@ -28,7 +28,7 @@ Billing evidence note:
 
 The following exact operations are tier-independent exceptions. Their OpenAPI
 visibility is stable while account login and self-read are disabled by default.
-See `app/routers/account.py:30` and the
+See `app/routers/account.py:48` and the
 [principal contract](../security/AUTHENTICATED_PRINCIPAL_MAPPING.md).
 
 | Method and path | Input | Result |
@@ -37,6 +37,33 @@ See `app/routers/account.py:30` and the
 | POST `/api/v1/auth/apple/exchange` | State, code and identity token | Independent opaque Bearer session and expiry |
 | GET `/api/v1/account/me` | AccountBearer | Own opaque account reference and active status |
 | POST `/api/v1/auth/logout` | AccountBearer | 204, revoke only this token, also while login is off |
+| GET `/api/v1/account/profile` | AccountBearer | Empty or confirmed profile, current revision and write availability |
+| POST `/api/v1/account/profile/preview` | AccountBearer, base revision and changes | Validated proposal for five minutes, with no change to confirmed data |
+| POST `/api/v1/account/profile/confirm` | AccountBearer, preview reference and operation ID | Accepted revision and current state, including on exact retry |
+| POST `/api/v1/account/profile/restrict` | AccountBearer, target version and action | Pause or withdraw a goal, or revoke its named permission |
+
+The account router owns these operations (`app/routers/account.py:219`).
+The server binds the owner to the locked SEC-AUTH session for each operation.
+The initial revision is zero. The first review requires explicit activity,
+nutrition goal, units and observed age alongside sex, height and weight.
+Keep measurements numeric in centimetres and kilograms, with up to three
+decimal places. A partial edit preserves omitted fields. For diet flags,
+`null` clears the selection and `[]` records an explicitly empty list.
+
+Coaching is optional. A new goal never inherits permission.
+Its period includes the first UTC day and excludes the end day.
+Changing the nutrition goal pauses active coaching until a separate review.
+A permission for planning prompts grants no diary, billing or external AI
+access. The profile operations do not invoke FitChef or change a meal plan.
+
+A stale revision, unavailable preview or reused operation ID for another
+preview returns 409. Reload and review again before any conflicting write.
+After a lost response retry the same confirmation with the same ID.
+Display the returned current state even if its revision exceeds the receipt.
+Responses are private and use `Cache-Control: no-store`.
+The default-off `FEATURE_ACCOUNT_PROFILE` enables preview and confirm.
+Disabling it preserves read and restriction access for authenticated owners.
+For recovery and deletion, see the [profile data map](../compliance/DSAR_AND_DELETION_MAP.md#native-account-profile).
 
 ## Canonical Runtime Now
 
