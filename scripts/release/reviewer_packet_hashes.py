@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import unicodedata
 from pathlib import Path
@@ -228,8 +229,9 @@ def _metadata_inventory(
     # The iOS working tree retains historical Spanish and non-localized notes.
     exceptions = {"es-ES", "review_information"} if platform == "ios" else set()
     try:
-        directory = verify.apple_path(root, base)
-        names = {item.name for item in directory.iterdir()} if directory.exists() else set()
+        names = verify.apple_names(root, base)
+    except FileNotFoundError:
+        names = set()
     except (OSError, ValueError):
         errors.append(f"{base}: unsafe or unreadable metadata root")
         names = set()
@@ -242,7 +244,7 @@ def _metadata_inventory(
             errors.append(f"{platform}/{code}: {relative}: missing package")
             continue
         try:
-            files = {item.name for item in verify.apple_path(root, relative).iterdir()}
+            files = verify.apple_names(root, relative)
         except (OSError, ValueError):
             errors.append(f"{platform}/{code}: {relative}: invalid package directory")
             missing.append(code)
@@ -264,7 +266,7 @@ def _metadata_inventory(
             elif name == "name.txt" and text != "PulsePlate":
                 errors.append(f"{label}: unexpected product name")
             elif name.endswith("_url.txt"):
-                if not _valid_https(text):
+                if not _valid_https(content.replace("\r\n", "\n").removesuffix("\n")):
                     errors.append(f"{label}: invalid HTTPS URL")
             elif _has_old_name(text):
                 errors.append(f"{label}: stale assistant name")
@@ -278,18 +280,41 @@ def _metadata_inventory(
     }
 
 
+def _check_unsupported_catalogs(root: Path, app: Path, errors: list[str]) -> None:
+    """Report unsupported formats instead of silently omitting localized copy."""
+    pending = [app]
+    while pending:
+        folder = pending.pop()
+        try:
+            with verify.apple_directory(root, folder) as fd, os.scandir(fd) as entries:
+                for item in entries:
+                    path = folder / item.name
+                    if item.is_symlink():
+                        errors.append(f"{path}: linked app asset")
+                    elif item.name.casefold().endswith((".stringsdict", ".xcstrings")):
+                        errors.append(f"{path}: unsupported localization format")
+                    elif item.is_dir(follow_symlinks=False):
+                        pending.append(path)
+        except FileNotFoundError:
+            if folder != app:
+                errors.append(f"{folder}: incomplete app inventory")
+        except OSError:
+            errors.append(f"{folder}: unreadable app inventory")
+
+
 def _check_display_copy(root: Path, resources: set[str], errors: list[str]) -> list[str]:
     """Scan visible values only. Missing UI translations are distinct from store assets."""
     app = Path("ios/PulsePlate")
+    _check_unsupported_catalogs(root, app, errors)
     missing: list[str] = []
     for resource in sorted(resources | {"es"}):
         for filename in ("InfoPlist.strings", "Localizable.strings"):
             path = app / f"{resource}.lproj" / filename
             try:
-                if not verify.apple_path(root, path).exists():
-                    missing.append(path.as_posix())
-                    continue
                 fields = verify.apple_strings(verify.apple_text(root, path))
+            except FileNotFoundError:
+                missing.append(path.as_posix())
+                continue
             except (OSError, ValueError):
                 errors.append(f"{path}: invalid strings file")
                 continue
@@ -303,8 +328,6 @@ def _check_display_copy(root: Path, resources: set[str], errors: list[str]) -> l
     for locale in verify.FITCHEF_LOCALES:
         path = Path("appstore/fitchef") / locale / "metadata/app_store_metadata.json"
         try:
-            if not verify.apple_path(root, path).exists():
-                continue
             pack = json.loads(verify.apple_text(root, path), object_pairs_hook=_unique_keys)
             if not isinstance(pack, dict):
                 raise ValueError("expected metadata object")
@@ -322,6 +345,8 @@ def _check_display_copy(root: Path, resources: set[str], errors: list[str]) -> l
                     raise ValueError("invalid public field")
                 if any(_has_old_name(item) for item in strings):
                     errors.append(f"{path}: {key}: stale assistant name")
+        except FileNotFoundError:
+            continue
         except (OSError, ValueError, RecursionError):
             errors.append(f"{path}: invalid companion metadata")
     return missing
@@ -342,7 +367,7 @@ def build_apple_locale_coverage(repo_root: Path) -> dict[str, Any]:
     }
     resources = {row["resource"] for row in targets.values()}
     missing_resources = _check_display_copy(root, resources, errors)
-    return {"metadata": metadata, "missing_resources": missing_resources, "errors": errors}
+    return {"metadata": metadata, "missing_resources": missing_resources, "errors": sorted(errors)}
 
 
 def main(argv: list[str] | None = None) -> int:

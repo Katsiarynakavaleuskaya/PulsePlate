@@ -2004,6 +2004,14 @@ def test_permission_strings_cover_new_locale_and_preserve_english(
     assert not validator_module.check_permission_strings()[0][0]
     polish.write_bytes(b"\xff")
     assert not validator_module.check_permission_strings()[0][0]
+    polish.write_text(
+        "/* NSHealthUpdateUsageDescription */\n"
+        '"NSHealthShareUsageDescription" = "NSHealthUpdateUsageDescription";',
+        encoding="utf-8",
+    )
+    assert validator_module.check_permission_strings()[0][0]
+    polish.write_text(r'"NSHealth\U0055pdateUsageDescription" = "Write";', encoding="utf-8")
+    assert "Forbidden" in validator_module.check_permission_strings()[0][2]
     polish.unlink()
     assert validator_module.check_permission_strings()[0][0]
     english.unlink()
@@ -2027,4 +2035,29 @@ def test_apple_strings_rejects_ambiguous_input(text: str) -> None:
 
 def test_apple_input_rejects_parent_paths(tmp_path: pathlib.Path) -> None:
     with pytest.raises(ValueError, match="invalid Apple asset path"):
-        validator_module.apple_path(tmp_path, pathlib.Path("../outside"))
+        validator_module.apple_text(tmp_path, pathlib.Path("../outside"))
+
+
+def test_apple_literal_escapes_and_pinned_directory(tmp_path: pathlib.Path) -> None:
+    text = r'"q\U0075ote" = "\U0046it\103hef \344\n\UD83D\UDE00";'
+    assert validator_module.apple_strings(text) == {"quote": "FitChef î\n😀"}
+    for literal in (r"\376", r"\U001", r"\UD800"):
+        with pytest.raises(ValueError):
+            validator_module.apple_strings(f'"key" = "{literal}";')
+
+    # Replacing a parent path cannot redirect reads through its open descriptor.
+    original = tmp_path / "original"
+    other = tmp_path / "other"
+    for directory in (original, other):
+        directory.mkdir()
+        (directory / "key").write_text(directory.name, encoding="utf-8")
+    with validator_module.apple_directory(tmp_path, pathlib.Path("original")) as fd:
+        original.rename(tmp_path / "moved")
+        original.symlink_to(other, target_is_directory=True)
+        assert os.stat("key", dir_fd=fd).st_ino == (tmp_path / "moved/key").stat().st_ino
+    with pytest.raises(OSError):
+        validator_module.apple_text(tmp_path, pathlib.Path("original/key"))
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    with pytest.raises(ValueError, match="regular file"):
+        validator_module.apple_text(tmp_path, pathlib.Path("pipe"))

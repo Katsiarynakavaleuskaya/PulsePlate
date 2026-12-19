@@ -170,7 +170,11 @@ Read the JSON report as follows.
 Check existing store copy, localized string values and selected public fields
 of the companion metadata for the old assistant name. Technical keys and
 `brand_mascot` remain internal. Review Swift literals, images, accessibility
-on devices and language quality separately. URL checks cover syntax only.
+on devices and language quality separately. The reader accepts one quoted
+assignment per line with Apple Unicode and octal escapes. It flags unsupported
+`.xcstrings` and `.stringsdict` resources under `ios/PulsePlate` for review.
+URL checks cover syntax only. Surrounding spaces are invalid. One final LF or
+CRLF is allowed.
 Keep the original report and rerun after corrections. No result authorizes
 upload, submission or release.
 See the [remaining work](../roadmap/BACKLOG_LEDGER.md#ledger-apple-locale-coverage).

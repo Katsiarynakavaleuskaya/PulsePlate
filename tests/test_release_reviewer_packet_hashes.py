@@ -295,12 +295,16 @@ def test_apple_inventory_rejects_invalid_fields_and_redacts(apple_checkout: Path
         "pl/marketing_url.txt": b"https://example.org:65536",
         "el/support_url.txt": b"https://invalid host",
         "el/privacy_url.txt": b"https://example.org/%zz",
+        "pt-PT/support_url.txt": b" https://example.org/help",
+        "pt-BR/privacy_url.txt": b"https://example.org/privacy \n",
+        "pt-PT/privacy_url.txt": b"https://example.org/privacy\n\n",
         "ca/support_url.txt": b"https://example.org/{locale}/help",
         "ca/privacy_url.txt": b"https://example.org/help?lang={code}",
     }
     (base / "ca/marketing_url.txt").write_text(
         "https://example.org/men%C3%BA?lang=ca&tab=about#faq", encoding="utf-8"
     )
+    (base / "pt-BR/support_url.txt").write_bytes(b"https://example.org/help\r\n")
     for path, value in invalid.items():
         (base / path).write_bytes(value)
     report = reviewer_packet_hashes.build_apple_locale_coverage(apple_checkout)
@@ -338,3 +342,22 @@ def test_legacy_cli_preserves_contract(
     with pytest.raises(SystemExit) as err:
         module.main(["--apple-locale-coverage"])
     assert err.value.code == 2
+
+
+def test_unsupported_catalogs_cannot_pass_silently(apple_checkout: Path) -> None:
+    app = apple_checkout / "ios/PulsePlate"
+    nested = app / "Strings/fr.lproj"
+    nested.mkdir(parents=True)
+    for path in (app / "Labels.xcstrings", nested / "Localizable.stringsdict"):
+        path.write_text("private content", encoding="utf-8")
+    (app / "external").symlink_to(apple_checkout, target_is_directory=True)
+    errors = reviewer_packet_hashes.build_apple_locale_coverage(apple_checkout)["errors"]
+    assert errors == [
+        "ios/PulsePlate/Labels.xcstrings: unsupported localization format",
+        "ios/PulsePlate/Strings/fr.lproj/Localizable.stringsdict: unsupported localization format",
+        "ios/PulsePlate/external: linked app asset",
+    ]
+    app.rename(apple_checkout / "moved")
+    app.symlink_to(apple_checkout / "moved", target_is_directory=True)
+    report = reviewer_packet_hashes.build_apple_locale_coverage(apple_checkout)
+    assert "ios/PulsePlate: unreadable app inventory" in report["errors"]
