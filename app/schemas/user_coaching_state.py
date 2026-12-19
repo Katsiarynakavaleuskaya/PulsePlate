@@ -21,6 +21,8 @@ from pydantic import (
     model_validator,
 )
 
+from core.bayes.daily_adherence import DailyEstimate
+
 FitChefCoachingScenario = Literal[
     "mascot_insight",
     "weekly_reflection",
@@ -384,6 +386,7 @@ class UserCoachingStateV1(BaseModel):
     profile: ProfileSignalSnapshot = Field(default_factory=ProfileSignalSnapshot)
     goal: CoachingGoalAuthoritySnapshotV1 = Field(default_factory=CoachingGoalAuthoritySnapshotV1)
     adherence: AdherenceSnapshot = Field(default_factory=AdherenceSnapshot)
+    daily_adherence: DailyEstimate | None = None
     recent_behavior: RecentBehaviorSnapshot = Field(default_factory=RecentBehaviorSnapshot)
     available_scenarios: tuple[FitChefCoachingScenario, ...] = ("mascot_insight",)
     coaching_urgency: float = Field(default=0.0, ge=0.0, le=1.0)

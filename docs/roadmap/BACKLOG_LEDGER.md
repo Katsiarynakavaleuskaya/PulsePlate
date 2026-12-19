@@ -9211,11 +9211,14 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
     - If pursue: venue + outline for one paper; no mandatory timeline
 
 
+<a id="bayes-adherence-uncertainty"></a>
+
 - [ ] P2: Bayesian adherence prediction and uncertainty quantification (VIP differentiator)
   - Owner: @katsiaryna_kavaleuskaya
   - Priority: P2 (after P0/P1 hardening; unique competitive advantage)
-  - Target PR: TBD (design first: core/bayesian/adherence.py, uncertainty intervals)
-  - Status: 📋 Planned
+  - Target PR: BAYES-01 (`codex/bayes-adherence-day-close`) for internal daily evidence. AC-06 retains activation and subsequent evaluation.
+  - Status: Internal projection and synthetic verification in review preparation. The full VIP item remains open.
+  - [Daily evidence, journal integrity and paired replay](../evals/BAYES_ADHERENCE_DAY_CLOSE_V1.md). Public v1 stays compatible. Confirm the account, goal, authorization and correction lifecycle before activation. Assess forecasting and intervention utility separately on suitable observations.
   - Reason (EN): Probabilistic personalization: P(adherence | user_context) for adaptive meal plans; confidence intervals for targets (e.g. "1800–2200 kcal, 90% confidence") instead of point estimates. Differentiator vs MyFitnessPal/Cronometer (static calculators). Prerequisites: Bayesian module design, calibration metrics (Brier score). (RU: Байесовская персонализация и доверительные интервалы для целей; уникальное конкурентное преимущество.)
   - Links:
     - docs/analysis/SCIENTIFIC_INNOVATION_ANALYSIS.md (canonical scientific review: Bayesian, uncertainty, roadmap)
@@ -9223,9 +9226,9 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
     - docs/insights/PEER_REVIEW_ANALYSIS.md (uncertainty quantification gap)
     - core/insight/creative_scientific_innovations.md (FitChef personalization)
   - DoD:
-    - Design: core/bayesian/adherence.py (or equivalent) with probabilistic adherence model
+    - Reuse `core/bayes/` for observable daily outcomes and model uncertainty.
     - VIP targets expose confidence intervals where applicable (e.g. calorie range, 90% CI)
-    - Calibration metric documented (e.g. Brier score); no regression on existing FREE/PRO contracts
+    - Evaluate calibration separately from Brier and log loss. Preserve existing FREE/PRO contracts.
 
 
 - [ ] P2: Recursive optimization for weekly meal plans (speed + scalability)
@@ -10529,21 +10532,8 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
     - Simulator logic is deterministic and local to existing product rules
     - No new heavy LLM endpoint or public gamification mechanics are introduced
 
-- [ ] P2: Bayesian adherence prediction and uncertainty quantification (VIP differentiator)
-  - Owner: @katsiaryna_kavaleuskaya
-  - Priority: P2 (after P0/P1 hardening; unique competitive advantage)
-  - Target PR: TBD (design first: core/bayesian/adherence.py, uncertainty intervals)
-  - Status: 📋 Planned
-  - Reason (EN): Probabilistic personalization: P(adherence | user_context) for adaptive meal plans; confidence intervals for targets (e.g. "1800–2200 kcal, 90% confidence") instead of point estimates. Differentiator vs MyFitnessPal/Cronometer (static calculators). Prerequisites: Bayesian module design, calibration metrics (Brier score). (RU: Байесовская персонализация и доверительные интервалы для целей; уникальное конкурентное преимущество.)
-  - Links:
-    - docs/analysis/SCIENTIFIC_INNOVATION_ANALYSIS.md (canonical scientific review: Bayesian, uncertainty, roadmap)
-    - docs/insights/COMPREHENSIVE_PHILOSOPHY_LOGIC_MATH_CBT_ANALYSIS.md (Bayesian + CBT integration)
-    - docs/insights/PEER_REVIEW_ANALYSIS.md (uncertainty quantification gap)
-    - core/insight/creative_scientific_innovations.md (FitChef personalization)
-  - DoD:
-    - Design: core/bayesian/adherence.py (or equivalent) with probabilistic adherence model
-    - VIP targets expose confidence intervals where applicable (e.g. calorie range, 90% CI)
-    - Calibration metric documented (e.g. Brier score); no regression on existing FREE/PRO contracts
+See [the existing Bayesian adherence and uncertainty item](#bayes-adherence-uncertainty)
+for the internal BAYES-01 milestone and the remaining VIP work.
 
 - [ ] P2: Recursive optimization for weekly meal plans (speed + scalability)
   - Owner: @katsiaryna_kavaleuskaya
@@ -14800,6 +14790,12 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
       - `docs/orchestration/contracts/creative_code_lifecycle_transition_analytics.v1.schema.json`
       - `tests/test_creative_code_lifecycle_transition_analytics.py`
     - DoD: one exact validated mixed v2 snapshot deterministically yields aggregate adjacent-transition counts, complete/incomplete terminal-lineage accounting, and fixed cycle histograms; ambiguous/incompatible/stale input fails closed; output retains no raw lineage; mode-`0600` atomic no-replace publication, byte-identical replay, read-only validation, focused tests, and normal PR governance pass; no backfill or runtime/routing/learning/merge authority is added.
+  - BAYES-02 aggregate shadow forecast report (deferred by owner):
+    - Owner: @katsiaryna_kavaleuskaya
+    - Priority: P2
+    - Target PR: BAYES-02 (after the MVP priority review)
+    - Reason: The known single pilot does not establish recurring reporting demand. Keep [shadow v1](../orchestration/contracts/CREATIVE_CODE_LIFECYCLE_BAYESIAN_SHADOW_CONTRACT.md) unchanged.
+    - DoD: Revisit after independent forecasts accumulate or manual review becomes recurrent. Validate per-family coverage, unfinished runs and paired Brier against 0.5 without changing agent decisions.
   - Shadow Bayesian lifecycle forecast/scoring v1 and one prospective Pilot:
     - Priority: P1
     - Owner: @katsiaryna_kavaleuskaya

@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, event, func, insert, select
 from sqlalchemy.orm import Session
 
 from app.models import NutritionEvent
@@ -283,17 +283,19 @@ def test_builder_rejects_unsupported_analyzer_key_and_degrades_invalid_state(
         {"alpha": 2.0, "beta": 2.0, "n": True},
         {"alpha": 2.0, "beta": 2.0, "n": 1.9},
         {"alpha": True, "beta": 2.0, "n": 1.9},
+        pytest.param([("alpha", 2.0), ("beta", 2.0), ("n", 4)], id="list-of-pairs"),
     ],
 )
 def test_builder_degrades_malformed_analyzer_payloads(
     configure_sqlite_database: Any,
-    payload: dict[str, object],
+    payload: dict[str, object] | list[tuple[str, object]],
 ) -> None:
     user_id = 91_012
     with configure_sqlite_database.session_scope() as session:
         _reset_subjects(session, user_id)
-        session.add(
-            AnalyzerStateModel(
+        # Core INSERT bypasses MutableDict coercion to exercise a malformed stored JSON value.
+        session.execute(
+            insert(AnalyzerStateModel).values(
                 user_id=user_id,
                 analyzer_key=DEFAULT_ANALYZER_KEY,
                 state_schema_version=1,
@@ -1102,3 +1104,112 @@ def test_service_only_files_do_not_wire_public_runtime_or_write_paths() -> None:
         "session.flush(",
     ):
         assert forbidden not in target_text
+
+
+def test_daily_projection_reads_completed_dates_and_recomputes_without_prompt_changes(
+    configure_sqlite_database: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime(2026, 3, 15, 8, tzinfo=timezone.utc)
+    monkeypatch.setattr(builder_module, "_now_utc", lambda: now)
+    uid = 92_041
+
+    def closing(owner: int, age: int, label: str) -> NutritionEvent:
+        at = now - timedelta(days=age)
+        return _event(
+            user_id=owner,
+            day=at.date(),
+            event_type="day_closed",
+            created_at=at,
+            client_event_id=label,
+            payload={"applied": True, "adherence_score": 1.0},
+        )
+
+    with configure_sqlite_database.session_scope() as session:
+        _reset_subjects(session, uid, uid + 1)
+        session.add_all(
+            [closing(uid + 1, 2, "other"), closing(uid, 0, "today"), closing(uid, 8, "old")]
+        )
+        for index in range(RECENT_EVENT_SCAN_LIMIT + 1):
+            session.add(
+                _event(
+                    user_id=uid,
+                    day=now.date(),
+                    event_type="meal_logged",
+                    created_at=now,
+                    client_event_id=f"meal-{index}",
+                )
+            )
+
+    with configure_sqlite_database.session_scope() as session:
+        original = build_user_coaching_state(uid, session)
+        assert original.daily_adherence is not None
+        assert original.daily_adherence.observed_days == 0
+        prior = closing(uid, 7, "prior")
+        session.add(prior)
+        session.flush()
+        state = build_user_coaching_state(uid, session)
+        assert state.daily_adherence is not None
+        assert state.daily_adherence.incomplete_probability == pytest.approx(1 / 3)
+        assert state.recent_behavior.events_capped
+        assert state.next_recommended_scenario is None
+        assert to_prompt_safe_context(state) == to_prompt_safe_context(original)
+        prior.payload = {"applied": True, "adherence_score": 0.7}
+        session.flush()
+        corrected = build_user_coaching_state(uid, session)
+        assert corrected.daily_adherence is not None
+        assert corrected.daily_adherence.incomplete_probability == pytest.approx(2 / 3)
+        session.delete(prior)
+        session.flush()
+        assert build_user_coaching_state(uid, session).daily_adherence == original.daily_adherence
+        assert _analyzer_count(session, uid) == 0
+
+        monkeypatch.setattr(builder_module, "RECENT_EVENT_SCAN_LIMIT", 1)
+        session.add_all([closing(uid, 1, "one"), closing(uid, 2, "two")])
+        session.flush()
+        capped = build_user_coaching_state(uid, session).daily_adherence
+        assert capped is not None and capped.status == "truncated"
+        assert capped.coverage is capped.incomplete_probability is None
+
+
+@pytest.mark.parametrize("populated", [False, True], ids=["empty", "loaded"])
+def test_coaching_state_reads_one_validated_snapshot_in_two_queries(
+    configure_sqlite_database: Any, populated: bool
+) -> None:
+    uid = 92_044
+    with configure_sqlite_database.session_scope() as session:
+        _reset_subjects(session, uid)
+        if populated:
+            _seed_adherence_state(session, user_id=uid, alpha=8.0, beta=2.0, n=8)
+            at = datetime.now(timezone.utc) - timedelta(days=1)
+            session.add(
+                _event(
+                    user_id=uid,
+                    day=at.date(),
+                    event_type="day_closed",
+                    created_at=at,
+                    client_event_id="report",
+                    payload={"applied": True, "adherence_score": 1.0},
+                )
+            )
+
+    statements: list[str] = []
+
+    def capture(connection: object, cursor: object, statement: str, *args: object) -> None:
+        statements.append(statement)
+
+    with configure_sqlite_database.session_scope() as session:
+        connection = session.connection()
+        event.listen(connection, "before_cursor_execute", capture)
+        try:
+            state = build_user_coaching_state(uid, session)
+        finally:
+            event.remove(connection, "before_cursor_execute", capture)
+
+    assert len(statements) == 2
+    assert "FROM analyzer_state" in statements[0] and "FROM nutrition_events" in statements[0]
+    assert state.daily_adherence is not None
+    assert state.daily_adherence.observed_days == int(populated)
+    assert sum("FROM analyzer_state" in sql for sql in statements) == 1
+    assert sum("FROM nutrition_events" in sql for sql in statements) == 2
+    assert state.adherence.risk_slip == pytest.approx(0.2 if populated else 0.5)
+    assert state.adherence.confidence == (0.85 if populated else 0.35)
