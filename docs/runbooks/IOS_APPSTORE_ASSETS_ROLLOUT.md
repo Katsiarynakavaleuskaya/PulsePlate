@@ -133,6 +133,48 @@ Advisory findings:
 - advisory findings do not by themselves close or reopen the Apple-dependent
   rollout evidence lane
 
+## Offline Apple locale inventory
+
+Run from the repository root in the admitted validation environment. This
+diagnostic uses local files only and needs no App Store credentials.
+
+```bash
+python -m scripts.release.reviewer_packet_hashes --apple-locale-coverage
+```
+
+Use `--repo-root PATH` to inspect a different stable checkout. Omitting the
+coverage flag keeps the existing v1 reviewer hash command for en-US, ru-RU and
+es-ES. Continue to run `make ios-appstore-verify` separately.
+
+The [target registry](../../scripts/release/apple_locale_targets.json) maps
+12 storefront locales to resource and Fastlane names. The primary locale is
+en-US. Storefront ru uses ru-RU on disk. The iOS inventory reads
+`ios/fastlane/metadata` and excludes historical es-ES and review_information
+from target hashes. The macOS inventory uses `macos/fastlane/metadata` as an
+unconfirmed candidate path. A missing Mac package remains a gap even when
+the corresponding iOS directory exists.
+
+Read the JSON report as follows.
+
+- `metadata.ios` and `metadata.macos` list `present` and `missing` directories.
+  A present directory can still fail any of the nine required field checks.
+  `source_artifacts` and `metadata_hash` describe the files read on that
+  platform. Even an incomplete inventory can have a hash.
+- `errors` identifies invalid inputs, package gaps or policy violations by
+  relative path and field where applicable. An invalid registry stops the
+  inventory. Exit 1 records errors. Exit 0 means the bounded checks found none.
+- `missing_resources` separately lists absent iOS strings files. These gaps
+  alone do not change the exit code. File presence does not establish key
+  parity or translation quality.
+
+Check existing store copy, localized string values and selected public fields
+of the companion metadata for the old assistant name. Technical keys and
+`brand_mascot` remain internal. Review Swift literals, images, accessibility
+on devices and language quality separately. URL checks cover syntax only.
+Keep the original report and rerun after corrections. No result authorizes
+upload, submission or release.
+See the [remaining work](../roadmap/BACKLOG_LEDGER.md#ledger-apple-locale-coverage).
+
 ## Protected Upload Procedure
 
 Protected uploads are allowed only from:

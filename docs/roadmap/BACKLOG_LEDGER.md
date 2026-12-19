@@ -23,6 +23,14 @@ If it is not recorded here — it does not exist.
 
 ## Open Items
 
+<a id="ledger-apple-locale-coverage"></a>
+- [ ] Complete Apple localization across the client, API, assistant and store materials (L02–L10).
+  - Owner: agent-coordinator with backend-engineer, frontend-engineer and app-store-release-agent.
+  - Priority: P1. Target PR: L02–L10 work packages, split by delivery scope. Status: open.
+  - Reason for deferral: L01 inventories local assets. Runtime changes, translations, store packaging and platform builds need separate owners and evidence. Prepare translations in parallel. Merge in order SEC-AUTH-01 [#2518](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2518) → AC-02A [#2519](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2519) → AC-02B → L01 and its successors.
+  - Links: [Offline inventory](../runbooks/IOS_APPSTORE_ASSETS_ROLLOUT.md#offline-apple-locale-inventory), [target locales](../../scripts/release/apple_locale_targets.json), [iOS roadmap](IOS_ROADMAP.md).
+  - DoD: L02–L04 preserve existing Spanish and API compatibility, cover all 12 locales in server messages, recommendations and assistant replies including safe fallbacks, and verify consent, access and quotas. L05–L07 align client preferences and requests, retain measurements and goals across language changes, and verify 24 iPhone/iPad scenarios with accessible localized copy. L08–L09 review 12 storefront localizations, 24 platform packages and 174 territory mappings, exclude unintended locales from export and verify the reviewer inventory. L10 establishes the Mac build in a separate PR and verifies the remaining 12 device scenarios independently of iOS acceptance. Require merged evidence for each package and separate owner authority for release.
+
 <a id="ledger-p1-virtualenv-activation-202611"></a>
 - [ ] Remediate the virtualenv Bash activation advisory in tooling profiles (DEP-SEC-VIRTUALENV-1)
   - Owner: security-auditor / agent-coordinator.
