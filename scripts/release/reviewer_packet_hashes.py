@@ -162,7 +162,18 @@ def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _apple_targets(root: Path) -> dict[str, dict[str, str]]:
+def _registry_differences(expected: object, actual: object, field: str = "") -> list[str]:
+    """Walk only the fixed expected tree. Never echo untrusted names or values."""
+    if not isinstance(expected, dict) or not isinstance(actual, dict):
+        return [] if expected == actual else [field or "root"]
+    prefix = f"{field}." if field else ""
+    mismatches = [prefix + "<extra>"] if actual.keys() - expected.keys() else []
+    for key, value in expected.items():
+        mismatches.extend(_registry_differences(value, actual.get(key), prefix + key))
+    return mismatches
+
+
+def _apple_targets(root: Path, errors: list[str]) -> dict[str, dict[str, str]]:
     """Pin the approved mapping before using any registry value in a path."""
     record = json.loads(verify.apple_text(root, _TARGETS_PATH), object_pairs_hook=_unique_keys)
     resources = {"en-US": "en", "ar-SA": "ar", "nl-NL": "nl"}
@@ -173,8 +184,9 @@ def _apple_targets(root: Path) -> dict[str, dict[str, str]]:
         }
         for code in _STOREFRONTS
     }
-    if record != {"primary": "en-US", "platforms": list(_PLATFORMS), "locales": expected}:
-        raise ValueError("unexpected Apple locale mapping")
+    contract = {"primary": "en-US", "platforms": list(_PLATFORMS), "locales": expected}
+    for field in _registry_differences(contract, record):
+        errors.append(f"{_TARGETS_PATH}: invalid locale registry: {field}")
     return expected
 
 
@@ -184,7 +196,9 @@ def _has_old_name(text: str) -> bool:
 
 def _valid_https(text: str) -> bool:
     """Check syntax only. Never dereference a release URL."""
-    if re.search(r"[\s\\\x00-\x1f\x7f]|%(?![0-9a-fA-F]{2})", text):
+    # Restrict release URLs to URI characters. A template such as /{locale}/
+    # survives urlsplit but fails URI.parse in the Fastlane metadata validator.
+    if re.search(r"[^A-Za-z0-9._~:/?#@!$&'()*+,;=%-]|%(?![0-9a-fA-F]{2})", text):
         return False
     try:
         url = urlsplit(text)
@@ -318,9 +332,11 @@ def build_apple_locale_coverage(repo_root: Path) -> dict[str, Any]:
     root = repo_root.resolve()
     errors: list[str] = []
     try:
-        targets = _apple_targets(root)
+        targets = _apple_targets(root, errors)
     except (OSError, ValueError, RecursionError):
         return {"errors": [f"{_TARGETS_PATH}: invalid locale registry"]}
+    if errors:
+        return {"errors": errors}
     metadata = {
         platform: _metadata_inventory(root, platform, targets, errors) for platform in _PLATFORMS
     }

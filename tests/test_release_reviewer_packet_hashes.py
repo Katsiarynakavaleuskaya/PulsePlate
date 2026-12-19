@@ -263,6 +263,25 @@ def test_apple_registry_cannot_authorize_drift(
     assert "invalid locale registry" in report["errors"][0]
 
 
+def test_registry_reports_all_expected_fields_without_echoing_inputs(tmp_path: Path) -> None:
+    candidate = tmp_path / REGISTRY
+    candidate.parent.mkdir(parents=True)
+    record = json.loads((REPO_ROOT / REGISTRY).read_text(encoding="utf-8"))
+    record["primary"] = "private-value"
+    record["locales"]["private-key"] = record["locales"].pop("ca")
+    record["locales"]["ru"]["fastlane"] = "private-path"
+    candidate.write_text(json.dumps(record), encoding="utf-8")
+    report = reviewer_packet_hashes.build_apple_locale_coverage(tmp_path)
+    assert set(report) == {"errors"}
+    assert {error.rsplit(": ", 1)[1] for error in report["errors"]} == {
+        "primary",
+        "locales.<extra>",
+        "locales.ca",
+        "locales.ru.fastlane",
+    }
+    assert "private-" not in json.dumps(report)
+
+
 def test_apple_inventory_rejects_invalid_fields_and_redacts(apple_checkout: Path) -> None:
     base = apple_checkout / "ios/fastlane/metadata"
     invalid = {
@@ -276,7 +295,12 @@ def test_apple_inventory_rejects_invalid_fields_and_redacts(apple_checkout: Path
         "pl/marketing_url.txt": b"https://example.org:65536",
         "el/support_url.txt": b"https://invalid host",
         "el/privacy_url.txt": b"https://example.org/%zz",
+        "ca/support_url.txt": b"https://example.org/{locale}/help",
+        "ca/privacy_url.txt": b"https://example.org/help?lang={code}",
     }
+    (base / "ca/marketing_url.txt").write_text(
+        "https://example.org/men%C3%BA?lang=ca&tab=about#faq", encoding="utf-8"
+    )
     for path, value in invalid.items():
         (base / path).write_bytes(value)
     report = reviewer_packet_hashes.build_apple_locale_coverage(apple_checkout)
