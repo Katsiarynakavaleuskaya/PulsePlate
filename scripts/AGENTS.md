@@ -289,6 +289,15 @@ qualifying another controller.
 
 Ordinary publisher repairs use the maintenance files listed by
 `_PUBLISHER_REPAIR_FILES`. At least one controller file must change.
+For #2508 on `codex/caddy-retained-ordinary-consumer`, bind the one reviewed
+publication-test query replacement to its regular Git blob pair and the changed
+Alertmanager helper. Compare the complete live B-to-K and historical B-to-W
+path sets at their respective checks. Reject a CD recovery change without both
+reviewed compiler files. An older W may differ only by the verified controller
+pin when its K retained the original CD caller. For the #2513 publication, enumerate
+main CD dispatches at its authenticated squash without a status filter.
+Require the original successful native run, publication job and retained evidence.
+Earlier generations keep their existing lookup.
 The post-CAB Prometheus repair has a separate exact path set. Its history
 check binds the previously published controller, caller and native harness
 before accepting corrected material. A change confined to documentation or
@@ -413,6 +422,85 @@ selecting the new output. Qualify Caddy once after the final controller
 and caller selection. The original Alertmanager subject and Q/S/C
 artifacts identify the preceding selection through `5fd5c2cf`.
 
+### Go toolchain and module repair on PR 2508
+
+Keep the authenticated Prometheus PR evidence selector aligned in CI and CD.
+Its four-minute step reserves 100 seconds for GitHub reads, 120 seconds for
+cleanup and 20 seconds for startup and exit. Check both callers against their
+enclosing budgets and reject stale or oversized limits before creating output.
+
+Use the [four retained inputs](../docs/security/CVE-2026-97044-go.md#frozen-scanner-inputs)
+to reproduce all six HIGH findings. Preserve the failed compiler admission
+on `a9a3dd441`. Retain #2513 as historical evidence. Its Alpine 3.23 overlay
+cannot qualify the new Alpine 3.25 supplier. Use the [BusyBox correction](../docs/security/CVE-2026-124747-busybox.md)
+for the three Alpine 3.25 compiler inputs and the separate Alpine 3.24
+runtime floors. Only the build mode can download the three digest-pinned
+APKs before the offline Docker build. Verify signatures with the pinned
+supplier keys, preserve the APK world and normalize the klogd account date.
+Use `scripts/ci/caddy_compiler/retained.py` for the current archive, manifest,
+native image, container and publication checks. Reject an ordinary compiler
+pin outside that profile. Keep the previous Caddy profile inside the signed
+Prometheus producer unchanged for historical verification.
+
+Verify the pinned amd64 image, package inventory and payload offline,
+compare two fresh compiler exports,
+and check the patched Go 1.26.12 tree, module locks and actual Caddy binary.
+Reproduce the x/net 0.62.0 and compress 1.20.2 stages before selecting x/net
+0.64.0 for each runtime. Both monitoring pairs require Go 1.27.5.
+
+Keep qualification on `codex/caddy-retained-ordinary-consumer` at base
+`81500b69`. Freeze the reviewed material with an empty Prometheus designation
+and a prepared manifest with no selected outputs. The direct control commit
+fills only `OWNER_2508_MATERIAL` with that real parent. Its preparation child
+binds the CI, CD and Nightly callers and the three deployment wrappers.
+Verify those exact edges and the independent owner designation before tool
+dispatch. Select only the observed tool, then prove `xnet064-replay` and
+the read-only package check on the same source before the pair build.
+Select only the verified pair in the resulting manifest.
+
+For the corrected Prometheus controller, keep the original tool run
+`50035396882`, qualification `50068988606` and failed pair admission
+`50073879673` in the census. The skipped pair produced no build.
+Start from the published source `436aab93c` and repeat the designation
+sequence above with fresh inputs and no inherited output selections.
+For this generation verify that the preceding jobs all finished strictly
+before the run creation, attempt creation and shared run start reported
+by GitHub. Each clock must be no later than the relevant native job start.
+The two creation fields can differ. Never infer a grace interval or use
+a rerun to replace the original attempt.
+
+For Alertmanager, bind `module-qualify`, `support-inspect` and `build`
+to a single reviewed source. Verify each successful original run and its
+artifacts before the next step. Keep Compose unchanged until the owner
+accepts the actual candidate. Reconcile the three producers before fixing
+the final controller and both caller pins. Qualify Caddy on the resulting
+source and verify both PR readers. No preparation, candidate or historical
+receipt authorizes registry writes. Apply the separate protected-main
+publication and immutable readback checks before ordinary consumption.
+
+For the selected #2508 candidate, verify the three original run and archive
+pairs against the six source files, the OCI manifest and both executable
+hashes. Preserve #2513 as the previous generation. Use the protected main
+jobs only after confirming the #2508 squash, its single parent and the
+tree of the merged PR. Keep all 22 prior build attempts and the #2508
+candidate in the history for the next main build. The new main observations
+must come from that squash before the publisher can use them.
+
+The final technical commit binds the complete base-to-technical Git delta
+by path, mode and blob, excluding only the checker that carries that digest.
+The independently reviewed controller changes only the checker designation
+to that technical commit. Its direct child replaces only the Alertmanager
+controller pins in the two caller workflows. Verify the resulting paths,
+including the generated baseline and tests, before candidate qualification.
+The later review mapping has its own single-file validation.
+
+For Python 3.12 diagnostics, compare the exact shard, exit code, time of
+the traceback, JUnit and dependency identity before attributing a failure
+to an adjacent test in concurrent output. Keep the complete legacy scan
+and each independent restoration as separately timed cases. Run every
+part of the absolute-binary scan against the same sorted inventory within
+each worker. Keep the 300-second diagnostic and the parent watchdog.
+
 ### Alertmanager compress correction on PR 2513
 
 The new generation keeps upstream 0.34.2. On the exact reviewed branch
@@ -456,12 +544,26 @@ attempts, the package and tag inventory, and the original compiler artifact.
 For a separately designated incident, the owner can dispatch the existing CD
 workflow on protected main with `caddy_compiler_recovery` set to
 `v1:<squash SHA of PR 2513>:<original CD run ID>` and other operation modes
-disabled. The job authenticates the squash and loads its checked-out code in
-isolated Python. The current main may be the squash or a verified descendant
-with identical governed files. Any earlier started recovery used as
-skipped-writer evidence must have the same protected CD workflow. This
-operation recovers only the pinned compiler and has no staging or deployment
-steps.
+disabled. The introducing #2513 squash and original CD run remain the source of
+the compiler, qualifications and writer history. Authenticate the merged #2508
+repair and its exact final tree before checkout. Execute only that clean squash
+in isolated Python. Revalidate the historical B/K/W grant, reviewed file pairs
+and the exact recovery and staging scan changes. Protected inputs must match from the introducing
+squash M (#2513) to the repair base and from the repair squash R (#2508) to
+current main. Bind R's changed Rego policy and Prometheus helper to the reviewed
+repair. Keep the original recipe and manifest unchanged. For both preparation
+and verification, authenticate M's four producer files as private data. Use
+those bytes for the original selection and copier payload. Never import the
+historical helper. Refresh the helper digests in all three deployment scripts
+when the current helper changes. Preserve the independent trusted CI/CD pins.
+For prior skipped writers, require the original CD caller or the verified
+repair caller on its authenticated lineage. Any uncertain writer start blocks
+the first copy. Recovery has no staging or deployment steps.
+
+The recovery job defaults to 75 minutes. An override must be an integer from
+75 through 360. Its three 63-minute work steps share one 3600-second deadline
+from preparation, bounded by both the monotonic start and native preparation
+age. Keep 60 seconds for cleanup. Ordinary CD retains its 900-second budget.
 
 Preparation and verification precede the dedicated writer step. A first
 copy requires complete matching native observations proving the earlier
@@ -996,18 +1098,22 @@ or claim that passing this probe validates the application on Python 3.14.
 
 ## Native Docker image evidence
 
-Before changing a source-image recipe, compiler or standard-library input, or
-producer/consumer checker, record in the existing task notes each affected consumer,
-which exact evidence remains reusable or becomes invalid, and the real producer
-needed to replace it. Distinguish a PR candidate, the first trusted-main publisher,
-and an ordinary published-image reader; verify that each prerequisite is achievable
-without requiring its own dependent consumer to pass first. If the producer requires
-published source, separate that prerequisite publication from dependent subject
-adoption or publication admission. Consume the required fresh native proof before
-admitting the dependent result, and reuse historical proof only after positively
-verifying its unchanged governed inputs. Preserve failed and pending consumers
-honestly; neither relabeling old success nor adding workflow needs or retries supplies
-missing producer evidence.
+Before changing an image input or its verifier and after **every** advance of
+`main`, identify the new head and its immediate predecessor. Inspect the
+actual publication runs, jobs, conclusions and immutable pullbacks at both
+revisions. In the existing task notes, record the backend, Prometheus,
+Alertmanager, Caddy and PostgreSQL producers and each downstream consumer.
+For each, identify its required source, caller, artifact, expiry, current
+publication state and any missing prerequisite. Equal input bytes alone
+cannot establish publication. Preserve earlier failures and pending results.
+
+Distinguish a PR candidate, the first trusted-main publisher and ordinary
+registry reads. Check that no producer depends on its own downstream success.
+Require the backend publication before dependent Prometheus recovery. After
+merge, verify each affected publisher and its consuming jobs on the actual
+squash, including digest-bound reads and required native controls. If a
+prerequisite failed, identify its owner and the specific recovery operation
+before retrying.
 
 Before pushing Caddy source changes, compare the complete canonical Caddy input
 inventory (paths, modes, byte counts and SHA-256) with the authenticated original
@@ -1021,9 +1127,46 @@ handoff after any governed input change. For #2484 on
 and the historical controller and ORAS corrections, dispatch `candidate-D`
 with `caddy_source_sha` equal to the frozen published head. Subsequent publisher
 repairs use the source-bound operand in the publisher repair procedure above. A build start spends that
-head's authorization. Ordinary PR and exact merged-main runs require one
-successful original artifact from the same designated PR and identical governed
-inputs. At prebuild, confirm the admitted PR number and exact source head. Stage the
+head's authorization. Designated producer PRs and their main merges require
+one original artifact from the same designated PR and identical governed inputs.
+A same-repository verifier change may consume the original D from an independently
+merged publisher repair. Update the verifier and the matching digest in both
+deployment wrappers. The bounded receiver also admits the existing verifier test,
+its operational instructions and ledger, and the direct per-PR mapping closeout.
+The distinct PostgreSQL OpenSSL receiver on `codex/pg-main-openssl-20261215`
+uses the same reviewed twenty-file change for Caddy and Alertmanager. Keep both
+deployment wrappers executable and retain the actual base's Alertmanager helper
+digest. Only the reviewed PostgreSQL blocks and two Compose image lines may
+change in those shared files. Recheck the reviewed Git object pairs, including
+the ledger and signed index, if the base advances. The optional native scanner
+baseline must retain its projection, except for the exact three public staging
+Compose fingerprints. Bind those rows to the actual old and new Compose SHA-256,
+the full quoted value in the pinned observer and its two quoted halves in the
+pinned test. Preserve all other settings and findings. Allow only a direct
+regular mapping-only closeout. Bind the original PR tree to its first-parent squash
+before using the later Compose templates. Neither ordinary receiver can
+authorize a publisher dispatch.
+
+Keep every Caddy build input identical. The current base's two controller pins
+identify the merged issuer. Its original CI/CD reads, successful main import
+and retained archive must bind the same original D. The receiver also verifies
+the original run’s distinct retained compiler artifact, its qualification steps,
+expiry, download digest and native identity. Use the main archive's
+recorded run attempt, its successful native job and its timed upload. Attribute
+each finalized artifact to one completed upload interval before excluding a
+failed or cancelled upload. The decision must finish by the start of the
+upload. Count only unexpired witnesses with successful native import steps.
+Missing, unknown or ambiguous ownership or execution evidence
+blocks the read. A failed workflow qualifies only with successful `changes` and
+`caddy-contract` jobs and an independently failed `build-and-test` job in the
+same authenticated attempt. The independently designated D still requires
+attempt one. At acquisition and final recheck, the ordinary reader binds the
+selected original D job and its raw ZIP to its successful upload and transport
+verification, including when a later contract import renewed the read window. Check the earliest observed expiry of the retained main witness,
+the original D and the live Q/S/C sources after acquisition and again after the
+final receiver/base read. Equality at either check blocks admission. The original
+24-hour window governs the historical CI/CD reads. Both PR and squash run the current native checks. A change to
+the Caddy checker or workflow uses the designated publisher-repair procedure. At prebuild, confirm the admitted PR number and exact source head. Stage the
 verified tracked frontend files in a fresh private Docker build context so ignored
 checkout files cannot enter the image. The historical #2494 designated branch
 retains its manual route.
@@ -1074,6 +1217,19 @@ retains its manual route.
   malformed or extra executable policies never inherit that exemption; active
   suppressions retain review and hard-expiry validation. Scanner/decode errors
   are errors, never successful negative controls or native-remediation proof.
+  Keep the shared dpkg rule inactive. Only the reviewed backend image jobs
+  may enable a private scan copy after checking the final configuration ID,
+  installed packages and source extraction paths. Bind the build report to
+  the same ID and use the attested backend digest for staging. A layer ID
+  alone cannot qualify another image. Require a negative control for an
+  unqualified image that inherits the same package layer.
+  Keep the 122 retired controls separate from the temporary
+  [dpkg controls](../docs/security/CVE-2026-91094-dpkg.md). Run the exact finding,
+  individual mismatches, decoder negatives and UTC cutoff cases with the
+  verified Trivy 0.74.0 and standalone 0.76.2 binaries. The standalone audit
+  filters unfixed findings before the policy, so require the strict image
+  scan and independent package and path checks. Remove the temporary rule
+  on fix availability or expiry.
 
 - Keep the client-only PostgreSQL SDK limited to configured password/SCRAM and
   verified TLS consumers. Unused GSS/LDAP features and their native package

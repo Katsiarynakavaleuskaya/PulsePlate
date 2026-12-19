@@ -17,8 +17,10 @@ from scripts.ci import fetch_docker_source_artifacts as source
 from scripts.ci import prometheus_source_image as transport
 
 
-@pytest.fixture
-def replacement(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+@pytest.fixture(params=[2513, 2508])
+def replacement(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> dict[str, Any]:
+    if request.param == 2508:
+        return source._alertmanager_accepted_producer()
     selected = deepcopy(source._ALERT_HISTORICAL_0342)
     selected.update(source="a" * 40, run=55, artifact=56, job=57, zip_sha256="a" * 64)
     selected["source_files"]["scripts/ci/fetch_docker_source_artifacts.py"] = "b" * 64
@@ -58,11 +60,12 @@ def test_compress_reader_route(
     fault: str | None,
     expected: str,
 ) -> None:
-    base = source._ALERT_COMPRESS_BASE
+    current = replacement["run"] == 50038304182
+    base = source._ALERT_XNET064_BASE if current else source._ALERT_COMPRESS_BASE
     head, controller, squash = "b" * 40, "c" * 40, "d" * 40
     pr_event = mode in ("own", "other")
-    number = 9999 if mode == "other" else 2513
-    branch = source._ALERT_COMPRESS_BRANCH
+    number = 9999 if mode == "other" else (2508 if current else 2513)
+    branch = source._ALERT_XNET064_BRANCH if current else source._ALERT_COMPRESS_BRANCH
     if fault == "wrong-branch" or (mode == "other" and fault != "reused-branch"):
         branch = "codex/other"
     current_main = {
@@ -94,10 +97,10 @@ def test_compress_reader_route(
         source_sha=head if pr_event else current_main,
         material_root=tmp_path,
         alertmanager_controller_source=controller if pr_event else current_main,
-        alertmanager_qualification_run=51,
-        alertmanager_qualification_artifact=52,
-        alertmanager_support_run=53,
-        alertmanager_support_artifact=54,
+        alertmanager_qualification_run=50035475499 if current else 51,
+        alertmanager_qualification_artifact=17107860381 if current else 52,
+        alertmanager_support_run=50036894860 if current else 53,
+        alertmanager_support_artifact=17106228256 if current else 54,
         alertmanager_qualification_source=replacement["source"],
         alertmanager_support_source=replacement["source"],
     )
@@ -130,7 +133,11 @@ def test_compress_reader_route(
         read: Any, record: dict[str, Any], *, subject: dict[str, str], historical: bool = False
     ) -> dict[str, str] | None:
         assert record == pr and historical == (mode == "first")
-        assert subject == source._alertmanager_repair_subject(replacement, "51/52", "53/54")
+        assert subject == source._alertmanager_repair_subject(
+            replacement,
+            "50035475499/17107860381" if current else "51/52",
+            "50036894860/17106228256" if current else "53/54",
+        )
         observed.append("historical" if historical else "live")
         if fault == "missing-D":
             return None
@@ -183,16 +190,23 @@ def test_compress_lineage_proves_both_pr_graphs(
             {"sha": "d" * 40, "parents": [{"sha": current}]},
         ],
     }
+    if replacement["run"] == 50038304182:
+        graph[2508] = graph[2513]
+        graph[2513] = [{"sha": source._ALERT_HISTORICAL_2513["source"], "parents": []}]
     if fault == "prior-missing":
         graph[2494].pop()
     elif fault == "source-unreachable":
-        graph[2513][-1]["parents"] = []
+        graph[2508 if 2508 in graph else 2513][-1]["parents"] = []
     seen: set[int] = set()
 
     class API:
         def json(self, path: str) -> dict[str, Any]:
             number = int(path.rsplit("/", 1)[1])
-            branch = source._ALERT_Q_BRANCH if number == 2494 else source._ALERT_COMPRESS_BRANCH
+            branch = {
+                2494: source._ALERT_Q_BRANCH,
+                2513: source._ALERT_COMPRESS_BRANCH,
+                2508: source._ALERT_XNET064_BRANCH,
+            }[number]
             return {
                 "number": number,
                 "commits": len(graph[number]),
@@ -208,7 +222,7 @@ def test_compress_lineage_proves_both_pr_graphs(
 
     if fault is None:
         assert source._alertmanager_original_lineage(API()) == "0.34.2"
-        assert seen == {2494, 2513}
+        assert seen == set(graph)
     else:
         reason = "membership" if fault == "prior-missing" else "ancestry"
         with pytest.raises(
@@ -241,8 +255,11 @@ def test_compress_before_render_is_configuration_only(
     )
 
     paths = source._ALERT_SELECTION_FILES
+    xnet064 = replacement["run"] == 50038304182
     previous = source._alertmanager_contract_subject(
-        historical_before=source._ALERT_HISTORICAL_0342
+        historical_before=(
+            source._ALERT_HISTORICAL_2513 if xnet064 else source._ALERT_HISTORICAL_0342
+        )
     )[0]
     current = source._alertmanager_contract_subject()[0]
     templates = {p: (source.REPO_ROOT / p).read_bytes() for p in paths[:5]}
@@ -253,7 +270,9 @@ def test_compress_before_render_is_configuration_only(
         before[path] = raw.replace(ALERTMANAGER_RUNTIME_REF.encode(), previous.encode(), 1)
     before[paths[5]] = b"inert historical fetcher"
     monkeypatch.setattr(
-        source, "_ALERT_COMPRESS_BASE_FETCHER", sha256(before[paths[5]]).hexdigest()
+        source,
+        "_ALERT_XNET064_BASE_FETCHER" if xnet064 else "_ALERT_COMPRESS_BASE_FETCHER",
+        sha256(before[paths[5]]).hexdigest(),
     )
     if fault == "fetcher-drift":
         before[paths[5]] += b"!"
