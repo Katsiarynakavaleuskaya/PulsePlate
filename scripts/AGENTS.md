@@ -430,6 +430,51 @@ selecting the new output. Qualify Caddy once after the final controller
 and caller selection. The original Alertmanager subject and Q/S/C
 artifacts identify the preceding selection through `5fd5c2cf`.
 
+### Monitoring image and checkpoint verification
+
+Before a long check on a fresh VPS receiver, follow the
+[remote preparation procedure](../docs/dev/REMOTE_DEVELOPMENT.md#agentoperator-quick-path).
+Check the selected controller in that receiver and use the development
+wheelhouse built with the runtime, test and development locks. A squash
+can omit the controller from the main history. A production client or the
+server's vector extension cannot supply the Python test binding.
+
+For a repair that changes monitoring inputs, reconcile Caddy, Prometheus,
+Alertmanager and the pinned database in the same source inventory. Check
+the actual command dependency lists and embedded versions, both users of
+the telemetry verifier, all three Prometheus wrappers and the CI, CD and
+Nightly callers. Keep every earlier attempt and original candidate bound
+to its own generation.
+
+For the OpenTelemetry repair on `codex/obs2a-rolling-staging-30d`, use
+the [reviewed dependency changes](../docs/security/CVE-2026-128085-otel.md)
+after the existing x/net and compress checks. Freeze the material with
+no selected outputs. The direct control child fills only
+`OWNER_2507_MATERIAL` with its real parent. Its direct child updates only
+the Prometheus operands in the six callers. Use the existing tool stage,
+select its actual output, then run `otel147-replay` and the read-only
+package check before releasing the pair on the same source. Select only
+the proven pair. Check the exact source and caller identities at each step.
+Use the Docker ID admitted by the Prometheus consumer for the full native
+scan. Preserve the HIGH/CRITICAL decision and reject the targeted advisory
+at every severity across all three images. A severity-only pass missed it
+in both Prometheus commands.
+
+Alertmanager preparation on that branch requires the exact open #2507
+head and the reviewed #2508 squash as base. The qualification, support
+inspection and candidate builds are read-only with respect to the registry.
+Keep the prior candidate and merged rebuild in the history. Publication
+requires the independent protected-main trio, complete native controls
+and immutable pullback. Budget all four publisher input reads and the
+registry operations within the original deadline.
+
+Serialize protected CD dispatches. A skipped compiler job in an unfinished
+run does not close its attempt. Check the terminal run, job and writer
+step for every predecessor before compiler recovery. A new Frontend CI
+run can shift a page during the Caddy history read. Only the bounded
+prepend with matching prior rows permits a restart. Require two identical
+complete inventories and reject missing, reordered or changed evidence.
+
 ### Go toolchain and module repair on PR 2508
 
 Keep the authenticated Prometheus PR evidence selector aligned in CI and CD.
