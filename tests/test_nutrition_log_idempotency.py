@@ -1,15 +1,22 @@
-"""Integration tests for nutrition log idempotency and applied tracking."""
+"""Integration tests for nutrition log idempotency and applied tracking.
+
+These routes exercise pending and failed inserts with anonymous test keys.
+See tests/edges/test_bayes_daily_adherence.py for the isolated PRO requests,
+concurrent writers and their effect on the daily projection.
+"""
 
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
 from typing import Generator, cast
+from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from app.middleware.api_tiers import derive_subject_id_from_api_key
 from app.models import JSONEncodedDict, NutritionEvent
@@ -34,11 +41,15 @@ def _headers(api_key: str) -> dict[str, str]:
 
 
 class _BrokenSession:
+    get_bind = Mock()
+
     def add(self, _obj: object) -> None:
         return None
 
     def commit(self) -> None:
         raise IntegrityError("boom", params=None, orig=Exception("boom"))
+
+    flush = commit
 
     def rollback(self) -> None:
         return None
@@ -59,11 +70,13 @@ class _Diag:
     constraint_name = nutrition_log.IDEMP_CONSTRAINT
 
 
-class _IdempotentOrig:
+class _IdempotentOrig(Exception):
     diag = _Diag()
 
 
 class _IdempotentSession:
+    get_bind = Mock()
+
     def add(self, _obj: object) -> None:
         return None
 
@@ -302,13 +315,6 @@ def test_idempotency_violation_checks() -> None:
 
 
 def test_mark_event_applied_is_noop_when_already_applied() -> None:
-    class _NoCommitSession:
-        def add(self, _obj: object) -> None:
-            raise AssertionError("unexpected add")
-
-        def commit(self) -> None:
-            raise AssertionError("unexpected commit")
-
     event = NutritionEvent(
         subject_id=1,
         day=date(2025, 12, 23),
@@ -317,7 +323,10 @@ def test_mark_event_applied_is_noop_when_already_applied() -> None:
         client_event_id="already-applied",
         payload={"applied": True},
     )
-    nutrition_log._mark_event_applied(_NoCommitSession(), event)
+    session = Mock(spec=Session)
+    nutrition_log._mark_event_applied(session, event)
+    session.flush.assert_not_called()
+    session.commit.assert_not_called()
 
 
 def test_json_encoded_dict_handles_none() -> None:
