@@ -19,6 +19,24 @@ from core.i18n import (
 )
 from core.locales import it
 
+# Expected complete messages are independent of catalog lookup and interpolation.
+RISK_COUNT = {
+    "en": "Risk factors: 123",
+    "en-US": "Risk factors: 123",
+    "en-GB": "Risk factors: 123",
+    "ar-SA": "عدد عوامل الخطر: 123",
+    "el": "Παράγοντες κινδύνου: 123",
+    "it": "Fattori di rischio: 123",
+    "ca": "Factors de risc: 123",
+    "zh-Hant": "風險因子：123 項",
+    "nl-NL": "Aantal risicofactoren: 123",
+    "pl": "Liczba czynników ryzyka: 123",
+    "pt-BR": "Fatores de risco: 123",
+    "pt-PT": "Fatores de risco: 123",
+    "ru": "Факторы риска: 123",
+    "es": "Factores de riesgo: 123",
+}
+
 
 @pytest.mark.parametrize(
     ("tag", "expected", "sample"),
@@ -48,7 +66,7 @@ def test_regional_catalog_selection(tag: str, expected: str, sample: str) -> Non
     assert get_locale_info(tag) == {"code": expected, "name": expected}
     assert manager.get(tag, "bmi_normal") == sample
     assert manager.load(tag) == load_translations(expected)
-    assert "123" in manager.get(tag, "bmi_pro_risk_factors", count=123)
+    assert manager.get(tag, "bmi_pro_risk_factors", count=123) == RISK_COUNT[expected]
 
 
 def test_variants_and_defensive_copies() -> None:
