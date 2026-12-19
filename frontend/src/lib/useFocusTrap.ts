@@ -1,5 +1,4 @@
-import { useCallback } from "react";
-import type { RefObject, KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, type RefObject, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 /**
  * Creates a keyboard handler that keeps focus trapped inside the provided container.

@@ -839,11 +839,25 @@ If it is not recorded here — it does not exist.
     - `npm:undici` `7.29.0` — [GHSA-2gqq-gqf2-x968](https://github.com/advisories/GHSA-2gqq-gqf2-x968), [GHSA-2jfj-6hjv-fm6j](https://github.com/advisories/GHSA-2jfj-6hjv-fm6j), [GHSA-3wwx-pv8p-q78v](https://github.com/advisories/GHSA-3wwx-pv8p-q78v), [GHSA-3xpg-4rpp-hhhm](https://github.com/advisories/GHSA-3xpg-4rpp-hhhm), [GHSA-8436-99hf-9mmv](https://github.com/advisories/GHSA-8436-99hf-9mmv), [GHSA-pmjh-fq2x-6v4x](https://github.com/advisories/GHSA-pmjh-fq2x-6v4x), [GHSA-r53p-7pc4-xj5r](https://github.com/advisories/GHSA-r53p-7pc4-xj5r), [GHSA-rfgv-xxqx-mfg5](https://github.com/advisories/GHSA-rfgv-xxqx-mfg5), [GHSA-rx4f-c7p8-82vq](https://github.com/advisories/GHSA-rx4f-c7p8-82vq), [GHSA-w293-vg96-wgc3](https://github.com/advisories/GHSA-w293-vg96-wgc3).
     - `npm:vite` `8.0.16` — [GHSA-587h-7wmj-h5pm](https://github.com/advisories/GHSA-587h-7wmj-h5pm), [GHSA-698v-4r3x-3vcv](https://github.com/advisories/GHSA-698v-4r3x-3vcv), [GHSA-r825-w8mm-5pxw](https://github.com/advisories/GHSA-r825-w8mm-5pxw).
 
-    CAB-07C achieved 13 of 14 acceptance criteria. Main CI and local sanity passed.
+    At the #2484 merge checkpoint, CAB-07C achieved 13 of 14 acceptance criteria.
+    Main CI and local sanity passed.
     The owner verified anonymous delivery of the encrypted archive. The six continuity
     records retain their original Drive IDs, and both CAB branches and all four CAB
-    worktrees have been removed after recovery. C13 remains partial until the
-    Prometheus publisher and its downstream CD checks succeed on the repaired main.
+    worktrees were removed after recovery. C13 was partial at that checkpoint.
+
+    CAB-07C follow-up confirmed C13 on the
+    [Prometheus repair #2506](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2506).
+    On [#2505](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2505),
+    the [publisher](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/46111947164/job/140882264853)
+    and [consumer](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/46111947258/job/140880093279)
+    succeeded on `828b282673a6ecb12c64c7bbc02881f38c8d7453`. The retained
+    `publication.json` records `unchanged_published` with zero compile and copy
+    invocations. The original #2484 failure remains recorded above.
+    C14 records historical recovery and cleanup. On December 19, 2026 the seven
+    encrypted files matched the inventory metadata and checksums. The archive
+    folder, inventory and files allowed editing by anyone with the link.
+    Read-only access and a fresh independent restore remain unverified.
+
     CLIENT-ARCH-1, CapEOS, CAB-07D, CAB-08 and CAB-09 remain open.
     No standalone docs-only, backlog-only or housekeeping PR is planned.
   - Reason (EN): Keep the accepted continuation visible without mixing production Swift,
@@ -869,13 +883,15 @@ If it is not recorded here — it does not exist.
     - [x] CAB-07B: UI-primitives lint cleanup and mandatory recursive cohort
       merged in #2471, carrying CAB-07A repository reconciliation; execution CLOSED
       with its own merge, post-merge and retained terminal receipts above.
-    - [ ] CAB-07C: active admitted pages/features lint cohort plus CAB-07B repository
-      closeout from actual merge/post-merge receipts; preserve product semantics.
-      Own acceptance and lifecycle evidence remain pending; no separate docs-only closeout PR.
-    - [ ] CAB-07D: later complete mandatory frontend lint coverage. Preserve the
-      original full/frontend and five residual API-test diagnostics for these slices;
-      CAB-07D stays open until those and every admitted remaining surface are closed.
-      CAB-07A's production result is not whole-frontend cleanliness.
+    - [ ] CAB-07C: pages/features lint and CAB-07B reconciliation merged in #2484.
+      See the C13 repair and the open archive access discrepancy above.
+    - [ ] CAB-07D: implement mandatory ESLint for all eligible `frontend/src`
+      TypeScript and TSX files. At `81500b69` the full glob returned 309 paths,
+      18 duplicate imports (including five in API tests), one regex spacing
+      error and one explicit-any warning. The three prior commands passed.
+      Candidate validation, hosted CI, review and merge remain pending.
+      This selection excludes declarations and the exact `src/api/schema.ts`
+      and makes no lint claim for files outside `frontend/src`.
     - [ ] CAB-08: Web bundle work; exact scope and DoD require its own admission.
     - [ ] CAB-09: Mac Catalyst/macOS admission; no platform support is changed by CAB-03.
   - DoD:

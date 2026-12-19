@@ -197,13 +197,15 @@ jobs:
           set -euo pipefail
           npm_binary="$(command -v npm)"
           node_binary="$(command -v node)"
+          git_binary="$(command -v git)"
           mkfifo_binary="$(command -v mkfifo)"
           case "$npm_binary" in /*) ;; *) exit 1 ;; esac
           case "$node_binary" in /*) ;; *) exit 1 ;; esac
+          case "$git_binary" in /*) ;; *) exit 1 ;; esac
           case "$mkfifo_binary" in /*) ;; *) exit 1 ;; esac
-          "$node_binary" - "$npm_binary" "$mkfifo_binary" <<'NODE'
+          "$node_binary" - "$npm_binary" "$mkfifo_binary" "$git_binary" <<'NODE'
           const assert = require('node:assert/strict');
-          const { createHash } = require('node:crypto');
+          const { createHash, randomUUID } = require('node:crypto');
           const fs = require('node:fs');
           const os = require('node:os');
           const path = require('node:path');
@@ -222,6 +224,97 @@ jobs:
             const mkfifo = process.argv[3];
             assert.ok(path.isAbsolute(mkfifo));
             const cli = path.join(path.dirname(require.resolve('eslint/package.json')), 'bin/eslint.js');
+
+            const sourceRoot = path.join(cwd, 'src');
+            const sourcePattern = 'src/**/*.{ts,tsx}';
+            function decodePath(bytes) {
+              const text = bytes.toString('utf8');
+              assert.ok(Buffer.from(text).equals(bytes), 'Invalid UTF-8 in source inventory');
+              return text;
+            }
+            function enumerateRegular(directory, scope) {
+              assert.ok(fs.lstatSync(directory).isDirectory(), `Unsupported ${scope} root: ${directory}`);
+              const files = [];
+              for (const raw of fs.readdirSync(directory, { encoding: 'buffer' })) {
+                const file = path.join(directory, decodePath(raw));
+                const stat = fs.lstatSync(file);
+                assert.ok(stat.isDirectory() || stat.isFile(), `Unsupported ${scope} entry: ${file}`);
+                if (stat.isDirectory()) files.push(...enumerateRegular(file, scope));
+                else files.push(file);
+              }
+              return files.sort();
+            }
+            function parseIndex(bytes) {
+              const raw = decodePath(bytes);
+              assert.ok(raw.endsWith('\0'), 'Incomplete Git source inventory');
+              const files = raw.slice(0, -1).split('\0').map(record => {
+                const tab = record.indexOf('\t');
+                assert.ok(tab > 0, 'Missing Git source path delimiter');
+                const header = record.slice(0, tab);
+                const file = record.slice(tab + 1);
+                assert.ok(/^(100644|100755) (?:[a-f0-9]{40}|[a-f0-9]{64}) 0$/.test(header), 'Expected regular stage-zero Git entry');
+                assert.ok(file.startsWith('src/') && path.relative(cwd, path.resolve(file)) === file, 'Invalid Git source path');
+                return path.resolve(file);
+              });
+              assert.ok(new Set(files).size === files.length, 'Duplicate Git source path');
+              return files.sort();
+            }
+            function matchInventory(index, tree) {
+              const tracked = new Set(index);
+              const actual = new Set(tree);
+              assert.equal(actual.size, tree.length, 'Duplicate filesystem path');
+              const missing = index.filter(file => !actual.has(file));
+              const extra = tree.filter(file => !tracked.has(file));
+              assert.ok(!missing.length && !extra.length, JSON.stringify({ missing, extra }));
+            }
+            function isTypeScript(file) {
+              return (file.endsWith('.ts') || file.endsWith('.tsx')) && !file.endsWith('.d.ts');
+            }
+            function selectSource(files) {
+              const selected = files.filter(file => isTypeScript(file) && file !== path.join(sourceRoot, 'api/schema.ts'));
+              assert.ok(selected.length > 0, 'Empty TypeScript source selection');
+              return selected;
+            }
+            const git = process.argv[4];
+            assert.ok(path.isAbsolute(git));
+            const listing = spawnSync(git, ['-c', 'core.fsmonitor=false', 'ls-files', '--stage', '-z', '--', 'src'], {
+              cwd, timeout, maxBuffer: 8 * 1024 * 1024,
+              env: { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_OPTIONAL_LOCKS: '0' },
+            });
+            assert.equal(listing.error, undefined);
+            assert.equal(listing.signal, null);
+            assert.equal(listing.status, 0, listing.stderr.toString());
+            const indexed = parseIndex(listing.stdout);
+            const originalTree = enumerateRegular(sourceRoot, 'source');
+            matchInventory(indexed, originalTree);
+            const originalSourcePaths = selectSource(indexed);
+            const originalSources = sourceHashes(originalTree);
+
+            const probeName = 'src/a\tprobe.ts';
+            const entry = (mode, stage) => Buffer.from(`${mode} ${'a'.repeat(40)} ${stage}\t${probeName}\0`);
+            const regular = entry('100644', 0);
+            const canonicalProbe = path.resolve(probeName);
+            assert.deepEqual(parseIndex(regular), [canonicalProbe]);
+            assert.deepEqual(parseIndex(entry('100755', 0)), [canonicalProbe]);
+            for (const [bytes, message] of [
+              [entry('160000', 0), 'Expected regular stage-zero Git entry'],
+              [entry('120000', 0), 'Expected regular stage-zero Git entry'],
+              [entry('100644', 1), 'Expected regular stage-zero Git entry'],
+              [regular.subarray(0, -1), 'Incomplete Git source inventory'],
+              [Buffer.concat([regular, regular]), 'Duplicate Git source path'],
+              [Buffer.from([0xff, 0]), 'Invalid UTF-8 in source inventory'],
+            ]) {
+              assert.throws(() => parseIndex(bytes), { name: 'AssertionError', message });
+            }
+            assert.throws(() => matchInventory(indexed, originalTree.slice(1)), {
+              name: 'AssertionError', message: JSON.stringify({ missing: [indexed[0]], extra: [] }),
+            });
+            const foreign = path.join(cwd, 'foreign.txt');
+            assert.throws(() => matchInventory(indexed, [...originalTree, foreign]), {
+              name: 'AssertionError', message: JSON.stringify({ missing: [], extra: [foreign] }),
+            });
+            console.log(JSON.stringify({ control: 'source-index-negatives', evidence: 'synthetic records and inventory mutations' }));
+
             const patterns = ['src/api/*.ts', 'src/api/premium/*.ts', 'src/lib/analytics.ts'];
             function enumerateFoundation() {
               return [...['src/api', 'src/api/premium'].flatMap(directory =>
@@ -238,6 +331,50 @@ jobs:
             const results = await eslint.lintFiles(patterns);
             assert.deepEqual(results.map(result => result.filePath).sort(), expectedPaths);
             console.log(JSON.stringify({ control: 'membership', files: expected.sort() }));
+
+            function assertSourceResults(report, inventory) {
+              const actual = report.map(result => result.filePath).sort();
+              assert.ok(actual.every((file, i) => !i || file !== actual[i - 1]), 'Duplicate source result');
+              assert.ok(actual.length === inventory.length, 'Wrong source result count');
+              assert.ok(actual.every((file, i) => file === inventory[i]), 'Unexpected source result path');
+              for (const result of report) {
+                const file = JSON.stringify(result.filePath);
+                assert.equal(result.fatalErrorCount, 0, file);
+                assert.equal(result.errorCount, 0, file);
+                assert.equal(result.warningCount, 0, file);
+                assert.deepEqual(result.messages, [], file);
+                assert.ok(Array.isArray(result.suppressedMessages) && result.suppressedMessages.length === 0, `Suppressed diagnostics: ${file}`);
+              }
+            }
+            async function lintSource(engine, inventory) {
+              for (const file of inventory) {
+                assert.ok((await engine.isPathIgnored(file)) === false, `Ignored source: ${JSON.stringify(file)}`);
+              }
+              const report = await engine.lintFiles([sourcePattern]);
+              assertSourceResults(report, inventory);
+              return report;
+            }
+            const sourceReport = await lintSource(eslint, originalSourcePaths);
+            console.log(JSON.stringify({ control: 'source-membership', files: originalSourcePaths.map(file => path.relative(cwd, file)) }));
+            const [first, second, ...rest] = sourceReport;
+            for (const [message, mutated] of [
+              ['Wrong source result count', sourceReport.slice(1)],
+              ['Unexpected source result path', [{ ...first, filePath: path.join(cwd, 'foreign.ts') }, second, ...rest]],
+              ['Duplicate source result', [second, second, ...rest]],
+              [`Suppressed diagnostics: ${JSON.stringify(first.filePath)}`, [{ ...first, suppressedMessages: undefined }, second, ...rest]],
+            ]) {
+              assert.throws(() => assertSourceResults(mutated, originalSourcePaths), { name: 'AssertionError', message });
+            }
+            const oneIgnored = new ESLint({ overrideConfigFile: config, overrideConfig: [{ ignores: ['src/lib/analytics.ts'] }] });
+            await assert.rejects(lintSource(oneIgnored, originalSourcePaths), {
+              name: 'AssertionError', message: `Ignored source: ${JSON.stringify(path.resolve('src/lib/analytics.ts'))}`,
+            });
+            const allIgnored = new ESLint({ overrideConfigFile: config, overrideConfig: [{ ignores: ['src/**'] }] });
+            await assert.rejects(allIgnored.lintFiles([sourcePattern]), {
+              messageTemplate: 'all-matched-files-ignored', messageData: { pattern: sourcePattern },
+            });
+            console.log(JSON.stringify({ control: 'source-negative-results', synthetic: ['omitted', 'foreign', 'duplicate', 'missing-suppressions'], native: ['one-ignored', 'all-ignored'] }));
+
             const ignored = new ESLint({ overrideConfigFile: config, overrideConfig: [{ ignores: ['src/api/*.ts'] }] });
             const ignoredFile = expected.find(file => path.dirname(file) === 'src/api');
             assert.ok(ignoredFile);
@@ -315,16 +452,7 @@ jobs:
               name, directory: path.join(cwd, 'src', name), pattern: `src/${name}/**/*.{ts,tsx}`,
             }));
             function enumeratePageFeature(directory) {
-              assert.ok(fs.lstatSync(directory).isDirectory(), `Unsupported pages/features root: ${directory}`);
-              const files = [];
-              for (const name of fs.readdirSync(directory).sort()) {
-                const file = path.join(directory, name);
-                const stat = fs.lstatSync(file);
-                assert.ok(stat.isDirectory() || stat.isFile(), `Unsupported pages/features entry: ${file}`);
-                if (stat.isDirectory()) files.push(...enumeratePageFeature(file));
-                else if ((name.endsWith('.ts') || name.endsWith('.tsx')) && !name.endsWith('.d.ts')) files.push(file);
-              }
-              return files.sort();
+              return enumerateRegular(directory, 'pages/features').filter(isTypeScript);
             }
             function requirePageFeatureRoots(roots) {
               return roots.map(root => {
@@ -394,27 +522,37 @@ jobs:
                 assert.ok(createHash('sha256').update(fs.readFileSync(file)).digest('hex') === digest, `Source bytes changed: ${file}`);
               }
             }
-            const originalSources = sourceHashes([...expectedPaths, ...originalUI, ...originalPageFeaturePaths]);
             async function withOwnedCleanup(phase, action) {
               const owned = [];
               let primaryError;
+              let failed = false;
               const cleanupErrors = [];
               try {
                 await action(owned);
               } catch (error) {
                 primaryError = error;
+                failed = true;
               } finally {
                 for (const directory of [...owned].reverse()) {
                   try {
+                    if (typeof directory === 'function') {
+                      directory();
+                      continue;
+                    }
                     fs.rmSync(directory, { recursive: true, force: true });
                     assert.equal(fs.existsSync(directory), false, directory);
                   } catch (error) { cleanupErrors.push(error); }
                 }
-                const restorations = [
+                // Never read an old descendant path after a failed tree traversal.
+                let restoredTree;
+                try { restoredTree = enumerateRegular(sourceRoot, 'source'); }
+                catch (error) { cleanupErrors.push(error); }
+                const restorations = restoredTree ? [
+                  ['source', () => restoredTree, originalTree],
                   ['foundation', () => enumerateFoundation().map(file => path.resolve(file)).sort(), expectedPaths],
                   ['ui', () => requireUISelection(uiRoot), originalUI],
                   ...originalPageFeatures.map(root => [root.name, () => requirePageFeatureRoots([root])[0].files, root.files]),
-                ];
+                ] : [];
                 for (const [name, enumerate, inventory] of restorations) {
                   const failuresBefore = cleanupErrors.length;
                   let restored;
@@ -435,8 +573,58 @@ jobs:
                   }
                 }
               }
-              if (cleanupErrors.length) throw new AggregateError(primaryError ? [primaryError, ...cleanupErrors] : cleanupErrors, 'Owned cleanup or source readback failed');
-              if (primaryError) throw primaryError;
+              if (cleanupErrors.length) throw new AggregateError(failed ? [primaryError, ...cleanupErrors] : cleanupErrors, 'Owned cleanup or source readback failed');
+              if (failed) throw primaryError;
+            }
+
+            function controlOptions(scratch) {
+              const userconfig = path.join(scratch, 'user.npmrc');
+              const globalconfig = path.join(scratch, 'global.npmrc');
+              fs.writeFileSync(userconfig, '');
+              fs.writeFileSync(globalconfig, '');
+              fs.writeFileSync(path.join(scratch, 'package.json'), JSON.stringify({ name: 'foundation-startup-control', private: true, scripts: {} }));
+              const env = {
+                PATH: path.dirname(process.execPath),
+                TMPDIR: scratch,
+                CI: 'true',
+                npm_config_userconfig: userconfig,
+                npm_config_globalconfig: globalconfig,
+                npm_config_cache: path.join(scratch, 'cache'),
+                npm_config_update_notifier: 'false',
+              };
+              return { cwd, env, encoding: 'utf8', timeout, maxBuffer: 1024 * 1024 };
+            }
+            const cases = [
+              ['clean', 'export const value: number = 1;\n', null, 0, 0],
+              ['error', 'import { readFileSync } from "node:fs";\nimport { existsSync } from "node:fs";\nexport const read = (file: string) => existsSync(file) ? readFileSync(file, "utf8") : "";\n', 'no-duplicate-imports', 2, 1],
+              ['warning', 'export const value: any = 1;\n', '@typescript-eslint/no-explicit-any', 1, 1],
+            ];
+            function runCli(file, options, source, exit) {
+              fs.writeFileSync(file, source);
+              const result = spawnSync(process.execPath, [cli, '--config', config, '--max-warnings=0', '--format', 'json', file], options);
+              assert.equal(result.error, undefined);
+              assert.equal(result.signal, null);
+              assert.equal(result.status, exit, result.stderr);
+              const report = JSON.parse(result.stdout);
+              assert.equal(report.length, 1);
+              assert.equal(report[0].filePath, file);
+              return report;
+            }
+            function checkCli(file, options, name, source, ruleId, severity, exit) {
+              const report = runCli(file, options, source, exit);
+              assert.equal(report[0].fatalErrorCount, 0);
+              assert.equal(report[0].errorCount, severity === 2 ? 1 : 0);
+              assert.equal(report[0].warningCount, severity === 1 ? 1 : 0);
+              assert.deepEqual(report[0].suppressedMessages, []);
+              const messages = report[0].messages;
+              if (ruleId === null) assert.deepEqual(messages, []);
+              else {
+                assert.equal(messages.length, 1);
+                assert.equal(messages[0].ruleId, ruleId);
+                assert.equal(messages[0].severity, severity);
+                assert.notEqual(messages[0].fatal, true);
+              }
+              console.log(JSON.stringify({ control: name, file, exit, messages }));
             }
 
             await withOwnedCleanup('normal', async owned => {
@@ -465,21 +653,7 @@ jobs:
                 });
                 console.log(JSON.stringify({ control, diagnostic: 'Authored UI selection must be nonempty' }));
               }
-              const userconfig = path.join(scratch, 'user.npmrc');
-              const globalconfig = path.join(scratch, 'global.npmrc');
-              fs.writeFileSync(userconfig, '');
-              fs.writeFileSync(globalconfig, '');
-              fs.writeFileSync(path.join(scratch, 'package.json'), JSON.stringify({ name: 'foundation-startup-control', private: true, scripts: {} }));
-              const env = {
-                PATH: path.dirname(process.execPath),
-                TMPDIR: scratch,
-                CI: 'true',
-                npm_config_userconfig: userconfig,
-                npm_config_globalconfig: globalconfig,
-                npm_config_cache: path.join(scratch, 'cache'),
-                npm_config_update_notifier: 'false',
-              };
-              const options = { cwd, env, encoding: 'utf8', timeout, maxBuffer: 1024 * 1024 };
+              const options = controlOptions(scratch);
               const pageFeatureFixtures = new Map();
               for (const root of pageFeatureRoots) {
                 const directory = fs.mkdtempSync(path.join(root.directory, 'cab07c-native-'));
@@ -541,11 +715,6 @@ jobs:
                 name: 'AssertionError', message: `Source bytes changed: ${specimen}`,
               });
               console.log(JSON.stringify({ control: 'pages-features-changed-bytes', evidence: 'assertion control over changed owned specimen; originals untouched' }));
-              const cases = [
-                ['clean', 'export const value: number = 1;\n', null, 0, 0],
-                ['error', 'import { readFileSync } from "node:fs";\nimport { existsSync } from "node:fs";\nexport const read = (file: string) => existsSync(file) ? readFileSync(file, "utf8") : "";\n', 'no-duplicate-imports', 2, 1],
-                ['warning', 'export const value: any = 1;\n', '@typescript-eslint/no-explicit-any', 1, 1],
-              ];
               const tsxCases = [
                 ['ui-clean', 'export const Sample = () => <div />;\n', null, 0, 0],
                 ['ui-error', 'import { readFileSync } from "node:fs";\nimport { existsSync } from "node:fs";\nexport const Sample = () => <div>{existsSync("x") ? readFileSync("x", "utf8") : ""}</div>;\n', 'no-duplicate-imports', 2, 1],
@@ -556,27 +725,7 @@ jobs:
                 const scope = name.split('-')[0];
                 const extension = name.includes('-') ? 'tsx' : 'ts';
                 const file = path.join(pageFeatureFixtures.get(scope) ?? fixtures, `${name}.${extension}`);
-                fs.writeFileSync(file, source);
-                const result = spawnSync(process.execPath, [cli, '--config', config, '--max-warnings=0', '--format', 'json', file], options);
-                assert.equal(result.error, undefined);
-                assert.equal(result.signal, null);
-                assert.equal(result.status, exit, result.stderr);
-                const report = JSON.parse(result.stdout);
-                assert.equal(report.length, 1);
-                assert.equal(report[0].filePath, file);
-                assert.equal(report[0].fatalErrorCount, 0);
-                assert.equal(report[0].errorCount, severity === 2 ? 1 : 0);
-                assert.equal(report[0].warningCount, severity === 1 ? 1 : 0);
-                assert.deepEqual(report[0].suppressedMessages, []);
-                const messages = report[0].messages;
-                if (ruleId === null) assert.deepEqual(messages, []);
-                else {
-                  assert.equal(messages.length, 1);
-                  assert.equal(messages[0].ruleId, ruleId);
-                  assert.equal(messages[0].severity, severity);
-                  assert.notEqual(messages[0].fatal, true);
-                }
-                console.log(JSON.stringify({ control: name, exit: result.status, messages }));
+                checkCli(file, options, name, source, ruleId, severity, exit);
               }
               const missingConfig = path.join(scratch, 'missing-eslint.config.cjs');
               const configFailure = spawnSync(process.execPath, [cli, '--config', missingConfig, path.join(fixtures, 'clean.ts')], options);
@@ -620,6 +769,102 @@ jobs:
               assert.ok(emptyUIFailure.stderr.includes(emptyUIPattern));
               console.log(JSON.stringify({ control: 'ui-unmatched-pattern', exit: emptyUIFailure.status, diagnostic: 'No files matching', pattern: emptyUIPattern }));
             });
+
+            function createRootProbe(owned, file) {
+              const fd = fs.openSync(file, 'wx');
+              owned.push(() => fs.unlinkSync(file));
+              try {
+                fs.writeFileSync(fd, 'export const value = 1;\n');
+              } finally {
+                fs.closeSync(fd);
+              }
+            }
+            await withOwnedCleanup('source', async owned => {
+              const directory = fs.mkdtempSync(path.join(sourceRoot, 'cab07d-native-'));
+              owned.push(directory);
+              const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'source-controls-'));
+              owned.push(scratch);
+              const options = controlOptions(scratch);
+              const rootProbe = `${directory}.ts`;
+              createRootProbe(owned, rootProbe);
+              assert.throws(() => createRootProbe(owned, rootProbe), { code: 'EEXIST', path: rootProbe });
+              assert.equal(fs.readFileSync(rootProbe, 'utf8'), 'export const value = 1;\n');
+              const probes = ['nested/probe.ts', 'sample.test.ts', 'sample.stories.tsx', 'a b.ts', 'api/schema.ts'];
+              const added = probes.map(name => path.join(directory, name));
+              for (const file of added) {
+                fs.mkdirSync(path.dirname(file), { recursive: true });
+                fs.writeFileSync(file, 'export const value = 1;\n');
+              }
+              await lintSource(eslint, [...originalSourcePaths, rootProbe, ...added].sort());
+              console.log(JSON.stringify({ control: 'source-new-members', files: [rootProbe, ...added] }));
+
+              const empty = path.join(scratch, 'empty');
+              assert.throws(() => enumerateRegular(empty, 'source'), { code: 'ENOENT', path: empty });
+              fs.mkdirSync(empty);
+              const requireEmptyRejection = () => assert.throws(() => selectSource(enumerateRegular(empty, 'source')), {
+                name: 'AssertionError', message: 'Empty TypeScript source selection',
+              });
+              requireEmptyRejection();
+              fs.writeFileSync(path.join(empty, 'only.d.ts'), 'declare const value: number;\n');
+              requireEmptyRejection();
+              const alias = path.join(scratch, 'alias');
+              fs.symlinkSync(empty, alias);
+              assert.throws(() => enumerateRegular(alias, 'source'), {
+                name: 'AssertionError', message: `Unsupported source root: ${alias}`,
+              });
+              const link = path.join(empty, 'alias.d.ts');
+              fs.symlinkSync(rootProbe, link);
+              assert.throws(() => enumerateRegular(empty, 'source'), {
+                name: 'AssertionError', message: `Unsupported source entry: ${link}`,
+              });
+              fs.unlinkSync(link);
+              const fifo = path.join(empty, 'pipe.txt');
+              const created = spawnSync(mkfifo, [fifo], options);
+              assert.equal(created.error, undefined);
+              assert.equal(created.signal, null);
+              assert.equal(created.status, 0, created.stderr);
+              assert.ok(fs.lstatSync(fifo).isFIFO());
+              assert.throws(() => enumerateRegular(empty, 'source'), {
+                name: 'AssertionError', message: `Unsupported source entry: ${fifo}`,
+              });
+              console.log(JSON.stringify({ control: 'source-filesystem-negatives', cases: ['missing', 'empty', 'declaration-only', 'symlinks', 'fifo'] }));
+
+              const file = added[0];
+              for (const [name, source, ruleId, severity, exit] of cases) {
+                checkCli(file, options, `source-${name}`, source, ruleId, severity, exit);
+              }
+              const [fatal] = runCli(file, options, 'export const value = ;\n', 1);
+              assert.deepEqual(fatal.suppressedMessages, []);
+              assert.equal(fatal.fatalErrorCount, 1);
+              assert.equal(fatal.errorCount, 1);
+              assert.equal(fatal.warningCount, 0);
+              assert.equal(fatal.messages.length, 1);
+              assert.equal(fatal.messages[0].fatal, true);
+              assert.equal(fatal.messages[0].ruleId, null);
+              assert.equal(fatal.messages[0].severity, 2);
+              assert.match(fatal.messages[0].message, /^Parsing error:/);
+              const [suppressed] = runCli(file, options, '// eslint-disable-next-line @typescript-eslint/no-explicit-any\nexport const value: any = 1;\n', 0);
+              assert.equal(suppressed.suppressedMessages.length, 1);
+              assert.equal(suppressed.suppressedMessages[0].ruleId, '@typescript-eslint/no-explicit-any');
+              assert.throws(() => assertSourceResults([suppressed], [file]), {
+                name: 'AssertionError', message: `Suppressed diagnostics: ${JSON.stringify(file)}`,
+              });
+              const broken = path.join(scratch, 'broken.config.cjs');
+              fs.writeFileSync(broken, 'throw new Error("CAB07D config load failure");\n');
+              const failure = spawnSync(process.execPath, [cli, '--config', broken, rootProbe], options);
+              assert.equal(failure.error, undefined);
+              assert.equal(failure.signal, null);
+              assert.equal(failure.status, 2);
+              assert.match(failure.stderr, /CAB07D config load failure/);
+              assert.ok(failure.stderr.includes(broken));
+              const missing = spawnSync(npm, ['run', 'lint'], { ...options, cwd: scratch });
+              assert.equal(missing.error, undefined);
+              assert.equal(missing.signal, null);
+              assert.equal(missing.status, 1);
+              assert.match(missing.stderr, /Missing script: "lint"/);
+              console.log(JSON.stringify({ control: 'source-cli-negatives', file, fatal: fatal.messages, suppressed: suppressed.suppressedMessages, configExit: failure.status, missingScriptExit: missing.status }));
+            });
+
             const sentinel = new Error('Deliberate owned-fixture failure');
             await assert.rejects(withOwnedCleanup('deliberate-failure', async owned => {
               for (const directory of [uiRoot, ...pageFeatureRoots.map(root => root.directory)]) {
@@ -627,11 +872,19 @@ jobs:
                 owned.push(fixture);
                 fs.writeFileSync(path.join(fixture, 'clean.ts'), 'export const sample = 1;\n');
               }
+              createRootProbe(owned, path.join(sourceRoot, 'cab07d-' + randomUUID() + '.ts'));
               throw sentinel;
             }), error => error === sentinel);
             console.log(JSON.stringify({ control: 'pages-features-deliberate-failure-cleanup', diagnostic: sentinel.message, evidence: 'real owned cleanup/readback; sentinel identity only accepted' }));
+            const cleanupFailure = new Error('Deliberate cleanup failure');
+            await assert.rejects(withOwnedCleanup('combined-failure', async owned => {
+              owned.push(() => { throw cleanupFailure; });
+              throw sentinel;
+            }), error => error instanceof AggregateError && error.errors.length === 2 &&
+              error.errors[0] === sentinel && error.errors[1] === cleanupFailure);
           })().catch(error => {
-            console.error(error);
+            const errors = error instanceof AggregateError ? [error, ...error.errors] : [error];
+            for (const cause of errors) console.error(JSON.stringify(cause?.stack ?? String(cause)));
             process.exitCode = 1;
           });
           NODE
@@ -688,6 +941,9 @@ jobs:
 
       - name: Lint pages and features
         run: npm run lint:pages-features
+
+      - name: Lint complete frontend source
+        run: npm run lint
 
       - name: Run vitest suite
         run: npm run test -- --coverage

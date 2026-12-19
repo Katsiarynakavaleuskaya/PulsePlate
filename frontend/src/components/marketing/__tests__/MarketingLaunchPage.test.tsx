@@ -18,8 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { axe } from 'jest-axe';
-import postcss from 'postcss';
-import type { Root } from 'postcss';
+import postcss, { type Root } from 'postcss';
 import { MemoryRouter } from 'react-router-dom';
 import * as ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -28,8 +27,9 @@ import {
   FITCHEF_DEMO_INITIAL_STATE,
   FitChefValueDemo,
   fitChefValueDemoReducer,
+  type FitChefDemoEvent,
+  type FitChefDemoState,
 } from '../FitChefValueDemo';
-import type { FitChefDemoEvent, FitChefDemoState } from '../FitChefValueDemo';
 
 const currentDirectory = dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = resolve(currentDirectory, '../../../../..');

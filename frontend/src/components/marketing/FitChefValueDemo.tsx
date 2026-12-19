@@ -1,5 +1,4 @@
-import { useReducer } from 'react';
-import type { JSX } from 'react';
+import { useReducer, type JSX } from 'react';
 import enduranceImage from '../../assets/brand/fitchef-public-demo/v1/activity-palette/endurance.webp';
 import movementImage from '../../assets/brand/fitchef-public-demo/v1/activity-palette/movement-everyday-fitness.webp';
 import strengthImage from '../../assets/brand/fitchef-public-demo/v1/activity-palette/strength-power.webp';

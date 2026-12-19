@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
-import type { FitChefSupportHandoffResponse } from '../fitchefSupportHandoff';
 
 const apiMock = vi.hoisted(() => vi.fn());
 
@@ -18,6 +17,7 @@ import {
   parseFitChefSupportHandoffResponse,
   requestFitChefSupportHandoff,
   type FitChefSupportHandoffRequest,
+  type FitChefSupportHandoffResponse,
   type FitChefSupportNeed,
 } from '../fitchefSupportHandoff';
 

@@ -1,6 +1,5 @@
 import type { JSX } from 'react';
-import type { LucideIcon } from 'lucide-react';
-import { Activity, CalendarDays, Compass, MousePointerClick } from 'lucide-react';
+import { Activity, CalendarDays, Compass, MousePointerClick, type LucideIcon } from 'lucide-react';
 import { MarketingCard, MarketingSection, SectionHeader } from './MarketingPrimitives';
 
 type HowItWorksStep = {

@@ -2,8 +2,7 @@ import { Capacitor } from "@capacitor/core";
 import { Share } from "@capacitor/share";
 import { Filesystem, Directory } from "@capacitor/filesystem";
 import { fetchBlob } from "../api/client";
-import type { SignedLink, SignedLinkOptions } from "./sharedLinks";
-import { requestSignedLink } from "./sharedLinks";
+import { requestSignedLink, type SignedLink, type SignedLinkOptions } from "./sharedLinks";
 
 const TECH_ERROR_PATTERN = /network|failed|exception|stack|error|undefined|not found|timeout|internal/i;
 

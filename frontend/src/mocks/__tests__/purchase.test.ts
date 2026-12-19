@@ -1,5 +1,4 @@
-import { HttpHandler } from "msw";
-import type { RequestHandler } from "msw";
+import { HttpHandler, type RequestHandler } from "msw";
 import { expect, test } from "vitest";
 import { handlers } from "../handlers";
 
