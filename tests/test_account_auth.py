@@ -31,6 +31,7 @@ from sqlalchemy import create_engine, delete, func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
 
 from app.security import account_session as auth
 from app.services import apple_sign_in as apple
@@ -375,8 +376,20 @@ def test_exchange_validation_redacts_inputs(
         )
         checked(response, 422)
         assert "sensitive" not in response.text
-    checked(client.post(EXCHANGE, content=b"not-json"), 422)
+    payload = make_payload(client, provider)
+    encoded = json.dumps(payload)
+    checked(client.post(EXCHANGE, content=encoded, headers={"Content-Type": "text/plain"}), 422)
+    checked(client.post(EXCHANGE, json={**payload, "extra": "sensitive"}), 422)
+    checked(
+        client.post(
+            EXCHANGE,
+            content=encoded + " " * 16384,
+            headers={"Content-Type": "application/json"},
+        ),
+        422,
+    )
     assert not provider.calls
+    checked(client.post(EXCHANGE, json=payload))
 
 
 def test_provider_failures(
@@ -601,7 +614,11 @@ def test_sqlite_migration_preserves_legacy_child_and_refuses_unsafe_downgrade(
     events = scripts.get_revision("202512220001")
     revision = scripts.get_revision("202612190001")
     assert first and events and revision
-    engine = create_engine(f"sqlite:///{tmp_path / 'upgrade.sqlite3'}")
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'upgrade.sqlite3'}",
+        poolclass=NullPool,
+        connect_args={"check_same_thread": False},
+    )
     try:
         with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
             conn.exec_driver_sql("PRAGMA foreign_keys=ON")
@@ -913,7 +930,11 @@ def test_expired_cleanup_is_bounded(
 def test_sqlite_simultaneous_first_login(
     isolated_sqlite_database: Path, provider: Provider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    engine = create_engine(f"sqlite:///{isolated_sqlite_database}", pool_size=2, max_overflow=0)
+    engine = create_engine(
+        f"sqlite:///{isolated_sqlite_database}",
+        poolclass=NullPool,
+        connect_args={"check_same_thread": False},
+    )
     factory = sessionmaker(engine)
     monkeypatch.setattr(db, "get_session_factory", lambda: factory)
     barrier = Barrier(2, timeout=10)
@@ -1006,9 +1027,18 @@ def test_apple_public_key_rotation_cooldown_and_budget(
     assert provider.calls == 3  # One public key fetch, two exchanges.
 
     def unknown_key() -> None:
-        payload = make_payload(client, provider)
-        header = b'{"kid":"unknown","alg":"RS256"}'
-        payload["identity_token"] = provider.sign("nonce", header=header)
+        challenge = checked(client.post(START))
+        nonce = string_field(challenge, "nonce")
+        provider.response = provider.sign(nonce)
+        token = provider.sign(nonce, header=b'{"kid":"unknown","alg":"RS256"}')
+        # With that key ID admitted, the same signature and challenge must pass.
+        matching_key = {**provider.jwk(), "kid": "unknown"}
+        assert apple._verify(apple._parse(token), [matching_key], "native.app", nonce) == "owner-a"
+        payload = {
+            "state": string_field(challenge, "state"),
+            "code": "test-authorization-code",
+            "identity_token": token,
+        }
         checked(client.post(EXCHANGE, json=payload), 401)
 
     unknown_key()
