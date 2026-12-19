@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 import subprocess
 import sys
-from typing import Any
+from typing import NotRequired, TypedDict
 
 import pytest
 
@@ -121,16 +121,53 @@ def test_exact_one_fifth_edge_preserves_v1_loss_and_places_both_in_second_bin() 
     assert report["v1"]["brier"] == math.fsum(losses) / 4
 
 
-def _assert_matrix(matrix: dict[str, dict[str, dict[str, Any]]]) -> None:
-    models = ("constant", "daily", "v1", "beta_2", "beta_3", "previous", "cumulative")
+class _Bin(TypedDict):
+    n: int
+
+
+class _Metrics(TypedDict):
+    n: int
+    bins: list[_Bin]
+    brier: float
+    log_loss: float
+    calibration_error: float
+
+
+class _MatrixReport(TypedDict):
+    """Only the fixed matrix has observed days and complete v1 history in every prefix."""
+
+    excluded_days: dict[str, int]
+    coverage: float
+    observed_rate: float
+    mean_gap: float
+    mean_incomplete_gap: float | None
+    full_schedule_rate: NotRequired[float]
+    adaptation_days: NotRequired[dict[str, int | None]]
+    constant: _Metrics
+    daily: _Metrics
+    v1: _Metrics
+    beta_2: _Metrics
+    beta_3: _Metrics
+    previous: _Metrics
+    cumulative: _Metrics
+
+
+def _assert_matrix(matrix: dict[str, dict[str, _MatrixReport]]) -> None:
     assert set(matrix) == {f"B{i:02d}" for i in range(1, 13)}
     for series in matrix.values():
         assert set(series) == {"7", "14", "28", "56"}
         for length, report in series.items():
             n = int(length) - sum(report["excluded_days"].values())
             assert report["coverage"] == n / int(length)
-            for key in models:
-                metrics = report[key]
+            for metrics in (
+                report["constant"],
+                report["daily"],
+                report["v1"],
+                report["beta_2"],
+                report["beta_3"],
+                report["previous"],
+                report["cumulative"],
+            ):
                 assert metrics["n"] == n == sum(group["n"] for group in metrics["bins"])
                 assert 0 <= metrics["brier"] <= 1
                 assert metrics["log_loss"] > 0

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import ContextManager, Protocol
 
 import pytest
 from pydantic import ValidationError
@@ -32,6 +32,10 @@ from core.bayes.adherence_service import DEFAULT_ANALYZER_KEY
 from core.models import AnalyzerStateModel, User
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+class _Database(Protocol):
+    def session_scope(self) -> ContextManager[Session]: ...
 
 
 class _OpaqueRefStringSubclass(str):
@@ -153,7 +157,7 @@ def test_builder_metric_helpers_fail_closed_on_malformed_values() -> None:
 
 
 def test_builder_returns_default_state_without_creating_analyzer_row(
-    configure_sqlite_database: Any,
+    configure_sqlite_database: _Database,
 ) -> None:
     user_id = 91_001
     with configure_sqlite_database.session_scope() as session:
@@ -199,7 +203,7 @@ def test_builder_returns_default_state_without_creating_analyzer_row(
 
 
 def test_builder_reads_existing_adherence_state_without_mutating_it(
-    configure_sqlite_database: Any,
+    configure_sqlite_database: _Database,
 ) -> None:
     user_id = 91_002
     with configure_sqlite_database.session_scope() as session:
@@ -237,7 +241,7 @@ def test_builder_reads_existing_adherence_state_without_mutating_it(
 
 
 def test_builder_rejects_unsupported_analyzer_key_and_degrades_invalid_state(
-    configure_sqlite_database: Any,
+    configure_sqlite_database: _Database,
 ) -> None:
     unsupported_user_id = 91_003
     invalid_user_id = 91_004
@@ -287,7 +291,7 @@ def test_builder_rejects_unsupported_analyzer_key_and_degrades_invalid_state(
     ],
 )
 def test_builder_degrades_malformed_analyzer_payloads(
-    configure_sqlite_database: Any,
+    configure_sqlite_database: _Database,
     payload: dict[str, object] | list[tuple[str, object]],
 ) -> None:
     user_id = 91_012
@@ -315,7 +319,7 @@ def test_builder_degrades_malformed_analyzer_payloads(
 
 
 def test_builder_aggregates_bounded_events_without_raw_text_or_cross_user_leakage(
-    configure_sqlite_database: Any,
+    configure_sqlite_database: _Database,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     user_id = 91_005
@@ -437,7 +441,7 @@ def test_builder_aggregates_bounded_events_without_raw_text_or_cross_user_leakag
 
 
 def test_event_scan_is_capped_and_stable(
-    configure_sqlite_database: Any,
+    configure_sqlite_database: _Database,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     user_id = 91_007
@@ -471,7 +475,7 @@ def test_event_scan_is_capped_and_stable(
 
 
 def test_event_scan_uses_id_desc_tiebreak_for_same_created_at(
-    configure_sqlite_database: Any,
+    configure_sqlite_database: _Database,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     user_id = 91_008
@@ -549,14 +553,14 @@ def test_prompt_safe_context_bucket_boundaries(
     assert context.adherence.confidence_bucket == expected_confidence_bucket
 
 
-def test_builder_rejects_invalid_user_id(configure_sqlite_database: Any) -> None:
+def test_builder_rejects_invalid_user_id(configure_sqlite_database: _Database) -> None:
     with configure_sqlite_database.session_scope() as session:
         with pytest.raises(ValueError, match="positive backend-derived subject id"):
             build_user_coaching_state(user_id=0, session=session)
 
 
 def test_day_closed_missing_or_nonnumeric_score_is_not_slip_like(
-    configure_sqlite_database: Any,
+    configure_sqlite_database: _Database,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     user_id = 91_010
@@ -1107,7 +1111,7 @@ def test_service_only_files_do_not_wire_public_runtime_or_write_paths() -> None:
 
 
 def test_daily_projection_reads_completed_dates_and_recomputes_without_prompt_changes(
-    configure_sqlite_database: Any, monkeypatch: pytest.MonkeyPatch
+    configure_sqlite_database: _Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     now = datetime(2026, 3, 15, 8, tzinfo=timezone.utc)
     monkeypatch.setattr(builder_module, "_now_utc", lambda: now)
@@ -1178,7 +1182,7 @@ def test_daily_projection_reads_completed_dates_and_recomputes_without_prompt_ch
 
 @pytest.mark.parametrize("populated", [False, True], ids=["empty", "loaded"])
 def test_coaching_state_reads_one_validated_snapshot_in_two_queries(
-    configure_sqlite_database: Any, populated: bool
+    configure_sqlite_database: _Database, populated: bool
 ) -> None:
     uid = 92_044
     with configure_sqlite_database.session_scope() as session:
@@ -1221,7 +1225,7 @@ def test_coaching_state_reads_one_validated_snapshot_in_two_queries(
 
 
 def test_same_daily_frequency_retains_distinct_gap_sizes_without_changing_actions(
-    configure_sqlite_database: Any, monkeypatch: pytest.MonkeyPatch
+    configure_sqlite_database: _Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     now = datetime(2026, 4, 1, 8, tzinfo=timezone.utc)
     monkeypatch.setattr(builder_module, "_now_utc", lambda: now)
