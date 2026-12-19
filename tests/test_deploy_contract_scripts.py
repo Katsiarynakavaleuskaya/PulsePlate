@@ -949,13 +949,13 @@ def test_deploy_relative_directory_reaches_verified_helper_without_product_mutat
 
 POSTGRES_RUNTIME_REF = (
     "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@"
-    "sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc"
+    "sha256:d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78"
 )
 POSTGRES_PLATFORM_MANIFEST_DIGEST = (
-    "sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc"
+    "sha256:d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78"
 )
-POSTGRES_CONFIG_DIGEST = "sha256:65d34d5f6a34bc6c365b3b326bfa593bdd43adbed1ece14c9b63171ba586004b"
-POSTGRES_BASE_DIGEST = "sha256:ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325"
+POSTGRES_CONFIG_DIGEST = "sha256:8a8f9cd3d48e605e303827396f885ed2ec31df61c68cceff52adee467a10ebcf"
+POSTGRES_BASE_DIGEST = "sha256:f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74"
 POSTGRES_PRIOR_PLATFORM_DIGEST = (
     "sha256:06c914735c70f82424a2a9b1e57790590a21d0fbfe250504ff79a1cca2559380"
 )
@@ -982,6 +982,19 @@ POSTGRES_LAST_RUNTIME_REF = (
     "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.19-pgvector0.8.6-alpine3.23@"
     + POSTGRES_LAST_PLATFORM_DIGEST
 )
+POSTGRES_PRIOR20_PLATFORM_DIGEST = (
+    "sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc"
+)
+POSTGRES_PRIOR20_CONFIG_DIGEST = (
+    "sha256:65d34d5f6a34bc6c365b3b326bfa593bdd43adbed1ece14c9b63171ba586004b"
+)
+POSTGRES_PRIOR20_BASE_DIGEST = (
+    "sha256:ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325"
+)
+POSTGRES_PRIOR20_RUNTIME_REF = (
+    "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@"
+    + POSTGRES_PRIOR20_PLATFORM_DIGEST
+)
 POSTGRES_DERIVED_IMAGES = {
     "prior": (
         POSTGRES_PRIOR_RUNTIME_REF,
@@ -994,6 +1007,12 @@ POSTGRES_DERIVED_IMAGES = {
         POSTGRES_LAST_PLATFORM_DIGEST,
         POSTGRES_LAST_CONFIG_DIGEST,
         POSTGRES_LAST_BASE_DIGEST,
+    ),
+    "prior20": (
+        POSTGRES_PRIOR20_RUNTIME_REF,
+        POSTGRES_PRIOR20_PLATFORM_DIGEST,
+        POSTGRES_PRIOR20_CONFIG_DIGEST,
+        POSTGRES_PRIOR20_BASE_DIGEST,
     ),
     "current": (
         POSTGRES_RUNTIME_REF,
@@ -1127,9 +1146,7 @@ FAKE_POSTGRES_IMAGE_INSPECT_JSON = json.dumps(
                     "com.pulseplate.pgvector.source-commit": (
                         "8ee86c96f0fd72390f890aa8a336fda6d3ab4c6c"
                     ),
-                    "com.pulseplate.postgres.base-manifest": (
-                        "sha256:ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325"
-                    ),
+                    "com.pulseplate.postgres.base-manifest": POSTGRES_BASE_DIGEST,
                 },
             },
         }
@@ -1486,7 +1503,7 @@ def test_postgres_pgvector_manifest_binds_reproducible_image_and_scan_contract()
     """Bind the image recipe and every deployment consumer to the same immutable subject."""
     manifest_bytes = POSTGRES_MANIFEST_PATH.read_bytes()
     assert hashlib.sha256(manifest_bytes).hexdigest() == (
-        "2583671c942aa7dead7047631e68992bdd8c301c3e76a83ea21a24cc6fa1a3d0"  # pragma: allowlist secret
+        "95d43f9e5e78c5b98648cc9b9e0ea71a9a21cc3d359dc01312e4877f9c0c502b"  # pragma: allowlist secret
     )
     manifest = json.loads(manifest_bytes)
     assert manifest["schema"] == "pulseplate.postgres_pgvector_image_manifest.v1"
@@ -1505,16 +1522,19 @@ def test_postgres_pgvector_manifest_binds_reproducible_image_and_scan_contract()
     assert manifest["compose_pgdata"] == "/var/lib/postgresql/data"
     assert manifest["compose_volume_target"] == "/var/lib/postgresql/data"
     assert manifest["runtime_base_platform_manifest_digest"] == (
-        "sha256:ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325"
+        "sha256:f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74"
     )
     assert manifest["builder_base_platform_manifest_digest"] == (
-        "sha256:d518873fc4894f792f948bca16ab195f34212057dddc78ff2f0e4329469ecacd"
+        "sha256:c5dc99036b02cca8551b297f91083d9e02826917ad233200aff1171b310d05a9"
     )
     assert manifest["legacy_platform_manifest_digest"] == (
         "sha256:a2c20749c564b4eb73a77bfda626f8a3cde1bbfae020fb97c616a00cdc1a2181"
     )
     assert manifest["builder_packages"] == "build-base=0.5-r3,postgresql15-dev=15.20-r0"
     assert manifest["builder_apk_closure_count"] == "94"
+    assert manifest["builder_apk_closure_sha256"] == (
+        "sha256:99fc9b3fa59ec0e462905d10e8b4c55d2a601fdddf43fb89d67c22b4337f4cd1"
+    )
     assert manifest["runtime_artifact_count"] == "64"
     assert manifest["runtime_artifact_inventory_sha256"] == (
         "sha256:1bca0c016eec425dd0c6dfd0bf866d9f95a17cc75c88d9c1362976d32aef15a7"
@@ -1600,6 +1620,15 @@ def test_postgres_builder_uses_only_authenticated_offline_apk_inputs() -> None:
     assert "apk verify /tmp/builder-apks/x86_64/APKINDEX.tar.gz" in builder
     assert "--no-network --no-cache --repositories-file /dev/null" in builder
     assert "--repository /tmp/builder-apks" in builder
+    # Inventory must neither consult distribution mirrors nor mask apk's exit behind sort.
+    inventory = (
+        "apk --no-network --no-cache --repositories-file /dev/null info -v "
+        "> /tmp/builder-apk-installed.txt;"
+    )
+    canonicalize = "sort /tmp/builder-apk-installed.txt > /tmp/builder-apk-closure.txt;"
+    assert builder.count(" info -v ") == builder.count(inventory) == 1
+    assert builder.index("--repository /tmp/builder-apks") < builder.index(inventory)
+    assert builder.index(inventory) < builder.index(canonicalize)
     assert "--allow-untrusted" not in recipe
     manifest = json.loads(POSTGRES_MANIFEST_PATH.read_bytes())
     record = POSTGRES_MANIFEST_PATH.parent / "builder-apk-inputs.tsv"
@@ -1610,6 +1639,13 @@ def test_postgres_builder_uses_only_authenticated_offline_apk_inputs() -> None:
     assert "sha256:" + hashlib.sha256(index.read_bytes()).hexdigest() == (
         manifest["builder_apk_index_sha256"]
     )
+    for key, target in (
+        ("builder_apk_inputs_sha256", "builder-apk-inputs.tsv"),
+        ("builder_apk_index_sha256", "builder-apks/x86_64/APKINDEX.tar.gz"),
+        ("builder_apk_closure_sha256", "builder-apk-closure.txt"),
+    ):
+        digest = manifest[key].removeprefix("sha256:")
+        assert f'echo "{digest}  /tmp/{target}" | sha256sum -c -' in builder
 
 
 @pytest.mark.parametrize(
@@ -1766,12 +1802,12 @@ def test_postgres_containerfile_is_exact_multistage_source_build() -> None:
     assert containerfile.count("FROM dhi.io/postgres@sha256:") == 2
     assert (
         "FROM dhi.io/postgres@sha256:"
-        "d518873fc4894f792f948bca16ab195f34212057dddc78ff2f0e4329469ecacd AS builder"  # pragma: allowlist secret
+        "c5dc99036b02cca8551b297f91083d9e02826917ad233200aff1171b310d05a9 AS builder"  # pragma: allowlist secret
         in containerfile
     )
     assert (
         "FROM dhi.io/postgres@sha256:"
-        "ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325"  # pragma: allowlist secret
+        "f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74"  # pragma: allowlist secret
         in containerfile
     )
     assert "--repository /tmp/builder-apks add" in containerfile
@@ -1801,7 +1837,7 @@ def test_postgres_containerfile_is_exact_multistage_source_build() -> None:
     )
     final_stage = containerfile.split(
         "FROM dhi.io/postgres@sha256:"
-        "ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325",  # pragma: allowlist secret
+        "f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74",  # pragma: allowlist secret
         maxsplit=1,
     )[1]
     for forbidden in ("\nRUN ", "\nUSER ", "\nENV ", "\nVOLUME ", "\nENTRYPOINT ", "\nCMD "):
@@ -3188,9 +3224,9 @@ def test_cd_postgres_pins_scout_and_binds_exact_dhi_source_subjects() -> None:
     assert "--verify" in verify_run and "--skip-tlog" in verify_run
     for exact_subject in (
         "pkg:docker/dhi/postgres@15.20-alpine3.23&platform=linux/amd64",
-        "ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325",  # pragma: allowlist secret
+        "f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74",  # pragma: allowlist secret
         "pkg:docker/dhi/postgres@15.20-alpine3.23-dev&platform=linux/amd64",
-        "d518873fc4894f792f948bca16ab195f34212057dddc78ff2f0e4329469ecacd",  # pragma: allowlist secret
+        "c5dc99036b02cca8551b297f91083d9e02826917ad233200aff1171b310d05a9",  # pragma: allowlist secret
         "https://slsa.dev/provenance/v1",
     ):
         assert exact_subject in verify_run
@@ -3293,11 +3329,11 @@ def test_postgres_scout_source_statement_consumer(
     identities = {
         "runtime": (
             "pkg:docker/dhi/postgres@15.20-alpine3.23&platform=linux/amd64",
-            "ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325",  # pragma: allowlist secret
+            "f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74",  # pragma: allowlist secret
         ),
         "builder": (
             "pkg:docker/dhi/postgres@15.20-alpine3.23-dev&platform=linux/amd64",
-            "d518873fc4894f792f948bca16ab195f34212057dddc78ff2f0e4329469ecacd",  # pragma: allowlist secret
+            "c5dc99036b02cca8551b297f91083d9e02826917ad233200aff1171b310d05a9",  # pragma: allowlist secret
         ),
     }
     fixtures = tmp_path / "fixtures"
@@ -3760,8 +3796,10 @@ def test_postgres_cleanup_distinguishes_inventory_failure_from_absence(
         '  if [ "$INVENTORY_STATUS" != 0 ]; then exit "$INVENTORY_STATUS"; fi\n'
         '  if [ "$PRESENT" = yes ]; then\n'
         '    case "$1" in\n'
-        '      container) printf "%s\\n" pulseplate-pgvector-1234-2-postgres;;\n'
-        '      volume) printf "%s\\n" pulseplate-pgvector-1234-2-data;;\n'
+        '      container) printf "%s\\n" pulseplate-pgvector-1234-2-postgres '
+        "pulseplate-pgvector-1234-2-prior20-postgres;;\n"
+        '      volume) printf "%s\\n" pulseplate-pgvector-1234-2-data '
+        "pulseplate-pgvector-1234-2-prior20-data;;\n"
         '      image) printf "%s\\n" pulseplate-pgvector-1234-2-final:latest;;\n'
         '      buildx) printf "%s\\n" pulseplate-pgvector-builder-1234-2;;\n'
         "    esac\n  fi\nfi\n",
@@ -3800,6 +3838,9 @@ def test_postgres_cleanup_distinguishes_inventory_failure_from_absence(
     assert not config.exists() and not scout.exists()
     removed = [line for line in commands if " rm " in line or "|rm " in line]
     assert bool(removed) == present
+    if present:
+        assert f"{config}|rm -f pulseplate-pgvector-1234-2-prior20-postgres" in removed
+        assert f"{config}|volume rm pulseplate-pgvector-1234-2-prior20-data" in removed
     if inventory_status:
         assert "inventory query failed" in completed.stderr
         if primary_status == "failure":
@@ -6921,6 +6962,8 @@ print(json.dumps(payload))
     server_version=150019
     case "${{STUB_POSTGRES_CONTAINER_INSPECT_JSON:-}}" in
       *'{POSTGRES_RUNTIME_REF}'*) server_version=150020 ;;
+      *'{POSTGRES_PRIOR20_RUNTIME_REF}'*)
+        server_version="${{STUB_PRIOR20_SERVER_VERSION:-150020}}" ;;
     esac
     test "$server_version" = "$7" || exit 65
     printf '70\\t%s\\t/var/lib/postgresql/data\\n' "$server_version"
@@ -6953,7 +6996,11 @@ print(json.dumps(payload))
     fi
     printf '%s' "$volume_list_output"
     ;;
-  image\\ inspect\\ *postgres-15.20-pgvector0.8.6-alpine3.23*)
+  image\\ inspect\\ {POSTGRES_PRIOR20_RUNTIME_REF})
+    printf 'docker %s\\n' "$*" >> "$STUB_DEPLOY_LOG_FILE"
+    printf '%s\\n' "$STUB_POSTGRES_PRIOR20_IMAGE_JSON"
+    exit 0 ;;
+  image\\ inspect\\ {POSTGRES_RUNTIME_REF})
     if [ -n "${{STUB_POSTGRES_IMAGE_INSPECT_COUNTER_FILE:-}}" ]; then
       inspect_count=0
       if [ -f "$STUB_POSTGRES_IMAGE_INSPECT_COUNTER_FILE" ]; then
@@ -11553,6 +11600,8 @@ esac
         fi
       fi
       ;;
+    '{POSTGRES_PRIOR20_RUNTIME_REF}')
+      printf '%s\\n' "$STUB_POSTGRES_PRIOR20_IMAGE_JSON" ;;
     '{POSTGRES_CONFIG_DIGEST}'|'{POSTGRES_PLATFORM_MANIFEST_DIGEST}')
       printf '%s\\n' 'unexpected bare-ID image inspect' >&2
       exit 92 ;;
@@ -13972,6 +14021,17 @@ def test_staging_existing_postgres_requires_closed_image_and_pgdata_identity(
     assert all(" up -d --pull never postgres" not in line for line in log_lines)
 
 
+def _derived_postgres_image_record(image_case: str, image_id: str) -> dict[str, Any]:
+    _, platform, _, base = POSTGRES_DERIVED_IMAGES[image_case]
+    record: dict[str, Any] = json.loads(FAKE_POSTGRES_IMAGE_INSPECT_JSON)[0]
+    record["Id"] = image_id
+    record["RepoDigests"] = [f"ghcr.io/katsiarynakavaleuskaya/pulseplate@{platform}"]
+    record["Config"]["Labels"]["com.pulseplate.postgres.base-manifest"] = base
+    if image_case in {"prior", "last"}:
+        record["Config"]["Env"][-1] = "PG_MINOR=19"
+    return record
+
+
 def _current_postgres_container_inspect(image_id: str) -> str:
     inspected = json.loads(FAKE_POSTGRES_CONTAINER_INSPECT_JSON)
     inspected[0]["Config"]["Image"] = POSTGRES_RUNTIME_REF
@@ -14020,6 +14080,79 @@ def _current_postgres_image_inspect_variant(
     else:
         raise AssertionError(f"unsupported current PostgreSQL image variant: {variant}")
     return json.dumps(payload)
+
+
+@pytest.mark.parametrize("surface", ("staging", "production"))
+@pytest.mark.parametrize(
+    ("id_form", "fault"),
+    (
+        ("config", None),
+        ("platform", None),
+        ("platform", "substitute-pull"),
+        ("config", "substitute-existing"),
+        ("config", "wrong-live-version"),
+    ),
+)
+def test_postgres_same_tag_predecessor_only_transitions_to_the_current_image(
+    tmp_path: Path, surface: str, id_form: str, fault: str | None
+) -> None:
+    """Exercise the full deploy script with different immutable subjects sharing a tag."""
+    if surface == "staging":
+        env, log_file = _staging_deploy_fixture(tmp_path)
+        command = [
+            str(_historical_deploy_script("scripts/deploy.sh")),
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64,
+        ]
+        pull_key = "STUB_POSTGRES_IMAGE_INSPECT_JSON"
+    else:
+        env, log_file = _production_self_hosted_image_identity_fixture(tmp_path)
+        command = [str(_historical_deploy_script("scripts/deploy_production.sh"))]
+        pull_key = "STUB_PRODUCTION_PULLED_POSTGRES_IMAGE_JSON"
+
+    image_id = (
+        POSTGRES_PRIOR20_CONFIG_DIGEST if id_form == "config" else POSTGRES_PRIOR20_PLATFORM_DIGEST
+    )
+    existing = json.loads(FAKE_POSTGRES_CONTAINER_INSPECT_JSON)
+    existing[0]["Config"]["Image"] = POSTGRES_PRIOR20_RUNTIME_REF
+    existing[0]["Image"] = image_id
+    env["STUB_POSTGRES_CONTAINER_INSPECT_JSON"] = json.dumps(existing)
+    predecessor = json.dumps([_derived_postgres_image_record("prior20", image_id)])
+    env["STUB_POSTGRES_PRIOR20_IMAGE_JSON"] = predecessor
+    env["STUB_PRIOR20_SERVER_VERSION"] = "150020"
+    if fault == "substitute-pull":
+        env[pull_key] = predecessor
+    elif fault == "substitute-existing":
+        env["STUB_POSTGRES_PRIOR20_IMAGE_JSON"] = FAKE_POSTGRES_CONFIG_IMAGE_INSPECT_JSON
+    elif fault == "wrong-live-version":
+        env["STUB_PRIOR20_SERVER_VERSION"] = "150019"
+
+    result = subprocess.run(
+        command, cwd=REPO_ROOT, env=env, text=True, capture_output=True, check=False, timeout=60
+    )
+    calls = log_file.read_text().splitlines()
+    current = f"docker image inspect {POSTGRES_RUNTIME_REF}"
+    prior = f"docker image inspect {POSTGRES_PRIOR20_RUNTIME_REF}"
+    assert calls.count(current) == 1
+    assert calls.count(prior) == (0 if fault == "substitute-pull" else 1)
+    if fault is not None:
+        assert result.returncode != 0
+        if fault == "substitute-pull":
+            assert "Pulled PostgreSQL image metadata is not the frozen candidate" in result.stderr
+        elif fault == "substitute-existing":
+            assert "Existing prior PostgreSQL image metadata is not the frozen predecessor" in (
+                result.stderr
+            )
+        else:
+            assert result.returncode == 65
+        assert not any(" stop " in s or " up " in s or s.startswith("backup") for s in calls)
+        return
+    assert result.returncode == 0, result.stderr
+    quiesce = next(i for i, call in enumerate(calls) if " stop worker caddy app" in call)
+    backup = next(i for i, call in enumerate(calls) if call.startswith("backup"))
+    stop = calls.index(f"docker stop {'a' * 64}")
+    start = next(i for i, call in enumerate(calls) if " up -d --pull never postgres" in call)
+    assert calls.index(current) < calls.index(prior) < quiesce < backup < stop < start
 
 
 @pytest.mark.parametrize("image_id", (POSTGRES_CONFIG_DIGEST, POSTGRES_PLATFORM_MANIFEST_DIGEST))
@@ -14732,8 +14865,11 @@ def test_signed_apk_index_size_exception_preserves_unrelated_file_limit() -> Non
     assert len(hooks) == 2
     normal, index = hooks
     assert normal.get("args", []) == []
-    assert index["args"] == ["--maxkb=2641", "--enforce-all"]
     index_path = "deploy/postgres-pgvector/builder-apk-index.tar.gz"
+    size_bytes = (REPO_ROOT / index_path).stat().st_size
+    minimum_kib = (size_bytes + 1023) // 1024
+    assert minimum_kib == 3149
+    assert index["args"] == [f"--maxkb={minimum_kib}", "--enforce-all"]
     for path in (index_path, index_path + ".extra", "unrelated.bin", "deploy/other/index.tar.gz"):
         selected = [
             hook
@@ -15676,7 +15812,16 @@ validate_staging_database_binding --storage-only
 
 
 @pytest.mark.parametrize("surface", ("staging", "production"))
-@pytest.mark.parametrize("image_case", ("prior", "last", "current"))
+@pytest.mark.parametrize(
+    ("image_case", "other_case"),
+    (
+        ("prior", "current"),
+        ("last", "current"),
+        ("current", "prior"),
+        ("current", "prior20"),
+        ("prior20", "current"),
+    ),
+)
 @pytest.mark.parametrize("id_form", ("config", "platform"))
 @pytest.mark.parametrize(
     "fault",
@@ -15695,7 +15840,7 @@ validate_staging_database_binding --storage-only
     ),
 )
 def test_postgres_metadata_selects_one_exact_derived_tuple(
-    tmp_path: Path, surface: str, image_case: str, id_form: str, fault: str
+    tmp_path: Path, surface: str, image_case: str, other_case: str, id_form: str, fault: str
 ) -> None:
     """Execute the actual reader; independent old/new field unions must reject."""
     bash = shutil.which("bash")
@@ -15703,17 +15848,10 @@ def test_postgres_metadata_selects_one_exact_derived_tuple(
     script_name = "deploy.sh" if surface == "staging" else "deploy_production.sh"
     source = (REPO_ROOT / "scripts" / script_name).read_text(encoding="utf-8")
     program = _postgres_function_source(source, "validate_postgres_image_metadata")
-    runtime_ref, platform, config, base = POSTGRES_DERIVED_IMAGES[image_case]
-    other_ref, other_platform, other_config, other_base = POSTGRES_DERIVED_IMAGES[
-        "prior" if image_case == "current" else "current"
-    ]
+    runtime_ref, platform, config, _ = POSTGRES_DERIVED_IMAGES[image_case]
+    other_ref, other_platform, other_config, other_base = POSTGRES_DERIVED_IMAGES[other_case]
     image_id = config if id_form == "config" else platform
-    record = json.loads(FAKE_POSTGRES_IMAGE_INSPECT_JSON)[0]
-    record["Id"] = image_id
-    record["RepoDigests"] = [f"ghcr.io/katsiarynakavaleuskaya/pulseplate@{platform}"]
-    record["Config"]["Labels"]["com.pulseplate.postgres.base-manifest"] = base
-    if image_case != "current":
-        record["Config"]["Env"][-1] = "PG_MINOR=19"
+    record = _derived_postgres_image_record(image_case, image_id)
     captured_image = image_id
     inspect_subject = runtime_ref
     if fault == "extra-repo-digest":
@@ -15722,7 +15860,9 @@ def test_postgres_metadata_selects_one_exact_derived_tuple(
         record["Id"] = other_config if fault == "config-crosspair" else other_platform
         captured_image = record["Id"]
     elif fault == "minor-crosspair":
-        record["Config"]["Env"][-1] = "PG_MINOR=19" if image_case == "current" else "PG_MINOR=20"
+        record["Config"]["Env"][-1] = (
+            "PG_MINOR=19" if image_case in {"prior20", "current"} else "PG_MINOR=20"
+        )
     elif fault == "base-crosspair":
         record["Config"]["Labels"]["com.pulseplate.postgres.base-manifest"] = other_base
     elif fault == "repo-crosspair":
@@ -15770,12 +15910,24 @@ def test_postgres_metadata_selects_one_exact_derived_tuple(
     else:
         assert result.returncode != 0
         assert "accepted" not in result.stdout
+        reason = {
+            "config-crosspair": "image inspect ID is outside the frozen candidate",
+            "platform-crosspair": "image inspect ID is outside the frozen candidate",
+            "base-crosspair": "image labels do not match the closed build",
+            "minor-crosspair": "image version or default PGDATA drifted",
+            "repo-crosspair": "image is not bound to the canonical GHCR digest",
+            "captured-crosspair": "image inspect ID does not match the container",
+            "inspect-crosspair": "inspection subject differs from the selected reference",
+            "foreign-ref": "image reference is outside the closed transition set",
+            "floating-ref": "image reference is outside the closed transition set",
+        }
+        assert reason[fault] in result.stderr
         if fault == "inspect-crosspair":
             assert not log.exists(), "substituted subject must reject before native inspect"
 
 
 @pytest.mark.parametrize("surface", ("staging", "production"))
-@pytest.mark.parametrize("image_case", ("prior", "last", "current"))
+@pytest.mark.parametrize("image_case", tuple(POSTGRES_DERIVED_IMAGES))
 @pytest.mark.parametrize("id_form", ("config", "platform"))
 def test_existing_postgres_prior_and_current_use_own_inspection(
     tmp_path: Path, surface: str, image_case: str, id_form: str
@@ -15793,14 +15945,9 @@ def test_existing_postgres_prior_and_current_use_own_inspection(
             "validate_existing_postgres_image_identity",
         )
     )
-    runtime_ref, platform, config, base = POSTGRES_DERIVED_IMAGES[image_case]
+    runtime_ref, platform, config, _ = POSTGRES_DERIVED_IMAGES[image_case]
     image_id = config if id_form == "config" else platform
-    record = json.loads(FAKE_POSTGRES_IMAGE_INSPECT_JSON)[0]
-    record["Id"] = image_id
-    record["RepoDigests"] = [f"ghcr.io/katsiarynakavaleuskaya/pulseplate@{platform}"]
-    record["Config"]["Labels"]["com.pulseplate.postgres.base-manifest"] = base
-    if image_case != "current":
-        record["Config"]["Env"][-1] = "PG_MINOR=19"
+    record = _derived_postgres_image_record(image_case, image_id)
     inspect_file = tmp_path / "inspect.json"
     inspect_file.write_text(json.dumps([record]), encoding="utf-8")
     log = tmp_path / "inspect-log"
@@ -15835,7 +15982,8 @@ def test_existing_postgres_prior_and_current_use_own_inspection(
         check=False,
     )
     assert existing.returncode == 0, existing.stderr
-    assert existing.stdout.strip() == ("150020" if image_case == "current" else "150019")
+    expected_version = "150020" if image_case in {"prior20", "current"} else "150019"
+    assert existing.stdout.strip() == expected_version
     assert log.read_text().splitlines() == [f"image inspect {runtime_ref}"]
     pulled = subprocess.run(
         [
@@ -15854,7 +16002,24 @@ def test_existing_postgres_prior_and_current_use_own_inspection(
     )
     assert (pulled.returncode == 0) is (image_case == "current"), pulled.stderr
     if image_case != "current":
+        assert "Pulled PostgreSQL reference is not the selected current image" in pulled.stderr
         assert log.read_text().splitlines() == [f"image inspect {runtime_ref}"]
+        unbound = subprocess.run(
+            [
+                bash,
+                "-ec",
+                program + 'validate_postgres_image_metadata "$1" "$1" ""',
+                "sh",
+                runtime_ref,
+            ],
+            env=environment,
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        assert unbound.returncode != 0
+        assert "predecessor requires an existing container image ID" in unbound.stderr
 
 
 @pytest.mark.parametrize("script", ("deploy.sh", "deploy_production.sh"))
@@ -16130,7 +16295,9 @@ def test_cd_postgres_source_base_parent_equality_blocks_before_initialization(
     assert ("initialize" in result.stdout) is (scenario == "valid")
 
 
-@pytest.mark.parametrize("scenario", ("valid", "omit-legacy-release", "legacy-proof-fails"))
+@pytest.mark.parametrize(
+    "scenario", ("valid", "omit-legacy-release", "legacy-proof-fails", "prior20-proof-fails")
+)
 def test_cd_postgres_prior_transition_releases_fixed_port_after_legacy_proof(
     tmp_path: Path, scenario: str
 ) -> None:
@@ -16213,7 +16380,12 @@ case "$1:$2" in
       *'SELECT value FROM pulseplate_pgvector_sentinel'*) printf 'persistent\n' ;;
       *'SELECT value FROM pulseplate_legacy_sentinel'*) printf 'legacy-persistent\n' ;;
       *'SELECT value || '*pulseplate_prior_sentinel*) printf 'prior-persistent:[1,2,3]\n' ;;
-      *'SELECT embedding <-> '*) printf '0\n' ;;
+      *'SELECT embedding <-> '*)
+        case "$2:$CASE_SCENARIO" in
+          *-prior20-postgres:prior20-proof-fails) printf '1\n' ;;
+          *) printf '0\n' ;;
+        esac
+        ;;
       *'CREATE EXTENSION vector;'*|*'CREATE TABLE '*|*'INSERT INTO '*) exit 0 ;;
       *) exit 92 ;;
     esac
@@ -16244,17 +16416,37 @@ esac
     assert (state / "volumes" / (prefix + "-legacy-data")).read_text() == ("retained-volume-data\n")
     legacy_version = events.index("version:" + legacy)
     stops = [index for index, event in enumerate(events) if event == "stop:" + legacy]
-    if scenario == "valid":
-        assert result.returncode == 0, result.stderr
+    if scenario in {"valid", "prior20-proof-fails"}:
         assert len(stops) == 2
         assert legacy_version < stops[-1] < events.index("start:" + prior)
         last = prefix + "-last-postgres"
+        prior20 = prefix + "-prior20-postgres"
         assert events.index("version:" + prior) < events.index("start:" + last)
-        assert events[-2:] == ["version:" + last, "stop:" + last]
-        assert not (state / "port-owner").exists()
+        assert events.index("version:" + last) < events.index("start:" + prior20)
         calls = (state / "commands").read_text().splitlines()
-        for ref in (POSTGRES_PRIOR_RUNTIME_REF, POSTGRES_LAST_RUNTIME_REF):
+        for name, ref in (
+            ("prior", POSTGRES_PRIOR_RUNTIME_REF),
+            ("last", POSTGRES_LAST_RUNTIME_REF),
+            ("prior20", POSTGRES_PRIOR20_RUNTIME_REF),
+        ):
             assert calls.count("pull --platform linux/amd64 " + ref) == 1
+            volume = f"{prefix}-{name}-data"
+            runs = [
+                call
+                for call in calls
+                if call.startswith(f"run --detach --name {prefix}-{name}-postgres ")
+            ]
+            assert [run.split()[-1] for run in runs] == [ref, "synthetic-current"]
+            assert all(f"source={volume},target=/var/lib/postgresql/data " in run for run in runs)
+            assert (state / "volumes" / volume).read_text() == "retained-volume-data\n"
+        if scenario == "prior20-proof-fails":
+            assert result.returncode != 0
+            assert events[-1] == "version:" + prior20
+            assert (state / "port-owner").read_text().strip() == prior20
+        else:
+            assert result.returncode == 0, result.stderr
+            assert events[-2:] == ["version:" + prior20, "stop:" + prior20]
+            assert not (state / "port-owner").exists()
     else:
         assert result.returncode != 0
         assert len(stops) == 1 and stops[0] < legacy_version

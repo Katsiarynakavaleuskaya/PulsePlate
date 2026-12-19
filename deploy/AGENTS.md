@@ -289,8 +289,8 @@ PRODUCTION_DOMAIN=example.com STAGING_FALLBACK_DOMAIN=staging.example.com \
   stat, UID/GID, mode, source and caller-order checks. Use genuine native error,
   partial-output, forbidden-entry, nonempty and successful-empty controls;
   wiring fixtures do not replace native execution.
-- The selected current image and one exact frozen prior derived image use whole
-  config/platform/base/required-RepoDigest tuples selected by exact full ref in
+- The current image and three frozen derived predecessors (two 15.19 and one
+  15.20) use whole config/platform/base/required-RepoDigest tuples by full ref in
   the existing deploy readers. Preserve the separate original Docker Hub legacy
   case. Inspect each selected ref itself and bind its returned ID to the captured
   container image; new candidate pulls admit only current. Do not combine tuple
@@ -446,8 +446,8 @@ PRODUCTION_DOMAIN=example.com STAGING_FALLBACK_DOMAIN=staging.example.com \
   platform/config/labels, and remove credentials. An existing self-hosted
   transition then captures container/image/volume identity, quiesces worker,
   Caddy, and app, and requires the closed predecessor/current image identity,
-  UID 70, exact PGDATA, PostgreSQL 15.19 for a predecessor or 15.20 for the
-  selected current image, stable runtime identity, and a
+  UID 70, exact PGDATA, PostgreSQL 15.19 for legacy and both 15.19 predecessors
+  or 15.20 for the same-tag predecessor and current image, stable runtime identity, and a
   mode-0600 custom dump accepted by `pg_restore --list` from the still-running
   old database before stopping it. Only then may the candidate use
   `--pull never`; orphan or ambiguous identities/volumes fail closed. Hosts

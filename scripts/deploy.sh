@@ -162,7 +162,7 @@ import sys
 
 project = Path(sys.argv[1])
 expected = {
-    'scripts/verify_premium_alias_telemetry.py': 'sha256:2b81ee91c5eab0b7615d3b0225d0f9abc54118649cd3f1afcd7777377e15ea04',
+    'scripts/verify_premium_alias_telemetry.py': 'sha256:62b745363159bafd7cde2f7a8dab1d6989fd353d706a64b9bac806062e9c3fd5',
     'scripts/ops/notify_premium_alias_checkpoint_failure.py': 'sha256:6d8ab4b1c0b94f7c067d753fd21d69ecde31f669456bdf8724e9435bef09b2cf',
     'systemd/pulseplate-premium-alias-checkpoint.service.example': 'sha256:a52742a89b87d02b3b75834b27db741b72a9c6c4a021711611db2a53b197a030',
     'systemd/pulseplate-premium-alias-checkpoint.timer.example': 'sha256:f6dd053b986cf68b133cf855208b86f44fc975e84dc7acbf490b35a6bb88c9cf',
@@ -381,7 +381,7 @@ import stat
 import sys
 
 manifest_path = sys.argv[1]
-expected_file_sha256 = "2583671c942aa7dead7047631e68992bdd8c301c3e76a83ea21a24cc6fa1a3d0"  # pragma: allowlist secret
+expected_file_sha256 = "95d43f9e5e78c5b98648cc9b9e0ea71a9a21cc3d359dc01312e4877f9c0c502b"  # pragma: allowlist secret
 expected_keys = set(
     """
     schema repository tag platform platform_manifest_digest config_digest runtime_ref
@@ -409,8 +409,8 @@ expected_values = {
     "repository": "ghcr.io/katsiarynakavaleuskaya/pulseplate",
     "tag": "postgres-15.20-pgvector0.8.6-alpine3.23",
     "platform": "linux/amd64",
-    "platform_manifest_digest": "sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc",
-    "config_digest": "sha256:65d34d5f6a34bc6c365b3b326bfa593bdd43adbed1ece14c9b63171ba586004b",
+    "platform_manifest_digest": "sha256:d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78",
+    "config_digest": "sha256:8a8f9cd3d48e605e303827396f885ed2ec31df61c68cceff52adee467a10ebcf",
     "runtime_user": "70",
     "runtime_entrypoint": "/usr/local/bin/docker-entrypoint.sh",
     "runtime_default_pgdata": "/var/lib/postgresql/15/data",
@@ -598,7 +598,14 @@ if type(payload) is not list or len(payload) != 1 or type(payload[0]) is not dic
     raise SystemExit("PostgreSQL image inspect must return exactly one image")
 record = payload[0]
 image_id = record.get("Id")
-if sys.argv[3] == "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc":
+if sys.argv[3] == "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@sha256:d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78":
+    expected_config = "sha256:8a8f9cd3d48e605e303827396f885ed2ec31df61c68cceff52adee467a10ebcf"
+    expected_platform = "sha256:d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78"
+    expected_base = "sha256:f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74"
+    expected_minor = "20"
+elif not sys.argv[2]:
+    raise SystemExit("A PostgreSQL predecessor requires an existing container image ID")
+elif sys.argv[3] == "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc":
     expected_config = "sha256:65d34d5f6a34bc6c365b3b326bfa593bdd43adbed1ece14c9b63171ba586004b"
     expected_platform = "sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc"
     expected_base = "sha256:ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325"
@@ -800,6 +807,7 @@ print("\t".join((container, image_id, config["Image"], pgdata_values[0], mount["
 validate_existing_postgres_image_identity() {
   local image_id="$1"
   local configured_image="$2"
+  local prior_version
   case "$configured_image" in
     postgres:15-alpine | docker.io/library/postgres:15-alpine | \
       postgres:15-alpine@sha256:a2c20749c564b4eb73a77bfda626f8a3cde1bbfae020fb97c616a00cdc1a2181 | \
@@ -809,10 +817,11 @@ validate_existing_postgres_image_identity() {
         return 1
       fi
       printf '%s\n' 150019
+      return
       ;;
     "$POSTGRES_RUNTIME_REF")
       local platform_image_id="${POSTGRES_RUNTIME_REF##*@}"
-      if [ "$image_id" = "sha256:65d34d5f6a34bc6c365b3b326bfa593bdd43adbed1ece14c9b63171ba586004b" ] || \
+      if [ "$image_id" = "sha256:8a8f9cd3d48e605e303827396f885ed2ec31df61c68cceff52adee467a10ebcf" ] || \
          [ "$image_id" = "$platform_image_id" ]; then
         if validate_postgres_image_metadata \
             "$POSTGRES_RUNTIME_REF" "$POSTGRES_RUNTIME_REF" "$image_id" 2>/dev/null; then
@@ -826,21 +835,26 @@ validate_existing_postgres_image_identity() {
         return 1
       fi
       printf '%s\n' 150020
+      return
+      ;;
+    "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc")
+      prior_version=150020
       ;;
     "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.19-pgvector0.8.6-alpine3.23@sha256:d4437ad4970b4099e4cb7d05b7fa625c7e6959949d1374f1f2d4bd4149ae5fa3" | \
       "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.19-pgvector0.8.6-alpine3.23@sha256:06c914735c70f82424a2a9b1e57790590a21d0fbfe250504ff79a1cca2559380")
-      if [ -z "$image_id" ] || ! validate_postgres_image_metadata \
-          "$configured_image" "$configured_image" "$image_id" 2>/dev/null; then
-        echo "Existing prior PostgreSQL image metadata is not the frozen predecessor" >&2
-        return 1
-      fi
-      printf '%s\n' 150019
+      prior_version=150019
       ;;
     *)
       echo "❌ Existing PostgreSQL configured image is outside the closed transition set" >&2
       return 1
       ;;
   esac
+  if [ -z "$image_id" ] || ! validate_postgres_image_metadata \
+      "$configured_image" "$configured_image" "$image_id" 2>/dev/null; then
+    echo "Existing prior PostgreSQL image metadata is not the frozen predecessor" >&2
+    return 1
+  fi
+  printf '%s\n' "$prior_version"
 }
 
 read_existing_postgres_runtime_state() {

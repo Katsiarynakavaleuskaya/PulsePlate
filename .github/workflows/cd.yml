@@ -3204,7 +3204,7 @@ jobs:
               raise SystemExit("PostgreSQL Containerfile must be one regular file")
           manifest_bytes = manifest_path.read_bytes()
           if hashlib.sha256(manifest_bytes).hexdigest() != (
-              "2583671c942aa7dead7047631e68992bdd8c301c3e76a83ea21a24cc6fa1a3d0"
+              "95d43f9e5e78c5b98648cc9b9e0ea71a9a21cc3d359dc01312e4877f9c0c502b"
           ):
               raise SystemExit("PostgreSQL image manifest bytes drifted")
           manifest = json.loads(manifest_bytes)
@@ -3213,12 +3213,12 @@ jobs:
               "repository": "ghcr.io/katsiarynakavaleuskaya/pulseplate",
               "tag": "postgres-15.20-pgvector0.8.6-alpine3.23",
               "platform": "linux/amd64",
-              "platform_manifest_digest": "sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc",
-              "config_digest": "sha256:65d34d5f6a34bc6c365b3b326bfa593bdd43adbed1ece14c9b63171ba586004b",
+              "platform_manifest_digest": "sha256:d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78",
+              "config_digest": "sha256:8a8f9cd3d48e605e303827396f885ed2ec31df61c68cceff52adee467a10ebcf",
               "source_date_epoch": "1785349734",
-              "containerfile_sha256": "sha256:c5ab2d853895333dd7a06bddf5ada287ee2e55a6bb367a59b86358cf14005928",
-              "builder_apk_inputs_sha256": "sha256:7accbd8b01528806c565ed982cdf7268cc54d8e05b38b220db38b371d7368b25",
-              "builder_apk_index_sha256": "sha256:c3b3248b0d0065d57cada12615ddb1584a7db77835922852831f58e8b98686db",
+              "containerfile_sha256": "sha256:ccc09d948dfb5a47d6b27b2a187d71fd265a054370e076a9f5d43f1828c0dd52",
+              "builder_apk_inputs_sha256": "sha256:34594e6ae2f4701df564f2ddb05d4963110754dc685cb329a2e13c4b25fcf194",
+              "builder_apk_index_sha256": "sha256:21c625f9321a26716869b152e1a044245d90aab101917020236e1d3a496402a5",
               "builder_apk_input_count": "41",
               "buildkit_platform_manifest_digest": "sha256:040d34121c27906c4ff9ac152a30d52bf2c5d328d3bb748916bb3d2743c02528",
               "buildkit_version": "0.32.2",
@@ -3609,8 +3609,8 @@ jobs:
           : "${DOCKER_SCOUT_HUB_USER:?Docker Scout Hub user is required}"
           : "${DOCKER_SCOUT_HUB_PASSWORD:?Docker Scout Hub authentication is required}"
           test -f "$SCOUT_BIN" && test ! -L "$SCOUT_BIN" && test -x "$SCOUT_BIN"
-          runtime_base='registry://dhi.io/postgres@sha256:ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325'
-          builder_base='registry://dhi.io/postgres@sha256:d518873fc4894f792f948bca16ab195f34212057dddc78ff2f0e4329469ecacd'
+          runtime_base='registry://dhi.io/postgres@sha256:f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74'
+          builder_base='registry://dhi.io/postgres@sha256:c5dc99036b02cca8551b297f91083d9e02826917ad233200aff1171b310d05a9'
           "$SCOUT_BIN" attestation get \
             --predicate-type https://slsa.dev/provenance/v1 \
             --verify \
@@ -3638,12 +3638,12 @@ jobs:
               (
                   Path("dhi-postgres-runtime-provenance.json"),
                   "pkg:docker/dhi/postgres@15.20-alpine3.23&platform=linux/amd64",
-                  "ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325",
+                  "f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74",
               ),
               (
                   Path("dhi-postgres-builder-provenance.json"),
                   "pkg:docker/dhi/postgres@15.20-alpine3.23-dev&platform=linux/amd64",
-                  "d518873fc4894f792f948bca16ab195f34212057dddc78ff2f0e4329469ecacd",
+                  "c5dc99036b02cca8551b297f91083d9e02826917ad233200aff1171b310d05a9",
               ),
           )
           for path, expected_name, expected_digest in expected:
@@ -4184,8 +4184,8 @@ jobs:
           tool_facts = file_facts(trivy)
           (public / "scanner-sha256.json").write_text(json.dumps(tool_facts, sort_keys=True) + "\n")
           subjects = [
-              "dhi.io/postgres@sha256:ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325",
-              "dhi.io/postgres@sha256:d518873fc4894f792f948bca16ab195f34212057dddc78ff2f0e4329469ecacd",
+              "dhi.io/postgres@sha256:f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74",
+              "dhi.io/postgres@sha256:c5dc99036b02cca8551b297f91083d9e02826917ad233200aff1171b310d05a9",
               os.environ["PGVECTOR_BUILDER_LOCAL_TAG"],
               None,
           ]
@@ -4353,7 +4353,7 @@ jobs:
             --cap-drop ALL \
             --security-opt no-new-privileges:true \
             --entrypoint /bin/sh \
-            dhi.io/postgres@sha256:ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325 \
+            dhi.io/postgres@sha256:f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74 \
             -ec 'stat -c "%n %u:%g:%a" /var /var/lib /var/lib/postgresql')"
           test "$base_parent_metadata" = $'/var 0:0:755\n/var/lib 0:0:755\n/var/lib/postgresql 70:70:750'
           if docker volume inspect "$volume_name" >/dev/null 2>&1; then
@@ -4504,6 +4504,8 @@ jobs:
             'ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.19-pgvector0.8.6-alpine3.23@sha256:06c914735c70f82424a2a9b1e57790590a21d0fbfe250504ff79a1cca2559380'
           prove_prior_transition "${prefix}-last-postgres" "${prefix}-last-data" \
             'ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.19-pgvector0.8.6-alpine3.23@sha256:d4437ad4970b4099e4cb7d05b7fa625c7e6959949d1374f1f2d4bd4149ae5fa3'
+          prove_prior_transition "${prefix}-prior20-postgres" "${prefix}-prior20-data" \
+            'ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc'
 
       - name: Verify existing public GHCR package identity before candidate write
         env:
@@ -4892,7 +4894,8 @@ jobs:
                 "${prefix}-postgres" \
                 "${prefix}-legacy-postgres" \
                 "${prefix}-prior-postgres" \
-                "${prefix}-last-postgres"; do
+                "${prefix}-last-postgres" \
+                "${prefix}-prior20-postgres"; do
                 if inventory_contains "$synthetic_container" docker container ls --all --format '{{.Names}}'; then
                   if ! docker rm -f "$synthetic_container" >/dev/null; then
                     cleanup_failed=1
@@ -4903,7 +4906,8 @@ jobs:
                 "${prefix}-data" \
                 "${prefix}-legacy-data" \
                 "${prefix}-prior-data" \
-                "${prefix}-last-data"; do
+                "${prefix}-last-data" \
+                "${prefix}-prior20-data"; do
                 if inventory_contains "$synthetic_volume" docker volume ls --format '{{.Name}}'; then
                   if ! docker volume rm "$synthetic_volume" >/dev/null; then
                     cleanup_failed=1

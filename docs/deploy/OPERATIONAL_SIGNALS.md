@@ -231,10 +231,12 @@ owner `70:70` and mode `0700`. This closes only the fresh named-volume
 initialization precondition for the tested Docker engine while preserving the
 inherited non-root UID 70 entrypoint. A mounted existing volume hides that
 image directory; therefore the layer cannot repair, chown, migrate, inspect,
-or prove any existing staging or production volume. Host activation still
+or prove any existing staging or production volume. The previous 15.20 digest
+can identify an existing service only. The deploy scripts pull the exact current
+reference and inspect each image under its own digest. Host activation still
 requires one exact predecessor or current image/config identity, UID 70, one exact
-`PGDATA`/named-volume target, live PostgreSQL `15.19` for the verified predecessor or
-`15.20` for the current image, stable container/runtime
+`PGDATA`/named-volume target, live PostgreSQL `15.19` for legacy and both 15.19
+predecessors or `15.20` for the same-tag predecessor and current image, stable container/runtime
 identity across the quiesced backup, and a mode-0600 custom dump that
 `pg_restore --list` can parse before the old database stops. Any identity,
 ownership, receipt, or data drift is `HOLD`, not permission for an automatic
@@ -515,6 +517,15 @@ observations and publishes an incomplete HOLD. Range queries use whole seconds.
 Production checkpoints keep their full baseline window. Historical receipts
 retain their original bytes. A divergent rerun at an archived observation
 fails publication, and the next daily observation has its own receipt.
+
+If `baseline_evidence_invalid_or_drifted` appears, compare the Uvicorn
+process identity as well as the container, release and target. A reboot can
+change the process identity while leaving both container IDs intact. Keep
+the previous directory and its baseline unchanged. After staging acceptance,
+record a new staging baseline in a separate private directory and bind the
+checkpoint service to that directory and its baseline together. Verify a
+fresh checkpoint and the next scheduled invocation. No monthly reset is
+needed while the identity remains stable.
 
 The failure helper submits only the fixed four-label event through the existing
 Alertmanager service. It freezes startsAt/endsAt 15 min apart and targets

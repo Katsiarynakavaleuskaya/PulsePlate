@@ -2324,7 +2324,17 @@ def build_evidence(
     if baseline_start is not None and observed_at is not None and baseline_start > observed_at:
         reasons.append("window_order_invalid")
     window_start = baseline_start
-    query_ranges = config.mode != "baseline" and not native_input_blocked
+    # A staging checkpoint without its initial census cannot establish the
+    # contour or a matching baseline, even when the bound point queries work.
+    query_ranges = (
+        config.mode != "baseline"
+        and not native_input_blocked
+        and not (
+            config.mode == "checkpoint"
+            and config.compose_file.name == _INSTALLED_STAGING_COMPOSE.name
+            and snapshot is None
+        )
+    )
     if config.mode == "checkpoint" and snapshot is not None:
         if snapshot.checkpoint_contour not in {"staging", "other"}:
             reasons.append(snapshot.checkpoint_contour)
