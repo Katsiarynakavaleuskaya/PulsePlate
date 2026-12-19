@@ -2001,9 +2001,12 @@ def test_permission_strings_cover_new_locale_and_preserve_english(
     ok, _, message = validator_module.check_permission_strings()[0]
     assert not ok and "pl.lproj" in message and "NSHealthUpdateUsageDescription" in message
     polish.write_text('"NSHealthShareUsageDescription" = "  ";', encoding="utf-8")
-    assert not validator_module.check_permission_strings()[0][0]
+    ok, _, message = validator_module.check_permission_strings()[0]
+    assert not ok and "NSHealthShareUsageDescription missing from" in message
     polish.write_bytes(b"\xff")
-    assert not validator_module.check_permission_strings()[0][0]
+    ok, _, message = validator_module.check_permission_strings()[0]
+    assert not ok and "Missing, unsafe or invalid permission strings" in message
+    assert "pl.lproj/InfoPlist.strings" in message
     polish.write_text(
         "/* NSHealthUpdateUsageDescription */\n"
         '"NSHealthShareUsageDescription" = "NSHealthUpdateUsageDescription";',
@@ -2015,21 +2018,25 @@ def test_permission_strings_cover_new_locale_and_preserve_english(
     polish.unlink()
     assert validator_module.check_permission_strings()[0][0]
     english.unlink()
-    assert not validator_module.check_permission_strings()[0][0]
+    ok, _, message = validator_module.check_permission_strings()[0]
+    assert not ok and "Missing, unsafe or invalid permission strings" in message
+    assert "en.lproj/InfoPlist.strings" in message
 
 
 @pytest.mark.parametrize(
-    "text",
+    ("text", "diagnostic"),
     [
-        '"key" = "a";\n"key" = "b";',
-        '"key" = "broken"; trailing',
-        "/* comment */",
-        '/* comment */ "hidden" = "text"; /* comment */',
-        '"" = "value";',
+        ('"key" = "a";\n"key" = "b";', "empty or duplicate strings key"),
+        ('"key" = "broken"; trailing', "unsupported strings syntax"),
+        ("/* comment */", "empty strings file"),
+        ('/* comment */ "hidden" = "text"; /* comment */', "unsupported strings syntax"),
+        ('"" = "value";', "empty or duplicate strings key"),
+        (r'"key" = "\376";', "invalid NeXTSTEP escape"),
+        (r'"key" = "\U001";', "unsupported Apple escape"),
     ],
 )
-def test_apple_strings_rejects_ambiguous_input(text: str) -> None:
-    with pytest.raises(ValueError):
+def test_apple_strings_rejects_ambiguous_input(text: str, diagnostic: str) -> None:
+    with pytest.raises(ValueError, match=diagnostic):
         validator_module.apple_strings(text)
 
 
@@ -2041,9 +2048,8 @@ def test_apple_input_rejects_parent_paths(tmp_path: pathlib.Path) -> None:
 def test_apple_literal_escapes_and_pinned_directory(tmp_path: pathlib.Path) -> None:
     text = r'"q\U0075ote" = "\U0046it\103hef \344\n\UD83D\UDE00";'
     assert validator_module.apple_strings(text) == {"quote": "FitChef î\n😀"}
-    for literal in (r"\376", r"\U001", r"\UD800"):
-        with pytest.raises(ValueError):
-            validator_module.apple_strings(f'"key" = "{literal}";')
+    with pytest.raises(UnicodeDecodeError, match="utf-16-le"):
+        validator_module.apple_strings(r'"key" = "\UD800";')
 
     # Replacing a parent path cannot redirect reads through its open descriptor.
     original = tmp_path / "original"
