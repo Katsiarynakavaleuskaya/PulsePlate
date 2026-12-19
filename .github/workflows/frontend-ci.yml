@@ -1538,6 +1538,7 @@ jobs:
               CADDY_COMPRESS_METADATA_SUCCESS, CADDY_XNET062_METADATA_SUCCESS,
               CADDY_XNET064_METADATA_SUCCESS, CADDY_XNET064_RECIPE_SHA256,
               CADDY_COMPRESS_LOCKS, CADDY_XNET064_LOCKS,
+              CADDY_OTEL_ACTION, CADDY_OTEL_LOCKS, CADDY_OTEL_METADATA_SUCCESS, CADDY_OTEL_RECIPE_SHA256,
               caddy_ci_phase, caddy_metadata_requires_compress, validate_caddy_metadata_custody,
           )
           import hashlib
@@ -1584,12 +1585,15 @@ jobs:
           baseline_gets += [b"github.com/go-jose/go-jose/v4@v4.1.6"]
           recipe_digest = hashlib.sha256(recipe).hexdigest()
           compress = caddy_metadata_requires_compress(recipe_digest)
-          xnet064 = recipe_digest == CADDY_XNET064_RECIPE_SHA256
+          otel = recipe_digest == CADDY_OTEL_RECIPE_SHA256
+          xnet064 = otel or recipe_digest == CADDY_XNET064_RECIPE_SHA256
           selected_gets = baseline_gets + [b"github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.9", b"golang.org/x/net@v0.62.0"]
           if compress:
               selected_gets.append(b"github.com/klauspost/compress@v1.20.2")
           if xnet064:
               selected_gets.append(b"golang.org/x/net@v0.64.0")
+          if otel:
+              selected_gets.append(CADDY_OTEL_ACTION.encode())
           require(gets == selected_gets, "caddy_selected_recipe_gets")
           report = {"purpose": "Replay the reviewed recipe through its last metadata action without compiling a candidate",
                     "compiler_source": compiler, "recipe_sha256": recipe_digest,
@@ -1852,6 +1856,28 @@ jobs:
               capture xnet064
               '''
                       phases.append(("xnet064", xnet064_advance))
+                  if otel:
+                      otel_advance = f'''cmp go.mod /output/xnet064-go.mod
+              cmp go.sum /output/xnet064-go.sum
+              echo '{locks["xnet064-go.mod"]}  go.mod' | sha256sum -c -
+              echo '{locks["xnet064-go.sum"]}  go.sum' | sha256sum -c -
+              if go get go.opentelemetry.io/otel/sdk@v1.47.0 go.opentelemetry.io/otel/trace@v1.47.0 go.opentelemetry.io/otel/sdk/log@v1.47.0; then
+              cp go.mod /output/otel-postget-go.mod
+              cp go.sum /output/otel-postget-go.sum
+              else
+              status=$?
+              if cp go.mod /output/otel-failed-get-go.mod; then :; else echo 'failed go.mod retention' >&2; fi
+              if cp go.sum /output/otel-failed-get-go.sum; then :; else echo 'failed go.sum retention' >&2; fi
+              exit "$status"
+              fi
+              go mod download all
+              cmp go.mod /output/otel-postget-go.mod
+              echo '{CADDY_OTEL_LOCKS["otel-postget-go.sum"]}  /output/otel-postget-go.sum' | sha256sum -c -
+              echo '{CADDY_OTEL_LOCKS["otel-go.mod"]}  go.mod' | sha256sum -c -
+              echo '{CADDY_OTEL_LOCKS["otel-go.sum"]}  go.sum' | sha256sum -c -
+              capture otel
+              '''
+                      phases.append(("otel", otel_advance))
                   for label in ("a", "b"):
                       lane = work / label
                       fresh_directory(lane)
@@ -1934,8 +1960,10 @@ jobs:
                               incumbent = CADDY_XNET064_INCUMBENT_FILES if xnet064 else CADDY_XNET062_INCUMBENT_FILES
                               for filename, digest in incumbent.items():
                                   require(hashlib.sha256((output / filename).read_bytes()).hexdigest() == digest, "caddy_retained_incumbent_before_new_get")
-                      result = validate_caddy_xnet062_metadata(output, deadline=native.deadline, compress=compress, xnet064=xnet064)
+                      result = validate_caddy_xnet062_metadata(output, deadline=native.deadline, compress=compress, xnet064=xnet064, otel=otel)
                       report["derivations"][label] = result
+                      if otel:
+                          (output / "otel-delta.json").write_bytes(canonical_data(result["otel_delta"]))
                       if xnet064:
                           (output / "xnet064-delta.json").write_bytes(canonical_data(result["xnet064_delta"]))
                       if compress:
@@ -2003,7 +2031,8 @@ jobs:
                   primary_error.add_note("Caddy cleanup failed: " + type(cleanup_error).__name__)
               else:
                   if primary_error is None:
-                      report["status"] = (CADDY_XNET064_METADATA_SUCCESS if xnet064 else
+                      report["status"] = (CADDY_OTEL_METADATA_SUCCESS if otel else
+                                          CADDY_XNET064_METADATA_SUCCESS if xnet064 else
                                           CADDY_COMPRESS_METADATA_SUCCESS if compress else CADDY_XNET062_METADATA_SUCCESS)
               finally:
                   report["native_commands"] = native.records
@@ -2274,6 +2303,7 @@ jobs:
               CADDY_COMPRESS_METADATA_EPOCH, CADDY_COMPRESS_METADATA_SUCCESS,
               CADDY_XNET062_METADATA_EPOCH, CADDY_XNET062_METADATA_SUCCESS,
               CADDY_XNET064_METADATA_EPOCH, CADDY_XNET064_METADATA_SUCCESS, CADDY_XNET064_RECIPE_SHA256,
+              CADDY_OTEL_METADATA_EPOCH, CADDY_OTEL_METADATA_SUCCESS, CADDY_OTEL_RECIPE_SHA256,
               caddy_ci_phase, caddy_metadata_requires_compress, validate_caddy_source_evidence,
           )
           with caddy_ci_phase("RETENTION") as remaining:
@@ -2299,7 +2329,11 @@ jobs:
                   status = CADDY_COMPRESS_METADATA_SUCCESS if compress else CADDY_XNET062_METADATA_SUCCESS
                   epoch = CADDY_COMPRESS_METADATA_EPOCH if compress else CADDY_XNET062_METADATA_EPOCH
                   selected_phase = "terminal" if compress else "final"
-                  if recipe_digest == CADDY_XNET064_RECIPE_SHA256:
+                  if recipe_digest == CADDY_OTEL_RECIPE_SHA256:
+                      status = CADDY_OTEL_METADATA_SUCCESS
+                      epoch = CADDY_OTEL_METADATA_EPOCH
+                      selected_phase = "otel"
+                  elif recipe_digest == CADDY_XNET064_RECIPE_SHA256:
                       status = CADDY_XNET064_METADATA_SUCCESS
                       epoch = CADDY_XNET064_METADATA_EPOCH
                       selected_phase = "xnet064"

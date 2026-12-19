@@ -267,3 +267,21 @@ def test_cannot_relabel_previous_0342_as_new(selection: dict[str, Any], key: str
     selection["graph"][key] = deepcopy(am._ALERT_HISTORICAL_0342["graph"][key])
     with pytest.raises(ValueError, match="AM_previous_0342_not_current_subject"):
         am._alertmanager_contract_subject()
+
+
+@pytest.mark.parametrize("selected_pr", [2507, 2508])
+def test_otel_preselection_cannot_publish_or_relabel_the_incumbent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, selected_pr: int
+) -> None:
+    monkeypatch.setenv("ALERTMANAGER_PRODUCER_PR", "2507")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setenv("GITHUB_REF_PROTECTED", "true")
+    incumbent = am._alertmanager_accepted_producer()
+    assert am._alertmanager_repair_owner(incumbent)[0] == 2508
+    api = Mock()
+    args = Namespace(alertmanager_pr=selected_pr, source_sha=_H, alertmanager_candidate_source=_H)
+    with pytest.raises(transport.QualificationError, match="AM_publication_actual_H_selectors"):
+        am._alertmanager_publish(args, api, tmp_path, tmp_path, {}, {"CLEANUP_SECONDS": 45})
+    api.json.assert_not_called()
+    api.raw.assert_not_called()
+    assert am._alertmanager_accepted_producer() == incumbent

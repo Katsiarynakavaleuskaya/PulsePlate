@@ -1,6 +1,6 @@
 {
   "schema": "pulseplate.prometheus_image_manifest.v3",
-  "phase": "candidate_selected",
+  "phase": "source_prepared",
   "inputs": {
     "source": {
       "version": "3.15.0",
@@ -23,8 +23,8 @@
         "go.sum": "2b0f11cdccdc6605922c8f48d7afc68ae44fdc90df6b5d2f6f677b447b07d99e"
       },
       "derived_locks": {
-        "go.mod": "ebb78468befb3d082daa576bae8314fbaf9b6889da76661134e2fdb9e18ae4f5",
-        "go.sum": "6ee83506fdfc08d9e4b9cf7d9dea92b80374b5397ad0f494135e20aa2b192711"
+        "go.mod": "9b2620afe0376b5eddc67002e5dea844d102d976619886a493075b0528dcc557",
+        "go.sum": "0e4a2bf45bca349e9ab566d5cda2ea37df84f6dea3fa6e00a70b613a5ef1003c"
       }
     },
     "go": {
@@ -322,28 +322,7 @@
         "-buildvcs=false",
         "-ldflags=-X oras.land/oras/internal/version.Version=1.3.4 -X oras.land/oras/internal/version.GitCommit=db9e29505c3059f2b8fde34ae8cae266c5c765e9 -X oras.land/oras/internal/version.BuildMetadata= -X oras.land/oras/internal/version.GitTreeState=clean"
       ],
-      "retained": {
-        "source_head": "e2427eb4a60c4add20c25b914d1ff25276efaf41",
-        "run_id": 50115551585,
-        "artifact_id": 17146055381,
-        "artifact_name": "prometheus-oras-50115551585-1",
-        "artifact_digest": "sha256:aa36419b87f5a8df171cae12cee725131999c4c121990e6565bcab441834d61f",
-        "binary_sha256": "8dfa238e7d55b3cb896aac1973560ce63c70db464dec418fe776a360251a2243",
-        "binary_bytes": 18540995,
-        "input_digest": "sha256:3d13a091fa490fed5b217261c87beb9071d57f21e1b5b6ecbe1b322fc38ccfbe",
-        "owner_execution": {
-          "executor_head": "e2427eb4a60c4add20c25b914d1ff25276efaf41",
-          "executor_ref": "refs/heads/codex/caddy-retained-ordinary-consumer",
-          "nomination": {
-            "base": "81500b693bc4e7b7186829182e49712a0dc6a33a",
-            "control": "1b2369221f0573b98f251f65e3adeb4bf7f91d59",
-            "p0": "e2427eb4a60c4add20c25b914d1ff25276efaf41",
-            "pr": "2508",
-            "source": "e2427eb4a60c4add20c25b914d1ff25276efaf41",
-            "source_digest": "12271c7c1a7d33ec65dd121a2bcf12070993a238bc0ad8616b3f9ea4e32bb99c"
-          }
-        }
-      }
+      "retained": null
     },
     "platform": "linux/amd64",
     "recipe_sha256": "9608dfd00932fcec4c8be42bece02782aaf61936d957cb9b6c3eae6fa6273aa8",
@@ -368,175 +347,6 @@
       "automatic_retries": 0
     }
   },
-  "selection": {
-    "binaries": {
-      "prometheus": {
-        "sha256": "7f892b81d5a15920de7f17312b701552fbc7a50ab54402e599e40e21f16ccfe5",
-        "version": "3.15.0"
-      },
-      "promtool": {
-        "sha256": "69aa8a74c45971d6b186020cd263e4cb23005c54817b8138e4355e89eb3eec05",
-        "version": "3.15.0"
-      }
-    },
-    "config_digest": "sha256:90ce23dca1a5e3fb9b8da0a357ae407040a2a3a638a40e89d8e5bdfb546575b3",
-    "diff_ids": [
-      "sha256:9486261b5a13f63ca6904b36721527ac8f19df53d300560138d69ae9b4c203de",
-      "sha256:621c35e751a51a9a9dc3e80aa0b7fe8be2a93402ea6ccd307d30852cd7776cda",
-      "sha256:92a3b02188b326c1b10a0a375d3c0019dff4ee8ff02a4b51a7e640bb9400932f",
-      "sha256:ef430e4865b6130e131d5777c1d072fdcc89478668d10ab41a18549e0fdc88b5",
-      "sha256:275a30dd8ce958b21daa9ad962c6fbc09f98306ee2f486b65c9075dc257b1412",
-      "sha256:4d049f83d9cf21d1f5cc0e11deaf36df02790d0e60c1a3829538fb4b61685368",
-      "sha256:af5aa97ebe6ce1604747ec1e21af7136ded391bcabe4acef882e718a87c86bcc",
-      "sha256:6f1cdceb6a3146f0ccb986521156bef8a422cdbb0863396f7f751f575ba308f4",
-      "sha256:bd3cdfae1d3fdd83a2231d608969b38b82349777c2fff9a7c12d54f8ac5c9b38",
-      "sha256:4cde6b0bb6f50a5f255eef7b2a42162c661cf776b803225dcac9a659e396bb6b",
-      "sha256:ad51d0769d16ba578106a177987dfe3d2e02c1668c852b795b2f6b024068242a",
-      "sha256:187cfc6d1e3e8a40a5e64653bcd3239c140807dcf1c09e48021178705a5a6139",
-      "sha256:0762a1f6557d1e88a761ab05aa7f65a10dc0e559913ea13befb873d907e1a396",
-      "sha256:566caabb56a2a72d2eb69fd5fbe1bd7372efba6f7e0044a3b094e00c9b5b1ded"
-    ],
-    "layers": [
-      {
-        "digest": "sha256:2cc7ee286bf3a9e6af5f71756d7fc8e22e23ce65fec9047d774511ffcef79fa8",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 124525
-      },
-      {
-        "digest": "sha256:c172f21841dff4c8cf45cde46589c1c2616cefe7e819965e92e6d3475c428aa0",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 12675
-      },
-      {
-        "digest": "sha256:617b009a71d625ef77982b400cb9939dd5ed9809ebf50681a0520b7c08c0ca89",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 289427
-      },
-      {
-        "digest": "sha256:a99dd1dd5eaf3e2099256f1a75c8e4c02a1d3a81b8e2bfd1735b1dd166b68a12",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 256689
-      },
-      {
-        "digest": "sha256:d6b1b89eccacc15c2420b2776d72c1dae334a00805ed9af54bf2f71e4d536f28",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 32093
-      },
-      {
-        "digest": "sha256:2780920e5dbfbe103d03a583ed75345306e572ec5a48cb10361f046767d9f29a",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 67
-      },
-      {
-        "digest": "sha256:7c12895b777bcaa8ccae0605b4de635b68fc32d60fa08f421dc3818bf55ee212",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 188
-      },
-      {
-        "digest": "sha256:3214acf345c0cc6bbdb56b698a41ccdefc624a09d6beb0d38b5de0b2303ecaf4",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 123
-      },
-      {
-        "digest": "sha256:52630fc75a18675c530ed9eba5f55eca09b03e91bd5bc15307918bbc1a7e7296",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 162
-      },
-      {
-        "digest": "sha256:dd64bf2dd177757451a98fcdc999a339c35dee5d9872d8f4dc69c8f3c4dd0112",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 80
-      },
-      {
-        "digest": "sha256:b839dfae01f66e15c6a8b63520557ed315bdfe036342fa7a0c537259f10d7a9a",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 351
-      },
-      {
-        "digest": "sha256:ebddc55facdc6b1f7e0f30816a5fc7cc62f38abdf76c0a8b0a0ce52085754795",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 311
-      },
-      {
-        "digest": "sha256:ec1b04bf2eb2122e86781f791b03ea0cf6588694e0f4a88245250224c186cdf0",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 142002
-      },
-      {
-        "digest": "sha256:a56089c66c06d433772725637d74c33cc4f2ab4f7da1534c83ff2e54f20a5298",
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "size": 111617303
-      }
-    ],
-    "manifest_digest": "sha256:b6bfdf7287a1c346687af6b44ff37d8e31be353d27042904856b275c4dff1dc4",
-    "platform": "linux/amd64",
-    "repository": "ghcr.io/katsiarynakavaleuskaya/pulseplate",
-    "root_media_type": "application/vnd.oci.image.manifest.v1+json",
-    "runtime_ref": "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:b6bfdf7287a1c346687af6b44ff37d8e31be353d27042904856b275c4dff1dc4",
-    "source_revision": "5241a27fe3c6983549fccc32f6e65917408c63cd",
-    "ui_inventory_sha256": "4b2cc436986f469e58640ef3a4cf61d0920bb0d28405e7289924bc5c81472fa3",
-    "version": "3.15.0"
-  },
-  "candidate": {
-    "repository": {
-      "id": 1043311030,
-      "full_name": "Katsiarynakavaleuskaya/PulsePlate"
-    },
-    "producer": {
-      "workflow_id": 199904435,
-      "workflow_path": ".github/workflows/build.yml",
-      "source_head": "48e5ee202abea7f1c8f2f8bfe6c3d995f4a579b7",
-      "source_ref": "refs/heads/codex/caddy-retained-ordinary-consumer",
-      "pr_number": 2508,
-      "run_id": 50154791241,
-      "run_attempt": 1,
-      "job_ids": [
-        154662298935
-      ],
-      "raw_producer": {
-        ".github/workflows/build.yml": {
-          "bytes": 92095,
-          "sha256": "1297fcabef6073ba81fd9eed4f3a99b15edce141ffcb30035aca9498cd79bbfd"
-        },
-        "deploy/prometheus/Containerfile": {
-          "bytes": 587,
-          "sha256": "9608dfd00932fcec4c8be42bece02782aaf61936d957cb9b6c3eae6fa6273aa8"
-        },
-        "scripts/ci/prometheus_source_image.py": {
-          "bytes": 646038,
-          "sha256": "6fbe050fb982c4853536f1acc65b49c4a8718de24b905f472a279ab17a3bd9a3"
-        }
-      },
-      "input_projection_sha256": "c2c93d078752622b06f6f080e4c4cd8e5ca4e4ca2ee870e872c4751d3ecb6d96",
-      "owner_execution": {
-        "executor_head": "48e5ee202abea7f1c8f2f8bfe6c3d995f4a579b7",
-        "executor_ref": "refs/heads/codex/caddy-retained-ordinary-consumer",
-        "nomination": {
-          "base": "81500b693bc4e7b7186829182e49712a0dc6a33a",
-          "control": "1b2369221f0573b98f251f65e3adeb4bf7f91d59",
-          "p0": "e2427eb4a60c4add20c25b914d1ff25276efaf41",
-          "pr": "2508",
-          "source": "48e5ee202abea7f1c8f2f8bfe6c3d995f4a579b7",
-          "source_digest": "fb780bce2731e3d8e564e56f336cf4f4881b5756100c95bc5353b6ac13bacebd"
-        }
-      }
-    },
-    "artifact": {
-      "id": 17165575886,
-      "name": "prometheus-source-candidate-50154791241-1",
-      "size": 924640741,
-      "digest": "sha256:54c4df1ee3ec588a7e501523566019848bb7c64a1bbdbf69a6007823db232163",
-      "archive_sha256": "54c4df1ee3ec588a7e501523566019848bb7c64a1bbdbf69a6007823db232163",
-      "expires_at": "2027-03-17T20:51:35Z"
-    },
-    "outputs": {
-      "oci_archive_sha256": "3c77c14c332490752454ed1ef712d75da6d7c70d10a58dfab3ec2bee8961330d",
-      "docker_archive_sha256": "7662951a9a04712d86d0759eb6c0d2b40667c49f231439918ea66228d0138c39",
-      "pair_report_sha256": "eb09cbf903d8b04d8ded55513282874d94e88179da466c79ea13329f6ce6b5da",
-      "native_report_sha256": "41cd692f3bc80bdf7e147fc2b52ad289ffc7ea4f6733dd13a04ec6e18c5d1262",
-      "spdx_sha256": "6ecbf2f197dcf99c5e97f389e4ef8bc981fff6ace97503db3092a9554ef19a7d",
-      "provenance_bundle_sha256": "30253a21fab3dcb8bf9edd0872571a69e9b216b4c9d29e760e3518788a9db132",
-      "sbom_bundle_sha256": "82e0a48a2f57e6c8dda1d8b9cea6443f5b86e45abd07dfd76c7788585e07fd45"
-    }
-  }
+  "selection": null,
+  "candidate": null
 }

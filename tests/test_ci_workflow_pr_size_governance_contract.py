@@ -20,6 +20,7 @@ from tests.helpers.prometheus_control import (
     BOOTSTRAP_REF,
     HISTORICAL_BOOTSTRAP_REF,
     ORDINARY_BUILD_IF,
+    OTEL_BOOTSTRAP_REF,
 )
 
 import pytest
@@ -1297,6 +1298,44 @@ def _job_step_by_name(
         if step.get("name") == step_name:
             return step
     raise AssertionError(f"missing step {step_name!r} in {job_id!r}")
+
+
+def test_caddy_retention_uses_the_recipe_selected_by_the_metadata_step() -> None:
+    """The existing dispatch keeps the new and historical Caddy evidence distinct."""
+    workflow = _load_workflow(FRONTEND_CI_WORKFLOW_PATH)
+    qualify = _job_step_by_name(
+        workflow,
+        job_id="caddy-contract",
+        step_name="Qualify Caddy compiler and two independent root derivations",
+    )
+    retain = _job_step_by_name(
+        workflow,
+        job_id="caddy-contract",
+        step_name="Retain original Caddy candidate or current import binding",
+    )
+    assert qualify["id"] == "caddy-metadata"
+    env = retain["env"]
+    assert isinstance(env, dict)
+    assert env["CADDY_METADATA_OUTCOME"] == "${{ steps.caddy-metadata.outcome }}"
+    metadata, retention = qualify["run"], retain["run"]
+    assert isinstance(metadata, str) and isinstance(retention, str)
+    assert "otel = recipe_digest == CADDY_OTEL_RECIPE_SHA256" in metadata
+    assert "xnet064 = otel or recipe_digest == CADDY_XNET064_RECIPE_SHA256" in metadata
+    branch = retention.split("if recipe_digest == CADDY_OTEL_RECIPE_SHA256:", 1)[1]
+    actual = branch.split('if (os.environ.get("CADDY_METADATA_OUTCOME")', 1)[0]
+    assert [line.strip() for line in actual.splitlines() if line.strip()] == [
+        "status = CADDY_OTEL_METADATA_SUCCESS",
+        "epoch = CADDY_OTEL_METADATA_EPOCH",
+        'selected_phase = "otel"',
+        "elif recipe_digest == CADDY_XNET064_RECIPE_SHA256:",
+        "status = CADDY_XNET064_METADATA_SUCCESS",
+        "epoch = CADDY_XNET064_METADATA_EPOCH",
+        'selected_phase = "xnet064"',
+    ]
+    assert 'qualification["recipe_sha256"] != recipe_digest' in retention
+    assert 'value.get("epoch") != epoch' in retention
+    assert "phases.get(selected_phase)" in retention
+    assert 'selected_phase + "-packages.json"' in retention
 
 
 def test_backend_test_jobs_run_permanent_npm_dependency_guards() -> None:
@@ -4113,9 +4152,10 @@ def test_active_sbom_action_refs_use_verified_v0_24_0_sha_and_preserve_contracts
             "!cancelled() && (needs.prometheus-owner-admission.result == 'success' ||\n"
             " (needs.prometheus-owner-admission.result == 'skipped' && inputs.prometheus_pr == '' && inputs.prometheus_binding == '' &&\n"
             "  inputs.prometheus_source == '' && inputs.prometheus_control == '' &&\n"
-            "  inputs.prometheus_module_action != 'xnet064-replay' &&\n"
+            "  inputs.prometheus_module_action != 'xnet064-replay' && inputs.prometheus_module_action != 'otel147-replay' &&\n"
             f"  github.ref != '{HISTORICAL_BOOTSTRAP_REF}' &&\n"
-            f"  github.ref != '{BOOTSTRAP_REF}')) &&\n"
+            f"  github.ref != '{BOOTSTRAP_REF}' &&\n"
+            f"  github.ref != '{OTEL_BOOTSTRAP_REF}')) &&\n"
             "github.event_name == 'workflow_dispatch' && inputs.mode == 'prometheus-source-pair' && github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'",
             None,
             None,

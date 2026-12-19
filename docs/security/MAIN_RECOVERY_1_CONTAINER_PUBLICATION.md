@@ -1886,3 +1886,48 @@ ten B603 and one B105 with annotations ignored. Retain the original failures
 and the native collector and Compose checks. To roll back, revert this
 renewal and its two deployment pins together and hold on expired entries.
 The three retirement items remain open.
+
+## PostgreSQL 15.20 image renewal in PR 2507
+
+The [main publisher on the #2508 squash](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50478799121/job/155759365097)
+collected all four reports. Every HIGH/CRITICAL gate exited 1. The three
+public reports in [artifact 17306996230](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50478799121/artifacts/17306996230)
+show OpenSSL 3.5.9-r2 (CVE-2026-107494, CVE-2026-124709) and krb5-libs
+1.22.3-r0 (CVE-2026-137717). The fourth record exposes its digest, size and
+status only. The earlier candidate beginning `517ec996` still contained
+the affected Kerberos package.
+
+The December 19 Linux amd64 qualification used the two Docker Hardened
+Images recorded in `deploy/postgres-pgvector/image-manifest.json:11`.
+The verified platform manifests begin `f3c75206` and `c5dc9903`.
+Both installed-package inventories include libcrypto3 and libssl3
+3.5.10-r2 and krb5-libs 1.22.4-r0. The existing authenticated local
+repository supplied 41 archives. The development input contributed 53
+packages, yielding the checked 94-package closure. Reading that inventory
+now disables the distribution repositories and captures the command's
+exit before sorting. An earlier offline build tried to resolve three DNS
+names during inventory even though installation used local archives.
+
+Two fresh builds with Buildx 0.37.0, BuildKit 0.32.2 and epoch 1785349734
+produced identical OCI layouts. The 13-layer manifest is
+`sha256:d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78`.
+The empty data mountpoint layer and its owner and mode are unchanged.
+Trivy 0.74.0 used database SHA-256
+`10e033ea7354f241f1270df41317a9835e5d1e4ad312e068b6682e2bcd042b91`
+with empty ignores. Full and HIGH/CRITICAL scans exited zero on the
+runtime base, development base, compiled builder and private final layout.
+The decoded reports retained no HIGH, CRITICAL or secret findings.
+
+The volume transition from the preceding published 15.20 image retained
+the database OID, sentinel value, vector, extension 0.8.6 and distance
+result. A separate isolated run of the five migration and database test
+modules passed 224 tests without skips. Both used disposable storage.
+The host-owned database, backups, TLS state and historical monitoring
+receipts still require separate operational checks.
+
+Before rollout, require native publication and digest readback on the
+merged source. Keep the two 15.19 predecessors and prior 15.20 image as
+exact transition witnesses. A failed rollout must preserve the existing
+data and rollback inputs. Revert the manifest, recipe, signed index,
+acquisition record, both Compose pins and dependent checks together.
+Reassess the earlier security findings before considering any old image.

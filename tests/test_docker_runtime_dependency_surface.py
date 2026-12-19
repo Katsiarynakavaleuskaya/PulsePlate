@@ -973,6 +973,8 @@ def _caddy_source_fixture(
     directory: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[bytes, str, bytes]:
     directory.mkdir()
+    modules = json.loads(_CADDY_FIXTURE_MODULES)
+    _synthetic_caddy_inventories(monkeypatch, modules, {row["Path"] for row in modules})
     data = {
         "patch-tool.txt": b"git version 2.52.0\n" + b"a" * 64 + b"  /usr/bin/git\n",
         "inputs.sha256": (
@@ -986,7 +988,10 @@ def _caddy_source_fixture(
         ),
         "module-graph.txt": b"pulseplate.local/caddy-build github.com/go-jose/go-jose/v3@v3.0.5\n",
         "import-graph.txt": _CADDY_FIXTURE_IMPORTS.encode(),
-        "build-module.sha256": b"a" * 64 + b"  go.mod\n" + b"b" * 64 + b"  go.sum\n",
+        "build-module.sha256": (
+            b"70e3c61810f92ab892292b4e0383d5b88c44afc3a89e97ca9c335f0183be1f0c  go.mod\n"
+            b"454e0275f0a0b1dd6e84ed95fffb1a698cb8bdc7f45e2589995422663a41e4e3  go.sum\n"
+        ),
         "build-info.txt": _CADDY_FIXTURE_BINARY,
         "binary.sha256": b"c" * 64 + b"  /go/bin/caddy\n",
     }
@@ -1095,6 +1100,11 @@ def _caddy_source_report() -> dict:
         "binary",
         "binary-extra-replace",
         "binary-sum",
+        "binary-extra-original",
+        "binary-role",
+        "unreviewed-recipe",
+        "changed-build-lock",
+        "coherent-stale-module",
         "recipe",
     ],
 )
@@ -1158,6 +1168,21 @@ def test_caddy_source_carrier_exact_replacement_and_independent_proof(
         binary += b"=> /other (devel)\n"
     elif fault == "binary-sum":
         binary = binary.replace(b"v3.0.5\n", b"v3.0.5 h1:invented\n")
+    elif fault == "binary-extra-original":
+        binary += b"dep github.com/go-jose/go-jose/v3 v3.0.5\n"
+    elif fault == "binary-role":
+        binary = binary.replace(b"\tmod\t", b"\tdep\t", 1)
+    elif fault == "unreviewed-recipe":
+        recipe += b"\n"
+    elif fault == "changed-build-lock":
+        path = directory / "build-module.sha256"
+        path.write_bytes(path.read_bytes().replace(b"70e3c618", b"00e3c618"))
+    elif fault == "coherent-stale-module":
+        # All three projections agree but the reviewed module inventory does not.
+        for name in ("modules.json", "import-graph.txt", "build-info.txt"):
+            path = directory / name
+            path.write_bytes(path.read_bytes().replace(b"v0.81.0", b"v0.80.0"))
+        binary = (directory / "build-info.txt").read_bytes()
     elif fault == "recipe":
         recipe = recipe.replace(b"go mod verify", b"go mod tidy")
     if fault is None:
@@ -1251,6 +1276,98 @@ def test_caddy_source_report_preserves_unknown_and_rejects_unqualified_findings(
     else:
         with pytest.raises(ValueError):
             runtime_surface.validate_caddy_ci_report("sha256:" + "a" * 64, path, **kwargs)
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("historical", "advisory", "severity"),
+    [
+        (False, "CVE-2026-128085", "UNKNOWN"),
+        (False, "CVE-2026-128085", "LOW"),
+        (False, "CVE-2026-128085", "MEDIUM"),
+        (False, "CVE-2026-128085", "HIGH"),
+        (False, "CVE-2026-128085", "CRITICAL"),
+        (False, "CVE-2026-1280850", "MEDIUM"),
+        (True, "CVE-2026-128085", "MEDIUM"),
+    ],
+)
+def test_caddy_full_report_rejects_exact_otel_advisory_after_rescore(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    historical: bool,
+    advisory: str,
+    severity: str,
+) -> None:
+    directory = tmp_path / "source"
+    binary, digest, recipe = _caddy_source_fixture(directory, monkeypatch)
+    # Use the real module owner of sdk/trace and its selected Go checksum for each recipe.
+    sdk = "go.opentelemetry.io/otel/sdk"
+    if historical:
+        recipe = _fixture_git(
+            Path(__file__).resolve().parents[1],
+            "--no-replace-objects",
+            "-c",
+            "protocol.allow=never",
+            "show",
+            "8573a3f022db1b3599721a2cf26e9d6002ec76e3:frontend/Dockerfile.caddy-spa",
+        )
+        assert hashlib.sha256(recipe).hexdigest() == runtime_surface.CADDY_XNET064_RECIPE_SHA256
+        version, checksum = "v1.46.0", "h1:h5CNQQjEbuQXY/JfZtgt3i7HVFV3aHPO2OAwO2eTYPI="
+    else:
+        assert hashlib.sha256(recipe).hexdigest() == runtime_surface.CADDY_OTEL_RECIPE_SHA256
+        version, checksum = "v1.47.0", "h1:zWXEr4j2lFefG87TU6Yg8a7ngfohIKFZHKp0Hf5hC6I="
+    package_id = sdk + "@" + version
+    location = "/go/pkg/mod/" + package_id
+    modules = json.loads(_CADDY_FIXTURE_MODULES)
+    modules.append({"Path": sdk, "Version": version, "Sum": checksum, "Dir": location})
+    _synthetic_caddy_inventories(monkeypatch, modules, {row["Path"] for row in modules})
+    (directory / "modules.json").write_text("".join(json.dumps(row) + "\n" for row in modules))
+    graph = (directory / "import-graph.txt").read_text().splitlines()
+    graph[0] += f" {sdk}/trace"
+    graph.append(f"{sdk}/trace|{location}/trace|")
+    (directory / "import-graph.txt").write_text("\n".join(graph) + "\n")
+    binary = binary.replace(
+        b"\n\tbuild\t", f"\n\tdep\t{sdk}\t{version}\t{checksum}\n\tbuild\t".encode(), 1
+    )
+    (directory / "build-info.txt").write_bytes(binary)
+    report = _caddy_source_report()
+    target = report["Results"][1]
+    target["Packages"].append({"Name": sdk, "Version": version, "ID": package_id})
+    target["Vulnerabilities"] = [
+        {
+            "VulnerabilityID": advisory,
+            "PkgID": package_id,
+            "PkgName": sdk,
+            "InstalledVersion": version,
+            "Severity": severity,
+            "Status": "affected",
+        }
+    ]
+    path = tmp_path / "report.json"
+    original = json.dumps(report).encode()
+    path.write_bytes(original)
+    image = report["ArtifactName"]
+    monkeypatch.setattr(
+        runtime_surface,
+        "_run_docker",
+        lambda args: subprocess.CompletedProcess(args, 0, image + "\n", ""),
+    )
+    kwargs: dict[str, Any] = {
+        "binary_metadata": binary,
+        "source_evidence": directory,
+        "binary_sha256": digest,
+        "recipe": recipe,
+        "native_exit": 0,
+        "expected_report_sha256": hashlib.sha256(original).hexdigest(),
+    }
+    if not historical and advisory == "CVE-2026-128085":
+        with pytest.raises(ValueError, match="^Caddy full report still contains CVE-2026-128085$"):
+            runtime_surface.validate_caddy_ci_report(image, path, **kwargs)
+    else:
+        decision = runtime_surface.validate_caddy_ci_report(image, path, **kwargs)
+        assert decision["finding_inventory"] == [
+            ("usr/bin/caddy", "lang-pkgs", "gobinary", advisory, package_id, version, severity)
+        ]
     assert path.read_bytes() == original
 
 
@@ -3449,24 +3566,10 @@ def test_caddy062_metadata_rejects_semantically_invalid_final_observations(
         runtime_surface.validate_caddy_xnet062_metadata(caddy062_metadata)
 
 
-@pytest.mark.parametrize(
-    ("fault", "diagnostic"),
-    [
-        ("skip-compress", "requires the compress predecessor"),
-        ("unreviewed-version", "selection or closure differs"),
-        ("extra-change", "selection or closure differs"),
-        ("missing-closure", "selection or closure differs"),
-        ("postget-mod", "post-get go.mod differs"),
-        ("postget-sum", "xnet064 lock transition differs"),
-        ("offline", "online/offline metadata differs"),
-    ],
-)
-def test_caddy064_requires_exact_ordered_solver_transition(
-    caddy062_metadata: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    fault: str,
-    diagnostic: str,
-) -> None:
+@pytest.fixture
+def caddy064_metadata(
+    caddy062_metadata: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, dict[str, tuple[str, str]]]:
     base = caddy062_metadata
     # Independent expectations for both the input fixture and the observed solver delta.
     transitions = {
@@ -3526,6 +3629,25 @@ def test_caddy064_requires_exact_ordered_solver_transition(
             for name in runtime_surface.CADDY_XNET064_LOCKS
         },
     )
+    return base, transitions
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("skip-compress", "requires the compress predecessor"),
+        ("unreviewed-version", "selection or closure differs"),
+        ("extra-change", "selection or closure differs"),
+        ("missing-closure", "selection or closure differs"),
+        ("postget-mod", "post-get go.mod differs"),
+        ("postget-sum", "xnet064 lock transition differs"),
+        ("offline", "online/offline metadata differs"),
+    ],
+)
+def test_caddy064_requires_exact_ordered_solver_transition(
+    caddy064_metadata: tuple[Path, dict[str, tuple[str, str]]], fault: str, diagnostic: str
+) -> None:
+    base, transitions = caddy064_metadata
     result = runtime_surface.validate_caddy_xnet062_metadata(base, compress=True, xnet064=True)
     assert result["epoch"] == runtime_surface.CADDY_XNET064_METADATA_EPOCH
     delta = {row["path"]: row for row in result["xnet064_delta"]}
@@ -3559,6 +3681,369 @@ def test_caddy064_requires_exact_ordered_solver_transition(
         )
 
 
+_OTEL_FIXTURE_TRANSITIONS = {
+    "go.opentelemetry.io/otel": ("v1.46.0", "v1.47.0"),
+    "go.opentelemetry.io/otel/log": ("v0.22.0", "v1.47.0"),
+    "go.opentelemetry.io/otel/metric": ("v1.46.0", "v1.47.0"),
+    "go.opentelemetry.io/otel/metric/x": ("v0.68.0", "v0.69.0"),
+    "go.opentelemetry.io/otel/sdk": ("v1.46.0", "v1.47.0"),
+    "go.opentelemetry.io/otel/sdk/log": ("v0.22.0", "v1.47.0"),
+    "go.opentelemetry.io/otel/sdk/metric": ("v1.46.0", "v1.47.0"),
+    "go.opentelemetry.io/otel/trace": ("v1.46.0", "v1.47.0"),
+}
+
+
+def _synthetic_caddy_inventories(
+    monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]], linked: set[str]
+) -> None:
+    """Independent miniature graph pins. Mutations below never change these expectations."""
+    ordinary = {
+        row["Path"]: [row["Path"], row["Version"], row.get("Sum")]
+        for row in rows
+        if row["Path"] not in {"pulseplate.local/caddy-build", "github.com/go-jose/go-jose/v3"}
+    }
+    for name, paths in (
+        ("CADDY_OTEL_MODULES_SHA256", set(ordinary)),
+        ("CADDY_OTEL_LINKED_SHA256", set(ordinary) & linked),
+    ):
+        raw = json.dumps([ordinary[path] for path in sorted(paths)], separators=(",", ":"))
+        monkeypatch.setattr(runtime_surface, name, hashlib.sha256(raw.encode()).hexdigest())
+
+
+@pytest.fixture
+def caddy_otel_metadata(
+    caddy064_metadata: tuple[Path, dict[str, tuple[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    output, _ = caddy064_metadata
+    jose = "github.com/go-jose/go-jose/v3"
+    for phase in ("final", "terminal", "xnet064", "otel"):
+        parent = "xnet064" if phase == "otel" else phase
+        source = output / (parent + "-modules.json")
+        modules = {row["Path"]: row for row in map(json.loads, source.read_text().splitlines())}
+        modules[jose] = {"Path": jose, "Version": "v3.0.5", "Sum": "h1:jose"}
+        for path, (before, after) in _OTEL_FIXTURE_TRANSITIONS.items():
+            modules[path] = {
+                "Path": path,
+                "Version": after if phase == "otel" else before,
+                "Sum": "h1:synthetic",
+            }
+        raw = "".join(json.dumps(row) + "\n" for row in modules.values())
+        for suffix in ("", "-offline"):
+            (output / f"{phase}{suffix}-modules.json").write_text(raw)
+    linked = {jose, *_OTEL_FIXTURE_TRANSITIONS} - {"go.opentelemetry.io/otel/metric/x"}
+    _synthetic_caddy_inventories(monkeypatch, list(modules.values()), linked)
+    packages = [
+        {
+            "ImportPath": "github.com/caddyserver/caddy/v2/cmd/caddy",
+            "Name": "main",
+            "Imports": sorted(linked),
+        },
+        *({"ImportPath": path, "Name": "test", "Module": modules[path]} for path in sorted(linked)),
+    ]
+    for suffix, data in {
+        "go.mod": "otel mod\n",
+        "go.sum": "otel sums\n",
+        "verify.txt": "all modules verified\n",
+        "module-graph.txt": "pulseplate.local/caddy-build go.opentelemetry.io/otel/sdk@v1.47.0\n",
+        "packages.json": "".join(json.dumps(row) + "\n" for row in packages),
+    }.items():
+        (output / ("otel-" + suffix)).write_text(data)
+        (output / ("otel-offline-" + suffix)).write_text(data)
+    (output / "otel-postget-go.mod").write_text("otel mod\n")
+    (output / "otel-postget-go.sum").write_text("otel prior sums\n")
+    monkeypatch.setattr(
+        runtime_surface,
+        "CADDY_OTEL_LOCKS",
+        {
+            name: hashlib.sha256((output / name).read_bytes()).hexdigest()
+            for name in ("otel-go.mod", "otel-go.sum", "otel-postget-go.sum")
+        },
+    )
+    return output
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("skip-xnet064", "requires the xnet064 predecessor"),
+        ("postget-go.mod", "OTel lock transition"),
+        ("postget-go.sum", "OTel lock transition"),
+        ("go.mod", "OTel lock transition"),
+        ("go.sum", "OTel lock transition"),
+        ("offline", "online/offline"),
+        ("authored", "OTel selection or closure"),
+        ("missing", "OTel selection or closure"),
+        ("extra", "OTel selection or closure"),
+        ("stale-closure", "OTel selection or closure"),
+        ("stale-owner", "OTel command package module"),
+        ("unlinked", "OTel selected or linked module inventory"),
+        ("changed-sum", "OTel selected or linked module inventory"),
+        ("missing-jose", "OTel command module ownership"),
+    ],
+)
+def test_caddy_otel_requires_exact_action_and_command(
+    caddy_otel_metadata: Path, fault: str, diagnostic: str
+) -> None:
+    output = caddy_otel_metadata
+    result = runtime_surface.validate_caddy_xnet062_metadata(
+        output, compress=True, xnet064=True, otel=True
+    )
+    assert result["epoch"] == "caddy2.11.9-otel147-metadata"
+    delta = result["otel_delta"]
+    assert {
+        row["path"]: (row["before"]["Version"], row["after"]["Version"]) for row in delta
+    } == _OTEL_FIXTURE_TRANSITIONS
+    assert {row["path"] for row in delta if row["class"] == "I_R"} == {
+        "go.opentelemetry.io/otel/sdk",
+        "go.opentelemetry.io/otel/trace",
+        "go.opentelemetry.io/otel/sdk/log",
+    }
+    assert [row["class"] for row in delta].count("C_R_candidate") == 5
+    if fault.startswith("postget-"):
+        (output / ("otel-" + fault)).write_bytes(b"stale\n")
+    elif fault == "offline":
+        (output / "otel-offline-module-graph.txt").write_bytes(b"stale\n")
+    elif fault != "skip-xnet064":
+        for prefix in ("otel-", "otel-offline-"):
+            if fault in {"go.mod", "go.sum"}:
+                (output / (prefix + fault)).write_bytes(b"stale\n")
+                continue
+            package_case = fault in {"stale-owner", "unlinked", "missing-jose"}
+            path = output / (prefix + ("packages.json" if package_case else "modules.json"))
+            rows = [json.loads(line) for line in path.read_text().splitlines()]
+            if package_case:
+                module = (
+                    "github.com/go-jose/go-jose/v3"
+                    if fault == "missing-jose"
+                    else "go.opentelemetry.io/otel/sdk"
+                )
+                row = next(row for row in rows if row["ImportPath"] == module)
+                if fault == "stale-owner":
+                    row["Module"]["Version"] = "v1.46.0"
+                else:
+                    del row["Module"]
+            elif fault == "extra":
+                rows.append({"Path": "extra.invalid/module", "Version": "v1.0.0"})
+            else:
+                target = "go.opentelemetry.io/otel/metric/x"
+                if fault in {"authored", "missing"}:
+                    target = "go.opentelemetry.io/otel/sdk/log"
+                row = next(row for row in rows if row["Path"] == target)
+                if fault == "missing":
+                    rows.remove(row)
+                elif fault == "changed-sum":
+                    row["Sum"] = "h1:other"
+                else:
+                    row["Version"] = _OTEL_FIXTURE_TRANSITIONS[target][0]
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    with pytest.raises(ValueError, match=diagnostic):
+        runtime_surface.validate_caddy_xnet062_metadata(
+            output, compress=True, xnet064=fault != "skip-xnet064", otel=True
+        )
+
+
+@pytest.mark.parametrize("fault", ["prior", "extra", "alias", "extension", "missing"])
+def test_caddy_otel_replay_budget_is_exclusive(fault: str) -> None:
+    names = [
+        prefix + suffix
+        for prefix in ("otel-", "otel-offline-")
+        for suffix in (
+            "go.mod",
+            "go.sum",
+            "modules.json",
+            "module-graph.txt",
+            "packages.json",
+            "verify.txt",
+        )
+    ] + ["otel-postget-go.mod", "otel-postget-go.sum", "otel-delta.json"]
+    inventory: list[dict[str, Any]] = [{"path": name, "size": 1} for name in names]
+    inventory[0]["size"] = 16 * 1024**2 - 14
+    inventory.append({"path": "xnet064-packages.json", "size": 64 * 1024**2})
+    runtime_surface._caddy_otel_replay_bounds(inventory)
+    if fault == "prior":
+        inventory[-1]["size"] += 1
+        inventory[0]["size"] -= 1
+    elif fault == "extension":
+        inventory[-1]["size"] -= 1
+        inventory[0]["size"] += 1
+    elif fault == "extra":
+        inventory[0]["size"] -= 1
+        inventory.append({"path": "otel-extra", "size": 1})
+    elif fault == "alias":
+        inventory[1]["path"] = "otel-alias"
+    else:
+        inventory.pop(1)
+    with pytest.raises(ValueError, match="OTel replay members or byte limits"):
+        runtime_surface._caddy_otel_replay_bounds(inventory)
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (None, None),
+        ("historical", None),
+        ("old-status", "declared_data_value"),
+        ("old-action", "declared_data_value"),
+        ("missing-offline", "native replay"),
+        ("wrong-prior", "historical selected-source profile"),
+        ("wrong-extension", "reviewed selected-source profile"),
+        ("delta", "retained transition"),
+    ],
+)
+def test_caddy_otel_prebuild_preserves_exact_predecessor_and_dual_replay(
+    caddy_otel_metadata: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str | None,
+    diagnostic: str | None,
+) -> None:
+    import shutil
+    import time
+
+    from scripts.ci.prometheus_source_image import (
+        QualificationError,
+        canonical_data,
+        tree_inventory,
+    )
+
+    historical = fault == "historical"
+    recipe = (
+        runtime_surface.CADDY_XNET064_RECIPE_SHA256
+        if historical
+        else runtime_surface.CADDY_OTEL_RECIPE_SHA256
+    )
+    head = "a" * 40
+    inputs: dict[str, dict[str, object]] = {"frontend/Dockerfile.caddy-spa": {"sha256": recipe}}
+    repository = "Katsiarynakavaleuskaya/PulsePlate"
+    state = {
+        "mode": "build",
+        "repository": repository,
+        "repository_id": 1043311030,
+        "current_head": head,
+        "current_run_id": 73,
+        "current_run_attempt": 1,
+        "inputs": inputs,
+    }
+    (tmp_path / "caddy-admission").mkdir()
+    (tmp_path / "caddy-admission/admission.json").write_bytes(canonical_data(state))
+    for key, value in {
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "CADDY_ACTION": "candidate-D",
+        "GITHUB_REPOSITORY": repository,
+        "GITHUB_REPOSITORY_ID": "1043311030",
+        "GITHUB_REF": "refs/heads/codex/dependency-alertmanager-remediation",
+        "GITHUB_SHA": head,
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_RUN_ID": "73",
+    }.items():
+        monkeypatch.setenv(key, value)
+    # Independent projections of this small fixture at each successive transition.
+    for key, value in {
+        "CADDY_XNET064_BEFORE_COMPRESS_SHA256": "f8bca1a074a7c9b5f9b28496c9866c63128364427f2a60323c07134b2ac8f5b7",  # pragma: allowlist secret - synthetic profile
+        "CADDY_XNET064_BEFORE_GET_SHA256": "7d04384511ae04d8c3497283b9bb0ab9d395731d92d54b6e7887cb59840567d8",  # pragma: allowlist secret - synthetic profile
+        "CADDY_XNET064_PROFILE_SHA256": "bbac5eb0e2fc134387531b82b6a52fd84202a3847a4dc1f62994e1eec02a3c19",  # pragma: allowlist secret - synthetic profile
+        "CADDY_OTEL_PROFILE_SHA256": "5189becb173715f72961d339360e03e29fcc807d9db32e23a6537d2f0ebbc545",  # pragma: allowlist secret - synthetic profile
+    }.items():
+        monkeypatch.setattr(runtime_surface, key, value)
+    base = caddy_otel_metadata
+    for name in (
+        "alpine-release.txt",
+        "compiler-version.txt",
+        "incumbent-postget-go.mod",
+        "incumbent-postget-go.sum",
+        "module-derivation.patch",
+        "post-get-go.mod",
+        "post-get-go.sum",
+    ):
+        (base / name).write_text(name + "\n")
+    if fault in {"wrong-prior", "wrong-extension"}:
+        phase = "xnet064" if fault == "wrong-prior" else "otel"
+        for suffix in ("", "-offline"):
+            (base / f"{phase}{suffix}-module-graph.txt").write_text("a b\n")
+    result = runtime_surface.validate_caddy_xnet062_metadata(
+        base, compress=True, xnet064=True, otel=not historical
+    )
+    for name, rows in result.items():
+        if name.endswith("_delta"):
+            (base / (name.replace("_", "-") + ".json")).write_bytes(canonical_data(rows))
+    if fault == "delta":
+        (base / "otel-delta.json").write_bytes(b"[]")
+    work = tmp_path / "caddy-xnet062-metadata"
+    for lane in ("a", "b"):
+        shutil.copytree(
+            base,
+            work / lane / "output",
+            ignore=shutil.ignore_patterns("otel-*") if historical else None,
+        )
+    inventory = tree_inventory(work / "a/output")
+    assert len(inventory) == (69 if historical else 84)
+    phases = ["incumbent", "final", "terminal", "xnet064"]
+    if not historical:
+        phases.append("otel")
+    channels = ["compiler-native-version.stdout"] + [
+        f"{lane}-{phase}-{network}-native.stdout"
+        for lane in ("a", "b")
+        for phase in phases
+        for network in ("online", "offline")
+    ]
+    if fault == "missing-offline":
+        channels.remove("b-otel-offline-native.stdout")
+    native = [
+        {
+            "stdout": channel,
+            "argv": ["docker", "--config", "config", "start", "--attach", f"{i:064x}"],
+            "exit": 0,
+            "failure": None,
+        }
+        for i, channel in enumerate(channels, 1)
+    ]
+    native.append(
+        {
+            "stdout": "cleanup-absence.stdout",
+            "argv": ["docker", "ps"],
+            "exit": 0,
+            "failure": None,
+        }
+    )
+    report = {
+        "status": (
+            "observed_xnet064_metadata_only"
+            if historical or fault == "old-status"
+            else "observed_otel147_metadata_only"
+        ),
+        "failure": None,
+        "go_build_invocations": 0,
+        "authored_action": (
+            "golang.org/x/net@v0.64.0"
+            if historical or fault == "old-action"
+            else "go.opentelemetry.io/otel/sdk@v1.47.0 go.opentelemetry.io/otel/trace@v1.47.0 "
+            "go.opentelemetry.io/otel/sdk/log@v1.47.0"
+        ),
+        "source_head": head,
+        "run_id": 73,
+        "run_attempt": 1,
+        "recipe_sha256": recipe,
+        "compiler_platform": {
+            "digest": "sha256:0a48824ab1969e2aa9fe82800d3961847b8795220ed8ca0bf1c25fcbc3c9fa89",
+        },
+        "compiler_go_version_sha256": "16786534b3f9b86388a2a8cec9bd30656ede36985087ac7cacede25b2456272c",  # pragma: allowlist secret - public Go version digest
+        "compiler_scan": {"Secrets_fields_absent": 1},
+        "native_commands": native,
+        "derivations": {"a": result, "b": result},
+    }
+    raw = canonical_data(report)
+    (work / "evidence").mkdir()
+    (work / "evidence/qualification.json").write_bytes(raw)
+    binding = canonical_data([hashlib.sha256(raw).hexdigest(), inventory])
+    monkeypatch.setenv("CADDY_METADATA_BINDING", hashlib.sha256(binding).hexdigest())
+    deadline = time.monotonic() + 30
+    if diagnostic is None:
+        assert runtime_surface.validate_caddy_prebuild(tmp_path, inputs, head, deadline) == state
+    else:
+        with pytest.raises((ValueError, QualificationError), match=diagnostic):
+            runtime_surface.validate_caddy_prebuild(tmp_path, inputs, head, deadline)
+
+
 def test_caddy064_recipe_and_workflow_preserve_ordered_predecessors() -> None:
     import re
 
@@ -3576,7 +4061,10 @@ def test_caddy064_recipe_and_workflow_preserve_ordered_predecessors() -> None:
         "golang.org/x/net@v0.62.0",
         "github.com/klauspost/compress@v1.20.2",
         "golang.org/x/net@v0.64.0",
+        "go.opentelemetry.io/otel/sdk@v1.47.0 go.opentelemetry.io/otel/trace@v1.47.0 "
+        "go.opentelemetry.io/otel/sdk/log@v1.47.0",
     ]
+    assert gets[-1] == runtime_surface.CADDY_OTEL_ACTION
     workflow = (root / ".github/workflows/frontend-ci.yml").read_text()
     assert "options: [contract, xnet062-metadata, candidate-D]" in workflow
     assert 'phases = [("incumbent", seed), ("final", advance)]' in workflow
@@ -3585,10 +4073,14 @@ def test_caddy064_recipe_and_workflow_preserve_ordered_predecessors() -> None:
         < workflow.index("if go get golang.org/x/net@v0.64.0; then")
         < workflow.index("cmp go.mod /output/xnet064-postget-go.mod")
         < workflow.index('phases.append(("xnet064", xnet064_advance))')
+        < workflow.index("if go get " + gets[-1] + "; then")
+        < workflow.index("cmp go.mod /output/otel-postget-go.mod")
+        < workflow.index('phases.append(("otel", otel_advance))')
     )
     assert 'locks["xnet064-postget-go.sum"]' in workflow
     assert 'locks["xnet064-go.sum"]' in workflow
     assert 'selected_phase = "xnet064"' in workflow
+    assert 'selected_phase = "otel"' in workflow
     assert "for phase, online_script in phases:" in workflow
     assert "for offline in (False, True)" in workflow
     assert '"caddy_retained_incumbent_before_new_get"' in workflow
@@ -3637,9 +4129,15 @@ def test_caddy062_current_generated_metadata_bindings_match_exact_observed_DATA(
     assert (
         hashlib.sha256(recipe.read_bytes()).hexdigest()
         == (
-            "d6d4403f1a74d06e46fb8f2e8f5001f9cd1cdfc391f6c88c2a6b54aa9e4fc4a8"  # pragma: allowlist secret - public Dockerfile checksum
+            "54abb4fcbf07a9068099555969f5afc1fb0b6f2dcade7237b204e10a079e4ddc"  # pragma: allowlist secret - public Dockerfile checksum
         )
-        == runtime_surface.CADDY_XNET064_RECIPE_SHA256
+        == runtime_surface.CADDY_OTEL_RECIPE_SHA256
+    )
+    assert runtime_surface.CADDY_XNET064_RECIPE_SHA256 == (
+        "d6d4403f1a74d06e46fb8f2e8f5001f9cd1cdfc391f6c88c2a6b54aa9e4fc4a8"  # pragma: allowlist secret - historical Dockerfile checksum
+    )
+    assert runtime_surface.caddy_metadata_requires_compress(
+        runtime_surface.CADDY_OTEL_RECIPE_SHA256
     )
     assert runtime_surface.caddy_metadata_requires_compress(
         runtime_surface.CADDY_XNET064_RECIPE_SHA256
@@ -3671,6 +4169,7 @@ def test_caddy062_current_generated_metadata_bindings_match_exact_observed_DATA(
         "aliased-lane",
         "partial-lock",
         "extra-member",
+        "legacy-limit",
         "one-wrong",
         "equal-wrong",
         "equal-package-replacement",
@@ -4020,6 +4519,9 @@ def test_caddy062_charge_step_requires_independently_reviewed_same_run_outputs(
         (right / "final-go.sum").unlink()
     if fault == "extra-member":
         (right / "extra").touch()
+    if fault == "legacy-limit":
+        with (right / "alpine-release.txt").open("wb") as member:
+            member.truncate(64 * 1024**2 + 1)
     order = []
 
     @contextmanager
@@ -4131,6 +4633,7 @@ def test_caddy062_charge_step_requires_independently_reviewed_same_run_outputs(
         assert not context.exists()
     else:
         message = {
+            "legacy-limit": "^tree_size_bound$",
             "equal-wrong": "reviewed selected-source profile differs",
             "equal-package-replacement": "reviewed selected-source profile differs",
             "old-recipe": "^declared_data_value$",
@@ -5435,6 +5938,139 @@ def test_caddy_complete_two_page_workflow_lifecycle_evidence(
         with pytest.raises(ValueError, match="Caddy API same-count inventory replacement"):
             runtime_surface.caddy_stable_pages(read, path, key, lambda _: 1)
     assert len(reads) == queries
+
+
+@pytest.mark.parametrize("growth_at", [1, 2, 3])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "new-workflow",
+        "new-repo",
+        "wrong-order",
+        "replaced-old-run",
+        "incomplete-page",
+        "duplicate",
+        "fragment-drift",
+        "unstable-recheck",
+        "second-growth",
+        "jobs",
+    ],
+)
+def test_caddy_history_restart_requires_two_complete_unchanged_reads(
+    growth_at: int, fault: str | None
+) -> None:
+    """A competing run can move the page boundary before either traversal finishes."""
+    from copy import deepcopy
+
+    def run(number: int) -> dict[str, Any]:
+        return {
+            "id": number + 7000,
+            "run_number": number,
+            "workflow_id": 196310935,
+            "repository": {"id": 1043311030, "full_name": "Katsiarynakavaleuskaya/PulsePlate"},
+            "path": ".github/workflows/frontend-ci.yml",
+            "head_sha": "c" * 40,
+            "status": "in_progress",
+            "conclusion": None,
+            "updated_at": "2026-12-19T10:12:00Z",
+        }
+
+    original = [run(i) for i in range(145, 0, -1)]
+    current = [run(147), run(146), *deepcopy(original)]
+    if fault == "new-workflow":
+        current[0]["workflow_id"] += 1
+    elif fault == "new-repo":
+        current[0]["repository"]["id"] += 1
+    elif fault == "wrong-order":
+        current[0], current[1] = current[1], current[0]
+    elif fault == "replaced-old-run":
+        current[23]["head_sha"] = "d" * 40
+    elif fault == "duplicate":
+        current[1]["id"] = current[0]["id"]
+    history = runtime_surface.CADDY_RUN_HISTORY_PATH
+    path = "/actions/runs/81/jobs?filter=all" if fault == "jobs" else history
+    key = "jobs" if fault == "jobs" else "workflow_runs"
+    reads: list[str] = []
+    budget: list[float] = []
+    expected = 8 if growth_at == 3 else 6
+
+    def remaining(value: float) -> float:
+        budget.append(value)
+        return 5.0
+
+    def read(endpoint: str) -> dict[str, Any]:
+        index = len(reads)
+        assert index < expected
+        page = index % 2 + 1
+        assert endpoint == f"{path}&per_page=100&page={page}"
+        reads.append(endpoint)
+        all_rows = original if index < growth_at else current
+        if fault == "second-growth" and index > growth_at:
+            all_rows = [run(148), *current]
+        rows = deepcopy(all_rows[(page - 1) * 100 : page * 100])
+        if fault == "incomplete-page" and index == growth_at:
+            rows.pop()
+        if fault == "fragment-drift" and index == growth_at:
+            rows[10]["head_sha"] = "e" * 40
+        if fault == "unstable-recheck" and index == expected - 1:
+            rows[5]["status"] = "completed"
+            rows[5]["conclusion"] = "success"
+        return {"total_count": len(all_rows), key: rows}
+
+    if fault is None:
+        assert runtime_surface.caddy_stable_pages(read, path, key, remaining) == current
+        assert len(reads) == expected
+    else:
+        with pytest.raises(ValueError, match="Caddy (API|duplicate)"):
+            runtime_surface.caddy_stable_pages(read, path, key, remaining)
+    assert budget == [1] * len(reads)
+
+
+@pytest.mark.parametrize("interrupted_pass", [0, 1])
+@pytest.mark.parametrize("regression", ["clock", "status"])
+def test_caddy_prepend_rejects_intermediate_regression_in_overlapping_rows(
+    interrupted_pass: int, regression: str
+) -> None:
+    """Two later matching reads cannot repair a backwards observation at a page break."""
+    from copy import deepcopy
+
+    old = [
+        {
+            "id": 7000 + number,
+            "run_number": number,
+            "workflow_id": 196310935,
+            "repository": {"id": 1043311030, "full_name": "Katsiarynakavaleuskaya/PulsePlate"},
+            "path": ".github/workflows/frontend-ci.yml",
+            "head_sha": "a" * 40,
+            "status": "completed",
+            "conclusion": "success",
+            "updated_at": "2026-12-19T10:12:00Z",
+        }
+        for number in range(145, 0, -1)
+    ]
+    new = [dict(old[0], run_number=146, id=7146), *old]
+    reads: list[str] = []
+
+    def read(endpoint: str) -> dict[str, Any]:
+        attempt, page = divmod(len(reads), 2)
+        reads.append(endpoint)
+        if (attempt, page) < (interrupted_pass, 1):
+            return {"total_count": len(old), "workflow_runs": old[page * 100 : (page + 1) * 100]}
+        rows = deepcopy(new[page * 100 : (page + 1) * 100])
+        if (attempt, page) == (interrupted_pass, 1):
+            assert rows[0] == old[99]
+            if regression == "status":
+                rows[0].update(status="in_progress", conclusion=None)
+            else:
+                rows[0]["updated_at"] = "2026-12-19T10:11:59Z"
+        return {"total_count": len(new), "workflow_runs": rows}
+
+    with pytest.raises(ValueError, match="Caddy API history overlap changed"):
+        runtime_surface.caddy_stable_pages(
+            read, runtime_surface.CADDY_RUN_HISTORY_PATH, "workflow_runs", lambda _: 1
+        )
+    assert len(reads) == 2 * (interrupted_pass + 1)
 
 
 @pytest.mark.parametrize(
@@ -7984,6 +8620,8 @@ def test_stabilization_publisher_pins_match_reviewed_inventory() -> None:
     [
         ("qualification", ""),
         ("pair", ""),
+        ("qualification", "otel"),
+        ("pair", "otel"),
         ("pair", "running-Q"),
         ("pair", "already-dispatched"),
         ("pair", "second-job-drift"),
@@ -8015,6 +8653,8 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
     late_clock = fault.startswith("late-")
     repair = early_clock or late_clock or fault in {"clock-inversion", "second-clock-drift"}
     number = 2678 if fault == "protected-main-moved" else 2513
+    if fault == "otel":
+        number = 2507
     if repair:
         from datetime import datetime, timezone
 
@@ -8136,7 +8776,7 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
     )
     captured = capsys.readouterr()
     assert calls[0] == "/user"
-    if fault and fault != "clock-inversion":
+    if fault and fault not in {"clock-inversion", "otel"}:
         assert rc == 1 and not captured.out
         if early_clock:
             diagnostic = "pre_send_terminal_original"
@@ -8167,6 +8807,14 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
         assert [j["run_id"] for j in result["observed"]["jobs"]] == (
             [81] if purpose == "qualification" else [81, 82, 82]
         )
+        if fault == "otel":
+            assert result["ref"] == prom.OWNER_2507_REF
+            assert result["inputs"]["prometheus_pr"] == "2507"
+            assert result["inputs"]["prometheus_module_action"] == (
+                "otel147-replay" if purpose == "qualification" else "unchanged"
+            )
+            assert result["observed"]["historical_jobs"] == {}
+            return
         if repair:
             assert result["observed"]["release_clocks"]["qualification"] == [
                 "2026-12-18T01:59:00Z",

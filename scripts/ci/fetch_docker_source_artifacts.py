@@ -4151,7 +4151,55 @@ _ALERT_0342_NOOP_SOURCE = (
 )
 _ALERT_COMPRESS_EPOCH = "alertmanager-0.34.2-xnet062-compress1202"
 _ALERT_XNET064_EPOCH = "alertmanager-0.34.2-xnet062-compress1202-xnet064"
-_ALERT_COMPRESS_EPOCHS = (_ALERT_COMPRESS_EPOCH, _ALERT_XNET064_EPOCH)
+_ALERT_OTEL_EPOCH = _ALERT_XNET064_EPOCH + "-otel147"
+_ALERT_XNET064_EPOCHS = (_ALERT_XNET064_EPOCH, _ALERT_OTEL_EPOCH)
+_ALERT_COMPRESS_EPOCHS = (_ALERT_COMPRESS_EPOCH, *_ALERT_XNET064_EPOCHS)
+_ALERT_OTEL_BRANCH = "codex/obs2a-rolling-staging-30d"
+_ALERT_OTEL_BASE = (
+    "8573a3f022db1b3599721a2cf26e9d6002ec76e3"  # pragma: allowlist secret - reviewed main SHA
+)
+_ALERT_OTEL_LOCK_HASHES = {
+    "go.mod": "e754709e7fb7d85e905150deb0fd7f30fa5f780f0a2caa83ff479da56a466852",  # pragma: allowlist secret - public Go input digest
+    "go.sum": "cda36ec376c7af27c7e4b5fc648d1e7c210ea53148bced5673435b4d9540ec65",  # pragma: allowlist secret - public Go input digest
+}
+_ALERT_OTEL_MODULE_HASH = "92c84e36140850a5870617cd7e821d64a935f08a54bcbb361ae22d6980bfe476"  # pragma: allowlist secret - public Go module inventory
+# Independently observed readonly go list -deps -tags=netgo, excluding the main module.
+_ALERT_OTEL_COMMAND_HASHES = {
+    "alertmanager": "5f344ed978fed3ee644636fabaf1bcea11a8a6675a1bab4bb6751ba13f3718d3",  # pragma: allowlist secret - public module inventory
+    "amtool": "d9ac3eb639669776ff6724ec405b70345b42b93799e41e3fc74ca02b48c62d7d",  # pragma: allowlist secret - public module inventory
+}
+_ALERT_OTEL_CVE = "CVE-2026-128085"
+_ALERT_OTEL_TARGETS = ("go.opentelemetry.io/otel/sdk", "go.opentelemetry.io/otel/trace")
+# Including the direct otel module resolves the log package before readonly listing.
+_ALERT_OTEL_AUTHORED = ("go.opentelemetry.io/otel", *_ALERT_OTEL_TARGETS)
+_ALERT_OTEL_GET = ("get", *(name + "@v1.47.0" for name in _ALERT_OTEL_AUTHORED))
+# The SDK owns package sdk/trace. The logger adds the distinct otel/log module.
+_ALERT_OTEL_LINKS = {
+    "go.opentelemetry.io/otel": (
+        "v1.47.0",
+        "h1:j7ALJ/zgkS7Z6aeJW09p8VC9804bC+PpeTfCD4XPnOM=",
+    ),  # pragma: allowlist secret - public Go sum
+    "go.opentelemetry.io/otel/log": (
+        "v1.47.0",
+        "h1:cOTS1CcLbSQeZKanGJ+0JpF/+t4PELi3O3bbl2lqCcI=",
+    ),  # pragma: allowlist secret - public Go sum
+    "go.opentelemetry.io/otel/metric": (
+        "v1.47.0",
+        "h1:4PptaldXx3Eat1XjMZ68pPJEs5wrhlemctZE9a3UdWY=",
+    ),  # pragma: allowlist secret - public Go sum
+    "go.opentelemetry.io/otel/sdk": (
+        "v1.47.0",
+        "h1:zWXEr4j2lFefG87TU6Yg8a7ngfohIKFZHKp0Hf5hC6I=",
+    ),  # pragma: allowlist secret - public Go sum
+    "go.opentelemetry.io/otel/trace": (
+        "v1.47.0",
+        "h1:JOjX/Oci8K94QHddo+bbfya/Ai/nf6/dt9ZfrFNWSrM=",
+    ),  # pragma: allowlist secret - public Go sum
+    "go.yaml.in/yaml/v3": (
+        "v3.0.5",
+        "h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=",
+    ),  # pragma: allowlist secret - public Go sum
+}
 _ALERT_XNET064_BRANCH = "codex/caddy-retained-ordinary-consumer"
 _ALERT_XNET064_BASE = (
     "81500b693bc4e7b7186829182e49712a0dc6a33a"  # pragma: allowlist secret - reviewed main SHA
@@ -4364,6 +4412,62 @@ def _alertmanager_xnet064_delta(
     ]
 
 
+def _alertmanager_otel_delta(
+    original: dict[str, Any],
+    intermediate: dict[str, Any],
+    incumbent: dict[str, Any],
+    xnet064: dict[str, Any],
+    final: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Bind all selected versions and the new log module used by both binaries."""
+    from scripts.ci.prometheus_source_image import require
+
+    history = _alertmanager_xnet064_delta(original, intermediate, incumbent, xnet064)
+    before = {row["Path"]: row.get("Version") for row in xnet064["selected_modules"]}
+    rows = final["selected_modules"]
+    after = {row["Path"]: row.get("Version") for row in rows}
+    expected = {
+        **before,
+        **{path: pair[0] for path, pair in _ALERT_OTEL_LINKS.items()},
+        "github.com/stretchr/objx": "v0.5.3",
+        "github.com/stretchr/testify": "v1.12.1",
+        "go.opentelemetry.io/otel/sdk/metric": "v1.47.0",
+    }
+    require(
+        len(rows) == len(after) == 317
+        and after.keys() - before.keys() == {"go.opentelemetry.io/otel/log"}
+        and after == expected
+        and all("Error" not in row and "Replace" not in row for row in rows)
+        and _alertmanager_module_hash(final) == _ALERT_OTEL_MODULE_HASH,
+        "AM_otel_terminal_selection",
+    )
+    for command in ("alertmanager", "amtool"):
+        for path in (*_ALERT_OTEL_LINKS, "golang.org/x/net", _ALERT_COMPRESS_MODULE):
+            require(
+                {
+                    row["Module"].get("Version")
+                    for row in final["package_graphs"][command]
+                    if row.get("Module", {}).get("Path") == path
+                }
+                == {after[path]},
+                "AM_otel_command_owner",
+            )
+    return history + [
+        {
+            "path": path,
+            "before": before.get(path),
+            "after": after[path],
+            "class": (
+                "authored"
+                if path in _ALERT_OTEL_AUTHORED
+                else "solver_closure_reproduced_by_fixed_get"
+            ),
+        }
+        for path in sorted(after)
+        if before.get(path) != after[path]
+    ]
+
+
 def _alertmanager_go_container_prefix(
     docker_prefix: list[str],
     source: PurePath,
@@ -4438,7 +4542,13 @@ def _alertmanager_module_phase(output: Path, deadline: float, seconds: int) -> N
         require,
     )
 
-    require(_alertmanager_xnet064_live_context(), "AM_compress_qualification_ref")
+    otel = _alertmanager_otel_live_context()
+    require(
+        (otel and os.environ.get("GITHUB_JOB") == "alertmanager-module-qualification")
+        or _alertmanager_xnet064_live_context(),
+        "AM_compress_qualification_ref",
+    )
+    epoch = _ALERT_OTEL_EPOCH if otel else _ALERT_XNET064_EPOCH
     GO = Artifact.canonical(GO)
     evidence = output / "alertmanager-module-evidence"
     output.mkdir(parents=True, exist_ok=True)
@@ -4719,6 +4829,38 @@ def _alertmanager_module_phase(output: Path, deadline: float, seconds: int) -> N
                 (evidence / f"replay{number}-xnet064-post-get-{lock}").write_bytes(raw)
             _alertmanager_compress_locks(final_locks, _ALERT_XNET064_LOCK_HASHES)
             expected_locks = final_locks
+            if otel:
+                command(["mod", "download", "-json"], "xnet064-download")
+                xnet064 = _alertmanager_xnet062_graph(
+                    command(["list", "-mod=readonly", "-m", "-json", "all"], "xnet064-modules"),
+                    command(["mod", "graph"], "xnet064-graph"),
+                    {
+                        cmd: command(
+                            [
+                                "list",
+                                "-mod=readonly",
+                                "-tags=netgo",
+                                "-deps",
+                                "-json",
+                                "./cmd/" + cmd,
+                            ],
+                            "xnet064-" + cmd,
+                        )
+                        for cmd in ("alertmanager", "amtool")
+                    },
+                    final_locks,
+                )
+                intermediate_observations[-1]["xnet064"] = xnet064
+                try:
+                    command(list(_ALERT_OTEL_GET), "otel-authored-get", solver=True)
+                except BaseException as error:
+                    retain_failed_get(error, "-otel")
+                    raise
+                final_locks = {name: (source / name).read_bytes() for name in original_locks}
+                for lock, raw in final_locks.items():
+                    (evidence / f"replay{number}-otel-post-get-{lock}").write_bytes(raw)
+                _alertmanager_compress_locks(final_locks, _ALERT_OTEL_LOCK_HASHES)
+                expected_locks = final_locks
             command(["mod", "download", "-json"], "derived-download")
             command(["mod", "verify"], "online-verify")
             modules_raw = command(["list", "-mod=readonly", "-m", "-json", "all"], "online-modules")
@@ -4757,9 +4899,14 @@ def _alertmanager_module_phase(output: Path, deadline: float, seconds: int) -> N
             online_modules = online["selected_modules"]
             online_packages = online["package_graphs"]
             online_graph = online["module_edges"]
-            delta = _alertmanager_xnet064_delta(
-                baseline_observations[-1], intermediate, incumbent, online
-            )
+            if otel:
+                delta = _alertmanager_otel_delta(
+                    baseline_observations[-1], intermediate, incumbent, xnet064, online
+                )
+            else:
+                delta = _alertmanager_xnet064_delta(
+                    baseline_observations[-1], intermediate, incumbent, online
+                )
             cache_inventory = tree_inventory(cache, deadline=deadline)
             module_inventory = tree_inventory(cache / "pkg/mod", deadline=deadline)
             build_inventory = tree_inventory(cache / "build", deadline=deadline)
@@ -4793,7 +4940,7 @@ def _alertmanager_module_phase(output: Path, deadline: float, seconds: int) -> N
                         "package_graphs": online_packages,
                         "module_edges": online_graph,
                         "delta": delta,
-                        "derivation_epoch": _ALERT_XNET064_EPOCH,
+                        "derivation_epoch": epoch,
                     },
                     indent=2,
                 )
@@ -5001,6 +5148,8 @@ def _alertmanager_module_phase(output: Path, deadline: float, seconds: int) -> N
                     "version": version,
                 }
             )
+            if otel:
+                _alertmanager_062_link_inputs(replay[-1], xnet064=True, otel=True)
         _alertmanager_compare_replays(replay)
         if len(baseline_observations) != 2 or baseline_observations[0] != baseline_observations[1]:
             raise RuntimeError("Independent Alertmanager original selected graphs differ.")
@@ -5106,7 +5255,7 @@ def _alertmanager_module_phase(output: Path, deadline: float, seconds: int) -> N
         raise cleanup_error
     report = {
         "metadata_only": True,
-        "derivation_epoch": _ALERT_XNET064_EPOCH,
+        "derivation_epoch": epoch,
         "compiler_starts": 0,
         "compiler_counter_meaning": "Procedural fixed-command inventory excludes Go build/install/test; no whole-process-tree or external-compiler absence claim",
         "owned_container_names": sorted(owned_names),
@@ -5256,7 +5405,7 @@ def _alertmanager_compress_source(binding: dict[str, Any]) -> bool:
         )
     return (
         source == os.environ.get("GITHUB_SHA")
-        and os.environ.get("ALERTMANAGER_PRODUCER_PR") != "2508"
+        and os.environ.get("ALERTMANAGER_PRODUCER_PR") not in ("2507", "2508")
         and not _alertmanager_xnet064_selected()
         and os.environ.get("GITHUB_REF")
         in ("refs/heads/" + _ALERT_COMPRESS_BRANCH, "refs/heads/main")
@@ -5334,7 +5483,47 @@ def _alertmanager_xnet064_source(binding: dict[str, Any]) -> bool:
     )
 
 
+def _alertmanager_otel_live_context() -> bool:
+    """The reviewed branch may qualify inputs while #2508 remains the sole accepted C."""
+    source = os.environ.get("GITHUB_SHA", "")
+    ref = "refs/heads/" + _ALERT_OTEL_BRANCH
+    return (
+        os.environ.get("ALERTMANAGER_PRODUCER_PR") == "2507"
+        and os.environ.get("GITHUB_REF") == ref
+        and os.environ.get("GITHUB_REPOSITORY") == "Katsiarynakavaleuskaya/PulsePlate"
+        and os.environ.get("GITHUB_REPOSITORY_ID") == "1043311030"
+        and os.environ.get("GITHUB_ACTOR") == "Katsiarynakavaleuskaya"
+        and os.environ.get("GITHUB_ACTOR_ID") == "169792616"
+        and os.environ.get("GITHUB_TRIGGERING_ACTOR") == "Katsiarynakavaleuskaya"
+        and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+        and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"
+        and os.environ.get("GITHUB_WORKFLOW_REF")
+        == "Katsiarynakavaleuskaya/PulsePlate/.github/workflows/cd.yml@" + ref
+        and re.fullmatch(r"[0-9a-f]{40}", source) is not None
+        and os.environ.get("GITHUB_WORKFLOW_SHA") == source
+        and source not in (_ALERT_OTEL_BASE, _ALERT_XNET064_SOURCE)
+        and _alertmanager_xnet064_selected()
+    )
+
+
+def _alertmanager_otel_source(binding: dict[str, Any]) -> bool:
+    """Only Q/S from the authenticated live checkout, never a retained C or a main run."""
+    files = binding.get("source_files")
+    return (
+        _alertmanager_otel_live_context()
+        and binding.get("source") == os.environ["GITHUB_SHA"]
+        and type(files) is dict
+        and set(files) == set(_ALERT_Q_SOURCE_FILES)
+        and all(
+            sha256((REPO_ROOT / path).read_bytes()).hexdigest() == digest
+            for path, digest in files.items()
+        )
+    )
+
+
 def _alertmanager_repair_epoch(binding: dict[str, Any]) -> str | None:
+    if _alertmanager_otel_source(binding):
+        return _ALERT_OTEL_EPOCH
     if _alertmanager_xnet064_source(binding):
         return _ALERT_XNET064_EPOCH
     if _alertmanager_compress_source(binding):
@@ -5345,6 +5534,8 @@ def _alertmanager_repair_epoch(binding: dict[str, Any]) -> str | None:
 def _alertmanager_repair_owner(binding: dict[str, Any]) -> tuple[int, str]:
     """Select by authenticated candidate, never by a main ref or report field."""
     epoch = _alertmanager_repair_epoch(binding)
+    if epoch == _ALERT_OTEL_EPOCH:
+        return 2507, _ALERT_OTEL_BRANCH
     if epoch == _ALERT_XNET064_EPOCH:
         return 2508, _ALERT_XNET064_BRANCH
     if epoch == _ALERT_COMPRESS_EPOCH:
@@ -5353,13 +5544,15 @@ def _alertmanager_repair_owner(binding: dict[str, Any]) -> tuple[int, str]:
 
 
 def _alertmanager_repair_base(binding: dict[str, Any]) -> str:
+    if _alertmanager_otel_source(binding):
+        return _ALERT_OTEL_BASE
     return _ALERT_XNET064_BASE if _alertmanager_xnet064_source(binding) else _ALERT_COMPRESS_BASE
 
 
 def _alertmanager_repair_plan_matches(binding: dict[str, Any], plan: dict[str, Any]) -> bool:
     epoch = _alertmanager_repair_epoch(binding)
     if epoch is None:
-        return plan.get("derivation_epoch") not in _ALERT_COMPRESS_EPOCHS
+        return plan.get("derivation_epoch") in (None, _ALERT_XNET062_METADATA_EPOCH)
     return plan.get("derivation_epoch") == epoch
 
 
@@ -5417,7 +5610,13 @@ def _alertmanager_authenticated_inputs(
         source_branch is None
         or upstream_version == "0.34.2"
         and source_branch
-        in (_ALERT_Q_BRANCH, _ALERT_COMPRESS_BRANCH, _ALERT_XNET064_BRANCH, "main"),
+        in (
+            _ALERT_Q_BRANCH,
+            _ALERT_COMPRESS_BRANCH,
+            _ALERT_XNET064_BRANCH,
+            _ALERT_OTEL_BRANCH,
+            "main",
+        ),
         "AM_closed_source_branch",
     )
     require(
@@ -5463,7 +5662,14 @@ def _alertmanager_authenticated_inputs(
                 and current_artifact_digest == "sha256:" + retained_input[3],
                 "AM_xnet064_retained_input",
             )
-    if source_branch == _ALERT_XNET064_BRANCH:
+    if source_branch == _ALERT_OTEL_BRANCH:
+        require(
+            current
+            and kind in ("qualification", "support")
+            and _alertmanager_otel_source({"source": source, "source_files": current_source_files}),
+            "AM_otel_authenticated_producer",
+        )
+    elif source_branch == _ALERT_XNET064_BRANCH:
         require(
             (
                 (current and kind in ("qualification", "support"))
@@ -5561,7 +5767,7 @@ def _alertmanager_authenticated_inputs(
         and run["head_repository"]["id"] == 1043311030,
         "AM_qualification_successful_CD_source",
     )
-    if source_branch in (_ALERT_COMPRESS_BRANCH, _ALERT_XNET064_BRANCH) or (
+    if source_branch in (_ALERT_COMPRESS_BRANCH, _ALERT_XNET064_BRANCH, _ALERT_OTEL_BRANCH) or (
         source_branch == "main"
         and (
             os.environ.get("ALERTMANAGER_PRODUCER_PR") in ("2513", "2508")
@@ -5753,7 +5959,13 @@ def _alertmanager_current_inputs(
         source_branch is None
         or upstream_version == "0.34.2"
         and source_branch
-        in (_ALERT_Q_BRANCH, _ALERT_COMPRESS_BRANCH, _ALERT_XNET064_BRANCH, "main"),
+        in (
+            _ALERT_Q_BRANCH,
+            _ALERT_COMPRESS_BRANCH,
+            _ALERT_XNET064_BRANCH,
+            _ALERT_OTEL_BRANCH,
+            "main",
+        ),
         "AM_current_closed_source_branch",
     )
     branch = (
@@ -6899,7 +7111,7 @@ def _alertmanager_062_source_matches(
 
 
 def _alertmanager_062_link_inputs(
-    replay: dict[str, Any], *, xnet064: bool = False
+    replay: dict[str, Any], *, xnet064: bool = False, otel: bool = False
 ) -> dict[str, dict[str, list[str]]]:
     """Project each command's external module owners from the already reconciled final graph."""
     from scripts.ci.prometheus_source_image import require
@@ -6931,6 +7143,16 @@ def _alertmanager_062_link_inputs(
             dependencies.get("golang.org/x/net", [])[:1] == ["v0.64.0" if xnet064 else "v0.62.0"],
             "AM_062_link_xnet",
         )
+        if otel:
+            projection = "".join(
+                f"{name} {version} {checksum}\n"
+                for name, (version, checksum) in sorted(dependencies.items())
+            )
+            require(
+                xnet064
+                and sha256(projection.encode()).hexdigest() == _ALERT_OTEL_COMMAND_HASHES[binary],
+                "AM_otel_complete_command_projection",
+            )
         result[binary] = dependencies
     return result
 
@@ -6993,11 +7215,8 @@ def _alertmanager_qualified_payload(
         )
         # The authenticated checkout or retained producer chooses the derivation.
         # A report cannot select a historical reader by dropping its epoch.
-        if _alertmanager_xnet064_source(q):
-            epoch = _ALERT_XNET064_EPOCH
-        elif _alertmanager_compress_source(q):
-            epoch = _ALERT_COMPRESS_EPOCH
-        else:
+        epoch = _alertmanager_repair_epoch(q)
+        if epoch is None:
             require(
                 original_producer is not None
                 and q["source"] in (_ALERT_0342_NOOP_SOURCE, _ALERT_XNET062_SOURCE),
@@ -7006,7 +7225,8 @@ def _alertmanager_qualified_payload(
             if q["source"] == _ALERT_XNET062_SOURCE:
                 epoch = _ALERT_XNET062_METADATA_EPOCH
     xnet062 = epoch is not None
-    xnet064 = epoch == _ALERT_XNET064_EPOCH
+    otel = epoch == _ALERT_OTEL_EPOCH
+    xnet064 = epoch in _ALERT_XNET064_EPOCHS
     compress = epoch in _ALERT_COMPRESS_EPOCHS
     files = _zip_members(archive)
 
@@ -7172,6 +7392,8 @@ def _alertmanager_qualified_payload(
                 extra.update(f"replay{number}-compress-post-get-{k}" for k in ("go.mod", "go.sum"))
             if xnet064:
                 extra.update(f"replay{number}-xnet064-post-get-{k}" for k in ("go.mod", "go.sum"))
+            if otel:
+                extra.update(f"replay{number}-otel-post-get-{k}" for k in ("go.mod", "go.sum"))
             require(
                 all(
                     f"replay{number}-baseline-{cmd}.stdout" in files
@@ -7407,8 +7629,14 @@ def _alertmanager_qualified_payload(
                 _alertmanager_compress_locks(incumbent_locks, _ALERT_COMPRESS_LOCK_HASHES)
             capture = "-compress-post-get-" if compress else "-post-get-"
             if xnet064:
-                _alertmanager_compress_locks(derived, _ALERT_XNET064_LOCK_HASHES)
+                xnet064_locks = {
+                    lock: files[prefix + "-xnet064-post-get-" + lock] for lock in original
+                }
+                _alertmanager_compress_locks(xnet064_locks, _ALERT_XNET064_LOCK_HASHES)
                 capture = "-xnet064-post-get-"
+            if otel:
+                _alertmanager_compress_locks(derived, _ALERT_OTEL_LOCK_HASHES)
+                capture = "-otel-post-get-"
             require(
                 original != derived
                 and all(files[prefix + capture + lock] == derived[lock] for lock in derived),
@@ -7430,6 +7658,8 @@ def _alertmanager_qualified_payload(
                 stages["xnet062"] = intermediate_locks
                 if xnet064:
                     stages["compress"] = incumbent_locks
+                if otel:
+                    stages["xnet064"] = xnet064_locks
             stages.update(online=derived, offline=derived)
             for stage, locks in stages.items():
                 name = prefix + "-" + stage + "-"
@@ -7452,6 +7682,11 @@ def _alertmanager_qualified_payload(
                     download = f"{prefix}-{download_stage}-download.stdout"
                     require(download in files, "AM_qualification_download_evidence")
                     downloads = decode_modules(files[download])
+                    if otel and stage == "online":
+                        require(
+                            _ALERT_OTEL_LINKS.keys() <= {row["Path"] for row in downloads},
+                            "AM_otel_download_inventory",
+                        )
                     selected = {
                         row["Path"]: row.get("Version") for row in graphs[stage]["selected_modules"]
                     }
@@ -7470,7 +7705,18 @@ def _alertmanager_qualified_payload(
             baseline_graphs.append(graphs["baseline"])
             exact_data(graphs["online"], graphs["offline"])
             exact_data({key: projection[key] for key in graphs["online"]}, graphs["online"])
-            if xnet064:
+            if otel:
+                intermediate_graphs.append(
+                    {k: graphs[k] for k in ("xnet062", "compress", "xnet064")}
+                )
+                expected_delta = _alertmanager_otel_delta(
+                    graphs["baseline"],
+                    graphs["xnet062"],
+                    graphs["compress"],
+                    graphs["xnet064"],
+                    graphs["online"],
+                )
+            elif xnet064:
                 intermediate_graphs.append({k: graphs[k] for k in ("xnet062", "compress")})
                 expected_delta = _alertmanager_xnet064_delta(
                     graphs["baseline"], graphs["xnet062"], graphs["compress"], graphs["online"]
@@ -7683,7 +7929,11 @@ def _alertmanager_qualified_payload(
     )
     if xnet062:
         plan["derivation_epoch"] = epoch
-        plan["command_module_inputs"] = _alertmanager_062_link_inputs(replays[0], xnet064=xnet064)
+        plan["command_module_inputs"] = _alertmanager_062_link_inputs(
+            replays[0], xnet064=xnet064, otel=otel
+        )
+        if otel:
+            require(_alertmanager_compress_plan(plan), "AM_otel_qualified_inputs")
     require(
         sha256(root_bytes["go-toolchain.tar.gz"]).hexdigest() == compiler_artifact.digest,
         "AM_retained_Go_archive",
@@ -7777,7 +8027,7 @@ def _alertmanager_xnet062_native_commands(
                 _ALERT_COMPRESS_MODULE + "@" + _ALERT_COMPRESS_VERSION,
             ],
         }
-    if report["derivation_epoch"] == _ALERT_XNET064_EPOCH:
+    if report["derivation_epoch"] in _ALERT_XNET064_EPOCHS:
         intermediate_commands.update(
             {
                 "compress-download": download,
@@ -7785,6 +8035,16 @@ def _alertmanager_xnet062_native_commands(
                 "compress-graph": graph,
                 **{"compress-" + cmd: args for cmd, args in package_args.items()},
                 "xnet064-authored-get": ["get", "golang.org/x/net@v0.64.0"],
+            }
+        )
+    if report["derivation_epoch"] == _ALERT_OTEL_EPOCH:
+        intermediate_commands.update(
+            {
+                "xnet064-download": download,
+                "xnet064-modules": modules,
+                "xnet064-graph": graph,
+                **{"xnet064-" + cmd: args for cmd, args in package_args.items()},
+                "otel-authored-get": list(_ALERT_OTEL_GET),
             }
         )
     host = {
@@ -7870,6 +8130,7 @@ def _alertmanager_xnet062_native_commands(
                             "xnet062-authored-get",
                             "compress-authored-get",
                             "xnet064-authored-get",
+                            "otel-authored-get",
                         )
                         else "-mod=readonly"
                     ),
@@ -8100,7 +8361,7 @@ def _alertmanager_qualified_native(
                         "compress-authored-get",
                     )
                 )
-            if report["derivation_epoch"] == _ALERT_XNET064_EPOCH:
+            if report["derivation_epoch"] in _ALERT_XNET064_EPOCHS:
                 expected.update(
                     prefix + "-" + name
                     for name in (
@@ -8110,6 +8371,18 @@ def _alertmanager_qualified_native(
                         "compress-alertmanager",
                         "compress-amtool",
                         "xnet064-authored-get",
+                    )
+                )
+            if report["derivation_epoch"] == _ALERT_OTEL_EPOCH:
+                expected.update(
+                    prefix + "-" + name
+                    for name in (
+                        "xnet064-download",
+                        "xnet064-modules",
+                        "xnet064-graph",
+                        "xnet064-alertmanager",
+                        "xnet064-amtool",
+                        "otel-authored-get",
                     )
                 )
         expected |= {
@@ -9209,7 +9482,14 @@ def _alertmanager_compress_plan(plan: dict[str, Any] | None) -> bool:
     )
     for modules in cast(dict[str, Any], commands).values():
         require(type(modules) is dict, "AM_compress_qualified_modules")
-        if plan["derivation_epoch"] == _ALERT_XNET064_EPOCH:
+        if plan["derivation_epoch"] == _ALERT_OTEL_EPOCH:
+            require(
+                all(modules.get(name) == list(pair) for name, pair in _ALERT_OTEL_LINKS.items())
+                and "go.opentelemetry.io/otel/sdk/log" not in modules
+                and "go.opentelemetry.io/otel/sdk/trace" not in modules,
+                "AM_otel_qualified_module_version",
+            )
+        if plan["derivation_epoch"] in _ALERT_XNET064_EPOCHS:
             require(
                 modules.get("golang.org/x/net") == ["v0.64.0", _ALERT_XNET064_SUM],
                 "AM_xnet064_qualified_module_version",
@@ -9315,7 +9595,8 @@ def _alertmanager_vulnerability_control(
             (target, "CVE-2026-116591", "pkg:golang/github.com/klauspost/compress@v1.19.1", "HIGH")
             for target in ("bin/alertmanager", "bin/amtool")
         }
-    xnet064 = (qualification_plan or {}).get("derivation_epoch") == _ALERT_XNET064_EPOCH
+    epoch = (qualification_plan or {}).get("derivation_epoch")
+    xnet064 = epoch in _ALERT_XNET064_EPOCHS
     if xnet064:
         # The older vulnerable control has no 97050 occurrence. The selected #2513
         # candidate is a different subject and its snapshot includes that finding.
@@ -9331,6 +9612,8 @@ def _alertmanager_vulnerability_control(
             for target in ("bin/alertmanager", "bin/amtool")
             for cve in ("CVE-2026-97044", "CVE-2026-97047")
         }
+    if epoch == _ALERT_OTEL_EPOCH:
+        controlled_ids.add(_ALERT_OTEL_CVE)
     found, targets, ca_findings, controlled = [], [], [], []
     for row in report["Results"]:
         require(
@@ -9363,6 +9646,13 @@ def _alertmanager_vulnerability_control(
                         [p.get("Version") for p in row["Packages"] if p.get("Name") == name]
                         == [version],
                         "AM_xnet064_control_inventory",
+                    )
+            if epoch == _ALERT_OTEL_EPOCH:
+                for name in _ALERT_OTEL_TARGETS:
+                    require(
+                        [p.get("Version") for p in row["Packages"] if p.get("Name") == name]
+                        == ["v1.44.0"],
+                        "AM_otel_control_inventory",
                     )
         for finding in row.get("Vulnerabilities", []):
             require(
@@ -9417,6 +9707,13 @@ def _alertmanager_vulnerability_control(
         expected |= {item for item in ca_findings if item[3] == "HIGH"}
     controlled_expected = expected | {item for item in ca_findings if item[3] == "MEDIUM"}
     controlled_rows = set(controlled)
+    if epoch == _ALERT_OTEL_EPOCH:
+        # Observed in both binaries of the old immutable control. Never allow on C.
+        controlled_expected |= {
+            (target, _ALERT_OTEL_CVE, f"pkg:golang/{name}@v1.44.0", "MEDIUM")
+            for target in ("bin/alertmanager", "bin/amtool")
+            for name in _ALERT_OTEL_TARGETS
+        }
     if compress:
         controlled_expected |= {
             (target, "CVE-2026-97054", "pkg:golang/stdlib@v1.26.8", "MEDIUM")
@@ -10072,13 +10369,19 @@ def _alertmanager_candidate_native_records(
             )
 
 
-def _alertmanager_compress_scan(report: dict[str, Any], *, xnet064: bool = False) -> None:
+def _alertmanager_compress_scan(
+    report: dict[str, Any], *, xnet064: bool = False, otel: bool = False
+) -> None:
     """Require the two corrected binaries even if the scanner reclassifies a finding."""
     from scripts.ci.prometheus_source_image import require
 
     targets = []
     for row in report["Results"]:
         for finding in row.get("Vulnerabilities", []):
+            require(
+                not otel or finding["VulnerabilityID"] != _ALERT_OTEL_CVE,
+                "AM_otel_candidate_finding_persists",
+            )
             require(
                 not xnet064 or finding["VulnerabilityID"] not in _ALERT_XNET064_CVES,
                 "AM_xnet064_candidate_finding_persists",
@@ -10104,6 +10407,23 @@ def _alertmanager_compress_scan(report: dict[str, Any], *, xnet064: bool = False
                         [p["Version"] for p in row["Packages"] if p["Name"] == name] == [version],
                         "AM_xnet064_candidate_package",
                     )
+            if otel:
+                for name, (version, _) in _ALERT_OTEL_LINKS.items():
+                    require(
+                        [p["Version"] for p in row["Packages"] if p["Name"] == name] == [version],
+                        "AM_otel_candidate_package",
+                    )
+                require(
+                    not any(
+                        p["Name"]
+                        in (
+                            "go.opentelemetry.io/otel/sdk/log",
+                            "go.opentelemetry.io/otel/sdk/trace",
+                        )
+                        for p in row["Packages"]
+                    ),
+                    "AM_otel_unselected_module",
+                )
     require(
         sorted(targets) == ["usr/bin/alertmanager", "usr/bin/amtool"],
         "AM_compress_candidate_targets",
@@ -10183,9 +10503,9 @@ def _alertmanager_candidate_scan_evidence(
             "AM_security_raw_inventory_observation",
         )
         if _alertmanager_compress_plan(qualification_plan):
+            epoch = (qualification_plan or {}).get("derivation_epoch")
             _alertmanager_compress_scan(
-                report,
-                xnet064=(qualification_plan or {}).get("derivation_epoch") == _ALERT_XNET064_EPOCH,
+                report, xnet064=epoch in _ALERT_XNET064_EPOCHS, otel=epoch == _ALERT_OTEL_EPOCH
             )
         arguments = scans["candidate-full-supported"]["argv"]
         require(
@@ -10649,10 +10969,7 @@ def _alertmanager_support_payload(
             )
         require(
             qualification_payload is not None
-            and _alertmanager_compress_source(qualification)
-            == (qualification_payload.get("derivation_epoch") == _ALERT_COMPRESS_EPOCH)
-            and _alertmanager_xnet064_source(qualification)
-            == (qualification_payload.get("derivation_epoch") == _ALERT_XNET064_EPOCH),
+            and _alertmanager_repair_plan_matches(qualification, qualification_payload),
             "AM_support_compress_source_epoch",
         )
         expected_zip = support_binding["zip_sha256"]
@@ -11030,7 +11347,8 @@ def _alertmanager_build_information(
         "AM_actual_Go_build_version",
     )
     compress = _alertmanager_compress_plan(qualification_plan)
-    xnet064 = (qualification_plan or {}).get("derivation_epoch") == _ALERT_XNET064_EPOCH
+    epoch = (qualification_plan or {}).get("derivation_epoch")
+    xnet064 = epoch in _ALERT_XNET064_EPOCHS
     require(
         not compress or compiler == (CURRENT_GO if xnet064 else PREVIOUS_GO),
         "AM_compress_build_compiler",
@@ -11111,11 +11429,7 @@ def _alertmanager_build_information(
             "AM_062_native_command_module_join",
         )
     return {
-        **(
-            {"derivation_epoch": _ALERT_XNET064_EPOCH if xnet064 else _ALERT_COMPRESS_EPOCH}
-            if compress
-            else {}
-        ),
+        **({"derivation_epoch": epoch} if compress else {}),
         **({"linked_modules": linked} if checked_062 else {}),
         "Go": compiler_version,
         "dependencies": dependencies,
@@ -11579,7 +11893,8 @@ def _alertmanager_candidate_inventory(
         (RETAINED_GO if current else GO) if compiler_artifact is None else compiler_artifact
     )
     compress = _alertmanager_compress_plan(qualification_plan)
-    xnet064 = (qualification_plan or {}).get("derivation_epoch") == _ALERT_XNET064_EPOCH
+    epoch = (qualification_plan or {}).get("derivation_epoch")
+    xnet064 = epoch in _ALERT_XNET064_EPOCHS
     if proof_mode == "accepted-live":
         require(
             base_report is None
@@ -11647,9 +11962,7 @@ def _alertmanager_candidate_inventory(
     if build_information is not None:
         require(
             all(
-                (info.get("derivation_epoch") == _ALERT_COMPRESS_EPOCH)
-                == (compress and not xnet064)
-                and (info.get("derivation_epoch") == _ALERT_XNET064_EPOCH) == xnet064
+                info.get("derivation_epoch") == (epoch if compress else None)
                 for info in build_information.values()
             ),
             "AM_compress_build_epoch",
@@ -11671,7 +11984,7 @@ def _alertmanager_candidate_inventory(
                 ),
                 "AM_compress_qualified_build_pair",
             )
-        _alertmanager_compress_scan(report, xnet064=xnet064)
+        _alertmanager_compress_scan(report, xnet064=xnet064, otel=epoch == _ALERT_OTEL_EPOCH)
     expected_os = _ALERT_CURRENT_SCAN_ORACLE["expected_OS"] if base_report is None else {}
     os_inventories = (
         [
@@ -16155,7 +16468,7 @@ def _alertmanager_publish(
         type(args.alertmanager_pr) is int
         and args.alertmanager_pr == selected_pr
         and (
-            os.environ.get("ALERTMANAGER_PRODUCER_PR") not in ("2513", "2508")
+            os.environ.get("ALERTMANAGER_PRODUCER_PR") not in ("2513", "2508", "2507")
             or os.environ["ALERTMANAGER_PRODUCER_PR"] == str(selected_pr)
         )
         and type(args.source_sha) is str
@@ -17373,6 +17686,25 @@ def _alertmanager_compress_dispatch(
     """Bind the owner's live branch or its exact single-parent squash to this execution."""
     from scripts.ci.prometheus_source_image import require
 
+    if branch == _ALERT_OTEL_BRANCH:
+        require(
+            _alertmanager_otel_live_context()
+            and source == os.environ["GITHUB_SHA"]
+            and type(pr.get("number")) is int
+            and pr["number"] == 2507
+            and pr["base"].get("sha") == _ALERT_OTEL_BASE,
+            "AM_otel_actual_PR2507_branch",
+        )
+        _alertmanager_compress_actor(run)
+        ref = api.json("/repos/Katsiarynakavaleuskaya/PulsePlate/git/ref/heads/" + branch)
+        require(
+            ref.get("ref") == "refs/heads/" + branch
+            and ref.get("object", {}).get("type") == "commit"
+            and ref["object"].get("sha") == source,
+            "AM_otel_current_branch",
+        )
+        _alertmanager_native_ancestor(api, REPO_ROOT, _ALERT_OTEL_BASE, source)
+        return
     xnet064 = branch == _ALERT_XNET064_BRANCH or (
         branch == "main" and _alertmanager_xnet064_selected()
     )
@@ -17421,9 +17753,23 @@ def _alertmanager_new_source_admission(
     api: GitHubRead, source: str, *, support_only: bool
 ) -> dict[str, Any]:
     """Join each live producer to its PR, base and actual spent build history."""
-    from scripts.ci.prometheus_source_image import require
+    from scripts.ci.prometheus_source_image import QualificationError, require
 
-    xnet064 = (
+    # Resolve the nominated PR before the historical incumbent can select its main route.
+    otel = (
+        os.environ.get("ALERTMANAGER_PRODUCER_PR") == "2507"
+        or os.environ.get("GITHUB_REF") == "refs/heads/" + _ALERT_OTEL_BRANCH
+    )
+    if otel:
+        require(
+            _alertmanager_otel_live_context()
+            and os.environ.get("GITHUB_JOB")
+            == (
+                "alertmanager-input-inspection" if support_only else "alertmanager-candidate-build"
+            ),
+            "AM_otel_designated_producer",
+        )
+    xnet064 = not otel and (
         os.environ.get("ALERTMANAGER_PRODUCER_PR") == "2508"
         or os.environ.get("GITHUB_REF") == "refs/heads/" + _ALERT_XNET064_BRANCH
         or _alertmanager_xnet064_selected()
@@ -17431,7 +17777,8 @@ def _alertmanager_new_source_admission(
     if xnet064:
         require(_alertmanager_xnet064_live_context(), "AM_xnet064_designated_producer")
     compress = (
-        xnet064
+        otel
+        or xnet064
         or os.environ.get("ALERTMANAGER_PRODUCER_PR") == "2513"
         or os.environ.get("GITHUB_REF") == "refs/heads/" + _ALERT_COMPRESS_BRANCH
         or (
@@ -17439,7 +17786,9 @@ def _alertmanager_new_source_admission(
             and _alertmanager_repair_epoch(_ALERT_ACCEPTED_CANDIDATE) is not None
         )
     )
-    if xnet064:
+    if otel:
+        producer, number = _ALERT_OTEL_BRANCH, 2507
+    elif xnet064:
         producer, number = _ALERT_XNET064_BRANCH, 2508
     elif compress:
         producer, number = _ALERT_COMPRESS_BRANCH, 2513
@@ -17572,10 +17921,13 @@ def _alertmanager_new_source_admission(
     starts = []
     if not support_only:
         prior_branches = {_ALERT_Q_BRANCH, _ALERT_RECEIVER_BRANCH, producer, "main"}
-        if xnet064:
+        if otel:
+            prior_branches.add(_ALERT_XNET064_BRANCH)
+        if otel or xnet064:
             prior_branches.add(_ALERT_COMPRESS_BRANCH)
         steps = selected[0].get("steps")
-        require(type(steps) is list, "AM_host_install_step_inventory")
+        if type(steps) is not list or any(type(step) is not dict for step in steps):
+            raise QualificationError("AM_host_install_step_inventory")
         for step_name in (
             "Install isolated AM host tools through the locked owner",
             "Verify isolated AM host import capability before effects",
@@ -17639,7 +17991,17 @@ def _alertmanager_new_source_admission(
             )
         }
         if compress:
-            expected_starts = _alertmanager_compress_starts(expected_candidate, xnet064=xnet064)
+            if otel:
+                # The prior H is the independently verified 8573a3f02 rebuild. Its 23
+                # predecessors include the immutable candidate from #2508.
+                expected_starts = _alertmanager_compress_starts(
+                    _alertmanager_accepted_producer(), xnet064=True
+                )
+                expected_starts.add(
+                    (50480918661, 155762592125, _ALERT_OTEL_BASE, "success", "main")
+                )
+            else:
+                expected_starts = _alertmanager_compress_starts(expected_candidate, xnet064=xnet064)
             require(
                 len(starts) == len(expected_starts) and set(starts) == expected_starts,
                 "AM_compress_exact_spent_history",
@@ -17804,13 +18166,19 @@ def _alertmanager_producer_selectors(
 ) -> bool:
     """Each repair selector must explicitly equal its uniquely authenticated predecessor."""
     if all(value is None for value in supplied):
-        return branch not in (_ALERT_COMPRESS_BRANCH, _ALERT_XNET064_BRANCH) and os.environ.get(
-            "ALERTMANAGER_PRODUCER_PR"
-        ) not in ("2513", "2508")
+        return branch not in (
+            _ALERT_COMPRESS_BRANCH,
+            _ALERT_XNET064_BRANCH,
+            _ALERT_OTEL_BRANCH,
+        ) and os.environ.get("ALERTMANAGER_PRODUCER_PR") not in ("2513", "2508", "2507")
     return (
         len(supplied) == 3
         and type(supplied[0]) is int
+        and supplied[0] > 0
         and type(supplied[1]) is int
+        and supplied[1] > 0
+        and type(supplied[2]) is str
+        and re.fullmatch(r"[0-9a-f]{40}", supplied[2]) is not None
         and supplied == (binding["run"], binding["artifact"], binding["source"])
     )
 
@@ -18003,6 +18371,12 @@ def _alertmanager_current_build(args: argparse.Namespace) -> None:
                 require(
                     _alertmanager_producer_selectors(supplied, actual, admission["branch"]),
                     "AM_current_build_no_mixed_selector",
+                )
+            if admission["branch"] == _ALERT_OTEL_BRANCH:
+                require(
+                    bindings["qualification"]["run"] != bindings["support"]["run"]
+                    and bindings["qualification"]["artifact"] != bindings["support"]["artifact"],
+                    "AM_otel_distinct_Q_S_inputs",
                 )
             _alertmanager_package_read(api)
             used = Fraction(time.monotonic()) - phase_started
@@ -18204,19 +18578,13 @@ def _alertmanager_current_build(args: argparse.Namespace) -> None:
             ),
             "elapsed_seconds": float(Fraction(time.monotonic()) - started),
         }
-        result["status"] = (
-            "OBSERVED_MERGED_H_REBUILD_SECURITY_NATIVE"
-            if admission["mode"] == "H"
-            else (
-                "OBSERVED_PR2508_C_SECURITY_NATIVE"
-                if admission["branch"] == _ALERT_XNET064_BRANCH
-                else (
-                    "OBSERVED_PR2513_C_SECURITY_NATIVE"
-                    if admission["branch"] == _ALERT_COMPRESS_BRANCH
-                    else "OBSERVED_PR2494_C_SECURITY_NATIVE"
-                )
-            )
-        )
+        result["status"] = {
+            "main": "OBSERVED_MERGED_H_REBUILD_SECURITY_NATIVE",
+            _ALERT_OTEL_BRANCH: "OBSERVED_PR2507_C_SECURITY_NATIVE",
+            _ALERT_XNET064_BRANCH: "OBSERVED_PR2508_C_SECURITY_NATIVE",
+            _ALERT_COMPRESS_BRANCH: "OBSERVED_PR2513_C_SECURITY_NATIVE",
+            _ALERT_Q_BRANCH: "OBSERVED_PR2494_C_SECURITY_NATIVE",
+        }[admission["branch"]]
     except BaseException as error:
         result["status"] = "HOLD_NO_EXECUTION_OUTCOME"
         result["failure"] = type(error).__name__ + ":" + str(error)
@@ -18243,6 +18611,7 @@ def _alertmanager_current_build(args: argparse.Namespace) -> None:
                     "OBSERVED_PR2494_C_SECURITY_NATIVE",
                     "OBSERVED_PR2513_C_SECURITY_NATIVE",
                     "OBSERVED_PR2508_C_SECURITY_NATIVE",
+                    "OBSERVED_PR2507_C_SECURITY_NATIVE",
                 ),
             )
         except BaseException as retention_error:
@@ -18284,8 +18653,8 @@ def _alertmanager_execution(args: argparse.Namespace) -> None:
     limits = _alertmanager_limits()
     budgets: dict[str, int] = {}
     for name, expected in (
-        ("PUBLISHER_SECONDS", 10440),
-        ("PUBLISHER_REBIND_SECONDS", 600),
+        ("PUBLISHER_SECONDS", 16440),
+        ("PUBLISHER_INPUT_SECONDS", 1800),
         ("PUBLISHER_OTHER_CLEANUP_SECONDS", 600),
         ("PUBLISHER_API_CLEANUP_SECONDS", 120),
         ("PUBLISHER_RETENTION_SECONDS", 225),
@@ -18294,22 +18663,25 @@ def _alertmanager_execution(args: argparse.Namespace) -> None:
         raw = os.environ.get("ALERTMANAGER_" + name, "")
         require(raw == str(expected), "AM_publisher_explicit_budget_" + name)
         budgets[name] = int(raw)
+    # The final session validates all inputs on entry and once more just before
+    # copying. Reserve both reads in addition to registry I/O and pullback.
+    input_seconds = budgets["PUBLISHER_INPUT_SECONDS"]
+    publication_seconds = 2 * input_seconds + limits["PUBLICATION_SECONDS"]
     native_seconds = limits["NATIVE_SECONDS"] + limits["NATIVE_CLEANUP_SECONDS"]
     require(
         budgets["PUBLISHER_SECONDS"]
-        == limits["PREP_SECONDS"]
+        == 2 * input_seconds
         + limits["SECURITY_SECONDS"]
         + 2 * native_seconds
-        + budgets["PUBLISHER_REBIND_SECONDS"]
-        + limits["PUBLICATION_SECONDS"]
+        + publication_seconds
         + budgets["PUBLISHER_OTHER_CLEANUP_SECONDS"],
         "AM_publisher_complete_phase_budget",
     )
     job = os.environ.get("ALERTMANAGER_PUBLISHER_JOB_MINUTES", "")
     require(
         re.fullmatch(r"[1-9][0-9]{0,2}", job) is not None
-        and 240 <= int(job) <= 360
-        and os.environ.get("ALERTMANAGER_PUBLISHER_STEP_MINUTES") == "176",
+        and 340 <= int(job) <= 360
+        and os.environ.get("ALERTMANAGER_PUBLISHER_STEP_MINUTES") == "276",
         "AM_publisher_workflow_budget",
     )
     require(
@@ -18425,12 +18797,9 @@ def _alertmanager_execution(args: argparse.Namespace) -> None:
     signal.signal(signal.SIGALRM, timeout)
     try:
         downstream = (
-            limits["SECURITY_SECONDS"]
-            + 2 * native_seconds
-            + budgets["PUBLISHER_REBIND_SECONDS"]
-            + limits["PUBLICATION_SECONDS"]
+            limits["SECURITY_SECONDS"] + 2 * native_seconds + input_seconds + publication_seconds
         )
-        prep_deadline = phase("preparation", limits["PREP_SECONDS"], downstream, initial=True)
+        prep_deadline = phase("preparation", input_seconds, downstream, initial=True)
         evidence = retained / "github-read-evidence"
         fresh_directory(evidence)
         api = GitHubRead(output / "private", evidence, prep_deadline, limits["CLEANUP_SECONDS"])
@@ -18447,9 +18816,7 @@ def _alertmanager_execution(args: argparse.Namespace) -> None:
         phase(
             "fresh-security",
             limits["SECURITY_SECONDS"] + limits["CLEANUP_SECONDS"],
-            2 * native_seconds
-            + budgets["PUBLISHER_REBIND_SECONDS"]
-            + limits["PUBLICATION_SECONDS"],
+            2 * native_seconds + input_seconds + publication_seconds,
         )
         candidate = prepared["candidate"]
         from scripts.ci.prometheus_source_image import (
@@ -18489,7 +18856,7 @@ def _alertmanager_execution(args: argparse.Namespace) -> None:
         phase(
             "pre-copy-full-native",
             native_seconds,
-            budgets["PUBLISHER_REBIND_SECONDS"] + limits["PUBLICATION_SECONDS"] + native_seconds,
+            input_seconds + publication_seconds + native_seconds,
         )
         require(
             candidate.get("producer_admission", {}).get("mode") == "H",
@@ -18508,17 +18875,15 @@ def _alertmanager_execution(args: argparse.Namespace) -> None:
         )
         phase(
             "final-authenticated-rebind",
-            budgets["PUBLISHER_REBIND_SECONDS"],
-            limits["PUBLICATION_SECONDS"] + native_seconds,
+            input_seconds,
+            publication_seconds + native_seconds,
         )
         final_evidence = retained / "final-github-read-evidence"
         fresh_directory(final_evidence)
         # One new, fixed credential-session lifetime covers the separately charged
         # rebind and publication. Neither the old session nor this deadline is renewed.
         session_deadline = min(
-            Fraction(time.monotonic())
-            + budgets["PUBLISHER_REBIND_SECONDS"]
-            + limits["PUBLICATION_SECONDS"],
+            Fraction(time.monotonic()) + input_seconds + publication_seconds,
             overall_deadline - native_seconds - cleanup_remaining,
         )
         final_api = GitHubRead(
@@ -18531,7 +18896,7 @@ def _alertmanager_execution(args: argparse.Namespace) -> None:
             _alertmanager_publish(
                 args, final_api, output, retained, result, limits, prepared=prepared, phase="rebind"
             )
-            phase("publication", limits["PUBLICATION_SECONDS"], native_seconds)
+            phase("publication", publication_seconds, native_seconds)
             published = _alertmanager_publish(
                 args,
                 final_api,

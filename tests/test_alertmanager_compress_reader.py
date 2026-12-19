@@ -322,3 +322,41 @@ def test_compress_before_render_is_configuration_only(
             invoke()
         assert len(renders) == (1 if fault == "native-current" else 0)
     assert source._alertmanager_accepted_producer() == replacement
+
+
+@pytest.mark.parametrize("kind", ["qualification", "support", "candidate"])
+def test_otel_branch_cannot_consume_relabelled_2508_receipts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: str
+) -> None:
+    from unittest.mock import Mock
+
+    incumbent = source._alertmanager_accepted_producer()
+    monkeypatch.setenv("ALERTMANAGER_PRODUCER_PR", "2507")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/codex/obs2a-rolling-staging-30d")
+    api = Mock()
+    kwargs: dict[str, Any] = {}
+    run, artifact = incumbent["run"], incumbent["artifact"]
+    if kind != "candidate":
+        run, artifact, _, digest = source._ALERT_XNET064_INPUTS[kind]
+        kwargs["current_source_files"] = {
+            name: incumbent["source_files"][name] for name in source._ALERT_Q_SOURCE_FILES
+        }
+        kwargs["current_artifact_digest"] = "sha256:" + digest
+    with pytest.raises(transport.QualificationError, match="AM_xnet064_exact_source_branch"):
+        source._alertmanager_authenticated_inputs(
+            api,
+            run,
+            artifact,
+            incumbent["source"],
+            tmp_path / "crossed.zip",
+            kind=kind,
+            source_branch="codex/obs2a-rolling-staging-30d",
+            upstream_version="0.34.2",
+            **kwargs,
+        )
+    assert not source._alertmanager_repair_plan_matches(
+        incumbent, {"derivation_epoch": source._ALERT_OTEL_EPOCH}
+    )
+    api.json.assert_not_called()
+    api.raw.assert_not_called()
+    assert not (tmp_path / "crossed.zip").exists()

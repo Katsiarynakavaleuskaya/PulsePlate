@@ -162,6 +162,19 @@ def test_source_prepared_tool_selection_preserves_image_holds(
         "binary_bytes": 1,
         "input_digest": "sha256:" + "4" * 64,
     }
+    assert manifest["inputs"]["source"]["derived_locks"] == source.OTEL147_LOCKS
+    coordinates["owner_execution"] = {
+        "executor_head": "1" * 40,
+        "executor_ref": "refs/heads/codex/obs2a-rolling-staging-30d",
+        "nomination": {
+            "pr": "2507",
+            "base": "8573a3f022db1b3599721a2cf26e9d6002ec76e3",  # pragma: allowlist secret - #2508 squash
+            "control": "5" * 40,
+            "p0": "1" * 40,
+            "source": "1" * 40,
+            "source_digest": "6" * 64,
+        },
+    }
     manifest["inputs"]["oras"]["retained"] = coordinates if tool_selected else None
     path = tmp_path / "image-manifest.json"
     path.write_text(json.dumps(manifest))
@@ -174,6 +187,21 @@ def test_source_prepared_tool_selection_preserves_image_holds(
         docker_sources._alertmanager_accepted_producer()
 
     if tool_selected:
+        historical = deepcopy(manifest)
+        execution = historical["inputs"]["oras"]["retained"]["owner_execution"]
+        execution["executor_ref"] = source.OWNER_2508_REF
+        execution["nomination"].update(pr="2508", base=source.OWNER_2508_BASE)
+        path.write_text(json.dumps(historical))
+        with pytest.raises(source.QualificationError, match="^owner_2507_prepared_tool$"):
+            source.read_image_manifest(path, preparation=True)
+        historical["inputs"]["source"]["derived_locks"] = source.XNET064_LOCKS
+        path.write_text(json.dumps(historical))
+        assert source.read_image_manifest(path, preparation=True) == historical
+        unbound = deepcopy(manifest)
+        del unbound["inputs"]["oras"]["retained"]["owner_execution"]
+        path.write_text(json.dumps(unbound))
+        with pytest.raises(source.QualificationError, match="^owner_2507_prepared_tool$"):
+            source.read_image_manifest(path, preparation=True)
         malformed = deepcopy(manifest)
         malformed["inputs"]["oras"]["retained"]["run_id"] = True
         path.write_text(json.dumps(malformed))
@@ -1263,6 +1291,55 @@ def test_build_workflow_blocks_removed_acl_attr_runtime_packages() -> None:
 
     for package in ("gzip", "libacl1", "libattr1"):
         assert f"--blocked-debian-package {package}" in run_script
+
+
+def test_development_wheelhouse_prefetch_and_offline_install_use_the_same_three_locks() -> None:
+    """Read actual argv on each side of the SDK handoff, including the test lock."""
+    from scripts.ci import install_locked_python_requirements as installer
+
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    context = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    files = ("requirements.txt", "requirements-test.txt", "requirements-dev.txt", "constraints.txt")
+    for filename in files:
+        assert context.count("!" + filename) == 1
+    helper = "/tooling/scripts/ci/install_locked_python_requirements.py"
+    for stage, target, launcher in (
+        ("dev-bootstrap-inputs", "/input/", "python"),
+        ("development", "./", "RUN --network=none /opt/venv/bin/python"),
+    ):
+        body = dockerfile.split(f" AS {stage}\n", 1)[1].split("\nFROM ", 1)[0]
+        copy = "COPY " + " ".join((*files, target))
+        assert body.splitlines().count(copy) == 1
+        command = launcher + " " + helper + " "
+        lines = body.replace("\\\n", "").splitlines()
+        calls = [line for line in lines if line.startswith(command)]
+        assert len(calls) == 1 and lines.index(copy) < lines.index(calls[0])
+        flags = shlex.split(calls[0].removeprefix(command))
+        args = installer.parse_args(flags)
+        assert args.requirements_profile is None
+        assert args.install_test and args.install_dev
+        assert (
+            args.requirements_file,
+            args.test_requirements_file,
+            args.dev_requirements_file,
+            args.constraints_file,
+        ) == tuple(Path(target) / filename for filename in files)
+        assert args.psycopg_sdk == Path("/opt/psycopg-sdk")
+        prefetch = stage == "dev-bootstrap-inputs"
+        assert args.prefetch_only is prefetch
+        assert args.consume_only is (not prefetch)
+        assert args.wheelhouse_dir == Path(
+            "/output/dev-wheelhouse" if prefetch else "/opt/dev-wheelhouse"
+        )
+    assert dockerfile.count("--test-requirements-file") == dockerfile.count("--install-test") == 2
+    makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+    for target_name in ("venv", "venv-sync"):
+        body = makefile.split("\n" + target_name + ":", 1)[1].split("\n\n", 1)[0]
+        calls = [
+            line for line in body.splitlines() if "install_locked_python_requirements.py" in line
+        ]
+        assert len(calls) == 1 and "--install-test --install-dev" in calls[0]
+        assert ("--consume-only" in calls[0]) is (target_name == "venv")
 
 
 def test_dockerfile_pins_all_backend_python_stages_to_one_oci_index() -> None:
@@ -3931,7 +4008,13 @@ def test_prometheus_metadata_mode_is_explicit_and_independent() -> None:
         "type": "choice",
         "required": True,
         "default": "unchanged",
-        "options": ["unchanged", "xnet060-replay", "xnet062-replay", "xnet064-replay"],
+        "options": [
+            "unchanged",
+            "xnet060-replay",
+            "xnet062-replay",
+            "xnet064-replay",
+            "otel147-replay",
+        ],
     }
     jobs = workflow["jobs"]
     qualification = jobs["prometheus-source-qualification"]
@@ -3942,7 +4025,7 @@ def test_prometheus_metadata_mode_is_explicit_and_independent() -> None:
         "(inputs.prometheus_module_action == 'xnet062-replay' && '35' || '20')) }}"
     )
     assert qualification["env"] == {
-        "PROMETHEUS_QUALIFICATION_SECONDS": "${{ (inputs.prometheus_module_action == 'xnet062-replay' || inputs.prometheus_module_action == 'xnet064-replay') && '1800' || '900' }}",
+        "PROMETHEUS_QUALIFICATION_SECONDS": "${{ (inputs.prometheus_module_action == 'xnet062-replay' || inputs.prometheus_module_action == 'xnet064-replay' || inputs.prometheus_module_action == 'otel147-replay') && '1800' || '900' }}",
         "PROMETHEUS_CLEANUP_SECONDS": "120",
     }
     assert " ".join(qualification["if"].split()) == OWNER_OR_LEGACY + " " + (
@@ -3959,18 +4042,19 @@ def test_prometheus_metadata_mode_is_explicit_and_independent() -> None:
     step = _step_by_name(qualification, "Qualify Prometheus package metadata only")
     assert step["env"] == {
         "PROMETHEUS_MODULE_ACTION": "${{ inputs.prometheus_module_action }}",
-        "GH_TOKEN": "${{ (inputs.prometheus_module_action == 'xnet062-replay' || inputs.prometheus_module_action == 'xnet064-replay') && secrets.GITHUB_TOKEN || '' }}",
+        "GH_TOKEN": "${{ (inputs.prometheus_module_action == 'xnet062-replay' || inputs.prometheus_module_action == 'xnet064-replay' || inputs.prometheus_module_action == 'otel147-replay') && secrets.GITHUB_TOKEN || '' }}",
     }
     assert 'case "$PROMETHEUS_MODULE_ACTION" in' in command
     assert "xnet060-replay) module_args+=(--derive-xnet060)" in command
     assert "xnet062-replay) module_args+=(--derive-xnet062)" in command
     assert "xnet064-replay) module_args+=(--derive-xnet064)" in command
+    assert "otel147-replay) module_args+=(--derive-otel147)" in command
     assert '"${module_args[@]}"' in command
     assert "${{ inputs.prometheus_module_action }}" not in command
     assert "buildx" not in command and "secrets." not in command
     assert (
         step["env"]["GH_TOKEN"]
-        == "${{ (inputs.prometheus_module_action == 'xnet062-replay' || inputs.prometheus_module_action == 'xnet064-replay') && secrets.GITHUB_TOKEN || '' }}"
+        == "${{ (inputs.prometheus_module_action == 'xnet062-replay' || inputs.prometheus_module_action == 'xnet064-replay' || inputs.prometheus_module_action == 'otel147-replay') && secrets.GITHUB_TOKEN || '' }}"
     )
     admission = _step_by_name(
         qualification, "Bind the nominated producer data without executing it"
@@ -4002,6 +4086,10 @@ def test_prometheus_publisher_verifies_retained_original_signed_bundles() -> Non
         assert step["with"]["push-to-registry"] is False
         assert step["with"]["create-storage-record"] is False
     publisher = jobs["prometheus-publish"]
+    assert " ".join(publisher["if"].split()) == (
+        "github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+        "github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'"
+    )
     assert [step["name"] for step in publisher["steps"]] == [
         "Checkout exact main producer",
         "Promote precise retained bytes and pull them back",
@@ -4442,9 +4530,15 @@ def test_alertmanager_bootstrap_has_one_aggregate_setup_budget() -> None:
         job = workflow["jobs"][restored]
         assert "github.event_name == 'workflow_dispatch'" in job["if"]
         assert "github.run_attempt == 1" in job["if"]
-        topic = "refs/heads/codex/caddy-retained-ordinary-consumer"  # pragma: allowlist secret
-        assert topic not in job["if"]
-        assert "github.ref == 'refs/heads/main' && github.ref_protected == true" in job["if"]
+        historical = "refs/heads/codex/caddy-retained-ordinary-consumer"  # pragma: allowlist secret
+        assert historical not in job["if"]
+        assert (
+            "((github.ref == 'refs/heads/main' && github.ref_protected == true) "
+            "|| github.ref == 'refs/heads/codex/obs2a-rolling-staging-30d')"
+        ) in " ".join(job["if"].split())
+        assert job["env"]["ALERTMANAGER_PRODUCER_PR"] == (
+            "${{ github.ref == 'refs/heads/main' && '2508' || '2507' }}"
+        )
         assert job["permissions"] == {
             "contents": "read",
             "actions": "read",
@@ -4455,7 +4549,7 @@ def test_alertmanager_bootstrap_has_one_aggregate_setup_budget() -> None:
         ("alertmanager-retained-candidate", 80),
         (
             "alertmanager-main-publication",
-            "${{ fromJSON(vars.ALERTMANAGER_PUBLISHER_JOB_MINUTES || '240') }}",
+            "${{ fromJSON(vars.ALERTMANAGER_PUBLISHER_JOB_MINUTES || '340') }}",
         ),
     ):
         job = workflow["jobs"][name]
@@ -15616,6 +15710,10 @@ def test_alertmanager_publisher_orders_fresh_controls_and_reserves_one_clock(
         monkeypatch.setenv(key, value)
     events: list[str] = []
     clock = [1000.0]
+    # Leave time for diagnostics, but less than the reserved native and copy work.
+    exhausted_reserve = int(job["env"]["ALERTMANAGER_PUBLISHER_SECONDS"]) - int(
+        workflow["env"]["ALERTMANAGER_NATIVE_SECONDS"]
+    )
     timers: list[float] = []
     handlers: list[Any] = []
     monkeypatch.setattr(docker_sources.time, "monotonic", lambda: clock[0])
@@ -15690,7 +15788,7 @@ def test_alertmanager_publisher_orders_fresh_controls_and_reserves_one_clock(
             }
         if phase == "rebind":
             if fault == "budget-before-login":
-                clock[0] += 7000
+                clock[0] += exhausted_reserve
             return kwargs["prepared"]
         assert result["preparation_credentials_removed"] is True
         assert result["pre_copy_native"]["validation_scope"] == "merged_H_selected_image"
@@ -15741,7 +15839,7 @@ def test_alertmanager_publisher_orders_fresh_controls_and_reserves_one_clock(
         if fault == name:
             raise RuntimeError("controlled-" + name)
         if name == "pre-native" and fault == "budget-before-rebind":
-            clock[0] += 6000
+            clock[0] += exhausted_reserve
         return {"validation_scope": "merged_H_selected_image", "native_records": [{"exit": 0}]}
 
     def retain(*args: Any) -> None:

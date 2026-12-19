@@ -309,28 +309,60 @@ def test_am12_owner_and_source_admission(
     assert len(result["prior_builds"]) == (21 if main else 20)
 
 
+_OTEL_BRANCH = "codex/obs2a-rolling-staging-30d"
+_OTEL_BASE = "8573a3f022db1b3599721a2cf26e9d6002ec76e3"  # pragma: allowlist secret - reviewed main
+
+
+def _otel_environment(monkeypatch: pytest.MonkeyPatch, sha: str, job: str) -> None:
+    ref = "refs/heads/" + _OTEL_BRANCH
+    for key, value in {
+        "ALERTMANAGER_PRODUCER_PR": "2507",
+        "GITHUB_ACTOR": _OWNER["login"],
+        "GITHUB_ACTOR_ID": str(_OWNER["id"]),
+        "GITHUB_TRIGGERING_ACTOR": _OWNER["login"],
+        "GITHUB_REPOSITORY": _REPO,
+        "GITHUB_REPOSITORY_ID": "1043311030",
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_RUN_ID": "200",
+        "GITHUB_SHA": sha,
+        "GITHUB_REF": ref,
+        "GITHUB_JOB": job,
+        "GITHUB_WORKFLOW_SHA": sha,
+        "GITHUB_WORKFLOW_REF": _REPO + "/.github/workflows/cd.yml@" + ref,
+    }.items():
+        monkeypatch.setenv(key, str(value))
+
+
 @pytest.mark.parametrize("kind", ["qualification", "support"])
-@pytest.mark.parametrize("lane", ["2513", "main", "2508"])
+@pytest.mark.parametrize("lane", ["2513", "main", "2508", "2507"])
 def test_am12_live_inputs_before_and_after_selection(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    selected: dict[str, Any],
+    request: pytest.FixtureRequest,
     kind: str,
     lane: str,
 ) -> None:
     """Exercise complete Q/S discovery with actual source hashes on each production route."""
     on_main = lane == "main"
+    if lane != "2507":
+        request.getfixturevalue("selected")
     if lane == "2513":
         monkeypatch.setattr(am, "_ALERT_COMPRESS_PRODUCER_SHA256", None)
         monkeypatch.setattr(am, "_ALERT_ACCEPTED_CANDIDATE", None)
     source = _C if lane == "2513" else _H
-    branch = {"main": "main", "2513": am._ALERT_COMPRESS_BRANCH, "2508": am._ALERT_XNET064_BRANCH}[
-        lane
-    ]
+    branch = {
+        "main": "main",
+        "2513": am._ALERT_COMPRESS_BRANCH,
+        "2508": am._ALERT_XNET064_BRANCH,
+        "2507": _OTEL_BRANCH,
+    }[lane]
     monkeypatch.setenv("GITHUB_SHA", source)
     monkeypatch.setenv("GITHUB_REF", "refs/heads/" + branch)
     monkeypatch.setenv("GITHUB_RUN_ID", "200")
     monkeypatch.setenv("ALERTMANAGER_PRODUCER_PR", "2508" if lane == "2508" else "2513")
+    if lane == "2507":
+        _otel_environment(monkeypatch, source, _JOB)
     name = (
         "alertmanager-module-qualification"
         if kind == "qualification"
@@ -368,7 +400,24 @@ def test_am12_live_inputs_before_and_after_selection(
         source_branch=branch,
     )
     assert (binding["run"], binding["artifact"], binding["source"]) == (101, 102, source)
-    assert am._alertmanager_compress_source(binding) == (lane != "2508")
+    assert am._alertmanager_compress_source(binding) == (lane in ("2513", "main"))
+    assert am._alertmanager_otel_source(binding) == (lane == "2507")
+    if lane == "2507":
+        assert am._alertmanager_repair_owner(binding) == (2507, _OTEL_BRANCH)
+        assert am._alertmanager_repair_base(binding) == _OTEL_BASE
+        assert am._alertmanager_repair_plan_matches(
+            binding, {"derivation_epoch": am._ALERT_OTEL_EPOCH}
+        )
+        assert not am._alertmanager_repair_plan_matches(
+            binding, {"derivation_epoch": am._ALERT_XNET064_EPOCH}
+        )
+        assert am._alertmanager_producer_selectors((101, 102, source), binding, branch)
+        for supplied in ((None,) * 3, (101, None, source), (101, 102, _C), (101, 103, source)):
+            assert not am._alertmanager_producer_selectors(supplied, binding, branch)
+        drift = dict(binding, source_files={**_file_hashes(), _FETCHER: "a" * 64})
+        assert not am._alertmanager_otel_source(drift)
+        assert not am._alertmanager_otel_source(dict(binding, source=_C))
+        assert not am._alertmanager_otel_source(am._alertmanager_accepted_producer())
     assert am._alertmanager_xnet064_source(binding) == (lane == "2508")
     if lane == "2508":
         assert not am._alertmanager_producer_selectors((None,) * 3, binding, branch)
@@ -668,3 +717,211 @@ def test_selected_2508_only_allows_explicit_protected_main_rebuild(
             changed.setenv(key, value)
             assert not am._alertmanager_xnet064_source(binding)
             assert not am._alertmanager_compress_source(binding)
+
+
+@pytest.mark.parametrize(
+    "fault,diagnostic",
+    [
+        ("", ""),
+        ("support", ""),
+        ("actor", "AM_compress_dispatch_owner"),
+        ("base", "AM_otel_actual_PR2507_branch"),
+        ("missing-steps", "AM_host_install_step_inventory"),
+        ("bad-step", "AM_host_install_step_inventory"),
+        ("head", "AM_actual_open_PR2507_C"),
+        ("old", "AM_otel_current_branch"),
+        ("fork", "AM_current_C_H_API_binding"),
+        ("closed", "AM_actual_open_PR2507_C"),
+        ("omission", "AM_compress_exact_spent_history"),
+        ("unexpected", "AM_compress_exact_spent_history"),
+        ("missing-C", "AM_compress_exact_spent_history"),
+        ("missing-H", "AM_compress_exact_spent_history"),
+        ("wrong-H", "AM_compress_exact_spent_history"),
+        ("wrong-job", "AM_otel_designated_producer"),
+        ("wrong-pr", "AM_otel_designated_producer"),
+        ("main", "AM_otel_designated_producer"),
+    ],
+)
+def test_otel_preselection_requires_exact_open_pr_and_both_previous_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
+) -> None:
+    support_only = fault == "support"
+    job = "alertmanager-input-inspection" if support_only else _JOB
+
+    class Branch(_API):
+        def json(self, endpoint: str) -> dict[str, Any]:
+            if endpoint.endswith("/pulls/2507"):
+                pull = super().json("/pulls/2513")
+                pull["number"] = 2507
+                pull["head"]["ref"] = _OTEL_BRANCH
+                pull["base"]["sha"] = _H if fault == "base" else _OTEL_BASE
+                if fault == "fork":
+                    pull["head"]["repo"]["id"] = 555
+                if fault == "closed":
+                    pull["state"] = "closed"
+                return pull
+            if endpoint.endswith("/git/ref/heads/" + self.branch) and fault == "old":
+                return {"ref": "refs/heads/" + self.branch, "object": {"type": "commit", "sha": _H}}
+            return super().json(endpoint)
+
+        def pages(self, endpoint: str, key: str | None, count: int) -> list[dict[str, Any]]:
+            rows = super().pages(endpoint, key, count)
+            if endpoint.endswith("/runs/200/attempts/1/jobs"):
+                rows[0]["name"] = job
+                if fault == "missing-steps":
+                    del rows[0]["steps"]
+                if fault == "bad-step":
+                    rows[0]["steps"].append(None)
+            return rows
+
+    api = Branch(tmp_path, False, fault)
+    api.branch = _OTEL_BRANCH
+    for row in am._ALERT_PR2513_BUILD_STARTS:
+        api.starts[row[0]] = row
+    if fault != "missing-C":
+        api.starts[50038304182] = (
+            50038304182,
+            154253578466,
+            "54dc9d25d821a70a9e667bc5f420336d9ee9b47e",  # pragma: allowlist secret - verified C
+            "success",
+            "codex/caddy-retained-ordinary-consumer",
+        )
+    if fault != "missing-H":
+        api.starts[50480918661] = (
+            50480918661,
+            155762592125,
+            _H if fault == "wrong-H" else _OTEL_BASE,
+            "success",
+            "main",
+        )
+    _otel_environment(monkeypatch, _C, job)
+    if fault == "main":
+        monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+        monkeypatch.setenv("GITHUB_REF_PROTECTED", "true")
+    if fault == "wrong-pr":
+        monkeypatch.setenv("ALERTMANAGER_PRODUCER_PR", "2508")
+    if fault == "wrong-job":
+        monkeypatch.setenv("GITHUB_JOB", "alertmanager-main-publication")
+    edges: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        am, "_alertmanager_native_ancestor", lambda _, root, a, b: edges.append((a, b))
+    )
+
+    def admit() -> dict[str, Any]:
+        return am._alertmanager_new_source_admission(
+            cast(GitHubRead, api), _C, support_only=support_only
+        )
+
+    if diagnostic:
+        with pytest.raises(RuntimeError, match="^" + diagnostic + "$"):
+            admit()
+        return
+    result = admit()
+    assert result["mode"] == "C"
+    assert result["branch"] == _OTEL_BRANCH
+    assert result["expected_C"] is result["merge_commit"] is None
+    assert edges == [(_OTEL_BASE, _C)]
+    if support_only:
+        assert result["prior_builds"] == []
+    else:
+        starts = result["prior_builds"]
+        assert len(starts) == 24
+        assert sha256(json.dumps(starts, separators=(",", ":")).encode()).hexdigest() == (
+            "3326cfe9991e45fb5ea048e509b1a43b7ad96592b526584fa17905d248c2c9a3"  # pragma: allowlist secret - 23 preceding starts plus H
+        )
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("GITHUB_REF", "refs/heads/main"),
+        ("GITHUB_REF", "refs/pull/2507/merge"),
+        ("GITHUB_WORKFLOW_REF", _REPO + "/.github/workflows/cd.yml@refs/heads/main"),
+        ("GITHUB_ACTOR", "other"),
+        ("GITHUB_ACTOR_ID", "0"),
+        ("GITHUB_TRIGGERING_ACTOR", "other"),
+        ("GITHUB_REPOSITORY_ID", "0"),
+        ("GITHUB_REPOSITORY", "fork/PulsePlate"),
+        ("GITHUB_EVENT_NAME", "push"),
+        ("GITHUB_RUN_ATTEMPT", "2"),
+        ("GITHUB_WORKFLOW_SHA", _H),
+        ("GITHUB_SHA", _OTEL_BASE),
+        ("GITHUB_JOB", _JOB),
+        ("ALERTMANAGER_PRODUCER_PR", "2508"),
+    ],
+)
+def test_otel_qualification_rejects_crossed_dispatch_before_acquisition(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, key: str, value: str
+) -> None:
+    _otel_environment(monkeypatch, _C, "alertmanager-module-qualification")
+    assert am._alertmanager_otel_live_context()
+    monkeypatch.setenv(key, value)
+    if key == "GITHUB_SHA":
+        monkeypatch.setenv("GITHUB_WORKFLOW_SHA", value)
+    output = tmp_path / "metadata"
+    with pytest.raises(RuntimeError, match="AM_compress_qualification_ref"):
+        am._alertmanager_module_phase(output, 100.0, 825)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    "fault,diagnostic",
+    [
+        ("previous-epoch", "AM_062_report_epoch"),
+        ("missing-xnet-capture", "AM_062_closed_member_inventory"),
+        ("missing-otel-capture", "AM_062_closed_member_inventory"),
+        ("extra", "AM_062_closed_member_inventory"),
+        ("complete-member-list", "AM_frozen_inventory"),
+    ],
+)
+def test_otel_archive_requires_separate_locks_for_both_replays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
+) -> None:
+    from tests.test_docker_workflow_build_path_contract import (
+        _alertmanager_payload_zip,
+        _alertmanager_retained_fixture,
+    )
+
+    _otel_environment(monkeypatch, _C, "alertmanager-input-inspection")
+    files = _alertmanager_retained_fixture(
+        tmp_path,
+        monkeypatch,
+        {"go.mod": b"original", "go.sum": b"sums"},
+        {"go.mod": b"terminal", "go.sum": b"final sums"},
+    )
+    report = json.loads(files["module-qualification.json"])
+    report["derivation_epoch"] = (
+        am._ALERT_XNET064_EPOCH if fault == "previous-epoch" else am._ALERT_OTEL_EPOCH
+    )
+    files["go-compiler-input-members.json"] = b"[]"
+    # Stop at the frozen inventory boundary. This synthetic ZIP cannot qualify native inputs.
+    files["frozen-inputs-inventory.json"] = b"{}"
+    for number in (1, 2):
+        prefix = f"replay{number}-"
+        files[prefix + "original-source.json"] = b"[]"
+        for stage in ("", "compress-", "xnet064-", "otel-"):
+            for lock in ("go.mod", "go.sum"):
+                files[prefix + stage + "post-get-" + lock] = stage.encode()
+        for command in ("alertmanager", "amtool"):
+            label = prefix + "baseline-" + command
+            channels = {name: label + "." + name for name in ("stdout", "stderr")}
+            report["native_records"].append(channels)
+            files.update({name: b"[]" for name in channels.values()})
+    if fault == "missing-xnet-capture":
+        del files["replay1-xnet064-post-get-go.mod"]
+    if fault == "missing-otel-capture":
+        del files["replay2-otel-post-get-go.sum"]
+    if fault == "extra":
+        files["replay1-unverified-post-get-go.sum"] = b"extra"
+    files["module-qualification.json"] = json.dumps(report).encode()
+    archive = _alertmanager_payload_zip(tmp_path, files)
+    binding = {
+        "source": _C,
+        "source_files": _file_hashes(),
+        "run": 101,
+        "artifact": 102,
+        "attempt": 1,
+        "zip_sha256": sha256(archive.read_bytes()).hexdigest(),
+    }
+    with pytest.raises(RuntimeError, match="^" + diagnostic + "$"):
+        am._alertmanager_qualified_payload(archive, current=True, xnet062_qualification=binding)

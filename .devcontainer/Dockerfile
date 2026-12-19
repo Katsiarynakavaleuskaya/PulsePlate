@@ -58,6 +58,7 @@ COPY --from=native_sdk /wheelhouse/ /opt/dev-wheelhouse/
 RUN --network=none \
     --mount=type=bind,source=scripts/ci/install_locked_python_requirements.py,target=/tmp/pulseplate-sdk-admission/scripts/ci/install_locked_python_requirements.py \
     --mount=type=bind,source=requirements.txt,target=/tmp/pulseplate-sdk-admission/requirements.txt \
+    --mount=type=bind,source=requirements-test.txt,target=/tmp/pulseplate-sdk-admission/requirements-test.txt \
     --mount=type=bind,source=requirements-dev.txt,target=/tmp/pulseplate-sdk-admission/requirements-dev.txt \
     python3 -I - /tmp/pulseplate-sdk-admission /opt/psycopg-sdk /opt/dev-wheelhouse / <<'PY'
 # Dev Containers CLI detects FROM even inside this heredoc.
@@ -70,7 +71,7 @@ import scripts.ci.install_locked_python_requirements as installer
 
 admitted = installer.read_psycopg_c_sdk(sdk, native_root=native_root)
 expected = installer._exact_locked_artifacts(
-    (inputs / "requirements.txt", inputs / "requirements-dev.txt")
+    (inputs / "requirements.txt", inputs / "requirements-test.txt", inputs / "requirements-dev.txt")
 )
 artifacts = installer._validate_exact_wheelhouse(wheelhouse=wheelhouse, expected=expected)
 current = next((wheel for wheel in artifacts if wheel.artifact_key == admitted.artifact_key), None)

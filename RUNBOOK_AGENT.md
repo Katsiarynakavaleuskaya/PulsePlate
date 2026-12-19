@@ -346,10 +346,15 @@ a version label cannot replace source/native proof or published-image repeat.
 Use the existing `Dockerfile` target `psycopg-sdk` for the exact supported
 Linux amd64 CPython family. Local backend bootstrap uses `make dc-up`, then
 `make dc-shell`, then `make devcontainer-bootstrap` inside the container.
-`make venv`, `make venv-sync` and `source scripts/dev_shell.sh` consume its exact
-SDK and verified runtime/dev wheelhouse offline. Native macOS fresh bootstrap
-is unsupported and fails before host venv changes; existing host venvs are
-preserved. Both the tooling and root development images supply readable
+`make venv` and `source scripts/dev_shell.sh` use the matching SDK and the
+verified runtime, test and development wheels offline. Rebuild the development
+SDK and image when these locks change. The shell checks the test lock's
+`pgvector` pin before activating an existing environment. `make venv-sync`
+uses the matching SDK and fetches fresh locked artifacts from the configured
+private proxy. Before long checks in a new or synchronized VPS clone,
+[prepare the pinned Prometheus commit](docs/dev/REMOTE_DEVELOPMENT.md#agentoperator-quick-path)
+with `make prepare-prometheus-control`. Native macOS fresh bootstrap is
+unsupported and fails before changing the host environment. Both the tooling and root development images supply readable
 artifacts, and named volumes isolate their venvs from the host checkout.
 The shared Python setup action chooses its matching
 immutable guest, exports the genuine wheel/native SDK and passes
@@ -1733,9 +1738,11 @@ H native controls. A separately bounded final session rebinds source/material/
 inputs and reserves copy, post-native and cleanup before registry login; it
 rereads again before the single copy. Immutable pullback and credential cleanup
 precede full post-copy native. Existing-tag reuse still runs the fresh pre-copy
-proof. Preserve any actual copy and later failure; do not roll back a tag or
-renew a deadline to hide it. The workflow owns the 240-minute job and 10440-second
-helper ledger; see the Alertmanager security owner for non-overlapping phases.
+proof. Preserve any actual copy and later failure. Never roll back a tag or
+renew a deadline to hide it. The workflow reserves a full input read at
+preparation, at rebind, on entry to publication and immediately before copying.
+Use the [publisher budget](docs/security/CVE-2026-84445-alertmanager.md)
+to reconcile phase times against the original monotonic deadline.
 
 Current source implementation is not current qualification. Keep historical
 accepted bytes and failed runs separate. The initial/first-main candidate uses

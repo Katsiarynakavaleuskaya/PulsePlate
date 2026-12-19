@@ -214,6 +214,15 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     "    echo 'a879b6cb7b7953edd90c4a5de07019899be23a9a540121997e0d68ed5de8f172  /tmp/caddy-xnet064-postget.sum' | sha256sum -c -; \\\n"
     "    echo '1221f1483e28f8c70fe669641fe85187e610fa98b8254b7097d6a47e555366f7  go.mod' | sha256sum -c -; \\\n"
     "    echo '620c6071eb02ecd06b76314e608a46bf216b09f05c7ee5cef4b9527181e0708e  go.sum' | sha256sum -c -; \\\n"
+    "    go get go.opentelemetry.io/otel/sdk@v1.47.0 go.opentelemetry.io/otel/trace@v1.47.0 go.opentelemetry.io/otel/sdk/log@v1.47.0; \\\n"
+    "    cp go.mod /tmp/caddy-otel-postget.mod; \\\n"
+    "    cp go.sum /tmp/caddy-otel-postget.sum; \\\n"
+    "    go mod download all; \\\n"
+    "    go mod verify; \\\n"
+    "    cmp go.mod /tmp/caddy-otel-postget.mod; \\\n"
+    "    echo 'bd086257a22d59454c82205069fb743f1713ba4b0c455c7e46e3894448342155  /tmp/caddy-otel-postget.sum' | sha256sum -c -; \\\n"
+    "    echo '0aff67de9b1165fbdc332aaa15ccd8776fee83b34b1c926a8eddb4a4feb550d4  go.mod' | sha256sum -c -; \\\n"
+    "    echo '454e0275f0a0b1dd6e84ed95fffb1a698cb8bdc7f45e2589995422663a41e4e3  go.sum' | sha256sum -c -; \\\n"
     "    test -z \"$(go list -m -f '{{if .Replace}}{{.Path}} => {{.Replace.Path}}{{end}}' all)\"; \\\n"
     "    evidence=/caddy-build-evidence; \\\n"
     '    test -d "$evidence"; \\\n'
@@ -266,7 +275,7 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     '    go list -mod=readonly -deps -json github.com/caddyserver/caddy/v2/cmd/caddy > "$evidence/packages.json"; \\\n'
     '    go list -mod=readonly -deps -f \'{{.ImportPath}}|{{.Dir}}|{{join .Imports " "}}\' github.com/caddyserver/caddy/v2/cmd/caddy > "$evidence/import-graph.txt"; \\\n'
     "    test \"$(go list -mod=readonly -deps -f '{{if eq .ImportPath \"github.com/go-jose/go-jose/v3\"}}{{.Dir}}{{end}}' github.com/caddyserver/caddy/v2/cmd/caddy | awk 'NF')\" = /opt/go-jose-v3.0.5-patched; \\\n"
-    '    go list -m -f \'{{if or (eq .Path "github.com/caddyserver/caddy/v2") (eq .Path "github.com/go-jose/go-jose/v3") (eq .Path "github.com/go-jose/go-jose/v4") (eq .Path "github.com/klauspost/compress") (eq .Path "google.golang.org/grpc") (eq .Path "golang.org/x/crypto") (eq .Path "golang.org/x/mod") (eq .Path "golang.org/x/net") (eq .Path "golang.org/x/sync") (eq .Path "golang.org/x/sys") (eq .Path "golang.org/x/telemetry") (eq .Path "golang.org/x/term") (eq .Path "golang.org/x/text") (eq .Path "golang.org/x/tools")}}{{.Path}} {{.Version}}{{end}}\' all \\\n'
+    '    go list -m -f \'{{if or (eq .Path "github.com/caddyserver/caddy/v2") (eq .Path "github.com/go-jose/go-jose/v3") (eq .Path "github.com/go-jose/go-jose/v4") (eq .Path "github.com/klauspost/compress") (eq .Path "go.opentelemetry.io/otel") (eq .Path "go.opentelemetry.io/otel/log") (eq .Path "go.opentelemetry.io/otel/metric") (eq .Path "go.opentelemetry.io/otel/metric/x") (eq .Path "go.opentelemetry.io/otel/sdk") (eq .Path "go.opentelemetry.io/otel/sdk/log") (eq .Path "go.opentelemetry.io/otel/sdk/metric") (eq .Path "go.opentelemetry.io/otel/trace") (eq .Path "google.golang.org/grpc") (eq .Path "golang.org/x/crypto") (eq .Path "golang.org/x/mod") (eq .Path "golang.org/x/net") (eq .Path "golang.org/x/sync") (eq .Path "golang.org/x/sys") (eq .Path "golang.org/x/telemetry") (eq .Path "golang.org/x/term") (eq .Path "golang.org/x/text") (eq .Path "golang.org/x/tools")}}{{.Path}} {{.Version}}{{end}}\' all \\\n'
     "      | awk 'NF' \\\n"
     "      | LC_ALL=C sort > /tmp/caddy-governed-graph; \\\n"
     "    printf '%s\\n' \\\n"
@@ -274,6 +283,14 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     "      'github.com/go-jose/go-jose/v3 v3.0.5' \\\n"
     "      'github.com/go-jose/go-jose/v4 v4.1.6' \\\n"
     "      'github.com/klauspost/compress v1.20.2' \\\n"
+    "      'go.opentelemetry.io/otel v1.47.0' \\\n"
+    "      'go.opentelemetry.io/otel/log v1.47.0' \\\n"
+    "      'go.opentelemetry.io/otel/metric v1.47.0' \\\n"
+    "      'go.opentelemetry.io/otel/metric/x v0.69.0' \\\n"
+    "      'go.opentelemetry.io/otel/sdk v1.47.0' \\\n"
+    "      'go.opentelemetry.io/otel/sdk/log v1.47.0' \\\n"
+    "      'go.opentelemetry.io/otel/sdk/metric v1.47.0' \\\n"
+    "      'go.opentelemetry.io/otel/trace v1.47.0' \\\n"
     "      'golang.org/x/crypto v0.60.0' \\\n"
     "      'golang.org/x/mod v0.42.0' \\\n"
     "      'golang.org/x/net v0.64.0' \\\n"
@@ -285,7 +302,7 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     "      'golang.org/x/tools v0.52.0' \\\n"
     "      'google.golang.org/grpc v1.83.2' \\\n"
     "      | LC_ALL=C sort > /tmp/caddy-expected-graph; \\\n"
-    "    test \"$(wc -l < /tmp/caddy-governed-graph | tr -d '[:space:]')\" = '14'; \\\n"
+    "    test \"$(wc -l < /tmp/caddy-governed-graph | tr -d '[:space:]')\" = '22'; \\\n"
     "    cmp /tmp/caddy-expected-graph /tmp/caddy-governed-graph; \\\n"
     "    go build -mod=readonly -trimpath \\\n"
     "      -ldflags '-X github.com/caddyserver/caddy/v2.CustomVersion=v2.11.9' \\\n"
@@ -295,13 +312,20 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     "    go version -m /go/bin/caddy > /tmp/caddy-binary-metadata; \\\n"
     "    cat /tmp/caddy-binary-metadata; \\\n"
     '    test "$(awk \'$1 == "dep" { dependency=$2 "@" $3 } $1 == "=>" { print dependency "=>" $2 "@" $3 }\' /tmp/caddy-binary-metadata)" = \'github.com/go-jose/go-jose/v3@v3.0.5=>/opt/go-jose-v3.0.5-patched@(devel)\'; \\\n'
-    '    awk \'$1 == "mod" && $2 == "github.com/caddyserver/caddy/v2" { print $1, $2, $3 } $1 == "dep" && ($2 == "github.com/go-jose/go-jose/v3" || $2 == "github.com/go-jose/go-jose/v4" || $2 == "github.com/klauspost/compress" || $2 == "google.golang.org/grpc" || $2 == "golang.org/x/crypto" || $2 == "golang.org/x/net" || $2 == "golang.org/x/sync" || $2 == "golang.org/x/sys" || $2 == "golang.org/x/term" || $2 == "golang.org/x/text") { print $1, $2, $3 }\' /tmp/caddy-binary-metadata \\\n'
+    '    awk \'$1 == "mod" && $2 == "github.com/caddyserver/caddy/v2" { print $1, $2, $3 } $1 == "dep" && ($2 == "github.com/go-jose/go-jose/v3" || $2 == "github.com/go-jose/go-jose/v4" || $2 == "github.com/klauspost/compress" || $2 == "go.opentelemetry.io/otel" || $2 == "go.opentelemetry.io/otel/log" || $2 == "go.opentelemetry.io/otel/metric" || $2 == "go.opentelemetry.io/otel/metric/x" || $2 == "go.opentelemetry.io/otel/sdk" || $2 == "go.opentelemetry.io/otel/sdk/log" || $2 == "go.opentelemetry.io/otel/sdk/metric" || $2 == "go.opentelemetry.io/otel/trace" || $2 == "google.golang.org/grpc" || $2 == "golang.org/x/crypto" || $2 == "golang.org/x/net" || $2 == "golang.org/x/sync" || $2 == "golang.org/x/sys" || $2 == "golang.org/x/term" || $2 == "golang.org/x/text") { print $1, $2, $3 }\' /tmp/caddy-binary-metadata \\\n'
     "      | LC_ALL=C sort > /tmp/caddy-governed-binary; \\\n"
     "    printf '%s\\n' \\\n"
     "      'mod github.com/caddyserver/caddy/v2 v2.11.9' \\\n"
     "      'dep github.com/go-jose/go-jose/v3 v3.0.5' \\\n"
     "      'dep github.com/go-jose/go-jose/v4 v4.1.6' \\\n"
     "      'dep github.com/klauspost/compress v1.20.2' \\\n"
+    "      'dep go.opentelemetry.io/otel v1.47.0' \\\n"
+    "      'dep go.opentelemetry.io/otel/log v1.47.0' \\\n"
+    "      'dep go.opentelemetry.io/otel/metric v1.47.0' \\\n"
+    "      'dep go.opentelemetry.io/otel/sdk v1.47.0' \\\n"
+    "      'dep go.opentelemetry.io/otel/sdk/log v1.47.0' \\\n"
+    "      'dep go.opentelemetry.io/otel/sdk/metric v1.47.0' \\\n"
+    "      'dep go.opentelemetry.io/otel/trace v1.47.0' \\\n"
     "      'dep golang.org/x/crypto v0.60.0' \\\n"
     "      'dep golang.org/x/net v0.64.0' \\\n"
     "      'dep golang.org/x/sync v0.25.0' \\\n"
@@ -310,7 +334,7 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     "      'dep golang.org/x/text v0.44.0' \\\n"
     "      'dep google.golang.org/grpc v1.83.2' \\\n"
     "      | LC_ALL=C sort > /tmp/caddy-expected-binary; \\\n"
-    "    test \"$(wc -l < /tmp/caddy-governed-binary | tr -d '[:space:]')\" = '11'; \\\n"
+    "    test \"$(wc -l < /tmp/caddy-governed-binary | tr -d '[:space:]')\" = '18'; \\\n"
     "    cmp /tmp/caddy-expected-binary /tmp/caddy-governed-binary; \\\n"
     '    sha256sum -c "$evidence/build-module.sha256"; \\\n'
     '    verify_jose_source /opt/go-jose-v3.0.5-patched 72 "$patched_tree" post-build; \\\n'
@@ -562,6 +586,20 @@ def test_caddy_dockerfile_owns_exact_hardened_build_recipe() -> None:
         < text.index("go mod download all", fixed_xnet_start)
         < text.index("go mod verify", fixed_xnet_start)
     )
+    otel_get = (
+        "go get go.opentelemetry.io/otel/sdk@v1.47.0 go.opentelemetry.io/otel/trace@v1.47.0 "
+        "go.opentelemetry.io/otel/sdk/log@v1.47.0"
+    )
+    assert text.count(otel_get) == 1
+    otel_start = text.index(otel_get)
+    assert (
+        text.index("go mod verify", fixed_xnet_start)
+        < otel_start
+        < text.index("go mod download all", otel_start)
+        < text.index("go mod verify", otel_start)
+        < text.index("go mod edit -replace=")
+    )
+    assert "dep go.opentelemetry.io/otel/metric/x " not in text
     assert '"musl>=1.2.6-r3"' in text and '"musl-utils>=1.2.6-r3"' in text
     assert '"GOPROXY=https://proxy.golang.org,direct"' not in text
     for exact_graph_identity in (
@@ -569,6 +607,14 @@ def test_caddy_dockerfile_owns_exact_hardened_build_recipe() -> None:
         "github.com/go-jose/go-jose/v3 v3.0.5",
         "github.com/go-jose/go-jose/v4 v4.1.6",
         "github.com/klauspost/compress v1.20.2",
+        "go.opentelemetry.io/otel v1.47.0",
+        "go.opentelemetry.io/otel/log v1.47.0",
+        "go.opentelemetry.io/otel/metric v1.47.0",
+        "go.opentelemetry.io/otel/metric/x v0.69.0",
+        "go.opentelemetry.io/otel/sdk v1.47.0",
+        "go.opentelemetry.io/otel/sdk/log v1.47.0",
+        "go.opentelemetry.io/otel/sdk/metric v1.47.0",
+        "go.opentelemetry.io/otel/trace v1.47.0",
         "google.golang.org/grpc v1.83.2",
         "golang.org/x/crypto v0.60.0",
         "golang.org/x/mod v0.42.0",
@@ -592,6 +638,13 @@ def test_caddy_dockerfile_owns_exact_hardened_build_recipe() -> None:
         "dep github.com/go-jose/go-jose/v3 v3.0.5",
         "dep github.com/go-jose/go-jose/v4 v4.1.6",
         "dep github.com/klauspost/compress v1.20.2",
+        "dep go.opentelemetry.io/otel v1.47.0",
+        "dep go.opentelemetry.io/otel/log v1.47.0",
+        "dep go.opentelemetry.io/otel/metric v1.47.0",
+        "dep go.opentelemetry.io/otel/sdk v1.47.0",
+        "dep go.opentelemetry.io/otel/sdk/log v1.47.0",
+        "dep go.opentelemetry.io/otel/sdk/metric v1.47.0",
+        "dep go.opentelemetry.io/otel/trace v1.47.0",
         "dep google.golang.org/grpc v1.83.2",
         "dep golang.org/x/crypto v0.60.0",
         "dep golang.org/x/net v0.64.0",
@@ -728,6 +781,15 @@ def test_caddy_cve_owner_and_ledger_remain_one_bounded_contract() -> None:
         "xnet064-post-get-sum-unbound",
         "xnet064-final-sum-unbound",
         "xnet064-final-go-mod-unbound",
+        "otel-sdk-omitted",
+        "otel-trace-substituted",
+        "otel-log-stale",
+        "otel-extra-closure-action",
+        "otel-go-mod-unbound",
+        "otel-post-get-sum-unbound",
+        "otel-final-sum-unbound",
+        "otel-linked-stale",
+        "otel-metric-x-stale",
         "post-get-sum-omitted",
         "final-sum-omitted",
         "final-go-mod-unbound",
@@ -830,6 +892,32 @@ def test_caddy_builder_stage_snapshot_rejects_dependency_contract_drift(case: st
             "final-sum-unbound": "be8f44f7e591bcaa54412fe5f3061235596be2faf9bd3f5fdece0106fea45338",
         }[case]
         candidate = source.replace(digest, "0" * 64, 1)
+    elif case.startswith("otel-"):
+        before, after = {
+            "otel-sdk-omitted": ("go.opentelemetry.io/otel/sdk@v1.47.0 ", ""),
+            "otel-trace-substituted": ("/otel/trace@v1.47.0", "/otel/sdk/trace@v1.47.0"),
+            "otel-log-stale": ("/otel/sdk/log@v1.47.0", "/otel/sdk/log@v0.22.0"),
+            "otel-extra-closure-action": (
+                "/otel/sdk/log@v1.47.0",
+                "/otel/sdk/log@v1.47.0 go.opentelemetry.io/otel@v1.47.0",
+            ),
+            "otel-go-mod-unbound": (
+                "0aff67de9b1165fbdc332aaa15ccd8776fee83b34b1c926a8eddb4a4feb550d4",
+                "0" * 64,
+            ),
+            "otel-post-get-sum-unbound": (
+                "bd086257a22d59454c82205069fb743f1713ba4b0c455c7e46e3894448342155",
+                "0" * 64,
+            ),
+            "otel-final-sum-unbound": (
+                "454e0275f0a0b1dd6e84ed95fffb1a698cb8bdc7f45e2589995422663a41e4e3",
+                "0" * 64,
+            ),
+            "otel-linked-stale": ("dep go.opentelemetry.io/otel/sdk v1.47.0", "dep stale"),
+            "otel-metric-x-stale": ("/otel/metric/x v0.69.0", "/otel/metric/x v0.68.0"),
+        }[case]
+        assert source.count(before) == 1
+        candidate = source.replace(before, after, 1)
     elif case.startswith("xnet064-"):
         digest = {
             "xnet064-post-get-sum-unbound": "a879b6cb7b7953edd90c4a5de07019899be23a9a540121997e0d68ed5de8f172",
@@ -3411,7 +3499,7 @@ def test_caddy_counterfactual_metadata_owns_no_compiler_or_final_recipe_mutation
     assert 'for label in ("a", "b")' in source
     assert '"go_build_invocations": 0' in source
     assert (
-        "validate_caddy_xnet062_metadata(output, deadline=native.deadline, compress=compress, xnet064=xnet064)"
+        "validate_caddy_xnet062_metadata(output, deadline=native.deadline, compress=compress, xnet064=xnet064, otel=otel)"
         in source
     )
     checker = inspect.getsource(caddy_surface.validate_caddy_xnet062_metadata)
@@ -3422,6 +3510,7 @@ def test_caddy_counterfactual_metadata_owns_no_compiler_or_final_recipe_mutation
     assert "post-get-go.mod" in source and "module-derivation.patch" in source
     assert 'result["complete_delta"]' in source and 'result["historical_caddy_delta"]' in source
     assert 'result["xnet064_delta"]' in source
+    assert 'result["otel_delta"]' in source
     assert '"v2.11.4"' in checker and '"v2.11.9"' in checker
     assert "vendor_script" not in source and "secdb_url" not in source
     assert (
@@ -3434,6 +3523,8 @@ def test_caddy_counterfactual_metadata_owns_no_compiler_or_final_recipe_mutation
         < source.index("capture terminal")
         < source.index("go get golang.org/x/net@v0.64.0")
         < source.index("capture xnet064")
+        < source.index("go get go.opentelemetry.io/otel/sdk@v1.47.0")
+        < source.index("capture otel")
     )
     build = _named_step(steps, "Build source-patched Caddy candidate")
     assert (
@@ -4269,21 +4360,106 @@ def test_caddy_full_observation_keeps_native_diagnostics_without_inventing_secre
     assert 'row["Secrets"] = []' not in publication
 
 
+def _assert_alertmanager_manual_dispatch(job: dict[str, object], mode: str) -> None:
+    """Only preparation may use the open #2507 head. Writes stay on protected main."""
+    publication = mode == "publish"
+    protected = "github.ref == 'refs/heads/main' && github.ref_protected == true"
+    ref = (
+        protected + " "
+        if publication
+        else f"(({protected}) || github.ref == 'refs/heads/codex/obs2a-rolling-staging-30d') "
+    )
+    selector = " && inputs.alertmanager_pr == '2508'" if publication else ""
+    assert job["if"] == (
+        f"github.event_name == 'workflow_dispatch' && inputs.alertmanager_mode == '{mode}' "
+        "&& github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030' "
+        "&& github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616' "
+        "&& github.triggering_actor == github.actor && github.run_attempt == 1 "
+        f"&& {ref}&& inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled' "
+        f"&& inputs.caddy_compiler_recovery == ''{selector}"
+    )
+    env = job["env"]
+    assert isinstance(env, dict)
+    assert env["ALERTMANAGER_PRODUCER_PR"] == (
+        "2508" if publication else "${{ github.ref == 'refs/heads/main' && '2508' || '2507' }}"
+    )
+
+
+def test_alertmanager_qualification_and_shared_source_admission_bind_distinct_refs() -> None:
+    workflow = _workflow(CD_WORKFLOW)
+    qualification = _job(workflow, "alertmanager-module-qualification")
+    _assert_alertmanager_manual_dispatch(qualification, "module-qualify")
+    assert "needs" not in qualification
+    assert qualification["permissions"] == {
+        "contents": "read",
+        "actions": "read",
+        "pull-requests": "read",
+    }
+    gate = "Require clean AM source before executable imports"
+    admission = _named_step(_steps(qualification), gate)
+    assert "if" not in admission and "continue-on-error" not in admission
+    for name in (
+        "alertmanager-module-qualification",
+        "alertmanager-input-inspection",
+        "alertmanager-candidate-build",
+        "alertmanager-main-publication",
+    ):
+        steps = _steps(_job(workflow, name))
+        assert [step for step in steps if step.get("name") == gate] == [admission]
+        gate_index = _step_index(steps, gate)
+        assert gate_index > 0
+        checkout = steps[gate_index - 1]
+        assert str(checkout.get("uses", "")).startswith("actions/checkout@")
+        assert checkout["with"] == {
+            "ref": "${{ github.sha }}",
+            "fetch-depth": 0,
+            "persist-credentials": False,
+        }
+    script = admission["run"]
+    assert isinstance(script, str)
+    marker = 'if [[ "$GITHUB_REF" == refs/heads/codex/obs2a-rolling-staging-30d ]]; then'
+    assert script.count(marker) == 1
+    branch, main = script.partition(marker)[2].split("\nelse\n", 1)
+    assert 'test "$ALERTMANAGER_PRODUCER_PR" = 2507' in branch
+    assert 'test "$GITHUB_JOB" != alertmanager-main-publication' in branch
+    assert "branch=codex/obs2a-rolling-staging-30d" in branch
+    assert (
+        "base=8573a3f022db1b3599721a2cf26e9d6002ec76e3 " in branch
+    )  # pragma: allowlist secret - reviewed main
+    assert 'gh api "repos/$GITHUB_REPOSITORY/pulls/2507"' in branch
+    assert 'gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$branch"' in branch
+    assert 'head="$GITHUB_SHA"' in branch and 'candidate="$base"' in branch
+    protected, common = main.split("\nfi\n", 1)
+    assert 'test "$ALERTMANAGER_PRODUCER_PR" = 2508' in protected
+    assert 'test "$GITHUB_REF" = refs/heads/main' in protected
+    assert 'test "$GITHUB_REF_PROTECTED" = true' in protected
+    assert "branch=codex/caddy-retained-ordinary-consumer" in protected
+    assert (
+        "base=81500b693bc4e7b7186829182e49712a0dc6a33a " in protected
+    )  # pragma: allowlist secret - reviewed main
+    assert (
+        "candidate=54dc9d25d821a70a9e667bc5f420336d9ee9b47e " in protected
+    )  # pragma: allowlist secret - accepted C
+    assert 'gh api "repos/$GITHUB_REPOSITORY/pulls/2508"' in protected
+    assert 'gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main"' in protected
+    for anchor in (
+        '.number == 2507 and .state == "open" and .merged == false and .draft == false',
+        ".base.sha == $base and .head.sha == env.GITHUB_SHA",
+        '.number == 2508 and .state == "closed" and .merged == true and .merge_commit_sha == env.GITHUB_SHA',
+        '.base_commit.sha == $candidate and .merge_base_commit.sha == $candidate and .status == "ahead"',
+        'git merge-base --is-ancestor "$base" HEAD',
+        'test "$parents" = "$base"',
+        ".sha == $head and .tree.sha == $tree",
+    ):
+        assert common.count(anchor) == 1
+
+
 @pytest.mark.parametrize("mode", ["build", "publish"])
 def test_alertmanager_executable_stages_have_exact_manual_events_and_no_Q(mode: str) -> None:
     workflow = _workflow(CD_WORKFLOW)
     name = "alertmanager-candidate-build" if mode == "build" else "alertmanager-main-publication"
     job = _job(workflow, name)
-    publication = " && inputs.alertmanager_pr == '2508'" if mode == "publish" else ""
-    assert job["if"] == (
-        "github.event_name == 'workflow_dispatch' && inputs.alertmanager_mode == '" + mode + "' "
-        "&& github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030' "
-        "&& github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616' "
-        "&& github.triggering_actor == github.actor && github.run_attempt == 1 "
-        "&& github.ref == 'refs/heads/main' && github.ref_protected == true "
-        "&& inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled' "
-        "&& inputs.caddy_compiler_recovery == ''" + publication
-    )
+    _assert_alertmanager_manual_dispatch(job, mode)
     assert "needs" not in job
     assert job["permissions"] == {
         "contents": "read",
@@ -4397,10 +4573,9 @@ def test_alertmanager_independent_phase_ceilings_fit_each_actual_job_with_retent
             publisher = job["env"]
             assert publisher["ALERTMANAGER_PUBLISHER_JOB_MINUTES"] == declared
             assert seconds == (
-                prep
+                4 * int(publisher["ALERTMANAGER_PUBLISHER_INPUT_SECONDS"])
                 + int(env["ALERTMANAGER_SECURITY_SECONDS"])
                 + 2 * (native + native_cleanup)
-                + int(publisher["ALERTMANAGER_PUBLISHER_REBIND_SECONDS"])
                 + int(env["ALERTMANAGER_PUBLICATION_SECONDS"])
                 + int(publisher["ALERTMANAGER_PUBLISHER_OTHER_CLEANUP_SECONDS"])
             )
@@ -4471,6 +4646,7 @@ def test_alertmanager_PR_retained_candidate_has_no_registry_or_compiler_authorit
         "clock-nextafter-parent",
         "clock-prep-exhausted",
         "clock-prep-advanced",
+        "clock-past-old-prep",
         "clock-later-exact",
         "clock-later-excess",
         "main-after-copy",
@@ -4502,8 +4678,16 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
     import signal
     from types import SimpleNamespace
 
+    workflow = _workflow(CD_WORKFLOW)
+    publisher = _job(workflow, "alertmanager-main-publication")
+    publisher_env = publisher["env"]
+    full_time = float(publisher_env["ALERTMANAGER_PUBLISHER_SECONDS"])
+    read_time = float(publisher_env["ALERTMANAGER_PUBLISHER_INPUT_SECONDS"])
+    shared = workflow["env"]
     clock_profile = case if case.startswith("clock-") else None
     start = 800.125 if clock_profile == "clock-later-exact" else 800.000000027
+    if clock_profile == "clock-later-excess":
+        start = math.nextafter(128.0, 0.0)
     if clock_profile == "clock-prep-advanced":
         start = 0.125
     now = start
@@ -4511,9 +4695,9 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
     if clock_profile:
         case = "main-before-copy"
         parent = {
-            "clock-full-parent": 10440.0,
-            "clock-short-parent": 10440.0 - 0.000001,
-            "clock-nextafter-parent": math.nextafter(10440.0, 0.0),
+            "clock-full-parent": full_time,
+            "clock-short-parent": full_time - 0.000001,
+            "clock-nextafter-parent": math.nextafter(full_time, 0.0),
         }.get(clock_profile, 0.0)
         initial_samples = iter([start])
 
@@ -4521,6 +4705,9 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
             return next(initial_samples, now)
 
         if clock_profile == "clock-prep-exhausted":
+            now = start + read_time + 1
+        if clock_profile == "clock-past-old-prep":
+            # The #2508 publisher stopped at 600s before obtaining the merged PR graph.
             now = start + 601
         if clock_profile == "clock-prep-advanced":
             now = math.nextafter(start, math.inf)
@@ -4566,8 +4753,6 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
         "XDG_CONFIG_HOME",
     ):
         monkeypatch.delenv(key, raising=False)
-    workflow = _workflow(CD_WORKFLOW)
-    publisher = _job(workflow, "alertmanager-main-publication")
     assert publisher["env"]["ALERTMANAGER_PRODUCER_PR"] == "2508"
     for key, value in {**workflow["env"], **publisher["env"]}.items():
         if key.startswith("ALERTMANAGER_"):
@@ -5095,9 +5280,13 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
     ) -> dict[str, Any]:
         nonlocal now
         if clock_profile in ("clock-later-exact", "clock-later-excess"):
-            # The latter pair exceeds 2535s in exact arithmetic, yet float subtraction
-            # rounds the elapsed duration down to exactly 2535s.
-            now = start + 2535
+            # For the excess case subtraction rounds down to the reserve boundary.
+            elapsed = (
+                read_time
+                + int(shared["ALERTMANAGER_SECURITY_SECONDS"])
+                + 3 * int(shared["ALERTMANAGER_CLEANUP_SECONDS"])
+            )
+            now = start + elapsed
         assert sessions[0].closed and not sessions[0].private.exists() and len(sessions) == 1
         assert archive.is_file() and selected_graph == graph and support.is_dir()
         assert isinstance(compiler_artifact, transport.Artifact)
@@ -5238,7 +5427,9 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
         assert case in ("absent", "same", "descendant")
         assert fetcher.main(argv) == 0
     if clock_profile == "clock-prep-advanced":
-        assert timers[0] == math.nextafter(600.0, 0.0)
+        assert timers[0] == math.nextafter(read_time, 0.0)
+    if clock_profile == "clock-past-old-prep":
+        assert 0 < timers[0] <= read_time - 601
     result = json.loads((output / "retained/candidate-observation.json").read_text())
     assert result["compiler_starts"] == result["logical_build_starts"] == 0
     assert "synthetic-publish-credential" not in json.dumps(result)
@@ -6087,7 +6278,7 @@ def test_caddy_unit_download_preserves_original_module_inputs() -> None:
     assert "go mod download all" not in unit
     assert unit.index("go mod download;") < unit.index("go mod verify;")
     assert unit.index("go mod verify;") < unit.index("go test -mod=readonly")
-    assert recipe.count("go mod download all;") == 5
+    assert recipe.count("go mod download all;") == 6
     assert recipe.index("go mod download all;") < start
     assert '72 "$patched_tree" post-build;' in recipe
     # Returning to the scratch acquisition command must fail the current recipe
@@ -6163,8 +6354,8 @@ def test_caddy_published_bb5_jose_carryover_rejects_incomplete_projections(fault
         "wrong-binary-v4": (binary_v4, binary_v4.replace("v4.1.6", "v4.1.4")),
         "missing-graph-v3": (graph_v3, ""),
         "missing-binary-v3": (binary_v3, ""),
-        "wrong-graph-count": ("= '14';", "= '12';"),
-        "wrong-binary-count": ("= '11';", "= '9';"),
+        "wrong-graph-count": ("= '22';", "= '14';"),
+        "wrong-binary-count": ("= '18';", "= '11';"),
     }
     before, after = mutations[fault]
     assert text.count(before) == 1
@@ -6264,15 +6455,7 @@ def test_alertmanager_input_support_job_is_independent_manual_read_permissions_w
         "packages": "read",
         "pull-requests": "read",
     }
-    assert job["if"] == (
-        "github.event_name == 'workflow_dispatch' && inputs.alertmanager_mode == 'support-inspect' "
-        "&& github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030' "
-        "&& github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616' "
-        "&& github.triggering_actor == github.actor && github.run_attempt == 1 "
-        "&& github.ref == 'refs/heads/main' && github.ref_protected == true "
-        "&& inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled' "
-        "&& inputs.caddy_compiler_recovery == ''"
-    )
+    _assert_alertmanager_manual_dispatch(job, "support-inspect")
     step = _named_step(
         _steps(job),
         "Inspect authenticated retained Alertmanager inputs and read existing package metadata",
@@ -7316,7 +7499,7 @@ def _caddy_budget_fixture(
     return json.loads((runner / "caddy-admission/admission.json").read_text())
 
 
-@pytest.mark.parametrize("epoch", ["xnet062", "xnet064"])
+@pytest.mark.parametrize("epoch", ["xnet062", "xnet064", "otel"])
 @pytest.mark.parametrize("fault", [None, "post-get", "post-download", "go.mod", "swapped"])
 def test_caddy_metadata_advance_checks_each_raw_sum_before_capture(
     tmp_path: Path, epoch: str, fault: str | None
@@ -7325,22 +7508,31 @@ def test_caddy_metadata_advance_checks_each_raw_sum_before_capture(
     original, final = "post get witness\n", "post download witness\n"
     output = tmp_path / "output"
     output.mkdir()
-    if epoch == "xnet064":
-        advance = source.split("xnet064_advance = f'''", 1)[1].split("'''", 1)[0]
-        assert "if go get golang.org/x/net@v0.64.0; then" in advance
+    if epoch in ("xnet064", "otel"):
+        advance = source.split(f"{epoch}_advance = f'''", 1)[1].split("'''", 1)[0]
+        if epoch == "otel":
+            assert (
+                "if go get go.opentelemetry.io/otel/sdk@v1.47.0 "
+                "go.opentelemetry.io/otel/trace@v1.47.0 "
+                "go.opentelemetry.io/otel/sdk/log@v1.47.0; then"
+            ) in advance
+            preceding, selected = "xnet064", "CADDY_OTEL_LOCKS"
+        else:
+            assert "if go get golang.org/x/net@v0.64.0; then" in advance
+            preceding, selected = "terminal", "locks"
         terminal_mod = b"terminal module witness\n"
         terminal_sum = b"terminal sum witness\n"
         for filename, value in (("go.mod", terminal_mod), ("go.sum", terminal_sum)):
             (tmp_path / filename).write_bytes(value)
-            (output / f"terminal-{filename}").write_bytes(value)
+            (output / f"{preceding}-{filename}").write_bytes(value)
         pins = {
-            '{locks["terminal-go.mod"]}': terminal_mod,
-            '{locks["terminal-go.sum"]}': terminal_sum,
-            '{locks["xnet064-postget-go.sum"]}': original.encode(),
-            '{locks["xnet064-go.mod"]}': b"original",
-            '{locks["xnet064-go.sum"]}': final.encode(),
+            f'{{locks["{preceding}-go.mod"]}}': terminal_mod,
+            f'{{locks["{preceding}-go.sum"]}}': terminal_sum,
+            f'{{{selected}["{epoch}-postget-go.sum"]}}': original.encode(),
+            f'{{{selected}["{epoch}-go.mod"]}}': b"original",
+            f'{{{selected}["{epoch}-go.sum"]}}': final.encode(),
         }
-        phase, post_get = "xnet064", "xnet064-postget-go.sum"
+        phase, post_get = epoch, f"{epoch}-postget-go.sum"
     else:
         advance = source.split("advance = '''", 1)[1].split("'''", 1)[0]
         pins = {
@@ -7507,11 +7699,12 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
     monkeypatch.setattr(
         caddy_surface,
         "validate_caddy_xnet062_metadata",
-        lambda _, *, deadline, compress, xnet064: {
+        lambda _, *, deadline, compress, xnet064, otel: {
             "complete_delta": [],
             "historical_caddy_delta": [],
             "terminal_delta": [],
             "xnet064_delta": [],
+            "otel_delta": [],
         },
     )
 
@@ -7780,8 +7973,14 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
             assert channels[-1] == "cleanup-absence"
         return
     if fault is None:
-        assert len(watch) == 16 and set(path.name for _, path in watch) == {"a", "b"}
-        assert snapshots.count(("modules", 4 * 1024**3)) == snapshots.count(("work", None)) == 16
+        assert len(watch) == 20 and set(path.name for _, path in watch) == {"a", "b"}
+        assert {name for name, _ in watch} == {
+            f"{lane}-{phase_name}-{network}-native"
+            for lane in ("a", "b")
+            for phase_name in ("incumbent", "final", "terminal", "xnet064", "otel")
+            for network in ("online", "offline")
+        }
+        assert snapshots.count(("modules", 4 * 1024**3)) == snapshots.count(("work", None)) == 20
         assert not list(root.glob("*/cache-*")) and not active
         assert all(
             (root / lane / directory).is_dir()
@@ -7789,7 +7988,11 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
             for directory in ("work", "modules", "output")
         )
         assert channels[-1] == "cleanup-absence"
-        assert report["status"] == caddy_surface.CADDY_XNET064_METADATA_SUCCESS
+        assert report["status"] == "observed_otel147_metadata_only"
+        assert report["authored_action"] == (
+            "go.opentelemetry.io/otel/sdk@v1.47.0 go.opentelemetry.io/otel/trace@v1.47.0 "
+            "go.opentelemetry.io/otel/sdk/log@v1.47.0"
+        )
     else:
         assert "status" not in report
         cleanup_faults = {"cleanup-rename", "cleanup-replacement", "cleanup-truncated"}
@@ -7824,6 +8027,8 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
         ("wrong-b-epoch", "metadata epoch"),
         ("flat-phase", "final modules missing"),
         ("stale-xnet", "ordinary modules differ"),
+        ("stale-otel", "ordinary modules differ"),
+        ("xnet064-only", "metadata predecessor"),
         ("wrong-sum", "ordinary modules differ"),
         ("duplicate-binary-module", "ordinary modules differ"),
         ("missing-binary-module", "ordinary modules differ"),
@@ -7872,13 +8077,16 @@ def test_caddy_retention_requires_current_completed_metadata_before_candidate_sa
     modules = {
         root: {"Version": "v2.11.9", "Sum": "h1:caddy"},
         net: {"Version": "v0.64.0", "Sum": "h1:net"},
+        "go.opentelemetry.io/otel/sdk": {"Version": "v1.47.0", "Sum": "h1:sdk"},
+        "go.opentelemetry.io/otel/trace": {"Version": "v1.47.0", "Sum": "h1:trace"},
+        "go.opentelemetry.io/otel/sdk/log": {"Version": "v1.47.0", "Sum": "h1:log"},
         original_v3: {"Version": "v3.0.5", "Sum": "h1:v3"},
     }
     packages = "".join(json.dumps({"Module": {"Path": name}}) + "\n" for name in modules)
     for lane in ("a", "b"):
-        (metadata / lane / "output/xnet064-packages.json").write_text(packages)
+        (metadata / lane / "output/otel-packages.json").write_text(packages)
     qualification: dict[str, Any] = {
-        "status": caddy_surface.CADDY_XNET064_METADATA_SUCCESS,
+        "status": "observed_otel147_metadata_only",
         "failure": None,
         "source_head": "9" * 40,
         "run_id": 9,
@@ -7887,14 +8095,15 @@ def test_caddy_retention_requires_current_completed_metadata_before_candidate_sa
         "go_build_invocations": 0,
         "derivations": {
             lane: {
-                "epoch": caddy_surface.CADDY_XNET064_METADATA_EPOCH,
-                "phases": {"xnet064": {"modules": modules}},
+                "epoch": "caddy2.11.9-otel147-metadata",
+                "phases": {"otel": {"modules": modules}},
             }
             for lane in ("a", "b")
         },
     }
     mutations = {
         "historical-status": ("status", "observed_counterfactual_metadata_only"),
+        "xnet064-only": ("status", "observed_xnet064_metadata_only"),
         "cleanup-failed": ("cleanup_failure", "QualificationError"),
         "wrong-source": ("source_head", "8" * 40),
         "wrong-run": ("run_id", 8),
@@ -7915,9 +8124,14 @@ def test_caddy_retention_requires_current_completed_metadata_before_candidate_sa
     rows = [
         f"mod {root} v2.11.9 h1:caddy",
         f"dep {original_v3} v3.0.5",
+        "dep go.opentelemetry.io/otel/sdk v1.47.0 h1:sdk",
+        "dep go.opentelemetry.io/otel/trace v1.47.0 h1:trace",
+        "dep go.opentelemetry.io/otel/sdk/log v1.47.0 h1:log",
         f"dep {net} v0.64.0 h1:net",
     ]
-    if fault == "stale-xnet":
+    if fault == "stale-otel":
+        rows[-2] = "dep go.opentelemetry.io/otel/sdk/log v0.22.0 h1:log"
+    elif fault == "stale-xnet":
         rows[-1] = f"dep {net} v0.62.0 h1:net"
     elif fault == "wrong-sum":
         rows[-1] = f"dep {net} v0.64.0 h1:other"
@@ -8699,6 +8913,7 @@ def test_caddy_checkout_inventory_rejects_unbound_native_input(
         "2495-frontend-change",
         "2495-fixed-change",
         "2495-mode-change",
+        "2495-checkout-mode-change",
         "2495-path-change",
         "2495-wrong-ancestor",
         "build",
@@ -8831,6 +9046,10 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(source_bytes)
+        # Match the fixture's Git 100644 blobs even under a private runner umask.
+        path.chmod(0o644)
+    if case == "checkout-mode-change":
+        (root / "frontend/src/App.tsx").chmod(0o600)
     if case == "source-alias":
         tracked.append("frontend/../trivy/ignore-policy.rego")
     repository = {"id": 1043311030, "full_name": repo}
@@ -8871,6 +9090,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         "frontend-change",
         "fixed-change",
         "mode-change",
+        "checkout-mode-change",
         "path-change",
         "wrong-ancestor",
     }
@@ -9546,6 +9766,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                     "frontend-change",
                     "fixed-change",
                     "mode-change",
+                    "checkout-mode-change",
                     "path-change",
                 )
             },
@@ -9576,6 +9797,9 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         if lane == "receiver" and case == "wrong-ancestor":
             assert any("/pulls/1001/commits?" in url for url in calls)
             assert not fetched and not any("/artifacts?" in url for url in calls)
+        if case in {"mode-change", "checkout-mode-change"}:
+            assert fetched == [old_head] and not blob_requests
+            assert not any("/artifacts?" in url for url in calls)
         if case == "frontend-change":
             assert fetched == [old_head] and len(blob_requests) == 1
             assert len(blob_requests[0]) == 2 and blob in blob_requests[0]
@@ -10492,6 +10716,15 @@ def test_am062_metadata_fixed_get_and_immediate_lock_capture_contract() -> None:
             "final_locks",
             'f"replay{number}-xnet064-post-get-{lock}"',
             "_ALERT_XNET064_LOCK_HASHES",
+            "xnet064-download",
+            '"xnet064-" + cmd',
+        ),
+        (
+            "list(_ALERT_OTEL_GET)",
+            "otel-authored-get",
+            "final_locks",
+            'f"replay{number}-otel-post-get-{lock}"',
+            "_ALERT_OTEL_LOCK_HASHES",
             "derived-download",
             '"online-" + cmd',
         ),
@@ -10503,11 +10736,22 @@ def test_am062_metadata_fixed_get_and_immediate_lock_capture_contract() -> None:
         and isinstance(node.func, ast.Name)
         and node.func.id == "command"
         and node.args
-        and isinstance(node.args[0], ast.List)
-        and node.args[0].elts
-        and isinstance(node.args[0].elts[0], ast.Constant)
-        and node.args[0].elts[0].value == "get"
+        and (
+            any(keyword.arg == "solver" for keyword in node.keywords)
+            or (
+                isinstance(node.args[0], ast.List)
+                and node.args[0].elts
+                and isinstance(node.args[0].elts[0], ast.Constant)
+                and node.args[0].elts[0].value == "get"
+            )
+        )
     ]
+    assert fetcher._ALERT_OTEL_GET == (
+        "get",
+        "go.opentelemetry.io/otel@v1.47.0",
+        "go.opentelemetry.io/otel/sdk@v1.47.0",
+        "go.opentelemetry.io/otel/trace@v1.47.0",
+    )
     assert len(get_calls) == len(stages)
     cursor = phase.index('"baseline-" + cmd')
     for get, label, locks, retain, hashes, download, packages in stages:
@@ -10540,7 +10784,34 @@ def test_am062_metadata_fixed_get_and_immediate_lock_capture_contract() -> None:
         for node in ast.walk(tree)
         if isinstance(node, ast.Call)
     )
-    assert '"derivation_epoch": _ALERT_XNET064_EPOCH' in phase
+    assert "epoch = _ALERT_OTEL_EPOCH if otel else _ALERT_XNET064_EPOCH" in phase
+    assert phase.count('"derivation_epoch": epoch') == 2
+    assert 'retain_failed_get(error, "-otel")' in phase
+    # Both paths converge on the same readonly checks. Only #2507 performs the fourth get.
+    replay_loops = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.For)
+        and isinstance(node.target, ast.Name)
+        and node.target.id == "number"
+    ]
+    (loop,) = replay_loops
+    branches = [
+        (index, node)
+        for index, node in enumerate(loop.body)
+        if isinstance(node, ast.If)
+        and isinstance(node.test, ast.Name)
+        and node.test.id == "otel"
+        and any(call in get_calls for call in ast.walk(node) if isinstance(call, ast.Call))
+    ]
+    ((index, branch),) = branches
+    assert not branch.orelse
+    (otel_get,) = [call for call in get_calls if call in ast.walk(branch)]
+    assert isinstance(otel_get.args[1], ast.Constant)
+    assert otel_get.args[1].value == "otel-authored-get"
+    assert ast.dump(loop.body[index + 1]) == ast.dump(
+        ast.parse('command(["mod", "download", "-json"], "derived-download")').body[0]
+    )
     assert 'for cmd in ("alertmanager", "amtool")' in phase
     assert '["list", "-mod=readonly", "-tags=netgo", "-deps", "-json", "./cmd/" + cmd]' in phase
 

@@ -5516,7 +5516,7 @@ def test_promote_writer_success_does_not_bypass_main_or_package_guards(
         assert not state["inventory"]
 
 
-_REVIEWED_OWNER_WORKFLOW_SHA256 = "1297fcabef6073ba81fd9eed4f3a99b15edce141ffcb30035aca9498cd79bbfd"  # pragma: allowlist secret - reviewed Git workflow
+_REVIEWED_OWNER_WORKFLOW_SHA256 = "9988af462b6047b6406d0ff0e435d5cf4431e92d7927ff2ff443a964d1dc6e8e"  # pragma: allowlist secret - reviewed Git workflow
 
 
 def test_promote_known_writer_order_has_frozen_acyclic_workflow() -> None:
@@ -5529,7 +5529,14 @@ def test_promote_known_writer_order_has_frozen_acyclic_workflow() -> None:
     assert source.OWNER_2513_BUILD_SHA256 == (
         "f70faa1f0df490a8f9dcd279e84ed7bec4b86752a6cd1fdafab0434e4bb8fdf4"  # pragma: allowlist secret - historical owner workflow
     )
-    assert hashlib.sha256(raw).hexdigest() == _REVIEWED_OWNER_WORKFLOW_SHA256
+    assert source.OWNER_2508_BUILD_SHA256 == (
+        "1297fcabef6073ba81fd9eed4f3a99b15edce141ffcb30035aca9498cd79bbfd"  # pragma: allowlist secret - historical owner workflow
+    )
+    assert (
+        hashlib.sha256(raw).hexdigest()
+        == _REVIEWED_OWNER_WORKFLOW_SHA256
+        == source.OWNER_2507_BUILD_SHA256
+    )
     jobs = yaml.safe_load(raw)["jobs"]
     assert jobs["publish"]["needs"] == ["build", "security-scan"]
     assert jobs["prometheus-publish"]["needs"] == ["build", "security-scan"]
@@ -11405,8 +11412,322 @@ def test_native_import_full_ID_export_does_not_relax_tagged_live_descriptor(
     assert native.created_count == 0 and native.loaded
 
 
+_OTEL = "go.opentelemetry.io/otel"
+_OTEL147 = {
+    _OTEL: "h1:j7ALJ/zgkS7Z6aeJW09p8VC9804bC+PpeTfCD4XPnOM=",  # pragma: allowlist secret - public Go sum
+    _OTEL
+    + "/metric": "h1:4PptaldXx3Eat1XjMZ68pPJEs5wrhlemctZE9a3UdWY=",  # pragma: allowlist secret - public Go sum
+    _OTEL
+    + "/log": "h1:cOTS1CcLbSQeZKanGJ+0JpF/+t4PELi3O3bbl2lqCcI=",  # pragma: allowlist secret - public Go sum
+    _OTEL
+    + "/trace": "h1:JOjX/Oci8K94QHddo+bbfya/Ai/nf6/dt9ZfrFNWSrM=",  # pragma: allowlist secret - public Go sum
+    _OTEL
+    + "/sdk": "h1:zWXEr4j2lFefG87TU6Yg8a7ngfohIKFZHKp0Hf5hC6I=",  # pragma: allowlist secret - public Go sum
+    _OTEL
+    + "/sdk/metric": "h1:lfISg2j93VT6yqdk9OfUaZmw/GfcZqCCV3jdXtsPnKw=",  # pragma: allowlist secret - public Go sum
+}
+
+
+def _otel_command_rows(command: str) -> list[dict[str, str]]:
+    names = [_OTEL, _OTEL + "/metric", _OTEL + "/log", _OTEL + "/trace"]
+    if command == "prometheus":
+        names.append(_OTEL + "/sdk")
+    rows = [{"Path": name, "Version": "v1.47.0", "Sum": _OTEL147[name]} for name in names]
+    if command == "prometheus":
+        exporter = _OTEL + "/exporters/otlp/otlptrace"
+        for suffix, digest in (
+            (
+                "",
+                "h1:OFnwLJr+pF3iHrlGSzbxyuo6/6HyBlnlN1CWEJmBVcw=",
+            ),  # pragma: allowlist secret - public Go sum
+            (
+                "/otlptracegrpc",
+                "h1:w53CDeOA/Kurp7yRsegSr6pbbr759dOvJ+yNmWM6Hxs=",
+            ),  # pragma: allowlist secret - public Go sum
+            (
+                "/otlptracehttp",
+                "h1:KrC1YrQeSt46ITMWAbgQx1M1eV1/1TKzttrBzymPmss=",
+            ),  # pragma: allowlist secret - public Go sum
+        ):
+            rows.append({"Path": exporter + suffix, "Version": "v1.46.0", "Sum": digest})
+    return rows
+
+
+def _runtime_scan_report() -> dict[str, Any]:
+    """Synthetic Trivy v2 transport only. Command identities come from the Go fixtures."""
+    config = "sha256:" + "a" * 64
+    results = []
+    for command in ("prometheus", "promtool"):
+        modules = {
+            "stdlib": "v1.27.5",
+            "golang.org/x/net": "v0.64.0",
+            "github.com/klauspost/compress": "v1.20.2",
+            **{row["Path"]: row["Version"] for row in _otel_command_rows(command)},
+        }
+        packages = [
+            {"ID": f"{name}@{version}", "Name": name, "Version": version}
+            for name, version in modules.items()
+        ]
+        root = "github.com/prometheus/prometheus"
+        packages.append({"Name": root, "ID": root + "@v3.15.0", "Version": "3.15.0"})
+        results.append(
+            {
+                "Target": "usr/bin/" + command,
+                "Class": "lang-pkgs",
+                "Type": "gobinary",
+                "Packages": packages,
+            }
+        )
+    return {
+        "SchemaVersion": 2,
+        "Trivy": {"Version": "0.74.0"},
+        "ArtifactType": "container_image",
+        "ArtifactName": config,
+        "Metadata": {
+            "ImageID": config,
+            "ImageConfig": {"architecture": "amd64", "os": "linux"},
+        },
+        "Results": results,
+    }
+
+
+def _runtime_scan_finding(package: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "VulnerabilityID": "CVE-2026-1280850",
+        "PkgName": package["Name"],
+        "PkgID": package["ID"],
+        "InstalledVersion": package["Version"],
+        "Severity": "MEDIUM",
+        "Status": "affected",
+    }
+
+
+def test_prometheus_runtime_scan_accepts_clean_commands_only_at_the_supplied_digest() -> None:
+    report = _runtime_scan_report()
+    source.validate_runtime_scan(source.canonical_data(report), report["ArtifactName"])
+    report["ArtifactName"] = report["Metadata"]["ImageID"] = "sha256:abc"
+    with pytest.raises(source.QualificationError, match="^sha256_digest_shape$"):
+        source.validate_runtime_scan(source.canonical_data(report), report["ArtifactName"])
+
+
+@pytest.mark.parametrize("distro", [False, True])
+def test_prometheus_runtime_scan_allows_unrelated_medium_and_optional_os(distro: bool) -> None:
+    report = _runtime_scan_report()
+    if distro:
+        package = {"ID": "tzdata@2026e", "Name": "tzdata", "Version": "2026e"}
+        report["Results"].append(
+            {
+                "Target": report["ArtifactName"] + " (debian 13)",
+                "Class": "os-pkgs",
+                "Type": "debian",
+                "Packages": [package],
+            }
+        )
+    for row in report["Results"]:
+        row["Secrets"] = []
+        row["Vulnerabilities"] = [_runtime_scan_finding(row["Packages"][0])]
+    source.validate_runtime_scan(source.canonical_data(report), report["ArtifactName"])
+
+
+@pytest.mark.parametrize("severity", ["UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"])
+@pytest.mark.parametrize("index", [0, 1, 2], ids=["prometheus", "promtool", "os"])
+def test_prometheus_runtime_scan_rejects_correlated_otel_at_every_severity(
+    severity: str, index: int
+) -> None:
+    report = _runtime_scan_report()
+    report["Results"].append(
+        {
+            "Target": report["ArtifactName"] + " (debian 13)",
+            "Class": "os-pkgs",
+            "Type": "debian",
+            "Packages": [{"ID": "tzdata@2026e", "Name": "tzdata", "Version": "2026e"}],
+        }
+    )
+    result = report["Results"][index]
+    name = (_OTEL + "/sdk", _OTEL + "/trace", "tzdata")[index]
+    package = next(p for p in result["Packages"] if p["Name"] == name)
+    finding = _runtime_scan_finding(package)
+    finding.update(VulnerabilityID="CVE-2026-128085", Severity=severity)
+    result["Vulnerabilities"] = [finding]
+    with pytest.raises(source.QualificationError, match="^prometheus_runtime_scan_otel_advisory$"):
+        source.validate_runtime_scan(source.canonical_data(report), report["ArtifactName"])
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "artifact",
+        "image-id",
+        "type",
+        "scanner",
+        "schema",
+        "arch",
+        "os",
+        "empty",
+        "missing-command",
+        "duplicate-target",
+        "aliased-command",
+        "class",
+        "language",
+        "null-packages",
+        "duplicate-package",
+        "root-id",
+        "root-release",
+        "missing-root",
+        "unversioned-dependency",
+        "old-sdk",
+        "foreign-sdk",
+        "sdk/log",
+        "sdk/trace",
+        "missing-log",
+        "crossed-id",
+        "crossed-package",
+        "crossed-version",
+        "empty-status",
+        "unknown-severity",
+        "high",
+        "critical",
+        "duplicate-finding",
+        "null-finding",
+        "malformed-finding",
+        "secret",
+        "null-secrets",
+    ],
+)
+def test_prometheus_runtime_scan_rejects_incomplete_or_unsafe_reports(fault: str) -> None:
+    report = _runtime_scan_report()
+    config = report["ArtifactName"]
+    server, tool = report["Results"]
+    finding = _runtime_scan_finding(tool["Packages"][0])
+    tool["Vulnerabilities"] = [finding]
+    if fault == "artifact":
+        report["ArtifactName"] = "sha256:" + "b" * 64
+    elif fault == "image-id":
+        report["Metadata"]["ImageID"] = "sha256:" + "b" * 64
+    elif fault == "type":
+        report["ArtifactType"] = "filesystem"
+    elif fault == "scanner":
+        report["Trivy"]["Version"] = "0.73.0"
+    elif fault == "schema":
+        report["SchemaVersion"] = 2.0
+    elif fault in ("arch", "os"):
+        key = "architecture" if fault == "arch" else "os"
+        report["Metadata"]["ImageConfig"][key] = "other"
+    elif fault == "empty":
+        report["Results"] = []
+    elif fault == "missing-command":
+        report["Results"].pop()
+    elif fault == "duplicate-target":
+        report["Results"].append(copy.deepcopy(server))
+    elif fault == "aliased-command":
+        server["Target"] = "./usr/bin/prometheus"
+    elif fault == "class":
+        tool["Class"] = "os-pkgs"
+    elif fault == "language":
+        tool["Type"] = "gomod"
+    elif fault == "null-packages":
+        tool["Packages"] = None
+    elif fault == "duplicate-package":
+        tool["Packages"].append(copy.deepcopy(tool["Packages"][1]))
+    elif fault == "unversioned-dependency":
+        tool["Packages"][1].pop("Version")
+    elif fault == "root-id":
+        tool["Packages"][-1]["ID"] = source.ROOT_MODULE + "@3.15.0"
+    elif fault == "root-release":
+        tool["Packages"][-1].update(ID=source.ROOT_MODULE + "@v3.14.0", Version="3.14.0")
+    elif fault == "missing-root":
+        tool["Packages"].pop()
+    elif fault == "old-sdk":
+        sdk = next(p for p in server["Packages"] if p["Name"] == _OTEL + "/sdk")
+        sdk.update(Version="v1.46.0", ID=_OTEL + "/sdk@v1.46.0")
+    elif fault in ("sdk/log", "sdk/trace", "foreign-sdk"):
+        name = _OTEL + "/" + ("sdk" if fault == "foreign-sdk" else fault)
+        tool["Packages"].append({"Name": name, "ID": name + "@v1.47.0", "Version": "v1.47.0"})
+    elif fault == "missing-log":
+        tool["Packages"] = [p for p in tool["Packages"] if p["Name"] != _OTEL + "/log"]
+    elif fault == "crossed-id":
+        finding["PkgID"] = tool["Packages"][1]["ID"]
+    elif fault == "crossed-package":
+        finding["PkgName"] = tool["Packages"][1]["Name"]
+    elif fault == "crossed-version":
+        finding["InstalledVersion"] = "v1.27.4"
+    elif fault == "empty-status":
+        finding["Status"] = " "
+    elif fault in ("high", "critical", "unknown-severity"):
+        finding["Severity"] = fault.upper()
+    elif fault == "duplicate-finding":
+        tool["Vulnerabilities"].append(copy.deepcopy(finding))
+    elif fault == "null-finding":
+        tool["Vulnerabilities"] = None
+    elif fault == "malformed-finding":
+        tool["Vulnerabilities"] = [False]
+    elif fault == "secret":
+        tool["Secrets"] = [{"Match": "private-synthetic-marker"}]
+    elif fault == "null-secrets":
+        tool["Secrets"] = None
+    with pytest.raises(source.QualificationError, match="^prometheus_runtime_scan_"):
+        source.validate_runtime_scan(source.canonical_data(report), config)
+
+
+@pytest.mark.parametrize("payload", [b"", b"{", b"\xff", b"{}{}", b'{"a":1,"a":2}'])
+def test_prometheus_runtime_scan_requires_one_strict_json_object(payload: bytes) -> None:
+    with pytest.raises(source.QualificationError):
+        source.validate_runtime_scan(payload, "sha256:" + "a" * 64)
+
+
+def _otel_package_stream(command: str) -> bytes:
+    packages = source.decode_objects(package_stream(command))
+    for module in _otel_command_rows(command):
+        name = module["Path"]
+        if name == _OTEL + "/sdk":
+            name += "/trace"
+        packages[-1]["Imports"].append(name)
+        packages.insert(0, {"ImportPath": name, "Module": module})
+    return b"\n".join(json.dumps(row).encode() for row in packages)
+
+
+def _otel_selected_fixture(monkeypatch: pytest.MonkeyPatch, *, final: bool) -> list[dict[str, Any]]:
+    """Synthetic transport with the reviewed delta and inert unrelated module identities."""
+    rows: list[dict[str, Any]] = [
+        {"Path": source.ROOT_MODULE, "Main": True},
+        {"Path": "golang.org/x/net", "Version": "v0.64.0", "Sum": source.XNET064_SUM},
+        {
+            "Path": "github.com/klauspost/compress",
+            "Version": "v1.20.2",
+            "Sum": source.COMPRESS_FIXED_SUM,
+        },
+    ]
+    for name, digest in _OTEL147.items():
+        if final:
+            rows.append({"Path": name, "Version": "v1.47.0", "Sum": digest})
+        elif name != _OTEL + "/log":
+            rows.append({"Path": name, "Version": "v1.46.0", "Sum": "h1:before"})
+    rows.extend({"Path": f"fixture.invalid/module{i}", "Version": "v1.0.0"} for i in range(407))
+    inventory = sorted(
+        [row["Path"], row.get("Version", ""), row.get("Sum", ""), "", ""] for row in rows
+    )
+    monkeypatch.setattr(
+        source,
+        "OTEL147_AFTER_SHA256" if final else "OTEL147_BEFORE_SHA256",
+        hashlib.sha256(json.dumps(inventory, separators=(",", ":")).encode()).hexdigest(),
+    )
+    return rows
+
+
+def _otel_download_stream() -> bytes:
+    return b"\n".join(
+        json.dumps({"Path": name, "Version": "v1.47.0", "Sum": digest}).encode()
+        for name, digest in _OTEL147.items()
+        if name != _OTEL + "/sdk/metric"
+    )
+
+
 def _p062_retained_q_fixture(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, xnet064: bool = False
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    xnet064: bool = False,
+    otel147: bool = False,
 ) -> tuple[dict[str, bytes], Path, dict[str, Any], Path, dict[str, Any]]:
     """Exercise the real two-replay producer with inert native transport, then its reader.
 
@@ -11424,7 +11745,7 @@ def _p062_retained_q_fixture(
     (go / "bin/go").write_bytes(b"inert compiler")
     epochs = {
         version: {name: (version + " " + name + "\n").encode() for name in ("go.mod", "go.sum")}
-        for version in ("v0.58.0", "v0.60.0", "v0.62.0", "v1.20.2", "v0.64.0")
+        for version in ("v0.58.0", "v0.60.0", "v0.62.0", "v1.20.2", "v0.64.0", "v1.47.0")
     }
     for constant, version in (
         ("LOCKS", "v0.58.0"),
@@ -11432,11 +11753,14 @@ def _p062_retained_q_fixture(
         ("DERIVED_LOCKS", "v0.62.0"),
         ("COMPRESS_FIXED_LOCKS", "v1.20.2"),
         ("XNET064_LOCKS", "v0.64.0"),
+        ("OTEL147_LOCKS", "v1.47.0"),
     ):
         monkeypatch.setattr(
             source, constant, {key: source.sha(raw) for key, raw in epochs[version].items()}
         )
     target = "v0.64.0" if xnet064 else "v0.62.0"
+    if otel147:
+        target = "v1.47.0"
     patch = b"".join(
         b"".join(
             difflib.diff_bytes(
@@ -11449,8 +11773,9 @@ def _p062_retained_q_fixture(
         )
         for name in ("go.mod", "go.sum")
     )
+    digest_name = "XNET064_PATCH_SHA256" if xnet064 else "XNET062_PATCH_SHA256"
     monkeypatch.setattr(
-        source, "XNET064_PATCH_SHA256" if xnet064 else "XNET062_PATCH_SHA256", source.sha(patch)
+        source, "OTEL147_PATCH_SHA256" if otel147 else digest_name, source.sha(patch)
     )
     coordinates = {
         "source_head": "a" * 40,
@@ -11465,10 +11790,23 @@ def _p062_retained_q_fixture(
     manifest = {
         "schema": source.IMAGE_SCHEMA,
         "phase": "source_prepared",
-        "inputs": source.declared_inputs(xnet064=xnet064),
+        "inputs": source.declared_inputs(xnet064=xnet064, otel147=otel147),
         "selection": None,
         "candidate": None,
     }
+    if otel147:
+        coordinates["owner_execution"] = {
+            "executor_ref": source.OWNER_2507_REF,
+            "executor_head": "a" * 40,
+            "nomination": {
+                "pr": "2507",
+                "control": "c" * 40,
+                "base": source.OWNER_2507_BASE,
+                "source": "a" * 40,
+                "p0": "a" * 40,
+                "source_digest": "f" * 64,
+            },
+        }
     manifest["inputs"]["oras"]["retained"] = coordinates
     for name in source.PRODUCER_FILES:
         path = root / name
@@ -11535,7 +11873,11 @@ def _p062_retained_q_fixture(
                             else (
                                 b"all modules verified\n"
                                 if guest == ["mod", "verify"]
-                                else package_stream(guest[-1].split("/")[-1])
+                                else (
+                                    _otel_package_stream(guest[-1].split("/")[-1])
+                                    if otel147 and "-incumbent-" not in name
+                                    else package_stream(guest[-1].split("/")[-1])
+                                )
                             )
                         )
                     else:
@@ -11599,6 +11941,8 @@ def _p062_retained_q_fixture(
                             "GoMod": str(directory / "go.mod"),
                         }
                     ).encode()
+                    if otel147 and version == "v1.47.0":
+                        raw = _otel_download_stream()
                 elif command == ["mod", "verify"]:
                     raw = b"all modules verified\n"
                 elif command == ["list", "-m", "-json", "all"]:
@@ -11611,6 +11955,8 @@ def _p062_retained_q_fixture(
                         },
                         {"Path": "golang.org/x/net", "Version": version, "Dir": str(directory)},
                     ]
+                    if otel147 and version in ("v0.64.0", "v1.47.0"):
+                        values = _otel_selected_fixture(monkeypatch, final=version == "v1.47.0")
                     if xnet064 and version in ("v1.20.2", "v0.64.0"):
                         values = [values[0]]
                         for path, versions in source.XNET064_TRANSITIONS.items():
@@ -11709,6 +12055,15 @@ def _p062_retained_q_fixture(
             for v in (source.SOURCE, source.CURRENT_GO, source.UI, source.CHECKSUMS)
         ],
     }
+    if otel147:
+        qualified["run"]["head_branch"] = source.OWNER_2507_REF[11:]
+        qualified["owner_admission"] = {
+            "executor_ref": source.OWNER_2507_REF,
+            "ref": source.OWNER_2507_REF,
+            "pr_number": 2507,
+            "producer_epoch": "owner-otel147",
+        }
+        report["admission"].update(qualified["owner_admission"])
     if xnet064:
         qualified["run"]["head_branch"] = source.OWNER_2508_REF[11:]
         qualified["owner_admission"] = {
@@ -11730,7 +12085,8 @@ def _p062_retained_q_fixture(
         config,
         docker_env,
         report,
-        target_version=target,
+        target_version="v0.64.0" if otel147 else target,
+        otel147=otel147,
     )
     native.begin_cleanup()
     report["cleanup"] = source.cleanup_owned(
@@ -11738,7 +12094,14 @@ def _p062_retained_q_fixture(
     )
     report["native_operations"] = native.records
     source._finalize_xnet062_report(
-        report, native, owned, "/usr/bin/docker", config, derive_completed=True, xnet064=xnet064
+        report,
+        native,
+        owned,
+        "/usr/bin/docker",
+        config,
+        derive_completed=True,
+        xnet064=xnet064,
+        otel147=otel147,
     )
     return (
         {p.name: p.read_bytes() for p in evidence.iterdir()},
@@ -13252,10 +13615,13 @@ class _OwnerStage:
         repo = {"id": 1043311030, "full_name": source.GHCR_REPOSITORY}
         owner = {"id": 169792616, "type": "User", "login": source.GHCR_REPOSITORY.split("/")[0]}
         repair = number == 2508
-        bootstrap = number in (2508, 2513)
+        otel147 = number == 2507
+        bootstrap = number in (2507, 2508, 2513)
         base = source.OWNER_BOOTSTRAP_BASE if number == 2513 else "b" * 40
         if repair:
             base = source.OWNER_2508_BASE
+        if otel147:
+            base = source.OWNER_2507_BASE
         control = "c" * 40 if bootstrap else base
         p0, p1 = "a" * 40, "d" * 40
         if number == 2513:
@@ -13268,6 +13634,8 @@ class _OwnerStage:
         branch = source.OWNER_BOOTSTRAP_REF[11:] if number == 2513 else "codex/nominated-source"
         if repair:
             branch = source.OWNER_2508_REF[11:]
+        if otel147:
+            branch = source.OWNER_2507_REF[11:]
         source_ref = "refs/heads/" + branch
         head = p0 if purpose == "tool" else p1
         executor = head if bootstrap else base
@@ -13276,8 +13644,8 @@ class _OwnerStage:
         materials = {n: (root / n).read_bytes() for n in source.PRODUCER_FILES}
         k = "9" * 40
         helper, workflow, recipe = source.PRODUCER_FILES
-        if corrected or repair:
-            key = "OWNER_2508_MATERIAL" if repair else "OWNER_CORRECTED_MATERIAL"
+        if corrected or repair or otel147:
+            key = f"OWNER_{number}_MATERIAL" if repair or otel147 else "OWNER_CORRECTED_MATERIAL"
             monkeypatch.setattr(source, key, k)
             slot = b"\n" + key.encode() + b' = ""  # pragma: allowlist secret\n'
             # Rehearse the actual designation on private bytes before an actual K SHA exists.
@@ -13300,12 +13668,15 @@ class _OwnerStage:
             "phase": "source_prepared",
             "inputs": source.declared_inputs(
                 xnet064=repair,
+                otel147=otel147,
                 compiler_artifact=source.PREVIOUS_GO if number == 2513 else source.CURRENT_GO,
             ),
             "candidate": None,
             "selection": None,
         }
-        encode = _bootstrap_fixture_manifest if corrected or repair else source.canonical_data
+        encode = (
+            _bootstrap_fixture_manifest if corrected or repair or otel147 else source.canonical_data
+        )
         p0files = {**materials, source.MANIFEST_PATH: encode(initial)}
 
         def binding(commit: str, files: dict[str, bytes]) -> dict[str, str]:
@@ -13346,10 +13717,10 @@ class _OwnerStage:
         if not retain_tool_owner:
             del selected["inputs"]["oras"]["retained"]["owner_execution"]
         p1files = {**materials, source.MANIFEST_PATH: encode(selected)}
-        if corrected or repair:
+        if corrected or repair or otel147:
             for files, has_tool in ((p0files, False), (p1files, retain_tool_owner)):
                 files[".secrets.baseline"] = _bootstrap_fixture_baseline(
-                    files[source.MANIFEST_PATH], retained=has_tool and not repair
+                    files[source.MANIFEST_PATH], retained=has_tool and corrected
                 )
         self.files = {
             p0: p0files,
@@ -13360,6 +13731,8 @@ class _OwnerStage:
             previous_control = (
                 source.OWNER_2508_OLD_CONTROL if repair else source.OWNER_BOOTSTRAP_OLD_CONTROL
             )
+            if otel147:
+                previous_control = source.OWNER_2507_OLD_CONTROL
             old = b"original trusted control"
             old_assert = (
                 f'len(raw) != {len(old)} or hashlib.sha256(raw).hexdigest() != "{source.sha(old)}"'
@@ -13391,6 +13764,23 @@ class _OwnerStage:
                     .replace(old_row, new_row)
                     .encode()
                 )
+            if otel147:
+                self.files[control].update(
+                    {name: p0files[name] for name in (*source.PRODUCER_FILES, source.MANIFEST_PATH)}
+                )
+                historical = b"historical registered workflow"
+                previous_image = b"historical selected image"
+                monkeypatch.setattr(source, "OWNER_2508_BUILD_SHA256", source.sha(historical))
+                monkeypatch.setattr(
+                    source, "OWNER_2508_MANIFEST_SHA256", source.sha(previous_image)
+                )
+                self.files[base] = {
+                    helper: old,
+                    workflow: historical,
+                    recipe: materials[recipe],
+                    source.MANIFEST_PATH: previous_image,
+                }
+                self.files[k] = {**self.files[control], helper: prototype}
             if repair:
                 self.files[control].update(
                     {name: p0files[name] for name in (*source.PRODUCER_FILES, source.MANIFEST_PATH)}
@@ -13463,7 +13853,7 @@ class _OwnerStage:
             self.files[source.OWNER_2508_PREDECESSOR][am] = b"previous AM helper"
             for revision in (k, control, p0, p1):
                 self.files[revision][am] = b"reviewed AM helper"
-        if corrected or repair:
+        if corrected or repair or otel147:
             assignment = rb'(?m)^PROMETHEUS_CONTRACT_HELPER_SHA256="[0-9a-f]{64}"'
             for name in source.OWNER_BOOTSTRAP_DEPLOY_WRAPPERS:
                 template = (root / name).read_bytes()
@@ -13483,7 +13873,13 @@ class _OwnerStage:
                 )
                 for revision, raw in (
                     (
-                        source.OWNER_2508_PREDECESSOR if repair else source.OWNER_FIRST_P0,
+                        (
+                            base
+                            if otel147
+                            else (
+                                source.OWNER_2508_PREDECESSOR if repair else source.OWNER_FIRST_P0
+                            )
+                        ),
                         (
                             initial_wrapper.replace(b"1.26.12", b"1.26.11")
                             if repair and name == "scripts/QUICK_FIX_PRODUCTION.sh"
@@ -13582,6 +13978,17 @@ class _OwnerStage:
                 },
             }
         )
+        if otel147:
+            for ancestor in (base, source.OWNER_2507_PREDECESSOR):
+                self.records[prefix + f"/compare/{ancestor}...{k}"] = {
+                    "base_commit": {"sha": ancestor},
+                    "merge_base_commit": {"sha": ancestor},
+                    "status": "ahead",
+                    "behind_by": 0,
+                    "total_commits": 1,
+                    "ahead_by": 1,
+                    "commits": [{"sha": k, "parents": [{"sha": ancestor}]}],
+                }
         if repair:
             predecessor = source.OWNER_2508_PREDECESSOR
             self.records[prefix + f"/compare/{predecessor}...{k}"] = {
@@ -13617,7 +14024,7 @@ class _OwnerStage:
                 "sha": source.OWNER_SECOND_P0,
                 "parents": [{"sha": source.OWNER_FIRST_P0}],
             }
-        if corrected or repair:
+        if corrected or repair or otel147:
             self.records[prefix + f"/commits/{control}?per_page=100&page=1"] = {
                 "sha": control,
                 "parents": [{"sha": k}],
@@ -13759,7 +14166,9 @@ class _OwnerStage:
                         "prometheus_control": self.grant["control"],
                         "mode": mode,
                         "prometheus_module_action": (
-                            ("xnet064-replay" if repair else "xnet062-replay")
+                            {2507: "otel147-replay", 2508: "xnet064-replay"}.get(
+                                number, "xnet062-replay"
+                            )
                             if purpose == "qualification"
                             else "unchanged"
                         ),
@@ -14009,7 +14418,7 @@ def test_owner_stage_read_counts_only_distinct_immutable_objects() -> None:
     assert over not in calls and reader.json(first) == 1
 
 
-@pytest.mark.parametrize("number", [2508, 2513, 2678])
+@pytest.mark.parametrize("number", [2507, 2508, 2513, 2678])
 @pytest.mark.parametrize("purpose", ["tool", "qualification", "pair"])
 def test_owner_stage_native_entrypoint(
     number: int, purpose: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -14017,14 +14426,17 @@ def test_owner_stage_native_entrypoint(
     control = _OwnerStage(purpose, number, tmp_path, monkeypatch)
     admission, files = source._owner_stage_admission(cast(Any, control), purpose)
     assert admission["head"] == control.current and admission["executor_head"] == (
-        control.current if number in (2508, 2513) else control.grant["base"]
+        control.current if number in (2507, 2508, 2513) else control.grant["base"]
     )
     compiler = source.PREVIOUS_GO if number == 2513 else source.CURRENT_GO
     assert source.one_object(files[source.MANIFEST_PATH])["inputs"]["go"] == {
         "archive": vars(compiler),
         "version": compiler.go_version,
     }
-    assert admission["producer_epoch"] == ("owner-xnet064" if number == 2508 else "owner-xnet062")
+    assert admission["producer_epoch"] == {
+        2507: "owner-otel147",
+        2508: "owner-xnet064",
+    }.get(number, "owner-xnet062")
     assert admission["budget"] == (2 if purpose == "pair" else 1)
     assert set(files) == {*source.PRODUCER_FILES, source.MANIFEST_PATH}
     prior = admission["actual_prior_invocations"]
@@ -14201,7 +14613,7 @@ def test_owner_producer_signed_spdx_uses_exact_original_executor_and_material(
         source.bind_owner_spdx(tmp_path, digest, projection_sha, cast(Any, service))
 
 
-@pytest.mark.parametrize("number", [2508, 2678])
+@pytest.mark.parametrize("number", [2507, 2508, 2678])
 @pytest.mark.parametrize("fault", [None, "tampered-selection", "different-run", "extra-child"])
 def test_owner_selection_requires_output_only_child_and_original_pair(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None, number: int
@@ -14250,7 +14662,7 @@ def test_owner_selection_requires_output_only_child_and_original_pair(
     raw = _bootstrap_fixture_manifest(manifest)
     service.files[p2] = {source.MANIFEST_PATH: raw}
     service.files[final] = {source.MANIFEST_PATH: raw}
-    if number == 2508:
+    if number in (2507, 2508):
         service.files[p2][".secrets.baseline"] = _bootstrap_fixture_baseline(raw, retained=False)
         path = tmp_path / "selected.json"
         path.write_bytes(raw)
@@ -14258,7 +14670,7 @@ def test_owner_selection_requires_output_only_child_and_original_pair(
         mixed = copy.deepcopy(manifest)
         mixed["inputs"]["oras"]["retained"]["owner_execution"]["nomination"]["control"] = "6" * 40
         path.write_bytes(source.canonical_data(mixed))
-        with pytest.raises(source.QualificationError, match="owner_2508_selected_generation"):
+        with pytest.raises(source.QualificationError, match=f"owner_{number}_selected_generation"):
             source.read_image_manifest(path)
     if fault == "tampered-selection":
         service.files[final][source.MANIFEST_PATH] += b" "
@@ -14752,6 +15164,7 @@ def test_owner_control_reader_rejects_unregistered_tuple_without_transport(
         "main",
         "codex%2Fstabilize-main-docker-proxy-20261204",
         "codex%2Fcaddy-retained-ordinary-consumer",
+        "codex%2Fobs2a-rolling-staging-30d",
     ],
 )
 @pytest.mark.parametrize(
@@ -14784,6 +15197,7 @@ def test_owner_dates_use_exact_native_query_and_preserve_endpoint_policy(
         + f"&branch={branch}"
         "&created=2026-01-01T00:00:00Z%2E%2E2026-12-05T00:00:00Z&per_page=100&page=1"
     )
+    encoded = branch if branch != "main" else "codex%2Fcaddy-retained-ordinary-consumer"
     modifications = {
         "traversal": url.replace("build.yml", "../build.yml"),
         "duplicate": url + "&page=1",
@@ -14793,14 +15207,12 @@ def test_owner_dates_use_exact_native_query_and_preserve_endpoint_policy(
         "page11": url + "1",
         "wrong-actor": url.replace("actor=Katsiarynakavaleuskaya", "actor=other"),
         "adjacent-branch": url.replace("&created=", "-other&created="),
-        "raw-slash": url.replace(
-            f"branch={branch}", "branch=codex/caddy-retained-ordinary-consumer"
-        ),
+        "raw-slash": url.replace(f"branch={branch}", "branch=" + encoded.replace("%2F", "/")),
         "double-encoded": url.replace(
-            f"branch={branch}", "branch=codex%252Fcaddy-retained-ordinary-consumer"
+            f"branch={branch}", "branch=" + encoded.replace("%2F", "%252F")
         ),
         "lowercase-escape": url.replace(
-            f"branch={branch}", "branch=codex%2fcaddy-retained-ordinary-consumer"
+            f"branch={branch}", "branch=" + encoded.replace("%2F", "%2f")
         ),
         "duplicate-branch": url.replace("&created=", "&branch=main&created="),
     }
@@ -16585,12 +16997,29 @@ def test_owner_2508_retained_q_replays_exact_incumbent(
             )
 
 
-@pytest.mark.parametrize("fault", [None, "source-drift", "missing-spent-pair"])
-def test_owner_2508_preflight_binds_actual_prepared_source_before_tool_dispatch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None
+@pytest.mark.parametrize(
+    ("number", "fault"),
+    [
+        (2508, None),
+        (2508, "source-drift"),
+        (2508, "missing-spent-pair"),
+        (2507, None),
+        (2507, "source-drift"),
+        (2507, "already-spent"),
+        (2507, "before-qualification"),
+        (2507, "before-pair"),
+    ],
+)
+def test_owner_preflight_binds_actual_prepared_source_before_tool_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, number: int, fault: str | None
 ) -> None:
-    fixture = _OwnerStage("tool", 2508, tmp_path, monkeypatch)
-    fixture.listed = [row for row in fixture.listed if row["id"] != 81]
+    purpose = {"before-qualification": "qualification", "before-pair": "pair"}.get(
+        fault or "", "tool"
+    )
+    fixture = _OwnerStage(purpose, number, tmp_path, monkeypatch)
+    ref = source.OWNER_2507_REF if number == 2507 else source.OWNER_2508_REF
+    if fault != "already-spent":
+        fixture.listed = [row for row in fixture.listed if row["status"] == "completed"]
     fixture.records["/user"] = fixture.records["/repos/" + source.GHCR_REPOSITORY]["owner"]
     closed: list[bool] = []
 
@@ -16615,34 +17044,38 @@ def test_owner_2508_preflight_binds_actual_prepared_source_before_tool_dispatch(
             tmp_path / "preflight",
             360,
             30,
-            pr="2508",
+            pr=str(number),
             binding=source._owner_binding(grant),
-            purpose="tool",
-            source_ref=source.OWNER_2508_REF,
+            purpose=purpose,
+            source_ref=ref,
         )
 
-    if fault is not None:
+    if purpose == "tool" and fault is not None:
         diagnostic = {
             "source-drift": "declared_data_value",
             "missing-spent-pair": "owner_producer_stage_prefix",
+            "already-spent": "owner_producer_stage_prefix",
         }[fault]
         with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
             preflight()
     else:
         result = preflight()
-        assert result["executor_head"] == grant["p0"]
-        assert result["executor_ref"] == source.OWNER_2508_REF
+        assert result["executor_head"] == grant["source"]
+        assert result["executor_ref"] == ref
     assert closed == [True]
 
 
-@pytest.mark.parametrize("epoch", ["2513-before-compress", "2513-compress", "2508-xnet064"])
+@pytest.mark.parametrize(
+    "epoch", ["2513-before-compress", "2513-compress", "2508-xnet064", "2507-otel147"]
+)
 def test_owner_baseline_rejects_compiler_from_another_generation(epoch: str) -> None:
-    current = epoch == "2508-xnet064"
+    current = epoch in ("2508-xnet064", "2507-otel147")
     compiler = source.CURRENT_GO if current else source.PREVIOUS_GO
     inputs = source.declared_inputs(
         compiler_artifact=compiler,
         compress_fixed=epoch == "2513-compress",
-        xnet064=current,
+        xnet064=epoch == "2508-xnet064",
+        otel147=epoch == "2507-otel147",
     )
     manifest = {
         "schema": source.IMAGE_SCHEMA,
@@ -16658,3 +17091,376 @@ def test_owner_baseline_rejects_compiler_from_another_generation(epoch: str) -> 
     inputs["oras"]["compiler"] = crossed["oras"]["compiler"]
     with pytest.raises(source.QualificationError, match="^declared_data_value$"):
         source._owner_public_ref_slots(manifest)
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("empty", "owner_2507_designated_control_edges"),
+        ("old-branch", "owner_2507_bootstrap_scope"),
+        ("wrong-parent", "owner_2507_designated_control_edges"),
+        ("prior-branch", "native_ancestor_relation"),
+        ("prior-main", "native_ancestor_relation"),
+        ("old-selection", "owner_2507_prepared_producer_inputs"),
+        ("old-helper", "owner_2507_prepared_producer_inputs"),
+        ("wrong-workflow", "owner_2507_prepared_producer_inputs"),
+        ("unreviewed-control", "declared_data_value"),
+        ("old-action", "owner_producer_actual_dispatch"),
+        ("old-artifact", "owner_producer_selected_tool_artifact"),
+        ("clock", "declared_data_value"),
+        ("extra-caller", "owner_producer_closed_selection_edge"),
+        ("carried-selection", "declared_data_type"),
+    ],
+)
+def test_owner_2507_rejects_crossed_material_and_historical_bindings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
+) -> None:
+    fixture = _OwnerStage("qualification", 2507, tmp_path, monkeypatch)
+    prefix = "/repos/" + source.GHCR_REPOSITORY
+    material = source.OWNER_2507_MATERIAL
+    control, p0 = fixture.grant["control"], fixture.grant["p0"]
+    helper, workflow, _ = source.PRODUCER_FILES
+    if fault == "empty":
+        monkeypatch.setattr(source, "OWNER_2507_MATERIAL", "")
+    elif fault == "old-branch":
+        event = json.loads(fixture.event.read_bytes())
+        event["ref"] = source.OWNER_2508_REF
+        fixture.event.write_bytes(source.canonical_data(event))
+        monkeypatch.setenv("GITHUB_REF", source.OWNER_2508_REF)
+        monkeypatch.setenv(
+            "GITHUB_WORKFLOW_REF",
+            source.GHCR_REPOSITORY + "/.github/workflows/build.yml@" + source.OWNER_2508_REF,
+        )
+    elif fault == "wrong-parent":
+        fixture.records[prefix + f"/commits/{control}?per_page=100&page=1"]["parents"] = [
+            {"sha": source.OWNER_2507_PREDECESSOR}
+        ]
+    elif fault in ("prior-branch", "prior-main"):
+        prior = source.OWNER_2507_BASE if fault == "prior-main" else source.OWNER_2507_PREDECESSOR
+        endpoint = prefix + f"/compare/{prior}...{material}"
+        fixture.records[endpoint]["merge_base_commit"]["sha"] = "4" * 40
+    elif fault == "old-selection":
+        fixture.files[source.OWNER_2507_BASE][source.MANIFEST_PATH] += b" "
+    elif fault == "old-helper":
+        fixture.files[source.OWNER_2507_OLD_CONTROL][helper] += b"# drift"
+    elif fault == "wrong-workflow":
+        fixture.files[material][workflow] += b"# drift"
+    elif fault == "unreviewed-control":
+        fixture.files[control][helper] += b"# drift"
+    elif fault == "old-action":
+        event = json.loads(fixture.event.read_bytes())
+        event["inputs"]["prometheus_module_action"] = "xnet064-replay"
+        fixture.event.write_bytes(source.canonical_data(event))
+    elif fault == "old-artifact":
+        fixture.records[prefix + "/actions/artifacts/11"]["workflow_run"]["head_branch"] = (
+            source.OWNER_2508_REF[11:]
+        )
+    elif fault == "clock":
+        fixture.listed[0] = {**fixture.listed[0], "run_started_at": "2026-11-01T01:00:00Z"}
+    elif fault == "extra-caller":
+        fixture.records[prefix + f"/commits/{p0}?per_page=100&page=1"]["files"].append(
+            {"filename": "scripts/extra.sh", "status": "modified"}
+        )
+    elif fault == "carried-selection":
+        fixture.files[material][source.MANIFEST_PATH] = fixture.files[fixture.current][
+            source.MANIFEST_PATH
+        ]
+    with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+        source._owner_stage_admission(cast(Any, fixture), "qualification")
+
+
+@pytest.mark.parametrize("path", sorted(source.OWNER_CORRECTED_PREPARATION_PATHS))
+@pytest.mark.parametrize("fault", ["mixed-control", "mutated-preparation", "mode"])
+def test_owner_2507_binds_all_six_reviewed_callers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str, fault: str
+) -> None:
+    fixture = _OwnerStage("tool", 2507, tmp_path, monkeypatch)
+    control, p0 = fixture.grant["control"], fixture.grant["p0"]
+    if fault == "mixed-control":
+        fixture.files[control][path] += b"# crossed caller"
+        reason = "declared_data_value"
+    elif fault == "mutated-preparation":
+        fixture.files[p0][path] += b"# non-pin change"
+        reason = "publisher_stabilization_producer_caller_bytes"
+        if path == source.OWNER_BOOTSTRAP_WORKFLOWS[-1]:
+            reason = "publisher_prometheus_nightly_operand"
+        if path in source.OWNER_BOOTSTRAP_DEPLOY_WRAPPERS:
+            reason = "owner_producer_corrected_deploy_wrapper_bytes"
+    else:
+        fixture.modes[source.OWNER_2507_MATERIAL, path] = "120000"
+        reason = "GitHub_regular_source_blob"
+    with pytest.raises(source.QualificationError, match=f"^{reason}$"):
+        source.verify_owner_2507_bootstrap(cast(Any, fixture), control, p0)
+
+
+def test_owner_2507_requires_fresh_qualification_and_compiler(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for key in ("PR", "SOURCE", "CONTROL", "BINDING"):
+        monkeypatch.delenv("PROMETHEUS_NOMINATED_" + key, raising=False)
+    with pytest.raises(source.QualificationError, match="owner_2507_Q_nomination"):
+        source.qualify(tmp_path / "held", 1800, 120, derive_otel147=True)
+    with pytest.raises(source.QualificationError, match="conflicting_xnet_derivation_targets"):
+        source.qualify(tmp_path / "held", 1800, 120, derive_xnet064=True, derive_otel147=True)
+    assert not (tmp_path / "held").exists()
+    with pytest.raises(source.QualificationError, match="image_input_lock_epoch"):
+        source.declared_inputs(otel147=True, compiler_artifact=source.PREVIOUS_GO)
+    with pytest.raises(source.QualificationError, match="image_input_lock_epoch"):
+        source.declared_inputs(xnet064=True, otel147=True)
+    prepared = {
+        "schema": source.IMAGE_SCHEMA,
+        "phase": "source_prepared",
+        "inputs": source.declared_inputs(otel147=True),
+        "candidate": None,
+        "selection": None,
+    }
+    path = tmp_path / "prepared.json"
+    path.write_bytes(source.canonical_data(prepared))
+    assert source.read_image_manifest(path, preparation=True) == prepared
+    with pytest.raises(source.QualificationError, match="source_prepared_not_consumable"):
+        source.read_image_manifest(path)
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        (None, None),
+        ("old-selector", "declared_data_value"),
+        ("old-generation", "p062_Q_current_epoch"),
+        ("missing-xnet", "p062_Q_raw_member"),
+        ("stale-compress", "declared_data_value"),
+        ("missing-get-operand", "declared_data_length"),
+        ("wrong-action", "declared_data_value"),
+        ("extra-authored-module", "declared_data_value"),
+        ("missing-download", "p062_Q_raw_member"),
+    ],
+)
+def test_owner_2507_replays_both_native_chains_and_rejects_stale_receipts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None, reason: str | None
+) -> None:
+    files, root, qualified, work, vendor = _p062_retained_q_fixture(
+        tmp_path, monkeypatch, otel147=True
+    )
+    report = source.one_object(files["qualification.json"])
+    assert report["module_action"] == "otel147-replay"
+    operands = [
+        "go.opentelemetry.io/otel@v1.47.0",
+        "go.opentelemetry.io/otel/sdk@v1.47.0",
+        "go.opentelemetry.io/otel/trace@v1.47.0",
+    ]
+    derivation = report["module_derivation"]
+    assert derivation["authored_action"] == " ".join(operands)
+    assert [row["argv"][2:] for row in report["native_operations"] if row["argv"][1] == "get"] == [
+        ["golang.org/x/net@v0.60.0"],
+        ["golang.org/x/net@v0.62.0"],
+        ["github.com/klauspost/compress@v1.20.2"],
+        ["golang.org/x/net@v0.64.0"],
+        operands,
+    ] * 2
+    for replay in derivation["replays"]:
+        delta = replay["complete_module_transitions"]
+        assert [row["Path"] for row in delta] == sorted(_OTEL147)
+        assert [row["Path"] for row in delta if row["class"] == "I_R"] == [
+            _OTEL,
+            _OTEL + "/sdk",
+            _OTEL + "/trace",
+        ]
+        assert [row["Path"] for row in delta if row["before"] is None] == [_OTEL + "/log"]
+    if fault == "old-selector":
+        report["module_action"] = "xnet064-replay"
+    elif fault == "old-generation":
+        qualified["owner_admission"]["producer_epoch"] = "owner-xnet064"
+    elif fault == "missing-xnet":
+        del files["a-xnet064-get.stdout"]
+    elif fault == "stale-compress":
+        files["a-compress-go.sum"] = files["a-xnet062-go.sum"]
+    elif fault == "missing-get-operand":
+        row = next(
+            r for r in report["native_operations"] if r["stdout"].endswith("b-sole-get.stdout")
+        )
+        row["argv"].pop()
+    elif fault == "wrong-action":
+        derivation["authored_action"] = operands[1]
+    elif fault == "extra-authored-module":
+        derivation["replays"][1]["complete_module_transitions"][1]["class"] = "I_R"
+    elif fault == "missing-download":
+        del files["b-derived-download.stdout"]
+    files["qualification.json"] = source.canonical_data(report)
+    if reason:
+        with pytest.raises(source.QualificationError, match=f"^{reason}$"):
+            source._qualification_xnet062(files, root, qualified, work, vendor)
+    else:
+        assert source._qualification_xnet062(files, root, qualified, work, vendor) == {
+            name: ("v1.47.0 " + name + "\n").encode() for name in ("go.mod", "go.sum")
+        }
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "incumbent",
+        "renamed",
+        "sum",
+        "missing",
+        "extra",
+        "replacement",
+        "sdk-log",
+        "compress",
+        "xnet",
+    ],
+)
+def test_owner_2507_checks_the_whole_selected_inventory(
+    monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    final = fault != "incumbent"
+    selected = {row["Path"]: row for row in _otel_selected_fixture(monkeypatch, final=final)}
+    if fault == "incumbent":
+        selected[_OTEL + "/sdk"]["Version"] = "v1.47.0"
+    elif fault == "renamed":
+        selected["fixture.invalid/substitute"] = selected.pop("fixture.invalid/module1")
+    elif fault == "sum":
+        selected[_OTEL + "/log"].pop("Sum")
+    elif fault == "missing":
+        del selected[_OTEL + "/log"]
+    elif fault == "extra":
+        selected["fixture.invalid/extra"] = {"Version": "v1.47.0"}
+    elif fault == "replacement":
+        selected[_OTEL + "/sdk"]["Replace"] = {"Path": "foreign.invalid", "Version": "v1.47.0"}
+    elif fault == "sdk-log":
+        selected[_OTEL + "/sdk/log"] = selected.pop(_OTEL + "/log")
+    elif fault == "compress":
+        selected[source.COMPRESS_MODULE]["Version"] = "v1.20.0"
+    elif fault == "xnet":
+        selected["golang.org/x/net"]["Version"] = "v0.62.0"
+    with pytest.raises(source.QualificationError, match="prometheus_otel147_selected_inventory"):
+        source._require_otel147_selection(selected, final=final)
+
+
+def _otel_buildinfo(command: str) -> bytes:
+    rows = [
+        f"/output/{command}: go1.27.5",
+        "\tpath\tgithub.com/prometheus/prometheus/cmd/" + command,
+        "\tdep\tgolang.org/x/net\tv0.64.0\t" + source.XNET064_SUM,
+        "\tdep\tgithub.com/klauspost/compress\tv1.20.2\t" + source.COMPRESS_FIXED_SUM,
+        *(
+            "\tdep\t{Path}\t{Version}\t{Sum}".format(**module)
+            for module in _otel_command_rows(command)
+        ),
+        "\tbuild\tCGO_ENABLED=0",
+    ]
+    return ("\n".join(rows) + "\n").encode()
+
+
+@pytest.mark.parametrize("command", ["prometheus", "promtool"])
+@pytest.mark.parametrize(
+    "fault",
+    [None, "old", "missing", "duplicate", "checksum", "replace", "wrong-binary", "go", "sdk/log"],
+)
+def test_owner_2507_buildinfo_matches_each_command(command: str, fault: str | None) -> None:
+    raw = _otel_buildinfo(command)
+    key = "/sdk" if command == "prometheus" else "/trace"
+    module = _OTEL + key
+    row = f"\tdep\t{module}\tv1.47.0\t{_OTEL147[module]}\n".encode()
+    assert raw.count(row) == 1
+    if fault == "old":
+        raw = raw.replace(row, row.replace(b"v1.47.0", b"v1.46.0"))
+    elif fault == "missing":
+        raw = raw.replace(row, b"")
+    elif fault == "duplicate":
+        raw += row
+    elif fault == "checksum":
+        raw = raw.replace(_OTEL147[module].encode(), b"h1:stale")
+    elif fault == "replace":
+        raw = raw.replace(row, row + b"\t=>\tforeign.invalid\tv1.47.0\th1:wrong\n")
+    elif fault == "wrong-binary":
+        raw = _otel_buildinfo("promtool" if command == "prometheus" else "prometheus")
+    elif fault == "go":
+        raw = raw.replace(b"go1.27.5", b"go1.27.4")
+    elif fault == "sdk/log":
+        raw += b"\tdep\tgo.opentelemetry.io/otel/sdk/log\tv1.47.0\th1:wrong\n"
+    if fault:
+        with pytest.raises(source.QualificationError, match="prometheus_otel147_build_"):
+            source._require_otel147_buildinfo(raw, command)
+    else:
+        source._require_otel147_buildinfo(raw, command)
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (None, None),
+        ("missing", "owner_2507_pair_native_binding"),
+        ("duplicate", "owner_2507_pair_native_binding"),
+        ("old-generation", "owner_2507_pair_generation"),
+        ("crossed-buildinfo", "prometheus_otel147_build_identity"),
+        ("unbound", "owner_2507_pair_native_binding"),
+        ("stale-graph", "prometheus_otel147_package_module"),
+        ("missing-download", "prometheus_otel147_downloads"),
+        ("unexpected-sdk", "prometheus_otel147_build_module"),
+    ],
+)
+def test_owner_2507_retained_pair_requires_four_bound_buildinfo_outputs(
+    monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None
+) -> None:
+    report: dict[str, Any] = {
+        "admission": {
+            "ref": source.OWNER_2507_REF,
+            "executor_ref": source.OWNER_2507_REF,
+            "pr_number": 2507,
+            "run_id": 503,
+            "producer_epoch": "owner-otel147",
+        },
+        "builds": [],
+        "native_commands": [],
+    }
+    selected = b"\n".join(
+        json.dumps(row).encode() for row in _otel_selected_fixture(monkeypatch, final=True)
+    )
+    files: dict[str, bytes] = {}
+
+    def add(lane: str, name: str, raw: bytes) -> None:
+        member = f"{lane}/{lane}-{name}.stdout"
+        files[member] = raw
+        report["native_commands"].append(
+            {
+                "stdout": "/home/runner/work/_temp/prometheus-pair-503-1/evidence/" + member,
+                "stdout_sha256": source.sha(raw),
+                "exit": 0,
+                "failure": None,
+            }
+        )
+
+    for lane in ("a", "b"):
+        build: dict[str, Any] = {"label": lane, "graph_sha256": {}, "command_graphs": {}}
+        report["builds"].append(build)
+        add(lane, "selected", selected)
+        download = _otel_download_stream()
+        if fault == "missing-download" and lane == "b":
+            download = b"\n".join(download.splitlines()[1:])
+        add(lane, "download", download)
+        for command in ("prometheus", "promtool"):
+            graph = _otel_package_stream(command)
+            if fault == "stale-graph" and lane == "a" and command == "promtool":
+                graph = graph.replace(b"v1.47.0", b"v1.46.0")
+            add(lane, command + "-graph-native", graph)
+            build["graph_sha256"][command] = source.sha(graph)
+            build["command_graphs"][command] = source.decode_packages(graph, command)
+            binary = _otel_buildinfo(command)
+            if fault == "crossed-buildinfo" and lane == "b" and command == "prometheus":
+                binary = _otel_buildinfo("promtool")
+            if fault == "unexpected-sdk" and lane == "b" and command == "promtool":
+                binary += b"\tdep\tgo.opentelemetry.io/otel/sdk\tv1.47.0\th1:extra\n"
+            add(lane, command + "-buildinfo-native", binary)
+    if fault == "missing":
+        del files["b/b-promtool-buildinfo-native.stdout"]
+    elif fault == "unbound":
+        files["a/a-prometheus-buildinfo-native.stdout"] += b"\n"
+    elif fault == "duplicate":
+        report["native_commands"].append(report["native_commands"][-1])
+    elif fault == "old-generation":
+        report["admission"]["producer_epoch"] = "owner-xnet064"
+    if diagnostic:
+        with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+            source._require_otel147_pair_report(files, report)
+    else:
+        source._require_otel147_pair_report(files, report)
