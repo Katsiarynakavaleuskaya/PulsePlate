@@ -1,7 +1,9 @@
 """Independent reference values for the conditional daily projection."""
 
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+from typing import cast
 
 import pytest
 
@@ -82,3 +84,58 @@ def test_conflicts_and_exclusions_count_days_independent_of_row_order() -> None:
         "invalid": 1,
         "unapplied": 1,
     }
+
+
+def test_empty_history_has_no_gap_and_counts_every_missing_day() -> None:
+    empty = estimate_daily([], subject_id=1, today=TODAY)
+    assert empty == estimate_daily([_closing(0)], subject_id=1, today=TODAY)
+    assert empty.exclusions == (("missing", 7),)
+    assert empty.mean_gap is empty.mean_incomplete_gap is None
+
+
+def test_gap_denominators_exclude_invalid_missing_and_duplicate_reports() -> None:
+    rows = [
+        _closing(1, 1.0),
+        _closing(2, 0.8),
+        _closing(2, 0.8),
+        _closing(3, 0.4),
+        _closing(4, 0.3),
+        _closing(4, 0.9),
+        _closing(5, False),
+        replace(_closing(6, 0.1), subject_id=2),
+        replace(_closing(7, 0.1), timestamp=_closing(6).timestamp),
+    ]
+    result = estimate_daily(rows, subject_id=1, today=TODAY)
+    assert result == estimate_daily(rows[::-1], subject_id=1, today=TODAY)
+    assert result.observed_days == 3
+    assert result.incomplete_probability == pytest.approx(3 / 5)
+    assert result.mean_gap == pytest.approx(0.8 / 3)
+    assert result.mean_incomplete_gap == pytest.approx(0.4)
+    assert dict(result.exclusions) == {"invalid": 1, "missing": 1, "conflict": 1, "late": 1}
+
+
+def test_one_scan_groups_only_completed_dates_and_rejects_ambiguous_identity() -> None:
+    class CountedRows(list[Closing]):
+        scans = 0
+
+        def __iter__(self) -> Iterator[Closing]:
+            self.scans += 1
+            return super().__iter__()
+
+    rows = CountedRows(
+        [
+            _closing(1, 0.8),
+            _closing(7),
+            _closing(8, 0.1),
+            _closing(0, 0.1),
+            replace(_closing(1), day=cast(date, [])),
+            replace(_closing(2), subject_id=True),
+            replace(_closing(3), subject_id=cast(int, [])),
+        ]
+    )
+    result = estimate_daily(rows, subject_id=1, today=TODAY)
+    assert rows.scans == 1
+    assert result.observed_days == 2 and result.last_observation_days_ago == 1
+    assert result.exclusions == (("missing", 5),)
+    assert (result.incomplete_shape, result.complete_shape) == (2, 2)
+    assert result.mean_gap == pytest.approx(0.1)

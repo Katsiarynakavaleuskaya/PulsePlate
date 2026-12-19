@@ -48,6 +48,37 @@ full close the mean is 1/3 and coverage 1/7. With seven full closes the mean
 is 1/9. The shapes express model uncertainty. Selective reporting, correlated
 days and changes in circumstances can limit generalization.
 
+### Frequency, magnitude and abstention
+
+Group the bounded closing rows by date once. Apply the same day resolver to
+each group. An empty window returns seven missing days without scanning the
+calendar. Neither path adds SQL calls. The coaching builder still uses two
+reads in total.
+
+For each eligible day with score s the reported gap is 1−s. Sum these gaps
+once to obtain S. The internal state exposes two descriptive means alongside
+the probability and its Beta shapes.
+
+| Observations | `mean_gap` | `mean_incomplete_gap` |
+| --- | --- | --- |
+| n=0 or truncated window | null | null |
+| n>0 and k=0 | 0 | null |
+| k>0 | S/n | S/k |
+
+Seven reports at 0.99 and seven at 0.20 each give probability 8/9. Their mean
+reported gaps are 0.01 and 0.80 respectively. A report describes the person's
+own assessment. The gap measures neither energy intake nor the benefit of
+advice. There is no magnitude forecast to score.
+
+AC-06 owns any future decision to use this evidence. It must consider account
+ownership, confirmed goals, permission, recency, coverage, uncertainty and
+magnitude together. Frequency alone cannot justify more intensive support.
+Keep ordinary FitChef available when permission or evidence is insufficient.
+Activation requires a paired improvement over relevant alternatives on held-out
+observations plus separate evidence of benefit from the proposed action.
+Without that evidence, retain a simple policy based on confirmed history.
+The projections remain outside current prompts, decisions and plan changes.
+
 ## Journal integrity
 
 The original outcome belongs to the first accepted subject, UTC date,
@@ -116,6 +147,111 @@ Brier is 1/4. Daily log loss is ln(12)/3. **The daily model loses to both
 baselines in this case.** Preserve that result. Synthetic checks establish
 calculation and ordering only. Real calibration, action usefulness and
 commercial impact remain unmeasured.
+
+### Offline sensitivity and missingness
+
+The same command compares seven forecasts. Only `daily` uses the current
+seven-day Beta(1,1) estimate. The offline `beta_2` and `beta_3` variants use
+(a+k)/(2a+n) with a=2 and 3. For a single complete day the three probabilities
+are 1/3, 2/5 and 3/7. On the four-day control Beta(2,2) scores 43/150, still
+worse than v1 and the constant. The production prior stays unchanged.
+
+The constant and v1 remain reference forecasts. The `previous` baseline uses
+(1+y)/3 from the last observed binary outcome y. The `cumulative` baseline uses
+one pseudo-count per outcome and all earlier eligible dates. Both default to
+0.5 before any observation and skip missing reports.
+
+The `matrix` contains 7, 14, 28 and 56-day prefixes of each synthetic stream
+starting 1 January 2026 UTC. All models use the same reported outcomes. Each
+prediction is frozen before the current outcome, including on days without a
+report. Every prefix is scored on its own observed subset. These nested
+prefixes are dependent.
+
+| Stream | Fixture and diagnostic |
+| --- | --- |
+| B01 | Complete every day. The incomplete-only mean stays undefined. |
+| B02 | Repeat 0.95, 0.97, 0.99. |
+| B03 | Constant 0.80. |
+| B04 | Repeat 0.30, 0.40, 0.50. Compare magnitudes with B02. |
+| B05 | Rise from 0.40 to 1 over 28 days, then hold. |
+| B06 | Fall from 1 to 0.40 over 28 days, then hold. |
+| B07 | Alternate 1 and 0.40 starting with 1. |
+| B08 | Report 0.40 on Saturdays and Sundays, 1 otherwise. |
+| B09 | Use B07, omitting positions 2, 5 and 7 of each week. |
+| B10 | Hide every incomplete B07 day from both forecasting and scoring. |
+| B11 | Switch from 1 to 0.40 on day 4. |
+| B12 | Repeat the original four-day control. Keep D1–D4 separately. |
+
+For B10 the only comparison to the full schedule is an aggregate calculated
+after prediction. Over 56 dates, coverage is 1/2, the reported incomplete rate
+is zero and the complete synthetic schedule's rate is 1/2. The hidden reports
+cannot be recovered from observed data. For B11, `adaptation_days` counts
+elapsed days from the switch to the first forecast strictly above 0.5. Null
+means the prefix ends before any crossing. This diagnostic has no authority to
+trigger an action.
+
+For each model, `calibration_error` is the count-weighted mean absolute
+difference between the bin's mean forecast and observed incomplete frequency.
+Empty bins have null means and do not contribute. No observed outcomes gives
+null calibration error. These synthetic diagnostics cannot establish calibration
+on real people.
+
+### Population sensitivity
+
+`weighted_brier` enumerates all 256 binary histories of eight independent
+days at fixed incomplete probabilities 0.2, 0.5 and 0.8. Complete and incomplete
+scores are 1 and 0.8. Only day eight is scored. With fixed weights, each count
+of incomplete reports in the first seven days has a single forecast for these
+five models. Reuse eight evaluations of the actual service and daily projection.
+Each history with r incomplete outcomes in eight days has weight
+p^r × (1−p)^(8−r). Order-sensitive baselines stay in the sequential matrix.
+These population assumptions describe a sensitivity check. The command never
+selects a winner or changes a runtime prior.
+
+## VPS observations on 2026-12-19
+
+An independent enumeration with exact fractions reproduced the weighted
+Brier results for all 256 histories (`study01/exact.json`, shown rounded).
+The lowest loss depends on the assumed population.
+
+| Incomplete rate | Constant | v1 | Beta(1,1) | Beta(2,2) | Beta(3,3) |
+| --- | --- | --- | --- | --- | --- |
+| 20% | 0.250000 | 0.163514 | 0.178272 | 0.181157 | 0.185799 |
+| 50% | 0.250000 | 0.303850 | 0.271605 | 0.264463 | 0.260355 |
+| 80% | 0.250000 | 0.272069 | 0.178272 | 0.181157 | 0.185799 |
+
+B10 hid all 28 incomplete days out of 56. B11 crossed 0.5 four days after
+the change for Beta(1,1) and one day after it for the previous-outcome baseline.
+
+The PostgreSQL 15.19 CI fixture used pgvector 0.8.6, READ COMMITTED and
+separate backend processes (`realpg02`). Ten pairs of duplicate closes each
+persisted one increment. Ten mixed first writes each persisted two increments.
+Four busy responses required retry. Holding the subject lock returned 503,
+another subject remained independent, and retry applied the original score
+once. This exercise used synthetic subjects and did not verify deployed
+accounts or mixed-version operation.
+
+### Paired timing
+
+The shared VPS trial (`timing02/paired.json`) compared `9b8ff9e64` with this
+revision using ten interleaved ABBA blocks and 200 samples per version.
+Each core sample averages 30 calls. Builder timings include two SQLite SELECTs
+in both versions. Dense input contains 275 meal logs and seven closings.
+Cursor times cover only the statement execution intervals within the builder.
+
+| Wall time (median / p95) | Base | Revised |
+| --- | --- | --- |
+| Empty core, µs | 18.73 / 35.64 | 2.56 / 4.58 |
+| Seven closings, µs | 66.82 / 135.13 | 26.88 / 98.34 |
+| 250 duplicate rows, µs | 476.85 / 1139.96 | 408.59 / 1215.40 |
+| Empty builder, ms | 2.889 / 7.770 | 3.187 / 5.477 |
+| Empty cursors, ms | 0.442 / 0.833 | 0.466 / 0.705 |
+| Dense builder, ms | 5.864 / 12.195 | 6.260 / 16.737 |
+| Dense cursors, ms | 0.877 / 1.455 | 0.895 / 1.887 |
+
+Core medians fell. Both builder medians rose, as did dense builder p95 and
+duplicate-heavy core p95. The trial establishes no end-to-end speedup or
+production latency bound.
 
 ## Operational boundary
 

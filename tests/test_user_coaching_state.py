@@ -1150,6 +1150,8 @@ def test_daily_projection_reads_completed_dates_and_recomputes_without_prompt_ch
         state = build_user_coaching_state(uid, session)
         assert state.daily_adherence is not None
         assert state.daily_adherence.incomplete_probability == pytest.approx(1 / 3)
+        assert state.daily_adherence.mean_gap == 0.0
+        assert state.daily_adherence.mean_incomplete_gap is None
         assert state.recent_behavior.events_capped
         assert state.next_recommended_scenario is None
         assert to_prompt_safe_context(state) == to_prompt_safe_context(original)
@@ -1158,6 +1160,8 @@ def test_daily_projection_reads_completed_dates_and_recomputes_without_prompt_ch
         corrected = build_user_coaching_state(uid, session)
         assert corrected.daily_adherence is not None
         assert corrected.daily_adherence.incomplete_probability == pytest.approx(2 / 3)
+        assert corrected.daily_adherence.mean_gap == pytest.approx(0.3)
+        assert corrected.daily_adherence.mean_incomplete_gap == pytest.approx(0.3)
         session.delete(prior)
         session.flush()
         assert build_user_coaching_state(uid, session).daily_adherence == original.daily_adherence
@@ -1169,6 +1173,7 @@ def test_daily_projection_reads_completed_dates_and_recomputes_without_prompt_ch
         capped = build_user_coaching_state(uid, session).daily_adherence
         assert capped is not None and capped.status == "truncated"
         assert capped.coverage is capped.incomplete_probability is None
+        assert capped.mean_gap is capped.mean_incomplete_gap is None
 
 
 @pytest.mark.parametrize("populated", [False, True], ids=["empty", "loaded"])
@@ -1213,3 +1218,37 @@ def test_coaching_state_reads_one_validated_snapshot_in_two_queries(
     assert sum("FROM nutrition_events" in sql for sql in statements) == 2
     assert state.adherence.risk_slip == pytest.approx(0.2 if populated else 0.5)
     assert state.adherence.confidence == (0.85 if populated else 0.35)
+
+
+def test_same_daily_frequency_retains_distinct_gap_sizes_without_changing_actions(
+    configure_sqlite_database: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime(2026, 4, 1, 8, tzinfo=timezone.utc)
+    monkeypatch.setattr(builder_module, "_now_utc", lambda: now)
+    with configure_sqlite_database.session_scope() as session:
+        _reset_subjects(session, 92_051, 92_052)
+        for uid, score in [(92_051, 0.99), (92_052, 0.2)]:
+            for age in range(1, 8):
+                at = now - timedelta(days=age)
+                session.add(
+                    _event(
+                        user_id=uid,
+                        day=at.date(),
+                        event_type="day_closed",
+                        created_at=at,
+                        client_event_id=f"close-{age}",
+                        payload={"applied": True, "adherence_score": score},
+                    )
+                )
+    with configure_sqlite_database.session_scope() as session:
+        small = build_user_coaching_state(92_051, session)
+        large = build_user_coaching_state(92_052, session)
+    for state, gap in [(small, 0.01), (large, 0.8)]:
+        estimate = state.daily_adherence
+        assert estimate is not None and estimate.observed_days == 7
+        assert estimate.incomplete_probability == pytest.approx(8 / 9)
+        assert estimate.mean_gap == pytest.approx(gap)
+        assert estimate.mean_incomplete_gap == pytest.approx(gap)
+        assert state.next_recommended_scenario is None
+    assert small.coaching_urgency == large.coaching_urgency
+    assert to_prompt_safe_context(small) == to_prompt_safe_context(large)

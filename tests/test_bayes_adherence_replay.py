@@ -9,10 +9,18 @@ import math
 from pathlib import Path
 import subprocess
 import sys
+from typing import Any
 
 import pytest
 
-from scripts.evals.run_bayes_adherence_replay import SyntheticDay, _day, forecast, main, summarize
+from scripts.evals.run_bayes_adherence_replay import (
+    SyntheticDay,
+    _day,
+    _schedule,
+    forecast,
+    main,
+    summarize,
+)
 
 
 def test_four_day_reference_and_future_independence() -> None:
@@ -23,7 +31,10 @@ def test_four_day_reference_and_future_independence() -> None:
     assert rows[3].v1 == pytest.approx(3 / 8)
     revised = forecast([*days[:2], _day(2, 1), _day(3, 0)])
     assert revised[:2] == rows[:2]
-    assert (revised[2].daily, revised[2].v1) == (rows[2].daily, rows[2].v1)
+    assert revised[2].probabilities() == rows[2].probabilities()
+    assert rows[1].beta_2 == pytest.approx(2 / 5)
+    assert rows[1].beta_3 == pytest.approx(3 / 7)
+    assert rows[2].probabilities() == rows[1].probabilities()
     assert revised[3].daily != rows[3].daily
     assert revised[3].v1 != rows[3].v1
 
@@ -58,6 +69,11 @@ def test_cli_preserves_worse_result_and_outputs_only_aggregates(
     four = report["four_days"]
     assert four["coverage"] == 0.75 and four["excluded_days"] == {"missing": 1}
     assert four["constant"]["brier"] == 0.25
+    assert four["beta_2"]["brier"] == pytest.approx(43 / 150, abs=1e-12)
+    assert four["beta_3"]["brier"] == pytest.approx((0.5 + 16 / 49) / 3, abs=1e-12)
+    assert four["mean_gap"] == pytest.approx(0.2 / 3)
+    assert four["mean_incomplete_gap"] == pytest.approx(0.2)
+    assert four["daily"]["calibration_error"] == pytest.approx(5 / 9)
     assert four["daily"]["brier"] == pytest.approx(17 / 54, abs=1e-12)
     assert four["daily"]["log_loss"] == pytest.approx(math.log(12) / 3, abs=1e-12)
     assert four["v1"]["brier"] == pytest.approx(481 / 1728, abs=1e-12)
@@ -70,6 +86,8 @@ def test_cli_preserves_worse_result_and_outputs_only_aggregates(
     assert report["meal_only"]["daily"]["log_loss"] is None
     assert report["mixed"]["v1"]["brier"] == pytest.approx((1.07 / 2.07) ** 2)
     assert report["mixed"]["daily"]["brier"] == 0.25
+    _assert_matrix(report["matrix"])
+    _assert_weighted_controls(report["weighted_brier"])
 
 
 def test_no_implicit_run_or_incomplete_baseline() -> None:
@@ -101,3 +119,64 @@ def test_exact_one_fifth_edge_preserves_v1_loss_and_places_both_in_second_bin() 
         assert [group["n"] for group in report[key]["bins"]] == [0, 3, 1, 0, 0]
     losses = [p.v1**2 for p in rows if p.v1 is not None]
     assert report["v1"]["brier"] == math.fsum(losses) / 4
+
+
+def _assert_matrix(matrix: dict[str, dict[str, dict[str, Any]]]) -> None:
+    models = ("constant", "daily", "v1", "beta_2", "beta_3", "previous", "cumulative")
+    assert set(matrix) == {f"B{i:02d}" for i in range(1, 13)}
+    for series in matrix.values():
+        assert set(series) == {"7", "14", "28", "56"}
+        for length, report in series.items():
+            n = int(length) - sum(report["excluded_days"].values())
+            assert report["coverage"] == n / int(length)
+            for key in models:
+                metrics = report[key]
+                assert metrics["n"] == n == sum(group["n"] for group in metrics["bins"])
+                assert 0 <= metrics["brier"] <= 1
+                assert metrics["log_loss"] > 0
+                assert 0 <= metrics["calibration_error"] <= 1
+    assert matrix["B01"]["56"]["observed_rate"] == 0
+    assert matrix["B01"]["56"]["mean_incomplete_gap"] is None
+    assert matrix["B02"]["7"]["daily"] == matrix["B04"]["7"]["daily"]
+    assert matrix["B02"]["7"]["mean_gap"] < 0.05
+    assert matrix["B03"]["7"]["mean_gap"] == pytest.approx(0.2)
+    assert matrix["B04"]["7"]["mean_gap"] > 0.5
+    assert matrix["B05"]["7"]["mean_gap"] > matrix["B05"]["56"]["mean_gap"]
+    assert matrix["B06"]["7"]["mean_gap"] < matrix["B06"]["56"]["mean_gap"]
+    assert matrix["B08"]["14"]["observed_rate"] == pytest.approx(2 / 7)
+    assert matrix["B09"]["28"]["coverage"] == pytest.approx(4 / 7)
+    assert matrix["B10"]["56"]["coverage"] == 0.5
+    assert matrix["B10"]["56"]["observed_rate"] == 0
+    assert matrix["B10"]["56"]["full_schedule_rate"] == matrix["B07"]["56"]["observed_rate"] == 0.5
+    assert matrix["B11"]["7"]["adaptation_days"]["daily"] is None
+    assert matrix["B11"]["14"]["adaptation_days"]["daily"] == 4
+    assert matrix["B11"]["14"]["adaptation_days"]["previous"] == 1
+    assert matrix["B11"]["56"]["adaptation_days"]["constant"] is None
+    assert matrix["B12"]["28"]["coverage"] == 0.75
+
+
+def _assert_weighted_controls(table: dict[str, dict[str, float]]) -> None:
+    # Frozen independently enumerated IID population losses rounded to six decimals.
+    for rate, v1, daily, beta_2 in (
+        ("0.2", 0.163514, 0.178272, 0.181157),
+        ("0.5", 0.303850, 0.271605, 0.264463),
+        ("0.8", 0.272069, 0.178272, 0.181157),
+    ):
+        values = table[rate]
+        assert values["constant"] == pytest.approx(0.25)
+        assert values["v1"] == pytest.approx(v1, abs=5e-7)
+        assert values["daily"] == pytest.approx(daily, abs=5e-7)
+        assert values["beta_2"] == pytest.approx(beta_2, abs=5e-7)
+        p = float(rate)
+        # E[(Y-p_hat)^2] = Var(Y) + Var(p_hat) + bias^2.
+        expected = p * (1 - p) * (1 + 7 / 169) + ((3 - 6 * p) / 13) ** 2
+        assert values["beta_3"] == pytest.approx(expected, abs=1e-12)
+
+
+def test_omitted_days_have_no_visible_value_and_replay_prefixes_are_stable() -> None:
+    days = _schedule()["B10"]
+    assert all(day == SyntheticDay((), ()) for day in days[1::2])
+    rows = forecast(days[:14])
+    assert forecast(days[:7]) == rows[:7]
+    assert rows[2].probabilities() == rows[1].probabilities()
+    assert rows[8].daily == pytest.approx(1 / 5)

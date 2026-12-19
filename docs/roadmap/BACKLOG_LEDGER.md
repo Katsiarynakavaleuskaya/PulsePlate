@@ -9227,8 +9227,9 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
 - [ ] P2: Bayesian adherence prediction and uncertainty quantification (VIP differentiator)
   - Owner: @katsiaryna_kavaleuskaya
   - Priority: P2 (after P0/P1 hardening; unique competitive advantage)
-  - Target PR: BAYES-01 (`codex/bayes-adherence-day-close`) for internal daily evidence. AC-06 retains activation and subsequent evaluation.
-  - Status: Internal projection and synthetic verification in review preparation. The full VIP item remains open.
+  - Target PR: [BAYES-01 #2516](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2516) for internal daily evidence. AC-06 retains activation and subsequent evaluation.
+  - Status: Review in progress. The daily model separates incomplete-report frequency from the mean gap across all and incomplete reports. The full VIP item remains open.
+  - AC-06 boundary: Consider magnitude, coverage, recency, uncertainty, a confirmed goal and permission together. Keep ordinary FitChef when evidence is insufficient. Any predictive use requires an advantage on relevant held-out observations over simple alternatives. The synthetic matrix and prior sensitivity checks do not authorize activation.
   - [Daily evidence, journal integrity and paired replay](../evals/BAYES_ADHERENCE_DAY_CLOSE_V1.md). Public v1 stays compatible. Confirm the account, goal, authorization and correction lifecycle before activation. Assess forecasting and intervention utility separately on suitable observations.
   - Reason (EN): Probabilistic personalization: P(adherence | user_context) for adaptive meal plans; confidence intervals for targets (e.g. "1800–2200 kcal, 90% confidence") instead of point estimates. Differentiator vs MyFitnessPal/Cronometer (static calculators). Prerequisites: Bayesian module design, calibration metrics (Brier score). (RU: Байесовская персонализация и доверительные интервалы для целей; уникальное конкурентное преимущество.)
   - Links:

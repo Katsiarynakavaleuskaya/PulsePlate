@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from math import fsum
 from typing import Literal
 
-from core.bayes.adherence_model import AdherenceState, update_state
+from core.bayes.adherence_model import AdherenceState
 
 WINDOW_DAYS = 7
+_PRIOR = AdherenceState.default()
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,8 @@ class DailyEstimate:
     complete_shape: float | None
     exclusions: tuple[tuple[str, int], ...]
     window_days: int = WINDOW_DAYS
+    mean_gap: float | None = None
+    mean_incomplete_gap: float | None = None
 
 
 def _rejection(row: Closing) -> str | None:
@@ -64,7 +68,10 @@ def resolve_day(
     reasons: set[str] = set()
     for row in rows:
         if (
-            row.subject_id != subject_id
+            type(row.subject_id) is not int
+            or type(subject_id) is not int
+            or row.subject_id != subject_id
+            or type(row.day) is not date
             or row.day != day
             or row.source != "day_close"
             or row.event_type != "day_closed"
@@ -91,25 +98,47 @@ def estimate_daily(
     """Project the seven completed UTC dates without reading or persisting v1 state."""
     if truncated:
         return DailyEstimate("truncated", 0, None, None, None, None, None, ())
-    state = AdherenceState.default()
-    excluded: Counter[str] = Counter()
-    age = None
-    for days_ago in range(WINDOW_DAYS, 0, -1):
-        score, reason = resolve_day(
-            rows, subject_id=subject_id, day=today - timedelta(days=days_ago)
+    if not rows:
+        return DailyEstimate(
+            "prior_only", 0, 0.0, None, None, _PRIOR.beta, _PRIOR.alpha, (("missing", WINDOW_DAYS),)
         )
-        if reason is not None:
-            excluded[reason] += 1
+
+    oldest = today - timedelta(days=WINDOW_DAYS)
+    by_day: dict[date, list[Closing]] = defaultdict(list)
+    for row in rows:
+        if type(row.day) is date and oldest <= row.day < today:
+            by_day[row.day].append(row)
+
+    excluded: Counter[str] = Counter()
+    if len(by_day) < WINDOW_DAYS:
+        excluded["missing"] = WINDOW_DAYS - len(by_day)
+    gaps: list[float] = []
+    observed = 0
+    age = None
+    for day in sorted(by_day):
+        score, reason = resolve_day(by_day[day], subject_id=subject_id, day=day)
+        if score is None:
+            excluded[reason or "missing"] += 1
             continue
-        age = days_ago
-        state = update_state(state, "meal_logged" if score == 1 else "slip")
+        observed += 1
+        age = (today - day).days
+        if score < 1:
+            gaps.append(1 - score)
+
+    # Unit weights make the two counts sufficient. No event timestamps are needed.
+    incomplete = len(gaps)
+    beta = _PRIOR.beta + incomplete
+    alpha = _PRIOR.alpha + (observed - incomplete)
+    total_gap = fsum(gaps)
     return DailyEstimate(
-        status="observed" if state.n else "prior_only",
-        observed_days=state.n,
-        coverage=state.n / WINDOW_DAYS,
+        status="observed" if observed else "prior_only",
+        observed_days=observed,
+        coverage=observed / WINDOW_DAYS,
         last_observation_days_ago=age,
-        incomplete_probability=state.beta / (state.alpha + state.beta) if state.n else None,
-        incomplete_shape=state.beta,
-        complete_shape=state.alpha,
+        incomplete_probability=beta / (alpha + beta) if observed else None,
+        incomplete_shape=beta,
+        complete_shape=alpha,
         exclusions=tuple(sorted(excluded.items())),
+        mean_gap=total_gap / observed if observed else None,
+        mean_incomplete_gap=total_gap / incomplete if incomplete else None,
     )
