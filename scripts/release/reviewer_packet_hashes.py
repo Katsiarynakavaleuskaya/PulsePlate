@@ -6,8 +6,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
+import unicodedata
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
+
+if __package__:
+    from . import check_ios_appstore_verify as verify
 
 SCHEMA_VERSION = "release-reviewer-packet-hashes.v1"
 HASH_ALGORITHM = "sha256"
@@ -144,7 +150,186 @@ def build_reviewer_packet_hash_contract(repo_root: Path) -> dict[str, Any]:
     }
 
 
-def main() -> int:
+_TARGETS_PATH = Path("scripts/release/apple_locale_targets.json")
+_STOREFRONTS = "en-US en-GB ar-SA el it ca zh-Hant nl-NL pl pt-BR pt-PT ru".split()
+_PLATFORMS = ("ios", "macos")
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return result
+
+
+def _apple_targets(root: Path) -> dict[str, dict[str, str]]:
+    """Pin the approved mapping before using any registry value in a path."""
+    record = json.loads(verify.apple_text(root, _TARGETS_PATH), object_pairs_hook=_unique_keys)
+    resources = {"en-US": "en", "ar-SA": "ar", "nl-NL": "nl"}
+    expected = {
+        code: {
+            "fastlane": "ru-RU" if code == "ru" else code,
+            "resource": resources.get(code, code),
+        }
+        for code in _STOREFRONTS
+    }
+    if record != {"primary": "en-US", "platforms": list(_PLATFORMS), "locales": expected}:
+        raise ValueError("unexpected Apple locale mapping")
+    return expected
+
+
+def _has_old_name(text: str) -> bool:
+    return "fitchef" in unicodedata.normalize("NFKC", text).casefold()
+
+
+def _valid_https(text: str) -> bool:
+    """Check syntax only. Never dereference a release URL."""
+    if re.search(r"[\s\\\x00-\x1f\x7f]|%(?![0-9a-fA-F]{2})", text):
+        return False
+    try:
+        url = urlsplit(text)
+        return (
+            url.scheme == "https"
+            and url.username is None
+            and not url.netloc.endswith(":")
+            and url.port != 0
+            and bool(url.hostname)
+            and all(
+                re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
+                for part in (url.hostname or "").split(".")
+            )
+        )
+    except ValueError:
+        return False
+
+
+def _metadata_inventory(
+    root: Path, platform: str, targets: dict[str, dict[str, str]], errors: list[str]
+) -> dict[str, Any]:
+    base = Path(platform) / "fastlane/metadata"
+    present: list[str] = []
+    missing: list[str] = []
+    entries: list[dict[str, str]] = []
+    folders = {row["fastlane"] for row in targets.values()}
+    # The iOS working tree retains historical Spanish and non-localized notes.
+    exceptions = {"es-ES", "review_information"} if platform == "ios" else set()
+    try:
+        directory = verify.apple_path(root, base)
+        names = {item.name for item in directory.iterdir()} if directory.exists() else set()
+    except (OSError, ValueError):
+        errors.append(f"{base}: unsafe or unreadable metadata root")
+        names = set()
+    for extra in sorted(names - folders - exceptions):
+        errors.append(f"{base / extra}: unexpected metadata entry")
+    for code, target in sorted(targets.items()):
+        relative = base / target["fastlane"]
+        if relative.name not in names:
+            missing.append(code)
+            errors.append(f"{platform}/{code}: {relative}: missing package")
+            continue
+        try:
+            files = {item.name for item in verify.apple_path(root, relative).iterdir()}
+        except (OSError, ValueError):
+            errors.append(f"{platform}/{code}: {relative}: invalid package directory")
+            missing.append(code)
+            continue
+        present.append(code)
+        for extra in sorted(files - set(REQUIRED_METADATA_FILES)):
+            errors.append(f"{platform}/{code}: {relative / extra}: unexpected file")
+        for name in REQUIRED_METADATA_FILES:
+            path = relative / name
+            label = f"{platform}/{code}: {path}"
+            try:
+                content = verify.apple_text(root, path)
+            except (OSError, ValueError):
+                errors.append(f"{label}: missing, unsafe or invalid UTF-8 file")
+                continue
+            text = content.strip()
+            if not text or "\x00" in content:
+                errors.append(f"{label}: empty or invalid field")
+            elif name == "name.txt" and text != "PulsePlate":
+                errors.append(f"{label}: unexpected product name")
+            elif name.endswith("_url.txt"):
+                if not _valid_https(text):
+                    errors.append(f"{label}: invalid HTTPS URL")
+            elif _has_old_name(text):
+                errors.append(f"{label}: stale assistant name")
+            digest = sha256_lower_hex(canonical_utf8_bytes(content.encode("utf-8")))
+            entries.append(_source_entry("appstore_metadata", path, digest))
+    return {
+        "present": present,
+        "missing": missing,
+        "source_artifacts": entries,
+        "metadata_hash": sha256_lower_hex(_canonical_json_bytes(entries)),
+    }
+
+
+def _check_display_copy(root: Path, resources: set[str], errors: list[str]) -> list[str]:
+    """Scan visible values only. Missing UI translations are distinct from store assets."""
+    app = Path("ios/PulsePlate")
+    missing: list[str] = []
+    for resource in sorted(resources | {"es"}):
+        for filename in ("InfoPlist.strings", "Localizable.strings"):
+            path = app / f"{resource}.lproj" / filename
+            try:
+                if not verify.apple_path(root, path).exists():
+                    missing.append(path.as_posix())
+                    continue
+                fields = verify.apple_strings(verify.apple_text(root, path))
+            except (OSError, ValueError):
+                errors.append(f"{path}: invalid strings file")
+                continue
+            for key, value in fields.items():
+                if key == "NSHealthUpdateUsageDescription":
+                    errors.append(f"{path}: forbidden HealthKit write permission")
+                if _has_old_name(value):
+                    errors.append(f"{path}: {key}: stale assistant name")
+
+    # Bound this check to the existing companion pack's public text fields.
+    for locale in verify.FITCHEF_LOCALES:
+        path = Path("appstore/fitchef") / locale / "metadata/app_store_metadata.json"
+        try:
+            if not verify.apple_path(root, path).exists():
+                continue
+            pack = json.loads(verify.apple_text(root, path), object_pairs_hook=_unique_keys)
+            if not isinstance(pack, dict):
+                raise ValueError("expected metadata object")
+            visible = (
+                "product_name",
+                "subtitle",
+                "keywords",
+                "promo_text",
+                "description_paragraphs",
+            )
+            for key in visible:
+                value = pack.get(key, [])
+                strings = value if isinstance(value, list) else [value]
+                if not all(isinstance(item, str) for item in strings):
+                    raise ValueError("invalid public field")
+                if any(_has_old_name(item) for item in strings):
+                    errors.append(f"{path}: {key}: stale assistant name")
+        except (OSError, ValueError, RecursionError):
+            errors.append(f"{path}: invalid companion metadata")
+    return missing
+
+
+def build_apple_locale_coverage(repo_root: Path) -> dict[str, Any]:
+    """Inventory a checkout offline. This does not issue a release-readiness result."""
+    root = repo_root.resolve()
+    errors: list[str] = []
+    try:
+        targets = _apple_targets(root)
+    except (OSError, ValueError, RecursionError):
+        return {"errors": [f"{_TARGETS_PATH}: invalid locale registry"]}
+    metadata = {
+        platform: _metadata_inventory(root, platform, targets, errors) for platform in _PLATFORMS
+    }
+    resources = {row["resource"] for row in targets.values()}
+    missing_resources = _check_display_copy(root, resources, errors)
+    return {"metadata": metadata, "missing_resources": missing_resources, "errors": errors}
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--repo-root",
@@ -152,7 +337,18 @@ def main() -> int:
         default=Path.cwd(),
         help="Repository root containing ios/fastlane artifacts.",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--apple-locale-coverage",
+        action="store_true",
+        help="Audit target packages separately from historical v1 hashes (use python -m).",
+    )
+    args = parser.parse_args(argv)
+    if args.apple_locale_coverage:
+        if not __package__:
+            parser.error("use python -m scripts.release.reviewer_packet_hashes")
+        report = build_apple_locale_coverage(args.repo_root)
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return int(bool(report["errors"]))
     payload = build_reviewer_packet_hash_contract(args.repo_root)
     print(json.dumps(payload, indent=2, sort_keys=True))
     return 0

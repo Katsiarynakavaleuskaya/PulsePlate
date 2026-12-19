@@ -152,3 +152,165 @@ def test_schema_file_matches_emitted_payload_shape(tmp_path: Path) -> None:
 )
 def test_landed_appstore_readiness_artifacts_exist(relative_path: str) -> None:
     assert (REPO_ROOT / relative_path).is_file()
+
+
+# Independent expectations from the approved storefront inventory, never from the registry.
+APPLE_CODES = "en-US en-GB ar-SA el it ca zh-Hant nl-NL pl pt-BR pt-PT ru".split()
+APPLE_FILES = (
+    "name subtitle description keywords promotional_text release_notes "
+    "privacy_url support_url marketing_url"
+).split()
+REGISTRY = Path("scripts/release/apple_locale_targets.json")
+
+
+@pytest.fixture
+def apple_checkout(tmp_path: Path) -> Path:
+    (tmp_path / REGISTRY).parent.mkdir(parents=True)
+    (tmp_path / REGISTRY).write_bytes((REPO_ROOT / REGISTRY).read_bytes())
+    for platform in ("ios", "macos"):
+        for code in APPLE_CODES:
+            folder = "ru-RU" if code == "ru" else code
+            directory = tmp_path / platform / "fastlane/metadata" / folder
+            directory.mkdir(parents=True)
+            for field in APPLE_FILES:
+                value = f"{platform}/{code}/{field}"
+                if field.endswith("_url"):
+                    value = f"https://example.org/{value}"
+                elif field == "name":
+                    value = "PulsePlate"
+                (directory / f"{field}.txt").write_text(value, encoding="utf-8")
+    return tmp_path
+
+
+def test_apple_coverage_tracks_only_target_paths_and_hashes(
+    apple_checkout: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ios = apple_checkout / "ios/fastlane/metadata"
+    (ios / "es-ES").mkdir()
+    (ios / "review_information").mkdir()
+    args = ["--repo-root", str(apple_checkout), "--apple-locale-coverage"]
+    assert reviewer_packet_hashes.main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["errors"] == []
+    for platform in ("ios", "macos"):
+        data = report["metadata"][platform]
+        assert data["present"] == sorted(APPLE_CODES)
+        assert data["missing"] == []
+        assert {item["path"] for item in data["source_artifacts"]} == {
+            f"{platform}/fastlane/metadata/{'ru-RU' if code == 'ru' else code}/{field}.txt"
+            for code in APPLE_CODES
+            for field in APPLE_FILES
+        }
+        expected_entries = []
+        for code in sorted(APPLE_CODES):
+            language = "ru-RU" if code == "ru" else code
+            for field in APPLE_FILES:
+                relative = f"{platform}/fastlane/metadata/{language}/{field}.txt"
+                content = (apple_checkout / relative).read_bytes()
+                expected_entries.append(
+                    {
+                        "kind": "appstore_metadata",
+                        "path": relative,
+                        "hash": hashlib.sha256(content + b"\n").hexdigest(),
+                    }
+                )
+        assert data["source_artifacts"] == expected_entries
+        canonical = json.dumps(expected_entries, sort_keys=True, separators=(",", ":"))
+        expected_hash = hashlib.sha256((canonical + "\n").encode()).hexdigest()
+        assert data["metadata_hash"] == expected_hash
+    (ios / "ca/description.txt").write_text("Revised copy", encoding="utf-8")
+    new = reviewer_packet_hashes.build_apple_locale_coverage(apple_checkout)
+    assert new["metadata"]["ios"]["metadata_hash"] != report["metadata"]["ios"]["metadata_hash"]
+    assert new["metadata"]["macos"] == report["metadata"]["macos"]
+    (ios / "ca/description.txt").unlink()
+    assert reviewer_packet_hashes.main(args) == 1
+    assert "ca/description.txt" in capsys.readouterr().out
+
+
+def test_apple_inventory_detects_substitution_and_unknown_files(apple_checkout: Path) -> None:
+    root = apple_checkout / "macos/fastlane/metadata"
+    (root / "ca").rename(root / "es-ES")
+    (root / "pt-BR/untracked.txt").write_text("not in manifest", encoding="utf-8")
+    (root / "en-GB").rename(root / "en_GB")
+    report = reviewer_packet_hashes.build_apple_locale_coverage(apple_checkout)
+    assert report["metadata"]["macos"]["missing"] == ["ca", "en-GB"]
+    assert not report["metadata"]["ios"]["missing"]
+    errors = "\n".join(report["errors"])
+    for path in ("macos/ca", "es-ES", "en_GB", "pt-BR/untracked.txt"):
+        assert path in errors
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        ('"primary": "en-US"', '"primary": "en-GB"'),
+        ('"ca"', '"es-ES"'),
+        ('"zh-Hant"', '"zh"'),
+        ('"pt-PT"', '"pt-BR"'),
+        ('"fastlane": "ru-RU"', '"fastlane": "../ru"'),
+        ('"resource": "en"', '"resource": "en", "resource": "en"'),
+    ],
+)
+def test_apple_registry_cannot_authorize_drift(
+    tmp_path: Path, original: str, replacement: str
+) -> None:
+    candidate = tmp_path / REGISTRY
+    candidate.parent.mkdir(parents=True)
+    source = (REPO_ROOT / REGISTRY).read_text(encoding="utf-8")
+    assert original in source
+    candidate.write_text(source.replace(original, replacement), encoding="utf-8")
+    report = reviewer_packet_hashes.build_apple_locale_coverage(tmp_path)
+    assert "invalid locale registry" in report["errors"][0]
+
+
+def test_apple_inventory_rejects_invalid_fields_and_redacts(apple_checkout: Path) -> None:
+    base = apple_checkout / "ios/fastlane/metadata"
+    invalid = {
+        "en-US/name.txt": b"Another product",
+        "ar-SA/subtitle.txt": b" \n",
+        "ar-SA/keywords.txt": b"\xff",
+        "it/description.txt": b"fitchef private copy",
+        "pl/promotional_text.txt": b"x" * (1024 * 1024 + 1),
+        "pl/privacy_url.txt": b"http://example.org",
+        "pl/support_url.txt": b"https://user@example.org",
+        "pl/marketing_url.txt": b"https://example.org:65536",
+        "el/support_url.txt": b"https://invalid host",
+        "el/privacy_url.txt": b"https://example.org/%zz",
+    }
+    for path, value in invalid.items():
+        (base / path).write_bytes(value)
+    report = reviewer_packet_hashes.build_apple_locale_coverage(apple_checkout)
+    assert len(report["errors"]) == len(invalid)
+    for path in invalid:
+        assert any(path in error for error in report["errors"])
+    assert "private copy" not in json.dumps(report)
+    assert "user@example.org" not in json.dumps(report)
+
+
+def test_apple_inventory_rejects_links_at_every_level(apple_checkout: Path) -> None:
+    root = apple_checkout / "ios/fastlane/metadata"
+    for relative in ("en-US/keywords.txt", "it", "macos"):
+        path = apple_checkout / relative if relative == "macos" else root / relative
+        target = apple_checkout / f"redirected-{path.name}"
+        path.rename(target)
+        path.symlink_to(target)
+    report = reviewer_packet_hashes.build_apple_locale_coverage(apple_checkout)
+    errors = "\n".join(report["errors"])
+    assert "en-US/keywords.txt" in errors and "ios/it:" in errors
+    assert "unsafe or unreadable metadata root" in errors
+    assert report["metadata"]["macos"]["missing"] == sorted(APPLE_CODES)
+    assert len(report["metadata"]["ios"]["source_artifacts"]) == 98
+
+
+def test_legacy_cli_preserves_contract(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_metadata_pack(tmp_path)
+    module = reviewer_packet_hashes
+    assert module.main(["--repo-root", str(tmp_path)]) == 0
+    expected = module.build_reviewer_packet_hash_contract(tmp_path)
+    assert json.loads(capsys.readouterr().out) == expected
+    monkeypatch.setattr(module, "__package__", "")
+    with pytest.raises(SystemExit) as err:
+        module.main(["--apple-locale-coverage"])
+    assert err.value.code == 2

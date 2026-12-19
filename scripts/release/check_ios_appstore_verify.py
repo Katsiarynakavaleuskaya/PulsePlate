@@ -1511,50 +1511,76 @@ def check_app_privacy_details() -> Results:
     return results
 
 
-def check_permission_strings() -> Results:
-    """Verify only allowed sensitive permission strings are present."""
-    results: Results = []
-    tag = "permission_strings"
+def apple_path(root: pathlib.Path, relative: pathlib.Path) -> pathlib.Path:
+    """Use only literal descendants of a stable offline checkout, never linked paths."""
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError("invalid Apple asset path")
+    path = root
+    for component in relative.parts:
+        path /= component
+        if path.is_symlink():
+            raise ValueError("linked Apple asset")
+    return path
 
-    forbidden_key = "NSHealthUpdateUsageDescription"
-    allowed_key = "NSHealthShareUsageDescription"
 
-    for locale in ("en", "ru", "es"):
-        strings_file = LPROJ_DIR / f"{locale}.lproj" / "InfoPlist.strings"
-        if not strings_file.exists():
+def apple_text(root: pathlib.Path, relative: pathlib.Path) -> str:
+    """Bound reads of small, UTF-8 release inputs and reject special files."""
+    path = apple_path(root, relative)
+    if not path.is_file():
+        raise ValueError("expected regular file")
+    limit = 1024 * 1024
+    with path.open("rb") as source:
+        data = source.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("oversized Apple asset")
+    return data.decode("utf-8")
+
+
+def apple_strings(text: str) -> dict[str, str]:
+    """Recognize the repo's one quoted key/value per line, not arbitrary plist syntax."""
+    entries: dict[str, str] = {}
+    quoted = r'"(?:[^"\\]|\\.)*"'
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("//"):
             continue
-        content = strings_file.read_text(encoding="utf-8", errors="replace")
-        if forbidden_key in content:
-            results.append(
-                (
-                    False,
-                    tag,
-                    f"Forbidden {forbidden_key} found in {locale}.lproj/InfoPlist.strings",
-                )
-            )
-            return results
+        if line.startswith("/*") and line.find("*/", 2) == len(line) - 2:
+            continue
+        pair = re.fullmatch(rf"({quoted})\s*=\s*({quoted})\s*;", line)
+        if not pair:
+            raise ValueError("unsupported strings syntax")
+        key, value = (json.loads(part) for part in pair.groups())
+        if not key or key in entries:
+            raise ValueError("empty or duplicate strings key")
+        entries[key] = value
+    if not entries:
+        raise ValueError("empty strings file")
+    return entries
 
-    # Verify allowed key exists in at least en locale.
-    en_strings = LPROJ_DIR / "en.lproj" / "InfoPlist.strings"
-    if not en_strings.exists():
-        results.append(
-            (False, tag, "en.lproj/InfoPlist.strings missing (required for permission review)")
-        )
-        return results
 
-    content = en_strings.read_text(encoding="utf-8", errors="replace")
-    if allowed_key not in content:
-        results.append(
-            (
-                False,
-                tag,
-                f"{allowed_key} missing from en.lproj/InfoPlist.strings",
-            )
-        )
-        return results
-
-    results.append((True, tag, "Permission strings OK (read-only HealthKit, no write)"))
-    return results
+def check_permission_strings() -> Results:
+    """Require English and check every shipped localization for read-only Health access."""
+    tag = "permission_strings"
+    root = LPROJ_DIR.parent.parent
+    relative = LPROJ_DIR.relative_to(root)
+    try:
+        app = apple_path(root, relative)
+        locales = {item.name for item in app.iterdir() if item.name.endswith(".lproj")}
+        for locale in sorted(locales | {"en.lproj"}):
+            relative = app.relative_to(root) / locale / "InfoPlist.strings"
+            path = apple_path(root, relative)
+            if not path.exists() and locale != "en.lproj":
+                continue
+            text = apple_text(root, relative)
+            entries = apple_strings(text)
+            forbidden = "NSHealthUpdateUsageDescription"
+            if forbidden in text or forbidden in entries:
+                return [(False, tag, f"Forbidden NSHealthUpdateUsageDescription in {relative}")]
+            if not entries.get("NSHealthShareUsageDescription", "").strip():
+                return [(False, tag, f"NSHealthShareUsageDescription missing from {relative}")]
+    except (OSError, ValueError):
+        return [(False, tag, f"Missing, unsafe or invalid permission strings: {relative}")]
+    return [(True, tag, "Permission strings OK (read-only HealthKit, no write)")]
 
 
 def check_healthkit_readonly() -> Results:

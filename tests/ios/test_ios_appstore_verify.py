@@ -1984,3 +1984,47 @@ def test_fitchef_release_readiness_validator_rejects_stale_wellness_promise(
 
     results = module.check_fitchef_release_readiness_bundle()
     assert "improve health" in _failed_messages(results)
+
+
+def test_permission_strings_cover_new_locale_and_preserve_english(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = tmp_path / "ios/PulsePlate"
+    monkeypatch.setattr(validator_module, "LPROJ_DIR", app)
+    english = app / "en.lproj/InfoPlist.strings"
+    polish = app / "pl.lproj/InfoPlist.strings"
+    for path in (english, polish):
+        path.parent.mkdir(parents=True)
+        path.write_text('"NSHealthShareUsageDescription" = "Read";\n', encoding="utf-8")
+    assert validator_module.check_permission_strings()[0][0]
+    polish.write_text('"NSHealthUpdateUsageDescription" = "Write";', encoding="utf-8")
+    ok, _, message = validator_module.check_permission_strings()[0]
+    assert not ok and "pl.lproj" in message and "NSHealthUpdateUsageDescription" in message
+    polish.write_text('"NSHealthShareUsageDescription" = "  ";', encoding="utf-8")
+    assert not validator_module.check_permission_strings()[0][0]
+    polish.write_bytes(b"\xff")
+    assert not validator_module.check_permission_strings()[0][0]
+    polish.unlink()
+    assert validator_module.check_permission_strings()[0][0]
+    english.unlink()
+    assert not validator_module.check_permission_strings()[0][0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '"key" = "a";\n"key" = "b";',
+        '"key" = "broken"; trailing',
+        "/* comment */",
+        '/* comment */ "hidden" = "text"; /* comment */',
+        '"" = "value";',
+    ],
+)
+def test_apple_strings_rejects_ambiguous_input(text: str) -> None:
+    with pytest.raises(ValueError):
+        validator_module.apple_strings(text)
+
+
+def test_apple_input_rejects_parent_paths(tmp_path: pathlib.Path) -> None:
+    with pytest.raises(ValueError, match="invalid Apple asset path"):
+        validator_module.apple_path(tmp_path, pathlib.Path("../outside"))

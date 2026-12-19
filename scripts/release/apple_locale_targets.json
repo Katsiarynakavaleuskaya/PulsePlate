@@ -1,0 +1,18 @@
+{
+  "primary": "en-US",
+  "platforms": ["ios", "macos"],
+  "locales": {
+    "en-US": {"resource": "en", "fastlane": "en-US"},
+    "en-GB": {"resource": "en-GB", "fastlane": "en-GB"},
+    "ar-SA": {"resource": "ar", "fastlane": "ar-SA"},
+    "el": {"resource": "el", "fastlane": "el"},
+    "it": {"resource": "it", "fastlane": "it"},
+    "ca": {"resource": "ca", "fastlane": "ca"},
+    "zh-Hant": {"resource": "zh-Hant", "fastlane": "zh-Hant"},
+    "nl-NL": {"resource": "nl", "fastlane": "nl-NL"},
+    "pl": {"resource": "pl", "fastlane": "pl"},
+    "pt-BR": {"resource": "pt-BR", "fastlane": "pt-BR"},
+    "pt-PT": {"resource": "pt-PT", "fastlane": "pt-PT"},
+    "ru": {"resource": "ru", "fastlane": "ru-RU"}
+  }
+}

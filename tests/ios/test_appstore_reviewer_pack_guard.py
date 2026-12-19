@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts.release import reviewer_packet_hashes
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 NOTES_PATH = REPO_ROOT / "ios/fastlane/metadata/review_information/notes.txt"
 APP_PRIVACY_PATH = REPO_ROOT / "ios/fastlane/app_privacy_details.json"
@@ -193,3 +195,46 @@ class TestAppPrivacyCrossCheck:
         categories = {entry["category"] for entry in data}
         expected = {"HEALTH", "PURCHASE_HISTORY", "OTHER_USER_CONTENT"}
         assert expected <= categories, f"Missing App Privacy categories: {expected - categories}"
+
+
+def test_apple_display_policy_checks_copy_not_technical_identifiers(tmp_path: Path) -> None:
+    registry = Path("scripts/release/apple_locale_targets.json")
+    (tmp_path / registry).parent.mkdir(parents=True)
+    (tmp_path / registry).write_bytes((REPO_ROOT / registry).read_bytes())
+    strings = tmp_path / "ios/PulsePlate/en.lproj/Localizable.strings"
+    strings.parent.mkdir(parents=True)
+    metadata = tmp_path / "appstore/fitchef/en-US/metadata/app_store_metadata.json"
+    metadata.parent.mkdir(parents=True)
+    metadata.write_text(
+        '{"brand_mascot":"FitChef","subtitle":"PulsePlate Assistant"}', encoding="utf-8"
+    )
+    strings.write_text(
+        '/* FitChef */\n// FitChef\n"fitchef.hint" = "Ask the assistant";', encoding="utf-8"
+    )
+    coverage = reviewer_packet_hashes.build_apple_locale_coverage
+    report = coverage(tmp_path)
+    assert all("missing package" in error for error in report["errors"])
+    assert "ios/PulsePlate/ca.lproj/Localizable.strings" in report["missing_resources"]
+    assert "ios/PulsePlate/en.lproj/Localizable.strings" not in report["missing_resources"]
+
+    strings.write_text('"fitchef.accessibility_hint" = "Open FitChef now";', encoding="utf-8")
+    metadata.write_text(
+        '{"brand_mascot":"FitChef","description_paragraphs":["Try FITCHEF today"]}',
+        encoding="utf-8",
+    )
+    report = coverage(tmp_path)
+    errors = "\n".join(report["errors"])
+    assert "Localizable.strings: fitchef.accessibility_hint" in errors
+    assert "app_store_metadata.json: description_paragraphs" in errors
+    assert "Open FitChef now" not in errors and "Try FITCHEF today" not in errors
+    assert "brand_mascot" not in errors
+
+    strings.write_bytes(b"\xff")
+    metadata.write_text('{"subtitle": 5}', encoding="utf-8")
+    errors = "\n".join(coverage(tmp_path)["errors"])
+    assert "invalid strings file" in errors and "invalid companion metadata" in errors
+    metadata.write_text("[]", encoding="utf-8")
+    assert "invalid companion metadata" in "\n".join(coverage(tmp_path)["errors"])
+    plist = strings.with_name("InfoPlist.strings")
+    plist.write_text('"NSHealthUpdateUsageDescription" = "Write";', encoding="utf-8")
+    assert "forbidden HealthKit write" in "\n".join(coverage(tmp_path)["errors"])
