@@ -24,6 +24,20 @@ Billing evidence note:
 5. Web and iOS remain thin adapters and must not invent alternative route semantics.
 6. FitChef umbrella foundation work must preserve the live `/api/v1/insight/fitchef*` canon until a dedicated additive contract PR promotes future structured-coach paths.
 
+## Native account operations
+
+The following exact operations are tier-independent exceptions. Their OpenAPI
+visibility is stable while account login and self-read are disabled by default.
+See `app/routers/account.py:30` and the
+[principal contract](../security/AUTHENTICATED_PRINCIPAL_MAPPING.md).
+
+| Method and path | Input | Result |
+| --- | --- | --- |
+| POST `/api/v1/auth/apple/start` | No credential | Single-use state, nonce and expiry |
+| POST `/api/v1/auth/apple/exchange` | State, code and identity token | Independent opaque Bearer session and expiry |
+| GET `/api/v1/account/me` | AccountBearer | Own opaque account reference and active status |
+| POST `/api/v1/auth/logout` | AccountBearer | 204, revoke only this token, also while login is off |
+
 ## Canonical Runtime Now
 
 These routes are the current canonical operator surface.

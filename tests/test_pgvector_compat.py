@@ -320,6 +320,21 @@ def _assert_exact_postfix_alembic_residual(connection: Connection) -> None:
 
     from core.db import load_canonical_orm_metadata
 
+    # The previous revision sets pg_catalog first in this transaction.
+    relations = connection.exec_driver_sql(
+        "SELECT n.nspname, c.relname FROM pg_catalog.pg_class AS c "
+        "JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace "
+        "WHERE c.relname IN ('account_attempts', 'account_identities', "
+        "'account_owners', 'account_sessions') "
+        "AND c.relkind = 'r' ORDER BY c.relname"
+    ).all()
+    assert relations == [
+        ("public", "account_attempts"),
+        ("public", "account_identities"),
+        ("public", "account_owners"),
+        ("public", "account_sessions"),
+    ]
+
     report = evaluate_alembic_autogenerate_admission(
         connection,
         load_canonical_orm_metadata(),
@@ -2732,7 +2747,7 @@ def test_resource_bounded_alembic_graph_upgrades_dedicated_postgres_then_is_noop
         heads = tuple(scripts.get_heads())
         assert len(heads) == 1
         assert heads[0]
-        assert heads[0] == "202608290001"
+        assert heads[0] == "202612190001"
         with target_engine.connect() as connection:
             assert _target_identity_matches_receipt(_database_identity(connection), receipt)
             _assert_exact_postfix_alembic_residual(connection)
