@@ -8604,7 +8604,7 @@ OWNER_2507_PREDECESSOR = (
 OWNER_2507_OLD_CONTROL = (
     "1b2369221f0573b98f251f65e3adeb4bf7f91d59"  # pragma: allowlist secret - #2508 controller
 )
-OWNER_2507_MATERIAL = ""  # pragma: allowlist secret
+OWNER_2507_MATERIAL = "de58d36f529ae6dedfa6f7f5d91289d059e4becb"  # pragma: allowlist secret
 OWNER_2508_BUILD_SHA256 = "1297fcabef6073ba81fd9eed4f3a99b15edce141ffcb30035aca9498cd79bbfd"  # pragma: allowlist secret - previous workflow
 OWNER_2508_MANIFEST_SHA256 = "4bbb54f58c07ac7947da4ba8400a5e721bdc686add44a88dcfceacda26c32c25"  # pragma: allowlist secret - previous selected image
 OWNER_2507_BUILD_SHA256 = "9988af462b6047b6406d0ff0e435d5cf4431e92d7927ff2ff443a964d1dc6e8e"  # pragma: allowlist secret - new producer workflow
