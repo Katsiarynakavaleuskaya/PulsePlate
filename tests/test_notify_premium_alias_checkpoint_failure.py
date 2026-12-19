@@ -44,8 +44,13 @@ from scripts.ci import prometheus_source_image as prometheus_image
 from scripts.ops import notify_premium_alias_checkpoint_failure as notifier
 
 ROOT = Path(__file__).resolve().parents[1]
-ALERTMANAGER_IMAGE = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:724c028fae280538578a5a47051ede5c2fc81b8f9bc93ace6700194d50a67017"
-_ACCEPTED_AM_CONFIG = "sha256:3b5f158e6ea68dcca847a745ddefbc510a873c1e7d968513c688f24d50c1eca8"
+ALERTMANAGER_IMAGE = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:c3f659a17fae571149a388335df19e7615f6772f4721460d675d519562ef8acf"
+_PR2513_AM_CONFIG = "sha256:3b5f158e6ea68dcca847a745ddefbc510a873c1e7d968513c688f24d50c1eca8"
+_ACCEPTED_AM_CONFIG = "sha256:36a88dc2d06fdee4faa700ef1ead94a9e8f566571cf1423880ed79d2ea3455ce"  # pragma: allowlist secret - verified public OCI config
+_ACCEPTED_AM_BINARIES = {
+    "alertmanager": "e35eddeefbfac58a1f68b30dba68da923c9dbe6e4f26ed951e282587a10a17ea",  # pragma: allowlist secret - verified public binary digest
+    "amtool": "6f7d7db00df339aee1f1915a4137f0ef880a82050ab87e345e7533519d5c51c8",  # pragma: allowlist secret - verified public binary digest
+}
 # Frozen native UI oracle from accepted C10; ordinary checks do not depend on artifact expiry.
 _HISTORICAL_AM_UI = {
     ".build_stamp": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -90,7 +95,7 @@ _ACCEPTED_AM_UI = {
     "index.html.br": "d5c8902b247bb34a39cadc6538e5bf04416b52a1a26f44cdad36e58e8c080757",
     "index.html.gz": "cda9f8f59ab3194a9e16416887800e7f6d99bb69e167e5db9f3963fd91b1257d",
 }
-_ACCEPTED_AM_BINARIES = {
+_PR2513_AM_BINARIES = {
     "alertmanager": "b4927e67a5f62ce7093e110a56f09f367dd4d817c9495285483f7e05c27387fb",  # pragma: allowlist secret - verified public binary digest
     "amtool": "c3aa073d148d14a67c8edb2f1f6de03687603bf7e034a9763692bb4f63ddfaa2",  # pragma: allowlist secret - verified public binary digest
 }
@@ -2563,10 +2568,13 @@ def _native_alertmanager_candidate(
                 for name, digest in _HISTORICAL_AM_BINARIES.items()
             )
             ui = _HISTORICAL_AM_UI
-        if image == _ACCEPTED_AM_CONFIG:
+        if image in (_PR2513_AM_CONFIG, _ACCEPTED_AM_CONFIG):
             assert ui == _ACCEPTED_AM_UI
+            expected_binaries = (
+                _PR2513_AM_BINARIES if image == _PR2513_AM_CONFIG else _ACCEPTED_AM_BINARIES
+            )
             assert all(
-                files["usr/bin/" + name] == digest for name, digest in _ACCEPTED_AM_BINARIES.items()
+                files["usr/bin/" + name] == digest for name, digest in expected_binaries.items()
             )
         assert isinstance(ui, dict)
         assert (
@@ -3184,6 +3192,7 @@ def native_alertmanager_main(
                         for item in (
                             prometheus_image.GO,
                             prometheus_image.RETAINED_GO,
+                            prometheus_image.PREVIOUS_GO,
                             prometheus_image.CURRENT_GO,
                         )
                         if item.digest == digest
@@ -5843,10 +5852,14 @@ def _synthetic_current_native_selection(
         (True, "0.34.1", False, "retained", "go1.27.3"),
         (True, "0.34.2", False, "retained", "go1.27.3"),
         (True, "0.34.2", True, "retained", "go1.27.3"),
-        (False, "0.34.1", False, "current", "go1.27.4"),
-        (True, "0.34.1", False, "current", "go1.27.4"),
-        (True, "0.34.2", False, "current", "go1.27.4"),
-        (True, "0.34.2", True, "current", "go1.27.4"),
+        (False, "0.34.1", False, "previous", "go1.27.4"),
+        (True, "0.34.1", False, "previous", "go1.27.4"),
+        (True, "0.34.2", False, "previous", "go1.27.4"),
+        (True, "0.34.2", True, "previous", "go1.27.4"),
+        (False, "0.34.1", False, "current", "go1.27.5"),
+        (True, "0.34.1", False, "current", "go1.27.5"),
+        (True, "0.34.2", False, "current", "go1.27.5"),
+        (True, "0.34.2", True, "current", "go1.27.5"),
         (False, "0.34.1", False, "historical", "go1.27.2"),
     ],
 )
@@ -5908,10 +5921,13 @@ def test_alertmanager_full_native_entry_checks_both_real_stamped_version_outputs
                 "go-toolchain.tar.gz": prometheus_image.GO.digest,
             },
         }
+    elif compiler_profile == "previous":
+        evidence["root_inputs"]["go-toolchain.tar.gz"] = prometheus_image.PREVIOUS_GO.digest
     elif compiler_profile == "current":
         evidence["root_inputs"]["go-toolchain.tar.gz"] = prometheus_image.CURRENT_GO.digest
     # Corroborating output cannot choose the compiler expected by the consumer.
-    evidence["build_information"] = {"Go": "go1.27.3" if expected_go == "go1.27.4" else "go1.27.4"}
+    wrong_go = "go1.27.3" if expected_go == "go1.27.4" else "go1.27.4"
+    evidence["build_information"] = {"Go": wrong_go}
     if merged_H:
         assert producer_image and upstream_version == "0.34.2"
         selected_C = json.loads(json.dumps(fetcher._ALERT_ACCEPTED_CANDIDATE))
@@ -5972,7 +5988,7 @@ def test_alertmanager_full_native_entry_checks_both_real_stamped_version_outputs
                     "branch": ("branch: HEAD", "branch: unrelated"),
                     "user": ("pulseplate@builder", "unreviewed@builder"),
                     "date": ("19700101-00:00:00", "20261017-00:00:00"),
-                    "Go": (expected_go, "go1.27.3" if expected_go == "go1.27.4" else "go1.27.4"),
+                    "Go": (expected_go, wrong_go),
                     "name": (actual + ", version", "other, version"),
                     "platform": ("linux/amd64", "linux/arm64"),
                     "tags": ("tags: netgo", "tags: unknown"),
@@ -6014,7 +6030,12 @@ def test_alertmanager_full_native_entry_checks_both_real_stamped_version_outputs
         lambda *a, **k: calls.append("smtp-" + k.get("tls_failure", "matching")),
     )
     if fault:
-        with pytest.raises(AssertionError):
+        diagnostic = (
+            "actual stamped native metadata differs from frozen compiler command"
+            if fault == "Go"
+            else None
+        )
+        with pytest.raises(AssertionError, match=diagnostic):
             native_alertmanager_main(
                 image,
                 "5dc1025c293763618febeb74c17edcb126ad943f9b20c2296c67847e9f977549",
@@ -7779,6 +7800,7 @@ def test_native_consumer_incomplete_profile_rejects_before_setup(
         "wrong-role",
         "current-historical",
         "historical-retained",
+        "historical-previous",
         "historical-current",
         "historical-graph",
     ],
@@ -7799,11 +7821,11 @@ def test_native_consumer_compiler_root_rejects_before_setup(
         if fault == "historical-graph":
             evidence["graph"]["default_CA_sha256"] = "f" * 64
         else:
-            evidence["root_inputs"]["go-toolchain.tar.gz"] = (
-                prometheus_image.RETAINED_GO.digest
-                if fault == "historical-retained"
-                else prometheus_image.CURRENT_GO.digest
-            )
+            evidence["root_inputs"]["go-toolchain.tar.gz"] = {
+                "historical-retained": prometheus_image.RETAINED_GO.digest,
+                "historical-previous": prometheus_image.PREVIOUS_GO.digest,
+                "historical-current": prometheus_image.CURRENT_GO.digest,
+            }[fault]
     else:
         roots = evidence["root_inputs"]
         if fault == "missing":
