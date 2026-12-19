@@ -10,7 +10,7 @@ from datetime import date, datetime, timezone
 from typing import TYPE_CHECKING, cast
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from sqlalchemy import func, inspect, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -108,8 +108,8 @@ def _mark_event_applied(session: Session, event_record: "NutritionEventModel") -
         return
     payload["applied"] = True
     event_record.payload = payload
-    session.add(event_record)
-    session.commit()
+    # The analyzer store commits this same request session with the v1 update.
+    session.flush()
 
 
 def _event_from_meal_log(payload: MealLogRequest) -> DomainEvent:
@@ -163,6 +163,78 @@ def _to_response(result: object) -> AdherenceResponse:
     return response
 
 
+def _stored_event(record: "NutritionEventModel") -> DomainEvent:
+    """A retry cannot substitute its payload for the accepted journal entry."""
+    data = record.payload
+    if not isinstance(data, dict) or data.get("applied") is not False:
+        raise ValueError("Invalid pending nutrition event")
+    score = data.get("adherence_score")
+    if score is not None and (isinstance(score, bool) or not isinstance(score, (int, float))):
+        raise ValueError("Invalid stored adherence score")
+    if record.source == "day_close" and record.event_type == "day_closed":
+        return _event_from_day_close(
+            DayCloseRequest.model_validate({"day": record.day, "adherence_score": score})
+        )
+    if record.source == "meal_log" and data.get("log_type") == record.event_type:
+        return _event_from_meal_log(MealLogRequest.model_validate(data))
+    raise ValueError("Invalid nutrition event source or type")
+
+
+def _record_once(
+    session: Session,
+    service: AdherenceService,
+    record: "NutritionEventModel",
+) -> AdherenceResponse:
+    """Persist the original request, then jointly commit its marker and statistics."""
+    subject_id, day = record.subject_id, record.day
+    source, key = record.source, record.client_event_id
+    session.add(record)
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        if key is None or not _is_idempotency_violation(exc):
+            raise
+        existing = _fetch_existing_event(session, subject_id, day, source, key)
+        if existing is None or _is_event_applied(existing.payload):
+            return _to_response(service.get(subject_id))
+        record = existing
+
+    try:
+        # Serialize even distinct first events before the initial analyzer upsert.
+        # An expired instance must not trigger a SELECT before the SQLite write lock.
+        if session.get_bind().dialect.name == "postgresql":
+            session.execute(select(func.pg_advisory_xact_lock(subject_id)))
+        else:
+            model = _nutrition_event_model()
+            identity = inspect(record).identity
+            if identity is None:
+                raise RuntimeError("Missing persisted nutrition event identity")
+            session.execute(
+                update(model)
+                .where(model.id == identity[0])
+                .values(id=model.id)
+                .execution_options(synchronize_session=False)
+            )
+        session.refresh(record, with_for_update=True)
+        if (record.subject_id, record.day, record.source, record.client_event_id) != (
+            subject_id,
+            day,
+            source,
+            key,
+        ):
+            raise ValueError("Nutrition event ownership changed")
+        if _is_event_applied(record.payload):
+            session.rollback()
+            return _to_response(service.get(subject_id))
+        event = _stored_event(record)
+        _mark_event_applied(session, record)
+        return _to_response(service.record_domain_event(subject_id, event))
+    except Exception:
+        session.rollback()
+        raise
+
+
 @router.post("/meal-log", response_model=AdherenceResponse, summary="Log meal event (PRO)")
 async def log_meal(
     payload: MealLogRequest,
@@ -178,55 +250,19 @@ async def log_meal(
     Idempotency: If client_event_id is provided and matches an existing event,
     returns current state when the event is already applied.
     """
-
-    subject_id = current_user.user_id
-    # Use UTC to avoid timezone edge cases at day boundaries
-    day = datetime.now(timezone.utc).date()
-
-    # Write event to append-only log (idempotent if client_event_id provided)
-    event_record: "NutritionEventModel" | None = None
-    NutritionEventModel = _nutrition_event_model()
-
-    event_payload = {
-        "log_type": payload.log_type,
-        "adherence_score": payload.adherence_score,
-        "applied": False,
-    }
-    try:
-        event_record = NutritionEventModel(
-            subject_id=subject_id,
-            day=day,
-            source="meal_log",
-            event_type=payload.log_type,  # meal_logged | slip | partial
-            client_event_id=payload.client_event_id,
-            payload=event_payload,
-        )
-        session.add(event_record)
-        session.commit()
-    except IntegrityError as e:
-        session.rollback()
-        # Narrowed idempotency check: only treat as replay if it's the idempotency constraint
-        if payload.client_event_id and _is_idempotency_violation(e):
-            event_record = _fetch_existing_event(
-                session, subject_id, day, "meal_log", payload.client_event_id
-            )
-        else:
-            # Other IntegrityError (FK, check, etc.) or no client_event_id - propagate
-            raise
-
-    if event_record is None:
-        result = await run_in_threadpool(service.get, subject_id)
-        return _to_response(result)
-
-    if _is_event_applied(event_record.payload):
-        result = await run_in_threadpool(service.get, subject_id)
-        return _to_response(result)
-
-    # Update adherence micro-model (async offload to threadpool)
-    event = _event_from_meal_log(payload)
-    result = await run_in_threadpool(service.record_domain_event, subject_id, event)
-    _mark_event_applied(session, event_record)
-    return _to_response(result)
+    record = _nutrition_event_model()(
+        subject_id=current_user.user_id,
+        day=datetime.now(timezone.utc).date(),
+        source="meal_log",
+        event_type=payload.log_type,
+        client_event_id=payload.client_event_id,
+        payload={
+            "log_type": payload.log_type,
+            "adherence_score": payload.adherence_score,
+            "applied": False,
+        },
+    )
+    return await run_in_threadpool(_record_once, session, service, record)
 
 
 @router.post("/day-close", response_model=AdherenceResponse, summary="Close day (PRO)")
@@ -244,53 +280,12 @@ async def close_day(
     This is the sole canonical trigger for adherence finalization.
     Idempotent: repeated calls for same day return existing state without re-finalization.
     """
-
-    subject_id = current_user.user_id
-    day = payload.day
-
-    # Deterministic client_event_id for idempotency
-    client_event_id = f"day-close:{day.isoformat()}"
-
-    # Write day_closed event to append-only log (idempotent)
-    event_record: "NutritionEventModel" | None = None
-    NutritionEventModel = _nutrition_event_model()
-
-    try:
-        event_record = NutritionEventModel(
-            subject_id=subject_id,
-            day=day,
-            source="day_close",
-            event_type="day_closed",
-            client_event_id=client_event_id,
-            payload={
-                "adherence_score": payload.adherence_score,
-                "applied": False,
-            },
-        )
-        session.add(event_record)
-        session.commit()
-    except IntegrityError as e:
-        session.rollback()
-        # Narrowed idempotency check: only treat as replay if it's the idempotency constraint
-        if _is_idempotency_violation(e):
-            event_record = _fetch_existing_event(
-                session, subject_id, day, "day_close", client_event_id
-            )
-        else:
-            # Other IntegrityError (FK, check, etc.) - propagate
-            raise
-
-    if event_record is None:
-        result = await run_in_threadpool(service.get, subject_id)
-        return _to_response(result)
-
-    if _is_event_applied(event_record.payload):
-        result = await run_in_threadpool(service.get, subject_id)
-        return _to_response(result)
-
-    # Finalize adherence only if this is the first closure (async offload to threadpool)
-    event = _event_from_day_close(payload)
-    result = await run_in_threadpool(service.record_domain_event, subject_id, event)
-    _mark_event_applied(session, event_record)
-
-    return _to_response(result)
+    record = _nutrition_event_model()(
+        subject_id=current_user.user_id,
+        day=payload.day,
+        source="day_close",
+        event_type="day_closed",
+        client_event_id=f"day-close:{payload.day.isoformat()}",
+        payload={"adherence_score": payload.adherence_score, "applied": False},
+    )
+    return await run_in_threadpool(_record_once, session, service, record)

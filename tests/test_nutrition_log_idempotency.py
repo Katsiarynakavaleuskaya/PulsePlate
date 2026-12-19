@@ -2,21 +2,28 @@
 
 from __future__ import annotations
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
+from pathlib import Path
+from threading import Barrier
 from typing import Generator, cast
+from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import Engine, create_engine, event, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
-from app.middleware.api_tiers import derive_subject_id_from_api_key
+from app.middleware.api_tiers import CurrentUser, derive_subject_id_from_api_key
 from app.models import JSONEncodedDict, NutritionEvent
 from app.routers import nutrition_log
-from app.schemas.nutrition_log import MealLogRequest
+from app.schemas.nutrition_log import DayCloseRequest, MealLogRequest
 from core.bayes.adherence_service import AdherenceResult
-from core.db import get_session, session_scope
+from core.db import get_session, load_canonical_orm_metadata, session_scope
+from core.models import AnalyzerStateModel, User
 
 
 @pytest.fixture(autouse=True)
@@ -59,7 +66,7 @@ class _Diag:
     constraint_name = nutrition_log.IDEMP_CONSTRAINT
 
 
-class _IdempotentOrig:
+class _IdempotentOrig(Exception):
     diag = _Diag()
 
 
@@ -302,13 +309,6 @@ def test_idempotency_violation_checks() -> None:
 
 
 def test_mark_event_applied_is_noop_when_already_applied() -> None:
-    class _NoCommitSession:
-        def add(self, _obj: object) -> None:
-            raise AssertionError("unexpected add")
-
-        def commit(self) -> None:
-            raise AssertionError("unexpected commit")
-
     event = NutritionEvent(
         subject_id=1,
         day=date(2025, 12, 23),
@@ -317,7 +317,10 @@ def test_mark_event_applied_is_noop_when_already_applied() -> None:
         client_event_id="already-applied",
         payload={"applied": True},
     )
-    nutrition_log._mark_event_applied(_NoCommitSession(), event)
+    session = Mock(spec=Session)
+    nutrition_log._mark_event_applied(session, event)
+    session.flush.assert_not_called()
+    session.commit.assert_not_called()
 
 
 def test_json_encoded_dict_handles_none() -> None:
@@ -364,3 +367,142 @@ def test_day_close_slip_weight(test_client: TestClient) -> None:
     )
     assert resp.status_code == 200
     assert resp.json()["n"] >= 1
+
+
+@pytest.fixture
+def journal_engine(tmp_path: Path) -> Generator[Engine, None, None]:
+    engine = create_engine(f"sqlite:///{tmp_path / 'journal.sqlite'}")
+    try:
+        load_canonical_orm_metadata().create_all(engine)
+        with Session(engine) as session:
+            session.add(User(id=1, name="Example", email="journal@example.invalid"))
+            session.commit()
+        yield engine
+    finally:
+        engine.dispose()
+
+
+def _close(session: Session, score: float) -> int:
+    return asyncio.run(
+        nutrition_log.close_day(
+            DayCloseRequest(day=date(2026, 1, 1), adherence_score=score),
+            CurrentUser(user_id=1, api_key="synthetic"),
+            nutrition_log.get_adherence_service(session),
+            session,
+        )
+    ).n
+
+
+def test_interrupted_close_commits_marker_with_original_outcome(journal_engine: Engine) -> None:
+    def interrupt(session: Session, context: object, instances: object) -> None:
+        if any(
+            isinstance(row, NutritionEvent) and row.payload and row.payload["applied"]
+            for row in session.dirty
+        ):
+            raise RuntimeError("interrupted marker")
+
+    with Session(journal_engine, autoflush=False) as session:
+        event.listen(session, "before_flush", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted marker"):
+            _close(session, 0.8)
+    with Session(journal_engine, autoflush=False) as session:
+        assert session.scalar(select(AnalyzerStateModel)) is None
+        pending = session.scalars(select(NutritionEvent)).one()
+        assert pending.payload == {"adherence_score": 0.8, "applied": False}
+        assert _close(session, 1.0) == 1
+        assert _close(session, 1.0) == 1
+    with Session(journal_engine) as session:
+        state = session.scalars(select(AnalyzerStateModel)).one().payload
+        assert (state["n"], state["alpha"], state["beta"]) == (1, 1.0, 1.2)
+        assert session.scalars(select(NutritionEvent)).one().payload == {
+            "adherence_score": 0.8,
+            "applied": True,
+        }
+
+
+@pytest.mark.parametrize("same_key", [True, False], ids=["duplicate-close", "distinct-first-meals"])
+def test_parallel_journal_requests(journal_engine: Engine, same_key: bool) -> None:
+    both_started = Barrier(2, timeout=10)
+
+    def submit(index: int) -> None:
+        with Session(journal_engine, autoflush=False) as session:
+            both_started.wait()
+            if same_key:
+                _close(session, 1.0)
+            else:
+                asyncio.run(
+                    nutrition_log.log_meal(
+                        MealLogRequest(client_event_id=f"first-{index}"),
+                        CurrentUser(user_id=1, api_key="synthetic"),
+                        nutrition_log.get_adherence_service(session),
+                        session,
+                    )
+                )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(submit, range(2)))
+    with Session(journal_engine) as session:
+        expected = 1 if same_key else 2
+        rows = session.scalars(select(NutritionEvent)).all()
+        assert len(rows) == expected
+        assert all(row.payload and row.payload["applied"] is True for row in rows)
+        state = session.scalars(select(AnalyzerStateModel)).one().payload
+        assert (state["n"], state["alpha"], state["beta"]) == (expected, 1 + expected, 1)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [None, {"applied": False, "adherence_score": True}, {"applied": False, "log_type": "slip"}],
+)
+def test_malformed_original_fails_closed(payload: dict[str, object] | None) -> None:
+    row = NutritionEvent(source="meal_log", event_type="meal_logged", payload=payload)
+    with pytest.raises(ValueError, match="Invalid"):
+        nutrition_log._stored_event(row)
+
+
+@pytest.mark.parametrize("drift", [False, True], ids=["competing-commit", "ownership-change"])
+def test_postgres_subject_lock_precedes_locked_refresh(drift: bool) -> None:
+    """Check generated PostgreSQL lock and the result of a concurrent change."""
+    session = Mock(spec=Session)
+    session.get_bind.return_value.dialect.name = "postgresql"
+    record = NutritionEvent(
+        subject_id=1,
+        day=date(2026, 1, 1),
+        source="day_close",
+        event_type="day_closed",
+        client_event_id="day-close:2026-01-01",
+        payload={"applied": False, "adherence_score": 0.8},
+    )
+
+    def refresh(row: NutritionEvent, *, with_for_update: bool) -> None:
+        assert with_for_update
+        session.execute.assert_called_once()
+        statement = session.execute.call_args.args[0]
+        assert "pg_advisory_xact_lock" in str(statement)
+        assert list(statement.compile().params.values()) == [1]
+        if drift:
+            row.subject_id = 2
+        row.payload = {"applied": True, "adherence_score": 0.8}
+
+    session.refresh.side_effect = refresh
+    service = Mock()
+    service.get.side_effect = _ServiceStub().get
+    if drift:
+        with pytest.raises(ValueError, match="ownership changed"):
+            nutrition_log._record_once(session, service, record)
+        service.get.assert_not_called()
+    else:
+        assert nutrition_log._record_once(session, service, record).user_id == 1
+        service.get.assert_called_once_with(1)
+    session.rollback.assert_called_once()
+    service.record_domain_event.assert_not_called()
+
+
+def test_lost_persistent_identity_fails_before_applying() -> None:
+    session = Mock(spec=Session)
+    session.get_bind.return_value.dialect.name = "sqlite"
+    service = Mock()
+    with pytest.raises(RuntimeError, match="Missing persisted nutrition event identity"):
+        nutrition_log._record_once(session, service, NutritionEvent())
+    session.rollback.assert_called_once()
+    service.record_domain_event.assert_not_called()
