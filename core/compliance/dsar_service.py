@@ -39,7 +39,7 @@ def _legacy_subject(session: Session, user_id: int) -> User | None:
     from core.models import User
 
     user: User | None = session.get(User, user_id)
-    if user is not None and user.account_ref is not None:
+    if user is not None and (user.email is None or user.name is None or user.is_account_owner):
         raise ValueError("Account data requires verified account ownership")
     apply_user_rls_context(session, user_id=user_id)
     return user

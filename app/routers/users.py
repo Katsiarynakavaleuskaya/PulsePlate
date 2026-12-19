@@ -220,7 +220,7 @@ async def list_users(
         # Use database-level pagination for efficiency
         query = (
             select(User)
-            .where(User.account_ref.is_(None))
+            .where(User.email.is_not(None), User.name.is_not(None), ~User.is_account_owner)
             .order_by(User.id)
             .offset(offset)
             .limit(limit)
@@ -243,7 +243,7 @@ async def get_user(user_id: int) -> UserRead:
 
     def _action(session: Session) -> UserRead:
         user = session.get(User, user_id)
-        if user is None or user.account_ref is not None:
+        if user is None or user.email is None or user.name is None or user.is_account_owner:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
         return _to_user_read(user)
 
@@ -263,7 +263,7 @@ async def delete_user(user_id: int) -> Response:
 
     def _action(session: Session) -> Response:
         user = session.get(User, user_id)
-        if user is None or user.account_ref is not None:
+        if user is None or user.email is None or user.name is None or user.is_account_owner:
             # Idempotent: user already deleted (or never existed)
             # Return 204 to make retries safe
             return Response(status_code=status.HTTP_204_NO_CONTENT)

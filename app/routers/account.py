@@ -84,7 +84,7 @@ def require_login_request(request: Request) -> None:
     _unambiguous(request)
     if "authorization" in request.headers:
         raise apple.InvalidLogin
-    sessions.require_enabled()
+    sessions.require_issuance_enabled()
 
 
 def require_session_token(
@@ -110,10 +110,8 @@ async def _read_exchange(request: Request) -> AppleExchange:
         if len(body) + len(chunk) > _MAX_BODY:
             raise ValueError("oversized request")
         body.extend(chunk)
-    pairs = json.loads(body.decode("utf-8"), object_pairs_hook=list)
-    if not isinstance(pairs, list) or len(pairs) != 3 or not body.lstrip().startswith(b"{"):
-        raise ValueError("invalid account request")
-    payload: AppleExchange = AppleExchange.model_validate(dict(pairs))
+    fields = json.loads(body.decode("utf-8"), object_pairs_hook=apple.unique_object)
+    payload: AppleExchange = AppleExchange.model_validate(fields)
     return payload
 
 
@@ -123,8 +121,11 @@ async def _read_exchange(request: Request) -> AppleExchange:
     dependencies=[Depends(require_login_request)],
 )
 @limit_if_available(RATE_LIMIT_APPLE_VERIFY)
-def start_login(request: Request) -> AppleChallenge:
-    return sessions.start(apple.configured_client())
+async def start_login(request: Request) -> AppleChallenge:
+    async for chunk in request.stream():
+        if chunk:
+            raise ValueError("unexpected login body")
+    return await asyncio.to_thread(sessions.start, apple.configured_client())
 
 
 @router.post(

@@ -638,7 +638,7 @@ def test_dsar_helpers_apply_db_rls_context(monkeypatch: pytest.MonkeyPatch) -> N
 
     trace.clear()
     session.get.side_effect = None
-    session.get.return_value = User(account_ref="synthetic-account")
+    session.get.return_value = User(email=None, name=None)
     for helper in (
         export_direct_user_artifacts,
         build_direct_user_deletion_plan,

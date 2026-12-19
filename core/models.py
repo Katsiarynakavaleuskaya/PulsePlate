@@ -22,13 +22,26 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    select,
     text,
 )
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.mutable import MutableDict, MutableList
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, column_property, mapped_column
 
 from .db import Base
+
+
+class AccountOwner(Base):
+    """Permanent account state for exactly one contact-free User."""
+
+    __tablename__ = "account_owners"
+    __table_args__ = (UniqueConstraint("account_ref", name="uq_account_owners_ref"),)
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    account_ref: Mapped[str] = mapped_column(String(43))
+    account_status: Mapped[str] = mapped_column(String(24), server_default="active")
+    session_generation: Mapped[int] = mapped_column(Integer, server_default="0")
 
 
 class User(Base):
@@ -37,10 +50,8 @@ class User(Base):
     __tablename__ = "users"
     __table_args__ = (
         Index("ix_users_email", "email", unique=True),
-        UniqueConstraint("account_ref", name="uq_users_account_ref"),
         CheckConstraint(
-            "(account_ref IS NULL AND email IS NOT NULL AND name IS NOT NULL) OR "
-            "(account_ref IS NOT NULL AND email IS NULL AND name IS NULL)",
+            "(email IS NULL AND name IS NULL) OR (email IS NOT NULL AND name IS NOT NULL)",
             name="ck_users_contact_origin",
         ),
     )
@@ -48,11 +59,15 @@ class User(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     email: Mapped[str | None] = mapped_column(String(320))
     name: Mapped[str | None] = mapped_column(String(255))
-    account_ref: Mapped[str | None] = mapped_column(String(43))
-    account_status: Mapped[str] = mapped_column(String(24), server_default="active")
-    session_generation: Mapped[int] = mapped_column(Integer, server_default="0")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    # One correlated PK lookup in the User statement, even for paginated reads.
+    is_account_owner: Mapped[bool] = column_property(
+        select(AccountOwner.user_id)
+        .where(AccountOwner.user_id == id)
+        .correlate_except(AccountOwner)
+        .exists()
     )
 
 
@@ -62,8 +77,16 @@ class AccountIdentity(Base):
     __tablename__ = "account_identities"
 
     subject_digest: Mapped[str] = mapped_column(String(64), primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("account_owners.user_id"), index=True)
     status: Mapped[str] = mapped_column(String(24), server_default="active")
+    # Every ORM update rotates the binding, including reactivation or a move
+    # back to the original owner. Sessions never follow an identity change.
+    binding_version: Mapped[int] = mapped_column(
+        BigInteger, server_default="1", onupdate=text("binding_version + 1")
+    )
+    changed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
 
 
 class AccountAttempt(Base):
@@ -88,6 +111,7 @@ class AccountSession(Base):
         ForeignKey("account_identities.subject_digest"), index=True
     )
     generation: Mapped[int] = mapped_column(Integer)
+    binding_version: Mapped[int] = mapped_column(BigInteger)
     expires_at: Mapped[int] = mapped_column(BigInteger, index=True)
     idle_until: Mapped[int] = mapped_column(BigInteger)
 
@@ -384,6 +408,7 @@ class AnalyzerStateModel(Base):
 
 __all__: list[str] = [
     "AccountIdentity",
+    "AccountOwner",
     "AccountAttempt",
     "AccountSession",
     "User",

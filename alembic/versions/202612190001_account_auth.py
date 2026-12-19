@@ -30,26 +30,36 @@ def upgrade() -> None:
     with op.batch_alter_table("users", schema=schema) as batch:
         batch.alter_column("email", existing_type=sa.String(320), nullable=True)
         batch.alter_column("name", existing_type=sa.String(255), nullable=True)
-        batch.add_column(sa.Column("account_ref", sa.String(43)))
-        batch.add_column(
-            sa.Column("account_status", sa.String(24), nullable=False, server_default="active")
-        )
-        batch.add_column(
-            sa.Column("session_generation", sa.Integer(), nullable=False, server_default="0")
-        )
-        batch.create_unique_constraint("uq_users_account_ref", ["account_ref"])
         batch.create_check_constraint(
             "ck_users_contact_origin",
-            "(account_ref IS NULL AND email IS NOT NULL AND name IS NOT NULL) OR "
-            "(account_ref IS NOT NULL AND email IS NULL AND name IS NULL)",
+            "(email IS NULL AND name IS NULL) OR (email IS NOT NULL AND name IS NOT NULL)",
         )
 
+    # Keep users' physical column numbers stable across PostgreSQL round trips.
     prefix = f"{schema}." if schema else ""
+    op.create_table(
+        "account_owners",
+        sa.Column("user_id", sa.Integer(), sa.ForeignKey(f"{prefix}users.id"), primary_key=True),
+        sa.Column("account_ref", sa.String(43), nullable=False),
+        sa.Column("account_status", sa.String(24), nullable=False, server_default="active"),
+        sa.Column("session_generation", sa.Integer(), nullable=False, server_default="0"),
+        sa.UniqueConstraint("account_ref", name="uq_account_owners_ref"),
+        schema=schema,
+    )
     op.create_table(
         "account_identities",
         sa.Column("subject_digest", sa.String(64), primary_key=True),
-        sa.Column("user_id", sa.Integer(), sa.ForeignKey(f"{prefix}users.id"), nullable=False),
+        sa.Column(
+            "user_id",
+            sa.Integer(),
+            sa.ForeignKey(f"{prefix}account_owners.user_id"),
+            nullable=False,
+        ),
         sa.Column("status", sa.String(24), nullable=False, server_default="active"),
+        sa.Column("binding_version", sa.BigInteger(), nullable=False, server_default="1"),
+        sa.Column(
+            "changed_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
         schema=schema,
     )
     op.create_table(
@@ -71,6 +81,7 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.Column("generation", sa.Integer(), nullable=False),
+        sa.Column("binding_version", sa.BigInteger(), nullable=False),
         sa.Column("expires_at", sa.BigInteger(), nullable=False),
         sa.Column("idle_until", sa.BigInteger(), nullable=False),
         schema=schema,
@@ -86,18 +97,15 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     schema = _target_schema()
-    users = sa.table("users", sa.column("account_ref"), schema=schema)
-    populated = sa.select(users.c.account_ref).where(users.c.account_ref.is_not(None)).limit(1)
+    users = sa.table("users", sa.column("email"), schema=schema)
+    populated = sa.select(users.c.email).where(users.c.email.is_(None)).limit(1)
     if op.get_bind().execute(populated).first():
         raise RuntimeError("Cannot downgrade after creation of a permanent account")
     op.drop_table("account_sessions", schema=schema)
     op.drop_table("account_attempts", schema=schema)
     op.drop_table("account_identities", schema=schema)
+    op.drop_table("account_owners", schema=schema)
     with op.batch_alter_table("users", schema=schema) as batch:
         batch.drop_constraint("ck_users_contact_origin", type_="check")
-        batch.drop_constraint("uq_users_account_ref", type_="unique")
-        batch.drop_column("session_generation")
-        batch.drop_column("account_status")
-        batch.drop_column("account_ref")
         batch.alter_column("email", existing_type=sa.String(320), nullable=False)
         batch.alter_column("name", existing_type=sa.String(255), nullable=False)
