@@ -200,11 +200,22 @@ def issue(subject_digest: str, attempt: ConsumedAttempt) -> AccountAccess:
     return AccountAccess(access_token=token, expires_at=expiry)
 
 
-def authenticated(token: str) -> AccountPrincipal:
+@contextmanager
+def authenticated_transaction(token: str) -> Iterator[tuple[Session, AccountPrincipal]]:
+    """Keep the account, identity and session locked through owner-scoped work."""
     from core.models import AccountIdentity, AccountOwner, AccountSession, User
 
     require_enabled()
     with _transaction() as session:
+        if session.get_bind().dialect.name == "postgresql":
+            # pg_settings reports these values in ms. Zero means unlimited.
+            # Apply only within this transaction and retain stricter deployment limits.
+            session.execute(text("""
+                    SELECT set_config(name, LEAST(NULLIF(setting::int, 0),
+                        CASE name WHEN 'lock_timeout' THEN 2000 ELSE 5000 END)::text, true)
+                    FROM pg_catalog.pg_settings
+                    WHERE name IN ('lock_timeout', 'statement_timeout')
+                    """))
         row = session.execute(
             select(AccountOwner, AccountSession)
             .join(AccountIdentity, AccountIdentity.user_id == AccountOwner.user_id)
@@ -228,7 +239,12 @@ def authenticated(token: str) -> AccountPrincipal:
         if not owner.account_ref or now >= min(record.idle_until, record.expires_at):
             raise InvalidLogin
         record.idle_until = min(now + IDLE_SECONDS, record.expires_at)
-        return AccountPrincipal(owner.user_id, owner.account_ref, record.token_digest)
+        yield session, AccountPrincipal(owner.user_id, owner.account_ref, record.token_digest)
+
+
+def authenticated(token: str) -> AccountPrincipal:
+    with authenticated_transaction(token) as (_, principal):
+        return principal
 
 
 def logout(token: str) -> None:

@@ -52,6 +52,10 @@ PUBLIC_OPENAPI_POLICY = PublicOpenAPIPolicy(
             "/api/v1/auth/apple/start",
             "/api/v1/auth/apple/exchange",
             "/api/v1/account/me",
+            "/api/v1/account/profile",
+            "/api/v1/account/profile/preview",
+            "/api/v1/account/profile/confirm",
+            "/api/v1/account/profile/restrict",
             "/api/v1/auth/logout",
         }
     ),

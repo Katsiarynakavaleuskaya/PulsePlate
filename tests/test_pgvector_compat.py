@@ -2747,7 +2747,7 @@ def test_resource_bounded_alembic_graph_upgrades_dedicated_postgres_then_is_noop
         heads = tuple(scripts.get_heads())
         assert len(heads) == 1
         assert heads[0]
-        assert heads[0] == "202612190001"
+        assert heads[0] == "202612190002"
         with target_engine.connect() as connection:
             assert _target_identity_matches_receipt(_database_identity(connection), receipt)
             _assert_exact_postfix_alembic_residual(connection)
@@ -2783,7 +2783,7 @@ def test_resource_bounded_alembic_graph_upgrades_dedicated_postgres_then_is_noop
         with target_engine.begin() as connection:
             connection.execute(text("SELECT set_config('app.current_user_id', '900001', true)"))
             connection.execute(
-                insert(UserKnowledge.__table__),
+                insert(cast(Table, UserKnowledge.__table__)),
                 {
                     "id": 900001,
                     "user_id": 900001,
