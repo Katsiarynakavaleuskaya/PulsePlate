@@ -28,7 +28,7 @@ Billing evidence note:
 
 The following exact operations are tier-independent exceptions. Their OpenAPI
 visibility is stable while account login and self-read are disabled by default.
-See `app/routers/account.py:30` and the
+See `app/routers/account.py:48` and the
 [principal contract](../security/AUTHENTICATED_PRINCIPAL_MAPPING.md).
 
 | Method and path | Input | Result |
@@ -37,6 +37,71 @@ See `app/routers/account.py:30` and the
 | POST `/api/v1/auth/apple/exchange` | State, code and identity token | Independent opaque Bearer session and expiry |
 | GET `/api/v1/account/me` | AccountBearer | Own opaque account reference and active status |
 | POST `/api/v1/auth/logout` | AccountBearer | 204, revoke only this token, also while login is off |
+| GET `/api/v1/account/profile` | AccountBearer | Empty or confirmed profile, current revision and write availability |
+| POST `/api/v1/account/profile/preview` | AccountBearer, base revision and changes | Validated proposal for five minutes, with no change to confirmed data |
+| POST `/api/v1/account/profile/confirm` | AccountBearer, preview reference and operation ID | Accepted revision and current state, including on exact retry |
+| POST `/api/v1/account/profile/restrict` | AccountBearer, base revision, target version and action | Pause or withdraw a goal, or revoke its named permission |
+
+The account router owns these operations (`app/routers/account.py:213`).
+The server binds the owner to the locked SEC-AUTH session for each operation.
+The initial revision is zero. The first review requires explicit activity,
+nutrition goal, units and observed age alongside sex, height and weight.
+Keep measurements numeric in centimetres and kilograms, with up to three
+decimal places. A partial edit preserves omitted fields. For diet flags,
+`null` clears the selection and `[]` records an explicitly empty list.
+
+Coaching is optional. A new goal never inherits permission.
+Its period includes the first UTC day and excludes the end day.
+Changing the nutrition goal pauses active coaching until a separate review.
+A permission for planning prompts grants no diary, billing or external AI
+access. The profile operations do not invoke FitChef or change a meal plan.
+
+A restriction that changes state requires the current `base_revision`.
+Repeating a restriction already in effect for that target returns current state.
+After a 409, reload and target the latest revision before trying again.
+
+After a lost response retry the same confirmation with the same operation ID
+within seven days of acceptance. A stale revision, unavailable preview or
+reuse of a retained operation ID for another preview returns 409. Expiry never
+reactivates a consumed preview. At 1,000 unexpired receipts per account, new
+confirmations return 503 until space opens. This limit does not block exact
+retries, reads or restrictions.
+Display the returned current state even if its revision exceeds the receipt.
+Responses are private and use `Cache-Control: no-store`.
+The default-off `FEATURE_ACCOUNT_PROFILE` enables preview and confirm.
+Disabling it preserves read and restriction access for authenticated owners.
+
+### Native account profile export, deletion and retention
+
+Use `export_profile` and `purge_profile` in `app/services/account_profile.py`
+only with the owner's active SEC-AUTH session. Keep credentials and exported
+data out of logs and ordinary support records. These helpers cover the profile,
+current and prior goal versions, associated permission state, pending changes
+and operation receipts. Export omits account and preview handles.
+Purge removes all four sets of rows together. It leaves login, subscriptions
+and unrelated account data intact. A pause or permission withdrawal preserves
+the owner's ability to read their profile.
+
+Previews cease to authorize confirmation after five minutes. Confirmation
+receipts support exact retries for seven days after acceptance. Each account
+can retain at most 1,000 receipts. The next successful profile transaction for
+that owner removes expired previews and receipts. An inactive account may
+therefore retain expired rows until cleanup or purge. Confirmed state and
+version links persist through the profile lifetime.
+Before public enablement, review retention and recovery for the deployment.
+
+#### Recovery from a pre-revocation backup
+
+Keep the restored environment isolated with both `FEATURE_ACCOUNT_APPLE_SIGN_IN`
+and `FEATURE_ACCOUNT_PROFILE` off. A backup alone cannot establish which
+permissions, accounts or records were revoked or deleted after its timestamp.
+Within a maintenance transaction with access to all rows, apply
+`invalidate_restored_profiles` from the profile service. It clears login
+attempts, sessions, previews and grants, pauses active goals and advances
+profile revisions. Verify the committed result. Reconcile later withdrawals,
+blocks and deletions from independent records before reopening account access.
+If reconciliation is unavailable, keep access closed. Require fresh login and
+explicit permission before personalizing. No FitChef consumer is enabled here.
 
 ## Canonical Runtime Now
 
