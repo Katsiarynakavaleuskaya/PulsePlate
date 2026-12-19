@@ -41,11 +41,15 @@ def _headers(api_key: str) -> dict[str, str]:
 
 
 class _BrokenSession:
+    get_bind = Mock()
+
     def add(self, _obj: object) -> None:
         return None
 
     def commit(self) -> None:
         raise IntegrityError("boom", params=None, orig=Exception("boom"))
+
+    flush = commit
 
     def rollback(self) -> None:
         return None
@@ -71,6 +75,8 @@ class _IdempotentOrig(Exception):
 
 
 class _IdempotentSession:
+    get_bind = Mock()
+
     def add(self, _obj: object) -> None:
         return None
 
@@ -371,7 +377,13 @@ def test_day_close_slip_weight(test_client: TestClient) -> None:
 
 @pytest.fixture
 def journal_engine(tmp_path: Path) -> Generator[Engine, None, None]:
-    engine = create_engine(f"sqlite:///{tmp_path / 'journal.sqlite'}")
+    from sqlalchemy.pool import NullPool
+
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'journal.sqlite'}",
+        connect_args={"check_same_thread": False},
+        poolclass=NullPool,
+    )
     try:
         load_canonical_orm_metadata().create_all(engine)
         with Session(engine) as session:
@@ -463,6 +475,8 @@ def test_malformed_original_fails_closed(payload: dict[str, object] | None) -> N
 @pytest.mark.parametrize("drift", [False, True], ids=["competing-commit", "ownership-change"])
 def test_postgres_subject_lock_precedes_locked_refresh(drift: bool) -> None:
     """Check generated PostgreSQL lock and the result of a concurrent change."""
+    from sqlalchemy.orm import make_transient_to_detached
+
     session = Mock(spec=Session)
     session.get_bind.return_value.dialect.name = "postgresql"
     record = NutritionEvent(
@@ -474,16 +488,24 @@ def test_postgres_subject_lock_precedes_locked_refresh(drift: bool) -> None:
         payload={"applied": False, "adherence_score": 0.8},
     )
 
+    record.id = 5
+    make_transient_to_detached(record)
+
     def refresh(row: NutritionEvent, *, with_for_update: bool) -> None:
         assert with_for_update
-        session.execute.assert_called_once()
-        statement = session.execute.call_args.args[0]
-        assert "pg_advisory_xact_lock" in str(statement)
+        assert [str(call.args[0]) for call in session.execute.call_args_list] == [
+            "SET LOCAL lock_timeout = '1s'",
+            "SET LOCAL lock_timeout = '1s'",
+        ]
+        session.scalar.assert_called_once()
+        statement = session.scalar.call_args.args[0]
+        assert "pg_try_advisory_xact_lock" in str(statement)
         assert list(statement.compile().params.values()) == [1]
         if drift:
             row.subject_id = 2
         row.payload = {"applied": True, "adherence_score": 0.8}
 
+    session.scalar.return_value = True
     session.refresh.side_effect = refresh
     service = Mock()
     service.get.side_effect = _ServiceStub().get
@@ -506,3 +528,211 @@ def test_lost_persistent_identity_fails_before_applying() -> None:
         nutrition_log._record_once(session, service, NutritionEvent())
     session.rollback.assert_called_once()
     service.record_domain_event.assert_not_called()
+
+
+def test_direct_and_journal_events_serialize_before_first_read(journal_engine: Engine) -> None:
+    from app.routers.bayes_adherence import record_event
+    from app.schemas.bayes_adherence import AdherenceEventRequest
+
+    writers = Barrier(2, timeout=10)
+
+    def synchronize(connection: object, cursor: object, statement: str, *args: object) -> None:
+        if statement.startswith("UPDATE analyzer_state") and "WHERE 0 = 1" in statement:
+            writers.wait()
+
+    def submit(direct: bool) -> None:
+        with Session(journal_engine, autoflush=False) as session:
+            if direct:
+                asyncio.run(
+                    record_event(
+                        AdherenceEventRequest.model_validate({"event_type": "slip"}),
+                        CurrentUser(user_id=1, api_key="synthetic"),
+                        nutrition_log.get_adherence_service(session),
+                        session,
+                    )
+                )
+            else:
+                _close(session, 1.0)
+
+    event.listen(journal_engine, "before_cursor_execute", synchronize)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(submit, [True, False]))
+    finally:
+        event.remove(journal_engine, "before_cursor_execute", synchronize)
+
+    with Session(journal_engine) as session:
+        row = session.scalars(select(NutritionEvent)).one()
+        assert row.payload and row.payload["applied"] is True
+        state = session.scalars(select(AnalyzerStateModel)).one().payload
+        assert (state["n"], state["alpha"], state["beta"]) == (2, 2, 2)
+
+
+def test_direct_writer_rolls_back_if_store_fails() -> None:
+    from app.routers.bayes_adherence import _record_direct
+    from app.schemas.bayes_adherence import AdherenceEventRequest
+
+    session = Mock(spec=Session)
+    session.get_bind.return_value.dialect.name = "postgresql"
+    service = Mock()
+    session.scalar.return_value = True
+    service.record_event.side_effect = RuntimeError("store error")
+    with pytest.raises(RuntimeError, match="store error"):
+        payload = AdherenceEventRequest.model_validate({"event_type": "slip"})
+        _record_direct(session, service, 1, payload)
+    session.rollback.assert_called_once()
+
+
+@pytest.mark.parametrize("path", ["meal-log", "day-close"])
+@pytest.mark.parametrize(
+    "value", [True, False, "1", 0, 1], ids=["true", "false", "text", "zero", "one"]
+)
+def test_score_requires_json_number(
+    isolated_test_client: TestClient, pro_headers: dict[str, str], path: str, value: object
+) -> None:
+    payload = {"log_type": "partial"} if path == "meal-log" else {"day": "2026-01-02"}
+    response = isolated_test_client.post(
+        f"/api/v1/pro/nutrition/{path}",
+        headers=pro_headers,
+        json={**payload, "adherence_score": value},
+    )
+    valid = type(value) is int
+    assert response.status_code == (200 if valid else 422)
+    assert response.headers["content-type"].startswith("application/json")
+    with session_scope() as session:
+        assert len(session.scalars(select(NutritionEvent)).all()) == int(valid)
+        assert len(session.scalars(select(AnalyzerStateModel)).all()) == int(valid)
+
+
+def test_meal_key_is_scoped_to_utc_day(journal_engine: Engine) -> None:
+    with Session(journal_engine) as session:
+        for expected, day in enumerate((date(2026, 3, 1), date(2026, 3, 2)), start=1):
+            for _ in range(2):
+                record = NutritionEvent(
+                    subject_id=1,
+                    day=day,
+                    source="meal_log",
+                    event_type="meal_logged",
+                    client_event_id="breakfast",
+                    payload={"applied": False, "log_type": "meal_logged"},
+                )
+                result = nutrition_log._record_once(
+                    session, nutrition_log.get_adherence_service(session), record
+                )
+                assert result.n == expected
+        assert len(session.scalars(select(NutritionEvent)).all()) == 2
+
+
+def test_seven_partial_meals_are_not_daily_evidence(journal_engine: Engine) -> None:
+    from app.services.coaching_state_builder import build_user_coaching_state
+
+    with Session(journal_engine) as session:
+        for idx in range(7):
+            asyncio.run(
+                nutrition_log.log_meal(
+                    MealLogRequest(
+                        log_type="partial", adherence_score=0.99, client_event_id=f"part-{idx}"
+                    ),
+                    CurrentUser(user_id=1, api_key="synthetic"),
+                    nutrition_log.get_adherence_service(session),
+                    session,
+                )
+            )
+        state = build_user_coaching_state(1, session)
+        assert state.adherence.n == 7
+        assert state.adherence.beta == pytest.approx(1.07)
+        assert state.adherence.confidence == 0.85
+        assert state.daily_adherence is not None
+        assert state.daily_adherence.observed_days == 0
+        assert state.daily_adherence.incomplete_probability is None
+
+
+def test_pending_event_busy_rolls_back_without_waiting_or_applying() -> None:
+    from fastapi import HTTPException
+    from sqlalchemy.orm import make_transient_to_detached
+
+    session = Mock(spec=Session)
+    session.get_bind.return_value.dialect.name = "postgresql"
+    session.scalar.return_value = False
+    row = NutritionEvent(
+        id=4,
+        subject_id=2,
+        day=date(2026, 1, 2),
+        source="day_close",
+        client_event_id="day-close:2026-01-02",
+        payload={"applied": False},
+    )
+    make_transient_to_detached(row)
+    service = Mock()
+    with pytest.raises(HTTPException) as failure:
+        nutrition_log._record_once(session, service, row)
+    assert failure.value.status_code == 503
+    session.rollback.assert_called_once()
+    session.refresh.assert_not_called()
+    service.record_domain_event.assert_not_called()
+
+
+def test_writer_admission_precedes_dispatch_and_releases_on_cancel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi import HTTPException
+
+    from app.routers import bayes_adherence as api
+
+    async def exercise() -> None:
+        ready = asyncio.Event()
+        release = asyncio.Event()
+        dispatched = 0
+
+        async def pause(operation: object) -> None:
+            nonlocal dispatched
+            dispatched += 1
+            if dispatched == 2:
+                ready.set()
+            await release.wait()
+
+        monkeypatch.setattr(api, "run_in_threadpool", pause)
+        first, second = [
+            asyncio.create_task(api.run_adherence_write(987, Mock())) for _ in range(2)
+        ]
+        await asyncio.wait_for(ready.wait(), timeout=5)
+        with pytest.raises(HTTPException) as failure:
+            await api.run_adherence_write(987, Mock())
+        assert failure.value.status_code == 503
+        assert dispatched == 2
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        release.set()
+        await api.run_adherence_write(988, Mock())
+        await api.run_adherence_write(987, Mock())
+        await second
+        assert 987 not in api._write_counts and 988 not in api._write_counts
+
+    asyncio.run(exercise())
+
+
+def test_db_lock_timeout_releases_admission_and_other_errors_propagate() -> None:
+    from fastapi import HTTPException
+    from sqlalchemy.exc import OperationalError
+
+    from app.routers import bayes_adherence as api
+
+    class LockTimeout(Exception):
+        sqlstate = "55P03"
+
+    session = Mock(spec=Session)
+    session.get_bind.return_value.dialect.name = "postgresql"
+    session.commit.side_effect = OperationalError("insert", None, LockTimeout())
+    row = NutritionEvent(subject_id=123, client_event_id="request")
+    with pytest.raises(HTTPException) as failure:
+        asyncio.run(
+            api.run_adherence_write(123, lambda: nutrition_log._record_once(session, Mock(), row))
+        )
+    assert failure.value.status_code == 503
+    assert 123 not in api._write_counts
+    session.rollback.assert_called_once()
+    with pytest.raises(OperationalError):
+        error = OperationalError("sql", None, Exception())
+        asyncio.run(api.run_adherence_write(123, Mock(side_effect=error)))
+    assert 123 not in api._write_counts

@@ -18,7 +18,9 @@ establish forecast accuracy.
 
 At UTC date D, the coaching builder reads only the authenticated subject's
 `day_close/day_closed` rows for [D−7, D). This is separate from recent activity,
-which includes today and may be filled by meal logs. The bounded query detects
+which includes today and may be filled by meal logs. The analyzer and bounded
+closing rows share one SQL statement so they observe the same committed data.
+The independent recent activity read keeps its previous window. The bounded query detects
 overflow with one extra row. An overflow yields `truncated`, unknown coverage
 and no estimate. Reading creates no analyzer state. A new snapshot reflects
 corrections and removal within the window without retaining a derived history.
@@ -48,14 +50,28 @@ days and changes in circumstances can limit generalization.
 
 ## Journal integrity
 
-The first accepted subject, date, source and key own the original outcome.
-The journal persists the pending event, then serializes application before
-refreshing the stored row. PostgreSQL uses a transaction-scoped subject lock.
-SQLite acquires a write lock before the refresh. The marker and analyzer update
-share the request session and commit together. A retry reuses the original
-payload, even if a later request changes the score. Verify interruption before
-marker persistence, retry after success, simultaneous duplicates and distinct
-first events in `tests/test_nutrition_log_idempotency.py`.
+The original outcome belongs to the first accepted subject, UTC date,
+source and key. The established compound key permits the same meal key on
+a new date (`app/models/events.py:49-61`,
+`alembic/versions/202512220001_add_nutrition_events.py:51-57`).
+Meals use the server's UTC date. Retrying across midnight therefore creates
+a new day's event. The optional occurrence timestamp does not override the key.
+A day close uses the submitted date. The public score fields accept JSON
+numbers from 0 to 1 and reject booleans and numeric strings.
+
+A keyed request persists the original pending event before application. An
+unkeyed meal stays uncommitted until its update succeeds. Direct and journal
+writers share a transaction-scoped subject lock on PostgreSQL. SQLite reserves
+the writer even for an absent analyzer row. Refresh the stored event under the
+lock, then commit the marker and analyzer change together. A keyed retry on
+the same date reuses the original payload. Verify these cases with
+`tests/test_nutrition_log_idempotency.py`.
+
+Each application process admits at most two pending writes per subject before
+worker dispatch. The third receives HTTP 503. PostgreSQL advisory acquisition
+uses a nonblocking try-lock and local lock waits are bounded to one second
+per lock. Database contention also returns 503. This per-process admission
+limit does not establish a global quota. Risk reads do not use writer slots.
 
 This guarantee covers the journal writers using this transaction path.
 Unkeyed meals remain distinct. Legacy pending rows may have affected v1 before
@@ -82,7 +98,9 @@ Brier is the mean squared probability error. Log loss uses natural logarithms.
 Report candidate minus baseline Brier, with negative values favoring the
 candidate. Empty outcomes yield undefined losses. The five probability bins
 start at 0, 0.2, 0.4, 0.6 and 0.8. Each includes its lower bound. The last
-includes 1. Report observed frequencies and sample sizes, with an undefined
+includes 1. Assign bins using the direct β/(α+β) ratio to retain 0.2 after
+three complete days. The v1 loss still uses the original service probability.
+Report observed frequencies and sample sizes, with an undefined
 frequency for an empty bin. Evaluation coverage divides observed days by the
 number of scheduled days.
 
@@ -100,6 +118,15 @@ calculation and ordering only. Real calibration, action usefulness and
 commercial impact remain unmeasured.
 
 ## Operational boundary
+
+Before rollout or rollback, drain old write traffic and verify all old
+application workers have stopped before admitting the new version. The
+self-hosted stop and start sequence (`scripts/deploy.sh:1587,1695`) illustrates
+that boundary. Compose recreation alone cannot prove that every replica has
+drained. Hold the transition if old writers remain or pending outcomes cannot
+be reconciled. Mixed versions are unsafe because old binaries ignore the lock
+and can persist the increment separately from its marker. A code rollback
+cannot repair previously counted events.
 
 Compare service latency (median and p95) and SQL counts before and after
 on identical empty, dense, write and replay cases. Keep the source, host,

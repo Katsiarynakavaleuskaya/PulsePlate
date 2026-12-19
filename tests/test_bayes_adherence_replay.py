@@ -6,6 +6,9 @@ from dataclasses import replace
 from datetime import timedelta
 import json
 import math
+from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
@@ -26,13 +29,30 @@ def test_four_day_reference_and_future_independence() -> None:
 
 
 def test_cli_preserves_worse_result_and_outputs_only_aggregates(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("DATABASE_URL", "unreachable://must-never-be-used")
     main(["--synthetic"])
     first = capsys.readouterr().out
-    main(["--synthetic"])
-    assert first == capsys.readouterr().out
+    isolated = subprocess.run(
+        [sys.executable, "-m", "scripts.evals.run_bayes_adherence_replay", "--synthetic"],
+        cwd=Path(__file__).resolve().parents[1],
+        env={
+            "HOME": str(tmp_path),
+            "TESTING": "true",
+            "APP_ENV": "test",
+            "SERVER_SALT": "synthetic-replay",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONNOUSERSITE": "1",
+            "DATABASE_URL": "unreachable://must-never-be-used",
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert isolated.returncode == 0, isolated.stderr
+    assert first == isolated.stdout
     assert all(s not in first for s in ("subject", "2026-", "example.invalid", "payload"))
     report = json.loads(first)
     four = report["four_days"]
@@ -69,3 +89,15 @@ def test_late_report_cannot_change_forecast_or_supply_an_outcome() -> None:
     rows = forecast([SyntheticDay((late,), ()), _day(1, 1)])
     assert rows[0].outcome is None and rows[0].exclusion == "late"
     assert rows[1].daily == 0.5
+
+
+def test_exact_one_fifth_edge_preserves_v1_loss_and_places_both_in_second_bin() -> None:
+    days = [_day(i, 1.0) for i in range(4)]
+    rows = forecast(days)
+    assert rows[-1].v1 == 1.0 - 4 / 5
+    assert rows[-1].daily == rows[-1].v1_bin_probability == 0.2
+    report = json.loads(json.dumps(summarize(days)))
+    for key in ("daily", "v1"):
+        assert [group["n"] for group in report[key]["bins"]] == [0, 3, 1, 0, 0]
+    losses = [p.v1**2 for p in rows if p.v1 is not None]
+    assert report["v1"]["brier"] == math.fsum(losses) / 4

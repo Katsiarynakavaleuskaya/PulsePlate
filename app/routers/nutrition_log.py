@@ -7,17 +7,22 @@ EN: PRO nutrition logging endpoints that feed the adherence micro-model.
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from functools import partial
 from typing import TYPE_CHECKING, cast
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import func, inspect, select, update
+from sqlalchemy import inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from starlette.concurrency import run_in_threadpool
 
 from app.middleware.api_tiers import CurrentUser, get_current_user, require_pro_tier
 from app.openapi.orm_imports import get_nutrition_event_model
-from app.routers.bayes_adherence import get_adherence_service
+from app.routers.bayes_adherence import (
+    bound_adherence_lock_wait,
+    get_adherence_service,
+    lock_adherence_writer,
+    run_adherence_write,
+)
 from app.schemas.bayes_adherence import AdherenceResponse
 from app.schemas.nutrition_log import DayCloseRequest, MealLogRequest
 from core.bayes.adherence_adapter import DomainEvent
@@ -190,7 +195,12 @@ def _record_once(
     source, key = record.source, record.client_event_id
     session.add(record)
     try:
-        session.commit()
+        bound_adherence_lock_wait(session)
+        if key is None:
+            # Without a replay key no retry could recover a committed pending row.
+            session.flush()
+        else:
+            session.commit()
     except IntegrityError as exc:
         session.rollback()
         if key is None or not _is_idempotency_violation(exc):
@@ -199,23 +209,14 @@ def _record_once(
         if existing is None or _is_event_applied(existing.payload):
             return _to_response(service.get(subject_id))
         record = existing
+    except Exception:
+        session.rollback()
+        raise
 
     try:
-        # Serialize even distinct first events before the initial analyzer upsert.
-        # An expired instance must not trigger a SELECT before the SQLite write lock.
-        if session.get_bind().dialect.name == "postgresql":
-            session.execute(select(func.pg_advisory_xact_lock(subject_id)))
-        else:
-            model = _nutrition_event_model()
-            identity = inspect(record).identity
-            if identity is None:
-                raise RuntimeError("Missing persisted nutrition event identity")
-            session.execute(
-                update(model)
-                .where(model.id == identity[0])
-                .values(id=model.id)
-                .execution_options(synchronize_session=False)
-            )
+        if inspect(record).identity is None:
+            raise RuntimeError("Missing persisted nutrition event identity")
+        lock_adherence_writer(session, subject_id)
         session.refresh(record, with_for_update=True)
         if (record.subject_id, record.day, record.source, record.client_event_id) != (
             subject_id,
@@ -262,7 +263,9 @@ async def log_meal(
             "applied": False,
         },
     )
-    return await run_in_threadpool(_record_once, session, service, record)
+    return await run_adherence_write(
+        current_user.user_id, partial(_record_once, session, service, record)
+    )
 
 
 @router.post("/day-close", response_model=AdherenceResponse, summary="Close day (PRO)")
@@ -288,4 +291,6 @@ async def close_day(
         client_event_id=f"day-close:{payload.day.isoformat()}",
         payload={"adherence_score": payload.adherence_score, "applied": False},
     )
-    return await run_in_threadpool(_record_once, session, service, record)
+    return await run_adherence_write(
+        current_user.user_id, partial(_record_once, session, service, record)
+    )

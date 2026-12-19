@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
-from core.bayes.adherence_model import AdherenceState, compute_metrics, update_state
+from core.bayes.adherence_model import AdherenceState, update_state
 
 WINDOW_DAYS = 7
 
@@ -108,7 +108,7 @@ def estimate_daily(
         observed_days=state.n,
         coverage=state.n / WINDOW_DAYS,
         last_observation_days_ago=age,
-        incomplete_probability=compute_metrics(state)[0] if state.n else None,
+        incomplete_probability=state.beta / (state.alpha + state.beta) if state.n else None,
         incomplete_shape=state.beta,
         complete_shape=state.alpha,
         exclusions=tuple(sorted(excluded.items())),

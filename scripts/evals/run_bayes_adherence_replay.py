@@ -39,6 +39,7 @@ class SyntheticDay:
 class Forecast:
     daily: float
     v1: float | None
+    v1_bin_probability: float | None
     outcome: int | None
     exclusion: str | None
 
@@ -74,12 +75,23 @@ def forecast(days: Sequence[SyntheticDay]) -> list[Forecast]:
                 day = _START + timedelta(days=offset)
                 estimate = estimate_daily(history, subject_id=_SUBJECT, today=day)
                 p = estimate.incomplete_probability
-                baseline = service.get(_SUBJECT).risk_slip if complete else None
+                baseline = service.get(_SUBJECT) if complete else None
 
                 # Open this day's outcome only after freezing both probabilities.
                 score, reason = resolve_day(entry.closes, subject_id=_SUBJECT, day=day)
                 outcome = None if score is None else int(score < 1)
-                predictions.append(Forecast(0.5 if p is None else p, baseline, outcome, reason))
+                predictions.append(
+                    Forecast(
+                        daily=0.5 if p is None else p,
+                        v1=baseline.risk_slip if baseline else None,
+                        # Subtracting the complementary mean can move exact bin edges down.
+                        v1_bin_probability=(
+                            baseline.beta / (baseline.alpha + baseline.beta) if baseline else None
+                        ),
+                        outcome=outcome,
+                        exclusion=reason,
+                    )
+                )
                 history.extend(row for row in entry.closes if row.day == day)
                 if entry.v1_events is None:
                     complete = False
@@ -91,9 +103,13 @@ def forecast(days: Sequence[SyntheticDay]) -> list[Forecast]:
     return predictions
 
 
-def _metrics(pairs: list[tuple[float, int]]) -> dict[str, object]:
+def _metrics(
+    pairs: list[tuple[float, int]], *, bin_probabilities: list[float] | None = None
+) -> dict[str, object]:
     bins: list[list[int]] = [[] for _ in range(5)]
-    for probability, outcome in pairs:
+    for index, (probability, outcome) in enumerate(pairs):
+        if bin_probabilities is not None:
+            probability = bin_probabilities[index]
         bins[min(int(probability * 5), 4)].append(outcome)
     return {
         "n": len(pairs),
@@ -109,6 +125,11 @@ def summarize(days: Sequence[SyntheticDay]) -> dict[str, object]:
     predictions = forecast(days)
     daily = [(r.daily, r.outcome) for r in predictions if r.outcome is not None]
     v1 = [(r.v1, r.outcome) for r in predictions if r.outcome is not None and r.v1 is not None]
+    v1_bins = [
+        r.v1_bin_probability
+        for r in predictions
+        if r.outcome is not None and r.v1_bin_probability is not None
+    ]
     complete = len(v1) == len(daily)
     losses = [(p - y) ** 2 for p, y in daily]
     return {
@@ -117,7 +138,7 @@ def summarize(days: Sequence[SyntheticDay]) -> dict[str, object]:
         "excluded_days": dict(Counter(r.exclusion for r in predictions if r.exclusion)),
         "daily": _metrics(daily),
         "constant": _metrics([(0.5, y) for _, y in daily]),
-        "v1": _metrics(v1) if complete else None,
+        "v1": _metrics(v1, bin_probabilities=v1_bins) if complete else None,
         "daily_minus_constant_brier": fmean(losses) - 0.25 if losses else None,
         "daily_minus_v1_brier": (
             fmean(losses) - fmean((p - y) ** 2 for p, y in v1) if losses and complete else None

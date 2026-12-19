@@ -5,12 +5,11 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import delete, event, func, select
+from sqlalchemy import delete, event, func, insert, select
 from sqlalchemy.orm import Session
 
 from app.models import NutritionEvent
@@ -289,29 +288,21 @@ def test_builder_rejects_unsupported_analyzer_key_and_degrades_invalid_state(
 )
 def test_builder_degrades_malformed_analyzer_payloads(
     configure_sqlite_database: Any,
-    monkeypatch: pytest.MonkeyPatch,
     payload: dict[str, object] | list[tuple[str, object]],
 ) -> None:
     user_id = 91_012
     with configure_sqlite_database.session_scope() as session:
         _reset_subjects(session, user_id)
-        if isinstance(payload, list):
-            # MutableDict rejects lists before persistence. Exercise the raw store boundary.
-            monkeypatch.setattr(
-                builder_module.SQLAlchemyAnalyzerStore,
-                "get_state",
-                lambda *args, **kwargs: SimpleNamespace(payload=payload),
+        # Core INSERT bypasses MutableDict coercion to exercise a malformed stored JSON value.
+        session.execute(
+            insert(AnalyzerStateModel).values(
+                user_id=user_id,
+                analyzer_key=DEFAULT_ANALYZER_KEY,
+                state_schema_version=1,
+                state_version=4,
+                payload=payload,
             )
-        else:
-            session.add(
-                AnalyzerStateModel(
-                    user_id=user_id,
-                    analyzer_key=DEFAULT_ANALYZER_KEY,
-                    state_schema_version=1,
-                    state_version=4,
-                    payload=payload,
-                )
-            )
+        )
 
     with configure_sqlite_database.session_scope() as session:
         state = build_user_coaching_state(user_id=user_id, session=session)
@@ -1181,7 +1172,7 @@ def test_daily_projection_reads_completed_dates_and_recomputes_without_prompt_ch
 
 
 @pytest.mark.parametrize("populated", [False, True], ids=["empty", "loaded"])
-def test_coaching_state_reads_one_validated_snapshot_in_three_queries(
+def test_coaching_state_reads_one_validated_snapshot_in_two_queries(
     configure_sqlite_database: Any, populated: bool
 ) -> None:
     uid = 92_044
@@ -1214,7 +1205,10 @@ def test_coaching_state_reads_one_validated_snapshot_in_three_queries(
         finally:
             event.remove(connection, "before_cursor_execute", capture)
 
-    assert len(statements) == 3
+    assert len(statements) == 2
+    assert "FROM analyzer_state" in statements[0] and "FROM nutrition_events" in statements[0]
+    assert state.daily_adherence is not None
+    assert state.daily_adherence.observed_days == int(populated)
     assert sum("FROM analyzer_state" in sql for sql in statements) == 1
     assert sum("FROM nutrition_events" in sql for sql in statements) == 2
     assert state.adherence.risk_slip == pytest.approx(0.2 if populated else 0.5)
