@@ -8,7 +8,8 @@ direct-user artifacts without promising a public self-service endpoint.
 
 | Artifact | Storage | Subject binding | Export | Delete | Notes |
 | --- | --- | --- | --- | --- | --- |
-| Account and user row | SQL `users` | Direct `user_id` | Yes | Yes | Public DSAR API still deferred until auth/ownership contract is explicit |
+| Legacy user row | SQL `users` | Direct `user_id` | Yes | Yes | Numeric support operations exclude permanent accounts |
+| Native account profile | SQL `account_profiles`, `account_profile_goals`, `account_profile_previews`, `account_profile_receipts` | Verified account session | Yes | Yes | Internal, profile data only |
 | RAG feedback | SQL `rag_feedback` | Direct `user_id` | Yes | Yes | Query/preview/response fields are minimized before persistence |
 | User knowledge corpus | SQL `user_knowledge` | Direct `user_id` | Yes | Yes | Personalization artifacts remain internal-only |
 | FitChef support outcomes | SQL `fitchef_support_outcome_events` | Credential-derived bigint subject, independent from `users.id` | Yes | Yes | Support-led exact-subject handling; no public DSAR endpoint; retained until deletion or reviewed change |
@@ -23,3 +24,33 @@ direct-user artifacts without promising a public self-service endpoint.
 - Pseudonymous security artifacts and minimized audit artifacts are not exposed as public self-service assets.
 - External AI providers and telemetry processors are disclosed separately in the compliance control plane, but they are not direct-user self-service DSAR artifacts in the current runtime.
 - Deletion is implemented as row removal or retention-driven cleanup, not arbitrary in-place editing.
+
+## Native account profile
+
+Use `export_profile` and `purge_profile` in `app/services/account_profile.py`
+only with the owner's active SEC-AUTH session. Keep credentials and exported
+data out of logs and ordinary support records. These helpers cover the profile,
+current and prior goal versions, associated permission state, pending changes
+and operation receipts. Export omits account and preview handles.
+Purge removes all four sets of rows together. It leaves login, subscriptions
+and unrelated account data intact. A pause or permission withdrawal preserves
+the owner's ability to read their profile.
+
+Previews cease to authorize confirmation after five minutes. The next successful
+profile transaction for that owner removes expired rows. Inactive accounts may
+therefore retain expired rows until cleanup or purge. Retain confirmed state,
+version links and idempotency receipts through the profile lifetime.
+Before public enablement, review retention and recovery for the deployment.
+
+### Recovery from a pre-revocation backup
+
+Keep the restored environment isolated with both `FEATURE_ACCOUNT_APPLE_SIGN_IN`
+and `FEATURE_ACCOUNT_PROFILE` off. A backup alone cannot establish which
+permissions, accounts or records were revoked or deleted after its timestamp.
+Within a maintenance transaction with access to all rows, apply
+`invalidate_restored_profiles` from the profile service. It clears login
+attempts, sessions, previews and grants, pauses active goals and advances
+profile revisions. Verify the committed result. Reconcile later withdrawals,
+blocks and deletions from independent records before reopening account access.
+If reconciliation is unavailable, keep access closed. Require fresh login and
+explicit permission before personalizing. No FitChef consumer is enabled here.

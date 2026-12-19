@@ -203,6 +203,22 @@ API_AUTHZ_CONTRACTS: tuple[ApiAuthzContract, ...] = (
         PrincipalSource.ACCOUNT_SESSION,
         OwnershipPolicy.AUTHENTICATED_SUBJECT,
     ),
+    *(
+        _contract(
+            method,
+            path,
+            AuthClass.ACCOUNT_BEARER,
+            MinimumTier.NONE,
+            PrincipalSource.ACCOUNT_SESSION,
+            OwnershipPolicy.AUTHENTICATED_SUBJECT,
+        )
+        for method, path in (
+            ("GET", "/api/v1/account/profile"),
+            ("POST", "/api/v1/account/profile/preview"),
+            ("POST", "/api/v1/account/profile/confirm"),
+            ("POST", "/api/v1/account/profile/restrict"),
+        )
+    ),
     _contract("POST", "/api/v1/bayes/adherence/event", *PRO_SUBJECT),
     _contract("GET", "/api/v1/bayes/adherence/risk", *PRO_SUBJECT),
     _contract(

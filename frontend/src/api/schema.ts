@@ -21,6 +21,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/account/profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Profile */
+        get: operations["read_profile_api_v1_account_profile_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/account/profile/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm Profile */
+        post: operations["confirm_profile_api_v1_account_profile_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/account/profile/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Profile */
+        post: operations["preview_profile_api_v1_account_profile_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/account/profile/restrict": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restrict Profile */
+        post: operations["restrict_profile_api_v1_account_profile_restrict_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/apple/exchange": {
         parameters: {
             query?: never;
@@ -2603,6 +2671,31 @@ export interface components {
             /** Score */
             score: number;
         };
+        /** CoachingGoal */
+        CoachingGoal: {
+            /**
+             * Code
+             * @constant
+             */
+            code: "meal_planning";
+            /**
+             * Ends Before
+             * Format: date
+             */
+            ends_before: string;
+            /**
+             * Starts On
+             * Format: date
+             */
+            starts_on: string;
+        };
+        /** ConfirmRequest */
+        ConfirmRequest: {
+            /** Operation Id */
+            operation_id: string;
+            /** Preview Ref */
+            preview_ref: string;
+        };
         /**
          * CurrencyDTO
          * @description Currency codes for price enrichment.
@@ -3192,6 +3285,18 @@ export interface components {
          * @enum {string}
          */
         FulfillmentMode: "pickup" | "delivery";
+        /** GoalVersion */
+        GoalVersion: {
+            goal: components["schemas"]["CoachingGoal"];
+            permission?: components["schemas"]["PlanningPermission"] | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "paused" | "withdrawn";
+            /** Version Ref */
+            version_ref: string;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -3578,6 +3683,45 @@ export interface components {
                     [key: string]: unknown;
                 };
             };
+        };
+        /**
+         * NutritionProfile
+         * @description Adult Apple profile compatible with the current Plate daily request.
+         */
+        NutritionProfile: {
+            /**
+             * Activity
+             * @enum {string}
+             */
+            activity: "sedentary" | "light" | "moderate" | "active" | "very_active";
+            /** Age */
+            age: number;
+            /**
+             * Age Observed On
+             * Format: date
+             */
+            age_observed_on: string;
+            /** Diet Flags */
+            diet_flags?: ("VEG" | "GF" | "DAIRY_FREE" | "LOW_COST" | "HIGH_PROTEIN" | "LOW_CARB" | "MEDITERRANEAN" | "VEGAN" | "KETO" | "PALEO")[] | null;
+            /**
+             * Goal
+             * @enum {string}
+             */
+            goal: "loss" | "maintain" | "gain";
+            /** Height Cm */
+            height_cm: number;
+            /**
+             * Sex
+             * @enum {string}
+             */
+            sex: "female" | "male";
+            /**
+             * Units
+             * @enum {string}
+             */
+            units: "metric" | "imperial";
+            /** Weight Kg */
+            weight_kg: number;
         };
         /**
          * NutritionSegmentData
@@ -3976,6 +4120,18 @@ export interface components {
          * @enum {string}
          */
         PaymentSource: "ios_app_store" | "erip_qr" | "swift_manual";
+        /** PlanningPermission */
+        PlanningPermission: {
+            /** Notice Version */
+            notice_version: string;
+            /** Permission Ref */
+            permission_ref: string;
+            /**
+             * Purpose
+             * @constant
+             */
+            purpose: "planning_prompts";
+        };
         /**
          * PlateRequest
          * @description RU: Запрос на генерацию «Моей Тарелки». EN: Request to generate 'My Plate'.
@@ -4050,6 +4206,55 @@ export interface components {
                 [key: string]: number;
             };
         };
+        /** PreviewRequest */
+        PreviewRequest: {
+            /** Base Revision */
+            base_revision: number;
+            /** Grant */
+            grant?: "planning_prompts" | null;
+            new_goal?: components["schemas"]["CoachingGoal"] | null;
+            profile?: components["schemas"]["ProfileEdit"] | null;
+            /**
+             * Resume
+             * @default false
+             */
+            resume: boolean;
+        };
+        /**
+         * ProfileConfirmation
+         * @description The receipt is historical. The state always reflects the latest owner snapshot.
+         */
+        ProfileConfirmation: {
+            /** Accepted Revision */
+            accepted_revision: number;
+            current: components["schemas"]["ProfileState"];
+            /** Operation Id */
+            operation_id: string;
+        };
+        /**
+         * ProfileEdit
+         * @description Patch semantics: only dietary preferences can be explicitly cleared.
+         */
+        ProfileEdit: {
+            /** Activity */
+            activity?: ("sedentary" | "light" | "moderate" | "active" | "very_active") | null;
+            /** Age */
+            age?: number | null;
+            /** Age Observed On */
+            age_observed_on?: string | null;
+            /** Diet Flags */
+            diet_flags?: ("VEG" | "GF" | "DAIRY_FREE" | "LOW_COST" | "HIGH_PROTEIN" | "LOW_CARB" | "MEDITERRANEAN" | "VEGAN" | "KETO" | "PALEO")[] | null;
+            /** Goal */
+            goal?: ("loss" | "maintain" | "gain") | null;
+            /** Height Cm */
+            height_cm?: number | null;
+            /** Sex */
+            sex?: ("female" | "male") | null;
+            /** Units */
+            units?: ("metric" | "imperial") | null;
+            /** Weight Kg */
+            weight_kg?: number | null;
+        };
         /**
          * ProfileInput
          * @description Reusable profile input for nutrition endpoints.
@@ -4115,6 +4320,46 @@ export interface components {
              * @description Body weight in kg
              */
             weight_kg: number;
+        };
+        /** ProfilePreview */
+        ProfilePreview: {
+            /** Base Revision */
+            base_revision: number;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Grant */
+            grant: "planning_prompts" | null;
+            new_goal: components["schemas"]["CoachingGoal"] | null;
+            /** Notice Version */
+            notice_version: string;
+            /** Preview Ref */
+            preview_ref: string;
+            /** Prior Goal Version */
+            prior_goal_version: string | null;
+            profile: components["schemas"]["NutritionProfile"];
+            /** Resume */
+            resume: boolean;
+        };
+        /** ProfileRead */
+        ProfileRead: {
+            state: components["schemas"]["ProfileState"] | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "empty" | "confirmed";
+            /** Writes Enabled */
+            writes_enabled: boolean;
+        };
+        /** ProfileState */
+        ProfileState: {
+            coaching?: components["schemas"]["GoalVersion"] | null;
+            profile: components["schemas"]["NutritionProfile"];
+            /** Revision */
+            revision: number;
         };
         /**
          * ProWeekPlanRequest
@@ -4221,6 +4466,18 @@ export interface components {
          * @enum {string}
          */
         ReconcileStatus: "pending" | "verified" | "rejected" | "not_required";
+        /** RestrictRequest */
+        RestrictRequest: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "pause" | "withdraw" | "revoke_permission";
+            /** Goal Version Ref */
+            goal_version_ref: string;
+            /** Permission Ref */
+            permission_ref?: string | null;
+        };
         /**
          * RuByCurrency
          * @description Currencies allowed in RU/BY manual payment flows.
@@ -5648,6 +5905,267 @@ export interface operations {
             };
             /** @description Account access disabled */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid account request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RateLimitErrorResponse"];
+                };
+            };
+            /** @description Account service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    read_profile_api_v1_account_profile_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfileRead"];
+                };
+            };
+            /** @description Invalid account credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Account access disabled */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid account request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RateLimitErrorResponse"];
+                };
+            };
+            /** @description Account service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    confirm_profile_api_v1_account_profile_confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfileConfirmation"];
+                };
+            };
+            /** @description Invalid account credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Account access disabled */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Profile or reviewed operation changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid account request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RateLimitErrorResponse"];
+                };
+            };
+            /** @description Account service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    preview_profile_api_v1_account_profile_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfilePreview"];
+                };
+            };
+            /** @description Invalid account credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Account access disabled */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Profile or reviewed operation changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid account request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RateLimitErrorResponse"];
+                };
+            };
+            /** @description Account service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    restrict_profile_api_v1_account_profile_restrict_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestrictRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfileState"];
+                };
+            };
+            /** @description Invalid account credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Account access disabled */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Profile or reviewed operation changed */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
