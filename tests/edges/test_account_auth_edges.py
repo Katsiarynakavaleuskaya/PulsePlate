@@ -12,7 +12,7 @@ import sys
 import textwrap
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
 from threading import Barrier, BoundedSemaphore
@@ -58,7 +58,8 @@ def signing_key() -> rsa.RSAPrivateKey:
 @dataclass
 class Provider:
     key: rsa.RSAPrivateKey
-    response: str = ""
+    response: str = field(default="", repr=False)
+    issued_identities: list[str] = field(default_factory=list, repr=False)
     calls: int = 0
     failure: str = ""
 
@@ -119,6 +120,7 @@ class Provider:
             return httpx.Response(200, content=b"broken")
         if self.failure == "no_token":
             return httpx.Response(200, json={})
+        self.issued_identities.append(self.response)
         return httpx.Response(
             200, json={"id_token": self.response, "refresh_token": "never-return"}
         )
@@ -196,7 +198,8 @@ def test_separate_sessions_owners_and_legacy_isolation(
         login(client, provider),
         login(client, provider, "owner-b"),
     )
-    assert first != second
+    if first == second:
+        pytest.fail("Independent logins reused a session credential", pytrace=False)
     me = checked(client.get(ME, headers=first))
     assert set(me) == {"account_ref", "status"}
     assert me == checked(client.get(ME, headers=second))
@@ -209,10 +212,9 @@ def test_separate_sessions_owners_and_legacy_isolation(
             select(AccountOwner.user_id).where(AccountOwner.account_ref == me["account_ref"])
         )
         assert user_id
-        assert (
-            first["Authorization"][7:]
-            not in session.scalars(select(AccountSession.token_digest)).all()
-        )
+        stored = set(session.scalars(select(AccountSession.token_digest)))
+        if any(headers["Authorization"][7:] in stored for headers in (first, second, other)):
+            pytest.fail("Session store contains a raw credential", pytrace=False)
     created = client.post(
         "/api/v1/users", headers=API_KEY_HEADERS, json={"email": "one@example.com", "name": "One"}
     )
@@ -240,13 +242,18 @@ def test_separate_sessions_owners_and_legacy_isolation(
     checked(client.get(ME, headers=third), 401)
     checked(client.get(ME, headers=other))
     assert provider.calls == 6
-    for sensitive in (
-        provider.response,
-        first["Authorization"],
+    raw_tokens = [
+        headers["Authorization"].removeprefix("Bearer ")
+        for headers in (first, second, other, third)
+    ]
+    protected = (
+        *raw_tokens,
+        *provider.issued_identities,
         "test-authorization-code",
         "never-return",
-    ):
-        assert sensitive not in caplog.text
+    )
+    if any(value in caplog.text for value in protected):
+        pytest.fail("Account credential found in captured logs", pytrace=False)
 
 
 def test_free_bmi_and_account_access_do_not_grant_paid_authority(
@@ -361,30 +368,21 @@ def test_exchange_validation_redacts_inputs(
     isolated_test_client: TestClient, provider: Provider
 ) -> None:
     client = isolated_test_client
+    payload = make_payload(client, provider)
+    encoded = json.dumps(payload)
     for content in (
-        b'{"code":"sensitive","extra":"x","state":"invalid"}',
-        b'{"code":"sensitive","code":"x","state":"invalid"}',
-        b'["sensitive"]',
-        b'{"code":"sensitive"',
-        b"sensitive" * 3000,
+        json.dumps({**payload, "extra": "sensitive"}),
+        json.dumps([payload]),
+        encoded[:-1],
+        encoded + " " * 16384,
     ):
         response = client.post(
             EXCHANGE, content=content, headers={"Content-Type": "application/json"}
         )
         checked(response, 422)
-        assert "sensitive" not in response.text
-    payload = make_payload(client, provider)
-    encoded = json.dumps(payload)
+        if any(value in response.text for value in (*payload.values(), "sensitive")):
+            pytest.fail("Invalid exchange echoed sensitive input", pytrace=False)
     checked(client.post(EXCHANGE, content=encoded, headers={"Content-Type": "text/plain"}), 422)
-    checked(client.post(EXCHANGE, json={**payload, "extra": "sensitive"}), 422)
-    checked(
-        client.post(
-            EXCHANGE,
-            content=encoded + " " * 16384,
-            headers={"Content-Type": "application/json"},
-        ),
-        422,
-    )
     assert not provider.calls
     checked(client.post(EXCHANGE, json=payload))
 
@@ -715,12 +713,15 @@ def test_login_rejects_bodies_and_duplicates_before_consumption(
     with db.get_session_factory()() as session:
         assert session.scalar(select(func.count()).select_from(AccountAttempt)) == 0
     payload = make_payload(client, provider)
-    for field in payload:
-        duplicate = '{"' + field + '":"ambiguous",' + json.dumps(payload)[1:]
-        checked(
-            client.post(EXCHANGE, content=duplicate, headers={"Content-Type": "application/json"}),
-            422,
+    for key, value in payload.items():
+        # Both first-wins and last-wins decoding would yield a valid request.
+        duplicate = json.dumps({key: value})[:-1] + "," + json.dumps(payload)[1:]
+        response = client.post(
+            EXCHANGE, content=duplicate, headers={"Content-Type": "application/json"}
         )
+        checked(response, 422)
+        if value in response.text:
+            pytest.fail("Duplicate field value echoed in validation response", pytrace=False)
     assert not provider.calls
     checked(client.post(EXCHANGE, json=payload))
 
@@ -953,17 +954,24 @@ def test_concurrent_key_refresh_is_single_flight(
 
         monkeypatch.setattr(apple, "_fetch", fetch)
         cache = apple.ApplePublicKeys()
-        async with httpx.AsyncClient(trust_env=False) as http:
-            first = asyncio.create_task(cache.get(http, "new"))
-            await asyncio.wait_for(entered.wait(), timeout=3)
-            second = asyncio.create_task(cache.get(http, "new"))
-            await asyncio.sleep(0)
-            release.set()
-            results = await asyncio.gather(first, second, return_exceptions=True)
+        async with asyncio.timeout(3), httpx.AsyncClient(trust_env=False) as http:
+
+            async def read_keys(*, follower: bool) -> list[object] | None:
+                if follower:
+                    # The leader cannot resume until this caller yields in get().
+                    release.set()
+                if failed:
+                    with pytest.raises(apple.AppleUnavailable):
+                        await cache.get(http, "new")
+                    return None
+                return await cache.get(http, "new")
+
+            async with asyncio.TaskGroup() as group:
+                first = group.create_task(read_keys(follower=False))
+                await entered.wait()
+                second = group.create_task(read_keys(follower=True))
             assert calls == 1
-            if failed:
-                assert all(isinstance(item, apple.AppleUnavailable) for item in results)
-            else:
-                assert results == [[{"kid": "new"}], [{"kid": "new"}]]
+            expected = None if failed else [{"kid": "new"}]
+            assert first.result() == second.result() == expected
 
     asyncio.run(run())
