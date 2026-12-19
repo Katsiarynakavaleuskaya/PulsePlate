@@ -190,12 +190,20 @@ class NutritionService: ObservableObject {
       issue = .missingProfile
       return
     }
-    guard account?.allowsPlate != false else {
-      issue = .transport(message: "Account origin mismatch")
-      return
+    let transport: ProDailyNutritionServicing
+    if let account {
+      // Use the account's verified origin and isolated HTTP client. The daily
+      // service supplies only its own PRO credential, never the account bearer.
+      guard let scoped = account.dailyService else {
+        issue = .missingProfile
+        return
+      }
+      transport = scoped
+    } else {
+      transport = dailyService
     }
     do {
-      let result = try await dailyService.fetchDailyNutrition(
+      let result = try await transport.fetchDailyNutrition(
         date: date, profile: profile, lang: profileProvider.languageCode(), apiKey: apiKey
       )
       guard request == requestID, source == account?.dataID, !Task.isCancelled else { return }

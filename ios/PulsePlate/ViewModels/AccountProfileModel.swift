@@ -82,6 +82,24 @@ struct ProfileDraft: Equatable {
 
 @MainActor @Observable
 final class AccountProfileModel {
+    #if DEBUG
+    static func trustedOrigin(_ raw: String?, appBase: URL) -> URL? {
+        // The Debug plist normally points to loopback. Only explicit opt-in to
+        // the canonical HTTPS origin may replace it for account requests.
+        let allowed: String
+        if appBase.absoluteString == "http://127.0.0.1:8000" {
+            allowed = "https://pulseplate.app"
+        } else {
+            allowed = appBase.absoluteString
+        }
+        guard let raw, raw == allowed,
+              let url = AppConfig.validateReleaseBaseURL(raw),
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+              url.path.isEmpty || url.path == "/" else { return nil }
+        return url
+    }
+    #endif
+
     static func live() -> AccountProfileModel? {
         #if DEBUG
         let process = ProcessInfo.processInfo
@@ -95,13 +113,13 @@ final class AccountProfileModel {
             return draft
         }
         guard process.environment["FEATURE_ACCOUNT_PROFILE"] == "1",
-              let url = AppConfig.validateReleaseBaseURL(process.environment["ACCOUNT_BASE_URL"]),
-              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
-              url.path.isEmpty || url.path == "/" else { return nil }
+              let configured = Bundle.main.object(forInfoDictionaryKey: "BASE_URL") as? String,
+              let appBase = URL(string: configured),
+              let url = trustedOrigin(process.environment["ACCOUNT_BASE_URL"], appBase: appBase)
+        else { return nil }
         let client = APIClient(baseURL: url, httpClient: HTTPClient.isolated())
         return AccountProfileModel(
-            service: AccountProfileService(client: client), vault: .keychain(origin: url),
-            allowsPlate: url.absoluteString == AppConfig.baseURL().absoluteString
+            service: AccountProfileService(client: client), vault: .keychain(origin: url)
         )
         #else
         return nil
@@ -120,6 +138,7 @@ final class AccountProfileModel {
     private(set) var snapshot: AccountSnapshot?
     private(set) var review: AccountPreview?
     private(set) var pending: AccountConfirm?
+    private(set) var confirmationUncertain = false
     private(set) var challenge: AppleAttempt?
     private(set) var message: String?
     private(set) var conflict = false
@@ -130,10 +149,13 @@ final class AccountProfileModel {
     var plateProfile: ProNutritionProfile? { loaded ? snapshot?.profile.plate : nil }
 
     var isUITest: Bool { service == nil }
-    let allowsPlate: Bool
+    var logoutPending: Bool { vault?.pendingCleanup() == true }
+    var dailyService: ProDailyNutritionServicing? {
+        guard loaded, signedIn, let service else { return nil }
+        return DefaultProDailyNutritionService(apiClient: service.client)
+    }
 
-    init(service: AccountProfileService?, vault: AccountVault?, allowsPlate: Bool = false) {
-        self.allowsPlate = allowsPlate
+    init(service: AccountProfileService?, vault: AccountVault?) {
         self.service = service
         self.vault = vault
         draft = baseline
@@ -151,7 +173,12 @@ final class AccountProfileModel {
         busy = true
         defer { if generation == epoch { busy = false } }
         do {
-            guard let token = try vault.read() else { return }
+            guard let token = try vault.read() else {
+                if vault.pendingCleanup() {
+                    await finishLogout(vault, service, epoch: epoch)
+                }
+                return
+            }
             let verified = try await AccountSession.verified(token: token, client: service.client)
             guard generation == epoch else { return }
             await enter(verified)
@@ -162,7 +189,11 @@ final class AccountProfileModel {
     }
 
     func prepareLogin() async {
-        guard !busy, session == nil, let service else { return }
+        guard !busy, session == nil, let service, let vault else { return }
+        if vault.pendingCleanup() {
+            await restore()
+            guard !busy, session == nil, !vault.pendingCleanup() else { return }
+        }
         challenge = nil
         message = nil
         busy = true
@@ -223,14 +254,25 @@ final class AccountProfileModel {
     }
 
     func logout() async {
-        let previous = session
+        guard let session, let vault, let service else { return }
+        session.beginLogout(in: vault)
         reset()
         let epoch = generation
-        do { try vault?.clear() } catch { message = "account.storageError" }
-        guard let previous, let service else { return }
-        do { try await previous.logout(client: service.client) } catch {
-            guard epoch == generation, message == nil else { return }
-            message = "account.logoutOffline"
+        busy = true
+        defer { if generation == epoch { busy = false } }
+        await finishLogout(vault, service, epoch: epoch)
+    }
+
+    private func finishLogout(
+        _ vault: AccountVault, _ service: AccountProfileService, epoch: UUID
+    ) async {
+        do {
+            try await vault.finishLogout(client: service.client)
+            guard epoch == generation else { return }
+            message = nil
+        } catch {
+            guard epoch == generation else { return }
+            message = error is APIError ? "account.logoutOffline" : "account.storageError"
         }
     }
 
@@ -244,11 +286,16 @@ final class AccountProfileModel {
     func edit() {
         review = nil
         pending = nil
+        confirmationUncertain = false
         message = nil
     }
 
     func foreground() async {
-        if signedIn { await refresh() }
+        if signedIn {
+            await refresh()
+        } else if vault?.pendingCleanup() == true {
+            await restore()
+        }
     }
 
     func refresh() async {
@@ -270,12 +317,13 @@ final class AccountProfileModel {
             writesEnabled = current.writesEnabled
             loaded = true
             dataID = UUID()
-            if conflict || ((hasDraft || review != nil) && prior != snapshot?.revision) {
-                edit()
+            if confirmationUncertain {
+                // A fresh read does not establish whether this operation committed.
+                // Only the original pair can fetch its receipt without duplicating it.
+                message = nil
+            } else if conflict || ((hasDraft || review != nil) && prior != snapshot?.revision) {
+                rebaseDraft()
                 conflict = true
-                let latest = ProfileDraft(snapshot?.profile)
-                draft.rebase(from: baseline, onto: latest)
-                baseline = latest
             } else if !hasDraft && review == nil {
                 discard()
             } else {
@@ -288,7 +336,7 @@ final class AccountProfileModel {
     }
 
     func preview() async {
-        guard writesEnabled, let proposal = draft.proposal(from: snapshot) else { return }
+        guard writesEnabled, pending == nil, let proposal = draft.proposal(from: snapshot) else { return }
         await perform { service, session, epoch in
             let result = try await service.preview(proposal, session)
             guard epoch == self.generation else { return }
@@ -308,17 +356,21 @@ final class AccountProfileModel {
     func confirm() async {
         guard writesEnabled, let pending, let review else { return }
         await perform { service, session, epoch in
+            self.confirmationUncertain = true
             let receipt = try await service.confirm(pending, session)
             guard epoch == self.generation else { return }
             guard receipt.operationId == pending.operationId,
                   receipt.acceptedRevision > review.baseRevision,
                   receipt.current.revision >= receipt.acceptedRevision else { throw APIError.invalidResponse }
-            self.apply(receipt.current)
+            self.snapshot = receipt.current
+            self.dataID = UUID()
+            self.discard()
+            self.message = "account.saved"
         }
     }
 
     func restrict(_ action: AccountRestriction.Action) async {
-        guard let snapshot, let goal = snapshot.coaching else { return }
+        guard !confirmationUncertain, let snapshot, let goal = snapshot.coaching else { return }
         let input = AccountRestriction(
             baseRevision: snapshot.revision, action: action, goalVersionRef: goal.versionRef,
             permissionRef: action == .revoke ? goal.permission?.permissionRef : nil
@@ -326,7 +378,15 @@ final class AccountProfileModel {
         await perform { service, session, epoch in
             let current = try await service.restrict(input, session)
             guard epoch == self.generation else { return }
-            self.apply(current, preservingDraft: true)
+            self.snapshot = current
+            self.dataID = UUID()
+            if self.hasDraft {
+                self.rebaseDraft()
+                self.conflict = self.conflict || current.profile != snapshot.profile
+            } else {
+                self.discard()
+            }
+            self.message = "account.restricted"
         }
     }
 
@@ -350,17 +410,11 @@ final class AccountProfileModel {
         }
     }
 
-    private func apply(_ current: AccountSnapshot, preservingDraft: Bool = false) {
-        snapshot = current
-        dataID = UUID()
-        if preservingDraft && hasDraft {
-            edit()
-            draft.grant = false
-            draft.resume = false
-        } else {
-            discard()
-        }
-        message = "account.saved"
+    private func rebaseDraft() {
+        edit()
+        let latest = ProfileDraft(snapshot?.profile)
+        draft.rebase(from: baseline, onto: latest)
+        baseline = latest
     }
 
     private func report(_ error: Error) {

@@ -345,3 +345,8 @@
 "account.offline" = "Sin conexión. No se han confirmado los cambios. Vuelve a intentarlo cuando tengas conexión.";
 "account.invalid" = "Comprueba los datos del perfil, las preferencias y las fechas.";
 "account.error" = "Los datos de la cuenta no están disponibles. Vuelve a intentarlo.";
+"account.retryLogout" = "Completar el cierre de sesión";
+"account.restricted" = "Se actualizó el objetivo o el permiso. Los demás cambios siguen en el borrador.";
+"account.uncertain" = "Se desconoce el resultado del guardado. Repite la misma confirmación para evitar cambios duplicados.";
+"account.retryConfirm" = "Reintentar la confirmación";
+"account.abandon" = "Dejar de reintentar y cargar el perfil más reciente";

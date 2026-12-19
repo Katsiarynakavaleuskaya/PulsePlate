@@ -32,7 +32,7 @@ struct AccountProfileForm: View {
                         if let current = model.snapshot { summary(current.profile) }
                     } header: { Text(text("account.current")) }
                 }
-                if let preview = model.review, model.writesEnabled {
+                if let preview = model.review, model.writesEnabled || model.confirmationUncertain {
                     review(preview)
                 } else {
                     if let goal = model.snapshot?.coaching { currentGoal(goal) }
@@ -53,7 +53,10 @@ struct AccountProfileForm: View {
     }
 
     @ViewBuilder private var login: some View {
-        if let attempt = model.challenge {
+        if model.logoutPending {
+            Button(text("account.retryLogout")) { Task { await model.restore() } }
+                .disabled(model.busy)
+        } else if let attempt = model.challenge {
             SignInWithAppleButton(.signIn) { request in
                 request.state = attempt.state
                 request.nonce = attempt.nonce
@@ -257,9 +260,19 @@ struct AccountProfileForm: View {
             } else if preview.newGoal != nil {
                 Text(text("account.noPermission"))
             }
-            Button(text("account.confirm")) { Task { await model.confirm() } }
-                .accessibilityIdentifier("account.confirm")
-            Button(text("account.edit")) { model.edit() }
+            if model.confirmationUncertain {
+                Text(text("account.uncertain"))
+                Button(text("account.retryConfirm")) { Task { await model.confirm() } }
+                    .disabled(!model.writesEnabled)
+                Button(text("account.abandon"), role: .destructive) {
+                    model.discard()
+                    Task { await model.refresh() }
+                }
+            } else {
+                Button(text("account.confirm")) { Task { await model.confirm() } }
+                    .accessibilityIdentifier("account.confirm")
+                Button(text("account.edit")) { model.edit() }
+            }
         }
     }
 }

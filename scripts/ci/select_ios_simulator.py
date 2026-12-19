@@ -17,9 +17,20 @@ from uuid import UUID
 
 IOS_27_RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-27-3"
 RUNTIME_VERSION = "27.3"
-PROVISION_TYPES = {
-    "iphone": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max",
-    "ipad": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB",
+# Same priority as the snapshot candidates in ios/fastlane/Fastfile. Names alone
+# cannot establish the actual model of a renamed simulator.
+_TYPE = "com.apple.CoreSimulator.SimDeviceType."
+SNAPSHOT_MODELS = {
+    "iphone": {
+        "iPhone 18 Pro Max": _TYPE + "iPhone-18-Pro-Max",
+        "iPhone 17 Pro Max": _TYPE + "iPhone-17-Pro-Max",
+        "iPhone 16 Pro Max": _TYPE + "iPhone-16-Pro-Max",
+    },
+    "ipad": {
+        "iPad Pro 13-inch (M5)": _TYPE + "iPad-Pro-13-inch-M5-12GB",
+        "iPad Pro 13-inch (M4)": _TYPE + "iPad-Pro-13-inch-M4-8GB",
+        "iPad Pro (12.9-inch) (6th generation)": _TYPE + "iPad-Pro-12-9-inch-6th-generation-8GB",
+    },
 }
 FAMILIES = {"iphone": "iPhone", "ipad": "iPad"}
 PREFERRED_NAMES = {
@@ -30,6 +41,9 @@ PREFERRED_NAMES = {
         "iPad Air 13-inch (M4)",
         "iPad Air 11-inch (M4)",
     ),
+}
+PROVISION_TYPES = {
+    family: models[PREFERRED_NAMES[family][0]] for family, models in SNAPSHOT_MODELS.items()
 }
 UDID_RE = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\Z")
 
@@ -113,18 +127,21 @@ def select_simulator(
             raise SelectionError(f"Duplicate simulator UDID for {name}")
         seen_udids.add(str(UUID(udid)).casefold())
         if snapshot:
-            if name != PREFERRED_NAMES[family][0]:
+            expected_type = SNAPSHOT_MODELS[family].get(name)
+            if expected_type is None:
                 continue
-            if type_id != PROVISION_TYPES[family] or product_family != FAMILIES[family]:
+            if type_id != expected_type or product_family != FAMILIES[family]:
                 raise SelectionError("Snapshot name does not match its device type")
         if product_family == FAMILIES[family]:
             candidates.append({"device_name": name, "udid": udid})
 
     if not candidates:
         raise MissingDevice(f"No available {FAMILIES[family]} simulator on iOS 27.3")
-    if snapshot and len(candidates) != 1:
-        raise SelectionError("Ambiguous snapshot simulator")
     preferred = PREFERRED_NAMES[family] if preferred_names is None else preferred_names
+    if snapshot:
+        preferred = tuple(SNAPSHOT_MODELS[family])
+        if len({item["device_name"] for item in candidates}) != len(candidates):
+            raise SelectionError("Ambiguous snapshot simulator")
     order = {name: index for index, name in enumerate(preferred)}
     candidates.sort(
         key=lambda item: (
@@ -209,12 +226,20 @@ def _destination(xcrun: str, family: str, *, provision: bool, snapshot: bool) ->
         if not provision:
             raise
 
-    name = PREFERRED_NAMES[family][0]
-    type_id = PROVISION_TYPES[family]
-    if not any(
-        row["identifier"] == type_id and row["productFamily"] == FAMILIES[family]
+    available = {
+        row["identifier"]
         for row in types["devicetypes"]
-    ):
+        if row["productFamily"] == FAMILIES[family]
+    }
+    models = (
+        SNAPSHOT_MODELS[family]
+        if snapshot
+        else {PREFERRED_NAMES[family][0]: PROVISION_TYPES[family]}
+    )
+    for name, type_id in models.items():
+        if type_id in available:
+            break
+    else:
         raise SelectionError(f"No supported {family} device type for provisioning")
     created = _native(xcrun, "simctl", "create", name, type_id, IOS_27_RUNTIME).strip()
     if not UDID_RE.fullmatch(created) or not _available(xcrun):
@@ -225,8 +250,8 @@ def _destination(xcrun: str, family: str, *, provision: bool, snapshot: bool) ->
         family=family,
         snapshot=True,
     )
-    if selected["udid"].casefold() != created.casefold():
-        raise SelectionError("Created simulator UDID did not match the inventory")
+    if selected["device_name"] != name or selected["udid"].casefold() != created.casefold():
+        raise SelectionError("Created simulator model or UDID did not match the inventory")
     return selected
 
 

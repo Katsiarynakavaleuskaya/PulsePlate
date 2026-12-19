@@ -80,6 +80,13 @@ nonisolated public final class HTTPClient: HTTPClientProtocol, Sendable {
         }
 
         if privateTransport {
+            if httpResponse.statusCode == 422 {
+                // Keep the validation recovery action without exposing a server
+                // message, field location or rejected input in local diagnostics.
+                throw APIError.validation(ValidationErrorResponse(detail: [
+                    ValidationErrorItem(loc: [], msg: "Invalid input", type: "validation")
+                ]))
+            }
             guard (200...299).contains(httpResponse.statusCode) else {
                 throw APIError.api(statusCode: httpResponse.statusCode, message: "Request rejected")
             }

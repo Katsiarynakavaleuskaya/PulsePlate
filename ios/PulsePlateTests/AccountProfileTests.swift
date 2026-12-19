@@ -32,7 +32,7 @@ final class AccountProfileTests: XCTestCase {
         let base = try XCTUnwrap(URL(string: "https://account.invalid"))
         return AccountProfileModel(
             service: AccountProfileService(client: APIClient(baseURL: base, httpClient: http)),
-            vault: storage.vault, allowsPlate: true
+            vault: storage.vault
         )
     }
 
@@ -105,6 +105,15 @@ final class AccountProfileTests: XCTestCase {
         await account.confirm()
         XCTAssertEqual(account.message, "account.offline")
         XCTAssertNil(account.snapshot)
+        XCTAssertTrue(account.confirmationUncertain)
+        http.enqueue(.json(read(2)))
+        await account.foreground()
+        XCTAssertEqual(account.snapshot?.revision, 2)
+        XCTAssertEqual(account.pending, pending)
+        XCTAssertNotNil(account.review)
+        XCTAssertFalse(account.conflict)
+        await account.preview()
+        XCTAssertEqual(http.requests.count, 5)
         http.enqueue(.json("""
             {"operation_id":"\(pending.operationId)","accepted_revision":1,"current":\(state(3))}
             """))
@@ -112,8 +121,11 @@ final class AccountProfileTests: XCTestCase {
         XCTAssertEqual(account.snapshot?.revision, 3)
         XCTAssertEqual(account.plateProfile?.weightKg, 81.9)
         XCTAssertNil(account.pending)
-        XCTAssertEqual(http.requests.count, 5)
-        for request in http.requests.suffix(2) {
+        XCTAssertFalse(account.confirmationUncertain)
+        XCTAssertEqual(http.requests.count, 6)
+        let attempts = http.requests.filter { $0.url?.path == "/api/v1/account/profile/confirm" }
+        XCTAssertEqual(attempts.count, 2)
+        for request in attempts {
             let json = try body(request)
             XCTAssertEqual(json as? [String: String], [
                 "operation_id": pending.operationId, "preview_ref": "proposal"
@@ -127,6 +139,30 @@ final class AccountProfileTests: XCTestCase {
         await secondDevice.start()
         XCTAssertEqual(secondDevice.snapshot?.revision, account.snapshot?.revision)
         XCTAssertEqual(secondDevice.plateProfile, account.plateProfile)
+    }
+
+    func testUncertainConfirmationCanBeAbandonedOrResolvedByConflict() async throws {
+        for abandon in [true, false] {
+            let http = AccountHTTPStub([
+                .json(owner), .json(empty), .json(preview), .failure(.transport("offline")),
+                .json(read(2)), .failure(.api(statusCode: 409, message: "expired")), .json(read(3))
+            ])
+            let account = try model(http)
+            await account.start()
+            fill(account)
+            await account.preview()
+            await account.confirm()
+            await account.refresh()
+            XCTAssertTrue(account.confirmationUncertain)
+            if abandon { account.discard() }
+            await account.confirm()
+            XCTAssertNil(account.pending)
+            XCTAssertNil(account.review)
+            XCTAssertFalse(account.confirmationUncertain)
+            XCTAssertEqual(account.snapshot?.revision, abandon ? 2 : 3)
+            XCTAssertEqual(account.conflict, !abandon)
+            XCTAssertEqual(http.requests.count, abandon ? 5 : 7)
+        }
     }
 
     func testConflictPreservesOnlyIntentAndRequiresFreshReview() async throws {
@@ -151,6 +187,32 @@ final class AccountProfileTests: XCTestCase {
         let input = try body(http.requests[2])
         XCTAssertEqual(input["grant"] as? String, "planning_prompts")
         XCTAssertEqual((input["new_goal"] as? [String: String])?["code"], "meal_planning")
+    }
+
+    func testRepeatedPauseRebasesDraftOntoNewerProfileWithoutSavingEdits() async throws {
+        let active = #"{"version_ref":"goal1","goal":\#(goal),"status":"active","permission":null}"#
+        let paused = active.replacingOccurrences(of: "active", with: "paused")
+        let newer = state(6, coaching: paused).replacingOccurrences(of: "171.125", with: "173.5")
+        let http = AccountHTTPStub([
+            .json(owner), .json(read(4, coaching: active)), .json(newer),
+            .failure(.api(statusCode: 422, message: "invalid"))
+        ])
+        let account = try model(http)
+        await account.start()
+        account.draft.weight = "77,35"
+        account.draft.grant = true
+        await account.restrict(.pause)
+        XCTAssertEqual(account.message, "account.restricted")
+        XCTAssertEqual(account.draft.weight, "77,35")
+        XCTAssertEqual(account.draft.height, "173.5")
+        XCTAssertEqual(account.plateProfile?.weightKg, 81.9)
+        XCTAssertFalse(account.draft.grant)
+        XCTAssertTrue(account.conflict)
+        await account.preview()
+        let request = try body(try XCTUnwrap(http.requests.last))
+        XCTAssertEqual(request["base_revision"] as? Int, 6)
+        XCTAssertEqual(request["profile"] as? [String: Double], ["weight_kg": 77.35])
+        XCTAssertNil(request["grant"])
     }
 
     func testPermissionRevocationIndependentOfWriteAvailability() async throws {
@@ -208,6 +270,56 @@ final class AccountProfileTests: XCTestCase {
         XCTAssertEqual(http.requests.last?.url?.path, "/api/v1/auth/logout")
     }
 
+    func testFailedLogoutOnlyRetriesRevocationAcrossRestartAndKeychainFailures() async throws {
+        let http = AccountHTTPStub([
+            .json(owner), .json(read(1)), .failure(.transport("offline")),
+            .failure(.transport("offline")), .failure(.emptyResponse(statusCode: 204)),
+            .failure(.emptyResponse(statusCode: 204))
+        ])
+        let storage = TestSessionStore()
+        let account = try model(http, storage: storage)
+        await account.start()
+        storage.setLocked(true)
+        await account.logout()
+        XCTAssertFalse(account.signedIn)
+        XCTAssertTrue(account.logoutPending)
+        XCTAssertNil(try storage.vault.read())
+        let restarted = try model(http, storage: storage)
+        await restarted.start()
+        XCTAssertTrue(restarted.logoutPending)
+        await restarted.foreground()
+        XCTAssertTrue(restarted.logoutPending)
+        XCTAssertEqual(restarted.message, "account.storageError")
+        storage.setLocked(false)
+        await restarted.foreground()
+        XCTAssertFalse(restarted.logoutPending)
+        XCTAssertFalse(restarted.signedIn)
+        XCTAssertNil(try storage.vault.read())
+        XCTAssertEqual(http.requests.count, 6)
+        for request in http.requests.dropFirst(2) {
+            XCTAssertEqual(request.url?.path, "/api/v1/auth/logout")
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization") != nil)
+        }
+    }
+
+    func testPendingKeychainItemCannotRestoreAfterMarkerReset() async throws {
+        let http = AccountHTTPStub([
+            .json(owner), .json(read(1)), .failure(.transport("offline")),
+            .failure(.emptyResponse(statusCode: 204))
+        ])
+        let storage = TestSessionStore()
+        let account = try model(http, storage: storage)
+        await account.start()
+        await account.logout()
+        storage.vault.markCleanup(false)
+        let restarted = try model(http, storage: storage)
+        await restarted.start()
+        XCTAssertFalse(restarted.signedIn)
+        XCTAssertFalse(restarted.logoutPending)
+        XCTAssertEqual(http.requests.last?.url?.path, "/api/v1/auth/logout")
+        XCTAssertEqual(http.requests.count, 4)
+    }
+
     func testLateReadAndExpiredResponseCannotCrossSessionEvenForSameOwner() async throws {
         for nextOwner in ["A", "B"] {
             let gate = AccountGate()
@@ -234,16 +346,56 @@ final class AccountProfileTests: XCTestCase {
         }
     }
 
+    #if DEBUG
+    func testDebugAccountOriginRequiresExplicitTrustedHTTPS() throws {
+        let loopback = try XCTUnwrap(URL(string: "http://127.0.0.1:8000"))
+        let trusted = try XCTUnwrap(URL(string: "https://staging.invalid"))
+        let canonical = "https://pulseplate.app"
+        XCTAssertEqual(AccountProfileModel.trustedOrigin(canonical, appBase: loopback)?.absoluteString, canonical)
+        XCTAssertEqual(AccountProfileModel.trustedOrigin(trusted.absoluteString, appBase: trusted), trusted)
+        XCTAssertNil(AccountProfileModel.trustedOrigin(canonical, appBase: trusted))
+        XCTAssertNil(AccountProfileModel.trustedOrigin(nil, appBase: loopback))
+        for invalid in [loopback.absoluteString, trusted.absoluteString, canonical + ".invalid",
+                        canonical + "@bad.invalid", canonical + "/api", canonical + "?a=b"] {
+            XCTAssertNil(AccountProfileModel.trustedOrigin(invalid, appBase: loopback))
+        }
+    }
+    #endif
+
+    func testIsolatedValidationUsesOpenProfileWithoutReflectingPrivateInputs() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PrivateValidationStub.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let base = try XCTUnwrap(URL(string: "https://test.invalid"))
+        let http = HTTPClient(session: session, privateTransport: true)
+        let accountHTTP = AccountHTTPStub([.json(owner), .json(read(2))])
+        let loadedAccount = try model(accountHTTP)
+        await loadedAccount.start()
+        let provider = ConfirmedTestProfile(profile: try XCTUnwrap(loadedAccount.plateProfile))
+        let nutrition = NutritionService(
+            apiClient: APIClient(baseURL: base, httpClient: http),
+            profileProvider: provider, apiKeyProvider: { "synthetic" }
+        )
+        await nutrition.fetchNutritionData()
+        XCTAssertEqual(nutrition.issue?.primaryAction, .openProfile)
+        XCTAssertEqual(nutrition.issue, .validation(message: "Invalid input"))
+    }
+
     func testDailyQueryKeepsDecimalValuesAndDoesNotEscapeQuestionMark() async throws {
         let http = AccountHTTPStub([.json(owner), .json(read(2)), .failure(.transport("offline"))])
         let account = try model(http)
         await account.start()
-        let base = try XCTUnwrap(URL(string: "https://account.invalid"))
+        let base = try XCTUnwrap(URL(string: "http://127.0.0.1:8000"))
+        let local = AccountHTTPStub([])
         let nutrition = NutritionService(
-            apiClient: APIClient(baseURL: base, httpClient: http), apiKeyProvider: { "synthetic" }
+            apiClient: APIClient(baseURL: base, httpClient: local), apiKeyProvider: { "synthetic" }
         )
         await nutrition.fetchNutritionData(account: account)
+        XCTAssertTrue(local.requests.isEmpty)
         let request = try XCTUnwrap(http.requests.last)
+        XCTAssertEqual(request.url?.host, "account.invalid")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-API-Key"), "synthetic")
         XCTAssertEqual(request.url?.path, "/api/v1/pro/nutrition/daily")
         XCTAssertTrue(request.url?.query?.contains("height_cm=171.125&weight_kg=81.9") == true)
         XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
@@ -254,11 +406,24 @@ private nonisolated final class TestSessionStore: @unchecked Sendable {
     private let lock = NSLock()
     private var token: String? = String(repeating: "t", count: 43)
 
+    private var locked = false
+    private var pending = false
+
+    func setLocked(_ value: Bool) { lock.withLock { locked = value } }
+
     var vault: AccountVault {
         AccountVault(
-            read: { self.lock.withLock { self.token } },
-            write: { value in self.lock.withLock { self.token = value } },
-            clear: { self.lock.withLock { self.token = nil } }
+            readStored: { self.lock.withLock { self.token } },
+            writeStored: { value in try self.lock.withLock {
+                if self.locked { throw TestVaultError.locked }
+                self.token = value
+            } },
+            clearStored: { try self.lock.withLock {
+                if self.locked { throw TestVaultError.locked }
+                self.token = nil
+            } },
+            pendingCleanup: { self.lock.withLock { self.pending } },
+            markCleanup: { value in self.lock.withLock { self.pending = value } }
         )
     }
 }
@@ -315,4 +480,30 @@ private nonisolated final class AccountHTTPStub: HTTPClientProtocol, @unchecked 
             return try decoder.decode(T.self, from: Data(value.utf8))
         }
     }
+}
+
+private enum TestVaultError: Error { case locked }
+
+private nonisolated struct ConfirmedTestProfile: ProfileProviding {
+    let profile: ProNutritionProfile
+    func proNutritionProfile() -> ProNutritionProfile? { profile }
+    func languageCode() -> String { "en" }
+}
+
+private final class PrivateValidationStub: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url,
+              let response = HTTPURLResponse(url: url, statusCode: 422, httpVersion: nil, headerFields: nil)
+        else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let payload = #"{"detail":[{"type":"bad","loc":["private"],"msg":"private user value"}]}"#
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(payload.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }

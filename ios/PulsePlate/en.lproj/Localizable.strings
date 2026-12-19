@@ -329,3 +329,8 @@
 "account.offline" = "No connection. Changes are unconfirmed. Retry when online.";
 "account.invalid" = "Check your profile details, preferences and dates.";
 "account.error" = "Account details are unavailable. Please try again.";
+"account.retryLogout" = "Finish signing out";
+"account.restricted" = "The goal or permission was updated. Other edits stay in your draft.";
+"account.uncertain" = "The save result is unknown. Retry the same confirmation to avoid duplicate changes.";
+"account.retryConfirm" = "Retry confirmation";
+"account.abandon" = "Stop retrying and reload the latest profile";

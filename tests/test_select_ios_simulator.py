@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -657,3 +658,87 @@ def test_snapshot_cli_checks_both_devices_without_recreating_or_publishing(
     assert selector.main() == 0
     out = capsys.readouterr().out
     assert IPHONE_UDID in out and IPAD_UDID in out
+
+
+@pytest.mark.parametrize("family", ["iphone", "ipad"])
+def test_snapshot_models_match_fastlane_order(family: str) -> None:
+    fastfile = Path(__file__).resolve().parents[1] / "ios/fastlane/Fastfile"
+    block = fastfile.read_text().split(f"{family.upper()}_DEVICE_CANDIDATES = [", 1)[1]
+    names = re.findall(r'"([^"]+)"', block.split("].freeze", 1)[0])
+    assert list(selector.SNAPSHOT_MODELS[family]) == names
+
+
+@pytest.mark.parametrize(
+    ("family", "model", "suffix"),
+    [
+        ("iphone", "iPhone 17 Pro Max", "iPhone-17-Pro-Max"),
+        ("iphone", "iPhone 16 Pro Max", "iPhone-16-Pro-Max"),
+        ("ipad", "iPad Pro 13-inch (M4)", "iPad-Pro-13-inch-M4-8GB"),
+        ("ipad", "iPad Pro (12.9-inch) (6th generation)", "iPad-Pro-12-9-inch-6th-generation-8GB"),
+    ],
+)
+@pytest.mark.parametrize("action", ["reuse", "create", "wrong-udid", "wrong-model"])
+def test_snapshot_fallback_preserves_family_model_and_created_identity(
+    monkeypatch: pytest.MonkeyPatch, family: str, model: str, suffix: str, action: str
+) -> None:
+    type_id = f"com.apple.CoreSimulator.SimDeviceType.{suffix}"
+    product = selector.FAMILIES[family]
+    preferred = selector.PROVISION_TYPES[family]
+    udid = IPHONE_UDID if family == "iphone" else IPAD_UDID
+    created: list[str] = []
+
+    def invoke(*args: str) -> str:
+        expected = (model, type_id, selector.IOS_27_RUNTIME)
+        assert args == ("/usr/bin/xcrun", "simctl", "create", *expected)
+        created.append(model)
+        return OTHER_IPHONE_UDID if action == "wrong-udid" else udid
+
+    def inventory(tool: str, *args: str) -> dict[str, object]:
+        assert tool == "/usr/bin/xcrun"
+        if args == ("runtimes",):
+            return {"runtimes": [_runtime()]}
+        if args == ("devicetypes",):
+            entries = [{"identifier": type_id, "productFamily": product}]
+            if action in {"reuse", "wrong-model"}:
+                entries.append({"identifier": preferred, "productFamily": product})
+            return {"devicetypes": entries}
+        assert args == ("devices", "available")
+        row = {
+            "name": model,
+            "deviceTypeIdentifier": preferred if action == "wrong-model" else type_id,
+            "udid": udid,
+            "isAvailable": True,
+        }
+        visible = created or action in {"reuse", "wrong-model"}
+        return {"devices": {selector.IOS_27_RUNTIME: [row] if visible else []}}
+
+    monkeypatch.setattr(selector, "_native_inventory", inventory)
+    monkeypatch.setattr(selector, "_native", invoke)
+    if action in {"wrong-udid", "wrong-model"}:
+        with pytest.raises(selector.SelectionError):
+            selector._destination("/usr/bin/xcrun", family, provision=True, snapshot=True)
+    else:
+        result = selector._destination("/usr/bin/xcrun", family, provision=True, snapshot=True)
+        assert result["device_name"] == model
+        assert result["udid"] == udid
+    assert created == ([] if action in {"reuse", "wrong-model"} else [model])
+
+
+@pytest.mark.parametrize("family", ["iphone", "ipad"])
+def test_snapshot_prefers_fastlane_order_over_inventory_order(family: str) -> None:
+    models = list(selector.SNAPSHOT_MODELS[family].items())
+    ids = [IPHONE_UDID, IPAD_UDID]
+    rows = [
+        {"name": name, "deviceTypeIdentifier": type_id, "udid": udid, "isAvailable": True}
+        for (name, type_id), udid in zip(reversed(models[1:]), ids, strict=True)
+    ]
+    types = [
+        {"identifier": type_id, "productFamily": selector.FAMILIES[family]} for _, type_id in models
+    ]
+    selected = selector.select_simulator(
+        {"devices": {selector.IOS_27_RUNTIME: rows}},
+        {"devicetypes": types},
+        family=family,
+        snapshot=True,
+    )
+    assert selected["device_name"] == models[1][0]
