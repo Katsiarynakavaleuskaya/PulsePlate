@@ -5849,6 +5849,7 @@ def test_test_pr_contract_capture_supports_real_ci_root_conftest(tmp_path: Path)
             (profile / name).mkdir()
         database = profile / "batch.sqlite"
         coverage = profile / ".coverage"
+        pytest_cache = profile / "pytest-cache"
         junit = profile / "result.xml"
         command = [
             sys.executable,
@@ -5868,6 +5869,8 @@ def test_test_pr_contract_capture_supports_real_ci_root_conftest(tmp_path: Path)
             "--basetemp=" + str(profile / "pytest"),
             "-o",
             "junit_family=legacy",
+            "-o",
+            "cache_dir=" + str(pytest_cache),
         ]
         # A complete allowlist supplies synthetic CI/DB state, never host credentials.
         environment = {
@@ -5934,6 +5937,13 @@ def test_test_pr_contract_capture_supports_real_ci_root_conftest(tmp_path: Path)
             cases = list(ET.parse(junit).getroot().iter("testcase"))
             assert len(cases) == 1 and cases[0].get("name") == node
             assert cases[0].find("failure") is None and cases[0].find("error") is None
+            display_cache = (
+                pytest_cache.relative_to(REPO_ROOT)
+                if pytest_cache.is_relative_to(REPO_ROOT)
+                else pytest_cache
+            )
+            assert f"cachedir: {display_cache}" in result.stdout
+            assert json.loads((pytest_cache / "v" / "cache" / "nodeids").read_text()) == [target]
 
 
 def test_test_pr_contract_139_retains_real_pytest_and_native_stderr_transport(
@@ -9927,6 +9937,8 @@ def test_test_pr_contract_capture_preserves_timeout_output_and_primary_failure(
             "--basetemp=" + str(profile / "pytest"),
             "-o",
             "junit_family=legacy",
+            "-o",
+            "cache_dir=" + str(profile / "pytest-cache"),
         ]
         assert kwargs == {
             "cwd": REPO_ROOT,

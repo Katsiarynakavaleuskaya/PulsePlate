@@ -97,7 +97,7 @@ repos:
         additional_dependencies:
           # Keep in sync with requirements.txt / pyproject.toml.
           # Pre-commit mypy runs in an isolated env and needs runtime deps to avoid Any pollution.
-          - pydantic==2.13.4
+          - pydantic==2.14.1
           - types-PyYAML==6.0.12.20260815
         args:
           - --pretty

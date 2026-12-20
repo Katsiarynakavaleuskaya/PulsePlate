@@ -3047,8 +3047,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Overall allowances include setup, queued shard waves and coverage/upload.
-        # Per-shard watchdog remains 4800s; test work is unchanged.
+        # The job budget covers setup, queued shard waves, coverage and uploads.
+        # Each Python version sets its own per-shard watchdog in the test step.
         include:
           - python-version: '3.11'
             timeout-minutes: 180

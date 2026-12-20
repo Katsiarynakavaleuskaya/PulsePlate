@@ -3296,15 +3296,14 @@ def test_repo_mypy_dev_requirement_surfaces_no_longer_need_emergency_fallback() 
     assert not any(package == "mypy" for package, _version in artifacts)
 
 
-def _assert_black_install_profile(repo_root: Path) -> None:
+def _assert_tool_install_profile(repo_root: Path, package: str, *other_inputs: str) -> None:
     """Use live artifact pins and source membership, without a second security floor."""
     selected: str | None = None
     for filename in (
         "requirements-dev.txt",
         "requirements-lock.txt",
         "requirements-dev.in",
-        "constraints.txt",
-        "requirements-all.txt",
+        *other_inputs,
     ):
         path = repo_root / filename
         entries = [
@@ -3312,8 +3311,8 @@ def _assert_black_install_profile(repo_root: Path) -> None:
             for raw in path.read_text(encoding="utf-8").splitlines()
             if (line := raw.split("#", 1)[0].strip()) and not line.startswith("-")
         ]
-        matching = [entry for entry in entries if canonicalize_name(entry.name) == "black"]
-        assert len(matching) == 1, f"{filename}: expected one Black owner"
+        matching = [entry for entry in entries if canonicalize_name(entry.name) == package]
+        assert len(matching) == 1, f"{filename}: expected one {package} owner"
         requirement = matching[0]
         assert requirement.marker is None and requirement.url is None and not requirement.extras
         if filename in {"requirements-dev.txt", "requirements-lock.txt"}:
@@ -3321,14 +3320,18 @@ def _assert_black_install_profile(repo_root: Path) -> None:
             assert len(specifiers) == 1 and specifiers[0].operator == "=="
             assert "*" not in specifiers[0].version
             version = str(Version(specifiers[0].version))
-            assert ("black", version) in installer._exact_locked_artifacts([path])
+            assert (package, version) in installer._exact_locked_artifacts([path])
             if selected is None:
                 selected = version
             else:
-                assert version == selected, "Black installed profile locks disagree"
+                assert version == selected, f"{package} installed profile locks disagree"
         else:
             assert selected is not None and requirement.specifier
-            assert requirement.specifier.contains(selected), "Black is outside owning input range"
+            assert requirement.specifier.contains(selected), f"{package} outside owning input range"
+
+
+def _assert_black_install_profile(repo_root: Path) -> None:
+    _assert_tool_install_profile(repo_root, "black", "constraints.txt", "requirements-all.txt")
 
 
 def test_repo_quality_tooling_profile_matches_dependabot_replacement_contract() -> None:
@@ -3349,8 +3352,7 @@ def test_repo_quality_tooling_profile_matches_dependabot_replacement_contract() 
     assert ("mypy", "2.3.1") in _exact_requirement_pairs(requirements_dev_in)
     assert ("mypy", "2.3.1") in _exact_requirement_pairs(requirements_dev_txt)
     assert ("ruff", expected_ruff_version) in _exact_requirement_pairs(requirements_dev_txt)
-    assert ("ast-serialize", "0.6.0") in _exact_requirement_pairs(requirements_dev_txt)
-    assert ("ast-serialize", "0.6.0") in _exact_requirement_pairs(requirements_lock_txt)
+    _assert_tool_install_profile(REPO_ROOT, "ast-serialize")
     assert ("librt", "0.13.0") in _exact_requirement_pairs(requirements_dev_txt)
     assert ("librt", "0.13.0") in _exact_requirement_pairs(requirements_lock_txt)
     assert ("ruff", expected_ruff_version) in _exact_requirement_pairs(requirements_lock_txt)
@@ -9236,6 +9238,38 @@ def test_black_installer_profile_rejects_ambiguous_or_incompatible_inputs(
         path.write_text(path.read_text().replace("black~=26.10.1", "black~=26.11.0"))
     with pytest.raises(AssertionError):
         _assert_black_install_profile(future_black_profile_repo)
+
+
+@pytest.mark.parametrize(
+    ("case", "diagnostic"),
+    (
+        ("later-patch", None),
+        ("mismatch", "ast-serialize installed profile locks disagree"),
+        ("duplicate", "expected one ast-serialize owner"),
+        ("source-excludes", "ast-serialize outside owning input range"),
+    ),
+)
+def test_ast_serialize_installer_profile_tracks_dev_declaration(
+    tmp_path: Path, case: str, diagnostic: str | None
+) -> None:
+    dev = "ast-serialize==0.7.1\n"
+    aggregate = dev
+    source = "ast-serialize>=0.7,<1\n"
+    if case == "mismatch":
+        aggregate = "ast-serialize==0.7.2\n"
+    elif case == "duplicate":
+        dev += "Ast_Serialize==0.7.1\n"
+    elif case == "source-excludes":
+        source = "ast-serialize>=0.7,!=0.7.1,<1\n"
+
+    (tmp_path / "requirements-dev.in").write_text(source, encoding="utf-8")
+    (tmp_path / "requirements-dev.txt").write_text(dev, encoding="utf-8")
+    (tmp_path / "requirements-lock.txt").write_text(aggregate, encoding="utf-8")
+    if diagnostic is None:
+        _assert_tool_install_profile(tmp_path, "ast-serialize")
+    else:
+        with pytest.raises(AssertionError, match=diagnostic):
+            _assert_tool_install_profile(tmp_path, "ast-serialize")
 
 
 @pytest.mark.parametrize("route", ["upgrade", "wheelhouse", "direct"])

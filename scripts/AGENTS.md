@@ -11,6 +11,15 @@
 - Prefer small, focused edits; update any dependent docs or Make targets if needed.
 - Avoid adding network calls to scripts used in CI unless explicitly required.
 
+- Before invoking an admitted operational caller, bind the exact operative object
+  and declared shape through the producer's finite projection and explicit hash-field
+  names. Whole-file SHA means the complete file bytes, not a parsed-field digest.
+  Keep mandatory present-file inputs present; check explicitly absent auxiliary
+  snapshots for absence. Do not recursively treat arbitrary nested metadata as file
+  proofs or repair guessed fields one at a time. On shape or material drift, stop
+  through the existing coordinator; never mutate a bound act or input merely to
+  satisfy its caller.
+
 - The backend Dockerfile installs official Bookworm security `libzstd1` and
   enforces Debian's fixed package floor. The production build verifies that
   retained `dpkg-deb` loads its package-owned library and passes an offline
@@ -1583,6 +1592,13 @@ and independently observed public-document hygiene still requires a correction.
   agent/runtime sockets, persist raw runtime output, or treat capability/result
   artifacts as readiness or promotion authority. Missing strict isolation is
   `capability_mismatch`, not `infra_flake`.
+- Its capability probe must preserve the requested lexical output leaf and
+  publish a complete JSON artifact without replacing an occupied entry,
+  including a dangling symlink. Use the same explicitly validated attempt ID
+  for the runbook's evidence directory and probe filename; an occupied or
+  partial attempt remains evidence, not automatic retry permission. Non-probe
+  result/observation writers retain their existing behavior. See
+  `docs/orchestration/EXPERIMENT_RUNNER_MACOS_RUNBOOK.md`.
 - On macOS, `oracle_only_governance_reviewer` is stricter than the general
   backend order: `run` requires explicit `--backend apple-container`. `auto`,
   `docker`, and `native-linux` are rejected before any runtime probe or result

@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import shlex
 import stat
 import subprocess
 import sys
@@ -471,10 +472,51 @@ def _accepted_oracle_result() -> dict[str, Any]:
     }
 
 
-def _trivy_packages(prefix: str, count: int) -> list[dict[str, str]]:
-    return [{"Name": f"{prefix}-{index:03d}", "Version": "1.0.0"} for index in range(1, count + 1)]
+def _trivy_rpm_packages() -> list[dict[str, str]]:
+    return [{"Name": f"rpm-{i:03d}", "Version": "1.0.0"} for i in range(125)] + [
+        {"Name": "gpg-pubkey", "Version": f"{i:08x}"} for i in range(4)
+    ]
 
 
+def _synthetic_runtime_report(path: Path, case: str | None) -> str:
+    rows = sorted(
+        [f"rpm-{i:03d}-2:1.0.0-5.el10.aarch64 {i:064x} {i + 1:064x} 8" for i in range(125)]
+        + [f"gpg-pubkey-0:{i:08x}-abcdef01.(none) {i:064x} (none) (none)" for i in range(4)]
+    )
+    inventory = ("\n".join(rows) + "\n").encode("ascii")
+    digest = hashlib.sha256(inventory).hexdigest()
+    header = (
+        "uid_gid=65532:65532\npython_version=3.13.16\nrpm_package_count=129\n"
+        f"rpm_inventory_sha256={digest}\nruntime_contract=passed\n"
+    ).encode("ascii")
+    if case == "missing_runtime":
+        return digest
+    if case == "bad_header":
+        header = header.replace(b"count=129", b"count=130")
+    elif case == "non_ascii_runtime":
+        inventory = inventory[:-2] + b"\xff\n"
+    elif case == "truncated_runtime":
+        inventory = inventory.split(b"\n", 1)[1]
+    elif case == "unsorted_runtime":
+        inventory = ("\n".join(reversed(rows)) + "\n").encode("ascii")
+    elif case == "changed_runtime":
+        inventory = inventory.replace(b"-5.el10.", b"-6.el10.", 1)
+    elif case == "oversize_runtime":
+        inventory = b"x" * (256 * 1024)
+    path.write_bytes(header + inventory)
+    timestamp = {"stale_runtime": 0, "late_runtime": 3}.get(case or "", 1)
+    os.utime(path, (timestamp, timestamp))
+    if case == "linked_runtime":
+        target = path.with_suffix(".target")
+        path.rename(target)
+        path.symlink_to(target)
+    elif case == "hardlinked_runtime":
+        path.with_suffix(".link").hardlink_to(path)
+    return digest
+
+
+# Historical predecessor projection. These synthetic transport fixtures must
+# not be relabeled as a qualified successor or derived from current lock counts.
 _TRIVY_PHYSICAL_METADATA = (
     (
         "aiosqlite",
@@ -964,63 +1006,10 @@ _TRIVY_PHYSICAL_METADATA = (
     ),
 )
 
-_PIP_VENDOR_COMPONENTS = (
-    ("CacheControl", "0.14.4"),
-    ("certifi", "2026.6.17"),
-    ("distlib", "0.4.2"),
-    ("distro", "1.9.0"),
-    ("idna", "3.18"),
-    ("msgpack", "1.1.2"),
-    ("packaging", "26.2"),
-    ("platformdirs", "4.10.0"),
-    ("pygments", "2.20.0"),
-    ("pyproject-hooks", "1.2.0"),
-    ("requests", "2.34.2"),
-    ("resolvelib", "1.2.1"),
-    ("rich", "14.2.0"),
-    ("setuptools", "70.3.0"),
-    ("tomli", "2.4.1"),
-    ("tomli-w", "1.2.0"),
-    ("truststore", "0.10.4"),
-    ("urllib3", "2.7.0"),
-)
-
 _TRIVY_PYTHON_LAYER = {
     "Digest": "sha256:1fb871361e453637230e1d88374621b44811cd6c365ecda7acb229ed5646c346",
     "DiffID": "sha256:e27988ccf24b562c671d682a9f091034066e843c6646e33bbd6eb5b2494eecec",
 }
-
-
-def _pip_vendor_sbom_bytes() -> bytes:
-    root = {"bom-ref": "bom-ref:pip", "name": "pip", "type": "library"}
-    components = [dict(root)] + [
-        {
-            "bom-ref": f"pkg:pypi/{name}@{version}",
-            "name": name,
-            "purl": f"pkg:pypi/{name}@{version}",
-            "type": "library",
-            "version": version,
-        }
-        for name, version in _PIP_VENDOR_COMPONENTS
-    ]
-    refs = [component["bom-ref"] for component in components[1:]]
-    sbom = {
-        "$schema": "http://cyclonedx.org/schema/bom-1.4.schema.json",
-        "bomFormat": "CycloneDX",
-        "components": components,
-        "dependencies": [{"dependsOn": refs, "ref": "bom-ref:pip"}]
-        + [{"ref": ref} for ref in refs],
-        "metadata": {"component": root, "tools": [{"name": "vendoring", "version": "1.4.0"}]},
-        "specVersion": "1.4",
-        "version": 1,
-    }
-    payload = json.dumps(sbom, sort_keys=True, indent=2).encode("utf-8")
-    assert (
-        len(payload) == 5319
-        and hashlib.sha256(payload).hexdigest()
-        == "797e200aa7fff16fad9fb2deeaece50a2b2bec623eb6c3759176eee6cee19328"
-    )
-    return payload
 
 
 def _trivy_python_packages() -> list[dict[str, Any]]:
@@ -1035,21 +1024,7 @@ def _trivy_python_packages() -> list[dict[str, Any]]:
         }
         for name, version, path in _TRIVY_PHYSICAL_METADATA
     ]
-    vendors = [
-        {
-            "Name": name,
-            "Version": version,
-            "ID": f"{name}@{version}",
-            "AnalyzedBy": "sbom",
-            "Identifier": {
-                "PURL": f"pkg:pypi/{re.sub(r'[-_.]+', '-', name).lower()}@{version}",
-                "BOMRef": f"pkg:pypi/{name}@{version}",
-            },
-            "Layer": dict(_TRIVY_PYTHON_LAYER),
-        }
-        for name, version in _PIP_VENDOR_COMPONENTS
-    ]
-    return physical + vendors
+    return physical
 
 
 def _clean_trivy_admission_report() -> dict[str, Any]:
@@ -1062,7 +1037,7 @@ def _clean_trivy_admission_report() -> dict[str, Any]:
                 "Target": "runner (redhat 10.2)",
                 "Class": "os-pkgs",
                 "Type": "redhat",
-                "Packages": _trivy_packages("rpm", 129),
+                "Packages": _trivy_rpm_packages(),
             },
             {
                 "Target": "Python",
@@ -1136,7 +1111,7 @@ def _trivy_coverage_validator_source() -> str:
     start = (
         'TRIVY_COVERAGE_RECEIPT="$('
         "\n"
-        '  "${RUNNER_PYTHON}" - "${RUNNER_TRIVY_REPORT}" "${RUNNER_PIP_SBOM}" <<\'PY\'\n'
+        '  "${RUNNER_PYTHON}" - "${RUNNER_TRIVY_REPORT}" "${RUNNER_SECRET_REPORT}" "${RUNNER_OCI_LAYOUT}" "${RUNNER_TOP_INDEX_DIGEST}" "${RUNNER_VULN_STATUS}" "${RUNNER_SECRET_STATUS}" "${RUNNER_TRIVY_STARTED_NS}" "${RUNNER_RUNTIME_REPORT}" "${RUNNER_RUNTIME_STARTED_NS}" <<\'PY\'\n'
     )
     end = '\nPY\n)"'
     assert runbook.count(start) == 1
@@ -1149,33 +1124,231 @@ def _run_trivy_coverage_validator(
     report_text: str,
     *,
     tmp_path: Path,
-    sbom_case: str | None = None,
+    producer_case: str | None = None,
+    rpm_mutation: tuple[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     report_path = tmp_path / "trivy.json"
     report_path.write_text(report_text, encoding="utf-8")
-    sbom_path = tmp_path / "pip-vendor-bom.cdx.json"
-    sbom_path.write_bytes(_pip_vendor_sbom_bytes())
-    if sbom_case == "missing":
-        sbom_path.unlink()
-    elif sbom_case == "symlink":
-        target = tmp_path / "actual-sbom.json"
-        sbom_path.rename(target)
-        sbom_path.symlink_to(target)
-    elif sbom_case == "directory":
-        sbom_path.unlink()
-        sbom_path.mkdir()
-    elif sbom_case == "size":
-        sbom_path.write_bytes(sbom_path.read_bytes() + b"x")
-    elif sbom_case == "hash":
-        sbom_path.write_bytes(b"X" + sbom_path.read_bytes()[1:])
-    elif sbom_case is not None:
-        raise AssertionError(sbom_case)
+    # Synthetic OCI and producer fixtures exercise the existing inline consumer.
+    # They do not represent a native scanner/canary run or a qualified image.
+    layout = tmp_path / "scan-oci"
+    blobs = layout / "blobs" / "sha256"
+    blobs.mkdir(parents=True)
+    layers = []
+    for index in range(8):
+        raw = f"synthetic-layer-{index}".encode()
+        digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+        (blobs / digest.removeprefix("sha256:")).write_bytes(raw)
+        layers.append(
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                "digest": digest,
+                "size": len(raw),
+            }
+        )
+    diff_ids = ["sha256:" + hashlib.sha256(f"diff-{i}".encode()).hexdigest() for i in range(8)]
+    synthetic_layer = {"Digest": layers[-1]["digest"], "DiffID": diff_ids[-1]}
+    config = {
+        "architecture": "arm64",
+        "os": "linux",
+        "rootfs": {"type": "layers", "diff_ids": diff_ids},
+    }
+    config_raw = json.dumps(config).encode()
+    config_digest = "sha256:" + hashlib.sha256(config_raw).hexdigest()
+    (blobs / config_digest.removeprefix("sha256:")).write_bytes(config_raw)
+    manifest = {
+        "schemaVersion": 2,
+        "config": {
+            "mediaType": "application/vnd.oci.image.config.v1+json",
+            "digest": config_digest,
+            "size": len(config_raw),
+        },
+        "layers": layers,
+    }
+    manifest_raw = json.dumps(manifest).encode()
+    manifest_digest = "sha256:" + hashlib.sha256(manifest_raw).hexdigest()
+    (blobs / manifest_digest.removeprefix("sha256:")).write_bytes(manifest_raw)
+    top = {
+        "schemaVersion": 2,
+        "manifests": [
+            {
+                "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                "platform": {"architecture": "arm64", "os": "linux"},
+                "digest": manifest_digest,
+                "size": len(manifest_raw),
+            }
+        ],
+    }
+    top_raw = json.dumps(top).encode()
+    top_digest = "sha256:" + hashlib.sha256(top_raw).hexdigest()
+    (blobs / top_digest.removeprefix("sha256:")).write_bytes(top_raw)
+    (layout / "index.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": 2,
+                "manifests": [
+                    {
+                        "mediaType": "application/vnd.oci.image.index.v1+json",
+                        "digest": top_digest,
+                        "size": len(top_raw),
+                    }
+                ],
+            }
+        )
+    )
+    secret_report = _clean_trivy_admission_report()
+    try:
+        report = json.loads(report_text)
+    except json.JSONDecodeError:
+        report = None
+    for value in (report, secret_report):
+        if not isinstance(value, dict):
+            continue
+        value.update(
+            ArtifactID=config_digest, ArtifactName=str(layout), Trivy={"Version": "0.74.0"}
+        )
+        metadata = value.get("Metadata")
+        if isinstance(metadata, dict):
+            metadata.update(ImageID=config_digest, DiffIDs=diff_ids)
+        if isinstance(value.get("Results"), list):
+            for result in value["Results"]:
+                if not isinstance(result, dict) or not isinstance(result.get("Packages"), list):
+                    continue
+                for package in result["Packages"]:
+                    if isinstance(package, dict) and package.get("Layer") == _TRIVY_PYTHON_LAYER:
+                        package["Layer"] = dict(synthetic_layer)
+    if rpm_mutation is not None:
+        producer, mutation = rpm_mutation
+        for label, value in (("vuln", report), ("secret", secret_report)):
+            if producer not in (label, "both"):
+                continue
+            packages = value["Results"][0]["Packages"]
+            if mutation == "name":
+                packages[0]["Name"] = "unknown-rpm"
+            elif mutation == "version":
+                packages[0]["Version"] = "9.9.9"
+            elif mutation == "duplicate":
+                packages[-1] = dict(packages[-2])
+            elif mutation == "missing_key":
+                packages[-1] = {"Name": "extra-rpm", "Version": "1.0.0"}
+            else:
+                raise AssertionError(mutation)
+            assert len(packages) == 129
+    if report is not None:
+        report_path.write_text(json.dumps(report))
+    secret_path = tmp_path / "secret.json"
+    vuln_status = secret_status = "0"
+    if producer_case == "file_secret":
+        secret_report["Results"].append(
+            {
+                "Target": "synthetic/file",
+                "Secrets": [{"RuleID": "synthetic-unit-only", "Severity": "LOW"}],
+            }
+        )
+        secret_status = "1"
+    elif producer_case == "config_secret":
+        secret_report["Results"].append(
+            {
+                "Target": "synthetic/config",
+                "Secrets": [{"RuleID": "synthetic-unit-only", "Severity": "UNKNOWN"}],
+            }
+        )
+        secret_status = "1"
+    elif producer_case == "secret_malformed":
+        secret_report["Results"][0]["Secrets"] = {}
+    elif producer_case == "secret_bad_package":
+        secret_report["Results"][0]["Packages"] = ["malformed"]
+    elif producer_case == "secret_missing_result":
+        secret_report["Results"].pop()
+    elif producer_case == "secret_duplicate_result":
+        secret_report["Results"].append(dict(secret_report["Results"][0]))
+    elif producer_case == "secret_subject":
+        secret_report["Metadata"]["ImageID"] = _OTHER_DIGEST
+    elif producer_case == "vuln_subject":
+        report["Metadata"]["ImageID"] = _OTHER_DIGEST
+        report_path.write_text(json.dumps(report))
+    elif producer_case == "secret_diffids":
+        secret_report["Metadata"]["DiffIDs"] = [_OTHER_DIGEST]
+    elif producer_case == "secret_wrong_python_member":
+        package = secret_report["Results"][1]["Packages"][0]
+        package.update(
+            Name="unknown",
+            Version="1.0",
+            FilePath="opt/venv/lib/python3.13/site-packages/unknown-1.0.dist-info/METADATA",
+            Identifier={"PURL": "pkg:pypi/unknown@1.0"},
+        )
+    elif producer_case == "secret_wrong_layer":
+        secret_report["Results"][1]["Packages"][0]["Layer"] = {
+            "Digest": _OTHER_DIGEST,
+            "DiffID": _OTHER_DIGEST,
+        }
+    elif producer_case == "secret_duplicate_python":
+        packages = secret_report["Results"][1]["Packages"]
+        packages[1] = dict(packages[0])
+    elif producer_case == "secret_wrong_os_count":
+        secret_report["Results"][0]["Packages"].pop()
+    elif producer_case == "secret_failure":
+        secret_status = "2"
+    elif producer_case == "vuln_failure":
+        vuln_status = "2"
+    elif producer_case == "vuln_status_one":
+        vuln_status = "1"
+    elif producer_case == "secret_status_one":
+        secret_status = "1"
+    elif producer_case in {"changed_layer", "changed_config", "changed_manifest", "changed_index"}:
+        changed_digest = {
+            "changed_layer": layers[0]["digest"],
+            "changed_config": config_digest,
+            "changed_manifest": manifest_digest,
+            "changed_index": top_digest,
+        }[producer_case]
+        changed_blob = blobs / changed_digest.removeprefix("sha256:")
+        original = changed_blob.read_bytes()
+        changed_blob.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+    secret_path.write_text(json.dumps(secret_report))
+    if producer_case == "missing_secret":
+        secret_path.unlink()
+    elif producer_case == "invalid_secret_json":
+        secret_path.write_text("not-json")
+    elif producer_case == "stale_secret":
+        os.utime(secret_path, ns=(0, 0))
+    elif producer_case == "linked_secret":
+        target = tmp_path / "linked-report.json"
+        secret_path.rename(target)
+        secret_path.symlink_to(target)
+    source = _trivy_coverage_validator_source()
+    runtime_path = tmp_path / "runtime-contract.stdout"
+    digest = _synthetic_runtime_report(runtime_path, producer_case)
+    # Override only the pinned operands belonging to these synthetic fixtures.
+    historical = "4a9eb99a:ba1b6a59:9fccd7ef:6d32a3b6:cbed8b47:4e89de93:6697a78b:370494a8"
+    assert source.count(historical) == 1
+    source = source.replace(historical, digest)
+    source = re.sub(
+        r"^EXPECTED_PYTHON_LAYER = .*?$",
+        "EXPECTED_PYTHON_LAYER = " + repr(synthetic_layer),
+        source,
+        flags=re.MULTILINE,
+    )
     return subprocess.run(
-        [sys.executable, "-", str(report_path), str(sbom_path)],
+        [
+            sys.executable,
+            "-",
+            str(report_path),
+            str(secret_path),
+            str(layout),
+            top_digest,
+            vuln_status,
+            secret_status,
+            "2000000000",
+            str(runtime_path),
+            "1000000000",
+        ],
         check=False,
         capture_output=True,
-        input=_trivy_coverage_validator_source(),
+        input=source,
         text=True,
+        env={"PATH": os.defpath},
+        timeout=10,
     )
 
 
@@ -1293,57 +1466,318 @@ def test_oci_layer_admission_rejects_incomplete_or_changed_blobs(
     assert completed.stdout == ""
 
 
+@pytest.mark.parametrize(
+    ("case", "diagnostic"),
+    (
+        ("file_secret", "secret_findings"),
+        ("config_secret", "secret_findings"),
+        ("secret_bad_package", "secret_shape"),
+        ("secret_missing_result", "secret_shape"),
+        ("secret_duplicate_result", "secret_shape"),
+        ("secret_malformed", "secret_shape"),
+        ("secret_subject", "current_subject"),
+        ("vuln_subject", "current_subject"),
+        ("secret_diffids", "current_subject"),
+        ("secret_wrong_python_member", "python_physical_inventory"),
+        ("secret_wrong_layer", "python_package_lineage"),
+        ("secret_duplicate_python", "duplicate_package"),
+        ("secret_wrong_os_count", "secret_package_count"),
+        ("secret_failure", "producer_status"),
+        ("vuln_failure", "producer_status"),
+        ("vuln_status_one", "producer_status"),
+        ("secret_status_one", "producer_status"),
+        ("missing_runtime", "runtime_read"),
+        ("linked_runtime", "runtime_read"),
+        ("hardlinked_runtime", "runtime_read"),
+        ("oversize_runtime", "runtime_read"),
+        ("stale_runtime", "runtime_freshness"),
+        ("late_runtime", "runtime_freshness"),
+        ("non_ascii_runtime", "runtime_encoding"),
+        ("bad_header", "runtime_header"),
+        ("unsorted_runtime", "runtime_inventory"),
+        ("truncated_runtime", "runtime_inventory"),
+        ("changed_runtime", "runtime_digest"),
+        ("missing_secret", "secret_read"),
+        ("invalid_secret_json", "secret_read"),
+        ("stale_secret", "secret_freshness"),
+        ("linked_secret", "secret_read"),
+        ("changed_layer", "oci_blob"),
+        ("changed_config", "oci_blob"),
+        ("changed_manifest", "oci_blob"),
+        ("changed_index", "oci_blob"),
+    ),
+)
+def test_same_trivy_consumer_requires_both_fresh_current_subject_producers(
+    case: str, diagnostic: str, tmp_path: Path
+) -> None:
+    """Synthetic producer/OCI mutations never claim native canary proof."""
+    completed = _run_trivy_coverage_validator(
+        json.dumps(_clean_trivy_admission_report()), tmp_path=tmp_path, producer_case=case
+    )
+    assert completed.returncode != 0
+    assert completed.stdout == ""
+    assert completed.stderr.strip() == "trivy_admission_report_invalid:" + diagnostic
+
+
+@pytest.mark.parametrize("producer", ("vuln", "secret", "both"))
+@pytest.mark.parametrize("mutation", ("name", "version", "duplicate", "missing_key"))
+def test_trivy_rpm_pairs_must_match_native_inventory(
+    tmp_path: Path, producer: str, mutation: str
+) -> None:
+    completed = _run_trivy_coverage_validator(
+        json.dumps(_clean_trivy_admission_report()),
+        tmp_path=tmp_path,
+        rpm_mutation=(producer, mutation),
+    )
+    reason = "duplicate_package" if mutation == "duplicate" else "rpm_inventory"
+    assert completed.returncode == 1 and not completed.stdout
+    assert completed.stderr.strip() == "trivy_admission_report_invalid:" + reason
+
+
+@pytest.mark.parametrize("contamination", ("ambient", "default_config"))
+@pytest.mark.parametrize("vuln_exit,secret_exit", ((0, 0), (1, 2)))
+def test_runbook_trivy_producers_isolate_environment_and_secret_config(
+    contamination: str, vuln_exit: int, secret_exit: int, tmp_path: Path
+) -> None:
+    """Execute documented shell with a synthetic stub, never a native scanner."""
+    runbook = _runner_doc_text(_RUNNER_RUNBOOK)
+    setup = runbook.split('TRIVY_BIN="${RUNNER_TRIVY_DIR}/trivy"\n', 1)[1].split(
+        '"${CONTAINER_BIN}" image inspect', 1
+    )[0]
+    operations = runbook.split('\' | "${TEE_BIN}" "${RUNNER_RUNTIME_REPORT}"\n\n', 1)[1].split(
+        "TRIVY_COVERAGE_RECEIPT=", 1
+    )[0]
+    evidence = tmp_path / "evidence"
+    evidence.mkdir(mode=0o700)
+    scanner_dir = evidence / "scanner"
+    scanner_dir.mkdir(mode=0o700)
+    log = tmp_path / "stub-calls.jsonl"
+    (tmp_path / "trivy-secret.yaml").write_text('skip-patterns: ["**"]\n')
+    parent_home = tmp_path / "parent-home"
+    parent_home.mkdir()
+    parent_secret_config = parent_home / "parent-secret.yaml"
+    parent_secret_config.write_text('skip-patterns: ["**"]\n')
+    interpreter = tmp_path / "Runner Work" / "python"
+    interpreter.parent.mkdir()
+    interpreter.symlink_to(sys.executable)
+    stub = scanner_dir / "trivy"
+    script = scanner_dir / "scanner stub.py"
+    stub.write_text(
+        f'#!/bin/sh\nexec {shlex.quote(str(interpreter))} -I {shlex.quote(str(script))} "$@"\n',
+        encoding="utf-8",
+    )
+    script.write_text(
+        "import json, os, sys\nfrom pathlib import Path\nassert sys.flags.isolated\n"
+        + f"log = Path({str(log)!r})\n"
+        + f"statuses = {{'vuln': {vuln_exit}, 'secret': {secret_exit}}}\n"
+        + """args = sys.argv[1:]
+def option(name, default=None):
+    for index, argument in enumerate(args):
+        if argument == name:
+            return args[index + 1]
+        if argument.startswith(name + "="):
+            return argument[len(name) + 1:]
+    return default
+secret_config = option("--secret-config", os.environ.get("TRIVY_SECRET_CONFIG", "trivy-secret.yaml"))
+cache = option("--cache-dir", os.environ.get("TRIVY_CACHE_DIR", str(Path.home() / ".cache" / "trivy")))
+operation = "version" if "--version" in args else ("db" if "--download-db-only" in args else option("--scanners"))
+config_loaded = bool(secret_config) and Path(secret_config).exists()
+entry = {"argv": args, "env": dict(os.environ), "operation": operation,
+         "secret_config": secret_config, "secret_config_loaded": config_loaded, "cache": cache}
+with log.open("a") as stream:
+    stream.write(json.dumps(entry) + "\\n")
+if operation == "version":
+    print("Version: 0.74.0")
+elif operation == "db":
+    Path(cache).mkdir(parents=True, exist_ok=True)
+    (Path(cache) / "synthetic-db-witness").write_text("synthetic")
+else:
+    if not (Path(cache) / "synthetic-db-witness").is_file():
+        raise SystemExit("synthetic shared cache missing")
+    Path(option("--output")).write_text(json.dumps({"synthetic_stub_only": True}))
+    print("synthetic producer stdout")
+    print("synthetic producer stderr", file=sys.stderr)
+    raise SystemExit(statuses[operation])
+"""
+    )
+    stub.chmod(0o700)
+    shell = shutil.which("bash")
+    grep = shutil.which("grep")
+    assert shell is not None and grep is not None
+    environment = {
+        "PATH": os.defpath,
+        "HOME": str(parent_home),
+        "TMPDIR": str(tmp_path / "parent-tmp"),
+        "XDG_CACHE_HOME": str(tmp_path / "parent-cache"),
+        "LANG": "C",
+        "LC_ALL": "C",
+    }
+    if contamination == "ambient":
+        environment.update(
+            TRIVY_SKIP_FILES="**",
+            TRIVY_SKIP_DIRS="**",
+            TRIVY_SERVER="https://synthetic.invalid",
+            TRIVY_SECRET_CONFIG=str(parent_secret_config),
+            TRIVY_CACHE_DIR=str(tmp_path / "poison-cache"),
+            TRIVY_CONFIG=str(parent_home / "trivy.yaml"),
+            HTTP_PROXY="http://synthetic.invalid",
+            HTTPS_PROXY="http://synthetic.invalid",
+            AWS_SECRET_ACCESS_KEY="synthetic-unit-only",
+            PYTHONPATH="/synthetic/untrusted",
+            BASH_ENV="/synthetic/absent",
+        )
+    bindings = {
+        "RUNNER_TRIVY_DIR": scanner_dir,
+        "TRIVY_BIN": stub,
+        "RUNNER_EVIDENCE_DIR": evidence,
+        "RUNNER_TRIVY_REPORT": evidence / "vuln.json",
+        "RUNNER_OCI_LAYOUT": tmp_path / "synthetic-oci",
+        "RUNNER_STATUS_REPORT": evidence / "statuses.txt",
+        "RUNNER_PYTHON": sys.executable,
+        "GREP_BIN": grep,
+    }
+    program = (
+        "set -euo pipefail\n"
+        + "\n".join(f"{key}={shlex.quote(str(value))}" for key, value in bindings.items())
+        + "\n"
+        + setup
+        + operations
+    )
+    completed = subprocess.run(
+        [shell, "-c", program],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [entry["operation"] for entry in calls] == ["version", "db", "vuln", "secret"]
+    assert (
+        evidence / "statuses.txt"
+    ).read_text() == f"trivy_vuln_exit={vuln_exit}\ntrivy_secret_exit={secret_exit}\n"
+    prescribed = {
+        "HOME": str(scanner_dir / "home"),
+        "TMPDIR": str(scanner_dir / "tmp"),
+        "XDG_CACHE_HOME": str(scanner_dir / "cache"),
+        "PATH": "/usr/bin:/bin",
+        "LANG": "C",
+        "LC_ALL": "C",
+    }
+    # Compare with an independent prescribed-only child: macOS Python may add
+    # __CF_USER_TEXT_ENCODING at startup. No inherited setting is allowlisted.
+    control = subprocess.run(
+        [
+            "/bin/sh",
+            "-c",
+            'exec "$@"',
+            "control",
+            sys.executable,
+            "-I",
+            "-c",
+            "import json, os; print(json.dumps(dict(os.environ)))",
+        ],
+        cwd=tmp_path,
+        env=prescribed,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert control.returncode == 0, control.stderr
+    expected_transport = json.loads(control.stdout)
+    for entry in calls:
+        assert entry["env"] == expected_transport, entry
+        assert entry["env"]["HOME"] != str(parent_home), entry
+        for key in ("HOME", "TMPDIR", "XDG_CACHE_HOME"):
+            path = Path(entry["env"][key])
+            assert path.is_absolute() and path.is_relative_to(evidence)
+            assert stat.S_IMODE(path.stat().st_mode) == 0o700
+        assert entry["cache"] == entry["env"]["XDG_CACHE_HOME"]
+    for entry in calls[1:]:
+        assert entry["secret_config"] == ""
+        assert entry["secret_config_loaded"] is False
+    assert (tmp_path / "trivy-secret.yaml").read_text() == 'skip-patterns: ["**"]\n'
+
+
+def test_runner_scan_producers_capture_both_results_before_same_consumer() -> None:
+    """The documented native operations stay explicit; these assertions run no scanner."""
+    text = _runner_doc_text(_RUNNER_RUNBOOK)
+    scan = text.split("RUNNER_TRIVY_STARTED_NS=", 1)[1].split("TRIVY_COVERAGE_RECEIPT=", 1)[0]
+    assert (
+        scan.count(
+            '"${TRIVY_BIN}" --config /dev/null --cache-dir "${RUNNER_SCAN_CACHE}" image --input "${RUNNER_OCI_LAYOUT}"'
+        )
+        == 2
+    )
+    assert "--scanners vuln --severity HIGH,CRITICAL" in scan
+    assert "--scanners secret --image-config-scanners secret" in scan
+    assert "--severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL" in scan
+    assert scan.count("--ignorefile /dev/null --ignore-policy= --ignore-status=") == 2
+    assert scan.count("--ignore-unfixed=false --vex= --exit-code 1 --format json") == 2
+    assert "RUNNER_VULN_STATUS=$?" in scan and "RUNNER_SECRET_STATUS=$?" in scan
+    assert '"${RUNNER_VULN_STATUS}" "${RUNNER_SECRET_STATUS}"' in scan
+    start = text.index("RUNNER_RUNTIME_STARTED_NS=")
+    assert start < text.index('"${CONTAINER_BIN}" run --rm --read-only --no-dns')
+    assert start < text.index('"${TEE_BIN}" "${RUNNER_RUNTIME_REPORT}"')
+    assert '"runtime_contract=passed" \\\n  "${rpm_inventory}"' in text
+    consumer = _trivy_coverage_validator_source()
+    assert "current_subject(secret_report)" in consumer
+    assert "current_subject(report)" in consumer
+    assert "for layer in layers:" in consumer
+    assert 'metadata.get("DiffIDs") != diff_ids' in consumer
+
+
 def test_trivy_admission_report_requires_exact_os_and_python_coverage(tmp_path: Path) -> None:
     completed = _run_trivy_coverage_validator(
         json.dumps(_clean_trivy_admission_report()),
         tmp_path=tmp_path,
     )
 
-    assert completed.returncode == 0, completed.stderr
-    assert completed.stderr == ""
-    assert completed.stdout.splitlines() == [
-        "trivy_artifact_type=container_image",
-        "trivy_os_family=redhat",
-        "trivy_os_version=10.2",
-        "trivy_os_package_count=129",
-        "trivy_python_package_count=134",
-        "trivy_pip_vendor_component_count=18",
-        "trivy_high_critical_findings=0",
-    ]
+    # Historical physical fixtures exercise both image-producer paths only.
+    # They cannot stand in for the eight successor vendor producer operands.
+    assert completed.returncode != 0
+    assert completed.stdout == ""
+    assert completed.stderr.strip() == (
+        "trivy_admission_report_invalid:vendor_producer_evidence_pending"
+    )
 
 
 @pytest.mark.parametrize(
-    "case",
+    ("case", "diagnostic"),
     (
-        "report_not_object",
-        "empty_object",
-        "wrong_schema",
-        "missing_metadata",
-        "missing_os_metadata",
-        "missing_results",
-        "empty_results",
-        "os_only",
-        "python_only",
-        "duplicate_os_result",
-        "duplicate_python_result",
-        "results_not_list",
-        "wrong_artifact_type",
-        "wrong_os_identity",
-        "result_not_object",
-        "missing_result_identity",
-        "wrong_os_package_count",
-        "wrong_python_package_count",
-        "packages_not_list",
-        "package_not_object",
-        "malformed_package",
-        "duplicate_package",
-        "vulnerabilities_not_list",
-        "malformed_vulnerability",
-        "selected_finding",
+        ("report_not_object", "report_shape"),
+        ("empty_object", "schema_version"),
+        ("wrong_schema", "schema_version"),
+        ("missing_metadata", "metadata"),
+        ("missing_os_metadata", "os_metadata"),
+        ("missing_results", "results"),
+        ("empty_results", "results"),
+        ("os_only", "python_coverage"),
+        ("python_only", "os_coverage"),
+        ("duplicate_os_result", "os_coverage"),
+        ("duplicate_python_result", "python_coverage"),
+        ("results_not_list", "results"),
+        ("wrong_artifact_type", "artifact_type"),
+        ("wrong_os_identity", "os_identity"),
+        ("result_not_object", "result_shape"),
+        ("missing_result_identity", "result_identity"),
+        ("wrong_os_package_count", "os_package_count"),
+        ("wrong_python_package_count", "python_package_count"),
+        ("packages_not_list", "packages"),
+        ("package_not_object", "package_shape"),
+        ("malformed_package", "package_identity"),
+        ("duplicate_package", "duplicate_package"),
+        ("vulnerabilities_not_list", "vulnerabilities"),
+        ("malformed_vulnerability", "vulnerability_shape"),
+        ("selected_finding", "selected_findings"),
     ),
 )
 def test_trivy_admission_report_rejects_incomplete_or_unsafe_shapes(
     case: str,
+    diagnostic: str,
     tmp_path: Path,
 ) -> None:
     completed = _run_trivy_coverage_validator(
@@ -1351,30 +1785,28 @@ def test_trivy_admission_report_rejects_incomplete_or_unsafe_shapes(
         tmp_path=tmp_path,
     )
 
-    assert completed.returncode != 0
+    assert completed.returncode == 1
     assert completed.stdout == ""
+    assert completed.stderr.strip() == "trivy_admission_report_invalid:" + diagnostic
 
 
 def test_trivy_admission_report_rejects_invalid_json(tmp_path: Path) -> None:
     completed = _run_trivy_coverage_validator("not-json\n", tmp_path=tmp_path)
 
-    assert completed.returncode != 0
+    assert completed.returncode == 1
     assert completed.stdout == ""
+    assert completed.stderr.strip() == "trivy_admission_report_invalid:vuln_read"
 
 
 @pytest.mark.parametrize(
     ("case", "diagnostic"),
     (
         ("unknown_analyzer", "python_unknown_origin"),
+        ("unbound_vendor_source", "python_unknown_origin"),
         ("unknown_layer", "python_package_lineage"),
         ("nested_metadata", "python_metadata_origin"),
         ("metadata_version", "python_metadata_identity"),
         ("unknown_physical", "python_physical_inventory"),
-        ("vendor_missing", "python_vendor_coverage"),
-        ("vendor_extra", "python_vendor_lineage"),
-        ("vendor_duplicate", "duplicate_package"),
-        ("vendor_path", "python_vendor_origin"),
-        ("vendor_bomref", "python_vendor_lineage"),
         ("normalized_duplicate", "duplicate_package"),
         ("secrets_malformed", "secrets"),
         ("secrets_nonempty", "secrets"),
@@ -1387,6 +1819,8 @@ def test_trivy_origin_inventory_rejects_specific_invalid_member(
     packages = report["Results"][1]["Packages"]
     if case == "unknown_analyzer":
         packages[0]["AnalyzedBy"] = "unrecognized"
+    elif case == "unbound_vendor_source":
+        packages[0]["AnalyzedBy"] = "sbom"
     elif case == "unknown_layer":
         packages[0]["Layer"] = {"Digest": _DIGEST, "DiffID": _OTHER_DIGEST}
     elif case == "nested_metadata":
@@ -1400,16 +1834,6 @@ def test_trivy_origin_inventory_rejects_specific_invalid_member(
             FilePath="opt/venv/lib/python3.13/site-packages/unrecognized-1.0.dist-info/METADATA",
             Identifier={"PURL": "pkg:pypi/unrecognized@1.0"},
         )
-    elif case == "vendor_missing":
-        packages.pop()
-    elif case == "vendor_extra":
-        packages[-1]["ID"] = "unrecognized@1.0"
-    elif case == "vendor_duplicate":
-        packages.append(dict(packages[-1]))
-    elif case == "vendor_path":
-        packages[-1]["FilePath"] = "pip/_vendor/urllib3/METADATA"
-    elif case == "vendor_bomref":
-        packages[-1]["Identifier"]["BOMRef"] = "pkg:pypi/other@1.0"
     elif case == "normalized_duplicate":
         packages[1] = dict(packages[0])
         packages[1]["Name"] = packages[0]["Name"].upper()
@@ -1418,27 +1842,6 @@ def test_trivy_origin_inventory_rejects_specific_invalid_member(
     elif case == "secrets_nonempty":
         report["Results"][0]["Secrets"] = [{"RuleID": "synthetic"}]
     completed = _run_trivy_coverage_validator(json.dumps(report), tmp_path=tmp_path)
-    assert completed.returncode != 0
-    assert completed.stdout == ""
-    assert completed.stderr.strip() == "trivy_admission_report_invalid:" + diagnostic
-
-
-@pytest.mark.parametrize(
-    ("case", "diagnostic"),
-    (
-        ("missing", "pip_sbom_read"),
-        ("symlink", "pip_sbom_read"),
-        ("directory", "pip_sbom_read"),
-        ("size", "pip_sbom_file"),
-        ("hash", "pip_sbom_bytes"),
-    ),
-)
-def test_trivy_origin_inventory_rejects_unbound_source_operand(
-    case: str, diagnostic: str, tmp_path: Path
-) -> None:
-    completed = _run_trivy_coverage_validator(
-        json.dumps(_clean_trivy_admission_report()), tmp_path=tmp_path, sbom_case=case
-    )
     assert completed.returncode != 0
     assert completed.stdout == ""
     assert completed.stderr.strip() == "trivy_admission_report_invalid:" + diagnostic
@@ -1453,9 +1856,100 @@ def test_runner_containerfile_pins_exact_base_and_shared_python_runtime() -> Non
         "FROM scratch AS verified-sources",
         "FROM ${RUNNER_BASE} AS python-runtime",
         "FROM python-runtime AS builder",
+        "FROM builder AS runtime-preparation",
         "FROM python-runtime AS runner",
     ]
-    assert containerfile.count("COPY --from=builder /opt/venv /opt/venv") == 1
+    assert containerfile.count("COPY --from=runtime-preparation /opt/venv /opt/venv") == 1
+    assert "COPY --from=builder /opt/venv /opt/venv" not in containerfile
+
+
+def test_runner_runtime_preparation_retires_only_selected_tools_after_builder() -> None:
+    """The ordinary stage uses native offline uninstall and preserves the builder."""
+    text = _runner_containerfile_text()
+    builder, preparation = text.split("FROM builder AS runtime-preparation", 1)
+    preparation, runner = preparation.split("FROM python-runtime AS runner", 1)
+    assert (
+        builder.split("# Keep the original builder usable.", 1)[0]
+        .rstrip()
+        .endswith("&& chmod -R a+rX /opt/venv")
+    )
+    assert "--network=none" in preparation
+    assert "/opt/venv/bin/python -m pip uninstall --yes" in preparation
+    assert "pip-api pip-tools pip-audit virtualenv pre-commit pip" in preparation
+    assert "--mount=type=secret" not in preparation
+    assert "importlib.metadata" in preparation
+    assert "find_spec" in preparation
+    assert 'version("build") != "1.5.0"' in preparation
+    assert "COPY --from=runtime-preparation /opt/venv /opt/venv" in runner
+    assert "COPY --from=builder /usr/local/lib/ /usr/local/lib/" in runner
+    assert "COPY --from=builder /usr/local/share/doc/pulseplate-native/" in runner
+    assert "seed_source=" not in runner
+    assert "RETIRE_SEED_PY" in runner
+    assert "shutil.rmtree(ensurepip)" in runner
+
+
+@pytest.mark.parametrize(
+    "case", ("valid", "extra", "missing", "symlink", "size", "digest", "ensurepip_link")
+)
+def test_runner_seed_retirement_requires_exact_native_operand_before_removal(
+    case: str, tmp_path: Path
+) -> None:
+    """Execute the source guard with explicitly synthetic paths and seed bytes."""
+    seed_dir = tmp_path / "wheels"
+    seed_dir.mkdir()
+    seed = seed_dir / "pip-25.1.1-py3-none-any.whl"
+    payload = b"synthetic seed fixture"
+    seed.write_bytes(payload)
+    ensurepip = tmp_path / "ensurepip"
+    ensurepip.mkdir()
+    (ensurepip / "_bundled").mkdir()
+    (ensurepip / "_bundled" / "payload").write_bytes(b"synthetic fallback")
+    if case == "extra":
+        (seed_dir / "unexpected.whl").write_bytes(payload)
+    elif case == "missing":
+        seed.unlink()
+    elif case == "symlink":
+        target = tmp_path / "linked-seed"
+        seed.rename(target)
+        seed.symlink_to(target)
+    elif case == "size":
+        seed.write_bytes(payload + b"x")
+    elif case == "digest":
+        seed.write_bytes(b"X" + payload[1:])
+    elif case == "ensurepip_link":
+        target = tmp_path / "linked-tree"
+        ensurepip.rename(target)
+        ensurepip.symlink_to(target, target_is_directory=True)
+    text = _runner_containerfile_text()
+    source = text.split("<<'RETIRE_SEED_PY'\n", 1)[1].split("\nRETIRE_SEED_PY", 1)[0]
+    # Substitute only native operands/pins, never guard decisions or branches.
+    source = source.replace('"/usr/share/python3.13-wheels"', repr(str(seed_dir)))
+    source = source.replace('"/usr/lib64/python3.13/ensurepip"', repr(str(ensurepip)))
+    source = source.replace("1303656", str(len(payload)))
+    source = source.replace(
+        "2cc72b63ce38c42dffda258ccbbf737381ec0bcdc3deaa65746c459600a99936",
+        hashlib.sha256(payload).hexdigest(),
+    )
+    completed = subprocess.run(
+        [sys.executable, "-I", "-"],
+        input=source,
+        text=True,
+        capture_output=True,
+        check=False,
+        cwd=tmp_path,
+        env={"PATH": os.defpath},
+        timeout=10,
+    )
+    if case == "valid":
+        assert completed.returncode == 0, completed.stderr
+        assert completed.stdout == "inherited_seed_and_full_ensurepip_retired\n"
+        assert not seed.exists() and not ensurepip.exists()
+    else:
+        assert completed.returncode != 0
+        assert completed.stdout == ""
+        assert ensurepip.exists()
+        if case != "missing":
+            assert seed.exists() or seed.is_symlink()
 
 
 def test_runner_containerfile_verifies_external_sources_and_python_patch() -> None:
@@ -1506,6 +2000,7 @@ def test_runner_containerfile_has_minimal_exact_package_contract() -> None:
             "shadow-utils-4.15.0-11.el10",
             "util-linux-core-2.40.2-18.el10",
             "openssl-libs-3.5.8-2.el10_2",
+            "procps-ng-4.0.4-11.el10",
         ),
     ]
     assert rpm_inventory_contracts == [
@@ -1518,8 +2013,8 @@ def test_runner_containerfile_has_minimal_exact_package_contract() -> None:
             "485f2a7e:91850f39:662acff6:c97ad12e:321c377e:3c40f404:" "a91b9172:a6e10175",
         ),
         (
-            "129",
-            "4a9eb99a:ba1b6a59:9fccd7ef:6d32a3b6:cbed8b47:4e89de93:" "6697a78b:370494a8",
+            "130",
+            "939bb657:bf29ee0c:83139adb:ffa1880e:710ad991:0836ad2e:" "88a54f67:68bed2c5",
         ),
     ]
     assert containerfile.count("%{SHA256HEADER} %{PAYLOADDIGEST} %{PAYLOADDIGESTALGO}") == 3
@@ -1528,7 +2023,19 @@ def test_runner_containerfile_has_minimal_exact_package_contract() -> None:
     assert not re.search(r"\b(?:apk|apt|apt-get|aptitude|dpkg|dnf|yum)\b", logical_containerfile)
 
 
-@pytest.mark.parametrize("query_index", range(7))
+def test_runner_containerfile_requires_native_ps_before_final_user() -> None:
+    """Require the package check and real census path before switching runtime user."""
+    runner = _runner_containerfile_text().split("FROM python-runtime AS runner", 1)[1]
+    provider_query = runner.index("' procps-ng)")
+    inventory = runner.index('rpm_inventory="$(rpm -qa')
+    regular_leaf = runner.index("test -f /usr/bin/ps;")
+    unlinked_leaf = runner.index("test ! -L /usr/bin/ps;")
+    executable = runner.index("test -x /bin/ps;")
+    assert provider_query < inventory < regular_leaf < unlinked_leaf < executable
+    assert executable < runner.index("USER 65532:65532")
+
+
+@pytest.mark.parametrize("query_index", range(8))
 @pytest.mark.parametrize("producer_exit,valid_output", ((0, True), (23, True), (0, False)))
 def test_runner_containerfile_scalar_rpm_queries_require_success_before_comparison(
     tmp_path: Path, query_index: int, producer_exit: int, valid_output: bool
@@ -1541,7 +2048,7 @@ def test_runner_containerfile_scalar_rpm_queries_require_success_before_comparis
             logical,
         )
     )
-    assert len(source_fragments) == 7
+    assert len(source_fragments) == 8
     expected = source_fragments[query_index].group(1)
     output = expected if valid_output else expected + "-unexpected"
     shell = shutil.which("sh")
@@ -1728,16 +2235,15 @@ def test_runner_containerfile_preserves_secret_and_non_root_hygiene() -> None:
     assert "--require-virtualenv" in containerfile
     assert containerfile.count("--upgrade-pip --upgrade-pip-spec 'pip>=26.2,<27'") == 2
     assert "&& chmod -R a+rX /opt/venv" in containerfile
-    assert containerfile.index("COPY --from=builder /opt/venv /opt/venv") < containerfile.index(
-        "seed_dir=/usr/share/python3.13-wheels"
-    )
     assert containerfile.index(
-        "ensurepip_seed_payload_verified_before_removal"
-    ) < containerfile.index('rm -- "$old_seed"')
-    assert containerfile.index('rm -- "$old_seed"') < containerfile.index(
-        "ensurepip_default_seed=26.2.1"
+        "COPY --from=runtime-preparation /opt/venv /opt/venv"
+    ) < containerfile.index('seed_dir = Path("/usr/share/python3.13-wheels")')
+    assert containerfile.index("bootstrap_seed_digest_invalid") < containerfile.index(
+        "seed.unlink()"
     )
-    assert "71138adf1f4ca900cdb7d289c21b7494329f2332b6d85f0e1c42108c0384ed3e" in containerfile
+    assert containerfile.index("seed.unlink()") < containerfile.index("shutil.rmtree(ensurepip)")
+    assert "ensurepip_default_seed=26.2.1" not in containerfile
+    assert "2cc72b63ce38c42dffda258ccbbf737381ec0bcdc3deaa65746c459600a99936" in containerfile
     assert "pip install" not in containerfile
     assert "COPY /run/secrets" not in containerfile
     assert "groupadd --gid 65532 runner" in runner_stage
@@ -1918,10 +2424,10 @@ def test_runner_admission_docs_require_exact_digest_bound_oci_scan() -> None:
         'TRIVY_ASSET="trivy_${TRIVY_VERSION}_macOS-ARM64.tar.gz"',
         'TRIVY_CHECKSUMS="trivy_${TRIVY_VERSION}_checksums.txt"',
         '"${SHASUM_BIN}" -a 256 -c selected-checksum.txt',
-        '"${TRIVY_BIN}" --version',
+        '"${TRIVY_BIN}" --config /dev/null --cache-dir "${RUNNER_SCAN_CACHE}" --version',
         "Version: 0.74.0",
-        "--config /dev/null image --download-db-only --no-progress",
-        '--config /dev/null image --input "${RUNNER_OCI_LAYOUT}"',
+        '--config /dev/null --cache-dir "${RUNNER_SCAN_CACHE}" image --download-db-only --no-progress --secret-config=',
+        '--config /dev/null --cache-dir "${RUNNER_SCAN_CACHE}" image --input "${RUNNER_OCI_LAYOUT}"',
         "--scanners vuln",
         "--severity HIGH,CRITICAL",
         "--ignorefile /dev/null",
@@ -1931,7 +2437,7 @@ def test_runner_admission_docs_require_exact_digest_bound_oci_scan() -> None:
         "--vex=",
         "--exit-code 1",
         'TRIVY_COVERAGE_RECEIPT="$(',
-        '"${RUNNER_PYTHON}" - "${RUNNER_TRIVY_REPORT}" "${RUNNER_PIP_SBOM}" <<\'PY\'',
+        '"${RUNNER_PYTHON}" - "${RUNNER_TRIVY_REPORT}" "${RUNNER_SECRET_REPORT}" "${RUNNER_OCI_LAYOUT}" "${RUNNER_TOP_INDEX_DIGEST}" "${RUNNER_VULN_STATUS}" "${RUNNER_SECRET_STATUS}" "${RUNNER_TRIVY_STARTED_NS}" "${RUNNER_RUNTIME_REPORT}" "${RUNNER_RUNTIME_STARTED_NS}" <<\'PY\'',
         "def package_count(result):",
         'report.get("SchemaVersion") != 2',
         'report.get("ArtifactType") != "container_image"',
@@ -1954,22 +2460,39 @@ def test_runner_admission_docs_require_exact_digest_bound_oci_scan() -> None:
     assert "trivy image --scanners vuln" not in runbook
     admission_lines = [line.strip() for line in admission.splitlines()]
     assert [line for line in admission_lines if line.startswith('"${TRIVY_BIN}" --config')] == [
-        '"${TRIVY_BIN}" --config /dev/null image --download-db-only --no-progress',
-        '"${TRIVY_BIN}" --config /dev/null image --input "${RUNNER_OCI_LAYOUT}" \\',
+        '"${TRIVY_BIN}" --config /dev/null --cache-dir "${RUNNER_SCAN_CACHE}" --version | "${GREP_BIN}" -Fx \'Version: 0.74.0\'',
+        '"${TRIVY_BIN}" --config /dev/null --cache-dir "${RUNNER_SCAN_CACHE}" image --download-db-only --no-progress --secret-config=',
+        '"${TRIVY_BIN}" --config /dev/null --cache-dir "${RUNNER_SCAN_CACHE}" image --input "${RUNNER_OCI_LAYOUT}" \\',
+        '"${TRIVY_BIN}" --config /dev/null --cache-dir "${RUNNER_SCAN_CACHE}" image --input "${RUNNER_OCI_LAYOUT}" \\',
     ]
+    assert (
+        admission.count('/usr/bin/env -i HOME="${RUNNER_SCAN_HOME}" TMPDIR="${RUNNER_SCAN_TMP}"')
+        == 4
+    )
+    assert admission.count("--secret-config=") >= 3
+    scan_source = admission.split("RUNNER_TRIVY_STARTED_NS=", 1)[1].split(
+        "TRIVY_COVERAGE_RECEIPT=", 1
+    )[0]
     for option in ("--ignore-policy=", "--ignore-status=", "--vex="):
-        assert [line for line in admission_lines if line.startswith(option)] == [f"{option} \\"]
+        assert scan_source.count(option) == 2
+    assert "--scanners secret --image-config-scanners secret" in scan_source
+    assert "--severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL" in scan_source
     assert "--pkg-types" not in admission
     assert "[.Results[]?.Vulnerabilities[]?] | length" not in admission
     assert "TRIVY_FINDING_COUNT" not in admission
     assert 'TRIVY_COVERAGE_RECEIPT="$("${JQ_BIN}"' not in admission
-    scan_index = admission.index('--config /dev/null image --input "${RUNNER_OCI_LAYOUT}"')
+    scan_index = admission.index(
+        '--config /dev/null --cache-dir "${RUNNER_SCAN_CACHE}" image --input "${RUNNER_OCI_LAYOUT}"'
+    )
     layer_guard_index = admission.index('OCI_LAYER_RECEIPT="$(')
     coverage_guard_index = admission.index('TRIVY_COVERAGE_RECEIPT="$(')
     probe_index = admission.index("experiment_runner_dispatch.py probe")
-    status_receipt_index = admission.index('>"${RUNNER_STATUS_REPORT}"')
+    native_status_index = admission.index('>"${RUNNER_STATUS_REPORT}"')
+    status_receipt_index = admission.index('>>"${RUNNER_STATUS_REPORT}"')
     assert layer_guard_index < scan_index
-    assert scan_index < coverage_guard_index < probe_index < status_receipt_index
+    assert (
+        scan_index < native_status_index < coverage_guard_index < probe_index < status_receipt_index
+    )
     assert "consumes only the manifest-bound OCI layout" in security_note
     assert "oci_layer_count=5" in security_note
     assert "`--config /dev/null`" in security_note
@@ -4162,6 +4685,318 @@ def test_artifact_root_rejects_symlinked_components(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="symlinked components"):
         dispatch._resolve_local_output("result.json", root=linked)
+
+
+@pytest.mark.parametrize(
+    "kind", ("regular", "directory", "same_root_link", "dangling_link", "outside_link")
+)
+def test_public_probe_preserves_occupied_requested_leaf(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    kind: str,
+) -> None:
+    root = tmp_path / "capabilities"
+    root.mkdir()
+    requested = root / "requested.json"
+    inside = root / "sibling.json"
+    outside = tmp_path / "outside.json"
+    if kind == "regular":
+        requested.write_text("prior evidence", encoding="utf-8")
+    elif kind == "directory":
+        requested.mkdir()
+    elif kind == "same_root_link":
+        inside.write_text("sibling evidence", encoding="utf-8")
+        requested.symlink_to(inside.name)
+    elif kind == "dangling_link":
+        requested.symlink_to(inside.name)
+    else:
+        outside.write_text("outside evidence", encoding="utf-8")
+        requested.symlink_to(outside)
+    before = requested.lstat()
+    link_text = os.readlink(requested) if requested.is_symlink() else None
+    inside_before = inside.read_bytes() if inside.exists() else None
+    outside_before = outside.read_bytes() if outside.exists() else None
+    probe_calls: list[str] = []
+
+    def probe_backend(backend: str, _image: dispatch.ImageReference) -> dispatch.BackendProbe:
+        probe_calls.append(backend)
+        return _probe("apple-container", strict=True)
+
+    monkeypatch.setattr(dispatch, "CAPABILITY_ARTIFACT_DIR", root)
+    monkeypatch.setattr(dispatch, "probe_backend", probe_backend)
+
+    code = dispatch.main(
+        [
+            "probe",
+            "--backend",
+            "apple-container",
+            "--image",
+            "test/runner@" + _DIGEST,
+            "--output",
+            requested.name,
+        ]
+    )
+
+    assert code == 2
+    assert probe_calls == []
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "experiment_runner_dispatch: Probe artifact output slot is occupied.\n"
+    after = requested.lstat()
+    assert (after.st_dev, after.st_ino, after.st_mode) == (
+        before.st_dev,
+        before.st_ino,
+        before.st_mode,
+    )
+    if link_text is not None:
+        assert os.readlink(requested) == link_text
+    elif kind == "regular":
+        assert requested.read_text(encoding="utf-8") == "prior evidence"
+    assert (inside.read_bytes() if inside.exists() else None) == inside_before
+    assert (outside.read_bytes() if outside.exists() else None) == outside_before
+
+
+@pytest.mark.parametrize("winner_kind", ("regular", "symlink", "dangling_link"))
+def test_probe_atomic_publication_loses_commit_race_without_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, winner_kind: str
+) -> None:
+    final = tmp_path / "probe.json"
+    sibling = tmp_path / "sibling.json"
+    if winner_kind == "symlink":
+        sibling.write_text("winner target", encoding="utf-8")
+    native_link = os.link
+    observed: dict[str, os.stat_result] = {}
+
+    def competing_link(source: str | os.PathLike[str], destination: str | os.PathLike[str]) -> None:
+        assert Path(source).parent == final.parent
+        assert Path(destination) == final
+        if winner_kind == "regular":
+            final.write_text("winner evidence", encoding="utf-8")
+        else:
+            final.symlink_to(sibling.name)
+        observed["winner"] = final.lstat()
+        native_link(source, destination)
+
+    monkeypatch.setattr(dispatch.os, "link", competing_link)
+    with pytest.raises(FileExistsError):
+        dispatch._atomic_write_json(final, {"attempt": "loser"}, no_replace=True)
+    after = final.lstat()
+    winner = observed["winner"]
+    assert (after.st_dev, after.st_ino, after.st_mode) == (
+        winner.st_dev,
+        winner.st_ino,
+        winner.st_mode,
+    )
+    if winner_kind == "regular":
+        assert final.read_text(encoding="utf-8") == "winner evidence"
+    else:
+        assert os.readlink(final) == sibling.name
+        assert (sibling.read_text(encoding="utf-8") if sibling.exists() else None) == (
+            "winner target" if winner_kind == "symlink" else None
+        )
+    assert sorted(path.name for path in tmp_path.iterdir()) == (
+        ["probe.json"]
+        if winner_kind == "regular"
+        else ["probe.json", "sibling.json"] if winner_kind == "symlink" else ["probe.json"]
+    )
+
+
+@pytest.mark.parametrize("failure", ("serialize", "write", "flush", "fsync", "link"))
+def test_probe_publication_failure_never_exposes_partial_final(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    final = tmp_path / "probe.json"
+    if failure == "serialize":
+        payload: dict[str, Any] = {"unsupported": object()}
+    else:
+        payload = {"complete": True}
+    if failure in {"write", "flush"}:
+        native_fdopen = os.fdopen
+
+        class FailingHandle:
+            def __init__(self, handle: Any) -> None:
+                self.handle = handle
+
+            def __enter__(self) -> FailingHandle:
+                self.handle.__enter__()
+                return self
+
+            def __exit__(self, *args: object) -> object:
+                return self.handle.__exit__(*args)
+
+            def write(self, value: str) -> int:
+                if failure == "write":
+                    raise OSError("synthetic write failure")
+                return self.handle.write(value)
+
+            def flush(self) -> None:
+                if failure == "flush":
+                    raise OSError("synthetic flush failure")
+                self.handle.flush()
+
+            def fileno(self) -> int:
+                return self.handle.fileno()
+
+        monkeypatch.setattr(
+            dispatch.os, "fdopen", lambda *a, **kw: FailingHandle(native_fdopen(*a, **kw))
+        )
+    elif failure == "fsync":
+        monkeypatch.setattr(
+            dispatch.os, "fsync", lambda _fd: (_ for _ in ()).throw(OSError("synthetic fsync"))
+        )
+    elif failure == "link":
+        monkeypatch.setattr(
+            dispatch.os, "link", lambda *_a: (_ for _ in ()).throw(OSError("unsupported link"))
+        )
+    error, message = {
+        "serialize": (TypeError, "is not JSON serializable"),
+        "write": (OSError, "synthetic write failure"),
+        "flush": (OSError, "synthetic flush failure"),
+        "fsync": (OSError, "synthetic fsync"),
+        "link": (OSError, "unsupported link"),
+    }[failure]
+    with pytest.raises(error, match=message):
+        dispatch._atomic_write_json(final, payload, no_replace=True)
+    assert not final.exists() and not final.is_symlink()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_probe_postcommit_cleanup_failure_preserves_complete_final(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    final = tmp_path / "probe.json"
+    native_unlink = Path.unlink
+
+    def fail_staging_unlink(path: Path, *args: Any, **kwargs: Any) -> None:
+        if path.name.startswith(".probe.json."):
+            raise OSError("synthetic postcommit cleanup failure")
+        native_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(dispatch.Path, "unlink", fail_staging_unlink)
+    monkeypatch.setattr(dispatch, "CAPABILITY_ARTIFACT_DIR", tmp_path)
+    monkeypatch.setattr(
+        dispatch, "probe_backend", lambda *_args: _probe("apple-container", strict=True)
+    )
+    code = dispatch.main(
+        [
+            "probe",
+            "--backend",
+            "apple-container",
+            "--image",
+            "test/runner@" + _DIGEST,
+            "--output",
+            final.name,
+        ]
+    )
+    assert code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "experiment_runner_dispatch: synthetic postcommit cleanup failure\n"
+    assert json.loads(final.read_text(encoding="utf-8"))["strict_isolation"] is True
+    assert len(list(tmp_path.glob(".probe.json.*"))) == 1
+
+
+def test_nonprobe_atomic_writer_keeps_existing_replace_behavior(tmp_path: Path) -> None:
+    final = tmp_path / "result.json"
+    final.write_text("prior", encoding="utf-8")
+    dispatch._atomic_write_json(final, {"new": True})
+    assert json.loads(final.read_text(encoding="utf-8")) == {"new": True}
+
+
+def test_runbook_one_explicit_attempt_id_binds_both_names_and_preserves_partial(
+    tmp_path: Path,
+) -> None:
+    runbook = _runner_doc_text(_RUNNER_RUNBOOK)
+    lines = runbook.splitlines()
+    bindings = [
+        next(line for line in lines if line.startswith(prefix))
+        for prefix in (
+            'RUNNER_IMAGE_DIGEST="',
+            ': "${RUNNER_ATTEMPT_ID:',
+            "RUNNER_EVIDENCE_PARENT=",
+            'RUNNER_EVIDENCE_DIR="',
+            'RUNNER_OCI_LAYOUT="',
+            'RUNNER_TRIVY_DIR="',
+            'RUNNER_PROBE_ARTIFACT="',
+        )
+    ]
+    check = (
+        'test "${#RUNNER_ATTEMPT_ID}" -eq 32\n'
+        "printf '%s\\n' \"${RUNNER_ATTEMPT_ID}\" | \\\n"
+        "  \"${GREP_BIN}\" -Eq '^[0-9a-f]{32}$'"
+    )
+    assert check in runbook
+    assert runbook.index(check) < runbook.index('mkdir "${RUNNER_EVIDENCE_DIR}"')
+    shell = shutil.which("bash")
+    grep = shutil.which("grep")
+    assert shell is not None and grep is not None
+    reservation = runbook[runbook.index(check) :].split('\n\n"${CURL_BIN}"', 1)[0]
+    assert reservation.endswith('mkdir "${RUNNER_TRIVY_DIR}"')
+    script = (
+        "\n".join(bindings)
+        + "\n"
+        + reservation
+        + ('\nprintf \'%s\\n%s\\n\' "${RUNNER_EVIDENCE_DIR}" "${RUNNER_PROBE_ARTIFACT}"\n')
+    )
+
+    def names(attempt_id: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [shell, "-eu", "-c", script],
+            cwd=tmp_path,
+            env={
+                "PATH": os.defpath,
+                "LC_ALL": "C",
+                "RUNNER_IMAGE_REF": "test/runner@" + _DIGEST,
+                "RUNNER_ATTEMPT_ID": attempt_id,
+                "GREP_BIN": grep,
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+
+    first_id, second_id = "a" * 32, "b" * 32
+    first, second = names(first_id), names(second_id)
+    assert first.returncode == second.returncode == 0
+    first_dir, first_probe = first.stdout.splitlines()
+    second_dir, second_probe = second.stdout.splitlines()
+    assert first_dir != second_dir and first_probe != second_probe
+    assert first_id in first_dir and first_id in first_probe
+    assert second_id in second_dir and second_id in second_probe
+    for directory in (tmp_path / first_dir, tmp_path / second_dir):
+        assert (directory / "oci-layout").is_dir()
+        assert (directory / "trivy-0.74.0").is_dir()
+    # Model an interrupted attempt with neither downstream directory created.
+    occupied_id = "c" * 32
+    occupied_dir = first_dir.removesuffix(first_id) + occupied_id
+    old = tmp_path / occupied_dir
+    old.mkdir()
+    prior = old / "partial.json"
+    prior.write_text("failed attempt evidence", encoding="utf-8")
+    occupied = names(occupied_id)
+    assert occupied.returncode != 0 and not occupied.stdout
+    assert occupied_dir in occupied.stderr and "File exists" in occupied.stderr
+    assert list(old.iterdir()) == [prior]
+    assert prior.read_text(encoding="utf-8") == "failed attempt evidence"
+    for invalid in (
+        "",
+        "A" * 32,
+        "a" * 31,
+        "a" * 33,
+        "a" * 31 + "/",
+        "a" * 31 + ".",
+        "\n" + first_id,
+        first_id + "\n",
+        first_id + "\njunk",
+        "a" * 16 + "\n" + "a" * 16,
+        first_id + "\r",
+        "a" * 31 + "\t",
+        "a" * 31 + "é",
+    ):
+        rejected = names(invalid)
+        assert rejected.returncode != 0 and rejected.stdout == ""
 
 
 def test_recursive_result_redaction_removes_paths_and_secret_values(
@@ -7218,6 +8053,225 @@ def test_runner_sdk_phase_barrier_prevents_external_loader_activation_with_crede
     assert "COPY --from=builder /usr/local/share/doc/pulseplate-native/" in final
 
 
+def test_native_nonzero_diagnostic_redacts_before_truncation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for key in list(os.environ):
+        if any(part in key.upper() for part in ("TOKEN", "SECRET", "PASSWORD", "SALT", "KEY")):
+            monkeypatch.delenv(key, raising=False)
+    sample = "LEAK_SENTINEL_" + "z" * 300
+    monkeypatch.setenv("RUNNER_DIAGNOSTIC_SECRET", sample)
+    argv = ["/usr/local/bin/container", "run", "ARGUMENT_SENTINEL"]
+    native_stderr = "native cause\n" + "p" * 238 + sample + "x" * 400
+    process = subprocess.CompletedProcess(argv, 47, "STDOUT_SENTINEL", native_stderr)
+    observed: dict[str, Any] = {}
+
+    def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        observed.update(args=args, kwargs=kwargs)
+        return process
+
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+    actual = dispatch._run(argv, cwd=tmp_path)
+    captured = capsys.readouterr()
+    assert actual is process
+    assert actual.returncode == 47
+    assert actual.stdout == "STDOUT_SENTINEL"
+    assert actual.stderr == native_stderr
+    assert observed == {
+        "args": argv,
+        "kwargs": {
+            "cwd": str(tmp_path),
+            "env": dispatch._safe_env(),
+            "capture_output": True,
+            "text": True,
+            "check": False,
+            "timeout": 30,
+            "input": None,
+        },
+    }
+    assert captured.out == ""
+    assert len(captured.err.splitlines()) == 1
+    assert len(captured.err.encode("ascii")) <= 4096
+    assert "STDOUT_SENTINEL" not in captured.err
+    assert "ARGUMENT_SENTINEL" not in captured.err
+    assert "LEAK_" not in captured.err
+    payload = json.loads(captured.err.removeprefix("experiment_runner_native_nonzero: "))
+    assert payload["returncode"] == 47
+    assert "native cause" in payload["stderr"]
+    assert len(payload["stderr"]) <= 256
+    assert payload["stderr_truncated"] is True
+
+
+def test_native_nonzero_diagnostic_redacts_paths_and_escapes_controls(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    native_stderr = f"native {dispatch.REPO_ROOT} {Path.home()} {tmp_path}\n\x1b" + "😀" * 300
+    process = subprocess.CompletedProcess(["/usr/local/bin/container"], 9, "", native_stderr)
+
+    def fake_run(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return process
+
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+    assert dispatch._run(["/usr/local/bin/container"], cwd=tmp_path) is process
+    captured = capsys.readouterr()
+    assert len(captured.err.splitlines()) == 1
+    assert len(captured.err.encode("ascii")) <= 4096
+    assert "\x1b" not in captured.err
+    assert "😀" not in captured.err
+    payload = json.loads(captured.err.removeprefix("experiment_runner_native_nonzero: "))
+    assert "<repo>" in payload["stderr"]
+    assert "<home>" in payload["stderr"]
+    assert str(tmp_path) not in payload["stderr"]
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        {"secret_env_keys": ("TEST_NATIVE_SECRET",)},
+        {"env_override": {}},
+        {"input_text": ""},
+    ],
+)
+def test_native_nonzero_diagnostic_suppresses_sensitive_contexts(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    context: dict[str, Any],
+) -> None:
+    monkeypatch.setenv("TEST_NATIVE_SECRET", "synthetic-hidden-native-secret")
+    process = subprocess.CompletedProcess(["/usr/local/bin/container"], 19, "", "private context")
+
+    def fake_run(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return process
+
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+    assert dispatch._run(["/usr/local/bin/container"], cwd=tmp_path, **context) is process
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == ""
+
+
+def test_native_success_diagnostic_is_silent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    process = subprocess.CompletedProcess(
+        ["/usr/local/bin/container"], 0, "stdout", "native warning"
+    )
+
+    def fake_run(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return process
+
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+    assert dispatch._run(["/usr/local/bin/container"], cwd=tmp_path) is process
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == ""
+
+
+@pytest.mark.parametrize(
+    "native_error",
+    [OSError("synthetic native launch error"), subprocess.TimeoutExpired(["/native/tool"], 3)],
+)
+def test_native_diagnostic_preserves_subprocess_exception_mapping(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    native_error: Exception,
+) -> None:
+    def fake_run(*_args: Any, **_kwargs: Any) -> NoReturn:
+        raise native_error
+
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+    with pytest.raises(dispatch.DispatchError, match="probe_execution_failed") as raised:
+        dispatch._run(["/usr/local/bin/container"], cwd=tmp_path)
+    assert raised.value.code == "probe_execution_failed"
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
+    assert capsys.readouterr().err == ""
+
+
+def test_native_primary_diagnostic_survives_cleanup_failure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fake_run(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args[1] == "run":
+            return subprocess.CompletedProcess(args, 47, "", "native init original cause")
+        if args[1] == "delete":
+            return subprocess.CompletedProcess(args, 9, "", "native delete original cause")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+    with pytest.raises(dispatch.DispatchError, match="container_cleanup_failed"):
+        dispatch._initialize_result_volume(
+            cli="/usr/local/bin/container",
+            backend="apple-container",
+            image_ref=_image().runtime_ref("apple-container"),
+            volume="synthetic-result",
+            apple_network="synthetic-network",
+        )
+    lines = capsys.readouterr().err.splitlines()
+    payloads = [
+        json.loads(line.removeprefix("experiment_runner_native_nonzero: ")) for line in lines
+    ]
+    assert [payload["returncode"] for payload in payloads] == [47, 9]
+    assert payloads[0]["stderr"] == "native init original cause"
+    assert payloads[1]["stderr"] == "native delete original cause"
+
+
+def test_native_diagnostic_redaction_failure_preserves_result(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    process = subprocess.CompletedProcess(["/usr/local/bin/container"], 7, "", "no raw fallback")
+
+    def fake_run(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return process
+
+    def unavailable(_value: Any) -> NoReturn:
+        raise ValueError("optional redaction unavailable")
+
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+    monkeypatch.setattr(dispatch, "_redact_result_value", unavailable)
+    assert dispatch._run(["/usr/local/bin/container"], cwd=tmp_path) is process
+    assert capsys.readouterr().err == ""
+
+
+def test_native_diagnostic_write_failure_preserves_result(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    process = subprocess.CompletedProcess(["/usr/local/bin/container"], 7, "", "no raw fallback")
+
+    def fake_run(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return process
+
+    class UnavailableStderr:
+        def write(self, _text: str) -> NoReturn:
+            raise OSError("optional display unavailable")
+
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+    with monkeypatch.context() as display:
+        display.setattr(dispatch.sys, "stderr", UnavailableStderr())
+        actual = dispatch._run(["/usr/local/bin/container"], cwd=tmp_path)
+    assert actual is process
+    assert capsys.readouterr().err == ""
+
+
+def test_native_diagnostic_does_not_mask_interrupt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    process = subprocess.CompletedProcess(["/usr/local/bin/container"], 7, "", "native detail")
+
+    def fake_run(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return process
+
+    def interrupted(_value: Any) -> NoReturn:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(dispatch.subprocess, "run", fake_run)
+    monkeypatch.setattr(dispatch, "_redact_result_value", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        dispatch._run(["/usr/local/bin/container"], cwd=tmp_path)
+
+
 @pytest.mark.parametrize("fault", ["timeout", "launch", "success", "nonzero"])
 def test_dispatch_native_boundary_exposes_only_its_fixed_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], fault: str
@@ -7257,3 +8311,47 @@ def test_dispatch_native_boundary_exposes_only_its_fixed_error(
         assert private.returncode == (13 if fault == "nonzero" else 0)
         assert private.stdout == private.stderr == marker
     assert capsys.readouterr() == ("", "")
+
+
+def test_public_probe_preserves_output_claimed_during_backend_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    output = tmp_path / "capability.json"
+    evidence = b"competing probe evidence\n"
+    winners: list[os.stat_result] = []
+
+    def probe_backend(backend: str, image: dispatch.ImageReference) -> dispatch.BackendProbe:
+        assert backend == "apple-container" and image.digest == _DIGEST
+        assert not os.path.lexists(output)
+        with output.open("xb") as stream:
+            stream.write(evidence)
+        winners.append(output.lstat())
+        return _probe(backend, strict=True)
+
+    monkeypatch.setattr(dispatch, "CAPABILITY_ARTIFACT_DIR", tmp_path)
+    monkeypatch.setattr(dispatch, "probe_backend", probe_backend)
+    code = dispatch.main(
+        [
+            "probe",
+            "--backend",
+            "apple-container",
+            "--image",
+            "test/runner@" + _DIGEST,
+            "--output",
+            output.name,
+        ]
+    )
+
+    assert code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "experiment_runner_dispatch: Probe artifact output slot is occupied.\n"
+    (winner,) = winners
+    after = output.lstat()
+    assert (after.st_dev, after.st_ino, after.st_mode) == (
+        winner.st_dev,
+        winner.st_ino,
+        winner.st_mode,
+    )
+    assert output.read_bytes() == evidence
+    assert list(tmp_path.iterdir()) == [output]
