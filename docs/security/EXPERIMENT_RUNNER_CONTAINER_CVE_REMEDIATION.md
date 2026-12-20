@@ -82,12 +82,15 @@ Preserve failed179 and actual222's four HIGH findings. Its separately produced
 empty secret report had OS130/Python152 Packages and no Secrets; that absence
 is neither proof of producer execution nor permission to discard the findings.
 No historical success is fresh Oracle evidence or a backfill of Legacy DK2.
-The Python3.13 outer180 allowance is aggregate reserve under owner intent; it
-keeps the4800 child watchdog and does not fix historicalE8 or guarantee success.
+All three test-main jobs have a 180-minute budget. Each shard has a separate
+watchdog of 5,400 seconds on Python 3.13 and 4,800 seconds on 3.11 and 3.12.
+These inherited limits do not establish a fix for the historical E8 failure
+or guarantee success.
 
-Rollback requires reviewed coupled stage/COPY/tools/seed/contracts and coupled
-CI allowance/name/tests/note reversal. Vulnerable or unqualified images stay
-blocked; no fallback build or production action follows. Track all twelve
+Review the runtime stage, COPY instructions, tools, seed and contracts together
+for rollback. Preserve the existing CI limits and exact check names. Vulnerable
+or unqualified images stay blocked. No fallback build or production action
+follows. Track all twelve
 outcomes in [the owned ledger item](../roadmap/BACKLOG_LEDGER.md#ledger-p1-local-oracle-runner-qualification).
 
 ## Security decision
@@ -415,7 +418,9 @@ Do not use the source diff as scan evidence. A material rebuild requires a new
 canonical `build-image` result and the complete runbook admission chain. Docker
 is a build-only producer; the imported image still requires actual strict Apple
 admission and Oracle execution.
-Admission requires all of the following:
+The following checklist records the historical predecessor inventory. Keep
+its guards closed until native evidence supports the updated pins in the
+[successor qualification requirements](#local-oracle-successor--qualification-pending).
 
 1. The image index, one `linux/arm64` manifest, all eight referenced layer
    blobs, config, and runtime metadata cryptographically bind to the

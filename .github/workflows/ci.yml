@@ -3047,9 +3047,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Outer allowances include setup, queued shard waves and coverage/upload.
-        # The 3.13 reserve is aggregate headroom, not a fix for a child timeout.
-        # Per-shard watchdog remains 4800s; test work is unchanged.
+        # The job budget covers setup, queued shard waves, coverage and uploads.
+        # Each Python version sets its own per-shard watchdog in the test step.
         include:
           - python-version: '3.11'
             timeout-minutes: 180

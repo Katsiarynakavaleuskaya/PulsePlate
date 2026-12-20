@@ -9240,8 +9240,18 @@ def test_black_installer_profile_rejects_ambiguous_or_incompatible_inputs(
         _assert_black_install_profile(future_black_profile_repo)
 
 
-@pytest.mark.parametrize("case", ("later-patch", "mismatch", "duplicate", "source-excludes"))
-def test_ast_serialize_installer_profile_tracks_dev_declaration(tmp_path: Path, case: str) -> None:
+@pytest.mark.parametrize(
+    ("case", "diagnostic"),
+    (
+        ("later-patch", None),
+        ("mismatch", "ast-serialize installed profile locks disagree"),
+        ("duplicate", "expected one ast-serialize owner"),
+        ("source-excludes", "ast-serialize outside owning input range"),
+    ),
+)
+def test_ast_serialize_installer_profile_tracks_dev_declaration(
+    tmp_path: Path, case: str, diagnostic: str | None
+) -> None:
     dev = "ast-serialize==0.7.1\n"
     aggregate = dev
     source = "ast-serialize>=0.7,<1\n"
@@ -9255,10 +9265,10 @@ def test_ast_serialize_installer_profile_tracks_dev_declaration(tmp_path: Path, 
     (tmp_path / "requirements-dev.in").write_text(source, encoding="utf-8")
     (tmp_path / "requirements-dev.txt").write_text(dev, encoding="utf-8")
     (tmp_path / "requirements-lock.txt").write_text(aggregate, encoding="utf-8")
-    if case == "later-patch":
+    if diagnostic is None:
         _assert_tool_install_profile(tmp_path, "ast-serialize")
     else:
-        with pytest.raises(AssertionError):
+        with pytest.raises(AssertionError, match=diagnostic):
             _assert_tool_install_profile(tmp_path, "ast-serialize")
 
 

@@ -472,8 +472,47 @@ def _accepted_oracle_result() -> dict[str, Any]:
     }
 
 
-def _trivy_packages(prefix: str, count: int) -> list[dict[str, str]]:
-    return [{"Name": f"{prefix}-{index:03d}", "Version": "1.0.0"} for index in range(1, count + 1)]
+def _trivy_rpm_packages() -> list[dict[str, str]]:
+    return [{"Name": f"rpm-{i:03d}", "Version": "1.0.0"} for i in range(125)] + [
+        {"Name": "gpg-pubkey", "Version": f"{i:08x}"} for i in range(4)
+    ]
+
+
+def _synthetic_runtime_report(path: Path, case: str | None) -> str:
+    rows = sorted(
+        [f"rpm-{i:03d}-2:1.0.0-5.el10.aarch64 {i:064x} {i + 1:064x} 8" for i in range(125)]
+        + [f"gpg-pubkey-0:{i:08x}-abcdef01.(none) {i:064x} (none) (none)" for i in range(4)]
+    )
+    inventory = ("\n".join(rows) + "\n").encode("ascii")
+    digest = hashlib.sha256(inventory).hexdigest()
+    header = (
+        "uid_gid=65532:65532\npython_version=3.13.16\nrpm_package_count=129\n"
+        f"rpm_inventory_sha256={digest}\nruntime_contract=passed\n"
+    ).encode("ascii")
+    if case == "missing_runtime":
+        return digest
+    if case == "bad_header":
+        header = header.replace(b"count=129", b"count=130")
+    elif case == "non_ascii_runtime":
+        inventory = inventory[:-2] + b"\xff\n"
+    elif case == "truncated_runtime":
+        inventory = inventory.split(b"\n", 1)[1]
+    elif case == "unsorted_runtime":
+        inventory = ("\n".join(reversed(rows)) + "\n").encode("ascii")
+    elif case == "changed_runtime":
+        inventory = inventory.replace(b"-5.el10.", b"-6.el10.", 1)
+    elif case == "oversize_runtime":
+        inventory = b"x" * (256 * 1024)
+    path.write_bytes(header + inventory)
+    timestamp = {"stale_runtime": 0, "late_runtime": 3}.get(case or "", 1)
+    os.utime(path, (timestamp, timestamp))
+    if case == "linked_runtime":
+        target = path.with_suffix(".target")
+        path.rename(target)
+        path.symlink_to(target)
+    elif case == "hardlinked_runtime":
+        path.with_suffix(".link").hardlink_to(path)
+    return digest
 
 
 # Historical predecessor projection. These synthetic transport fixtures must
@@ -998,7 +1037,7 @@ def _clean_trivy_admission_report() -> dict[str, Any]:
                 "Target": "runner (redhat 10.2)",
                 "Class": "os-pkgs",
                 "Type": "redhat",
-                "Packages": _trivy_packages("rpm", 129),
+                "Packages": _trivy_rpm_packages(),
             },
             {
                 "Target": "Python",
@@ -1072,7 +1111,7 @@ def _trivy_coverage_validator_source() -> str:
     start = (
         'TRIVY_COVERAGE_RECEIPT="$('
         "\n"
-        '  "${RUNNER_PYTHON}" - "${RUNNER_TRIVY_REPORT}" "${RUNNER_SECRET_REPORT}" "${RUNNER_OCI_LAYOUT}" "${RUNNER_TOP_INDEX_DIGEST}" "${RUNNER_VULN_STATUS}" "${RUNNER_SECRET_STATUS}" "${RUNNER_TRIVY_STARTED_NS}" <<\'PY\'\n'
+        '  "${RUNNER_PYTHON}" - "${RUNNER_TRIVY_REPORT}" "${RUNNER_SECRET_REPORT}" "${RUNNER_OCI_LAYOUT}" "${RUNNER_TOP_INDEX_DIGEST}" "${RUNNER_VULN_STATUS}" "${RUNNER_SECRET_STATUS}" "${RUNNER_TRIVY_STARTED_NS}" "${RUNNER_RUNTIME_REPORT}" "${RUNNER_RUNTIME_STARTED_NS}" <<\'PY\'\n'
     )
     end = '\nPY\n)"'
     assert runbook.count(start) == 1
@@ -1086,6 +1125,7 @@ def _run_trivy_coverage_validator(
     *,
     tmp_path: Path,
     producer_case: str | None = None,
+    rpm_mutation: tuple[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     report_path = tmp_path / "trivy.json"
     report_path.write_text(report_text, encoding="utf-8")
@@ -1177,6 +1217,23 @@ def _run_trivy_coverage_validator(
                 for package in result["Packages"]:
                     if isinstance(package, dict) and package.get("Layer") == _TRIVY_PYTHON_LAYER:
                         package["Layer"] = dict(synthetic_layer)
+    if rpm_mutation is not None:
+        producer, mutation = rpm_mutation
+        for label, value in (("vuln", report), ("secret", secret_report)):
+            if producer not in (label, "both"):
+                continue
+            packages = value["Results"][0]["Packages"]
+            if mutation == "name":
+                packages[0]["Name"] = "unknown-rpm"
+            elif mutation == "version":
+                packages[0]["Version"] = "9.9.9"
+            elif mutation == "duplicate":
+                packages[-1] = dict(packages[-2])
+            elif mutation == "missing_key":
+                packages[-1] = {"Name": "extra-rpm", "Version": "1.0.0"}
+            else:
+                raise AssertionError(mutation)
+            assert len(packages) == 129
     if report is not None:
         report_path.write_text(json.dumps(report))
     secret_path = tmp_path / "secret.json"
@@ -1234,14 +1291,20 @@ def _run_trivy_coverage_validator(
         secret_status = "2"
     elif producer_case == "vuln_failure":
         vuln_status = "2"
-    elif producer_case == "changed_layer":
-        (blobs / layers[0]["digest"].removeprefix("sha256:")).write_bytes(b"changed")
-    elif producer_case == "changed_config":
-        (blobs / config_digest.removeprefix("sha256:")).write_bytes(b"changed")
-    elif producer_case == "changed_manifest":
-        (blobs / manifest_digest.removeprefix("sha256:")).write_bytes(b"changed")
-    elif producer_case == "changed_index":
-        (blobs / top_digest.removeprefix("sha256:")).write_bytes(b"changed")
+    elif producer_case == "vuln_status_one":
+        vuln_status = "1"
+    elif producer_case == "secret_status_one":
+        secret_status = "1"
+    elif producer_case in {"changed_layer", "changed_config", "changed_manifest", "changed_index"}:
+        changed_digest = {
+            "changed_layer": layers[0]["digest"],
+            "changed_config": config_digest,
+            "changed_manifest": manifest_digest,
+            "changed_index": top_digest,
+        }[producer_case]
+        changed_blob = blobs / changed_digest.removeprefix("sha256:")
+        original = changed_blob.read_bytes()
+        changed_blob.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
     secret_path.write_text(json.dumps(secret_report))
     if producer_case == "missing_secret":
         secret_path.unlink()
@@ -1254,7 +1317,12 @@ def _run_trivy_coverage_validator(
         secret_path.rename(target)
         secret_path.symlink_to(target)
     source = _trivy_coverage_validator_source()
-    # Replace only the independent native lineage pin for this synthetic image.
+    runtime_path = tmp_path / "runtime-contract.stdout"
+    digest = _synthetic_runtime_report(runtime_path, producer_case)
+    # Override only the pinned operands belonging to these synthetic fixtures.
+    historical = "4a9eb99a:ba1b6a59:9fccd7ef:6d32a3b6:cbed8b47:4e89de93:6697a78b:370494a8"
+    assert source.count(historical) == 1
+    source = source.replace(historical, digest)
     source = re.sub(
         r"^EXPECTED_PYTHON_LAYER = .*?$",
         "EXPECTED_PYTHON_LAYER = " + repr(synthetic_layer),
@@ -1271,7 +1339,9 @@ def _run_trivy_coverage_validator(
             top_digest,
             vuln_status,
             secret_status,
-            "1",
+            "2000000000",
+            str(runtime_path),
+            "1000000000",
         ],
         check=False,
         capture_output=True,
@@ -1414,6 +1484,19 @@ def test_oci_layer_admission_rejects_incomplete_or_changed_blobs(
         ("secret_wrong_os_count", "secret_package_count"),
         ("secret_failure", "producer_status"),
         ("vuln_failure", "producer_status"),
+        ("vuln_status_one", "producer_status"),
+        ("secret_status_one", "producer_status"),
+        ("missing_runtime", "runtime_read"),
+        ("linked_runtime", "runtime_read"),
+        ("hardlinked_runtime", "runtime_read"),
+        ("oversize_runtime", "runtime_read"),
+        ("stale_runtime", "runtime_freshness"),
+        ("late_runtime", "runtime_freshness"),
+        ("non_ascii_runtime", "runtime_encoding"),
+        ("bad_header", "runtime_header"),
+        ("unsorted_runtime", "runtime_inventory"),
+        ("truncated_runtime", "runtime_inventory"),
+        ("changed_runtime", "runtime_digest"),
         ("missing_secret", "secret_read"),
         ("invalid_secret_json", "secret_read"),
         ("stale_secret", "secret_freshness"),
@@ -1434,6 +1517,21 @@ def test_same_trivy_consumer_requires_both_fresh_current_subject_producers(
     assert completed.returncode != 0
     assert completed.stdout == ""
     assert completed.stderr.strip() == "trivy_admission_report_invalid:" + diagnostic
+
+
+@pytest.mark.parametrize("producer", ("vuln", "secret", "both"))
+@pytest.mark.parametrize("mutation", ("name", "version", "duplicate", "missing_key"))
+def test_trivy_rpm_pairs_must_match_native_inventory(
+    tmp_path: Path, producer: str, mutation: str
+) -> None:
+    completed = _run_trivy_coverage_validator(
+        json.dumps(_clean_trivy_admission_report()),
+        tmp_path=tmp_path,
+        rpm_mutation=(producer, mutation),
+    )
+    reason = "duplicate_package" if mutation == "duplicate" else "rpm_inventory"
+    assert completed.returncode == 1 and not completed.stdout
+    assert completed.stderr.strip() == "trivy_admission_report_invalid:" + reason
 
 
 @pytest.mark.parametrize("contamination", ("ambient", "default_config"))
@@ -1459,10 +1557,17 @@ def test_runbook_trivy_producers_isolate_environment_and_secret_config(
     parent_home.mkdir()
     parent_secret_config = parent_home / "parent-secret.yaml"
     parent_secret_config.write_text('skip-patterns: ["**"]\n')
+    interpreter = tmp_path / "Runner Work" / "python"
+    interpreter.parent.mkdir()
+    interpreter.symlink_to(sys.executable)
     stub = scanner_dir / "trivy"
+    script = scanner_dir / "scanner stub.py"
     stub.write_text(
-        f"#!{sys.executable} -I\n"
-        + "import json, os, sys\nfrom pathlib import Path\n"
+        f'#!/bin/sh\nexec {shlex.quote(str(interpreter))} -I {shlex.quote(str(script))} "$@"\n',
+        encoding="utf-8",
+    )
+    script.write_text(
+        "import json, os, sys\nfrom pathlib import Path\nassert sys.flags.isolated\n"
         + f"log = Path({str(log)!r})\n"
         + f"statuses = {{'vuln': {vuln_exit}, 'secret': {secret_exit}}}\n"
         + """args = sys.argv[1:]
@@ -1564,7 +1669,17 @@ else:
     # Compare with an independent prescribed-only child: macOS Python may add
     # __CF_USER_TEXT_ENCODING at startup. No inherited setting is allowlisted.
     control = subprocess.run(
-        [sys.executable, "-I", "-c", "import json, os; print(json.dumps(dict(os.environ)))"],
+        [
+            "/bin/sh",
+            "-c",
+            'exec "$@"',
+            "control",
+            sys.executable,
+            "-I",
+            "-c",
+            "import json, os; print(json.dumps(dict(os.environ)))",
+        ],
+        cwd=tmp_path,
         env=prescribed,
         capture_output=True,
         text=True,
@@ -1604,6 +1719,10 @@ def test_runner_scan_producers_capture_both_results_before_same_consumer() -> No
     assert scan.count("--ignore-unfixed=false --vex= --exit-code 1 --format json") == 2
     assert "RUNNER_VULN_STATUS=$?" in scan and "RUNNER_SECRET_STATUS=$?" in scan
     assert '"${RUNNER_VULN_STATUS}" "${RUNNER_SECRET_STATUS}"' in scan
+    start = text.index("RUNNER_RUNTIME_STARTED_NS=")
+    assert start < text.index('"${CONTAINER_BIN}" run --rm --read-only --no-dns')
+    assert start < text.index('"${TEE_BIN}" "${RUNNER_RUNTIME_REPORT}"')
+    assert '"runtime_contract=passed" \\\n  "${rpm_inventory}"' in text
     consumer = _trivy_coverage_validator_source()
     assert "current_subject(secret_report)" in consumer
     assert "current_subject(report)" in consumer
@@ -2318,7 +2437,7 @@ def test_runner_admission_docs_require_exact_digest_bound_oci_scan() -> None:
         "--vex=",
         "--exit-code 1",
         'TRIVY_COVERAGE_RECEIPT="$(',
-        '"${RUNNER_PYTHON}" - "${RUNNER_TRIVY_REPORT}" "${RUNNER_SECRET_REPORT}" "${RUNNER_OCI_LAYOUT}" "${RUNNER_TOP_INDEX_DIGEST}" "${RUNNER_VULN_STATUS}" "${RUNNER_SECRET_STATUS}" "${RUNNER_TRIVY_STARTED_NS}" <<\'PY\'',
+        '"${RUNNER_PYTHON}" - "${RUNNER_TRIVY_REPORT}" "${RUNNER_SECRET_REPORT}" "${RUNNER_OCI_LAYOUT}" "${RUNNER_TOP_INDEX_DIGEST}" "${RUNNER_VULN_STATUS}" "${RUNNER_SECRET_STATUS}" "${RUNNER_TRIVY_STARTED_NS}" "${RUNNER_RUNTIME_REPORT}" "${RUNNER_RUNTIME_STARTED_NS}" <<\'PY\'',
         "def package_count(result):",
         'report.get("SchemaVersion") != 2',
         'report.get("ArtifactType") != "container_image"',
@@ -4730,7 +4849,14 @@ def test_probe_publication_failure_never_exposes_partial_final(
         monkeypatch.setattr(
             dispatch.os, "link", lambda *_a: (_ for _ in ()).throw(OSError("unsupported link"))
         )
-    with pytest.raises((OSError, TypeError)):
+    error, message = {
+        "serialize": (TypeError, "is not JSON serializable"),
+        "write": (OSError, "synthetic write failure"),
+        "flush": (OSError, "synthetic flush failure"),
+        "fsync": (OSError, "synthetic fsync"),
+        "link": (OSError, "unsupported link"),
+    }[failure]
+    with pytest.raises(error, match=message):
         dispatch._atomic_write_json(final, payload, no_replace=True)
     assert not final.exists() and not final.is_symlink()
     assert list(tmp_path.iterdir()) == []
@@ -4790,6 +4916,8 @@ def test_runbook_one_explicit_attempt_id_binds_both_names_and_preserves_partial(
             ': "${RUNNER_ATTEMPT_ID:',
             "RUNNER_EVIDENCE_PARENT=",
             'RUNNER_EVIDENCE_DIR="',
+            'RUNNER_OCI_LAYOUT="',
+            'RUNNER_TRIVY_DIR="',
             'RUNNER_PROBE_ARTIFACT="',
         )
     ]
@@ -4803,18 +4931,22 @@ def test_runbook_one_explicit_attempt_id_binds_both_names_and_preserves_partial(
     shell = shutil.which("bash")
     grep = shutil.which("grep")
     assert shell is not None and grep is not None
+    reservation = runbook[runbook.index(check) :].split('\n\n"${CURL_BIN}"', 1)[0]
+    assert reservation.endswith('mkdir "${RUNNER_TRIVY_DIR}"')
     script = (
         "\n".join(bindings)
         + "\n"
-        + check
+        + reservation
         + ('\nprintf \'%s\\n%s\\n\' "${RUNNER_EVIDENCE_DIR}" "${RUNNER_PROBE_ARTIFACT}"\n')
     )
 
     def names(attempt_id: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [shell, "-eu", "-c", script],
+            cwd=tmp_path,
             env={
-                "PATH": os.environ.get("PATH", ""),
+                "PATH": os.defpath,
+                "LC_ALL": "C",
                 "RUNNER_IMAGE_REF": "test/runner@" + _DIGEST,
                 "RUNNER_ATTEMPT_ID": attempt_id,
                 "GREP_BIN": grep,
@@ -4833,13 +4965,21 @@ def test_runbook_one_explicit_attempt_id_binds_both_names_and_preserves_partial(
     assert first_dir != second_dir and first_probe != second_probe
     assert first_id in first_dir and first_id in first_probe
     assert second_id in second_dir and second_id in second_probe
-    old = tmp_path / Path(first_dir).name
+    for directory in (tmp_path / first_dir, tmp_path / second_dir):
+        assert (directory / "oci-layout").is_dir()
+        assert (directory / "trivy-0.74.0").is_dir()
+    # Model an interrupted attempt with neither downstream directory created.
+    occupied_id = "c" * 32
+    occupied_dir = first_dir.removesuffix(first_id) + occupied_id
+    old = tmp_path / occupied_dir
     old.mkdir()
-    (old / "partial.json").write_text("failed attempt evidence", encoding="utf-8")
-    with pytest.raises(FileExistsError):
-        old.mkdir()
-    (tmp_path / Path(second_dir).name).mkdir()
-    assert (old / "partial.json").read_text(encoding="utf-8") == "failed attempt evidence"
+    prior = old / "partial.json"
+    prior.write_text("failed attempt evidence", encoding="utf-8")
+    occupied = names(occupied_id)
+    assert occupied.returncode != 0 and not occupied.stdout
+    assert occupied_dir in occupied.stderr and "File exists" in occupied.stderr
+    assert list(old.iterdir()) == [prior]
+    assert prior.read_text(encoding="utf-8") == "failed attempt evidence"
     for invalid in (
         "",
         "A" * 32,

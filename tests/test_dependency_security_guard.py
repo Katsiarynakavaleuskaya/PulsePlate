@@ -3182,22 +3182,22 @@ def test_oracle_owned_dependencies_current_surfaces() -> None:
 
 @pytest.mark.parametrize("package", tuple(ORACLE_OWNED_FLOORS))
 @pytest.mark.parametrize(
-    "case",
+    ("case", "diagnostic"),
     (
-        "missing",
-        "lower",
-        "duplicate",
-        "alias",
-        "marker",
-        "extra",
-        "range",
-        "wildcard",
-        "arbitrary",
-        "excluded",
+        ("missing", "expected exactly one {package} carrier"),
+        ("lower", "below selected {package} floor"),
+        ("duplicate", "expected exactly one {package} carrier"),
+        ("alias", "{package} alias is not canonical"),
+        ("marker", "{package} carrier must be unconditional"),
+        ("extra", "{package} carrier must not declare extras"),
+        ("range", "{package} lock requires exactly one == pin"),
+        ("wildcard", "{package} requires comparable specifiers"),
+        ("arbitrary", "{package} requires comparable specifiers"),
+        ("excluded", "{package} excludes its comparable floor or pin"),
     ),
 )
 def test_oracle_owned_carrier_rejects_unsafe_occurrences(
-    tmp_path: Path, package: str, case: str
+    tmp_path: Path, package: str, case: str, diagnostic: str
 ) -> None:
     floor = ORACLE_OWNED_FLOORS[package]
     text = f"{package}=={floor}\n"
@@ -3221,10 +3221,11 @@ def test_oracle_owned_carrier_rejects_unsafe_occurrences(
         text = f"{package}==={floor}\n"
     elif case == "excluded":
         text = f"{package}>={floor},!={floor}\n"
-    path = tmp_path / "requirements.txt"
+    pinned = case != "excluded"
+    path = tmp_path / ("requirements.txt" if pinned else "requirements.in")
     path.write_text(text, encoding="utf-8")
-    with pytest.raises(AssertionError, match=package):
-        _assert_oracle_owned_carrier(path, package, required=True, pinned=True)
+    with pytest.raises(AssertionError, match=re.escape(diagnostic.format(package=package))):
+        _assert_oracle_owned_carrier(path, package, required=True, pinned=pinned)
 
 
 @pytest.mark.parametrize("text", ("ast-serialize==0.7.0\n", "Ast_Serialize==0.7.0\n"))
@@ -3273,12 +3274,18 @@ def test_oracle_owned_declaration_requires_consistent_capped_floor(
 
 
 @pytest.mark.parametrize(
-    "text", ("pydantic==2..14.1\n", "pydantic @ https://example.invalid/pydantic.whl\n")
+    ("text", "diagnostic"),
+    (
+        ("pydantic==2..14.1\n", "Invalid requirement syntax"),
+        ("pydantic @ https://example.invalid/pydantic.whl\n", "URL/VCS/editable requirement"),
+    ),
 )
-def test_oracle_owned_carrier_rejects_malformed_or_url(tmp_path: Path, text: str) -> None:
+def test_oracle_owned_carrier_rejects_malformed_or_url(
+    tmp_path: Path, text: str, diagnostic: str
+) -> None:
     path = tmp_path / "requirements.txt"
     path.write_text(text, encoding="utf-8")
-    with pytest.raises(pytest.fail.Exception):
+    with pytest.raises(pytest.fail.Exception, match=diagnostic):
         _assert_oracle_owned_carrier(path, "pydantic", required=True, pinned=True)
 
 

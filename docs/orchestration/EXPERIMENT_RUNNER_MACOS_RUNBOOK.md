@@ -16,8 +16,11 @@ The expected seed pin is historical source evidence, not a fresh observation.
 The exact owner-approved preservation exceptions are ast-serialize 0.6.0 to
 0.7.0, Pydantic 2.13.4 to 2.14.1, pydantic-core 2.46.4 to 2.50.1,
 typing-extensions 4.15.0 to 4.16.0 and typing-inspection 0.4.2 to 0.4.4.
-The genuine runtime-first commit and all six constrained canonical Make outputs
-have been retained; every other dependency tuple is unchanged. These selected
+The original runtime-first commit and all six canonical Make outputs are
+retained. Only the five approved dependency tuples changed in that transaction
+and in the lock comparison against main at `8573a3f02`. The 19 changes relative
+to the pre-merge branch at `fb78d01ad` came from main and do not authorize
+replacement of the original builder. These selected
 Python floors do not invent advisory ranges from the wheels' Cargo components.
 Ast remains owned by dev/aggregate, with no pure runtime/Docker/CI-lite addition.
 Every unaffected native payload and all original twelve outcomes remain required.
@@ -42,6 +45,8 @@ RPM/Python/vendor/lineage and current OCI descriptors before these pins can be
 reconciled. Actual failed179 and four-HIGH222 remain failed/unqualified; the
 separate222 secret output contained OS130/Python152 Packages and no Secrets.
 Source tests and an empty Secrets field never promote those histories.
+Each image report must independently match the native RPM names and bare
+versions recorded in the runtime report, including every gpg-pubkey version.
 The obsolete pip capture and its root/18-vendor checks have been removed. The
 same consumer rejects admission with `vendor_producer_evidence_pending` until
 all eight actual retained source artifacts and their genuine native producer
@@ -662,6 +667,9 @@ for name in secret_env_names:
         raise SystemExit("proxy_secret_material_present")
 PY
 
+test ! -e "${RUNNER_RUNTIME_REPORT}"
+test ! -L "${RUNNER_RUNTIME_REPORT}"
+RUNNER_RUNTIME_STARTED_NS="$("${RUNNER_PYTHON}" -c 'import time; print(time.time_ns())')"
 "${CONTAINER_BIN}" run --rm --read-only --no-dns "${RUNNER_IMAGE_REF}" \
   /bin/sh -eu -c '
 test "$(id -u):$(id -g)" = "65532:65532"
@@ -699,7 +707,8 @@ printf "%s\n" \
   "python_version=3.13.16" \
   "rpm_package_count=${expected_rpm_package_count}" \
   "rpm_inventory_sha256=${expected_rpm_inventory_sha256}" \
-  "runtime_contract=passed"
+  "runtime_contract=passed" \
+  "${rpm_inventory}"
 ' | "${TEE_BIN}" "${RUNNER_RUNTIME_REPORT}"
 
 /usr/bin/env -i HOME="${RUNNER_SCAN_HOME}" TMPDIR="${RUNNER_SCAN_TMP}" \
@@ -745,7 +754,7 @@ fi
 printf 'trivy_vuln_exit=%s\ntrivy_secret_exit=%s\n' \
   "${RUNNER_VULN_STATUS}" "${RUNNER_SECRET_STATUS}" >"${RUNNER_STATUS_REPORT}"
 TRIVY_COVERAGE_RECEIPT="$(
-  "${RUNNER_PYTHON}" - "${RUNNER_TRIVY_REPORT}" "${RUNNER_SECRET_REPORT}" "${RUNNER_OCI_LAYOUT}" "${RUNNER_TOP_INDEX_DIGEST}" "${RUNNER_VULN_STATUS}" "${RUNNER_SECRET_STATUS}" "${RUNNER_TRIVY_STARTED_NS}" <<'PY'
+  "${RUNNER_PYTHON}" - "${RUNNER_TRIVY_REPORT}" "${RUNNER_SECRET_REPORT}" "${RUNNER_OCI_LAYOUT}" "${RUNNER_TOP_INDEX_DIGEST}" "${RUNNER_VULN_STATUS}" "${RUNNER_SECRET_STATUS}" "${RUNNER_TRIVY_STARTED_NS}" "${RUNNER_RUNTIME_REPORT}" "${RUNNER_RUNTIME_STARTED_NS}" <<'PY'
 import hashlib
 import json
 import os
@@ -759,22 +768,70 @@ def fail(reason):
     raise SystemExit(f"trivy_admission_report_invalid:{reason}")
 
 
-def read_report(path, label, started_ns):
+def read_bytes(path, label, started_ns, limit, finished_ns=None):
+    def identity(info):
+        return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink,
+                info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as stream:
             before = os.fstat(stream.fileno())
-            if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= 64 * 1024**2:
+            if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= limit:
                 fail(label + "_read")
-            if before.st_mtime_ns < started_ns:
+            if finished_ns is not None and before.st_nlink != 1:
+                fail(label + "_read")
+            if before.st_mtime_ns < started_ns or (
+                finished_ns is not None and before.st_mtime_ns > finished_ns
+            ):
                 fail(label + "_freshness")
-            raw = stream.read(64 * 1024**2 + 1)
+            raw = stream.read(limit + 1)
             after = os.fstat(stream.fileno())
-        if len(raw) != before.st_size or (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
+        if len(raw) != before.st_size or not identity(before) == identity(after) == identity(os.lstat(path)):
             fail(label + "_read")
-        return json.loads(raw)
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return raw
+    except OSError:
         fail(label + "_read")
+
+
+def read_report(path, label, started_ns):
+    try:
+        return json.loads(read_bytes(path, label, started_ns, 64 * 1024**2))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        fail(label + "_read")
+
+
+def native_rpm_pairs(path, runtime_start, scan_start):
+    raw = read_bytes(path, "runtime", runtime_start, 256 * 1024, scan_start)
+    if not raw.isascii():
+        fail("runtime_encoding")
+    header = (
+        "uid_gid=65532:65532\npython_version=3.13.16\nrpm_package_count=129\n"
+        f"rpm_inventory_sha256={EXPECTED_RPM_SHA256}\nruntime_contract=passed\n"
+    ).encode("ascii")
+    if not raw.startswith(header):
+        fail("runtime_header")
+    inventory = raw[len(header):]
+    rows = inventory.removesuffix(b"\n").split(b"\n")
+    if not inventory.endswith(b"\n") or len(rows) != 129 or rows != sorted(rows):
+        fail("runtime_inventory")
+    if hashlib.sha256(inventory).hexdigest() != EXPECTED_RPM_SHA256:
+        fail("runtime_digest")
+
+    # Project only the pinned query's NAME-EPOCHNUM:VERSION-RELEASE.ARCH field.
+    # Trivy reports the bare Version. Keep every distinct gpg-pubkey version.
+    pairs = set()
+    for row in rows:
+        nevra = row.decode("ascii").partition(" ")[0]
+        prefix, colon, suffix = nevra.partition(":")
+        name, dash, epoch = prefix.rpartition("-")
+        version, separator, release_arch = suffix.partition("-")
+        if not (name and dash and epoch.isdecimal() and colon and version and separator and release_arch):
+            fail("runtime_nevra")
+        if (name, version) in pairs:
+            fail("runtime_duplicate")
+        pairs.add((name, version))
+    return pairs
 
 
 # Recheck the current exported chain after BOTH producers, not just their pair.
@@ -861,18 +918,27 @@ def package_count(result):
         if hashlib.sha256(inventory_bytes).hexdigest() != '15b8a47e4a9978b9efc73e395bcc691246594d2a987f792dbdfc338bc827437e':
             fail("python_physical_inventory")
         return len(identities)
+    # Preserve the producer-specific count diagnostics for truncated reports.
+    if (result.get("Class"), result.get("Type")) == ("os-pkgs", "redhat"):
+        if len(packages) == len(native_rpms) and identities != native_rpms:
+            fail("rpm_inventory")
     return len(packages)
 
 
+EXPECTED_RPM_SHA256 = "4a9eb99a:ba1b6a59:9fccd7ef:6d32a3b6:cbed8b47:4e89de93:6697a78b:370494a8".replace(":", "")
 EXPECTED_PYTHON_LAYER = {'Digest': 'sha256:1fb871361e453637230e1d88374621b44811cd6c365ecda7acb229ed5646c346', 'DiffID': 'sha256:e27988ccf24b562c671d682a9f091034066e843c6646e33bbd6eb5b2494eecec'}
 
-if len(sys.argv) != 8:
+if len(sys.argv) != 10:
     fail("arguments")
 if sys.argv[5] not in {"0", "1"} or sys.argv[6] not in {"0", "1"}:
     fail("producer_status")
-if not re.fullmatch(r"[1-9][0-9]*", sys.argv[7]):
+if not all(re.fullmatch(r"[1-9][0-9]{0,19}", value) for value in (sys.argv[7], sys.argv[9])):
     fail("producer_start")
 started_ns = int(sys.argv[7])
+runtime_start = int(sys.argv[9])
+if runtime_start > started_ns:
+    fail("producer_start")
+native_rpms = native_rpm_pairs(sys.argv[8], runtime_start, started_ns)
 layout = Path(sys.argv[3])
 try:
     index = read_report(layout / "index.json", "oci_index", 0)
