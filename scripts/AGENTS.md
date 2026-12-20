@@ -460,6 +460,21 @@ scan. Preserve the HIGH/CRITICAL decision and reject the targeted advisory
 at every severity across all three images. A severity-only pass missed it
 in both Prometheus commands.
 
+Before preparing a new controller, exercise the unmodified scanner output
+and a valid finding for each distinct version format. For Trivy 0.74.0 on
+Debian, join the binary epoch, upstream version and revision to match the
+installed version. Keep the Go comparison exact. Check both the native
+decision and the complete report. A control with only a synthetic advisory
+cannot establish that an image contains that finding.
+
+For the corrected #2507 generation, preserve the
+[original tool and selection](../docs/security/CVE-2026-128085-otel.md#original-tool-history).
+Verify the complete original attempt including skipped jobs twice.
+Only executed jobs set the lower bound for the next release. Keep the
+original selection in the Git history. Bind a new empty selection, the
+direct controller designation and its six callers before releasing a
+fresh tool. Only that tool can feed the new source and pair.
+
 Alertmanager preparation on that branch requires the exact open #2507
 head and the reviewed #2508 squash as base. The qualification, support
 inspection and candidate builds are read-only with respect to the registry.
@@ -467,6 +482,15 @@ Keep the prior candidate and merged rebuild in the history. Publication
 requires the independent protected-main trio, complete native controls
 and immutable pullback. Budget all four publisher input reads and the
 registry operations within the original deadline.
+
+Before dispatching the publisher, check the effective Actions variable
+`ALERTMANAGER_PUBLISHER_JOB_MINUTES`. Leave it unset for the 340-minute
+default or use an integer from 340 through 360 inclusive. Stop before
+dispatch on an unknown, nonnumeric or out-of-range override. Verify any
+authorized correction at its source. Each of the two reads inside
+publication has its own 1,800-second ceiling. Retain the registry budget
+through the final package, tag and main checks. Never repeat a copy after
+an uncertain result without reconciling the actual registry state.
 
 Serialize protected CD dispatches. A skipped compiler job in an unfinished
 run does not close its attempt. Check the terminal run, job and writer
