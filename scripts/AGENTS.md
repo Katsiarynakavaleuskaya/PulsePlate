@@ -439,6 +439,14 @@ wheelhouse built with the runtime, test and development locks. A squash
 can omit the controller from the main history. A production client or the
 server's vector extension cannot supply the Python test binding.
 
+For the nightly full test suite, check the effective
+`NIGHTLY_FULL_TESTS_TIMEOUT_MINUTES` Actions variable before diagnosing
+a cutoff. Its default matches the main Python matrix. Compare job time,
+setup time and native shard exits separately. The outer job includes
+multiple waves, coverage and uploads. Keep the internal timeouts and
+original test outcome when increasing the outer allowance. A larger
+budget cannot establish that a run completed.
+
 For a repair that changes monitoring inputs, reconcile Caddy, Prometheus,
 Alertmanager and the pinned database in the same source inventory. Check
 the actual command dependency lists and embedded versions, both users of
@@ -1260,6 +1268,20 @@ retains its manual route.
   manufacture canonical admission. Track the returned full container ID through
   prestart, terminal inspection and owned cleanup. A base-image observation does
   not qualify a product-load or BuildKit constructor.
+
+- For a deployment check, keep the two pinned helpers in verified, sealed
+  descriptors. Use the selected raw OCI roots from the original candidate
+  archives. Do not fetch a new root during the installed-service census or
+  execute an incoming helper. Match the running container to the inspected
+  immutable image and check the historical Alertmanager cutoff with the
+  profile both on and off.
+- On the published Alertmanager manifest-ID path, export the exact image
+  once. Verify every native member, scan the private OCI layout with the
+  in-memory scan cache and recheck the export. Bind the scanner version,
+  config, ordered layers, packages and findings. Preserve the original
+  Docker operand for native execution. A scanner error or incomplete
+  report stops the operation. Keep local loads, classic Docker reads and
+  the historical negative control separate.
 
 - The maintained Caddy standard-library correction uses the pinned compiler executable
   with a separate, exact private patched GOROOT. Preserve the original sixteen v3
