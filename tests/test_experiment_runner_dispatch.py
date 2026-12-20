@@ -8311,3 +8311,47 @@ def test_dispatch_native_boundary_exposes_only_its_fixed_error(
         assert private.returncode == (13 if fault == "nonzero" else 0)
         assert private.stdout == private.stderr == marker
     assert capsys.readouterr() == ("", "")
+
+
+def test_public_probe_preserves_output_claimed_during_backend_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    output = tmp_path / "capability.json"
+    evidence = b"competing probe evidence\n"
+    winners: list[os.stat_result] = []
+
+    def probe_backend(backend: str, image: dispatch.ImageReference) -> dispatch.BackendProbe:
+        assert backend == "apple-container" and image.digest == _DIGEST
+        assert not os.path.lexists(output)
+        with output.open("xb") as stream:
+            stream.write(evidence)
+        winners.append(output.lstat())
+        return _probe(backend, strict=True)
+
+    monkeypatch.setattr(dispatch, "CAPABILITY_ARTIFACT_DIR", tmp_path)
+    monkeypatch.setattr(dispatch, "probe_backend", probe_backend)
+    code = dispatch.main(
+        [
+            "probe",
+            "--backend",
+            "apple-container",
+            "--image",
+            "test/runner@" + _DIGEST,
+            "--output",
+            output.name,
+        ]
+    )
+
+    assert code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "experiment_runner_dispatch: Probe artifact output slot is occupied.\n"
+    (winner,) = winners
+    after = output.lstat()
+    assert (after.st_dev, after.st_ino, after.st_mode) == (
+        winner.st_dev,
+        winner.st_ino,
+        winner.st_mode,
+    )
+    assert output.read_bytes() == evidence
+    assert list(tmp_path.iterdir()) == [output]
