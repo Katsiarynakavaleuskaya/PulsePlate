@@ -8614,7 +8614,7 @@ OWNER_2507_SPENT_P1 = (
     "2cf1f6afb671b8c8cd41fe084e0339bec4d57976"  # pragma: allowlist secret - original T selection
 )
 OWNER_2507_SPENT_MANIFEST = "d9df5a01a914217302891159477b751419dde77f0639dacb68639b86fe4e4d96"  # pragma: allowlist secret - historical P1
-OWNER_2507_MATERIAL = ""  # pragma: allowlist secret
+OWNER_2507_MATERIAL = "0b1feb501c12aa56e16cc902db9303284b38beae"  # pragma: allowlist secret
 OWNER_2508_BUILD_SHA256 = "1297fcabef6073ba81fd9eed4f3a99b15edce141ffcb30035aca9498cd79bbfd"  # pragma: allowlist secret - previous workflow
 OWNER_2508_MANIFEST_SHA256 = "4bbb54f58c07ac7947da4ba8400a5e721bdc686add44a88dcfceacda26c32c25"  # pragma: allowlist secret - previous selected image
 OWNER_2507_BUILD_SHA256 = "9988af462b6047b6406d0ff0e435d5cf4431e92d7927ff2ff443a964d1dc6e8e"  # pragma: allowlist secret - new producer workflow
