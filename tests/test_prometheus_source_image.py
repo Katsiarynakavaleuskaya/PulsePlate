@@ -11669,9 +11669,140 @@ def test_prometheus_runtime_scan_rejects_incomplete_or_unsafe_reports(fault: str
         source.validate_runtime_scan(source.canonical_data(report), config)
 
 
-@pytest.mark.parametrize("payload", [b"", b"{", b"\xff", b"{}{}", b'{"a":1,"a":2}'])
-def test_prometheus_runtime_scan_requires_one_strict_json_object(payload: bytes) -> None:
-    with pytest.raises(source.QualificationError):
+def _runtime_scan_debian(
+    fields: dict[str, Any], installed: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Model binary and source versions independently in a synthetic finding."""
+    report = _runtime_scan_report()
+    package = {
+        "ID": "tzdata@" + installed,
+        "Name": "tzdata",
+        "Version": "2026e",
+        "SrcName": "other-source",
+        "SrcVersion": "2023b",
+        "SrcRelease": "8",
+        "SrcEpoch": 4,
+        **fields,
+    }
+    finding = _runtime_scan_finding(package)
+    finding["InstalledVersion"] = installed
+    report["Results"].append(
+        {
+            "Target": report["ArtifactName"] + " (debian 13)",
+            "Class": "os-pkgs",
+            "Type": "debian",
+            "Packages": [package],
+            "Vulnerabilities": [finding],
+        }
+    )
+    return report, finding
+
+
+@pytest.mark.parametrize(
+    ("fields", "installed"),
+    [
+        ({}, "2026e"),
+        ({"Epoch": 0}, "2026e"),
+        ({"Epoch": 1}, "1:2026e"),
+        ({"Release": "0+deb13u1"}, "2026e-0+deb13u1"),
+        ({"Epoch": 2, "Release": "1.3~deb13+u1"}, "2:2026e-1.3~deb13+u1"),
+    ],
+)
+def test_prometheus_runtime_scan_joins_debian_binary_version(
+    fields: dict[str, Any], installed: str
+) -> None:
+    report, finding = _runtime_scan_debian(fields, installed)
+    source.validate_runtime_scan(source.canonical_data(report), report["ArtifactName"])
+    finding["InstalledVersion"] = "4:2023b-8"
+    with pytest.raises(
+        source.QualificationError, match="^prometheus_runtime_scan_finding_package$"
+    ):
+        source.validate_runtime_scan(source.canonical_data(report), report["ArtifactName"])
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"Epoch": True},
+        {"Epoch": -1},
+        {"Epoch": 2**63},
+        {"Epoch": "1"},
+        {"Epoch": None},
+        {"Epoch": 1.0},
+        {"Release": "1:2"},
+        {"Release": "1-3"},
+        {"Release": " "},
+        {"Release": ""},
+        {"Release": None},
+        {"Release": 1},
+    ],
+)
+def test_prometheus_runtime_scan_rejects_invalid_debian_fields(fields: dict[str, Any]) -> None:
+    report, _ = _runtime_scan_debian(fields, "2026e")
+    with pytest.raises(source.QualificationError, match="^prometheus_runtime_scan_debian_version$"):
+        source.validate_runtime_scan(source.canonical_data(report), report["ArtifactName"])
+
+
+@pytest.mark.parametrize(
+    ("change", "diagnostic"),
+    [
+        ({"InstalledVersion": "2026e"}, "finding_package"),
+        ({"InstalledVersion": "1:2026e"}, "finding_package"),
+        ({"InstalledVersion": "2026e-1"}, "finding_package"),
+        ({"PkgID": "tzdata@2026e"}, "finding_package"),
+        ({"PkgName": "tzdata-legacy"}, "finding_package"),
+        ({"VulnerabilityID": "CVE-2026-128085", "Severity": "LOW"}, "otel_advisory"),
+        ({"Severity": "HIGH"}, "severity"),
+        ({"Severity": "CRITICAL"}, "severity"),
+    ],
+)
+def test_prometheus_runtime_scan_keeps_debian_finding_gates(
+    change: dict[str, str], diagnostic: str
+) -> None:
+    report, finding = _runtime_scan_debian({"Epoch": 1, "Release": "1"}, "1:2026e-1")
+    finding.update(change)
+    with pytest.raises(source.QualificationError, match=f"^prometheus_runtime_scan_{diagnostic}$"):
+        source.validate_runtime_scan(source.canonical_data(report), report["ArtifactName"])
+
+
+def test_prometheus_runtime_scan_never_applies_debian_release_to_go() -> None:
+    report = _runtime_scan_report()
+    row = report["Results"][0]
+    package = row["Packages"][0]
+    package.update(Epoch=2, Release="1")
+    finding = _runtime_scan_finding(package)
+    row["Vulnerabilities"] = [finding]
+    source.validate_runtime_scan(source.canonical_data(report), report["ArtifactName"])
+    finding["InstalledVersion"] = "2:" + package["Version"] + "-1"
+    with pytest.raises(
+        source.QualificationError, match="^prometheus_runtime_scan_finding_package$"
+    ):
+        source.validate_runtime_scan(source.canonical_data(report), report["ArtifactName"])
+
+
+def test_prometheus_runtime_scan_requires_one_strict_json_object() -> None:
+    report = _runtime_scan_report()
+    raw = source.canonical_data(report)
+    source.validate_runtime_scan(raw, report["ArtifactName"])
+    field = b'"SchemaVersion":2'
+    assert raw.count(field) == 1
+    repeated = raw.replace(field, field + b"," + field)
+    with pytest.raises(source.QualificationError, match="^duplicate_JSON_key$"):
+        source.validate_runtime_scan(repeated, report["ArtifactName"])
+    with pytest.raises(source.QualificationError, match="^exact_one_JSON_object$"):
+        source.validate_runtime_scan(raw + b"\n" + raw, report["ArtifactName"])
+
+
+@pytest.mark.parametrize(
+    ("payload", "diagnostic"),
+    [
+        (b"", "native_JSON_size"),
+        (b"{", "prometheus_runtime_scan_json"),
+        (b"\xff", "prometheus_runtime_scan_json"),
+    ],
+)
+def test_prometheus_runtime_scan_rejects_malformed_json(payload: bytes, diagnostic: str) -> None:
+    with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
         source.validate_runtime_scan(payload, "sha256:" + "a" * 64)
 
 
@@ -13979,7 +14110,7 @@ class _OwnerStage:
             }
         )
         if otel147:
-            for ancestor in (base, source.OWNER_2507_PREDECESSOR):
+            for ancestor in (base, source.OWNER_2507_PREDECESSOR, source.OWNER_2507_SPENT_P1):
                 self.records[prefix + f"/compare/{ancestor}...{k}"] = {
                     "base_commit": {"sha": ancestor},
                     "merge_base_commit": {"sha": ancestor},
@@ -14034,7 +14165,7 @@ class _OwnerStage:
                 {"status": "modified", "filename": name}
                 for name in sorted(source.OWNER_CORRECTED_PREPARATION_PATHS)
             ]
-        dispatch_date = "2026-12-18" if repair else "2026-11-01"
+        dispatch_date = {2507: "2026-12-20", 2508: "2026-12-18"}.get(number, "2026-11-01")
         for i, stage in enumerate(source.OWNER_PRODUCER_STAGES, 1):
             run_id = 80 + i
             native_head = (p0 if stage == "tool" else p1) if bootstrap else base
@@ -14087,6 +14218,8 @@ class _OwnerStage:
             }
             if stage == purpose:
                 break
+        if otel147:
+            self._add_2507_spent_tool(prefix)
         if repair:
             self._add_2508_spent_runs(prefix)
         native_artifacts = [(11, 81, p0 if bootstrap else base, "sha256:" + "1" * 64)]
@@ -14200,6 +14333,101 @@ class _OwnerStage:
             "PROMETHEUS_NOMINATED_CONTROL": self.grant["control"],
         }.items():
             monkeypatch.setenv(key, val)
+
+    def _add_2507_spent_tool(self, prefix: str) -> None:
+        """The original December 20 T, including all eight skipped jobs and its P1 receipt."""
+        head = "37094531fc1634fed10fb8ba6027d8c67c17a83d"  # pragma: allowlist secret - public P0
+        companion = (
+            "c4c47c615347589118ce498b5fd7d4501dee90b6"  # pragma: allowlist secret - baseline
+        )
+        p1 = "2cf1f6afb671b8c8cd41fe084e0339bec4d57976"  # pragma: allowlist secret - public P1
+        control = (
+            "c2a81d9389333496fa7d3239f6526e22e38ec772"  # pragma: allowlist secret - public control
+        )
+        digest = "d230c14ef46e7b5c8a6d3af08f01573d929bea8e5c5006128b3afd9400ea0cb9"  # pragma: allowlist secret - public input
+        run_id = 50556994465
+        for revision, parent, path in (
+            (companion, head, ".secrets.baseline"),
+            (p1, companion, source.MANIFEST_PATH),
+        ):
+            self.records[prefix + f"/commits/{revision}?per_page=100&page=1"] = {
+                "sha": revision,
+                "parents": [{"sha": parent}],
+                "files": [{"filename": path, "status": "modified"}],
+            }
+        historical: dict[str, Any] = {
+            "schema": source.IMAGE_SCHEMA,
+            "phase": "source_prepared",
+            "inputs": source.declared_inputs(otel147=True),
+            "selection": None,
+            "candidate": None,
+        }
+        historical["inputs"]["oras"]["retained"] = {
+            "source_head": head,
+            "run_id": run_id,
+            "artifact_id": 17337850894,
+            "artifact_name": "prometheus-oras-50556994465-1",
+            "artifact_digest": "sha256:019f1a5ec4c4c0efcbf07128bac2a134f51b645a350a8662878a78dd600fce2e",  # pragma: allowlist secret - public artifact
+            "binary_sha256": "8dfa238e7d55b3cb896aac1973560ce63c70db464dec418fe776a360251a2243",  # pragma: allowlist secret - public binary
+            "binary_bytes": 18540995,
+            "input_digest": "sha256:7ec19be619c62e7f34aa2c90b21bb72ad7cc24f29488c691a3ccff7cd394aaab",  # pragma: allowlist secret - public input
+            "owner_execution": {
+                "executor_head": head,
+                "executor_ref": source.OWNER_2507_REF,
+                "nomination": {
+                    "pr": "2507",
+                    "base": source.OWNER_2507_BASE,
+                    "control": control,
+                    "p0": head,
+                    "source": head,
+                    "source_digest": digest,
+                },
+            },
+        }
+        self.files[p1] = {source.MANIFEST_PATH: _bootstrap_fixture_manifest(historical)}
+        title = f"PP/2507/T/v1:{source.OWNER_2507_BASE}:{control}:{head}:{head}:{digest}"
+        run = {
+            **self.listed[0],
+            "id": run_id,
+            "head_sha": head,
+            "display_title": title,
+            "created_at": "2026-12-20T00:02:08Z",
+            "run_started_at": "2026-12-20T00:02:08Z",
+            "status": "completed",
+            "conclusion": "success",
+        }
+        self.listed.insert(0, run)
+        endpoint = prefix + f"/actions/runs/{run_id}/attempts/1"
+        self.records[endpoint] = copy.deepcopy(run)
+        jobs = (
+            (155998543438, "prometheus-owner-admission", "success", "02:13", "02:41"),
+            (155998544814, "backend-arm-sdk-qualification", "skipped", "02:10", "02:10"),
+            (155998544867, "security-scan", "skipped", "02:10", "02:10"),
+            (155998544921, "prometheus-publish", "skipped", "02:10", "02:10"),
+            (155998544929, "publish", "skipped", "02:10", "02:10"),
+            (155998544943, "build", "skipped", "02:10", "02:10"),
+            (155998700114, "prometheus-oras-qualification", "success", "02:44", "04:56"),
+            (155998701843, "prometheus-source-build-pair", "skipped", "02:42", "02:41"),
+            (155998702107, "prometheus-ghcr-package-qualification", "skipped", "02:42", "02:41"),
+            (155998702534, "prometheus-source-qualification", "skipped", "02:42", "02:41"),
+        )
+        self.records[endpoint + "/jobs?per_page=100&page=1"] = {
+            "total_count": len(jobs),
+            "jobs": [
+                {
+                    "id": job_id,
+                    "run_id": run_id,
+                    "run_attempt": 1,
+                    "head_sha": head,
+                    "name": name,
+                    "status": "completed",
+                    "conclusion": conclusion,
+                    "started_at": f"2026-12-20T00:{started}Z",
+                    "completed_at": f"2026-12-20T00:{ended}Z",
+                }
+                for job_id, name, conclusion, started, ended in jobs
+            ],
+        }
 
     def _add_2508_spent_runs(self, prefix: str) -> None:
         """Original Dec 17 dispatches and jobs as returned by GitHub's Actions API."""
@@ -14440,6 +14668,12 @@ def test_owner_stage_native_entrypoint(
     assert admission["budget"] == (2 if purpose == "pair" else 1)
     assert set(files) == {*source.PRODUCER_FILES, source.MANIFEST_PATH}
     prior = admission["actual_prior_invocations"]
+    if number == 2507:
+        assert [(row["run_id"], row["job_id"], row["job"]) for row in prior[:2]] == [
+            (50556994465, 155998543438, "prometheus-owner-admission"),
+            (50556994465, 155998700114, "prometheus-oras-qualification"),
+        ]
+        prior = prior[2:]
     if number == 2508:
         assert [(row["run_id"], row["job_id"], row["job"]) for row in prior[:6]] == [
             (50035396882, 154243584239, "prometheus-owner-admission"),
@@ -17006,6 +17240,9 @@ def test_owner_2508_retained_q_replays_exact_incumbent(
         (2507, None),
         (2507, "source-drift"),
         (2507, "already-spent"),
+        (2507, "second-spent-drift"),
+        (2507, "second-ref-drift"),
+        (2507, "same-second"),
         (2507, "before-qualification"),
         (2507, "before-pair"),
     ],
@@ -17016,6 +17253,15 @@ def test_owner_preflight_binds_actual_prepared_source_before_tool_dispatch(
     purpose = {"before-qualification": "qualification", "before-pair": "pair"}.get(
         fault or "", "tool"
     )
+    from datetime import datetime, timezone
+
+    class PreflightClock(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            second = 56 if fault == "same-second" else 57
+            return cls(2026, 12, 20, 0, 4, second, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(source, "datetime", PreflightClock)
     fixture = _OwnerStage(purpose, number, tmp_path, monkeypatch)
     ref = source.OWNER_2507_REF if number == 2507 else source.OWNER_2508_REF
     if fault != "already-spent":
@@ -17027,7 +17273,16 @@ def test_owner_preflight_binds_actual_prepared_source_before_tool_dispatch(
         self.gh = fixture.gh
         self.deadline = fixture.deadline
 
+    calls: list[str] = []
+    spent = f"/repos/{source.GHCR_REPOSITORY}/actions/runs/50556994465/attempts/1"
+    current = f"/repos/{source.GHCR_REPOSITORY}/git/ref/heads/{ref[11:]}"
+
     def capture(self: Any, argv: list[str], maximum: int) -> bytes:
+        calls.append(argv[-1])
+        if fault == "second-spent-drift" and argv[-1] == spent and calls.count(spent) == 2:
+            fixture.records[spent]["created_at"] = "2026-12-20T00:02:09Z"
+        if fault == "second-ref-drift" and argv[-1] == current and calls.count(current) == 2:
+            fixture.records[current]["object"]["sha"] = "7" * 40
         return fixture._capture(argv, maximum)
 
     monkeypatch.setattr(source.GitHubRead, "__init__", initialize)
@@ -17055,6 +17310,9 @@ def test_owner_preflight_binds_actual_prepared_source_before_tool_dispatch(
             "source-drift": "declared_data_value",
             "missing-spent-pair": "owner_producer_stage_prefix",
             "already-spent": "owner_producer_stage_prefix",
+            "second-spent-drift": "owner_2507_spent_generation",
+            "second-ref-drift": "owner_producer_live_ref",
+            "same-second": "owner_producer_predecessor_before_release",
         }[fault]
         with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
             preflight()
@@ -17062,6 +17320,9 @@ def test_owner_preflight_binds_actual_prepared_source_before_tool_dispatch(
         result = preflight()
         assert result["executor_head"] == grant["source"]
         assert result["executor_ref"] == ref
+        if number == 2507 and purpose == "tool":
+            assert calls.count(spent) == calls.count(current) == 2
+            assert all("/actions/artifacts/" not in endpoint for endpoint in calls)
     assert closed == [True]
 
 
@@ -17091,6 +17352,80 @@ def test_owner_baseline_rejects_compiler_from_another_generation(epoch: str) -> 
     inputs["oras"]["compiler"] = crossed["oras"]["compiler"]
     with pytest.raises(source.QualificationError, match="^declared_data_value$"):
         source._owner_public_ref_slots(manifest)
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("missing", "owner_producer_stage_prefix"),
+        ("rerun", "owner_producer_original_attempt"),
+        ("actor", "owner_2507_spent_identity"),
+        ("job", "owner_2507_spent_generation"),
+        ("skipped", "owner_2507_spent_generation"),
+        ("extra", "owner_2507_spent_generation"),
+        ("listed", "owner_2507_spent_generation"),
+        ("old-tool", "owner_producer_spent_generation"),
+        ("ancestor", "native_ancestor_relation"),
+        ("companion", "owner_2507_spent_selection"),
+        ("selection", "owner_2507_spent_selection"),
+        ("receipt", "owner_2507_spent_selection"),
+        ("listing-floor", "owner_producer_predecessor_before_release"),
+        ("attempt-floor", "owner_producer_predecessor_before_release"),
+        ("start-floor", "owner_producer_predecessor_before_release"),
+    ],
+)
+def test_owner_2507_spent_tool_requires_original_history_before_new_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
+) -> None:
+    fixture = _OwnerStage("tool", 2507, tmp_path, monkeypatch)
+    prefix = "/repos/" + source.GHCR_REPOSITORY
+    previous, current = fixture.listed
+    assert previous["id"] == 50556994465 and current["id"] == 81
+    endpoint = prefix + "/actions/runs/50556994465/attempts/1"
+    jobs = fixture.records[endpoint + "/jobs?per_page=100&page=1"]
+    p1 = source.OWNER_2507_SPENT_P1
+    if fault == "missing":
+        fixture.listed.remove(previous)
+    elif fault == "rerun":
+        previous["run_attempt"] = 2
+    elif fault == "actor":
+        previous["triggering_actor"] = {**previous["triggering_actor"], "id": 42}
+    elif fault == "job":
+        jobs["jobs"][0]["id"] += 1
+    elif fault == "skipped":
+        jobs["jobs"].pop()
+        jobs["total_count"] -= 1
+    elif fault == "extra":
+        jobs["jobs"].append({**jobs["jobs"][1], "id": 42})
+        jobs["total_count"] += 1
+    elif fault == "listed":
+        previous["created_at"] = "2026-12-20T00:02:07Z"
+    elif fault == "old-tool":
+        current["display_title"] = previous["display_title"]
+    elif fault == "ancestor":
+        path = prefix + f"/compare/{p1}...{source.OWNER_2507_MATERIAL}"
+        fixture.records[path]["merge_base_commit"]["sha"] = "7" * 40
+    elif fault in ("companion", "selection"):
+        revision = source.OWNER_2507_SPENT_BASELINE if fault == "companion" else p1
+        path = prefix + f"/commits/{revision}?per_page=100&page=1"
+        fixture.records[path]["parents"][0]["sha"] = "7" * 40
+    elif fault == "receipt":
+        fixture.files[p1][source.MANIFEST_PATH] = fixture.files[p1][source.MANIFEST_PATH].replace(
+            b"17337850894", b"17337850895"
+        )
+    else:
+        floor = "2026-12-20T00:04:56Z"
+        attempt = dict(current)
+        fixture.records[prefix + "/actions/runs/81/attempts/1"] = attempt
+        if fault == "listing-floor":
+            current["created_at"] = floor
+        elif fault == "attempt-floor":
+            attempt["created_at"] = floor
+        else:
+            assert fault == "start-floor"
+            current["run_started_at"] = attempt["run_started_at"] = floor
+    with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+        source._owner_stage_admission(cast(Any, fixture), "tool")
 
 
 @pytest.mark.parametrize(
@@ -17156,7 +17491,7 @@ def test_owner_2507_rejects_crossed_material_and_historical_bindings(
             source.OWNER_2508_REF[11:]
         )
     elif fault == "clock":
-        fixture.listed[0] = {**fixture.listed[0], "run_started_at": "2026-11-01T01:00:00Z"}
+        fixture.listed[1] = {**fixture.listed[1], "run_started_at": "2026-12-20T01:00:00Z"}
     elif fault == "extra-caller":
         fixture.records[prefix + f"/commits/{p0}?per_page=100&page=1"]["files"].append(
             {"filename": "scripts/extra.sh", "status": "modified"}

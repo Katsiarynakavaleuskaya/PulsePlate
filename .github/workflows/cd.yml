@@ -1706,7 +1706,7 @@ jobs:
         if: ${{ success() && github.event_name == 'pull_request' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: c2a81d9389333496fa7d3239f6526e22e38ec772 # pragma: allowlist secret - public trusted control commit
+          ref: 1b2369221f0573b98f251f65e3adeb4bf7f91d59 # pragma: allowlist secret - public trusted control commit
           persist-credentials: false
           path: artifacts/orchestration/prometheus-control
           sparse-checkout: scripts/ci/prometheus_source_image.py
@@ -1786,18 +1786,18 @@ jobs:
               if not helper.is_file() or helper.stat().st_nlink != 1 or stat.S_IMODE(helper.stat().st_mode) != 0o644:
                   raise SystemExit("Prometheus_control_mode_HOLD")
               raw = helper.read_bytes()
-              if len(raw) != 675707 or hashlib.sha256(raw).hexdigest() != "32d861bf0a087087e8e9bff083e982cbcfc8ab640e7c520baf418a2077c57807":  # pragma: allowlist secret - public trusted control digest
+              if len(raw) != 646038 or hashlib.sha256(raw).hexdigest() != "6fbe050fb982c4853536f1acc65b49c4a8718de24b905f472a279ab17a3bd9a3":  # pragma: allowlist secret - public trusted control digest
                   raise SystemExit("Prometheus_control_bytes_HOLD")
               environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "GIT_NO_REPLACE_OBJECTS": "1",
                              "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_COUNT": "0"}
               revision = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                          "rev-parse", "HEAD"], env=environment, capture_output=True, check=True)
-              if revision.stderr or revision.stdout != b"c2a81d9389333496fa7d3239f6526e22e38ec772" + b"\n":  # pragma: allowlist secret - public trusted control commit
+              if revision.stderr or revision.stdout != b"1b2369221f0573b98f251f65e3adeb4bf7f91d59" + b"\n":  # pragma: allowlist secret - public trusted control commit
                   raise SystemExit("Prometheus_control_revision_HOLD")
               object_row = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                           "ls-tree", "-z", "HEAD", "--", "scripts/ci/prometheus_source_image.py"],
                                          env=environment, capture_output=True, check=True)
-              if object_row.stderr or object_row.stdout != b"100644 blob 2730a8d0bc0fe9e89c341cfb16b29eb66e694642\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
+              if object_row.stderr or object_row.stdout != b"100644 blob 9233cbdcc4c7b71c46b40c0838686392ed475838\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
                   raise SystemExit("Prometheus_control_object_HOLD")
               trusted = runpy.run_path(str(helper))
               if not all(callable(trusted.get(name)) for name in
@@ -1854,18 +1854,18 @@ jobs:
           if not helper.is_file() or helper.stat().st_nlink != 1 or stat.S_IMODE(helper.stat().st_mode) != 0o644:
               raise SystemExit("Prometheus_control_mode_HOLD")
           raw = helper.read_bytes()
-          if len(raw) != 675707 or hashlib.sha256(raw).hexdigest() != "32d861bf0a087087e8e9bff083e982cbcfc8ab640e7c520baf418a2077c57807":  # pragma: allowlist secret - public trusted control digest
+          if len(raw) != 646038 or hashlib.sha256(raw).hexdigest() != "6fbe050fb982c4853536f1acc65b49c4a8718de24b905f472a279ab17a3bd9a3":  # pragma: allowlist secret - public trusted control digest
               raise SystemExit("Prometheus_control_bytes_HOLD")
           environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "GIT_NO_REPLACE_OBJECTS": "1",
                          "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_COUNT": "0"}
           revision = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                      "rev-parse", "HEAD"], env=environment, capture_output=True, check=True)
-          if revision.stderr or revision.stdout != b"c2a81d9389333496fa7d3239f6526e22e38ec772" + b"\n":  # pragma: allowlist secret - public trusted control commit
+          if revision.stderr or revision.stdout != b"1b2369221f0573b98f251f65e3adeb4bf7f91d59" + b"\n":  # pragma: allowlist secret - public trusted control commit
               raise SystemExit("Prometheus_control_revision_HOLD")
           object_row = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                       "ls-tree", "-z", "HEAD", "--", "scripts/ci/prometheus_source_image.py"],
                                      env=environment, capture_output=True, check=True)
-          if object_row.stderr or object_row.stdout != b"100644 blob 2730a8d0bc0fe9e89c341cfb16b29eb66e694642\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
+          if object_row.stderr or object_row.stdout != b"100644 blob 9233cbdcc4c7b71c46b40c0838686392ed475838\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
               raise SystemExit("Prometheus_control_object_HOLD")
           trusted = runpy.run_path(str(helper))
           if not all(callable(trusted.get(name)) for name in
@@ -2032,18 +2032,18 @@ jobs:
           if not helper.is_file() or helper.stat().st_nlink != 1 or stat.S_IMODE(helper.stat().st_mode) != 0o644:
               raise SystemExit("Prometheus_control_mode_HOLD")
           raw = helper.read_bytes()
-          if len(raw) != 675707 or hashlib.sha256(raw).hexdigest() != "32d861bf0a087087e8e9bff083e982cbcfc8ab640e7c520baf418a2077c57807":  # pragma: allowlist secret - public trusted control digest
+          if len(raw) != 646038 or hashlib.sha256(raw).hexdigest() != "6fbe050fb982c4853536f1acc65b49c4a8718de24b905f472a279ab17a3bd9a3":  # pragma: allowlist secret - public trusted control digest
               raise SystemExit("Prometheus_control_bytes_HOLD")
           environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "GIT_NO_REPLACE_OBJECTS": "1",
                          "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_COUNT": "0"}
           revision = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                      "rev-parse", "HEAD"], env=environment, capture_output=True, check=True)
-          if revision.stderr or revision.stdout != b"c2a81d9389333496fa7d3239f6526e22e38ec772" + b"\n":  # pragma: allowlist secret - public trusted control commit
+          if revision.stderr or revision.stdout != b"1b2369221f0573b98f251f65e3adeb4bf7f91d59" + b"\n":  # pragma: allowlist secret - public trusted control commit
               raise SystemExit("Prometheus_control_revision_HOLD")
           object_row = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                       "ls-tree", "-z", "HEAD", "--", "scripts/ci/prometheus_source_image.py"],
                                      env=environment, capture_output=True, check=True)
-          if object_row.stderr or object_row.stdout != b"100644 blob 2730a8d0bc0fe9e89c341cfb16b29eb66e694642\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
+          if object_row.stderr or object_row.stdout != b"100644 blob 9233cbdcc4c7b71c46b40c0838686392ed475838\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
               raise SystemExit("Prometheus_control_object_HOLD")
           trusted = runpy.run_path(str(helper))
           if not all(callable(trusted.get(name)) for name in
@@ -2314,13 +2314,18 @@ jobs:
             echo "Prometheus Trivy ignore file must remain one empty regular file" >&2
             exit 1
           fi
-          [[ "$PROMETHEUS_NATIVE_IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
-          [[ "$PROMETHEUS_SCAN_CONTROL_SHA256" =~ ^[0-9a-f]{64}$ ]]
-          actual="$(docker image inspect --format '{{.Id}}' "$PROMETHEUS_RUNTIME_REF")"
-          test "$actual" = "$PROMETHEUS_NATIVE_IMAGE_ID"
+          scan_hold() {
+            printf '%s\n' "$1" >&2
+            exit "$2"
+          }
+          [[ "$PROMETHEUS_NATIVE_IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]] || scan_hold Prometheus_scan_subject_HOLD 1
+          [[ "$PROMETHEUS_SCAN_CONTROL_SHA256" =~ ^[0-9a-f]{64}$ ]] || scan_hold Prometheus_scan_control_HOLD 1
           cd "$RUNNER_TEMP/prometheus-consumer-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           scan_dir="$(mktemp -d ./full-scan.XXXXXX)"
-          trap 'rm -f -- "$scan_dir/config.yaml" "$scan_dir/full.json" "$scan_dir/decision" scan-control.py; rmdir -- "$scan_dir"' EXIT
+          trap 'rm -f -- "$scan_dir/config.yaml" "$scan_dir/full.json" "$scan_dir/scanner" "$scan_dir/decision" scan-control.py; rmdir -- "$scan_dir"' EXIT
+          actual="$(docker image inspect --format '{{.Id}}' "$PROMETHEUS_RUNTIME_REF" 2> "$scan_dir/scanner")" || \
+            scan_hold Prometheus_scan_inspect_HOLD "$?"
+          test "$actual" = "$PROMETHEUS_NATIVE_IMAGE_ID" || scan_hold Prometheus_scan_subject_HOLD 1
           printf '{}\n' > "$scan_dir/config.yaml"
           "$TRIVY_BIN" image --config "$scan_dir/config.yaml" --image-src docker \
             --scanners vuln,secret --pkg-types os,library --list-all-pkgs \
@@ -2328,28 +2333,58 @@ jobs:
             --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --timeout 15m \
             --ignorefile "$TRIVY_IGNORE_FILE" \
             --cache-dir /tmp/trivy-cache-prometheus-image-security \
-            "$PROMETHEUS_NATIVE_IMAGE_ID"
-          test -f "$scan_dir/full.json"
-          test ! -L "$scan_dir/full.json"
-          test -s "$scan_dir/full.json"
+            "$PROMETHEUS_NATIVE_IMAGE_ID" > "$scan_dir/scanner" 2>&1 || scan_hold Prometheus_trivy_image_HOLD "$?"
+          if [ ! -f "$scan_dir/full.json" ] || [ -L "$scan_dir/full.json" ] || [ ! -s "$scan_dir/full.json" ]; then
+            scan_hold Prometheus_full_report_HOLD 1
+          fi
           # Preserve the native severity decision and inspect the same unfiltered bytes.
           "$TRIVY_BIN" convert --config "$scan_dir/config.yaml" --scanners vuln,secret \
             --severity CRITICAL,HIGH --exit-code 1 --timeout 30s --format table \
-            --ignorefile "$TRIVY_IGNORE_FILE" "$scan_dir/full.json" > "$scan_dir/decision"
+            --ignorefile "$TRIVY_IGNORE_FILE" "$scan_dir/full.json" > "$scan_dir/decision" 2>> "$scan_dir/scanner" || \
+            scan_hold Prometheus_trivy_convert_HOLD "$?"
           python3 -B -I -S - "$scan_dir/full.json" <<'PY'
-          import hashlib, os, runpy, sys
+          import contextlib, hashlib, os, runpy, sys
           from pathlib import Path
 
           control, path = Path("scan-control.py"), Path(sys.argv[1])
-          if (control.is_symlink() or not control.is_file() or control.stat().st_nlink != 1
-                  or hashlib.sha256(control.read_bytes()).hexdigest() != os.environ["PROMETHEUS_SCAN_CONTROL_SHA256"]):
-              raise SystemExit("Prometheus_scan_control_HOLD")
-          if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 64 * 1024**2:
-              raise SystemExit("Prometheus_full_report_HOLD")
-          raw = path.read_bytes()
           try:
-              runpy.run_path(str(control))["validate_runtime_scan"](raw, os.environ["PROMETHEUS_NATIVE_IMAGE_ID"])
+              if (control.is_symlink() or not control.is_file() or control.stat().st_nlink != 1
+                      or hashlib.sha256(control.read_bytes()).hexdigest() != os.environ["PROMETHEUS_SCAN_CONTROL_SHA256"]):
+                  raise SystemExit("Prometheus_scan_control_HOLD")
+          except OSError:
+              raise SystemExit("Prometheus_scan_control_HOLD") from None
+          try:
+              if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 64 * 1024**2:
+                  raise SystemExit("Prometheus_full_report_HOLD")
+              raw = path.read_bytes()
+          except OSError:
+              raise SystemExit("Prometheus_full_report_HOLD") from None
+          try:
+              with contextlib.redirect_stdout(None), contextlib.redirect_stderr(None):
+                  trusted = runpy.run_path(str(control))
           except Exception:
+              raise SystemExit("Prometheus_scan_control_HOLD") from None
+          try:
+              with contextlib.redirect_stdout(None), contextlib.redirect_stderr(None):
+                  trusted["validate_runtime_scan"](raw, os.environ["PROMETHEUS_NATIVE_IMAGE_ID"])
+          except Exception as error:
+              if type(error) is trusted.get("QualificationError"):
+                  if error.args == ("prometheus_runtime_scan_otel_advisory",):
+                      raise SystemExit("Prometheus_scan_advisory_HOLD") from None
+                  if error.args in (("prometheus_runtime_scan_severity",), ("prometheus_runtime_scan_secret",)):
+                      raise SystemExit("Prometheus_scan_policy_HOLD") from None
+                  if len(error.args) == 1 and error.args[0] in (
+                      "duplicate_JSON_key", "nonfinite_JSON", "native_JSON_size", "native_JSON_not_object",
+                      "native_JSON_empty", "exact_one_JSON_object", "prometheus_runtime_scan_bytes",
+                      "prometheus_runtime_scan_json", "prometheus_runtime_scan_subject",
+                      "prometheus_runtime_scan_result", "prometheus_runtime_scan_target",
+                      "prometheus_runtime_scan_inventory", "prometheus_runtime_scan_package",
+                      "prometheus_runtime_scan_version", "prometheus_runtime_scan_debian_version",
+                      "prometheus_runtime_scan_go_identity", "prometheus_runtime_scan_modules",
+                      "prometheus_runtime_scan_finding", "prometheus_runtime_scan_finding_package",
+                      "prometheus_runtime_scan_commands",
+                  ):
+                      raise SystemExit("Prometheus_scan_schema_HOLD") from None
               raise SystemExit("Prometheus_full_scan_HOLD") from None
           print("Prometheus full scan accepted", os.environ["PROMETHEUS_NATIVE_IMAGE_ID"], hashlib.sha256(raw).hexdigest())
           PY

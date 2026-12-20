@@ -10008,6 +10008,9 @@ def _pre_send_observation(api: Any, scope: dict[str, str], stage: str) -> dict[s
         ),
         "pre_send_later_UTC_second",
     )
+    historical = {item.stage for item in prom._owner_historical_tools()}
+    if otel147:
+        historical.update(f"spent_{rid}" for rid in prom._OWNER_2507_SPENT)
     return {
         "jobs": list(jobs),
         "retained_tool": {"id": meta["id"], "digest": meta["digest"]},
@@ -10018,9 +10021,7 @@ def _pre_send_observation(api: Any, scope: dict[str, str], stage: str) -> dict[s
             if "listed_created_at" in run
         },
         "historical_jobs": {
-            item.stage: runs[item.stage]["historical_job"]
-            for item in prom._owner_historical_tools()
-            if item.stage in runs
+            name: row["historical_job"] for name, row in runs.items() if name in historical
         },
     }
 

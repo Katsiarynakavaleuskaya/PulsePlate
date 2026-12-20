@@ -8604,7 +8604,17 @@ OWNER_2507_PREDECESSOR = (
 OWNER_2507_OLD_CONTROL = (
     "1b2369221f0573b98f251f65e3adeb4bf7f91d59"  # pragma: allowlist secret - #2508 controller
 )
-OWNER_2507_MATERIAL = "de58d36f529ae6dedfa6f7f5d91289d059e4becb"  # pragma: allowlist secret
+OWNER_2507_SPENT_P0 = (
+    "37094531fc1634fed10fb8ba6027d8c67c17a83d"  # pragma: allowlist secret - original T source
+)
+OWNER_2507_SPENT_BASELINE = (
+    "c4c47c615347589118ce498b5fd7d4501dee90b6"  # pragma: allowlist secret - baseline companion
+)
+OWNER_2507_SPENT_P1 = (
+    "2cf1f6afb671b8c8cd41fe084e0339bec4d57976"  # pragma: allowlist secret - original T selection
+)
+OWNER_2507_SPENT_MANIFEST = "d9df5a01a914217302891159477b751419dde77f0639dacb68639b86fe4e4d96"  # pragma: allowlist secret - historical P1
+OWNER_2507_MATERIAL = ""  # pragma: allowlist secret
 OWNER_2508_BUILD_SHA256 = "1297fcabef6073ba81fd9eed4f3a99b15edce141ffcb30035aca9498cd79bbfd"  # pragma: allowlist secret - previous workflow
 OWNER_2508_MANIFEST_SHA256 = "4bbb54f58c07ac7947da4ba8400a5e721bdc686add44a88dcfceacda26c32c25"  # pragma: allowlist secret - previous selected image
 OWNER_2507_BUILD_SHA256 = "9988af462b6047b6406d0ff0e435d5cf4431e92d7927ff2ff443a964d1dc6e8e"  # pragma: allowlist secret - new producer workflow
@@ -9385,6 +9395,17 @@ def verify_owner_2507_bootstrap(api: GitHubRead, control: str, p0: str) -> None:
     )
     require_native_ancestor(api, OWNER_2507_BASE, material)
     require_native_ancestor(api, OWNER_2507_PREDECESSOR, material)
+    # P1 binds ORAS artifact 17337850894 and its digest even after the ZIP expires.
+    # Keep its exact baseline companion and selection in history. Never select it again.
+    require_native_ancestor(api, OWNER_2507_SPENT_P1, material)
+    require(
+        _owner_edge_parent(api, OWNER_2507_SPENT_P1, {MANIFEST_PATH}) == OWNER_2507_SPENT_BASELINE
+        and _owner_edge_parent(api, OWNER_2507_SPENT_BASELINE, {".secrets.baseline"})
+        == OWNER_2507_SPENT_P0
+        and sha(api.source_files(OWNER_2507_SPENT_P1, (MANIFEST_PATH,))[MANIFEST_PATH])
+        == OWNER_2507_SPENT_MANIFEST,
+        "owner_2507_spent_selection",
+    )
     names = (*PRODUCER_FILES, MANIFEST_PATH)
     previous = api.source_files(OWNER_2507_BASE, names)
     prior_helper = api.source_files(OWNER_2507_OLD_CONTROL, (helper,))[helper]
@@ -10262,17 +10283,35 @@ _OWNER_2508_SPENT = {
     50073879673: "e8f1abdcf35eca4e1897c4ffcf168a6855e3fe8e07b7671a5c74a07a9c835249",  # pragma: allowlist secret - B
 }
 
+# Pin all ten original job records. Three skipped jobs have inverted native
+# timestamps. Only executed jobs are invocations and advance the release floor.
+_OWNER_2507_SPENT = {
+    50556994465: "80666ecfbca9853fa8d7e06dd83a31659f7f1e3d6997f54e9b43ada076d4f725",  # pragma: allowlist secret - original T
+}
 
-def _owner_2508_spent_jobs(
+
+def _owner_spent_jobs(
     api: GitHubRead, listed: dict[str, Any], run: dict[str, Any]
 ) -> list[dict[str, Any]]:
     """Bind prior work without turning skipped jobs into invocations."""
     run_id = run["id"]
+    otel147 = run_id in _OWNER_2507_SPENT
+    commitments = _OWNER_2507_SPENT if otel147 else _OWNER_2508_SPENT
+    if otel147:
+        require(
+            listed["repository"]["id"] == listed["head_repository"]["id"] == 1043311030
+            and all(
+                listed["triggering_actor"][key] == run["triggering_actor"][key]
+                for key in ("type", "id", "login")
+            ),
+            "owner_2507_spent_identity",
+        )
     jobs = sorted(
         (
             job
             for job in _owner_stage_jobs(api, run_id)
-            if job.get("conclusion") != "skipped"
+            if otel147
+            or job.get("conclusion") != "skipped"
             or (run_id == 50073879673 and job.get("name") == OWNER_PRODUCER_STAGES["pair"][1])
         ),
         key=lambda job: job["id"],
@@ -10303,8 +10342,8 @@ def _owner_2508_spent_jobs(
     require(
         listed.get("status") == run.get("status")
         and listed.get("conclusion") == run.get("conclusion")
-        and sha(canonical_data(observed)) == _OWNER_2508_SPENT[run_id],
-        "owner_2508_spent_generation",
+        and sha(canonical_data(observed)) == commitments[run_id],
+        "owner_2507_spent_generation" if otel147 else "owner_2508_spent_generation",
     )
     return [
         {
@@ -10382,8 +10421,9 @@ def _owner_original_stages(
     records: dict[str, dict[str, Any]] = {}
     historical = {}
     repair = int(nomination["pr"]) in (OWNER_2507_PR, OWNER_2508_PR)
-    if nomination["pr"] == str(OWNER_2508_PR):
-        historical.update({rid: f"spent_{rid}" for rid in _OWNER_2508_SPENT})
+    if repair:
+        spent = _OWNER_2507_SPENT if nomination["pr"] == str(OWNER_2507_PR) else _OWNER_2508_SPENT
+        historical.update({rid: f"spent_{rid}" for rid in spent})
     if nomination["pr"] == str(OWNER_BOOTSTRAP_PR):
         for descriptor in _owner_historical_tools():
             if descriptor.source == nomination["p0"]:
@@ -10450,7 +10490,7 @@ def _owner_original_stages(
             if repair:
                 records[stage] = {
                     **row,
-                    "historical_job": _owner_2508_spent_jobs(api, listed, row),
+                    "historical_job": _owner_spent_jobs(api, listed, row),
                 }
                 continue
             records[stage] = {
@@ -10576,7 +10616,7 @@ def _owner_historical_jobs(
             jobs.extend(
                 {key: row[key] for key in ("run_id", "job_id", "job", "head")} for row in verified
             )
-    for run_id in _OWNER_2508_SPENT:
+    for run_id in (*_OWNER_2508_SPENT, *_OWNER_2507_SPENT):
         prior = stages.get(f"spent_{run_id}")
         if prior is None:
             continue
@@ -10991,9 +11031,30 @@ def preflight_owner_nomination(
             inventory = {n: {"bytes": len(raw), "sha256": sha(raw)} for n, raw in files.items()}
             exact_data(sha(canonical_data(inventory)), nomination["source_digest"])
             if purpose == "tool":
-                _owner_original_stages(
+                before = _owner_original_stages(
                     read, nomination, "before_tool", execution_ref, pr_record["created_at"]
                 )
+                if int(pr) == OWNER_2507_PR:
+                    latest, latest_ref = _owner_producer_scope(
+                        api.json, nomination, actor, executor, execution_ref
+                    )
+                    exact_data(
+                        [latest_ref, latest["created_at"]], [observed, pr_record["created_at"]]
+                    )
+                    later = _owner_original_stages(
+                        read, nomination, "before_tool", execution_ref, latest["created_at"]
+                    )
+                    # Each census independently verifies the exact spent run and all jobs.
+                    exact_data(
+                        {stage: row["historical_job"] for stage, row in before.items()},
+                        {stage: row["historical_job"] for stage, row in later.items()},
+                    )
+                    _, floor = _owner_historical_jobs(later)
+                    require(
+                        floor is not None
+                        and floor < datetime.now(timezone.utc).replace(microsecond=0),
+                        "owner_producer_predecessor_before_release",
+                    )
             else:
                 _owner_phase_edge(
                     read,
@@ -13763,6 +13824,25 @@ def validate_runtime_scan(raw: bytes, image_id: str) -> None:
             )
             name, version = package["Name"], package.get("Version")
             require(identity(package, ("Version",)), "prometheus_runtime_scan_version")
+            if result["Class"] == "os-pkgs" and result["Type"] == "debian":
+                # Trivy splits dpkg's binary version but joins it for InstalledVersion.
+                # SrcEpoch, SrcVersion and SrcRelease describe a different identity.
+                epoch = package.get("Epoch", 0)
+                release = package.get("Release", "")
+                require(
+                    type(epoch) is int
+                    and 0 <= epoch < 2**63
+                    and type(release) is str
+                    and (
+                        "Release" not in package
+                        or re.fullmatch(r"[A-Za-z0-9.+~]+", release) is not None
+                    ),
+                    "prometheus_runtime_scan_debian_version",
+                )
+                if release:
+                    version = f"{version}-{release}"
+                if epoch:
+                    version = f"{epoch}:{version}"
             packages[package["ID"]] = (name, version)
             if binary is not None:
                 # Trivy preserves the release's v-prefix only in the root ID.

@@ -1333,13 +1333,24 @@ def test_development_wheelhouse_prefetch_and_offline_install_use_the_same_three_
         )
     assert dockerfile.count("--test-requirements-file") == dockerfile.count("--install-test") == 2
     makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+    make_helper = "scripts/ci/install_locked_python_requirements.py"
     for target_name in ("venv", "venv-sync"):
         body = makefile.split("\n" + target_name + ":", 1)[1].split("\n\n", 1)[0]
-        calls = [
-            line for line in body.splitlines() if "install_locked_python_requirements.py" in line
-        ]
+        lines = body.replace("\\\n", "").splitlines()
+        calls = [line for line in lines if make_helper in line]
         assert len(calls) == 1 and "--install-test --install-dev" in calls[0]
-        assert ("--consume-only" in calls[0]) is (target_name == "venv")
+        argv = shlex.split(calls[0])
+        args = installer.parse_args(argv[argv.index(make_helper) + 1 :])
+        assert args.requirements_profile is None
+        assert args.install_test and args.install_dev
+        assert (
+            REPO_ROOT / args.requirements_file,
+            REPO_ROOT / args.test_requirements_file,
+            REPO_ROOT / args.dev_requirements_file,
+            REPO_ROOT / args.constraints_file,
+        ) == tuple(REPO_ROOT / filename for filename in files)
+        assert not args.prefetch_only
+        assert args.consume_only is (target_name == "venv")
 
 
 def test_dockerfile_pins_all_backend_python_stages_to_one_oci_index() -> None:
@@ -16285,9 +16296,19 @@ def test_alertmanager_real_publisher_body_holds_effects_and_retains_observed_wri
     fault: str | None,
 ) -> None:
     """Use the actual phase/copy owner with controlled authenticated/native seams."""
+    import signal
     from argparse import Namespace
     from scripts.ci import prometheus_source_image as transport
 
+    workflow: dict[str, Any] = _load_workflow(WORKFLOWS_DIR / "cd.yml")
+    publisher_env = workflow["jobs"]["alertmanager-main-publication"]["env"]
+    read_seconds = int(publisher_env["ALERTMANAGER_PUBLISHER_INPUT_SECONDS"])
+    registry_seconds = int(workflow["env"]["ALERTMANAGER_PUBLICATION_SECONDS"])
+    publication_seconds = 2 * read_seconds + registry_seconds
+    # This direct body fixture has no enclosing execution owner to clear real alarms.
+    monkeypatch.setattr(signal, "setitimer", lambda *_: None)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GHCR_READ_TOKEN", raising=False)
     h, c, merge = "a" * 40, "c" * 40, "d" * 40
     _am_fixture_transition_git(monkeypatch, h)
     graph = {
@@ -16320,7 +16341,7 @@ def test_alertmanager_real_publisher_body_holds_effects_and_retains_observed_wri
         phase = "prepare"
         logged_in = False
         copied = False
-        deadline = docker_sources.time.monotonic() + 600
+        deadline = docker_sources.time.monotonic() + read_seconds + publication_seconds
         private = tmp_path / "private"
 
         def json(self, endpoint: str) -> dict[str, Any]:
@@ -16631,9 +16652,14 @@ def test_alertmanager_real_publisher_body_holds_effects_and_retains_observed_wri
             output,
             retained,
             result,
-            {"CLEANUP_SECONDS": 45},
+            {
+                "CLEANUP_SECONDS": 45,
+                "PUBLISHER_INPUT_SECONDS": read_seconds,
+                "PUBLICATION_SECONDS": registry_seconds,
+            },
             prepared=prepared,
             phase="publish",
+            publication_deadline=docker_sources.time.monotonic() + publication_seconds,
         )
 
     if fault in (None, "existing-tag"):

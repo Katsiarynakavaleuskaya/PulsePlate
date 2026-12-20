@@ -241,6 +241,7 @@ def _build(
     *,
     version: str = "v1.20.2",
     retained: bool = False,
+    native_sdk_checksum: str | None = None,
 ) -> dict[str, Any]:
     compiler = "go1.27.3" if retained else "go1.27.4"
     artifact = source.RETAINED_GO if retained else source.PREVIOUS_GO
@@ -249,9 +250,13 @@ def _build(
         net, checksum = "v0.64.0", _NET_SUM
         compiler = "go1.27.4" if retained else "go1.27.5"
         artifact = source.PREVIOUS_GO if retained else source.CURRENT_GO
+    native_modules = dict(plan["command_module_inputs"][binary])
+    if native_sdk_checksum is not None:
+        sdk = "go.opentelemetry.io/otel/sdk"
+        native_modules[sdk] = [native_modules[sdk][0], native_sdk_checksum]
     extra_links = "".join(
         f"\tdep\t{name}\t{pair[0]}\t{pair[1]}\n"
-        for name, pair in plan["command_module_inputs"][binary].items()
+        for name, pair in native_modules.items()
         if name not in (_MODULE, "golang.org/x/net") and pair
     )
     stream = (
@@ -667,6 +672,16 @@ def test_otel_build_requires_both_fixed_links_and_real_module_sums(
         modules[name] = invalid
         with pytest.raises(source.QualificationError, match="AM_otel_qualified_module_version"):
             _build(binary, plan)
+
+
+@pytest.mark.parametrize("binary", _COMMANDS)
+def test_otel_build_rejects_native_sdk_checksum_drift_under_valid_plan(binary: str) -> None:
+    plan = _otel_plan()
+    expected_modules = deepcopy(plan["command_module_inputs"])
+    assert _build(binary, plan)["linked_modules"] == expected_modules[binary]
+    with pytest.raises(source.QualificationError, match="^AM_062_native_command_module_join$"):
+        _build(binary, plan, native_sdk_checksum="h1:" + "A" * 43 + "=")
+    assert plan["command_module_inputs"] == expected_modules
 
 
 @pytest.mark.parametrize("target", [1, 2], ids=_COMMANDS)

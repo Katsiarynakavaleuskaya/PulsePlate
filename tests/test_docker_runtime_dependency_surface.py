@@ -1101,6 +1101,7 @@ def _caddy_source_report() -> dict:
         "binary-extra-replace",
         "binary-sum",
         "binary-extra-original",
+        "binary-duplicate-ordinary",
         "binary-role",
         "unreviewed-recipe",
         "changed-build-lock",
@@ -1170,6 +1171,11 @@ def test_caddy_source_carrier_exact_replacement_and_independent_proof(
         binary = binary.replace(b"v3.0.5\n", b"v3.0.5 h1:invented\n")
     elif fault == "binary-extra-original":
         binary += b"dep github.com/go-jose/go-jose/v3 v3.0.5\n"
+    elif fault == "binary-duplicate-ordinary":
+        row = next(
+            line for line in binary.splitlines() if line.startswith(b"\tdep\tgo.step.sm/crypto\t")
+        )
+        binary += row + b"\n"
     elif fault == "binary-role":
         binary = binary.replace(b"\tmod\t", b"\tdep\t", 1)
     elif fault == "unreviewed-recipe":
@@ -1192,7 +1198,11 @@ def test_caddy_source_carrier_exact_replacement_and_independent_proof(
         assert result["v3_scanner_comparability"] == "UNKNOWN"
         assert set(result["members"]) == runtime_surface.CADDY_BUILD_MEMBERS
     else:
-        with pytest.raises(ValueError):
+        diagnostic = {
+            "binary-extra-original": "^Caddy source: OTel binary module roles$",
+            "binary-duplicate-ordinary": "^Caddy source: binary duplicate module$",
+        }.get(fault)
+        with pytest.raises(ValueError, match=diagnostic):
             runtime_surface.validate_caddy_source_evidence(
                 directory, binary_metadata=binary, binary_sha256=digest, recipe=recipe
             )
@@ -8622,6 +8632,8 @@ def test_stabilization_publisher_pins_match_reviewed_inventory() -> None:
         ("pair", ""),
         ("qualification", "otel"),
         ("pair", "otel"),
+        ("qualification", "otel-floor"),
+        ("pair", "otel-history-drift"),
         ("pair", "running-Q"),
         ("pair", "already-dispatched"),
         ("pair", "second-job-drift"),
@@ -8653,23 +8665,27 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
     late_clock = fault.startswith("late-")
     repair = early_clock or late_clock or fault in {"clock-inversion", "second-clock-drift"}
     number = 2678 if fault == "protected-main-moved" else 2513
-    if fault == "otel":
+    if fault.startswith("otel"):
         number = 2507
-    if repair:
+    if repair or number == 2507:
         from datetime import datetime, timezone
 
         class CompletedClock(datetime):
             @classmethod
             def now(cls, tz: Any = None) -> datetime:
-                return cls(2026, 12, 19, tzinfo=timezone.utc)
+                return cls(2026, 12, 21 if number == 2507 else 19, tzinfo=timezone.utc)
 
         monkeypatch.setattr(runtime_surface, "datetime", CompletedClock)
-        number = 2508
+        if repair:
+            number = 2508
     api = _OwnerStage(purpose, number, tmp_path, monkeypatch, corrected=number == 2513)
     prefix = "/repos/" + prom.GHCR_REPOSITORY
     api.records["/user"] = api.records[prefix]["owner"]
     if fault != "already-dispatched":
         api.listed.pop()  # only the real predecessor originals are visible prior to dispatch
+    if fault == "otel-floor":
+        assert api.listed[1]["id"] == 81
+        api.listed[1]["created_at"] = "2026-12-20T00:04:56Z"
     if repair:
         q = api.listed[-1]
         assert q["id"] == 82
@@ -8734,6 +8750,9 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
         assert argv[:6] == [api.gh, "api", "--hostname", "github.com", "--method", "GET"]
         calls.append(argv[-1])
         artifact = prefix + "/actions/artifacts/11"
+        if argv[-1] == artifact and calls.count(artifact) == 1 and fault == "otel-history-drift":
+            endpoint = prefix + "/actions/runs/50556994465/attempts/1/jobs?per_page=100&page=1"
+            api.records[endpoint]["jobs"][-1]["started_at"] = "2026-12-20T00:02:41Z"
         if argv[-1] == artifact and calls.count(artifact) == 1 and fault == "second-clock-drift":
             # The first census is decoded. Only the second listing will change.
             api.listed[-1]["created_at"] = "2026-12-18T01:58:59Z"
@@ -8788,6 +8807,8 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
                 "already-dispatched": "owner_producer_stage_prefix",
                 "second-job-drift": "declared_data_value",
                 "second-clock-drift": "declared_data_value",
+                "otel-floor": "pre_send_terminal_original",
+                "otel-history-drift": "owner_2507_spent_generation",
                 "protected-main-moved": "owner_producer_live_PR",
             }[fault]
         assert captured.err.strip() == "Owner pre-send stopped: " + diagnostic
@@ -8813,7 +8834,17 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
             assert result["inputs"]["prometheus_module_action"] == (
                 "otel147-replay" if purpose == "qualification" else "unchanged"
             )
-            assert result["observed"]["historical_jobs"] == {}
+            history = result["observed"]["historical_jobs"]
+            assert set(history) == {"spent_50556994465"}
+            assert result["observed"]["originals"]["spent_50556994465"] == 50556994465
+            assert [
+                (job["job_id"], job["completed_at"]) for job in history["spent_50556994465"]
+            ] == [
+                (155998543438, "2026-12-20T00:02:41Z"),
+                (155998700114, "2026-12-20T00:04:56Z"),
+            ]
+            assert result["observed"]["retained_tool"]["id"] == 11
+            assert prefix + "/actions/artifacts/17337850894" not in calls
             return
         if repair:
             assert result["observed"]["release_clocks"]["qualification"] == [

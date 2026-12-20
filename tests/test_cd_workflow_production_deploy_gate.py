@@ -720,21 +720,28 @@ def test_prometheus_security_job_owns_only_pr_and_schedule_execution() -> None:
 
 
 @pytest.mark.parametrize(
-    "fault",
+    ("fault", "status", "reason"),
     [
-        "none",
-        "wrong-subject",
-        "scan-error",
-        "missing",
-        "empty",
-        "symlink",
-        "decision-error",
-        "wrong-control",
-        "parser-error",
+        ("none", 0, ""),
+        ("inspect-error", 22, "Prometheus_scan_inspect_HOLD"),
+        ("wrong-subject", 1, "Prometheus_scan_subject_HOLD"),
+        ("scan-error", 23, "Prometheus_trivy_image_HOLD"),
+        ("missing", 1, "Prometheus_full_report_HOLD"),
+        ("empty", 1, "Prometheus_full_report_HOLD"),
+        ("symlink", 1, "Prometheus_full_report_HOLD"),
+        ("decision-reject", 1, "Prometheus_trivy_convert_HOLD"),
+        ("decision-error", 24, "Prometheus_trivy_convert_HOLD"),
+        ("wrong-control", 1, "Prometheus_scan_control_HOLD"),
+        ("advisory", 1, "Prometheus_scan_advisory_HOLD"),
+        ("schema", 1, "Prometheus_scan_schema_HOLD"),
+        ("severity", 1, "Prometheus_scan_policy_HOLD"),
+        ("secret", 1, "Prometheus_scan_policy_HOLD"),
+        ("unknown", 1, "Prometheus_full_scan_HOLD"),
+        ("parser-error", 1, "Prometheus_full_scan_HOLD"),
     ],
 )
 def test_prometheus_scan_requires_same_native_subject_report_and_control(
-    tmp_path: Path, fault: str
+    tmp_path: Path, fault: str, status: int, reason: str
 ) -> None:
     """Execute the actual secret-free step, including failure propagation and cleanup."""
     workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_text(encoding="utf-8"))
@@ -750,18 +757,33 @@ def test_prometheus_scan_requires_same_native_subject_report_and_control(
     work.mkdir()
     scan_control = work / "scan-control.py"
     scan_control.write_text(
-        "import os, pathlib\n"
+        "import os, pathlib, sys\n"
+        "class QualificationError(RuntimeError): pass\n"
         "def validate_runtime_scan(raw, image_id):\n"
         "    assert raw == b'full raw report'\n"
         "    assert image_id == os.environ['OBSERVED_ID']\n"
         "    pathlib.Path('parsed').touch()\n"
+        "    print('private validator output')\n"
+        "    print('private validator detail', file=sys.stderr)\n"
+        "    codes = {'advisory': 'prometheus_runtime_scan_otel_advisory',\n"
+        "             'schema': 'prometheus_runtime_scan_subject',\n"
+        "             'unknown': 'prometheus_runtime_scan_otel_advisory_private',\n"
+        "             'severity': 'prometheus_runtime_scan_severity',\n"
+        "             'secret': 'prometheus_runtime_scan_secret'}\n"
+        "    if os.environ['FAULT'] in codes:\n"
+        "        raise QualificationError(codes[os.environ['FAULT']])\n"
         "    if os.environ['FAULT'] == 'parser-error':\n"
         "        raise ValueError('synthetic private detail')\n",
         encoding="utf-8",
     )
     digest = hashlib.sha256(scan_control.read_bytes()).hexdigest()
     if fault == "wrong-control":
-        scan_control.write_text("raise ValueError('untrusted scanner ran')\n", encoding="utf-8")
+        scan_control.write_text(
+            "from pathlib import Path\n"
+            "Path('untrusted-loaded').touch()\n"
+            "raise ValueError('untrusted scanner ran')\n",
+            encoding="utf-8",
+        )
     empty_ignore = tmp_path / "empty-ignore"
     empty_ignore.touch()
     for name in ("docker", "trivy"):
@@ -774,9 +796,14 @@ args = sys.argv[1:]
 fault = os.environ["FAULT"]
 if Path(sys.argv[0]).name == "docker":
     assert args == ["image", "inspect", "--format", "{{.Id}}", os.environ["PROMETHEUS_RUNTIME_REF"]]
+    print("private inspect detail", file=sys.stderr)
+    if fault == "inspect-error":
+        raise SystemExit(22)
     print(os.environ["OBSERVED_ID"])
 elif args[0] == "image":
     assert args[-1] == os.environ["OBSERVED_ID"]
+    print("private scan output")
+    print("private scan detail", file=sys.stderr)
     report = Path(args[args.index("--output") + 1])
     assert not report.exists()
     if fault == "symlink":
@@ -788,6 +815,10 @@ elif args[0] == "image":
 else:
     assert args[0] == "convert" and Path(args[-1]).read_bytes() == b"full raw report"
     Path("converted").touch()
+    print("private decision table")
+    print("private decision detail", file=sys.stderr)
+    if fault == "decision-reject":
+        raise SystemExit(1)
     if fault == "decision-error":
         raise SystemExit(24)
 """,
@@ -815,14 +846,27 @@ else:
         check=False,
         timeout=30,
     )
-    assert (result.returncode == 0) == (fault == "none"), result.stderr
-    if fault in ("scan-error", "decision-error"):
-        assert result.returncode == (23 if fault == "scan-error" else 24)
-    assert (work / "converted").exists() == (
-        fault in ("none", "decision-error", "wrong-control", "parser-error")
+    assert not (work / "untrusted-loaded").exists()
+    assert result.returncode == status, result.stderr
+    assert result.stderr == (f"{reason}\n".encode() if reason else b"")
+    report_digest = hashlib.sha256(b"full raw report").hexdigest()
+    accepted = f"Prometheus full scan accepted {image_id} {report_digest}\n".encode()
+    assert result.stdout == (accepted if fault == "none" else b"")
+    parsed = fault in (
+        "none",
+        "advisory",
+        "schema",
+        "severity",
+        "secret",
+        "unknown",
+        "parser-error",
     )
-    assert (work / "parsed").exists() == (fault in ("none", "parser-error"))
+    assert (work / "converted").exists() == (
+        parsed or fault in ("decision-reject", "decision-error", "wrong-control")
+    )
+    assert (work / "parsed").exists() == parsed
     assert not list(work.glob("full-scan.*"))
+    assert not scan_control.exists()
     assert b"synthetic private detail" not in result.stderr
     assert b"untrusted scanner ran" not in result.stderr
 

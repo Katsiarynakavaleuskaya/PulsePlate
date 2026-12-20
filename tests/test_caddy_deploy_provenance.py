@@ -4649,6 +4649,13 @@ def test_alertmanager_PR_retained_candidate_has_no_registry_or_compiler_authorit
         "clock-past-old-prep",
         "clock-later-exact",
         "clock-later-excess",
+        "clock-publish-both",
+        "clock-publish-entry-equality",
+        "clock-publish-precopy-equality",
+        "clock-publish-precopy-error",
+        "clock-publish-short",
+        "clock-publish-empty",
+        "clock-publish-registry-equality",
         "main-after-copy",
         "inventory",
         "conflict",
@@ -4685,7 +4692,9 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
     read_time = float(publisher_env["ALERTMANAGER_PUBLISHER_INPUT_SECONDS"])
     shared = workflow["env"]
     clock_profile = case if case.startswith("clock-") else None
-    start = 800.125 if clock_profile == "clock-later-exact" else 800.000000027
+    publication_clock = case.startswith("clock-publish-")
+    publication_time = 2 * read_time + int(shared["ALERTMANAGER_PUBLICATION_SECONDS"])
+    start = 800.125 if publication_clock or clock_profile == "clock-later-exact" else 800.000000027
     if clock_profile == "clock-later-excess":
         start = math.nextafter(128.0, 0.0)
     if clock_profile == "clock-prep-advanced":
@@ -4693,12 +4702,12 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
     now = start
     timers: list[float] = []
     if clock_profile:
-        case = "main-before-copy"
+        case = "absent" if publication_clock else "main-before-copy"
         parent = {
             "clock-full-parent": full_time,
             "clock-short-parent": full_time - 0.000001,
             "clock-nextafter-parent": math.nextafter(full_time, 0.0),
-        }.get(clock_profile, 0.0)
+        }.get(clock_profile, full_time if publication_clock else 0.0)
         initial_samples = iter([start])
 
         def monotonic() -> float:
@@ -4718,6 +4727,32 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
         monkeypatch.setattr(
             signal, "setitimer", lambda _timer, seconds, *args: timers.append(seconds)
         )
+
+    if publication_clock:
+        original_inventory = transport.tree_inventory
+
+        def timed_inventory(path: Path, **kwargs: Any) -> list[dict[str, Any]]:
+            nonlocal now
+            rows = original_inventory(path, **kwargs)
+            scratch = path.parent.parent.name
+            entry = scratch.startswith("publish-")
+            if entry or scratch.startswith("immediate-precopy-"):
+                remaining = min(read_time, start + 2 * read_time - now)
+                assert timers[-1] == remaining
+                assert kwargs["deadline"] == now + remaining
+                if clock_profile == "clock-publish-precopy-error" and not entry:
+                    raise RuntimeError("synthetic pre-copy input failure")
+                # Complete a genuine read at equality without delivering SIGALRM.
+                target = "entry" if entry else "precopy"
+                if clock_profile == "clock-publish-" + target + "-equality" or (
+                    clock_profile == "clock-publish-short" and not entry
+                ):
+                    now += remaining
+                else:
+                    now += read_time - 1
+            return rows
+
+        monkeypatch.setattr(transport, "tree_inventory", timed_inventory)
 
     original_which = shutil.which
     synthetic_docker = "/synthetic/alertmanager-publication/docker"
@@ -4916,6 +4951,7 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
             return value
 
         def response(self, endpoint: str) -> Any:
+            nonlocal now
             transition = _am_transition_merge_response(endpoint, h)
             if transition is not None and "/git/commits/" not in endpoint:
                 if case == "missing-transition":
@@ -4925,6 +4961,13 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
                 return transition
             if "/git/ref/" in endpoint:
                 self.main_reads += 1
+                if (
+                    clock_profile == "clock-publish-registry-equality"
+                    and self.name == "final"
+                    and self.main_reads == 4
+                ):
+                    # The last main check, after the two reads and package comparison.
+                    now = start + 2 * read_time
                 drift = (
                     case == "main-before-login"
                     and self.name == "final"
@@ -4973,7 +5016,7 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
             return [{"sha": c}]
 
         def _capture(self, argv: list[str], maximum: int, **kwargs: Any) -> bytes:
-            nonlocal copied, pulled_back, logged_in
+            nonlocal copied, pulled_back, logged_in, now
             assert maximum > 0
             environment = kwargs.get("environment", {})
             assert all(
@@ -4998,6 +5041,9 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
                     )
                 assert "--others" in argv
                 return b""
+            if publication_clock and ("login" in argv or "--from-oci-layout" in argv):
+                assert timers[-1] == start + publication_time - now
+                assert self.deadline == start + read_time + publication_time
             if "login" in argv:
                 assert (
                     events.index("prepare-close")
@@ -5009,6 +5055,10 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
                 assert "tag" in events
                 events.append("login")
                 logged_in = True
+                if clock_profile == "clock-publish-short":
+                    now += 10
+                if clock_profile == "clock-publish-empty":
+                    now = start + 2 * read_time
                 credential = Path(argv[argv.index("--config") + 1]) / "config.json"
                 credential.write_text('{"auths":{"ghcr.io":{"auth":"synthetic-only"}}}')
                 credential.chmod(0o644 if case == "credential-mode" else 0o600)
@@ -5048,6 +5098,8 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
             return b"synthetic success"
 
         def close(self) -> None:
+            if publication_clock and self.name == "final":
+                assert self.deadline == start + read_time + publication_time
             events.append(self.name + "-close")
             if case == "cleanup" and self.name == "final":
                 raise RuntimeError("synthetic private cleanup failed")
@@ -5393,6 +5445,26 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
             assert len(sessions) == 1 and sessions[0].closed and "security" in events
         return
 
+    publication_failure = {
+        "clock-publish-entry-equality": "AM_publication_input_deadline_publish",
+        "clock-publish-precopy-equality": "AM_publication_input_deadline_immediate-precopy",
+        "clock-publish-precopy-error": "synthetic pre-copy input failure",
+        "clock-publish-short": "AM_publication_input_deadline_immediate-precopy",
+        "clock-publish-empty": "AM_publication_input_reserve_immediate-precopy",
+        "clock-publish-registry-equality": "AM_publication_registry_reserve",
+    }.get(clock_profile or "")
+    if publication_failure:
+        with pytest.raises(RuntimeError, match="^" + publication_failure + "$"):
+            fetcher.main(argv)
+        result = json.loads((output / "retained/candidate-observation.json").read_text())
+        assert result["copy_attempts"] == result["copy_invocations"] == 0
+        assert result["package_WRITE"] == "UNPROVED"
+        assert logged_in is (clock_profile != "clock-publish-entry-equality")
+        assert not copied and not pulled_back and native_calls == ["pre-native"]
+        assert len(sessions) == 2 and all(api.closed for api in sessions)
+        assert timers[-1] == full_time - (now - start)
+        return
+
     expected = {
         "missing-transition": "AM_authenticated_merged_source_PR",
         "wrong-transition": "AM_authenticated_merged_source_PR",
@@ -5426,6 +5498,9 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
     else:
         assert case in ("absent", "same", "descendant")
         assert fetcher.main(argv) == 0
+    if clock_profile == "clock-publish-both":
+        assert now - start == 2 * (read_time - 1)
+        assert timers[-1] == full_time - (now - start)
     if clock_profile == "clock-prep-advanced":
         assert timers[0] == math.nextafter(read_time, 0.0)
     if clock_profile == "clock-past-old-prep":
@@ -8014,6 +8089,7 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
     ("fault", "diagnostic"),
     [
         (None, None),
+        ("xnet064-build", None),
         ("reuse", None),
         ("historical-status", "metadata predecessor"),
         ("cleanup-failed", "metadata predecessor"),
@@ -8040,6 +8116,22 @@ def test_caddy_retention_requires_current_completed_metadata_before_candidate_sa
     from contextlib import nullcontext
 
     mode = "reuse" if fault == "reuse" else "build"
+    recipe_bytes = DOCKERFILE.read_bytes()
+    phase, status, epoch = "otel", "observed_otel147_metadata_only", "caddy2.11.9-otel147-metadata"
+    if fault == "xnet064-build":
+        phase = "xnet064"
+        status = "observed_xnet064_metadata_only"
+        epoch = "caddy2.11.9-xnet064-metadata"
+        # Admit a synthetic recipe through the historical digest branch without building an image.
+        recipe_bytes = b"# Synthetic historical xnet064 recipe\n"
+        recipe_path = tmp_path / "frontend/Dockerfile.caddy-spa"
+        recipe_path.parent.mkdir()
+        recipe_path.write_bytes(recipe_bytes)
+        monkeypatch.setattr(
+            caddy_surface, "CADDY_XNET064_RECIPE_SHA256", hashlib.sha256(recipe_bytes).hexdigest()
+        )
+        monkeypatch.chdir(tmp_path)
+    recipe_digest = hashlib.sha256(recipe_bytes).hexdigest()
     admission: dict[str, Any] = {
         "mode": mode,
         "current_head": "9" * 40,
@@ -8077,28 +8169,30 @@ def test_caddy_retention_requires_current_completed_metadata_before_candidate_sa
     modules = {
         root: {"Version": "v2.11.9", "Sum": "h1:caddy"},
         net: {"Version": "v0.64.0", "Sum": "h1:net"},
-        "go.opentelemetry.io/otel/sdk": {"Version": "v1.47.0", "Sum": "h1:sdk"},
-        "go.opentelemetry.io/otel/trace": {"Version": "v1.47.0", "Sum": "h1:trace"},
-        "go.opentelemetry.io/otel/sdk/log": {"Version": "v1.47.0", "Sum": "h1:log"},
         original_v3: {"Version": "v3.0.5", "Sum": "h1:v3"},
     }
+    if phase == "otel":
+        modules.update(
+            {
+                "go.opentelemetry.io/otel/sdk": {"Version": "v1.47.0", "Sum": "h1:sdk"},
+                "go.opentelemetry.io/otel/trace": {"Version": "v1.47.0", "Sum": "h1:trace"},
+                "go.opentelemetry.io/otel/sdk/log": {"Version": "v1.47.0", "Sum": "h1:log"},
+            }
+        )
     packages = "".join(json.dumps({"Module": {"Path": name}}) + "\n" for name in modules)
+    package_filename = f"{phase}-packages.json"
     for lane in ("a", "b"):
-        (metadata / lane / "output/otel-packages.json").write_text(packages)
+        (metadata / lane / "output" / package_filename).write_text(packages)
     qualification: dict[str, Any] = {
-        "status": "observed_otel147_metadata_only",
+        "status": status,
         "failure": None,
         "source_head": "9" * 40,
         "run_id": 9,
         "run_attempt": 1,
-        "recipe_sha256": hashlib.sha256(DOCKERFILE.read_bytes()).hexdigest(),
+        "recipe_sha256": recipe_digest,
         "go_build_invocations": 0,
         "derivations": {
-            lane: {
-                "epoch": "caddy2.11.9-otel147-metadata",
-                "phases": {"otel": {"modules": modules}},
-            }
-            for lane in ("a", "b")
+            lane: {"epoch": epoch, "phases": {phase: {"modules": modules}}} for lane in ("a", "b")
         },
     }
     mutations = {
@@ -8121,14 +8215,16 @@ def test_caddy_retention_requires_current_completed_metadata_before_candidate_sa
         qualification["derivations"]["a"].pop("phases")
         qualification["derivations"]["a"]["final"] = {"modules": modules}
     (metadata / "evidence/qualification.json").write_text(json.dumps(qualification))
-    rows = [
-        f"mod {root} v2.11.9 h1:caddy",
-        f"dep {original_v3} v3.0.5",
-        "dep go.opentelemetry.io/otel/sdk v1.47.0 h1:sdk",
-        "dep go.opentelemetry.io/otel/trace v1.47.0 h1:trace",
-        "dep go.opentelemetry.io/otel/sdk/log v1.47.0 h1:log",
-        f"dep {net} v0.64.0 h1:net",
-    ]
+    rows = [f"mod {root} v2.11.9 h1:caddy", f"dep {original_v3} v3.0.5"]
+    if phase == "otel":
+        rows.extend(
+            [
+                "dep go.opentelemetry.io/otel/sdk v1.47.0 h1:sdk",
+                "dep go.opentelemetry.io/otel/trace v1.47.0 h1:trace",
+                "dep go.opentelemetry.io/otel/sdk/log v1.47.0 h1:log",
+            ]
+        )
+    rows.append(f"dep {net} v0.64.0 h1:net")
     if fault == "stale-otel":
         rows[-2] = "dep go.opentelemetry.io/otel/sdk/log v0.22.0 h1:log"
     elif fault == "stale-xnet":
@@ -8153,13 +8249,22 @@ def test_caddy_retention_requires_current_completed_metadata_before_candidate_sa
         caddy_surface, "caddy_ci_phase", lambda _: nullcontext(lambda seconds: seconds)
     )
     source_checks: list[bytes] = []
+    package_reads: list[Path] = []
+    read_bytes = Path.read_bytes
+
+    def observe_package_read(path: Path) -> bytes:
+        if path.parent == metadata / "a/output" and path.name.endswith("-packages.json"):
+            package_reads.append(path)
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", observe_package_read)
 
     def source_evidence(
         path: Path, *, binary_metadata: bytes, binary_sha256: str, recipe: bytes
     ) -> None:
         assert path == observation / "build-evidence"
         assert binary_metadata == binary.read_bytes() and binary_sha256 == "binary"
-        assert recipe == DOCKERFILE.read_bytes()
+        assert recipe == recipe_bytes
         source_checks.append(recipe)
 
     monkeypatch.setattr(caddy_surface, "validate_caddy_source_evidence", source_evidence)
@@ -8168,6 +8273,7 @@ def test_caddy_retention_requires_current_completed_metadata_before_candidate_sa
     def save(argv: list[str], *, check: bool, timeout: int) -> None:
         assert argv[:3] == ["/synthetic/docker", "save", "--output"]
         assert argv[-1] == "pulseplate-caddy:contract" and check and timeout == 300
+        assert package_reads == [metadata / "a/output" / package_filename]
         saves.append(argv)
         Path(argv[3]).write_bytes(b"synthetic Docker save")
 
@@ -8183,8 +8289,11 @@ def test_caddy_retention_requires_current_completed_metadata_before_candidate_sa
             "run_id": 7
         }
         assert source_checks == [] and saves == []
-    elif fault is None:
-        assert len(saves) == len(source_checks) == 1
+    elif diagnostic is None:
+        assert len(saves) == 1 and source_checks == [recipe_bytes]
+        for lane in ("a", "b"):
+            retained = tmp_path / "caddy-contract/metadata" / lane / "output" / package_filename
+            assert retained.read_bytes() == packages.encode()
         candidate = json.loads((observation / "candidate/candidate.json").read_text())
         assert candidate["producer_head"] == "9" * 40
         assert (

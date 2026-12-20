@@ -16435,6 +16435,7 @@ def _alertmanager_publish(
     support_binding: dict[str, Any] | None = None,
     prepared: dict[str, Any] | None = None,
     phase: str = "prepare",
+    publication_deadline: float | None = None,
 ) -> dict[str, Any]:
     """One existing publisher: prepare, fresh rebind, then one guarded registry copy."""
     import shutil
@@ -16733,7 +16734,7 @@ def _alertmanager_publish(
     prepared = cast(dict[str, Any], prepared)
     expected_binding = prepared["binding"]
 
-    def recheck_inputs(label: str, diagnostic: str) -> None:
+    def materialize_inputs(label: str, diagnostic: str) -> None:
         # Raw API evidence belongs to the separate credential session. These are
         # disposable materializations of the source-bound ZIPs already in prepare.
         temporary = tempfile.TemporaryDirectory(prefix=label + "-", dir=output)
@@ -16748,6 +16749,37 @@ def _alertmanager_publish(
                 if primary is None:
                     raise
                 primary.add_note("AM input scratch cleanup failed: " + type(error).__name__)
+
+    session_deadline = api.deadline
+    publication_end = Fraction(session_deadline)
+    registry_start_limit = publication_end
+    if phase == "publish":
+        require(publication_deadline is not None, "AM_publication_missing_deadline")
+        publication_end = min(publication_end, Fraction(cast(float, publication_deadline)))
+        registry_start_limit = publication_end - limits["PUBLICATION_SECONDS"]
+
+    def recheck_inputs(label: str, diagnostic: str) -> None:
+        import signal
+
+        if phase == "rebind":
+            materialize_inputs(label, diagnostic)
+            return
+        # Both rereads, including scratch cleanup, share the original publication
+        # and credential ceilings. Neither may consume the copy/pullback reserve.
+        now = Fraction(time.monotonic())
+        end = min(now + limits["PUBLISHER_INPUT_SECONDS"], registry_start_limit)
+        require(now < end, "AM_publication_input_reserve_" + label)
+        read_deadline = _alertmanager_clock_float(end)
+        try:
+            api.deadline = read_deadline
+            signal.setitimer(signal.ITIMER_REAL, _alertmanager_clock_float(end - now))
+            materialize_inputs(label, diagnostic)
+        finally:
+            api.deadline = session_deadline
+            remaining = publication_end - Fraction(time.monotonic())
+            if remaining > 0:
+                signal.setitimer(signal.ITIMER_REAL, _alertmanager_clock_float(remaining))
+        require(time.monotonic() < read_deadline, "AM_publication_input_deadline_" + label)
 
     recheck_inputs(phase, "AM_publication_fresh_binding_drift")
     candidate: dict[str, Any] = prepared["candidate"]
@@ -16909,6 +16941,9 @@ def _alertmanager_publish(
             == args.source_sha,
             "AM_main_immediately_before_copy",
         )
+    # Local verification and the final package, tag and main reads also take time.
+    require(Fraction(time.monotonic()) < registry_start_limit, "AM_publication_registry_reserve")
+    if not present:
         result["copy_attempts"] = 1
         # Capture can fail before or after process start; neither zero invocations
         # nor zero registry effects is established by an exceptional return.
@@ -18896,16 +18931,17 @@ def _alertmanager_execution(args: argparse.Namespace) -> None:
             _alertmanager_publish(
                 args, final_api, output, retained, result, limits, prepared=prepared, phase="rebind"
             )
-            phase("publication", publication_seconds, native_seconds)
+            publication_deadline = phase("publication", publication_seconds, native_seconds)
             published = _alertmanager_publish(
                 args,
                 final_api,
                 output,
                 retained,
                 result,
-                limits,
+                {**limits, "PUBLISHER_INPUT_SECONDS": input_seconds},
                 prepared=prepared,
                 phase="publish",
+                publication_deadline=publication_deadline,
             )
         finally:
             close(final_api, "publication", budgets["PUBLISHER_API_CLEANUP_SECONDS"])

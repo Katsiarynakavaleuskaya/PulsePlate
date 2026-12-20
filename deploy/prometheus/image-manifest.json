@@ -322,28 +322,7 @@
         "-buildvcs=false",
         "-ldflags=-X oras.land/oras/internal/version.Version=1.3.4 -X oras.land/oras/internal/version.GitCommit=db9e29505c3059f2b8fde34ae8cae266c5c765e9 -X oras.land/oras/internal/version.BuildMetadata= -X oras.land/oras/internal/version.GitTreeState=clean"
       ],
-      "retained": {
-        "source_head": "37094531fc1634fed10fb8ba6027d8c67c17a83d",
-        "run_id": 50556994465,
-        "artifact_id": 17337850894,
-        "artifact_name": "prometheus-oras-50556994465-1",
-        "artifact_digest": "sha256:019f1a5ec4c4c0efcbf07128bac2a134f51b645a350a8662878a78dd600fce2e",
-        "binary_sha256": "8dfa238e7d55b3cb896aac1973560ce63c70db464dec418fe776a360251a2243",
-        "binary_bytes": 18540995,
-        "input_digest": "sha256:7ec19be619c62e7f34aa2c90b21bb72ad7cc24f29488c691a3ccff7cd394aaab",
-        "owner_execution": {
-          "executor_head": "37094531fc1634fed10fb8ba6027d8c67c17a83d",
-          "executor_ref": "refs/heads/codex/obs2a-rolling-staging-30d",
-          "nomination": {
-            "pr": "2507",
-            "base": "8573a3f022db1b3599721a2cf26e9d6002ec76e3",
-            "control": "c2a81d9389333496fa7d3239f6526e22e38ec772",
-            "p0": "37094531fc1634fed10fb8ba6027d8c67c17a83d",
-            "source": "37094531fc1634fed10fb8ba6027d8c67c17a83d",
-            "source_digest": "d230c14ef46e7b5c8a6d3af08f01573d929bea8e5c5006128b3afd9400ea0cb9"
-          }
-        }
-      }
+      "retained": null
     },
     "platform": "linux/amd64",
     "recipe_sha256": "9608dfd00932fcec4c8be42bece02782aaf61936d957cb9b6c3eae6fa6273aa8",
