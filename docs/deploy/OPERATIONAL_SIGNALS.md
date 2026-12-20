@@ -86,7 +86,7 @@ the host loaded the new rules.
 
 ### Retained Prometheus publisher inventory
 
-The main-only publisher in `scripts/ci/prometheus_source_image.py:7791` waits for
+The main-only publisher in `scripts/ci/prometheus_source_image.py:16090` waits for
 the exact same-repository run/attempt/head backend `publish` job to finish with
 `completed/success` before candidate preparation and package inventory. The wait
 includes that job's registry attestations. It uses at most 16 complete jobs
@@ -108,11 +108,12 @@ consumer/publisher repair; publication still copies saved bytes without rebuildi
 ### Optional Alertmanager email routing (OBS2A PR2)
 
 The three Compose contours declare the `alerting` profile, which remains off
-for ordinary app and metrics startup. The retained producer record for the selected Alertmanager v0.34.1 source
-build uses Go 1.27.3, x/net 0.60.0 and gRPC 1.83.2; its linux/amd64 manifest
-is pinned in all three Compose files. Publication and deployment are separate
-observations from accepted retained candidate bytes. The
-service has no host port or Caddy route, runs as UID 65534 with a read-only
+for ordinary app and metrics startup. All three pin the same linux/amd64
+Alertmanager manifest. The [candidate evidence](../security/CVE-2026-128085-otel.md#candidate-evidence-for-pr-2507)
+records the selected image and its source. Verify registry publication and the
+image running on the host separately.
+
+The service has no host port or Caddy route, runs as UID 65534 with a read-only
 root, dropped capabilities, a 16 MiB temporary store, and no cluster listener.
 Prometheus and Alertmanager share only the internal `alerting` network;
 Alertmanager alone also joins `smtp-egress`. Its explicit gateway priority 2
@@ -512,6 +513,11 @@ checkpoint keeps point observations, skips range queries and marks the window
 incomplete (HOLD). If the second census first detects a binding change, the
 receipt keeps the range measurements already collected and marks the window
 incomplete (HOLD).
+
+The 30-day cap applies to historical queries. A positive current cumulative
+alias counter still produces `HOLD`, even if the counter did not increase
+during that window and the 15-minute diagnostic alert has cleared.
+
 During the first second after baseline, the checkpoint records only point
 observations and publishes an incomplete HOLD. Range queries use whole seconds.
 Production checkpoints keep their full baseline window. Historical receipts
