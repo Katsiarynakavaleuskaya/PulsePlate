@@ -17,9 +17,14 @@ from scripts.ci import fetch_docker_source_artifacts as source
 from scripts.ci import prometheus_source_image as transport
 
 
-@pytest.fixture(params=[2513, 2508])
+@pytest.fixture(params=[2513, 2508, 2507])
 def replacement(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> dict[str, Any]:
+    if request.param == 2507:
+        from tests.test_alertmanager_compress_admission import _select_synthetic_otel
+
+        return _select_synthetic_otel(monkeypatch)
     if request.param == 2508:
+        monkeypatch.setattr(source, "_ALERT_ACCEPTED_CANDIDATE", source._ALERT_HISTORICAL_2508)
         return source._alertmanager_accepted_producer()
     selected = deepcopy(source._ALERT_HISTORICAL_0342)
     selected.update(source="a" * 40, run=55, artifact=56, job=57, zip_sha256="a" * 64)
@@ -60,12 +65,18 @@ def test_compress_reader_route(
     fault: str | None,
     expected: str,
 ) -> None:
-    current = replacement["run"] == 50038304182
-    base = source._ALERT_XNET064_BASE if current else source._ALERT_COMPRESS_BASE
-    head, controller, squash = "b" * 40, "c" * 40, "d" * 40
+    if replacement["run"] == 121:
+        own, branch, base = 2507, source._ALERT_OTEL_BRANCH, source._ALERT_OTEL_BASE
+        qr, qa, sr, sa = 101, 102, 111, 112
+    elif replacement["run"] == 50038304182:
+        own, branch, base = 2508, source._ALERT_XNET064_BRANCH, source._ALERT_XNET064_BASE
+        qr, qa, sr, sa = 50035475499, 17107860381, 50036894860, 17106228256
+    else:
+        own, branch, base = 2513, source._ALERT_COMPRESS_BRANCH, source._ALERT_COMPRESS_BASE
+        qr, qa, sr, sa = 51, 52, 53, 54
+    head, controller, squash = "b" * 40, "9" * 40, "d" * 40
     pr_event = mode in ("own", "other")
-    number = 9999 if mode == "other" else (2508 if current else 2513)
-    branch = source._ALERT_XNET064_BRANCH if current else source._ALERT_COMPRESS_BRANCH
+    number = 9999 if mode == "other" else own
     if fault == "wrong-branch" or (mode == "other" and fault != "reused-branch"):
         branch = "codex/other"
     current_main = {
@@ -97,10 +108,10 @@ def test_compress_reader_route(
         source_sha=head if pr_event else current_main,
         material_root=tmp_path,
         alertmanager_controller_source=controller if pr_event else current_main,
-        alertmanager_qualification_run=50035475499 if current else 51,
-        alertmanager_qualification_artifact=17107860381 if current else 52,
-        alertmanager_support_run=50036894860 if current else 53,
-        alertmanager_support_artifact=17106228256 if current else 54,
+        alertmanager_qualification_run=qr,
+        alertmanager_qualification_artifact=qa,
+        alertmanager_support_run=sr,
+        alertmanager_support_artifact=sa,
         alertmanager_qualification_source=replacement["source"],
         alertmanager_support_source=replacement["source"],
     )
@@ -135,8 +146,8 @@ def test_compress_reader_route(
         assert record == pr and historical == (mode == "first")
         assert subject == source._alertmanager_repair_subject(
             replacement,
-            "50035475499/17107860381" if current else "51/52",
-            "50036894860/17106228256" if current else "53/54",
+            f"{qr}/{qa}",
+            f"{sr}/{sa}",
         )
         observed.append("historical" if historical else "live")
         if fault == "missing-D":
@@ -190,13 +201,16 @@ def test_compress_lineage_proves_both_pr_graphs(
             {"sha": "d" * 40, "parents": [{"sha": current}]},
         ],
     }
-    if replacement["run"] == 50038304182:
+    if replacement["run"] in (50038304182, 121):
         graph[2508] = graph[2513]
         graph[2513] = [{"sha": source._ALERT_HISTORICAL_2513["source"], "parents": []}]
+    if replacement["run"] == 121:
+        graph[2507] = graph[2508]
+        graph[2508] = [{"sha": source._ALERT_HISTORICAL_2508["source"], "parents": []}]
     if fault == "prior-missing":
         graph[2494].pop()
     elif fault == "source-unreachable":
-        graph[2508 if 2508 in graph else 2513][-1]["parents"] = []
+        graph[2507 if 2507 in graph else 2508 if 2508 in graph else 2513][-1]["parents"] = []
     seen: set[int] = set()
 
     class API:
@@ -206,6 +220,7 @@ def test_compress_lineage_proves_both_pr_graphs(
                 2494: source._ALERT_Q_BRANCH,
                 2513: source._ALERT_COMPRESS_BRANCH,
                 2508: source._ALERT_XNET064_BRANCH,
+                2507: source._ALERT_OTEL_BRANCH,
             }[number]
             return {
                 "number": number,
@@ -255,12 +270,17 @@ def test_compress_before_render_is_configuration_only(
     )
 
     paths = source._ALERT_SELECTION_FILES
-    xnet064 = replacement["run"] == 50038304182
-    previous = source._alertmanager_contract_subject(
-        historical_before=(
-            source._ALERT_HISTORICAL_2513 if xnet064 else source._ALERT_HISTORICAL_0342
-        )
-    )[0]
+    otel = replacement["run"] == 121
+    if otel:
+        prior = source._ALERT_HISTORICAL_2508
+        fetcher = "_ALERT_OTEL_BASE_FETCHER"
+    elif replacement["run"] == 50038304182:
+        prior = source._ALERT_HISTORICAL_2513
+        fetcher = "_ALERT_XNET064_BASE_FETCHER"
+    else:
+        prior = source._ALERT_HISTORICAL_0342
+        fetcher = "_ALERT_COMPRESS_BASE_FETCHER"
+    previous = source._alertmanager_contract_subject(historical_before=prior)[0]
     current = source._alertmanager_contract_subject()[0]
     templates = {p: (source.REPO_ROOT / p).read_bytes() for p in paths[:5]}
     before = templates.copy()
@@ -268,10 +288,15 @@ def test_compress_before_render_is_configuration_only(
         raw = _historical_AM_template(source.REPO_ROOT / path)
         templates[path] = raw.replace(ALERTMANAGER_RUNTIME_REF.encode(), current.encode(), 1)
         before[path] = raw.replace(ALERTMANAGER_RUNTIME_REF.encode(), previous.encode(), 1)
+        if otel and path in (paths[0], paths[2]):
+            old_pg = b"5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc"  # pragma: allowlist secret - public BASE digest
+            new_pg = b"d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78"  # pragma: allowlist secret - public PG digest
+            assert before[path].count(new_pg) == 1
+            before[path] = before[path].replace(new_pg, old_pg, 1)
     before[paths[5]] = b"inert historical fetcher"
     monkeypatch.setattr(
         source,
-        "_ALERT_XNET064_BASE_FETCHER" if xnet064 else "_ALERT_COMPRESS_BASE_FETCHER",
+        fetcher,
         sha256(before[paths[5]]).hexdigest(),
     )
     if fault == "fetcher-drift":
@@ -330,6 +355,7 @@ def test_otel_branch_cannot_consume_relabelled_2508_receipts(
 ) -> None:
     from unittest.mock import Mock
 
+    monkeypatch.setattr(source, "_ALERT_ACCEPTED_CANDIDATE", source._ALERT_HISTORICAL_2508)
     incumbent = source._alertmanager_accepted_producer()
     monkeypatch.setenv("ALERTMANAGER_PRODUCER_PR", "2507")
     monkeypatch.setenv("GITHUB_REF", "refs/heads/codex/obs2a-rolling-staging-30d")
@@ -360,3 +386,50 @@ def test_otel_branch_cannot_consume_relabelled_2508_receipts(
     api.json.assert_not_called()
     api.raw.assert_not_called()
     assert not (tmp_path / "crossed.zip").exists()
+
+
+@pytest.mark.parametrize("index", [0, 2])
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "old"])
+def test_otel_compose_reversal_rejects_any_other_postgres_selection(
+    monkeypatch: pytest.MonkeyPatch, index: int, fault: str
+) -> None:
+    from tests.test_alertmanager_compress_admission import _select_synthetic_otel
+    from tests.test_deploy_contract_scripts import ALERTMANAGER_RUNTIME_REF, _historical_AM_template
+
+    _select_synthetic_otel(monkeypatch)
+    current = source._alertmanager_contract_subject()[0].encode()
+    paths = source._ALERT_SELECTION_FILES
+    templates = {path: (source.REPO_ROOT / path).read_bytes() for path in paths[:5]}
+    for path in paths[:3]:
+        raw = _historical_AM_template(source.REPO_ROOT / path)
+        templates[path] = raw.replace(ALERTMANAGER_RUNTIME_REF.encode(), current, 1)
+    selected = templates[paths[index]]
+    line = next(
+        row for row in selected.splitlines(keepends=True) if b"postgres-15.20-pgvector" in row
+    )
+    replacement = {"missing": b"", "duplicate": line * 2, "old": authority._POSTGRES_OLD}[fault]
+    templates[paths[index]] = selected.replace(line, replacement, 1)
+    with pytest.raises(transport.QualificationError, match="publisher_2507_exact_postgres_compose"):
+        source._alertmanager_compress_before_templates(templates)
+
+
+def test_otel_repair_reader_rejects_previous_qualification_or_support(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.test_alertmanager_compress_admission import _select_synthetic_otel
+
+    candidate = _select_synthetic_otel(monkeypatch)
+    assert source._alertmanager_repair_subject(candidate, "101/102", "111/112")["c"] == "121/122"
+    previous = source._alertmanager_prior_2508()
+    assert (
+        source._alertmanager_repair_subject(
+            previous, "50035475499/17107860381", "50036894860/17106228256"
+        )["c"]
+        == "50038304182/17110447930"
+    )
+    for q, support in (
+        ("50035475499/17107860381", "111/112"),
+        ("101/102", "50036894860/17106228256"),
+    ):
+        with pytest.raises(transport.QualificationError, match="AM_otel_repair_exact_inputs"):
+            source._alertmanager_repair_subject(candidate, q, support)

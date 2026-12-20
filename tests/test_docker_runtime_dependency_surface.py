@@ -5,6 +5,7 @@ from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
+import re
 from typing import Any
 import subprocess
 import traceback
@@ -1076,39 +1077,38 @@ def _caddy_source_report() -> dict:
     }
 
 
-@pytest.mark.parametrize(
-    "fault",
-    [
-        None,
-        "missing",
-        "extra",
-        "symlink",
-        "oversized",
-        "tree",
-        "patch",
-        "test-fail",
-        "test-partial",
-        "test-duplicate",
-        "sum",
-        "replace-version",
-        "replace-extra",
-        "replace-path",
-        "replace-mod",
-        "graph-disconnected",
-        "graph-duplicate",
-        "graph-root",
-        "binary",
-        "binary-extra-replace",
-        "binary-sum",
-        "binary-extra-original",
-        "binary-duplicate-ordinary",
-        "binary-role",
-        "unreviewed-recipe",
-        "changed-build-lock",
-        "coherent-stale-module",
-        "recipe",
-    ],
-)
+_CADDY_SOURCE_REJECTION_DIAGNOSTICS = {
+    "missing": "Caddy source: closed 28 members",
+    "extra": "Caddy source: closed 28 members",
+    "symlink": "Caddy source: regular bounded member",
+    "oversized": "Caddy source: regular bounded member",
+    "tree": "Caddy source: source tree identity",
+    "patch": "Caddy source: patch and consumer identities",
+    "test-fail": "Caddy source: test failure or unsupported event",
+    "test-partial": "Caddy source: complete native test outcomes",
+    "test-duplicate": "Caddy source: complete native test outcomes",
+    "sum": "Caddy source: version-qualified native replacement without fabricated Sum",
+    "replace-version": "Caddy source: version-qualified native replacement without fabricated Sum",
+    "replace-extra": "Caddy source: one replacement",
+    "replace-path": "Caddy source: version-qualified native replacement without fabricated Sum",
+    "replace-mod": "Caddy source: version-qualified native replacement without fabricated Sum",
+    "graph-disconnected": "Caddy source: disconnected target graph member",
+    "graph-duplicate": "Caddy source: import graph identity",
+    "graph-root": "Caddy source: import graph directory",
+    "binary": "Caddy source: binary source binding",
+    "binary-extra-replace": "Caddy source: binary one replacement",
+    "binary-sum": "Caddy source: binary replacement association",
+    "binary-extra-original": "Caddy source: OTel binary module roles",
+    "binary-duplicate-ordinary": "Caddy source: binary duplicate module",
+    "binary-role": "Caddy source: OTel binary module roles",
+    "unreviewed-recipe": "Caddy source: Go 1.26.12 source recipe",
+    "changed-build-lock": "Caddy source: OTel post-replacement locks",
+    "coherent-stale-module": "Caddy OTel selected or linked module inventory differs",
+    "recipe": "Caddy source: pre-replacement verification recipe",
+}
+
+
+@pytest.mark.parametrize("fault", [None, *_CADDY_SOURCE_REJECTION_DIAGNOSTICS])
 def test_caddy_source_carrier_exact_replacement_and_independent_proof(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None
 ) -> None:
@@ -1157,7 +1157,7 @@ def test_caddy_source_carrier_exact_replacement_and_independent_proof(
         path = directory / "import-graph.txt"
         value = path.read_text()
         if fault == "graph-disconnected":
-            value += "unused|/usr/local/go/src/unused|\n"
+            value += f"unused|{runtime_surface.CADDY_STDLIB_ROOT}/src/unused|\n"
         elif fault == "graph-duplicate":
             value += value.splitlines()[0] + "\n"
         else:
@@ -1184,13 +1184,36 @@ def test_caddy_source_carrier_exact_replacement_and_independent_proof(
         path = directory / "build-module.sha256"
         path.write_bytes(path.read_bytes().replace(b"70e3c618", b"00e3c618"))
     elif fault == "coherent-stale-module":
-        # All three projections agree but the reviewed module inventory does not.
-        for name in ("modules.json", "import-graph.txt", "build-info.txt"):
-            path = directory / name
-            path.write_bytes(path.read_bytes().replace(b"v0.81.0", b"v0.80.0"))
-        binary = (directory / "build-info.txt").read_bytes()
+        # All projections describe the same synthetic stale release.
+        rows = json.loads(_CADDY_FIXTURE_MODULES)
+        module = next(row for row in rows if row["Path"] == "go.step.sm/crypto")
+        current_version, current_sum = module["Version"], module["Sum"]
+        stale_version, stale_sum = "v0.80.0", "h1:" + "A" * 43 + "="
+        old_directory = module["Dir"]
+        module.update(
+            Version=stale_version,
+            Sum=stale_sum,
+            Dir=old_directory.replace(current_version, stale_version),
+            GoMod=module["GoMod"].replace(current_version, stale_version),
+            GoModSum="h1:" + "B" * 43 + "=",
+        )
+        module.pop("Time")
+        (directory / "modules.json").write_text("\n".join(json.dumps(row) for row in rows))
+        graph = directory / "import-graph.txt"
+        imports = graph.read_text()
+        assert imports.count(old_directory + "/") == 1
+        graph.write_text(imports.replace(old_directory + "/", module["Dir"] + "/", 1))
+        current_row = f"\tdep\t{module['Path']}\t{current_version}\t{current_sum}\n".encode()
+        stale_row = f"\tdep\t{module['Path']}\t{stale_version}\t{stale_sum}\n".encode()
+        assert binary.count(current_row) == 1
+        binary = binary.replace(current_row, stale_row, 1)
+        (directory / "build-info.txt").write_bytes(binary)
     elif fault == "recipe":
         recipe = recipe.replace(b"go mod verify", b"go mod tidy")
+        # Bind a synthetic recipe to isolate its missing pre-replacement witness.
+        monkeypatch.setattr(
+            runtime_surface, "CADDY_OTEL_RECIPE_SHA256", hashlib.sha256(recipe).hexdigest()
+        )
     if fault is None:
         result = runtime_surface.validate_caddy_source_evidence(
             directory, binary_metadata=binary, binary_sha256=digest, recipe=recipe
@@ -1198,11 +1221,8 @@ def test_caddy_source_carrier_exact_replacement_and_independent_proof(
         assert result["v3_scanner_comparability"] == "UNKNOWN"
         assert set(result["members"]) == runtime_surface.CADDY_BUILD_MEMBERS
     else:
-        diagnostic = {
-            "binary-extra-original": "^Caddy source: OTel binary module roles$",
-            "binary-duplicate-ordinary": "^Caddy source: binary duplicate module$",
-        }.get(fault)
-        with pytest.raises(ValueError, match=diagnostic):
+        diagnostic = _CADDY_SOURCE_REJECTION_DIAGNOSTICS[fault]
+        with pytest.raises(ValueError, match=f"^{re.escape(diagnostic)}$"):
             runtime_surface.validate_caddy_source_evidence(
                 directory, binary_metadata=binary, binary_sha256=digest, recipe=recipe
             )
@@ -4900,11 +4920,11 @@ def _repair_subject_fixture() -> tuple[dict[str, str], dict[str, Any]]:
         selected = active
         qualification, support = "901/1901", "902/1902"
     else:
-        # The original publisher-repair fixtures predate the compress transition.
+        # Keep the original 0.34.2 receipts in these simulated histories.
+        # Check later producers with the reader's existing epoch selector.
         assert (
             active == fetch._ALERT_HISTORICAL_0342
-            or fetch._alertmanager_compress_source(active)
-            or fetch._alertmanager_xnet064_source(active)
+            or fetch._alertmanager_repair_epoch(active) is not None
         )
         selected = fetch._ALERT_HISTORICAL_0342
         qualification, support = "43808505545/14199242996", "43810186398/14200227448"
@@ -9182,6 +9202,575 @@ def test_alertmanager_replacement_binds_both_callers_and_only_three_images(
                 altered.setattr(runtime_surface, "_GO_REPAIR_DELTA_SHA256", "0" * 64)
                 with pytest.raises(QualificationError, match="publisher_2508_designated_tree"):
                     verify(pr)
+
+
+_2507_OLD_PG = (
+    b"    image: ghcr.io/katsiarynakavaleuskaya/pulseplate:"
+    b"postgres-15.20-pgvector0.8.6-alpine3.23@sha256:"
+    b"5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc\n"
+)
+_2507_NEW_PG = (
+    b"    image: ghcr.io/katsiarynakavaleuskaya/pulseplate:"
+    b"postgres-15.20-pgvector0.8.6-alpine3.23@sha256:"
+    b"d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78\n"
+)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_publisher_2507_exact_postgres_substitution(reverse: bool) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    render = runtime_surface.render_2507_postgres_compose
+    original = b"services:\n  postgres:\n" + _2507_OLD_PG + b"  other: {}\n"
+    updated = b"services:\n  postgres:\n" + _2507_NEW_PG + b"  other: {}\n"
+    before, after = (updated, original) if reverse else (original, updated)
+    external = "deploy/docker-compose.production.yaml"
+    assert render(external, b"services: {}\n", reverse=reverse) == b"services: {}\n"
+    for name in ("staging", "production.selfhosted"):
+        path = f"deploy/docker-compose.{name}.yaml"
+        assert render(path, before, reverse=reverse) == after
+        for invalid in (
+            after,
+            before + after,
+            before + b"  postgres:\n",
+            before.replace(b"  postgres:", b"  other:"),
+            before.replace(b"sha256:", b"sha256:0"),
+            before.replace(b"\n", b"\r\n"),
+        ):
+            with pytest.raises(QualificationError, match="publisher_2507_exact_postgres_compose"):
+                render(path, invalid, reverse=reverse)
+    for invalid_path in (external, "docker-compose.staging.yaml"):
+        with pytest.raises(QualificationError, match="publisher_2507_exact_postgres_compose"):
+            render(invalid_path, before, reverse=reverse)
+
+
+def _publisher_2507_fixture(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    historical: bool,
+    fault: str | None = None,
+    complete_inventory: bool = False,
+    material_fault: tuple[str, str] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, str], set[str]]:
+    """Synthetic B, technical, K, W and optional mapping/squash. No live selections."""
+    from scripts.ci.prometheus_source_image import canonical_data
+
+    api, blob, node = _publisher_git_fixture_objects(None)
+    ci, cd = ".github/workflows/ci.yml", ".github/workflows/cd.yml"
+    checker = "scripts/ci/check_docker_runtime_dependency_surface.py"
+    helper = "scripts/ci/fetch_docker_source_artifacts.py"
+    test = "tests/test_alertmanager_compress_publication.py"
+    branch = "codex/obs2a-rolling-staging-30d"
+    prefix = b"  alertmanager:\n    image: ghcr.io/katsiarynakavaleuskaya/pulseplate@"
+    baseline = ".secrets.baseline"
+    old, new = ("sha256:" + c * 64 for c in ("1", "2"))
+    pin = "a" * 40
+    stages = ("qualification", "support", "candidate")
+    previous = {"source": "c" * 40, "graph": {"manifest": {"digest": old}}}
+
+    def caller(control: str, coordinates: dict[str, tuple[str, str, str]]) -> bytes:
+        text = f"  ALERTMANAGER_CONTROLLER_SOURCE: '{control}'\n"
+        for stage in stages:
+            run, artifact, revision = coordinates[stage]
+            text += (
+                f"--alertmanager-{stage}-run {run} --alertmanager-{stage}-artifact {artifact} "
+                + chr(92)
+                + f"\n  --alertmanager-{stage}-source {revision}\n"
+            )
+        return text.encode()
+
+    original = {
+        ci: caller(pin, runtime_surface._GO_REPAIR_AM_INPUTS),
+        cd: caller(pin, runtime_surface._GO_REPAIR_AM_INPUTS),
+        checker: b"prior checker",
+        helper: f"_ALERT_ACCEPTED_CANDIDATE: dict = {previous!r}\n".encode(),
+        test: b"prior reader",
+        baseline: b"first baseline",
+    }
+    compose = (
+        "deploy/docker-compose.staging.yaml",
+        "deploy/docker-compose.production.yaml",
+        "deploy/docker-compose.production.selfhosted.yaml",
+    )
+    for path in compose:
+        pg = b"" if path == compose[1] else b"  postgres:\n" + _2507_OLD_PG
+        original[path] = b"services:\n" + pg + prefix + old.encode() + b"\n"
+
+    def files(data: dict[str, bytes]) -> dict[str, tuple[str, bytes]]:
+        return {name: ("100644", raw) for name, raw in data.items()}
+
+    additional_paths = (
+        sorted(runtime_surface._OTEL_REPAIR_PATHS - original.keys()) if complete_inventory else []
+    )
+    original.update({path: f"base material for {path}\n".encode() for path in additional_paths})
+    base = node(None, files(original), "B")
+    source = node(base, files({**original, helper: b"frozen AM input"}), "AM source")
+    inputs = {kind: (str(i), str(i + 10), source) for i, kind in enumerate(stages, 1)}
+    archives = {
+        key: (str(i + 20), "sha256:" + hashlib.sha256(key.encode()).hexdigest())
+        for i, key in enumerate("qsc", 1)
+    }
+    qs = {
+        kind: (i, i + 10, i + 20, archives[key][1][7:])
+        for i, (kind, key) in enumerate((("qualification", "q"), ("support", "s")), 1)
+    }
+    selected = {
+        "source": source,
+        "attempt": 1,
+        "run": 3,
+        "job": 23,
+        "artifact": 13,
+        "graph": {"manifest": {"digest": new}},
+        "zip_sha256": archives["c"][1][7:],
+    }
+    slot = b'\n_OTEL_REPAIR_TECHNICAL = ""  # pragma: allowlist secret\n'
+    prior = {**previous, "changed": True} if fault == "previous" else previous
+    if fault == "qs":
+        qs["support"] = qs["qualification"]
+    candidate = {**selected, "attempt": 2} if fault == "attempt" else selected
+    current = {
+        ci: caller(pin, inputs),
+        cd: caller(pin, inputs),
+        checker: slot,
+        helper: (
+            f"_ALERT_ACCEPTED_CANDIDATE: dict = {candidate!r}\n"
+            f"_ALERT_HISTORICAL_2508: dict = {prior!r}\n"
+            f"_ALERT_OTEL_INPUTS: dict = {qs!r}\n"
+        ).encode(),
+        test: b"new reader",
+        baseline: b"second baseline",
+    }
+    for path in compose:
+        raw = original[path].replace(old.encode(), new.encode())
+        current[path] = raw.replace(_2507_OLD_PG, _2507_NEW_PG)
+    current.update({path: f"technical material for {path}\n".encode() for path in additional_paths})
+    if fault == "pg-missing":
+        current[compose[2]] = current[compose[2]].replace(_2507_NEW_PG, _2507_OLD_PG)
+    elif fault == "extra-pg":
+        current[compose[1]] += b"  postgres:\n" + _2507_NEW_PG
+    elif fault == "am-missing":
+        current[compose[0]] = current[compose[0]].replace(new.encode(), old.encode())
+    elif fault == "compose-drift":
+        current[compose[0]] += b"# unrelated\n"
+    elif fault == "coordinates":
+        current[cd] = caller(pin, {**inputs, "support": inputs["qualification"]})
+    material = {
+        name: (("100644", blob(original[name])), ("100644", blob(data)))
+        for name, data in current.items()
+        if name != checker
+    }
+    if fault == "extra":
+        current["other.md"] = b"unreviewed"
+    elif fault == "baseline":
+        current[baseline] += b"changed"
+
+    def technical_snapshot() -> dict[str, tuple[str, bytes]]:
+        snapshot = files(current)
+        if material_fault is not None:
+            assert complete_inventory
+            path, mutation = material_fault
+            mode, raw = snapshot[path]
+            if mutation == "missing":
+                del snapshot[path]
+            elif mutation == "changed-bytes":
+                snapshot[path] = (mode, raw + b"changed bytes\n")
+            else:
+                assert mutation == "wrong-mode" and mode == "100644"
+                snapshot[path] = ("100755", raw)
+        return snapshot
+
+    technical_files = technical_snapshot()
+    if fault == "mode":
+        technical_files[baseline] = ("100755", current[baseline])
+    technical = node(source, technical_files, "T")
+    current[checker] = slot.replace(b'""', b'"' + technical.encode() + b'"')
+    if fault == "designation":
+        current[checker] += b"another change\n"
+    controller = node(source if fault == "wrong-parent" else technical, technical_snapshot(), "K")
+    for path in (ci, cd):
+        current[path] = current[path].replace(pin.encode(), controller.encode())
+    if fault == "caller":
+        current[cd] += b"# other bytes\n"
+    callers = node(controller, technical_snapshot(), "W")
+    api[f"/commits/{callers}?per_page=100&page=1"] = {
+        "sha": callers,
+        "parents": [{"sha": controller}],
+        "files": [{"filename": path, "status": "modified"} for path in (ci, cd)],
+    }
+    head = callers
+    if historical:
+        mapping = "docs/review/PR_2507_FIXED_MAPPING.md"
+        current[mapping] = b"mapping"
+        head = node(callers, technical_snapshot(), "mapping")
+        mapped = api["/git/commits/" + head]
+        api[f"/commits/{head}?per_page=100&page=1"] = {
+            **mapped,
+            "commit": {"tree": mapped["tree"]},
+            "files": [{"filename": mapping, "status": "added", "sha": blob(b"mapping")}],
+        }
+    repo = {"id": 1043311030, "full_name": runtime_surface.CADDY_REPOSITORY}
+    pr = {
+        "number": 2507,
+        "state": "closed" if historical else "open",
+        "merged": historical,
+        "base": {"ref": "main", "sha": base, "repo": repo},
+        "head": {"ref": branch, "sha": head, "repo": repo},
+        "merge_commit_sha": node(base, technical_snapshot(), "squash"),
+    }
+    api["/pulls/2507"] = pr
+    api["/git/ref/heads/main"] = {
+        "ref": "refs/heads/main",
+        "object": {"type": "commit", "sha": base},
+    }
+    chain = [source, controller] if fault == "wrong-parent" else [source, technical, controller]
+    api[f"/compare/{base}...{controller}"] = {
+        "status": "ahead",
+        "base_commit": {"sha": base},
+        "merge_base_commit": {"sha": base},
+        "behind_by": 0,
+        "ahead_by": len(chain),
+        "total_commits": len(chain),
+        "commits": [api["/git/commits/" + revision] for revision in chain],
+    }
+    paths = set(original)
+    for name, value in {
+        "_GO_REPAIR_AM_ACCEPTED_SHA256": hashlib.sha256(canonical_data(previous)).hexdigest(),
+        "_OTEL_REPAIR_BASE": base,
+        "_OTEL_REPAIR_TECHNICAL": "" if fault == "unbound" else technical,
+        "_OTEL_REPAIR_DELTA_SHA256": hashlib.sha256(canonical_data(material)).hexdigest(),
+        "_OTEL_REPAIR_AM_SOURCE": "e" * 40 if fault == "foreign-source" else source,
+        "_OTEL_REPAIR_AM_ACCEPTED_SHA256": hashlib.sha256(canonical_data(selected)).hexdigest(),
+        "_OTEL_REPAIR_AM_INPUTS": inputs,
+        "_OTEL_REPAIR_AM_ARCHIVES": archives,
+    }.items():
+        monkeypatch.setattr(runtime_surface, name, value)
+    if not complete_inventory:
+        monkeypatch.setattr(runtime_surface, "_OTEL_REPAIR_PATHS", frozenset(paths))
+    grant = {"pr": "2507", "base": base, "controller": controller, "callers": callers}
+    return api, pr, grant, paths
+
+
+_2507_AM05_PATHS = {
+    "notifier": "scripts/ops/notify_premium_alias_checkpoint_failure.py",
+    "ops-context": "scripts/ops/ops_context_report.py",
+    "security-record": "docs/security/PYTHON_STABILIZATION_2026_10.md",
+}
+
+
+def test_publisher_2507_exact_am05_path_inventory() -> None:
+    paths = runtime_surface._OTEL_REPAIR_PATHS
+    assert len(paths) == 66
+    assert set(_2507_AM05_PATHS.values()) <= paths
+    # SHA-256 of sorted UTF-8 paths, with LF after every path. The inventory was
+    # derived from the 8573a3f022db to 6838dd0cb166 Git delta and five reviewed
+    # additions for CI, Nightly, quick-fix, production Compose and notifier tests.
+    inventory = "".join(f"{path}\n" for path in sorted(paths)).encode("utf-8")
+    assert hashlib.sha256(inventory).digest() == bytes.fromhex(
+        "c823d613 9bf565ed 2812e489 6397b3e9 81df49af b5da124e f986a5cb a2a10ad2"
+    )
+
+
+@pytest.mark.parametrize(
+    "path,fault",
+    [
+        pytest.param(None, None, id="complete"),
+        pytest.param(None, "stale-digest", id="stale-digest"),
+        *(
+            pytest.param(path, fault, id=f"{name}-{fault}")
+            for name, path in _2507_AM05_PATHS.items()
+            for fault in ("missing", "changed-bytes", "wrong-mode")
+        ),
+    ],
+)
+def test_publisher_2507_designated_tree_binds_complete_am05_inventory(
+    monkeypatch: pytest.MonkeyPatch, path: str | None, fault: str | None
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError, canonical_data
+
+    def verify(api: dict[str, Any], pr: dict[str, Any], grant: dict[str, str]) -> None:
+        runtime_surface._go_repair_material(
+            api.__getitem__, grant["base"], grant["controller"], grant["callers"], pr
+        )
+
+    paths = runtime_surface._OTEL_REPAIR_PATHS
+    api, pr, grant, fixture_paths = _publisher_2507_fixture(
+        monkeypatch, historical=False, complete_inventory=True
+    )
+    assert fixture_paths == paths and runtime_surface._OTEL_REPAIR_PATHS is paths
+    technical = runtime_surface._OTEL_REPAIR_TECHNICAL
+    expected_digest = runtime_surface._OTEL_REPAIR_DELTA_SHA256
+    delta = runtime_surface._publisher_tree_delta(api.__getitem__, grant["base"], technical, paths)
+    assert delta.keys() == paths
+    assert len(delta.keys() - {runtime_surface._STABILIZATION_CHECKER}) == 65
+    verify(api, pr, grant)
+
+    if fault is None:
+        return
+    if fault == "stale-digest":
+        excluded = {runtime_surface._STABILIZATION_CHECKER, *_2507_AM05_PATHS.values()}
+        prior_projection = {name: row for name, row in delta.items() if name not in excluded}
+        assert len(prior_projection) == 62
+        stale = hashlib.sha256(canonical_data(prior_projection)).hexdigest()
+        assert stale != expected_digest
+        monkeypatch.setattr(runtime_surface, "_OTEL_REPAIR_DELTA_SHA256", stale)
+        with pytest.raises(QualificationError, match="^publisher_2507_designated_tree$"):
+            verify(api, pr, grant)
+        return
+
+    assert path is not None
+    old, new = delta[path]
+    assert old is not None and new is not None and old[0] == new[0] == "100644"
+    bad_api, bad_pr, bad_grant, _ = _publisher_2507_fixture(
+        monkeypatch,
+        historical=False,
+        complete_inventory=True,
+        material_fault=(path, fault),
+    )
+    bad_technical = runtime_surface._OTEL_REPAIR_TECHNICAL
+    assert bad_grant["base"] == grant["base"] and bad_technical != technical
+    assert runtime_surface._OTEL_REPAIR_DELTA_SHA256 == expected_digest
+    if fault == "wrong-mode":
+        diagnostic = "^publisher_repair_complete_maintenance_delta$"
+        with pytest.raises(QualificationError, match=diagnostic):
+            runtime_surface._publisher_tree_delta(
+                bad_api.__getitem__, bad_grant["base"], bad_technical, paths
+            )
+    else:
+        diagnostic = "^publisher_2507_designated_tree$"
+        changed = runtime_surface._publisher_tree_delta(
+            bad_api.__getitem__, bad_grant["base"], bad_technical, paths
+        )
+        changed_old, changed_new = changed.pop(path)
+        assert changed == {name: row for name, row in delta.items() if name != path}
+        assert changed_old == old
+        if fault == "missing":
+            assert changed_new is None
+        else:
+            assert fault == "changed-bytes"
+            assert changed_new is not None and changed_new[0] == new[0] and changed_new != new
+    with pytest.raises(QualificationError, match=diagnostic):
+        verify(bad_api, bad_pr, bad_grant)
+
+
+@pytest.mark.parametrize(
+    "fault,diagnostic",
+    [
+        (None, None),
+        ("historical", None),
+        ("unbound", "publisher_2507_designated_chain"),
+        ("foreign-source", "publisher_2507_original_source_ancestry"),
+        ("wrong-parent", "publisher_2507_designated_chain"),
+        ("designation", "publisher_stabilization_designation_bytes"),
+        ("caller", "publisher_repair_exact_caller_pin_bytes"),
+        ("extra", "publisher_repair_complete_maintenance_delta"),
+        ("mode", "publisher_repair_complete_maintenance_delta"),
+        ("baseline", "publisher_2507_designated_tree"),
+        ("previous", "declared_data_keys"),
+        ("qs", "declared_data_value"),
+        ("attempt", "declared_data_value"),
+        ("pg-missing", "publisher_repair_AM_exact_compose_change"),
+        ("extra-pg", "publisher_repair_AM_exact_compose_change"),
+        ("am-missing", "publisher_repair_AM_exact_compose_change"),
+        ("compose-drift", "publisher_repair_AM_exact_compose_change"),
+        ("coordinates", "publisher_repair_AM_candidate_coordinates"),
+        ("bad-grant", "publisher_2507_reader_identity"),
+        ("bad-branch", "publisher_2507_reader_identity"),
+        ("missing-local", "publisher_2507_complete_reader_delta"),
+    ],
+)
+def test_publisher_2507_requires_full_technical_designation_and_reader_paths(
+    monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    historical = fault == "historical"
+    api, pr, grant, paths = _publisher_2507_fixture(monkeypatch, historical=historical, fault=fault)
+    assert "tests/test_alertmanager_compress_publication.py" in paths
+    if fault == "bad-grant":
+        grant["pr"] = "2508"
+    elif fault == "bad-branch":
+        pr["head"]["ref"] = "codex/caddy-retained-ordinary-consumer"
+    elif fault == "missing-local":
+        paths.remove(".secrets.baseline")
+
+    def verify() -> None:
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            api.__getitem__, 2507, grant, paths, historical=historical
+        )
+
+    if diagnostic:
+        with pytest.raises(QualificationError, match=f"^{diagnostic}$"):
+            verify()
+    else:
+        verify()
+
+
+@pytest.mark.parametrize(
+    "fault,diagnostic",
+    [
+        (None, None),
+        ("actor", "publisher_2507_original_job_archive"),
+        ("trigger", "publisher_2507_original_job_archive"),
+        ("job", "publisher_2507_original_job_archive"),
+        ("job-branch", "publisher_2507_original_job_archive"),
+        ("zip-q", "publisher_2507_original_job_archive"),
+        ("zip-s", "publisher_2507_original_job_archive"),
+        ("zip-c", "publisher_2507_original_job_archive"),
+        ("source", "publisher_repair_original_artifact"),
+        ("expired", "publisher_repair_original_artifact_expired"),
+        ("branch", "publisher_repair_original_native_producer"),
+        ("attempt", "publisher_repair_actual_run_attempt"),
+        ("candidate-failure", "publisher_repair_original_native_producer"),
+    ],
+)
+def test_publisher_2507_binds_otel_original_native_jobs_and_archives(
+    monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    api, pr, grant, _ = _publisher_2507_fixture(monkeypatch, historical=False)
+    source = runtime_surface._OTEL_REPAIR_AM_SOURCE
+    branch = pr["head"]["ref"]
+    actor = {"type": "User", "login": "Katsiarynakavaleuskaya", "id": 169792616}
+    repo = {"id": 1043311030, "full_name": runtime_surface.CADDY_REPOSITORY}
+    workflow = ".github/workflows/cd.yml"
+    api["/actions/workflows/cd.yml"] = {"id": 70, "path": workflow}
+    labels = (
+        ("q", "alertmanager-module-qualification"),
+        ("s", "alertmanager-input-inspection"),
+        ("c", "alertmanager-candidate"),
+    )
+    for run_id, (label, name) in enumerate(labels, 1):
+        artifact_id = run_id + 10
+        digest = hashlib.sha256(label.encode()).hexdigest()
+        api[f"/actions/artifacts/{artifact_id}"] = {
+            "id": artifact_id,
+            "name": f"{name}-{run_id}-1",
+            "expired": False,
+            "expires_at": "9999-01-01T00:00:00Z",
+            "digest": "sha256:" + ("0" * 64 if fault == f"zip-{label}" else digest),
+            "workflow_run": {
+                "id": run_id,
+                "head_sha": source,
+                "head_branch": branch,
+                "repository_id": 1043311030,
+                "head_repository_id": 1043311030,
+            },
+        }
+        path = f"/actions/runs/{run_id}/attempts/1"
+        api[path] = {
+            "id": run_id,
+            "workflow_id": 70,
+            "path": workflow,
+            "event": "workflow_dispatch",
+            "run_attempt": 1,
+            "repository": repo,
+            "head_repository": repo,
+            "head_sha": source,
+            "head_branch": branch,
+            "status": "completed",
+            "conclusion": "success",
+            "actor": dict(actor),
+            "triggering_actor": dict(actor),
+        }
+        job = {
+            "id": run_id + 20,
+            "name": name + "-build" if label == "c" else name,
+            "run_id": run_id,
+            "run_attempt": 1,
+            "head_sha": source,
+            "head_branch": branch,
+            "status": "completed",
+            "conclusion": "success",
+        }
+        api[path + "/jobs?per_page=100&page=1"] = {"total_count": 1, "jobs": [job]}
+    first = api["/actions/runs/1/attempts/1"]
+    support = api["/actions/runs/2/attempts/1/jobs?per_page=100&page=1"]["jobs"][0]
+    if fault == "actor":
+        first["actor"]["login"] = "unrelated"
+    elif fault == "trigger":
+        first["triggering_actor"]["id"] = 169792616.0
+    elif fault == "job":
+        support["id"] = 33
+    elif fault == "job-branch":
+        support["head_branch"] = "main"
+    elif fault == "source":
+        api["/actions/artifacts/12"]["workflow_run"]["head_sha"] = "f" * 40
+    elif fault == "expired":
+        api["/actions/artifacts/13"]["expires_at"] = "2001-01-01T00:00:00Z"
+    elif fault == "branch":
+        first["head_branch"] = "main"
+    elif fault == "attempt":
+        first["run_attempt"] = 2
+    elif fault == "candidate-failure":
+        api["/actions/runs/3/attempts/1"]["conclusion"] = "failure"
+
+    def observe() -> dict[str, str]:
+        return runtime_surface._publisher_input_source(
+            api.__getitem__, grant["base"], grant["controller"], grant["callers"]
+        )
+
+    if diagnostic:
+        with pytest.raises(QualificationError, match=f"^{diagnostic}$"):
+            observe()
+    else:
+        assert observe() == {
+            "source": source,
+            "manifest": "sha256:" + "2" * 64,
+            "zip": "sha256:" + hashlib.sha256(b"c").hexdigest(),
+            "q": "1/11",
+            "s": "2/12",
+            "c": "3/13",
+        }
+
+
+@pytest.mark.parametrize("event", ["pull_request", "push"])
+def test_caddy_2507_routes_checkpoint_and_am_changes_to_existing_repair(
+    monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    from unittest.mock import Mock
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    branch = "codex/obs2a-rolling-staging-30d"
+    assert branch not in runtime_surface.CADDY_PR_NUMBERS
+    assert {
+        "scripts/verify_premium_alias_telemetry.py",
+        "tests/test_notify_premium_alias_checkpoint_failure.py",
+        "tests/test_alertmanager_compress_publication.py",
+        ".secrets.baseline",
+    } <= runtime_surface._OTEL_REPAIR_PATHS
+    historical = event == "push"
+    base, head, squash = "b" * 40, "a" * 40, "c" * 40
+    pr = {"number": 2507, "head": {"ref": branch, "sha": head}, "merge_commit_sha": squash}
+    grant = {"base": base, "producer_head": head, "producer_run": "42"}
+    ordinary = Mock(side_effect=AssertionError("selected repair used ordinary receiver"))
+    dispatch, run = Mock(return_value=grant), Mock()
+    monkeypatch.setattr(runtime_surface, "_caddy_ordinary_pr", ordinary)
+    monkeypatch.setattr(runtime_surface, "publisher_repair_dispatch", dispatch)
+    monkeypatch.setattr(runtime_surface, "publisher_repair_run", run)
+    selected = squash if historical else head
+    endpoints: dict[str, Any] = {}
+    read = endpoints.__getitem__
+    result = runtime_surface._caddy_repair_pr(
+        read, pr, selected, event, {"before": base}, "caddy-contract"
+    )
+    assert result["publisher_repair"] == grant
+    dispatch.assert_called_once_with(read, pr, historical=historical, current_event=False)
+    run.assert_called_once_with(
+        read, grant, selected, "frontend-ci.yml", "caddy-contract", current_step="caddy-contract"
+    )
+    for number, name in ((2507, "other"), (2508, branch), (2507.0, branch)):
+        with pytest.raises(QualificationError, match="publisher_2507_reader_identity"):
+            runtime_surface._caddy_repair_pr(
+                read,
+                {**pr, "number": number, "head": {"ref": name}},
+                selected,
+                event,
+                {"before": base},
+                "caddy-contract",
+            )
+    ordinary.assert_not_called()
+    assert dispatch.call_count == run.call_count == 1
 
 
 @pytest.mark.parametrize(

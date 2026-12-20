@@ -533,6 +533,10 @@ def _historical_deploy_script(relative: str) -> Path:
     return path
 
 
+# Capture the integrated selection before the isolated historical fixture below.
+_DEPLOY_SELECTED_AM = alertmanager_source._ALERT_ACCEPTED_CANDIDATE
+
+
 @pytest.fixture(autouse=True)
 def historical_AM_selection_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Existing deployment cases exercise explicit C10 data, never a production fallback."""
@@ -16685,6 +16689,10 @@ def test_checkpoint_admission_rejects_before_protected_publication(
         "candidate-placement",
         "candidate-copy",
         "early-cleanup",
+        "missing-image-id",
+        "wrong-image-id",
+        "missing-observation",
+        "wrong-observation",
         "missing-checkout",
         "missing-subject",
         "missing-scanner",
@@ -16776,6 +16784,14 @@ def test_alertmanager_current_four_controls_live_steps_are_in_same_trusted_consu
                 "${{ steps.alertmanager-image.outputs.controller_source }}"
             )
             assert live_step["env"]["TRIVY_BIN"] == "${{ steps.prometheus_trivy.outputs.path }}"
+            assert (
+                live_step["env"].get("AM_IMAGE_ID")
+                == "${{ steps.alertmanager-image.outputs.image_id }}"
+            )
+            assert (
+                live_step["env"].get("AM_OBSERVATION")
+                == "${{ steps.alertmanager-image.outputs.observation }}"
+            )
             for token in ("GH_TOKEN", "GITHUB_TOKEN"):
                 assert live_step["env"][token] == "${{ secrets.GITHUB_TOKEN }}"
                 assert token not in job.get("env", {})
@@ -16799,7 +16815,14 @@ def test_alertmanager_current_four_controls_live_steps_are_in_same_trusted_consu
     steps = changed["prometheus-image-security-pr"]["steps"]
     live = next(step for step in steps if step.get("name") == live_name)
     cleanup = next(step for step in steps if step.get("name") == cleanup_name)
-    if fault in {"candidate-placement", "candidate-copy"}:
+    if fault in {"missing-image-id", "wrong-image-id", "missing-observation", "wrong-observation"}:
+        key = "AM_IMAGE_ID" if fault.endswith("image-id") else "AM_OBSERVATION"
+        if fault.startswith("missing"):
+            del live["env"][key]
+        else:
+            other = "AM_OBSERVATION" if key == "AM_IMAGE_ID" else "AM_IMAGE_ID"
+            live["env"][key] = live["env"][other]
+    elif fault in {"candidate-placement", "candidate-copy"}:
         changed["alertmanager-candidate-build"]["steps"].extend([live, cleanup])
         if fault == "candidate-placement":
             steps.remove(live)
@@ -17224,6 +17247,7 @@ def _run_alertmanager_pure_contract(
     profiles: str = "",
     fault: str | None = None,
     instant: str | None = None,
+    native: tuple[Path, dict[str, object], dict[str, Any]] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Exercise the real same-FD input protocol with native-shaped synthetic captures."""
     selected, config_id = alertmanager_source._alertmanager_contract_subject()
@@ -17280,6 +17304,8 @@ def _run_alertmanager_pure_contract(
         installed = b'{"name":"deploy","x":NaN}'
     elif fault == "oversize":
         installed = b" " * (1048576 + 1)
+    if native is not None:
+        _, container, image = native
     capture_values = {"candidate": candidate, "installed-compose": installed, "census": census}
     if runtime != "absent":
         capture_values["container"] = json.dumps([container]).encode()
@@ -17294,7 +17320,7 @@ def _run_alertmanager_pure_contract(
             opened[name] = path.open("rb")
             # A previous prefix has exhausted the file description; final must pread offset zero.
             opened[name].read()
-        script = _historical_AM_helper()
+        script = _historical_AM_helper() if native is None else native[0]
         if instant is not None:
             frozen = root / "clock-bound-fetcher.py"
             source = script.read_text()
@@ -17326,13 +17352,14 @@ def _run_alertmanager_pure_contract(
             "staging",
             "--profiles=" + profiles,
         ]
+        exits = {"census": status, "image": int(fault == "image-exit")}
         for name in capture_values:
             if name != "candidate":
                 argv += [
                     "--" + name + "-fd",
                     str(opened[name].fileno()),
                     "--" + name + "-exit",
-                    str(status if name == "census" else 0),
+                    str(exits.get(name, 0)),
                 ]
         if fault == "alias":
             index = argv.index("--installed-compose-fd") + 1
@@ -18063,6 +18090,395 @@ def test_alertmanager_pure_image_keeps_unconfigured_subject_hold_before_optional
     monkeypatch.setattr(alertmanager_source, "_ALERT_ACCEPTED_CANDIDATE", None)
     with pytest.raises(ValueError, match="AM_accepted_producer_UNCONFIGURED_HOLD"):
         alertmanager_source._alertmanager_contract_image(image, config_id)
+
+
+def test_deploy29_integrated_roots_bind_current_selected_images() -> None:
+    """Renew the two root slots alongside the corresponding reviewed selection."""
+    assert _DEPLOY_SELECTED_AM is not None
+    graph = _DEPLOY_SELECTED_AM["graph"]
+    selection = prometheus_source.read_image_manifest(PROMETHEUS_MANIFEST_PATH)["selection"]
+    am_root = alertmanager_source._DEPLOY_ALERTMANAGER_OCI_ROOT
+    assert len(am_root) == graph["manifest"]["size"]
+    assert json.loads(am_root)["config"] == graph["config"]
+    for raw, digest, config, layers in (
+        (
+            alertmanager_source._DEPLOY_PROMETHEUS_OCI_ROOT,
+            selection["manifest_digest"],
+            selection["config_digest"],
+            selection["layers"],
+        ),
+        (
+            am_root,
+            graph["manifest"]["digest"],
+            graph["config"]["digest"],
+            graph["layers"],
+        ),
+    ):
+        assert type(raw) is bytes and 0 < len(raw) <= 1024**2
+        assert "sha256:" + hashlib.sha256(raw).hexdigest() == digest
+        decoded = json.loads(raw)
+        assert decoded["config"]["digest"] == config
+        assert decoded["layers"] == layers
+
+
+def _deploy29_images(
+    manifest: Path, helper: Path, fault: str = ""
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Synthetic parser inputs only. Keep the original C10 and config-only fixtures isolated."""
+    metadata = json.loads(_synthetic_prometheus_manifest_text())
+    selection = metadata["selection"]
+    graph = alertmanager_source._ALERT_HISTORICAL_C10["graph"]
+    prom = json.loads(FAKE_PROMETHEUS_IMAGE_INSPECT_JSON)[0]
+    am = json.loads(FAKE_ALERTMANAGER_IMAGE_INSPECT_JSON)[0]
+    am["Config"] = json.loads(json.dumps(graph["configuration"]["config"]))
+    am["RootFS"]["Type"] = "layers"
+    slots: dict[str, bytes] = {}
+    am_fields: dict[str, Any] = {}
+    for name, row, layers in (
+        ("PROMETHEUS", prom, selection["layers"]),
+        ("ALERTMANAGER", am, graph["layers"]),
+    ):
+        configuration = (
+            graph["configuration"]
+            if name == "ALERTMANAGER"
+            else {
+                "architecture": "amd64",
+                "os": "linux",
+                "config": row["Config"],
+                "rootfs": {"type": "layers", "diff_ids": row["RootFS"]["Layers"]},
+            }
+        )
+        config_raw = json.dumps(configuration, separators=(",", ":")).encode()
+        config = {
+            "mediaType": prometheus_source.OCI_CONFIG,
+            "size": len(config_raw),
+            "digest": "sha256:" + hashlib.sha256(config_raw).hexdigest(),
+        }
+        root = {
+            "schemaVersion": 2,
+            "mediaType": prometheus_source.OCI_MANIFEST,
+            "config": config,
+            "layers": layers,
+        }
+        if fault == name + "-config":
+            root["config"] = {**config, "digest": "sha256:" + "d" * 64}
+        elif fault == name + "-layers":
+            root["layers"] = layers[::-1]
+        raw = json.dumps(root, separators=(",", ":")).encode()
+        digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+        row["Id"] = digest
+        row["RepoDigests"] = [prometheus_source.IMAGE_REPOSITORY + "@" + digest]
+        row["Descriptor"] = {
+            "mediaType": prometheus_source.OCI_MANIFEST,
+            "size": len(raw),
+            "digest": digest,
+        }
+        if name == "PROMETHEUS":
+            selection.update(
+                manifest_digest=digest,
+                config_digest=config["digest"],
+                runtime_ref=row["RepoDigests"][0],
+            )
+        else:
+            am_fields = {"config": config, "manifest": row["Descriptor"]}
+        if fault == name + "-missing":
+            raw = b""
+        elif fault == name + "-tamper":
+            raw += b"\n"
+        slots[name] = raw
+    manifest.write_text(json.dumps(metadata))
+    # Override only test data before dispatch, then pin this exact helper copy in the caller.
+    guard = b'\nif __name__ == "__main__":\n'
+    original = _historical_AM_source()
+    assert original.count(guard) == 1
+    data = (
+        f"\n_DEPLOY_PROMETHEUS_OCI_ROOT = {slots['PROMETHEUS']!r}\n"
+        f"_DEPLOY_ALERTMANAGER_OCI_ROOT = {slots['ALERTMANAGER']!r}\n"
+        "_ALERT_ACCEPTED_CANDIDATE = {**_ALERT_HISTORICAL_C10, "
+        "'graph': dict(_ALERT_HISTORICAL_C10['graph'], **" + repr(am_fields) + ")}\n"
+    )
+    helper.write_bytes(original.replace(guard, data.encode() + guard, 1))
+    return prom, am
+
+
+def _deploy29_container(image: dict[str, Any], project: str) -> dict[str, Any]:
+    row: dict[str, Any] = _alertmanager_census_inspect_record(project=project)
+    row["Image"] = image["Id"]
+    row["Config"]["Image"] = image["RepoDigests"][0]
+    row["ImageManifestDescriptor"] = {
+        **image["Descriptor"],
+        "platform": {"architecture": "amd64", "os": "linux"},
+    }
+    return row
+
+
+@pytest.mark.parametrize("contour", ("staging", "production"))
+@pytest.mark.parametrize("fault", ("", "prom-status", "am-descriptor"))
+def test_deploy29_both_post_pull_readers_before_product_effects(
+    tmp_path: Path, contour: str, fault: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as clean:
+        clean.setattr(os, "environ", {"PATH": os.defpath})
+        env, argv, log, project = _alertmanager_dependency_fixture(tmp_path, contour)
+    argv.remove("--preflight-only")
+    directory = project if contour == "staging" else project / "deploy"
+    helper = project / "scripts/ci/fetch_docker_source_artifacts.py"
+    prom, am = _deploy29_images(directory / "prometheus/image-manifest.json", helper)
+    prom_ref, am_ref = prom["RepoDigests"][0], am["RepoDigests"][0]
+    compose = directory / f"docker-compose.{contour}.yaml"
+    compose.write_text(compose.read_text().replace(ALERTMANAGER_RUNTIME_REF, am_ref))
+    model = json.loads(env["STUB_PROMETHEUS_COMPOSE_JSON"])
+    model["services"]["prometheus"]["image"] = prom_ref
+    model["services"]["alertmanager"]["image"] = am_ref
+    env["STUB_PROMETHEUS_COMPOSE_JSON"] = json.dumps(model)
+    env["COMPOSE_PROFILES"] = "alerting"
+    if contour == "production":
+        env.update(IMAGE_REF=prometheus_source.IMAGE_REPOSITORY + "@sha256:test", TAG="prod-vtest")
+    key = directory / "secrets/alertmanager_smtp_key"
+    key.write_text("synthetic-only")
+    key.chmod(0o444)
+    script = Path(argv[0])
+    old = hashlib.sha256(_historical_AM_source()).hexdigest()
+    assert script.read_text().count(old) == 1
+    new = hashlib.sha256(helper.read_bytes()).hexdigest()
+    script.write_text(script.read_text().replace(old, new))
+    if fault == "am-descriptor":
+        am["Descriptor"]["size"] += 1
+    elif not fault:
+        container = _deploy29_container(am, model["name"])
+        env["STUB_ALERTMANAGER_PS_IDS"] = container["Id"]
+        env["STUB_ALERTMANAGER_INSPECT_JSON"] = json.dumps([container])
+    # Capture both exact operands even on an inspect failure after complete stdout.
+    docker = Path(env["DOCKER_BIN"])
+    heading = "set -euo pipefail\n"
+    cases = f"""case "$*" in
+  "image inspect {prom_ref}"|"image inspect {am_ref}"|"image inspect {am['Id']}")
+    printf 'docker %s\\n' "$*" >> {shlex.quote(str(log))}
+    if [ "$3" = "{prom_ref}" ]; then
+      printf '%s\\n' {shlex.quote(json.dumps([prom]))}
+      exit {23 if fault == "prom-status" else 0}
+    fi
+    printf '%s\\n' {shlex.quote(json.dumps([am]))}
+    exit 0 ;;
+  *"ps -q app"*) if [ -n "${{DEPLOY_DIR:-}}" ]; then echo app-id; exit 0; fi ;;
+esac
+"""
+    assert docker.read_text().count(heading) == 1
+    docker.write_text(docker.read_text().replace(heading, heading + cases))
+    result = subprocess.run(
+        argv, env=env, cwd=REPO_ROOT, capture_output=True, text=True, timeout=60, check=False
+    )
+    assert log.is_file(), result.stderr
+    trace = log.read_text()
+    for sentinel in ("synthetic-only", "test-only-token", METRICS_SECRET_SENTINEL):
+        assert sentinel not in trace + result.stderr + result.stdout
+    assert " pull alertmanager" in trace, result.stderr
+    assert "docker image inspect " + prom_ref in trace, result.stderr
+    assert trace.index(" pull alertmanager") < trace.index("docker image inspect " + prom_ref)
+    if fault:
+        assert result.returncode != 0
+        if fault == "prom-status":
+            assert result.returncode == 23 and "docker image inspect " + am_ref not in trace
+        else:
+            assert "docker image inspect " + am_ref in trace
+            assert "AM_contract_image_descriptor" in result.stderr
+        for token in ("promtool", "amtool", " stop ", " up ", "alembic"):
+            assert token not in trace
+    else:
+        assert result.returncode == 0, result.stderr
+        assert trace.index("docker image inspect " + am["Id"]) < trace.index(" pull alertmanager")
+        assert trace.index("docker image inspect " + am_ref) < trace.index("/bin/promtool")
+        assert "/bin/amtool " + am_ref in trace
+
+
+@pytest.mark.parametrize(
+    "fault",
+    (
+        "",
+        "classic",
+        "classic-descriptor",
+        "PROMETHEUS-missing",
+        "PROMETHEUS-tamper",
+        "PROMETHEUS-config",
+        "PROMETHEUS-layers",
+        "descriptor-absent",
+        "descriptor-size",
+        "descriptor-type",
+        "native-layers",
+        "native-config",
+        "wrong-ref",
+        "other-repo",
+        "relative-manifest",
+        "extra",
+        "inherited",
+        "same-file",
+        "helper-edited",
+        "reader-edited",
+        "reader-repinned",
+        "unsealed",
+    ),
+)
+def test_deploy29_prometheus_sealed_launcher(tmp_path: Path, fault: str) -> None:
+    manifest = tmp_path / "image-manifest.json"
+    helper = tmp_path / "fetcher.py"
+    reader = tmp_path / "reader.py"
+    reader.write_bytes((REPO_ROOT / "scripts/ci/prometheus_source_image.py").read_bytes())
+    prom, _ = _deploy29_images(manifest, helper, fault)
+    reference = prom["RepoDigests"][0]
+    helper_sha = hashlib.sha256(helper.read_bytes()).hexdigest()
+    reader_sha = hashlib.sha256(reader.read_bytes()).hexdigest()
+    expected = {
+        "PROMETHEUS-tamper": "published_raw_OCI_root",
+        "PROMETHEUS-config": "published_config_descriptor",
+        "PROMETHEUS-layers": "declared_data_value",
+        "classic-descriptor": "declared_data_value",
+        "descriptor-absent": "native_descriptor_role_keys",
+        "descriptor-size": "declared_data_value",
+        "descriptor-type": "declared_data_type",
+        "native-layers": "consumer_native_config_layers",
+        "native-config": "consumer_native_runtime_contract",
+        "other-repo": "consumer_published_immutable_subject",
+    }.get(fault, "Prometheus_deploy_image_HOLD")
+    if fault.startswith("classic"):
+        prom["Id"] = json.loads(manifest.read_text())["selection"]["config_digest"]
+        if fault == "classic":
+            del prom["Descriptor"]
+        else:
+            prom["Descriptor"]["digest"] = prom["Id"]
+    elif fault == "descriptor-absent":
+        del prom["Descriptor"]
+    elif fault == "descriptor-size":
+        prom["Descriptor"]["size"] += 1
+    elif fault == "descriptor-type":
+        prom["Descriptor"]["size"] = True
+    elif fault == "native-layers":
+        prom["RootFS"]["Layers"].reverse()
+    elif fault == "native-config":
+        prom["Config"]["Entrypoint"] = ["/bin/sh"]
+    elif fault == "wrong-ref":
+        reference = PROMETHEUS_RUNTIME_REF
+    elif fault == "other-repo":
+        prom["RepoDigests"] = ["example.invalid/prometheus@" + prom["Id"]]
+    elif fault == "relative-manifest":
+        manifest = Path(manifest.name)
+    elif fault in ("inherited", "extra"):
+        expected = "Invalid deploy reader operands or inherited descriptors"
+    elif fault == "same-file":
+        reader, reader_sha = helper, helper_sha
+        expected = "Invalid deploy reader descriptor pair"
+    elif fault in ("helper-edited", "reader-edited", "reader-repinned"):
+        target = helper if fault == "helper-edited" else reader
+        target.write_bytes(target.read_bytes() + b'\nraise SystemExit("untrusted-sentinel")\n')
+        if fault == "reader-repinned":
+            reader_sha = hashlib.sha256(reader.read_bytes()).hexdigest()
+        else:
+            expected = "Trusted current-source contract helper binding changed"
+    script = (REPO_ROOT / "scripts/deploy.sh").read_text()
+    start = script.index("run_trusted_contract() {")
+    end = script.index("\nALERTMANAGER_CONTRACT_HELPER=", start)
+    launcher = script[start:end] + '\nrun_trusted_contract "$@"\n'
+    bash = shutil.which("bash")
+    assert bash
+    if fault == "unsealed":
+        launcher = (
+            'exec 3<"$1" 4<"$4"\n'
+            'exec /usr/bin/env -i LC_ALL=C.UTF-8 "$PYTHON_BIN" -I -S /dev/fd/3 "$3" "$6" "$7"'
+        )
+    with helper.open("rb") as extra:
+        actual = subprocess.run(
+            [
+                bash,
+                "-euc",
+                launcher,
+                "fixture",
+                str(helper),
+                helper_sha,
+                "--deploy-prometheus-image",
+                str(reader),
+                reader_sha,
+                str(manifest),
+                reference,
+                *(["extra"] if fault == "extra" else []),
+            ],
+            env={"PATH": os.defpath, "PYTHON_BIN": sys.executable, "GH_TOKEN": "private-sentinel"},
+            pass_fds=(extra.fileno(),) if fault == "inherited" else (),
+            cwd=tmp_path,
+            input=json.dumps([prom]),
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    assert actual.stdout == ""
+    assert "private-sentinel" not in actual.stderr and "untrusted-sentinel" not in actual.stderr
+    if fault in ("", "classic"):
+        assert actual.returncode == 0, actual.stderr
+    else:
+        assert actual.returncode != 0 and expected in actual.stderr, actual.stderr
+
+
+@pytest.mark.parametrize(
+    "fault,diagnostic",
+    (
+        ("", ""),
+        ("ALERTMANAGER-missing", "AM_contract_raw_manifest"),
+        ("ALERTMANAGER-tamper", "AM_contract_raw_manifest"),
+        ("ALERTMANAGER-config", "AM_contract_manifest_graph"),
+        ("ALERTMANAGER-layers", "AM_contract_manifest_graph"),
+        ("missing", "AM_contract_image_descriptor"),
+        ("size", "AM_contract_image_descriptor"),
+        ("media", "AM_contract_image_descriptor"),
+        ("ambiguous", "AM_contract_runtime_image"),
+        ("wrong-ref", "AM_contract_runtime_image"),
+        ("native-layers", "AM_contract_runtime_layers"),
+        ("native-config", "AM_contract_runtime_config"),
+        ("no-running-descriptor", "AM_contract_container_descriptor"),
+        ("platform", "AM_contract_container_descriptor"),
+        ("container-ref", "AM_contract_container_image"),
+        ("image-exit", "AM_contract_native_status"),
+    ),
+)
+def test_deploy29_running_alertmanager_off_profile(
+    alertmanager_contract_inputs: tuple[Path, dict[str, object]], fault: str, diagnostic: str
+) -> None:
+    root, model = alertmanager_contract_inputs
+    helper = root / "fetcher.py"
+    _, image = _deploy29_images(root / "image-manifest.json", helper, fault)
+    ref = image["RepoDigests"][0]
+    compose = root / "docker-compose.staging.yaml"
+    compose.write_text(compose.read_text().replace(ALERTMANAGER_RUNTIME_REF, ref))
+    services = model["services"]
+    assert isinstance(services, dict)
+    services["alertmanager"]["image"] = ref
+    container = _deploy29_container(image, "deploy")
+    if fault == "missing":
+        del image["Descriptor"]
+    elif fault == "size":
+        image["Descriptor"]["size"] = True
+    elif fault == "media":
+        image["Descriptor"]["mediaType"] = prometheus_source.OCI_CONFIG
+    elif fault == "ambiguous":
+        image["RepoDigests"].append(alertmanager_source._ALERT_OLD_RUNTIME_REF)
+    elif fault == "wrong-ref":
+        image["RepoDigests"] = ["example.invalid/alertmanager@" + image["Id"]]
+    elif fault == "native-layers":
+        image["RootFS"]["Layers"].reverse()
+    elif fault == "native-config":
+        image["Config"]["User"] = "0"
+    elif fault == "no-running-descriptor":
+        del container["ImageManifestDescriptor"]
+    elif fault == "platform":
+        container["ImageManifestDescriptor"]["platform"]["architecture"] = "arm64"
+    elif fault == "container-ref":
+        container["Config"]["Image"] = "example.invalid/alertmanager@" + image["Id"]
+    actual = _run_alertmanager_pure_contract(
+        root, model, runtime="accepted", native=(helper, container, image), fault=fault
+    )
+    if diagnostic:
+        assert actual.returncode != 0 and diagnostic in actual.stderr, actual.stderr
+        assert actual.stdout == ""
+    else:
+        assert actual.returncode == 0 and actual.stdout == "off\n", actual.stderr
 
 
 def test_alertmanager_trusted_helper_readers_bind_complete_current_source_bytes() -> None:

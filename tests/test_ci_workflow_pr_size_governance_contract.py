@@ -2567,9 +2567,17 @@ def test_nightly_full_tests_uses_process_shards_without_xdist() -> None:
     """Nightly full coverage keeps slow tests but avoids xdist worker shutdown hangs."""
 
     workflow = _load_workflow(NIGHTLY_FULL_TESTS_WORKFLOW_PATH)
+    triggers = workflow.get("on", cast(dict[object, object], workflow).get(True))
+    assert triggers == {"schedule": [{"cron": "0 2 * * *"}], "workflow_dispatch": None}
     assert workflow["permissions"] == {"contents": "read"}
     job = workflow["jobs"]["tests"]
     assert "continue-on-error" not in job
+    assert "permissions" not in job
+    assert job["timeout-minutes"] == (
+        "${{ fromJSON(vars.NIGHTLY_FULL_TESTS_TIMEOUT_MINUTES || '180') }}"
+    )
+    matrix = _load_ci_workflow()["jobs"]["test-main"]["strategy"]["matrix"]["include"]
+    assert [row["timeout-minutes"] for row in matrix if row["python-version"] == "3.13"] == [180]
 
     checkout_step = _job_step_by_name(workflow, job_id="tests", step_name="Checkout")
     assert checkout_step["uses"] == f"actions/checkout@{CHECKOUT_V7_SHA}"
@@ -2586,7 +2594,9 @@ def test_nightly_full_tests_uses_process_shards_without_xdist() -> None:
     env = test_step["env"]
     assert isinstance(env, dict)
     assert "continue-on-error" not in test_step
+    assert "timeout-minutes" not in test_step
 
+    assert env["PYTEST_TIMEOUT"] == "300"
     assert env["BAYESIAN_PERSIST"] == "1"
     assert env["BAYESIAN_HISTORY_PATH"] == "/tmp/test_execution_history.json"
     assert env["MC_SEED"] == "2025"
@@ -2608,11 +2618,14 @@ def test_nightly_full_tests_uses_process_shards_without_xdist() -> None:
     assert "--htmlcov" in run_script
     assert "TEST_STEP_STARTED_AT=" in run_script
     assert "MAIN_TEST_COVERAGE_TIMEOUT_SECONDS=" in run_script
-    assert "TEST_STEP_FINISHED_AT=" in run_script
     assert "set +e" in run_script
-    assert "test_exit_code=$?" in run_script
-    assert "set -e" in run_script
-    assert 'exit "$test_exit_code"' in run_script
+    assert run_script.splitlines()[-5:] == [
+        "  --htmlcov",
+        "test_exit_code=$?",
+        "set -e",
+        'echo "TEST_STEP_FINISHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
+        'exit "$test_exit_code"',
+    ]
 
     assert "pytest -c pyproject.toml" not in run_script
     assert "-n auto" not in run_script
@@ -2629,6 +2642,10 @@ def test_nightly_full_tests_uses_process_shards_without_xdist() -> None:
         job_id="tests",
         step_name="Upload HTML coverage artifact",
     )
+    for upload in (coverage_upload, html_upload):
+        assert upload["if"] == "always()"
+        assert upload["uses"] == f"actions/upload-artifact@{UPLOAD_ARTIFACT_NODE24_SHA}"
+        assert "continue-on-error" not in upload
     assert coverage_upload["with"] == {"name": "coverage-xml", "path": "coverage.xml"}
     assert html_upload["with"] == {"name": "htmlcov", "path": "htmlcov"}
 

@@ -75,7 +75,7 @@ import time
 
 PROJECT = "/srv/pulseplate-staging"
 COMPOSE = PROJECT + "/docker-compose.staging.yaml"
-COMPOSE_SOURCE_SHA = "6107adb84fa1a0bc47c2d3a4aeadc16d7e9675d495a5ace91d353dde50f50f4b"
+COMPOSE_SOURCE_SHA = "2e39516d94a867c914a6eab8cf31d2f5af9c32f2b704d3c6c3505ac4479c6f66"
 BACKEND_REF = __BACKEND_IMAGE_REF__
 CADDY_REF = __CADDY_IMAGE_REF__
 CHECKER = PROJECT + "/scripts/ops/check_staging_security.py"

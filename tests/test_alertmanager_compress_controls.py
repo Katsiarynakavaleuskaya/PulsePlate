@@ -536,9 +536,13 @@ def test_xnet064_dynamic_candidate_rejects_any_residual(target: int, identifier:
 
 
 @pytest.mark.parametrize("target", [1, 2], ids=_COMMANDS)
-def test_xnet064_retained_live_profile_requires_exact_epoch_and_compiler(target: int) -> None:
+def test_xnet064_retained_live_profile_requires_exact_epoch_and_compiler(
+    target: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from tests.test_docker_workflow_build_path_contract import _alertmanager_current_scan_report
 
+    monkeypatch.setattr(am, "_ALERT_ACCEPTED_CANDIDATE", am._ALERT_HISTORICAL_2508)
+    monkeypatch.setattr(am, "_ALERT_CURRENT_SCAN_ORACLE", am._ALERT_HISTORICAL_2508_SCAN_ORACLE)
     report = _alertmanager_current_scan_report()
     image = report["Metadata"]["ImageID"]
 
@@ -751,3 +755,34 @@ def test_otel_candidate_checks_native_and_scanned_modules_together(target: int, 
         diagnostic = "AM_compress_build_epoch"
     with pytest.raises(source.QualificationError, match=diagnostic):
         check()
+
+
+@pytest.mark.parametrize("plan", [None, _xnet064_plan()])
+def test_otel_accepted_live_cannot_use_missing_or_older_qualification(
+    monkeypatch: pytest.MonkeyPatch, plan: dict[str, Any] | None
+) -> None:
+    from tests.test_alertmanager_compress_admission import _select_synthetic_otel
+    from tests.test_docker_workflow_build_path_contract import _alertmanager_current_scan_report
+
+    candidate = _select_synthetic_otel(monkeypatch)
+    oracle = deepcopy(am._ALERT_HISTORICAL_2508_SCAN_ORACLE)
+    graph = candidate["graph"]
+    oracle["subject"].update(
+        source=candidate["source"],
+        manifest=graph["manifest"]["digest"],
+        config=graph["config"]["digest"],
+        binary_sha256={name: graph["files"]["usr/bin/" + name] for name in _COMMANDS},
+    )
+    monkeypatch.setattr(am, "_ALERT_CURRENT_SCAN_ORACLE", oracle)
+    with pytest.raises(source.QualificationError, match="AM_live_compress_source_epoch"):
+        am._alertmanager_candidate_inventory(
+            _alertmanager_current_scan_report(),
+            graph["config"]["digest"],
+            None,
+            None,
+            proof_mode="accepted-live",
+            current=True,
+            upstream_version="0.34.2",
+            compiler_artifact=source.CURRENT_GO,
+            qualification_plan=plan,
+        )

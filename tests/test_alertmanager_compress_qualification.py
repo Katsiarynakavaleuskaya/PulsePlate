@@ -160,6 +160,7 @@ def test_retained_xnet064_selection_is_disjoint_from_live_and_old_producers(
 ) -> None:
     from copy import deepcopy
 
+    monkeypatch.setattr(source, "_ALERT_ACCEPTED_CANDIDATE", source._ALERT_HISTORICAL_2508)
     selected = source._alertmanager_accepted_producer()
     monkeypatch.delenv("ALERTMANAGER_PRODUCER_PR", raising=False)
     monkeypatch.delenv("GITHUB_SHA", raising=False)
@@ -428,3 +429,40 @@ def test_otel_complete_command_projection_rejects_even_consistent_partial_metada
         packages[binary] = packages["amtool" if binary == "alertmanager" else "alertmanager"]
     with pytest.raises(RuntimeError, match="AM_otel_complete_command_projection"):
         source._alertmanager_062_link_inputs(replay, xnet064=True, otel=True)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["digest", "missing-Q", "duplicate", "bool", "old-manifest", "old-alertmanager", "old-amtool"],
+)
+def test_otel_requires_exact_c_and_independent_q_s_evidence(
+    monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    from tests.test_alertmanager_compress_admission import _select_synthetic_otel
+    from scripts.ci.prometheus_source_image import canonical_data
+
+    selected = _select_synthetic_otel(monkeypatch)
+    assert source._alertmanager_otel_selected()
+    old = source._alertmanager_prior_2508()
+    assert source._alertmanager_repair_owner(old)[0] == 2508
+    assert source._alertmanager_repair_owner(selected)[0] == 2507
+    assert source._alertmanager_repair_base(selected) == source._ALERT_OTEL_BASE
+    if fault == "digest":
+        monkeypatch.setattr(source, "_ALERT_OTEL_C_SHA256", "")
+    elif fault == "missing-Q":
+        del source._ALERT_OTEL_INPUTS["qualification"]
+    elif fault == "duplicate":
+        source._ALERT_OTEL_INPUTS["qualification"] = source._ALERT_OTEL_INPUTS["support"]
+    elif fault == "bool":
+        source._ALERT_OTEL_INPUTS["support"] = (True, 112, 113, "6" * 64)
+    else:
+        if fault == "old-manifest":
+            selected["graph"]["manifest"] = old["graph"]["manifest"].copy()
+        else:
+            path = "usr/bin/" + fault.removeprefix("old-")
+            selected["graph"]["files"][path] = old["graph"]["files"][path]
+        monkeypatch.setattr(
+            source, "_ALERT_OTEL_C_SHA256", sha256(canonical_data(selected)).hexdigest()
+        )
+    with pytest.raises(RuntimeError, match="AM_otel_exact_accepted_C"):
+        source._alertmanager_accepted_producer()

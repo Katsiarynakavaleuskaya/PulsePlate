@@ -540,31 +540,68 @@ PROMETHEUS_CONTRACT_HELPER_SHA256="dff38ae4f75d22fc800d6bc46434ec0b448cb7c35646d
 readonly PROMETHEUS_CONTRACT_HELPER PROMETHEUS_CONTRACT_HELPER_SHA256
 
 run_trusted_contract() {
-  "$PYTHON_BIN" -I -c '
+  local -a launcher=("$PYTHON_BIN" -I)
+  if [[ "${3-}" == "--deploy-prometheus-image" ]]; then
+    launcher=(/usr/bin/env -i LC_ALL=C.UTF-8 "$PYTHON_BIN" -I -S)
+  fi
+  "${launcher[@]}" -c '
 import hashlib
 import os
 from pathlib import Path
 import re
 import stat
 import sys
-path, expected = sys.argv[1:3]
-if not os.path.isabs(path) or re.fullmatch(r"[0-9a-f]{64}", expected) is None:
-    raise SystemExit("Invalid trusted contract helper operand")
-for parent in Path(path).parents:
-    if parent.is_symlink() or not parent.is_dir():
-        raise SystemExit("Trusted contract helper parent is not a real directory")
-fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-before = os.fstat(fd)
-if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_uid not in (0, os.getuid())
-        or before.st_mode & 0o022 or not 0 < before.st_size <= 1048576):
-    raise SystemExit("Trusted contract helper leaf is invalid")
-raw = os.read(fd, before.st_size + 1)
-after, current = os.fstat(fd), os.lstat(path)
-if len(raw) != before.st_size or hashlib.sha256(raw).hexdigest() != expected or any(
-    getattr(before, key) != getattr(after, key) or getattr(before, key) != getattr(current, key)
-    for key in ("st_dev", "st_ino", "st_mode", "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")
-):
-    raise SystemExit("Trusted current-source contract helper binding changed")
+
+def verified(path: str, expected: str) -> tuple[int, bytes]:
+    if not os.path.isabs(path) or re.fullmatch(r"[0-9a-f]{64}", expected) is None:
+        raise SystemExit("Invalid trusted contract helper operand")
+    for parent in Path(path).parents:
+        if parent.is_symlink() or not parent.is_dir():
+            raise SystemExit("Trusted contract helper parent is not a real directory")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    before = os.fstat(fd)
+    if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_uid not in (0, os.getuid())
+            or before.st_mode & 0o022 or not 0 < before.st_size <= 1048576):
+        raise SystemExit("Trusted contract helper leaf is invalid")
+    raw = os.read(fd, before.st_size + 1)
+    after, current = os.fstat(fd), os.lstat(path)
+    if len(raw) != before.st_size or hashlib.sha256(raw).hexdigest() != expected or any(
+        getattr(before, key) != getattr(after, key) or getattr(before, key) != getattr(current, key)
+        for key in ("st_dev", "st_ino", "st_mode", "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")
+    ):
+        raise SystemExit("Trusted current-source contract helper binding changed")
+    return fd, raw
+
+if sys.argv[3:4] == ["--deploy-prometheus-image"]:
+    import fcntl
+
+    if len(sys.argv) != 8 or any(
+        int(name) > 2 and os.path.lexists("/proc/self/fd/" + name)
+        for name in os.listdir("/proc/self/fd")
+    ):
+        raise SystemExit("Invalid deploy reader operands or inherited descriptors")
+    # Keep both source descriptors open. Only the authenticated bytes are executed.
+    first, fetcher = verified(*sys.argv[1:3])
+    second, reader = verified(*sys.argv[4:6])
+    if (first, second) != (3, 4) or os.path.samestat(os.fstat(first), os.fstat(second)):
+        raise SystemExit("Invalid deploy reader descriptor pair")
+    seals = fcntl.F_SEAL_SEAL | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_WRITE
+    for target, data in ((3, fetcher), (4, reader)):
+        snapshot = os.memfd_create("monitor", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+        if os.write(snapshot, data) != len(data):
+            raise SystemExit("Incomplete deploy reader snapshot")
+        fcntl.fcntl(snapshot, fcntl.F_ADD_SEALS, seals)
+        if (fcntl.fcntl(snapshot, fcntl.F_GET_SEALS) & seals != seals
+                or os.pread(snapshot, len(data) + 1, 0) != data):
+            raise SystemExit("Unverified deploy reader snapshot")
+        os.lseek(snapshot, 0, os.SEEK_SET)
+        os.dup2(snapshot, target, inheritable=True)
+        os.close(snapshot)
+    os.execve(sys.executable, [
+        sys.executable, "-I", "-S", "/dev/fd/3", "--deploy-prometheus-image", *sys.argv[6:],
+    ], {"LC_ALL": "C.UTF-8"})
+
+fd, _ = verified(*sys.argv[1:3])
 os.lseek(fd, 0, os.SEEK_SET)
 os.set_inheritable(fd, True)
 os.execv(sys.executable, [sys.executable, "-I", "-S", "/dev/fd/" + str(fd), *sys.argv[3:]])
@@ -572,7 +609,7 @@ os.execv(sys.executable, [sys.executable, "-I", "-S", "/dev/fd/" + str(fd), *sys
 }
 
 ALERTMANAGER_CONTRACT_HELPER="${ALERTMANAGER_CONTRACT_HELPER:-${DEPLOY_DIR}/scripts/ci/fetch_docker_source_artifacts.py}"
-ALERTMANAGER_CONTRACT_HELPER_SHA256="7498032aebc1a774bef89b27b97389c5d17b5bde363ccd8c8c4b3e1d283c86f7"  # pragma: allowlist secret - public AM helper SHA-256
+ALERTMANAGER_CONTRACT_HELPER_SHA256="d48ec7a7dbe4e5f6b2202d5294126752d5adec49a04fc161559fb300929bc2cc"  # pragma: allowlist secret - public AM helper SHA-256
 readonly ALERTMANAGER_CONTRACT_HELPER ALERTMANAGER_CONTRACT_HELPER_SHA256
 
 run_prometheus_contract() {
@@ -867,7 +904,9 @@ validate_postgres_contract_identity() {
 validate_pulled_prometheus_image() {
   local runtime_ref="$1"
   "$DOCKER_BIN" image inspect "$runtime_ref" | \
-    run_prometheus_contract --operation inspect-image --manifest "$PROMETHEUS_IMAGE_MANIFEST"
+    run_trusted_contract "$ALERTMANAGER_CONTRACT_HELPER" "$ALERTMANAGER_CONTRACT_HELPER_SHA256" \
+      --deploy-prometheus-image "$PROMETHEUS_CONTRACT_HELPER" "$PROMETHEUS_CONTRACT_HELPER_SHA256" \
+      "$PROMETHEUS_IMAGE_MANIFEST" "$runtime_ref"
 }
 
 validate_pulled_alertmanager_image() {

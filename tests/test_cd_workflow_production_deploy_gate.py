@@ -1354,14 +1354,11 @@ def test_am_current_Q_S_producer_have_closed_sources_and_complete_owned_budgets(
             "&& github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030' "
             "&& github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616' "
             "&& github.triggering_actor == github.actor && github.run_attempt == 1 "
-            "&& ((github.ref == 'refs/heads/main' && github.ref_protected == true) "
-            "|| github.ref == 'refs/heads/codex/obs2a-rolling-staging-30d') "
+            "&& github.ref == 'refs/heads/main' && github.ref_protected == true "
             "&& inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled' "
             "&& inputs.caddy_compiler_recovery == ''"
         )
-        assert job["env"]["ALERTMANAGER_PRODUCER_PR"] == (
-            "${{ github.ref == 'refs/heads/main' && '2508' || '2507' }}"
-        )
+        assert job["env"]["ALERTMANAGER_PRODUCER_PR"] == "2507"
         assert set(job["permissions"].values()) == {"read"}
         assert "needs" not in job and "environment" not in job
         checkout, clean = job["steps"][1:3] if mode == "module-qualify" else job["steps"][:2]
@@ -1471,18 +1468,14 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
     assert bash and shutil.which("jq", path=os.defpath)
     workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_bytes())
     guard = workflow["jobs"][job]["steps"][2 if mode == "module-qualify" else 1]
-    base = "81500b693bc4e7b7186829182e49712a0dc6a33a"  # pragma: allowlist secret - reviewed main
+    base = "8573a3f022db1b3599721a2cf26e9d6002ec76e3"  # pragma: allowlist secret - reviewed main
     candidate = (
-        "54dc9d25d821a70a9e667bc5f420336d9ee9b47e"  # pragma: allowlist secret - public Git SHA
+        "3b9d5c698e2da9394d2b419909b6a3235dfdc472"  # pragma: allowlist secret - public Git SHA
     )
     historical_base = "828b282673a6ecb12c64c7bbc02881f38c8d7453"  # pragma: allowlist secret - #2513
     owner = "Katsiarynakavaleuskaya"
     repo = {"id": 1043311030, "full_name": owner + "/PulsePlate"}
-    branch = "codex/caddy-retained-ordinary-consumer"
-    proposal_branch = "codex/obs2a-rolling-staging-30d"
-    proposal_base = (
-        "8573a3f022db1b3599721a2cf26e9d6002ec76e3"  # pragma: allowlist secret - public main
-    )
+    branch = "codex/obs2a-rolling-staging-30d"
     event = tmp_path / "dispatch.json"
     selectors = {"alertmanager_mode": mode, "postgres_mode": "disabled"}
     if mode != "module-qualify":
@@ -1499,7 +1492,7 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
         selectors.update(
             alertmanager_candidate_run="301",
             alertmanager_candidate_artifact="302",
-            alertmanager_pr="2508",
+            alertmanager_pr="2507",
         )
     stubs = r"""
     # Capture the failing command in the dispatch shell, including failed API assignments.
@@ -1507,12 +1500,10 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
     gh() {
       test "$GH_TOKEN" = synthetic
       case "$*" in
-        "api repos/$GITHUB_REPOSITORY/pulls/2508") printf '%s\n' "$PR_JSON" ;;
         "api repos/$GITHUB_REPOSITORY/pulls/2507") printf '%s\n' "$PR_JSON" ;;
         "api repos/$GITHUB_REPOSITORY/git/commits/$EXPECTED_HEAD") printf '%s\n' "$HEAD_JSON" ;;
         "api repos/$GITHUB_REPOSITORY/compare/$EXPECTED_C...$EXPECTED_HEAD?per_page=1") printf '%s\n' "$ANCESTRY_JSON" ;;
         "api repos/$GITHUB_REPOSITORY/git/ref/heads/main") printf '%s\n' "$REF_JSON" ;;
-        "api repos/$GITHUB_REPOSITORY/git/ref/heads/codex/obs2a-rolling-staging-30d") printf '%s\n' "$REF_JSON" ;;
         *) return 64 ;;
       esac
       return "$API_EXIT"
@@ -1521,12 +1512,6 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
       test -z "${GH_TOKEN+x}" || return 65
       case "$*" in
         "rev-parse HEAD") printf '%s\n' "$GITHUB_SHA" ;;
-        "merge-base --is-ancestor $PROPOSAL_BASE HEAD")
-          if [[ "$LOCAL_ANCESTRY_EXIT" != 0 ]]; then
-            printf 'git %s\n' "$*" >&2
-            return "$LOCAL_ANCESTRY_EXIT"
-          fi
-          ;;
         "show -s --format=%P HEAD") printf '%s\n' "$PARENTS" ;;
         "rev-parse HEAD^{tree}") printf '%s\n' "$TREE" ;;
         "-c core.fsmonitor=false ls-files --others --ignored --exclude-standard -z") printf %s "$IGNORED" ;;
@@ -1552,7 +1537,11 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
         "mixed": event_check,
         "other-pr": pr_check,
         "historic-pr": pr_check,
-        "historic-env": 'test "$ALERTMANAGER_PRODUCER_PR" = 2508',
+        "xnet-pr": pr_check,
+        "xnet-branch": pr_check,
+        "xnet-base": parent_check,
+        "xnet-env": 'test "$ALERTMANAGER_PRODUCER_PR" = 2507',
+        "historic-env": 'test "$ALERTMANAGER_PRODUCER_PR" = 2507',
         "historic-branch": pr_check,
         "historic-base": parent_check,
         "branch": 'test "$GITHUB_REF" = refs/heads/main',
@@ -1588,31 +1577,10 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
         failures.update(
             dict.fromkeys(("same-artifact", "wrong-h", "missing-h", "same-h-run"), event_check)
         )
-    branch_failures = {
-        "proposal-publish": 'test "$GITHUB_JOB" != alertmanager-main-publication',
-    }
-    if mode != "publish":
-        branch_failures = {
-            "proposal-crossed-base": pr_check,
-            "proposal-stale": pr_check,
-            "proposal-other-ref": pr_check,
-            "proposal-other-repo": pr_check,
-            "proposal-draft": pr_check,
-            "proposal-closed": pr_check,
-            "proposal-merged": pr_check,
-            "proposal-wrong-number": pr_check,
-            "proposal-drift": "jq -e '.ref == env.GITHUB_REF",
-            "proposal-local-ancestry": f"git merge-base --is-ancestor {proposal_base} HEAD",
-            "proposal-ancestry": ancestry_check,
-            "proposal-wrong-owner": 'test "$ALERTMANAGER_PRODUCER_PR" = 2507',
-        }
-    failures.update(branch_failures)
-    good = ("main",) if mode == "publish" else ("main", "proposal")
-    for fault in (*good, *failures):
-        proposal = fault == "proposal" or fault in branch_failures
+    for fault in ("main", *failures):
         source = "a" * 40
         tree = "c" * 40
-        head = source if proposal else "d" * 40
+        head = "d" * 40
         current_inputs = {**selectors, "source_sha": source}
         if mode != "module-qualify":
             current_inputs["alertmanager_qualification_source"] = source
@@ -1623,12 +1591,11 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
         topic = {
             "old-branch": "codex/dependency-alertmanager-remediation",
             "historic-branch": "codex/stabilize-main-docker-proxy-20261204",
+            "xnet-branch": "codex/caddy-retained-ordinary-consumer",
         }.get(fault, branch)
         ref = "refs/heads/" + (branch if fault == "branch" else "main")
-        if proposal:
-            ref = "refs/heads/" + proposal_branch
         pr = {
-            "number": {"other-pr": 2494, "historic-pr": 2513}.get(fault, 2508),
+            "number": {"other-pr": 2494, "historic-pr": 2513, "xnet-pr": 2508}.get(fault, 2507),
             "state": "open" if fault == "main-open" else "closed",
             "merged": fault != "main-unmerged",
             "merge_commit_sha": "b" * 40 if fault == "main-later" else source,
@@ -1643,33 +1610,13 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
                 "repo": {**repo, "id": 123} if fault == "foreign-head" else repo,
             },
         }
-        if proposal:
-            pr = {
-                "number": 2508 if fault == "proposal-wrong-number" else 2507,
-                "draft": fault == "proposal-draft",
-                "state": "closed" if fault == "proposal-closed" else "open",
-                "merged": fault == "proposal-merged",
-                "base": {
-                    "ref": "main",
-                    "sha": base if fault == "proposal-crossed-base" else proposal_base,
-                    "repo": repo,
-                },
-                "head": {
-                    "ref": branch if fault == "proposal-other-ref" else proposal_branch,
-                    "sha": "b" * 40 if fault == "proposal-stale" else source,
-                    "repo": {**repo, "id": 123} if fault == "proposal-other-repo" else repo,
-                },
-            }
         live_ref = {
             "ref": ref,
-            "object": {
-                "type": "commit",
-                "sha": "b" * 40 if fault in ("wrong-ref", "proposal-drift") else source,
-            },
+            "object": {"type": "commit", "sha": "b" * 40 if fault == "wrong-ref" else source},
         }
         overrides = {
             "mixed": {"caddy_compiler_recovery": "unexpected"},
-            "publication": {"alertmanager_pr": "2513" if mode == "publish" else "2508"},
+            "publication": {"alertmanager_pr": "2513" if mode == "publish" else "2507"},
             "wrong-mode": {"alertmanager_mode": "disabled"},
             "wrong-h": {"alertmanager_candidate_source": candidate},
             "missing-h": {"alertmanager_candidate_artifact": ""},
@@ -1696,8 +1643,6 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
                 }
             )
         )
-        predecessor = proposal_base if proposal else candidate
-        owner_pr = "2507" if proposal else "2508"
         run = subprocess.run(
             [bash, "-c", stubs + guard["run"]],
             cwd=tmp_path,
@@ -1708,12 +1653,10 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
             env={
                 "PATH": os.defpath,
                 "GH_TOKEN": "synthetic",
-                "ALERTMANAGER_PRODUCER_PR": (
-                    "2513" if fault in ("historic-env", "proposal-wrong-owner") else owner_pr
+                "ALERTMANAGER_PRODUCER_PR": {"historic-env": "2513", "xnet-env": "2508"}.get(
+                    fault, "2507"
                 ),
-                "PROPOSAL_BASE": proposal_base,
-                "LOCAL_ANCESTRY_EXIT": "1" if fault == "proposal-local-ancestry" else "0",
-                "EXPECTED_C": predecessor,
+                "EXPECTED_C": candidate,
                 "EXPECTED_HEAD": head,
                 "TREE": tree,
                 "HEAD_JSON": json.dumps(
@@ -1724,12 +1667,8 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
                 ),
                 "ANCESTRY_JSON": json.dumps(
                     {
-                        "base_commit": {"sha": base if fault == "wrong-candidate" else predecessor},
-                        "merge_base_commit": {
-                            "sha": (
-                                base if fault in ("ancestry", "proposal-ancestry") else predecessor
-                            )
-                        },
+                        "base_commit": {"sha": base if fault == "wrong-candidate" else candidate},
+                        "merge_base_commit": {"sha": base if fault == "ancestry" else candidate},
                         "status": "identical" if fault == "candidate-as-head" else "ahead",
                     }
                 ),
@@ -1752,6 +1691,7 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
                 "PARENTS": {
                     "main-parent": "b" * 40,
                     "historic-base": historical_base,
+                    "xnet-base": "81500b693bc4e7b7186829182e49712a0dc6a33a",  # pragma: allowlist secret - prior base
                     "multiple-parents": base + " " + head,
                 }.get(fault, base),
                 "API_EXIT": "1" if fault == "api-failure" else "0",
@@ -1759,7 +1699,7 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
                 "DIRTY_EXIT": "1" if fault == "dirty" else "0",
             },
         )
-        if fault in good:
+        if fault == "main":
             assert run.returncode == 0 and not run.stderr, (mode, run.stderr)
         else:
             assert run.returncode == 1, (mode, fault, run.stderr)
@@ -1776,7 +1716,7 @@ def test_alertmanager_publication_owns_complete_budget_without_other_job_changes
         == "${{ fromJSON(vars.ALERTMANAGER_PUBLISHER_JOB_MINUTES || '340') }}"
     )
     assert env["ALERTMANAGER_PUBLISHER_JOB_MINUTES"] == job["timeout-minutes"]
-    assert job["env"]["ALERTMANAGER_PRODUCER_PR"] == "2508"
+    assert job["env"]["ALERTMANAGER_PRODUCER_PR"] == "2507"
     assert job["steps"][1] == workflow["jobs"]["alertmanager-module-qualification"]["steps"][2]
     native = int(env["ALERTMANAGER_NATIVE_SECONDS"]) + int(
         env["ALERTMANAGER_NATIVE_CLEANUP_SECONDS"]

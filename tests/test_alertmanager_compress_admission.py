@@ -29,6 +29,46 @@ def _file_hashes() -> dict[str, str]:
     }
 
 
+@pytest.fixture(autouse=True)
+def _historical_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replay admissions at #2508 or preselection. New #2507 cases supply their own C."""
+    monkeypatch.setattr(am, "_ALERT_ACCEPTED_CANDIDATE", am._ALERT_HISTORICAL_2508)
+    monkeypatch.setattr(am, "_ALERT_OTEL_SOURCE", "")
+    monkeypatch.setattr(am, "_ALERT_OTEL_C_SHA256", "")
+    monkeypatch.setattr(am, "_ALERT_OTEL_INPUTS", {})
+
+
+def _select_synthetic_otel(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Isolated selectors exercise admission. They never denote service observations."""
+    from copy import deepcopy
+    from scripts.ci.prometheus_source_image import canonical_data
+
+    selected = deepcopy(am._ALERT_HISTORICAL_2508)
+    selected.update(
+        source=_C,
+        run=121,
+        job=123,
+        artifact=122,
+        zip_sha256="f" * 64,
+        OCI_archive_sha256="d" * 64,
+    )
+    selected["source_files"][_FETCHER] = "a" * 64
+    selected["source_files"][".github/workflows/cd.yml"] = "b" * 64
+    selected["graph"]["manifest"]["digest"] = "sha256:" + "1" * 64
+    selected["graph"]["config"]["digest"] = "sha256:" + "2" * 64
+    selected["graph"]["files"]["usr/bin/alertmanager"] = "3" * 64
+    selected["graph"]["files"]["usr/bin/amtool"] = "4" * 64
+    monkeypatch.setattr(am, "_ALERT_OTEL_SOURCE", _C)
+    monkeypatch.setattr(am, "_ALERT_OTEL_C_SHA256", sha256(canonical_data(selected)).hexdigest())
+    monkeypatch.setattr(
+        am,
+        "_ALERT_OTEL_INPUTS",
+        {"qualification": (101, 102, 103, "5" * 64), "support": (111, 112, 113, "6" * 64)},
+    )
+    monkeypatch.setattr(am, "_ALERT_ACCEPTED_CANDIDATE", selected)
+    return selected
+
+
 @pytest.fixture
 def selected(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     test_path = "tests/test_notify_premium_alias_checkpoint_failure.py"
@@ -925,3 +965,187 @@ def test_otel_archive_requires_separate_locks_for_both_replays(
     }
     with pytest.raises(RuntimeError, match="^" + diagnostic + "$"):
         am._alertmanager_qualified_payload(archive, current=True, xnet062_qualification=binding)
+
+
+def _otel_main_environment(monkeypatch: pytest.MonkeyPatch, sha: str, job: str) -> None:
+    _otel_environment(monkeypatch, sha, job)
+    ref = "refs/heads/main"
+    monkeypatch.setenv("GITHUB_REF", ref)
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", _REPO + "/.github/workflows/cd.yml@" + ref)
+    monkeypatch.setenv("GITHUB_REF_PROTECTED", "true")
+
+
+@pytest.mark.parametrize(
+    "fault,diagnostic",
+    [
+        ("", ""),
+        ("support", ""),
+        ("branch", "AM_otel_designated_producer"),
+        ("unprotected", "AM_otel_designated_producer"),
+        ("actor", "AM_compress_dispatch_owner"),
+        ("producer", "AM_otel_designated_producer"),
+        ("different-merge", "AM_otel_actual_PR2507_squash"),
+        ("parent", "AM_otel_PR2507_exact_tree_parent"),
+        ("tree", "AM_otel_PR2507_exact_tree_parent"),
+        ("graph", "AM_expected_C_in_actual_PR_graph"),
+        ("missing-C", "AM_compress_exact_spent_history"),
+        ("missing-2508-C", "AM_compress_exact_spent_history"),
+        ("missing-2508-H", "AM_compress_exact_spent_history"),
+        ("crossed", "AM_compress_exact_spent_history"),
+        ("unexpected", "AM_compress_exact_spent_history"),
+    ],
+)
+def test_selected_otel_main_rebuild_joins_original_c_and_all_spent_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
+) -> None:
+    selected = _select_synthetic_otel(monkeypatch)
+    final = "f" * 40
+    support = fault == "support"
+    job = "alertmanager-input-inspection" if support else _JOB
+    _otel_main_environment(monkeypatch, _H, job)
+    if fault == "branch":
+        _otel_environment(monkeypatch, _H, job)
+    elif fault == "producer":
+        monkeypatch.setenv("ALERTMANAGER_PRODUCER_PR", "2508")
+    elif fault == "unprotected":
+        monkeypatch.setenv("GITHUB_REF_PROTECTED", "false")
+
+    class Merged(_API):
+        def json(self, endpoint: str) -> dict[str, Any]:
+            if endpoint.endswith("/pulls/2507"):
+                pr = super().json("/pulls/2513")
+                pr.update(number=2507, merge_commit_sha=_C if fault == "different-merge" else _H)
+                pr["head"].update(ref=_OTEL_BRANCH, sha=final)
+                return pr
+            if endpoint.endswith("/git/commits/" + _H):
+                return {
+                    "sha": _H,
+                    "parents": [{"sha": _C if fault == "parent" else _OTEL_BASE}],
+                    "tree": {"sha": "a" * 40},
+                }
+            if endpoint.endswith("/git/commits/" + final):
+                return {"sha": final, "tree": {"sha": ("b" if fault == "tree" else "a") * 40}}
+            return super().json(endpoint)
+
+        def pages(self, endpoint: str, key: str | None, count: int) -> list[dict[str, Any]]:
+            if endpoint.endswith("/pulls/2507/commits"):
+                return [{"sha": _H if fault == "graph" else _C}, {"sha": final}]
+            rows = super().pages(endpoint, key, count)
+            if endpoint.endswith("/runs/200/attempts/1/jobs"):
+                rows[0]["name"] = job
+            return rows
+
+    api = Merged(tmp_path, True, fault)
+    api.starts.pop(101, None)
+    prior = am._alertmanager_compress_starts(otel=True)
+    assert len(prior) == 24
+    assert sha256(json.dumps(sorted(prior), separators=(",", ":")).encode()).hexdigest() == (
+        "3326cfe9991e45fb5ea048e509b1a43b7ad96592b526584fa17905d248c2c9a3"  # pragma: allowlist secret - observed public census
+    )
+    for row in prior:
+        api.starts[row[0]] = row
+    if fault != "missing-C":
+        api.starts[121] = (121, 123, _C, "success", "main" if fault == "crossed" else _OTEL_BRANCH)
+    if fault == "missing-2508-C":
+        del api.starts[50038304182]
+    if fault == "missing-2508-H":
+        del api.starts[50480918661]
+    edges: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        am, "_alertmanager_native_ancestor", lambda _, root, a, b: edges.append((a, b))
+    )
+
+    def retained(
+        reader: GitHubRead, run: int, artifact: int, source: str, path: Path, **kwargs: Any
+    ) -> dict[str, Any]:
+        assert (run, artifact, source) == (121, 122, _C)
+        assert kwargs["kind"] == "candidate" and kwargs["source_branch"] == _OTEL_BRANCH
+        return selected
+
+    monkeypatch.setattr(am, "_alertmanager_authenticated_inputs", retained)
+
+    def admit() -> dict[str, Any]:
+        return am._alertmanager_new_source_admission(
+            cast(GitHubRead, api), _H, support_only=support
+        )
+
+    if diagnostic:
+        with pytest.raises(RuntimeError, match="^" + diagnostic + "$"):
+            admit()
+        return
+    result = admit()
+    assert edges == [(_H, _H)]
+    assert result["mode"] == "H" and result["merge_commit"] == _H
+    assert result["expected_C"] == (None if support else selected)
+    assert result["prior_builds"] == ([] if support else sorted(api.starts.values()))
+    assert len(result["prior_builds"]) == (0 if support else 25)
+
+
+@pytest.mark.parametrize("kind", ["qualification", "support", "candidate"])
+@pytest.mark.parametrize("fault", ["", "branch", "actor", "archive", "job"])
+def test_otel_retained_inputs_after_selection_are_bound_to_original_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, fault: str
+) -> None:
+    selected = _select_synthetic_otel(monkeypatch)
+    _otel_main_environment(monkeypatch, _H, _JOB)
+    coordinates = {
+        "qualification": (101, 102, 103, "alertmanager-module-qualification"),
+        "support": (111, 112, 113, "alertmanager-input-inspection"),
+        "candidate": (121, 122, 123, _JOB),
+    }
+    run, artifact, job, name = coordinates[kind]
+
+    class Retained(_API):
+        def json(self, endpoint: str) -> dict[str, Any]:
+            if endpoint.endswith(f"/actions/runs/{run}"):
+                record = _run(run, _C, _OTEL_BRANCH, "success")
+                if fault == "actor":
+                    record["actor"] = dict(_OWNER, id=17)
+                return record
+            if "/contents/" in endpoint:
+                assert endpoint.endswith("?ref=" + _C)
+                raise RuntimeError("authenticated original source")
+            return super().json(endpoint)
+
+        def pages(self, endpoint: str, key: str | None, count: int) -> list[dict[str, Any]]:
+            assert endpoint.endswith(f"/actions/runs/{run}/attempts/1/jobs")
+            return [
+                {
+                    "id": job + (1 if fault == "job" else 0),
+                    "name": name,
+                    "run_id": run,
+                    "head_sha": _C,
+                    "status": "completed",
+                    "conclusion": "success",
+                }
+            ]
+
+    options: dict[str, Any] = {}
+    if kind != "candidate":
+        options["current_source_files"] = {
+            k: selected["source_files"][k] for k in am._ALERT_Q_SOURCE_FILES
+        }
+        options["current_artifact_digest"] = "sha256:" + am._ALERT_OTEL_INPUTS[kind][3]
+    diagnostic = {
+        "": "authenticated original source",
+        "actor": "AM_compress_dispatch_owner",
+        "archive": (
+            "AM_accepted_producer_exact_selectors"
+            if kind == "candidate"
+            else "AM_otel_retained_input"
+        ),
+        "branch": "AM_otel_exact_source_branch",
+        "job": "AM_qualification_successful_unique_job",
+    }[fault]
+    with pytest.raises(RuntimeError, match="^" + diagnostic + "$"):
+        am._alertmanager_authenticated_inputs(
+            cast(GitHubRead, Retained(tmp_path, True, "")),
+            run,
+            artifact + (1 if fault == "archive" else 0),
+            _C,
+            tmp_path / "input.zip",
+            kind=kind,
+            upstream_version="0.34.2",
+            source_branch="main" if fault == "branch" else _OTEL_BRANCH,
+            **options,
+        )

@@ -41,7 +41,11 @@ REPO_ROOT = (
     Path("/")
     if any(
         flag in sys.argv[1:]
-        for flag in ("--alertmanager-contract", "--alertmanager-contract-collect")
+        for flag in (
+            "--alertmanager-contract",
+            "--alertmanager-contract-collect",
+            "--deploy-prometheus-image",
+        )
     )
     else Path(__file__).resolve().parents[2]
 )
@@ -1974,7 +1978,7 @@ _ALERT_HISTORICAL_2513: dict[str, Any] = {
 }
 
 # Reviewed #2508 C, including its original source files and complete OCI graph.
-_ALERT_ACCEPTED_CANDIDATE: dict[str, Any] | None = {
+_ALERT_HISTORICAL_2508: dict[str, Any] = {
     "run": 50038304182,
     "attempt": 1,
     "artifact": 17110447930,
@@ -2512,6 +2516,547 @@ _ALERT_ACCEPTED_CANDIDATE: dict[str, Any] | None = {
         "default_CA_sha256": "e9c7b63ee2623386e9b0a3ee32f499d01a8ea23dc83b8383ddff9f8e749543b7",  # pragma: allowlist secret - public OCI or Git digest
     },
     "OCI_archive_sha256": "9dba3ac1d7edd751c5b5d9047bd965d9d2cebb6a913f443c6bb8d1e614f32847",  # pragma: allowlist secret - public OCI or Git digest
+}
+
+# The current selection must remain one literal for independent Git inspection.
+_ALERT_ACCEPTED_CANDIDATE: dict[str, Any] | None = {
+    "run": 50591545606,
+    "attempt": 1,
+    "artifact": 17352573065,
+    "source": "3b9d5c698e2da9394d2b419909b6a3235dfdc472",  # pragma: allowlist secret - public OCI or Git digest
+    "job": 156106366563,
+    "zip_sha256": "461893089f5055df3dec626710843a57e064ea4f400636ab72374578d3025217",  # pragma: allowlist secret - public OCI or Git digest
+    "source_files": {
+        "scripts/ci/fetch_docker_source_artifacts.py": "7498032aebc1a774bef89b27b97389c5d17b5bde363ccd8c8c4b3e1d283c86f7",  # pragma: allowlist secret - public OCI or Git digest
+        ".github/workflows/cd.yml": "ecd1858ab5b9496117e1ce43ebe5e2dc5d912a9560d53512e0877db020c82ede",  # pragma: allowlist secret - public OCI or Git digest
+        "scripts/ci/docker_source_artifacts.json": "98aaebd50f7285bb1708a3ab24b7af2b14074c166c4f34a60552e0e8d8c3bb3f",  # pragma: allowlist secret - public OCI or Git digest
+        "deploy/alertmanager/Containerfile": "2c70a5f492866c30e2c7db69be001003c674ef0f16b336f94a8a23be2777de13",  # pragma: allowlist secret - public OCI or Git digest
+        "deploy/alertmanager/alertmanager.yml": "5dc1025c293763618febeb74c17edcb126ad943f9b20c2296c67847e9f977549",  # pragma: allowlist secret - public OCI or Git digest
+        "tests/test_notify_premium_alias_checkpoint_failure.py": "c99825d96aca758fd16dbacf807eeed90df145df821332ec49370bbbac2c3c77",  # pragma: allowlist secret - public OCI or Git digest
+    },
+    "graph": {
+        "manifest": {
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": "sha256:d0b41c49b0aae987524941941ae154e99505baf94a75ff842e479dde2b321d96",  # pragma: allowlist secret - public OCI or Git digest
+            "size": 5085,
+        },
+        "config": {
+            "mediaType": "application/vnd.oci.image.config.v1+json",
+            "digest": "sha256:164617158b0ebbfecdf303971b3ad3f2ba71533b1042c0679ae5075e830f4cdf",  # pragma: allowlist secret - public OCI or Git digest
+            "size": 5243,
+        },
+        "layers": [
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:9486261b5a13f63ca6904b36721527ac8f19df53d300560138d69ae9b4c203de",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 491520,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:621c35e751a51a9a9dc3e80aa0b7fe8be2a93402ea6ccd307d30852cd7776cda",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 40960,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:92a3b02188b326c1b10a0a375d3c0019dff4ee8ff02a4b51a7e640bb9400932f",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 1157120,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:ef430e4865b6130e131d5777c1d072fdcc89478668d10ab41a18549e0fdc88b5",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 1331200,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:275a30dd8ce958b21daa9ad962c6fbc09f98306ee2f486b65c9075dc257b1412",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 102400,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:4d049f83d9cf21d1f5cc0e11deaf36df02790d0e60c1a3829538fb4b61685368",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 1536,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:af5aa97ebe6ce1604747ec1e21af7136ded391bcabe4acef882e718a87c86bcc",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 2560,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:6f1cdceb6a3146f0ccb986521156bef8a422cdbb0863396f7f751f575ba308f4",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 2560,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:bd3cdfae1d3fdd83a2231d608969b38b82349777c2fff9a7c12d54f8ac5c9b38",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 2560,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:4cde6b0bb6f50a5f255eef7b2a42162c661cf776b803225dcac9a659e396bb6b",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 1536,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:ad51d0769d16ba578106a177987dfe3d2e02c1668c852b795b2f6b024068242a",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 2048,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:187cfc6d1e3e8a40a5e64653bcd3239c140807dcf1c09e48021178705a5a6139",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 3072,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "digest": "sha256:0762a1f6557d1e88a761ab05aa7f65a10dc0e559913ea13befb873d907e1a396",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 276480,
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                "digest": "sha256:832fd2463a6cb3381272242532d4f96dc291a98619d833068d7fddfc226628af",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 25562359,
+                "annotations": {
+                    "buildkit/rewritten-timestamp": "0",
+                },
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                "digest": "sha256:2e6ed7bfb9bae0b96f927353d49ef40d371b83cc452befa22ed3c1bd11edfc2a",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 15831476,
+                "annotations": {
+                    "buildkit/rewritten-timestamp": "0",
+                },
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                "digest": "sha256:ed53005ab7a3eda1c4e318dc3749f1b0e1bbaf7b1f512f5ed23874920a8e1b67",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 757847,
+                "annotations": {
+                    "buildkit/rewritten-timestamp": "0",
+                },
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                "digest": "sha256:3f7073302b8d53123283aed48a518b1921ce8feddb14942d83394be258419f72",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 757849,
+                "annotations": {
+                    "buildkit/rewritten-timestamp": "0",
+                },
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                "digest": "sha256:45b6955d306ab4f615bb5dbf288dcdc2db5c8c04934a4e6b8681f33a298d5c16",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 612,
+                "annotations": {
+                    "buildkit/rewritten-timestamp": "0",
+                },
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                "digest": "sha256:088129772a902e049909e77376849a4f5363c89f983d50a5138904bb41a0a92d",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 4010,
+                "annotations": {
+                    "buildkit/rewritten-timestamp": "0",
+                },
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                "digest": "sha256:9426ce3b6d972a36e7f2ac052b62757765a9209a376f43bb6f17c404b3cb804d",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 297,
+                "annotations": {
+                    "buildkit/rewritten-timestamp": "0",
+                },
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                "digest": "sha256:1bcd9d02d07c61ea09b224e897faef8c89a6c46f2892c57f6549e312610d6dcb",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 97,
+                "annotations": {
+                    "buildkit/rewritten-timestamp": "0",
+                },
+            },
+            {
+                "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                "digest": "sha256:4f4fb700ef54461cfa02571ae0db9a0dc1e0cdb5577484a6d75e68dc38e8acc1",  # pragma: allowlist secret - public OCI or Git digest
+                "size": 32,
+                "annotations": {
+                    "buildkit/rewritten-timestamp": "0",
+                },
+            },
+        ],
+        "diff_ids": [
+            "sha256:9486261b5a13f63ca6904b36721527ac8f19df53d300560138d69ae9b4c203de",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:621c35e751a51a9a9dc3e80aa0b7fe8be2a93402ea6ccd307d30852cd7776cda",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:92a3b02188b326c1b10a0a375d3c0019dff4ee8ff02a4b51a7e640bb9400932f",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:ef430e4865b6130e131d5777c1d072fdcc89478668d10ab41a18549e0fdc88b5",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:275a30dd8ce958b21daa9ad962c6fbc09f98306ee2f486b65c9075dc257b1412",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:4d049f83d9cf21d1f5cc0e11deaf36df02790d0e60c1a3829538fb4b61685368",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:af5aa97ebe6ce1604747ec1e21af7136ded391bcabe4acef882e718a87c86bcc",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:6f1cdceb6a3146f0ccb986521156bef8a422cdbb0863396f7f751f575ba308f4",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:bd3cdfae1d3fdd83a2231d608969b38b82349777c2fff9a7c12d54f8ac5c9b38",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:4cde6b0bb6f50a5f255eef7b2a42162c661cf776b803225dcac9a659e396bb6b",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:ad51d0769d16ba578106a177987dfe3d2e02c1668c852b795b2f6b024068242a",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:187cfc6d1e3e8a40a5e64653bcd3239c140807dcf1c09e48021178705a5a6139",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:0762a1f6557d1e88a761ab05aa7f65a10dc0e559913ea13befb873d907e1a396",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:692572b57ecf17babe6fa03d59c8d792733b91590c8245344a9b5bd6fd4bab20",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:81babf7ab5cf7195b96bafed10421bba54d595209c39aac81b24476ff1d34657",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:f051c02db927594f23745b7dc826033115c2e33debba4d67204ae615943f7e73",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:94e89fbfb258668bb6fdc87b0fc7f37eeeefd1fc89aa739bcc57ffada8663f8b",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:65f56c9aa7619e167cb91d1beb61ced1d834816e96a73af2aa760f3ef433245c",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:e24bff050ddf9053222fc87bb07da9d515fdffaa6b8f00b613dc4229f0b3b150",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:3a4a9e6bb5564f8d757029258936b0c566d6110e1339463f0bfb729b30ed2ed5",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:620f62c178df2355281c80decca65ea32427834c05d5a78ea387547f5fd13435",  # pragma: allowlist secret - public OCI or Git digest
+            "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",  # pragma: allowlist secret - public OCI or Git digest
+        ],
+        "configuration": {
+            "architecture": "amd64",
+            "config": {
+                "User": "65534:65534",
+                "ExposedPorts": {
+                    "9093/tcp": {},
+                },
+                "Env": [
+                    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                    "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
+                ],
+                "Entrypoint": [
+                    "/bin/alertmanager",
+                ],
+                "Cmd": [
+                    "--config.file=/etc/alertmanager/alertmanager.yml",
+                    "--storage.path=/alertmanager",
+                    "--cluster.listen-address=",
+                ],
+                "Volumes": {
+                    "/alertmanager": {},
+                },
+                "WorkingDir": "/alertmanager",
+                "ArgsEscaped": True,
+            },
+            "created": "1970-01-01T00:00:00Z",
+            "history": [
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build @trixie//base-files/amd64:data_statusd",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build @trixie//netbase/amd64:data_statusd",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build @trixie//tzdata/amd64:data_statusd",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build @trixie//tzdata-legacy/amd64:data_statusd",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build @trixie//media-types/amd64:data_statusd",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build //common:rootfs",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build //common:passwd",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build //common:home",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build //common:group",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build //common:tmp",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build //static:nsswitch",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build //common:os_release_debian13",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "bazel build //common:cacerts_debian13_amd64_tar",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "COPY alertmanager /usr/bin/alertmanager # buildkit",
+                    "comment": "buildkit.dockerfile.v0",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "COPY amtool /usr/bin/amtool # buildkit",
+                    "comment": "buildkit.dockerfile.v0",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "COPY probe-bin-bracket /usr/bin/wget # buildkit",
+                    "comment": "buildkit.dockerfile.v0",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "COPY probe-bin-bracket /usr/bin/httpd # buildkit",
+                    "comment": "buildkit.dockerfile.v0",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "COPY alertmanager.yml /etc/alertmanager/alertmanager.yml # buildkit",
+                    "comment": "buildkit.dockerfile.v0",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "COPY LICENSE /LICENSE # buildkit",
+                    "comment": "buildkit.dockerfile.v0",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "COPY NOTICE /NOTICE # buildkit",
+                    "comment": "buildkit.dockerfile.v0",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "USER 65534:65534",
+                    "comment": "buildkit.dockerfile.v0",
+                    "empty_layer": True,
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "COPY --chown=65534:65534 --chmod=0700 storage-dir /alertmanager # buildkit",
+                    "comment": "buildkit.dockerfile.v0",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "WORKDIR /alertmanager",
+                    "comment": "buildkit.dockerfile.v0",
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "EXPOSE [9093/tcp]",
+                    "comment": "buildkit.dockerfile.v0",
+                    "empty_layer": True,
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": "VOLUME [/alertmanager]",
+                    "comment": "buildkit.dockerfile.v0",
+                    "empty_layer": True,
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": 'ENTRYPOINT ["/bin/alertmanager"]',
+                    "comment": "buildkit.dockerfile.v0",
+                    "empty_layer": True,
+                },
+                {
+                    "created": "1970-01-01T00:00:00Z",
+                    "created_by": 'CMD ["--config.file=/etc/alertmanager/alertmanager.yml" "--storage.path=/alertmanager" "--cluster.listen-address="]',
+                    "comment": "buildkit.dockerfile.v0",
+                    "empty_layer": True,
+                },
+            ],
+            "os": "linux",
+            "rootfs": {
+                "type": "layers",
+                "diff_ids": [
+                    "sha256:9486261b5a13f63ca6904b36721527ac8f19df53d300560138d69ae9b4c203de",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:621c35e751a51a9a9dc3e80aa0b7fe8be2a93402ea6ccd307d30852cd7776cda",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:92a3b02188b326c1b10a0a375d3c0019dff4ee8ff02a4b51a7e640bb9400932f",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:ef430e4865b6130e131d5777c1d072fdcc89478668d10ab41a18549e0fdc88b5",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:275a30dd8ce958b21daa9ad962c6fbc09f98306ee2f486b65c9075dc257b1412",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:4d049f83d9cf21d1f5cc0e11deaf36df02790d0e60c1a3829538fb4b61685368",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:af5aa97ebe6ce1604747ec1e21af7136ded391bcabe4acef882e718a87c86bcc",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:6f1cdceb6a3146f0ccb986521156bef8a422cdbb0863396f7f751f575ba308f4",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:bd3cdfae1d3fdd83a2231d608969b38b82349777c2fff9a7c12d54f8ac5c9b38",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:4cde6b0bb6f50a5f255eef7b2a42162c661cf776b803225dcac9a659e396bb6b",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:ad51d0769d16ba578106a177987dfe3d2e02c1668c852b795b2f6b024068242a",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:187cfc6d1e3e8a40a5e64653bcd3239c140807dcf1c09e48021178705a5a6139",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:0762a1f6557d1e88a761ab05aa7f65a10dc0e559913ea13befb873d907e1a396",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:692572b57ecf17babe6fa03d59c8d792733b91590c8245344a9b5bd6fd4bab20",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:81babf7ab5cf7195b96bafed10421bba54d595209c39aac81b24476ff1d34657",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:f051c02db927594f23745b7dc826033115c2e33debba4d67204ae615943f7e73",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:94e89fbfb258668bb6fdc87b0fc7f37eeeefd1fc89aa739bcc57ffada8663f8b",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:65f56c9aa7619e167cb91d1beb61ced1d834816e96a73af2aa760f3ef433245c",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:e24bff050ddf9053222fc87bb07da9d515fdffaa6b8f00b613dc4229f0b3b150",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:3a4a9e6bb5564f8d757029258936b0c566d6110e1339463f0bfb729b30ed2ed5",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:620f62c178df2355281c80decca65ea32427834c05d5a78ea387547f5fd13435",  # pragma: allowlist secret - public OCI or Git digest
+                    "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",  # pragma: allowlist secret - public OCI or Git digest
+                ],
+            },
+        },
+        "payload": [
+            {
+                "path": "usr",
+                "mode": 493,
+                "uid": 0,
+                "gid": 0,
+                "size": 0,
+                "type": "directory",
+            },
+            {
+                "path": "usr/bin",
+                "mode": 493,
+                "uid": 0,
+                "gid": 0,
+                "size": 0,
+                "type": "directory",
+            },
+            {
+                "path": "usr/bin/alertmanager",
+                "mode": 365,
+                "uid": 0,
+                "gid": 0,
+                "size": 50509499,
+                "type": "file",
+                "sha256": "8ad592492cd6defe73136ed17af449324667b5885b8e6a5121f945ef5a35074e",  # pragma: allowlist secret - public OCI or Git digest
+            },
+            {
+                "path": "usr",
+                "mode": 493,
+                "uid": 0,
+                "gid": 0,
+                "size": 0,
+                "type": "directory",
+            },
+            {
+                "path": "usr/bin",
+                "mode": 493,
+                "uid": 0,
+                "gid": 0,
+                "size": 0,
+                "type": "directory",
+            },
+            {
+                "path": "usr/bin/amtool",
+                "mode": 365,
+                "uid": 0,
+                "gid": 0,
+                "size": 30751548,
+                "type": "file",
+                "sha256": "4739487bc77ac271a42e539b5cf36da13cf7caf6a863d95b150be47e53ed38a1",  # pragma: allowlist secret - public OCI or Git digest
+            },
+            {
+                "path": "usr",
+                "mode": 493,
+                "uid": 0,
+                "gid": 0,
+                "size": 0,
+                "type": "directory",
+            },
+            {
+                "path": "usr/bin",
+                "mode": 493,
+                "uid": 0,
+                "gid": 0,
+                "size": 0,
+                "type": "directory",
+            },
+            {
+                "path": "usr/bin/wget",
+                "mode": 365,
+                "uid": 0,
+                "gid": 0,
+                "size": 1173752,
+                "type": "file",
+                "sha256": "462febe85977f9787d1d4a45fae0c0858fdb65f2312ccb95e034a505cbaaebfe",  # pragma: allowlist secret - public OCI or Git digest
+            },
+            {
+                "path": "usr",
+                "mode": 493,
+                "uid": 0,
+                "gid": 0,
+                "size": 0,
+                "type": "directory",
+            },
+            {
+                "path": "usr/bin",
+                "mode": 493,
+                "uid": 0,
+                "gid": 0,
+                "size": 0,
+                "type": "directory",
+            },
+            {
+                "path": "usr/bin/httpd",
+                "mode": 365,
+                "uid": 0,
+                "gid": 0,
+                "size": 1173752,
+                "type": "file",
+                "sha256": "462febe85977f9787d1d4a45fae0c0858fdb65f2312ccb95e034a505cbaaebfe",  # pragma: allowlist secret - public OCI or Git digest
+            },
+            {
+                "path": "etc",
+                "mode": 493,
+                "uid": 0,
+                "gid": 0,
+                "size": 0,
+                "type": "directory",
+            },
+            {
+                "path": "etc/alertmanager",
+                "mode": 493,
+                "uid": 0,
+                "gid": 0,
+                "size": 0,
+                "type": "directory",
+            },
+            {
+                "path": "etc/alertmanager/alertmanager.yml",
+                "mode": 292,
+                "uid": 0,
+                "gid": 0,
+                "size": 1094,
+                "type": "file",
+                "sha256": "5dc1025c293763618febeb74c17edcb126ad943f9b20c2296c67847e9f977549",  # pragma: allowlist secret - public OCI or Git digest
+            },
+            {
+                "path": "LICENSE",
+                "mode": 292,
+                "uid": 0,
+                "gid": 0,
+                "size": 11357,
+                "type": "file",
+                "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",  # pragma: allowlist secret - public OCI or Git digest
+            },
+            {
+                "path": "NOTICE",
+                "mode": 292,
+                "uid": 0,
+                "gid": 0,
+                "size": 311,
+                "type": "file",
+                "sha256": "24f7d73529defd2e28b4bb5e0f0396cebb6d3e74b7f66a26b62d0d3251431582",  # pragma: allowlist secret - public OCI or Git digest
+            },
+            {
+                "path": "alertmanager",
+                "mode": 448,
+                "uid": 65534,
+                "gid": 65534,
+                "size": 0,
+                "type": "directory",
+            },
+        ],
+        "files": {
+            "usr/bin/alertmanager": "8ad592492cd6defe73136ed17af449324667b5885b8e6a5121f945ef5a35074e",  # pragma: allowlist secret - public OCI or Git digest
+            "usr/bin/amtool": "4739487bc77ac271a42e539b5cf36da13cf7caf6a863d95b150be47e53ed38a1",  # pragma: allowlist secret - public OCI or Git digest
+            "usr/bin/wget": "462febe85977f9787d1d4a45fae0c0858fdb65f2312ccb95e034a505cbaaebfe",  # pragma: allowlist secret - public OCI or Git digest
+            "usr/bin/httpd": "462febe85977f9787d1d4a45fae0c0858fdb65f2312ccb95e034a505cbaaebfe",  # pragma: allowlist secret - public OCI or Git digest
+            "etc/alertmanager/alertmanager.yml": "5dc1025c293763618febeb74c17edcb126ad943f9b20c2296c67847e9f977549",  # pragma: allowlist secret - public OCI or Git digest
+            "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",  # pragma: allowlist secret - public OCI or Git digest
+            "NOTICE": "24f7d73529defd2e28b4bb5e0f0396cebb6d3e74b7f66a26b62d0d3251431582",  # pragma: allowlist secret - public OCI or Git digest
+        },
+        "default_CA_sha256": "e9c7b63ee2623386e9b0a3ee32f499d01a8ea23dc83b8383ddff9f8e749543b7",  # pragma: allowlist secret - public OCI or Git digest
+    },
+    "OCI_archive_sha256": "f8973ca47262d0374ef5ec4e177165ca05c51d54a6501367fc0fd7a02e74d66a",  # pragma: allowlist secret - public OCI or Git digest
 }
 
 # Only these two reviewed upstream repository/ref records use codeload basenames.
@@ -4155,6 +4700,23 @@ _ALERT_OTEL_EPOCH = _ALERT_XNET064_EPOCH + "-otel147"
 _ALERT_XNET064_EPOCHS = (_ALERT_XNET064_EPOCH, _ALERT_OTEL_EPOCH)
 _ALERT_COMPRESS_EPOCHS = (_ALERT_COMPRESS_EPOCH, *_ALERT_XNET064_EPOCHS)
 _ALERT_OTEL_BRANCH = "codex/obs2a-rolling-staging-30d"
+# Only a reviewed original branch Q/S/C can populate these coordinates. No H fallback.
+_ALERT_OTEL_SOURCE = "3b9d5c698e2da9394d2b419909b6a3235dfdc472"
+_ALERT_OTEL_C_SHA256 = "d3a88597bc1c095d9fa5b6a50d111eeadce73a82dc4865a97f7b41868e5ceab7"
+_ALERT_OTEL_INPUTS: dict[str, tuple[int, int, int, str]] = {
+    "qualification": (
+        50590705506,
+        17351717916,
+        156103810899,
+        "93fd5374f0c8837a6418509dfd56a56f74da38c183736dd82b4aae0777a6605c",
+    ),
+    "support": (
+        50591193160,
+        17351677286,
+        156105311329,
+        "93904406f72a8089326f3499509572e5c945206dc089c5f60488e39655668f0b",
+    ),
+}
 _ALERT_OTEL_BASE = (
     "8573a3f022db1b3599721a2cf26e9d6002ec76e3"  # pragma: allowlist secret - reviewed main SHA
 )
@@ -5336,6 +5898,45 @@ def _alertmanager_accepted_producer(
             sha256(canonical_data(selected)).hexdigest() == _ALERT_XNET064_C_SHA256,
             "AM_xnet064_exact_accepted_C",
         )
+    if selected["source"] == _ALERT_OTEL_SOURCE:
+        from scripts.ci.prometheus_source_image import canonical_data
+
+        require(
+            _ALERT_OTEL_SOURCE not in (_ALERT_OTEL_BASE, _ALERT_XNET064_SOURCE)
+            and sha256(canonical_data(selected)).hexdigest() == _ALERT_OTEL_C_SHA256
+            and type(_ALERT_OTEL_INPUTS) is dict
+            and set(_ALERT_OTEL_INPUTS) == {"qualification", "support"}
+            and all(
+                type(row) is tuple
+                and len(row) == 4
+                and all(type(value) is int and value > 0 for value in row[:3])
+                and type(row[3]) is str
+                and _HEX_RE.fullmatch(row[3]) is not None
+                for row in _ALERT_OTEL_INPUTS.values()
+            )
+            and all(
+                len({selected[key], *(row[index] for row in _ALERT_OTEL_INPUTS.values())}) == 3
+                for index, key in enumerate(("run", "artifact", "job", "zip_sha256"))
+            )
+            and all(
+                type(selected["graph"].get(key)) is dict
+                and type(selected["graph"][key].get("digest")) is str
+                and re.fullmatch(r"sha256:[0-9a-f]{64}", selected["graph"][key]["digest"])
+                and selected["graph"][key]["digest"]
+                != _ALERT_HISTORICAL_2508["graph"][key]["digest"]
+                for key in ("manifest", "config")
+            )
+            and selected["OCI_archive_sha256"] != _ALERT_HISTORICAL_2508["OCI_archive_sha256"]
+            and type(selected["graph"].get("files")) is dict
+            and all(
+                type(selected["graph"]["files"].get(path)) is str
+                and _HEX_RE.fullmatch(selected["graph"]["files"][path])
+                and selected["graph"]["files"][path]
+                != _ALERT_HISTORICAL_2508["graph"]["files"][path]
+                for path in ("usr/bin/alertmanager", "usr/bin/amtool")
+            ),
+            "AM_otel_exact_accepted_C",
+        )
     if selected["source"] == _ALERT_HISTORICAL_C10["source"]:
         require(selected == _ALERT_HISTORICAL_C10, "AM_exact_historical_C10")
         expected_recipe = _ALERT_ASSEMBLY_RECIPE_SHA256
@@ -5384,6 +5985,7 @@ def _alertmanager_compress_source(binding: dict[str, Any]) -> bool:
             _ALERT_0342_NOOP_SOURCE,
             _ALERT_XNET062_SOURCE,
             _ALERT_XNET064_SOURCE,
+            _ALERT_OTEL_SOURCE,
         )
         or type(files) is not dict
         or set(files)
@@ -5407,6 +6009,7 @@ def _alertmanager_compress_source(binding: dict[str, Any]) -> bool:
         source == os.environ.get("GITHUB_SHA")
         and os.environ.get("ALERTMANAGER_PRODUCER_PR") not in ("2507", "2508")
         and not _alertmanager_xnet064_selected()
+        and not _alertmanager_otel_selected()
         and os.environ.get("GITHUB_REF")
         in ("refs/heads/" + _ALERT_COMPRESS_BRANCH, "refs/heads/main")
         and all(
@@ -5447,7 +6050,7 @@ def _alertmanager_xnet064_selected() -> bool:
 
 def _alertmanager_xnet064_live_context() -> bool:
     """Before C selection use the branch. Afterwards only the protected main job may produce."""
-    if os.environ.get("ALERTMANAGER_PRODUCER_PR") != "2508":
+    if os.environ.get("ALERTMANAGER_PRODUCER_PR") != "2508" or _alertmanager_otel_selected():
         return False
     ref = os.environ.get("GITHUB_REF")
     if _alertmanager_xnet064_selected():
@@ -5460,9 +6063,12 @@ def _alertmanager_xnet064_source(binding: dict[str, Any]) -> bool:
     source = binding.get("source")
     files = binding.get("source_files")
     if source == _ALERT_XNET064_SOURCE:
-        if not _alertmanager_xnet064_selected():
+        if _alertmanager_otel_selected():
+            selected = _alertmanager_prior_2508()
+        elif _alertmanager_xnet064_selected():
+            selected = _alertmanager_accepted_producer()
+        else:
             return False
-        selected = _alertmanager_accepted_producer()
         return binding == selected or (
             type(files) is dict
             and files == {path: selected["source_files"][path] for path in _ALERT_Q_SOURCE_FILES}
@@ -5483,10 +6089,39 @@ def _alertmanager_xnet064_source(binding: dict[str, Any]) -> bool:
     )
 
 
+def _alertmanager_prior_2508() -> dict[str, Any]:
+    """Authenticate the exact branch C independently of its later main rebuild."""
+    from scripts.ci.prometheus_source_image import canonical_data, require
+
+    require(
+        sha256(canonical_data(_ALERT_HISTORICAL_2508)).hexdigest() == _ALERT_XNET064_C_SHA256,
+        "AM_otel_previous_2508_C",
+    )
+    return _ALERT_HISTORICAL_2508
+
+
+def _alertmanager_otel_selected() -> bool:
+    return (
+        bool(_ALERT_OTEL_SOURCE)
+        and _ALERT_ACCEPTED_CANDIDATE is not None
+        and _ALERT_ACCEPTED_CANDIDATE.get("source") == _ALERT_OTEL_SOURCE
+        and _alertmanager_accepted_producer()["source"] == _ALERT_OTEL_SOURCE
+    )
+
+
 def _alertmanager_otel_live_context() -> bool:
-    """The reviewed branch may qualify inputs while #2508 remains the sole accepted C."""
+    """Before selection admit only branch Q/S/C. Afterwards admit only protected main."""
     source = os.environ.get("GITHUB_SHA", "")
-    ref = "refs/heads/" + _ALERT_OTEL_BRANCH
+    if _alertmanager_otel_selected():
+        if os.environ.get("GITHUB_REF_PROTECTED") != "true":
+            return False
+        ref = "refs/heads/main"
+    elif _alertmanager_xnet064_selected() and not (
+        _ALERT_OTEL_SOURCE or _ALERT_OTEL_C_SHA256 or _ALERT_OTEL_INPUTS
+    ):
+        ref = "refs/heads/" + _ALERT_OTEL_BRANCH
+    else:
+        return False
     return (
         os.environ.get("ALERTMANAGER_PRODUCER_PR") == "2507"
         and os.environ.get("GITHUB_REF") == ref
@@ -5501,14 +6136,21 @@ def _alertmanager_otel_live_context() -> bool:
         == "Katsiarynakavaleuskaya/PulsePlate/.github/workflows/cd.yml@" + ref
         and re.fullmatch(r"[0-9a-f]{40}", source) is not None
         and os.environ.get("GITHUB_WORKFLOW_SHA") == source
-        and source not in (_ALERT_OTEL_BASE, _ALERT_XNET064_SOURCE)
-        and _alertmanager_xnet064_selected()
+        and source not in (_ALERT_OTEL_BASE, _ALERT_XNET064_SOURCE, _ALERT_OTEL_SOURCE)
     )
 
 
 def _alertmanager_otel_source(binding: dict[str, Any]) -> bool:
-    """Only Q/S from the authenticated live checkout, never a retained C or a main run."""
+    """Distinguish immutable branch Q/S/C from independently admitted current Q/S."""
     files = binding.get("source_files")
+    if _ALERT_OTEL_SOURCE and binding.get("source") == _ALERT_OTEL_SOURCE:
+        if not _alertmanager_otel_selected():
+            return False
+        candidate = _alertmanager_accepted_producer()
+        return binding == candidate or (
+            type(files) is dict
+            and files == {path: candidate["source_files"][path] for path in _ALERT_Q_SOURCE_FILES}
+        )
     return (
         _alertmanager_otel_live_context()
         and binding.get("source") == os.environ["GITHUB_SHA"]
@@ -5662,11 +6304,32 @@ def _alertmanager_authenticated_inputs(
                 and current_artifact_digest == "sha256:" + retained_input[3],
                 "AM_xnet064_retained_input",
             )
+    if _ALERT_OTEL_SOURCE and source == _ALERT_OTEL_SOURCE:
+        require(
+            source_branch == _ALERT_OTEL_BRANCH and _alertmanager_otel_selected(),
+            "AM_otel_exact_source_branch",
+        )
+        if kind in _ALERT_OTEL_INPUTS:
+            retained_input = _ALERT_OTEL_INPUTS[kind]
+            require(
+                (run_id, artifact_id) == retained_input[:2]
+                and current_artifact_digest == "sha256:" + retained_input[3],
+                "AM_otel_retained_input",
+            )
     if source_branch == _ALERT_OTEL_BRANCH:
         require(
-            current
-            and kind in ("qualification", "support")
-            and _alertmanager_otel_source({"source": source, "source_files": current_source_files}),
+            (
+                (current and kind in ("qualification", "support"))
+                or (not current and kind == "candidate" and _alertmanager_otel_selected())
+            )
+            and (
+                source == _ALERT_OTEL_SOURCE
+                if _alertmanager_otel_selected()
+                else os.environ.get("GITHUB_REF") == "refs/heads/" + _ALERT_OTEL_BRANCH
+            )
+            and _alertmanager_otel_source(
+                {"source": source, "source_files": current_source_files} if current else accepted
+            ),
             "AM_otel_authenticated_producer",
         )
     elif source_branch == _ALERT_XNET064_BRANCH:
@@ -5770,7 +6433,7 @@ def _alertmanager_authenticated_inputs(
     if source_branch in (_ALERT_COMPRESS_BRANCH, _ALERT_XNET064_BRANCH, _ALERT_OTEL_BRANCH) or (
         source_branch == "main"
         and (
-            os.environ.get("ALERTMANAGER_PRODUCER_PR") in ("2513", "2508")
+            os.environ.get("ALERTMANAGER_PRODUCER_PR") in ("2513", "2508", "2507")
             or _alertmanager_repair_epoch(accepted) is not None
             or (
                 _ALERT_ACCEPTED_CANDIDATE is not None
@@ -6287,6 +6950,8 @@ def _alertmanager_publication_predecessor(
         "AM_publication_actual_merged_own_PR",
     )
     merge = cast(str, merge)
+    if selected_pr == 2507:
+        _alertmanager_otel_squash(api, pr, merge)
     git = shutil.which("git")
     require(git is not None and Path(git).is_absolute(), "AM_publication_native_Git")
     fresh_directory(work)
@@ -9511,6 +10176,120 @@ def _alertmanager_compress_plan(plan: dict[str, Any] | None) -> bool:
     return True
 
 
+# Public Docker v2 manifest from the immutable, intentionally vulnerable control.
+# This witness is private to the negative scanner. It grants no runtime admission.
+_ALERT_OLD_CONTROL_ROOT = b"""{
+   "schemaVersion": 2,
+   "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+   "config": {
+      "mediaType": "application/vnd.docker.container.image.v1+json",
+      "size": 3975,
+      "digest": "sha256:53622b714941158bc20cc92a7571aef515556218eef914b7b8ec5b2a0cb6f607"
+   },
+   "layers": [
+      {
+         "mediaType": "application/vnd.docker.image.rootfs.diff.tar.gzip",
+         "size": 800495,
+         "digest": "sha256:487858d29734ed603b5bd86f96a8d2e3bee39a06736bad6a93493b3a8ad0500f"
+      },
+      {
+         "mediaType": "application/vnd.docker.image.rootfs.diff.tar.gzip",
+         "size": 324622,
+         "digest": "sha256:6bddf0169a34a405e5ae6b655e5522aaa215579fb95501802a6c71a2463f00d7"
+      },
+      {
+         "mediaType": "application/vnd.docker.image.rootfs.diff.tar.gzip",
+         "size": 15006545,
+         "digest": "sha256:7b1bfd4c953e9e7c03723b3841ba1b96301e9f5f067a233ab8b9aa49f491db92"
+      },
+      {
+         "mediaType": "application/vnd.docker.image.rootfs.diff.tar.gzip",
+         "size": 24590257,
+         "digest": "sha256:3a165cecbd31d518841fd5ac79181338a21ba790e43b175627a1091b21dbf652"
+      },
+      {
+         "mediaType": "application/vnd.docker.image.rootfs.diff.tar.gzip",
+         "size": 477,
+         "digest": "sha256:7e8e6b8e8f5b6ad76653b84a339e171e98798367ae00ddb31ed4e10998d3586f"
+      },
+      {
+         "mediaType": "application/vnd.docker.image.rootfs.diff.tar.gzip",
+         "size": 528,
+         "digest": "sha256:1c9a55af589b85356d8b0a1fa57a07e8b8fa52a24fa7ce5f4f34289d7f4b54b8"
+      },
+      {
+         "mediaType": "application/vnd.docker.image.rootfs.diff.tar.gzip",
+         "size": 32,
+         "digest": "sha256:4f4fb700ef54461cfa02571ae0db9a0dc1e0cdb5577484a6d75e68dc38e8acc1"
+      }
+   ]
+}"""
+
+
+def _alertmanager_old_manifest_control(
+    image: dict[str, Any], metadata: dict[str, Any] | None = None
+) -> str:
+    """Bind an original Docker 29 observation to the old control before and after scanning."""
+    from scripts.ci.prometheus_source_image import canonical_data, exact_data, one_object, require
+
+    raw = _ALERT_OLD_CONTROL_ROOT
+    digest = "sha256:" + sha256(raw).hexdigest()
+    require(
+        _alertmanager_otel_selected()
+        and "prom/alertmanager@" + digest == _ALERT_OLD_RUNTIME_REF
+        and type(image) is dict
+        and image.get("Id") == digest
+        and image.get("RepoDigests") == [_ALERT_OLD_RUNTIME_REF],
+        "AM_otel_old_control_manifest",
+    )
+    root = one_object(raw)
+    exact_data(
+        image.get("Descriptor"),
+        {"mediaType": root["mediaType"], "digest": digest, "size": len(raw)},
+    )
+    exact_data(
+        root["config"],
+        {
+            "mediaType": "application/vnd.docker.container.image.v1+json",
+            "digest": _ALERT_OLD_RUNTIME_CONFIG,
+            "size": 3975,
+        },
+    )
+    fs = image.get("RootFS")
+    require(type(fs) is dict and set(fs) == {"Type", "Layers"}, "AM_otel_control_rootfs")
+    fs = cast(dict[str, Any], fs)
+    rootfs = {"type": fs["Type"], "diff_ids": fs["Layers"]}
+    # Canonical [os, architecture, config, rootfs] of the original 53622b71 config blob.
+    projection = [image.get("Os"), image.get("Architecture"), image.get("Config"), rootfs]
+    require(
+        sha256(canonical_data(projection)).hexdigest()
+        == "50917158f8f72c125b8b9bbbbd2144e9b842d720df4fa5e43f0d5b2c5bcea9fb",  # pragma: allowlist secret - public config projection
+        "AM_otel_control_native_config",
+    )
+    if metadata is not None:
+        scanned = metadata.get("ImageConfig")
+        require(type(scanned) is dict, "AM_otel_control_scan_config")
+        scanned = cast(dict[str, Any], scanned)
+        exact_data(
+            [scanned.get(key) for key in ("os", "architecture", "config", "rootfs")],
+            projection,
+        )
+        exact_data(metadata.get("DiffIDs"), fs["Layers"])
+        exact_data(
+            metadata.get("Layers"),
+            [
+                {"Digest": layer["digest"], "DiffID": diff, "Size": size}
+                for layer, diff, size in zip(
+                    root["layers"],
+                    fs["Layers"],
+                    (1484800, 1262080, 29906432, 50049536, 3584, 5120, 1024),
+                    strict=True,
+                )
+            ],
+        )
+    return digest
+
+
 def _alertmanager_vulnerability_control(
     report: dict[str, Any],
     image_id: str,
@@ -9519,6 +10298,7 @@ def _alertmanager_vulnerability_control(
     qualification_plan: dict[str, Any] | None = None,
     fresh_scan: bool = False,
     live_docker: bool = False,
+    live_manifest: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Check the OLD vulnerable control against its independently qualified scan epoch."""
     from scripts.ci.prometheus_source_image import require
@@ -9565,6 +10345,20 @@ def _alertmanager_vulnerability_control(
         }
         require(type(fresh_scan) is bool, "AM_control_062_scan_phase")
         controlled_ids.update(("CVE-2026-78661", "CVE-2026-97054"))
+    epoch = (qualification_plan or {}).get("derivation_epoch")
+    expected_id = _ALERT_OLD_RUNTIME_CONFIG
+    if live_manifest is not None:
+        require(
+            live_docker
+            and current
+            and fresh_scan is True
+            and epoch == _ALERT_OTEL_EPOCH
+            and len(report["Results"]) == 2,
+            "AM_otel_control_live_only",
+        )
+        expected_id = _alertmanager_old_manifest_control(live_manifest, report["Metadata"])
+    else:
+        require(image_id != _ALERT_OLD_RUNTIME_REF.partition("@")[2], "AM_control_missing_native")
     artifact_id = image_id
     if live_docker:
         # Trivy v0.74.0 pkg/scan/service.go generates a repository-bound ID
@@ -9575,16 +10369,16 @@ def _alertmanager_vulnerability_control(
             and fresh_scan is True
             and type(report.get("Trivy")) is dict
             and report["Trivy"].get("Version") == "0.74.0"
-            and report.get("ArtifactName") == _ALERT_OLD_RUNTIME_CONFIG
+            and report.get("ArtifactName") == expected_id
             and metadata.get("Reference") == _ALERT_OLD_RUNTIME_REF
             and metadata.get("RepoDigests") == [_ALERT_OLD_RUNTIME_REF],
             "AM_compress_live_control_identity",
         )
-        context = f"{_ALERT_OLD_RUNTIME_CONFIG}:index.docker.io/prom/alertmanager"
+        context = f"{expected_id}:index.docker.io/prom/alertmanager"
         artifact_id = "sha256:" + sha256(context.encode("ascii")).hexdigest()
     if compress:
         require(
-            image_id == _ALERT_OLD_RUNTIME_CONFIG
+            image_id == expected_id
             and report.get("ArtifactID") == artifact_id
             and type(report.get("SchemaVersion")) is int
             and report["SchemaVersion"] == 2,
@@ -9595,7 +10389,6 @@ def _alertmanager_vulnerability_control(
             (target, "CVE-2026-116591", "pkg:golang/github.com/klauspost/compress@v1.19.1", "HIGH")
             for target in ("bin/alertmanager", "bin/amtool")
         }
-    epoch = (qualification_plan or {}).get("derivation_epoch")
     xnet064 = epoch in _ALERT_XNET064_EPOCHS
     if xnet064:
         # The older vulnerable control has no 97050 occurrence. The selected #2513
@@ -9685,6 +10478,27 @@ def _alertmanager_vulnerability_control(
                         == "pkg:golang/" + finding["PkgName"] + "@" + finding["InstalledVersion"],
                         "AM_compress_control_package_identity",
                     )
+                if live_manifest is not None and is_controlled:
+                    index = 3 if row["Target"] == "bin/alertmanager" else 2
+                    layer = report["Metadata"]["Layers"][index]
+                    package_id = finding["PkgName"] + "@" + finding["InstalledVersion"]
+                    require(
+                        "PkgPath" not in finding
+                        and finding.get("PkgID") == package_id
+                        and finding.get("Layer")
+                        == {"Digest": layer["Digest"], "DiffID": layer["DiffID"]}
+                        and [
+                            p.get("ID")
+                            for p in row["Packages"]
+                            if p.get("Name") == finding["PkgName"]
+                            and p.get("Version") == finding["InstalledVersion"]
+                            and p.get("Identifier") == identifier
+                            and p.get("Layer") == finding["Layer"]
+                            and "FilePath" not in p
+                        ]
+                        == [package_id],
+                        "AM_otel_control_native_package",
+                    )
                 if is_controlled:
                     controlled.append(occurrence)
                 if cve == "CVE-2026-111943":
@@ -9747,7 +10561,8 @@ def _alertmanager_vulnerability_control(
         "scope": "KNOWN_VULNERABLE_CONTROL_ONLY_NEVER_CANDIDATE",
         "known_HIGH_occurrences": len(found),
         "all_severity_findings_retained": True,
-        "image_config": image_id,
+        "image_config": _ALERT_OLD_RUNTIME_CONFIG if live_manifest is not None else image_id,
+        **({"native_image_id": image_id} if live_manifest is not None else {}),
     }
 
 
@@ -10621,7 +11436,9 @@ def _alertmanager_candidate_payload(
         admission = result.get("producer_admission", {})
         require(type(admission) is dict, "AM_compress_producer_admission")
         starts = _alertmanager_compress_starts(
-            accepted if merged else None, xnet064=_alertmanager_xnet064_source(accepted)
+            accepted if merged else None,
+            xnet064=_alertmanager_xnet064_source(accepted),
+            otel=_alertmanager_otel_source(accepted),
         )
         exact_data(admission.get("prior_builds"), [list(row) for row in sorted(starts)])
     if merged:
@@ -11441,7 +12258,7 @@ def _alertmanager_build_information(
 
 
 # Accepted live scan oracle from original candidate build-info and immutable S packages.
-_ALERT_CURRENT_SCAN_ORACLE: dict[str, dict[str, Any]] = {
+_ALERT_HISTORICAL_2508_SCAN_ORACLE: dict[str, dict[str, Any]] = {
     "subject": {
         "source": "54dc9d25d821a70a9e667bc5f420336d9ee9b47e",  # pragma: allowlist secret - public image identity
         "upstream_version": "0.34.2",
@@ -11761,6 +12578,331 @@ _ALERT_CURRENT_SCAN_ORACLE: dict[str, dict[str, Any]] = {
 }
 
 
+_ALERT_CURRENT_SCAN_ORACLE: dict[str, dict[str, Any]] = {
+    "subject": {
+        "source": "3b9d5c698e2da9394d2b419909b6a3235dfdc472",
+        "upstream_version": "0.34.2",
+        "manifest": "sha256:d0b41c49b0aae987524941941ae154e99505baf94a75ff842e479dde2b321d96",
+        "config": "sha256:164617158b0ebbfecdf303971b3ad3f2ba71533b1042c0679ae5075e830f4cdf",
+        "binary_sha256": {
+            "alertmanager": "8ad592492cd6defe73136ed17af449324667b5885b8e6a5121f945ef5a35074e",
+            "amtool": "4739487bc77ac271a42e539b5cf36da13cf7caf6a863d95b150be47e53ed38a1",
+        },
+    },
+    "expected_OS": {
+        "OS": {
+            "Family": "debian",
+            "Name": "13.7",
+        },
+        "packages": [
+            [
+                "os-pkgs",
+                "debian",
+                "base-files@13.8+deb13u7",
+                "base-files",
+                "13.8+deb13u7",
+                "amd64",
+                "base-files",
+                "13.8+deb13u7",
+                "pkg:deb/debian/base-files@13.8%2Bdeb13u7?arch=amd64&distro=debian-13.7",
+            ],
+            [
+                "os-pkgs",
+                "debian",
+                "ca-certificates@20250419+deb13u1",
+                "ca-certificates",
+                "20250419+deb13u1",
+                "all",
+                "ca-certificates",
+                "20250419+deb13u1",
+                "pkg:deb/debian/ca-certificates@20250419%2Bdeb13u1?arch=all&distro=debian-13.7",
+            ],
+            [
+                "os-pkgs",
+                "debian",
+                "media-types@13.0.0",
+                "media-types",
+                "13.0.0",
+                "all",
+                "media-types",
+                "13.0.0",
+                "pkg:deb/debian/media-types@13.0.0?arch=all&distro=debian-13.7",
+            ],
+            [
+                "os-pkgs",
+                "debian",
+                "netbase@6.5",
+                "netbase",
+                "6.5",
+                "all",
+                "netbase",
+                "6.5",
+                "pkg:deb/debian/netbase@6.5?arch=all&distro=debian-13.7",
+            ],
+            [
+                "os-pkgs",
+                "debian",
+                "tzdata-legacy@2026e-0+deb13u1",
+                "tzdata-legacy",
+                "2026e",
+                "all",
+                "tzdata",
+                "2026e",
+                "pkg:deb/debian/tzdata-legacy@2026e-0%2Bdeb13u1?arch=all&distro=debian-13.7",
+            ],
+            [
+                "os-pkgs",
+                "debian",
+                "tzdata@2026e-0+deb13u1",
+                "tzdata",
+                "2026e",
+                "all",
+                "tzdata",
+                "2026e",
+                "pkg:deb/debian/tzdata@2026e-0%2Bdeb13u1?arch=all&distro=debian-13.7",
+            ],
+        ],
+    },
+    "expected_modules": {
+        "alertmanager": {
+            "github.com/KimMachineGun/automemlimit": "v0.7.5",
+            "github.com/alecthomas/kingpin/v2": "v2.4.0",
+            "github.com/alecthomas/units": "v0.0.0-20240927000941-0f3dac36c52b",
+            "github.com/armon/go-metrics": "v0.4.1",
+            "github.com/aws/aws-sdk-go-v2": "v1.43.2",
+            "github.com/aws/aws-sdk-go-v2/config": "v1.32.33",
+            "github.com/aws/aws-sdk-go-v2/credentials": "v1.19.32",
+            "github.com/aws/aws-sdk-go-v2/feature/ec2/imds": "v1.18.33",
+            "github.com/aws/aws-sdk-go-v2/internal/configsources": "v1.4.33",
+            "github.com/aws/aws-sdk-go-v2/internal/endpoints/v2": "v2.7.33",
+            "github.com/aws/aws-sdk-go-v2/internal/v4a": "v1.4.34",
+            "github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding": "v1.13.14",
+            "github.com/aws/aws-sdk-go-v2/service/internal/presigned-url": "v1.13.33",
+            "github.com/aws/aws-sdk-go-v2/service/signin": "v1.5.2",
+            "github.com/aws/aws-sdk-go-v2/service/sns": "v1.42.2",
+            "github.com/aws/aws-sdk-go-v2/service/sso": "v1.33.2",
+            "github.com/aws/aws-sdk-go-v2/service/ssooidc": "v1.38.2",
+            "github.com/aws/aws-sdk-go-v2/service/sts": "v1.45.2",
+            "github.com/aws/smithy-go": "v1.27.5",
+            "github.com/beorn7/perks": "v1.0.1",
+            "github.com/cenkalti/backoff/v5": "v5.0.3",
+            "github.com/cespare/xxhash/v2": "v2.3.0",
+            "github.com/coreos/go-systemd/v22": "v22.7.0",
+            "github.com/docker/go-units": "v0.5.0",
+            "github.com/felixge/httpsnoop": "v1.0.4",
+            "github.com/fsnotify/fsnotify": "v1.10.1",
+            "github.com/go-logr/logr": "v1.4.4",
+            "github.com/go-logr/stdr": "v1.2.2",
+            "github.com/go-openapi/analysis": "v0.25.5",
+            "github.com/go-openapi/errors": "v0.22.8",
+            "github.com/go-openapi/jsonpointer": "v1.0.0",
+            "github.com/go-openapi/jsonreference": "v1.0.0",
+            "github.com/go-openapi/loads": "v0.25.0",
+            "github.com/go-openapi/runtime": "v0.33.0",
+            "github.com/go-openapi/runtime/server-middleware": "v0.33.0",
+            "github.com/go-openapi/spec": "v0.22.9",
+            "github.com/go-openapi/strfmt": "v0.27.0",
+            "github.com/go-openapi/swag": "v0.28.0",
+            "github.com/go-openapi/swag/cmdutils": "v0.28.0",
+            "github.com/go-openapi/swag/conv": "v0.28.0",
+            "github.com/go-openapi/swag/fileutils": "v0.28.0",
+            "github.com/go-openapi/swag/jsonutils": "v0.28.0",
+            "github.com/go-openapi/swag/loading": "v0.28.0",
+            "github.com/go-openapi/swag/mangling": "v0.28.0",
+            "github.com/go-openapi/swag/netutils": "v0.28.0",
+            "github.com/go-openapi/swag/pools": "v0.28.0",
+            "github.com/go-openapi/swag/stringutils": "v0.28.0",
+            "github.com/go-openapi/swag/typeutils": "v0.28.0",
+            "github.com/go-openapi/swag/yamlutils": "v0.28.0",
+            "github.com/go-openapi/validate": "v0.26.1",
+            "github.com/go-viper/mapstructure/v2": "v2.5.0",
+            "github.com/golang-jwt/jwt/v5": "v5.3.1",
+            "github.com/google/btree": "v1.1.3",
+            "github.com/google/uuid": "v1.6.0",
+            "github.com/grpc-ecosystem/grpc-gateway/v2": "v2.29.0",
+            "github.com/hashicorp/errwrap": "v1.1.0",
+            "github.com/hashicorp/go-immutable-radix": "v1.3.1",
+            "github.com/hashicorp/go-metrics": "v0.6.0",
+            "github.com/hashicorp/go-msgpack/v2": "v2.1.5",
+            "github.com/hashicorp/go-multierror": "v1.1.1",
+            "github.com/hashicorp/go-sockaddr": "v1.0.7",
+            "github.com/hashicorp/golang-lru": "v0.5.4",
+            "github.com/hashicorp/golang-lru/v2": "v2.0.7",
+            "github.com/hashicorp/memberlist": "v0.6.0",
+            "github.com/jessevdk/go-flags": "v1.6.1",
+            "github.com/jpillora/backoff": "v1.0.0",
+            "github.com/julienschmidt/httprouter": "v1.3.0",
+            "github.com/klauspost/compress": "v1.20.2",
+            "github.com/mdlayher/socket": "v0.6.0",
+            "github.com/mdlayher/vsock": "v1.3.0",
+            "github.com/miekg/dns": "v1.1.72",
+            "github.com/munnerz/goautoneg": "v0.0.0-20191010083416-a7dc8b61c822",
+            "github.com/mwitkow/go-conntrack": "v0.0.0-20190716064945-2f068394615f",
+            "github.com/oklog/run": "v1.2.0",
+            "github.com/oklog/ulid/v2": "v2.1.2",
+            "github.com/pbnjay/memory": "v0.0.0-20210728143218-7b4eea64cf58",
+            "github.com/pierrec/lz4/v4": "v4.1.26",
+            "github.com/prometheus/client_golang": "v1.24.1",
+            "github.com/prometheus/client_model": "v0.6.2",
+            "github.com/prometheus/common": "v0.70.1",
+            "github.com/prometheus/exporter-toolkit": "v0.17.1",
+            "github.com/prometheus/procfs": "v0.21.1",
+            "github.com/prometheus/sigv4": "v0.4.1",
+            "github.com/rs/cors": "v1.11.1",
+            "github.com/sean-/seed": "v0.0.0-20170313163322-e2103e2c3529",
+            "github.com/twmb/franz-go": "v1.21.5",
+            "github.com/twmb/franz-go/pkg/kmsg": "v1.13.1",
+            "github.com/twmb/franz-go/plugin/kslog": "v1.0.0",
+            "github.com/xhit/go-str2duration/v2": "v2.1.0",
+            "go.opentelemetry.io/auto/sdk": "v1.2.1",
+            "go.opentelemetry.io/contrib/instrumentation/net/http/httptrace/otelhttptrace": "v0.69.0",
+            "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp": "v0.69.0",
+            "go.opentelemetry.io/otel": "v1.47.0",
+            "go.opentelemetry.io/otel/exporters/otlp/otlptrace": "v1.45.0",
+            "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc": "v1.45.0",
+            "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp": "v1.45.0",
+            "go.opentelemetry.io/otel/log": "v1.47.0",
+            "go.opentelemetry.io/otel/metric": "v1.47.0",
+            "go.opentelemetry.io/otel/sdk": "v1.47.0",
+            "go.opentelemetry.io/otel/trace": "v1.47.0",
+            "go.opentelemetry.io/proto/otlp": "v1.11.0",
+            "go.yaml.in/yaml/v2": "v2.4.4",
+            "go.yaml.in/yaml/v3": "v3.0.5",
+            "golang.org/x/crypto": "v0.60.0",
+            "golang.org/x/net": "v0.64.0",
+            "golang.org/x/oauth2": "v0.36.0",
+            "golang.org/x/sync": "v0.25.0",
+            "golang.org/x/sys": "v0.50.0",
+            "golang.org/x/text": "v0.44.0",
+            "golang.org/x/time": "v0.15.0",
+            "google.golang.org/genproto/googleapis/api": "v0.0.0-20260803160001-6ac0973c030d",
+            "google.golang.org/genproto/googleapis/rpc": "v0.0.0-20260803160001-6ac0973c030d",
+            "google.golang.org/grpc": "v1.83.2",
+            "google.golang.org/protobuf": "v1.36.11",
+            "gopkg.in/telebot.v3": "v3.3.8",
+            "gopkg.in/yaml.v2": "v2.4.0",
+            "stdlib": "v1.27.5",
+            "github.com/prometheus/alertmanager": "0.34.2",
+        },
+        "amtool": {
+            "github.com/alecthomas/kingpin/v2": "v2.4.0",
+            "github.com/alecthomas/units": "v0.0.0-20240927000941-0f3dac36c52b",
+            "github.com/armon/go-metrics": "v0.4.1",
+            "github.com/aws/aws-sdk-go-v2": "v1.43.2",
+            "github.com/aws/aws-sdk-go-v2/config": "v1.32.33",
+            "github.com/aws/aws-sdk-go-v2/credentials": "v1.19.32",
+            "github.com/aws/aws-sdk-go-v2/feature/ec2/imds": "v1.18.33",
+            "github.com/aws/aws-sdk-go-v2/internal/configsources": "v1.4.33",
+            "github.com/aws/aws-sdk-go-v2/internal/endpoints/v2": "v2.7.33",
+            "github.com/aws/aws-sdk-go-v2/internal/v4a": "v1.4.34",
+            "github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding": "v1.13.14",
+            "github.com/aws/aws-sdk-go-v2/service/internal/presigned-url": "v1.13.33",
+            "github.com/aws/aws-sdk-go-v2/service/signin": "v1.5.2",
+            "github.com/aws/aws-sdk-go-v2/service/sso": "v1.33.2",
+            "github.com/aws/aws-sdk-go-v2/service/ssooidc": "v1.38.2",
+            "github.com/aws/aws-sdk-go-v2/service/sts": "v1.45.2",
+            "github.com/aws/smithy-go": "v1.27.5",
+            "github.com/beorn7/perks": "v1.0.1",
+            "github.com/cenkalti/backoff/v5": "v5.0.3",
+            "github.com/cespare/xxhash/v2": "v2.3.0",
+            "github.com/coreos/go-systemd/v22": "v22.7.0",
+            "github.com/felixge/httpsnoop": "v1.0.4",
+            "github.com/fsnotify/fsnotify": "v1.10.1",
+            "github.com/go-logr/logr": "v1.4.4",
+            "github.com/go-logr/stdr": "v1.2.2",
+            "github.com/go-openapi/analysis": "v0.25.5",
+            "github.com/go-openapi/errors": "v0.22.8",
+            "github.com/go-openapi/jsonpointer": "v1.0.0",
+            "github.com/go-openapi/jsonreference": "v1.0.0",
+            "github.com/go-openapi/loads": "v0.25.0",
+            "github.com/go-openapi/runtime": "v0.33.0",
+            "github.com/go-openapi/runtime/server-middleware": "v0.33.0",
+            "github.com/go-openapi/spec": "v0.22.9",
+            "github.com/go-openapi/strfmt": "v0.27.0",
+            "github.com/go-openapi/swag": "v0.28.0",
+            "github.com/go-openapi/swag/cmdutils": "v0.28.0",
+            "github.com/go-openapi/swag/conv": "v0.28.0",
+            "github.com/go-openapi/swag/fileutils": "v0.28.0",
+            "github.com/go-openapi/swag/jsonutils": "v0.28.0",
+            "github.com/go-openapi/swag/loading": "v0.28.0",
+            "github.com/go-openapi/swag/mangling": "v0.28.0",
+            "github.com/go-openapi/swag/netutils": "v0.28.0",
+            "github.com/go-openapi/swag/pools": "v0.28.0",
+            "github.com/go-openapi/swag/stringutils": "v0.28.0",
+            "github.com/go-openapi/swag/typeutils": "v0.28.0",
+            "github.com/go-openapi/swag/yamlutils": "v0.28.0",
+            "github.com/go-openapi/validate": "v0.26.1",
+            "github.com/go-viper/mapstructure/v2": "v2.5.0",
+            "github.com/golang-jwt/jwt/v5": "v5.3.1",
+            "github.com/google/btree": "v1.1.3",
+            "github.com/google/uuid": "v1.6.0",
+            "github.com/grpc-ecosystem/grpc-gateway/v2": "v2.29.0",
+            "github.com/hashicorp/errwrap": "v1.1.0",
+            "github.com/hashicorp/go-immutable-radix": "v1.3.1",
+            "github.com/hashicorp/go-metrics": "v0.6.0",
+            "github.com/hashicorp/go-msgpack/v2": "v2.1.5",
+            "github.com/hashicorp/go-multierror": "v1.1.1",
+            "github.com/hashicorp/go-sockaddr": "v1.0.7",
+            "github.com/hashicorp/golang-lru": "v0.5.4",
+            "github.com/hashicorp/golang-lru/v2": "v2.0.7",
+            "github.com/hashicorp/memberlist": "v0.6.0",
+            "github.com/jpillora/backoff": "v1.0.0",
+            "github.com/klauspost/compress": "v1.20.2",
+            "github.com/mdlayher/socket": "v0.6.0",
+            "github.com/mdlayher/vsock": "v1.3.0",
+            "github.com/miekg/dns": "v1.1.72",
+            "github.com/munnerz/goautoneg": "v0.0.0-20191010083416-a7dc8b61c822",
+            "github.com/mwitkow/go-conntrack": "v0.0.0-20190716064945-2f068394615f",
+            "github.com/oklog/run": "v1.2.0",
+            "github.com/oklog/ulid/v2": "v2.1.2",
+            "github.com/pierrec/lz4/v4": "v4.1.26",
+            "github.com/prometheus/client_golang": "v1.24.1",
+            "github.com/prometheus/client_model": "v0.6.2",
+            "github.com/prometheus/common": "v0.70.1",
+            "github.com/prometheus/exporter-toolkit": "v0.17.1",
+            "github.com/prometheus/procfs": "v0.21.1",
+            "github.com/prometheus/sigv4": "v0.4.1",
+            "github.com/sean-/seed": "v0.0.0-20170313163322-e2103e2c3529",
+            "github.com/twmb/franz-go": "v1.21.5",
+            "github.com/twmb/franz-go/pkg/kmsg": "v1.13.1",
+            "github.com/twmb/franz-go/plugin/kslog": "v1.0.0",
+            "github.com/xhit/go-str2duration/v2": "v2.1.0",
+            "github.com/xlab/treeprint": "v1.2.0",
+            "go.opentelemetry.io/auto/sdk": "v1.2.1",
+            "go.opentelemetry.io/contrib/instrumentation/net/http/httptrace/otelhttptrace": "v0.69.0",
+            "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp": "v0.69.0",
+            "go.opentelemetry.io/otel": "v1.47.0",
+            "go.opentelemetry.io/otel/exporters/otlp/otlptrace": "v1.45.0",
+            "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc": "v1.45.0",
+            "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp": "v1.45.0",
+            "go.opentelemetry.io/otel/log": "v1.47.0",
+            "go.opentelemetry.io/otel/metric": "v1.47.0",
+            "go.opentelemetry.io/otel/sdk": "v1.47.0",
+            "go.opentelemetry.io/otel/trace": "v1.47.0",
+            "go.opentelemetry.io/proto/otlp": "v1.11.0",
+            "go.yaml.in/yaml/v2": "v2.4.4",
+            "go.yaml.in/yaml/v3": "v3.0.5",
+            "golang.org/x/crypto": "v0.60.0",
+            "golang.org/x/mod": "v0.42.0",
+            "golang.org/x/net": "v0.64.0",
+            "golang.org/x/oauth2": "v0.36.0",
+            "golang.org/x/sync": "v0.25.0",
+            "golang.org/x/sys": "v0.50.0",
+            "golang.org/x/text": "v0.44.0",
+            "golang.org/x/time": "v0.15.0",
+            "google.golang.org/genproto/googleapis/api": "v0.0.0-20260803160001-6ac0973c030d",
+            "google.golang.org/genproto/googleapis/rpc": "v0.0.0-20260803160001-6ac0973c030d",
+            "google.golang.org/grpc": "v1.83.2",
+            "google.golang.org/protobuf": "v1.36.11",
+            "gopkg.in/telebot.v3": "v3.3.8",
+            "gopkg.in/yaml.v2": "v2.4.0",
+            "stdlib": "v1.27.5",
+            "github.com/prometheus/alertmanager": "0.34.2",
+        },
+    },
+}
+
+
 def _alertmanager_accepted_live_profile() -> tuple[dict[str, Any], str]:
     """Join the configured immutable subject to its independent static inventory profile."""
     from scripts.ci.prometheus_source_image import require
@@ -11909,7 +13051,10 @@ def _alertmanager_candidate_inventory(
         require(upstream_version == version, "AM_scan_upstream_profile")
         selected_compress = _alertmanager_repair_epoch(selected) is not None
         require(
-            (qualification_plan is None and not _alertmanager_xnet064_source(selected))
+            (
+                qualification_plan is None
+                and _alertmanager_repair_epoch(selected) not in _ALERT_XNET064_EPOCHS
+            )
             or (
                 qualification_plan is not None
                 and _alertmanager_repair_plan_matches(selected, qualification_plan)
@@ -13200,8 +14345,362 @@ def _alertmanager_docker_load_transport(
     return record
 
 
+def _alertmanager_live_scan_id(selected: dict[str, Any], work: Path) -> str:
+    """Use the preparing step's native operand. Only its authenticated pull may use an OCI ID."""
+    from scripts.ci.prometheus_source_image import exact_data, one_object, require
+
+    graph = selected["graph"]
+    config_id = str(graph["config"]["digest"])
+    if not _ALERT_OTEL_SOURCE or selected["source"] != _ALERT_OTEL_SOURCE:
+        return config_id
+    operand = os.environ.get("AM_IMAGE_ID", "")
+    if operand == config_id:
+        return config_id
+    run = os.environ.get("GITHUB_RUN_ID", "")
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+    event = os.environ.get("GITHUB_EVENT_NAME", "")
+    root = Path(os.environ.get("RUNNER_TEMP", ""))
+    suffix = f"{run}-{attempt}"
+    payload = root / f"alertmanager-consumer-{suffix}" / "candidate/candidate-observation.json"
+    require(
+        _alertmanager_otel_selected()
+        and operand == graph["manifest"]["digest"]
+        and event in ("pull_request", "push", "schedule")
+        and all(re.fullmatch(r"[1-9][0-9]*", v) for v in (run, attempt))
+        and root.is_absolute()
+        and work == root / f"alertmanager-live-security-{suffix}"
+        and root.resolve(strict=True) == root
+        and os.environ.get("AM_OBSERVATION") == str(payload),
+        "AM_live_published_operand",
+    )
+    candidate = one_object(_alertmanager_contract_file(payload))
+    mode = "ordinary_published_PR" if event == "pull_request" else "ordinary_published_main"
+    exact_data(
+        candidate.get("published_image"), _alertmanager_native_publication(candidate, operand, mode)
+    )
+    return operand
+
+
+def _alertmanager_scan_layout(
+    raw: bytes, layout: Path, graph: dict[str, Any], deadline: float
+) -> dict[str, str]:
+    """Verify the complete native export and preserve its original OCI, Docker and layer bytes."""
+    from scripts.ci.prometheus_source_image import (
+        check_deadline,
+        exact_data,
+        fresh_directory,
+        one_object,
+        require,
+    )
+
+    def name(record: dict[str, Any]) -> str:
+        digest = record["digest"]
+        require(
+            type(digest) is str and re.fullmatch(r"sha256:[a-f0-9]{64}", digest) is not None,
+            "AM_export_digest",
+        )
+        return "blobs/sha256/" + cast(str, digest)[7:]
+
+    _alertmanager_contract_manifest(graph, None)
+    manifest, config, layers = graph["manifest"], graph["config"], graph["layers"]
+    bindings = [manifest, config, *layers]
+    blobs = {name(row): row for row in bindings}
+    require(len(blobs) == len(bindings), "AM_export_unique_blobs")
+    expected: dict[str, Any] = {
+        "oci-layout": {"imageLayoutVersion": "1.0.0"},
+        "index.json": {
+            "schemaVersion": 2,
+            "mediaType": "application/vnd.oci.image.index.v1+json",
+            "manifests": [
+                {
+                    **manifest,
+                    "annotations": {
+                        "containerd.io/distribution.source.ghcr.io": "katsiarynakavaleuskaya/pulseplate"
+                    },
+                }
+            ],
+        },
+        "manifest.json": [
+            {"Config": name(config), "RepoTags": None, "Layers": [name(v) for v in layers]}
+        ],
+    }
+    dirs = {"blobs", "blobs/sha256"}
+    remaining = set(blobs) | set(expected) | dirs
+    require(0 < len(raw) <= sum(b["size"] for b in bindings) + 256 * 1024, "AM_export_size")
+    fresh_directory(layout)
+    fresh_directory(layout / "blobs")
+    fresh_directory(layout / "blobs/sha256")
+    hashes: dict[str, str] = {}
+    stream = io.BytesIO(raw)
+    while remaining:
+        check_deadline(deadline)
+        # Decode one physical USTAR header. Never follow links, PAX paths or long-name records.
+        header = stream.read(512)
+        try:
+            item = tarfile.TarInfo.frombuf(header, "ascii", "strict")
+        except (tarfile.HeaderError, UnicodeError) as error:
+            raise ValueError("AM_export_header") from error
+        key = item.name
+        require(key in remaining, "AM_export_inventory")
+        literal = key + "/" if key in dirs else key
+        require(
+            header[:100] == literal.encode("ascii").ljust(100, b"\0")
+            and header[257:265] == b"ustar\x0000"
+            and header[345:] == bytes(167)
+            and item.uid == item.gid == item.mtime == item.devmajor == item.devminor == 0
+            and not (item.uname or item.gname or item.linkname),
+            "AM_export_header",
+        )
+        remaining.remove(key)
+        if key in dirs:
+            require(
+                item.type == tarfile.DIRTYPE and item.mode == 0o755 and item.size == 0,
+                "AM_export_directory",
+            )
+            continue
+        mode = 0o644 if key in ("index.json", "manifest.json") else 0o444
+        require(
+            item.type == tarfile.REGTYPE
+            and item.mode == mode
+            and 0 < item.size <= (blobs[key]["size"] if key in blobs else 65536),
+            "AM_export_regular",
+        )
+        body = stream.read(item.size)
+        padding = -item.size % 512
+        require(
+            len(body) == item.size and stream.read(padding) == bytes(padding), "AM_export_padding"
+        )
+        digest = sha256(body).hexdigest()
+        if key in blobs:
+            require(
+                item.size == blobs[key]["size"] and "sha256:" + digest == blobs[key]["digest"],
+                "AM_export_blob",
+            )
+            if key == name(manifest):
+                require(body == _DEPLOY_ALERTMANAGER_OCI_ROOT, "AM_export_raw_manifest")
+            if key == name(config):
+                exact_data(one_object(body), graph["configuration"])
+        else:
+            exact_data(_alertmanager_contract_json(body), expected[key])
+        hashes[key] = digest
+        with (layout / key).open("xb") as target:
+            target.write(body)
+        (layout / key).chmod(0o600)
+    require(stream.read(1025) == bytes(1024), "AM_export_end")
+    return hashes
+
+
+def _alertmanager_verify_scan_layout(layout: Path, hashes: dict[str, str], deadline: float) -> None:
+    """The scanner must read the identical private layout and leave it intact."""
+    from scripts.ci.prometheus_source_image import file_hash, real_directory, require
+
+    dirs = ("", "blobs", "blobs/sha256")
+    seen = set()
+    for prefix in dirs:
+        current = layout / prefix
+        real_directory(current)
+        for member in current.iterdir():
+            key = member.relative_to(layout).as_posix()
+            if key not in dirs:
+                require(
+                    key in hashes and file_hash(member, deadline) == hashes[key],
+                    "AM_export_scan_drift",
+                )
+                seen.add(key)
+    require(seen == set(hashes), "AM_export_scan_inventory")
+
+
+def _alertmanager_published_scan_layers(
+    layout: Path, graph: dict[str, Any], report: dict[str, Any], deadline: float
+) -> None:
+    """Bind the fresh Trivy layer and package evidence to the authenticated image bytes."""
+    from scripts.ci.prometheus_source_image import (
+        _blob,
+        _gunzip,
+        check_deadline,
+        exact_data,
+        require,
+    )
+
+    exact_data(report.get("Trivy"), {"Version": "0.74.0"})
+    layers, diffs = graph["layers"], graph["diff_ids"]
+    require(len(layers) == len(diffs) == 22, "AM_OCI_layer_count")
+    # The thirteen base layers are stored as plain tar. A cached scan of a
+    # different transport can report other compressed digests for the same DiffIDs.
+    rows = []
+    for i, (descriptor, diff_id) in enumerate(zip(layers, diffs, strict=True)):
+        check_deadline(deadline)
+        media = "application/vnd.oci.image.layer.v1.tar" + ("+gzip" if i >= 13 else "")
+        require(descriptor["mediaType"] == media, "AM_OCI_layer_media")
+        raw = _blob(layout, descriptor)
+        expanded = _gunzip(raw, 512 * 1024**2) if i >= 13 else raw
+        require(
+            expanded and "sha256:" + sha256(expanded).hexdigest() == diff_id, "AM_OCI_layer_content"
+        )
+        rows.append({"Digest": descriptor["digest"], "DiffID": diff_id, "Size": len(expanded)})
+    exact_data(report["Metadata"].get("Layers"), rows)
+    os_layers = {
+        "base-files": 0,
+        "netbase": 1,
+        "tzdata": 2,
+        "tzdata-legacy": 3,
+        "media-types": 4,
+        "ca-certificates": 12,
+    }
+    binaries = {"usr/bin/alertmanager": 13, "usr/bin/amtool": 14}
+    results = report.get("Results")
+    require(type(results) is list and len(results) == 3, "AM_OCI_target_count")
+    seen = set()
+    for result in cast(list[Any], results):
+        require(type(result) is dict, "AM_OCI_target")
+        system = result.get("Class") == "os-pkgs"
+        target = "debian" if system else result.get("Target")
+        require(
+            (
+                system
+                and result.get("Type") == "debian"
+                or not system
+                and result.get("Class") == "lang-pkgs"
+                and result.get("Type") == "gobinary"
+                and target in binaries
+            )
+            and target not in seen,
+            "AM_OCI_target",
+        )
+        seen.add(target)
+        packages = result.get("Packages")
+        require(type(packages) is list and packages, "AM_OCI_layer_packages")
+        by_id: dict[str, dict[str, Any]] = {}
+        for pkg in packages:
+            require(
+                type(pkg) is dict
+                and type(pkg.get("Name")) is str
+                and type(pkg.get("ID")) is str
+                and pkg["ID"]
+                and pkg["ID"] not in by_id,
+                "AM_OCI_package_id",
+            )
+            idx = os_layers.get(pkg["Name"]) if system else binaries[target]
+            require(idx is not None, "AM_OCI_package_layer")
+            i = cast(int, idx)
+            exact_data(pkg.get("Layer"), {"Digest": rows[i]["Digest"], "DiffID": diffs[i]})
+            by_id[pkg["ID"]] = pkg
+        findings = result.get("Vulnerabilities", [])
+        require(type(findings) is list, "AM_OCI_layer_findings")
+        for finding in findings:
+            require(
+                type(finding) is dict
+                and type(finding.get("PkgID")) is str
+                and finding["PkgID"] in by_id,
+                "AM_OCI_finding_id",
+            )
+            linked = by_id[finding["PkgID"]]
+            require(
+                finding.get("PkgName") == linked["Name"]
+                and finding.get("InstalledVersion") == linked["Version"],
+                "AM_OCI_finding_package",
+            )
+            exact_data(finding.get("Layer"), linked["Layer"])
+
+
+def _alertmanager_scan_published_oci(
+    native: Native,
+    prefix: list[str],
+    environment: dict[str, str],
+    work: Path,
+    deadline: float,
+    selected: dict[str, Any],
+    image: dict[str, Any],
+    scan: Callable[..., dict[str, Any]],
+) -> dict[str, Any]:
+    """Trivy 0.74 cannot consume a mixed-compression Docker export as a classic archive."""
+    import shutil
+    from scripts.ci.prometheus_source_image import exact_data, file_hash, one_object, require
+
+    graph = selected["graph"]
+    reference, config_id = _alertmanager_contract_subject()
+    actual = image["Id"]
+    require(
+        actual == graph["manifest"]["digest"]
+        and _alertmanager_contract_image([image], actual) == "accepted",
+        "AM_live_published_image",
+    )
+    maximum = (
+        sum(v["size"] for v in (graph["manifest"], graph["config"], *graph["layers"])) + 256 * 1024
+    )
+    require(
+        0 < maximum <= 256 * 1024**2
+        and shutil.disk_usage(work).free >= 2 * maximum + 512 * 1024**2,
+        "AM_export_free_space",
+    )
+    with tempfile.TemporaryDirectory(dir=work, prefix="published-") as temporary:
+        root = Path(temporary)
+        archive, layout = root / "published.tar", root / "layout"
+        native.run(
+            [*prefix, "image", "save", "--output", str(archive), reference],
+            "live-published-export",
+            environment,
+            cwd=work,
+            maximum_seconds=90,
+            watched_output=root,
+        )
+        digest = file_hash(archive, deadline, maximum_bytes=maximum)
+        require(archive.lstat().st_uid == os.getuid(), "AM_export_owner")
+        fd = os.open(archive, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            meta = os.fstat(fd)
+            require(
+                stat.S_ISREG(meta.st_mode)
+                and meta.st_nlink == 1
+                and 0 < meta.st_size <= maximum
+                and meta.st_uid == os.getuid()
+                and os.path.samestat(meta, archive.lstat()),
+                "AM_export_read_identity",
+            )
+            raw = os.pread(fd, meta.st_size + 1, 0)
+        finally:
+            os.close(fd)
+        require(
+            sha256(raw).hexdigest() == digest and len(raw) == meta.st_size, "AM_export_read_drift"
+        )
+        hashes = _alertmanager_scan_layout(raw, layout, graph, deadline)
+        del raw
+        _alertmanager_verify_scan_layout(layout, hashes, deadline)
+        report = scan("image", str(layout), "current-candidate-full-supported", archive_input=True)
+        _alertmanager_verify_scan_layout(layout, hashes, deadline)
+        require(
+            file_hash(archive, deadline, maximum_bytes=maximum) == digest, "AM_export_post_drift"
+        )
+        metadata = report.get("Metadata")
+        require(
+            report.get("ArtifactName") == str(layout)
+            and report.get("ArtifactID") == config_id
+            and type(metadata) is dict
+            and metadata.get("ImageID") == config_id,
+            "AM_live_OCI_scan_subject",
+        )
+        metadata = cast(dict[str, Any], metadata)
+        exact_data(metadata.get("DiffIDs"), graph["diff_ids"])
+        exact_data(metadata.get("ImageConfig"), graph["configuration"])
+        _alertmanager_published_scan_layers(layout, graph, report, deadline)
+        current = one_object(
+            native.run(
+                [*prefix, "image", "inspect", "--format", "{{json .}}", actual],
+                "live-published-reinspect",
+                environment,
+                cwd=work,
+                maximum_seconds=30,
+            )
+        )
+        require(
+            _alertmanager_contract_image([current], actual) == "accepted",
+            "AM_live_published_reinspect",
+        )
+        return report
+
+
 def _alertmanager_live_security(args: argparse.Namespace) -> None:
-    """Run the four current unsuppressed controls against local image IDs and one observed DB."""
+    """Run the four unsuppressed controls against the prepared subjects and one observed DB."""
     import shutil
     import signal
     from scripts.ci.prometheus_source_image import (
@@ -13274,7 +14773,7 @@ def _alertmanager_live_security(args: argparse.Namespace) -> None:
         }
         docker = shutil.which("docker")
         require(docker is not None and Path(docker).is_absolute(), "AM_live_Docker")
-        prefix = [docker, "--config", str(config)]
+        prefix = [cast(str, docker), "--config", str(config)]
         from scripts.ci.prometheus_source_image import (
             Artifact,
             GO,
@@ -13398,6 +14897,8 @@ def _alertmanager_live_security(args: argparse.Namespace) -> None:
             ]
             if kind == "image":
                 command += ["--input"] if archive_input else ["--image-src", "docker"]
+                if archive_input and label == "current-candidate-full-supported":
+                    command += ["--cache-backend", "memory"]
             native.run(
                 [*command, subject],
                 label,
@@ -13452,7 +14953,7 @@ def _alertmanager_live_security(args: argparse.Namespace) -> None:
             )
             current_epoch = selected["source"] != _ALERT_HISTORICAL_C10["source"]
             graph = selected["graph"]
-            image_id = graph["config"]["digest"]
+            image_id = _alertmanager_live_scan_id(selected, work)
             image = one_object(
                 native.run(
                     [*prefix, "image", "inspect", "--format", "{{json .}}", image_id],
@@ -13495,7 +14996,16 @@ def _alertmanager_live_security(args: argparse.Namespace) -> None:
                         "AM_live_base_scan_subject",
                     )
                 result["base"] = _alertmanager_support_inventory(base_report)
-            candidate_report = scan("image", image_id, "current-candidate-full-supported")
+            config_id = graph["config"]["digest"]
+            if image_id == config_id:
+                candidate_report = scan("image", image_id, "current-candidate-full-supported")
+            else:
+                # Select the proven OCI path before the scan. A scan failure remains terminal.
+                candidate_report = _alertmanager_scan_published_oci(
+                    native, prefix, environment, work, deadline, selected, image, scan
+                )
+                result["published_native_image_id"] = image_id
+                result["published_content_config"] = config_id
             if fresh_profile:
                 require(
                     _alertmanager_os_inventory(base_report)
@@ -13504,7 +15014,7 @@ def _alertmanager_live_security(args: argparse.Namespace) -> None:
                 )
             result["candidate"] = _alertmanager_candidate_inventory(
                 candidate_report,
-                image_id,
+                config_id,
                 None,
                 None,
                 current=current_epoch,
@@ -13529,14 +15039,28 @@ def _alertmanager_live_security(args: argparse.Namespace) -> None:
                     maximum_seconds=30,
                 )
             )
-            require(
-                _alertmanager_contract_image([old], _ALERT_OLD_RUNTIME_CONFIG) == "old"
-                and (not compress or old.get("RepoDigests") == [_ALERT_OLD_RUNTIME_REF]),
-                "AM_live_actual_old_control",
-            )
+            if old.get("Id") == _ALERT_OLD_RUNTIME_CONFIG:
+                require(
+                    _alertmanager_contract_image([old], _ALERT_OLD_RUNTIME_CONFIG) == "old"
+                    and (not compress or old.get("RepoDigests") == [_ALERT_OLD_RUNTIME_REF]),
+                    "AM_live_actual_old_control",
+                )
+                old_id = _ALERT_OLD_RUNTIME_CONFIG
+                old_manifest = None
+            else:
+                require(
+                    current_epoch
+                    and compress
+                    and _alertmanager_otel_source(selected)
+                    and inspected["plan"].get("derivation_epoch") == _ALERT_OTEL_EPOCH,
+                    "AM_live_actual_old_control",
+                )
+                old_id = _alertmanager_old_manifest_control(old)
+                old_manifest = old
             result["old_control"] = _alertmanager_vulnerability_control(
-                scan("image", _ALERT_OLD_RUNTIME_CONFIG, "current-known-vulnerable-control"),
-                _ALERT_OLD_RUNTIME_CONFIG,
+                scan("image", old_id, "current-known-vulnerable-control"),
+                old_id,
+                live_manifest=old_manifest,
                 current=current_epoch,
                 qualification_plan=inspected["plan"],
                 **({"live_docker": True} if compress else {}),
@@ -13870,6 +15394,48 @@ def _alertmanager_final_security(
     return reports
 
 
+def _alertmanager_native_publication(
+    candidate: dict[str, Any], image_id: str, mode: str
+) -> dict[str, str]:
+    """Bind the original execution ID to the current selection, never a local producer."""
+    from scripts.ci.prometheus_source_image import require
+
+    selected = _alertmanager_accepted_producer()
+    graph = selected["graph"]
+    root = _DEPLOY_ALERTMANAGER_OCI_ROOT
+    require(
+        mode in ("ordinary_published_PR", "ordinary_published_main")
+        and selected["source"] != _ALERT_HISTORICAL_C10["source"]
+        and candidate.get("source") == selected["source"]
+        and candidate.get("graph") == graph
+        and "producer_admission" not in candidate
+        and _alertmanager_upstream_identity(candidate.get("root_inputs"), current=True) == "0.34.2"
+        and image_id in (graph["config"]["digest"], graph["manifest"]["digest"])
+        and image_id != _ALERT_OLD_RUNTIME_CONFIG,
+        "AM_native_published_selection",
+    )
+    _alertmanager_contract_manifest(graph, root)
+    return {"mode": mode, "image_id": image_id, "manifest_sha256": sha256(root).hexdigest()}
+
+
+def _alertmanager_prepared_publication(
+    candidate: dict[str, Any], prepared: dict[str, Any], route: dict[str, Any]
+) -> dict[str, str]:
+    """Project only the authenticated ordinary pull into the native observation."""
+    from scripts.ci.prometheus_source_image import require
+
+    binding = _alertmanager_native_publication(candidate, prepared["image_id"], route["mode"])
+    require(
+        route["upstream_version"] == "0.34.2"
+        and prepared["publication_predecessor"]["upstream_version"] == "0.34.2"
+        and prepared.get("registry_login") is True
+        and prepared["docker_load_transport"] is None
+        and prepared.get("manifest_sha256") == binding["manifest_sha256"],
+        "AM_prepared_publication",
+    )
+    return binding
+
+
 def _alertmanager_native_candidate(
     candidate: dict[str, Any],
     observation: Path,
@@ -13880,10 +15446,29 @@ def _alertmanager_native_candidate(
     material_root: Path | None = None,
     producer_image: bool = False,
 ) -> dict[str, Any]:
-    """Run retained local OCI bytes through the existing bounded Linux fixture owner."""
+    """Run retained bytes or the exact authenticated pull through the Linux fixture owner."""
     from scripts.ci.prometheus_source_image import Native, fresh_directory, require
 
     require(type(producer_image) is bool, "AM_native_scope_type")
+    image_id = candidate["graph"]["config"]["digest"]
+    published = "published_image" in candidate
+    if published:
+        if prepared is None or producer_image:
+            raise ValueError("AM_native_published_scope")
+        binding = _alertmanager_prepared_publication(candidate, prepared, prepared["admission"])
+        require(candidate["published_image"] == binding, "AM_native_published_binding")
+        image_id = binding["image_id"]
+    elif prepared is not None and (
+        prepared.get("registry_login") is True
+        or prepared.get("admission", {}).get("mode")
+        in ("ordinary_published_PR", "ordinary_published_main")
+    ):
+        require(
+            prepared["admission"]["upstream_version"] == "0.34.1"
+            and candidate["source"] == _ALERT_HISTORICAL_C10["source"]
+            and candidate["graph"] == _ALERT_HISTORICAL_C10["graph"],
+            "AM_prepared_native_publication_required",
+        )
     require(
         not producer_image or prepared is None and material_root is None,
         "AM_producer_native_not_selected_consumer",
@@ -13959,7 +15544,7 @@ def _alertmanager_native_candidate(
             )
         else:
             require(
-                prepared.get("image_id") == candidate["graph"]["config"]["digest"],
+                prepared.get("image_id") == image_id,
                 "AM_prepared_native_identity",
             )
             result["docker_load_transport"] = prepared["docker_load_transport"]
@@ -13971,7 +15556,7 @@ def _alertmanager_native_candidate(
                     "inspect",
                     "--format",
                     "{{json .}}",
-                    candidate["graph"]["config"]["digest"],
+                    image_id,
                 ],
                 "native-retained-image",
                 env,
@@ -13980,10 +15565,18 @@ def _alertmanager_native_candidate(
             )
         )
         require(
-            image.get("Id") == candidate["graph"]["config"]["digest"]
+            image.get("Id") == image_id
             and image.get("RootFS", {}).get("Layers") == candidate["graph"]["diff_ids"],
             "AM_native_same_retained_graph",
         )
+        if published:
+            require(
+                _alertmanager_contract_image(
+                    [image], image_id, published=_DEPLOY_ALERTMANAGER_OCI_ROOT
+                )
+                == "accepted",
+                "AM_native_published_reinspection",
+            )
         env["ALERTMANAGER_NATIVE_SECONDS"] = str(
             int(limits["NATIVE_SECONDS"] - (time.monotonic() - started))
         )
@@ -13994,7 +15587,7 @@ def _alertmanager_native_candidate(
             "tests.test_notify_premium_alias_checkpoint_failure",
             "--native-alertmanager",
             "--alertmanager-image-id",
-            candidate["graph"]["config"]["digest"],
+            image_id,
             "--alertmanager-config-sha256",
             _ALERT_Q_SOURCE_FILES["deploy/alertmanager/alertmanager.yml"],
             "--alertmanager-observation",
@@ -14168,13 +15761,18 @@ _ALERT_COMPRESS_BASE_FETCHER = "38793bd794a423d5263a787efb9588f6c04147b14210e466
 _ALERT_XNET064_BASE_FETCHER = "04c6a204a08e10f92d0cd9f179c048211bdf265d1a7effc8395a5b0f6f0fce33"  # pragma: allowlist secret - pinned public Git bytes
 
 
+_ALERT_OTEL_BASE_FETCHER = "90347b55ae649cbbeb684d4ff505f7b64285dd47f9a5a8f58de7997dc43831b5"  # pragma: allowlist secret - 8573a3f02 Git bytes
+
+
 def _alertmanager_previous_0342() -> dict[str, Any]:
     """The immediately preceding Compose subject is configuration-only evidence."""
+    if _alertmanager_otel_selected():
+        return _alertmanager_prior_2508()
     return _ALERT_HISTORICAL_2513 if _alertmanager_xnet064_selected() else _ALERT_HISTORICAL_0342
 
 
 def _alertmanager_compress_before_templates(templates: dict[str, bytes]) -> dict[str, bytes]:
-    """Invert only the three digest substitutions for the selected repair BASE."""
+    """Recover BASE from the three selected AM and, for #2507 only, two PG lines."""
     from scripts.ci.prometheus_source_image import require
 
     current = _alertmanager_contract_subject()[0].encode()
@@ -14194,6 +15792,11 @@ def _alertmanager_compress_before_templates(templates: dict[str, bytes]) -> dict
     before = templates.copy()
     for path in _ALERT_SELECTION_FILES[:3]:
         before[path] = templates[path].replace(current, previous, 1)
+    if _alertmanager_otel_selected():
+        from scripts.ci.check_docker_runtime_dependency_surface import render_2507_postgres_compose
+
+        for path in _ALERT_SELECTION_FILES[:3]:
+            before[path] = render_2507_postgres_compose(path, before[path], reverse=True)
     return before
 
 
@@ -14226,11 +15829,12 @@ def _alertmanager_render_source_contract(
     )
     if expected_case == "historical-AM0342-before":
         historical_before = _alertmanager_previous_0342()
-        fetcher_hash = (
-            _ALERT_XNET064_BASE_FETCHER
-            if historical_before == _ALERT_HISTORICAL_2513
-            else _ALERT_COMPRESS_BASE_FETCHER
-        )
+        if historical_before == _ALERT_HISTORICAL_2508:
+            fetcher_hash = _ALERT_OTEL_BASE_FETCHER
+        elif historical_before == _ALERT_HISTORICAL_2513:
+            fetcher_hash = _ALERT_XNET064_BASE_FETCHER
+        else:
+            fetcher_hash = _ALERT_COMPRESS_BASE_FETCHER
         # The old fetcher is data at the pinned BASE, never executed as the new controller.
         require(
             sha256(sources[_ALERT_SELECTION_FILES[5]]).hexdigest() == fetcher_hash,
@@ -14378,9 +15982,12 @@ def _alertmanager_original_lineage(
         require(upstream == "0.34.2" and historical_before is None, "AM_compress_source_epoch")
         previous = _ALERT_HISTORICAL_0342["source"]
         cases.append((2494, _ALERT_Q_BRANCH, previous, previous))
-        if _alertmanager_xnet064_source(accepted):
+        if _alertmanager_repair_epoch(accepted) in _ALERT_XNET064_EPOCHS:
             prior_c = _ALERT_HISTORICAL_2513["source"]
             cases.append((2513, _ALERT_COMPRESS_BRANCH, prior_c, prior_c))
+        if _alertmanager_otel_source(accepted):
+            prior_c = _alertmanager_prior_2508()["source"]
+            cases.append((2508, _ALERT_XNET064_BRANCH, prior_c, prior_c))
         cases.append(
             (*_alertmanager_repair_owner(accepted), accepted["source"], accepted["source"])
         )
@@ -14762,7 +16369,7 @@ def _alertmanager_publisher_history(
                 )
                 selected = _ALERT_HISTORICAL_0342
             elif pr["number"] == 2513:
-                if _alertmanager_xnet064_source(selected):
+                if _alertmanager_repair_epoch(selected) in _ALERT_XNET064_EPOCHS:
                     require(sha == _ALERT_PR2513_BUILD_STARTS[1][2], "AM_history_PR2513_squash")
                     selected = _ALERT_HISTORICAL_2513
                 require(
@@ -14773,12 +16380,24 @@ def _alertmanager_publisher_history(
                 )
                 read = _alertmanager_repair_reader(api, reuse_git_objects=True)
             elif pr["number"] == 2508:
+                if _alertmanager_otel_source(selected):
+                    require(sha == _ALERT_OTEL_BASE, "AM_history_PR2508_squash")
+                    selected = _alertmanager_prior_2508()
                 require(
                     _alertmanager_xnet064_source(selected)
                     and old == _ALERT_XNET064_BASE
                     and pr["head"]["ref"] == _ALERT_XNET064_BRANCH
                     and set(_ALERT_SELECTION_FILES[:3]) <= names,
                     "AM_history_xnet064_repair_identity",
+                )
+                read = _alertmanager_repair_reader(api, reuse_git_objects=True)
+            elif pr["number"] == 2507:
+                require(
+                    _alertmanager_otel_source(selected)
+                    and old == _ALERT_OTEL_BASE
+                    and pr["head"]["ref"] == _ALERT_OTEL_BRANCH
+                    and set(_ALERT_SELECTION_FILES[:3]) <= names,
+                    "AM_history_otel_repair_identity",
                 )
                 read = _alertmanager_repair_reader(api, reuse_git_objects=True)
         subject = _alertmanager_repair_subject(
@@ -14983,10 +16602,16 @@ def _alertmanager_copy_merge(
 def _alertmanager_repair_subject(accepted: dict[str, Any], q: str, support: str) -> dict[str, str]:
     from scripts.ci.prometheus_source_image import require
 
-    if _alertmanager_xnet064_source(accepted):
+    epoch = _alertmanager_repair_epoch(accepted)
+    if epoch in _ALERT_XNET064_EPOCHS:
+        otel = epoch == _ALERT_OTEL_EPOCH
+        inputs = _ALERT_OTEL_INPUTS if otel else _ALERT_XNET064_INPUTS
         for kind, supplied in (("qualification", q), ("support", support)):
-            run, artifact, _, _ = _ALERT_XNET064_INPUTS[kind]
-            require(supplied == f"{run}/{artifact}", "AM_xnet064_repair_exact_inputs")
+            run, artifact, _, _ = inputs[kind]
+            require(
+                supplied == f"{run}/{artifact}",
+                "AM_otel_repair_exact_inputs" if otel else "AM_xnet064_repair_exact_inputs",
+            )
     return {
         "source": accepted["source"],
         "q": q,
@@ -16028,6 +17653,9 @@ def _alertmanager_pull_published(
         decoded.get("config") == graph["config"] and decoded.get("layers") == graph["layers"],
         "AM_published_manifest_graph",
     )
+    if upstream == "0.34.2":
+        require(manifest == _DEPLOY_ALERTMANAGER_OCI_ROOT, "AM_published_selected_OCI_root")
+        _alertmanager_contract_manifest(graph, manifest)
     api._capture(
         [*prefix, "pull", "--platform", "linux/amd64", reference],
         4 * 1024**2,
@@ -16040,10 +17668,12 @@ def _alertmanager_pull_published(
             environment=environment,
         )
     )
-    require(
-        _alertmanager_contract_image([image], graph["config"]["digest"]) == "accepted",
-        "AM_published_actual_local_identity",
-    )
+    if upstream == "0.34.2":
+        require(type(image.get("Id")) is str, "AM_published_actual_local_identity")
+        identity = _alertmanager_contract_image([image], image["Id"], published=manifest)
+    else:
+        identity = _alertmanager_contract_image([image], graph["config"]["digest"])
+    require(identity == "accepted", "AM_published_actual_local_identity")
     return {
         "image_id": image["Id"],
         "config_sha256": _ALERT_Q_SOURCE_FILES["deploy/alertmanager/alertmanager.yml"],
@@ -16150,6 +17780,9 @@ def _alertmanager_prepare_candidate_body(
                     _alertmanager_upstream_identity(candidate["root_inputs"], current=True)
                     == route["upstream_version"],
                     "AM_published_native_source_tuple",
+                )
+                candidate["published_image"] = _alertmanager_prepared_publication(
+                    candidate, prepared, route
                 )
             payload = output / "candidate"
             fresh_directory(payload)
@@ -16468,6 +18101,14 @@ def _alertmanager_publish(
     require(
         type(args.alertmanager_pr) is int
         and args.alertmanager_pr == selected_pr
+        and (
+            selected_pr != 2507
+            or (
+                _alertmanager_otel_selected()
+                and _alertmanager_otel_live_context()
+                and os.environ.get("GITHUB_JOB") == "alertmanager-main-publication"
+            )
+        )
         and (
             os.environ.get("ALERTMANAGER_PRODUCER_PR") not in ("2513", "2508", "2507")
             or os.environ["ALERTMANAGER_PRODUCER_PR"] == str(selected_pr)
@@ -17622,7 +19263,7 @@ _ALERT_PR2513_BUILD_STARTS = (
 
 
 def _alertmanager_compress_starts(
-    expected_candidate: dict[str, Any] | None = None, *, xnet064: bool = False
+    expected_candidate: dict[str, Any] | None = None, *, xnet064: bool = False, otel: bool = False
 ) -> set[tuple[int, int, str, str, str]]:
     """Bind C to the spent starts of its epoch and H to those starts plus its C."""
     from scripts.ci.prometheus_source_image import require
@@ -17697,7 +19338,8 @@ def _alertmanager_compress_starts(
         require(
             expected_candidate == _alertmanager_accepted_producer()
             and _alertmanager_repair_epoch(expected_candidate) is not None
-            and (not xnet064 or _alertmanager_xnet064_source(expected_candidate)),
+            and (not xnet064 or _alertmanager_xnet064_source(expected_candidate))
+            and (not otel or _alertmanager_otel_source(expected_candidate)),
             "AM_compress_expected_C_identity",
         )
         starts.add(
@@ -17710,9 +19352,53 @@ def _alertmanager_compress_starts(
             )
         )
         xnet064 = _alertmanager_xnet064_source(expected_candidate)
-    if xnet064:
+        otel = _alertmanager_otel_source(expected_candidate)
+    if xnet064 or otel:
         starts.update(_ALERT_PR2513_BUILD_STARTS)
+    if otel:
+        # The #2508 branch C and merged H both built successfully. The later
+        # unsuccessful publication is not a compiler start or a publication grant.
+        previous = _alertmanager_prior_2508()
+        starts.add(
+            (previous["run"], previous["job"], previous["source"], "success", _ALERT_XNET064_BRANCH)
+        )
+        starts.add((50480918661, 155762592125, _ALERT_OTEL_BASE, "success", "main"))
+        require(
+            len(starts) == (25 if expected_candidate is not None else 24), "AM_otel_start_count"
+        )
     return starts
+
+
+def _alertmanager_otel_squash(api: GitHubRead, pr: dict[str, Any], source: str) -> None:
+    """The original candidate belongs to the PR graph. Only the final tree is squashed."""
+    from scripts.ci.prometheus_source_image import require
+
+    head = pr["head"].get("sha")
+    require(
+        type(head) is str
+        and re.fullmatch(r"[0-9a-f]{40}", head) is not None
+        and len({head, source, _ALERT_OTEL_BASE, _ALERT_OTEL_SOURCE}) == 4,
+        "AM_otel_PR_head",
+    )
+    endpoint = "/repos/Katsiarynakavaleuskaya/PulsePlate/git/commits/"
+    merged = api.json(endpoint + source)
+    final = api.json(endpoint + head)
+    require(
+        type(merged) is dict
+        and type(final) is dict
+        and merged.get("sha") == source
+        and final.get("sha") == head
+        and type(merged.get("parents")) is list
+        and len(merged["parents"]) == 1
+        and type(merged["parents"][0]) is dict
+        and merged["parents"][0].get("sha") == _ALERT_OTEL_BASE
+        and type(merged.get("tree")) is dict
+        and type(final.get("tree")) is dict
+        and type(merged["tree"].get("sha")) is str
+        and re.fullmatch(r"[0-9a-f]{40}", merged["tree"]["sha"]) is not None
+        and merged["tree"]["sha"] == final["tree"].get("sha"),
+        "AM_otel_PR2507_exact_tree_parent",
+    )
 
 
 def _alertmanager_compress_dispatch(
@@ -17721,6 +19407,22 @@ def _alertmanager_compress_dispatch(
     """Bind the owner's live branch or its exact single-parent squash to this execution."""
     from scripts.ci.prometheus_source_image import require
 
+    if _alertmanager_otel_selected():
+        require(
+            branch == "main"
+            and _alertmanager_otel_live_context()
+            and source == os.environ["GITHUB_SHA"]
+            and type(pr.get("number")) is int
+            and pr["number"] == 2507
+            and pr["head"].get("ref") == _ALERT_OTEL_BRANCH
+            and pr.get("merged") is True
+            and pr.get("state") == "closed"
+            and pr.get("merge_commit_sha") == source,
+            "AM_otel_actual_PR2507_squash",
+        )
+        _alertmanager_compress_actor(run)
+        _alertmanager_otel_squash(api, pr, source)
+        return
     if branch == _ALERT_OTEL_BRANCH:
         require(
             _alertmanager_otel_live_context()
@@ -17792,7 +19494,8 @@ def _alertmanager_new_source_admission(
 
     # Resolve the nominated PR before the historical incumbent can select its main route.
     otel = (
-        os.environ.get("ALERTMANAGER_PRODUCER_PR") == "2507"
+        _alertmanager_otel_selected()
+        or os.environ.get("ALERTMANAGER_PRODUCER_PR") == "2507"
         or os.environ.get("GITHUB_REF") == "refs/heads/" + _ALERT_OTEL_BRANCH
     )
     if otel:
@@ -18026,17 +19729,9 @@ def _alertmanager_new_source_admission(
             )
         }
         if compress:
-            if otel:
-                # The prior H is the independently verified 8573a3f02 rebuild. Its 23
-                # predecessors include the immutable candidate from #2508.
-                expected_starts = _alertmanager_compress_starts(
-                    _alertmanager_accepted_producer(), xnet064=True
-                )
-                expected_starts.add(
-                    (50480918661, 155762592125, _ALERT_OTEL_BASE, "success", "main")
-                )
-            else:
-                expected_starts = _alertmanager_compress_starts(expected_candidate, xnet064=xnet064)
+            expected_starts = _alertmanager_compress_starts(
+                expected_candidate, xnet064=xnet064, otel=otel
+            )
             require(
                 len(starts) == len(expected_starts) and set(starts) == expected_starts,
                 "AM_compress_exact_spent_history",
@@ -18726,9 +20421,9 @@ def _alertmanager_execution(args: argparse.Namespace) -> None:
         and type(args.alertmanager_pr) is int
         and args.alertmanager_pr == _alertmanager_repair_owner(accepted)[0]
         and (
-            args.alertmanager_pr != 2508
+            args.alertmanager_pr not in (2507, 2508)
             or (
-                os.environ.get("ALERTMANAGER_PRODUCER_PR") == "2508"
+                os.environ.get("ALERTMANAGER_PRODUCER_PR") == str(args.alertmanager_pr)
                 and os.environ.get("GITHUB_REF_PROTECTED") == "true"
             )
         )
@@ -19028,6 +20723,88 @@ def _alertmanager_execution(args: argparse.Namespace) -> None:
 
 
 # One finite AM selection/runtime owner. Original A source bytes remain independent.
+_DEPLOY_ALERTMANAGER_OCI_ROOT = (
+    b'{\n  "schemaVersion": 2,'
+    b'\n  "mediaType": "application/vnd.oci.image.manifest.v1+json",'
+    b'\n  "config": {\n    "mediaType": "application/vnd.oci.image.config.v1+json",'
+    b'\n    "digest": "sha256:164617158b0ebbfecdf303971b3ad3f2ba71533b1042c0679ae5075e830f4cdf",'
+    b'\n    "size": 5243\n  },'
+    b'\n  "layers": [\n    {\n      "mediaType": "application/vnd.oci.image.layer.v1.tar",'
+    b'\n      "digest": "sha256:9486261b5a13f63ca6904b36721527ac8f19df53d300560138d69ae9b4c203de",'
+    b'\n      "size": 491520\n    },'
+    b'\n    {\n      "mediaType": "application/vnd.oci.image.layer.v1.tar",'
+    b'\n      "digest": "sha256:621c35e751a51a9a9dc3e80aa0b7fe8be2a93402ea6ccd307d30852cd7776cda",'
+    b'\n      "size": 40960\n    },'
+    b'\n    {\n      "mediaType": "application/vnd.oci.image.layer.v1.tar",'
+    b'\n      "digest": "sha256:92a3b02188b326c1b10a0a375d3c0019dff4ee8ff02a4b51a7e640bb9400932f",'
+    b'\n      "size": 1157120\n    },'
+    b'\n    {\n      "mediaType": "application/vnd.oci.image.layer.v1.tar",'
+    b'\n      "digest": "sha256:ef430e4865b6130e131d5777c1d072fdcc89478668d10ab41a18549e0fdc88b5",'
+    b'\n      "size": 1331200\n    },'
+    b'\n    {\n      "mediaType": "application/vnd.oci.image.layer.v1.tar",'
+    b'\n      "digest": "sha256:275a30dd8ce958b21daa9ad962c6fbc09f98306ee2f486b65c9075dc257b1412",'
+    b'\n      "size": 102400\n    },'
+    b'\n    {\n      "mediaType": "application/vnd.oci.image.layer.v1.tar",'
+    b'\n      "digest": "sha256:4d049f83d9cf21d1f5cc0e11deaf36df02790d0e60c1a3829538fb4b61685368",'
+    b'\n      "size": 1536\n    },'
+    b'\n    {\n      "mediaType": "application/vnd.oci.image.layer.v1.tar",'
+    b'\n      "digest": "sha256:af5aa97ebe6ce1604747ec1e21af7136ded391bcabe4acef882e718a87c86bcc",'
+    b'\n      "size": 2560\n    },'
+    b'\n    {\n      "mediaType": "application/vnd.oci.image.layer.v1.tar",'
+    b'\n      "digest": "sha256:6f1cdceb6a3146f0ccb986521156bef8a422cdbb0863396f7f751f575ba308f4",'
+    b'\n      "size": 2560\n    },'
+    b'\n    {\n      "mediaType": "application/vnd.oci.image.layer.v1.tar",'
+    b'\n      "digest": "sha256:bd3cdfae1d3fdd83a2231d608969b38b82349777c2fff9a7c12d54f8ac5c9b38",'
+    b'\n      "size": 2560\n    },'
+    b'\n    {\n      "mediaType": "application/vnd.oci.image.layer.v1.tar",'
+    b'\n      "digest": "sha256:4cde6b0bb6f50a5f255eef7b2a42162c661cf776b803225dcac9a659e396bb6b",'
+    b'\n      "size": 1536\n    },'
+    b'\n    {\n      "mediaType": "application/vnd.oci.image.layer.v1.tar",'
+    b'\n      "digest": "sha256:ad51d0769d16ba578106a177987dfe3d2e02c1668c852b795b2f6b024068242a",'
+    b'\n      "size": 2048\n    },'
+    b'\n    {\n      "mediaType": "application/vnd.oci.image.layer.v1.tar",'
+    b'\n      "digest": "sha256:187cfc6d1e3e8a40a5e64653bcd3239c140807dcf1c09e48021178705a5a6139",'
+    b'\n      "size": 3072\n    },'
+    b'\n    {\n      "mediaType": "application/vnd.oci.image.layer.v1.tar",'
+    b'\n      "digest": "sha256:0762a1f6557d1e88a761ab05aa7f65a10dc0e559913ea13befb873d907e1a396",'
+    b'\n      "size": 276480\n    },'
+    b'\n    {\n      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'\n      "digest": "sha256:832fd2463a6cb3381272242532d4f96dc291a98619d833068d7fddfc226628af",'
+    b'\n      "size": 25562359,'
+    b'\n      "annotations": {\n        "buildkit/rewritten-timestamp": "0"\n      }\n    },'
+    b'\n    {\n      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'\n      "digest": "sha256:2e6ed7bfb9bae0b96f927353d49ef40d371b83cc452befa22ed3c1bd11edfc2a",'
+    b'\n      "size": 15831476,'
+    b'\n      "annotations": {\n        "buildkit/rewritten-timestamp": "0"\n      }\n    },'
+    b'\n    {\n      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'\n      "digest": "sha256:ed53005ab7a3eda1c4e318dc3749f1b0e1bbaf7b1f512f5ed23874920a8e1b67",'
+    b'\n      "size": 757847,'
+    b'\n      "annotations": {\n        "buildkit/rewritten-timestamp": "0"\n      }\n    },'
+    b'\n    {\n      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'\n      "digest": "sha256:3f7073302b8d53123283aed48a518b1921ce8feddb14942d83394be258419f72",'
+    b'\n      "size": 757849,'
+    b'\n      "annotations": {\n        "buildkit/rewritten-timestamp": "0"\n      }\n    },'
+    b'\n    {\n      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'\n      "digest": "sha256:45b6955d306ab4f615bb5dbf288dcdc2db5c8c04934a4e6b8681f33a298d5c16",'
+    b'\n      "size": 612,'
+    b'\n      "annotations": {\n        "buildkit/rewritten-timestamp": "0"\n      }\n    },'
+    b'\n    {\n      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'\n      "digest": "sha256:088129772a902e049909e77376849a4f5363c89f983d50a5138904bb41a0a92d",'
+    b'\n      "size": 4010,'
+    b'\n      "annotations": {\n        "buildkit/rewritten-timestamp": "0"\n      }\n    },'
+    b'\n    {\n      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'\n      "digest": "sha256:9426ce3b6d972a36e7f2ac052b62757765a9209a376f43bb6f17c404b3cb804d",'
+    b'\n      "size": 297,'
+    b'\n      "annotations": {\n        "buildkit/rewritten-timestamp": "0"\n      }\n    },'
+    b'\n    {\n      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'\n      "digest": "sha256:1bcd9d02d07c61ea09b224e897faef8c89a6c46f2892c57f6549e312610d6dcb",'
+    b'\n      "size": 97,'
+    b'\n      "annotations": {\n        "buildkit/rewritten-timestamp": "0"\n      }\n    },'
+    b'\n    {\n      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'\n      "digest": "sha256:4f4fb700ef54461cfa02571ae0db9a0dc1e0cdb5577484a6d75e68dc38e8acc1",'
+    b'\n      "size": 32,'
+    b'\n      "annotations": {\n        "buildkit/rewritten-timestamp": "0"\n      }\n    }\n  ]\n}'
+)
 _ALERT_OLD_RUNTIME_REF = (
     "prom/alertmanager@sha256:84967b9b7ba45e38a9278d3e594305f43d4993c310df3905b51138b816c365f3"
 )
@@ -19157,14 +20934,25 @@ def _alertmanager_contract_fd(
     return raw
 
 
+def _alertmanager_contract_prior_subjects() -> tuple[dict[str, Any], ...]:
+    """Keep this standalone contract independent of any repository imports."""
+    previous = (_ALERT_HISTORICAL_0342, _ALERT_HISTORICAL_2513)
+    if (
+        _ALERT_OTEL_SOURCE
+        and _ALERT_ACCEPTED_CANDIDATE is not None
+        and _ALERT_ACCEPTED_CANDIDATE.get("source") == _ALERT_OTEL_SOURCE
+    ):
+        return (*previous, _ALERT_HISTORICAL_2508)
+    return previous
+
+
 def _alertmanager_contract_subject(
     *, historical_before: dict[str, Any] | None = None
 ) -> tuple[str, str]:
     """Return only ROOT's actually accepted subject, never a caller-selected producer."""
     if historical_before is not None:
         _alertmanager_contract_require(
-            historical_before
-            in (_ALERT_HISTORICAL_AM11, _ALERT_HISTORICAL_0342, _ALERT_HISTORICAL_2513),
+            historical_before in (_ALERT_HISTORICAL_AM11, *_alertmanager_contract_prior_subjects()),
             "AM_before_complete_historical_record",
         )
     selected = _ALERT_ACCEPTED_CANDIDATE if historical_before is None else historical_before
@@ -19174,7 +20962,7 @@ def _alertmanager_contract_subject(
         _alertmanager_contract_require(
             all(
                 graph[key]["digest"] != previous["graph"][key]["digest"]
-                for previous in (_ALERT_HISTORICAL_0342, _ALERT_HISTORICAL_2513)
+                for previous in _alertmanager_contract_prior_subjects()
                 for key in ("manifest", "config")
             ),
             "AM_previous_0342_not_current_subject",
@@ -19221,7 +21009,7 @@ def _alertmanager_contract_candidate(
     if historical_before is not None:
         kind = (
             "historical-AM0342-before"
-            if historical_before in (_ALERT_HISTORICAL_0342, _ALERT_HISTORICAL_2513)
+            if historical_before in _alertmanager_contract_prior_subjects()
             else "historical-AM11-before"
         )
     else:
@@ -19476,7 +21264,8 @@ def _alertmanager_contract_container(value: Any, cid: str, project: str) -> str:
     row = value[0]
     labels = row.get("Config", {}).get("Labels") if type(row.get("Config")) is dict else None
     _alertmanager_contract_require(
-        row.get("Id") == cid
+        re.fullmatch(r"[0-9a-f]{64}", cid) is not None
+        and row.get("Id") == cid
         and type(labels) is dict
         and labels.get("com.docker.compose.project") == project
         and labels.get("com.docker.compose.service") == "alertmanager",
@@ -19502,8 +21291,62 @@ def _alertmanager_contract_container(value: Any, cid: str, project: str) -> str:
     return cast(str, image)
 
 
-def _alertmanager_contract_image(value: Any, image_id: str) -> str:
-    """Join running container config, canonical RepoDigest and platform in one indivisible case."""
+def _alertmanager_contract_manifest(graph: dict[str, Any], published: bytes | None) -> None:
+    """Bind the original registry response to the selected OCI graph before using a descriptor."""
+    retained = _DEPLOY_ALERTMANAGER_OCI_ROOT
+    raw = retained if published is None else published
+    manifest = graph["manifest"]
+    media = "application/vnd.oci.image.manifest.v1+json"
+    _alertmanager_contract_require(
+        type(raw) is bytes
+        and type(retained) is bytes
+        and (retained == b"" or raw == retained)
+        and 0 < len(raw) <= _ALERT_RUNTIME_LIMITS["json_bytes"]
+        and type(manifest.get("size")) is int
+        and manifest
+        == {
+            "mediaType": media,
+            "digest": "sha256:" + sha256(raw).hexdigest(),
+            "size": len(raw),
+        },
+        "AM_contract_raw_manifest",
+    )
+    root = _alertmanager_contract_json(raw)
+    _alertmanager_contract_require(
+        type(root) is dict
+        and type(root.get("schemaVersion")) is int
+        and root
+        == {
+            "schemaVersion": 2,
+            "mediaType": media,
+            "config": graph["config"],
+            "layers": graph["layers"],
+        }
+        and graph["config"]["mediaType"] == "application/vnd.oci.image.config.v1+json"
+        and len(graph["layers"]) == len(graph["diff_ids"]) > 0
+        and graph["configuration"]["rootfs"] == {"type": "layers", "diff_ids": graph["diff_ids"]},
+        "AM_contract_manifest_graph",
+    )
+
+
+def _alertmanager_contract_container_descriptor(value: Any, manifest: dict[str, Any]) -> None:
+    """The running Docker descriptor includes the exact platform of the selected manifest."""
+    _alertmanager_contract_require(
+        type(value) is dict
+        and type(value.get("size")) is int
+        and value == {**manifest, "platform": {"os": "linux", "architecture": "amd64"}},
+        "AM_contract_container_descriptor",
+    )
+
+
+def _alertmanager_contract_image(
+    value: Any,
+    image_id: str,
+    *,
+    published: bytes | None = None,
+    container: dict[str, Any] | None = None,
+) -> str:
+    """Keep the observed engine ID and prove its relation to one selected image."""
     _alertmanager_contract_require(
         type(value) is list and len(value) == 1 and type(value[0]) is dict,
         "AM_contract_image_cardinality",
@@ -19511,7 +21354,9 @@ def _alertmanager_contract_image(value: Any, image_id: str) -> str:
     row = value[0]
     refs = row.get("RepoDigests")
     _alertmanager_contract_require(
-        row.get("Id") == image_id
+        type(image_id) is str
+        and (container is None or type(container) is dict)
+        and row.get("Id") == image_id
         and row.get("Os") == "linux"
         and row.get("Architecture") == "amd64"
         and type(refs) is list
@@ -19521,23 +21366,73 @@ def _alertmanager_contract_image(value: Any, image_id: str) -> str:
         "AM_contract_runtime_image",
     )
     accepted_ref, accepted_config = _alertmanager_contract_subject()
-    if image_id == _ALERT_OLD_RUNTIME_CONFIG and (
-        {_ALERT_OLD_RUNTIME_REF, "docker.io/" + _ALERT_OLD_RUNTIME_REF} & set(refs)
-    ):
+    old_refs = {_ALERT_OLD_RUNTIME_REF, "docker.io/" + _ALERT_OLD_RUNTIME_REF}
+    if image_id == _ALERT_OLD_RUNTIME_CONFIG and old_refs.intersection(refs):
+        _alertmanager_contract_require(
+            published is None
+            and "Descriptor" not in row
+            and (container is None or "ImageManifestDescriptor" not in container)
+            and accepted_ref not in refs,
+            "AM_contract_runtime_image",
+        )
         return "old"
+    graph = cast(dict[str, Any], _ALERT_ACCEPTED_CANDIDATE)["graph"]
+    manifest = graph["manifest"]
+    descriptor = (
+        image_id == manifest["digest"]
+        or "Descriptor" in row
+        or (container is not None and "ImageManifestDescriptor" in container)
+    )
+    if descriptor or published is not None:
+        _alertmanager_contract_manifest(graph, published)
+    if descriptor:
+        observed = row.get("Descriptor")
+        _alertmanager_contract_require(
+            type(observed) is dict and type(observed.get("size")) is int and observed == manifest,
+            "AM_contract_image_descriptor",
+        )
+        config = row.get("Config")
+        _alertmanager_contract_require(
+            type(config) is dict
+            and config.get("ArgsEscaped") is True
+            and config == graph["configuration"]["config"]
+            and graph["configuration"]["os"] == "linux"
+            and graph["configuration"]["architecture"] == "amd64",
+            "AM_contract_runtime_config",
+        )
     previous_refs = {
         _alertmanager_contract_subject(historical_before=record)[0]
-        for record in (_ALERT_HISTORICAL_0342, _ALERT_HISTORICAL_2513)
+        for record in _alertmanager_contract_prior_subjects()
     }
     _alertmanager_contract_require(
-        image_id == accepted_config and accepted_ref in refs and previous_refs.isdisjoint(refs),
+        (image_id == accepted_config or (descriptor and image_id == manifest["digest"]))
+        and accepted_ref in refs
+        and (not descriptor or refs == [accepted_ref])
+        and previous_refs.isdisjoint(refs)
+        and old_refs.isdisjoint(refs),
         "AM_contract_runtime_image",
     )
+    rootfs = row.get("RootFS")
     _alertmanager_contract_require(
-        row.get("RootFS", {}).get("Layers")
-        == cast(dict[str, Any], _ALERT_ACCEPTED_CANDIDATE)["graph"]["diff_ids"],
+        type(rootfs) is dict
+        and rootfs.get("Layers") == graph["diff_ids"]
+        and (not descriptor or rootfs == {"Type": "layers", "Layers": graph["diff_ids"]}),
         "AM_contract_runtime_layers",
     )
+    if container is not None:
+        runtime = container.get("Config")
+        _alertmanager_contract_require(
+            container.get("Image") == image_id
+            and type(runtime) is dict
+            and (
+                runtime.get("Image") == accepted_ref or (not descriptor and "Image" not in runtime)
+            ),
+            "AM_contract_container_image",
+        )
+        if descriptor:
+            _alertmanager_contract_container_descriptor(
+                container.get("ImageManifestDescriptor"), manifest
+            )
     return "accepted"
 
 
@@ -19600,12 +21495,12 @@ def _alertmanager_contract_main(argv: Sequence[str], *, candidate_fd: int = 0) -
             )
             return 0
         raw = sys.stdin.buffer.read(_ALERT_RUNTIME_LIMITS["json_bytes"] + 1)
-        expected = (
-            _ALERT_OLD_RUNTIME_CONFIG
-            if args.selected_case == "old"
-            else _alertmanager_contract_subject()[1]
+        image = _alertmanager_contract_json(raw)
+        _alertmanager_contract_require(
+            type(image) is list and len(image) == 1 and type(image[0]) is dict,
+            "AM_contract_image_cardinality",
         )
-        actual = _alertmanager_contract_image(_alertmanager_contract_json(raw), expected)
+        actual = _alertmanager_contract_image(image, cast(list[Any], image)[0].get("Id"))
         _alertmanager_contract_require(
             actual == args.selected_case, "AM_contract_selected_image_case"
         )
@@ -19668,11 +21563,10 @@ def _alertmanager_contract_main(argv: Sequence[str], *, candidate_fd: int = 0) -
         result = cid or "absent"
     if args.phase in ("container", "final") and cid:
         required.add("container")
-        running = _alertmanager_contract_container(
-            _alertmanager_contract_json(capture("container", _ALERT_RUNTIME_LIMITS["json_bytes"])),
-            cid,
-            project,
+        container = _alertmanager_contract_json(
+            capture("container", _ALERT_RUNTIME_LIMITS["json_bytes"])
         )
+        running = _alertmanager_contract_container(container, cid, project)
         result = running
     if args.phase == "container":
         _alertmanager_contract_require(bool(cid), "AM_contract_surplus_phase")
@@ -19683,6 +21577,7 @@ def _alertmanager_contract_main(argv: Sequence[str], *, candidate_fd: int = 0) -
             runtime = _alertmanager_contract_image(
                 _alertmanager_contract_json(capture("image", _ALERT_RUNTIME_LIMITS["json_bytes"])),
                 running,
+                container=cast(list[Any], container)[0],
             )
         selected = "alerting" in [token.strip() for token in args.profiles.split(",")]
         from datetime import datetime, timezone
@@ -20329,7 +22224,135 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+# Exact selected OCI root bytes. An empty slot cannot attest a native descriptor.
+_DEPLOY_PROMETHEUS_OCI_ROOT = (
+    b'{"config":{"digest":"sha256:4eeb767c13874f45382e78386a104fe7dfe59e921edba2772525e12c0f193fb0",'
+    b'"mediaType":"application/vnd.oci.image.config.v1+json",'
+    b'"size":2950},'
+    b'"layers":[{"digest":"sha256:2cc7ee286bf3a9e6af5f71756d7fc8e22e23ce65fec9047d774511ffcef79fa8",'
+    b'"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'"size":124525},'
+    b'{"digest":"sha256:c172f21841dff4c8cf45cde46589c1c2616cefe7e819965e92e6d3475c428aa0",'
+    b'"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'"size":12675},'
+    b'{"digest":"sha256:617b009a71d625ef77982b400cb9939dd5ed9809ebf50681a0520b7c08c0ca89",'
+    b'"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'"size":289427},'
+    b'{"digest":"sha256:a99dd1dd5eaf3e2099256f1a75c8e4c02a1d3a81b8e2bfd1735b1dd166b68a12",'
+    b'"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'"size":256689},'
+    b'{"digest":"sha256:d6b1b89eccacc15c2420b2776d72c1dae334a00805ed9af54bf2f71e4d536f28",'
+    b'"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'"size":32093},'
+    b'{"digest":"sha256:2780920e5dbfbe103d03a583ed75345306e572ec5a48cb10361f046767d9f29a",'
+    b'"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'"size":67},'
+    b'{"digest":"sha256:7c12895b777bcaa8ccae0605b4de635b68fc32d60fa08f421dc3818bf55ee212",'
+    b'"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'"size":188},'
+    b'{"digest":"sha256:3214acf345c0cc6bbdb56b698a41ccdefc624a09d6beb0d38b5de0b2303ecaf4",'
+    b'"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'"size":123},'
+    b'{"digest":"sha256:52630fc75a18675c530ed9eba5f55eca09b03e91bd5bc15307918bbc1a7e7296",'
+    b'"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'"size":162},'
+    b'{"digest":"sha256:dd64bf2dd177757451a98fcdc999a339c35dee5d9872d8f4dc69c8f3c4dd0112",'
+    b'"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'"size":80},'
+    b'{"digest":"sha256:b839dfae01f66e15c6a8b63520557ed315bdfe036342fa7a0c537259f10d7a9a",'
+    b'"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'"size":351},'
+    b'{"digest":"sha256:ebddc55facdc6b1f7e0f30816a5fc7cc62f38abdf76c0a8b0a0ce52085754795",'
+    b'"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'"size":311},'
+    b'{"digest":"sha256:ec1b04bf2eb2122e86781f791b03ea0cf6588694e0f4a88245250224c186cdf0",'
+    b'"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'"size":142002},'
+    b'{"digest":"sha256:fdcb35042c353af7d0b276d5c91db931a1fa3eb5bea179d81b55f6d7510459bb",'
+    b'"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip",'
+    b'"size":111661300}],'
+    b'"mediaType":"application/vnd.oci.image.manifest.v1+json",'
+    b'"schemaVersion":2}'
+)
+_DEPLOY_PROMETHEUS_READER_SHA256 = "dff38ae4f75d22fc800d6bc46434ec0b448cb7c35646d30a719a95102ab6181f"  # pragma: allowlist secret - public reader digest
+
+
+def _deploy_prometheus_image(argv: Sequence[str]) -> int:
+    """Read the installed, sealed Prometheus owner without importing incoming source."""
+    import fcntl
+    import runpy
+
+    if (
+        len(argv) != 3
+        or argv[0] != "--deploy-prometheus-image"
+        or not Path(argv[1]).is_absolute()
+        or sys.argv[0] != "/dev/fd/3"
+        or not sys.flags.isolated
+        or not sys.flags.no_site
+        or set(os.environ) - {"LC_ALL", "LC_CTYPE"}
+    ):
+        raise ValueError("deploy reader operands")
+    seals = fcntl.F_SEAL_SEAL | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_WRITE
+    identities: set[tuple[int, int]] = set()
+    for fd in (3, 4):
+        info = os.fstat(fd)
+        key = (info.st_dev, info.st_ino)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 0
+            or info.st_uid != os.getuid()
+            or not 0 < info.st_size <= 1024**2
+            or key in identities
+            or not os.path.samestat(info, os.stat(f"/dev/fd/{fd}"))
+            or fcntl.fcntl(fd, fcntl.F_GET_SEALS) & seals != seals
+        ):
+            raise ValueError("deploy reader snapshot")
+        identities.add(key)
+    if any(
+        int(name) > 4 and os.path.lexists("/proc/self/fd/" + name) and os.get_inheritable(int(name))
+        for name in os.listdir("/proc/self/fd")
+    ):
+        raise ValueError("unexpected inherited descriptor")
+    if sha256(os.pread(4, os.fstat(4).st_size, 0)).hexdigest() != _DEPLOY_PROMETHEUS_READER_SHA256:
+        raise ValueError("deploy reader digest")
+    owner = runpy.run_path("/dev/fd/4", run_name="pulseplate_locked_monitor")
+    try:
+        selection = owner["read_image_manifest"](Path(argv[1]))["selection"]
+        if selection["runtime_ref"] != argv[2]:
+            raise ValueError("deploy runtime reference")
+        raw = sys.stdin.buffer.read(1024**2 + 1)
+        if not 0 < len(raw) <= 1024**2:
+            raise ValueError("deploy inspect size")
+        image = owner["native_one_image"](raw)
+        witness = None
+        if "Descriptor" in image or image.get("Id") == selection["manifest_digest"]:
+            if not 0 < len(_DEPLOY_PROMETHEUS_OCI_ROOT) <= 1024**2:
+                raise ValueError("deploy publication witness")
+            witness = owner["_PublishedManifest"](_DEPLOY_PROMETHEUS_OCI_ROOT, selection)
+        owner["native_image_contract"](image, selection, published_manifest=witness)
+    except RuntimeError as error:
+        code = owner["diagnostic_code"](error)
+        if code:
+            raise SystemExit("Prometheus_deploy_image_HOLD:QualificationError:" + code) from None
+        raise
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    operands = sys.argv[1:] if argv is None else argv
+    if "--deploy-prometheus-image" in operands:
+        try:
+            return _deploy_prometheus_image(operands)
+        except (
+            AttributeError,
+            ImportError,
+            KeyError,
+            OSError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ):
+            raise SystemExit("Prometheus_deploy_image_HOLD") from None
     if "--alertmanager-contract-collect" in (sys.argv[1:] if argv is None else argv):
         try:
             return _alertmanager_contract_collect(sys.argv[1:] if argv is None else argv)

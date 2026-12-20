@@ -3135,41 +3135,176 @@ _GO_REPAIR_DELTA_SHA256 = (
 )
 
 
+# The #2507 base is the #2508 squash. Only the authenticated post-selection
+# material and its direct designation and caller children can authorize reads.
+_OTEL_REPAIR_BRANCH = "codex/obs2a-rolling-staging-30d"
+_OTEL_REPAIR_BASE = (
+    "8573a3f022db1b3599721a2cf26e9d6002ec76e3"  # pragma: allowlist secret - #2508 squash
+)
+_OTEL_REPAIR_TECHNICAL = ""  # pragma: allowlist secret
+_OTEL_REPAIR_DELTA_SHA256 = "f009c5592def2e3c719abc5040e4986478264f47d349b7642f519db6062cc74e"  # pragma: allowlist secret - public Git object set digest
+_OTEL_REPAIR_AM_SOURCE = "3b9d5c698e2da9394d2b419909b6a3235dfdc472"
+_OTEL_REPAIR_AM_ACCEPTED_SHA256 = "d3a88597bc1c095d9fa5b6a50d111eeadce73a82dc4865a97f7b41868e5ceab7"
+_OTEL_REPAIR_AM_INPUTS: dict[str, tuple[str, str, str]] = {
+    "qualification": (
+        "50590705506",
+        "17351717916",
+        "3b9d5c698e2da9394d2b419909b6a3235dfdc472",
+    ),
+    "support": (
+        "50591193160",
+        "17351677286",
+        "3b9d5c698e2da9394d2b419909b6a3235dfdc472",
+    ),
+    "candidate": (
+        "50591545606",
+        "17352573065",
+        "3b9d5c698e2da9394d2b419909b6a3235dfdc472",
+    ),
+}
+_OTEL_REPAIR_AM_ARCHIVES: dict[str, tuple[str, str]] = {
+    "q": (
+        "156103810899",
+        "sha256:93fd5374f0c8837a6418509dfd56a56f74da38c183736dd82b4aae0777a6605c",
+    ),
+    "s": (
+        "156105311329",
+        "sha256:93904406f72a8089326f3499509572e5c945206dc089c5f60488e39655668f0b",
+    ),
+    "c": (
+        "156106366563",
+        "sha256:461893089f5055df3dec626710843a57e064ea4f400636ab72374578d3025217",
+    ),
+}
+_OTEL_REPAIR_PATHS = frozenset(
+    {
+        ".devcontainer/Dockerfile",
+        ".dockerignore",
+        ".github/workflows/build.yml",
+        ".github/workflows/cd.yml",
+        ".github/workflows/ci.yml",
+        ".github/workflows/frontend-ci.yml",
+        ".github/workflows/nightly-tests.yml",
+        ".pre-commit-config.yaml",
+        ".secrets.baseline",
+        "Dockerfile",
+        "Makefile",
+        "RUNBOOK_AGENT.md",
+        "deploy/AGENTS.md",
+        "deploy/docker-compose.production.selfhosted.yaml",
+        "deploy/docker-compose.production.yaml",
+        "deploy/docker-compose.staging.yaml",
+        "deploy/postgres-pgvector/Containerfile",
+        "deploy/postgres-pgvector/builder-apk-index.tar.gz",
+        "deploy/postgres-pgvector/builder-apk-inputs.tsv",
+        "deploy/postgres-pgvector/image-manifest.json",
+        "deploy/prometheus/image-manifest.json",
+        "docs/deploy/OPERATIONAL_SIGNALS.md",
+        "docs/deploy/STAGING.md",
+        "docs/dev/REMOTE_DEVELOPMENT.md",
+        "docs/roadmap/BACKLOG_LEDGER.md",
+        "docs/security/CVE-2026-128085-otel.md",
+        "docs/security/CVE-2026-84445-alertmanager.md",
+        "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md",
+        "docs/security/PYTHON_STABILIZATION_2026_10.md",
+        "frontend/Dockerfile.caddy-spa",
+        "scripts/AGENTS.md",
+        "scripts/QUICK_FIX_PRODUCTION.sh",
+        "scripts/ci/check_docker_runtime_dependency_surface.py",
+        "scripts/ci/fetch_docker_source_artifacts.py",
+        "scripts/ci/prepare_prometheus_control.py",
+        "scripts/ci/prometheus_source_image.py",
+        "scripts/deploy.sh",
+        "scripts/deploy_production.sh",
+        "scripts/dev_shell.sh",
+        "scripts/ops/notify_premium_alias_checkpoint_failure.py",
+        "scripts/ops/ops_context_report.py",
+        "scripts/ops/staging_runtime_diagnostics.py",
+        "scripts/verify_premium_alias_telemetry.py",
+        "tests/guards/fixtures/nosec_policy_allowlist.txt",
+        "tests/helpers/prometheus_control.py",
+        "tests/test_alertmanager_compress_admission.py",
+        "tests/test_alertmanager_compress_controls.py",
+        "tests/test_alertmanager_compress_publication.py",
+        "tests/test_alertmanager_compress_qualification.py",
+        "tests/test_alertmanager_compress_reader.py",
+        "tests/test_caddy_deploy_provenance.py",
+        "tests/test_cd_workflow_production_deploy_gate.py",
+        "tests/test_ci_workflow_pr_size_governance_contract.py",
+        "tests/test_deploy_contract_scripts.py",
+        "tests/test_devcontainer_foundation.py",
+        "tests/test_docker_runtime_dependency_surface.py",
+        "tests/test_docker_workflow_build_path_contract.py",
+        "tests/test_install_locked_python_requirements.py",
+        "tests/test_notify_premium_alias_checkpoint_failure.py",
+        "tests/test_pgvector_attestations.py",
+        "tests/test_pgvector_compat.py",
+        "tests/test_premium_alias_telemetry_verifier.py",
+        "tests/test_prepare_prometheus_control.py",
+        "tests/test_prometheus_source_image.py",
+        "tests/test_python_supply_chain_controls.py",
+        "tests/test_staging_runtime_diagnostics.py",
+    }
+)
+
+
+def _otel_repair_pr(pr: dict[str, Any]) -> bool:
+    """A partial match must not enter the historical or ordinary receiver path."""
+    from scripts.ci.prometheus_source_image import require
+
+    number, branch = pr.get("number"), pr["head"]["ref"]
+    if number != 2507 and branch != _OTEL_REPAIR_BRANCH:
+        return False
+    require(
+        type(number) is int and number == 2507 and branch == _OTEL_REPAIR_BRANCH,
+        "publisher_2507_reader_identity",
+    )
+    return True
+
+
 def _go_repair_material(
     read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
 ) -> None:
     """Verify the designated post-selection commit and its only two permitted successors."""
     from scripts.ci.prometheus_source_image import canonical_data, require
 
-    technical = _GO_REPAIR_TECHNICAL
+    if _otel_repair_pr(pr):
+        technical = _OTEL_REPAIR_TECHNICAL
+        paths = _OTEL_REPAIR_PATHS
+        expected_digest = _OTEL_REPAIR_DELTA_SHA256
+        slot = b'\n_OTEL_REPAIR_TECHNICAL = ""  # pragma: allowlist secret\n'
+        diagnostic = "publisher_2507_designated"
+        require(base == _OTEL_REPAIR_BASE, diagnostic + "_chain")
+    else:
+        technical = _GO_REPAIR_TECHNICAL
+        paths = _GO_REPAIR_PATHS
+        expected_digest = _GO_REPAIR_DELTA_SHA256
+        slot = b'\n_GO_REPAIR_TECHNICAL = ""  # pragma: allowlist secret\n'
+        diagnostic = "publisher_2508_designated"
+        require(
+            type(pr.get("number")) is int
+            and pr["number"] == 2508
+            and pr["head"]["ref"] == _AM_READER_BRANCH
+            and base == _GO_REPAIR_BASE,
+            diagnostic + "_chain",
+        )
     require(
-        type(pr.get("number")) is int
-        and pr["number"] == 2508
-        and pr["head"]["ref"] == _AM_READER_BRANCH
-        and base == _GO_REPAIR_BASE
-        and re.fullmatch(_REPAIR_SHA, technical) is not None
+        re.fullmatch(_REPAIR_SHA, technical) is not None
         and _prometheus_repair_parent(read, controller) == technical
         and _prometheus_repair_parent(read, callers) == controller,
-        "publisher_2508_designated_chain",
+        diagnostic + "_chain",
     )
-    delta = _publisher_tree_delta(read, base, technical, _GO_REPAIR_PATHS)
+    delta = _publisher_tree_delta(read, base, technical, paths)
     # The complete technical commit binds the checker itself. Its own embedded
     # digest covers every other path, including the scanner baseline and tests.
     material = {path: row for path, row in delta.items() if path != _STABILIZATION_CHECKER}
     require(
-        delta.keys() == _GO_REPAIR_PATHS
+        delta.keys() == paths
         and all(new is not None for _, new in delta.values())
-        and hashlib.sha256(canonical_data(material)).hexdigest() == _GO_REPAIR_DELTA_SHA256,
-        "publisher_2508_designated_tree",
+        and hashlib.sha256(canonical_data(material)).hexdigest() == expected_digest,
+        diagnostic + "_tree",
     )
-    _stabilization_designation_and_callers(
-        read,
-        base,
-        technical,
-        controller,
-        callers,
-        b'\n_GO_REPAIR_TECHNICAL = ""  # pragma: allowlist secret\n',
-    )
+    _stabilization_designation_and_callers(read, base, technical, controller, callers, slot)
 
 
 def _compiler_recovery_amendment(
@@ -3301,8 +3436,12 @@ def _publisher_repair_material(
         and (not stabilization or (type(pr["number"]) is int and base == _STABILIZATION_BASE)),
         "publisher_stabilization_identity",
     )
-    go_repair = base == _GO_REPAIR_BASE and (
-        pr.get("number") == 2508 or pr["head"]["ref"] == _AM_READER_BRANCH
+    otel_repair = _otel_repair_pr(pr)
+    if otel_repair:
+        require(base == _OTEL_REPAIR_BASE, "publisher_2507_reader_identity")
+    go_repair = otel_repair or (
+        base == _GO_REPAIR_BASE
+        and (pr.get("number") == 2508 or pr["head"]["ref"] == _AM_READER_BRANCH)
     )
     if special or stabilization or go_repair:
         # Only immutable Git data is cached within this material check.
@@ -3310,6 +3449,15 @@ def _publisher_repair_material(
     prefix = "/repos/" + CADDY_REPOSITORY
     proof = SimpleNamespace(json=lambda path: read(path.removeprefix(prefix)))
     require_native_ancestor(cast(GitHubRead, proof), base, controller)
+    if otel_repair:
+        # Reuse the complete, validated comparison cached above. The original
+        # branch Q/S/C source must precede T and its sole designation child K.
+        commits = read(f"/compare/{base}...{controller}")["commits"]
+        require(
+            _OTEL_REPAIR_AM_SOURCE not in (base, _OTEL_REPAIR_TECHNICAL, controller, callers)
+            and any(row["sha"] == _OTEL_REPAIR_AM_SOURCE for row in commits),
+            "publisher_2507_original_source_ancestry",
+        )
     if go_repair:
         _go_repair_material(read, base, controller, callers, pr)
         return
@@ -3370,6 +3518,24 @@ def require_dispatched_publisher_repair_paths(
     """Cross-check AM's local full path set against the same authenticated B/K/W coordinates."""
     from scripts.ci.prometheus_source_image import require
 
+    if number == 2507 or grant.get("pr") == "2507":
+        require(
+            type(number) is int
+            and number == 2507
+            and grant.get("pr") == "2507"
+            and grant["base"] == _OTEL_REPAIR_BASE,
+            "publisher_2507_reader_identity",
+        )
+        pr = read("/pulls/2507")
+        require(
+            _otel_repair_pr(pr)
+            and publisher_repair_head(read, pr, historical=historical)
+            == (grant["base"], grant["controller"], grant["callers"]),
+            "publisher_2507_reader_identity",
+        )
+        _publisher_repair_material(read, grant["base"], grant["controller"], grant["callers"], pr)
+        require(changed == _OTEL_REPAIR_PATHS, "publisher_2507_complete_reader_delta")
+        return
     if number == _STABILIZATION_PR or grant.get("pr") == str(_STABILIZATION_PR):
         require(
             type(number) is int
@@ -3679,12 +3845,40 @@ def _publisher_git_inputs(
     selected_hash = (
         _GO_REPAIR_AM_ACCEPTED_SHA256 if go_repair else _STABILIZATION_AM_ACCEPTED_SHA256
     )
-    new_selection = go_repair or (
-        b == _STABILIZATION_BASE
-        and bool(_STABILIZATION_TECH_V12)
-        and bool(_STABILIZATION_AM_SOURCE)
-        and all(_STABILIZATION_AM_SOURCE.encode() in control[path] for path in callers)
-        and _prometheus_repair_parent(read, k) == _STABILIZATION_TECH_V12
+    otel_repair = b == _OTEL_REPAIR_BASE
+    if otel_repair:
+        selected_source = _OTEL_REPAIR_AM_SOURCE
+        selected_inputs = _OTEL_REPAIR_AM_INPUTS
+        selected_hash = _OTEL_REPAIR_AM_ACCEPTED_SHA256
+        require(
+            re.fullmatch(_REPAIR_SHA, _OTEL_REPAIR_TECHNICAL) is not None
+            and _prometheus_repair_parent(read, k) == _OTEL_REPAIR_TECHNICAL
+            and _prometheus_repair_parent(read, w) == k
+            and re.fullmatch(_REPAIR_SHA, selected_source) is not None
+            and selected_source not in (b, k, w, _GO_REPAIR_AM_SOURCE, _STABILIZATION_AM_SOURCE)
+            and re.fullmatch(r"[0-9a-f]{64}", selected_hash) is not None
+            and set(selected_inputs) == {"qualification", "support", "candidate"}
+            and set(_OTEL_REPAIR_AM_ARCHIVES) == {"q", "s", "c"}
+            and len({run for run, _, _ in selected_inputs.values()}) == 3
+            and len({artifact for _, artifact, _ in selected_inputs.values()}) == 3
+            and len({job for job, _ in _OTEL_REPAIR_AM_ARCHIVES.values()}) == 3
+            and len({digest for _, digest in _OTEL_REPAIR_AM_ARCHIVES.values()}) == 3
+            and all(
+                re.fullmatch(_REPAIR_ID, job) and re.fullmatch(_REPAIR_DIGEST, digest)
+                for job, digest in _OTEL_REPAIR_AM_ARCHIVES.values()
+            ),
+            "publisher_2507_AM_selection",
+        )
+    new_selection = (
+        otel_repair
+        or go_repair
+        or (
+            b == _STABILIZATION_BASE
+            and bool(_STABILIZATION_TECH_V12)
+            and bool(_STABILIZATION_AM_SOURCE)
+            and all(_STABILIZATION_AM_SOURCE.encode() in control[path] for path in callers)
+            and _prometheus_repair_parent(read, k) == _STABILIZATION_TECH_V12
+        )
     )
     pin = _PUBLISHER_CONTROLLER_PIN
     slots: dict[str, set[tuple[str, str, str]]] = {}
@@ -3719,6 +3913,12 @@ def _publisher_git_inputs(
                 len(original) == len(observed) == 1, "publisher_repair_original_caller_coordinates"
             )
             actual = tuple(field.decode() for field in next(iter(observed)))
+            if otel_repair:
+                require(
+                    tuple(field.decode() for field in next(iter(original)))
+                    == _GO_REPAIR_AM_INPUTS[kind],
+                    "publisher_2507_original_caller_coordinates",
+                )
             if new_selection:
                 require(
                     actual == selected_inputs.get(kind)
@@ -3736,13 +3936,15 @@ def _publisher_git_inputs(
 
     # Read the accepted producer declaration as data from independently authenticated B.
     # Existing AM execution separately applies its full accepted-producer and native archive checks.
-    def declared_producer(raw: bytes) -> dict[str, Any]:
+    def declared_producer(
+        tree: ast.Module, name: str = "_ALERT_ACCEPTED_CANDIDATE"
+    ) -> dict[str, Any]:
         declarations = [
             node
-            for node in ast.parse(raw).body
+            for node in tree.body
             if isinstance(node, ast.AnnAssign)
             and isinstance(node.target, ast.Name)
-            and node.target.id == "_ALERT_ACCEPTED_CANDIDATE"
+            and node.target.id == name
         ]
         require(
             len(declarations) == 1 and isinstance(declarations[0].value, ast.Dict),
@@ -3757,11 +3959,44 @@ def _publisher_git_inputs(
 
     from scripts.ci.prometheus_source_image import exact_data
 
-    incumbent = declared_producer(base[helper])
-    accepted = declared_producer(control[helper])
+    incumbent = declared_producer(ast.parse(base[helper]))
+    controller_tree = ast.parse(control[helper])
+    accepted = declared_producer(controller_tree)
     if new_selection:
         from scripts.ci.prometheus_source_image import canonical_data
 
+        if otel_repair:
+            require(
+                hashlib.sha256(canonical_data(incumbent)).hexdigest()
+                == _GO_REPAIR_AM_ACCEPTED_SHA256,
+                "publisher_2507_original_AM_declaration",
+            )
+            exact_data(declared_producer(controller_tree, "_ALERT_HISTORICAL_2508"), incumbent)
+            inputs = declared_producer(controller_tree, "_ALERT_OTEL_INPUTS")
+            require(
+                set(inputs) == {"qualification", "support"}
+                and all(type(row) is tuple for row in inputs.values()),
+                "publisher_2507_AM_input_declaration",
+            )
+            for kind, label in (("qualification", "q"), ("support", "s")):
+                run, artifact, _ = selected_inputs[kind]
+                job, digest = _OTEL_REPAIR_AM_ARCHIVES[label]
+                exact_data(
+                    list(inputs[kind]),
+                    [int(run), int(artifact), int(job), digest.removeprefix("sha256:")],
+                )
+            candidate_run, candidate_artifact, _ = selected_inputs["candidate"]
+            candidate_job, candidate_zip = _OTEL_REPAIR_AM_ARCHIVES["c"]
+            exact_data(
+                [accepted[key] for key in ("run", "attempt", "artifact", "job", "zip_sha256")],
+                [
+                    int(candidate_run),
+                    1,
+                    int(candidate_artifact),
+                    int(candidate_job),
+                    candidate_zip.removeprefix("sha256:"),
+                ],
+            )
         require(
             accepted["source"] == selected_source
             and hashlib.sha256(canonical_data(accepted)).hexdigest() == selected_hash
@@ -3788,6 +4023,9 @@ def _publisher_git_inputs(
         )
     if new_selection:
         current = _publisher_source_files(read, k, compose)
+        if otel_repair:
+            for path in compose:
+                base[path] = render_2507_postgres_compose(path, base[path])
         replacement = accepted["graph"]["manifest"]["digest"]
         require(
             re.fullmatch(_REPAIR_DIGEST, replacement) is not None
@@ -3851,20 +4089,35 @@ def _publisher_input_source(
         )
         if native_job is None:
             raise ValueError("publisher_repair_original_native_producer")
+        if b == _OTEL_REPAIR_BASE:
+            require(
+                source == _OTEL_REPAIR_AM_SOURCE
+                and (run, artifact, source) == _OTEL_REPAIR_AM_INPUTS[kind]
+                and (str(native_job["id"]), meta["digest"]) == _OTEL_REPAIR_AM_ARCHIVES[label]
+                and native_job.get("head_branch") == _OTEL_REPAIR_BRANCH
+                and all(
+                    type(meta["workflow_run"].get(key)) is int
+                    for key in ("id", "repository_id", "head_repository_id")
+                )
+                and all(
+                    type(production.get(key)) is dict
+                    and type(production[key].get("id")) is int
+                    and _publisher_account(production[key])
+                    for key in ("actor", "triggering_actor")
+                ),
+                "publisher_2507_original_job_archive",
+            )
+            expected_branch = _OTEL_REPAIR_BRANCH
+        elif source == _GO_REPAIR_AM_SOURCE:
+            expected_branch = _AM_READER_BRANCH
+        elif source == _STABILIZATION_AM_SOURCE:
+            expected_branch = _STABILIZATION_BRANCH
+        else:
+            expected_branch = "codex/dependency-alertmanager-remediation"
         require(
             production["status"] == native_job["status"] == "completed"
             and production["conclusion"] == native_job["conclusion"] == "success"
-            and production["head_branch"]
-            == meta["workflow_run"]["head_branch"]
-            == (
-                _AM_READER_BRANCH
-                if source == _GO_REPAIR_AM_SOURCE
-                else (
-                    _STABILIZATION_BRANCH
-                    if source == _STABILIZATION_AM_SOURCE
-                    else "codex/dependency-alertmanager-remediation"
-                )
-            )
+            and production["head_branch"] == meta["workflow_run"]["head_branch"] == expected_branch
             and (label != "c" or native_job["id"] == accepted["job"]),
             "publisher_repair_original_native_producer",
         )
@@ -5823,6 +6076,33 @@ _POSTGRES_OLD = (
 _POSTGRES_NEW = (
     _POSTGRES_IMAGE_LINE + b"517ec996837b1ccacf9f21921e736f7b2c2b99d91a713a466fd98acefb7b8741\n"
 )
+_OTEL_POSTGRES_NEW = (
+    _POSTGRES_IMAGE_LINE + b"d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78\n"
+)
+
+
+def render_2507_postgres_compose(path: str, raw: bytes, *, reverse: bool = False) -> bytes:
+    """Apply the two exact PostgreSQL transitions independently of the AM image change."""
+    from scripts.ci.prometheus_source_image import require
+
+    diagnostic = "publisher_2507_exact_postgres_compose"
+    require(type(reverse) is bool and type(raw) is bytes, diagnostic)
+    if path == "deploy/docker-compose.production.yaml":
+        require(_POSTGRES_IMAGE_LINE not in raw, diagnostic)
+        return raw
+    before, after = _POSTGRES_OLD, _OTEL_POSTGRES_NEW
+    if reverse:
+        before, after = after, before
+    require(
+        path in _POSTGRES_COMPOSE
+        and raw.count(_POSTGRES_IMAGE_LINE) == 1
+        and raw.splitlines().count(b"  postgres:") == 1
+        and b"\n  postgres:\n" + before in raw,
+        diagnostic,
+    )
+    return raw.replace(before, after, 1)
+
+
 _POSTGRES_BLOCK_DIGESTS = (
     (
         "5e9ea3323598cfcdbf5aa1722276219528003f8be291d893ce572413a3e01c72",  # pragma: allowlist secret - public PG block SHA-256
@@ -6495,7 +6775,7 @@ def _caddy_repair_pr(
             raise ValueError("Caddy requires exact delegated dispatch input")
     if pr["number"] in (2484, 2494, 2495, 2497, 2501):
         raise ValueError("Caddy ordinary PR cannot claim publisher repair")
-    if kind in {"pull_request", "push"}:
+    if not _otel_repair_pr(pr) and kind in {"pull_request", "push"}:
         ordinary = _caddy_ordinary_pr(read, pr, selected, kind, event)
         if ordinary is not None:
             return ordinary

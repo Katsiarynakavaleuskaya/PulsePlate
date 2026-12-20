@@ -1931,3 +1931,15 @@ exact transition witnesses. A failed rollout must preserve the existing
 data and rollback inputs. Revert the manifest, recipe, signed index,
 acquisition record, both Compose pins and dependent checks together.
 Reassess the earlier security findings before considering any old image.
+
+## Monitoring image identity on Docker 29
+
+The previous published Prometheus image returned an immutable manifest
+ID on the native image store. The config-only deployment invocation
+stopped at `consumer_native_config_layers`. The deployment adapter
+now supplies the original [selected OCI root](CVE-2026-128085-otel.md#candidate-evidence-for-pr-2507)
+to the existing Prometheus validator through two sealed helper snapshots.
+The stand-alone inspection without a witness still rejects a manifest ID.
+The separate [Alertmanager controls](CVE-2026-84445-alertmanager.md#docker-29-publication-checks)
+keep the all-state census ahead of registry login, including when the
+profile is off. A matching candidate cannot clear an expired live instance.

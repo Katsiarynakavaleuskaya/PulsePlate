@@ -4361,15 +4361,9 @@ def test_caddy_full_observation_keeps_native_diagnostics_without_inventing_secre
 
 
 def _assert_alertmanager_manual_dispatch(job: dict[str, object], mode: str) -> None:
-    """Only preparation may use the open #2507 head. Writes stay on protected main."""
-    publication = mode == "publish"
-    protected = "github.ref == 'refs/heads/main' && github.ref_protected == true"
-    ref = (
-        protected + " "
-        if publication
-        else f"(({protected}) || github.ref == 'refs/heads/codex/obs2a-rolling-staging-30d') "
-    )
-    selector = " && inputs.alertmanager_pr == '2508'" if publication else ""
+    """After selection, only the original protected-main stages can run."""
+    ref = "github.ref == 'refs/heads/main' && github.ref_protected == true "
+    selector = " && inputs.alertmanager_pr == '2507'" if mode == "publish" else ""
     assert job["if"] == (
         f"github.event_name == 'workflow_dispatch' && inputs.alertmanager_mode == '{mode}' "
         "&& github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030' "
@@ -4380,9 +4374,7 @@ def _assert_alertmanager_manual_dispatch(job: dict[str, object], mode: str) -> N
     )
     env = job["env"]
     assert isinstance(env, dict)
-    assert env["ALERTMANAGER_PRODUCER_PR"] == (
-        "2508" if publication else "${{ github.ref == 'refs/heads/main' && '2508' || '2507' }}"
-    )
+    assert env["ALERTMANAGER_PRODUCER_PR"] == "2507"
 
 
 def test_alertmanager_qualification_and_shared_source_admission_bind_distinct_refs() -> None:
@@ -4417,41 +4409,27 @@ def test_alertmanager_qualification_and_shared_source_admission_bind_distinct_re
         }
     script = admission["run"]
     assert isinstance(script, str)
-    marker = 'if [[ "$GITHUB_REF" == refs/heads/codex/obs2a-rolling-staging-30d ]]; then'
-    assert script.count(marker) == 1
-    branch, main = script.partition(marker)[2].split("\nelse\n", 1)
-    assert 'test "$ALERTMANAGER_PRODUCER_PR" = 2507' in branch
-    assert 'test "$GITHUB_JOB" != alertmanager-main-publication' in branch
-    assert "branch=codex/obs2a-rolling-staging-30d" in branch
+    assert "git/ref/heads/$branch" not in script
+    assert 'test "$GITHUB_REF" = refs/heads/main' in script
+    assert 'test "$GITHUB_REF_PROTECTED" = true' in script
+    assert 'test "$ALERTMANAGER_PRODUCER_PR" = 2507' in script
+    assert "branch=codex/obs2a-rolling-staging-30d" in script
     assert (
-        "base=8573a3f022db1b3599721a2cf26e9d6002ec76e3 " in branch
-    )  # pragma: allowlist secret - reviewed main
-    assert 'gh api "repos/$GITHUB_REPOSITORY/pulls/2507"' in branch
-    assert 'gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$branch"' in branch
-    assert 'head="$GITHUB_SHA"' in branch and 'candidate="$base"' in branch
-    protected, common = main.split("\nfi\n", 1)
-    assert 'test "$ALERTMANAGER_PRODUCER_PR" = 2508' in protected
-    assert 'test "$GITHUB_REF" = refs/heads/main' in protected
-    assert 'test "$GITHUB_REF_PROTECTED" = true' in protected
-    assert "branch=codex/caddy-retained-ordinary-consumer" in protected
-    assert (
-        "base=81500b693bc4e7b7186829182e49712a0dc6a33a " in protected
+        "base=8573a3f022db1b3599721a2cf26e9d6002ec76e3 " in script
     )  # pragma: allowlist secret - reviewed main
     assert (
-        "candidate=54dc9d25d821a70a9e667bc5f420336d9ee9b47e " in protected
+        "candidate=3b9d5c698e2da9394d2b419909b6a3235dfdc472 " in script
     )  # pragma: allowlist secret - accepted C
-    assert 'gh api "repos/$GITHUB_REPOSITORY/pulls/2508"' in protected
-    assert 'gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main"' in protected
     for anchor in (
-        '.number == 2507 and .state == "open" and .merged == false and .draft == false',
-        ".base.sha == $base and .head.sha == env.GITHUB_SHA",
-        '.number == 2508 and .state == "closed" and .merged == true and .merge_commit_sha == env.GITHUB_SHA',
+        'gh api "repos/$GITHUB_REPOSITORY/pulls/2507"',
+        'gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main"',
+        '.number == 2507 and .head.ref == $branch and .base.ref == "main"',
+        '.state == "closed" and .merged == true and .merge_commit_sha == env.GITHUB_SHA',
         '.base_commit.sha == $candidate and .merge_base_commit.sha == $candidate and .status == "ahead"',
-        'git merge-base --is-ancestor "$base" HEAD',
         'test "$parents" = "$base"',
         ".sha == $head and .tree.sha == $tree",
     ):
-        assert common.count(anchor) == 1
+        assert script.count(anchor) == 1
 
 
 @pytest.mark.parametrize("mode", ["build", "publish"])
@@ -4606,9 +4584,9 @@ def test_alertmanager_PR_retained_candidate_has_no_registry_or_compiler_authorit
     assert job["env"] == {
         "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "80",
         "ALERTMANAGER_CALLER_KIND": "standalone",
-        "AM_CANDIDATE_RUN": "50038304182",
-        "AM_CANDIDATE_ARTIFACT": "17110447930",
-        "AM_CANDIDATE_SOURCE": "54dc9d25d821a70a9e667bc5f420336d9ee9b47e",  # pragma: allowlist secret - verified public Git SHA
+        "AM_CANDIDATE_RUN": "50591545606",
+        "AM_CANDIDATE_ARTIFACT": "17352573065",
+        "AM_CANDIDATE_SOURCE": "3b9d5c698e2da9394d2b419909b6a3235dfdc472",  # pragma: allowlist secret - verified public Git SHA
     }
     runs = "\n".join(step.get("run", "") for step in _steps(job))
     assert "--alertmanager-stage candidate-check" in runs
@@ -4788,7 +4766,7 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
         "XDG_CONFIG_HOME",
     ):
         monkeypatch.delenv(key, raising=False)
-    assert publisher["env"]["ALERTMANAGER_PRODUCER_PR"] == "2508"
+    assert publisher["env"]["ALERTMANAGER_PRODUCER_PR"] == "2507"
     for key, value in {**workflow["env"], **publisher["env"]}.items():
         if key.startswith("ALERTMANAGER_"):
             if key == "ALERTMANAGER_PUBLISHER_JOB_MINUTES":
@@ -5805,11 +5783,17 @@ def test_alertmanager_current_four_controls_retain_native_reports_and_reject_unp
         current: bool = False,
         qualification_plan: dict[str, Any] | None = None,
         fresh_scan: bool = False,
+        live_manifest: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         forwarded.append(("old_control", current))
         assert fresh_scan == fresh
+        assert live_manifest is None  # This fixture exercises a config-ID Docker control.
         return control_owner(
-            *args, current=current, qualification_plan=qualification_plan, fresh_scan=fresh_scan
+            *args,
+            current=current,
+            qualification_plan=qualification_plan,
+            fresh_scan=fresh_scan,
+            live_manifest=live_manifest,
         )
 
     monkeypatch.setattr(fetcher, "_alertmanager_candidate_inventory", inventory)
@@ -11013,3 +10997,431 @@ esac
         ]
     else:
         assert not (tmp_path / "privileged-calls").exists()
+
+
+def _published_scan_fixture(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, bytes]]:
+    """Two synthetic layers exercise the uncompressed and gzip transport together."""
+    import gzip
+    from scripts.ci import fetch_docker_source_artifacts as am
+    from scripts.ci.prometheus_source_image import canonical_data
+    from tests.test_alertmanager_compress_admission import _select_synthetic_otel
+
+    selected = _select_synthetic_otel(monkeypatch)
+    graph = selected["graph"]
+    payload: dict[str, bytes] = {}
+    media = "application/vnd.oci.image."
+
+    def desc(role: str, raw: bytes) -> dict[str, Any]:
+        digest = hashlib.sha256(raw).hexdigest()
+        payload["blobs/sha256/" + digest] = raw
+        return {"mediaType": media + role, "digest": "sha256:" + digest, "size": len(raw)}
+
+    content = [f"example layer {n}".encode() for n in range(22)]
+    layers = [
+        (
+            desc("layer.v1.tar", data)
+            if i < 13
+            else desc("layer.v1.tar+gzip", gzip.compress(data, mtime=0))
+        )
+        for i, data in enumerate(content)
+    ]
+    diffs = ["sha256:" + hashlib.sha256(b).hexdigest() for b in content]
+    graph["configuration"]["rootfs"]["diff_ids"] = diffs
+    config = desc("config.v1+json", canonical_data(graph["configuration"]))
+    root = canonical_data(
+        {
+            "mediaType": media + "manifest.v1+json",
+            "schemaVersion": 2,
+            "config": config,
+            "layers": layers,
+        }
+    )
+    manifest = desc("manifest.v1+json", root)
+    graph.update(manifest=manifest, config=config, layers=layers, diff_ids=diffs)
+    monkeypatch.setattr(
+        am, "_ALERT_OTEL_C_SHA256", hashlib.sha256(canonical_data(selected)).hexdigest()
+    )
+    monkeypatch.setattr(am, "_DEPLOY_ALERTMANAGER_OCI_ROOT", root)
+    ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@" + manifest["digest"]
+    image = {
+        "Id": manifest["digest"],
+        "Descriptor": manifest,
+        "Os": "linux",
+        "Architecture": "amd64",
+        "RepoDigests": [ref],
+        "RootFS": {"Type": "layers", "Layers": diffs},
+        "Config": graph["configuration"]["config"],
+    }
+    payload["index.json"] = canonical_data(
+        {
+            "schemaVersion": 2,
+            "mediaType": media + "index.v1+json",
+            "manifests": [
+                {
+                    **manifest,
+                    "annotations": {
+                        "containerd.io/distribution.source.ghcr.io": "katsiarynakavaleuskaya/pulseplate"
+                    },
+                }
+            ],
+        }
+    )
+    payload["oci-layout"] = canonical_data({"imageLayoutVersion": "1.0.0"})
+    payload["manifest.json"] = canonical_data(
+        [
+            {
+                "Config": "blobs/sha256/" + config["digest"][7:],
+                "RepoTags": None,
+                "Layers": ["blobs/sha256/" + layer["digest"][7:] for layer in layers],
+            }
+        ]
+    )
+    return selected, image, payload
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "pull_request",
+        "push",
+        "schedule",
+        "config",
+        "missing",
+        "wrong-path",
+        "source",
+        "id",
+        "mode",
+        "root",
+        "missing-binding",
+        "run",
+        "event",
+    ],
+)
+def test_alertmanager_live_scan_requires_the_prepared_operand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    from scripts.ci import fetch_docker_source_artifacts as am
+    from scripts.ci.prometheus_source_image import QualificationError
+    from tests.test_notify_premium_alias_checkpoint_failure import _checkpoint_am_roots
+
+    selected, image, _ = _published_scan_fixture(monkeypatch)
+    root = tmp_path.resolve()
+    work = root / "alertmanager-live-security-78-1"
+    observation = root / "alertmanager-consumer-78-1/candidate/candidate-observation.json"
+    observation.parent.mkdir(parents=True)
+    event = fault if fault in ("push", "schedule") else "pull_request"
+    for key, val in {
+        "GITHUB_EVENT_NAME": "other" if fault == "event" else event,
+        "GITHUB_RUN_ID": "079" if fault == "run" else "78",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "RUNNER_TEMP": str(root),
+        "AM_OBSERVATION": str(observation),
+        "AM_IMAGE_ID": image["Id"],
+    }.items():
+        monkeypatch.setenv(key, val)
+    record = {
+        "source": selected["source"],
+        "graph": selected["graph"],
+        "root_inputs": _checkpoint_am_roots(),
+    }
+    publication = {
+        "mode": "ordinary_published_PR" if event == "pull_request" else "ordinary_published_main",
+        "image_id": image["Id"],
+        "manifest_sha256": image["Id"][7:],
+    }
+    if fault == "config":
+        monkeypatch.setenv("AM_IMAGE_ID", selected["graph"]["config"]["digest"])
+        assert (
+            am._alertmanager_live_scan_id(selected, work) == selected["graph"]["config"]["digest"]
+        )
+        return
+    if fault == "missing":
+        monkeypatch.delenv("AM_IMAGE_ID")
+    if fault == "wrong-path":
+        monkeypatch.setenv("AM_OBSERVATION", str(root / "outside.json"))
+    if fault == "source":
+        record["source"] = "b" * 40
+    if fault == "id":
+        publication["image_id"] = selected["graph"]["config"]["digest"]
+    if fault == "mode":
+        publication["mode"] = "genuine_first_main_retained"
+    if fault == "root":
+        monkeypatch.setattr(
+            am, "_DEPLOY_ALERTMANAGER_OCI_ROOT", am._DEPLOY_ALERTMANAGER_OCI_ROOT + b"\n"
+        )
+    if fault != "missing-binding":
+        record["published_image"] = publication
+    observation.write_text(json.dumps(record))
+    if fault in ("pull_request", "push", "schedule"):
+        assert am._alertmanager_live_scan_id(selected, work) == image["Id"]
+    else:
+        with pytest.raises((ValueError, QualificationError)):
+            am._alertmanager_live_scan_id(selected, work)
+
+
+def _native_scan_export(members: dict[str, bytes], fault: str = "") -> bytes:
+    import tarfile
+    from io import BytesIO
+
+    stream = BytesIO()
+    names = ["blobs", "blobs/sha256", *members]
+    if fault == "duplicate":
+        names[1] = names[0]
+    if fault == "escape":
+        names[-1] = "../escape"
+    for i, name in enumerate(names):
+        info = tarfile.TarInfo(name)
+        if name in ("blobs", "blobs/sha256"):
+            info.type = tarfile.DIRTYPE
+            info.mode = 0o755
+        else:
+            info.mode = 0o644 if name in ("index.json", "manifest.json") else 0o444
+        raw = members.get(name, b"")
+        if fault == "blob" and i == 2:
+            raw = raw[:-1] + bytes([raw[-1] ^ 1])
+        if fault == "layer-list" and name == "manifest.json":
+            header = json.loads(raw)
+            header[0]["Layers"].reverse()
+            raw = json.dumps(header).encode()
+        if fault == "index" and name == "index.json":
+            index = json.loads(raw)
+            index["manifests"][0]["annotations"] = {}
+            raw = json.dumps(index).encode()
+        if fault == "symlink" and i == 2:
+            info.type = tarfile.SYMTYPE
+            info.linkname = "index.json"
+        if fault == "mode" and i == 2:
+            info.mode = 0o666
+        if fault == "directory" and i == 0:
+            info.mode = 0o777
+        if fault == "extension" and i == 2:
+            info.type = tarfile.XHDTYPE
+        info.size = len(raw)
+        stream.write(info.tobuf(format=tarfile.USTAR_FORMAT))
+        stream.write(raw)
+        padding = bytes(-len(raw) % 512)
+        if fault == "padding" and i == 2:
+            padding = b"x" + padding[1:]
+        stream.write(padding)
+    return stream.getvalue() + bytes(1024)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "duplicate",
+        "escape",
+        "blob",
+        "layer-list",
+        "index",
+        "symlink",
+        "mode",
+        "directory",
+        "extension",
+        "padding",
+        "tail",
+        "short",
+        "header",
+        "malformed",
+        "root",
+    ],
+)
+def test_alertmanager_export_admission_rejects_ambiguous_native_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    import time
+    from scripts.ci import fetch_docker_source_artifacts as am
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    selected, _, members = _published_scan_fixture(monkeypatch)
+    blob = _native_scan_export(members, fault)
+    if fault == "tail":
+        blob += b"x"
+    if fault == "short":
+        blob = blob[:-1]
+    if fault == "header":
+        blob = b"x" + blob[1:]
+    if fault == "malformed":
+        blob = b"no"
+    if fault == "root":
+        monkeypatch.setattr(am, "_DEPLOY_ALERTMANAGER_OCI_ROOT", b"")
+    with pytest.raises((ValueError, QualificationError)):
+        am._alertmanager_scan_layout(
+            blob, tmp_path / "layout", selected["graph"], time.monotonic() + 10
+        )
+    assert not (tmp_path / "escape").exists()
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "scanner-failed",
+        "drift",
+        "extra",
+        "remove",
+        "artifact",
+        "config",
+        "layers",
+        "metadata",
+        "reinspect",
+        "replacement",
+        "no-version",
+        "wrong-version",
+        "missing-layers",
+        "layer-order",
+        "layer-size",
+        "layer-digest",
+        "bad-diff",
+        "package",
+        "crossed-issue",
+        "bad-issue-version",
+        "missing-target",
+        "wrong-target",
+    ],
+)
+def test_alertmanager_published_oci_keeps_native_bytes_and_scan_identity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str | None,
+) -> None:
+    import time
+    from unittest.mock import Mock
+    from scripts.ci import fetch_docker_source_artifacts as am
+    from scripts.ci.prometheus_source_image import Native, QualificationError
+
+    selected, image, files = _published_scan_fixture(monkeypatch)
+    graph = selected["graph"]
+    config = graph["config"]["digest"]
+    root = tmp_path.resolve()
+    calls: list[str] = []
+    archive: Path | None = None
+
+    def run(argv: list[str], name: str, env: dict[str, str], **kwargs: Any) -> bytes:
+        nonlocal archive
+        assert not env
+        calls.append(name)
+        if name == "live-published-export":
+            assert argv[:4] == ["/usr/bin/docker", "image", "save", "--output"]
+            assert argv[-1] == image["RepoDigests"][0]
+            archive = Path(argv[-2])
+            archive.write_bytes(_native_scan_export(files))
+            return b""
+        assert name == "live-published-reinspect" and argv[-1] == image["Id"]
+        return json.dumps({**image, "Id": config} if fault == "reinspect" else image).encode()
+
+    def scan(kind: str, subject: str, label: str, *, archive_input: bool) -> dict[str, Any]:
+        calls.append(label)
+        assert (kind, label, archive_input) == ("image", "current-candidate-full-supported", True)
+        assert archive is not None
+        layout = Path(subject)
+        assert {
+            f.relative_to(layout).as_posix(): f.read_bytes()
+            for f in layout.rglob("*")
+            if f.is_file()
+        } == files
+        if fault == "scanner-failed":
+            raise OSError("synthetic scanner exit")
+        if fault == "drift":
+            (layout / "index.json").write_bytes(b"{}")
+        if fault == "extra":
+            (layout / "other").touch()
+        if fault == "remove":
+            (layout / "index.json").unlink()
+        if fault == "replacement":
+            archive.write_bytes(b"changed")
+        reported: list[dict[str, Any]] = [
+            {"Digest": v["digest"], "DiffID": diff, "Size": len(f"example layer {i}")}
+            for i, (v, diff) in enumerate(zip(graph["layers"], graph["diff_ids"], strict=True))
+        ]
+
+        def layer(index: int) -> dict[str, str]:
+            return {k: reported[index][k] for k in ("Digest", "DiffID")}
+
+        rows: list[dict[str, Any]] = []
+        for role, target, idx in (
+            ("os-pkgs", "synthetic (debian 13.7)", 0),
+            ("lang-pkgs", "usr/bin/alertmanager", 13),
+            ("lang-pkgs", "usr/bin/amtool", 14),
+        ):
+            name = "base-files" if idx == 0 else "provider"
+            package = {"ID": name + "@1", "Name": name, "Version": "1", "Layer": layer(idx)}
+            finding = {
+                "PkgID": name + "@1",
+                "PkgName": name,
+                "InstalledVersion": "1",
+                "Layer": layer(idx),
+            }
+            rows.append(
+                {
+                    "Class": role,
+                    "Target": target,
+                    "Type": "debian" if idx == 0 else "gobinary",
+                    "Packages": [package],
+                    "Vulnerabilities": [finding],
+                }
+            )
+        metadata = {
+            "ImageID": image["Id"] if fault == "config" else config,
+            "DiffIDs": [] if fault == "layers" else graph["diff_ids"],
+            "ImageConfig": {} if fault == "metadata" else graph["configuration"],
+            "Layers": reported,
+        }
+        answer: dict[str, Any] = {
+            "ArtifactName": subject if fault != "artifact" else "other",
+            "ArtifactID": config,
+            "Metadata": metadata,
+            "Results": rows,
+            "Trivy": {"Version": "0.74.0"},
+        }
+        if fault == "missing-layers":
+            del metadata["Layers"]
+        if fault == "layer-order":
+            reported[1], reported[2] = reported[2], reported[1]
+        if fault == "layer-size":
+            reported[-1]["Size"] += 1
+        if fault == "layer-digest":
+            reported[0]["Digest"] = reported[1]["Digest"]
+        if fault == "bad-diff":
+            reported[-1]["DiffID"] = reported[1]["DiffID"]
+        if fault == "wrong-version":
+            answer["Trivy"] = {"Version": "0.73.0"}
+        if fault == "no-version":
+            del answer["Trivy"]
+        if fault == "package":
+            rows[1]["Packages"][0]["Layer"] = layer(14)
+        if fault == "crossed-issue":
+            rows[0]["Vulnerabilities"][0]["Layer"] = layer(3)
+        if fault == "bad-issue-version":
+            rows[0]["Vulnerabilities"][0]["InstalledVersion"] = "2"
+        if fault == "missing-target":
+            rows.pop()
+        if fault == "wrong-target":
+            rows[1]["Target"] = "usr/bin/other"
+        return answer
+
+    native = Mock(spec=Native)
+    native.run.side_effect = run
+
+    def exercise() -> dict[str, Any]:
+        return am._alertmanager_scan_published_oci(
+            native, ["/usr/bin/docker"], {}, root, time.monotonic() + 10, selected, image, scan
+        )
+
+    if fault is None:
+        assert exercise()["ArtifactID"] == config
+        assert calls == [
+            "live-published-export",
+            "current-candidate-full-supported",
+            "live-published-reinspect",
+        ]
+    elif fault == "scanner-failed":
+        with pytest.raises(OSError, match="synthetic scanner exit"):
+            exercise()
+    else:
+        with pytest.raises((ValueError, QualificationError)):
+            exercise()
+    assert calls.count("current-candidate-full-supported") == 1
+    assert not list(root.glob("published-*"))
