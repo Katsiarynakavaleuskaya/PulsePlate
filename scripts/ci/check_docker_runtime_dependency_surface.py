@@ -3141,7 +3141,7 @@ _OTEL_REPAIR_BRANCH = "codex/obs2a-rolling-staging-30d"
 _OTEL_REPAIR_BASE = (
     "8573a3f022db1b3599721a2cf26e9d6002ec76e3"  # pragma: allowlist secret - #2508 squash
 )
-_OTEL_REPAIR_TECHNICAL = ""  # pragma: allowlist secret
+_OTEL_REPAIR_TECHNICAL = "f6ca54dace241ff0b85bd8e32746ed742fc332d4"  # pragma: allowlist secret
 _OTEL_REPAIR_DELTA_SHA256 = "a4aa702c96db06a162a50cbca32d2809e4b041e9be398875bdc29557f5d8034a"  # pragma: allowlist secret - public Git object set digest
 _OTEL_REPAIR_AM_SOURCE = "3b9d5c698e2da9394d2b419909b6a3235dfdc472"
 _OTEL_REPAIR_AM_ACCEPTED_SHA256 = "d3a88597bc1c095d9fa5b6a50d111eeadce73a82dc4865a97f7b41868e5ceab7"
