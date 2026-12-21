@@ -6,7 +6,7 @@ name: CI
 
 env:
   # ROOT creates C, independently reviews/designates it, then pins C before one normal C,H push.
-  ALERTMANAGER_CONTROLLER_SOURCE: '5fb99b5f9d1ead2b5eaaf1431cd46dc4dd14795e' # pragma: allowlist secret - public immutable controller commit
+  ALERTMANAGER_CONTROLLER_SOURCE: 'c4a6e7a440350e1809e1f7552241fc29943b7f53' # pragma: allowlist secret - public immutable controller commit
   ALERTMANAGER_PREPARATION_MINUTES: '14'
   ALERTMANAGER_PREP_SECONDS: '600'
   ALERTMANAGER_PAIR_SECONDS: '1800'
@@ -870,12 +870,12 @@ jobs:
             --artifact alertmanager --alertmanager-stage candidate-check --alertmanager-prepare-only \
             --source-sha "$SOURCE_SHA" --material-root "$material" \
             --alertmanager-controller-source "$ALERTMANAGER_CONTROLLER_SOURCE" \
-            --alertmanager-qualification-run 49203102376 --alertmanager-qualification-artifact 16713278916 \
-            --alertmanager-qualification-source c701b42a223f118b2eede3ba38e18189bf492dab \
-            --alertmanager-support-run 49203800694 --alertmanager-support-artifact 16713523831 \
-            --alertmanager-support-source c701b42a223f118b2eede3ba38e18189bf492dab \
-            --alertmanager-candidate-run 49204495209 --alertmanager-candidate-artifact 16714354817 \
-            --alertmanager-candidate-source c701b42a223f118b2eede3ba38e18189bf492dab \
+            --alertmanager-qualification-run 50590705506 --alertmanager-qualification-artifact 17351717916 \
+            --alertmanager-qualification-source 3b9d5c698e2da9394d2b419909b6a3235dfdc472 \
+            --alertmanager-support-run 50591193160 --alertmanager-support-artifact 17351677286 \
+            --alertmanager-support-source 3b9d5c698e2da9394d2b419909b6a3235dfdc472 \
+            --alertmanager-candidate-run 50591545606 --alertmanager-candidate-artifact 17352573065 \
+            --alertmanager-candidate-source 3b9d5c698e2da9394d2b419909b6a3235dfdc472 \
             --output-dir "$RUNNER_TEMP/alertmanager-consumer-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - name: Remove designated AM controller after credential cleanup
@@ -905,7 +905,7 @@ jobs:
         if: github.event_name == 'pull_request' && steps.checkpoint-selection.outputs.selected == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: &prometheus_test_revision c42b40d08a5ba0b9319c3df52cfabaedeb8288e7 # pragma: allowlist secret - public trusted control commit
+          ref: &prometheus_test_revision 10da2721c1cb92ce9becfb9a6842c8d172ab568a # pragma: allowlist secret - public trusted control commit
           persist-credentials: false
           path: artifacts/orchestration/prometheus-control
           sparse-checkout: scripts/ci/prometheus_source_image.py
@@ -986,18 +986,18 @@ jobs:
               if not helper.is_file() or helper.stat().st_nlink != 1 or stat.S_IMODE(helper.stat().st_mode) != 0o644:
                   raise SystemExit("Prometheus_control_mode_HOLD")
               raw = helper.read_bytes()
-              if len(raw) != 624502 or hashlib.sha256(raw).hexdigest() != "ed45db64af308c787b4dd9996044439052144259a64e891ae29af9a76dbbd059":  # pragma: allowlist secret - public trusted control digest
+              if len(raw) != 679829 or hashlib.sha256(raw).hexdigest() != "dff38ae4f75d22fc800d6bc46434ec0b448cb7c35646d30a719a95102ab6181f":  # pragma: allowlist secret - public trusted control digest
                   raise SystemExit("Prometheus_control_bytes_HOLD")
               environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "GIT_NO_REPLACE_OBJECTS": "1",
                              "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_COUNT": "0"}
               revision = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                          "rev-parse", "HEAD"], env=environment, capture_output=True, check=True)
-              if revision.stderr or revision.stdout != b"c42b40d08a5ba0b9319c3df52cfabaedeb8288e7" + b"\n":  # pragma: allowlist secret - public trusted control commit
+              if revision.stderr or revision.stdout != b"10da2721c1cb92ce9becfb9a6842c8d172ab568a" + b"\n":  # pragma: allowlist secret - public trusted control commit
                   raise SystemExit("Prometheus_control_revision_HOLD")
               object_row = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                           "ls-tree", "-z", "HEAD", "--", "scripts/ci/prometheus_source_image.py"],
                                          env=environment, capture_output=True, check=True)
-              if object_row.stderr or object_row.stdout != b"100644 blob 6af4c12bb7e81d1e8aecbe22acc24245e99ca1c7\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
+              if object_row.stderr or object_row.stdout != b"100644 blob 7dbcfe54e965a9d6a75cf56c82809beb7f3f13a1\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
                   raise SystemExit("Prometheus_control_object_HOLD")
               trusted = runpy.run_path(str(helper))
               if not all(callable(trusted.get(name)) for name in
@@ -1027,7 +1027,7 @@ jobs:
           PROMETHEUS_ROUTE_HEAD: ${{ steps.checkpoint-route.outputs.head }}
           PROMETHEUS_ROUTE_BASE: ${{ steps.checkpoint-route.outputs.base }}
           PROMETHEUS_CLASSIFIED_MODE: ${{ steps.checkpoint-route.outputs.mode }}
-          PROMETHEUS_SELECT_SECONDS: "60"
+          PROMETHEUS_SELECT_SECONDS: "100"
         run: |
           set -euo pipefail
           python3 -I -S - <<'PY'
@@ -1052,18 +1052,18 @@ jobs:
           if not helper.is_file() or helper.stat().st_nlink != 1 or stat.S_IMODE(helper.stat().st_mode) != 0o644:
               raise SystemExit("Prometheus_control_mode_HOLD")
           raw = helper.read_bytes()
-          if len(raw) != 624502 or hashlib.sha256(raw).hexdigest() != "ed45db64af308c787b4dd9996044439052144259a64e891ae29af9a76dbbd059":  # pragma: allowlist secret - public trusted control digest
+          if len(raw) != 679829 or hashlib.sha256(raw).hexdigest() != "dff38ae4f75d22fc800d6bc46434ec0b448cb7c35646d30a719a95102ab6181f":  # pragma: allowlist secret - public trusted control digest
               raise SystemExit("Prometheus_control_bytes_HOLD")
           environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "GIT_NO_REPLACE_OBJECTS": "1",
                          "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_COUNT": "0"}
           revision = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                      "rev-parse", "HEAD"], env=environment, capture_output=True, check=True)
-          if revision.stderr or revision.stdout != b"c42b40d08a5ba0b9319c3df52cfabaedeb8288e7" + b"\n":  # pragma: allowlist secret - public trusted control commit
+          if revision.stderr or revision.stdout != b"10da2721c1cb92ce9becfb9a6842c8d172ab568a" + b"\n":  # pragma: allowlist secret - public trusted control commit
               raise SystemExit("Prometheus_control_revision_HOLD")
           object_row = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                       "ls-tree", "-z", "HEAD", "--", "scripts/ci/prometheus_source_image.py"],
                                      env=environment, capture_output=True, check=True)
-          if object_row.stderr or object_row.stdout != b"100644 blob 6af4c12bb7e81d1e8aecbe22acc24245e99ca1c7\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
+          if object_row.stderr or object_row.stdout != b"100644 blob 7dbcfe54e965a9d6a75cf56c82809beb7f3f13a1\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
               raise SystemExit("Prometheus_control_object_HOLD")
           trusted = runpy.run_path(str(helper))
           if not all(callable(trusted.get(name)) for name in
@@ -1091,7 +1091,7 @@ jobs:
           reserved_minutes = 90 + int(os.environ["ALERTMANAGER_GENERIC_NATIVE_MINUTES"]) + int(os.environ["ALERTMANAGER_LINT_CHECK_MINUTES"])
           if int(os.environ["ALERTMANAGER_JOB_TIMEOUT_MINUTES"]) < reserved_minutes:
               raise SystemExit("Prometheus_selection_enclosing_budget_HOLD")
-          if seconds != 60 or cleanup != 120:
+          if seconds != 100 or cleanup != 120:
               raise SystemExit("Prometheus_selection_budget_HOLD")
           deadline = time.monotonic() + seconds
           work = Path(os.environ["RUNNER_TEMP"]) / ("prometheus-pr-selection-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"])
@@ -1160,18 +1160,18 @@ jobs:
           if not helper.is_file() or helper.stat().st_nlink != 1 or stat.S_IMODE(helper.stat().st_mode) != 0o644:
               raise SystemExit("Prometheus_control_mode_HOLD")
           raw = helper.read_bytes()
-          if len(raw) != 624502 or hashlib.sha256(raw).hexdigest() != "ed45db64af308c787b4dd9996044439052144259a64e891ae29af9a76dbbd059":  # pragma: allowlist secret - public trusted control digest
+          if len(raw) != 679829 or hashlib.sha256(raw).hexdigest() != "dff38ae4f75d22fc800d6bc46434ec0b448cb7c35646d30a719a95102ab6181f":  # pragma: allowlist secret - public trusted control digest
               raise SystemExit("Prometheus_control_bytes_HOLD")
           environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "GIT_NO_REPLACE_OBJECTS": "1",
                          "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_COUNT": "0"}
           revision = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                      "rev-parse", "HEAD"], env=environment, capture_output=True, check=True)
-          if revision.stderr or revision.stdout != b"c42b40d08a5ba0b9319c3df52cfabaedeb8288e7" + b"\n":  # pragma: allowlist secret - public trusted control commit
+          if revision.stderr or revision.stdout != b"10da2721c1cb92ce9becfb9a6842c8d172ab568a" + b"\n":  # pragma: allowlist secret - public trusted control commit
               raise SystemExit("Prometheus_control_revision_HOLD")
           object_row = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                       "ls-tree", "-z", "HEAD", "--", "scripts/ci/prometheus_source_image.py"],
                                      env=environment, capture_output=True, check=True)
-          if object_row.stderr or object_row.stdout != b"100644 blob 6af4c12bb7e81d1e8aecbe22acc24245e99ca1c7\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
+          if object_row.stderr or object_row.stdout != b"100644 blob 7dbcfe54e965a9d6a75cf56c82809beb7f3f13a1\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
               raise SystemExit("Prometheus_control_object_HOLD")
           trusted = runpy.run_path(str(helper))
           if not all(callable(trusted.get(name)) for name in

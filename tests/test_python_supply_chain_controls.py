@@ -1327,6 +1327,7 @@ def test_canonical_ci_and_docker_use_supply_chain_guardrails() -> None:
     assert "!requirements-docker-runtime.in" in dockerignore_text
     assert "!requirements-docker-runtime.txt" in dockerignore_text
     assert "!requirements-ci-lite.txt" in dockerignore_text
+    assert "!requirements-test.txt" in dockerignore_text
     assert "!constraints.txt" in dockerignore_text
     assert "!scripts/ci/check_python_startup_hooks.py" in dockerignore_text
     assert "!scripts/ci/emergency_python_wheels.json" in dockerignore_text
@@ -1335,7 +1336,10 @@ def test_canonical_ci_and_docker_use_supply_chain_guardrails() -> None:
         "COPY requirements.txt requirements-ci-lite.txt requirements-docker-runtime.txt constraints.txt ./"
         in docker_text
     )
-    assert "COPY requirements.txt requirements-dev.txt constraints.txt ./" in docker_text
+    assert (
+        "COPY requirements.txt requirements-test.txt requirements-dev.txt constraints.txt ./"
+        in docker_text
+    )
     production_root_index = docker_text.index("FROM runtime-base AS production")
     switch_to_root_index = docker_text.index("USER root", production_root_index)
     uninstall_pip_index = docker_text.index("/opt/venv/bin/python -m pip uninstall -y pip")

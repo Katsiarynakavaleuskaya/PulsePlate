@@ -16,7 +16,12 @@ import shutil
 import subprocess
 from typing import cast
 
-from tests.helpers.prometheus_control import BOOTSTRAP_REF, ORDINARY_BUILD_IF
+from tests.helpers.prometheus_control import (
+    BOOTSTRAP_REF,
+    HISTORICAL_BOOTSTRAP_REF,
+    ORDINARY_BUILD_IF,
+    OTEL_BOOTSTRAP_REF,
+)
 
 import pytest
 import yaml
@@ -1295,6 +1300,44 @@ def _job_step_by_name(
     raise AssertionError(f"missing step {step_name!r} in {job_id!r}")
 
 
+def test_caddy_retention_uses_the_recipe_selected_by_the_metadata_step() -> None:
+    """The existing dispatch keeps the new and historical Caddy evidence distinct."""
+    workflow = _load_workflow(FRONTEND_CI_WORKFLOW_PATH)
+    qualify = _job_step_by_name(
+        workflow,
+        job_id="caddy-contract",
+        step_name="Qualify Caddy compiler and two independent root derivations",
+    )
+    retain = _job_step_by_name(
+        workflow,
+        job_id="caddy-contract",
+        step_name="Retain original Caddy candidate or current import binding",
+    )
+    assert qualify["id"] == "caddy-metadata"
+    env = retain["env"]
+    assert isinstance(env, dict)
+    assert env["CADDY_METADATA_OUTCOME"] == "${{ steps.caddy-metadata.outcome }}"
+    metadata, retention = qualify["run"], retain["run"]
+    assert isinstance(metadata, str) and isinstance(retention, str)
+    assert "otel = recipe_digest == CADDY_OTEL_RECIPE_SHA256" in metadata
+    assert "xnet064 = otel or recipe_digest == CADDY_XNET064_RECIPE_SHA256" in metadata
+    branch = retention.split("if recipe_digest == CADDY_OTEL_RECIPE_SHA256:", 1)[1]
+    actual = branch.split('if (os.environ.get("CADDY_METADATA_OUTCOME")', 1)[0]
+    assert [line.strip() for line in actual.splitlines() if line.strip()] == [
+        "status = CADDY_OTEL_METADATA_SUCCESS",
+        "epoch = CADDY_OTEL_METADATA_EPOCH",
+        'selected_phase = "otel"',
+        "elif recipe_digest == CADDY_XNET064_RECIPE_SHA256:",
+        "status = CADDY_XNET064_METADATA_SUCCESS",
+        "epoch = CADDY_XNET064_METADATA_EPOCH",
+        'selected_phase = "xnet064"',
+    ]
+    assert 'qualification["recipe_sha256"] != recipe_digest' in retention
+    assert 'value.get("epoch") != epoch' in retention
+    assert "phases.get(selected_phase)" in retention
+    assert 'selected_phase + "-packages.json"' in retention
+
+
 def test_backend_test_jobs_run_permanent_npm_dependency_guards() -> None:
     """Both backend PR jobs keep the two npm guard owners in critical smoke."""
     workflow = _load_ci_workflow()
@@ -2524,9 +2567,17 @@ def test_nightly_full_tests_uses_process_shards_without_xdist() -> None:
     """Nightly full coverage keeps slow tests but avoids xdist worker shutdown hangs."""
 
     workflow = _load_workflow(NIGHTLY_FULL_TESTS_WORKFLOW_PATH)
+    triggers = workflow.get("on", cast(dict[object, object], workflow).get(True))
+    assert triggers == {"schedule": [{"cron": "0 2 * * *"}], "workflow_dispatch": None}
     assert workflow["permissions"] == {"contents": "read"}
     job = workflow["jobs"]["tests"]
     assert "continue-on-error" not in job
+    assert "permissions" not in job
+    assert job["timeout-minutes"] == (
+        "${{ fromJSON(vars.NIGHTLY_FULL_TESTS_TIMEOUT_MINUTES || '180') }}"
+    )
+    matrix = _load_ci_workflow()["jobs"]["test-main"]["strategy"]["matrix"]["include"]
+    assert [row["timeout-minutes"] for row in matrix if row["python-version"] == "3.13"] == [180]
 
     checkout_step = _job_step_by_name(workflow, job_id="tests", step_name="Checkout")
     assert checkout_step["uses"] == f"actions/checkout@{CHECKOUT_V7_SHA}"
@@ -2543,7 +2594,9 @@ def test_nightly_full_tests_uses_process_shards_without_xdist() -> None:
     env = test_step["env"]
     assert isinstance(env, dict)
     assert "continue-on-error" not in test_step
+    assert "timeout-minutes" not in test_step
 
+    assert env["PYTEST_TIMEOUT"] == "300"
     assert env["BAYESIAN_PERSIST"] == "1"
     assert env["BAYESIAN_HISTORY_PATH"] == "/tmp/test_execution_history.json"
     assert env["MC_SEED"] == "2025"
@@ -2565,11 +2618,14 @@ def test_nightly_full_tests_uses_process_shards_without_xdist() -> None:
     assert "--htmlcov" in run_script
     assert "TEST_STEP_STARTED_AT=" in run_script
     assert "MAIN_TEST_COVERAGE_TIMEOUT_SECONDS=" in run_script
-    assert "TEST_STEP_FINISHED_AT=" in run_script
     assert "set +e" in run_script
-    assert "test_exit_code=$?" in run_script
-    assert "set -e" in run_script
-    assert 'exit "$test_exit_code"' in run_script
+    assert run_script.splitlines()[-5:] == [
+        "  --htmlcov",
+        "test_exit_code=$?",
+        "set -e",
+        'echo "TEST_STEP_FINISHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
+        'exit "$test_exit_code"',
+    ]
 
     assert "pytest -c pyproject.toml" not in run_script
     assert "-n auto" not in run_script
@@ -2586,6 +2642,10 @@ def test_nightly_full_tests_uses_process_shards_without_xdist() -> None:
         job_id="tests",
         step_name="Upload HTML coverage artifact",
     )
+    for upload in (coverage_upload, html_upload):
+        assert upload["if"] == "always()"
+        assert upload["uses"] == f"actions/upload-artifact@{UPLOAD_ARTIFACT_NODE24_SHA}"
+        assert "continue-on-error" not in upload
     assert coverage_upload["with"] == {"name": "coverage-xml", "path": "coverage.xml"}
     assert html_upload["with"] == {"name": "htmlcov", "path": "htmlcov"}
 
@@ -4109,7 +4169,10 @@ def test_active_sbom_action_refs_use_verified_v0_24_0_sha_and_preserve_contracts
             "!cancelled() && (needs.prometheus-owner-admission.result == 'success' ||\n"
             " (needs.prometheus-owner-admission.result == 'skipped' && inputs.prometheus_pr == '' && inputs.prometheus_binding == '' &&\n"
             "  inputs.prometheus_source == '' && inputs.prometheus_control == '' &&\n"
-            f"  github.ref != '{BOOTSTRAP_REF}')) &&\n"
+            "  inputs.prometheus_module_action != 'xnet064-replay' && inputs.prometheus_module_action != 'otel147-replay' &&\n"
+            f"  github.ref != '{HISTORICAL_BOOTSTRAP_REF}' &&\n"
+            f"  github.ref != '{BOOTSTRAP_REF}' &&\n"
+            f"  github.ref != '{OTEL_BOOTSTRAP_REF}')) &&\n"
             "github.event_name == 'workflow_dispatch' && inputs.mode == 'prometheus-source-pair' && github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'",
             None,
             None,

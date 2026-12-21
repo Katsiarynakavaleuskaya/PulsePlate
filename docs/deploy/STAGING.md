@@ -260,7 +260,7 @@ includes its resolved values. The observer keeps bounded resolved Compose
 JSON in memory, verifies its unchanged stdin roundtrip, and compares the
 resolved service hashes to the exact container labels. Every observation
 requires the installed root-owned Compose file to have the exact reviewed
-SHA-256 `12b0a422b49045a7e7b57112a4eaebb88fa17174a3babbf5ec6fabbc424d31ed`.
+SHA-256 `2e39516d94a867c914a6eab8cf31d2f5af9c32f2b704d3c6c3505ac4479c6f66`.
 Those exact source bytes define one protected app `.env` file and no PostgreSQL
 `env_file`. The observer overrides stale local or protected `.env` image and
 env-file references with the backend/Caddy digest refs from the one separately

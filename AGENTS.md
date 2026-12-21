@@ -71,6 +71,14 @@ immediately before launch. Preserve exclusive operations, role order and
 other jobs. Reduce parallelism or queue the new job if resources or isolation
 are uncertain.
 
+Start long-running or unattended VPS work, including builds, test suites and
+remote Git hooks, in a dedicated, uniquely named `tmux` session on the VPS.
+Record its run ID, private logs and the command's actual exit status on the
+server. After a disconnect, [reconnect to the same run](docs/dev/REMOTE_DEVELOPMENT.md#dirty-checks-persistent-runs-and-reconnect)
+and inspect its processes and results before retrying. Verify any publication
+at its destination. Use ordinary SSH for short checks and transfers. Preserve
+non-interactive SSH and forwarding behavior.
+
 Compatible local Docker/devcontainer development
 remains a future option only after applicable explicit owner approval and per-task
 coordinator admission, qualified host/guest platform, SDK, locks and ABI, available

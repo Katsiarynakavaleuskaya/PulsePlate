@@ -159,7 +159,7 @@ COPY --from=psycopg-wheel-builder /output/psycopg-sdk/ /psycopg-sdk/
 FROM ${PSYCOPG_SDK_PYTHON_IMAGE} AS dev-bootstrap-inputs
 ARG PULSEPLATE_PYTHON_INDEX_URL
 COPY --from=psycopg-sdk /psycopg-sdk/ /opt/psycopg-sdk/
-COPY requirements.txt requirements-dev.txt constraints.txt /input/
+COPY requirements.txt requirements-test.txt requirements-dev.txt constraints.txt /input/
 COPY scripts/ci/install_locked_python_requirements.py scripts/ci/check_private_python_proxy_health.py /tooling/scripts/ci/
 RUN --mount=type=secret,id=pp_py_index,required=false \
     --mount=type=secret,id=pp_netrc,required=false <<'SH'
@@ -176,8 +176,9 @@ test -n "$index"
 python /tooling/scripts/ci/install_locked_python_requirements.py \
     --python-executable /usr/local/bin/python \
     --requirements-file /input/requirements.txt \
+    --test-requirements-file /input/requirements-test.txt \
     --dev-requirements-file /input/requirements-dev.txt \
-    --constraints-file /input/constraints.txt --install-dev \
+    --constraints-file /input/constraints.txt --install-test --install-dev \
     --prefetch-only --wheelhouse-dir /output/dev-wheelhouse \
     --psycopg-sdk /opt/psycopg-sdk --index-url "$index"
 SH
@@ -535,7 +536,17 @@ RUN apt-get update \
         libpcre2-8-0 \
         libssl3 \
         libzstd1 \
+        login \
         openssl \
+        passwd \
+    && for package in login passwd; do \
+        test "$(dpkg-query -W -f='${Status} ${source:Package}' "${package}")" = "install ok installed shadow" || exit 1; \
+        version="$(dpkg-query -W -f='${Version}' "${package}")" || exit 1; \
+        if ! dpkg --compare-versions "${version}" ge "1:4.13.1+dfsg1-0+deb12u1"; then \
+            echo "${package} ${version} is below the fixed Bookworm shadow version" >&2; \
+            exit 1; \
+        fi; \
+    done \
     && for package in libc6 libc-bin; do \
         version="$(dpkg-query -W -f='${Version}' "${package}")"; \
         if ! dpkg --compare-versions "${version}" ge "2.36-9+deb12u15"; then \
@@ -795,6 +806,24 @@ if gzip.GzipFile(fileobj=io.BytesIO(compressed), mode="rb").read() != payload:
     sys.stderr.write("Python gzip stdlib smoke failed after production package pruning\n")
     sys.exit(1)
 PY
+# CVE-2026-91094: retain the binary package manager only without source extraction.
+RUN set -eu; \
+    for package in dpkg-dev libdpkg-perl; do \
+        inventory="$(dpkg-query -W -f=':${Package}:')" || exit 1; \
+        case "$inventory" in \
+            *":${package}:"*) echo "${package} is present in production" >&2; exit 1 ;; \
+            *:dpkg:*) ;; \
+            *) echo "Missing dpkg package inventory" >&2; exit 1 ;; \
+        esac; \
+    done; \
+    if command -v dpkg-source >/dev/null 2>&1; then exit 1; fi; \
+    for path in /usr/bin/dpkg-source /usr/local/bin/dpkg-source \
+        /usr/share/perl5/Dpkg/Source /usr/share/perl5/Dpkg/Source/Package/V3/Quilt.pm; do \
+        if [ -e "$path" ] || [ -L "$path" ]; then \
+            echo "Unexpected source extraction path: $path" >&2; \
+            exit 1; \
+        fi; \
+    done
 # SECURITY: production-package-pruning-end
 
 # RU: Финальный runtime остаётся non-root как и в runtime-base.
@@ -1293,8 +1322,7 @@ RUN test -f /opt/psycopg-sdk/psycopg-c-sdk.json \
     && install -d -o pulseplate -g pulseplate /app/.venv
 
 # Install development dependencies
-# Copy both requirements files as requirements-dev.txt includes requirements.txt via -r
-COPY requirements.txt requirements-dev.txt constraints.txt ./
+COPY requirements.txt requirements-test.txt requirements-dev.txt constraints.txt ./
 COPY scripts/ci/check_python_startup_hooks.py scripts/ci/install_locked_python_requirements.py /tooling/scripts/ci/
 # SECURITY NOTE: Do NOT uninstall setuptools/wheel in development stage.
 # They are required runtime dependencies of pip-tools for lockfile generation (pip-compile).
@@ -1302,10 +1330,11 @@ COPY scripts/ci/check_python_startup_hooks.py scripts/ci/install_locked_python_r
 RUN --network=none /opt/venv/bin/python /tooling/scripts/ci/install_locked_python_requirements.py \
     --python-executable /opt/venv/bin/python \
     --requirements-file requirements.txt \
+    --test-requirements-file requirements-test.txt \
     --dev-requirements-file requirements-dev.txt \
     --guard-script /tooling/scripts/ci/check_python_startup_hooks.py \
     --constraints-file constraints.txt \
-    --install-dev \
+    --install-test --install-dev \
     --psycopg-sdk /opt/psycopg-sdk \
     --wheelhouse-dir /opt/dev-wheelhouse \
     --consume-only \

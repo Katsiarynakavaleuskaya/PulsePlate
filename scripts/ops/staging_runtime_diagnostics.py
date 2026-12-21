@@ -15,7 +15,6 @@ import os
 from pathlib import Path
 import re
 import selectors
-import shutil
 import stat
 import subprocess  # nosec B404: bounded fixed SSH observer has no stdlib transport replacement (remove-by: 2026-12-31, ref: OPS-03A)
 import sys
@@ -76,7 +75,7 @@ import time
 
 PROJECT = "/srv/pulseplate-staging"
 COMPOSE = PROJECT + "/docker-compose.staging.yaml"
-COMPOSE_SOURCE_SHA = "12b0a422b49045a7e7b57112a4eaebb88fa17174a3babbf5ec6fabbc424d31ed"
+COMPOSE_SOURCE_SHA = "2e39516d94a867c914a6eab8cf31d2f5af9c32f2b704d3c6c3505ac4479c6f66"
 BACKEND_REF = __BACKEND_IMAGE_REF__
 CADDY_REF = __CADDY_IMAGE_REF__
 CHECKER = PROJECT + "/scripts/ops/check_staging_security.py"

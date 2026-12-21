@@ -15,6 +15,7 @@
 !requirements-ci-lite.txt
 !requirements-docker-runtime.in
 !requirements-docker-runtime.txt
+!requirements-test.txt
 !requirements-dev.txt
 !requirements-lock.txt
 !constraints.txt
