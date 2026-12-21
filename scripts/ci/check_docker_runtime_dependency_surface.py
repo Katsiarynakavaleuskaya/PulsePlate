@@ -3253,7 +3253,7 @@ _OPS_REPAIR_BASE = (
     "1bdcd7fc0fb91cb7b2726f923169fc00760b697a"  # pragma: allowlist secret - public squash
 )
 _OPS_REPAIR_BRANCH = "codex/ops03a-staging-dispatch"
-_OPS_REPAIR_TECHNICAL = ""  # pragma: allowlist secret
+_OPS_REPAIR_TECHNICAL = "f67127caabe2435e2263c747667cb6d8be665559"  # pragma: allowlist secret
 _OPS_REPAIR_DELTA_SHA256 = "678af43dc62e26698a090d6b96b17246bd2b60a5719b3723404b48476368f00c"  # pragma: allowlist secret - reviewed Git objects
 _OPS_REPAIR_PATHS = frozenset(
     {
