@@ -128,6 +128,14 @@ phase budget, and its failure still blocks a successful cleanup result.
 
 - Deliver the OBS2A checkpoint units disabled; supported manual invocation uses
   the same service and preserved protected flock inode as the timer.
+- Only a staging checkpoint with a valid matching baseline, canonical staging
+  Compose selection and one exact staging environment marker on the inspected
+  Prometheus container may roll forward. Check staging file selection and
+  protection before native use in both censuses. Suppress range queries for an
+  untrusted or contradictory contour. Use the later of the baseline and 30 days
+  before the live anchor for every range, sample
+  threshold and receipt. Preserve production's baseline window, human final T0,
+  and the existing new-only v1 receipt contract.
 - Keep the existing verifier as receipt/decision owner. Failed exit 1/2, missing
   baseline and timeout must remain native failed invocations with OnFailure.
   Queries use the existing bound-app raw HTTP relay with an internal 8-second
@@ -421,6 +429,83 @@ ordinary exact source and package checks, and one new image pair before
 selecting the new output. Qualify Caddy once after the final controller
 and caller selection. The original Alertmanager subject and Q/S/C
 artifacts identify the preceding selection through `5fd5c2cf`.
+
+### Monitoring image and checkpoint verification
+
+Before a long check on a fresh VPS receiver, follow the
+[remote preparation procedure](../docs/dev/REMOTE_DEVELOPMENT.md#agentoperator-quick-path).
+Check the selected controller in that receiver and use the development
+wheelhouse built with the runtime, test and development locks. A squash
+can omit the controller from the main history. A production client or the
+server's vector extension cannot supply the Python test binding.
+
+For the nightly full test suite, check the effective
+`NIGHTLY_FULL_TESTS_TIMEOUT_MINUTES` Actions variable before diagnosing
+a cutoff. Its default matches the main Python matrix. Compare job time,
+setup time and native shard exits separately. The outer job includes
+multiple waves, coverage and uploads. Keep the internal timeouts and
+original test outcome when increasing the outer allowance. A larger
+budget cannot establish that a run completed.
+
+For a repair that changes monitoring inputs, reconcile Caddy, Prometheus,
+Alertmanager and the pinned database in the same source inventory. Check
+the actual command dependency lists and embedded versions, both users of
+the telemetry verifier, all three Prometheus wrappers and the CI, CD and
+Nightly callers. Keep every earlier attempt and original candidate bound
+to its own generation.
+
+For the OpenTelemetry repair on `codex/obs2a-rolling-staging-30d`, use
+the [reviewed dependency changes](../docs/security/CVE-2026-128085-otel.md)
+after the existing x/net and compress checks. Freeze the material with
+no selected outputs. The direct control child fills only
+`OWNER_2507_MATERIAL` with its real parent. Its direct child updates only
+the Prometheus operands in the six callers. Use the existing tool stage,
+select its actual output, then run `otel147-replay` and the read-only
+package check before releasing the pair on the same source. Select only
+the proven pair. Check the exact source and caller identities at each step.
+Use the Docker ID admitted by the Prometheus consumer for the full native
+scan. Preserve the HIGH/CRITICAL decision and reject the targeted advisory
+at every severity across all three images. A severity-only pass missed it
+in both Prometheus commands.
+
+Before preparing a new controller, exercise the unmodified scanner output
+and a valid finding for each distinct version format. For Trivy 0.74.0 on
+Debian, join the binary epoch, upstream version and revision to match the
+installed version. Keep the Go comparison exact. Check both the native
+decision and the complete report. A control with only a synthetic advisory
+cannot establish that an image contains that finding.
+
+For the corrected #2507 generation, preserve the
+[original tool and selection](../docs/security/CVE-2026-128085-otel.md#original-tool-history).
+Verify the complete original attempt including skipped jobs twice.
+Only executed jobs set the lower bound for the next release. Keep the
+original selection in the Git history. Bind a new empty selection, the
+direct controller designation and its six callers before releasing a
+fresh tool. Only that tool can feed the new source and pair.
+
+Alertmanager preparation on that branch requires the exact open #2507
+head and the reviewed #2508 squash as base. The qualification, support
+inspection and candidate builds are read-only with respect to the registry.
+Keep the prior candidate and merged rebuild in the history. Publication
+requires the independent protected-main trio, complete native controls
+and immutable pullback. Budget all four publisher input reads and the
+registry operations within the original deadline.
+
+Before dispatching the publisher, check the effective Actions variable
+`ALERTMANAGER_PUBLISHER_JOB_MINUTES`. Leave it unset for the 340-minute
+default or use an integer from 340 through 360 inclusive. Stop before
+dispatch on an unknown, nonnumeric or out-of-range override. Verify any
+authorized correction at its source. Each of the two reads inside
+publication has its own 1,800-second ceiling. Retain the registry budget
+through the final package, tag and main checks. Never repeat a copy after
+an uncertain result without reconciling the actual registry state.
+
+Serialize protected CD dispatches. A skipped compiler job in an unfinished
+run does not close its attempt. Check the terminal run, job and writer
+step for every predecessor before compiler recovery. A new Frontend CI
+run can shift a page during the Caddy history read. Only the bounded
+prepend with matching prior rows permits a restart. Require two identical
+complete inventories and reject missing, reordered or changed evidence.
 
 ### Go toolchain and module repair on PR 2508
 
@@ -1183,6 +1268,20 @@ retains its manual route.
   manufacture canonical admission. Track the returned full container ID through
   prestart, terminal inspection and owned cleanup. A base-image observation does
   not qualify a product-load or BuildKit constructor.
+
+- For a deployment check, keep the two pinned helpers in verified, sealed
+  descriptors. Use the selected raw OCI roots from the original candidate
+  archives. Do not fetch a new root during the installed-service census or
+  execute an incoming helper. Match the running container to the inspected
+  immutable image and check the historical Alertmanager cutoff with the
+  profile both on and off.
+- On the published Alertmanager manifest-ID path, export the exact image
+  once. Verify every native member, scan the private OCI layout with the
+  in-memory scan cache and recheck the export. Bind the scanner version,
+  config, ordered layers, packages and findings. Preserve the original
+  Docker operand for native execution. A scanner error or incomplete
+  report stops the operation. Keep local loads, classic Docker reads and
+  the historical negative control separate.
 
 - The maintained Caddy standard-library correction uses the pinned compiler executable
   with a separate, exact private patched GOROOT. Preserve the original sixteen v3

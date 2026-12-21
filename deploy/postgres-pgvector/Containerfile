@@ -1,6 +1,6 @@
 ARG SOURCE_DATE_EPOCH=1785349734
 
-FROM dhi.io/postgres@sha256:d518873fc4894f792f948bca16ab195f34212057dddc78ff2f0e4329469ecacd AS builder
+FROM dhi.io/postgres@sha256:c5dc99036b02cca8551b297f91083d9e02826917ad233200aff1171b310d05a9 AS builder
 
 ARG SOURCE_DATE_EPOCH
 
@@ -11,7 +11,7 @@ COPY builder-apks/ /tmp/builder-apks/
 RUN --network=none set -eu; \
     echo "10bf9938906e5d643bbc4a7eea104b6f57ba4898e5b76b20e60484ea1d5a7f8f  /tmp/pgvector-v0.8.6.tar.gz" | sha256sum -c -; \
     test -f /tmp/builder-apk-inputs.tsv && test ! -L /tmp/builder-apk-inputs.tsv; \
-    echo "7accbd8b01528806c565ed982cdf7268cc54d8e05b38b220db38b371d7368b25  /tmp/builder-apk-inputs.tsv" | sha256sum -c -; \
+    echo "34594e6ae2f4701df564f2ddb05d4963110754dc685cb329a2e13c4b25fcf194  /tmp/builder-apk-inputs.tsv" | sha256sum -c -; \
     test "$(stat -c %h /tmp/builder-apk-inputs.tsv)" = 1; \
     apk_directory_paths="$(find /tmp/builder-apks -type d)"; \
     test "$(printf '%s\n' "$apk_directory_paths" | wc -l | tr -d '[:space:]')" = 2; \
@@ -21,7 +21,7 @@ RUN --network=none set -eu; \
     test -z "$prohibited_apk_entry"; \
     test -f /tmp/builder-apks/x86_64/APKINDEX.tar.gz; \
     test "$(stat -c %h /tmp/builder-apks/x86_64/APKINDEX.tar.gz)" = 1; \
-    echo "c3b3248b0d0065d57cada12615ddb1584a7db77835922852831f58e8b98686db  /tmp/builder-apks/x86_64/APKINDEX.tar.gz" | sha256sum -c -; \
+    echo "21c625f9321a26716869b152e1a044245d90aab101917020236e1d3a496402a5  /tmp/builder-apks/x86_64/APKINDEX.tar.gz" | sha256sum -c -; \
     set --; \
     while IFS="$(printf '\t')" read -r digest size filename package version arch url; do \
       path="/tmp/builder-apks/x86_64/$filename"; \
@@ -35,8 +35,9 @@ RUN --network=none set -eu; \
     apk verify /tmp/builder-apks/x86_64/APKINDEX.tar.gz; \
     apk --no-network --no-cache --repositories-file /dev/null \
       --repository /tmp/builder-apks add "$@"; \
-    apk info -v | sort > /tmp/builder-apk-closure.txt; \
-    echo "07426445faa758278e9e83e089bbf99d30e4383faabe42687a1b95282e3d9de3  /tmp/builder-apk-closure.txt" | sha256sum -c -; \
+    apk --no-network --no-cache --repositories-file /dev/null info -v > /tmp/builder-apk-installed.txt; \
+    sort /tmp/builder-apk-installed.txt > /tmp/builder-apk-closure.txt; \
+    echo "99fc9b3fa59ec0e462905d10e8b4c55d2a601fdddf43fb89d67c22b4337f4cd1  /tmp/builder-apk-closure.txt" | sha256sum -c -; \
     test "$(wc -l < /tmp/builder-apk-closure.txt | tr -d '[:space:]')" = "94"; \
     test "$(/usr/libexec/postgresql15/pg_config --version)" = "PostgreSQL 15.20"; \
     test "$(/usr/libexec/postgresql15/pg_config --pkglibdir)" = "/usr/lib/postgresql15"; \
@@ -73,7 +74,7 @@ RUN --network=none set -eu; \
     mountpoint_entry="$(find /out/var/lib/postgresql/data -mindepth 1 -print -quit)"; \
     test -z "$mountpoint_entry"
 
-FROM dhi.io/postgres@sha256:ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325
+FROM dhi.io/postgres@sha256:f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74
 
 ARG SOURCE_DATE_EPOCH
 
@@ -88,7 +89,7 @@ LABEL org.opencontainers.image.description="PulsePlate deployment image derived 
 LABEL org.opencontainers.image.version="15.20-pgvector0.8.6"
 LABEL org.opencontainers.image.source="https://github.com/Katsiarynakavaleuskaya/PulsePlate"
 LABEL org.opencontainers.image.licenses="Apache-2.0 AND PostgreSQL"
-LABEL com.pulseplate.postgres.base-manifest="sha256:ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325"
-LABEL com.pulseplate.postgres.dev-manifest="sha256:d518873fc4894f792f948bca16ab195f34212057dddc78ff2f0e4329469ecacd"
+LABEL com.pulseplate.postgres.base-manifest="sha256:f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74"
+LABEL com.pulseplate.postgres.dev-manifest="sha256:c5dc99036b02cca8551b297f91083d9e02826917ad233200aff1171b310d05a9"
 LABEL com.pulseplate.pgvector.version="0.8.6"
 LABEL com.pulseplate.pgvector.source-commit="8ee86c96f0fd72390f890aa8a336fda6d3ab4c6c"

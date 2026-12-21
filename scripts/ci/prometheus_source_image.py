@@ -90,6 +90,29 @@ XNET064_TRANSITIONS = {
     "golang.org/x/text": ("v0.43.0", "v0.44.0"),
     "golang.org/x/tools": ("v0.51.0", "v0.52.0"),
 }
+OTEL147_LOCKS = {
+    "go.mod": "9b2620afe0376b5eddc67002e5dea844d102d976619886a493075b0528dcc557",  # pragma: allowlist secret - observed Go lock digest
+    "go.sum": "0e4a2bf45bca349e9ab566d5cda2ea37df84f6dea3fa6e00a70b613a5ef1003c",  # pragma: allowlist secret - observed Go lock digest
+}
+OTEL147_PATCH_SHA256 = "33cfb1829f6269bcf9e5a009b4b2f1027898e9aee00288c1c76c73506cac2116"  # pragma: allowlist secret - upstream to final
+OTEL147_BEFORE_SHA256 = "bdd1e4319cefc1dd5efb7fc44ddcc5d088f645cc84282d3ca81ec33997be395d"  # pragma: allowlist secret - 415 selected modules
+OTEL147_AFTER_SHA256 = "e94653e518bc1242e8afd19a7aae960108b37e3263120e5ede87e492481a97d3"  # pragma: allowlist secret - 416 selected modules
+OTEL_MODULE = "go.opentelemetry.io/otel"
+OTEL147_INTENT = (OTEL_MODULE, OTEL_MODULE + "/sdk", OTEL_MODULE + "/trace")
+OTEL147_GET = tuple(name + "@v1.47.0" for name in OTEL147_INTENT)
+OTEL147_SUMS = {
+    OTEL_MODULE: "h1:j7ALJ/zgkS7Z6aeJW09p8VC9804bC+PpeTfCD4XPnOM=",  # pragma: allowlist secret - public Go module checksum
+    OTEL_MODULE
+    + "/log": "h1:cOTS1CcLbSQeZKanGJ+0JpF/+t4PELi3O3bbl2lqCcI=",  # pragma: allowlist secret - public Go module checksum
+    OTEL_MODULE
+    + "/metric": "h1:4PptaldXx3Eat1XjMZ68pPJEs5wrhlemctZE9a3UdWY=",  # pragma: allowlist secret - public Go module checksum
+    OTEL_MODULE
+    + "/sdk": "h1:zWXEr4j2lFefG87TU6Yg8a7ngfohIKFZHKp0Hf5hC6I=",  # pragma: allowlist secret - public Go module checksum
+    OTEL_MODULE
+    + "/sdk/metric": "h1:lfISg2j93VT6yqdk9OfUaZmw/GfcZqCCV3jdXtsPnKw=",  # pragma: allowlist secret - public Go module checksum
+    OTEL_MODULE
+    + "/trace": "h1:JOjX/Oci8K94QHddo+bbfya/Ai/nf6/dt9ZfrFNWSrM=",  # pragma: allowlist secret - public Go module checksum
+}
 # Selected D209 input for the new transition; later output-pin adoption must not
 # move this historical baseline.
 XNET060_INCUMBENT_LOCKS = {
@@ -1807,6 +1830,85 @@ def _require_xnet064_transition(
     )
 
 
+def _require_otel147_selection(selected: dict[str, dict[str, Any]], *, final: bool) -> None:
+    """Bind all go list -m rows, including absent sums and the existing replacement."""
+    projection = [
+        [
+            name,
+            row.get("Version", ""),
+            row.get("Sum", ""),
+            row.get("Replace", {}).get("Path", ""),
+            row.get("Replace", {}).get("Version", ""),
+        ]
+        for name, row in sorted(selected.items())
+    ]
+    require(
+        len(selected) == (416 if final else 415)
+        and sha(canonical_data(projection))
+        == (OTEL147_AFTER_SHA256 if final else OTEL147_BEFORE_SHA256),
+        "prometheus_otel147_selected_inventory",
+    )
+
+
+def _require_otel147_downloads(rows: list[dict[str, Any]]) -> None:
+    """Check direct downloads separately from the larger selected graph."""
+    direct = OTEL147_SUMS.keys() - {OTEL_MODULE + "/sdk/metric"}
+    downloads = [row for row in rows if row["Path"] in OTEL147_SUMS]
+    require(
+        direct <= {row["Path"] for row in downloads}
+        and all(
+            row["Version"] == "v1.47.0"
+            and row.get("Sum") == OTEL147_SUMS[row["Path"]]
+            and "Replace" not in row
+            for row in downloads
+        )
+        and all(
+            row["Path"] not in {OTEL_MODULE + "/sdk/log", OTEL_MODULE + "/sdk/trace"}
+            for row in rows
+        ),
+        "prometheus_otel147_downloads",
+    )
+
+
+def _require_otel147_transition(
+    incumbent: dict[str, Any], terminal: dict[str, Any], transitions: list[dict[str, Any]]
+) -> None:
+    """The reviewed get changes five modules and adds one indirect log module."""
+    before, after = incumbent["selected"], terminal["selected"]
+    _require_otel147_selection(before, final=False)
+    _require_otel147_selection(after, final=True)
+    _require_otel147_downloads(terminal["download"])
+    added = OTEL_MODULE + "/log"
+    require(
+        added not in before
+        and after.keys() == before.keys() | {added}
+        and after[added].get("Version") == "v1.47.0"
+        and "Replace" not in after[added]
+        and [row["Path"] for row in transitions] == sorted(OTEL147_SUMS)
+        and all(
+            before[name].get("Version") == "v1.46.0" and "Replace" not in before[name]
+            for name in OTEL147_SUMS.keys() - {added}
+        )
+        and all(
+            after[name].get("Version") == "v1.47.0"
+            and after[name].get("Sum") == digest
+            and "Replace" not in after[name]
+            for name, digest in OTEL147_SUMS.items()
+        )
+        and all(
+            before[name] == after[name]
+            and after[name].get("Version") == version
+            and after[name].get("Sum") == digest
+            and "Replace" not in after[name]
+            for name, version, digest in (
+                (COMPRESS_MODULE, COMPRESS_FIXED, COMPRESS_FIXED_SUM),
+                ("golang.org/x/net", "v0.64.0", XNET064_SUM),
+            )
+        ),
+        "prometheus_otel147_exact_transition",
+    )
+
+
 def derive_xnet_observe(
     native: Native,
     work: Path,
@@ -1821,6 +1923,7 @@ def derive_xnet_observe(
     report: dict[str, Any],
     *,
     target_version: str = "v0.60.0",
+    otel147: bool = False,
     compress_fixed: bool = False,
     compiler_artifact: Artifact | None = None,
 ) -> None:
@@ -1833,6 +1936,7 @@ def derive_xnet_observe(
     import difflib
 
     xnet064 = target_version == "v0.64.0"
+    require(type(otel147) is bool and (not otel147 or xnet064), "otel147_derivation_baseline")
     require(
         target_version in ("v0.60.0", "v0.62.0", "v0.64.0"), "unsupported_xnet_derivation_target"
     )
@@ -1871,6 +1975,9 @@ def derive_xnet_observe(
     }[target_version]
     authored_module = COMPRESS_MODULE if compress_fixed else "golang.org/x/net"
     authored_action = authored_module + "@" + (COMPRESS_FIXED if compress_fixed else target_version)
+    if otel147:
+        report["module_action"] = "otel147-replay"
+        authored_action = " ".join(OTEL147_GET)
     report["module_derivation"] = {"authored_action": authored_action, "replays": []}
     go_hash = file_hash(go / "bin/go", native.deadline)
     original_remainder = _derivation_nonlocks(source_a, native.deadline)
@@ -1973,6 +2080,21 @@ def derive_xnet_observe(
                 exact_data(
                     {name: sha(raw) for name, raw in incumbent_locks.items()}, COMPRESS_FIXED_LOCKS
                 )
+            if otel147:
+                for name, raw in incumbent_locks.items():
+                    (native.evidence / (label + "-compress-" + name)).write_bytes(raw)
+                _derivation_guard(
+                    source, incumbent_locks, original_remainder, go, go_hash, native.deadline
+                )
+                native.run(
+                    [str(go / "bin/go"), "get", "golang.org/x/net@v0.64.0"],
+                    label + "-xnet064-get",
+                    writable,
+                    cwd=source,
+                )
+                incumbent_locks = _derivation_locks(source)
+                incumbent_xnet = "v0.64.0"
+                exact_data({name: sha(raw) for name, raw in incumbent_locks.items()}, XNET064_LOCKS)
             for name, raw in incumbent_locks.items():
                 (native.evidence / (label + "-incumbent-" + name)).write_bytes(raw)
             before = _derivation_phase(
@@ -2026,7 +2148,7 @@ def derive_xnet_observe(
                 "role": "historical selected-base reconstruction; not new authored intent",
                 "action": (
                     COMPRESS_MODULE + "@" + COMPRESS_FIXED
-                    if xnet064
+                    if xnet064 and not otel147
                     else "golang.org/x/net@" + incumbent_xnet
                 ),
                 "original_before": original_before,
@@ -2036,7 +2158,7 @@ def derive_xnet_observe(
         report["derivation_stage"] = label + "-sole-fixed-get"
         try:
             native.run(
-                [str(go / "bin/go"), "get", authored_action],
+                [str(go / "bin/go"), "get", *(OTEL147_GET if otel147 else (authored_action,))],
                 label + "-sole-get",
                 writable,
                 cwd=source,
@@ -2095,7 +2217,9 @@ def derive_xnet_observe(
                 "before": before["selected"].get(path),
                 "after": after["selected"].get(path),
                 "class": (
-                    "I_R" if path == authored_module else "C_R_candidate_pending_independent_review"
+                    "I_R"
+                    if path in (OTEL147_INTENT if otel147 else (authored_module,))
+                    else "C_R_candidate_pending_independent_review"
                 ),
             }
             for path in sorted(set(before["selected"]) | set(after["selected"]))
@@ -2105,7 +2229,11 @@ def derive_xnet_observe(
             exact_data({name: sha(raw) for name, raw in derived.items()}, COMPRESS_FIXED_LOCKS)
             exact_data(sha(patch), COMPRESS_FIXED_PATCH_SHA256)
             _require_compress_transition(before, after, transitions)
-        if xnet064:
+        if otel147:
+            exact_data({name: sha(raw) for name, raw in derived.items()}, OTEL147_LOCKS)
+            exact_data(sha(patch), OTEL147_PATCH_SHA256)
+            _require_otel147_transition(before, after, transitions)
+        elif xnet064:
             exact_data({name: sha(raw) for name, raw in derived.items()}, XNET064_LOCKS)
             exact_data(sha(patch), XNET064_PATCH_SHA256)
             _require_xnet064_transition(before, after, transitions)
@@ -2129,6 +2257,9 @@ def derive_xnet_observe(
             work,
             compiler_artifact=compiler_artifact,
         )
+        if otel147:
+            for command in ("prometheus", "promtool"):
+                _require_otel147_packages(offline["command_observations"][command])
         record = {
             "replay": label,
             "original_locks": {name: sha(raw) for name, raw in original.items()},
@@ -2281,6 +2412,7 @@ def _check_xnet062_report(
     complete: bool,
     compress_fixed: bool = False,
     xnet064: bool = False,
+    otel147: bool = False,
     files: dict[str, bytes] | None = None,
 ) -> None:
     """Check finite serialization preservation, never admit locks or alleged originals.
@@ -2438,14 +2570,18 @@ def _check_xnet062_report(
     before_replays = original["module_derivation"]["replays"]
     lanes = [record["replay"] for record in before_replays]
     require(lanes == (["a", "b"] if complete else ["a", "b"][: len(lanes)]), "xnet062_replay_slots")
+    action = "xnet064-replay" if xnet064 else "xnet062-replay"
+    authored = (
+        COMPRESS_MODULE + "@" + COMPRESS_FIXED
+        if compress_fixed
+        else "golang.org/x/net@" + ("v0.64.0" if xnet064 else "v0.62.0")
+    )
+    if otel147:
+        action, authored = "otel147-replay", " ".join(OTEL147_GET)
     require(
-        original.get("module_action") == ("xnet064-replay" if xnet064 else "xnet062-replay")
-        and original["module_derivation"].get("authored_action")
-        == (
-            COMPRESS_MODULE + "@" + COMPRESS_FIXED
-            if compress_fixed
-            else "golang.org/x/net@" + ("v0.64.0" if xnet064 else "v0.62.0")
-        ),
+        sum((compress_fixed, xnet064, otel147)) <= 1
+        and original.get("module_action") == action
+        and original["module_derivation"].get("authored_action") == authored,
         "xnet062_report_action",
     )
     reconstructed = dict(view)
@@ -2482,6 +2618,7 @@ def _xnet062_report_view(
     complete: bool,
     compress_fixed: bool = False,
     xnet064: bool = False,
+    otel147: bool = False,
 ) -> dict[str, Any]:
     def binding(name: str) -> dict[str, Any]:
         raw = _xnet062_member(native.evidence, name, native.cleanup_deadline)
@@ -2533,6 +2670,7 @@ def _xnet062_report_view(
         complete=complete,
         compress_fixed=compress_fixed,
         xnet064=xnet064,
+        otel147=otel147,
     )
     return view
 
@@ -2547,6 +2685,7 @@ def _finalize_xnet062_report(
     derive_completed: bool,
     compress_fixed: bool = False,
     xnet064: bool = False,
+    otel147: bool = False,
 ) -> dict[str, Any]:
     """Finalize within the one cleanup allowance; the caller preserves primary errors."""
     require(native.cleanup_deadline is not None, "cleanup_deadline_not_started")
@@ -2568,6 +2707,7 @@ def _finalize_xnet062_report(
         complete=success,
         compress_fixed=compress_fixed,
         xnet064=xnet064,
+        otel147=otel147,
     )
     if success:
         require(
@@ -2624,6 +2764,7 @@ def qualify(
     derive_xnet060: bool = False,
     derive_xnet062: bool = False,
     derive_xnet064: bool = False,
+    derive_otel147: bool = False,
     compiler_artifact: Artifact | None = None,
 ) -> dict[str, Any]:
     compiler_artifact = Artifact.canonical(
@@ -2631,15 +2772,11 @@ def qualify(
     )
     require(compiler_artifact.name == "go", "compiler_artifact_role")
     exact_data(vars(compiler_artifact), vars(CURRENT_GO))
-    require(
-        all(type(v) is bool for v in (derive_xnet060, derive_xnet062, derive_xnet064)),
-        "xnet_derivation_selector_type",
-    )
-    require(
-        sum((derive_xnet060, derive_xnet062, derive_xnet064)) <= 1,
-        "conflicting_xnet_derivation_targets",
-    )
-    compact = derive_xnet062 or derive_xnet064
+    selectors = (derive_xnet060, derive_xnet062, derive_xnet064, derive_otel147)
+    require(all(type(v) is bool for v in selectors), "xnet_derivation_selector_type")
+    require(sum(selectors) <= 1, "conflicting_xnet_derivation_targets")
+    compact = derive_xnet062 or derive_xnet064 or derive_otel147
+    require(not derive_otel147 or _owner_nomination_enabled(), "owner_2507_Q_nomination")
     require(not derive_xnet064 or _owner_nomination_enabled(), "owner_2508_Q_nomination")
     require(
         platform.system() == "Linux"
@@ -2708,6 +2845,12 @@ def qualify(
                 )
                 prepared = read_image_manifest(
                     root / MANIFEST_PATH, preparation=True, compiler_artifact=compiler_artifact
+                )
+                require(
+                    derive_otel147
+                    == (prepared["inputs"]["source"]["derived_locks"] == OTEL147_LOCKS)
+                    == (report["admission"].get("producer_epoch") == "owner-otel147"),
+                    "owner_2507_Q_generation",
                 )
                 require(
                     derive_xnet064
@@ -2782,6 +2925,8 @@ def qualify(
                 if derive_xnet064
                 else ("xnet062_replay" if derive_xnet062 else "xnet060_replay")
             )
+            if derive_otel147:
+                stage = "otel147_replay"
             derive_xnet_observe(
                 native,
                 work,
@@ -2795,25 +2940,25 @@ def qualify(
                 docker_env,
                 report,
                 target_version=(
-                    "v0.64.0" if derive_xnet064 else ("v0.62.0" if derive_xnet062 else "v0.60.0")
+                    "v0.64.0"
+                    if derive_xnet064 or derive_otel147
+                    else ("v0.62.0" if derive_xnet062 else "v0.60.0")
                 ),
                 compiler_artifact=compiler_artifact,
                 **({"compress_fixed": True} if compress_fixed else {}),
+                **({"otel147": True} if derive_otel147 else {}),
             )
             if report.get("admission", {}).get("producer_epoch") in (
                 "xnet062",
                 "owner-xnet062",
                 "owner-xnet064",
+                "owner-otel147",
             ):
+                expected_locks = COMPRESS_FIXED_LOCKS if compress_fixed else DERIVED_LOCKS
+                if derive_xnet064 or derive_otel147:
+                    expected_locks = OTEL147_LOCKS if derive_otel147 else XNET064_LOCKS
                 for replay in report["module_derivation"]["replays"]:
-                    exact_data(
-                        replay["derived_locks"],
-                        (
-                            XNET064_LOCKS
-                            if derive_xnet064
-                            else (COMPRESS_FIXED_LOCKS if compress_fixed else DERIVED_LOCKS)
-                        ),
-                    )
+                    exact_data(replay["derived_locks"], expected_locks)
             derive_completed = True
         else:
             modules = work / "modules"
@@ -2982,6 +3127,7 @@ def qualify(
                     derive_completed=derive_completed,
                     compress_fixed=compress_fixed,
                     xnet064=derive_xnet064,
+                    otel147=derive_otel147,
                 )
             else:
                 report["status"] = (
@@ -4301,6 +4447,7 @@ def declared_inputs(
     historical_xnet060: bool = False,
     compress_fixed: bool = False,
     xnet064: bool = False,
+    otel147: bool = False,
     compiler_artifact: Artifact | None = None,
 ) -> dict[str, Any]:
     if compress_fixed and compiler_artifact is None:
@@ -4310,8 +4457,9 @@ def declared_inputs(
     )
     require(compiler_artifact.name == "go", "compiler_artifact_role")
     require(
-        sum((historical_xnet060, compress_fixed, xnet064)) <= 1
-        and (not xnet064 or compiler_artifact == CURRENT_GO)
+        type(otel147) is bool
+        and sum((historical_xnet060, compress_fixed, xnet064, otel147)) <= 1
+        and (not (xnet064 or otel147) or compiler_artifact == CURRENT_GO)
         and (not compress_fixed or compiler_artifact == PREVIOUS_GO),
         "image_input_lock_epoch",
     )
@@ -4322,6 +4470,8 @@ def declared_inputs(
         derived_locks = COMPRESS_FIXED_LOCKS
     elif xnet064:
         derived_locks = XNET064_LOCKS
+    elif otel147:
+        derived_locks = OTEL147_LOCKS
     return {
         "source": {
             "version": "3.15.0",
@@ -4440,6 +4590,7 @@ def read_image_manifest(
         historical_xnet060=derived_locks == XNET060_INCUMBENT_LOCKS,
         compress_fixed=derived_locks == COMPRESS_FIXED_LOCKS,
         xnet064=derived_locks == XNET064_LOCKS,
+        otel147=derived_locks == OTEL147_LOCKS,
         compiler_artifact=compiler_artifact,
     )
     retained = value["inputs"]["oras"].get("retained")
@@ -4448,6 +4599,12 @@ def read_image_manifest(
         expected["oras"]["retained"] = retained
     exact_data(value["inputs"], expected)
     if value["phase"] == "source_prepared":
+        if retained is not None and derived_locks == OTEL147_LOCKS:
+            tool = _owner_execution(retained, "tool")
+            require(
+                tool is not None and tool["nomination"]["pr"] == str(OWNER_2507_PR),
+                "owner_2507_prepared_tool",
+            )
         require(
             preparation and value["selection"] is None and value["candidate"] is None,
             "source_prepared_not_consumable",
@@ -4458,20 +4615,24 @@ def read_image_manifest(
         validate_selection(value["selection"])
         validate_candidate_coordinates(value["candidate"])
         producer = value["candidate"]["producer"]
-        if derived_locks == XNET064_LOCKS or producer["pr_number"] == OWNER_2508_PR:
+        if derived_locks in (XNET064_LOCKS, OTEL147_LOCKS) or producer["pr_number"] in (
+            OWNER_2508_PR,
+            OWNER_2507_PR,
+        ):
             tool = _owner_execution(retained, "tool")
             pair = _owner_execution(producer, "pair")
+            otel147 = producer["pr_number"] == OWNER_2507_PR
             require(
-                derived_locks == XNET064_LOCKS
-                and producer["pr_number"] == OWNER_2508_PR
-                and producer["source_ref"] == OWNER_2508_REF
+                derived_locks == (OTEL147_LOCKS if otel147 else XNET064_LOCKS)
+                and producer["pr_number"] == (OWNER_2507_PR if otel147 else OWNER_2508_PR)
+                and producer["source_ref"] == (OWNER_2507_REF if otel147 else OWNER_2508_REF)
                 and tool is not None
                 and pair is not None
                 and all(
                     tool["nomination"][key] == pair["nomination"][key]
                     for key in ("pr", "base", "control", "p0")
                 ),
-                "owner_2508_selected_generation",
+                "owner_2507_selected_generation" if otel147 else "owner_2508_selected_generation",
             )
     return value
 
@@ -4497,7 +4658,15 @@ def _owner_execution(value: dict[str, Any], purpose: str) -> dict[str, Any] | No
     exact_data(n, decoded)
     require(n["source"] == value["source_head"], "owner_producer_selected_source")
     head, ref = execution["executor_head"], execution["executor_ref"]
-    if n["pr"] == str(OWNER_2508_PR):
+    if n["pr"] == str(OWNER_2507_PR):
+        require(
+            head == n["source"]
+            and ref == OWNER_2507_REF
+            and n["base"] == OWNER_2507_BASE
+            and n["control"] not in (head, n["base"], n["p0"]),
+            "owner_2507_recorded_bootstrap",
+        )
+    elif n["pr"] == str(OWNER_2508_PR):
         require(
             head == n["source"]
             and ref == OWNER_2508_REF
@@ -5913,7 +6082,7 @@ class GitHubRead:
                     + GHCR_REPOSITORY.split("/")[0]
                 )
                 + r"&branch=(?:main|codex%2Fstabilize-main-docker-proxy-20261204"
-                + r"|codex%2Fcaddy-retained-ordinary-consumer)&created=("
+                + r"|codex%2Fcaddy-retained-ordinary-consumer|codex%2Fobs2a-rolling-staging-30d)&created=("
                 + stamp
                 + r")%2E%2E("
                 + stamp
@@ -6171,6 +6340,7 @@ def authenticate_producer_inputs(
         DERIVED_LOCKS,
         COMPRESS_FIXED_LOCKS,
         XNET064_LOCKS,
+        OTEL147_LOCKS,
     ):
         require(
             source_manifest.get("phase") == "source_prepared"
@@ -6370,7 +6540,17 @@ def _owner_selected_graph(
         producer["pr_number"] == number and pr["head"]["sha"] == final and p1 != final,
         "owner_producer_selected_descendant",
     )
-    if number == OWNER_2508_PR:
+    if number == OWNER_2507_PR:
+        require(
+            producer["source_ref"] == OWNER_2507_REF
+            and manifest["inputs"]["source"]["derived_locks"] == OTEL147_LOCKS
+            and pr["base"]["sha"] == selection["base"] == OWNER_2507_BASE,
+            "owner_2507_selected_generation",
+        )
+        api = cast(GitHubRead, _OwnerStageRead(api))
+        verify_owner_2507_bootstrap(api, selection["control"], p0)
+        _owner_phase_edge(api, p0, p1, {MANIFEST_PATH}, allow_owner_ref=True)
+    elif number == OWNER_2508_PR:
         require(
             producer["source_ref"] == OWNER_2508_REF
             and manifest["inputs"]["source"]["derived_locks"] == XNET064_LOCKS,
@@ -6408,6 +6588,18 @@ def _owner_selected_graph(
         {k: tool_n[k] for k in ("pr", "base", "control", "p0")},
         {k: selection[k] for k in ("pr", "base", "control", "p0")},
     )
+    if number == OWNER_2507_PR:
+        for nomination in (tool_n, selection):
+            files = api.source_files(nomination["source"], (*PRODUCER_FILES, MANIFEST_PATH))
+            inventory = {n: {"bytes": len(raw), "sha256": sha(raw)} for n, raw in files.items()}
+            require(
+                sha(canonical_data(inventory)) == nomination["source_digest"],
+                "owner_2507_selected_source_digest",
+            )
+        exact_data(
+            one_object(files[MANIFEST_PATH]),
+            {**manifest, "phase": "source_prepared", "selection": None, "candidate": None},
+        )
     _verified_owner_original(
         api.json(prefix + f'/actions/runs/{producer["run_id"]}/attempts/1'), producer, "pair"
     )
@@ -6416,7 +6608,8 @@ def _owner_selected_graph(
         p1,
         selected,
         {MANIFEST_PATH},
-        allow_owner_ref=number in (OWNER_BOOTSTRAP_PR, OWNER_2508_PR) and p0 != OWNER_FIRST_P0,
+        allow_owner_ref=number in (OWNER_BOOTSTRAP_PR, OWNER_2508_PR, OWNER_2507_PR)
+        and p0 != OWNER_FIRST_P0,
     )
 
 
@@ -6482,6 +6675,7 @@ def event_admission(
             DERIVED_LOCKS,
             COMPRESS_FIXED_LOCKS,
             XNET064_LOCKS,
+            OTEL147_LOCKS,
         ):
             owner = _owner_execution(producer, "pair")
             if owner:
@@ -6553,6 +6747,18 @@ def event_admission(
                 and pr.get("merge_commit_sha") == head,
                 "new_selection_actual_squash",
             )
+            if producer["pr_number"] == OWNER_2507_PR:
+                squash = api.json(f"/repos/{GHCR_REPOSITORY}/git/commits/{head}")
+                final = api.json(f'/repos/{GHCR_REPOSITORY}/git/commits/{pr["head"]["sha"]}')
+                require(
+                    before == OWNER_2507_BASE
+                    and squash["sha"] == head
+                    and final["sha"] == pr["head"]["sha"]
+                    and [parent["sha"] for parent in squash["parents"]] == [before]
+                    and re.fullmatch(r"[0-9a-f]{40}", squash["tree"]["sha"]) is not None
+                    and squash["tree"]["sha"] == final["tree"]["sha"],
+                    "owner_2507_squash_material",
+                )
             if _owner_execution(producer, "pair"):
                 _owner_selected_graph(api, pr, manifest, pr["head"]["sha"])
             authenticate_producer_inputs(api, root, producer["source_head"])
@@ -6892,7 +7098,7 @@ def _current_qualification_artifact(
     api: GitHubRead, root: Path, admission: dict[str, Any], destination: Path
 ) -> dict[str, Any]:
     """Resolve one real same-producer qualification; never choose latest success."""
-    if admission.get("producer_epoch") in ("owner-xnet062", "owner-xnet064"):
+    if admission.get("producer_epoch") in ("owner-xnet062", "owner-xnet064", "owner-otel147"):
         prior = [
             row
             for row in admission["actual_prior_invocations"]
@@ -7040,12 +7246,22 @@ def _qualification_xnet062(
     terminal_locks = manifest["inputs"]["source"]["derived_locks"]
     compress_fixed = terminal_locks == COMPRESS_FIXED_LOCKS
     xnet064 = terminal_locks == XNET064_LOCKS
+    otel147 = terminal_locks == OTEL147_LOCKS
     require(
         xnet064 == ((owner_admission or {}).get("producer_epoch") == "owner-xnet064")
+        and otel147 == ((owner_admission or {}).get("producer_epoch") == "owner-otel147")
         and (
             terminal_locks == DERIVED_LOCKS
             or (compress_fixed and bool(owner_admission))
             or (xnet064 and (owner_admission or {}).get("pr_number") == OWNER_2508_PR)
+            or (
+                otel147
+                and type(owner_admission) is dict
+                and type(owner_admission.get("pr_number")) is int
+                and owner_admission["pr_number"] == OWNER_2507_PR
+                and owner_admission.get("executor_ref") == OWNER_2507_REF
+                and owner_admission.get("ref") == OWNER_2507_REF
+            )
         ),
         "p062_Q_current_epoch",
     )
@@ -7053,13 +7269,17 @@ def _qualification_xnet062(
     if xnet064:
         incumbent_locks = COMPRESS_FIXED_LOCKS
     incumbent_xnet = "v0.62.0" if compress_fixed or xnet064 else "v0.60.0"
-    target = "v0.64.0" if xnet064 else "v0.62.0"
+    target = "v0.64.0" if xnet064 or otel147 else "v0.62.0"
     authored_module = COMPRESS_MODULE if compress_fixed else "golang.org/x/net"
     authored_action = authored_module + "@" + (COMPRESS_FIXED if compress_fixed else target)
+    module_action = "xnet064-replay" if xnet064 else "xnet062-replay"
+    if otel147:
+        incumbent_xnet, incumbent_locks = "v0.64.0", XNET064_LOCKS
+        module_action, authored_action = "otel147-replay", " ".join(OTEL147_GET)
     for key, expected_scalar in (
         ("source_revision", REVISION),
         ("source_tree", TREE),
-        ("module_action", "xnet064-replay" if xnet064 else "xnet062-replay"),
+        ("module_action", module_action),
         ("heavy_build_invocations", 0),
         ("publication_commands", 0),
         ("automatic_retries", 0),
@@ -7280,10 +7500,13 @@ def _qualification_xnet062(
         ):
             lock_epochs[label] = {name: member(lane + "-" + label + "-" + name) for name in LOCKS}
             exact_data({name: sha(raw) for name, raw in lock_epochs[label].items()}, expected)
-        if xnet064:
+        if otel147:
+            for name, digest in COMPRESS_FIXED_LOCKS.items():
+                exact_data(sha(member(lane + "-compress-" + name)), digest)
+        if xnet064 or otel147:
             for name, digest in DERIVED_LOCKS.items():
                 exact_data(sha(member(lane + "-xnet062-" + name)), digest)
-        if compress_fixed or xnet064:
+        if compress_fixed or xnet064 or otel147:
             for name, digest in XNET060_INCUMBENT_LOCKS.items():
                 exact_data(sha(member(lane + "-xnet060-" + name)), digest)
         exact_data(replay.get("original_locks"), LOCKS)
@@ -7300,14 +7523,12 @@ def _qualification_xnet062(
             )
             for name in LOCKS
         )
+        patch_digest = COMPRESS_FIXED_PATCH_SHA256 if compress_fixed else XNET062_PATCH_SHA256
+        if xnet064 or otel147:
+            patch_digest = OTEL147_PATCH_SHA256 if otel147 else XNET064_PATCH_SHA256
         require(
             member(lane + "-module-derivation.patch") == patch
-            and sha(patch)
-            == (
-                XNET064_PATCH_SHA256
-                if xnet064
-                else (COMPRESS_FIXED_PATCH_SHA256 if compress_fixed else XNET062_PATCH_SHA256)
-            )
+            and sha(patch) == patch_digest
             and replay.get("patch_sha256") == sha(patch),
             "p062_Q_materialization_patch",
         )
@@ -7556,17 +7777,24 @@ def _qualification_xnet062(
             writable,
             source,
         )
-        if compress_fixed or xnet064:
+        if compress_fixed or xnet064 or otel147:
             record(
                 lane + "-xnet062-get",
                 [str(go / "bin/go"), "get", "golang.org/x/net@v0.62.0"],
                 writable,
                 source,
             )
-        if xnet064:
+        if xnet064 or otel147:
             record(
                 lane + "-compress-get",
                 [str(go / "bin/go"), "get", COMPRESS_MODULE + "@" + COMPRESS_FIXED],
+                writable,
+                source,
+            )
+        if otel147:
+            record(
+                lane + "-xnet064-get",
+                [str(go / "bin/go"), "get", "golang.org/x/net@v0.64.0"],
                 writable,
                 source,
             )
@@ -7598,7 +7826,7 @@ def _qualification_xnet062(
         incumbent_offline = offline(lane + "-incumbent", inc["offline"], incumbent=True)
         record(
             lane + "-sole-get",
-            [str(go / "bin/go"), "get", authored_action],
+            [str(go / "bin/go"), "get", *(OTEL147_GET if otel147 else (authored_action,))],
             writable,
             source,
         )
@@ -7618,7 +7846,9 @@ def _qualification_xnet062(
                 "before": incumbent_phase["selected"].get(name),
                 "after": final["selected"].get(name),
                 "class": (
-                    "I_R" if name == authored_module else "C_R_candidate_pending_independent_review"
+                    "I_R"
+                    if name in (OTEL147_INTENT if otel147 else (authored_module,))
+                    else "C_R_candidate_pending_independent_review"
                 ),
             }
             for name in sorted(set(incumbent_phase["selected"]) | set(final["selected"]))
@@ -7628,8 +7858,13 @@ def _qualification_xnet062(
             _require_compress_transition(incumbent_phase, final, transitions)
         if xnet064:
             _require_xnet064_transition(incumbent_phase, final, transitions)
+        if otel147:
+            _require_otel147_transition(incumbent_phase, final, transitions)
         exact_data(replay.get("complete_module_transitions"), transitions)
         final_offline = offline(lane, replay["offline"], incumbent=False)
+        if otel147:
+            for command in ("prometheus", "promtool"):
+                _require_otel147_packages(replay["offline"]["command_observations"][command])
         comparisons.append(
             {
                 "original": _derivation_comparison(original, source, modules),
@@ -8356,6 +8591,33 @@ P062_EXHAUSTED_CLOCK_CYCLE = (
 )
 
 
+OWNER_2507_PR = 2507
+OWNER_2507_REF = (
+    "refs/heads/codex/obs2a-rolling-staging-30d"  # pragma: allowlist secret - public Git ref
+)
+OWNER_2507_BASE = (
+    "8573a3f022db1b3599721a2cf26e9d6002ec76e3"  # pragma: allowlist secret - #2508 squash
+)
+OWNER_2507_PREDECESSOR = (
+    "32309984db05535cc6296f27be114fae1766faf5"  # pragma: allowlist secret - existing #2507 branch
+)
+OWNER_2507_OLD_CONTROL = (
+    "1b2369221f0573b98f251f65e3adeb4bf7f91d59"  # pragma: allowlist secret - #2508 controller
+)
+OWNER_2507_SPENT_P0 = (
+    "37094531fc1634fed10fb8ba6027d8c67c17a83d"  # pragma: allowlist secret - original T source
+)
+OWNER_2507_SPENT_BASELINE = (
+    "c4c47c615347589118ce498b5fd7d4501dee90b6"  # pragma: allowlist secret - baseline companion
+)
+OWNER_2507_SPENT_P1 = (
+    "2cf1f6afb671b8c8cd41fe084e0339bec4d57976"  # pragma: allowlist secret - original T selection
+)
+OWNER_2507_SPENT_MANIFEST = "d9df5a01a914217302891159477b751419dde77f0639dacb68639b86fe4e4d96"  # pragma: allowlist secret - historical P1
+OWNER_2507_MATERIAL = "0b1feb501c12aa56e16cc902db9303284b38beae"  # pragma: allowlist secret
+OWNER_2508_BUILD_SHA256 = "1297fcabef6073ba81fd9eed4f3a99b15edce141ffcb30035aca9498cd79bbfd"  # pragma: allowlist secret - previous workflow
+OWNER_2508_MANIFEST_SHA256 = "4bbb54f58c07ac7947da4ba8400a5e721bdc686add44a88dcfceacda26c32c25"  # pragma: allowlist secret - previous selected image
+OWNER_2507_BUILD_SHA256 = "9988af462b6047b6406d0ff0e435d5cf4431e92d7927ff2ff443a964d1dc6e8e"  # pragma: allowlist secret - new producer workflow
 OWNER_2508_PR = 2508
 OWNER_2508_REF = (
     "refs/heads/codex/caddy-retained-ordinary-consumer"  # pragma: allowlist secret - public Git ref
@@ -8409,6 +8671,12 @@ OWNER_PRODUCER_STAGES = {
     "qualification": ("prometheus-source-qualify", "prometheus-source-qualification"),
     "pair": ("prometheus-source-pair", "prometheus-source-build-pair"),
 }
+
+
+def _owner_epoch(number: int) -> str:
+    return {OWNER_2507_PR: "owner-otel147", OWNER_2508_PR: "owner-xnet064"}.get(
+        number, "owner-xnet062"
+    )
 
 
 def native_baseline_projection(raw: bytes) -> bytes:
@@ -8568,10 +8836,14 @@ def _owner_public_ref_slots(value: dict[str, Any]) -> tuple[tuple[str, ...], ...
     xnet064 = locks == XNET064_LOCKS
     branch = OWNER_2508_REF if xnet064 else OWNER_BOOTSTRAP_REF
     number = OWNER_2508_PR if xnet064 else OWNER_BOOTSTRAP_PR
+    otel147 = locks == OTEL147_LOCKS
+    if otel147:
+        number, branch = OWNER_2507_PR, OWNER_2507_REF
     expected = declared_inputs(
         compress_fixed=locks == COMPRESS_FIXED_LOCKS,
         xnet064=xnet064,
-        compiler_artifact=CURRENT_GO if xnet064 else PREVIOUS_GO,
+        otel147=otel147,
+        compiler_artifact=CURRENT_GO if xnet064 or otel147 else PREVIOUS_GO,
     )
     expected["oras"]["retained"] = tool
     exact_data(value["inputs"], expected)
@@ -8623,9 +8895,8 @@ def _owner_public_ref_slots(value: dict[str, Any]) -> tuple[tuple[str, ...], ...
             yield prefix
 
     require(set(occurrences(value)) == set(paths), "rdev_selection_baseline")
-    # Stock detect-secrets 1.5.0 emits no Base64 finding for the #2508 ref.
-    # Only #2513 can add that exact finding to the manifest baseline.
-    return () if xnet064 else tuple(paths)
+    # Only #2513 may add its exact Base64 finding to the manifest baseline.
+    return tuple(paths) if number == OWNER_BOOTSTRAP_PR else ()
 
 
 def _owner_public_ref_position(
@@ -9111,6 +9382,79 @@ OWNER_COMPRESS_MATERIAL_PATHS = frozenset(
 )
 
 
+def verify_owner_2507_bootstrap(api: GitHubRead, control: str, p0: str) -> None:
+    """Bind the reviewed merged material before rendering exactly six control operands."""
+    material = OWNER_2507_MATERIAL
+    helper, workflow, recipe = PRODUCER_FILES
+    require(
+        re.fullmatch(r"[0-9a-f]{40}", material) is not None
+        and len({material, control, p0, OWNER_2507_BASE, OWNER_2507_PREDECESSOR}) == 5
+        and _owner_edge_parent(api, control, {helper}) == material
+        and _owner_edge_parent(api, p0, set(OWNER_CORRECTED_PREPARATION_PATHS)) == control,
+        "owner_2507_designated_control_edges",
+    )
+    require_native_ancestor(api, OWNER_2507_BASE, material)
+    require_native_ancestor(api, OWNER_2507_PREDECESSOR, material)
+    # P1 binds ORAS artifact 17337850894 and its digest even after the ZIP expires.
+    # Keep its exact baseline companion and selection in history. Never select it again.
+    require_native_ancestor(api, OWNER_2507_SPENT_P1, material)
+    require(
+        _owner_edge_parent(api, OWNER_2507_SPENT_P1, {MANIFEST_PATH}) == OWNER_2507_SPENT_BASELINE
+        and _owner_edge_parent(api, OWNER_2507_SPENT_BASELINE, {".secrets.baseline"})
+        == OWNER_2507_SPENT_P0
+        and sha(api.source_files(OWNER_2507_SPENT_P1, (MANIFEST_PATH,))[MANIFEST_PATH])
+        == OWNER_2507_SPENT_MANIFEST,
+        "owner_2507_spent_selection",
+    )
+    names = (*PRODUCER_FILES, MANIFEST_PATH)
+    previous = api.source_files(OWNER_2507_BASE, names)
+    prior_helper = api.source_files(OWNER_2507_OLD_CONTROL, (helper,))[helper]
+    source = api.source_files(material, names)
+    require(
+        previous[helper] == prior_helper != source[helper]
+        and previous[recipe] == source[recipe] == finite_recipe()
+        and sha(previous[workflow]) == OWNER_2508_BUILD_SHA256
+        and sha(previous[MANIFEST_PATH]) == OWNER_2508_MANIFEST_SHA256
+        and sha(source[workflow]) == OWNER_2507_BUILD_SHA256,
+        "owner_2507_prepared_producer_inputs",
+    )
+    exact_data(
+        one_object(source[MANIFEST_PATH]),
+        {
+            "schema": IMAGE_SCHEMA,
+            "phase": "source_prepared",
+            "inputs": declared_inputs(otel147=True),
+            "candidate": None,
+            "selection": None,
+        },
+    )
+    slot = b'\nOWNER_2507_MATERIAL = ""  # pragma: allowlist secret\n'
+    require(source[helper].count(slot) == 1, "owner_2507_designation_slot")
+    designated = source[helper].replace(slot, slot.replace(b'""', b'"' + material.encode() + b'"'))
+    expected = {**source, helper: designated}
+    exact_data(api.source_files(control, names), expected)
+    exact_data(api.source_files(p0, names), expected)
+    # PG and Alertmanager changes belong to M. C inherits the exact six regular
+    # templates. P0 can replace only their historical Prometheus bindings.
+    workflows = OWNER_BOOTSTRAP_WORKFLOWS
+    wrappers = OWNER_BOOTSTRAP_DEPLOY_WRAPPERS
+    callers = api.owner_control_files(material, workflows)
+    scripts = api.owner_control_files(material, wrappers)
+    exact_data(api.owner_control_files(control, workflows), callers)
+    exact_data(api.owner_control_files(control, wrappers), scripts)
+    verify_owner_bootstrap_callers(
+        callers,
+        api.owner_control_files(p0, workflows),
+        OWNER_2507_OLD_CONTROL,
+        control,
+        prior_helper,
+        designated,
+    )
+    verify_owner_bootstrap_wrappers(
+        scripts, api.owner_control_files(p0, wrappers), prior_helper, designated
+    )
+
+
 def verify_owner_2508_bootstrap(api: GitHubRead, control: str, p0: str) -> None:
     """Reconstruct M -> C -> P0 only after the owner independently nominates C and P0."""
     material = OWNER_2508_MATERIAL
@@ -9512,7 +9856,15 @@ def _owner_producer_scope(
         and matches[0]["base"]["sha"] == base,
         "owner_producer_unique_open_PR",
     )
-    if number == OWNER_2508_PR:
+    if number == OWNER_2507_PR:
+        require(
+            execution_ref == source_ref == OWNER_2507_REF
+            and base == OWNER_2507_BASE
+            and executor == source
+            and nomination["control"] not in (base, source, nomination["p0"]),
+            "owner_2507_bootstrap_scope",
+        )
+    elif number == OWNER_2508_PR:
         require(
             execution_ref == source_ref == OWNER_2508_REF
             and base == OWNER_2508_BASE
@@ -9534,6 +9886,7 @@ def _owner_producer_scope(
             not in (
                 OWNER_BOOTSTRAP_REF,
                 OWNER_2508_REF,
+                OWNER_2507_REF,
                 P062_REF,
                 "refs/heads/codex/python-setup-security-stabilization",
                 "refs/heads/codex/rdev-01-remote-development",
@@ -9930,17 +10283,35 @@ _OWNER_2508_SPENT = {
     50073879673: "e8f1abdcf35eca4e1897c4ffcf168a6855e3fe8e07b7671a5c74a07a9c835249",  # pragma: allowlist secret - B
 }
 
+# Pin all ten original job records. Three skipped jobs have inverted native
+# timestamps. Only executed jobs are invocations and advance the release floor.
+_OWNER_2507_SPENT = {
+    50556994465: "80666ecfbca9853fa8d7e06dd83a31659f7f1e3d6997f54e9b43ada076d4f725",  # pragma: allowlist secret - original T
+}
 
-def _owner_2508_spent_jobs(
+
+def _owner_spent_jobs(
     api: GitHubRead, listed: dict[str, Any], run: dict[str, Any]
 ) -> list[dict[str, Any]]:
     """Bind prior work without turning skipped jobs into invocations."""
     run_id = run["id"]
+    otel147 = run_id in _OWNER_2507_SPENT
+    commitments = _OWNER_2507_SPENT if otel147 else _OWNER_2508_SPENT
+    if otel147:
+        require(
+            listed["repository"]["id"] == listed["head_repository"]["id"] == 1043311030
+            and all(
+                listed["triggering_actor"][key] == run["triggering_actor"][key]
+                for key in ("type", "id", "login")
+            ),
+            "owner_2507_spent_identity",
+        )
     jobs = sorted(
         (
             job
             for job in _owner_stage_jobs(api, run_id)
-            if job.get("conclusion") != "skipped"
+            if otel147
+            or job.get("conclusion") != "skipped"
             or (run_id == 50073879673 and job.get("name") == OWNER_PRODUCER_STAGES["pair"][1])
         ),
         key=lambda job: job["id"],
@@ -9971,8 +10342,8 @@ def _owner_2508_spent_jobs(
     require(
         listed.get("status") == run.get("status")
         and listed.get("conclusion") == run.get("conclusion")
-        and sha(canonical_data(observed)) == _OWNER_2508_SPENT[run_id],
-        "owner_2508_spent_generation",
+        and sha(canonical_data(observed)) == commitments[run_id],
+        "owner_2507_spent_generation" if otel147 else "owner_2508_spent_generation",
     )
     return [
         {
@@ -10049,9 +10420,10 @@ def _owner_original_stages(
     title_prefix = "PP/" + nomination["pr"] + "/"
     records: dict[str, dict[str, Any]] = {}
     historical = {}
-    repair = nomination["pr"] == str(OWNER_2508_PR)
+    repair = int(nomination["pr"]) in (OWNER_2507_PR, OWNER_2508_PR)
     if repair:
-        historical.update({rid: f"spent_{rid}" for rid in _OWNER_2508_SPENT})
+        spent = _OWNER_2507_SPENT if nomination["pr"] == str(OWNER_2507_PR) else _OWNER_2508_SPENT
+        historical.update({rid: f"spent_{rid}" for rid in spent})
     if nomination["pr"] == str(OWNER_BOOTSTRAP_PR):
         for descriptor in _owner_historical_tools():
             if descriptor.source == nomination["p0"]:
@@ -10118,7 +10490,7 @@ def _owner_original_stages(
             if repair:
                 records[stage] = {
                     **row,
-                    "historical_job": _owner_2508_spent_jobs(api, listed, row),
+                    "historical_job": _owner_spent_jobs(api, listed, row),
                 }
                 continue
             records[stage] = {
@@ -10244,7 +10616,7 @@ def _owner_historical_jobs(
             jobs.extend(
                 {key: row[key] for key in ("run_id", "job_id", "job", "head")} for row in verified
             )
-    for run_id in _OWNER_2508_SPENT:
+    for run_id in (*_OWNER_2508_SPENT, *_OWNER_2507_SPENT):
         prior = stages.get(f"spent_{run_id}")
         if prior is None:
             continue
@@ -10288,7 +10660,7 @@ def _owner_job_observations(
             row = matches[0]
             expected_executor = (
                 (p0 if stage == "tool" else source)
-                if pr_number in (OWNER_BOOTSTRAP_PR, OWNER_2508_PR)
+                if pr_number in (OWNER_BOOTSTRAP_PR, OWNER_2508_PR, OWNER_2507_PR)
                 else nomination["control"]
             )
             require(
@@ -10381,7 +10753,7 @@ def _owner_stage_admission(
         and inputs.get("tool_prefetch_predecessor", "") == ""
         and inputs.get("prometheus_module_action", "unchanged")
         == (
-            ("xnet064-replay" if number == str(OWNER_2508_PR) else "xnet062-replay")
+            {"2507": "otel147-replay", "2508": "xnet064-replay"}.get(number, "xnet062-replay")
             if purpose == "qualification"
             else "unchanged"
         )
@@ -10433,7 +10805,9 @@ def _owner_stage_admission(
         "owner_producer_registered_workflow",
     )
     require_native_ancestor(api, nomination["base"], p0)
-    if pr_number == OWNER_2508_PR:
+    if pr_number == OWNER_2507_PR:
+        verify_owner_2507_bootstrap(api, nomination["control"], p0)
+    elif pr_number == OWNER_2508_PR:
         verify_owner_2508_bootstrap(api, nomination["control"], p0)
     elif pr_number == OWNER_BOOTSTRAP_PR and p0 != OWNER_FIRST_P0:
         verify_owner_corrected_bootstrap(api, nomination["control"], p0)
@@ -10470,6 +10844,7 @@ def _owner_stage_admission(
         "phase": "source_prepared",
         "inputs": declared_inputs(
             xnet064=pr_number == OWNER_2508_PR,
+            otel147=pr_number == OWNER_2507_PR,
             compiler_artifact=PREVIOUS_GO if pr_number == OWNER_BOOTSTRAP_PR else CURRENT_GO,
             compress_fixed=pr_number == OWNER_BOOTSTRAP_PR
             and _owner_compress_control(api, nomination["control"]),
@@ -10541,7 +10916,7 @@ def _owner_stage_admission(
             p0,
             source,
             {MANIFEST_PATH},
-            allow_owner_ref=pr_number in (OWNER_BOOTSTRAP_PR, OWNER_2508_PR)
+            allow_owner_ref=pr_number in (OWNER_BOOTSTRAP_PR, OWNER_2508_PR, OWNER_2507_PR)
             and p0 != OWNER_FIRST_P0,
         )
     checked_jobs, clocks = _owner_job_observations(api, stages, purpose, job, nomination)
@@ -10589,7 +10964,7 @@ def _owner_stage_admission(
         "job": job,
         "job_id": checked_jobs[-1]["job_id"],
         "pr_number": pr_number,
-        "producer_epoch": "owner-xnet064" if pr_number == OWNER_2508_PR else "owner-xnet062",
+        "producer_epoch": _owner_epoch(pr_number),
         "budget": 2 if purpose == "pair" else 1,
         "actual_prior_invocations": checked_jobs[:-1],
         "nomination": nomination,
@@ -10635,25 +11010,70 @@ def preflight_owner_nomination(
                 [api.gh, "api", "--hostname", "github.com", "--method", "GET", "/user"], 1024**2
             )
         )
-        bootstrap = int(pr) in (OWNER_BOOTSTRAP_PR, OWNER_2508_PR)
+        bootstrap = int(pr) in (OWNER_BOOTSTRAP_PR, OWNER_2508_PR, OWNER_2507_PR)
         executor = nomination["source"] if bootstrap else nomination["control"]
         execution_ref = {
             OWNER_BOOTSTRAP_PR: OWNER_BOOTSTRAP_REF,
             OWNER_2508_PR: OWNER_2508_REF,
+            OWNER_2507_PR: OWNER_2507_REF,
         }.get(int(pr), "refs/heads/main")
         pr_record, observed = _owner_producer_scope(
             api.json, nomination, actor, executor, execution_ref
         )
         require(observed == source_ref, "owner_producer_expected_ref")
-        if int(pr) == OWNER_2508_PR and purpose == "tool":
+        if int(pr) == OWNER_2507_PR or (int(pr) == OWNER_2508_PR and purpose == "tool"):
             read = cast(GitHubRead, _OwnerStageRead(api))
-            verify_owner_2508_bootstrap(read, nomination["control"], nomination["p0"])
-            files = read.source_files(nomination["p0"], (*PRODUCER_FILES, MANIFEST_PATH))
+            if int(pr) == OWNER_2507_PR:
+                verify_owner_2507_bootstrap(read, nomination["control"], nomination["p0"])
+            else:
+                verify_owner_2508_bootstrap(read, nomination["control"], nomination["p0"])
+            files = read.source_files(nomination["source"], (*PRODUCER_FILES, MANIFEST_PATH))
             inventory = {n: {"bytes": len(raw), "sha256": sha(raw)} for n, raw in files.items()}
             exact_data(sha(canonical_data(inventory)), nomination["source_digest"])
-            _owner_original_stages(
-                read, nomination, "before_tool", execution_ref, pr_record["created_at"]
-            )
+            if purpose == "tool":
+                before = _owner_original_stages(
+                    read, nomination, "before_tool", execution_ref, pr_record["created_at"]
+                )
+                if int(pr) == OWNER_2507_PR:
+                    latest, latest_ref = _owner_producer_scope(
+                        api.json, nomination, actor, executor, execution_ref
+                    )
+                    exact_data(
+                        [latest_ref, latest["created_at"]], [observed, pr_record["created_at"]]
+                    )
+                    later = _owner_original_stages(
+                        read, nomination, "before_tool", execution_ref, latest["created_at"]
+                    )
+                    # Each census independently verifies the exact spent run and all jobs.
+                    exact_data(
+                        {stage: row["historical_job"] for stage, row in before.items()},
+                        {stage: row["historical_job"] for stage, row in later.items()},
+                    )
+                    _, floor = _owner_historical_jobs(later)
+                    require(
+                        floor is not None
+                        and floor < datetime.now(timezone.utc).replace(microsecond=0),
+                        "owner_producer_predecessor_before_release",
+                    )
+            else:
+                _owner_phase_edge(
+                    read,
+                    nomination["p0"],
+                    nomination["source"],
+                    {MANIFEST_PATH},
+                    allow_owner_ref=True,
+                )
+                stage = "tool" if purpose == "qualification" else "qualification"
+                history = _owner_original_stages(
+                    read, nomination, stage, execution_ref, pr_record["created_at"]
+                )
+                retained = one_object(files[MANIFEST_PATH])["inputs"]["oras"]["retained"]
+                validate_tool_coordinates(retained)
+                require(
+                    retained["run_id"] == history["tool"]["id"],
+                    "owner_producer_actual_T",
+                )
+                _verified_owner_original(history["tool"], retained, "tool")
         return {
             **nomination,
             "source_ref": observed,
@@ -12216,6 +12636,81 @@ def manual_hosted_admission(
     }
 
 
+def _otel147_command_modules(binary: str) -> dict[str, tuple[str, str]]:
+    """Only the server links the SDK and exporters. Neither command links sdk/log."""
+    require(binary in ("prometheus", "promtool"), "prometheus_otel147_command")
+    selected = {
+        name: ("v1.47.0", digest)
+        for name, digest in OTEL147_SUMS.items()
+        if name not in (OTEL_MODULE + "/sdk", OTEL_MODULE + "/sdk/metric")
+    }
+    if binary == "prometheus":
+        selected[OTEL_MODULE + "/sdk"] = ("v1.47.0", OTEL147_SUMS[OTEL_MODULE + "/sdk"])
+        trace = OTEL_MODULE + "/exporters/otlp/otlptrace"
+        selected[trace] = (
+            "v1.46.0",
+            "h1:OFnwLJr+pF3iHrlGSzbxyuo6/6HyBlnlN1CWEJmBVcw=",
+        )  # pragma: allowlist secret - public Go checksum
+        selected[trace + "/otlptracegrpc"] = (
+            "v1.46.0",
+            "h1:w53CDeOA/Kurp7yRsegSr6pbbr759dOvJ+yNmWM6Hxs=",
+        )  # pragma: allowlist secret - public Go checksum
+        selected[trace + "/otlptracehttp"] = (
+            "v1.46.0",
+            "h1:KrC1YrQeSt46ITMWAbgQx1M1eV1/1TKzttrBzymPmss=",
+        )  # pragma: allowlist secret - public Go checksum
+    return selected
+
+
+def _require_otel147_packages(observation: dict[str, Any]) -> None:
+    """Bind package metadata from each offline command to its module, including sdk/trace."""
+    expected = _otel147_command_modules(observation["command"])
+    observed = set()
+    for package in observation["package_paths"]:
+        module = observation["module_objects"].get(package, {})
+        name = module.get("Path", "")
+        if package == OTEL_MODULE or package.startswith(OTEL_MODULE + "/"):
+            require(
+                name in expected
+                and (package == name or package.startswith(name + "/"))
+                and (module.get("Version"), module.get("Sum")) == expected[name]
+                and "Replace" not in module,
+                "prometheus_otel147_package_module",
+            )
+            observed.add(name)
+    require(observed == expected.keys(), "prometheus_otel147_package_inventory")
+
+
+def _require_otel147_buildinfo(raw: bytes, binary: str) -> None:
+    """Check the actual Go toolchain and every linked OpenTelemetry module on this command."""
+    _require_fixed_compress_buildinfo(raw, xnet064=True)
+    rows = raw.decode("utf-8", errors="strict").splitlines()
+    expected = _otel147_command_modules(binary)
+    require(
+        rows[0] == f"/output/{binary}: {CURRENT_GO.go_version.split()[2]}"
+        and [row for row in rows if row.startswith("\tpath\t")]
+        == ["\tpath\t" + ROOT_MODULE + "/cmd/" + binary]
+        and "\tbuild\tCGO_ENABLED=0" in rows,
+        "prometheus_otel147_build_identity",
+    )
+    observed = set()
+    for index, row in enumerate(rows):
+        fields = row.split("\t")
+        if len(fields) < 3 or fields[1] not in ("dep", "=>"):
+            continue
+        name = fields[2]
+        if name == OTEL_MODULE or name.startswith(OTEL_MODULE + "/"):
+            require(
+                name in expected
+                and name not in observed
+                and fields == ["", "dep", name, *expected[name]]
+                and (index + 1 == len(rows) or not rows[index + 1].startswith("\t=>\t")),
+                "prometheus_otel147_build_module",
+            )
+            observed.add(name)
+    require(observed == expected.keys(), "prometheus_otel147_build_inventory")
+
+
 def _require_fixed_compress_buildinfo(raw: bytes, *, xnet064: bool = False) -> None:
     """Verify the selected module in one actual compiler output."""
     rows = raw.decode("utf-8", errors="strict").splitlines()
@@ -12403,10 +12898,14 @@ def prefetch_modules(
                 if name == "version":
                     require(raw.decode() == compiler_artifact.go_version, "prefetch_qualified_Go")
                 elif name == "download":
-                    decode_modules(raw)
+                    downloaded = decode_modules(raw)
+                    if root_module == ROOT_MODULE and locks == OTEL147_LOCKS:
+                        _require_otel147_downloads(downloaded)
                     downloads = raw
                 elif name == "selected":
-                    decode_selected_modules(raw, root_module=root_module)
+                    selected = decode_selected_modules(raw, root_module=root_module)
+                    if root_module == ROOT_MODULE and locks == OTEL147_LOCKS:
+                        _require_otel147_selection(selected, final=True)
                 elif name == "graph":
                     require(
                         bool(raw.decode("utf-8", errors="strict").strip()),
@@ -13257,6 +13756,153 @@ def native_import(
     }
 
 
+def validate_runtime_scan(raw: bytes, image_id: str) -> None:
+    """Bind the native report to the Docker ID accepted by native_image_contract."""
+    _digest(image_id)
+    require(type(raw) is bytes, "prometheus_runtime_scan_bytes")
+    try:
+        report = one_object(raw)
+    except (ValueError, RecursionError):
+        raise QualificationError("prometheus_runtime_scan_json") from None
+    metadata, scanner = report.get("Metadata"), report.get("Trivy")
+    require(
+        type(report.get("SchemaVersion")) is int
+        and report["SchemaVersion"] == 2
+        and type(scanner) is dict
+        and scanner.get("Version") == "0.74.0"
+        and report.get("ArtifactType") == "container_image"
+        and report.get("ArtifactName") == image_id
+        and type(metadata) is dict
+        and metadata.get("ImageID") == image_id
+        and type(metadata.get("ImageConfig")) is dict
+        and metadata["ImageConfig"].get("architecture") == "amd64"
+        and metadata["ImageConfig"].get("os") == "linux"
+        and type(report.get("Results")) is list
+        and "Vulnerabilities" not in report
+        and "Secrets" not in report,
+        "prometheus_runtime_scan_subject",
+    )
+
+    def identity(row: Any, fields: tuple[str, ...]) -> bool:
+        return type(row) is dict and all(
+            type(row.get(key)) is str
+            and bool(row[key])
+            and row[key] == row[key].strip()
+            and row[key].isprintable()
+            for key in fields
+        )
+
+    commands = {"usr/bin/prometheus": "prometheus", "usr/bin/promtool": "promtool"}
+    targets: set[str] = set()
+    for result in report["Results"]:
+        require(identity(result, ("Target", "Class", "Type")), "prometheus_runtime_scan_result")
+        target = result["Target"]
+        binary = commands.get(target)
+        require(
+            target not in targets
+            and (
+                (result["Class"], result["Type"]) == ("lang-pkgs", "gobinary")
+                if binary is not None
+                else result["Class"] == "os-pkgs" and result["Type"] != "gobinary"
+            ),
+            "prometheus_runtime_scan_target",
+        )
+        targets.add(target)
+        require(result.get("Secrets", []) == [], "prometheus_runtime_scan_secret")
+        require(
+            type(result.get("Packages")) is list
+            and bool(result["Packages"])
+            and type(result.get("Vulnerabilities", [])) is list,
+            "prometheus_runtime_scan_inventory",
+        )
+        packages: dict[str, tuple[str, str | None]] = {}
+        linked: dict[str, str | None] = {}
+        for package in result["Packages"]:
+            require(
+                identity(package, ("ID", "Name")) and package["ID"] not in packages,
+                "prometheus_runtime_scan_package",
+            )
+            name, version = package["Name"], package.get("Version")
+            require(identity(package, ("Version",)), "prometheus_runtime_scan_version")
+            if result["Class"] == "os-pkgs" and result["Type"] == "debian":
+                # Trivy splits dpkg's binary version but joins it for InstalledVersion.
+                # SrcEpoch, SrcVersion and SrcRelease describe a different identity.
+                epoch = package.get("Epoch", 0)
+                release = package.get("Release", "")
+                require(
+                    type(epoch) is int
+                    and 0 <= epoch < 2**63
+                    and type(release) is str
+                    and (
+                        "Release" not in package
+                        or re.fullmatch(r"[A-Za-z0-9.+~]+", release) is not None
+                    ),
+                    "prometheus_runtime_scan_debian_version",
+                )
+                if release:
+                    version = f"{version}-{release}"
+                if epoch:
+                    version = f"{epoch}:{version}"
+            packages[package["ID"]] = (name, version)
+            if binary is not None:
+                # Trivy preserves the release's v-prefix only in the root ID.
+                package_id = name + ("@v" if name == ROOT_MODULE else "@") + version
+                require(
+                    name not in linked and package["ID"] == package_id,
+                    "prometheus_runtime_scan_go_identity",
+                )
+                linked[name] = version
+        if binary is not None:
+            expected = _otel147_command_modules(binary)
+            observed = {
+                name: version
+                for name, version in linked.items()
+                if name == OTEL_MODULE or name.startswith(OTEL_MODULE + "/")
+            }
+            require(
+                observed == {name: values[0] for name, values in expected.items()}
+                and linked.get(ROOT_MODULE) == "3.15.0"
+                and linked.get("stdlib")
+                == "v" + CURRENT_GO.go_version.split()[2].removeprefix("go")
+                and linked.get("golang.org/x/net") == "v0.64.0"
+                and linked.get(COMPRESS_MODULE) == COMPRESS_FIXED,
+                "prometheus_runtime_scan_modules",
+            )
+        findings: set[tuple[str, str]] = set()
+        for finding in result.get("Vulnerabilities", []):
+            require(
+                identity(
+                    finding,
+                    (
+                        "VulnerabilityID",
+                        "PkgID",
+                        "PkgName",
+                        "InstalledVersion",
+                        "Severity",
+                        "Status",
+                    ),
+                ),
+                "prometheus_runtime_scan_finding",
+            )
+            key = finding["VulnerabilityID"], finding["PkgID"]
+            require(
+                key not in findings
+                and packages.get(finding["PkgID"])
+                == (finding["PkgName"], finding["InstalledVersion"]),
+                "prometheus_runtime_scan_finding_package",
+            )
+            findings.add(key)
+            require(
+                finding["VulnerabilityID"] != "CVE-2026-128085",
+                "prometheus_runtime_scan_otel_advisory",
+            )
+            require(
+                finding["Severity"] in ("UNKNOWN", "LOW", "MEDIUM"),
+                "prometheus_runtime_scan_severity",
+            )
+    require(commands.keys() <= targets, "prometheus_runtime_scan_commands")
+
+
 def tool_scan_inventory(
     raw: bytes,
     subject: str,
@@ -13489,7 +14135,13 @@ def qualify_tool(
         )
         require(
             admission.get("ref") == "refs/heads/codex/python-setup-security-stabilization"
-            or admission.get("producer_epoch") in ("xnet062", "owner-xnet062", "owner-xnet064"),
+            or admission.get("producer_epoch")
+            in (
+                "xnet062",
+                "owner-xnet062",
+                "owner-xnet064",
+                "owner-otel147",
+            ),
             "current_tool_requires_stabilization_admission",
         )
         authenticate_producer_inputs(
@@ -13845,7 +14497,7 @@ def retained_tool(
             ref=ref,
             head=coordinates["source_head"],
             pr_number=int(n["pr"]),
-            producer_epoch="owner-xnet064" if int(n["pr"]) == OWNER_2508_PR else "owner-xnet062",
+            producer_epoch=_owner_epoch(int(n["pr"])),
         )
         exact_data({key: report["admission"].get(key) for key in expected}, expected)
     projection = tool_input_projection(root, compiler_artifact=compiler_artifact)
@@ -13987,7 +14639,13 @@ def build_pair(
         admission = manual_hosted_admission(api, "pair", producer_root=root)
         require(
             admission.get("ref") == "refs/heads/codex/python-setup-security-stabilization"
-            or admission.get("producer_epoch") in ("xnet062", "owner-xnet062", "owner-xnet064"),
+            or admission.get("producer_epoch")
+            in (
+                "xnet062",
+                "owner-xnet062",
+                "owner-xnet064",
+                "owner-otel147",
+            ),
             "current_pair_requires_stabilization_admission",
         )
         authenticate_producer_inputs(
@@ -14000,6 +14658,7 @@ def build_pair(
             "xnet062",
             "owner-xnet062",
             "owner-xnet064",
+            "owner-otel147",
         )
         qroot = None
         if current_epoch:
@@ -14012,7 +14671,8 @@ def build_pair(
                 and root
                 == (
                     _owner_material_root()
-                    if admission.get("producer_epoch") in ("owner-xnet062", "owner-xnet064")
+                    if admission.get("producer_epoch")
+                    in ("owner-xnet062", "owner-xnet064", "owner-otel147")
                     else Path("/home/runner/work/PulsePlate/PulsePlate")
                 ),
                 "p062_Q_hosted_layout_HOLD",
@@ -14138,6 +14798,8 @@ def build_pair(
                     ],
                 )
                 observations[binary] = decode_packages(raw, binary)
+                if manifest["inputs"]["source"]["derived_locks"] == OTEL147_LOCKS:
+                    _require_otel147_packages(observations[binary])
                 graph_hashes[binary] = sha(raw)
             acquired = {
                 "source": sha(canonical_data(source_inventory)),
@@ -14207,7 +14869,9 @@ def build_pair(
                     output=output,
                 )
                 locks = manifest["inputs"]["source"]["derived_locks"]
-                if locks in (COMPRESS_FIXED_LOCKS, XNET064_LOCKS):
+                if locks == OTEL147_LOCKS:
+                    _require_otel147_buildinfo(buildinfo, binary)
+                elif locks in (COMPRESS_FIXED_LOCKS, XNET064_LOCKS):
                     _require_fixed_compress_buildinfo(buildinfo, xnet064=locks == XNET064_LOCKS)
             require(
                 tree_inventory(source) == source_inventory
@@ -14533,6 +15197,45 @@ def _verify_owner_signed_spdx(
     )
 
 
+def _require_otel147_pair_report(files: dict[str, bytes], report: dict[str, Any]) -> None:
+    """Read both builds from the digest-bound archive. No record can choose its own path."""
+    admission = report["admission"]
+    require(
+        admission.get("producer_epoch") == "owner-otel147"
+        and admission.get("pr_number") == OWNER_2507_PR
+        and admission.get("executor_ref") == admission.get("ref") == OWNER_2507_REF,
+        "owner_2507_pair_generation",
+    )
+    evidence = f'/home/runner/work/_temp/prometheus-pair-{admission["run_id"]}-1/evidence/'
+
+    def read(lane: str, stage: str) -> bytes:
+        member = f"{lane}/{lane}-{stage}.stdout"
+        rows = [r for r in report["native_commands"] if r.get("stdout") == evidence + member]
+        raw = files.get(member, b"")
+        require(
+            len(rows) == 1
+            and 0 < len(raw) <= MAX_NATIVE_OUTPUT
+            and rows[0].get("stdout_sha256") == sha(raw)
+            and rows[0].get("failure") is None
+            and type(rows[0].get("exit")) is int
+            and rows[0]["exit"] == 0,
+            "owner_2507_pair_native_binding",
+        )
+        return raw
+
+    for build in report["builds"]:
+        lane = build["label"]
+        _require_otel147_selection(decode_selected_modules(read(lane, "selected")), final=True)
+        _require_otel147_downloads(decode_modules(read(lane, "download")))
+        for binary in ("prometheus", "promtool"):
+            graph = read(lane, binary + "-graph-native")
+            exact_data(sha(graph), build["graph_sha256"][binary])
+            observation = decode_packages(graph, binary)
+            exact_data(observation, build["command_graphs"][binary])
+            _require_otel147_packages(observation)
+            _require_otel147_buildinfo(read(lane, binary + "-buildinfo-native"), binary)
+
+
 def candidate_payload(
     api: GitHubRead,
     root: Path,
@@ -14669,6 +15372,8 @@ def candidate_payload(
         and all(row.get("native_absent") is True for row in report["cleanup"]),
         "candidate_positive_native_cleanup",
     )
+    if manifest["inputs"]["source"]["derived_locks"] == OTEL147_LOCKS:
+        _require_otel147_pair_report(files, report)
     spdx = one_object(files["sbom.spdx.json"])
     require(
         spdx.get("spdxVersion") == "SPDX-2.3"
@@ -15627,6 +16332,7 @@ def main() -> int:
     derivation.add_argument("--derive-xnet060", action="store_true")
     derivation.add_argument("--derive-xnet062", action="store_true")
     derivation.add_argument("--derive-xnet064", action="store_true")
+    derivation.add_argument("--derive-otel147", action="store_true")
     parser.add_argument("--work-dir", type=Path)
     parser.add_argument("--timeout-seconds", type=int)
     parser.add_argument("--cleanup-seconds", type=int)
@@ -15653,6 +16359,7 @@ def main() -> int:
         args.derive_xnet060
         or args.derive_xnet062
         or args.derive_xnet064
+        or args.derive_otel147
         or args.qualify_existing_ghcr_package
         or args.public_output is not None
     ):
@@ -15663,9 +16370,9 @@ def main() -> int:
         parser.error(
             "An owned work directory, operation deadline and cleanup deadline are required"
         )
-    if (args.derive_xnet060 or args.derive_xnet062 or args.derive_xnet064) and (
-        args.qualify_existing_ghcr_package or args.public_output is not None
-    ):
+    if (
+        args.derive_xnet060 or args.derive_xnet062 or args.derive_xnet064 or args.derive_otel147
+    ) and (args.qualify_existing_ghcr_package or args.public_output is not None):
         parser.error("Module derivation cannot combine with GHCR/public output")
     if args.qualify_existing_ghcr_package != (args.public_output is not None):
         parser.error("GHCR selector and public output are required together")
@@ -15721,7 +16428,11 @@ def main() -> int:
                 args.work_dir, args.public_output, args.timeout_seconds, args.cleanup_seconds
             )
         elif args.operation == "metadata":
-            if args.derive_xnet064:
+            if args.derive_otel147:
+                qualify(
+                    args.work_dir, args.timeout_seconds, args.cleanup_seconds, derive_otel147=True
+                )
+            elif args.derive_xnet064:
                 qualify(
                     args.work_dir, args.timeout_seconds, args.cleanup_seconds, derive_xnet064=True
                 )
@@ -15753,6 +16464,8 @@ def main() -> int:
                     "source_revision": selection["source_revision"],
                     "runtime_ref": result.get("runtime_ref", selection["runtime_ref"]),
                 }
+                if args.operation == "consume":
+                    outputs["native_image_id"] = result["native_image"]["Id"]
                 if args.operation == "pair" and _owner_nomination_enabled():
                     outputs["input_projection_sha256"] = result["input_projection_sha256"]
                 if args.operation == "promote":

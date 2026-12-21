@@ -57,8 +57,8 @@ REVIEWED_CADDY_REF = IMAGE_REPOSITORY + "".join(
 )
 REVIEWED_COMPOSE_SHA = "".join(
     [
-        "c7d52e98a48941567d11160714c057c1",
-        "ba0965e15e3c284a09beee562235214a",
+        "2e39516d94a867c914a6eab8cf31d2f5",
+        "af9c32f2b704d3c6c3505ac4479c6f66",
     ]
 )
 PREVIOUS_BACKEND_REF = IMAGE_REPOSITORY + "".join(

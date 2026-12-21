@@ -414,6 +414,49 @@ CADDY_XNET064_BEFORE_COMPRESS_SHA256 = "62e57761574f1753c07998afc57bdb49507fd625
 CADDY_XNET064_BEFORE_GET_SHA256 = "e9b9a52bedaf2c3c08bb0bfe952ac3a3c11d29c2fbcea826b4871717e23dcfd9"  # pragma: allowlist secret - public metadata profile
 CADDY_XNET064_PROFILE_SHA256 = "9e3bb960e93dc7e50673311201b40db63ce972d9f30d5e6f15376dd320fa0f02"  # pragma: allowlist secret - public metadata profile
 
+# One authored action on the complete Go 1.26.12 x/net 0.64.0 predecessor.
+CADDY_OTEL_METADATA_EPOCH = "caddy2.11.9-otel147-metadata"
+CADDY_OTEL_METADATA_SUCCESS = "observed_otel147_metadata_only"
+CADDY_OTEL_RECIPE_SHA256 = "54abb4fcbf07a9068099555969f5afc1fb0b6f2dcade7237b204e10a079e4ddc"  # pragma: allowlist secret - public Dockerfile digest
+CADDY_OTEL_MODULES_SHA256 = "07fa418d59df8d7b6e2676cd88aa87f800d7af8c1fcacf7b3d3d3ecef440474f"  # pragma: allowlist secret - public Go inventory digest
+CADDY_OTEL_LINKED_SHA256 = "fce5f78fb43a2fc2c3b331b7cdad577f0346c91d2159f8c29912ca7f0ec9e478"  # pragma: allowlist secret - public Go inventory digest
+CADDY_OTEL_PATCHED_MOD_SHA256 = "70e3c61810f92ab892292b4e0383d5b88c44afc3a89e97ca9c335f0183be1f0c"  # pragma: allowlist secret - verified public Go lock checksum
+CADDY_OTEL_PROFILE_SHA256 = "4229809a0b67c135f6d45c47dcef840347e2dc47d315174b30a375f0a5772e1b"  # pragma: allowlist secret - public metadata profile
+_CADDY_REPLAY_MAX_BYTES = 64 * 1024**2
+_CADDY_OTEL_MAX_BYTES = 16 * 1024**2
+_CADDY_REPLAY_SUFFIXES = (
+    "go.mod",
+    "go.sum",
+    "modules.json",
+    "module-graph.txt",
+    "packages.json",
+    "verify.txt",
+)
+_CADDY_OTEL_MEMBERS = frozenset(
+    prefix + suffix for prefix in ("otel-", "otel-offline-") for suffix in _CADDY_REPLAY_SUFFIXES
+) | {"otel-postget-go.mod", "otel-postget-go.sum", "otel-delta.json"}
+CADDY_OTEL_AUTHORED = (
+    "go.opentelemetry.io/otel/sdk",
+    "go.opentelemetry.io/otel/trace",
+    "go.opentelemetry.io/otel/sdk/log",
+)
+CADDY_OTEL_ACTION = " ".join(path + "@v1.47.0" for path in CADDY_OTEL_AUTHORED)
+CADDY_OTEL_LOCKS = {
+    "otel-postget-go.sum": "bd086257a22d59454c82205069fb743f1713ba4b0c455c7e46e3894448342155",  # pragma: allowlist secret - verified public Go lock checksum
+    "otel-go.mod": "0aff67de9b1165fbdc332aaa15ccd8776fee83b34b1c926a8eddb4a4feb550d4",  # pragma: allowlist secret - verified public Go lock checksum
+    "otel-go.sum": "454e0275f0a0b1dd6e84ed95fffb1a698cb8bdc7f45e2589995422663a41e4e3",  # pragma: allowlist secret - verified public Go lock checksum
+}
+CADDY_OTEL_TRANSITIONS = {
+    "go.opentelemetry.io/otel": ("v1.46.0", "v1.47.0"),
+    "go.opentelemetry.io/otel/log": ("v0.22.0", "v1.47.0"),
+    "go.opentelemetry.io/otel/metric": ("v1.46.0", "v1.47.0"),
+    "go.opentelemetry.io/otel/metric/x": ("v0.68.0", "v0.69.0"),
+    "go.opentelemetry.io/otel/sdk": ("v1.46.0", "v1.47.0"),
+    "go.opentelemetry.io/otel/sdk/log": ("v0.22.0", "v1.47.0"),
+    "go.opentelemetry.io/otel/sdk/metric": ("v1.46.0", "v1.47.0"),
+    "go.opentelemetry.io/otel/trace": ("v1.46.0", "v1.47.0"),
+}
+
 _CADDY_STOCK_RECIPE = "5c3425b7d668dd4a768ddca65f4b483b97c3dfdf8735bfb2a0520b711e68540c"
 _CADDY_MAINTAINED_RECIPE = "5925aea3c1420a977e58393647bcb49a1514c30ff53669f84e813da0c80f0ab6"  # pragma: allowlist secret - public Dockerfile digest
 _CADDY_METADATA_NEVER_STARTED = "0001-01-01T00:00:00Z"
@@ -506,23 +549,61 @@ def validate_caddy_metadata_custody(
 
 def caddy_metadata_requires_compress(recipe: str) -> bool:
     """Select the complete replay from the reviewed Dockerfile, never from the report."""
-    if recipe in (CADDY_COMPRESS_RECIPE_SHA256, CADDY_XNET064_RECIPE_SHA256):
+    if recipe in (
+        CADDY_COMPRESS_RECIPE_SHA256,
+        CADDY_XNET064_RECIPE_SHA256,
+        CADDY_OTEL_RECIPE_SHA256,
+    ):
         return True
     if recipe in (_CADDY_STOCK_RECIPE, _CADDY_MAINTAINED_RECIPE):
         return False
     raise ValueError("Caddy qualification identity or cleanup differs")
 
 
-def _caddy_replay_phases(compress: bool, xnet064: bool) -> tuple[str, ...]:
+def _caddy_replay_phases(compress: bool, xnet064: bool, otel: bool) -> tuple[str, ...]:
+    if otel and not xnet064:
+        raise ValueError("Caddy OTel requires the xnet064 predecessor")
     if xnet064:
         if not compress:
             raise ValueError("Caddy xnet064 requires the compress predecessor")
-        return ("incumbent", "final", "terminal", "xnet064")
+        prior = ("incumbent", "final", "terminal", "xnet064")
+        return (*prior, "otel") if otel else prior
     return ("incumbent", "final", "terminal") if compress else ("incumbent", "final")
 
 
+def _validate_caddy_otel_inventory(modules: dict[str, dict[str, Any]], linked: set[str]) -> None:
+    """Match the 598 selections and 160 command modules before and after the v3 patch."""
+    from scripts.ci.prometheus_source_image import canonical_data
+
+    root = "pulseplate.local/caddy-build"
+    original = "github.com/go-jose/go-jose/v3"
+    if (
+        modules.get(root, {}).get("Main") is not True
+        or root in linked
+        or original not in linked
+        or not linked <= modules.keys()
+    ):
+        raise ValueError("Caddy OTel command module ownership differs")
+    # The local root has no Sum. The version-qualified go-jose replacement has
+    # independent source and binary witnesses and cannot carry the upstream Sum.
+    for names, expected in (
+        (modules.keys() - {root, original}, CADDY_OTEL_MODULES_SHA256),
+        (linked - {original}, CADDY_OTEL_LINKED_SHA256),
+    ):
+        rows = [
+            [name, modules[name].get("Version"), modules[name].get("Sum")] for name in sorted(names)
+        ]
+        if hashlib.sha256(canonical_data(rows)).hexdigest() != expected:
+            raise ValueError("Caddy OTel selected or linked module inventory differs")
+
+
 def validate_caddy_xnet062_metadata(
-    output: Path, *, deadline: float | None = None, compress: bool = False, xnet064: bool = False
+    output: Path,
+    *,
+    deadline: float | None = None,
+    compress: bool = False,
+    xnet064: bool = False,
+    otel: bool = False,
 ) -> dict[str, Any]:
     """Inspect one complete new-action replay; no build/profile adoption or native call."""
     from scripts.ci.prometheus_source_image import (
@@ -533,16 +614,9 @@ def validate_caddy_xnet062_metadata(
 
     if not stat.S_ISDIR(output.lstat().st_mode):
         raise ValueError("Caddy metadata output must be a real directory")
-    suffixes = (
-        "go.mod",
-        "go.sum",
-        "modules.json",
-        "module-graph.txt",
-        "packages.json",
-        "verify.txt",
-    )
+    suffixes = _CADDY_REPLAY_SUFFIXES
     raw: dict[str, bytes] = {}
-    replay = _caddy_replay_phases(compress, xnet064)
+    replay = _caddy_replay_phases(compress, xnet064, otel)
     for phase in ("baseline", *replay, *(name + "-offline" for name in replay)):
         for suffix in suffixes:
             name = phase + "-" + suffix
@@ -566,7 +640,7 @@ def validate_caddy_xnet062_metadata(
         for suffix in suffixes:
             if raw[phase + "-" + suffix] != raw[phase + "-offline-" + suffix]:
                 raise ValueError("Caddy online/offline metadata differs")
-    phases = {}
+    phases: dict[str, dict[str, Any]] = {}
     root = "github.com/caddyserver/caddy/v2"
     command = root + "/cmd/caddy"
     for phase in ("baseline", *replay):
@@ -694,6 +768,51 @@ def validate_caddy_xnet062_metadata(
                 }
                 for path in sorted(changed)
             ]
+    if otel:
+        raw["otel-postget-go.sum"] = _xnet062_member(output, "otel-postget-go.sum", deadline)
+        if _xnet062_member(output, "otel-postget-go.mod", deadline) != raw["otel-go.mod"] or any(
+            hashlib.sha256(raw[name]).hexdigest() != digest
+            for name, digest in CADDY_OTEL_LOCKS.items()
+        ):
+            raise ValueError("Caddy OTel lock transition differs")
+        previous = phases["xnet064"]["modules"]
+        current = phases["otel"]["modules"]
+        changed = {
+            path for path in set(previous) | set(current) if previous.get(path) != current.get(path)
+        }
+        if changed != set(CADDY_OTEL_TRANSITIONS) or any(
+            (previous.get(path, {}).get("Version"), current.get(path, {}).get("Version"))
+            != versions
+            for path, versions in CADDY_OTEL_TRANSITIONS.items()
+        ):
+            raise ValueError("Caddy OTel selection or closure differs")
+        packages = decode_objects(raw["otel-packages.json"])
+        linked: set[str] = set()
+        for package in packages:
+            if "Module" not in package:
+                continue
+            owner = package["Module"]
+            module_name = owner.get("Path") if type(owner) is dict else None
+            if (
+                type(module_name) is not str
+                or module_name not in current
+                or "Replace" in owner
+                or (owner.get("Version"), owner.get("Sum"))
+                != (current[module_name].get("Version"), current[module_name].get("Sum"))
+            ):
+                raise ValueError("Caddy OTel command package module differs")
+            linked.add(module_name)
+        _validate_caddy_otel_inventory(current, linked)
+        result["epoch"] = CADDY_OTEL_METADATA_EPOCH
+        result["otel_delta"] = [
+            {
+                "path": path,
+                "before": previous[path],
+                "after": current[path],
+                "class": "I_R" if path in CADDY_OTEL_AUTHORED else "C_R_candidate",
+            }
+            for path in sorted(changed)
+        ]
     return result
 
 
@@ -758,6 +877,8 @@ def _caddy_xnet062_profile(
         transitions = ["complete_delta", "historical_caddy_delta", "terminal_delta"]
         if "xnet064" in phases:
             transitions.append("xnet064_delta")
+        if "otel" in phases:
+            transitions.append("otel_delta")
         for kind in transitions:
             if member(kind.replace("_", "-") + ".json") != canonical_data(derivation[kind]):
                 raise ValueError("Caddy retained transition differs")
@@ -769,6 +890,8 @@ def _caddy_xnet062_profile(
                 ("terminal", CADDY_XNET064_BEFORE_COMPRESS_SHA256),
                 ("xnet064", CADDY_XNET064_BEFORE_GET_SHA256),
             ]
+        if "otel" in phases:
+            predecessors.append(("otel", CADDY_XNET064_PROFILE_SHA256))
         for index, (phase, expected) in enumerate(predecessors):
             omitted = tuple(name + "-" for name, _ in predecessors[index:])
             prior = {
@@ -781,6 +904,16 @@ def _caddy_xnet062_profile(
                 raise ValueError("Caddy historical selected-source profile differs")
             kind = phase + "_delta"
             profile["transitions"][kind] = [[row["path"], row["class"]] for row in derivation[kind]]
+    if "otel" in phases:
+        # The independently checked #2508 projection binds all 69 earlier members.
+        # Bind only the additional 15 here, with the same semantic normalization.
+        profile = {
+            "predecessor": CADDY_XNET064_PROFILE_SHA256,
+            "members": [name for name in profile["members"] if name.startswith("otel-")],
+            "stable": {k: v for k, v in stable.items() if k.startswith("otel-")},
+            "phases": {"otel": phases["otel"]},
+            "transitions": {"otel_delta": profile["transitions"]["otel_delta"]},
+        }
     return hashlib.sha256(canonical_data(profile)).hexdigest()
 
 
@@ -3002,41 +3135,176 @@ _GO_REPAIR_DELTA_SHA256 = (
 )
 
 
+# The #2507 base is the #2508 squash. Only the authenticated post-selection
+# material and its direct designation and caller children can authorize reads.
+_OTEL_REPAIR_BRANCH = "codex/obs2a-rolling-staging-30d"
+_OTEL_REPAIR_BASE = (
+    "8573a3f022db1b3599721a2cf26e9d6002ec76e3"  # pragma: allowlist secret - #2508 squash
+)
+_OTEL_REPAIR_TECHNICAL = "f6ca54dace241ff0b85bd8e32746ed742fc332d4"  # pragma: allowlist secret
+_OTEL_REPAIR_DELTA_SHA256 = "a4aa702c96db06a162a50cbca32d2809e4b041e9be398875bdc29557f5d8034a"  # pragma: allowlist secret - public Git object set digest
+_OTEL_REPAIR_AM_SOURCE = "3b9d5c698e2da9394d2b419909b6a3235dfdc472"
+_OTEL_REPAIR_AM_ACCEPTED_SHA256 = "d3a88597bc1c095d9fa5b6a50d111eeadce73a82dc4865a97f7b41868e5ceab7"
+_OTEL_REPAIR_AM_INPUTS: dict[str, tuple[str, str, str]] = {
+    "qualification": (
+        "50590705506",
+        "17351717916",
+        "3b9d5c698e2da9394d2b419909b6a3235dfdc472",
+    ),
+    "support": (
+        "50591193160",
+        "17351677286",
+        "3b9d5c698e2da9394d2b419909b6a3235dfdc472",
+    ),
+    "candidate": (
+        "50591545606",
+        "17352573065",
+        "3b9d5c698e2da9394d2b419909b6a3235dfdc472",
+    ),
+}
+_OTEL_REPAIR_AM_ARCHIVES: dict[str, tuple[str, str]] = {
+    "q": (
+        "156103810899",
+        "sha256:93fd5374f0c8837a6418509dfd56a56f74da38c183736dd82b4aae0777a6605c",
+    ),
+    "s": (
+        "156105311329",
+        "sha256:93904406f72a8089326f3499509572e5c945206dc089c5f60488e39655668f0b",
+    ),
+    "c": (
+        "156106366563",
+        "sha256:461893089f5055df3dec626710843a57e064ea4f400636ab72374578d3025217",
+    ),
+}
+_OTEL_REPAIR_PATHS = frozenset(
+    {
+        ".devcontainer/Dockerfile",
+        ".dockerignore",
+        ".github/workflows/build.yml",
+        ".github/workflows/cd.yml",
+        ".github/workflows/ci.yml",
+        ".github/workflows/frontend-ci.yml",
+        ".github/workflows/nightly-tests.yml",
+        ".pre-commit-config.yaml",
+        ".secrets.baseline",
+        "Dockerfile",
+        "Makefile",
+        "RUNBOOK_AGENT.md",
+        "deploy/AGENTS.md",
+        "deploy/docker-compose.production.selfhosted.yaml",
+        "deploy/docker-compose.production.yaml",
+        "deploy/docker-compose.staging.yaml",
+        "deploy/postgres-pgvector/Containerfile",
+        "deploy/postgres-pgvector/builder-apk-index.tar.gz",
+        "deploy/postgres-pgvector/builder-apk-inputs.tsv",
+        "deploy/postgres-pgvector/image-manifest.json",
+        "deploy/prometheus/image-manifest.json",
+        "docs/deploy/OPERATIONAL_SIGNALS.md",
+        "docs/deploy/STAGING.md",
+        "docs/dev/REMOTE_DEVELOPMENT.md",
+        "docs/roadmap/BACKLOG_LEDGER.md",
+        "docs/security/CVE-2026-128085-otel.md",
+        "docs/security/CVE-2026-84445-alertmanager.md",
+        "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md",
+        "docs/security/PYTHON_STABILIZATION_2026_10.md",
+        "frontend/Dockerfile.caddy-spa",
+        "scripts/AGENTS.md",
+        "scripts/QUICK_FIX_PRODUCTION.sh",
+        "scripts/ci/check_docker_runtime_dependency_surface.py",
+        "scripts/ci/fetch_docker_source_artifacts.py",
+        "scripts/ci/prepare_prometheus_control.py",
+        "scripts/ci/prometheus_source_image.py",
+        "scripts/deploy.sh",
+        "scripts/deploy_production.sh",
+        "scripts/dev_shell.sh",
+        "scripts/ops/notify_premium_alias_checkpoint_failure.py",
+        "scripts/ops/ops_context_report.py",
+        "scripts/ops/staging_runtime_diagnostics.py",
+        "scripts/verify_premium_alias_telemetry.py",
+        "tests/guards/fixtures/nosec_policy_allowlist.txt",
+        "tests/helpers/prometheus_control.py",
+        "tests/test_alertmanager_compress_admission.py",
+        "tests/test_alertmanager_compress_controls.py",
+        "tests/test_alertmanager_compress_publication.py",
+        "tests/test_alertmanager_compress_qualification.py",
+        "tests/test_alertmanager_compress_reader.py",
+        "tests/test_caddy_deploy_provenance.py",
+        "tests/test_cd_workflow_production_deploy_gate.py",
+        "tests/test_ci_workflow_pr_size_governance_contract.py",
+        "tests/test_deploy_contract_scripts.py",
+        "tests/test_devcontainer_foundation.py",
+        "tests/test_docker_runtime_dependency_surface.py",
+        "tests/test_docker_workflow_build_path_contract.py",
+        "tests/test_install_locked_python_requirements.py",
+        "tests/test_notify_premium_alias_checkpoint_failure.py",
+        "tests/test_pgvector_attestations.py",
+        "tests/test_pgvector_compat.py",
+        "tests/test_premium_alias_telemetry_verifier.py",
+        "tests/test_prepare_prometheus_control.py",
+        "tests/test_prometheus_source_image.py",
+        "tests/test_python_supply_chain_controls.py",
+        "tests/test_staging_runtime_diagnostics.py",
+    }
+)
+
+
+def _otel_repair_pr(pr: dict[str, Any]) -> bool:
+    """A partial match must not enter the historical or ordinary receiver path."""
+    from scripts.ci.prometheus_source_image import require
+
+    number, branch = pr.get("number"), pr["head"]["ref"]
+    if number != 2507 and branch != _OTEL_REPAIR_BRANCH:
+        return False
+    require(
+        type(number) is int and number == 2507 and branch == _OTEL_REPAIR_BRANCH,
+        "publisher_2507_reader_identity",
+    )
+    return True
+
+
 def _go_repair_material(
     read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
 ) -> None:
     """Verify the designated post-selection commit and its only two permitted successors."""
     from scripts.ci.prometheus_source_image import canonical_data, require
 
-    technical = _GO_REPAIR_TECHNICAL
+    if _otel_repair_pr(pr):
+        technical = _OTEL_REPAIR_TECHNICAL
+        paths = _OTEL_REPAIR_PATHS
+        expected_digest = _OTEL_REPAIR_DELTA_SHA256
+        slot = b'\n_OTEL_REPAIR_TECHNICAL = ""  # pragma: allowlist secret\n'
+        diagnostic = "publisher_2507_designated"
+        require(base == _OTEL_REPAIR_BASE, diagnostic + "_chain")
+    else:
+        technical = _GO_REPAIR_TECHNICAL
+        paths = _GO_REPAIR_PATHS
+        expected_digest = _GO_REPAIR_DELTA_SHA256
+        slot = b'\n_GO_REPAIR_TECHNICAL = ""  # pragma: allowlist secret\n'
+        diagnostic = "publisher_2508_designated"
+        require(
+            type(pr.get("number")) is int
+            and pr["number"] == 2508
+            and pr["head"]["ref"] == _AM_READER_BRANCH
+            and base == _GO_REPAIR_BASE,
+            diagnostic + "_chain",
+        )
     require(
-        type(pr.get("number")) is int
-        and pr["number"] == 2508
-        and pr["head"]["ref"] == _AM_READER_BRANCH
-        and base == _GO_REPAIR_BASE
-        and re.fullmatch(_REPAIR_SHA, technical) is not None
+        re.fullmatch(_REPAIR_SHA, technical) is not None
         and _prometheus_repair_parent(read, controller) == technical
         and _prometheus_repair_parent(read, callers) == controller,
-        "publisher_2508_designated_chain",
+        diagnostic + "_chain",
     )
-    delta = _publisher_tree_delta(read, base, technical, _GO_REPAIR_PATHS)
+    delta = _publisher_tree_delta(read, base, technical, paths)
     # The complete technical commit binds the checker itself. Its own embedded
     # digest covers every other path, including the scanner baseline and tests.
     material = {path: row for path, row in delta.items() if path != _STABILIZATION_CHECKER}
     require(
-        delta.keys() == _GO_REPAIR_PATHS
+        delta.keys() == paths
         and all(new is not None for _, new in delta.values())
-        and hashlib.sha256(canonical_data(material)).hexdigest() == _GO_REPAIR_DELTA_SHA256,
-        "publisher_2508_designated_tree",
+        and hashlib.sha256(canonical_data(material)).hexdigest() == expected_digest,
+        diagnostic + "_tree",
     )
-    _stabilization_designation_and_callers(
-        read,
-        base,
-        technical,
-        controller,
-        callers,
-        b'\n_GO_REPAIR_TECHNICAL = ""  # pragma: allowlist secret\n',
-    )
+    _stabilization_designation_and_callers(read, base, technical, controller, callers, slot)
 
 
 def _compiler_recovery_amendment(
@@ -3168,8 +3436,12 @@ def _publisher_repair_material(
         and (not stabilization or (type(pr["number"]) is int and base == _STABILIZATION_BASE)),
         "publisher_stabilization_identity",
     )
-    go_repair = base == _GO_REPAIR_BASE and (
-        pr.get("number") == 2508 or pr["head"]["ref"] == _AM_READER_BRANCH
+    otel_repair = _otel_repair_pr(pr)
+    if otel_repair:
+        require(base == _OTEL_REPAIR_BASE, "publisher_2507_reader_identity")
+    go_repair = otel_repair or (
+        base == _GO_REPAIR_BASE
+        and (pr.get("number") == 2508 or pr["head"]["ref"] == _AM_READER_BRANCH)
     )
     if special or stabilization or go_repair:
         # Only immutable Git data is cached within this material check.
@@ -3177,6 +3449,15 @@ def _publisher_repair_material(
     prefix = "/repos/" + CADDY_REPOSITORY
     proof = SimpleNamespace(json=lambda path: read(path.removeprefix(prefix)))
     require_native_ancestor(cast(GitHubRead, proof), base, controller)
+    if otel_repair:
+        # Reuse the complete, validated comparison cached above. The original
+        # branch Q/S/C source must precede T and its sole designation child K.
+        commits = read(f"/compare/{base}...{controller}")["commits"]
+        require(
+            _OTEL_REPAIR_AM_SOURCE not in (base, _OTEL_REPAIR_TECHNICAL, controller, callers)
+            and any(row["sha"] == _OTEL_REPAIR_AM_SOURCE for row in commits),
+            "publisher_2507_original_source_ancestry",
+        )
     if go_repair:
         _go_repair_material(read, base, controller, callers, pr)
         return
@@ -3237,6 +3518,24 @@ def require_dispatched_publisher_repair_paths(
     """Cross-check AM's local full path set against the same authenticated B/K/W coordinates."""
     from scripts.ci.prometheus_source_image import require
 
+    if number == 2507 or grant.get("pr") == "2507":
+        require(
+            type(number) is int
+            and number == 2507
+            and grant.get("pr") == "2507"
+            and grant["base"] == _OTEL_REPAIR_BASE,
+            "publisher_2507_reader_identity",
+        )
+        pr = read("/pulls/2507")
+        require(
+            _otel_repair_pr(pr)
+            and publisher_repair_head(read, pr, historical=historical)
+            == (grant["base"], grant["controller"], grant["callers"]),
+            "publisher_2507_reader_identity",
+        )
+        _publisher_repair_material(read, grant["base"], grant["controller"], grant["callers"], pr)
+        require(changed == _OTEL_REPAIR_PATHS, "publisher_2507_complete_reader_delta")
+        return
     if number == _STABILIZATION_PR or grant.get("pr") == str(_STABILIZATION_PR):
         require(
             type(number) is int
@@ -3546,12 +3845,40 @@ def _publisher_git_inputs(
     selected_hash = (
         _GO_REPAIR_AM_ACCEPTED_SHA256 if go_repair else _STABILIZATION_AM_ACCEPTED_SHA256
     )
-    new_selection = go_repair or (
-        b == _STABILIZATION_BASE
-        and bool(_STABILIZATION_TECH_V12)
-        and bool(_STABILIZATION_AM_SOURCE)
-        and all(_STABILIZATION_AM_SOURCE.encode() in control[path] for path in callers)
-        and _prometheus_repair_parent(read, k) == _STABILIZATION_TECH_V12
+    otel_repair = b == _OTEL_REPAIR_BASE
+    if otel_repair:
+        selected_source = _OTEL_REPAIR_AM_SOURCE
+        selected_inputs = _OTEL_REPAIR_AM_INPUTS
+        selected_hash = _OTEL_REPAIR_AM_ACCEPTED_SHA256
+        require(
+            re.fullmatch(_REPAIR_SHA, _OTEL_REPAIR_TECHNICAL) is not None
+            and _prometheus_repair_parent(read, k) == _OTEL_REPAIR_TECHNICAL
+            and _prometheus_repair_parent(read, w) == k
+            and re.fullmatch(_REPAIR_SHA, selected_source) is not None
+            and selected_source not in (b, k, w, _GO_REPAIR_AM_SOURCE, _STABILIZATION_AM_SOURCE)
+            and re.fullmatch(r"[0-9a-f]{64}", selected_hash) is not None
+            and set(selected_inputs) == {"qualification", "support", "candidate"}
+            and set(_OTEL_REPAIR_AM_ARCHIVES) == {"q", "s", "c"}
+            and len({run for run, _, _ in selected_inputs.values()}) == 3
+            and len({artifact for _, artifact, _ in selected_inputs.values()}) == 3
+            and len({job for job, _ in _OTEL_REPAIR_AM_ARCHIVES.values()}) == 3
+            and len({digest for _, digest in _OTEL_REPAIR_AM_ARCHIVES.values()}) == 3
+            and all(
+                re.fullmatch(_REPAIR_ID, job) and re.fullmatch(_REPAIR_DIGEST, digest)
+                for job, digest in _OTEL_REPAIR_AM_ARCHIVES.values()
+            ),
+            "publisher_2507_AM_selection",
+        )
+    new_selection = (
+        otel_repair
+        or go_repair
+        or (
+            b == _STABILIZATION_BASE
+            and bool(_STABILIZATION_TECH_V12)
+            and bool(_STABILIZATION_AM_SOURCE)
+            and all(_STABILIZATION_AM_SOURCE.encode() in control[path] for path in callers)
+            and _prometheus_repair_parent(read, k) == _STABILIZATION_TECH_V12
+        )
     )
     pin = _PUBLISHER_CONTROLLER_PIN
     slots: dict[str, set[tuple[str, str, str]]] = {}
@@ -3586,6 +3913,12 @@ def _publisher_git_inputs(
                 len(original) == len(observed) == 1, "publisher_repair_original_caller_coordinates"
             )
             actual = tuple(field.decode() for field in next(iter(observed)))
+            if otel_repair:
+                require(
+                    tuple(field.decode() for field in next(iter(original)))
+                    == _GO_REPAIR_AM_INPUTS[kind],
+                    "publisher_2507_original_caller_coordinates",
+                )
             if new_selection:
                 require(
                     actual == selected_inputs.get(kind)
@@ -3603,13 +3936,15 @@ def _publisher_git_inputs(
 
     # Read the accepted producer declaration as data from independently authenticated B.
     # Existing AM execution separately applies its full accepted-producer and native archive checks.
-    def declared_producer(raw: bytes) -> dict[str, Any]:
+    def declared_producer(
+        tree: ast.Module, name: str = "_ALERT_ACCEPTED_CANDIDATE"
+    ) -> dict[str, Any]:
         declarations = [
             node
-            for node in ast.parse(raw).body
+            for node in tree.body
             if isinstance(node, ast.AnnAssign)
             and isinstance(node.target, ast.Name)
-            and node.target.id == "_ALERT_ACCEPTED_CANDIDATE"
+            and node.target.id == name
         ]
         require(
             len(declarations) == 1 and isinstance(declarations[0].value, ast.Dict),
@@ -3624,11 +3959,44 @@ def _publisher_git_inputs(
 
     from scripts.ci.prometheus_source_image import exact_data
 
-    incumbent = declared_producer(base[helper])
-    accepted = declared_producer(control[helper])
+    incumbent = declared_producer(ast.parse(base[helper]))
+    controller_tree = ast.parse(control[helper])
+    accepted = declared_producer(controller_tree)
     if new_selection:
         from scripts.ci.prometheus_source_image import canonical_data
 
+        if otel_repair:
+            require(
+                hashlib.sha256(canonical_data(incumbent)).hexdigest()
+                == _GO_REPAIR_AM_ACCEPTED_SHA256,
+                "publisher_2507_original_AM_declaration",
+            )
+            exact_data(declared_producer(controller_tree, "_ALERT_HISTORICAL_2508"), incumbent)
+            inputs = declared_producer(controller_tree, "_ALERT_OTEL_INPUTS")
+            require(
+                set(inputs) == {"qualification", "support"}
+                and all(type(row) is tuple for row in inputs.values()),
+                "publisher_2507_AM_input_declaration",
+            )
+            for kind, label in (("qualification", "q"), ("support", "s")):
+                run, artifact, _ = selected_inputs[kind]
+                job, digest = _OTEL_REPAIR_AM_ARCHIVES[label]
+                exact_data(
+                    list(inputs[kind]),
+                    [int(run), int(artifact), int(job), digest.removeprefix("sha256:")],
+                )
+            candidate_run, candidate_artifact, _ = selected_inputs["candidate"]
+            candidate_job, candidate_zip = _OTEL_REPAIR_AM_ARCHIVES["c"]
+            exact_data(
+                [accepted[key] for key in ("run", "attempt", "artifact", "job", "zip_sha256")],
+                [
+                    int(candidate_run),
+                    1,
+                    int(candidate_artifact),
+                    int(candidate_job),
+                    candidate_zip.removeprefix("sha256:"),
+                ],
+            )
         require(
             accepted["source"] == selected_source
             and hashlib.sha256(canonical_data(accepted)).hexdigest() == selected_hash
@@ -3655,6 +4023,9 @@ def _publisher_git_inputs(
         )
     if new_selection:
         current = _publisher_source_files(read, k, compose)
+        if otel_repair:
+            for path in compose:
+                base[path] = render_2507_postgres_compose(path, base[path])
         replacement = accepted["graph"]["manifest"]["digest"]
         require(
             re.fullmatch(_REPAIR_DIGEST, replacement) is not None
@@ -3718,20 +4089,35 @@ def _publisher_input_source(
         )
         if native_job is None:
             raise ValueError("publisher_repair_original_native_producer")
+        if b == _OTEL_REPAIR_BASE:
+            require(
+                source == _OTEL_REPAIR_AM_SOURCE
+                and (run, artifact, source) == _OTEL_REPAIR_AM_INPUTS[kind]
+                and (str(native_job["id"]), meta["digest"]) == _OTEL_REPAIR_AM_ARCHIVES[label]
+                and native_job.get("head_branch") == _OTEL_REPAIR_BRANCH
+                and all(
+                    type(meta["workflow_run"].get(key)) is int
+                    for key in ("id", "repository_id", "head_repository_id")
+                )
+                and all(
+                    type(production.get(key)) is dict
+                    and type(production[key].get("id")) is int
+                    and _publisher_account(production[key])
+                    for key in ("actor", "triggering_actor")
+                ),
+                "publisher_2507_original_job_archive",
+            )
+            expected_branch = _OTEL_REPAIR_BRANCH
+        elif source == _GO_REPAIR_AM_SOURCE:
+            expected_branch = _AM_READER_BRANCH
+        elif source == _STABILIZATION_AM_SOURCE:
+            expected_branch = _STABILIZATION_BRANCH
+        else:
+            expected_branch = "codex/dependency-alertmanager-remediation"
         require(
             production["status"] == native_job["status"] == "completed"
             and production["conclusion"] == native_job["conclusion"] == "success"
-            and production["head_branch"]
-            == meta["workflow_run"]["head_branch"]
-            == (
-                _AM_READER_BRANCH
-                if source == _GO_REPAIR_AM_SOURCE
-                else (
-                    _STABILIZATION_BRANCH
-                    if source == _STABILIZATION_AM_SOURCE
-                    else "codex/dependency-alertmanager-remediation"
-                )
-            )
+            and production["head_branch"] == meta["workflow_run"]["head_branch"] == expected_branch
             and (label != "c" or native_job["id"] == accepted["job"]),
             "publisher_repair_original_native_producer",
         )
@@ -4196,14 +4582,49 @@ CADDY_RUN_HISTORY_PATH = (
 )
 
 
+def _caddy_history_prepend(
+    before: list[dict[str, Any]],
+    after: list[dict[str, Any]],
+    added: int,
+) -> bool:
+    """Prove one page or less was prepended to this workflow's observed run sequence."""
+    if not before or not 0 < added <= 100 or len(after) < added + len(before):
+        return False
+    first = after[0].get("run_number")
+    if type(first) is not int or first < len(after):
+        return False
+    for index, row in enumerate(after):
+        repo = row.get("repository")
+        if (
+            type(repo) is not dict
+            or type(repo.get("id")) is not int
+            or repo["id"] != 1043311030
+            or repo.get("full_name") != CADDY_REPOSITORY
+            or type(row.get("workflow_id")) is not int
+            or row["workflow_id"] != _REPAIR_CADDY_WORKFLOW
+            or row.get("path") != ".github/workflows/frontend-ci.yml"
+            or type(row.get("run_number")) is not int
+            or row["run_number"] != first - index
+        ):
+            return False
+    return caddy_forward_run_lifecycle(
+        after[:added], after[:added]
+    ) and caddy_forward_run_lifecycle(before, after[added : added + len(before)])
+
+
 def caddy_stable_pages(
     read: Callable[[str], Any], path: str, key: str, remaining: Callable[[float], float]
 ) -> list[dict[str, Any]]:
-    """Consume only equal complete inventories; a run's forward lifecycle can request one third read."""
+    """Always require two equal complete reads, even after a bounded history restart."""
     from scripts.ci.prometheus_source_image import QualificationError, exact_data
 
-    previous = None
-    for observation in range(3):
+    history = path == CADDY_RUN_HISTORY_PATH and key == "workflow_runs"
+    previous: list[dict[str, Any]] | None = None
+    # One concurrent insertion may interrupt either of the first two traversals.
+    # Retain both observed fragments for verification. Neither counts as a complete read.
+    interrupted: tuple[int, int, list[dict[str, Any]], int, list[dict[str, Any]]] | None = None
+    moved = False
+    for observation in range(4):
         rows: list[dict[str, Any]] = []
         identities: set[int] = set()
         total = None
@@ -4216,8 +4637,33 @@ def caddy_stable_pages(
                 raise ValueError("Caddy API inventory shape")
             if total is None:
                 total = count
-            if count != total or len(response[key]) != min(100, total - len(rows)):
+            if len(response[key]) != min(100, count - len(rows)):
                 raise ValueError("Caddy API inventory incomplete or changed")
+            if count != total:
+                if (
+                    not history
+                    or moved
+                    or not 0 < count - total <= 100
+                    or any(type(item) is not dict for item in response[key])
+                ):
+                    raise ValueError("Caddy API inventory incomplete or changed")
+                if previous is not None:
+                    if len(previous) != total:
+                        raise ValueError("Caddy API inventory incomplete or changed")
+                    exact_data(previous[: len(rows)], rows)
+                # A prepend can move the same run across a page boundary.
+                # Verify its intermediate state before comparing either fragment
+                # with a later complete traversal.
+                before = previous if previous is not None else rows
+                added = count - total
+                start = len(rows) - added
+                overlap = before[start : start + len(response[key])]
+                if not caddy_forward_run_lifecycle(overlap, response[key][: len(overlap)]):
+                    raise ValueError("Caddy API history overlap changed")
+                interrupted = (count, added, before, len(rows), response[key])
+                previous = None
+                moved = True
+                break
             for row in response[key]:
                 if type(row) is not dict:
                     raise ValueError("Caddy API row shape")
@@ -4232,17 +4678,32 @@ def caddy_stable_pages(
                 break
         else:
             raise ValueError("Caddy API pagination bound")
+        if len(rows) != total:
+            continue
+        if interrupted is not None:
+            expected, added, before, offset, fragment = interrupted
+            if (
+                len(rows) != expected
+                or not _caddy_history_prepend(before, rows, added)
+                or not caddy_forward_run_lifecycle(fragment, rows[offset : offset + len(fragment)])
+            ):
+                raise ValueError("Caddy API inventory incomplete or changed")
+            interrupted = None
         if previous is not None:
             try:
                 exact_data(previous, rows)
             except QualificationError:
                 if (
                     observation != 1
-                    or path != CADDY_RUN_HISTORY_PATH
-                    or key != "workflow_runs"
-                    or not caddy_forward_run_lifecycle(previous, rows)
+                    or moved
+                    or not history
+                    or not (
+                        caddy_forward_run_lifecycle(previous, rows)
+                        or _caddy_history_prepend(previous, rows, len(rows) - len(previous))
+                    )
                 ):
                     raise ValueError("Caddy API same-count inventory replacement") from None
+                moved = True
             else:
                 return rows
         previous = rows
@@ -5615,6 +6076,33 @@ _POSTGRES_OLD = (
 _POSTGRES_NEW = (
     _POSTGRES_IMAGE_LINE + b"517ec996837b1ccacf9f21921e736f7b2c2b99d91a713a466fd98acefb7b8741\n"
 )
+_OTEL_POSTGRES_NEW = (
+    _POSTGRES_IMAGE_LINE + b"d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78\n"
+)
+
+
+def render_2507_postgres_compose(path: str, raw: bytes, *, reverse: bool = False) -> bytes:
+    """Apply the two exact PostgreSQL transitions independently of the AM image change."""
+    from scripts.ci.prometheus_source_image import require
+
+    diagnostic = "publisher_2507_exact_postgres_compose"
+    require(type(reverse) is bool and type(raw) is bytes, diagnostic)
+    if path == "deploy/docker-compose.production.yaml":
+        require(_POSTGRES_IMAGE_LINE not in raw, diagnostic)
+        return raw
+    before, after = _POSTGRES_OLD, _OTEL_POSTGRES_NEW
+    if reverse:
+        before, after = after, before
+    require(
+        path in _POSTGRES_COMPOSE
+        and raw.count(_POSTGRES_IMAGE_LINE) == 1
+        and raw.splitlines().count(b"  postgres:") == 1
+        and b"\n  postgres:\n" + before in raw,
+        diagnostic,
+    )
+    return raw.replace(before, after, 1)
+
+
 _POSTGRES_BLOCK_DIGESTS = (
     (
         "5e9ea3323598cfcdbf5aa1722276219528003f8be291d893ce572413a3e01c72",  # pragma: allowlist secret - public PG block SHA-256
@@ -6287,7 +6775,7 @@ def _caddy_repair_pr(
             raise ValueError("Caddy requires exact delegated dispatch input")
     if pr["number"] in (2484, 2494, 2495, 2497, 2501):
         raise ValueError("Caddy ordinary PR cannot claim publisher repair")
-    if kind in {"pull_request", "push"}:
+    if not _otel_repair_pr(pr) and kind in {"pull_request", "push"}:
         ordinary = _caddy_ordinary_pr(read, pr, selected, kind, event)
         if ordinary is not None:
             return ordinary
@@ -6409,6 +6897,25 @@ def caddy_owner_dispatch(
         raise ValueError("Caddy requires the owner's exact frozen source dispatch")
 
 
+def _caddy_otel_replay_bounds(inventory: list[dict[str, Any]]) -> None:
+    """Reserve 16 MiB for the 15 new files without lending it to the #2508 profile."""
+    prior_bytes = extension_bytes = 0
+    observed: set[str] = set()
+    for row in inventory:
+        name = row["path"]
+        if name.startswith("otel-"):
+            extension_bytes += row["size"]
+            observed.add(name)
+        else:
+            prior_bytes += row["size"]
+    if (
+        observed != _CADDY_OTEL_MEMBERS
+        or prior_bytes > _CADDY_REPLAY_MAX_BYTES
+        or extension_bytes > _CADDY_OTEL_MAX_BYTES
+    ):
+        raise ValueError("Caddy OTel replay members or byte limits differ")
+
+
 def validate_caddy_prebuild(
     work: Path, inputs: dict[str, dict[str, object]], checked_head: str, deadline: float
 ) -> dict[str, Any]:
@@ -6473,7 +6980,8 @@ def validate_caddy_prebuild(
     if not isinstance(recipe, str):
         raise ValueError("Caddy qualification identity or cleanup differs")
     compress = caddy_metadata_requires_compress(recipe)
-    xnet064 = recipe == CADDY_XNET064_RECIPE_SHA256
+    otel = recipe == CADDY_OTEL_RECIPE_SHA256
+    xnet064 = otel or recipe == CADDY_XNET064_RECIPE_SHA256
     expected_report = {
         "status": CADDY_COMPRESS_METADATA_SUCCESS if compress else CADDY_XNET062_METADATA_SUCCESS,
         "failure": None,
@@ -6486,7 +6994,11 @@ def validate_caddy_prebuild(
         "run_attempt": 1,
         "recipe_sha256": recipe,
     }
-    if xnet064:
+    if otel:
+        expected_report.update(
+            status=CADDY_OTEL_METADATA_SUCCESS, authored_action=CADDY_OTEL_ACTION
+        )
+    elif xnet064:
         expected_report.update(
             status=CADDY_XNET064_METADATA_SUCCESS, authored_action="golang.org/x/net@v0.64.0"
         )
@@ -6518,7 +7030,7 @@ def validate_caddy_prebuild(
     if not isinstance(native, list) or not native:
         raise ValueError("Caddy native evidence missing")
     starts = [row for row in native if row["argv"][3:5] == ["start", "--attach"]]
-    replay = _caddy_replay_phases(compress, xnet064)
+    replay = _caddy_replay_phases(compress, xnet064, otel)
     channels = {
         f"{lane}-{phase}-{network}-native.stdout"
         for lane in ("a", "b")
@@ -6547,7 +7059,10 @@ def validate_caddy_prebuild(
     previous = None
     expected_members = 54 if compress else 39
     expected_profile = CADDY_COMPRESS_PROFILE_SHA256 if compress else CADDY_XNET062_PROFILE_SHA256
-    if xnet064:
+    if otel:
+        expected_members = 84
+        expected_profile = CADDY_OTEL_PROFILE_SHA256
+    elif xnet064:
         expected_members = 69
         expected_profile = CADDY_XNET064_PROFILE_SHA256
     for label, output in (("a", left), ("b", right)):
@@ -6564,7 +7079,10 @@ def validate_caddy_prebuild(
                     raise ValueError("Caddy replay member inventory differs")
         if count != expected_members:
             raise ValueError("Caddy replay member inventory differs")
-        inventory = tree_inventory(output, maximum=64 * 1024**2, deadline=deadline)
+        maximum = _CADDY_REPLAY_MAX_BYTES + (_CADDY_OTEL_MAX_BYTES if otel else 0)
+        inventory = tree_inventory(output, maximum=maximum, deadline=deadline)
+        if otel:
+            _caddy_otel_replay_bounds(inventory)
         if previous is not None:
             exact_data(inventory, previous)
         previous = inventory
@@ -6572,7 +7090,7 @@ def validate_caddy_prebuild(
         if binding != env["CADDY_METADATA_BINDING"]:
             raise ValueError("Caddy metadata step binding differs")
         result = validate_caddy_xnet062_metadata(
-            output, deadline=deadline, compress=compress, xnet064=xnet064
+            output, deadline=deadline, compress=compress, xnet064=xnet064, otel=otel
         )
         exact_data(result, report["derivations"][label])
         if _caddy_xnet062_profile(output, inventory, result, deadline) != expected_profile:
@@ -8810,6 +9328,23 @@ def validate_caddy_source_evidence(
         re.fullmatch(rb"[0-9a-f]{64}  go.mod\n[0-9a-f]{64}  go.sum\n", data["build-module.sha256"]),
         "module file hashes",
     )
+    recipe_digest = hashlib.sha256(recipe).hexdigest()
+    require(
+        recipe_digest in (CADDY_XNET064_RECIPE_SHA256, CADDY_OTEL_RECIPE_SHA256),
+        "Go 1.26.12 source recipe",
+    )
+    otel = recipe_digest == CADDY_OTEL_RECIPE_SHA256
+    if otel:
+        require(
+            data["build-module.sha256"]
+            == (
+                CADDY_OTEL_PATCHED_MOD_SHA256
+                + "  go.mod\n"
+                + CADDY_OTEL_LOCKS["otel-go.sum"]
+                + "  go.sum\n"
+            ).encode(),
+            "OTel post-replacement locks",
+        )
     require(re.fullmatch(r"[0-9a-f]{64}", binary_sha256), "binary digest")
     require(
         data["binary.sha256"] == (binary_sha256 + "  /go/bin/caddy\n").encode(),
@@ -8966,6 +9501,8 @@ def validate_caddy_source_evidence(
         ),
         "connected Caddy v3 imports",
     )
+    if otel:
+        _validate_caddy_otel_inventory(modules, imported_modules)
     module_edges = [line.split() for line in data["module-graph.txt"].decode().splitlines()]
     require(module_edges and all(len(edge) == 2 for edge in module_edges), "module graph rows")
     require(
@@ -9004,6 +9541,12 @@ def validate_caddy_source_evidence(
             "binary module sums",
         )
         require(len({line[1] for line in ordinary}) == len(ordinary), "binary duplicate module")
+        if otel:
+            require(
+                [line[1] for line in selected if line[0] == "mod"] == [CADDY_MODULE]
+                and sum(line[1] == original for line in selected) == 1,
+                "OTel binary module roles",
+            )
         require(
             {line[1] for line in ordinary} | {original} == imported_modules,
             "binary complete imported modules",
@@ -9066,6 +9609,7 @@ def validate_caddy_ci_report(
     caddy = [row for row in report["Results"] if row["Target"] == "usr/bin/caddy"]
     if len(caddy) != 1 or (caddy[0]["Class"], caddy[0]["Type"]) != ("lang-pkgs", "gobinary"):
         raise ValueError("Caddy result identity differs")
+    otel_recipe = hashlib.sha256(recipe).hexdigest() == CADDY_OTEL_RECIPE_SHA256
     inventory = []
     for result in report["Results"]:
         if "Secrets" in result and (type(result["Secrets"]) is not list or result["Secrets"]):
@@ -9104,6 +9648,8 @@ def validate_caddy_ci_report(
                 )
             ):
                 raise ValueError("Caddy finding identity malformed")
+            if otel_recipe and finding["VulnerabilityID"] == "CVE-2026-128085":
+                raise ValueError("Caddy full report still contains CVE-2026-128085")
             if finding["Severity"] not in ("UNKNOWN", "LOW", "MEDIUM"):
                 raise ValueError("Caddy unsuppressed HIGH/CRITICAL or unknown severity")
             matches = [
@@ -9651,9 +10197,13 @@ def _pre_send_observation(api: Any, scope: dict[str, str], stage: str) -> dict[s
         ).hexdigest()
 
     prom.exact_data(digest(one), n["source_digest"])
+    otel147 = int(n["pr"]) == prom.OWNER_2507_PR
     xnet064 = int(n["pr"]) == prom.OWNER_2508_PR
     bootstrap = int(n["pr"]) == prom.OWNER_BOOTSTRAP_PR
-    if xnet064:
+    branch_executor = bootstrap or xnet064 or otel147
+    if otel147:
+        prom.verify_owner_2507_bootstrap(api, n["control"], n["p0"])
+    elif xnet064:
         prom.verify_owner_2508_bootstrap(api, n["control"], n["p0"])
     elif bootstrap:
         prom.require(n["p0"] != prom.OWNER_FIRST_P0, "pre_send_corrected_preparation")
@@ -9661,17 +10211,18 @@ def _pre_send_observation(api: Any, scope: dict[str, str], stage: str) -> dict[s
     hosted = api.source_files(scope["executor_head"], prom.PRODUCER_FILES)
     prom.exact_data(hosted, {p: one[p] for p in prom.PRODUCER_FILES})
     prom._owner_phase_edge(
-        api, n["p0"], n["source"], {prom.MANIFEST_PATH}, allow_owner_ref=bootstrap or xnet064
+        api, n["p0"], n["source"], {prom.MANIFEST_PATH}, allow_owner_ref=branch_executor
     )
     prom.exact_data({p: zero[p] for p in prom.PRODUCER_FILES}, hosted)
     manifest = prom.one_object(one[prom.MANIFEST_PATH])
     compress_fixed = bootstrap and prom._owner_compress_control(api, n["control"])
-    prepared = {
+    prepared: dict[str, Any] = {
         "schema": prom.IMAGE_SCHEMA,
         "phase": "source_prepared",
         "inputs": prom.declared_inputs(
             compress_fixed=compress_fixed,
             xnet064=xnet064,
+            otel147=otel147,
             compiler_artifact=prom.PREVIOUS_GO if bootstrap else prom.CURRENT_GO,
         ),
         "selection": None,
@@ -9689,7 +10240,7 @@ def _pre_send_observation(api: Any, scope: dict[str, str], stage: str) -> dict[s
     prom.exact_data(tool["nomination"], {**n, "source": n["p0"], "source_digest": digest(zero)})
     prom.exact_data(retained["run_id"], runs["tool"]["id"])
     prom._verified_owner_original(runs["tool"], retained, "tool")
-    tool_head = n["p0"] if bootstrap or xnet064 else n["control"]
+    tool_head = n["p0"] if branch_executor else n["control"]
     prom.exact_data(
         [tool["executor_head"], tool["executor_ref"]], [tool_head, scope["executor_ref"]]
     )
@@ -9737,6 +10288,9 @@ def _pre_send_observation(api: Any, scope: dict[str, str], stage: str) -> dict[s
         ),
         "pre_send_later_UTC_second",
     )
+    historical = {item.stage for item in prom._owner_historical_tools()}
+    if otel147:
+        historical.update(f"spent_{rid}" for rid in prom._OWNER_2507_SPENT)
     return {
         "jobs": list(jobs),
         "retained_tool": {"id": meta["id"], "digest": meta["digest"]},
@@ -9747,9 +10301,7 @@ def _pre_send_observation(api: Any, scope: dict[str, str], stage: str) -> dict[s
             if "listed_created_at" in run
         },
         "historical_jobs": {
-            item.stage: runs[item.stage]["historical_job"]
-            for item in prom._owner_historical_tools()
-            if item.stage in runs
+            name: row["historical_job"] for name, row in runs.items() if name in historical
         },
     }
 
@@ -9827,7 +10379,10 @@ def owner_pre_send(argv: list[str]) -> int:
             "prometheus_source": initial["source"],
             "prometheus_binding": args.binding,
             "prometheus_module_action": (
-                ("xnet064-replay" if int(args.pr) == prom.OWNER_2508_PR else "xnet062-replay")
+                {
+                    prom.OWNER_2507_PR: "otel147-replay",
+                    prom.OWNER_2508_PR: "xnet064-replay",
+                }.get(int(args.pr), "xnet062-replay")
                 if args.stage == "qualification"
                 else "unchanged"
             ),

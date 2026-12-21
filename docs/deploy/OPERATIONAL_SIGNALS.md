@@ -86,7 +86,7 @@ the host loaded the new rules.
 
 ### Retained Prometheus publisher inventory
 
-The main-only publisher in `scripts/ci/prometheus_source_image.py:7791` waits for
+The main-only publisher in `scripts/ci/prometheus_source_image.py:16090` waits for
 the exact same-repository run/attempt/head backend `publish` job to finish with
 `completed/success` before candidate preparation and package inventory. The wait
 includes that job's registry attestations. It uses at most 16 complete jobs
@@ -108,11 +108,12 @@ consumer/publisher repair; publication still copies saved bytes without rebuildi
 ### Optional Alertmanager email routing (OBS2A PR2)
 
 The three Compose contours declare the `alerting` profile, which remains off
-for ordinary app and metrics startup. The retained producer record for the selected Alertmanager v0.34.1 source
-build uses Go 1.27.3, x/net 0.60.0 and gRPC 1.83.2; its linux/amd64 manifest
-is pinned in all three Compose files. Publication and deployment are separate
-observations from accepted retained candidate bytes. The
-service has no host port or Caddy route, runs as UID 65534 with a read-only
+for ordinary app and metrics startup. All three pin the same linux/amd64
+Alertmanager manifest. The [candidate evidence](../security/CVE-2026-128085-otel.md#candidate-evidence-for-pr-2507)
+records the selected image and its source. Verify registry publication and the
+image running on the host separately.
+
+The service has no host port or Caddy route, runs as UID 65534 with a read-only
 root, dropped capabilities, a 16 MiB temporary store, and no cluster listener.
 Prometheus and Alertmanager share only the internal `alerting` network;
 Alertmanager alone also joins `smtp-egress`. Its explicit gateway priority 2
@@ -231,10 +232,12 @@ owner `70:70` and mode `0700`. This closes only the fresh named-volume
 initialization precondition for the tested Docker engine while preserving the
 inherited non-root UID 70 entrypoint. A mounted existing volume hides that
 image directory; therefore the layer cannot repair, chown, migrate, inspect,
-or prove any existing staging or production volume. Host activation still
+or prove any existing staging or production volume. The previous 15.20 digest
+can identify an existing service only. The deploy scripts pull the exact current
+reference and inspect each image under its own digest. Host activation still
 requires one exact predecessor or current image/config identity, UID 70, one exact
-`PGDATA`/named-volume target, live PostgreSQL `15.19` for the verified predecessor or
-`15.20` for the current image, stable container/runtime
+`PGDATA`/named-volume target, live PostgreSQL `15.19` for legacy and both 15.19
+predecessors or `15.20` for the same-tag predecessor and current image, stable container/runtime
 identity across the quiesced backup, and a mode-0600 custom dump that
 `pg_restore --list` can parse before the old database stops. Any identity,
 ownership, receipt, or data drift is `HOLD`, not permission for an automatic
@@ -493,6 +496,42 @@ It does not rotate the baseline, synthesize missed daily receipts or author T₀
 Manual and Persistent catch-up runs observe current time and do not qualify as
 the first ordinary scheduled acceptance. Retain timer/journal provenance,
 actual start 04:15–04:20 UTC, canonical receipt and lock evidence separately.
+
+For staging, each daily checkpoint uses the later of the original matching
+baseline observation and 30 days before the live Prometheus observation.
+The window advances every day, including beyond day 60. A full 30 days at
+the configured 30-second scrape interval requires 86,400 samples. Staging
+requires the checkout's `deploy/docker-compose.staging.yaml` or the protected
+installed `/srv/pulseplate-staging/docker-compose.staging.yaml`, plus exactly
+one `PULSEPLATE_ENVIRONMENT=staging` on the same inspected Prometheus container
+in both censuses. A checkpoint selecting the staging filename verifies the
+canonical file before native work in each census. An unsafe installed file,
+copied model or path alias at startup produces an incomplete HOLD without
+contacting Docker.
+If the first census finds a conflicting binding after service selection, the
+checkpoint keeps point observations, skips range queries and marks the window
+incomplete (HOLD). If the second census first detects a binding change, the
+receipt keeps the range measurements already collected and marks the window
+incomplete (HOLD).
+
+The 30-day cap applies to historical queries. A positive current cumulative
+alias counter still produces `HOLD`, even if the counter did not increase
+during that window and the 15-minute diagnostic alert has cleared.
+
+During the first second after baseline, the checkpoint records only point
+observations and publishes an incomplete HOLD. Range queries use whole seconds.
+Production checkpoints keep their full baseline window. Historical receipts
+retain their original bytes. A divergent rerun at an archived observation
+fails publication, and the next daily observation has its own receipt.
+
+If `baseline_evidence_invalid_or_drifted` appears, compare the Uvicorn
+process identity as well as the container, release and target. A reboot can
+change the process identity while leaving both container IDs intact. Keep
+the previous directory and its baseline unchanged. After staging acceptance,
+record a new staging baseline in a separate private directory and bind the
+checkpoint service to that directory and its baseline together. Verify a
+fresh checkpoint and the next scheduled invocation. No monthly reset is
+needed while the identity remains stable.
 
 The failure helper submits only the fixed four-label event through the existing
 Alertmanager service. It freezes startsAt/endsAt 15 min apart and targets

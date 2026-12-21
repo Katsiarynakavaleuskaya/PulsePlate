@@ -159,7 +159,7 @@ COPY --from=psycopg-wheel-builder /output/psycopg-sdk/ /psycopg-sdk/
 FROM ${PSYCOPG_SDK_PYTHON_IMAGE} AS dev-bootstrap-inputs
 ARG PULSEPLATE_PYTHON_INDEX_URL
 COPY --from=psycopg-sdk /psycopg-sdk/ /opt/psycopg-sdk/
-COPY requirements.txt requirements-dev.txt constraints.txt /input/
+COPY requirements.txt requirements-test.txt requirements-dev.txt constraints.txt /input/
 COPY scripts/ci/install_locked_python_requirements.py scripts/ci/check_private_python_proxy_health.py /tooling/scripts/ci/
 RUN --mount=type=secret,id=pp_py_index,required=false \
     --mount=type=secret,id=pp_netrc,required=false <<'SH'
@@ -176,8 +176,9 @@ test -n "$index"
 python /tooling/scripts/ci/install_locked_python_requirements.py \
     --python-executable /usr/local/bin/python \
     --requirements-file /input/requirements.txt \
+    --test-requirements-file /input/requirements-test.txt \
     --dev-requirements-file /input/requirements-dev.txt \
-    --constraints-file /input/constraints.txt --install-dev \
+    --constraints-file /input/constraints.txt --install-test --install-dev \
     --prefetch-only --wheelhouse-dir /output/dev-wheelhouse \
     --psycopg-sdk /opt/psycopg-sdk --index-url "$index"
 SH
@@ -1321,8 +1322,7 @@ RUN test -f /opt/psycopg-sdk/psycopg-c-sdk.json \
     && install -d -o pulseplate -g pulseplate /app/.venv
 
 # Install development dependencies
-# Copy both requirements files as requirements-dev.txt includes requirements.txt via -r
-COPY requirements.txt requirements-dev.txt constraints.txt ./
+COPY requirements.txt requirements-test.txt requirements-dev.txt constraints.txt ./
 COPY scripts/ci/check_python_startup_hooks.py scripts/ci/install_locked_python_requirements.py /tooling/scripts/ci/
 # SECURITY NOTE: Do NOT uninstall setuptools/wheel in development stage.
 # They are required runtime dependencies of pip-tools for lockfile generation (pip-compile).
@@ -1330,10 +1330,11 @@ COPY scripts/ci/check_python_startup_hooks.py scripts/ci/install_locked_python_r
 RUN --network=none /opt/venv/bin/python /tooling/scripts/ci/install_locked_python_requirements.py \
     --python-executable /opt/venv/bin/python \
     --requirements-file requirements.txt \
+    --test-requirements-file requirements-test.txt \
     --dev-requirements-file requirements-dev.txt \
     --guard-script /tooling/scripts/ci/check_python_startup_hooks.py \
     --constraints-file constraints.txt \
-    --install-dev \
+    --install-test --install-dev \
     --psycopg-sdk /opt/psycopg-sdk \
     --wheelhouse-dir /opt/dev-wheelhouse \
     --consume-only \
