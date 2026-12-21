@@ -316,9 +316,14 @@ def test_deploy_reader_inherits_no_private_descriptors_while_parent_holds_lock(
     assert script.index("} 8<&-") < script.index("read -r GHCR_TOKEN")
     (tmp_path / "deploy.sh").write_text("""set -eu
 "$FIXTURE_PYTHON" -I -S -c '
-import fcntl, os
-assert not any(int(fd) > 2 and os.path.exists("/proc/self/fd/" + fd)
-               for fd in os.listdir("/proc/self/fd"))
+import errno, fcntl, os
+for fd in (8, 9):
+    try:
+        os.fstat(fd)
+    except OSError as exc:
+        assert exc.errno == errno.EBADF
+    else:
+        raise SystemExit("private descriptor inherited")
 with open("lock") as lock:
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -348,16 +353,19 @@ record_backup() { cat >/dev/null; }
         + _remote_guard("run_driver")
         + invoke
         + """
-[[ -e /proc/self/fd/9 ]]
+[[ -e /dev/fd/9 ]]
 """
     )
     assert _shell(code, {"CASE_DIR": str(tmp_path), "FIXTURE_PYTHON": sys.executable}) == 0
 
 
-@pytest.mark.parametrize("reject", [False, True])
+@pytest.mark.parametrize(
+    "failure", ["none", "preflight", "login", "app", "caddy", "db", "prom", "am"]
+)
 def test_manual_staging_preserves_the_input_line_across_preflight(
-    tmp_path: Path, reject: bool
+    tmp_path: Path, failure: str
 ) -> None:
+    reject = failure != "none"
     script = DRIVER.read_text().split("<<'REMOTE'\n", 1)[1].split("\nREMOTE\n", 1)[0]
     # Replace unrelated host and Compose checks with an isolated lock and a probe.
     before = script[script.index("exec 8<&0") : script.index("[[ $(id -u)")]
@@ -370,10 +378,10 @@ def test_manual_staging_preserves_the_input_line_across_preflight(
     apply = script[script.index("} 8<&-") : script.index("record_backup() {")]
     run = script[script.index("run_driver() {") : script.index("phase=postflight")]
     (tmp_path / "deploy.sh").write_text("""set -eu
-[[ ! -e /proc/self/fd/8 && ! -e /proc/self/fd/9 ]]
+[[ ! -e /dev/fd/8 && ! -e /dev/fd/9 ]]
 if [[ $1 == --preflight-only ]]; then
     [[ -z ${GHCR_TOKEN+x} && ! -e receipt ]]
-    [[ $REJECT == no ]]
+    [[ $FAILURE != preflight ]]
     exit
 fi
 [[ $GHCR_TOKEN == synthetic-input && -d receipt ]]
@@ -387,25 +395,50 @@ caddy=test
 receipt="$CASE_DIR/receipt"
 lock="$CASE_DIR/lock"
 set -- apply test test test 71
+registry_images=$'app\\ncaddy\\ndb\\nprom\\nam'
+require_window() { [[ ! -e auth && ! -e receipt ]]; }
+mktemp() { mkdir auth; printf '%s' "$PWD/auth"; }
+timeout() {
+    [[ ! -e /dev/fd/8 && ! -e /dev/fd/9 && ! -e receipt ]] || return 91
+    [[ $1 == --kill-after=5s && $2 == 30s && $3 == docker && $4 == --config && $5 == "$PWD/auth" ]] || return 92
+    if [[ $6 == login ]]; then
+        [[ $7 == ghcr.io && $8 == -u && $9 == Katsiarynakavaleuskaya && ${10} == --password-stdin ]] || return 93
+        [[ $(cat) == synthetic-input ]] || return 94
+        touch auth/config.json
+        echo login >> access
+        [[ $FAILURE != login ]]
+    else
+        [[ $6 == manifest && $7 == inspect && -f auth/config.json ]] || return 95
+        echo "$8" >> access
+        [[ $FAILURE != "$8" ]]
+    fi
+}
 exec 0<<<synthetic-input
 """
         + before
         + acquire
         + """
-[[ ! -e /proc/self/fd/8 ]]
+[[ ! -e /dev/fd/8 ]]
 """
         + preflight
         + "\n"
         + apply
         + """
 record_backup() {
-    [[ ! -e /proc/self/fd/8 && ! -e /proc/self/fd/9 ]]
+    [[ ! -e /dev/fd/8 && ! -e /dev/fd/9 ]]
     cat >/dev/null
 }
 """
         + run
     )
-    status = _shell(code, {"CASE_DIR": str(tmp_path), "REJECT": "yes" if reject else "no"})
+    status = _shell(code, {"CASE_DIR": str(tmp_path), "FAILURE": failure})
+    assert not (tmp_path / "auth").exists()
+    steps = ["login", "app", "caddy", "db", "prom", "am"]
+    if failure == "preflight":
+        assert not (tmp_path / "access").exists()
+    else:
+        expected = steps[: steps.index(failure) + 1] if reject else steps
+        assert (tmp_path / "access").read_text().splitlines() == expected
     assert (status != 0) == reject
     assert (tmp_path / "receipt").exists() is not reject
     if reject:

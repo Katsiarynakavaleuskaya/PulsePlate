@@ -11659,22 +11659,22 @@ def test_retired_backend_policy_preserves_strict_image_checks(
 
 @pytest.mark.parametrize("historical", [False, True])
 @pytest.mark.parametrize(
-    "fault",
+    "fault,diagnostic",
     [
-        None,
-        "extra",
-        "caller",
-        "designation",
-        "retained-source",
-        "retained-coordinate",
-        "missing-path",
-        "foreign-pr",
-        "foreign-branch",
-        "wrong-parent",
+        (None, None),
+        ("extra", "publisher_repair_complete_maintenance_delta"),
+        ("caller", "publisher_repair_exact_caller_pin_bytes"),
+        ("designation", "publisher_stabilization_designation_bytes"),
+        ("retained-source", "declared_data_value"),
+        ("retained-coordinate", "publisher_ops_caller_coordinates"),
+        ("missing-path", "publisher_ops_complete_reader_delta"),
+        ("foreign-pr", "publisher_ops_reader_identity"),
+        ("foreign-branch", "publisher_ops_reader_identity"),
+        ("wrong-parent", "publisher_ops_designated_chain"),
     ],
 )
 def test_staging_reader_requires_complete_designated_repair(
-    monkeypatch: pytest.MonkeyPatch, historical: bool, fault: str | None
+    monkeypatch: pytest.MonkeyPatch, historical: bool, fault: str | None, diagnostic: str | None
 ) -> None:
     from scripts.ci.prometheus_source_image import QualificationError
 
@@ -11696,8 +11696,8 @@ def test_staging_reader_requires_complete_designated_repair(
     if fault is None:
         verify()
     else:
-        rejection = "^declared_data_value$" if fault == "retained-source" else "^publisher_"
-        with pytest.raises(QualificationError, match=rejection):
+        assert diagnostic is not None
+        with pytest.raises(QualificationError, match=f"^{diagnostic}$"):
             verify()
 
 

@@ -797,7 +797,10 @@ never substitutes its images. A new pair needs a new review.
    and `deploy=true`. Both paths serialize with `cd-build-main`. After
    successful preflight and a second release check, the apply step supplies
    the environment's read-only registry credential directly to the verified
-   host over SSH. The host consumes the approval with an exclusive
+   host over SSH. Before recording the attempt, the host uses a temporary
+   registry configuration to log in and read every selected manifest.
+   Denied access stops the operation before the durable receipt or any
+   service change. Once access is confirmed, the host uses an exclusive
    `/var/lib/pulseplate-manual-staging-50776573645` directory before the
    driver starts. Inspect that receipt on any error or disconnect. Never
    delete it to retry. Preserve the original failure and check backup,

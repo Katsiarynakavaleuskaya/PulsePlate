@@ -152,13 +152,20 @@ export STAGING_IMAGE_REF="$backend" STAGING_CADDY_IMAGE_REF="$caddy"
 PROMETHEUS_RUNTIME_REF=$(/usr/bin/python3 -B scripts/ci/prometheus_source_image.py \
     --operation read-manifest --manifest prometheus/image-manifest.json --field runtime_ref)
 export PROMETHEUS_RUNTIME_REF
-docker compose --env-file .env -f docker-compose.staging.yaml --profile '*' config --format json |
+registry_images=$(docker compose --env-file .env -f docker-compose.staging.yaml --profile '*' config --format json |
     /usr/bin/python3 -I -B -S -c '
-import json, sys
+import json, re, sys
 services = json.load(sys.stdin)["services"]
 if any(services[k]["environment"]["FOOD_UPDATE_SCHEDULER_MODE"] != "external" for k in ("app", "worker")):
     sys.exit(1)
-'
+images = [services[k]["image"] for k in ("app", "caddy", "postgres", "prometheus", "alertmanager")]
+if services["worker"]["image"] != images[0] or len(set(images)) != 5:
+    sys.exit(1)
+for image in images:
+    if not re.fullmatch(r"ghcr\.io/katsiarynakavaleuskaya/pulseplate(?::[\w.-]+)?@sha256:[0-9a-f]{64}", image):
+        sys.exit(1)
+    print(image)
+')
 } 8<&-
 if [[ $1 == preflight ]]; then exit 0; fi
 [[ $1 == apply ]]
@@ -166,6 +173,22 @@ if [[ $1 == preflight ]]; then exit 0; fi
 IFS= read -r GHCR_TOKEN <&8
 exec 8<&-
 [[ -n $GHCR_TOKEN ]]
+# Do not spend the durable receipt on denied access. Use an ephemeral config,
+# keep the lock in the parent and leave the original driver checks in place.
+(
+    auth=$(mktemp -d /run/pulseplate-registry.XXXXXXXX)
+    trap 'rm -f -- "$auth/config.json" && rmdir -- "$auth" || exit 1' EXIT
+    printf '%s' "$GHCR_TOKEN" |
+        timeout --kill-after=5s 30s docker --config "$auth" login ghcr.io \
+            -u Katsiarynakavaleuskaya --password-stdin
+    count=0
+    while IFS= read -r image; do
+        timeout --kill-after=5s 30s docker --config "$auth" manifest inspect "$image"
+        count=$((count + 1))
+    done <<<"$registry_images"
+    [[ $count == 5 ]]
+) 9>&- >/dev/null 2>&1
+require_window
 mkdir -m 700 -- "$receipt"
 printf '%s\n' "$5" > "$receipt/run-id"
 phase=driver
