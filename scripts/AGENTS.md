@@ -288,6 +288,21 @@ The repair reader may reuse only verified commits, trees and blobs by
 exact object ID within one reader. Recheck the deadline on every hit and
 read PR state, refs, run attempts, jobs and artifacts live.
 
+Use one reader across the protected first-parent interval. Keep at most
+1,536 entries and 128 MiB of verified raw payloads. Fetch overflow live.
+Measure the next ordinary PR after a protected squash in both CI lint and
+shared CD. Reconcile each history budget with its cleanup, selector reserve,
+step timeout and job total, including the trusted and checkpoint jobs on main.
+Keep the standalone candidate and the producer and publication budgets fixed.
+
+For the manual staging repair on `codex/ops03a-staging-dispatch`, verify
+the unchanged #2507 producer, original jobs, archives and image selection.
+Review the complete Git delta from the #2507 squash. Its technical commit
+retains the previous pins and an empty `_OPS_REPAIR_TECHNICAL` declaration.
+The direct controller child fills only that declaration with its parent SHA.
+The next child changes only the two caller pins. Verify the authenticated PR
+and independently designate those published objects before candidate-D.
+
 For the Alertmanager compress control, verify Trivy 0.74.0's live Docker
 report against the inspected old config and exact repository digest. Its
 [artifact ID](https://github.com/aquasecurity/trivy/blob/v0.74.0/pkg/scan/service.go#L116-L143)
