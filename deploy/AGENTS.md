@@ -178,12 +178,16 @@ PRODUCTION_DOMAIN=example.com STAGING_FALLBACK_DOMAIN=staging.example.com \
   validates metadata but must never source, print, archive, or independently
   parse the value; semantic validation stays in
   `app/security/production_invariants.py`.
-- The staging contract version comes from `scripts/deploy.sh`; version `5`
+- The staging contract version comes from `scripts/deploy.sh`; version `6`
   uses the finite bundle in `.github/workflows/cd.yml` staging fingerprint
   and admission steps. Keep that existing bundle as the file inventory owner.
   Merge does not synchronize a host or enable
-  `STAGING_ATTESTED_DIGEST_READY`; secret bootstrap and staging/production
-  activation remain human actions. Follow
+  `STAGING_ATTESTED_DIGEST_READY`. An owner-authorized operator may invoke
+  `staging-manual.yml` before Web/iOS readiness for the reviewed staging
+  pair only. Keep the controller pin in the staging environment, preserve
+  automatic and production gates and verify the existing SSH route before
+  use. Never retry an ambiguous deployment. See
+  [manual staging](../docs/deploy/STAGING.md#protected-manual-staging) and
   `docs/deploy/OPERATIONAL_SIGNALS.md` for the operator sequence and rollback.
 - Optional OBS2A Alertmanager is an `alerting` profile in all three contours.
   Both readers reject every normalized incoming dependency to Alertmanager in
