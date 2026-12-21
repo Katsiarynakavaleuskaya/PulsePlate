@@ -4438,6 +4438,7 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
 
 <a id="ledger-p1-depsec2-multi-ecosystem-dependency-closure"></a>
 - [ ] P1: DEPSEC-2 multi-ecosystem dependency coverage and compatibility closure
+  - Addressable carryover, 2026-12-21. The [Ruby remediation](../security/DEPSEC_2_ADDRESSABLE_REMEDIATION.md) reproduces the lock change from [#2509](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2509) and checks the complete 22-advisory inventory. Reconcile alerts #800 through #813 after merge. Other ecosystems remain open.
   - On December 20, [#2507](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2507) observed 23 [open Dependabot alerts](https://github.com/Katsiarynakavaleuskaya/PulsePlate/security/dependabot) on `8573a3f02`. The frontend lock had nine, including critical [Vite 968](https://github.com/Katsiarynakavaleuskaya/PulsePlate/security/dependabot/968) and [cross-spawn 793](https://github.com/Katsiarynakavaleuskaya/PulsePlate/security/dependabot/793). The iOS Ruby lock had 14 for addressable. The Caddy build uses the frontend lock. The final image receives the compiled site. An image scan cannot close these lockfile alerts. Keep remediation with the existing ecosystem owners and the next admitted dependency PR for each ecosystem. Reconcile fresh ranges, replay the native resolver and verify closure on GitHub. Neither lock changes in #2507.
   - Owner: @katsiaryna_kavaleuskaya
   - Priority: P1

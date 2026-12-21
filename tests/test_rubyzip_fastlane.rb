@@ -8,7 +8,7 @@ module RubyzipFastlaneFixtures
   FORK = 'https://github.com/Katsiarynakavaleuskaya/fastlane.git'
   REVISION = '1ac01395d37bf7e6b88b3d0bcba5f84af841fcbc'
 
-  def self.fixture(version = '3.4.0', suffix_version = '7.0.5')
+  def self.fixture(version = '3.4.0', suffix_version = '7.0.5', addressable: ['2.10.0'])
     manifest = <<~GEMFILE
       source "https://rubygems.org"
       gem "CFPropertyList", "= 3.0.8"
@@ -24,6 +24,7 @@ module RubyzipFastlaneFixtures
         specs:
           fastlane (2.237.0)
             CFPropertyList (>= 2.3, < 5.0.0)
+            addressable (>= 2.9.0, < 3.0.0)
             bundler (>= 2.4.0, < 5.0.0)
             excon (>= 0.71.0, < 2.0.0)
             json (< 3.0.0)
@@ -52,6 +53,11 @@ module RubyzipFastlaneFixtures
       BUNDLED WITH
          2.4.22
     LOCK
+    rendered = addressable.map { |row| "    addressable (#{row})\n      public_suffix (>= 2.0.2, < 8.0)\n" }.join
+    lock.sub!("    CFPropertyList (3.0.8)\n", "    CFPropertyList (3.0.8)\n#{rendered}")
+    if addressable.any? { |row| row.end_with?('-x86_64-linux') }
+      lock.sub!("PLATFORMS\n  ruby\n", "PLATFORMS\n  ruby\n  x86_64-linux\n")
+    end
     [manifest, lock]
   end
 
@@ -72,22 +78,22 @@ module RubyzipFastlaneFixtures
     report
   end
 
-  def self.addressable_fixture(rows = ['2.9.1'], direct: false)
-    manifest, lock = fixture
-    lock = lock.sub("      bundler (>= 2.4.0, < 5.0.0)\n",
-                    "      addressable (>= 2.0.0, < 3.0.0)\n      bundler (>= 2.4.0, < 5.0.0)\n")
-    rendered = rows.map { |row| "    addressable (#{row})\n      public_suffix (>= 2.0.2, < 8.0)\n" }.join
-    lock = lock.sub("    CFPropertyList (3.0.8)\n", rendered + "    CFPropertyList (3.0.8)\n")
-    lock = lock.sub("PLATFORMS\n  ruby\n", "PLATFORMS\n  ruby\n  x86_64-linux\n") if rows.any? { |row| row.end_with?('-x86_64-linux') }
-    if direct
-      manifest += "gem \"addressable\", \"= 2.9.1\"\n"
-      lock = lock.sub("DEPENDENCIES\n", "DEPENDENCIES\n  addressable (= 2.9.1)\n")
-    end
-    [manifest, lock]
-  end
-
   # These observations are independent of graph rejection order for overlapping ranges.
   ADDRESSABLE_BOUNDARIES = {
+    'GHSA-cwmp-x65r-27fv' => [%w[2.4.0 2.9.1 2.9.2], %w[2.3.9 2.9.3 2.10.0]],
+    'GHSA-qg8x-qm93-fw27' => [%w[2.1.2 2.9.1 2.9.2], %w[2.1.1 2.9.3 2.10.0]],
+    'GHSA-c7j3-jq7p-v3pr' => [%w[2.3.5 2.9.1 2.9.2], %w[2.3.4 2.9.3 2.10.0]],
+    'GHSA-v6hg-69pc-4f3f' => [%w[2.0.0 2.9.1 2.9.2], %w[1.9.9 2.9.3 2.10.0]],
+    'GHSA-qrq6-rcpx-pmm6' => [%w[2.0.0 2.9.1 2.9.2], %w[1.9.9 2.9.3 2.10.0]],
+    'GHSA-mrrj-5mhw-rcf2' => [%w[2.2.5 2.9.1 2.9.2], %w[2.2.4 2.9.3 2.10.0]],
+    'GHSA-x378-rg7m-2c49' => [%w[2.0.0 2.9.1 2.9.2], %w[1.9.9 2.9.3 2.10.0]],
+    'GHSA-h78h-gj97-g737' => [%w[2.9.1 2.9.2], %w[2.9.0 2.9.3 2.10.0]],
+    'GHSA-xj9m-f88p-5j38' => [%w[2.3.0 2.9.1 2.9.2], %w[2.2.9 2.9.3 2.10.0]],
+    'GHSA-xfg6-27c4-wr4r' => [%w[2.3.0 2.9.1 2.9.2], %w[2.2.9 2.9.3 2.10.0]],
+    'GHSA-grhv-8jgq-r74x' => [%w[2.3.0 2.9.1 2.9.2], %w[2.2.9 2.9.3 2.10.0]],
+    'GHSA-jrfq-gw62-2f3j' => [%w[2.9.1 2.9.2], %w[2.9.0 2.9.3 2.10.0]],
+    'GHSA-q5vw-6v74-fg2g' => [%w[2.3.0 2.9.1 2.9.2], %w[2.2.9 2.9.3 2.10.0]],
+    'GHSA-fccw-gx6q-mh6c' => [%w[2.0.0 2.9.1 2.9.2], %w[1.9.9 2.9.3 2.10.0]],
     'GHSA-9crm-g4mf-wc5j' => [%w[2.0.0 2.9.0], %w[1.9.9 2.9.1]],
     'GHSA-539f-xcgw-2gjg' => [%w[2.0.0 2.9.0], %w[1.9.9 2.9.1]],
     'GHSA-qq38-m9mg-xjj5' => [%w[0.0.1 2.9.0], %w[2.9.1]],
@@ -111,12 +117,16 @@ module RubyzipFastlaneFixtures
     end
 
     surfaces = ['ios/Gemfile', 'ios/Gemfile.lock']
+    suffix_edge = "      public_suffix (>= 2.0.2, < 8.0)\n"
+    future_manifest, future_lock = fixture(addressable: ['2.11.0'])
+    unless future_lock.sub!(suffix_edge, "      public_suffix (>= 3.0, < 8.0)\n")
+      raise 'future-safe-release: missing fixture edge'
+    end
     positive = {
-      'canonical-addressable' => [addressable_fixture, [['2.9.1', 'ruby']]],
-      'future-safe-release' => [addressable_fixture(['2.10.0']), [['2.10.0', 'ruby']]],
-      'all-safe-platforms' => [addressable_fixture(['2.9.1', '2.10.0-x86_64-linux']),
-                               [['2.9.1', 'ruby'], ['2.10.0', 'x86_64-linux']]],
-      'closed-graph-absence' => [fixture, []]
+      'canonical-addressable' => [fixture, [['2.10.0', 'ruby']]],
+      'future-safe-release' => [[future_manifest, future_lock], [['2.11.0', 'ruby']]],
+      'all-safe-platforms' => [fixture(addressable: ['2.10.0', '2.10.1-x86_64-linux']),
+                               [['2.10.0', 'ruby'], ['2.10.1', 'x86_64-linux']]]
     }
     positive.each do |name, (inputs, expected)|
       report = check_case(name, *inputs, surfaces, accepted: true)
@@ -126,26 +136,53 @@ module RubyzipFastlaneFixtures
       end
     end
 
-    manifest, lock = addressable_fixture
-    direct_manifest, direct_lock = addressable_fixture(direct: true)
-    affected = 'addressable_affected:GHSA-9crm-g4mf-wc5j'
+    manifest, lock = fixture
+    edge = "      addressable (>= 2.9.0, < 3.0.0)\n"
+    spec = "    addressable (2.10.0)\n#{suffix_edge}"
+    _, platform_lock = fixture(addressable: ['2.10.0', '2.10.0-x86_64-linux'])
+    platform_spec = "    addressable (2.10.0-x86_64-linux)\n"
+    direct_manifest = manifest + "gem \"addressable\", \"= 2.10.0\"\n"
+    direct_lock = lock.sub("DEPENDENCIES\n", "DEPENDENCIES\n  addressable (= 2.10.0)\n")
+    affected = 'addressable_affected:GHSA-cwmp-x65r-27fv'
+    edge_hold = 'fastlane_addressable_compatibility_missing'
+    suffix_hold = 'addressable_public_suffix_requirement_mismatch'
     negatives = {
-      'affected-base' => [addressable_fixture(['2.9.0']), affected],
-      'affected-older-release' => [addressable_fixture(['2.7.0']), affected],
-      'high-prerelease' => [addressable_fixture(['2.10.0.pre']), 'invalid_addressable_version'],
-      'invalid-version-record' => [addressable_fixture(['nonsense']), 'Malformed version number string nonsense'],
-      'missing-with-live-edge' => [addressable_fixture([]), 'incompatible_lock_dependency'],
-      'safe-first-affected-later' => [addressable_fixture(['2.9.1', '2.9.0-x86_64-linux']), affected],
-      'same-platform-ambiguity' => [addressable_fixture(['2.9.1', '2.10.0']), 'ambiguous_addressable_platform'],
-      'non-registry-spec' => [[manifest, lock.sub("    addressable (2.9.1)\n      public_suffix (>= 2.0.2, < 8.0)\n", '')
-        .sub("    fastlane (2.237.0)\n", "    addressable (2.9.1)\n    fastlane (2.237.0)\n")], 'unexpected_lock_source'],
+      'affected-base' => [fixture(addressable: ['2.9.1']), affected],
+      'affected-inclusive-upper-bound' => [fixture(addressable: ['2.9.2']), affected],
+      'affected-previous-base' => [fixture(addressable: ['2.9.0']), affected],
+      'affected-older-release' => [fixture(addressable: ['2.7.0']), affected],
+      'incompatible-release' => [fixture(addressable: ['3.0.0']), 'incompatible_lock_dependency'],
+      'high-prerelease' => [fixture(addressable: ['2.11.0.pre']), 'invalid_addressable_version'],
+      'invalid-version-record' => [fixture(addressable: ['nonsense']), 'Malformed version number string nonsense'],
+      'noncanonical-version' => [fixture(addressable: ['2.010.0']), 'invalid_addressable_version'],
+      'padded-version' => [fixture(addressable: [' 2.10.0']), 'invalid_addressable_row'],
+      'empty-version' => [fixture(addressable: ['']), 'invalid_addressable_row'],
+      'platform-alias' => [fixture(addressable: ['2.10.0-ruby']), 'invalid_addressable_row'],
+      'invalid-edge-platform' => [[manifest, lock.sub(edge, "      addressable (>= 2.9.0, < 3.0.0-linux)\n")],
+                                  'invalid_addressable_row'],
+      'invalid-spec-marker' => [[manifest, lock.sub('addressable (2.10.0)', 'addressable (2.10.0)!')],
+                                'invalid_addressable_row'],
+      'missing-with-live-edge' => [fixture(addressable: []), 'addressable_missing'],
+      'absent-edge-and-spec' => [[manifest, lock.sub(edge, '').sub(spec, '')], 'addressable_missing'],
+      'orphan-spec' => [[manifest, lock.sub(edge, '')], edge_hold],
+      'duplicate-fastlane-edge' => [[manifest, lock.sub(edge, edge * 2)], edge_hold],
+      'weakened-fastlane-edge' => [[manifest, lock.sub(edge, "      addressable (>= 2.0.0, < 3.0.0)\n")], edge_hold],
+      'missing-suffix-edge' => [[manifest, lock.sub(suffix_edge, '')], suffix_hold],
+      'weakened-suffix-edge' => [[manifest, lock.sub(suffix_edge, "      public_suffix (< 8.0)\n")], suffix_hold],
+      'duplicate-suffix-edge' => [[manifest, lock.sub(suffix_edge, suffix_edge * 2)], suffix_hold],
+      'missing-platform-suffix-edge' => [[manifest, platform_lock.sub(platform_spec + suffix_edge, platform_spec)],
+                                         suffix_hold],
+      'safe-first-affected-later' => [fixture(addressable: ['2.10.0', '2.9.2-x86_64-linux']), affected],
+      'uncovered-ruby-platform' => [fixture(addressable: ['2.10.0-x86_64-linux']), 'missing_addressable_platform'],
+      'duplicate-identical-spec' => [fixture(addressable: ['2.10.0', '2.10.0']), 'missing_or_duplicate_lock_dependency'],
+      'same-platform-ambiguity' => [fixture(addressable: ['2.10.0', '2.11.0']), 'ambiguous_addressable_platform'],
+      'non-registry-spec' => [[manifest, lock.sub(spec, '').sub("    fastlane (2.237.0)\n",
+                                                              "#{spec}    fastlane (2.237.0)\n")], 'unexpected_lock_source'],
       'manifest-alias' => [[direct_manifest.sub('"addressable"', '"Addressable"'), direct_lock], 'dependency_alias_forbidden'],
-      'root-lock-alias' => [[direct_manifest, direct_lock.sub('  addressable (= 2.9.1)', '  Address-able (= 2.9.1)')],
+      'root-lock-alias' => [[direct_manifest, direct_lock.sub('  addressable (= 2.10.0)', '  Address-able (= 2.10.0)')],
                             'dependency_alias_forbidden'],
-      'spec-alias' => [[manifest, lock.sub('    addressable (2.9.1)', '    address_able (2.9.1)')],
-                       'dependency_alias_forbidden'],
-      'edge-alias' => [[manifest, lock.sub('      addressable (>= 2.0.0, < 3.0.0)', '      address.able (>= 2.0.0, < 3.0.0)')],
-                       'dependency_alias_forbidden']
+      'spec-alias' => [[manifest, lock.sub(spec, spec.sub('addressable', 'address_able'))], 'dependency_alias_forbidden'],
+      'edge-alias' => [[manifest, lock.sub(edge, edge.sub('addressable', 'address.able'))], 'dependency_alias_forbidden']
     }
     negatives.each do |name, (inputs, diagnostic)|
       check_case(name, *inputs, surfaces, expected_hold: diagnostic)
