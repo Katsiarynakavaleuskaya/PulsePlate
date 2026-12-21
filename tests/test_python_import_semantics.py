@@ -48,11 +48,12 @@ _CASES = MappingProxyType(
         "shadowed-flag": (
             "from typing import TYPE_CHECKING as flag\n"
             "fn = str if flag else load\n"
-            "def run(flag):\n    name = 'legacy_app' if flag else 'safe_probe'\n    fn(name)\n"
+            "def run(flag: bool) -> None:\n"
+            "    name = 'legacy_app' if flag else 'safe_probe'\n    fn(name)\n"
             "run(True)"
         ),
         "shadowed-globals": (
-            "def globals(): return {'__package__': 'legacy_app'}\n"
+            "def globals() -> dict[str, str]: return {'__package__': 'legacy_app'}\n"
             "__import__('child', globals(), level=1)"
         ),
         "stable": "fn = load if flag else str\nname = 'legacy_app' if flag else 'safe_probe'\nfn(name)",
@@ -75,7 +76,7 @@ _OBSERVER = """
 import json
 import sys
 
-def deny_network(event, args):
+def deny_network(event: str, args: tuple[object, ...]) -> None:
     if event.startswith("socket."):
         raise RuntimeError("network denied")
 
@@ -85,7 +86,9 @@ assert roots.isdisjoint(sys.modules)
 observed = []
 
 class ObserveRoot:
-    def find_spec(self, fullname, path=None, target=None):
+    def find_spec(
+        self, fullname: str, path: object = None, target: object = None
+    ) -> None:
         if fullname in roots:
             observed.append(fullname)
             raise ModuleNotFoundError(name=fullname)
@@ -103,6 +106,7 @@ except ModuleNotFoundError as exc:
 else:
     if observed:
         raise AssertionError("unexpected completed import")
+assert roots.isdisjoint(sys.modules), "a probe target entered the child module cache"
 print(json.dumps([sys.implementation.name, *sys.version_info[:2], observed]))
 """
 

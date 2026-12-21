@@ -125,7 +125,27 @@ def test_dockerfile_copies_only_canonical_entrypoints() -> None:
 
     assert "legacy_app.py" not in dockerfile
     assert "COPY --chown=pulseplate:pulseplate main.py settings.py ./" in dockerfile
-    assert '"app.main:app"' in dockerfile
+    # Production inherits the default CMD. A development override must never
+    # hide a changed target in runtime-base or either of its release stages.
+    # Match named stages, keeping Python imports in RUN heredocs out of the list.
+    instructions = []
+    for line in dockerfile.replace("\\\n", " ").splitlines():
+        words = line.upper().split()
+        if words[:1] == ["FROM"] and words[-2:-1] == ["AS"]:
+            instructions.append(line.strip())
+        elif words and words[0] in {"CMD", "ENTRYPOINT"}:
+            instructions.append(line.strip())
+    runtime = [line for line in instructions if line.endswith(" AS runtime-base")]
+    assert len(runtime) == 1
+    uvicorn = '"python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"'
+    assert instructions[instructions.index(runtime[0]) :] == [
+        runtime[0],
+        f"CMD [{uvicorn}]",
+        "FROM runtime-base AS production",
+        "FROM production AS staging",
+        "FROM runtime-base AS development",
+        f'CMD [{uvicorn}, "--reload"]',
+    ]
 
     # Should NOT copy app.py (renamed file)
     assert (
