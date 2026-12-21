@@ -194,6 +194,15 @@ If it is not recorded here — it does not exist.
   - Links: `core/db.py`, `core/db_fallback.py`, `docs/deploy/OPERATIONAL_SIGNALS.md`.
   - DoD: Same fully parsed URL reuses an engine; candidate failure preserves the prior pair; supported new session acquisitions bind to the selected engine; replacement disposes owned sync or awaited async resources. Prove focused SQLite, native PostgreSQL and current-head PR gates without asserting closure of previously issued sessions.
 
+<a id="ledger-p1-ops03a-staging-dispatch"></a>
+- [ ] P1: OPS-03A-STAGING-01 protected manual staging release
+  - Owner: dev-operator / agent-coordinator
+  - Priority: P1
+  - Target PR: `codex/ops03a-staging-dispatch`
+  - Reason for deferral: The automatic release lock remains closed. Agent-initiated staging needs an authorized runner route, reviewed controller, verified host bundle and an approved release window.
+  - Links: [Runbook](../deploy/STAGING.md#protected-manual-staging), [published CD pair](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50776573645), [checkpoint](../deploy/OPERATIONAL_SIGNALS.md#daily-checkpoint).
+  - DoD: Prove operator-only preflight and one actual deployment of the ordered pair, complete OPS-03A with healthy endpoints and database TLS, confirmed monitoring, preserved history and a new scheduled checkpoint after rebinding. Keep deployment, manual workflow validation and historical reports separate.
+
 <a id="ledger-p1-ops03a-staging-runtime-diagnostics"></a>
 - [x] P1: OPS-03A one-shot private staging runtime diagnostics
   - Owner: dev-operator / agent-coordinator

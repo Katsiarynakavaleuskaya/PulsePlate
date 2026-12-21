@@ -1,0 +1,147 @@
+name: Staging manual release
+
+on:
+  workflow_dispatch:
+    inputs:
+      controller_sha:
+        description: 'Reviewed control commit at the tip of protected main (full SHA)'
+        required: true
+        type: string
+      source_run:
+        description: 'Previously verified staging CD run'
+        required: true
+        type: choice
+        options:
+          - '50776573645'
+      deploy:
+        description: 'Apply this release once, after a successful host preflight'
+        required: true
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  authorize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require the original repository owner on protected main
+        env:
+          EXPECTED_CONTROLLER: ${{ inputs.controller_sha }}
+          SOURCE_RUN: ${{ inputs.source_run }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = Katsiarynakavaleuskaya/PulsePlate
+          test "$GITHUB_REPOSITORY_ID" = 1043311030
+          test "$GITHUB_ACTOR_ID" = 169792616
+          test "$GITHUB_ACTOR" = Katsiarynakavaleuskaya
+          test "$GITHUB_TRIGGERING_ACTOR" = "$GITHUB_ACTOR"
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_REF_PROTECTED" = true
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$EXPECTED_CONTROLLER" = "$GITHUB_SHA"
+          test "$SOURCE_RUN" = 50776573645
+
+  staging:
+    needs: authorize
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    environment: staging
+    concurrency:
+      group: cd-build-main
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SOURCE_RUN: ${{ inputs.source_run }}
+    steps:
+      - name: Keep manual staging disabled until explicitly provisioned
+        env:
+          ENABLED: ${{ vars.STAGING_DEPLOY_ENABLED }}
+          ATTESTED: ${{ vars.STAGING_ATTESTED_DIGEST_READY }}
+          REQUIRED: ${{ vars.STAGING_DEPLOY_REQUIRED }}
+          MANUAL_CONTROLLER: ${{ vars.STAGING_MANUAL_CONTROLLER_SHA }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_TRIGGERING_ACTOR" = "$GITHUB_ACTOR"
+          test "$ENABLED" = true
+          test "$ATTESTED" = true
+          test "$MANUAL_CONTROLLER" = "$GITHUB_SHA"
+          case "$REQUIRED" in ''|true|false) ;; *) exit 1 ;; esac
+      - name: Checkout the reviewed controller
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify the recorded CD build, ordered pair and deployment bundle
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/ops/verify_staging_dispatch.py \
+            --controller-sha "$GITHUB_SHA" --source-run "$SOURCE_RUN" --github-output "$GITHUB_OUTPUT"
+      - name: Verify pinned SSH, all installed files and v6 preflight
+        id: preflight
+        env:
+          SSH_HOST_STAGING: ${{ secrets.SSH_HOST_STAGING }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST_STAGING_FINGERPRINT: ${{ secrets.SSH_HOST_STAGING_FINGERPRINT }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          STAGING_DOMAIN: ${{ secrets.STAGING_DOMAIN }}
+          BACKEND_REF: ${{ steps.release.outputs.backend_ref }}
+          CADDY_REF: ${{ steps.release.outputs.caddy_ref }}
+          BUNDLE_SHA256: ${{ steps.release.outputs.bundle_sha256 }}
+        run: bash scripts/ops/run_manual_staging.sh preflight
+      - name: Recheck current protected main before the one-shot operation
+        id: recheck
+        if: inputs.deploy && steps.preflight.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/ops/verify_staging_dispatch.py \
+            --controller-sha "$GITHUB_SHA" --source-run "$SOURCE_RUN" --github-output "$GITHUB_OUTPUT"
+      - name: Apply the selected staging release and verify live health
+        id: apply
+        if: >-
+          inputs.deploy && steps.preflight.outcome == 'success' && steps.recheck.outcome == 'success'
+          && steps.recheck.outputs.backend_ref == steps.release.outputs.backend_ref
+          && steps.recheck.outputs.caddy_ref == steps.release.outputs.caddy_ref
+          && steps.recheck.outputs.bundle_sha256 == steps.release.outputs.bundle_sha256
+        timeout-minutes: 45
+        env:
+          SSH_HOST_STAGING: ${{ secrets.SSH_HOST_STAGING }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST_STAGING_FINGERPRINT: ${{ secrets.SSH_HOST_STAGING_FINGERPRINT }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          STAGING_DOMAIN: ${{ secrets.STAGING_DOMAIN }}
+          BACKEND_REF: ${{ steps.recheck.outputs.backend_ref }}
+          CADDY_REF: ${{ steps.recheck.outputs.caddy_ref }}
+          BUNDLE_SHA256: ${{ steps.recheck.outputs.bundle_sha256 }}
+          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+        run: bash scripts/ops/run_manual_staging.sh apply
+      - name: Require all selected steps to have succeeded
+        if: always()
+        env:
+          REQUESTED: ${{ inputs.deploy }}
+          RELEASE: ${{ steps.release.outcome }}
+          PREFLIGHT: ${{ steps.preflight.outcome }}
+          RECHECK: ${{ steps.recheck.outcome }}
+          DEPLOYED: ${{ steps.apply.outcome }}
+        run: |
+          set -euo pipefail
+          test "$RELEASE" = success
+          test "$PREFLIGHT" = success
+          case "$REQUESTED:$RECHECK:$DEPLOYED" in
+            true:success:success) echo 'Staging deployment and diagnostics succeeded' ;;
+            false:skipped:skipped) echo 'Preflight only. No deployment requested.' ;;
+            *) exit 1 ;;
+          esac
