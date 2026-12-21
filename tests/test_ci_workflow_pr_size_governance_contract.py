@@ -1274,10 +1274,10 @@ def test_all_active_checkout_uses_have_one_exact_v7_pin() -> None:
         ".github/workflows/release-control-plane-evidence.yml",
         ".github/workflows/release-manifest-evidence.yml",
         ".github/workflows/security.yml",
+        ".github/workflows/staging-manual.yml",
         ".github/workflows/trivy.yml",
     }
-    # Owner admission and protected Caddy recovery each add one reviewed checkout.
-    assert len(observed_checkout_uses) == 101
+    assert len(observed_checkout_uses) == 102
     assert {path for path, _ in observed_checkout_uses} == expected_checkout_workflows
 
 
@@ -7219,7 +7219,7 @@ def _assert_ci_lint_node24_frontend_hook_dependency_contract(
     assert lint_job["env"] == {
         "PROMETHEUS_CONSUME_SECONDS": "900",
         "PROMETHEUS_CLEANUP_SECONDS": "120",
-        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '190') }}",
+        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '215') }}",
         "ALERTMANAGER_CALLER_KIND": "ci-lint",
         "ALERTMANAGER_GENERIC_NATIVE_MINUTES": "${{ vars.OBS2A_NATIVE_JOB_TIMEOUT_MINUTES || '40' }}",
         "ALERTMANAGER_LINT_CHECK_MINUTES": "${{ vars.CI_LINT_CHECKS_TIMEOUT_MINUTES || '60' }}",

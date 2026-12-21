@@ -201,6 +201,7 @@ If it is not recorded here — it does not exist.
   - Target PR: `codex/ops03a-staging-dispatch`
   - Reason for deferral: The automatic release lock remains closed. Agent-initiated staging needs an authorized runner route, reviewed controller, verified host bundle and an approved release window.
   - Links: [Runbook](../deploy/STAGING.md#protected-manual-staging), [published CD pair](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50776573645), [checkpoint](../deploy/OPERATIONAL_SIGNALS.md#daily-checkpoint).
+  - Shared gate: Verify the [timed-out history read](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50818498179/job/156835051232) and [repeated commit GET](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50834520827/job/156890972244) against the next ordinary PR in both lint and CD. Keep the [original publication](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50784186730) binding.
   - DoD: Prove operator-only preflight and one actual deployment of the ordered pair, complete OPS-03A with healthy endpoints and database TLS, confirmed monitoring, preserved history and a new scheduled checkpoint after rebinding. Keep deployment, manual workflow validation and historical reports separate.
 
 <a id="ledger-p1-ops03a-staging-runtime-diagnostics"></a>

@@ -1903,7 +1903,7 @@ def _assert_checkpoint_native_job(workflow: dict[str, object]) -> None:
     scan = _job(workflow, "prometheus-image-security-pr")
     assert (
         scan["timeout-minutes"]
-        == "${{ fromJSON(vars.ALERTMANAGER_CD_PR_JOB_TIMEOUT_MINUTES || '170') }}"
+        == "${{ fromJSON(vars.ALERTMANAGER_CD_PR_JOB_TIMEOUT_MINUTES || '190') }}"
     )
     assert not any(step.get("id") == "checkpoint-native" for step in _steps(scan))
     job = _job(workflow, "obs2a-checkpoint-native")
@@ -1914,7 +1914,7 @@ def _assert_checkpoint_native_job(workflow: dict[str, object]) -> None:
     ), "checkpoint_native_scan_result"
     assert (
         job["timeout-minutes"]
-        == "${{ fromJSON(vars.ALERTMANAGER_NATIVE_JOB_TIMEOUT_MINUTES || '110') }}"
+        == "${{ fromJSON(vars.ALERTMANAGER_NATIVE_JOB_TIMEOUT_MINUTES || '130') }}"
     )
     assert job.get("permissions") == {
         "contents": "read",
@@ -2479,14 +2479,14 @@ def _assert_checkpoint_pr_native_job(workflow: dict[str, object]) -> None:
     assert lint["env"] == {
         "PROMETHEUS_CONSUME_SECONDS": "900",
         "PROMETHEUS_CLEANUP_SECONDS": "120",
-        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '190') }}",
+        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '215') }}",
         "ALERTMANAGER_CALLER_KIND": "ci-lint",
         "ALERTMANAGER_GENERIC_NATIVE_MINUTES": "${{ vars.OBS2A_NATIVE_JOB_TIMEOUT_MINUTES || '40' }}",
         "ALERTMANAGER_LINT_CHECK_MINUTES": "${{ vars.CI_LINT_CHECKS_TIMEOUT_MINUTES || '60' }}",
     }
     assert "environment" not in lint
     assert lint["if"] == "${{ !cancelled() }}"
-    assert lint["timeout-minutes"] == "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '190') }}"
+    assert lint["timeout-minutes"] == "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '215') }}"
     steps = _steps(lint)
     prerequisite = _named_step(steps, "Enforce prerequisite results")
     assert (
@@ -5644,7 +5644,7 @@ def test_alertmanager_current_four_controls_retain_native_reports_and_reject_unp
         if key.startswith("ALERTMANAGER_"):
             monkeypatch.setenv(key, value)
     monkeypatch.setenv("ALERTMANAGER_CALLER_KIND", "shared-pr")
-    monkeypatch.setenv("ALERTMANAGER_JOB_TIMEOUT_MINUTES", "170")
+    monkeypatch.setenv("ALERTMANAGER_JOB_TIMEOUT_MINUTES", "190")
     scanner = tmp_path / "trivy"
     scanner.write_bytes(b"synthetic native tool")
     original_hash = transport.file_hash
@@ -5679,6 +5679,7 @@ def test_alertmanager_current_four_controls_retain_native_reports_and_reject_unp
 
     class Reader:
         def __init__(self, private: Path, evidence: Path, deadline: float, cleanup: int) -> None:
+            assert 0 < deadline - fetcher.time.monotonic() <= 600
             self.private = private
             private.mkdir()
             acquisition_order.append("open")
@@ -6075,7 +6076,7 @@ def test_alertmanager_actual_caller_steps_fit_distinct_enclosing_budgets_and_ret
     }
     assert pr_only <= {step["name"] for step in shared}
     main_steps = [step for step in shared if step["name"] not in pr_only]
-    assert sum(map(minutes, main_steps)) <= 285
+    assert sum(map(minutes, main_steps)) <= 305
     # Changed, historical and ordinary PRs all execute the fixed-control steps.
     excluded = {
         "Checkout immutable published Prometheus contracts",
@@ -6083,17 +6084,24 @@ def test_alertmanager_actual_caller_steps_fit_distinct_enclosing_budgets_and_ret
     }
     pr = _job(workflow, "prometheus-image-security-pr")
     pr_total = sum(minutes(step) for step in shared if step["name"] not in excluded)
-    assert pr_total == 168 and "|| '170'" in pr["timeout-minutes"]
+    assert pr_total == 188 and "|| '190'" in pr["timeout-minutes"]
     selector = _named_step(shared, "Select authenticated Prometheus PR evidence")
-    assert selector["timeout-minutes"] == 4 and "reserved_minutes = 168" in selector["run"]
+    assert selector["timeout-minutes"] == 4 and "reserved_minutes = 188" in selector["run"]
     ci = _workflow(REPO_ROOT / ".github/workflows/ci.yml")
+    for reader in (ci["env"], env):
+        history_seconds = int(reader["ALERTMANAGER_HISTORY_SECONDS"])
+        step_seconds = int(reader["ALERTMANAGER_HISTORY_MINUTES"]) * 60
+        assert history_seconds == 1800
+        assert step_seconds >= history_seconds + int(reader["ALERTMANAGER_CLEANUP_SECONDS"]) + 120
+        assert int(reader["ALERTMANAGER_PREP_SECONDS"]) == 600
+    assert int(env["ALERTMANAGER_PREPARATION_MINUTES"]) == 14
     lint = _job(ci, "lint")
     all_lint = _steps(lint)
     dynamic = {
         "${{ fromJSON(env.ALERTMANAGER_LINT_CHECK_MINUTES) }}": 60,
         "${{ fromJSON(env.ALERTMANAGER_GENERIC_NATIVE_MINUTES) }}": 40,
-        "${{ fromJSON(env.ALERTMANAGER_PREPARATION_MINUTES) }}": int(
-            ci["env"]["ALERTMANAGER_PREPARATION_MINUTES"]
+        "${{ fromJSON(env.ALERTMANAGER_HISTORY_MINUTES) }}": int(
+            ci["env"]["ALERTMANAGER_HISTORY_MINUTES"]
         ),
     }
     lint_total = sum(
@@ -6101,10 +6109,10 @@ def test_alertmanager_actual_caller_steps_fit_distinct_enclosing_budgets_and_ret
         for step in all_lint
         for value in (step["timeout-minutes"],)
     )
-    assert lint_total == 190 and "|| '190'" in lint["timeout-minutes"]
+    assert lint_total == 210 and "|| '215'" in lint["timeout-minutes"]
     lint_selector = _named_step(all_lint, "Select authenticated Prometheus PR evidence")
     assert (
-        lint_selector["timeout-minutes"] == 4 and "reserved_minutes = 90 +" in lint_selector["run"]
+        lint_selector["timeout-minutes"] == 4 and "reserved_minutes = 110 +" in lint_selector["run"]
     )
     for selector_step, job in (
         (selector, _job(workflow, "prometheus-image-security-pr")),
@@ -6115,13 +6123,15 @@ def test_alertmanager_actual_caller_steps_fit_distinct_enclosing_budgets_and_ret
         assert (work, cleanup) == (100, 120)
         assert selector_step["timeout-minutes"] * 60 - work - cleanup >= 20
     assert sum(map(minutes, _steps(_job(workflow, "alertmanager-retained-candidate")))) == 79
-    assert sum(map(minutes, _steps(_job(workflow, "obs2a-checkpoint-native")))) <= 102
+    assert sum(map(minutes, _steps(_job(workflow, "obs2a-checkpoint-native")))) <= 122
     assert (
         "ALERTMANAGER_CD_PR_JOB_TIMEOUT_MINUTES"
         in _job(workflow, "prometheus-image-security-pr")["timeout-minutes"]
     )
     trusted = _job(workflow, "prometheus-image-security-trusted")
-    assert "ALERTMANAGER_CD_TRUSTED_JOB_TIMEOUT_MINUTES" in trusted["timeout-minutes"]
+    assert trusted["timeout-minutes"] == (
+        "${{ fromJSON(vars.ALERTMANAGER_CD_TRUSTED_JOB_TIMEOUT_MINUTES || '310') }}"
+    )
     assert trusted["env"]["PROMETHEUS_JOB_TIMEOUT_MINUTES"] == trusted["timeout-minutes"]
     for step in shared:
         if step["name"] in {

@@ -116,6 +116,8 @@ env:
   ALERTMANAGER_NATIVE_STEP_MINUTES: '42'
   ALERTMANAGER_LIVE_SECURITY_MINUTES: '32'
   ALERTMANAGER_PREP_SECONDS: '600'
+  ALERTMANAGER_HISTORY_SECONDS: '1800'
+  ALERTMANAGER_HISTORY_MINUTES: '34'
   ALERTMANAGER_PAIR_SECONDS: '1800'
   ALERTMANAGER_SECURITY_SECONDS: '1800'
   ALERTMANAGER_NATIVE_SECONDS: '2400'
@@ -1592,7 +1594,7 @@ jobs:
       && needs.postgres-pgvector-contract.result == 'success'
     needs: [postgres-pgvector-contract, postgres-pgvector-admission, postgres-pgvector-reuse]
     runs-on: ubuntu-24.04
-    timeout-minutes: &am-pr-timeout ${{ fromJSON(vars.ALERTMANAGER_CD_PR_JOB_TIMEOUT_MINUTES || '170') }}
+    timeout-minutes: &am-pr-timeout ${{ fromJSON(vars.ALERTMANAGER_CD_PR_JOB_TIMEOUT_MINUTES || '190') }}
     env:
       ALERTMANAGER_JOB_TIMEOUT_MINUTES: *am-pr-timeout
       ALERTMANAGER_CALLER_KIND: shared-pr
@@ -1865,7 +1867,7 @@ jobs:
                   and pr["head"].get("sha") == head and pr["base"].get("sha") == base):
               raise SystemExit("Prometheus_material_revision_HOLD")
           seconds, cleanup = int(os.environ["PROMETHEUS_SELECT_SECONDS"]), int(os.environ["PROMETHEUS_CLEANUP_SECONDS"])
-          reserved_minutes = 168
+          reserved_minutes = 188
           if int(os.environ["ALERTMANAGER_JOB_TIMEOUT_MINUTES"]) < reserved_minutes:
               raise SystemExit("Prometheus_selection_enclosing_budget_HOLD")
           if seconds != 100 or cleanup != 120:
@@ -2143,7 +2145,7 @@ jobs:
 
       - name: Prepare exact AM subject before material execution
         id: alertmanager-image
-        timeout-minutes: ${{ fromJSON(env.ALERTMANAGER_PREPARATION_MINUTES) }}
+        timeout-minutes: ${{ fromJSON(env.ALERTMANAGER_HISTORY_MINUTES) }}
         env:
           AM_PR_BASE: ${{ github.event.pull_request.base.sha }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -2882,7 +2884,7 @@ jobs:
       )
     needs: [postgres-pgvector-contract, postgres-pgvector-admission, postgres-pgvector-reuse]
     runs-on: ubuntu-24.04
-    timeout-minutes: &prometheus-trusted-timeout ${{ fromJSON(vars.ALERTMANAGER_CD_TRUSTED_JOB_TIMEOUT_MINUTES || '290') }}
+    timeout-minutes: &prometheus-trusted-timeout ${{ fromJSON(vars.ALERTMANAGER_CD_TRUSTED_JOB_TIMEOUT_MINUTES || '310') }}
     environment: staging
     env:
       ALERTMANAGER_JOB_TIMEOUT_MINUTES: *prometheus-trusted-timeout
@@ -2945,7 +2947,7 @@ jobs:
       && github.ref == 'refs/heads/main'
       && needs.prometheus-image-security.result == 'success'
     runs-on: ubuntu-24.04
-    timeout-minutes: &am-third-timeout ${{ fromJSON(vars.ALERTMANAGER_NATIVE_JOB_TIMEOUT_MINUTES || '110') }}
+    timeout-minutes: &am-third-timeout ${{ fromJSON(vars.ALERTMANAGER_NATIVE_JOB_TIMEOUT_MINUTES || '130') }}
     environment: staging
     env:
       ALERTMANAGER_JOB_TIMEOUT_MINUTES: *am-third-timeout
@@ -2999,7 +3001,7 @@ jobs:
       - name: Prepare exact AM subject before material execution
         id: alertmanager-image
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.checkpoint-native.outputs.selected == 'true'
-        timeout-minutes: ${{ fromJSON(env.ALERTMANAGER_PREPARATION_MINUTES) }}
+        timeout-minutes: ${{ fromJSON(env.ALERTMANAGER_HISTORY_MINUTES) }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

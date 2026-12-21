@@ -140,10 +140,19 @@ def dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace
     contract = cd.split("id: staging-contract\n", 1)[1].split("} >>", 1)[0]
     files = re.findall(r"sha256sum ([^ ]+) ", contract)
     assert len(files) == len(set(files)) == 25
+    reviewed = {
+        "scripts/deploy.sh": ("100755", b"reviewed wrapper"),
+        "scripts/ci/fetch_docker_source_artifacts.py": ("100644", b"reviewed helper"),
+    }
+    monkeypatch.setattr(
+        verify,
+        "CONTROLLER_FILES",
+        {key: (mode, hashlib.sha256(data).hexdigest()) for key, (mode, data) in reviewed.items()},
+    )
     for source in files:
         path = tmp_path / source
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(source.encode())
+        path.write_bytes(reviewed[source][1] if source in reviewed else source.encode())
     monkeypatch.setattr(verify, "ROOT", tmp_path)
     state = SimpleNamespace(api=api, output=output, calls=[], fail="", files=files)
     state.args = [
@@ -180,7 +189,17 @@ def dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace
         elif argv[1] == "merge-base":
             assert argv[2:] == ["--is-ancestor", SOURCE, CONTROLLER]
         elif argv[1] == "diff":
-            assert argv[2:] == ["--quiet", "--no-ext-diff", SOURCE, CONTROLLER, "--", *files]
+            stable = [source for source in files if source not in reviewed]
+            assert argv[2:] == ["--quiet", "--no-ext-diff", SOURCE, CONTROLLER, "--", *stable]
+        elif argv[1] == "ls-tree":
+            assert argv[2:-1] == ["-z", CONTROLLER, "--"]
+            name = argv[-1]
+            mode = "120000" if state.fail == "mode" else reviewed[name][0]
+            kwargs["stdout"].write(f"{mode} blob {'1' * 40}\t{name}\0".encode())
+        elif argv[3].startswith(CONTROLLER + ":"):
+            assert argv[1:3] == ["cat-file", "blob"]
+            data = reviewed[argv[3].split(":")[1]][1]
+            kwargs["stdout"].write(b"unreviewed" if state.fail == "changed" else data)
         else:
             assert argv[1:3] == ["cat-file", "blob"] and argv[3].startswith(SOURCE + ":")
             kwargs["stdout"].write(argv[3].split(":")[1].encode())
@@ -250,6 +269,9 @@ def test_mismatched_api_evidence_has_no_outputs(
         ("source", "source selection"),
         ("occupied", "output"),
         ("drift", "bundle drift"),
+        ("mode", "controller mode"),
+        ("changed", "controller drift"),
+        ("controller-worktree", "controller drift"),
         ("symlink", "bundle path"),
         ("merge-base", "evidence unavailable or malformed"),
         ("diff", "evidence unavailable or malformed"),
@@ -284,7 +306,9 @@ def test_dispatch_refuses_unverified_release(
     elif case == "symlink":
         path.unlink()
         path.symlink_to(dispatch.output)
-    elif case in {"merge-base", "diff"}:
+    elif case == "controller-worktree":
+        (verify.ROOT / "scripts/deploy.sh").write_bytes(b"changed")
+    elif case in {"merge-base", "diff", "mode", "changed"}:
         dispatch.fail = case
     elif case == "step":
         steps[STEPS.index("Attest staged Caddy image SBOM")]["conclusion"] = "skipped"
@@ -304,3 +328,14 @@ def test_dispatch_refuses_unverified_release(
     captured = capsys.readouterr()
     assert captured.out == "" and captured.err == f"Staging verification failed: {reason}\n"
     assert dispatch.output.read_bytes() == (b"prior" if case == "occupied" else b"")
+
+
+def test_manual_controller_pins_real_helper_and_wrapper() -> None:
+    helper = "scripts/ci/fetch_docker_source_artifacts.py"
+    wrapper = "scripts/deploy.sh"
+    assert set(verify.CONTROLLER_FILES) == {helper, wrapper}
+    for path, mode in ((helper, "100644"), (wrapper, "100755")):
+        expected = hashlib.sha256((verify.ROOT / path).read_bytes()).hexdigest()
+        assert verify.CONTROLLER_FILES[path] == (mode, expected)
+    pin = f'ALERTMANAGER_CONTRACT_HELPER_SHA256="{verify.CONTROLLER_FILES[helper][1]}"'
+    assert (verify.ROOT / wrapper).read_text().count(pin) == 1

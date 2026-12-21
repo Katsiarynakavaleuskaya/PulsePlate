@@ -3248,6 +3248,42 @@ _OTEL_REPAIR_PATHS = frozenset(
 )
 
 
+# The staging repair keeps the #2507 producer and changes only its consumers.
+_OPS_REPAIR_BASE = (
+    "1bdcd7fc0fb91cb7b2726f923169fc00760b697a"  # pragma: allowlist secret - public squash
+)
+_OPS_REPAIR_BRANCH = "codex/ops03a-staging-dispatch"
+_OPS_REPAIR_TECHNICAL = ""  # pragma: allowlist secret
+_OPS_REPAIR_DELTA_SHA256 = "678af43dc62e26698a090d6b96b17246bd2b60a5719b3723404b48476368f00c"  # pragma: allowlist secret - reviewed Git objects
+_OPS_REPAIR_PATHS = frozenset(
+    {
+        ".github/workflows/cd.yml",
+        ".github/workflows/ci.yml",
+        ".github/workflows/staging-manual.yml",
+        ".secrets.baseline",
+        "deploy/AGENTS.md",
+        "docs/deploy/STAGING.md",
+        "docs/roadmap/BACKLOG_LEDGER.md",
+        "scripts/AGENTS.md",
+        "scripts/ci/check_docker_runtime_dependency_surface.py",
+        "scripts/ci/fetch_docker_source_artifacts.py",
+        "scripts/deploy.sh",
+        "scripts/deploy_production.sh",
+        "scripts/ops/run_manual_staging.sh",
+        "scripts/ops/staging_runtime_diagnostics.py",
+        "scripts/ops/verify_staging_dispatch.py",
+        "tests/test_caddy_deploy_provenance.py",
+        "tests/test_ci_workflow_pr_size_governance_contract.py",
+        "tests/test_deploy_contract_scripts.py",
+        "tests/test_docker_runtime_dependency_surface.py",
+        "tests/test_docker_workflow_build_path_contract.py",
+        "tests/test_manual_staging_dispatch.py",
+        "tests/test_staging_manual_workflow.py",
+        "tests/test_staging_runtime_diagnostics.py",
+    }
+)
+
+
 def _otel_repair_pr(pr: dict[str, Any]) -> bool:
     """A partial match must not enter the historical or ordinary receiver path."""
     from scripts.ci.prometheus_source_image import require
@@ -3268,7 +3304,17 @@ def _go_repair_material(
     """Verify the designated post-selection commit and its only two permitted successors."""
     from scripts.ci.prometheus_source_image import canonical_data, require
 
-    if _otel_repair_pr(pr):
+    if pr["head"]["ref"] == _OPS_REPAIR_BRANCH:
+        technical = _OPS_REPAIR_TECHNICAL
+        paths = _OPS_REPAIR_PATHS
+        expected_digest = _OPS_REPAIR_DELTA_SHA256
+        slot = b'\n_OPS_REPAIR_TECHNICAL = ""  # pragma: allowlist secret\n'
+        diagnostic = "publisher_ops_designated"
+        require(
+            base == _OPS_REPAIR_BASE and type(pr["number"]) is int and pr["number"] > 2507,
+            diagnostic + "_chain",
+        )
+    elif _otel_repair_pr(pr):
         technical = _OTEL_REPAIR_TECHNICAL
         paths = _OTEL_REPAIR_PATHS
         expected_digest = _OTEL_REPAIR_DELTA_SHA256
@@ -3439,11 +3485,16 @@ def _publisher_repair_material(
     otel_repair = _otel_repair_pr(pr)
     if otel_repair:
         require(base == _OTEL_REPAIR_BASE, "publisher_2507_reader_identity")
-    go_repair = otel_repair or (
-        base == _GO_REPAIR_BASE
-        and (pr.get("number") == 2508 or pr["head"]["ref"] == _AM_READER_BRANCH)
+    ops_repair = pr["head"]["ref"] == _OPS_REPAIR_BRANCH
+    go_repair = (
+        otel_repair
+        or ops_repair
+        or (
+            base == _GO_REPAIR_BASE
+            and (pr.get("number") == 2508 or pr["head"]["ref"] == _AM_READER_BRANCH)
+        )
     )
-    if special or stabilization or go_repair:
+    if special or stabilization or (go_repair and not ops_repair):
         # Only immutable Git data is cached within this material check.
         read = cache(read)
     prefix = "/repos/" + CADDY_REPOSITORY
@@ -3518,6 +3569,23 @@ def require_dispatched_publisher_repair_paths(
     """Cross-check AM's local full path set against the same authenticated B/K/W coordinates."""
     from scripts.ci.prometheus_source_image import require
 
+    if grant.get("base") == _OPS_REPAIR_BASE:
+        require(
+            type(number) is int and number > 2507 and grant.get("pr") == str(number),
+            "publisher_ops_reader_identity",
+        )
+        pr = read(f"/pulls/{number}")
+        require(
+            type(pr["number"]) is int
+            and pr["number"] == number
+            and pr["head"]["ref"] == _OPS_REPAIR_BRANCH
+            and publisher_repair_head(read, pr, historical=historical)
+            == (grant["base"], grant["controller"], grant["callers"]),
+            "publisher_ops_reader_identity",
+        )
+        _publisher_repair_material(read, grant["base"], grant["controller"], grant["callers"], pr)
+        require(changed == _OPS_REPAIR_PATHS, "publisher_ops_complete_reader_delta")
+        return
     if number == 2507 or grant.get("pr") == "2507":
         require(
             type(number) is int
@@ -3845,6 +3913,14 @@ def _publisher_git_inputs(
     selected_hash = (
         _GO_REPAIR_AM_ACCEPTED_SHA256 if go_repair else _STABILIZATION_AM_ACCEPTED_SHA256
     )
+    ops_repair = b == _OPS_REPAIR_BASE
+    if ops_repair:
+        require(
+            re.fullmatch(_REPAIR_SHA, _OPS_REPAIR_TECHNICAL) is not None
+            and _prometheus_repair_parent(read, k) == _OPS_REPAIR_TECHNICAL
+            and _prometheus_repair_parent(read, w) == k,
+            "publisher_ops_controller",
+        )
     otel_repair = b == _OTEL_REPAIR_BASE
     if otel_repair:
         selected_source = _OTEL_REPAIR_AM_SOURCE
@@ -3913,6 +3989,8 @@ def _publisher_git_inputs(
                 len(original) == len(observed) == 1, "publisher_repair_original_caller_coordinates"
             )
             actual = tuple(field.decode() for field in next(iter(observed)))
+            if ops_repair:
+                require(actual == _OTEL_REPAIR_AM_INPUTS[kind], "publisher_ops_caller_coordinates")
             if otel_repair:
                 require(
                     tuple(field.decode() for field in next(iter(original)))
@@ -4009,6 +4087,19 @@ def _publisher_git_inputs(
         )
     else:
         exact_data(accepted, incumbent)
+        if ops_repair:
+            from scripts.ci.prometheus_source_image import canonical_data
+
+            require(
+                accepted["source"] == _OTEL_REPAIR_AM_SOURCE
+                and hashlib.sha256(canonical_data(accepted)).hexdigest()
+                == _OTEL_REPAIR_AM_ACCEPTED_SHA256,
+                "publisher_ops_accepted_producer",
+            )
+            exact_data(
+                declared_producer(controller_tree, "_ALERT_OTEL_INPUTS"),
+                declared_producer(ast.parse(base[helper]), "_ALERT_OTEL_INPUTS"),
+            )
     image = incumbent["graph"]["manifest"]["digest"]
     require(re.fullmatch(_REPAIR_DIGEST, image) is not None, "publisher_repair_accepted_manifest")
     for path in compose:
@@ -4089,7 +4180,7 @@ def _publisher_input_source(
         )
         if native_job is None:
             raise ValueError("publisher_repair_original_native_producer")
-        if b == _OTEL_REPAIR_BASE:
+        if b in (_OTEL_REPAIR_BASE, _OPS_REPAIR_BASE):
             require(
                 source == _OTEL_REPAIR_AM_SOURCE
                 and (run, artifact, source) == _OTEL_REPAIR_AM_INPUTS[kind]

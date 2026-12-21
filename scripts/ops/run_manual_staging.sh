@@ -54,6 +54,8 @@ set -euo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 exec 8<&0 </dev/null
+# Keep the credential stream in the parent until every host check succeeds.
+{
 [[ $(id -u) == 0 && $(hostname -s) == pulseplate-staging-fra1-01 ]]
 [[ $(cat /var/lib/cloud/data/instance-id) == 594869239 ]]
 cd /srv/pulseplate-staging
@@ -142,7 +144,7 @@ for row in sys.stdin.read().splitlines():
 if len(paths) != 25:
     sys.exit(1)
 '
-/bin/bash ./deploy.sh --preflight-only "$backend" "$caddy" </dev/null
+/bin/bash ./deploy.sh --preflight-only "$backend" "$caddy" </dev/null 8<&- 9>&-
 require_window
 require_monitoring
 require_existing_postgres
@@ -157,6 +159,7 @@ services = json.load(sys.stdin)["services"]
 if any(services[k]["environment"]["FOOD_UPDATE_SCHEDULER_MODE"] != "external" for k in ("app", "worker")):
     sys.exit(1)
 '
+} 8<&-
 if [[ $1 == preflight ]]; then exit 0; fi
 [[ $1 == apply ]]
 # A second dispatch cannot consume this release even after a lost connection.
@@ -191,7 +194,7 @@ sys.exit(0 if valid and metadata == transitions == 1 else 1)
 run_driver() {
     local -a statuses
     if GHCR_USER=Katsiarynakavaleuskaya GHCR_TOKEN="$GHCR_TOKEN" \
-        /bin/bash ./deploy.sh "$backend" "$caddy" </dev/null 2>&1 | record_backup >"$receipt/backup"; then
+        /bin/bash ./deploy.sh "$backend" "$caddy" </dev/null 9>&- 2>&1 | record_backup 9>&- >"$receipt/backup"; then
         return 0
     else
         statuses=("${PIPESTATUS[@]}")

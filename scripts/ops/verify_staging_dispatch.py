@@ -69,6 +69,18 @@ SOURCES = (
     "deploy/systemd/pulseplate-premium-alias-checkpoint-failure.service.example",
     "deploy/systemd/pulseplate-postgres-backup.timer.example",
 )
+# The installed contract remains the original release. Pin the two reviewed
+# controller-only changes separately so a later change cannot enter this release.
+CONTROLLER_FILES = {
+    "scripts/deploy.sh": (
+        "100755",
+        "a7287aedd862ed3ae7c802d2855d96c77080d0130ed7a9a862746d7c0e90b7c3",  # pragma: allowlist secret - public file digest
+    ),
+    "scripts/ci/fetch_docker_source_artifacts.py": (
+        "100644",
+        "ab3bdabfb31f7ca79e940efc096a58df07cfd617b3bd8d50231c388fd915eacd",  # pragma: allowlist secret - public file digest
+    ),
+}
 RENAMES = {
     "scripts/deploy.sh": "deploy.sh",
     "deploy/systemd/pulseplate-staging-postgres-backup.service.example": (
@@ -233,13 +245,34 @@ def _check_artifact() -> None:
 def _bundle(controller: str) -> str:
     _require(_command("git", "rev-parse", "HEAD") == f"{controller}\n".encode(), "checkout")
     _command("git", "merge-base", "--is-ancestor", SOURCE, controller)
-    _command("git", "diff", "--quiet", "--no-ext-diff", SOURCE, controller, "--", *SOURCES)
+    unchanged = [source for source in SOURCES if source not in CONTROLLER_FILES]
+    _command("git", "diff", "--quiet", "--no-ext-diff", SOURCE, controller, "--", *unchanged)
     sums: dict[str, str] = {}
     for source in SOURCES:
         path = ROOT / source
         _require(path.resolve(strict=True) == path and path.is_file(), "bundle path")
         raw = _command("git", "cat-file", "blob", f"{SOURCE}:{source}")
-        _require(path.read_bytes() == raw, "bundle drift")
+        if source in CONTROLLER_FILES:
+            mode, digest = CONTROLLER_FILES[source]
+            entry = _command("git", "ls-tree", "-z", controller, "--", source)
+            _require(
+                re.fullmatch(
+                    mode.encode()
+                    + rb" blob [0-9a-f]{40}\t"
+                    + re.escape(source.encode())
+                    + rb"\x00",
+                    entry,
+                )
+                is not None,
+                "controller mode",
+            )
+            current = _command("git", "cat-file", "blob", f"{controller}:{source}")
+            _require(
+                hashlib.sha256(current).hexdigest() == digest and path.read_bytes() == current,
+                "controller drift",
+            )
+        else:
+            _require(path.read_bytes() == raw, "bundle drift")
         dest = RENAMES.get(source, source.removeprefix("deploy/"))
         sums[dest] = hashlib.sha256(raw).hexdigest()
     _require(len(sums) == 25, "bundle inventory")

@@ -786,8 +786,11 @@ never substitutes its images. A new pair needs a new review.
    authenticated identity with `controller_sha`, `source_run=50776573645`
    and `deploy=false`. Keep the returned run ID. The job verifies the
    original CD job, the exact retained attestation artifact, provenance
-   and SBOM results for both images, unchanged 25-file bundle, server identity,
-   marker and native v6 preflight. If the 14-day artifact is missing or
+   and SBOM results for both images, server identity, marker and native v6
+   preflight. The host must match all 25 files from the original release.
+   Check the controller's reviewed Alertmanager helper and staging wrapper
+   separately against their pinned hashes and Git modes. The remaining 23
+   files must match the release in both the controller and checkout. If the 14-day artifact is missing or
    expired, stop. A successful dry run proves neither registry access on
    the host nor a running release.
 4. For the approved cutover, submit a fresh dispatch with the same selection

@@ -305,3 +305,110 @@ GHCR_TOKEN=synthetic
 record_backup() { return 1; }
 """ + _remote_guard("run_driver") + "run_driver"
     assert _shell(code, {"CASE_DIR": str(tmp_path)}) == expected
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_deploy_reader_inherits_no_private_descriptors_while_parent_holds_lock(
+    tmp_path: Path, apply: bool
+) -> None:
+    script = DRIVER.read_text()
+    assert script.index("exec 8<&0") < script.index("\n{\n") < script.index("hostname -s")
+    assert script.index("} 8<&-") < script.index("read -r GHCR_TOKEN")
+    (tmp_path / "deploy.sh").write_text("""set -eu
+"$FIXTURE_PYTHON" -I -S -c '
+import fcntl, os
+assert not any(int(fd) > 2 and os.path.exists("/proc/self/fd/" + fd)
+               for fd in os.listdir("/proc/self/fd"))
+with open("lock") as lock:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        pass
+    else:
+        raise SystemExit("parent released the checkpoint lock")
+'
+""")
+    preflight = next(
+        line
+        for line in script.splitlines()
+        if line.startswith("/bin/bash ./deploy.sh --preflight-only")
+    )
+    invoke = "exec 8<&-\nrun_driver" if apply else preflight
+    code = (
+        """set -euo pipefail
+cd "$CASE_DIR"
+backend=test
+caddy=test
+receipt="$CASE_DIR"
+GHCR_TOKEN=synthetic
+exec 8</dev/null 9<>lock
+"$FIXTURE_PYTHON" -I -S -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)'
+record_backup() { cat >/dev/null; }
+"""
+        + _remote_guard("run_driver")
+        + invoke
+        + """
+[[ -e /proc/self/fd/9 ]]
+"""
+    )
+    assert _shell(code, {"CASE_DIR": str(tmp_path), "FIXTURE_PYTHON": sys.executable}) == 0
+
+
+@pytest.mark.parametrize("reject", [False, True])
+def test_manual_staging_preserves_the_input_line_across_preflight(
+    tmp_path: Path, reject: bool
+) -> None:
+    script = DRIVER.read_text().split("<<'REMOTE'\n", 1)[1].split("\nREMOTE\n", 1)[0]
+    # Replace unrelated host and Compose checks with an isolated lock and a probe.
+    before = script[script.index("exec 8<&0") : script.index("[[ $(id -u)")]
+    acquire = script[script.index('exec 9<>"$lock"') : script.index("require_window() {")]
+    preflight = next(
+        row
+        for row in script.splitlines()
+        if row.startswith("/bin/bash ./deploy.sh --preflight-only")
+    )
+    apply = script[script.index("} 8<&-") : script.index("record_backup() {")]
+    run = script[script.index("run_driver() {") : script.index("phase=postflight")]
+    (tmp_path / "deploy.sh").write_text("""set -eu
+[[ ! -e /proc/self/fd/8 && ! -e /proc/self/fd/9 ]]
+if [[ $1 == --preflight-only ]]; then
+    [[ -z ${GHCR_TOKEN+x} && ! -e receipt ]]
+    [[ $REJECT == no ]]
+    exit
+fi
+[[ $GHCR_TOKEN == synthetic-input && -d receipt ]]
+printf '%s\\n' invoked >> invoked
+""")
+    code = (
+        """set -euo pipefail
+cd "$CASE_DIR"
+backend=test
+caddy=test
+receipt="$CASE_DIR/receipt"
+lock="$CASE_DIR/lock"
+set -- apply test test test 71
+exec 0<<<synthetic-input
+"""
+        + before
+        + acquire
+        + """
+[[ ! -e /proc/self/fd/8 ]]
+"""
+        + preflight
+        + "\n"
+        + apply
+        + """
+record_backup() {
+    [[ ! -e /proc/self/fd/8 && ! -e /proc/self/fd/9 ]]
+    cat >/dev/null
+}
+"""
+        + run
+    )
+    status = _shell(code, {"CASE_DIR": str(tmp_path), "REJECT": "yes" if reject else "no"})
+    assert (status != 0) == reject
+    assert (tmp_path / "receipt").exists() is not reject
+    if reject:
+        assert not (tmp_path / "invoked").exists()
+    else:
+        assert (tmp_path / "invoked").read_text() == "invoked\n"
