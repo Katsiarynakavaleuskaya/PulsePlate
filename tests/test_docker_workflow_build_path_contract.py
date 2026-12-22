@@ -3510,7 +3510,7 @@ def test_backend_runtime_installs_official_bookworm_shadow_packages_at_fixed_flo
     ],
 )
 def test_runtime_base_requires_consistent_fixed_bookworm_pam(tmp_path: Path, case: str) -> None:
-    """Exercise the Dockerfile guard using controlled package rows and native dpkg ordering."""
+    """Exercise the Dockerfile guard with native dpkg or a closed three-version fixture."""
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
     runtime = dockerfile.split(f"FROM {BACKEND_PYTHON_BASE_IMAGE} AS runtime-base\n", 1)[1]
     install = runtime.split("\nRUN apt-get update \\\n", 1)[1].split("\n\n", 1)[0]
@@ -3522,12 +3522,42 @@ def test_runtime_base_requires_consistent_fixed_bookworm_pam(tmp_path: Path, cas
     assert 'dpkg --compare-versions "${pam_version}" ge "1.5.2-6+deb12u3"' in guard
     assert "dpkg --print-architecture" in guard
     shell = shutil.which("sh")
+    assert shell
     dpkg = shutil.which("dpkg")
-    assert shell and dpkg
-    (tmp_path / "dpkg").symlink_to(Path(dpkg).resolve(strict=True))
-    native = subprocess.run(
-        [dpkg, "--print-architecture"], capture_output=True, text=True, check=True, timeout=10
-    ).stdout.strip()
+    if dpkg is not None:
+        (tmp_path / "dpkg").symlink_to(Path(dpkg).resolve(strict=True))
+        native = subprocess.run(
+            [dpkg, "--print-architecture"], capture_output=True, text=True, check=True, timeout=10
+        ).stdout.strip()
+    else:
+        import platform
+
+        assert not Path("/etc/debian_version").exists(), "Debian requires native dpkg"
+        if sys.platform == "linux":
+            assert platform.freedesktop_os_release()["ID"] not in {"debian", "ubuntu"}
+        # UBI exercises only these three fixed command responses and the real shell guard.
+        native = "amd64"
+        protocol = tmp_path / "dpkg"
+        protocol.write_text(
+            r"""#!/bin/sh
+set -eu
+printf '%s\n' "$@" >> dpkg-args
+case "$VERSION" in
+    1.5.2-6+deb12u2|1.5.2-6+deb12u3|1.5.2-6+deb12u4) ;;
+    *) exit 93 ;;
+esac
+case "$#:$1" in
+    1:--print-architecture) echo amd64 ;;
+    2:--validate-version) test "$2" = "$VERSION" || exit 94 ;;
+    4:--compare-versions)
+        test "$2" = "$VERSION" && test "$3" = ge && test "$4" = 1.5.2-6+deb12u3 || exit 95
+        test "$VERSION" != 1.5.2-6+deb12u2 ;;
+    *) exit 96 ;;
+esac
+""",
+            encoding="utf-8",
+        )
+        protocol.chmod(0o700)
     version = {"old": "1.5.2-6+deb12u2", "later": "1.5.2-6+deb12u4"}.get(case, "1.5.2-6+deb12u3")
     query = tmp_path / "dpkg-query"
     query.write_text(
@@ -3576,6 +3606,16 @@ printf '%s\n' "$row"
         timeout=10,
         check=False,
     )
+    if dpkg is None:
+        assert (tmp_path / "dpkg-args").read_text().splitlines() == [
+            "--print-architecture",
+            "--validate-version",
+            version,
+            "--compare-versions",
+            version,
+            "ge",
+            "1.5.2-6+deb12u3",
+        ]
     if case in {"fixed", "later"}:
         assert result.returncode == 0 and result.stdout == "verified\n", result.stderr
         assert (tmp_path / "queries").read_text().splitlines() == list(names)
