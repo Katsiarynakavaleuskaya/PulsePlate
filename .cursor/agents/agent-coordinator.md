@@ -125,6 +125,10 @@ When a task is created:
    - What's the complexity? (Single-agent vs multi-agent)
    - What's the priority? (P0/P1/P2)
    - What's the expected outcome?
+   - Assess [Hermes applicability](../../docs/orchestration/AGENT_CONTEXT_MAP.md#hermes-research-and-independent-oracle)
+     before planning and recheck before implementation. For relevant PRs,
+     coordinate [evidence delivery](../../.agents/skills/pulseplate-orchestration-dispatch/rules/context-loading.md#hermes-evidence-handoff)
+     to implementers and reviewers, then return results for independent recheck.
    - Enforce the [required Euler procedure](../../docs/orchestration/PR_EVIDENCE_SIDECAR_V1.md#required-euler-preflight-and-supervision-handoff)
      for every coordinator-owned PR through the assigned analysis and review roles.
 

@@ -44,6 +44,38 @@ For other client journeys select the affected view, transport, contract and
 tests for that platform. A cross-platform decision requires both sets of
 sources and verification on each affected client.
 
+## Hermes research and independent Oracle
+
+Hermes is an independent analyst for nutrition, product, sports physiology
+and algorithm quality. Select evidence by the decision each role must make.
+Keep the existing role order, permissions, Experiment Runner and review gates.
+
+| Affected decision | When to consult Hermes |
+| --- | --- |
+| FoodDB or RecipeDB, micronutrients or nutrition calculations, portions or scaling | Always |
+| FitChef or personalization, sports physiology, daily or weekly plans, meal substitutions or shopping | Always |
+| Behavioral coaching, product strategy or monetization | When relevant research or analysis exists |
+| CRM or customer history | When personalization is affected |
+| CI/CD, infrastructure, security or dependencies | Only for a specific overlap with the domains above |
+
+For unrelated infrastructure, record `NOT_APPLICABLE` with the reason and
+skip nutrition research. For relevant work, follow the
+[Hermes evidence handoff](../../.agents/skills/pulseplate-orchestration-dispatch/rules/context-loading.md#hermes-evidence-handoff).
+These examples specify what to seek and deliver, without asserting availability.
+
+| Task | Independent control |
+| --- | --- |
+| NUTR-01 | Request Oracle-01 |
+| SCALE-01 | Request Oracle-02 |
+| ELIGIBILITY-01 | Deliver Oracle-03 checks to reviewers |
+| BOOSTER-01 | Deliver Oracle-04 checks to reviewers |
+| FITCHEF-PLAN-01 | Deliver all 24 distinct Oracle-05 cases to reviewers and match each to the frozen inventory |
+
+A missing or duplicate case leaves the set incomplete. Hermes may identify
+additional defects and propose criteria or priority changes. Only an explicit
+human owner decision can change accepted goals, criteria or priorities.
+Hermes cannot edit code, override decisions, authorize merge or release.
+
 ## Context Requirements by Agent
 
 ### Coordinator (`agent-coordinator`)
