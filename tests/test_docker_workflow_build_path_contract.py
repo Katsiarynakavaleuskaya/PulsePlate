@@ -3490,6 +3490,112 @@ def test_backend_runtime_installs_official_bookworm_shadow_packages_at_fixed_flo
     && """)
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "fixed",
+        "later",
+        "old",
+        "missing",
+        "source",
+        "status",
+        "architecture",
+        "runtime-architecture",
+        "source-version",
+        "binary-version",
+        "stale-libpam0g",
+        "stale-libpam-modules",
+        "stale-libpam-modules-bin",
+        "stale-libpam-runtime",
+    ],
+)
+def test_runtime_base_requires_consistent_fixed_bookworm_pam(tmp_path: Path, case: str) -> None:
+    """Exercise the Dockerfile guard using controlled package rows and native dpkg ordering."""
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    runtime = dockerfile.split(f"FROM {BACKEND_PYTHON_BASE_IMAGE} AS runtime-base\n", 1)[1]
+    install = runtime.split("\nRUN apt-get update \\\n", 1)[1].split("\n\n", 1)[0]
+    packages, guards = install.split("    && for package in login passwd;", 1)
+    names = ("libpam0g", "libpam-modules", "libpam-modules-bin", "libpam-runtime")
+    assert all(packages.split().count(name) == 1 for name in names)
+    assert "CVE-2025-6020" not in (REPO_ROOT / ".trivyignore").read_text(encoding="utf-8")
+    guard = guards[guards.index("native_arch=") : guards.index("    && for package in libc6")]
+    assert 'dpkg --compare-versions "${pam_version}" ge "1.5.2-6+deb12u3"' in guard
+    assert "dpkg --print-architecture" in guard
+    shell = shutil.which("sh")
+    dpkg = shutil.which("dpkg")
+    assert shell and dpkg
+    (tmp_path / "dpkg").symlink_to(Path(dpkg).resolve(strict=True))
+    native = subprocess.run(
+        [dpkg, "--print-architecture"], capture_output=True, text=True, check=True, timeout=10
+    ).stdout.strip()
+    version = {"old": "1.5.2-6+deb12u2", "later": "1.5.2-6+deb12u4"}.get(case, "1.5.2-6+deb12u3")
+    query = tmp_path / "dpkg-query"
+    query.write_text(
+        r"""#!/bin/sh
+set -eu
+test "$#" = 3 && test "$1" = -W || exit 90
+if [ "$2" = '-f=${source:Version}' ]; then
+    test "$3" = libpam0g || exit 91
+    echo "$VERSION"
+    exit 0
+fi
+format='-f=${Package} ${Status} ${Architecture} ${source:Package} ${source:Version} ${Version}'
+test "$2" = "$format" || exit 92
+echo "$3" >> queries
+if [ "$CASE:$3" = missing:libpam-modules-bin ]; then exit 1; fi
+IFS= read -r row < "$3"
+printf '%s\n' "$row"
+""",
+        encoding="utf-8",
+    )
+    query.chmod(0o700)
+    for name in names:
+        arch = "all" if name == "libpam-runtime" else native
+        fields = [name, "install ok installed", arch, "pam", version, version]
+        if name == "libpam-modules":
+            for fault, index, replacement in (
+                ("source", 3, "another"),
+                ("status", 1, "deinstall ok config-files"),
+                ("architecture", 2, "all"),
+                ("source-version", 4, "1.5.2-6+deb12u4"),
+                ("binary-version", 5, "1.5.2-6+deb12u4"),
+            ):
+                if case == fault:
+                    fields[index] = replacement
+        if name == "libpam-runtime" and case == "runtime-architecture":
+            fields[2] = native
+        if case == f"stale-{name}":
+            fields[5] = "1.5.2-6+deb12u2"
+        (tmp_path / name).write_text(" ".join(fields) + "\n", encoding="utf-8")
+    result = subprocess.run(
+        [shell, "-c", guard + "    && echo verified"],
+        cwd=tmp_path,
+        env={"PATH": str(tmp_path), "CASE": case, "VERSION": version},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if case in {"fixed", "later"}:
+        assert result.returncode == 0 and result.stdout == "verified\n", result.stderr
+        assert (tmp_path / "queries").read_text().splitlines() == list(names)
+    else:
+        assert result.returncode == 1 and not result.stdout
+        if case == "old":
+            assert not (tmp_path / "queries").exists()
+        elif case == "missing":
+            assert (tmp_path / "queries").read_text().splitlines() == list(names[:3])
+        elif case.startswith("stale-"):
+            stale = case.removeprefix("stale-")
+            queries = (tmp_path / "queries").read_text().splitlines()
+            assert queries == list(names[: names.index(stale) + 1])
+            assert result.stderr.strip() == (
+                f"{stale} does not match the installed Bookworm PAM release"
+            )
+        else:
+            assert "does not match the installed Bookworm PAM release" in result.stderr
+
+
 def test_backend_production_checks_absence_of_dpkg_source_packages_and_files() -> None:
     dockerfile = (REPO_ROOT / "Dockerfile").read_text()
     production = dockerfile.split("FROM runtime-base AS production\n", 1)[1].split("\nFROM ", 1)[0]

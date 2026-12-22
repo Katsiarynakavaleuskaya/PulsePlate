@@ -2152,6 +2152,10 @@ fixtures at `0644` inside a private temporary directory, leave generic package
 index overrides unset, use the locked pgvector binding for the full suite and
 prepare missing control objects separately with `make prepare-prometheus-control`.
 The Docker hook reports `NOT RUN` unless `RUN_DOCKER_BUILD_TEST=true`.
+For backend image remediation, verify the actual image ID and compare the raw
+HIGH/CRITICAL inventory (`--ignorefile /dev/null --ignore-unfixed=false`, no
+policy) with the qualified report against the same scanner database before
+publishing. Check available fixes even for previously ignored findings.
 
 Verify this hook on the supported shells from
 [the Bash portability lesson](../docs/ENGINEERING_LESSONS.md#3-bash-scripts-must-be-portable-bash-32),
