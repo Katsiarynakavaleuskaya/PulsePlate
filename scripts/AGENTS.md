@@ -1538,6 +1538,15 @@ and independently observed public-document hygiene still requires a correction.
   rescope. PyPI does not directly audit the private version; the separate final
   ten-lock audit and runtime/profile compatibility evidence remain required.
 
+- The pinned pre-push auditor checks the runtime lock through the same
+  validator as the six required hosted profiles. Keep the native exit,
+  report, stderr and `passed` verdict intact. The only temporary disposition
+  is the [Pillow 13.0.0 decision](../docs/security/CVE-2026-137940-pillow.md).
+  Check fresh public release metadata without credentials. Continue to use
+  the approved private proxy for every package operation. A changed release
+  inventory, unavailable proof, additional finding or expired decision blocks
+  acceptance. Remove this path on the first applicable release.
+
 - Owned offline validation children isolate package-index and credential
   environment controls from the base image. Do not inherit ambient pip/uv index
   overrides; negative tests inject their own synthetic controls.
