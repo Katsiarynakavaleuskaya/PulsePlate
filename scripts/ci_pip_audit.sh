@@ -22,27 +22,32 @@ trap cleanup_comparison EXIT
 overall_status=0
 
 manifests=("requirements.txt")
-if [[ -f "requirements-docker-runtime.txt" ]]; then
+report_prefix=""
+timeout_args=()
+validation_profile=hosted
+if [[ "$#" -eq 0 ]]; then
   manifests+=("requirements-docker-runtime.txt")
-fi
-if [[ -f "requirements-data.txt" ]]; then
   manifests+=("requirements-data.txt")
-fi
-if [[ -f "requirements-evals.txt" ]]; then
   manifests+=("requirements-evals.txt")
-fi
-if [[ -f "requirements-rag-vector.txt" ]]; then
   manifests+=("requirements-rag-vector.txt")
-fi
-if [[ -f "requirements-rag-vector-cpu.txt" ]]; then
   manifests+=("requirements-rag-vector-cpu.txt")
+elif [[ "$#" -eq 7 && "$1" == --requirement && "$2" == requirements.txt &&
+        "$3" == --no-deps && "$4" == --disable-pip && "$5" == --strict &&
+        "$6" == --timeout && "$7" == 60 && "${PRE_COMMIT:-}" == 1 && "${CI:-}" != true ]]; then
+  report_dir="$(mktemp -d "${TMPDIR:-/tmp}/pulseplate-push-audit.XXXXXXXX")"
+  report_prefix="$(cd "${report_dir}" && pwd -P)/"
+  timeout_args=(--timeout "$7")
+  validation_profile=pre-push
+else
+  echo "[ci_pip_audit] Invalid audit selection" >&2
+  exit 1
 fi
 
 for manifest in "${manifests[@]}"; do
   stem="${manifest%.txt}"
   comparison_dir="$(mktemp -d "${TMPDIR:-/tmp}/pulseplate-pip-audit.XXXXXXXX")"
   comparison_dir="$(cd "${comparison_dir}" && pwd -P)"
-  output="pip-audit-${stem}-${comparison_dir##*/}.json"
+  output="${report_prefix}pip-audit-${stem}-${comparison_dir##*/}.json"
   echo "[ci_pip_audit] Running pip-audit for ${manifest} -> ${output}" >&2
   if ! "${audit_python}" "${comparison_helper}" prepare \
     --manifest "${manifest}" --output "${output}" --work-dir "${comparison_dir}"; then
@@ -59,6 +64,7 @@ for manifest in "${manifests[@]}"; do
     -f json
     -o "${output}"
   )
+  if [[ -n "$report_prefix" ]]; then audit_args+=("${timeout_args[@]}"); fi
   scanner_env=(env -i "PATH=${PATH}" "HOME=${comparison_dir}/scanner-home"
     "LANG=C.UTF-8" "PIP_CONFIG_FILE=/dev/null" "PYTHONNOUSERSITE=1")
   if scanner_version="$("${scanner_env[@]}" "${auditor}" --version 2> "${output%.json}.stderr.log")"; then
@@ -75,12 +81,10 @@ for manifest in "${manifests[@]}"; do
   if ! "${audit_python}" "${comparison_helper}" validate \
     --manifest "${manifest}" --output "${output}" --work-dir "${comparison_dir}" \
     --scanner-exit "${audit_status}" --scanner-version "${scanner_version}" \
-    --auditor "${auditor}"; then
+    --auditor "${auditor}" --profile "$validation_profile"; then
     if [[ "${audit_status}" -eq 0 ]]; then
       audit_status=1
     fi
-  fi
-  if [[ "${audit_status}" -ne 0 ]]; then
     echo "[ci_pip_audit] ERROR: pip-audit failed for ${manifest} (exit ${audit_status})" >&2
     overall_status="${audit_status}"
   fi

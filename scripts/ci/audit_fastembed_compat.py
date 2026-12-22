@@ -9,6 +9,8 @@ follows from that comparison. Intermediate files carry bytes, not authority.
 from __future__ import annotations
 
 import argparse
+import base64
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -253,6 +255,83 @@ def _report_inventory(raw: bytes, expected: dict[str, str]) -> int:
     return findings
 
 
+# One owner-accepted risk. Neither a general allowlist nor an installer source.
+_PILLOW_CUTOFF = datetime(2027, 1, 21, 21, tzinfo=timezone.utc)
+_PILLOW_METADATA = "https://pypi.org/pypi/pillow/json"
+_PILLOW_RELEASES = "390e0677a7fbe71d335b9fb6c78129b96a2ce44b411dc218e67545bf3547ae45"  # pragma: allowlist secret - public PyPI release inventory
+_PILLOW_STDERR = "ee67b66c3ace0de4bd58b5a34234200dfaac5263b567946194b24b09a99d127d"  # pragma: allowlist secret - native scanner stderr
+_PILLOW_INPUTS = {
+    "requirements.txt": "0259c31274fcc0f38d7cca9976a9accdf2396f67c9a74a268365e6dc714fa25c",  # pragma: allowlist secret - public lockfile SHA-256
+    "requirements-docker-runtime.txt": "b114aa67db3a17054c6602999796678acd318228dfe4f75e39bf376d0ef64cc4",  # pragma: allowlist secret - public lockfile SHA-256
+    "requirements-rag-vector.txt": "b05db49ba66c53b6654112253dc4d2338c6c9d358a211ed0ff44d9100987cfb0",  # pragma: allowlist secret - public lockfile SHA-256
+    "requirements-rag-vector-cpu.txt": "1dabf57f7f19078f4402a0323a529ae44a53513b2919d268a803879b7ec0fcf4",  # pragma: allowlist secret - public lockfile SHA-256
+}
+_PILLOW_CVE = "CVE-2026-137940"
+_PILLOW_ALIAS = "GHSA-rr9w-vmjp-9cg9"
+
+
+def _audit_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _pillow_observation() -> dict[str, str] | None:
+    """Require the complete observed release inventory. Even unrelated drift stops this path."""
+    status, raw = fetch_project_page(_PILLOW_METADATA, timeout_seconds=15, max_bytes=REPORT_LIMIT)
+    if status != 200 or not 0 < len(raw) <= REPORT_LIMIT:
+        return None
+    page = json.loads(
+        raw,
+        object_pairs_hook=builder._json_object,
+        parse_constant=lambda _: (_ for _ in ()).throw(ValueError()),
+    )
+    releases = json.dumps(page["releases"], sort_keys=True, separators=(",", ":")).encode()
+    info = page["info"]
+    advisories = page["vulnerabilities"]
+    if not (
+        info["name"] == "pillow"
+        and info["version"] == "13.0.0"
+        and info["yanked"] is False
+        and _hash(releases) == _PILLOW_RELEASES
+        and type(advisories) is list
+        and len(advisories) == 1
+        and advisories[0]["id"] == _PILLOW_ALIAS
+        and advisories[0]["aliases"] == [_PILLOW_CVE]
+        and advisories[0]["fixed_in"] == []
+    ):
+        return None
+    now = _audit_now()
+    if now >= _PILLOW_CUTOFF:
+        return None
+    return {
+        "observed_at": now.isoformat(),
+        "source": _PILLOW_METADATA,
+        "metadata_sha256": _hash(raw),
+        "releases_sha256": _PILLOW_RELEASES,
+        "expires_at": _PILLOW_CUTOFF.isoformat(),
+    }
+
+
+def _pillow_risk(
+    manifest: Path, original: bytes, raw: bytes, stderr: bytes
+) -> dict[str, str] | None:
+    """Only called after strict full inventory and FastEmbed provenance validation."""
+    if (
+        manifest.parent != Path(".")
+        or _PILLOW_INPUTS.get(manifest.name) != _hash(original)
+        or _hash(stderr) != _PILLOW_STDERR
+        or _audit_now() >= _PILLOW_CUTOFF
+    ):
+        return None
+    findings = [
+        (dep["name"], dep["version"], vuln["id"], vuln.get("aliases"), vuln["fix_versions"])
+        for dep in json.loads(raw)["dependencies"]
+        for vuln in dep["vulns"]
+    ]
+    if findings != [("pillow", "13.0.0", _PILLOW_CVE, [_PILLOW_ALIAS], [])]:
+        return None
+    return _pillow_observation()
+
+
 def validate(
     manifest: Path,
     output: Path,
@@ -261,8 +340,13 @@ def validate(
     scanner_exit: int,
     scanner_version: str,
     auditor: str,
+    profile: str = "hosted",
 ) -> bool:
     """Rebind actual inputs/provenance and raw report; never trust a prepared verdict."""
+    if profile not in ("hosted", "pre-push") or (
+        profile == "pre-push" and manifest != Path("requirements.txt")
+    ):
+        raise AuditFailure("audit_profile_mismatch")
     original = builder._read_regular(work_dir / "original.txt", LOCK_LIMIT)
     if builder._read_regular(manifest, LOCK_LIMIT) != original:
         raise AuditFailure("original_manifest_changed")
@@ -283,6 +367,36 @@ def validate(
     except AuditFailure as exc:
         error = str(exc)
     passed = scanner_exit == 0 and error is None and findings == 0
+    accepted = None
+    policy_error = None
+    if (
+        error is None
+        and findings == 1
+        and type(scanner_exit) is int
+        and scanner_exit == 1
+        and scanner_version == "pip-audit 2.10.1"
+    ):
+        try:
+            accepted = _pillow_risk(manifest, original, raw, stderr)
+            if accepted is None:
+                policy_error = "temporary_risk_not_eligible"
+            if accepted is not None and (
+                builder._read_regular(manifest, LOCK_LIMIT) != original
+                or builder._read_regular(output, REPORT_LIMIT) != raw
+                or builder._read_regular(output.with_suffix(".stderr.log"), REPORT_LIMIT) != stderr
+                or builder._read_regular(work_dir / "comparand.txt", LOCK_LIMIT) != query
+                or (private and _prove_pair(work_dir) != provenance)
+                or _audit_now() >= _PILLOW_CUTOFF
+            ):
+                raise AuditFailure("evidence_changed_before_policy_decision")
+        except Exception as exc:
+            policy_error = (
+                "evidence_changed_before_policy_decision"
+                if accepted is not None
+                else "release_observation_unavailable"
+            )
+            accepted = None
+            print(f"[ci_pip_audit] {policy_error} ({type(exc).__name__})", file=sys.stderr)
     evidence = {
         "asset_type": "python_dependency_advisory_comparison",
         "policy_version": "fastembed-0.8.0-pulseplate.1-v1",
@@ -306,6 +420,7 @@ def validate(
             "json",
             "-o",
             str(output),
+            *(["--timeout", "60"] if profile == "pre-push" else []),
         ],
         "raw_report_sha256": _hash(raw),
         "raw_stderr_sha256": _hash(stderr),
@@ -316,6 +431,22 @@ def validate(
         "execution_evidence": "shell-reported exit; no independent execution attestation",
     }
     upstream_assets = [_hash(original), _hash(query), _hash(raw), _hash(stderr)]
+    if policy_error:
+        evidence["policy_error"] = policy_error
+        if policy_error == "evidence_changed_before_policy_decision":
+            evidence["original_report_base64"] = base64.b64encode(raw).decode("ascii")
+        if _hash(stderr) == _PILLOW_STDERR:
+            evidence["native_stderr"] = stderr.decode("ascii")
+    if accepted is not None:
+        evidence["temporary_risk"] = {
+            **accepted,
+            "package": "pillow",
+            "version": "13.0.0",
+            "id": _PILLOW_CVE,
+            "alias": _PILLOW_ALIAS,
+            "native_stderr": stderr.decode("ascii"),
+        }
+        upstream_assets.append(accepted["metadata_sha256"])
     if provenance is not None:
         upstream_assets.extend(provenance.values())
     evidence["upstream_assets"] = upstream_assets
@@ -329,7 +460,15 @@ def validate(
         output.with_suffix(".evidence.json"),
         (json.dumps(evidence, sort_keys=True, indent=2) + "\n").encode(),
     )
-    return passed
+    if accepted is not None:
+        if _audit_now() >= _PILLOW_CUTOFF:
+            raise AuditFailure("temporary_risk_expired")
+        print(
+            f"[ci_pip_audit] TEMPORARY RISK {_PILLOW_CVE} Pillow 13.0.0, "
+            f"native exit 1, expires {accepted['expires_at']} or earlier release. Evidence {output}",
+            file=sys.stderr,
+        )
+    return passed or accepted is not None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -341,6 +480,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--scanner-exit", type=int)
     parser.add_argument("--scanner-version")
     parser.add_argument("--auditor")
+    parser.add_argument("--profile", choices=("hosted", "pre-push"), default="hosted")
     args = parser.parse_args(argv)
     try:
         if args.phase == "prepare":
@@ -362,6 +502,7 @@ def main(argv: list[str] | None = None) -> int:
                 scanner_exit=args.scanner_exit,
                 scanner_version=args.scanner_version,
                 auditor=args.auditor,
+                profile=args.profile,
             )
             else 1
         )

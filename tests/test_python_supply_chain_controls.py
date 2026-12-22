@@ -4227,3 +4227,234 @@ def test_pip_audit_concurrent_invocations_keep_distinct_retained_outputs(tmp_pat
         assert Path(output).parent == Path(".") and output.startswith("pip-audit-")
         evidence = json.loads((tmp_path / output).with_suffix(".evidence.json").read_text())
         assert evidence["passed"] is True
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "accepted",
+        "push",
+        "scanner-failure",
+        "zero-exit",
+        "alias",
+        "extra",
+        "unrelated",
+        "wrong-package",
+        "version",
+        "fixed",
+        "missing-row",
+        "stderr",
+        "unknown-profile",
+        "wrong-source",
+        "duplicate",
+        "changed-input",
+        "changed-report",
+        "deadline",
+        "late",
+        "fix-released",
+        "metadata-drift",
+        "unknown",
+        "bad-json",
+        "bad-status",
+        "other-advisory",
+        "mixed",
+        "oversize",
+        "scanner-version",
+        "other-hash",
+    ],
+)
+def test_pillow_exception_preserves_native_failure_and_bounds_release(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str
+) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    cutoff = datetime(2027, 1, 21, 21, tzinfo=timezone.utc)
+    assert compat_audit._PILLOW_CUTOFF == cutoff
+    now = cutoff if case == "deadline" else cutoff - timedelta(minutes=1)
+    monkeypatch.setattr(compat_audit, "_audit_now", lambda: now)
+    monkeypatch.chdir(tmp_path)
+    work = tmp_path / "private"
+    work.mkdir(mode=0o700)
+    output = tmp_path / "report.json"
+    manifest = Path("requirements-data.txt" if case == "unknown-profile" else "requirements.txt")
+    manifest.write_bytes(b"pillow==13.0.0\nexample==1.0.0\n")
+    digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    monkeypatch.setattr(
+        compat_audit,
+        "_PILLOW_INPUTS",
+        {"requirements.txt": digest if case != "other-hash" else "a" * 64},
+    )
+    compat_audit.prepare(manifest, output, work)
+    finding = {"id": "CVE-2026-137940", "aliases": ["GHSA-rr9w-vmjp-9cg9"], "fix_versions": []}
+    deps: list[dict[str, Any]] = [
+        {"name": "pillow", "version": "13.0.0", "vulns": [finding]},
+        {"name": "example", "version": "1.0.0", "vulns": []},
+    ]
+    if case == "alias":
+        finding["aliases"] = ["GHSA-different"]
+    elif case == "extra":
+        deps[0]["vulns"].append(finding)
+    elif case == "unrelated":
+        finding["id"] = "CVE-2026-999999"
+    elif case == "wrong-package":
+        deps[1]["vulns"], deps[0]["vulns"] = deps[0]["vulns"], []
+    elif case == "version":
+        deps[0]["version"] = "12.3.0"
+    elif case == "fixed":
+        finding["fix_versions"] = ["13.1.0"]
+    elif case == "missing-row":
+        deps.pop()
+    elif case == "mixed":
+        deps[1]["vulns"].append({"id": "another", "fix_versions": []})
+    native = json.dumps({"dependencies": deps, "fixes": []}).encode()
+    output.write_bytes(native)
+    stderr = b"synthetic finding\n"
+    monkeypatch.setattr(compat_audit, "_PILLOW_STDERR", hashlib.sha256(stderr).hexdigest())
+    output.with_suffix(".stderr.log").write_bytes(b"broken" if case == "stderr" else stderr)
+    releases = {"13.0.0": [{"filename": "pillow-13.0.0.tar.gz"}]}
+    expected = hashlib.sha256(
+        json.dumps(releases, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    monkeypatch.setattr(compat_audit, "_PILLOW_RELEASES", expected)
+    if case == "metadata-drift":
+        releases["13.1.0"] = []
+    observations: list[str] = []
+
+    def fetch(url: str, *, timeout_seconds: float, max_bytes: int) -> tuple[int, bytes]:
+        nonlocal now
+        assert url == "https://pypi.org/pypi/pillow/json"
+        assert timeout_seconds == 15 and max_bytes == 16 * 1024**2
+        observations.append(url)
+        if case == "unknown":
+            raise TimeoutError("unavailable")
+        if case == "late":
+            now = cutoff
+        if case == "bad-json":
+            return 200, b"{"
+        if case == "duplicate":
+            return 200, b'{"releases":{},"releases":{}}'
+        if case == "oversize":
+            return 200, b" " * (max_bytes + 1)
+        if case == "changed-report":
+            output.write_bytes(b"changed")
+        if case == "changed-input":
+            manifest.write_text("pillow==13.1.0\n")
+        page = {
+            "releases": releases,
+            "info": {
+                "name": "other" if case == "wrong-source" else "pillow",
+                "version": "13.1.0" if case == "fix-released" else "13.0.0",
+                "yanked": False,
+            },
+            "vulnerabilities": [
+                {
+                    "id": "other" if case == "other-advisory" else "GHSA-rr9w-vmjp-9cg9",
+                    "aliases": ["CVE-2026-137940"],
+                    "fixed_in": [],
+                }
+            ],
+        }
+        return (503 if case == "bad-status" else 200), json.dumps(page).encode()
+
+    monkeypatch.setattr(compat_audit, "fetch_project_page", fetch)
+    code = {"scanner-failure": 2, "zero-exit": 0}.get(case, 1)
+
+    def validate() -> bool:
+        return compat_audit.validate(
+            manifest,
+            output,
+            work,
+            scanner_exit=code,
+            scanner_version="pip-audit 2.10.0" if case == "scanner-version" else "pip-audit 2.10.1",
+            auditor="/synthetic/pip-audit",
+            profile="pre-push" if case == "push" else "hosted",
+        )
+
+    accepted = case in {"accepted", "push"}
+    assert validate() is accepted
+    evidence = json.loads(output.with_suffix(".evidence.json").read_bytes())
+    assert evidence["passed"] is False and evidence["scanner_exit"] == code
+    if case == "changed-report":
+        import base64
+
+        assert output.read_bytes() == b"changed"
+        assert base64.b64decode(evidence["original_report_base64"], validate=True) == native
+    else:
+        assert output.read_bytes() == native
+    assert ("temporary_risk" in evidence) is accepted
+    if case in {"late", "deadline", "bad-status", "metadata-drift", "fix-released", "oversize"}:
+        assert evidence["policy_error"] == "temporary_risk_not_eligible"
+        assert evidence["native_stderr"].encode() == stderr
+    if case in {"unknown", "changed-input", "changed-report"}:
+        assert evidence["policy_error"] == (
+            "release_observation_unavailable"
+            if case == "unknown"
+            else "evidence_changed_before_policy_decision"
+        )
+        assert evidence["native_stderr"].encode() == stderr
+        assert evidence["raw_report_sha256"] == hashlib.sha256(native).hexdigest()
+    if accepted:
+        assert len(observations) == 1
+        assert evidence["findings"] == 1
+        assert evidence["temporary_risk"]["native_stderr"].encode() == stderr
+        assert evidence["temporary_risk"]["expires_at"] == cutoff.isoformat()
+        assert ("--timeout" in evidence["scanner_argv"]) is (case == "push")
+
+
+def test_pip_audit_requires_every_profile_even_when_a_lock_is_missing(tmp_path: Path) -> None:
+    fake_bin, log = _fake_strict_auditor(tmp_path)
+    (tmp_path / "requirements-rag-vector.txt").unlink()
+    result = _run_strict_audit_shell(tmp_path, fake_bin)
+    assert (
+        result.returncode == 1 and "one or more dependency manifests failed audit" in result.stderr
+    )
+    assert len(log.read_text().splitlines()) == 5
+    assert "requirements-rag-vector-cpu" in log.read_text()
+
+
+def test_pillow_push_audit_publishes_to_real_private_temp_root(tmp_path: Path) -> None:
+    fake_bin, log = _fake_strict_auditor(tmp_path)
+    alias = tmp_path / "alias"
+    alias.symlink_to(tmp_path / "temporary", target_is_directory=True)
+    command = [
+        "/bin/bash",
+        str(REPO_ROOT / "scripts/ci_pip_audit.sh"),
+        "--requirement",
+        "requirements.txt",
+        "--no-deps",
+        "--disable-pip",
+        "--strict",
+        "--timeout",
+        "60",
+    ]
+    env = {
+        "PRE_COMMIT": "1",
+        "VENV_PYTHON": sys.executable,
+        "PATH": str(fake_bin) + os.pathsep + os.defpath,
+        "HOME": str(tmp_path / "controller-home"),
+        "TMPDIR": str(alias),
+    }
+    result = subprocess.run(
+        command, cwd=tmp_path, env=env, text=True, capture_output=True, timeout=30, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    (output,) = _strict_audit_outputs(log)
+    path = Path(output)
+    assert path.resolve(strict=True) == path
+    assert path.parent.parent == (tmp_path / "temporary").resolve()
+    assert path.parent.stat().st_mode & 0o077 == 0
+    evidence = json.loads(path.with_suffix(".evidence.json").read_bytes())
+    assert evidence["scanner_argv"][1:] == json.loads(log.read_text())
+    assert evidence["scanner_argv"][-2:] == ["--timeout", "60"]
+    for mutation in ({"PRE_COMMIT": ""}, {"CI": "true"}):
+        rejected = subprocess.run(
+            command,
+            cwd=tmp_path,
+            env={**env, **mutation},
+            text=True,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        assert rejected.returncode == 1 and "Invalid audit selection" in rejected.stderr
+    assert len(log.read_text().splitlines()) == 1

@@ -1796,3 +1796,35 @@ def test_resource_cost_cli_has_exact_backend_and_security_routing(source: str) -
     assert (
         not sibling.backend_shared and not sibling.run_backend_blocking and not sibling.run_security
     )
+
+
+def test_pillow_risk_uses_one_strict_hook_and_keeps_hosted_inventory() -> None:
+    config = yaml.safe_load((REPO_ROOT / ".pre-commit-config.yaml").read_text())
+    (hook,) = [
+        hook
+        for repo in config["repos"]
+        if repo["repo"] == "https://github.com/pypa/pip-audit" and repo["rev"] == "v2.10.1"
+        for hook in repo["hooks"]
+        if hook["id"] == "pip-audit"
+    ]
+    assert hook["entry"] == "bash scripts/ci_pip_audit.sh"
+    assert hook["stages"] == ["pre-push"] and hook["verbose"] is True
+    assert hook["args"] == [
+        "--requirement",
+        "requirements.txt",
+        "--no-deps",
+        "--disable-pip",
+        "--strict",
+        "--timeout",
+        "60",
+    ]
+    script = PIP_AUDIT_HELPER.read_text()
+    assert set(re.findall(r'manifests(?:\+)?=\("([^"]+)"\)', script)) == {
+        "requirements.txt",
+        "requirements-docker-runtime.txt",
+        "requirements-data.txt",
+        "requirements-evals.txt",
+        "requirements-rag-vector.txt",
+        "requirements-rag-vector-cpu.txt",
+    }
+    assert "--ignore-vuln" not in script

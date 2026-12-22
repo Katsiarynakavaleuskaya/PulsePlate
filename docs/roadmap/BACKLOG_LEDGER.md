@@ -23,6 +23,15 @@ If it is not recorded here — it does not exist.
 
 ## Open Items
 
+<a id="ledger-p1-pillow-137940"></a>
+- [ ] P1: Retire the temporary Pillow 13.0.0 audit decision and upgrade affected profiles
+  - Owner: security-auditor / agent-coordinator
+  - Priority: P1
+  - Target PR: `codex/pillow-audit-137940` for the bounded decision, then the first applicable Pillow security upgrade.
+  - Reason for deferral: [CVE-2026-137940](../security/CVE-2026-137940-pillow.md) affects the current release. The upstream fix is announced but unavailable in the recorded index inventory.
+  - DoD: Recheck the release source weekly and before merge. Remove the exception at the first applicable release or by 2027-01-21T21:00:00Z. Regenerate affected locks through the approved proxy, reverify FastEmbed and both vector profiles, complete the independent ten-lock audit and require clean native checks.
+  - Rollback: Revert the decision and retain the native audit failure until remediation.
+
 <a id="ledger-p1-virtualenv-activation-202611"></a>
 - [ ] Remediate the virtualenv Bash activation advisory in tooling profiles (DEP-SEC-VIRTUALENV-1)
   - Owner: security-auditor / agent-coordinator.

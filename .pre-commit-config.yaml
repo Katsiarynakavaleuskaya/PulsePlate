@@ -130,6 +130,8 @@ repos:
     hooks:
       - id: pip-audit
         name: pip-audit (pip vulns)
+        entry: bash scripts/ci_pip_audit.sh
+        verbose: true
         stages: [pre-push]
         args:
           - --requirement
