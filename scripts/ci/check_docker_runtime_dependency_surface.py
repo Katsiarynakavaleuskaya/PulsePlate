@@ -3253,8 +3253,8 @@ _OPS_REPAIR_BASE = (
     "1bdcd7fc0fb91cb7b2726f923169fc00760b697a"  # pragma: allowlist secret - public squash
 )
 _OPS_REPAIR_BRANCH = "codex/ops03a-staging-dispatch"
-_OPS_REPAIR_TECHNICAL = "923b1cfb56ed4dc1a1c618e8166e67bff379ca2a"  # pragma: allowlist secret
-_OPS_REPAIR_DELTA_SHA256 = "7fd861ad88b2abafe2cab72c6f8b795228fad6a759feef8c3e7b91f69e608db4"  # pragma: allowlist secret - reviewed Git objects
+_OPS_REPAIR_TECHNICAL = ""  # pragma: allowlist secret
+_OPS_REPAIR_DELTA_SHA256 = "cf17019f3e619137650f431e7189e0d70f75954196baa6620f470934e4e68d52"  # pragma: allowlist secret - reviewed Git objects
 _OPS_REPAIR_PATHS = frozenset(
     {
         ".github/workflows/cd.yml",
@@ -3272,6 +3272,9 @@ _OPS_REPAIR_PATHS = frozenset(
         "docs/security/CVE-2025-6020-pam.md",
         "docs/security/CVE-2026-137940-pillow-backport.md",
         "docs/security/CVE-2026-146838-glibc.md",
+        "docs/security/PR_2523_RUBYZIP.md",
+        "ios/Gemfile",
+        "ios/Gemfile.lock",
         "requirements-ci-lite.in",
         "requirements-ci-lite.txt",
         "requirements-dev.in",
@@ -3288,6 +3291,7 @@ _OPS_REPAIR_PATHS = frozenset(
         "scripts/ci/build_pillow_backport.py",
         "scripts/ci/check_docker_runtime_dependency_surface.py",
         "scripts/ci/check_private_python_proxy_health.py",
+        "scripts/ci/check_rubyzip_fastlane.rb",
         "scripts/ci/check_trivy_ignore_policy_native.py",
         "scripts/ci/compile_locked_python_requirements.py",
         "scripts/ci/fetch_docker_source_artifacts.py",
@@ -3317,6 +3321,7 @@ _OPS_REPAIR_PATHS = frozenset(
         "tests/test_pillow_backport.py",
         "tests/test_pre_commit_hook_python_resolver.py",
         "tests/test_python_supply_chain_controls.py",
+        "tests/test_rubyzip_fastlane.rb",
         "tests/test_staging_manual_workflow.py",
         "tests/test_staging_runtime_diagnostics.py",
         "tests/test_trivy_ignore_policy_expiry.py",
