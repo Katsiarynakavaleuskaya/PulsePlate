@@ -11396,7 +11396,13 @@ class _BackendPolicyFixture:
             "Metadata": {"ImageID": self.image_id},
         }
         self.calls: list[list[str]] = []
-        self.packages = "dpkg\t1.21.23\nbase-files\t12\n"
+        self.packages = (
+            "dpkg\t1.21.23\tamd64\tinstall ok installed\n"
+            "base-files\t12\tamd64\tinstall ok installed\n"
+            "libc-bin\t2.36-9+deb12u15\tamd64\tinstall ok installed\n"
+            "libc6\t2.36-9+deb12u15\tamd64\tinstall ok installed\n"
+        )
+        self.locales = "C\nC.utf8\nPOSIX\n"
         self.probe_error: RuntimeError | None = None
         self.inert = (
             Path(__file__).resolve().parents[1] / "trivy" / "ignore-policy.rego"
@@ -11477,15 +11483,18 @@ class _BackendPolicyFixture:
             }.issubset(args[1:-3]), args
             if self.probe_error is not None:
                 raise self.probe_error
-            stdout = self.packages
+            assert "${Architecture}" in args[-1] and "${Status}" in args[-1]
+            assert "exec /usr/bin/locale -a" in args[-1]
+            stdout = self.packages + "--locales--\n" + self.locales
         return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
 
     def prepare(self) -> None:
         runtime_surface._prepare_backend_policy(self.image, staging=self.staging)
 
-    def assert_activated(self) -> None:
-        inactive = b"false  # backend-image: disabled"
-        active = b"true  # backend-image: " + self.image_id.encode()
+    def assert_activated(self, *, glibc: bool = True) -> None:
+        inactive = b'backend_scope := "disabled"  # backend-image: disabled'
+        scope = "dpkg-glibc" if glibc else "dpkg"
+        active = f'backend_scope := "{scope}"  # backend-image: {self.image_id}'.encode()
         assert self.inert.count(inactive) == 1
         assert self.policy.read_bytes() == self.inert.replace(inactive, active)
         assert self.tracked.read_bytes() == self.inert
@@ -11586,7 +11595,7 @@ def test_backend_policy_rejects_source_extraction_before_activation(
         expected_error: type[Exception] = RuntimeError
         diagnostic = "simulated source path found"
     else:
-        case.packages += f"{source_signal}\t1.21.23\n"
+        case.packages += f"{source_signal}\t1.21.23\tamd64\tinstall ok installed\n"
         expected_error = ValueError
         diagnostic = "Backend source packages"
 
@@ -11597,6 +11606,57 @@ def test_backend_policy_rejects_source_extraction_before_activation(
     assert "/usr/share/perl5/Dpkg/Source" in probe[-1]
     assert case.policy.read_bytes() == case.inert
     assert case.tracked.read_bytes() == case.inert
+
+
+@pytest.mark.parametrize("package", ["libc6", "libc-bin"])
+@pytest.mark.parametrize("fault", ["absent", "patched", "architecture", "status", "locale"])
+def test_glibc_scope_requires_both_installed_rows_and_exact_locales(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, package: str, fault: str
+) -> None:
+    case = _BackendPolicyFixture(tmp_path, monkeypatch, "publish")
+    exact = f"{package}\t2.36-9+deb12u15\tamd64\tinstall ok installed\n"
+    replacement = {
+        "absent": "",
+        "patched": exact.replace("deb12u15", "deb12u16"),
+        "architecture": exact.replace("amd64", "arm64"),
+        "status": exact.replace("install ok installed", "deinstall ok config-files"),
+        "locale": exact,
+    }[fault]
+    assert case.packages.count(exact) == 1
+    case.packages = case.packages.replace(exact, replacement)
+    if fault == "locale":
+        case.locales += "en_US.utf8\n"
+    case.prepare()
+    case.assert_activated(glibc=False)
+    runtime_surface._finish_backend_policy(case.image, case.report)
+    assert case.policy.read_bytes() == case.inert
+
+
+@pytest.mark.parametrize(
+    "fault", ["duplicate", "truncated", "version", "status", "empty", "duplicate-locale", "bad"]
+)
+def test_glibc_malformed_evidence_leaves_backend_policy_disabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    case = _BackendPolicyFixture(tmp_path, monkeypatch, "build")
+    if fault == "duplicate":
+        case.packages += case.packages
+    elif fault == "truncated":
+        case.packages += "libc6\t2.36\n"
+    elif fault == "version":
+        case.packages = case.packages.replace("2.36-9+deb12u15", "")
+    elif fault == "status":
+        case.packages = case.packages.replace("install ok installed", "invalid")
+    elif fault == "empty":
+        case.locales = ""
+    elif fault == "duplicate-locale":
+        case.locales += "POSIX\n"
+    else:
+        case.locales += "unexpected detail\n"
+    with pytest.raises(ValueError, match="inventory malformed"):
+        case.prepare()
+    assert case.policy.read_bytes() == case.inert
+    assert not runtime_surface._backend_scan_record().exists()
 
 
 def test_backend_policy_rejects_active_policy_symlink(

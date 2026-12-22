@@ -10624,8 +10624,8 @@ def _backend_image_id(image: str, *, staging: bool) -> str:
     return image_id
 
 
-def _check_backend_source_absence(image_id: str) -> None:
-    """Probe the final filesystem by immutable config ID, including dangling links."""
+def _check_backend_source_absence(image_id: str) -> bool:
+    """Require source absence and independently qualify the exact glibc environment."""
     if not _BACKEND_ID.fullmatch(image_id):
         raise ValueError("Backend image identity required")
     probe = r"""
@@ -10634,7 +10634,10 @@ for path in /usr/bin/dpkg-source /usr/local/bin/dpkg-source \
     /usr/share/perl5/Dpkg/Source /usr/share/perl5/Dpkg/Source/Package/V3/Quilt.pm; do
     if [ -e "$path" ] || [ -L "$path" ]; then exit 1; fi
 done
-exec /usr/bin/dpkg-query -W -f='${Package}\t${Version}\n'
+export LC_ALL=C
+/usr/bin/dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\t${Status}\n'
+printf '%s\n' '--locales--'
+exec /usr/bin/locale -a
 """
     result = _run_docker(
         [
@@ -10651,18 +10654,41 @@ exec /usr/bin/dpkg-query -W -f='${Package}\t${Version}\n'
             probe,
         ]
     )
-    packages: set[str] = set()
-    for line in result.stdout.splitlines():
-        name, _, version = line.partition("\t")
+    inventory, marker, locale_output = result.stdout.partition("\n--locales--\n")
+    locales = locale_output.splitlines()
+    if (
+        not marker
+        or not locales
+        or len(set(locales)) != len(locales)
+        or any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]*", value) for value in locales)
+    ):
+        raise ValueError("Backend locale inventory malformed")
+    packages: dict[str, tuple[str, str, str]] = {}
+    for line in inventory.splitlines():
+        fields = line.split("\t")
+        if len(fields) != 4:
+            raise ValueError("Backend source packages inventory malformed")
+        name, version, architecture, status = fields
         if (
             not re.fullmatch(r"[a-z0-9][a-z0-9+.-]+", name)
-            or not re.fullmatch(r"[^\s]+", version)
+            or not re.fullmatch(r"[0-9][A-Za-z0-9.+:~-]*", version)
+            or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", architecture)
+            or not re.fullmatch(
+                r"(unknown|install|hold|deinstall|purge) (ok|reinstreq) "
+                r"(not-installed|config-files|half-installed|unpacked|half-configured|"
+                r"triggers-awaited|triggers-pending|installed)",
+                status,
+            )
             or name in packages
         ):
             raise ValueError("Backend source packages inventory malformed")
-        packages.add(name)
-    if "dpkg" not in packages or packages & {"dpkg-dev", "libdpkg-perl"}:
+        packages[name] = (version, architecture, status)
+    if "dpkg" not in packages or packages.keys() & {"dpkg-dev", "libdpkg-perl"}:
         raise ValueError("Backend source packages present or inventory missing")
+    return set(locales) == {"C", "C.utf8", "POSIX"} and all(
+        packages.get(name) == ("2.36-9+deb12u15", "amd64", "install ok installed")
+        for name in ("libc6", "libc-bin")
+    )
 
 
 def _backend_scan_record() -> Path:
@@ -10676,7 +10702,7 @@ def _prepare_backend_policy(image: str, *, staging: bool = False) -> None:
     scan = Path(".trivy-ignore-policy.rego")
     policy._verify_policy_copy(shared, scan)
     image_id = _backend_image_id(image, staging=staging)
-    _check_backend_source_absence(image_id)
+    glibc = _check_backend_source_absence(image_id)
     if _backend_image_id(image, staging=staging) != image_id:
         raise ValueError("Backend image identity changed during inspection")
     source = policy._policy_bytes(shared)
@@ -10684,7 +10710,7 @@ def _prepare_backend_policy(image: str, *, staging: bool = False) -> None:
         policy.verify_retired_policy(source)
         active = source
     else:
-        active = policy.backend_policy_bytes(source, image_id)
+        active = policy.backend_policy_bytes(source, image_id, glibc=glibc)
     if not staging:
         with _backend_scan_record().open("x", encoding="ascii") as record:
             record.write(image_id + "\n" + hashlib.sha256(active).hexdigest())
