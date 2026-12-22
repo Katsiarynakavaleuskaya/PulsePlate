@@ -6305,7 +6305,7 @@ def _assert_frontend_node24_build_and_precommit_contract(
     ]
     assert len(matching_hooks) == 1
     hook = matching_hooks[0]
-    assert hook["entry"] == 'bash -c "cd frontend && npm run test:precommit"'
+    assert hook["entry"] == "bash scripts/hooks/frontend_tests.sh"
     assert hook["language"] == "system"
     assert hook["pass_filenames"] is False
     assert hook["stages"] == ["pre-commit"]
