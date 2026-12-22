@@ -231,6 +231,33 @@ def test_dispatch_exports_exact_installed_files(dispatch: SimpleNamespace) -> No
 
 
 @pytest.mark.parametrize(
+    ("source", "installed"),
+    [
+        ("scripts/deploy.sh", "deploy.sh"),
+        (
+            "scripts/ci/fetch_docker_source_artifacts.py",
+            "scripts/ci/fetch_docker_source_artifacts.py",
+        ),
+    ],
+)
+def test_host_bundle_keeps_source_digest_for_controller_only_changes(
+    dispatch: SimpleNamespace, source: str, installed: str
+) -> None:
+    """The staged checkout can differ from the release installed on the host."""
+    assert verify.main(dispatch.args) == 0
+    encoded = dispatch.output.read_text().split("bundle_sha256=", 1)[1].strip()
+    rows = base64.b64decode(encoded, validate=True).decode("ascii").splitlines()
+    # The fixture serves the literal source path as each original release blob.
+    release_digest = hashlib.sha256(source.encode()).hexdigest()
+    controller_digest = hashlib.sha256((verify.ROOT / source).read_bytes()).hexdigest()
+    assert controller_digest == verify.CONTROLLER_FILES[source][1]
+    assert release_digest != controller_digest
+    assert [row for row in rows if row.endswith(f"  {installed}")] == [
+        f"{release_digest}  {installed}"
+    ]
+
+
+@pytest.mark.parametrize(
     "endpoint,key,value,reason",
     [
         (RUN, "head_sha", CONTROLLER, "source CD run"),

@@ -251,7 +251,7 @@ def _bundle(controller: str) -> str:
     for source in SOURCES:
         path = ROOT / source
         _require(path.resolve(strict=True) == path and path.is_file(), "bundle path")
-        raw = _command("git", "cat-file", "blob", f"{SOURCE}:{source}")
+        release_blob = _command("git", "cat-file", "blob", f"{SOURCE}:{source}")
         if source in CONTROLLER_FILES:
             mode, digest = CONTROLLER_FILES[source]
             entry = _command("git", "ls-tree", "-z", controller, "--", source)
@@ -266,15 +266,18 @@ def _bundle(controller: str) -> str:
                 is not None,
                 "controller mode",
             )
-            current = _command("git", "cat-file", "blob", f"{controller}:{source}")
+            controller_blob = _command("git", "cat-file", "blob", f"{controller}:{source}")
             _require(
-                hashlib.sha256(current).hexdigest() == digest and path.read_bytes() == current,
+                hashlib.sha256(controller_blob).hexdigest() == digest
+                and path.read_bytes() == controller_blob,
                 "controller drift",
             )
         else:
-            _require(path.read_bytes() == raw, "bundle drift")
+            _require(path.read_bytes() == release_blob, "bundle drift")
         dest = RENAMES.get(source, source.removeprefix("deploy/"))
-        sums[dest] = hashlib.sha256(raw).hexdigest()
+        # run_manual_staging.sh checks all 25 files already installed from SOURCE.
+        # The two controller-only revisions stay on the runner and are never copied.
+        sums[dest] = hashlib.sha256(release_blob).hexdigest()
     _require(len(sums) == 25, "bundle inventory")
     lines = "".join(f"{sums[name]}  {name}\n" for name in sorted(sums))
     return base64.b64encode(lines.encode("ascii")).decode("ascii")

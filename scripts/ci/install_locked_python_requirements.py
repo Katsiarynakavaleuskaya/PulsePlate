@@ -998,20 +998,23 @@ def _pillow_backport_read(url: str, limit: int, credentialed_home: Path | None) 
 
     if not url.startswith(PILLOW_BACKPORT_INDEX):
         raise RuntimeError("Unexpected Pillow backport index.")
-    parsed = urlparse(url)
-    if credentialed_home is None:
-        authorization = _admit_private_proxy_netrc_auth(parsed_url=parsed, trusted_host=None)
-    else:
-        # The lock compiler has a separately captured, restricted credential HOME.
-        authorization = basic_auth_from_netrc(
-            parsed.netloc, netrc_file=credentialed_home / ".netrc"
+    try:
+        parsed = urlparse(url)
+        if credentialed_home is None:
+            authorization = _admit_private_proxy_netrc_auth(parsed_url=parsed, trusted_host=None)
+        else:
+            # The lock compiler has a separately captured, restricted credential HOME.
+            authorization = basic_auth_from_netrc(
+                parsed.netloc, netrc_file=credentialed_home / ".netrc"
+            )
+        status, body = fetch_project_page(
+            url,
+            timeout_seconds=60,
+            max_bytes=limit,
+            authorization_header=authorization,
         )
-    status, body = fetch_project_page(
-        url,
-        timeout_seconds=60,
-        max_bytes=limit,
-        authorization_header=authorization,
-    )
+    except (OSError, http.client.HTTPException, RuntimeError, ValueError, TypeError):
+        raise RuntimeError("Pillow backport read failed.") from None
     if status != 200 or not isinstance(body, bytes) or len(body) > limit:
         raise RuntimeError("Pillow backport read failed.")
     return body
@@ -1093,23 +1096,54 @@ def fetch_pillow_backport_wheel(
     return payload
 
 
-def stage_pillow_backport(
-    *, wheelhouse: Path, python_executable: str, credentialed_home: Path | None = None
-) -> None:
-    """Acquire only the target-compatible pinned binary into a new wheelhouse."""
-    require_current_pillow_backport()
-    if Path(python_executable).samefile(sys.executable):
+def _pillow_target_filename(python_executable: str) -> str:
+    """Use the target pip's own ABI and glibc checks. Never synthesize manylinux tags."""
+    target = resolve_python_executable(python_executable)
+    if target == resolve_python_executable(sys.executable):
         from pip._vendor.packaging.tags import sys_tags
 
         supported = {str(tag) for tag in sys_tags()}
     else:
-        supported = _supported_wheel_tags_for_python(python_executable)
+        # The target pip is the installer for this profile. Suppress site startup,
+        # .pth processing and ambient imports, including in a different venv.
+        probe = _PREFIX_ONLY_PROBE + """
+sys.path.extend(site.getsitepackages())
+from pip._vendor.packaging.tags import sys_tags
+matches = {str(tag) for tag in sys_tags()}.intersection(sys.argv[2:])
+with open(sys.argv[1], 'x', encoding='ascii') as stream:
+    stream.write('\\n'.join(sorted(matches)))
+"""
+        tags = sorted(
+            tag for name in PILLOW_BACKPORTS for tag in (_wheel_filename_tags(name) or ())
+        )
+        with tempfile.TemporaryDirectory(prefix="pulseplate-pillow-tags-") as directory:
+            result = Path(directory) / "tags"
+            run_command(
+                [target, "-I", "-S", "-c", probe, str(result), *tags],
+                environment={},
+                timeout=30,
+            )
+            try:
+                observed = _read_regular_input(result, maximum=1024).decode("ascii").splitlines()
+            except (OSError, UnicodeError):
+                raise RuntimeError("Unable to read private Pillow target tags.") from None
+        supported = set(observed)
+        if not supported.issubset(tags) or len(observed) != len(supported):
+            raise RuntimeError("Invalid private Pillow target tags.")
     selected = [
         name for name in PILLOW_BACKPORTS if (_wheel_filename_tags(name) or set()) & supported
     ]
     if len(selected) != 1:
         raise RuntimeError("Expected one compatible private Pillow target.")
-    filename = selected[0]
+    return selected[0]
+
+
+def stage_pillow_backport(
+    *, wheelhouse: Path, python_executable: str, credentialed_home: Path | None = None
+) -> None:
+    """Acquire only the target-compatible pinned binary into a new wheelhouse."""
+    require_current_pillow_backport()
+    filename = _pillow_target_filename(python_executable)
     links = pillow_backport_links(credentialed_home=credentialed_home)
     payload = fetch_pillow_backport_wheel(
         filename, links[filename], credentialed_home=credentialed_home
@@ -4013,6 +4047,8 @@ def install_from_wheelhouse(
             wheel_path=candidates[0],
             expected_artifacts=frozenset({("pillow", PILLOW_PRIVATE_VERSION)}),
         )
+        if pillow.path.name != _pillow_target_filename(python_executable):
+            raise RuntimeError("Private Pillow wheel differs from the target interpreter.")
     for requirement_file in requirement_files:
         with effective_constraints_file_for_requirement(
             requirement_file,
@@ -4792,7 +4828,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 0
             with tempfile.TemporaryDirectory(prefix="pulseplate-sdk-wheelhouse-") as temporary:
                 wheelhouse = args.wheelhouse_dir or (Path(temporary) / "wheels")
-                if not args.consume_only:
+                reuse_pillow_house = (
+                    contains_private_pillow
+                    and not contains_c
+                    and args.wheelhouse_dir is not None
+                    and os.path.lexists(wheelhouse)
+                )
+                if not args.consume_only and not reuse_pillow_house:
                     acquire_locked_wheelhouse(
                         python_executable=args.python_executable,
                         requirement_files=requirement_files,

@@ -7,6 +7,7 @@ import csv
 from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -15,6 +16,7 @@ import stat
 import subprocess
 import sys
 import sysconfig
+from urllib.error import HTTPError
 import zipfile
 
 import pytest
@@ -450,6 +452,10 @@ def test_isolated_dev_install_uses_only_the_staged_proxy_sibling(tmp_path: Path)
         timeout=60,
     )
     python = str(venv / "bin/python")
+    # A second venv can share the loader binary but has its own pip provider.
+    assert installer._pillow_target_filename(python) == installer._pillow_target_filename(
+        sys.executable
+    )
     decoy = tmp_path / sibling.name
     decoy.write_text("raise SystemExit(76)\n", encoding="utf-8")
 
@@ -497,6 +503,7 @@ def test_installer_rebinds_wheel_before_each_install(
     private_wheel: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     wheel, lock = private_wheel
+    _target_tags(monkeypatch, ["cp313-cp313-manylinux_2_36_x86_64"])
     observed: list[str] = []
 
     def install(command: list[str]) -> None:
@@ -1198,3 +1205,180 @@ def test_diagnostic_never_follows_links_or_copies_oversized_data(
         assert row["scanner_exit"] == 1 and row["policy_passed"] is False
         assert "raw_stderr_base64" not in row
     assert unrelated.read_bytes() == b"must remain untouched"
+
+
+@pytest.mark.parametrize("cause", ["http", "timeout", "response", "cleanup", "auth"])
+def test_private_pillow_read_hides_transport_details(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], cause: str
+) -> None:
+    diagnostic_marker = "synthetic-private-diagnostic"
+    _clock(monkeypatch, datetime(2027, 1, 21, tzinfo=timezone.utc))
+    reads: list[str] = []
+
+    def auth(**kwargs: object) -> str:
+        if cause == "auth":
+            raise ValueError(diagnostic_marker)
+        return "Basic synthetic"
+
+    def transport(url: str, **kwargs: object) -> tuple[int, bytes]:
+        reads.append(url)
+        assert kwargs["authorization_header"] == "Basic synthetic"
+        if cause == "http":
+            raise HTTPError(url, 403, diagnostic_marker, http.client.HTTPMessage(), None)
+        if cause == "timeout":
+            raise TimeoutError(diagnostic_marker)
+        if cause == "response":
+            raise http.client.HTTPException(diagnostic_marker)
+        raise OSError(diagnostic_marker)
+
+    monkeypatch.setattr(installer, "_admit_private_proxy_netrc_auth", auth)
+    monkeypatch.setattr(proxy, "fetch_project_page", transport)
+    with pytest.raises(RuntimeError, match=r"^Pillow backport read failed\.$") as failure:
+        installer.pillow_backport_links()
+    assert failure.value.__suppress_context__ and failure.value.__cause__ is None
+    assert reads == ([] if cause == "auth" else [PAGE])
+    monkeypatch.setattr(
+        installer,
+        "resolve_private_proxy_settings",
+        lambda **_: ("https://packages.pulseplate.app/root/pulseplate/+simple/", None),
+    )
+    monkeypatch.setattr(
+        installer, "load_dependency_security_floors", lambda: {"pillow": "13.0.0+pulseplate.1"}
+    )
+    assert installer.main(["--preflight-only"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "ERROR: locked install failed: Pillow backport read failed."
+    assert captured.err == ""
+    assert diagnostic_marker not in captured.out
+
+
+@pytest.mark.parametrize(
+    ("reported", "expected"),
+    [
+        ("cp313-cp313-manylinux_2_36_aarch64", "manylinux_2_36_aarch64.whl"),
+        ("cp312-cp312-manylinux_2_36_x86_64", "manylinux_2_36_x86_64.whl"),
+        ("", None),
+        ("cp313-cp313-linux_aarch64", None),
+        ("cp313-cp313-manylinux_2_35_aarch64", None),
+        ("cp313-cp313-manylinux_2_36_aarch64\ncp313-cp313-manylinux_2_36_x86_64", None),
+    ],
+)
+def test_private_pillow_queries_external_pip_without_guessed_tags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reported: str, expected: str | None
+) -> None:
+    target = tmp_path / "python"
+    target.symlink_to(sys.executable)
+    _, calls = _mock_index(monkeypatch)
+    _target_tags(monkeypatch, ["cp311-cp311-manylinux_2_36_x86_64"])
+    monkeypatch.setattr(
+        installer,
+        "_supported_wheel_tags_for_python",
+        lambda _: pytest.fail("used fallback tag inference"),
+    )
+
+    def observe(command: list[str], *, environment: dict[str, str], timeout: int) -> None:
+        assert command[:4] == [str(target), "-I", "-S", "-c"]
+        assert "from pip._vendor.packaging.tags import sys_tags" in command[4]
+        assert not environment and timeout == 30
+        Path(command[5]).write_text(reported, encoding="ascii")
+
+    monkeypatch.setattr(installer, "run_command", observe)
+    if expected is None:
+        with pytest.raises(RuntimeError, match="private Pillow target"):
+            installer.stage_pillow_backport(wheelhouse=tmp_path, python_executable=str(target))
+        assert calls == []
+    else:
+        installer.stage_pillow_backport(wheelhouse=tmp_path, python_executable=str(target))
+        (wheel,) = tmp_path.glob("*.whl")
+        assert wheel.name.endswith(expected)
+        assert calls[0] == PAGE and len(calls) == 2
+
+
+@pytest.mark.parametrize("mode", ["wheelhouse", "direct-proxy"])
+@pytest.mark.parametrize("fault", ["none", "missing", "extra", "symlink", "tampered", "abi"])
+def test_existing_private_wheelhouse_is_validated_without_acquisition(
+    private_wheel: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+    fault: str,
+) -> None:
+    wheel, lock = private_wheel
+    house = wheel.parent
+    constraints = lock.with_name("constraints.txt")
+    constraints.write_bytes(lock.read_bytes())
+    monkeypatch.delenv(installer.PSYCOPG_SDK_ENV, raising=False)
+    _target_tags(monkeypatch, ["cp313-cp313-manylinux_2_36_x86_64"])
+    monkeypatch.setattr(
+        installer,
+        "resolve_private_proxy_settings",
+        lambda **_: ("https://packages.pulseplate.app/root/pulseplate/+simple/", None),
+    )
+    monkeypatch.setattr(
+        installer,
+        "acquire_locked_wheelhouse",
+        lambda **_: pytest.fail("existing wheelhouse triggered acquisition"),
+    )
+    observed: list[str] = []
+
+    def offline(**kwargs: object) -> int:
+        assert kwargs["consume_only"] is True and kwargs["wheelhouse_dir"] == house
+        assert kwargs["index_url"] == ""
+        installer.install_from_wheelhouse(
+            python_executable=sys.executable,
+            requirement_files=[lock],
+            constraints_file=constraints,
+            wheelhouse_dir=house,
+        )
+        return 0
+
+    def install(command: list[str]) -> None:
+        assert "--no-index" in command and "--index-url" not in command
+        observed.append("install")
+
+    def verify(python: str, artifact: installer.ValidatedWheel) -> None:
+        assert python == sys.executable and artifact.path == wheel
+        observed.append("installed-digest")
+
+    monkeypatch.setattr(installer, "install_with_guard", offline)
+    monkeypatch.setattr(installer, "run_command", install)
+    monkeypatch.setattr(installer, "_verify_installed_pillow", verify)
+    if fault == "missing":
+        wheel.unlink()
+    elif fault == "extra":
+        (house / "unrelated.txt").write_bytes(b"extra")
+    elif fault == "symlink":
+        house = lock.with_name("alias")
+        house.symlink_to(wheel.parent)
+    elif fault == "tampered":
+        wheel.write_bytes(b"changed")
+    elif fault == "abi":
+        _target_tags(monkeypatch, ["cp313-cp313-manylinux_2_36_aarch64"])
+
+    result = installer.main(
+        [
+            "--python-executable",
+            sys.executable,
+            "--requirements-file",
+            str(lock),
+            "--constraints-file",
+            str(constraints),
+            "--install-mode",
+            mode,
+            "--wheelhouse-dir",
+            str(house),
+        ]
+    )
+    if fault == "none":
+        assert result == 0
+        assert observed == ["install", "installed-digest"]
+    else:
+        assert result == 1 and observed == []
+        diagnostic = {
+            "missing": "does not contain exactly",
+            "extra": "malformed wheel filename",
+            "symlink": "regular wheelhouse directory",
+            "tampered": "Private Pillow wheel identity mismatch",
+            "abi": "differs from the target interpreter",
+        }[fault]
+        assert diagnostic in capsys.readouterr().out
