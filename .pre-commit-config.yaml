@@ -131,6 +131,8 @@ repos:
       - id: pip-audit
         name: pip-audit (pip vulns)
         stages: [pre-push]
+        entry: bash scripts/ci_pip_audit.sh --pre-push
+        pass_filenames: false
         args:
           - --requirement
           - requirements.txt

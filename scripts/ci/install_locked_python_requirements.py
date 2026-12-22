@@ -21,7 +21,7 @@ import hashlib
 import netrc
 import platform
 from contextlib import closing, contextmanager
-from datetime import date
+from datetime import date, datetime, timezone
 import json
 import os
 import re
@@ -40,6 +40,23 @@ import signal
 import threading
 from types import FrameType
 from uuid import uuid4
+
+
+@contextmanager
+def _proxy_sibling_path() -> Iterator[None]:
+    """Expose only the staged script directory during isolated sibling imports."""
+    if not sys.flags.isolated:
+        yield
+        return
+    sibling = Path(__file__).resolve(strict=True).with_name("check_private_python_proxy_health.py")
+    if sibling.is_symlink() or not sibling.is_file():
+        raise RuntimeError("Missing regular private proxy health helper beside the installer.")
+    sys.path.insert(0, str(sibling.parent))
+    try:
+        yield
+    finally:
+        sys.path.pop(0)
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_REQUIREMENTS_FILE = REPO_ROOT / "requirements.txt"
@@ -136,7 +153,8 @@ def admitted_psycopg_source_url(*, body: bytes, project_url: str) -> str:
     if __package__:
         from scripts.ci.check_private_python_proxy_health import _parse_simple_page_anchors
     else:
-        from check_private_python_proxy_health import _parse_simple_page_anchors
+        with _proxy_sibling_path():
+            from check_private_python_proxy_health import _parse_simple_page_anchors
 
     project = urlparse(project_url)
     if (
@@ -351,7 +369,8 @@ def prefetch_psycopg_build_wheels(
     if __package__:
         from scripts.ci.check_private_python_proxy_health import trusted_exact_pin_wheel_hashes
     else:
-        from check_private_python_proxy_health import trusted_exact_pin_wheel_hashes
+        with _proxy_sibling_path():
+            from check_private_python_proxy_health import trusted_exact_pin_wheel_hashes
 
     if output.exists():
         raise RuntimeError("Psycopg build input destination must be new.")
@@ -916,6 +935,189 @@ class ValidatedWheel:
     requires_dist: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class PillowBackport:
+    """One reviewed Pillow distribution and the extension installed from it."""
+
+    size: int
+    sha256: str
+    member: str
+    extension_sha256: str
+
+
+# Keep the admission data in this standalone installer, also imported by the
+# lock compiler and advisory comparison. The private version alone is insufficient.
+PILLOW_PRIVATE_VERSION = "13.0.0+pulseplate.1"
+PILLOW_BACKPORT_INDEX = "https://packages.pulseplate.app/root/pulseplate-pillow-137940/"
+PILLOW_BACKPORT_PAGE = PILLOW_BACKPORT_INDEX + "+simple/pillow/"
+PILLOW_BACKPORT_EXPIRY = date(2027, 1, 22)
+PILLOW_BACKPORTS = {
+    f"pillow-{PILLOW_PRIVATE_VERSION}-cp311-cp311-manylinux_2_36_x86_64.whl": PillowBackport(
+        20296429,
+        "b53c8f6e37cabea74084ecf19bcbff6ffd553d48a4b1e3c7c9707f3debdd27da",
+        "PIL/_imagingmath.cpython-311-x86_64-linux-gnu.so",
+        "274d4acbbee4f58a68ee81c362f15c959336fa38f490a6ba640b54b68b8f802e",
+    ),
+    f"pillow-{PILLOW_PRIVATE_VERSION}-cp312-cp312-manylinux_2_36_x86_64.whl": PillowBackport(
+        20311117,
+        "6b3aba29d88eeb2210eebde62b94ea098a9a8439359f172b262164740a0986b4",
+        "PIL/_imagingmath.cpython-312-x86_64-linux-gnu.so",
+        "239c30874a44da1a8c341beb3a25b3be5e2a66b06d353ee896814fcab0c58004",
+    ),
+    f"pillow-{PILLOW_PRIVATE_VERSION}-cp313-cp313-manylinux_2_36_x86_64.whl": PillowBackport(
+        20311093,
+        "96c3d197256bcd006e84961e3fa57b72bd9ef2d11b4bfe46ca7aa4cc25bcdd81",
+        "PIL/_imagingmath.cpython-313-x86_64-linux-gnu.so",
+        "61892b5ee86ca245dfcf81e131336ea32bf6da62d0c98355aa661884bdd63791",
+    ),
+    f"pillow-{PILLOW_PRIVATE_VERSION}-cp313-cp313-manylinux_2_36_aarch64.whl": PillowBackport(
+        21348222,
+        "7b7cdc284ded390d3845e0b3fa9083b8db80092e3043460070050f2a850c8e70",
+        "PIL/_imagingmath.cpython-313-aarch64-linux-gnu.so",
+        "9aa616042ede30feaa57c1e7c23597341b142604f41634ba5396f83a65eb7c44",
+    ),
+}
+
+
+def require_current_pillow_backport() -> None:
+    """Reject this temporary backport from the start of its UTC expiry date."""
+    if datetime.now(timezone.utc).date() >= PILLOW_BACKPORT_EXPIRY:
+        raise RuntimeError("Private Pillow backport expired.")
+
+
+def _pillow_backport_read(url: str, limit: int, credentialed_home: Path | None) -> bytes:
+    """One HTTPS request, no redirects or retries, bounded by caller plus one byte."""
+    if __package__:
+        from scripts.ci.check_private_python_proxy_health import (
+            basic_auth_from_netrc,
+            fetch_project_page,
+        )
+    else:
+        with _proxy_sibling_path():
+            from check_private_python_proxy_health import basic_auth_from_netrc, fetch_project_page
+
+    if not url.startswith(PILLOW_BACKPORT_INDEX):
+        raise RuntimeError("Unexpected Pillow backport index.")
+    parsed = urlparse(url)
+    if credentialed_home is None:
+        authorization = _admit_private_proxy_netrc_auth(parsed_url=parsed, trusted_host=None)
+    else:
+        # The lock compiler has a separately captured, restricted credential HOME.
+        authorization = basic_auth_from_netrc(
+            parsed.netloc, netrc_file=credentialed_home / ".netrc"
+        )
+    status, body = fetch_project_page(
+        url,
+        timeout_seconds=60,
+        max_bytes=limit,
+        authorization_header=authorization,
+    )
+    if status != 200 or not isinstance(body, bytes) or len(body) > limit:
+        raise RuntimeError("Pillow backport read failed.")
+    return body
+
+
+def _pillow_backport_url(filename: str, link: str) -> str:
+    """Admit only this index's digest-addressed devpi +f path before credentials."""
+    approved = PILLOW_BACKPORTS.get(filename)
+    if approved is None:
+        raise RuntimeError("Unexpected Pillow backport wheel.")
+    digest = approved.sha256
+    root = f"{PILLOW_BACKPORT_INDEX}+f/{digest[:3]}/{digest[3:16]}/"
+    raw_name = link.rsplit("/", 1)[-1]
+    if (
+        unquote(raw_name) != filename
+        or raw_name not in {filename, filename.replace("+", "%2B"), filename.replace("+", "%2b")}
+        or link != root + raw_name
+    ):
+        raise RuntimeError("Unexpected Pillow backport artifact URL.")
+    return link
+
+
+def admitted_pillow_links(body: bytes) -> dict[str, str]:
+    """Check the complete, digest-pinned inventory from the isolated Simple page."""
+    if __package__:
+        from scripts.ci.check_private_python_proxy_health import (
+            _parse_simple_page_anchors,
+            trusted_exact_pin_wheel_hashes,
+        )
+    else:
+        with _proxy_sibling_path():
+            from check_private_python_proxy_health import (
+                _parse_simple_page_anchors,
+                trusted_exact_pin_wheel_hashes,
+            )
+
+    require_current_pillow_backport()
+    page = PILLOW_BACKPORT_PAGE
+    body.decode("utf-8", errors="strict")
+    hashes = trusted_exact_pin_wheel_hashes(
+        body=body,
+        project_url=page,
+        normalized_project="pillow",
+        expected_version=PILLOW_PRIVATE_VERSION,
+    )
+    if hashes != {name: wheel.sha256 for name, wheel in PILLOW_BACKPORTS.items()}:
+        raise RuntimeError("Pillow backport advertised inventory mismatch.")
+    anchors, malformed = _parse_simple_page_anchors(body)
+    links: dict[str, str] = {}
+    for anchor in anchors:
+        url = urljoin(page, anchor.href)
+        filename = unquote(urlparse(url).path.rsplit("/", 1)[-1])
+        if filename in PILLOW_BACKPORTS:
+            links[filename] = _pillow_backport_url(filename, url.split("#", 1)[0])
+    if malformed or set(links) != set(PILLOW_BACKPORTS):
+        raise RuntimeError("Pillow backport link inventory mismatch.")
+    return links
+
+
+def pillow_backport_links(*, credentialed_home: Path | None = None) -> dict[str, str]:
+    """Read one 100 kB Simple page and bind all four immutable wheel links."""
+    require_current_pillow_backport()
+    body = _pillow_backport_read(
+        PILLOW_BACKPORT_PAGE, PRIVATE_INDEX_PROJECT_PAGE_BYTES, credentialed_home
+    )
+    return admitted_pillow_links(body)
+
+
+def fetch_pillow_backport_wheel(
+    filename: str, link: str, *, credentialed_home: Path | None = None
+) -> bytes:
+    """Fetch one exact wheel, at most 82,266,861 payload bytes for all four."""
+    require_current_pillow_backport()
+    url = _pillow_backport_url(filename, link)
+    approved = PILLOW_BACKPORTS[filename]
+    payload = _pillow_backport_read(url, approved.size, credentialed_home)
+    if len(payload) != approved.size or hashlib.sha256(payload).hexdigest() != approved.sha256:
+        raise RuntimeError("Pillow backport wheel content mismatch.")
+    return payload
+
+
+def stage_pillow_backport(
+    *, wheelhouse: Path, python_executable: str, credentialed_home: Path | None = None
+) -> None:
+    """Acquire only the target-compatible pinned binary into a new wheelhouse."""
+    require_current_pillow_backport()
+    if Path(python_executable).samefile(sys.executable):
+        from pip._vendor.packaging.tags import sys_tags
+
+        supported = {str(tag) for tag in sys_tags()}
+    else:
+        supported = _supported_wheel_tags_for_python(python_executable)
+    selected = [
+        name for name in PILLOW_BACKPORTS if (_wheel_filename_tags(name) or set()) & supported
+    ]
+    if len(selected) != 1:
+        raise RuntimeError("Expected one compatible private Pillow target.")
+    filename = selected[0]
+    links = pillow_backport_links(credentialed_home=credentialed_home)
+    payload = fetch_pillow_backport_wheel(
+        filename, links[filename], credentialed_home=credentialed_home
+    )
+    with (wheelhouse / filename).open("xb") as stream:
+        stream.write(payload)
+
+
 def _canonical_wheel_version(raw_version: str, *, label: str) -> str:
     from pip._vendor.packaging.version import InvalidVersion, Version
 
@@ -1053,6 +1255,15 @@ def inspect_locked_wheel(
         digest = hashlib.sha256()
         while chunk := os.read(descriptor, 1024 * 1024):
             digest.update(chunk)
+        if filename_key[0] == "pillow" and "+" in filename_key[1]:
+            require_current_pillow_backport()
+            approved = PILLOW_BACKPORTS.get(wheel_path.name)
+            if (
+                approved is None
+                or wheel_stat.st_size != approved.size
+                or digest.hexdigest() != approved.sha256
+            ):
+                raise RuntimeError("Private Pillow wheel identity mismatch.")
         _validate_zip_central_directory_bounds(
             descriptor=descriptor,
             wheel_path=wheel_path,
@@ -3307,6 +3518,9 @@ def run_dependency_floor_preflight(
     """Fail fast when dependency floors are unavailable through the approved proxy."""
     floors = load_dependency_security_floors()
     for package, version in sorted(floors.items()):
+        if (package, version) == ("pillow", PILLOW_PRIVATE_VERSION):
+            pillow_backport_links()
+            continue
         proxy_error: RuntimeError | None = None
         try:
             if _private_index_project_has_version(
@@ -3726,6 +3940,60 @@ def staged_python_environment(target_python: str) -> Iterator[str]:
         yield str(_staging_python_path(staging_dir))
 
 
+def _private_pillow_selected(requirement_files: Sequence[Path]) -> bool:
+    """Route local Pillow coordinates in the compiled profiles to exact validation."""
+    for path in requirement_files:
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.partition("#")[0].strip()
+            if "+" in line and re.match(r"pillow(?![a-z0-9._-])", line, re.IGNORECASE):
+                expected = _exact_locked_artifacts(requirement_files)
+                if ("pillow", PILLOW_PRIVATE_VERSION) not in expected:
+                    raise RuntimeError("Unsupported private Pillow coordinate.")
+                require_current_pillow_backport()
+                return True
+    return False
+
+
+def _verify_installed_pillow(python_executable: str, artifact: ValidatedWheel) -> None:
+    """Check the target's actual extension and metadata without importing Pillow."""
+    require_current_pillow_backport()
+    approved = PILLOW_BACKPORTS[artifact.path.name]
+    # The target interpreter owns venv layout and native extension selection.
+    # Disable site startup and avoid executing PIL/__init__.py or any .so.
+    probe = _PREFIX_ONLY_PROBE + """
+from importlib.machinery import ExtensionFileLoader, PathFinder
+package = PathFinder.find_spec('PIL', site.getsitepackages())
+if package is None or package.submodule_search_locations is None:
+    raise SystemExit(1)
+spec = PathFinder.find_spec('PIL._imagingmath', package.submodule_search_locations)
+if spec is None or not isinstance(spec.loader, ExtensionFileLoader) or not spec.origin:
+    raise SystemExit(1)
+with open(sys.argv[1], 'x', encoding='utf-8') as stream:
+    stream.write(spec.origin)
+"""
+    with tempfile.TemporaryDirectory(prefix="pulseplate-pillow-") as directory:
+        result = Path(directory) / "origin"
+        run_command(
+            [python_executable, "-I", "-S", "-c", probe, str(result)],
+            environment=_isolated_probe_environment(),
+            timeout=30,
+        )
+        location = Path(_read_regular_input(result, maximum=4096).decode("utf-8"))
+    root = location.parent.parent
+    if not location.is_absolute() or location != root / approved.member:
+        raise RuntimeError("Installed Pillow extension path mismatch.")
+    extension = _read_regular_input(location, maximum=2 * 1024 * 1024)
+    metadata = _read_regular_input(
+        root / f"pillow-{PILLOW_PRIVATE_VERSION}.dist-info" / "METADATA",
+        maximum=MAX_WHEEL_METADATA_BYTES,
+    )
+    if (
+        hashlib.sha256(extension).hexdigest() != approved.extension_sha256
+        or hashlib.sha256(metadata).hexdigest() != artifact.metadata_digest
+    ):
+        raise RuntimeError("Installed Pillow backport identity mismatch.")
+
+
 def install_from_wheelhouse(
     *,
     python_executable: str,
@@ -3733,6 +4001,18 @@ def install_from_wheelhouse(
     constraints_file: Path | None,
     wheelhouse_dir: Path,
 ) -> None:
+    pillow = None
+    if _private_pillow_selected(requirement_files):
+        # Rebind the selected wheel before both the staging and final installs.
+        candidates = [
+            path for path in wheelhouse_dir.iterdir() if path.name.lower().startswith("pillow-")
+        ]
+        if len(candidates) != 1:
+            raise RuntimeError("Expected exactly one private Pillow wheel.")
+        pillow = inspect_locked_wheel(
+            wheel_path=candidates[0],
+            expected_artifacts=frozenset({("pillow", PILLOW_PRIVATE_VERSION)}),
+        )
     for requirement_file in requirement_files:
         with effective_constraints_file_for_requirement(
             requirement_file,
@@ -3746,6 +4026,8 @@ def install_from_wheelhouse(
                     constraints_file=effective_constraints_file,
                 )
             )
+    if pillow is not None:
+        _verify_installed_pillow(python_executable, pillow)
 
 
 def install_from_proxy(
@@ -3758,6 +4040,8 @@ def install_from_proxy(
     find_links_dir: Path | None = None,
     allow_pip_download_cache: bool | None = None,
 ) -> None:
+    if _private_pillow_selected(requirement_files):
+        raise RuntimeError("Private Pillow requires a verified wheelhouse.")
     for requirement_file in requirement_files:
         with effective_constraints_file_for_requirement(
             requirement_file,
@@ -4085,6 +4369,37 @@ def _stage_psycopg_sdk_wheel(*, sdk: Path, wheelhouse: Path) -> ValidatedWheel:
     return artifact
 
 
+@contextmanager
+def _ordinary_download_inputs(
+    requirement_files: Sequence[Path], *, staged_pillow: bool
+) -> Iterator[Sequence[Path]]:
+    """Omit only the independently staged pin from no-deps proxy acquisition."""
+    if not staged_pillow:
+        yield requirement_files
+        return
+    with tempfile.TemporaryDirectory(prefix="pulseplate-pillow-inputs-") as temporary:
+        projected: list[Path] = []
+        for index, path in enumerate(requirement_files):
+            lines = path.read_bytes().splitlines(keepends=True)
+            selected = [
+                line
+                for line in lines
+                if line.partition(b"#")[0].strip() != f"pillow=={PILLOW_PRIVATE_VERSION}".encode()
+            ]
+            if len(lines) == len(selected):
+                projected.append(path)
+            else:
+                target = Path(temporary) / f"{index}.txt"
+                target.write_bytes(b"".join(selected))
+                projected.append(target)
+        remaining = _exact_locked_artifacts(projected)
+        if remaining != _exact_locked_artifacts(requirement_files) - {
+            ("pillow", PILLOW_PRIVATE_VERSION)
+        }:
+            raise RuntimeError("Invalid private Pillow download projection.")
+        yield projected
+
+
 def acquire_locked_wheelhouse(
     *,
     python_executable: str,
@@ -4112,15 +4427,19 @@ def acquire_locked_wheelhouse(
         if sdk is None:
             raise RuntimeError("The exact C profile has no admitted SDK.")
         admitted_c = _stage_psycopg_sdk_wheel(sdk=sdk, wheelhouse=wheelhouse)
-    build_wheelhouse(
-        python_executable=python_executable,
-        requirement_files=requirement_files,
-        constraints_file=constraints_file,
-        wheelhouse_dir=wheelhouse,
-        index_url=index_url,
-        trusted_host=trusted_host,
-        no_dependencies=True,
-    )
+    private_pillow = ("pillow", PILLOW_PRIVATE_VERSION) in expected
+    if private_pillow:
+        stage_pillow_backport(wheelhouse=wheelhouse, python_executable=python_executable)
+    with _ordinary_download_inputs(requirement_files, staged_pillow=private_pillow) as ordinary:
+        build_wheelhouse(
+            python_executable=python_executable,
+            requirement_files=ordinary,
+            constraints_file=constraints_file,
+            wheelhouse_dir=wheelhouse,
+            index_url=index_url,
+            trusted_host=trusted_host,
+            no_dependencies=True,
+        )
     artifacts = _validate_exact_wheelhouse(wheelhouse=wheelhouse, expected=expected)
     if admitted_c is not None and not any(
         a.artifact_key == admitted_c.artifact_key
@@ -4439,6 +4758,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             _require_psycopg_sdk_interpreter(args.python_executable)
             read_psycopg_c_sdk(sdk)
+        contains_private_pillow = _private_pillow_selected(requirement_files)
         if args.upgrade_pip:
             upgrade_pip(
                 args.python_executable,
@@ -4447,7 +4767,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 trusted_host=trusted_host,
                 emergency_wheel_manifest=args.emergency_wheel_manifest,
             )
-        if args.consume_only or args.prefetch_only or sdk is not None or contains_c:
+        if (
+            args.consume_only
+            or args.prefetch_only
+            or sdk is not None
+            or contains_c
+            or contains_private_pillow
+        ):
             expected = _exact_locked_artifacts(requirement_files)
             if args.prefetch_only:
                 if args.wheelhouse_dir is None:

@@ -1547,17 +1547,21 @@ and independently observed public-document hygiene still requires a correction.
 - Native RAG/Pillow compatibility and matching private-index wheel readback are
   required before lock adoption. Keep the same BGE model/tokenizer and persisted
   BGE comparison; matching dimensions do not establish historical MPNet parity.
-- `ci_pip_audit.sh` retains the scanner subprocess and six-profile selection.
-  Its `audit_fastembed_compat.py` prepare/validate adapter admits only the exact
-  private FastEmbed coordinate as an explicit upstream advisory comparand after
-  checking both current private-index wheel bytes with the canonical builder.
-  Preserve all other actual pins, strict collection, raw JSON/stderr, complete
-  report inventory and nonzero exits. Rebind original/comparand/provenance bytes
-  after the scanner; intermediate files and final sidecars grant no authority.
-  Require fresh output paths and retain failed raw reports before a new attempt.
-  Another private identity, unsupported carrier or executable patch requires
-  rescope. PyPI does not directly audit the private version; the separate final
-  ten-lock audit and runtime/profile compatibility evidence remain required.
+- `ci_pip_audit.sh` retains the six CI profiles. The pinned pre-push hook
+  supplies its exact runtime-only arguments and keeps the 60-second timeout.
+  Preserve strict collection, raw JSON, stderr, native exits and full inventory.
+  Rebind original, comparand and provenance bytes after scanning. Keep each
+  failure under fresh output paths. A sidecar grants no authority.
+- The FastEmbed comparand still requires both current private-index wheel
+  payloads and the exact canonical transformation. For the separate
+  [temporary Pillow backport](../docs/security/CVE-2026-137940-pillow-backport.md),
+  verify the isolated index and all four pinned binaries before comparing
+  upstream 13.0.0. Never mix the private release into the ordinary index.
+  Only the exact named upstream finding can receive the separate backport
+  decision. Retain the failed scanner result. Reject any other private
+  identity, carrier, patch, finding, missing evidence or expired selection.
+  PyPI does not directly audit either private build. Keep the final ten-lock
+  audit and native runtime/profile compatibility checks independent.
 
 - Owned offline validation children isolate package-index and credential
   environment controls from the base image. Do not inherit ambient pip/uv index
