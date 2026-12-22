@@ -6,7 +6,7 @@ name: CI
 
 env:
   # ROOT creates C, independently reviews/designates it, then pins C before one normal C,H push.
-  ALERTMANAGER_CONTROLLER_SOURCE: 'c4a6e7a440350e1809e1f7552241fc29943b7f53' # pragma: allowlist secret - public immutable controller commit
+  ALERTMANAGER_CONTROLLER_SOURCE: '475c72269666cdc2c5dd87a7d5fc6b19dbd0137f' # pragma: allowlist secret - public immutable controller commit
   ALERTMANAGER_PREP_SECONDS: '600'
   ALERTMANAGER_HISTORY_SECONDS: '1800'
   ALERTMANAGER_HISTORY_MINUTES: '34'
