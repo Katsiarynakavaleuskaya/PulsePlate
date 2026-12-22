@@ -295,6 +295,12 @@ shared CD. Reconcile each history budget with its cleanup, selector reserve,
 step timeout and job total, including the trusted and checkpoint jobs on main.
 Keep the standalone candidate and the producer and publication budgets fixed.
 
+For changes in the old Alertmanager negative control, replay the verified
+native report against the pinned image. Compare complete per-binary and
+per-package findings, including severity and multiplicity. Keep live Docker
+and retained archive profiles separate. Never apply a control reclassification
+to the candidate or infer a clean scan from missing findings.
+
 For the manual staging repair on `codex/ops03a-staging-dispatch`, verify
 the unchanged #2507 producer, original jobs, archives and image selection.
 Review the complete Git delta from the #2507 squash. Its technical commit
