@@ -2144,6 +2144,15 @@ existing parameterized scan-loop node in `test_pgvector_attestations.py`; the
 latter executes the actual workflow argv and four-subject scanner dataflow.
 Keep database integration in its separately required hosted native lane.
 
+Only for an admitted fresh VPS checkout, set `PULSEPLATE_VPS_BOOTSTRAP=1`
+on the hook invocation to run `make frontend-install` when the selected frontend
+hook finds no dependency tree. Repair existing trees separately. The backend
+hook checks only selected prerequisites before pytest. Keep test files for review
+fixtures at `0644` inside a private temporary directory, leave generic package
+index overrides unset, use the locked pgvector binding for the full suite and
+prepare missing control objects separately with `make prepare-prometheus-control`.
+The Docker hook reports `NOT RUN` unless `RUN_DOCKER_BUILD_TEST=true`.
+
 Verify this hook on the supported shells from
 [the Bash portability lesson](../docs/ENGINEERING_LESSONS.md#3-bash-scripts-must-be-portable-bash-32),
 including the actual macOS Bash 3.2 executable when validating on macOS.
