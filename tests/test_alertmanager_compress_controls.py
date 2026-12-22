@@ -786,3 +786,67 @@ def test_otel_accepted_live_cannot_use_missing_or_older_qualification(
             compiler_artifact=source.CURRENT_GO,
             qualification_plan=plan,
         )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [None, "historical", "mixed", "duplicate", "missing", "critical", "other-cve", "archive"],
+)
+def test_otel_old_control_97047_requires_one_complete_native_profile(fault: str | None) -> None:
+    report = _control() if fault == "archive" else _live_control()
+    _add_xnet064_control_findings(report)
+    affected = []
+    for row in report["Results"]:
+        for suffix in ("sdk", "trace"):
+            name = "go.opentelemetry.io/otel/" + suffix
+            row["Packages"].append({"Name": name, "Version": "v1.44.0"})
+            row["Vulnerabilities"].append(
+                {
+                    "VulnerabilityID": "CVE-2026-128085",
+                    "PkgName": name,
+                    "InstalledVersion": "v1.44.0",
+                    "PkgIdentifier": {"PURL": f"pkg:golang/{name}@v1.44.0"},
+                    "Severity": "MEDIUM",
+                }
+            )
+        for finding in row["Vulnerabilities"]:
+            if finding["VulnerabilityID"] == "CVE-2026-97047":
+                affected.append(finding)
+                if fault != "historical":
+                    finding["Severity"] = "MEDIUM"
+    assert len(affected) == 4
+    findings = report["Results"][0]["Vulnerabilities"]
+    if fault == "mixed":
+        affected[0]["Severity"] = "HIGH"
+    elif fault == "duplicate":
+        findings.append(deepcopy(affected[0]))
+    elif fault == "missing":
+        findings.remove(affected[0])
+    elif fault == "critical":
+        affected[0]["Severity"] = "CRITICAL"
+    elif fault == "other-cve":
+        other = next(f for f in findings if f["VulnerabilityID"] == "CVE-2026-97044")
+        other["Severity"] = "MEDIUM"
+
+    def verify() -> dict[str, Any]:
+        return am._alertmanager_vulnerability_control(
+            report,
+            _OLD,
+            current=True,
+            qualification_plan=_otel_plan(),
+            live_docker=fault != "archive",
+            fresh_scan=True,
+        )
+
+    if fault in (None, "historical"):
+        before = deepcopy(report)
+        result = verify()
+        assert result["known_HIGH_occurrences"] == (30 if fault else 26)
+        assert result["scope"] == "KNOWN_VULNERABLE_CONTROL_ONLY_NEVER_CANDIDATE"
+        assert report == before
+    else:
+        with pytest.raises(
+            source.QualificationError,
+            match="^AM_known_vulnerable_control_inventory_changed_HOLD_duplicate_or_identity$",
+        ):
+            verify()

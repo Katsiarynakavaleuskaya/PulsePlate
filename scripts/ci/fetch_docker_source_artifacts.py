@@ -10519,8 +10519,16 @@ def _alertmanager_vulnerability_control(
             "AM_known_vulnerable_control_inventory_changed_HOLD",
         )
         expected |= {item for item in ca_findings if item[3] == "HIGH"}
-    controlled_expected = expected | {item for item in ca_findings if item[3] == "MEDIUM"}
     controlled_rows = set(controlled)
+    controlled_expected = expected | {item for item in ca_findings if item[3] == "MEDIUM"}
+    if epoch == _ALERT_OTEL_EPOCH and live_docker and fresh_scan and live_manifest is None:
+        # Trivy 0.74.0, CD 157269281429. Only the complete config-ID control
+        # changed severity. Retained reports and the candidate keep their own rules.
+        previous = {row for row in expected if row[1] == "CVE-2026-97047"}
+        revised = {(target, cve, package, "MEDIUM") for target, cve, package, _ in previous}
+        if len(revised) == 4 and revised <= controlled_rows:
+            expected -= previous
+            controlled_expected = (controlled_expected - previous) | revised
     if epoch == _ALERT_OTEL_EPOCH:
         # Observed in both binaries of the old immutable control. Never allow on C.
         controlled_expected |= {
