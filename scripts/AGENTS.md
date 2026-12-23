@@ -2216,6 +2216,10 @@ when that child completes. A last completed frontend `Passed` row does not
 identify the active phase or establish a frontend hang. Verify the active phase
 and its terminal result; budget the complete required hook bundle plus setup.
 The lint job in `.github/workflows/ci.yml` owns its CI execution budget.
+When changing the hosted pre-commit budget, update the enclosing job and
+Alertmanager checks together. Reserve all other step caps and five minutes
+of margin. Verify both the effective defaults and any configured overrides
+against the actual workflow, including pushes without image checks.
 
 **Skip tests:**
 
