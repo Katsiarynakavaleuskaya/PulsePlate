@@ -10607,12 +10607,19 @@ def _alertmanager_limits(*, caller: bool = False, prepare: bool = False) -> dict
     if caller:
         kind = os.environ.get("ALERTMANAGER_CALLER_KIND", "")
         maintained = {
-            "ci-lint": (210, 5),
             "shared-pr": (188, 2),
             "shared-main": (305, 5),
             "standalone": (79, 1),
             "third-main": (122, 8),
         }
+        if kind == "ci-lint":
+            lint_minutes = os.environ.get("ALERTMANAGER_LINT_CHECK_MINUTES", "")
+            require(
+                re.fullmatch(r"[1-9][0-9]{0,2}", lint_minutes) is not None
+                and 60 <= int(lint_minutes) <= 205,
+                "AM_lint_step_budget",
+            )
+            maintained[kind] = (110 + 40 + int(lint_minutes), 5)
         require(kind in maintained, "AM_caller_resource_route")
         if prepare and kind != "standalone":
             # Only these four readers replay the protected publication history.
@@ -10632,10 +10639,6 @@ def _alertmanager_limits(*, caller: bool = False, prepare: bool = False) -> dict
                 re.fullmatch(r"[1-9][0-9]?", native_minutes) is not None
                 and int(native_minutes) == 40,
                 "AM_generic_native_step_budget",
-            )
-        if kind == "ci-lint":
-            require(
-                os.environ.get("ALERTMANAGER_LINT_CHECK_MINUTES") == "60", "AM_lint_step_budget"
             )
         if kind == "shared-main":
             values = [

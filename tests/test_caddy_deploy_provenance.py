@@ -2479,14 +2479,14 @@ def _assert_checkpoint_pr_native_job(workflow: dict[str, object]) -> None:
     assert lint["env"] == {
         "PROMETHEUS_CONSUME_SECONDS": "900",
         "PROMETHEUS_CLEANUP_SECONDS": "120",
-        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '215') }}",
+        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '305') }}",
         "ALERTMANAGER_CALLER_KIND": "ci-lint",
         "ALERTMANAGER_GENERIC_NATIVE_MINUTES": "${{ vars.OBS2A_NATIVE_JOB_TIMEOUT_MINUTES || '40' }}",
-        "ALERTMANAGER_LINT_CHECK_MINUTES": "${{ vars.CI_LINT_CHECKS_TIMEOUT_MINUTES || '60' }}",
+        "ALERTMANAGER_LINT_CHECK_MINUTES": "${{ vars.CI_LINT_CHECKS_TIMEOUT_MINUTES || '150' }}",
     }
     assert "environment" not in lint
     assert lint["if"] == "${{ !cancelled() }}"
-    assert lint["timeout-minutes"] == "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '215') }}"
+    assert lint["timeout-minutes"] == "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '305') }}"
     steps = _steps(lint)
     prerequisite = _named_step(steps, "Enforce prerequisite results")
     assert (
@@ -2700,13 +2700,71 @@ def test_checkpoint_pr_native_proxy_prerequisite_fails_closed(proxy_result: str)
     assert bash is not None
     result = subprocess.run(
         [bash, "-c", prerequisite["run"]],
-        env={"PATH": os.defpath, "PRIVATE_PYTHON_PROXY_HEALTH_RESULT": proxy_result},
+        env={
+            "PATH": os.defpath,
+            "PRIVATE_PYTHON_PROXY_HEALTH_RESULT": proxy_result,
+            "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "305",
+            "ALERTMANAGER_LINT_CHECK_MINUTES": "150",
+            "ALERTMANAGER_GENERIC_NATIVE_MINUTES": "40",
+        },
         capture_output=True,
         text=True,
         timeout=10,
         check=False,
     )
     assert (result.returncode == 0) is (proxy_result == "success")
+
+
+@pytest.mark.parametrize(
+    ("lint_minutes", "job_minutes", "native_minutes", "accepted"),
+    [
+        ("60", "215", "40", True),
+        ("150", "305", "40", True),
+        ("150", "306", "40", True),
+        ("205", "360", "40", True),
+        ("59", "360", "40", False),
+        ("206", "360", "40", False),
+        ("60", "214", "40", False),
+        ("150", "304", "40", False),
+        ("205", "359", "40", False),
+        ("205", "361", "40", False),
+        ("", "305", "40", False),
+        ("0150", "305", "40", False),
+        ("150.0", "305", "40", False),
+        ("150", " 305", "40", False),
+        ("150", "3e2", "40", False),
+        ("150", "305", "41", False),
+    ],
+)
+@pytest.mark.parametrize("event", ["pull_request", "push"])
+def test_ci_lint_always_checks_timeout_budget_before_checkout(
+    lint_minutes: str, job_minutes: str, native_minutes: str, accepted: bool, event: str
+) -> None:
+    steps = _steps(_job(_workflow(REPO_ROOT / ".github/workflows/ci.yml"), "lint"))
+    prerequisite = steps[0]
+    assert prerequisite["name"] == "Enforce prerequisite results"
+    assert "if" not in prerequisite and "continue-on-error" not in prerequisite
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(
+        [bash, "-e", "-o", "pipefail", "-c", prerequisite["run"]],
+        env={
+            "PATH": os.defpath,
+            "GITHUB_EVENT_NAME": event,
+            "PRIVATE_PYTHON_PROXY_HEALTH_RESULT": "success",
+            "ALERTMANAGER_JOB_TIMEOUT_MINUTES": job_minutes,
+            "ALERTMANAGER_LINT_CHECK_MINUTES": lint_minutes,
+            "ALERTMANAGER_GENERIC_NATIVE_MINUTES": native_minutes,
+        },
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == (0 if accepted else 1), output
+    if not accepted:
+        assert "::error::Invalid CI lint timeout budget" in output
 
 
 @pytest.mark.parametrize(
@@ -6098,7 +6156,7 @@ def test_alertmanager_actual_caller_steps_fit_distinct_enclosing_budgets_and_ret
     lint = _job(ci, "lint")
     all_lint = _steps(lint)
     dynamic = {
-        "${{ fromJSON(env.ALERTMANAGER_LINT_CHECK_MINUTES) }}": 60,
+        "${{ fromJSON(env.ALERTMANAGER_LINT_CHECK_MINUTES) }}": 150,
         "${{ fromJSON(env.ALERTMANAGER_GENERIC_NATIVE_MINUTES) }}": 40,
         "${{ fromJSON(env.ALERTMANAGER_HISTORY_MINUTES) }}": int(
             ci["env"]["ALERTMANAGER_HISTORY_MINUTES"]
@@ -6109,11 +6167,13 @@ def test_alertmanager_actual_caller_steps_fit_distinct_enclosing_budgets_and_ret
         for step in all_lint
         for value in (step["timeout-minutes"],)
     )
-    assert lint_total == 210 and "|| '215'" in lint["timeout-minutes"]
+    assert lint_total == 300 and "|| '305'" in lint["timeout-minutes"]
     lint_selector = _named_step(all_lint, "Select authenticated Prometheus PR evidence")
+    assert lint_selector["timeout-minutes"] == 4
     assert (
-        lint_selector["timeout-minutes"] == 4 and "reserved_minutes = 110 +" in lint_selector["run"]
-    )
+        'reserved_minutes = 110 + int(os.environ["ALERTMANAGER_GENERIC_NATIVE_MINUTES"]) '
+        '+ int(os.environ["ALERTMANAGER_LINT_CHECK_MINUTES"]) + 5'
+    ) in " ".join(lint_selector["run"].split())
     for selector_step, job in (
         (selector, _job(workflow, "prometheus-image-security-pr")),
         (lint_selector, lint),

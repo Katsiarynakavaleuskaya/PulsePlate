@@ -5434,7 +5434,7 @@ def test_prometheus_ci_trusted_control_precedes_first_pr_import(
             environment,
             selector,
             output,
-            budget=209 if variant == "selector-small-budget" else 215,
+            budget=214 if variant == "selector-small-budget" else 215,
         )
     if result.returncode == 0:
         route = dict(line.split("=", 1) for line in output.read_text().splitlines())["mode"]
@@ -19101,10 +19101,28 @@ def test_alertmanager_support_bounds_zip_metadata_without_restricting_member_rea
 
 
 @pytest.mark.parametrize(
-    "hook,job,accepted", [(60, 215, True), (40, 215, False), (60, 214, False), (60, 190, False)]
+    ("hook", "job", "native", "diagnostic"),
+    [
+        ("60", "215", "40", None),
+        ("150", "305", "40", None),
+        ("150", "306", "40", None),
+        ("205", "360", "40", None),
+        ("59", "360", "40", "AM_lint_step_budget"),
+        ("206", "360", "40", "AM_lint_step_budget"),
+        ("0150", "305", "40", "AM_lint_step_budget"),
+        ("150.0", "305", "40", "AM_lint_step_budget"),
+        ("150", " 305", "40", "AM_caller_job_budget_shape"),
+        ("150", "3e2", "40", "AM_caller_job_budget_shape"),
+        ("60", "190", "40", "AM_caller_maintained_steps_and_margin"),
+        ("60", "214", "40", "AM_caller_maintained_steps_and_margin"),
+        ("150", "304", "40", "AM_caller_maintained_steps_and_margin"),
+        ("205", "359", "40", "AM_caller_maintained_steps_and_margin"),
+        ("205", "361", "40", "AM_caller_maintained_steps_and_margin"),
+        ("150", "305", "41", "AM_generic_native_step_budget"),
+    ],
 )
 def test_alertmanager_ci_lint_budget_preserves_native_caps(
-    monkeypatch: pytest.MonkeyPatch, hook: int, job: int, accepted: bool
+    monkeypatch: pytest.MonkeyPatch, hook: str, job: str, native: str, diagnostic: str | None
 ) -> None:
     phases = {
         "PREP_SECONDS": 600,
@@ -19122,18 +19140,18 @@ def test_alertmanager_ci_lint_budget_preserves_native_caps(
     for key, value in {
         "CALLER_KIND": "ci-lint",
         "HISTORY_SECONDS": "1800",
-        "JOB_TIMEOUT_MINUTES": str(job),
-        "GENERIC_NATIVE_MINUTES": "40",
-        "LINT_CHECK_MINUTES": str(hook),
+        "JOB_TIMEOUT_MINUTES": job,
+        "GENERIC_NATIVE_MINUTES": native,
+        "LINT_CHECK_MINUTES": hook,
     }.items():
         monkeypatch.setenv("ALERTMANAGER_" + key, value)
-    if accepted:
+    if diagnostic is None:
         assert alertmanager_source._alertmanager_limits(caller=True, prepare=True) == {
             **phases,
             "PREP_SECONDS": 1800,
         }
     else:
-        with pytest.raises(prometheus_source.QualificationError):
+        with pytest.raises(prometheus_source.QualificationError, match=diagnostic):
             alertmanager_source._alertmanager_limits(caller=True, prepare=True)
 
 

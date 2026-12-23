@@ -3253,8 +3253,8 @@ _OPS_REPAIR_BASE = (
     "1bdcd7fc0fb91cb7b2726f923169fc00760b697a"  # pragma: allowlist secret - public squash
 )
 _OPS_REPAIR_BRANCH = "codex/ops03a-staging-dispatch"
-_OPS_REPAIR_TECHNICAL = "e65f67704e21ec7ed48c3d9cdaad5817248b4227"  # pragma: allowlist secret
-_OPS_REPAIR_DELTA_SHA256 = "cf17019f3e619137650f431e7189e0d70f75954196baa6620f470934e4e68d52"  # pragma: allowlist secret - reviewed Git objects
+_OPS_REPAIR_TECHNICAL = ""  # pragma: allowlist secret
+_OPS_REPAIR_DELTA_SHA256 = "8a95e16e1d0ed0257ffb89ae4051f2b78fd6a537c77f3662837995ecc74def34"  # pragma: allowlist secret - reviewed Git objects
 _OPS_REPAIR_PATHS = frozenset(
     {
         ".github/workflows/cd.yml",
@@ -3320,6 +3320,7 @@ _OPS_REPAIR_PATHS = frozenset(
         "tests/test_manual_staging_dispatch.py",
         "tests/test_pillow_backport.py",
         "tests/test_pre_commit_hook_python_resolver.py",
+        "tests/test_private_python_proxy_workflow_contract.py",
         "tests/test_python_supply_chain_controls.py",
         "tests/test_rubyzip_fastlane.rb",
         "tests/test_staging_manual_workflow.py",
