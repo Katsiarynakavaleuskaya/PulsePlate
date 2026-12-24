@@ -489,6 +489,17 @@ def _join_import_strings(left: str | None, right: str | None) -> str | None:
     return None
 
 
+def _compose_static_string(parts: Sequence[str | None], separator: str | None = "") -> str | None:
+    """Combine evaluated strings without rendering an abstract root as literal text."""
+    if _POSSIBLE_LEGACY_REFERENCE in parts or (
+        len(parts) > 1 and separator == _POSSIBLE_LEGACY_REFERENCE
+    ):
+        return _POSSIBLE_LEGACY_REFERENCE
+    if separator is None or None in parts:
+        return None
+    return separator.join(cast(str, part) for part in parts)
+
+
 def _resolve_static_string(
     node: ast.AST, bindings: Mapping[str, str], *, writes: dict[str, str | None] | None = None
 ) -> str | None:
@@ -524,24 +535,19 @@ def _resolve_static_string(
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         left = _resolve_static_string(node.left, bindings, writes=writes)
         right = _resolve_static_string(node.right, bindings, writes=writes)
-        if left is not None and right is not None:
-            return left + right
-        return None
+        return _compose_static_string((left, right))
     if isinstance(node, ast.JoinedStr):
-        parts: list[str] = []
+        parts: list[str | None] = []
         for value in node.values:
             if isinstance(value, ast.Constant) and isinstance(value.value, str):
                 parts.append(value.value)
             elif isinstance(value, ast.FormattedValue):
                 if value.format_spec is not None or value.conversion != -1:
                     return None
-                formatted_value = _resolve_static_string(value.value, bindings, writes=writes)
-                if formatted_value is None:
-                    return None
-                parts.append(formatted_value)
+                parts.append(_resolve_static_string(value.value, bindings, writes=writes))
             else:
                 return None
-        return "".join(parts)
+        return _compose_static_string(parts)
     if (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
@@ -550,15 +556,10 @@ def _resolve_static_string(
         and isinstance(node.args[0], (ast.List, ast.Tuple))
     ):
         separator = _resolve_static_string(node.func.value, bindings, writes=writes)
-        if separator is None:
-            return None
-        items: list[str] = []
-        for item in node.args[0].elts:
-            item_value = _resolve_static_string(item, bindings, writes=writes)
-            if item_value is None:
-                return None
-            items.append(item_value)
-        return separator.join(items)
+        items = [
+            _resolve_static_string(item, bindings, writes=writes) for item in node.args[0].elts
+        ]
+        return _compose_static_string(items, separator)
     return None
 
 
@@ -2206,7 +2207,11 @@ class _ApiKeyLookupVisitor(ast.NodeVisitor):
             mapping_binding, _unresolved = self._resolve_mapping_subscript_binding(node)
             if mapping_binding is not None:
                 return mapping_binding.string
-        return _resolve_static_string(node, self.scope.visible_strings())
+        return _resolve_static_string(
+            node,
+            self.scope.visible_strings(),
+            writes={} if self.preserve_lifecycle_conflicts else None,
+        )
 
     def _join_expression_bindings(
         self,

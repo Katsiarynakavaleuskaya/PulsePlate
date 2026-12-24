@@ -1449,7 +1449,7 @@ a module. Arbitrary execution, nested branch combinations and formatting
 specifications are outside this proof. A negative static result cannot
 establish that a third-party client has migrated. The CLI prints fixed
 diagnostic categories without echoing source values.
-See `scripts/ci/check_application_ownership.py:8827`.
+See `scripts/ci/check_application_ownership.py:8832`.
 
 ## Python import semantics
 
@@ -1469,6 +1469,8 @@ the guard with CPython using the following acceptance criteria.
 - **PS4** Observe both arms of a stable flag. A rebound flag cannot prove
   that the selected loader and target are safe together. Preserve a possible
   retired root when the loader is fixed and its target or relative package varies.
+  Concatenation, plain f-strings and literal list or tuple joins retain that
+  uncertainty whenever the value contributes to the resulting name.
 - **PS5** Match direct and literal unpacked arguments for both loaders.
   An observed safe branch cannot cancel a reachable retired import.
   Ambiguous contexts and targets must block validation with a separate

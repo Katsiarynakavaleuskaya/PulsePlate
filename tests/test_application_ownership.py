@@ -2687,3 +2687,22 @@ def test_conditional_writes_reach_later_import_arguments(
     ]
     path.write_text(source.replace("name=target", "name='time'"), encoding="utf-8")
     assert guard.validate_repo(ownership_repo) == []
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["unknown + root", "f'{unknown}{root}'", "'.'.join([unknown, root])", "unknown.join([root])"],
+)
+def test_unresolved_component_cannot_hide_a_possible_root(
+    ownership_repo: Path, target: str
+) -> None:
+    path = ownership_repo / "core/consumer.py"
+    path.write_text(
+        "from importlib import import_module as load\nflag = False\nflag = True\n"
+        "root = 'legacy_app' if flag else 'core'\n"
+        f"load({target})\n",
+        encoding="utf-8",
+    )
+    assert guard.validate_repo(ownership_repo) == [
+        "core/consumer.py: conditional import target cannot be established"
+    ]

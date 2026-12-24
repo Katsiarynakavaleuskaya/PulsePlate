@@ -17,8 +17,25 @@ from scripts.ci import check_application_ownership as guard
 # a scanned file, user input or the output of the static analyzer here.
 _PRELUDE = """from importlib import import_module as load
 """
+_REBOUND_ROOT = "flag = False\nflag = True\nroot = 'legacy_app' if flag else 'core'\n"
 _CASES = MappingProxyType(
     {
+        "inline-add": (
+            "flag = False\nflag = True\nload(('legacy_app' if flag else 'core') + '.child')"
+        ),
+        "assigned-add": (
+            "flag = False\nflag = True\n"
+            "target = ('legacy_app' if flag else 'core') + '.child'\nload(target)"
+        ),
+        "root-add": _REBOUND_ROOT + "load(root + '.child')",
+        "root-format": _REBOUND_ROOT + "load(f'{root}.child')",
+        "root-join": _REBOUND_ROOT + "load('.'.join((root, 'child')))",
+        "root-separator": _REBOUND_ROOT + "load(root.join(['', '.child']))",
+        "unused-separator": _REBOUND_ROOT + "load(root.join(['safe_probe']))",
+        "empty-join": _REBOUND_ROOT + "load(root.join([]) + 'safe_probe')",
+        "exact-add": _REBOUND_ROOT + "load('core' + '.child')",
+        "exact-format": _REBOUND_ROOT + "name = 'core'\nload(f'{name}.child')",
+        "exact-join": _REBOUND_ROOT + "load('.'.join(['core', 'child']))",
         "ordinary": "load('legacy_app')",
         "ordinary-safe": "load('safe_probe')",
         "star": "load(*('legacy_app',))",
@@ -186,6 +203,21 @@ class TestPythonImportSemantics(unittest.TestCase):
         else:
             self.assertEqual(categories, {"retired"} if "legacy_app" in expected else set(), case)
         self.assertEqual(bool(errors), bool(categories), case)
+
+    def test_composed_targets(self) -> None:
+        for case in (
+            "inline-add",
+            "assigned-add",
+            "root-add",
+            "root-format",
+            "root-join",
+            "root-separator",
+        ):
+            self._compare(case, "legacy_app", unresolved=True)
+        for case in ("unused-separator", "empty-join"):
+            self._compare(case, "safe_probe")
+        for case in ("exact-add", "exact-format", "exact-join"):
+            self._compare(case, "core")
 
     def test_ordinary_and_expanded_arguments(self) -> None:
         for case in ("ordinary", "star", "kwargs", "builtin-star"):
