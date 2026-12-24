@@ -64,6 +64,15 @@ the browser, Apple Container Oracle, Xcode, Simulator, Apple builds and
 lightweight control operations on the Mac. A VPS outage or busy host does
 not authorize a local Linux workload or duplicate verification.
 
+Before reusing an environment, match the selected CI job's toolchain and
+the checkout's active profile, locks and constraints. Check the interpreter
+and tools actually used by the command. For a Linux `psycopg[c]` profile,
+verify `psycopg.pq.__impl__ == "c"` in that interpreter on the VPS. If it
+differs, use the [matching SDK and locked environment](docs/dev/REMOTE_DEVELOPMENT.md#choose-the-validation-environment).
+Keep a working macOS `psycopg-binary` installation for control tasks. It
+cannot establish Linux parity. Never force Linux wheels onto macOS or
+rewrite repository pins to accommodate a local host.
+
 Complete coordinator, preflight and role admission for the exact source and
 owned workspace. Independent PRs may run heavy jobs concurrently after a
 [capacity and isolation check](docs/dev/REMOTE_DEVELOPMENT.md#bounded-resource-observation-and-validation)
