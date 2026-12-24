@@ -15,6 +15,8 @@ module RubyzipFastlaneGuard
   REVISION = '1ac01395d37bf7e6b88b3d0bcba5f84af841fcbc'
   FASTLANE_VERSION = Gem::Version.new('2.237.0')
   RUBYZIP_RANGE = Gem::Requirement.new('>= 3.4.0', '< 4.0.0')
+  FASTLANE_ADDRESSABLE_RANGE = Gem::Requirement.new('>= 2.9.0', '< 3.0.0')
+  ADDRESSABLE_2_10_0_SUFFIX_RANGE = Gem::Requirement.new('>= 2.0.2', '< 8.0')
   # RubySec a07e0103decfb6670508f343abb428d34b0f8120 plus the withdrawn duplicate.
   WITHDRAWN_DUPLICATE = 'GHSA-3q5q-f79q-7hr2-withdrawn-duplicate-of-CVE-2017-5946'
   RUBYZIP_AFFECTED = {
@@ -27,8 +29,22 @@ module RubyzipFastlaneGuard
     'GHSA-52ff-mjh2-chm5' => Gem::Requirement.new('>= 3.1.0', '< 3.7.1'),
     'GHSA-8r6w-687c-6m4x' => Gem::Requirement.new('< 3.7.1')
   }.freeze
-  # Frozen RubyGems advisory inventory, 2026-11-27 00:03:24 UTC.
+  # Frozen GitHub Advisory Database inventory for RubyGems addressable, 2026-12-24.
   ADDRESSABLE_AFFECTED = {
+    'GHSA-cwmp-x65r-27fv' => Gem::Requirement.new('>= 2.4.0', '<= 2.9.2'),
+    'GHSA-qg8x-qm93-fw27' => Gem::Requirement.new('>= 2.1.2', '<= 2.9.2'),
+    'GHSA-c7j3-jq7p-v3pr' => Gem::Requirement.new('>= 2.3.5', '<= 2.9.2'),
+    'GHSA-v6hg-69pc-4f3f' => Gem::Requirement.new('>= 2.0.0', '<= 2.9.2'),
+    'GHSA-qrq6-rcpx-pmm6' => Gem::Requirement.new('>= 2.0.0', '<= 2.9.2'),
+    'GHSA-mrrj-5mhw-rcf2' => Gem::Requirement.new('>= 2.2.5', '<= 2.9.2'),
+    'GHSA-x378-rg7m-2c49' => Gem::Requirement.new('>= 2.0.0', '<= 2.9.2'),
+    'GHSA-h78h-gj97-g737' => Gem::Requirement.new('>= 2.9.1', '<= 2.9.2'),
+    'GHSA-xj9m-f88p-5j38' => Gem::Requirement.new('>= 2.3.0', '<= 2.9.2'),
+    'GHSA-xfg6-27c4-wr4r' => Gem::Requirement.new('>= 2.3.0', '<= 2.9.2'),
+    'GHSA-grhv-8jgq-r74x' => Gem::Requirement.new('>= 2.3.0', '<= 2.9.2'),
+    'GHSA-jrfq-gw62-2f3j' => Gem::Requirement.new('>= 2.9.1', '<= 2.9.2'),
+    'GHSA-q5vw-6v74-fg2g' => Gem::Requirement.new('>= 2.3.0', '<= 2.9.2'),
+    'GHSA-fccw-gx6q-mh6c' => Gem::Requirement.new('>= 2.0.0', '<= 2.9.2'),
     'GHSA-9crm-g4mf-wc5j' => Gem::Requirement.new('>= 2.0.0', '< 2.9.1'),
     'GHSA-539f-xcgw-2gjg' => Gem::Requirement.new('>= 2.0.0', '< 2.9.1'),
     'GHSA-qq38-m9mg-xjj5' => Gem::Requirement.new('< 2.9.1'),
@@ -95,6 +111,16 @@ module RubyzipFastlaneGuard
     gems
   end
 
+  # Check the raw fields that Bundler normalizes or discards before graph validation.
+  def self.valid_addressable_row?(match)
+    indent, _name, version, platform, pinned = match.captures
+    return false if pinned || (version && (version.empty? || version != version.strip))
+    return platform.nil? unless indent.size == 4
+    return false unless version
+
+    platform.nil? || (platform != Gem::Platform::RUBY && Gem::Platform.new(platform).to_s == platform)
+  end
+
   def self.lock_envelope(text)
     sections, counts, options = [], Hash.new(0), []
     section = nil
@@ -121,6 +147,9 @@ module RubyzipFastlaneGuard
         allowed_indent = section == 'DEPENDENCIES' ? [2] : [4, 6]
         require!(match && allowed_indent.include?(match[1].size) && match[2].match?(/\A[A-Za-z0-9_.-]+\z/),
                  'invalid_lock_dependency_row')
+        if match[2] == 'addressable'
+          require!(valid_addressable_row?(match), 'invalid_addressable_row')
+        end
         counts[match[1].size] += 1
       elsif section == 'PLATFORMS'
         require!(line.match?(/\A  \S+\z/), 'invalid_lock_platform')
@@ -201,12 +230,31 @@ module RubyzipFastlaneGuard
       require!(affected.empty?, "rubyzip_advisory_postcondition_failed:#{affected.keys.join(',')}")
     end
     addressable_specs = specs.fetch('addressable', [])
+    require!(!addressable_specs.empty?, 'addressable_missing')
+    required_addressable = fastlane.dependencies.select { |dependency| dependency.name == 'addressable' }
+    require!(required_addressable.length == 1 && required_addressable.first.requirement == FASTLANE_ADDRESSABLE_RANGE,
+             'fastlane_addressable_compatibility_missing')
     require!(addressable_specs.map(&:platform).uniq.length == addressable_specs.length,
              'ambiguous_addressable_platform')
+    # Version checks below cover every copy. Each locked platform also needs a
+    # usable Fastlane chain, including the independently declared public_suffix.
+    suffix_specs = specs.fetch('public_suffix', [])
+    lock.platforms.each do |platform|
+      require!(fastlane.match_platform(platform), 'missing_fastlane_platform')
+      require!(addressable_specs.any? { |spec| spec.match_platform(platform) }, 'missing_addressable_platform')
+      require!(suffix_specs.any? { |spec| spec.match_platform(platform) }, 'missing_public_suffix_platform')
+    end
     addressable_specs.each do |spec|
-      require!(spec.version.is_a?(Gem::Version) && !spec.version.prerelease?, 'invalid_addressable_version')
+      require!(spec.version.is_a?(Gem::Version) && !spec.version.prerelease? &&
+               spec.version.to_s == spec.version.segments.join('.'), 'invalid_addressable_version')
       ADDRESSABLE_AFFECTED.each do |advisory, affected|
         require!(!affected.satisfied_by?(spec.version), "addressable_affected:#{advisory}")
+      end
+      # The Gemfile's independent public_suffix cap cannot attest this release's own edge.
+      if spec.version == Gem::Version.new('2.10.0')
+        suffix = spec.dependencies.select { |dependency| dependency.name == 'public_suffix' }
+        require!(suffix.length == 1 && suffix.first.requirement == ADDRESSABLE_2_10_0_SUFFIX_RANGE,
+                 'addressable_public_suffix_requirement_mismatch')
       end
     end
     RETAINED_REQUIREMENTS.each do |name, requirement|
