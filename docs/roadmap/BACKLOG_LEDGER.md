@@ -10122,6 +10122,21 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
     - DK3: Retain both distinct Docker failures and the current canonical pin observation; preserve all source-integrity/native checks and qualify recovery truthfully without inferring a permanent root cause from a later valid response.
   - Rollback: Revert the CV applicability selector, coupled callers/tests and protocol guidance together; preserve complete context paths and prior trusted-tool evidence. Revert the owned baseline-reuse and bounded historical selected-image recovery with coupled adapters/tests/source-digest bindings and guidance/tracking through the normal reviewed lifecycle; restore a coherent reviewed helper/caller digest pair and coherently revert only its coupled native generated baseline cleanup/line metadata, preserving all unrelated fingerprint identities, verification and configuration. Preserve original retirements, all negative controls, strict source/native checks, failed-run evidence, parent history and foreign changes.
 
+<a id="ledger-p1-legacy-final-1"></a>
+
+- [ ] **Retire the Legacy Python entrypoint and growth guard (LEGACY-FINAL-1 v3)**
+  - Owner: @katsiaryna_kavaleuskaya (backend and Legacy consolidation)
+  - Priority: P1
+  - Target PR: [#2514](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2514)
+  - Status: Implemented in #2514. Verification on merged main is pending.
+  - Carryover: [#2436](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2436)
+    protects the API-key owner. Its [original finding](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2436#discussion_r4103872949)
+    is covered by rejecting any restoration of the retired module and checking
+    the canonical header and four functions independently.
+  - DoD: Preserve HTTP routes and OpenAPI, verify one application instance,
+    and pass the [import semantics checks](../architecture/LEGACY_COMPATIBILITY_SEAM.md#python-import-semantics).
+    Close #2436 without merging it only after these checks pass on main.
+
 <a id="ledger-p1-legacy-api-key-python-export-retirement"></a>
 
 - [ ] **Legacy API-key Python export retirement (LEGACY-API-KEY-EXPORT-RETIREMENT-1/v1)**
