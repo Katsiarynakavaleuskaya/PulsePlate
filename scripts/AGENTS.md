@@ -191,6 +191,10 @@ phase budget, and its failure still blocks a successful cleanup result.
   entire historical dependency graph. It performs no resolution, installation,
   network request, lock write or release action; native solver replay and IPA
   compatibility evidence remain separate requirements.
+- Keep the direct Fastlane dependency on Addressable and at least one compatible
+  registry specification for each locked platform. Check all platform variants
+  against every frozen advisory with native Ruby requirements. Refresh the
+  boundary fixtures together with the ranges and keep future safe upgrades possible.
 
 ## Alertmanager source preparation
 
