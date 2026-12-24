@@ -85,9 +85,74 @@ runtime from Vite. The full es-toolkit 1.54.0 entry from #2523 is preserved.
 
 | Surface | Base SHA-256 | Selected SHA-256 |
 | --- | --- | --- |
+| Root manifest | `8181e4f5b7a68c0d1219c1875a616c57ba516ac67fa272b9c01d2d1e1cbbbcbe` | `8181e4f5b7a68c0d1219c1875a616c57ba516ac67fa272b9c01d2d1e1cbbbcbe` |
 | Root lock | `9fe0630047798a9947926f903b2b4114f5b0ccc188880dbb2c9463ea28723419` | `9cd432c85e202d7600b4655d13f79d76d513e69673c4080fab729c4941da789d` |
 | Frontend manifest | `059c944ab3bb977b102f9211830aa13f8e3fd80e4868a69f83afa2858cfcce09` | `15316461dfa154792ce08b22842ecdd85823d4df412641a73b35f5f2f762ddae` |
 | Frontend lock | `fcdc843d7a7f348667aba2b3ef9fad1e5f5e28655bc2ff325318ab39ecd83627` | `053acb59906bd391e212e204148b6abc6a9f1289dc96f0497d130ca911d3ff58` |
+
+### Reproduce the comparison digest
+
+Use a scratch directory with subdirectories `base`, `combined`, `repeat`
+and one directory named after each of the eight packages. In each, preserve
+the root and frontend manifests and locks at their original relative paths.
+Use the untouched base in `base`, the two full replay outputs in `combined`
+and `repeat`, and each isolated replacement output under its package name.
+Use the cutoff above for every resolution. Compare the four files with the
+table before running this command in the scratch directory.
+
+Rows contain a path, its sole matching action, and the sequence
+`[present_before, value_before, present_after, value_after]`. Recurse over
+sorted object keys, treating lists and added or removed subtrees as single
+values. Hash each individual replay file as raw bytes. Hash the comparison
+object as UTF-8 JSON with sorted keys, two-space indentation, ASCII escapes
+and no trailing newline. This digest covers the dependency delta. The
+advisory inventory has its own digest below. Compare the printed SHA-256
+with the comparison digest above and stop on any mismatch.
+
+```bash
+python3 -I -B - <<'PY'
+import hashlib
+import json
+from pathlib import Path
+
+def changes(before, after, path=()):
+    if before == after:
+        return
+    if isinstance(before, dict) and isinstance(after, dict):
+        for key in sorted(before.keys() | after.keys()):
+            child = path + (key,)
+            if key in before and key in after:
+                yield from changes(before[key], after[key], child)
+            else:
+                yield child, [key in before, before.get(key), key in after, after.get(key)]
+    else:
+        yield path, [True, before, True, after]
+
+actions = "semver cross-spawn i18next vite glob minimatch ws parse5".split()
+evidence = {}
+for name in ("package.json", "package-lock.json", "frontend/package.json", "frontend/package-lock.json"):
+    base = json.loads((Path("base") / name).read_bytes())
+    merged = (Path("combined") / name).read_bytes()
+    if merged != (Path("repeat") / name).read_bytes():
+        raise SystemExit(f"Combined replay mismatch in {name}")
+    raw = {key: (Path(key) / name).read_bytes() for key in actions}
+    singles = {key: dict(changes(base, json.loads(data))) for key, data in raw.items()}
+    rows = []
+    for path, value in changes(base, json.loads(merged)):
+        owners = [key for key in actions if singles[key].get(path) == value]
+        if len(owners) != 1:
+            raise SystemExit(f"Unresolved ownership at {name} {path}")
+        rows.append([path, owners, value])
+    evidence[name] = {
+        "individual": {key: hashlib.sha256(data).hexdigest() for key, data in raw.items()},
+        "rows": rows,
+    }
+
+payload = json.dumps(evidence, sort_keys=True, indent=2, ensure_ascii=True).encode("utf-8")
+digest = hashlib.sha256(payload).hexdigest()
+print(digest)
+PY
+```
 
 ## Verification on the VPS
 
@@ -111,7 +176,7 @@ The reviewed GitHub Advisory Database responses were retrieved with
 between 03:26:30 and 03:26:39 UTC on 24 December. The eight response files'
 checksum manifest has SHA-256
 `d8b1f704b9922a1b990e8ee8172a44497054366a68bd4d463e696a5c20668ef3`.
-The [frozen npm ranges](../../tests/test_frontend_dependency_guards.py#L5264)
+The [frozen npm ranges](../../tests/test_frontend_dependency_guards.py#L5265)
 store all 201 intervals for the eight identities, keyed by the 64 advisory IDs.
 The normalized range inventory has SHA-256
 `151ef6f4e82d0933663b2fb1da45a73eec9480608baf1fb13b26546495636d99`.

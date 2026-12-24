@@ -32,6 +32,7 @@ from tests.test_root_npm_dependency_guards import (
     _assert_occurrences_outside_ranges,
     _classify_current_npm_registry_specs,
     _load_tracked_npm_surfaces,
+    _normalized_npm_registry_spec,
     _assert_parent_owned_occurrence,
     _assert_manifest_dependency_container_shapes,
     _assert_sha512_integrity,
@@ -5586,7 +5587,9 @@ def _assert_depsec_2_npm_surfaces(surfaces: dict[str, dict]) -> None:
                     assert request[-1] == target and isinstance(
                         value, str
                     ), f"{relative}:{path}: malformed or aliased {target} request"
-                    selectors.add(value)
+                    selector = _normalized_npm_registry_spec(value)
+                    assert selector is not None, f"{relative}:{path}: invalid {target} selector"
+                    selectors.add(selector)
             entries = _discover_frontend_target_lock_entries(material.packages, target=target)
             _assert_occurrences_outside_ranges(
                 surface=relative,
@@ -5609,7 +5612,7 @@ def _assert_depsec_2_npm_surfaces(surfaces: dict[str, dict]) -> None:
 
     # A missing target is safe only after npm validates every current graph.
     classified = _classify_current_npm_registry_specs(selectors)
-    assert all(classified.get(value) for value in selectors), "opaque DEPSEC-2 lock selector"
+    assert all(classified.get(key) is True for key in selectors), "opaque DEPSEC-2 lock selector"
     for relative, document in manifests.items():
         assert not _find_opaque_npm_dependency_source_occurrences(
             document
@@ -5671,6 +5674,41 @@ def depsec_2_native_graph() -> dict[str, dict]:
     }
     _assert_depsec_2_npm_surfaces(surfaces)
     return surfaces
+
+
+@pytest.mark.parametrize("selector", ("^7.0.6", " ^7.0.6 "), ids=("plain", "padded"))
+def test_depsec_2_normalizes_selector_without_changing_graph(
+    depsec_2_native_graph: dict[str, dict], selector: str
+) -> None:
+    surfaces = deepcopy(depsec_2_native_graph)
+    packages = surfaces["frontend/package-lock.json"]["packages"]
+    packages["node_modules/fixture"]["dependencies"]["cross-spawn"] = selector
+    original = deepcopy(surfaces)
+    _assert_depsec_2_npm_surfaces(surfaces)
+    assert surfaces == original
+
+
+@pytest.mark.parametrize(
+    ("selector", "message"),
+    (
+        ("", "invalid cross-spawn selector"),
+        ("  ", "invalid cross-spawn selector"),
+        ("\u00a0^7.0.6", "invalid cross-spawn selector"),
+        (None, "malformed or aliased cross-spawn request"),
+        ("npm:cross-spawn@7.1.2", "opaque DEPSEC-2 lock selector"),
+        (" latest ", "opaque DEPSEC-2 lock selector"),
+    ),
+)
+def test_depsec_2_rejects_invalid_selector_alongside_valid_request(
+    depsec_2_native_graph: dict[str, dict], selector: object, message: str
+) -> None:
+    surfaces = deepcopy(depsec_2_native_graph)
+    packages = surfaces["frontend/package-lock.json"]["packages"]
+    # Retain the fixture's valid cross-spawn request alongside this second edge.
+    nested = packages["node_modules/fixture/node_modules/semver"]
+    nested["optionalDependencies"] = {"cross-spawn": selector}
+    with pytest.raises(AssertionError, match=message):
+        _assert_depsec_2_npm_surfaces(surfaces)
 
 
 @pytest.mark.parametrize(
