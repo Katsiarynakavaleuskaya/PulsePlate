@@ -8591,6 +8591,18 @@ def validate_application_metadata_openapi_ownership(
     main_import_module_aliases: set[str] = set()
     main_string_bindings: dict[str, str] = {}
 
+    def bind_main_name(name: str, reference: str | None, string: str | None = None) -> None:
+        """Replace all facts for one binding after evaluating its right-hand side."""
+        main_module_aliases.pop(name, None)
+        main_import_module_aliases.discard(name)
+        main_string_bindings.pop(name, None)
+        if reference == "importlib.import_module":
+            main_import_module_aliases.add(name)
+        elif reference in {"importlib", "legacy_app"}:
+            main_module_aliases[name] = reference
+        if string is not None:
+            main_string_bindings[name] = string
+
     def record_main_legacy_openapi_lookups(expression: ast.AST) -> None:
         def is_legacy_module(node: ast.AST) -> bool:
             return (
@@ -8631,17 +8643,17 @@ def validate_application_metadata_openapi_ownership(
         if isinstance(statement, ast.Import):
             for alias in statement.names:
                 bound_name = alias.asname or alias.name.split(".", maxsplit=1)[0]
-                if alias.name in {"importlib", "legacy_app"}:
-                    main_module_aliases[bound_name] = alias.name
-                else:
-                    main_module_aliases.pop(bound_name, None)
+                bind_main_name(bound_name, alias.name if alias.asname else bound_name)
             continue
         if isinstance(statement, ast.ImportFrom):
             for alias in statement.names:
                 bound_name = alias.asname or alias.name
-                main_module_aliases.pop(bound_name, None)
-                if statement.module == "importlib" and alias.name == "import_module":
-                    main_import_module_aliases.add(bound_name)
+                is_loader = (
+                    statement.level == 0
+                    and statement.module == "importlib"
+                    and alias.name == "import_module"
+                )
+                bind_main_name(bound_name, "importlib.import_module" if is_loader else None)
             continue
 
         value: ast.AST | None = None
@@ -8660,17 +8672,12 @@ def validate_application_metadata_openapi_ownership(
             import_module_aliases=main_import_module_aliases,
             static_string_bindings=main_string_bindings,
         )
+        if isinstance(value, ast.Name) and value.id in main_import_module_aliases:
+            reference = "importlib.import_module"
         static_string = _static_string(value, main_string_bindings)
         for target in targets:
             for target_name in _assignment_target_names(target):
-                if reference == "legacy_app":
-                    main_module_aliases[target_name] = reference
-                else:
-                    main_module_aliases.pop(target_name, None)
-                if static_string is None:
-                    main_string_bindings.pop(target_name, None)
-                else:
-                    main_string_bindings[target_name] = static_string
+                bind_main_name(target_name, reference, static_string)
 
     if _function_references_legacy_openapi_symbol(main_tree):
         errors.append(f"{CANONICAL_MAIN}: OpenAPI symbol must not be accessed through legacy")

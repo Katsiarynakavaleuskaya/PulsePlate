@@ -2708,3 +2708,39 @@ def test_unresolved_component_cannot_hide_a_possible_root(
     assert guard.validate_repo(ownership_repo) == [
         "core/consumer.py: conditional import target cannot be established"
     ]
+
+
+@pytest.mark.parametrize(
+    "args", ["**{'name': 'time'}", "*('time',)", "'.mod', **{'package': 'core'}"]
+)
+def test_lifespan_accepts_safe_literal_expansions(args: str) -> None:
+    source = f"from importlib import import_module as load\nload({args})"
+    assert guard.validate_lifecycle_ownership("pass", source) == []
+
+
+@pytest.mark.parametrize(
+    ("binding", "callee", "blocked"),
+    [
+        ("", "load", True),
+        ("load = lambda **kw: SimpleNamespace(openapi=None)", "load", False),
+        ("load: object = other", "load", False),
+        ("load: object", "load", True),
+        ("saved = load\nload = other", "saved", True),
+        ("load = load", "load", True),
+        ("import importlib as lib\nload = lib.import_module", "load", True),
+        ("import importlib as lib\ncopy = lib\nsaved = copy.import_module", "saved", True),
+        ("import time as load", "load", False),
+        ("from collections import Counter as load", "load", False),
+    ],
+)
+def test_openapi_uses_current_loader_binding(binding: str, callee: str, blocked: bool) -> None:
+    sources = list(_openapi_ownership_sources())
+    assert guard.validate_application_metadata_openapi_ownership(*sources) == []
+    sources[2] += (
+        "\nfrom types import SimpleNamespace\nfrom importlib import import_module as load\n"
+        f"{binding}\n{callee}(**{{'name': 'legacy_app'}}).openapi\n"
+    )
+    expected = ["app/main.py: OpenAPI symbol must not be accessed through legacy: openapi"]
+    assert guard.validate_application_metadata_openapi_ownership(*sources) == (
+        expected if blocked else []
+    )
