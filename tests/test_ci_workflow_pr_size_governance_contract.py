@@ -1274,10 +1274,10 @@ def test_all_active_checkout_uses_have_one_exact_v7_pin() -> None:
         ".github/workflows/release-control-plane-evidence.yml",
         ".github/workflows/release-manifest-evidence.yml",
         ".github/workflows/security.yml",
+        ".github/workflows/staging-manual.yml",
         ".github/workflows/trivy.yml",
     }
-    # Owner admission and protected Caddy recovery each add one reviewed checkout.
-    assert len(observed_checkout_uses) == 101
+    assert len(observed_checkout_uses) == 102
     assert {path for path, _ in observed_checkout_uses} == expected_checkout_workflows
 
 
@@ -6305,7 +6305,7 @@ def _assert_frontend_node24_build_and_precommit_contract(
     ]
     assert len(matching_hooks) == 1
     hook = matching_hooks[0]
-    assert hook["entry"] == 'bash -c "cd frontend && npm run test:precommit"'
+    assert hook["entry"] == "bash scripts/hooks/frontend_tests.sh"
     assert hook["language"] == "system"
     assert hook["pass_filenames"] is False
     assert hook["stages"] == ["pre-commit"]
@@ -7219,11 +7219,12 @@ def _assert_ci_lint_node24_frontend_hook_dependency_contract(
     assert lint_job["env"] == {
         "PROMETHEUS_CONSUME_SECONDS": "900",
         "PROMETHEUS_CLEANUP_SECONDS": "120",
-        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '190') }}",
+        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '305') }}",
         "ALERTMANAGER_CALLER_KIND": "ci-lint",
         "ALERTMANAGER_GENERIC_NATIVE_MINUTES": "${{ vars.OBS2A_NATIVE_JOB_TIMEOUT_MINUTES || '40' }}",
-        "ALERTMANAGER_LINT_CHECK_MINUTES": "${{ vars.CI_LINT_CHECKS_TIMEOUT_MINUTES || '60' }}",
+        "ALERTMANAGER_LINT_CHECK_MINUTES": "${{ vars.CI_LINT_CHECKS_TIMEOUT_MINUTES || '150' }}",
     }
+    assert lint_job["timeout-minutes"] == lint_job["env"]["ALERTMANAGER_JOB_TIMEOUT_MINUTES"]
     assert "environment" not in lint_job, "ci_lint_reader_environment"
     for forbidden_key in (
         "continue-on-error",
@@ -7235,6 +7236,8 @@ def _assert_ci_lint_node24_frontend_hook_dependency_contract(
     assert all(isinstance(step, dict) for step in lint_steps)
     health_gate = lint_steps[0]
     assert health_gate["name"] == "Enforce prerequisite results"
+    assert health_gate["timeout-minutes"] == 1
+    assert "if" not in health_gate and "continue-on-error" not in health_gate
     assert health_gate["env"] == {
         "PRIVATE_PYTHON_PROXY_HEALTH_RESULT": ("${{ needs.private_python_proxy_health.result }}")
     }

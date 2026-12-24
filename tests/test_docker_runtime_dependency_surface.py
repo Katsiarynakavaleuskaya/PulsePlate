@@ -7508,6 +7508,7 @@ def _exercise_stabilization_native_readers(
     blob: Callable[[bytes], str],
 ) -> None:
     """The actual AM readers enumerate local Git paths independently of the API fixture."""
+    import time
     from types import SimpleNamespace
     from typing import cast
     from scripts.ci import fetch_docker_source_artifacts as fetch
@@ -7523,6 +7524,12 @@ def _exercise_stabilization_native_readers(
         assert path.startswith(prefix)
         return read(path.removeprefix(prefix))
 
+    def raw_read(path: str, *, maximum: int = 16 * 1024**2) -> bytes:
+        value = api_read(path)
+        raw = value if isinstance(value, bytes) else json.dumps(value).encode()
+        assert len(raw) <= maximum
+        return raw
+
     def capture(command: list[str], limit: int, *, environment: dict[str, str]) -> bytes:
         boundary = command.index("-C")
         assert command[boundary + 1] == str(root)
@@ -7532,7 +7539,13 @@ def _exercise_stabilization_native_readers(
 
     api = cast(
         GitHubRead,
-        SimpleNamespace(json=api_read, raw=api_read, _capture=capture, private=root.parent),
+        SimpleNamespace(
+            json=api_read,
+            raw=raw_read,
+            _capture=capture,
+            private=root.parent,
+            deadline=time.monotonic() + 120,
+        ),
     )
     head = pr["head"]["sha"]
     controller = grant["controller"]
@@ -9250,17 +9263,20 @@ def _publisher_2507_fixture(
     historical: bool,
     fault: str | None = None,
     complete_inventory: bool = False,
+    ops: bool = False,
+    repository: Path | None = None,
     material_fault: tuple[str, str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, str], set[str]]:
     """Synthetic B, technical, K, W and optional mapping/squash. No live selections."""
     from scripts.ci.prometheus_source_image import canonical_data
 
-    api, blob, node = _publisher_git_fixture_objects(None)
+    api, blob, node = _publisher_git_fixture_objects(repository)
     ci, cd = ".github/workflows/ci.yml", ".github/workflows/cd.yml"
     checker = "scripts/ci/check_docker_runtime_dependency_surface.py"
     helper = "scripts/ci/fetch_docker_source_artifacts.py"
     test = "tests/test_alertmanager_compress_publication.py"
-    branch = "codex/obs2a-rolling-staging-30d"
+    branch = runtime_surface._OPS_REPAIR_BRANCH if ops else "codex/obs2a-rolling-staging-30d"
+    number = 2701 if ops else 2507
     prefix = b"  alertmanager:\n    image: ghcr.io/katsiarynakavaleuskaya/pulseplate@"
     baseline = ".secrets.baseline"
     old, new = ("sha256:" + c * 64 for c in ("1", "2"))
@@ -9354,10 +9370,28 @@ def _publisher_2507_fixture(
         current[compose[0]] += b"# unrelated\n"
     elif fault == "coordinates":
         current[cd] = caller(pin, {**inputs, "support": inputs["qualification"]})
+    if ops:
+        slot = b'\n_OPS_REPAIR_TECHNICAL = ""  # pragma: allowlist secret\n'
+        original = dict(current)
+        current[baseline] = b"generated locations"
+        base = node(None, files(original), "retained #2507 squash")
+        current[checker] = slot
+        current[helper] += b"# bounded history reader\n"
+        for path in (ci, cd):
+            current[path] += b"# revised budget\n"
+        for path in runtime_surface._OPS_REPAIR_PATHS - current.keys():
+            current[path] = f"reviewed {path}\n".encode()
+        if fault == "retained-source":
+            current[helper] = current[helper].replace(source.encode(), b"e" * 40)
+        if fault == "retained-coordinate":
+            current[ci] = caller(pin, runtime_surface._GO_REPAIR_AM_INPUTS)
     material = {
-        name: (("100644", blob(original[name])), ("100644", blob(data)))
+        name: (
+            ("100644", blob(original[name])) if name in original else None,
+            ("100644", blob(data)),
+        )
         for name, data in current.items()
-        if name != checker
+        if name != checker and original.get(name) != data
     }
     if fault == "extra":
         current["other.md"] = b"unreviewed"
@@ -9382,7 +9416,7 @@ def _publisher_2507_fixture(
     technical_files = technical_snapshot()
     if fault == "mode":
         technical_files[baseline] = ("100755", current[baseline])
-    technical = node(source, technical_files, "T")
+    technical = node(base if ops else source, technical_files, "T")
     current[checker] = slot.replace(b'""', b'"' + technical.encode() + b'"')
     if fault == "designation":
         current[checker] += b"another change\n"
@@ -9399,7 +9433,7 @@ def _publisher_2507_fixture(
     }
     head = callers
     if historical:
-        mapping = "docs/review/PR_2507_FIXED_MAPPING.md"
+        mapping = f"docs/review/PR_{number}_FIXED_MAPPING.md"
         current[mapping] = b"mapping"
         head = node(callers, technical_snapshot(), "mapping")
         mapped = api["/git/commits/" + head]
@@ -9410,19 +9444,21 @@ def _publisher_2507_fixture(
         }
     repo = {"id": 1043311030, "full_name": runtime_surface.CADDY_REPOSITORY}
     pr = {
-        "number": 2507,
+        "number": number,
         "state": "closed" if historical else "open",
         "merged": historical,
         "base": {"ref": "main", "sha": base, "repo": repo},
         "head": {"ref": branch, "sha": head, "repo": repo},
         "merge_commit_sha": node(base, technical_snapshot(), "squash"),
     }
-    api["/pulls/2507"] = pr
+    api[f"/pulls/{number}"] = pr
     api["/git/ref/heads/main"] = {
         "ref": "refs/heads/main",
         "object": {"type": "commit", "sha": base},
     }
     chain = [source, controller] if fault == "wrong-parent" else [source, technical, controller]
+    if ops:
+        chain = chain[1:]
     api[f"/compare/{base}...{controller}"] = {
         "status": "ahead",
         "base_commit": {"sha": base},
@@ -9435,7 +9471,7 @@ def _publisher_2507_fixture(
     paths = set(original)
     for name, value in {
         "_GO_REPAIR_AM_ACCEPTED_SHA256": hashlib.sha256(canonical_data(previous)).hexdigest(),
-        "_OTEL_REPAIR_BASE": base,
+        "_OTEL_REPAIR_BASE": "4" * 40 if ops else base,
         "_OTEL_REPAIR_TECHNICAL": "" if fault == "unbound" else technical,
         "_OTEL_REPAIR_DELTA_SHA256": hashlib.sha256(canonical_data(material)).hexdigest(),
         "_OTEL_REPAIR_AM_SOURCE": "e" * 40 if fault == "foreign-source" else source,
@@ -9446,7 +9482,16 @@ def _publisher_2507_fixture(
         monkeypatch.setattr(runtime_surface, name, value)
     if not complete_inventory:
         monkeypatch.setattr(runtime_surface, "_OTEL_REPAIR_PATHS", frozenset(paths))
-    grant = {"pr": "2507", "base": base, "controller": controller, "callers": callers}
+    if ops:
+        paths = set(runtime_surface._OPS_REPAIR_PATHS)
+        monkeypatch.setattr(runtime_surface, "_OPS_REPAIR_BASE", base)
+        monkeypatch.setattr(runtime_surface, "_OPS_REPAIR_TECHNICAL", technical)
+        monkeypatch.setattr(
+            runtime_surface,
+            "_OPS_REPAIR_DELTA_SHA256",
+            hashlib.sha256(canonical_data(material)).hexdigest(),
+        )
+    grant = {"pr": str(number), "base": base, "controller": controller, "callers": callers}
     return api, pr, grant, paths
 
 
@@ -9623,87 +9668,15 @@ def test_publisher_2507_requires_full_technical_designation_and_reader_paths(
         ("candidate-failure", "publisher_repair_original_native_producer"),
     ],
 )
+@pytest.mark.parametrize("ops", [False, True])
 def test_publisher_2507_binds_otel_original_native_jobs_and_archives(
-    monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None
+    monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None, ops: bool
 ) -> None:
     from scripts.ci.prometheus_source_image import QualificationError
 
-    api, pr, grant, _ = _publisher_2507_fixture(monkeypatch, historical=False)
+    api, pr, grant, _ = _publisher_2507_fixture(monkeypatch, historical=False, ops=ops)
     source = runtime_surface._OTEL_REPAIR_AM_SOURCE
-    branch = pr["head"]["ref"]
-    actor = {"type": "User", "login": "Katsiarynakavaleuskaya", "id": 169792616}
-    repo = {"id": 1043311030, "full_name": runtime_surface.CADDY_REPOSITORY}
-    workflow = ".github/workflows/cd.yml"
-    api["/actions/workflows/cd.yml"] = {"id": 70, "path": workflow}
-    labels = (
-        ("q", "alertmanager-module-qualification"),
-        ("s", "alertmanager-input-inspection"),
-        ("c", "alertmanager-candidate"),
-    )
-    for run_id, (label, name) in enumerate(labels, 1):
-        artifact_id = run_id + 10
-        digest = hashlib.sha256(label.encode()).hexdigest()
-        api[f"/actions/artifacts/{artifact_id}"] = {
-            "id": artifact_id,
-            "name": f"{name}-{run_id}-1",
-            "expired": False,
-            "expires_at": "9999-01-01T00:00:00Z",
-            "digest": "sha256:" + ("0" * 64 if fault == f"zip-{label}" else digest),
-            "workflow_run": {
-                "id": run_id,
-                "head_sha": source,
-                "head_branch": branch,
-                "repository_id": 1043311030,
-                "head_repository_id": 1043311030,
-            },
-        }
-        path = f"/actions/runs/{run_id}/attempts/1"
-        api[path] = {
-            "id": run_id,
-            "workflow_id": 70,
-            "path": workflow,
-            "event": "workflow_dispatch",
-            "run_attempt": 1,
-            "repository": repo,
-            "head_repository": repo,
-            "head_sha": source,
-            "head_branch": branch,
-            "status": "completed",
-            "conclusion": "success",
-            "actor": dict(actor),
-            "triggering_actor": dict(actor),
-        }
-        job = {
-            "id": run_id + 20,
-            "name": name + "-build" if label == "c" else name,
-            "run_id": run_id,
-            "run_attempt": 1,
-            "head_sha": source,
-            "head_branch": branch,
-            "status": "completed",
-            "conclusion": "success",
-        }
-        api[path + "/jobs?per_page=100&page=1"] = {"total_count": 1, "jobs": [job]}
-    first = api["/actions/runs/1/attempts/1"]
-    support = api["/actions/runs/2/attempts/1/jobs?per_page=100&page=1"]["jobs"][0]
-    if fault == "actor":
-        first["actor"]["login"] = "unrelated"
-    elif fault == "trigger":
-        first["triggering_actor"]["id"] = 169792616.0
-    elif fault == "job":
-        support["id"] = 33
-    elif fault == "job-branch":
-        support["head_branch"] = "main"
-    elif fault == "source":
-        api["/actions/artifacts/12"]["workflow_run"]["head_sha"] = "f" * 40
-    elif fault == "expired":
-        api["/actions/artifacts/13"]["expires_at"] = "2001-01-01T00:00:00Z"
-    elif fault == "branch":
-        first["head_branch"] = "main"
-    elif fault == "attempt":
-        first["run_attempt"] = 2
-    elif fault == "candidate-failure":
-        api["/actions/runs/3/attempts/1"]["conclusion"] = "failure"
+    _seed_otel_native_runs(api, fault)
 
     def observe() -> dict[str, str]:
         return runtime_surface._publisher_input_source(
@@ -11423,7 +11396,13 @@ class _BackendPolicyFixture:
             "Metadata": {"ImageID": self.image_id},
         }
         self.calls: list[list[str]] = []
-        self.packages = "dpkg\t1.21.23\nbase-files\t12\n"
+        self.packages = (
+            "dpkg\t1.21.23\tamd64\tinstall ok installed\n"
+            "base-files\t12\tamd64\tinstall ok installed\n"
+            "libc-bin\t2.36-9+deb12u15\tamd64\tinstall ok installed\n"
+            "libc6\t2.36-9+deb12u15\tamd64\tinstall ok installed\n"
+        )
+        self.locales = "C\nC.utf8\nPOSIX\n"
         self.probe_error: RuntimeError | None = None
         self.inert = (
             Path(__file__).resolve().parents[1] / "trivy" / "ignore-policy.rego"
@@ -11504,15 +11483,18 @@ class _BackendPolicyFixture:
             }.issubset(args[1:-3]), args
             if self.probe_error is not None:
                 raise self.probe_error
-            stdout = self.packages
+            assert "${Architecture}" in args[-1] and "${Status}" in args[-1]
+            assert "exec /usr/bin/locale -a" in args[-1]
+            stdout = self.packages + "--locales--\n" + self.locales
         return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
 
     def prepare(self) -> None:
         runtime_surface._prepare_backend_policy(self.image, staging=self.staging)
 
-    def assert_activated(self) -> None:
-        inactive = b"false  # backend-image: disabled"
-        active = b"true  # backend-image: " + self.image_id.encode()
+    def assert_activated(self, *, glibc: bool = True) -> None:
+        inactive = b'backend_scope := "disabled"  # backend-image: disabled'
+        scope = "dpkg-glibc" if glibc else "dpkg"
+        active = f'backend_scope := "{scope}"  # backend-image: {self.image_id}'.encode()
         assert self.inert.count(inactive) == 1
         assert self.policy.read_bytes() == self.inert.replace(inactive, active)
         assert self.tracked.read_bytes() == self.inert
@@ -11613,7 +11595,7 @@ def test_backend_policy_rejects_source_extraction_before_activation(
         expected_error: type[Exception] = RuntimeError
         diagnostic = "simulated source path found"
     else:
-        case.packages += f"{source_signal}\t1.21.23\n"
+        case.packages += f"{source_signal}\t1.21.23\tamd64\tinstall ok installed\n"
         expected_error = ValueError
         diagnostic = "Backend source packages"
 
@@ -11624,6 +11606,57 @@ def test_backend_policy_rejects_source_extraction_before_activation(
     assert "/usr/share/perl5/Dpkg/Source" in probe[-1]
     assert case.policy.read_bytes() == case.inert
     assert case.tracked.read_bytes() == case.inert
+
+
+@pytest.mark.parametrize("package", ["libc6", "libc-bin"])
+@pytest.mark.parametrize("fault", ["absent", "patched", "architecture", "status", "locale"])
+def test_glibc_scope_requires_both_installed_rows_and_exact_locales(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, package: str, fault: str
+) -> None:
+    case = _BackendPolicyFixture(tmp_path, monkeypatch, "publish")
+    exact = f"{package}\t2.36-9+deb12u15\tamd64\tinstall ok installed\n"
+    replacement = {
+        "absent": "",
+        "patched": exact.replace("deb12u15", "deb12u16"),
+        "architecture": exact.replace("amd64", "arm64"),
+        "status": exact.replace("install ok installed", "deinstall ok config-files"),
+        "locale": exact,
+    }[fault]
+    assert case.packages.count(exact) == 1
+    case.packages = case.packages.replace(exact, replacement)
+    if fault == "locale":
+        case.locales += "en_US.utf8\n"
+    case.prepare()
+    case.assert_activated(glibc=False)
+    runtime_surface._finish_backend_policy(case.image, case.report)
+    assert case.policy.read_bytes() == case.inert
+
+
+@pytest.mark.parametrize(
+    "fault", ["duplicate", "truncated", "version", "status", "empty", "duplicate-locale", "bad"]
+)
+def test_glibc_malformed_evidence_leaves_backend_policy_disabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    case = _BackendPolicyFixture(tmp_path, monkeypatch, "build")
+    if fault == "duplicate":
+        case.packages += case.packages
+    elif fault == "truncated":
+        case.packages += "libc6\t2.36\n"
+    elif fault == "version":
+        case.packages = case.packages.replace("2.36-9+deb12u15", "")
+    elif fault == "status":
+        case.packages = case.packages.replace("install ok installed", "invalid")
+    elif fault == "empty":
+        case.locales = ""
+    elif fault == "duplicate-locale":
+        case.locales += "POSIX\n"
+    else:
+        case.locales += "unexpected detail\n"
+    with pytest.raises(ValueError, match="inventory malformed"):
+        case.prepare()
+    assert case.policy.read_bytes() == case.inert
+    assert not runtime_surface._backend_scan_record().exists()
 
 
 def test_backend_policy_rejects_active_policy_symlink(
@@ -11682,3 +11715,217 @@ def test_retired_backend_policy_preserves_strict_image_checks(
         runtime_surface._finish_backend_policy(case.image, case.report)
         assert case.policy.read_bytes() == strict
         assert not runtime_surface._backend_scan_record().exists()
+
+
+@pytest.mark.parametrize("historical", [False, True])
+@pytest.mark.parametrize(
+    "fault,diagnostic",
+    [
+        (None, None),
+        ("extra", "publisher_repair_complete_maintenance_delta"),
+        ("caller", "publisher_repair_exact_caller_pin_bytes"),
+        ("designation", "publisher_stabilization_designation_bytes"),
+        ("retained-source", "declared_data_value"),
+        ("retained-coordinate", "publisher_ops_caller_coordinates"),
+        ("missing-path", "publisher_ops_complete_reader_delta"),
+        ("foreign-pr", "publisher_ops_reader_identity"),
+        ("foreign-branch", "publisher_ops_reader_identity"),
+        ("wrong-parent", "publisher_ops_designated_chain"),
+    ],
+)
+def test_staging_reader_requires_complete_designated_repair(
+    monkeypatch: pytest.MonkeyPatch, historical: bool, fault: str | None, diagnostic: str | None
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    api, pr, grant, paths = _publisher_2507_fixture(
+        monkeypatch, historical=historical, fault=fault, ops=True
+    )
+    if fault == "missing-path":
+        paths.remove(".github/workflows/staging-manual.yml")
+    elif fault == "foreign-pr":
+        grant["pr"] = "2702"
+    elif fault == "foreign-branch":
+        pr["head"]["ref"] = "codex/unrelated"
+
+    def verify() -> None:
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            api.__getitem__, pr["number"], grant, paths, historical=historical
+        )
+
+    if fault is None:
+        verify()
+    else:
+        assert diagnostic is not None
+        with pytest.raises(QualificationError, match=f"^{diagnostic}$"):
+            verify()
+
+
+def _seed_otel_native_runs(api: dict[str, Any], fault: str | None) -> None:
+    source = runtime_surface._OTEL_REPAIR_AM_SOURCE
+    branch = runtime_surface._OTEL_REPAIR_BRANCH
+    actor = {"type": "User", "login": "Katsiarynakavaleuskaya", "id": 169792616}
+    repo = {"id": 1043311030, "full_name": runtime_surface.CADDY_REPOSITORY}
+    workflow = ".github/workflows/cd.yml"
+    api["/actions/workflows/cd.yml"] = {"id": 70, "path": workflow}
+    labels = (
+        ("q", "alertmanager-module-qualification"),
+        ("s", "alertmanager-input-inspection"),
+        ("c", "alertmanager-candidate"),
+    )
+    for run_id, (label, name) in enumerate(labels, 1):
+        artifact_id = run_id + 10
+        digest = hashlib.sha256(label.encode()).hexdigest()
+        api[f"/actions/artifacts/{artifact_id}"] = {
+            "id": artifact_id,
+            "name": f"{name}-{run_id}-1",
+            "expired": False,
+            "expires_at": "9999-01-01T00:00:00Z",
+            "digest": "sha256:" + ("0" * 64 if fault == f"zip-{label}" else digest),
+            "workflow_run": {
+                "id": run_id,
+                "head_sha": source,
+                "head_branch": branch,
+                "repository_id": 1043311030,
+                "head_repository_id": 1043311030,
+            },
+        }
+        path = f"/actions/runs/{run_id}/attempts/1"
+        api[path] = {
+            "id": run_id,
+            "workflow_id": 70,
+            "path": workflow,
+            "event": "workflow_dispatch",
+            "run_attempt": 1,
+            "repository": repo,
+            "head_repository": repo,
+            "head_sha": source,
+            "head_branch": branch,
+            "status": "completed",
+            "conclusion": "success",
+            "actor": dict(actor),
+            "triggering_actor": dict(actor),
+        }
+        job = {
+            "id": run_id + 20,
+            "name": name + "-build" if label == "c" else name,
+            "run_id": run_id,
+            "run_attempt": 1,
+            "head_sha": source,
+            "head_branch": branch,
+            "status": "completed",
+            "conclusion": "success",
+        }
+        api[path + "/jobs?per_page=100&page=1"] = {"total_count": 1, "jobs": [job]}
+    first = api["/actions/runs/1/attempts/1"]
+    support = api["/actions/runs/2/attempts/1/jobs?per_page=100&page=1"]["jobs"][0]
+    if fault == "actor":
+        first["actor"]["login"] = "unrelated"
+    elif fault == "trigger":
+        first["triggering_actor"]["id"] = 169792616.0
+    elif fault == "job":
+        support["id"] = 33
+    elif fault == "job-branch":
+        support["head_branch"] = "main"
+    elif fault == "source":
+        api["/actions/artifacts/12"]["workflow_run"]["head_sha"] = "f" * 40
+    elif fault == "expired":
+        api["/actions/artifacts/13"]["expires_at"] = "2001-01-01T00:00:00Z"
+    elif fault == "branch":
+        first["head_branch"] = "main"
+    elif fault == "attempt":
+        first["run_attempt"] = 2
+    elif fault == "candidate-failure":
+        api["/actions/runs/3/attempts/1"]["conclusion"] = "failure"
+
+
+@pytest.mark.parametrize("caller", ["ci-lint", "shared-pr"])
+@pytest.mark.parametrize("fault", [None, "job-branch"])
+def test_staging_reader_requires_native_predecessor_before_successor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caller: str, fault: str | None
+) -> None:
+    import shutil
+    import time
+    from scripts.ci import fetch_docker_source_artifacts as fetcher
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    root = tmp_path / "history"
+    rows, pr, grant, _ = _publisher_2507_fixture(
+        monkeypatch, historical=True, ops=True, repository=root
+    )
+    _seed_otel_native_runs(rows, fault)
+    pr["merged_at"] = "2026-12-21T13:00:00Z"
+    squash = pr["merge_commit_sha"]
+    rows[f"/commits/{squash}/pulls?per_page=2"] = [{"number": pr["number"]}]
+    controller = grant["controller"]
+    for path in fetcher._ALERT_CALLERS:
+        oid = _fixture_git(root, "rev-parse", f"{controller}:{path}").decode().strip()
+        rows[f"/contents/{path}?ref={controller}"] = {
+            **rows["/git/blobs/" + oid],
+            "path": path,
+            "type": "file",
+        }
+    selected = {
+        "source": runtime_surface._OTEL_REPAIR_AM_SOURCE,
+        "run": 3,
+        "artifact": 13,
+        "zip_sha256": hashlib.sha256(b"c").hexdigest(),
+        "graph": {"manifest": {"digest": "sha256:" + "2" * 64}},
+    }
+    monkeypatch.setenv("ALERTMANAGER_CALLER_KIND", caller)
+    monkeypatch.setattr(fetcher, "_alertmanager_accepted_producer", lambda: selected)
+    # Model the hosted grant inventory only. Keep real dispatch, native producer
+    # validation, path validation and the complete historical K/W comparison.
+    observed: list[str] = []
+
+    def records(
+        read: Callable[[str], Any],
+        record: dict[str, Any],
+        data: dict[str, str],
+        horizon: str,
+        *,
+        renewal_originals: object,
+    ) -> list[dict[str, str]]:
+        assert record == pr and renewal_originals is None and horizon
+        return [{**data, "created": "2026-12-21T12:00:00Z"}]
+
+    def completed(
+        read: Callable[[str], Any], record: dict[str, Any], receipt: dict[str, str]
+    ) -> None:
+        assert record == pr and receipt["controller"] == controller
+        observed.append(receipt["callers"])
+
+    monkeypatch.setattr(runtime_surface, "_publisher_dispatch_inventory", records)
+    monkeypatch.setattr(runtime_surface, "publisher_repair_completed_reads", completed)
+    prefix = "/repos/" + runtime_surface.CADDY_REPOSITORY
+
+    class Reader:
+        deadline = time.monotonic() + 60
+
+        def json(self, path: str) -> Any:
+            assert path.startswith(prefix)
+            return rows[path.removeprefix(prefix)]
+
+        def raw(self, path: str) -> bytes:
+            return json.dumps(self.json(path)).encode()
+
+        def _capture(self, argv: list[str], maximum: int, *, environment: dict[str, str]) -> bytes:
+            assert argv[0] == shutil.which("git")
+            raw = subprocess.run(
+                argv, env=environment, capture_output=True, check=True, timeout=10
+            ).stdout
+            assert len(raw) <= maximum
+            return raw
+
+    def replay() -> str:
+        return fetcher._alertmanager_publisher_history(
+            Reader(), root, grant["base"], squash, "a" * 40
+        )
+
+    if fault:
+        with pytest.raises(QualificationError, match="^publisher_2507_original_job_archive$"):
+            replay()
+        assert not observed
+    else:
+        assert replay() == controller
+        assert observed == [grant["callers"]]

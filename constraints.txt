@@ -41,7 +41,8 @@ httpx>=0.28.1
 certifi>=2026.10.19  # GHSA-6q48-6c7w-9gw2 CA trust-store removal
 requests>=2.33.0  # GHSA-gc5v-m9x4-r6x2 security floor
 click==8.3.3  # Security floor for unsafe editor invocation; exact lock parity
-pillow==13.0.0  # October 23 Pillow advisory cutoff; selected lock target
+# Temporary backport for CVE-2026-137940. See docs/security/CVE-2026-137940-pillow-backport.md.
+pillow==13.0.0+pulseplate.1
 python-dotenv>=1.2.1
 prometheus-client>=0.23.1
 python-multipart>=0.0.31  # SFTY-20260615 multipart parser advisory floor

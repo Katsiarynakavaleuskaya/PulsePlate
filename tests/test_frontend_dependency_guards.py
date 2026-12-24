@@ -5873,6 +5873,10 @@ NPM_SNAPSHOT_ADVISORY_RANGES = {
         "GHSA-xp26-3454-mjgp": (">=4.1.11,<4.1.12", ">=5.0.0-rc.2,<5.0.3"),
     },
     "deepmerge": {"GHSA-gcqx-w48m-w2h4": (">=4.2.0,<=4.3.1",)},
+    "es-toolkit": {
+        "GHSA-mc5p-3gj7-h877": (">=1.26.0,<1.53.1",),
+        "GHSA-9v68-h8q2-7w96": (">=1.26.0,<1.53.1",),  # Withdrawn duplicate.
+    },
     "glob": {"GHSA-3g3m-2fjr-6pw4": (">=9.0.0,<=14.0.1",)},
     "minimatch": {"GHSA-g3hv-75wg-m249": ("<11.0.1",)},
     "postcss-selector-parser": {"GHSA-rj75-hqrm-r3gf": (">=7.0.0,<7.1.6", "<6.1.5")},
@@ -5957,22 +5961,133 @@ NPM_SNAPSHOT_ADVISORY_RANGES = {
 }
 
 
+def _assert_npm_snapshot_occurrences(*, target: str, surfaces: dict[str, dict]) -> None:
+    """Apply the current predicates to each occurrence after canonical npm admission."""
+    assert surfaces, "npm snapshot requires a non-empty tracked surface inventory"
+    for relative, document in surfaces.items():
+        if PurePosixPath(relative).name == "package.json":
+            if target == "es-toolkit":
+                _assert_manifest_dependency_container_shapes(document=document, surface=relative)
+                requests = _find_manifest_target_paths(
+                    document, target=target, surface=relative, surfaces=surfaces
+                )
+                assert not requests, f"{relative}: unexpected direct {target} authority"
+                opaque = _find_opaque_npm_dependency_source_occurrences(document)
+                assert not opaque, f"{relative}: opaque npm source blocks {target} inventory"
+            continue
+        assert PurePosixPath(relative).name in NPM_LOCK_SURFACE_BASENAMES
+        material = _assert_lock_surface_canonical_provenance(surface=relative, document=document)
+        for path, package in _find_lock_occurrences(document, target=target).items():
+            version = _parse_version(value=package.get("version"), source=f"{relative}:{path}")
+            if target == "es-toolkit":
+                identity = _lock_path_package_identity(path)
+                assert (
+                    identity == target and package.get("name", target) == target
+                ), f"{relative}:{path}: {target} alias/noncanonical identity"
+                if path in material.parent_owned:
+                    _assert_parent_owned_occurrence(
+                        material=material, path=path, entry=package, target=target
+                    )
+                else:
+                    _assert_sha512_integrity(
+                        value=package.get("integrity"), source=f"{relative}:{path}"
+                    )
+            for advisory, ranges in NPM_SNAPSHOT_ADVISORY_RANGES[target].items():
+                assert all(
+                    version not in SpecifierSet(value) for value in ranges
+                ), f"{relative}:{path}: {target}/{advisory} affected {version}"
+
+
 @pytest.mark.parametrize("target", sorted(NPM_SNAPSHOT_ADVISORY_RANGES))
 def test_npm_snapshot_all_current_occurrences_outside_every_advisory(target: str) -> None:
     surfaces = {
         relative: _load_transitive_npm_surface(REPO_ROOT / relative)
         for relative in _enumerate_repo_npm_surfaces()
     }
-    for relative, document in surfaces.items():
-        if PurePosixPath(relative).name not in NPM_LOCK_SURFACE_BASENAMES:
-            continue
-        _assert_lock_surface_canonical_provenance(surface=relative, document=document)
-        for path, package in _find_lock_occurrences(document, target=target).items():
-            version = _parse_version(value=package.get("version"), source=f"{relative}:{path}")
-            for advisory, ranges in NPM_SNAPSHOT_ADVISORY_RANGES[target].items():
-                assert all(
-                    version not in SpecifierSet(value) for value in ranges
-                ), f"{relative}:{path}: {target}/{advisory} affected {version}"
+    _assert_npm_snapshot_occurrences(target=target, surfaces=surfaces)
+    if target == "es-toolkit":
+        _assert_npm_virtual_lock_graphs(surfaces=surfaces)
+
+
+def test_es_toolkit_snapshot_retains_both_advisory_records() -> None:
+    assert NPM_SNAPSHOT_ADVISORY_RANGES["es-toolkit"] == {
+        "GHSA-mc5p-3gj7-h877": (">=1.26.0,<1.53.1",),
+        "GHSA-9v68-h8q2-7w96": (">=1.26.0,<1.53.1",),
+    }
+
+
+@pytest.mark.parametrize(
+    ("version", "affected"),
+    [
+        ("1.25.9", False),
+        ("1.26.0", True),
+        ("1.47.1", True),
+        ("1.53.0", True),
+        ("1.53.1", False),
+        ("1.54.0", False),
+        ("1.55.0", False),
+    ],
+)
+def test_es_toolkit_snapshot_checks_nested_copy_beside_safe_root(
+    version: str, affected: bool
+) -> None:
+    target = "es-toolkit"
+    nested = "node_modules/carrier/node_modules/es-toolkit"
+    lock = {
+        "lockfileVersion": 3,
+        "packages": {
+            "": {"dependencies": {"carrier": "1.0.0", "other": "1.0.0"}},
+            "node_modules/other": {
+                **_transitive_npm_entry(target="other", version="1.0.0"),
+                "dependencies": {target: "1.54.0"},
+            },
+            "node_modules/es-toolkit": _transitive_npm_entry(target=target, version="1.54.0"),
+            "node_modules/carrier": {
+                **_transitive_npm_entry(target="carrier", version="1.0.0"),
+                "dependencies": {target: version},
+            },
+            nested: _transitive_npm_entry(target=target, version=version),
+        },
+    }
+    surfaces = {"package-lock.json": lock}
+    if affected:
+        diagnostic = f"{nested}: es-toolkit/GHSA-mc5p-3gj7-h877 affected"
+        with pytest.raises(AssertionError, match=diagnostic):
+            _assert_npm_snapshot_occurrences(target=target, surfaces=surfaces)
+    else:
+        _assert_npm_snapshot_occurrences(target=target, surfaces=surfaces)
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        {"dependencies": {"es-toolkit": "1.47.1"}},
+        {"devDependencies": {"renamed": "npm:es-toolkit@1.47.1"}},
+        {"overrides": {"recharts": {"es-toolkit": "1.53.0"}}},
+    ],
+)
+def test_es_toolkit_snapshot_rejects_unreviewed_manifest_authority(manifest: dict) -> None:
+    with pytest.raises(AssertionError, match="unexpected direct es-toolkit authority"):
+        _assert_npm_snapshot_occurrences(
+            target="es-toolkit", surfaces={"future/package.json": manifest}
+        )
+
+
+@pytest.mark.parametrize(
+    ("path", "changes", "diagnostic"),
+    [
+        ("node_modules/renamed", {"name": "es-toolkit"}, "alias/noncanonical identity"),
+        ("node_modules/es-toolkit", {"integrity": "invalid"}, "integrity must use sha512 SRI"),
+        ("node_modules/es-toolkit", {"resolved": "file:local.tgz"}, "canonical npm registry"),
+    ],
+)
+def test_es_toolkit_snapshot_rejects_alias_or_invalid_provenance(
+    path: str, changes: dict, diagnostic: str
+) -> None:
+    entry = _transitive_npm_entry(target="es-toolkit", version="1.54.0")
+    lock = {"lockfileVersion": 3, "packages": {"": {}, path: {**entry, **changes}}}
+    with pytest.raises(AssertionError, match=diagnostic):
+        _assert_npm_snapshot_occurrences(target="es-toolkit", surfaces={"package-lock.json": lock})
 
 
 @pytest.mark.parametrize(

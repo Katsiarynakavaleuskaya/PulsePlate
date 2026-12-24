@@ -10519,8 +10519,16 @@ def _alertmanager_vulnerability_control(
             "AM_known_vulnerable_control_inventory_changed_HOLD",
         )
         expected |= {item for item in ca_findings if item[3] == "HIGH"}
-    controlled_expected = expected | {item for item in ca_findings if item[3] == "MEDIUM"}
     controlled_rows = set(controlled)
+    controlled_expected = expected | {item for item in ca_findings if item[3] == "MEDIUM"}
+    if epoch == _ALERT_OTEL_EPOCH and live_docker and fresh_scan and live_manifest is None:
+        # Trivy 0.74.0, CD 157269281429. Only the complete config-ID control
+        # changed severity. Retained reports and the candidate keep their own rules.
+        previous = {row for row in expected if row[1] == "CVE-2026-97047"}
+        revised = {(target, cve, package, "MEDIUM") for target, cve, package, _ in previous}
+        if len(revised) == 4 and revised <= controlled_rows:
+            expected -= previous
+            controlled_expected = (controlled_expected - previous) | revised
     if epoch == _ALERT_OTEL_EPOCH:
         # Observed in both binaries of the old immutable control. Never allow on C.
         controlled_expected |= {
@@ -10566,7 +10574,7 @@ def _alertmanager_vulnerability_control(
     }
 
 
-def _alertmanager_limits(*, caller: bool = False) -> dict[str, int]:
+def _alertmanager_limits(*, caller: bool = False, prepare: bool = False) -> dict[str, int]:
     """The existing AM phases have explicit workflow-owned values, never defaults."""
     from scripts.ci.prometheus_source_image import require
 
@@ -10599,13 +10607,29 @@ def _alertmanager_limits(*, caller: bool = False) -> dict[str, int]:
     if caller:
         kind = os.environ.get("ALERTMANAGER_CALLER_KIND", "")
         maintained = {
-            "ci-lint": (190, 0),
-            "shared-pr": (168, 2),
-            "shared-main": (285, 5),
+            "shared-pr": (188, 2),
+            "shared-main": (305, 5),
             "standalone": (79, 1),
-            "third-main": (102, 8),
+            "third-main": (122, 8),
         }
+        if kind == "ci-lint":
+            lint_minutes = os.environ.get("ALERTMANAGER_LINT_CHECK_MINUTES", "")
+            require(
+                re.fullmatch(r"[1-9][0-9]{0,2}", lint_minutes) is not None
+                and 60 <= int(lint_minutes) <= 205,
+                "AM_lint_step_budget",
+            )
+            maintained[kind] = (110 + 40 + int(lint_minutes), 5)
         require(kind in maintained, "AM_caller_resource_route")
+        if prepare and kind != "standalone":
+            # Only these four readers replay the protected publication history.
+            history = os.environ.get("ALERTMANAGER_HISTORY_SECONDS", "")
+            require(
+                re.fullmatch(r"[1-9][0-9]{0,3}", history) is not None
+                and result["PREP_SECONDS"] <= int(history) <= 1800,
+                "AM_reader_history_budget",
+            )
+            result["PREP_SECONDS"] = int(history)
         raw = os.environ.get("ALERTMANAGER_JOB_TIMEOUT_MINUTES", "")
         require(re.fullmatch(r"[1-9][0-9]{0,2}", raw) is not None, "AM_caller_job_budget_shape")
         require(sum(maintained[kind]) <= int(raw) <= 360, "AM_caller_maintained_steps_and_margin")
@@ -10615,10 +10639,6 @@ def _alertmanager_limits(*, caller: bool = False) -> dict[str, int]:
                 re.fullmatch(r"[1-9][0-9]?", native_minutes) is not None
                 and int(native_minutes) == 40,
                 "AM_generic_native_step_budget",
-            )
-        if kind == "ci-lint":
-            require(
-                os.environ.get("ALERTMANAGER_LINT_CHECK_MINUTES") == "60", "AM_lint_step_budget"
             )
         if kind == "shared-main":
             values = [
@@ -16174,7 +16194,8 @@ def _alertmanager_publisher_history(
         require_dispatched_publisher_repair_paths,
     )
 
-    read = _alertmanager_repair_reader(api)
+    # One bounded cache for this traversal. Each grant and live observation is rechecked.
+    read = _alertmanager_repair_reader(api, reuse_git_objects=True)
     git = shutil.which("git")
     require(git is not None and Path(git).is_absolute(), "AM_history_native_Git")
     env = {
@@ -16378,7 +16399,6 @@ def _alertmanager_publisher_history(
                     and set(_ALERT_SELECTION_FILES[:3]) <= names,
                     "AM_history_compress_repair_identity",
                 )
-                read = _alertmanager_repair_reader(api, reuse_git_objects=True)
             elif pr["number"] == 2508:
                 if _alertmanager_otel_source(selected):
                     require(sha == _ALERT_OTEL_BASE, "AM_history_PR2508_squash")
@@ -16390,7 +16410,6 @@ def _alertmanager_publisher_history(
                     and set(_ALERT_SELECTION_FILES[:3]) <= names,
                     "AM_history_xnet064_repair_identity",
                 )
-                read = _alertmanager_repair_reader(api, reuse_git_objects=True)
             elif pr["number"] == 2507:
                 require(
                     _alertmanager_otel_source(selected)
@@ -16399,7 +16418,6 @@ def _alertmanager_publisher_history(
                     and set(_ALERT_SELECTION_FILES[:3]) <= names,
                     "AM_history_otel_repair_identity",
                 )
-                read = _alertmanager_repair_reader(api, reuse_git_objects=True)
         subject = _alertmanager_repair_subject(
             selected, coordinates["qualification"], coordinates["support"]
         )
@@ -16665,7 +16683,7 @@ def _alertmanager_repair_reader(
             and (match[1] != "trees" or payload.get("truncated") is False),
             "AM_repair_immutable_git_object",
         )
-        if len(git_objects) < 768 and retained_bytes + len(raw) <= 64 * 1024**2:
+        if len(git_objects) < 1536 and retained_bytes + len(raw) <= 128 * 1024**2:
             git_objects[endpoint] = raw
             retained_bytes += len(raw)
         return payload
@@ -17352,7 +17370,7 @@ def _alertmanager_close_preparation_api(api: GitHubRead, deadline: float) -> Non
         if remaining > 0:
             signal.setitimer(signal.ITIMER_REAL, remaining)
         elif primary is None:
-            raise TimeoutError("AM complete preparation600 deadline exhausted during cleanup")
+            raise TimeoutError("AM complete preparation deadline exhausted during cleanup")
 
 
 def _alertmanager_prepare_local(
@@ -17732,12 +17750,13 @@ def _alertmanager_prepare_candidate_body(
         limits["CLEANUP_SECONDS"],
     )
     try:
+        # A pin change selects reuse only. Both route checks still authenticate the
+        # exact current PR, controller and dispatch, including retained-source repairs.
         repair_read = (
             _alertmanager_repair_reader(api, reuse_git_objects=True)
             if os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
             and type(event.get("number")) is int
             and _alertmanager_repair_epoch(accepted) is not None
-            and event["number"] == _alertmanager_repair_owner(accepted)[0]
             and os.environ.get("ALERTMANAGER_REPAIR_PIN_CHANGED") == "true"
             else None
         )
@@ -17982,7 +18001,7 @@ def _alertmanager_prepare_candidate_body(
 def _alertmanager_prepare_candidate(
     args: argparse.Namespace, limits: dict[str, int]
 ) -> tuple[dict[str, Any], Path, Path, dict[str, Any]]:
-    """Preempt the whole one-shot preparation, including pure payload/serializer/load work, at600s."""
+    """Preempt the whole one-shot preparation, including pure payload/serializer/load work, at the caller deadline."""
     import signal
 
     started = time.monotonic()
@@ -17994,7 +18013,7 @@ def _alertmanager_prepare_candidate(
     saved_handler = signal.getsignal(signal.SIGALRM)
 
     def interrupt(signum: int, frame: object) -> None:
-        raise TimeoutError("AM complete preparation600 deadline exhausted")
+        raise TimeoutError("AM complete preparation deadline exhausted")
 
     signal.signal(signal.SIGALRM, interrupt)
     signal.setitimer(signal.ITIMER_REAL, max(0.001, deadline - time.monotonic()))
@@ -18031,7 +18050,7 @@ def _alertmanager_consume(args: argparse.Namespace) -> None:
         and type(args.alertmanager_candidate_source) is str,
         "AM_accepted_producer_exact_selectors",
     )
-    limits = _alertmanager_limits(caller=True)
+    limits = _alertmanager_limits(caller=True, prepare=True)
     candidate, payload, output, prepared = _alertmanager_prepare_candidate(args, limits)
     result: dict[str, Any] = {
         "consumer": args.source_sha,

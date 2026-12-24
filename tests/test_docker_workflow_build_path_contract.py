@@ -18,6 +18,7 @@ import stat
 from ssl import SSLCertVerificationError
 import subprocess
 import sys
+import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlparse
@@ -3487,6 +3488,152 @@ def test_backend_runtime_installs_official_bookworm_shadow_packages_at_fixed_flo
         fi; \
     done \
     && """)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "fixed",
+        "later",
+        "old",
+        "missing",
+        "source",
+        "status",
+        "architecture",
+        "runtime-architecture",
+        "source-version",
+        "binary-version",
+        "stale-libpam0g",
+        "stale-libpam-modules",
+        "stale-libpam-modules-bin",
+        "stale-libpam-runtime",
+    ],
+)
+def test_runtime_base_requires_consistent_fixed_bookworm_pam(tmp_path: Path, case: str) -> None:
+    """Exercise the Dockerfile guard with native dpkg or a closed three-version fixture."""
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    runtime = dockerfile.split(f"FROM {BACKEND_PYTHON_BASE_IMAGE} AS runtime-base\n", 1)[1]
+    install = runtime.split("\nRUN apt-get update \\\n", 1)[1].split("\n\n", 1)[0]
+    packages, guards = install.split("    && for package in login passwd;", 1)
+    names = ("libpam0g", "libpam-modules", "libpam-modules-bin", "libpam-runtime")
+    assert all(packages.split().count(name) == 1 for name in names)
+    assert "CVE-2025-6020" not in (REPO_ROOT / ".trivyignore").read_text(encoding="utf-8")
+    guard = guards[guards.index("native_arch=") : guards.index("    && for package in libc6")]
+    assert 'dpkg --compare-versions "${pam_version}" ge "1.5.2-6+deb12u3"' in guard
+    assert "dpkg --print-architecture" in guard
+    shell = shutil.which("sh")
+    assert shell
+    dpkg = shutil.which("dpkg")
+    if dpkg is not None:
+        (tmp_path / "dpkg").symlink_to(Path(dpkg).resolve(strict=True))
+        native = subprocess.run(
+            [dpkg, "--print-architecture"], capture_output=True, text=True, check=True, timeout=10
+        ).stdout.strip()
+    else:
+        import platform
+
+        assert not Path("/etc/debian_version").exists(), "Debian requires native dpkg"
+        if sys.platform == "linux":
+            assert platform.freedesktop_os_release()["ID"] not in {"debian", "ubuntu"}
+        # UBI exercises only these three fixed command responses and the real shell guard.
+        native = "amd64"
+        protocol = tmp_path / "dpkg"
+        protocol.write_text(
+            r"""#!/bin/sh
+set -eu
+printf '%s\n' "$@" >> dpkg-args
+case "$VERSION" in
+    1.5.2-6+deb12u2|1.5.2-6+deb12u3|1.5.2-6+deb12u4) ;;
+    *) exit 93 ;;
+esac
+case "$#:$1" in
+    1:--print-architecture) echo amd64 ;;
+    2:--validate-version) test "$2" = "$VERSION" || exit 94 ;;
+    4:--compare-versions)
+        test "$2" = "$VERSION" && test "$3" = ge && test "$4" = 1.5.2-6+deb12u3 || exit 95
+        test "$VERSION" != 1.5.2-6+deb12u2 ;;
+    *) exit 96 ;;
+esac
+""",
+            encoding="utf-8",
+        )
+        protocol.chmod(0o700)
+    version = {"old": "1.5.2-6+deb12u2", "later": "1.5.2-6+deb12u4"}.get(case, "1.5.2-6+deb12u3")
+    query = tmp_path / "dpkg-query"
+    query.write_text(
+        r"""#!/bin/sh
+set -eu
+test "$#" = 3 && test "$1" = -W || exit 90
+if [ "$2" = '-f=${source:Version}' ]; then
+    test "$3" = libpam0g || exit 91
+    echo "$VERSION"
+    exit 0
+fi
+format='-f=${Package} ${Status} ${Architecture} ${source:Package} ${source:Version} ${Version}'
+test "$2" = "$format" || exit 92
+echo "$3" >> queries
+if [ "$CASE:$3" = missing:libpam-modules-bin ]; then exit 1; fi
+IFS= read -r row < "$3"
+printf '%s\n' "$row"
+""",
+        encoding="utf-8",
+    )
+    query.chmod(0o700)
+    for name in names:
+        arch = "all" if name == "libpam-runtime" else native
+        fields = [name, "install ok installed", arch, "pam", version, version]
+        if name == "libpam-modules":
+            for fault, index, replacement in (
+                ("source", 3, "another"),
+                ("status", 1, "deinstall ok config-files"),
+                ("architecture", 2, "all"),
+                ("source-version", 4, "1.5.2-6+deb12u4"),
+                ("binary-version", 5, "1.5.2-6+deb12u4"),
+            ):
+                if case == fault:
+                    fields[index] = replacement
+        if name == "libpam-runtime" and case == "runtime-architecture":
+            fields[2] = native
+        if case == f"stale-{name}":
+            fields[5] = "1.5.2-6+deb12u2"
+        (tmp_path / name).write_text(" ".join(fields) + "\n", encoding="utf-8")
+    result = subprocess.run(
+        [shell, "-c", guard + "    && echo verified"],
+        cwd=tmp_path,
+        env={"PATH": str(tmp_path), "CASE": case, "VERSION": version},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if dpkg is None:
+        assert (tmp_path / "dpkg-args").read_text().splitlines() == [
+            "--print-architecture",
+            "--validate-version",
+            version,
+            "--compare-versions",
+            version,
+            "ge",
+            "1.5.2-6+deb12u3",
+        ]
+    if case in {"fixed", "later"}:
+        assert result.returncode == 0 and result.stdout == "verified\n", result.stderr
+        assert (tmp_path / "queries").read_text().splitlines() == list(names)
+    else:
+        assert result.returncode == 1 and not result.stdout
+        if case == "old":
+            assert not (tmp_path / "queries").exists()
+        elif case == "missing":
+            assert (tmp_path / "queries").read_text().splitlines() == list(names[:3])
+        elif case.startswith("stale-"):
+            stale = case.removeprefix("stale-")
+            queries = (tmp_path / "queries").read_text().splitlines()
+            assert queries == list(names[: names.index(stale) + 1])
+            assert result.stderr.strip() == (
+                f"{stale} does not match the installed Bookworm PAM release"
+            )
+        else:
+            assert "does not match the installed Bookworm PAM release" in result.stderr
 
 
 def test_backend_production_checks_absence_of_dpkg_source_packages_and_files() -> None:
@@ -10411,7 +10558,7 @@ def test_alertmanager_complete_preparation_preempts_blocking_pure_work_and_resto
 
     monkeypatch.setattr(docker_sources, "_alertmanager_prepare_candidate_body", blocked)
     started = time.monotonic()
-    with pytest.raises(TimeoutError, match="complete preparation600"):
+    with pytest.raises(TimeoutError, match="complete preparation deadline"):
         docker_sources._alertmanager_prepare_candidate(Namespace(), {"PREP_SECONDS": 1})
     assert time.monotonic() - started < 2
     assert signal.getsignal(signal.SIGALRM) is previous
@@ -10782,7 +10929,7 @@ def test_alertmanager_preparation_shorter_parent_preempts_before_own_budget(
     started = time.monotonic()
     signal.setitimer(signal.ITIMER_REAL, 0.2)
     try:
-        with pytest.raises(TimeoutError, match="complete preparation600"):
+        with pytest.raises(TimeoutError, match="complete preparation deadline"):
             docker_sources._alertmanager_prepare_candidate(Namespace(), {"PREP_SECONDS": 600})
         assert time.monotonic() - started < 1
         assert signal.getsignal(signal.SIGALRM) is previous
@@ -10976,14 +11123,29 @@ def test_alertmanager_target_CVE_postcondition_is_severity_independent_in_curren
         assert observed["findings"] == [finding]
 
 
+@pytest.mark.parametrize("value", [None, "", " 1800", "01800", "599", "1801"])
+def test_alertmanager_history_budget_is_required_only_for_readers(
+    monkeypatch: pytest.MonkeyPatch, alertmanager_proposal_environment: None, value: str | None
+) -> None:
+    monkeypatch.setenv("ALERTMANAGER_CALLER_KIND", "shared-pr")
+    monkeypatch.setenv("ALERTMANAGER_JOB_TIMEOUT_MINUTES", "190")
+    if value is None:
+        monkeypatch.delenv("ALERTMANAGER_HISTORY_SECONDS")
+    else:
+        monkeypatch.setenv("ALERTMANAGER_HISTORY_SECONDS", value)
+    with pytest.raises(source_image.QualificationError, match="AM_reader_history_budget"):
+        docker_sources._alertmanager_limits(caller=True, prepare=True)
+    assert docker_sources._alertmanager_limits()["PREP_SECONDS"] == 600
+
+
 @pytest.mark.parametrize(
     "kind,job",
     [
-        ("ci-lint", 190),
-        ("shared-pr", 170),
-        ("shared-main", 290),
+        ("ci-lint", 215),
+        ("shared-pr", 190),
+        ("shared-main", 310),
         ("standalone", 80),
-        ("third-main", 110),
+        ("third-main", 130),
     ],
 )
 @pytest.mark.parametrize(
@@ -11035,9 +11197,11 @@ def test_alertmanager_caller_budgets_reject_unadmitted_effective_overrides(
     )
     if rejects:
         with pytest.raises(RuntimeError, match="AM_"):
-            docker_sources._alertmanager_limits(caller=True)
+            docker_sources._alertmanager_limits(caller=True, prepare=True)
     else:
-        assert docker_sources._alertmanager_limits(caller=True)["PREP_SECONDS"] == 600
+        assert docker_sources._alertmanager_limits(caller=True, prepare=True)["PREP_SECONDS"] == (
+            600 if kind == "standalone" else 1800
+        )
 
 
 @pytest.mark.parametrize(
@@ -19089,7 +19253,7 @@ def test_alertmanager_corrective_retained_route_requires_exact_open_subject(
         assert calls == []
 
 
-@pytest.mark.parametrize("entries, size", [(768, 128), (64, 1024**2)])
+@pytest.mark.parametrize("entries, size", [(1536, 128), (128, 1024**2)])
 def test_alertmanager_repair_reader_bounds_immutable_git_reuse(
     monkeypatch: pytest.MonkeyPatch, entries: int, size: int
 ) -> None:
@@ -19392,14 +19556,17 @@ def test_prometheus_transition_binds_caddy_grant_to_am_native_git(
 
     class API:
         private = tmp_path
+        deadline = time.monotonic() + 60
 
         def json(self, path: str) -> Any:
             assert path.startswith(prefix)
             return read(path.removeprefix(prefix))
 
-        def raw(self, path: str, *, maximum: int) -> bytes:
+        def raw(self, path: str, *, maximum: int = 16 * 1024**2) -> bytes:
             assert path.startswith(prefix)
             data = read(path.removeprefix(prefix))
+            if path.startswith(prefix + "/git/"):
+                data = json.dumps(data).encode()
             assert type(data) is bytes and len(data) <= maximum
             return data
 
@@ -19555,6 +19722,12 @@ def test_alertmanager_postgres_receiver_history(
     prefix = "/repos/" + source_image.GHCR_REPOSITORY
 
     class API:
+        deadline = time.monotonic() + 60
+
+        def raw(self, path: str) -> bytes:
+            assert path.startswith(prefix + "/git/")
+            return json.dumps(self.json(path)).encode()
+
         def json(self, path: str) -> Any:
             assert path.startswith(prefix)
             return rows[path.removeprefix(prefix)]
@@ -20059,3 +20232,225 @@ def test_alertmanager_docker29_old_manifest_only_for_live_otel_negative_control(
     else:
         with pytest.raises(source_image.QualificationError):
             check()
+
+
+@pytest.mark.parametrize("caller", ["ci-lint", "shared-pr"])
+@pytest.mark.parametrize("drift", [False, True])
+def test_ordinary_successor_replays_each_protected_change_with_one_git_reader(
+    alertmanager_temporary_history: dict[str, Any],
+    historical_alertmanager_selection: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caller: str,
+    drift: bool,
+) -> None:
+    """Replay three real first-parent changes. A third GET of the same commit failed on #2514."""
+    import base64
+    from scripts.ci import check_docker_runtime_dependency_surface as authority
+
+    monkeypatch.setattr(
+        docker_sources, "_ALERT_ACCEPTED_CANDIDATE", historical_alertmanager_selection["accepted"]
+    )
+    monkeypatch.setattr(
+        docker_sources, "_ALERT_CURRENT_SCAN_ORACLE", historical_alertmanager_selection["scan"]
+    )
+    monkeypatch.setenv("ALERTMANAGER_CALLER_KIND", caller)
+    command = alertmanager_temporary_history["command"]
+    root = alertmanager_temporary_history["root"]
+    prefix = "/repos/" + source_image.GHCR_REPOSITORY
+    repo = {"id": 1043311030, "full_name": source_image.GHCR_REPOSITORY}
+    paths = docker_sources._ALERT_CALLERS
+    live: dict[str, Any] = {}
+    grants: dict[int, dict[str, str]] = {}
+    commits: dict[str, Any] = {}
+    shared = alertmanager_temporary_history["P"]
+    commits[shared] = {"sha": shared, "tree": {"sha": command("rev-parse", "HEAD^{tree}")}}
+    initial = "a" * 40
+
+    def pin(sha: str) -> str:
+        return f"  ALERTMANAGER_CONTROLLER_SOURCE: '{sha}'\n"
+
+    def commit(label: str) -> str:
+        command("add", ".")
+        command("commit", "-m", label)
+        return str(command("rev-parse", "HEAD"))
+
+    for path in paths:
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(pin(initial))
+    start = previous = commit("initial callers")
+    controller = initial
+    for number, branch, inputs in (
+        (2508, docker_sources._ALERT_XNET064_BRANCH, docker_sources._ALERT_XNET064_INPUTS),
+        (2507, docker_sources._ALERT_OTEL_BRANCH, docker_sources._ALERT_OTEL_INPUTS),
+        (2701, authority._OPS_REPAIR_BRANCH, docker_sources._ALERT_OTEL_INPUTS),
+    ):
+        if number != 2701:
+            key = "_ALERT_XNET064_BASE" if number == 2508 else "_ALERT_OTEL_BASE"
+            monkeypatch.setattr(docker_sources, key, previous)
+            for path in docker_sources._ALERT_SELECTION_FILES[:3]:
+                (root / path).write_text(f"reviewed compose {number}\n")
+        data = pin(controller) + f"# reviewed {number}\n"
+        for kind in ("qualification", "support"):
+            run, artifact, *_ = inputs[kind]
+            data += f"--alertmanager-{kind}-run {run} --alertmanager-{kind}-artifact {artifact}\n"
+        for path in paths:
+            (root / path).write_text(data)
+        tree = []
+        command("add", ".")
+        tree_id = command("write-tree")
+        controller = command("commit-tree", tree_id, "-p", previous, "-m", f"K {number}")
+        commits[controller] = {"sha": controller, "tree": {"sha": tree_id}}
+        for path in paths:
+            blob = command("rev-parse", f"{controller}:{path}")
+            tree.append({"path": path, "mode": "100644", "type": "blob", "sha": blob})
+            live[f"/contents/{path}?ref={controller}"] = {
+                "path": path,
+                "sha": blob,
+                "type": "file",
+                "encoding": "base64",
+                "size": len(data),
+                "content": base64.b64encode(data.encode()).decode(),
+            }
+            (root / path).write_text(pin(controller) + data.split("\n", 1)[1])
+        live[f"/git/trees/{tree_id}?recursive=1"] = {
+            "sha": tree_id,
+            "tree": tree,
+            "truncated": False,
+        }
+        merged = commit(f"squash {number}")
+        live[f"/commits/{merged}/pulls?per_page=2"] = [{"number": number}]
+        live[f"/pulls/{number}"] = {
+            "number": number,
+            "merge_commit_sha": merged,
+            "state": "closed",
+            "merged": True,
+            "head": {"ref": branch, "repo": repo, "sha": merged},
+            "base": {"ref": "main", "repo": repo, "sha": previous},
+        }
+        grants[number] = {"base": previous, "controller": controller, "callers": merged}
+        previous = merged
+
+    (root / "ordinary").write_text("unrelated change")
+    end = commit("ordinary successor")
+    immutable: list[str] = []
+    observations: list[int] = []
+    verified: list[int] = []
+
+    class API:
+        deadline = time.monotonic() + 90
+
+        def _capture(self, argv: list[str], maximum: int, *, environment: dict[str, str]) -> bytes:
+            assert argv[0] == shutil.which("git")
+            raw = subprocess.run(
+                argv, env=environment, check=True, timeout=10, capture_output=True
+            ).stdout
+            assert len(raw) <= maximum
+            return raw
+
+        def raw(self, path: str) -> bytes:
+            assert path.startswith(prefix + "/git/commits/")
+            sha = path.rsplit("/", 1)[1]
+            immutable.append(sha)
+            if immutable.count(sha) == 3:
+                raise source_image.QualificationError("GitHub_native_failed")
+            return json.dumps(commits[sha]).encode()
+
+        def json(self, path: str) -> Any:
+            assert path.startswith(prefix)
+            if path == prefix + "/actions/jobs/10":
+                observations.append(len(observations) + 1)
+                return {"conclusion": "failure" if drift and len(observations) == 3 else "success"}
+            return deepcopy(live[path.removeprefix(prefix)])
+
+    def dispatch(
+        read: Callable[[str], Any], pr: dict[str, Any], *, historical: bool, subject: dict[str, str]
+    ) -> dict[str, str] | None:
+        assert historical and subject["source"] in (
+            docker_sources._ALERT_XNET064_SOURCE,
+            docker_sources._ALERT_OTEL_SOURCE,
+        )
+        assert read("/git/commits/" + shared)["sha"] == shared
+        if read("/actions/jobs/10")["conclusion"] != "success":
+            return None
+        return grants[pr["number"]]
+
+    def verify_paths(
+        read: Callable[[str], Any],
+        number: int,
+        grant: dict[str, str],
+        changed: set[str],
+        *,
+        historical: bool,
+    ) -> None:
+        assert historical and grant == grants[number]
+        assert set(paths) <= changed
+        assert read("/git/commits/" + shared)["sha"] == shared
+        verified.append(number)
+
+    monkeypatch.setattr(authority, "publisher_repair_dispatch", dispatch)
+    monkeypatch.setattr(authority, "require_dispatched_publisher_repair_paths", verify_paths)
+
+    def traverse() -> str:
+        return docker_sources._alertmanager_publisher_history(API(), root, start, end, initial)
+
+    if drift:
+        with pytest.raises(
+            source_image.QualificationError, match="AM_history_protected_repair_dispatch"
+        ):
+            traverse()
+    else:
+        assert traverse() == controller
+    assert verified == ([2508, 2507] if drift else [2508, 2507, 2701])
+    assert observations == [1, 2, 3]
+    assert immutable.count(shared) == 1
+
+
+@pytest.mark.parametrize(
+    "kind,job,parent,expected",
+    [("ci-lint", 215, 0, 1800), ("shared-pr", 190, 840, 840), ("standalone", 80, 0, 600)],
+)
+def test_alertmanager_history_budget_at_authenticated_reader_entry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    alertmanager_proposal_environment: None,
+    kind: str,
+    job: int,
+    parent: int,
+    expected: int,
+) -> None:
+    import signal
+    from argparse import Namespace
+
+    event = tmp_path / "event.json"
+    event.write_text('{"number":2701}')
+    selected = docker_sources._alertmanager_accepted_producer()
+    args = Namespace(
+        alertmanager_candidate_run=selected["run"],
+        alertmanager_candidate_artifact=selected["artifact"],
+        alertmanager_candidate_source=selected["source"],
+        output_dir=tmp_path / "reader",
+    )
+    for key, value in {
+        "GITHUB_REPOSITORY": source_image.GHCR_REPOSITORY,
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_EVENT_PATH": str(event),
+        "ALERTMANAGER_CALLER_KIND": kind,
+        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": str(job),
+        "ALERTMANAGER_GENERIC_NATIVE_MINUTES": "40",
+        "ALERTMANAGER_LINT_CHECK_MINUTES": "60",
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(docker_sources, "_alertmanager_controller_binding", lambda _: None)
+    timers: list[float] = []
+    monkeypatch.setattr(signal, "getitimer", lambda _: (parent, 0))
+    monkeypatch.setattr(signal, "setitimer", lambda _, n, *args: timers.append(n))
+    monkeypatch.setattr(docker_sources.time, "monotonic", lambda: 100.0)
+
+    def reader(private: Path, evidence: Path, deadline: float, cleanup: int) -> None:
+        assert deadline == 100 + expected and cleanup == 45
+        raise RuntimeError("observed reader entry")
+
+    monkeypatch.setattr(source_image, "GitHubRead", reader)
+    with pytest.raises(RuntimeError, match="observed reader entry"):
+        docker_sources._alertmanager_consume(args)
+    assert timers == ([expected, 0, parent] if parent else [expected, 0])

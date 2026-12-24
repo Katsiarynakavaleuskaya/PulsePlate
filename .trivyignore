@@ -398,56 +398,6 @@ CVE-2023-2953
 
 CVE-2025-48385
 
-## CVE-2025-6020 – linux-pam pam_namespace local privilege escalation
-##
-## This CVE affects the linux-pam pam_namespace module, which may follow
-## user-controlled paths without proper checks, enabling local users to
-## escalate privileges to root via symlink/race attacks when pam_namespace
-## is configured in PAM stacks.
-##
-## Package reported by Trivy: libpam0g 1.5.2-6+deb12u1 (pam 1.5.2).
-##
-## Debian Security Tracker:
-##   - bookworm: 1.5.2-6+deb12u1 – vulnerable, status: <no-dsa>
-##     ("Can be fixed via point release" – no dedicated security advisory)
-##   - bullseye: fixed in 1.4.0-9+deb11u2
-##   - trixie/sid: fixed in 1.7.0-5
-##
-## CURRENT STATUS:
-##   ⚠️  Container uses PAM 1.5.2-6+deb12u1 (bookworm, VULNERABLE)
-##   $ docker run --rm python:3.13.14-slim-bookworm dpkg -l | grep libpam0g
-##   ii  libpam0g:arm64  1.5.2-6+deb12u1  arm64
-##
-## This container package version IS vulnerable, BUT application does NOT
-## use PAM (see justification below).
-##
-## Our application & container model:
-##   - Runs as an unprivileged user (not root) inside a Docker container
-##   - Does NOT use PAM for authentication (no login/sshd/display manager)
-##   - Does NOT configure pam_namespace in /etc/pam.d (grep shows no usage)
-##   - Does NOT spawn PAM-based sessions or modify PAM configuration
-##
-## Exploitation of this CVE requires:
-##   - A local unprivileged user account on the system/container
-##   - pam_namespace being enabled in the relevant PAM configuration
-##   - Ability to trigger namespace-related PAM operations repeatedly,
-##     racing symlink changes in directories controlled by the attacker
-##
-## In our deployment:
-##   - Containers are single-tenant: only the application user runs code
-##   - No one obtains shell/log-in via PAM inside the container
-##   - pam_namespace is not referenced in PAM configs by default
-##
-## Debian Security Assessment:
-##   - bookworm (1.5.2-6+deb12u1): vulnerable, <no-dsa> (fix via point release)
-##   - Acceptable to ignore: application never uses PAM, pam_namespace not configured
-##
-## MAINTENANCE NOTE: When python:3.13.14-slim-bookworm updates to include fixed PAM version
-## (or when base image migrates to trixie/sid with PAM 1.7.0-5), this entry can
-## be removed. Next review: 2026-03-30.
-
-CVE-2025-6020
-
 ## CVE-2025-48384 – Git submodule path CR handling RCE (HIGH)
 ##
 ## This CVE affects Git <2.43.7/<2.50.1 submodule initialization. NOT vulnerable:

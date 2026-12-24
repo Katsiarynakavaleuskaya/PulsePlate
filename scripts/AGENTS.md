@@ -288,6 +288,27 @@ The repair reader may reuse only verified commits, trees and blobs by
 exact object ID within one reader. Recheck the deadline on every hit and
 read PR state, refs, run attempts, jobs and artifacts live.
 
+Use one reader across the protected first-parent interval. Keep at most
+1,536 entries and 128 MiB of verified raw payloads. Fetch overflow live.
+Measure the next ordinary PR after a protected squash in both CI lint and
+shared CD. Reconcile each history budget with its cleanup, selector reserve,
+step timeout and job total, including the trusted and checkpoint jobs on main.
+Keep the standalone candidate and the producer and publication budgets fixed.
+
+For changes in the old Alertmanager negative control, replay the verified
+native report against the pinned image. Compare complete per-binary and
+per-package findings, including severity and multiplicity. Keep live Docker
+and retained archive profiles separate. Never apply a control reclassification
+to the candidate or infer a clean scan from missing findings.
+
+For the manual staging repair on `codex/ops03a-staging-dispatch`, verify
+the unchanged #2507 producer, original jobs, archives and image selection.
+Review the complete Git delta from the #2507 squash. Its technical commit
+retains the previous pins and an empty `_OPS_REPAIR_TECHNICAL` declaration.
+The direct controller child fills only that declaration with its parent SHA.
+The next child changes only the two caller pins. Verify the authenticated PR
+and independently designate those published objects before candidate-D.
+
 For the Alertmanager compress control, verify Trivy 0.74.0's live Docker
 report against the inspected old config and exact repository digest. Its
 [artifact ID](https://github.com/aquasecurity/trivy/blob/v0.74.0/pkg/scan/service.go#L116-L143)
@@ -1526,17 +1547,21 @@ and independently observed public-document hygiene still requires a correction.
 - Native RAG/Pillow compatibility and matching private-index wheel readback are
   required before lock adoption. Keep the same BGE model/tokenizer and persisted
   BGE comparison; matching dimensions do not establish historical MPNet parity.
-- `ci_pip_audit.sh` retains the scanner subprocess and six-profile selection.
-  Its `audit_fastembed_compat.py` prepare/validate adapter admits only the exact
-  private FastEmbed coordinate as an explicit upstream advisory comparand after
-  checking both current private-index wheel bytes with the canonical builder.
-  Preserve all other actual pins, strict collection, raw JSON/stderr, complete
-  report inventory and nonzero exits. Rebind original/comparand/provenance bytes
-  after the scanner; intermediate files and final sidecars grant no authority.
-  Require fresh output paths and retain failed raw reports before a new attempt.
-  Another private identity, unsupported carrier or executable patch requires
-  rescope. PyPI does not directly audit the private version; the separate final
-  ten-lock audit and runtime/profile compatibility evidence remain required.
+- `ci_pip_audit.sh` retains the six CI profiles. The pinned pre-push hook
+  supplies its exact runtime-only arguments and keeps the 60-second timeout.
+  Preserve strict collection, raw JSON, stderr, native exits and full inventory.
+  Rebind original, comparand and provenance bytes after scanning. Keep each
+  failure under fresh output paths. A sidecar grants no authority.
+- The FastEmbed comparand still requires both current private-index wheel
+  payloads and the exact canonical transformation. For the separate
+  [temporary Pillow backport](../docs/security/CVE-2026-137940-pillow-backport.md),
+  verify the isolated index and all four pinned binaries before comparing
+  upstream 13.0.0. Never mix the private release into the ordinary index.
+  Only the exact named upstream finding can receive the separate backport
+  decision. Retain the failed scanner result. Reject any other private
+  identity, carrier, patch, finding, missing evidence or expired selection.
+  PyPI does not directly audit either private build. Keep the final ten-lock
+  audit and native runtime/profile compatibility checks independent.
 
 - Owned offline validation children isolate package-index and credential
   environment controls from the base image. Do not inherit ambient pip/uv index
@@ -2119,6 +2144,19 @@ existing parameterized scan-loop node in `test_pgvector_attestations.py`; the
 latter executes the actual workflow argv and four-subject scanner dataflow.
 Keep database integration in its separately required hosted native lane.
 
+Only for an admitted fresh VPS checkout, set `PULSEPLATE_VPS_BOOTSTRAP=1`
+on the hook invocation to run `make frontend-install` when the selected frontend
+hook finds no dependency tree. Repair existing trees separately. The backend
+hook checks only selected prerequisites before pytest. Keep test files for review
+fixtures at `0644` inside a private temporary directory, leave generic package
+index overrides unset, use the locked pgvector binding for the full suite and
+prepare missing control objects separately with `make prepare-prometheus-control`.
+The Docker hook reports `NOT RUN` unless `RUN_DOCKER_BUILD_TEST=true`.
+For backend image remediation, verify the actual image ID and compare the raw
+HIGH/CRITICAL inventory (`--ignorefile /dev/null --ignore-unfixed=false`, no
+policy) with the qualified report against the same scanner database before
+publishing. Check available fixes even for previously ignored findings.
+
 Verify this hook on the supported shells from
 [the Bash portability lesson](../docs/ENGINEERING_LESSONS.md#3-bash-scripts-must-be-portable-bash-32),
 including the actual macOS Bash 3.2 executable when validating on macOS.
@@ -2178,6 +2216,10 @@ when that child completes. A last completed frontend `Passed` row does not
 identify the active phase or establish a frontend hang. Verify the active phase
 and its terminal result; budget the complete required hook bundle plus setup.
 The lint job in `.github/workflows/ci.yml` owns its CI execution budget.
+When changing the hosted pre-commit budget, update the enclosing job and
+Alertmanager checks together. Reserve all other step caps and five minutes
+of margin. Verify both the effective defaults and any configured overrides
+against the actual workflow, including pushes without image checks.
 
 **Skip tests:**
 
