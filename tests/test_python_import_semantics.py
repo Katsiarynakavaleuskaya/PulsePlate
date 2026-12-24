@@ -30,6 +30,27 @@ _CASES = MappingProxyType(
         "dict-safe": "__import__('child', {'__package__': 'core'}, level=1)",
         "dict-absolute": "__import__('safe_probe', {'__package__': 'legacy_app'}, level=0)",
         "dict-deep": "__import__('child', {'__package__': 'legacy_app.sub'}, level=2)",
+        "unknown-zero": "zero = 0\n__import__('legacy_app', level=zero)",
+        "unknown-relative": (
+            "one = 1\n__import__('child', {'__package__': 'legacy_app'}, level=one)"
+        ),
+        "unknown-safe": (
+            "note = 'legacy_app'\nzero = 0\n__import__('safe_probe', globals(), level=zero)"
+        ),
+        "condition-write": (
+            "target = 'safe_probe'\nload(target if (target := 'legacy_app') else 'core')"
+        ),
+        "condition-safe": (
+            "target = 'legacy_app'\nload(target if (target := 'safe_probe') else 'legacy_app')"
+        ),
+        "condition-empty": "load('legacy_app' if (target := '') else 'safe_probe')",
+        "condition-later": (
+            "target = 'safe_probe'\n"
+            "load(package=('core' if (target := 'legacy_app') else 'core'), name=target)"
+        ),
+        "condition-literal": (
+            "note = 'legacy_app'\ntarget = 'safe_probe'\nload(target if True else 'core')"
+        ),
         "absolute-level": "__import__('legacy_app', globals(), level=0)",
         "relative-level": "__import__('legacy_app', globals(), level=1)",
         "relative-positional": "__import__('legacy_app', globals(), None, (), 1)",
@@ -192,6 +213,18 @@ class TestPythonImportSemantics(unittest.TestCase):
 
     def test_shadowed_package_context(self) -> None:
         self._compare("shadowed-globals", "legacy_app", unresolved=True)
+
+    def test_conditional_argument_writes(self) -> None:
+        self._compare("condition-write", "legacy_app")
+        self._compare("condition-safe", "safe_probe")
+        self._compare("condition-empty", "safe_probe")
+        self._compare("condition-later", "legacy_app")
+        self._compare("condition-literal", "safe_probe")
+
+    def test_nonliteral_level(self) -> None:
+        self._compare("unknown-zero", "legacy_app", unresolved=True)
+        self._compare("unknown-relative", "legacy_app", unresolved=True)
+        self._compare("unknown-safe", "safe_probe")
 
     def test_explicit_package_context(self) -> None:
         self._compare("dict-relative", "legacy_app")

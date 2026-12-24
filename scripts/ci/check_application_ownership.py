@@ -481,9 +481,33 @@ def _collect_binding_counts(tree: ast.Module) -> Counter[str]:
     return counts
 
 
+def _join_import_strings(left: str | None, right: str | None) -> str | None:
+    if left == right:
+        return left
+    if any(_ApiKeyLookupVisitor._may_reference_legacy(value) for value in (left, right)):
+        return _POSSIBLE_LEGACY_REFERENCE
+    return None
+
+
 def _resolve_static_string(
     node: ast.AST, bindings: Mapping[str, str], *, writes: dict[str, str | None] | None = None
 ) -> str | None:
+    if writes is not None and isinstance(node, ast.IfExp):
+        # Evaluate the test once, before either arm reads its assignments.
+        test = _resolve_static_string(node.test, bindings, writes=writes)
+        if isinstance(node.test, ast.Constant):
+            truth = bool(node.test.value)
+        elif test not in (None, _DYNAMIC_STRING_BINDING, _POSSIBLE_LEGACY_REFERENCE):
+            truth = bool(test)
+        else:
+            left, right = writes.copy(), writes.copy()
+            yes = _resolve_static_string(node.body, bindings, writes=left)
+            no = _resolve_static_string(node.orelse, bindings, writes=right)
+            for key in left.keys() | right.keys():
+                prior = bindings.get(key)
+                writes[key] = _join_import_strings(left.get(key, prior), right.get(key, prior))
+            return _join_import_strings(yes, no)
+        return _resolve_static_string(node.body if truth else node.orelse, bindings, writes=writes)
     if isinstance(node, ast.NamedExpr):
         assigned = _resolve_static_string(node.value, bindings, writes=writes)
         if writes is not None and isinstance(node.target, ast.Name):
@@ -7918,26 +7942,6 @@ def _import_arguments(
     return args, keywords, evaluation_order
 
 
-def _import_argument_string(
-    argument: ast.AST, visible: Mapping[str, str], writes: dict[str, str | None]
-) -> str | None:
-    """Keep a possible retired root when an argument has two distinct alternatives."""
-    if not isinstance(argument, ast.IfExp):
-        return _resolve_static_string(argument, visible, writes=writes)
-    if isinstance(argument.test, ast.Constant):
-        selected = argument.body if argument.test.value else argument.orelse
-        return _resolve_static_string(selected, visible, writes=writes)
-    alternatives = (
-        _resolve_static_string(argument.body, visible, writes=writes.copy()),
-        _resolve_static_string(argument.orelse, visible, writes=writes.copy()),
-    )
-    if alternatives[0] == alternatives[1]:
-        return alternatives[0]
-    if any(_ApiKeyLookupVisitor._may_reference_legacy(value) for value in alternatives):
-        return _POSSIBLE_LEGACY_REFERENCE
-    return None
-
-
 def _import_target(
     call: ast.Call,
     loader: str,
@@ -7963,7 +7967,7 @@ def _import_target(
     values: dict[ast.AST, str | None] = {}
     for argument in evaluation_order:
         visible = snapshots.get(id(argument), strings) if snapshots is not None else strings
-        values[argument] = _import_argument_string(argument, visible, writes)
+        values[argument] = _resolve_static_string(argument, visible, writes=writes)
 
     name = values[bound["name"]]
     if name is None:
@@ -7971,7 +7975,13 @@ def _import_target(
     package: str | None
     level = _literal_value(bound["level"]) if "level" in bound else 0
     if loader == "builtins.__import__" and level != 0:
-        if not isinstance(level, int) or level < 1:
+        unknown_level = level is _UNRESOLVED_LITERAL_VALUE
+        if unknown_level:
+            if _ApiKeyLookupVisitor._may_reference_legacy(name):
+                raise _UnresolvedImport(f"{filename}: absolute import level cannot be established")
+            if "globals" not in bound:
+                return None
+        elif not isinstance(level, int) or level < 1:
             return None
         context = bound.get("globals")
         if (
@@ -7993,7 +8003,9 @@ def _import_target(
                     f"{filename}: relative import context cannot be established"
                 )
             package = explicit
-        if level > len(package.split(".")):
+        if unknown_level and _ApiKeyLookupVisitor._may_reference_legacy(package):
+            raise _UnresolvedImport(f"{filename}: relative import level cannot be established")
+        if not isinstance(level, int) or level > len(package.split(".")):
             return None
         name = "." * level + name
     elif loader == "importlib.import_module" and name.startswith("."):

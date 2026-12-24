@@ -1459,10 +1459,13 @@ the guard with CPython using the following acceptance criteria.
 - **PS1** Run the same fixed examples on CPython 3.11, 3.12 and 3.13. The
   child observes an attempted module root before loading any synthetic module.
 - **PS2** Earlier argument assignments affect later arguments. A later
-  assignment cannot change a previously evaluated name. Even a dictionary
+  assignment cannot change a previously evaluated name. Evaluate the condition
+  before selecting the arm of a conditional expression. Even a dictionary
   entry later replaced by the same key evaluates its key and value in order.
 - **PS3** Distinguish absolute and relative imports, including package
-  arguments, literal package dictionaries, builtin globals and a shadowed globals function.
+  arguments, literal package dictionaries, builtin globals and a shadowed globals
+  function. A nonliteral level cannot rule out a retired root in either the
+  absolute name or the relative package. Report such a target as unresolved.
 - **PS4** Observe both arms of a stable flag. A rebound flag cannot prove
   that the selected loader and target are safe together. Preserve a possible
   retired root when the loader is fixed and its target or relative package varies.

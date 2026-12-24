@@ -2663,3 +2663,27 @@ def test_uncertain_relative_package_fails_closed(ownership_repo: Path) -> None:
     assert guard.validate_repo(ownership_repo) == [
         "core/consumer.py: relative import context cannot be established"
     ]
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "(target := 'legacy_app') if flag else 'core'",
+        "'core' if flag else (target := 'legacy_app')",
+    ],
+)
+def test_conditional_writes_reach_later_import_arguments(
+    ownership_repo: Path, condition: str
+) -> None:
+    path = ownership_repo / "core/consumer.py"
+    source = (
+        "from importlib import import_module as load\nflag = True\nflag = False\n"
+        "target = 'time'\n"
+        f"load(package=({condition}), name=target)\n"
+    )
+    path.write_text(source, encoding="utf-8")
+    assert guard.validate_repo(ownership_repo) == [
+        "core/consumer.py: conditional import target cannot be established"
+    ]
+    path.write_text(source.replace("name=target", "name='time'"), encoding="utf-8")
+    assert guard.validate_repo(ownership_repo) == []
