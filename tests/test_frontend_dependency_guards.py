@@ -5499,6 +5499,7 @@ DEPSEC_2_RANGES: dict[str, dict[str, tuple[str, ...]]] = {
 }
 
 
+DEPSEC_2_GLOB_FLOOR = Version("14.0.8")
 DEPSEC_2_FRONTEND_OWNERS = {
     "glob": "overrides",
     "i18next": "dependencies",
@@ -5542,6 +5543,7 @@ def _assert_depsec_2_npm_surfaces(surfaces: dict[str, dict]) -> None:
                 surface=relative, document=document
             )
 
+    assert manifests and materials, "DEPSEC-2 requires nonempty manifest and lock inventories"
     selectors: set[str] = set()
     for target, advisories in DEPSEC_2_RANGES.items():
         ranges = tuple(SpecifierSet(raw) for values in advisories.values() for raw in values)
@@ -5553,11 +5555,15 @@ def _assert_depsec_2_npm_surfaces(surfaces: dict[str, dict]) -> None:
             ).items()
         }
         field = DEPSEC_2_FRONTEND_OWNERS.get(target)
-        expected = {("frontend/package.json", field, target)} if field else set()
-        assert set(owners) == expected, f"{target}: unexpected or missing manifest owner"
-        declared = owners.get(("frontend/package.json", field, target)) if field else None
-        if field:
-            _parse_version(value=declared, source=f"frontend/package.json:{target}")
+        declared: object = None
+        if owners:
+            assert field is not None and set(owners) == {
+                ("frontend/package.json", field, target)
+            }, f"{target}: unexpected manifest owner"
+            declared = owners[("frontend/package.json", field, target)]
+            version = _parse_version(value=declared, source=f"frontend/package.json:{target}")
+            if target == "glob":
+                assert version >= DEPSEC_2_GLOB_FLOOR, "frontend/package.json: below glob floor"
             _assert_manifest_occurrences_outside_ranges(
                 surface="frontend/package.json",
                 target=target,
@@ -5565,7 +5571,6 @@ def _assert_depsec_2_npm_surfaces(surfaces: dict[str, dict]) -> None:
                 affected_ranges=ranges,
             )
 
-        present: set[str] = set()
         for relative, material in materials.items():
             for published_path, published in material.published_manifests.items():
                 _assert_manifest_occurrences_outside_ranges(
@@ -5583,8 +5588,6 @@ def _assert_depsec_2_npm_surfaces(surfaces: dict[str, dict]) -> None:
                     ), f"{relative}:{path}: malformed or aliased {target} request"
                     selectors.add(value)
             entries = _discover_frontend_target_lock_entries(material.packages, target=target)
-            if entries:
-                present.add(relative)
             _assert_occurrences_outside_ranges(
                 surface=relative,
                 target=target,
@@ -5599,14 +5602,12 @@ def _assert_depsec_2_npm_surfaces(surfaces: dict[str, dict]) -> None:
                 if target == "glob":
                     # The operator's glob floor also excludes 14.0.6 and 14.0.7.
                     version = _parse_version(value=entry["version"], source=source)
-                    assert version >= Version("14.0.8"), f"{source}: below glob floor"
-                if relative == "frontend/package-lock.json" and field:
+                    assert version >= DEPSEC_2_GLOB_FLOOR, f"{source}: below glob floor"
+                if relative == "frontend/package-lock.json" and owners:
                     if field == "overrides" or path == f"node_modules/{target}":
                         assert entry["version"] == declared, f"{source}: {target} owner drift"
-        assert "frontend/package-lock.json" in present, f"frontend: missing {target} occurrence"
-        if target == "semver":
-            assert "package-lock.json" in present, "root: missing semver occurrence"
 
+    # A missing target is safe only after npm validates every current graph.
     classified = _classify_current_npm_registry_specs(selectors)
     assert all(classified.get(value) for value in selectors), "opaque DEPSEC-2 lock selector"
     for relative, document in manifests.items():
@@ -5633,7 +5634,7 @@ def depsec_2_native_graph() -> dict[str, dict]:
     root = {"name": "root-fixture", "version": "1.0.0", "dependencies": {"fixture": "1.0.0"}}
     parent = _transitive_npm_entry(target="fixture", version="1.0.0")
     packages: dict = {
-        "": {k: v for k, v in frontend.items() if k != "overrides"},
+        "": deepcopy({k: v for k, v in frontend.items() if k != "overrides"}),
         "node_modules/fixture": {
             **parent,
             "dependencies": {
@@ -5705,10 +5706,12 @@ def test_depsec_2_rejects_affected_occurrence(
 @pytest.mark.parametrize(
     ("case", "message"),
     (
-        ("missing", "root: missing semver"),
-        ("missing-target", "frontend: missing cross-spawn"),
+        ("missing", r"^package-lock\.json: npm virtual graph rejected"),
+        ("missing-target", r"^frontend/package-lock\.json: npm virtual graph rejected"),
         ("alias", "alias/noncanonical"),
-        ("alias-owner", "unexpected or missing manifest owner"),
+        ("alias-owner", "semver: unexpected manifest owner"),
+        ("wrong-owner", "glob: unexpected manifest owner"),
+        ("null-owner", "frontend/package.json:glob: version missing"),
         ("alias-request", "malformed or aliased"),
         ("malformed", "version must be text"),
         ("source", "canonical npm registry tarball"),
@@ -5732,6 +5735,11 @@ def test_depsec_2_rejects_missing_or_untrusted_material(
         entries["node_modules/alias"] = entries.pop("node_modules/fixture/node_modules/semver")
     elif case == "alias-owner":
         surfaces["package.json"]["dependencies"]["extra"] = "npm:semver@7.8.6"
+    elif case == "wrong-owner":
+        frontend = surfaces["frontend/package.json"]
+        frontend["dependencies"]["glob"] = frontend["overrides"].pop("glob")
+    elif case == "null-owner":
+        surfaces["frontend/package.json"]["overrides"]["glob"] = None
     elif case == "alias-request":
         entries["node_modules/fixture"]["optionalDependencies"] = {"extra": "npm:semver@7.8.6"}
     elif case == "malformed":
@@ -5746,6 +5754,100 @@ def test_depsec_2_rejects_missing_or_untrusted_material(
         entries["node_modules/glob"] = _transitive_npm_entry(target="glob", version="14.0.7")
     with pytest.raises(AssertionError, match=message):
         _assert_depsec_2_npm_surfaces(surfaces)
+
+
+@pytest.mark.parametrize("keep", ("none", "manifests", "locks"))
+def test_depsec_2_rejects_empty_inventory(
+    depsec_2_native_graph: dict[str, dict], keep: str
+) -> None:
+    surfaces = {
+        path: doc
+        for path, doc in depsec_2_native_graph.items()
+        if (keep == "manifests" and path.endswith("package.json"))
+        or (keep == "locks" and path.endswith("package-lock.json"))
+    }
+    with pytest.raises(AssertionError, match="nonempty manifest and lock inventories"):
+        _assert_depsec_2_npm_surfaces(surfaces)
+
+
+def test_depsec_2_checks_semver_survivors_after_root_removal(
+    depsec_2_native_graph: dict[str, dict],
+) -> None:
+    surfaces = deepcopy(depsec_2_native_graph)
+    root = surfaces["package-lock.json"]["packages"]
+    del root["node_modules/fixture"]["dependencies"]["semver"]
+    del root["node_modules/semver"]
+    _assert_depsec_2_npm_surfaces(surfaces)
+
+    frontend = surfaces["frontend/package-lock.json"]["packages"]
+    nested = "node_modules/fixture/node_modules/semver"
+    frontend[nested] = _transitive_npm_entry(target="semver", version="6.3.1")
+    with pytest.raises(AssertionError, match=r"6\.3\.1 remains inside a reconciled affected range"):
+        _assert_depsec_2_npm_surfaces(surfaces)
+
+    del frontend["node_modules/fixture"]["dependencies"]["semver"]
+    del frontend[nested]
+    _assert_depsec_2_npm_surfaces(surfaces)
+
+    surfaces["package-lock.json"] = deepcopy(depsec_2_native_graph["package-lock.json"])
+    _assert_depsec_2_npm_surfaces(surfaces)
+
+
+@pytest.mark.parametrize(
+    ("field", "target"),
+    (("dependencies", "i18next"), ("devDependencies", "vite")),
+)
+def test_depsec_2_accepts_direct_removal(
+    depsec_2_native_graph: dict[str, dict], field: str, target: str
+) -> None:
+    surfaces = deepcopy(depsec_2_native_graph)
+    entries = surfaces["frontend/package-lock.json"]["packages"]
+    del surfaces["frontend/package.json"][field][target]
+    del entries[""][field][target]
+    del entries[f"node_modules/{target}"]
+    _assert_depsec_2_npm_surfaces(surfaces)
+
+
+@pytest.mark.parametrize("target", ("cross-spawn", "parse5"))
+def test_depsec_2_accepts_removal_but_rejects_dangling_peer(
+    depsec_2_native_graph: dict[str, dict], target: str
+) -> None:
+    surfaces = deepcopy(depsec_2_native_graph)
+    entries = surfaces["frontend/package-lock.json"]["packages"]
+    parent = entries["node_modules/fixture"]
+    selector = parent["dependencies"].pop(target)
+    del entries[f"node_modules/{target}"]
+    _assert_depsec_2_npm_surfaces(surfaces)
+
+    parent["peerDependencies"] = {target: selector}
+    parent["peerDependenciesMeta"] = {target: {"optional": True}}
+    _assert_depsec_2_npm_surfaces(surfaces)
+    parent["peerDependenciesMeta"][target]["optional"] = False
+    with pytest.raises(
+        AssertionError, match=r"^frontend/package-lock\.json: npm virtual graph rejected"
+    ):
+        _assert_depsec_2_npm_surfaces(surfaces)
+
+
+def test_depsec_2_checks_dormant_glob_override_and_allows_removal(
+    depsec_2_native_graph: dict[str, dict],
+) -> None:
+    surfaces = deepcopy(depsec_2_native_graph)
+    entries = surfaces["frontend/package-lock.json"]["packages"]
+    del entries["node_modules/fixture"]["dependencies"]["glob"]
+    del entries["node_modules/glob"]
+    _assert_depsec_2_npm_surfaces(surfaces)
+
+    overrides = surfaces["frontend/package.json"]["overrides"]
+    overrides["glob"] = "14.0.7"
+    with pytest.raises(AssertionError, match="frontend/package.json: below glob floor"):
+        _assert_depsec_2_npm_surfaces(surfaces)
+    del overrides["glob"]
+    _assert_depsec_2_npm_surfaces(surfaces)
+
+    entries["node_modules/fixture"]["dependencies"]["glob"] = "^14.0.0"
+    entries["node_modules/glob"] = _transitive_npm_entry(target="glob", version="14.0.8")
+    _assert_depsec_2_npm_surfaces(surfaces)
 
 
 def test_depsec_2_accepts_safe_updates_and_nested_placement(

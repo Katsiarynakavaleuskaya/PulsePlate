@@ -41,15 +41,18 @@ replacement was authorized.
 
 Use Linux amd64, Node 24.22.1 and npm 11.19.1 from
 `node@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205`.
-Each combined run starts with clean base files, an empty temporary home,
+For every combined and single-action replay use clean base files, an empty home,
 `NPM_CONFIG_USERCONFIG=/dev/null` and registry `https://registry.npmjs.org/`.
 
 Set the existing frontend i18next dependency and Vite development dependency
 to the selected versions. Update the existing glob, minimatch and ws overrides.
 Request transitive replacements for cross-spawn, semver and parse5 through
-the existing selectors. Run from the repository root.
+the existing selectors. Run from the repository root. Set the publication
+cutoff in every shell before the first resolution, including single-action
+`npm install` runs. It is the start time of the first combined resolution.
 
 ```bash
+export npm_config_before=2026-12-24T04:53:58Z
 npm update semver --package-lock-only --ignore-scripts --no-audit --no-fund --fetch-retries=1
 cd frontend
 npm update semver cross-spawn parse5 --package-lock-only --ignore-scripts --no-audit --no-fund --fetch-retries=1
@@ -64,6 +67,13 @@ Exactly one action reproduced each of the 117 changes. The five manifest
 fields and the 109 frontend and three root lock changes account for the
 complete delta. The comparison SHA-256 is
 `d1ef80f694936e1f40bb9a9a35c3954274d45e3a11f6c08c5e0725dfc6b426c4`.
+
+The original resolutions used the live registry. Repeating both combined
+and all eight individual resolutions with the [npm publication cutoff](https://docs.npmjs.com/cli/v11/using-npm/config/#before)
+reproduced the same four files and the same comparison digest. The cutoff
+excludes later releases. It cannot restore withdrawn packages or altered
+registry metadata. Stop if any digest differs. Use `npm ci` with the
+reviewed locks for ordinary installs.
 
 The jsdom request `^8.0.1` now resolves to parse5 8.1.1. Its `^9.0.0`
 request selects entities 9.0.0. Only the parse5 replay produced those
