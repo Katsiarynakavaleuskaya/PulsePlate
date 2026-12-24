@@ -185,6 +185,11 @@
   approval boolean. Nested bundles, shrinkwrap, links and unsupported metadata
   fail closed. Synthetic controls start from a complete native positive graph,
   use no real network, and mutate independent inventory/provenance boundaries.
+  For DEPSEC-2, keep historical lock locations and counts in the remediation
+  evidence. Test current absence with paired fixtures. Removing the last
+  required edge and its node must pass the native npm graph check. Removing
+  just the node must fail. Retain advisory checks on surviving copies and
+  explicit floors on declarations, including unused overrides.
 - `ui_labels` is a required part of `WHOTargetsResponse` contract (SoT: `app/schemas/premium_contracts.py`); assert ES anchor string (`"Calorías diarias"`) in snapshot tests and do not feature-gate this contract after implementation.
 - Any new authenticated, paid-tier, hidden mutating, or object-identifier API route must be registered in `tests/security/_api_authz_contracts.py` with method, path, authentication class, minimum tier, principal source, ownership policy, OpenAPI exposure, and a cross-principal negative test where applicable.
 
