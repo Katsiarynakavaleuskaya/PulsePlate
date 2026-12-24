@@ -2447,6 +2447,10 @@ class _ApiKeyLookupVisitor(ast.NodeVisitor):
                 for value in values
             ):
                 joined_strings[name] = _POSSIBLE_ROUTE_METHOD
+            elif self.preserve_lifecycle_conflicts and any(
+                self._may_reference_legacy(value) for value in values
+            ):
+                joined_strings[name] = _POSSIBLE_LEGACY_REFERENCE
             elif any(value in CANONICAL_API_KEY_SYMBOLS for value in values):
                 joined_strings[name] = _POSSIBLE_API_KEY_SYMBOL
         self.scope.strings = joined_strings
@@ -7914,6 +7918,26 @@ def _import_arguments(
     return args, keywords, evaluation_order
 
 
+def _import_argument_string(
+    argument: ast.AST, visible: Mapping[str, str], writes: dict[str, str | None]
+) -> str | None:
+    """Keep a possible retired root when an argument has two distinct alternatives."""
+    if not isinstance(argument, ast.IfExp):
+        return _resolve_static_string(argument, visible, writes=writes)
+    if isinstance(argument.test, ast.Constant):
+        selected = argument.body if argument.test.value else argument.orelse
+        return _resolve_static_string(selected, visible, writes=writes)
+    alternatives = (
+        _resolve_static_string(argument.body, visible, writes=writes.copy()),
+        _resolve_static_string(argument.orelse, visible, writes=writes.copy()),
+    )
+    if alternatives[0] == alternatives[1]:
+        return alternatives[0]
+    if any(_ApiKeyLookupVisitor._may_reference_legacy(value) for value in alternatives):
+        return _POSSIBLE_LEGACY_REFERENCE
+    return None
+
+
 def _import_target(
     call: ast.Call,
     loader: str,
@@ -7939,42 +7963,54 @@ def _import_target(
     values: dict[ast.AST, str | None] = {}
     for argument in evaluation_order:
         visible = snapshots.get(id(argument), strings) if snapshots is not None else strings
-        values[argument] = _resolve_static_string(argument, visible, writes=writes)
+        values[argument] = _import_argument_string(argument, visible, writes)
 
     name = values[bound["name"]]
-    package: str | None
     if name is None:
         return None
-    if loader == "builtins.__import__":
-        level = _literal_value(bound["level"]) if "level" in bound else 0
-        if level == 0:
-            return name
+    package: str | None
+    level = _literal_value(bound["level"]) if "level" in bound else 0
+    if loader == "builtins.__import__" and level != 0:
+        if not isinstance(level, int) or level < 1:
+            return None
         context = bound.get("globals")
-        if not (
+        if (
             filename is not None
-            and isinstance(level, int)
-            and 0 < level <= len(Path(filename).parts)
             and isinstance(context, ast.Call)
             and isinstance(context.func, ast.Name)
             and context.func.id == "globals"
             and not context.args
             and not context.keywords
+            and references is not None
+            and references.get(id(context), {}).get("globals") == "builtins.globals"
         ):
+            package = ".".join(Path(filename).parent.parts)
+        else:
+            literal = _literal_value(context) if isinstance(context, ast.Dict) else None
+            explicit = literal.get("__package__") if isinstance(literal, dict) else None
+            if not isinstance(explicit, str):
+                raise _UnresolvedImport(
+                    f"{filename}: relative import context cannot be established"
+                )
+            package = explicit
+        if level > len(package.split(".")):
             return None
-        if (
-            references is None
-            or references.get(id(context), {}).get("globals") != "builtins.globals"
-        ):
-            raise _UnresolvedImport(f"{filename}: relative import context cannot be established")
-        package = ".".join(Path(filename).parent.parts)
         name = "." * level + name
-    else:
-        if not name.startswith("."):
-            return name
+    elif loader == "importlib.import_module" and name.startswith("."):
         package_arg = bound.get("package")
         if package_arg is None:
             return None
         package = values[package_arg]
+        if package == _POSSIBLE_LEGACY_REFERENCE:
+            if filename is None:
+                return None
+            raise _UnresolvedImport(f"{filename}: conditional import package cannot be established")
+    else:
+        if name == _POSSIBLE_LEGACY_REFERENCE:
+            if filename is None:
+                return None
+            raise _UnresolvedImport(f"{filename}: conditional import target cannot be established")
+        return name
     if not package:
         return None
     try:

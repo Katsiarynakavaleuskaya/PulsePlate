@@ -2393,6 +2393,12 @@ def test_live_checks_run_without_legacy(
     [
         "from importlib import import_module\nimport_module('.child', package='core')",
         "flag = False\nflag = True\nif flag: pass\nprint('legacy_app')",
+        "from importlib import import_module as load\nflag = True\nflag = False\n"
+        "note = 'legacy_app' if flag else 'safe_probe'\nload(runtime_name)",
+        "from importlib import import_module as load\nflag = True\nflag = False\n"
+        "pkg = 'legacy_app' if flag else 'time'\nload('time', package=pkg)",
+        "from importlib import import_module as load\nflag = True\nflag = False\n"
+        "name = 'time' if flag else 'math'\nprint('legacy_app')\nload(name)",
         "load = str if flag else repr\nload('legacy_app')",
         "def import_module(value): return value\nimport_module('legacy_app')",
         "import importlib\nother.import_module('legacy_app')",
@@ -2625,4 +2631,35 @@ def test_cli_distinguishes_unresolved_import_from_proven_target(
     assert capsys.readouterr().err.splitlines() == [
         "ERROR: potential retired import cannot be resolved",
         "ERROR: application ownership validation failed",
+    ]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "load(**{'name': alias})",
+        "load(*(alias,))",
+        "__import__(alias)",
+        "load('.child', package=alias)",
+    ],
+)
+def test_ambiguous_retired_root_survives_aliases(ownership_repo: Path, call: str) -> None:
+    (ownership_repo / "core/consumer.py").write_text(
+        "from importlib import import_module as load\n"
+        "flag = True\nflag = False\n"
+        "target = 'time' if flag else 'legacy_app.child'\nalias = target\n" + call,
+        encoding="utf-8",
+    )
+    errors = guard.validate_repo(ownership_repo)
+    assert len(errors) == 1
+    assert errors[0].startswith("core/consumer.py: conditional import ")
+
+
+def test_uncertain_relative_package_fails_closed(ownership_repo: Path) -> None:
+    (ownership_repo / "core/consumer.py").write_text(
+        "__import__('child', {'__package__': 'legacy_app', **extra}, level=1)",
+        encoding="utf-8",
+    )
+    assert guard.validate_repo(ownership_repo) == [
+        "core/consumer.py: relative import context cannot be established"
     ]

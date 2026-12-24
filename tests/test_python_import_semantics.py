@@ -26,6 +26,10 @@ _CASES = MappingProxyType(
         "expanded-safe": "load(**{'name': 'safe_probe'})",
         "relative": "load('.child', **{'package': 'legacy_app'})",
         "relative-safe": "load(*('.child', 'core'))",
+        "dict-relative": "__import__('child', {'__package__': 'legacy_app'}, level=1)",
+        "dict-safe": "__import__('child', {'__package__': 'core'}, level=1)",
+        "dict-absolute": "__import__('safe_probe', {'__package__': 'legacy_app'}, level=0)",
+        "dict-deep": "__import__('child', {'__package__': 'legacy_app.sub'}, level=2)",
         "absolute-level": "__import__('legacy_app', globals(), level=0)",
         "relative-level": "__import__('legacy_app', globals(), level=1)",
         "relative-positional": "__import__('legacy_app', globals(), None, (), 1)",
@@ -62,6 +66,21 @@ _CASES = MappingProxyType(
             "else:\n    fn, name = str, 'legacy_app'\nfn(name)"
         ),
         "package-choice": "pkg = 'core' if flag else 'legacy_app'\nload('.child', package=pkg)",
+        "rebound-target": (
+            "flag = False\nflag = True\n"
+            "target = 'legacy_app' if flag else 'safe_probe'\nload(target)"
+        ),
+        "rebound-package": (
+            "flag = True\nflag = False\n"
+            "pkg = 'core' if flag else 'legacy_app'\nload('.child', package=pkg)"
+        ),
+        "rebound-inline": (
+            "flag = False\nflag = True\nload('legacy_app' if flag else 'safe_probe')"
+        ),
+        "overwritten-target": (
+            "flag = False\nflag = True\ntarget = 'legacy_app' if flag else 'core'\n"
+            "target = 'safe_probe'\nload(target)"
+        ),
         "rebound": (
             "from typing import TYPE_CHECKING as flag\n"
             "fn = str if flag else load\n"
@@ -173,6 +192,18 @@ class TestPythonImportSemantics(unittest.TestCase):
 
     def test_shadowed_package_context(self) -> None:
         self._compare("shadowed-globals", "legacy_app", unresolved=True)
+
+    def test_explicit_package_context(self) -> None:
+        self._compare("dict-relative", "legacy_app")
+        self._compare("dict-safe", "core")
+        self._compare("dict-absolute", "safe_probe")
+        self._compare("dict-deep", "legacy_app")
+
+    def test_rebound_target_of_known_loader(self) -> None:
+        self._compare("rebound-target", "legacy_app", unresolved=True)
+        self._compare("rebound-inline", "legacy_app", unresolved=True)
+        self._compare("rebound-package", "legacy_app", unresolved=True)
+        self._compare("overwritten-target", "safe_probe")
 
     def test_correlated_branches(self) -> None:
         self._compare("stable", None, "legacy_app")

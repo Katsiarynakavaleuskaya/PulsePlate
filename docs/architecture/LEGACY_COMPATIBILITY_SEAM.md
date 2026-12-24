@@ -523,7 +523,6 @@ consumer census and fresh-process checks do not establish migration of unknown
 external or computed callers. This notice covers only the selected two-name
 retirement; it creates no general versioning or support policy.
 
-
 ### Terminal receiving-main reconciliation — 19 October 2026
 
 PR #2492 approved head `44ebbd5702c80cc0e998496261760ff93a1e57ba`
@@ -572,7 +571,7 @@ No global-green, provider PASS/scan/no-findings or future Oracle success follows
 
 LEGACY-FINAL-1 incorporates the #2492/#2493 reconciliation and terminal
 supplement. The earlier failures and transfers remain historical evidence.
-#2494 subsequently merged. This intake alone cannot establish publication
+PR #2494 subsequently merged. This intake alone cannot establish publication
 or close R29, O1, shared-runtime P1 or the full PROJECT_LEGACY epic.
 
 ### Reviewed behavior and lifecycle cutoff
@@ -1450,7 +1449,7 @@ a module. Arbitrary execution, nested branch combinations and formatting
 specifications are outside this proof. A negative static result cannot
 establish that a third-party client has migrated. The CLI prints fixed
 diagnostic categories without echoing source values.
-See `scripts/ci/check_application_ownership.py:8777`.
+See `scripts/ci/check_application_ownership.py:8813`.
 
 ## Python import semantics
 
@@ -1463,13 +1462,14 @@ the guard with CPython using the following acceptance criteria.
   assignment cannot change a previously evaluated name. Even a dictionary
   entry later replaced by the same key evaluates its key and value in order.
 - **PS3** Distinguish absolute and relative imports, including package
-  arguments, builtin globals and a shadowed globals function.
+  arguments, literal package dictionaries, builtin globals and a shadowed globals function.
 - **PS4** Observe both arms of a stable flag. A rebound flag cannot prove
-  that the selected loader and target are safe together.
+  that the selected loader and target are safe together. Preserve a possible
+  retired root when the loader is fixed and its target or relative package varies.
 - **PS5** Match direct and literal unpacked arguments for both loaders.
   An observed safe branch cannot cancel a reachable retired import.
-  The two ambiguous contexts above must block validation with a separate
-  unresolved diagnostic. Neither proves that a retired module was imported.
+  Ambiguous contexts and targets must block validation with a separate
+  unresolved diagnostic. An unresolved result does not prove that the module was imported.
 - **PS6** The child receives only fixed test programs, an empty environment
   and an empty working directory, with isolated startup and a network denial
   hook. Never execute text read from files under review. A missing trace,
