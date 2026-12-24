@@ -9,10 +9,11 @@ module RubyzipFastlaneFixtures
   REVISION = '1ac01395d37bf7e6b88b3d0bcba5f84af841fcbc'
 
   def self.replace_once(text, original, replacement)
-    raise "Expected one fixture fragment: #{original.inspect}" unless text.scan(original).length == 1
+    literal = Regexp.new(Regexp.escape(original))
+    raise "Expected one fixture fragment: #{original.inspect}" unless text.scan(literal).length == 1
     raise "Unchanged fixture fragment: #{original.inspect}" if original == replacement
 
-    text.sub(original) { replacement }
+    text.sub(literal) { replacement }
   end
 
   def self.fixture(version = '3.9.0', suffix_version = '7.0.5', addressable: ['2.10.0'])
@@ -164,9 +165,16 @@ module RubyzipFastlaneFixtures
     suffix_edge = "      public_suffix (>= 2.0.2, < 8.0)\n"
     future_manifest, future_lock = fixture(addressable: ['2.11.0'])
     future_lock = replace_once(future_lock, suffix_edge, "      public_suffix (>= 3.0, < 8.0)\n")
+    platform_manifest, platform_lock = fixture(addressable: ['2.10.0', '2.10.0-x86_64-linux'])
+    suffix_row = "    public_suffix (7.0.5)\n"
+    linux_suffix = "    public_suffix (7.0.5-x86_64-linux)\n"
+    both_suffixes = replace_once(platform_lock, suffix_row, suffix_row + linux_suffix)
+    platform_versions = [['2.10.0', 'ruby'], ['2.10.0', 'x86_64-linux']]
     positive = {
       'canonical-addressable' => [fixture, [['2.10.0', 'ruby']]],
       'future-safe-release' => [[future_manifest, future_lock], [['2.11.0', 'ruby']]],
+      'generic-suffix-covers-both' => [[platform_manifest, platform_lock], platform_versions],
+      'generic-and-native-suffix' => [[platform_manifest, both_suffixes], platform_versions],
       'all-safe-platforms' => [fixture(addressable: ['2.10.0', '2.10.1-x86_64-linux']),
                                [['2.10.0', 'ruby'], ['2.10.1', 'x86_64-linux']]]
     }
@@ -181,13 +189,14 @@ module RubyzipFastlaneFixtures
     manifest, lock = fixture
     edge = "      addressable (>= 2.9.0, < 3.0.0)\n"
     spec = "    addressable (2.10.0)\n#{suffix_edge}"
-    _, platform_lock = fixture(addressable: ['2.10.0', '2.10.0-x86_64-linux'])
     platform_spec = "    addressable (2.10.0-x86_64-linux)\n"
     direct_manifest = manifest + "gem \"addressable\", \"= 2.10.0\"\n"
     direct_lock = replace_once(lock, "DEPENDENCIES\n", "DEPENDENCIES\n  addressable (= 2.10.0)\n")
     without_spec = replace_once(lock, spec, '')
     fastlane_row = "    fastlane (2.237.0)\n"
     git_spec = replace_once(without_spec, fastlane_row, spec + fastlane_row)
+    linux_fastlane = replace_once(platform_lock, fastlane_row, "    fastlane (2.237.0-x86_64-linux)\n")
+    linux_only_suffix = replace_once(platform_lock, suffix_row, linux_suffix)
     missing_platform_edge = replace_once(platform_lock, platform_spec + suffix_edge, platform_spec)
     affected = 'addressable_affected:GHSA-cwmp-x65r-27fv'
     edge_hold = 'fastlane_addressable_compatibility_missing'
@@ -197,6 +206,10 @@ module RubyzipFastlaneFixtures
       'affected-inclusive-upper-bound' => [fixture(addressable: ['2.9.2']), affected],
       'affected-previous-base' => [fixture(addressable: ['2.9.0']), affected],
       'affected-older-release' => [fixture(addressable: ['2.7.0']), affected],
+      # These releases must hit later advisories before generic Fastlane incompatibility.
+      'affected-before-first-range' => [fixture(addressable: ['2.3.0']), 'addressable_affected:GHSA-qg8x-qm93-fw27'],
+      'affected-at-two' => [fixture(addressable: ['2.0.0']), 'addressable_affected:GHSA-v6hg-69pc-4f3f'],
+      'affected-legacy-range' => [fixture(addressable: ['1.9.9']), 'addressable_affected:GHSA-qq38-m9mg-xjj5'],
       'incompatible-release' => [fixture(addressable: ['3.0.0']), 'incompatible_lock_dependency'],
       'high-prerelease' => [fixture(addressable: ['2.11.0.pre']), 'invalid_addressable_version'],
       'invalid-version-record' => [fixture(addressable: ['nonsense']), 'Malformed version number string nonsense'],
@@ -216,7 +229,9 @@ module RubyzipFastlaneFixtures
       'missing-suffix-edge' => [[manifest, replace_once(lock, suffix_edge, '')], suffix_hold],
       'weakened-suffix-edge' => [[manifest, replace_once(lock, suffix_edge, "      public_suffix (< 8.0)\n")], suffix_hold],
       'duplicate-suffix-edge' => [[manifest, replace_once(lock, suffix_edge, suffix_edge * 2)], suffix_hold],
-      'missing-platform-suffix-edge' => [[manifest, missing_platform_edge], suffix_hold],
+      'missing-platform-suffix-edge' => [[platform_manifest, missing_platform_edge], suffix_hold],
+      'linux-only-fastlane' => [[platform_manifest, linux_fastlane], 'missing_fastlane_platform'],
+      'linux-only-suffix' => [[platform_manifest, linux_only_suffix], 'missing_public_suffix_platform'],
       'safe-first-affected-later' => [fixture(addressable: ['2.10.0', '2.9.2-x86_64-linux']), affected],
       'uncovered-ruby-platform' => [fixture(addressable: ['2.10.0-x86_64-linux']), 'missing_addressable_platform'],
       'duplicate-identical-spec' => [fixture(addressable: ['2.10.0', '2.10.0']), 'missing_or_duplicate_lock_dependency'],
@@ -239,6 +254,12 @@ module RubyzipFastlaneFixtures
     count = 0
     Dir.mktmpdir('rubyzip-fastlane-guard-fixtures') do |directory|
       Dir.chdir(directory) do
+        lookalike = 'CFPropertyList 3x0y8'
+        anchor = 'CFPropertyList (3.0.8)'
+        changed = replace_once("#{lookalike}\n#{anchor}", anchor, 'changed')
+        raise 'fixture substitution must be literal' unless changed == "#{lookalike}\nchanged"
+
+        count += 1
         count += rubyzip_controls
         count += addressable_controls
         ['3.9.0', '3.9.1', '3.10.0'].each do |version|

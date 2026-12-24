@@ -83,7 +83,12 @@ With the updated guard,
 `ruby scripts/ci/check_rubyzip_fastlane.rb` on the original lock returned
 exit 1 with `HOLD:addressable_affected:GHSA-cwmp-x65r-27fv`.
 The candidate guard returned exit 0 and `ruby tests/test_rubyzip_fastlane.rb`
-passed 131 cases. Four of these cases exercise a missing, duplicated or
+passed 139 cases. The first run passed 131 cases but accepted a Linux-only
+public_suffix for a lock that also selected the generic Ruby platform.
+The updated check requires a compatible Fastlane, Addressable and public_suffix
+on every locked platform. Separate cases reject Linux-only coverage for the
+generic platform and verify three advisory diagnostics outside the first
+affected range. Four of the cases exercise a missing, duplicated or
 weakened public_suffix dependency on Addressable 2.10.0, including a
 secondary platform. The independent JWT suite passed 30 tests. The guard checks
 every selected platform against every retained advisory and requires an actual

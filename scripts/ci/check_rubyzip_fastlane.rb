@@ -236,8 +236,14 @@ module RubyzipFastlaneGuard
              'fastlane_addressable_compatibility_missing')
     require!(addressable_specs.map(&:platform).uniq.length == addressable_specs.length,
              'ambiguous_addressable_platform')
-    require!(lock.platforms.all? { |platform| addressable_specs.any? { |spec| spec.match_platform(platform) } },
-             'missing_addressable_platform')
+    # Version checks below cover every copy. Each locked platform also needs a
+    # usable Fastlane chain, including the independently declared public_suffix.
+    suffix_specs = specs.fetch('public_suffix', [])
+    lock.platforms.each do |platform|
+      require!(fastlane.match_platform(platform), 'missing_fastlane_platform')
+      require!(addressable_specs.any? { |spec| spec.match_platform(platform) }, 'missing_addressable_platform')
+      require!(suffix_specs.any? { |spec| spec.match_platform(platform) }, 'missing_public_suffix_platform')
+    end
     addressable_specs.each do |spec|
       require!(spec.version.is_a?(Gem::Version) && !spec.version.prerelease? &&
                spec.version.to_s == spec.version.segments.join('.'), 'invalid_addressable_version')
