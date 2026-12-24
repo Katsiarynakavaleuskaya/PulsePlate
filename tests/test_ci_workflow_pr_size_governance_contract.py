@@ -1685,8 +1685,8 @@ def test_node24_runtime_baseline_surfaces_stay_coherent() -> None:
     assert "24.16.0" not in public_readme
     assert frontend_package["engines"]["node"] == ">=24.0.0 <25.0.0"
     assert frontend_lock["packages"][""]["engines"]["node"] == ">=24.0.0 <25.0.0"
-    assert frontend_package["overrides"]["ws"] == "8.21.0"
-    assert frontend_lock["packages"]["node_modules/ws"]["version"] == "8.21.0"
+    assert frontend_package["overrides"]["ws"] == "8.23.0"
+    assert frontend_lock["packages"]["node_modules/ws"]["version"] == "8.23.0"
     assert devcontainer["features"]["ghcr.io/devcontainers/features/node:1"]["version"] == "24"
     contract_errors = _node24_frontend_builder_contract_errors(dockerfile)
     assert contract_errors == [], "\n".join(contract_errors)
