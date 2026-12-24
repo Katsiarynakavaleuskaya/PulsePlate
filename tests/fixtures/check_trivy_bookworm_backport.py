@@ -246,7 +246,9 @@ async def _run_backport_contract(binary: str, scan_copy: Path, private: Path) ->
         # _main has already authenticated this workflow's exact Trivy 0.76.2 binary.
         control = report_helpers._active_control_policy(scan_copy, private)
         retired = report_helpers._run_contract(binary, control, private)
-        return 1 + retired + report_helpers._run_dpkg_contract(binary, control, private)
+        dpkg = report_helpers._run_dpkg_contract(binary, control, private)
+        glibc = report_helpers._run_glibc_contract(binary, control, private)
+        return 1 + retired + dpkg + glibc
     clock = b"time.now_ns()"
     bound = f'time.now_ns() < time.parse_rfc3339_ns("{BACKPORT_CUTOFF}")'.encode()
     if policy.count(clock) != 1 or policy.count(bound) != 1:

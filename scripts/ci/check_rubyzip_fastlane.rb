@@ -15,11 +15,17 @@ module RubyzipFastlaneGuard
   REVISION = '1ac01395d37bf7e6b88b3d0bcba5f84af841fcbc'
   FASTLANE_VERSION = Gem::Version.new('2.237.0')
   RUBYZIP_RANGE = Gem::Requirement.new('>= 3.4.0', '< 4.0.0')
-  # RubySec e7179ad21701894b75796c5ddd72e5fbfc446165; the withdrawn GHSA is a duplicate record.
-  FIXED_FLOORS = {
-    'CVE-2017-5946' => '1.2.1', 'CVE-2018-1000544' => '1.2.2',
-    'CVE-2019-16892' => '1.3.0', 'CVE-2026-85396' => '3.4.0',
-    'GHSA-3q5q-f79q-7hr2-withdrawn-duplicate-of-CVE-2017-5946' => '1.2.1'
+  # RubySec a07e0103decfb6670508f343abb428d34b0f8120 plus the withdrawn duplicate.
+  WITHDRAWN_DUPLICATE = 'GHSA-3q5q-f79q-7hr2-withdrawn-duplicate-of-CVE-2017-5946'
+  RUBYZIP_AFFECTED = {
+    'CVE-2017-5946' => Gem::Requirement.new('< 1.2.1'),
+    'CVE-2018-1000544' => Gem::Requirement.new('< 1.2.2'),
+    'CVE-2019-16892' => Gem::Requirement.new('< 1.3.0'),
+    'CVE-2026-85396' => Gem::Requirement.new('< 3.4.0'),
+    WITHDRAWN_DUPLICATE => Gem::Requirement.new('< 1.2.1'),
+    'GHSA-fmhr-2h97-2qjq' => Gem::Requirement.new('< 3.9.0'),
+    'GHSA-52ff-mjh2-chm5' => Gem::Requirement.new('>= 3.1.0', '< 3.7.1'),
+    'GHSA-8r6w-687c-6m4x' => Gem::Requirement.new('< 3.7.1')
   }.freeze
   # Frozen RubyGems advisory inventory, 2026-11-27 00:03:24 UTC.
   ADDRESSABLE_AFFECTED = {
@@ -191,9 +197,8 @@ module RubyzipFastlaneGuard
              'rubyzip_exact_target_required')
     zip_specs.each do |spec|
       require!(!spec.version.prerelease? && RUBYZIP_RANGE.satisfied_by?(spec.version), 'rubyzip_incompatible')
-      FIXED_FLOORS.each_value do |floor|
-        require!(Gem::Requirement.new(">= #{floor}").satisfied_by?(spec.version), 'rubyzip_advisory_postcondition_failed')
-      end
+      affected = RUBYZIP_AFFECTED.select { |_, range| range.satisfied_by?(spec.version) }
+      require!(affected.empty?, "rubyzip_advisory_postcondition_failed:#{affected.keys.join(',')}")
     end
     addressable_specs = specs.fetch('addressable', [])
     require!(addressable_specs.map(&:platform).uniq.length == addressable_specs.length,
@@ -217,7 +222,9 @@ module RubyzipFastlaneGuard
     require!(lock.specs.all? { |spec| spec.dependencies.map(&:name).uniq.length == spec.dependencies.length },
              'duplicate_transitive_dependency')
     { status: 'PASS', rubyzip: zip_specs.map { |spec| spec.version.to_s }, fastlane_revision: REVISION,
-      advisory_records: FIXED_FLOORS.keys, independent_advisories: 4, tracked_surfaces: surfaces.sort,
+      advisory_records: RUBYZIP_AFFECTED.keys,
+      independent_advisories: (RUBYZIP_AFFECTED.keys - [WITHDRAWN_DUPLICATE]).length,
+      tracked_surfaces: surfaces.sort,
       addressable: addressable_specs.map { |spec| { version: spec.version.to_s, platform: spec.platform.to_s } },
       addressable_advisory_records: ADDRESSABLE_AFFECTED.keys }
   end

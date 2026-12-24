@@ -4553,7 +4553,7 @@ def test_prometheus_cd_uses_authenticated_finite_consumer_and_retains_strict_sca
     assert job["env"] == {
         "PROMETHEUS_CONSUME_SECONDS": "900",
         "PROMETHEUS_CLEANUP_SECONDS": "120",
-        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.ALERTMANAGER_CD_PR_JOB_TIMEOUT_MINUTES || '170') }}",
+        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.ALERTMANAGER_CD_PR_JOB_TIMEOUT_MINUTES || '190') }}",
         "ALERTMANAGER_CALLER_KIND": "shared-pr",
     }
     assert consumer["env"] == {
@@ -5195,7 +5195,7 @@ def test_prometheus_cd_classifies_before_pr_code_and_binds_trusted_handoff(
             environment,
             selector,
             output_file,
-            budget=166 if variant == "selector-small-budget" else 170,
+            budget=187 if variant == "selector-small-budget" else 190,
         )
     if result.returncode == 0:
         route = dict(line.split("=", 1) for line in output_file.read_text().splitlines())
@@ -5434,7 +5434,7 @@ def test_prometheus_ci_trusted_control_precedes_first_pr_import(
             environment,
             selector,
             output,
-            budget=189 if variant == "selector-small-budget" else 190,
+            budget=214 if variant == "selector-small-budget" else 215,
         )
     if result.returncode == 0:
         route = dict(line.split("=", 1) for line in output.read_text().splitlines())["mode"]
@@ -19101,10 +19101,28 @@ def test_alertmanager_support_bounds_zip_metadata_without_restricting_member_rea
 
 
 @pytest.mark.parametrize(
-    "hook,job,accepted", [(60, 190, True), (40, 190, False), (60, 189, False), (60, 170, False)]
+    ("hook", "job", "native", "diagnostic"),
+    [
+        ("60", "215", "40", None),
+        ("150", "305", "40", None),
+        ("150", "306", "40", None),
+        ("205", "360", "40", None),
+        ("59", "360", "40", "AM_lint_step_budget"),
+        ("206", "360", "40", "AM_lint_step_budget"),
+        ("0150", "305", "40", "AM_lint_step_budget"),
+        ("150.0", "305", "40", "AM_lint_step_budget"),
+        ("150", " 305", "40", "AM_caller_job_budget_shape"),
+        ("150", "3e2", "40", "AM_caller_job_budget_shape"),
+        ("60", "190", "40", "AM_caller_maintained_steps_and_margin"),
+        ("60", "214", "40", "AM_caller_maintained_steps_and_margin"),
+        ("150", "304", "40", "AM_caller_maintained_steps_and_margin"),
+        ("205", "359", "40", "AM_caller_maintained_steps_and_margin"),
+        ("205", "361", "40", "AM_caller_maintained_steps_and_margin"),
+        ("150", "305", "41", "AM_generic_native_step_budget"),
+    ],
 )
 def test_alertmanager_ci_lint_budget_preserves_native_caps(
-    monkeypatch: pytest.MonkeyPatch, hook: int, job: int, accepted: bool
+    monkeypatch: pytest.MonkeyPatch, hook: str, job: str, native: str, diagnostic: str | None
 ) -> None:
     phases = {
         "PREP_SECONDS": 600,
@@ -19121,16 +19139,20 @@ def test_alertmanager_ci_lint_budget_preserves_native_caps(
         monkeypatch.setenv("ALERTMANAGER_" + key, str(value))
     for key, value in {
         "CALLER_KIND": "ci-lint",
-        "JOB_TIMEOUT_MINUTES": str(job),
-        "GENERIC_NATIVE_MINUTES": "40",
-        "LINT_CHECK_MINUTES": str(hook),
+        "HISTORY_SECONDS": "1800",
+        "JOB_TIMEOUT_MINUTES": job,
+        "GENERIC_NATIVE_MINUTES": native,
+        "LINT_CHECK_MINUTES": hook,
     }.items():
         monkeypatch.setenv("ALERTMANAGER_" + key, value)
-    if accepted:
-        assert alertmanager_source._alertmanager_limits(caller=True) == phases
+    if diagnostic is None:
+        assert alertmanager_source._alertmanager_limits(caller=True, prepare=True) == {
+            **phases,
+            "PREP_SECONDS": 1800,
+        }
     else:
-        with pytest.raises(prometheus_source.QualificationError):
-            alertmanager_source._alertmanager_limits(caller=True)
+        with pytest.raises(prometheus_source.QualificationError, match=diagnostic):
+            alertmanager_source._alertmanager_limits(caller=True, prepare=True)
 
 
 @pytest.mark.parametrize(
@@ -19965,6 +19987,7 @@ def _exercise_publisher_history(
     cab_workflow: tuple[bytes, bytes] = (b"prior frontend CI", b"CAB ordinary web lint"),
 ) -> dict[str, str]:
     """Replay exact supplied #2495 bytes, unrelated main material and a second owner-designated repair."""
+    import time
     from scripts.ci.prometheus_source_image import GHCR_REPOSITORY
 
     source = alertmanager_source
@@ -20180,6 +20203,7 @@ def _exercise_publisher_history(
 
     class API:
         gh = "/synthetic/gh"
+        deadline = time.monotonic() + 120
 
         def _capture(
             self, argv: list[str], maximum: int, *, environment: dict[str, str] | None = None
@@ -20187,7 +20211,11 @@ def _exercise_publisher_history(
             assert argv[0] == git and "--no-replace-objects" in argv
             return subprocess.run(argv, check=True, capture_output=True, env=environment).stdout
 
-        def raw(self, path: str, *, maximum: int) -> bytes:
+        def raw(self, path: str, *, maximum: int = 16 * 1024**2) -> bytes:
+            if path.startswith(api_prefix + "/git/"):
+                payload = json.dumps(self.json(path)).encode()
+                assert len(payload) <= maximum
+                return payload
             assert re.fullmatch(re.escape(api_prefix) + r"/actions/artifacts/[1-9][0-9]*/zip", path)
             raw = dispatch.read(path.removeprefix(api_prefix))
             assert isinstance(raw, bytes) and len(raw) <= maximum

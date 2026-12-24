@@ -8,7 +8,7 @@ module RubyzipFastlaneFixtures
   FORK = 'https://github.com/Katsiarynakavaleuskaya/fastlane.git'
   REVISION = '1ac01395d37bf7e6b88b3d0bcba5f84af841fcbc'
 
-  def self.fixture(version = '3.4.0', suffix_version = '7.0.5')
+  def self.fixture(version = '3.9.0', suffix_version = '7.0.5')
     manifest = <<~GEMFILE
       source "https://rubygems.org"
       gem "CFPropertyList", "= 3.0.8"
@@ -65,10 +65,11 @@ module RubyzipFastlaneFixtures
       if expected_hold && observed != expected_hold
         raise "#{name}: expected #{expected_hold}, observed #{observed}"
       end
-      report = nil
+      return nil
+    ensure
+      raise "#{name}: Gemfile was evaluated" if File.exist?('forbidden-side-effect')
     end
-    raise "#{name}: invalid fixture accepted" if !accepted && report
-    raise "#{name}: Gemfile was evaluated" if File.exist?('forbidden-side-effect')
+    raise "#{name}: invalid fixture accepted" unless accepted
     report
   end
 
@@ -87,6 +88,16 @@ module RubyzipFastlaneFixtures
   end
 
   # These observations are independent of graph rejection order for overlapping ranges.
+  RUBYZIP_BOUNDARIES = {
+    'CVE-2017-5946' => [%w[1.2.0], %w[1.2.1]],
+    'CVE-2018-1000544' => [%w[1.2.1], %w[1.2.2]],
+    'CVE-2019-16892' => [%w[1.2.9], %w[1.3.0]],
+    'CVE-2026-85396' => [%w[3.3.9], %w[3.4.0]],
+    'GHSA-3q5q-f79q-7hr2-withdrawn-duplicate-of-CVE-2017-5946' => [%w[1.2.0], %w[1.2.1]],
+    'GHSA-fmhr-2h97-2qjq' => [%w[0.0.1 3.7.0 3.7.1 3.8.9], %w[3.9.0 3.9.1]],
+    'GHSA-52ff-mjh2-chm5' => [%w[3.1.0 3.7.0], %w[3.0.9 3.7.1 3.9.0]],
+    'GHSA-8r6w-687c-6m4x' => [%w[0.0.1 3.0.9 3.7.0], %w[3.7.1 3.9.0]]
+  }.freeze
   ADDRESSABLE_BOUNDARIES = {
     'GHSA-9crm-g4mf-wc5j' => [%w[2.0.0 2.9.0], %w[1.9.9 2.9.1]],
     'GHSA-539f-xcgw-2gjg' => [%w[2.0.0 2.9.0], %w[1.9.9 2.9.1]],
@@ -98,18 +109,43 @@ module RubyzipFastlaneFixtures
     'GHSA-jxhc-q857-3j6g' => [%w[2.3.0 2.7.0], %w[2.2.9 2.7.1]]
   }.freeze
 
-  def self.addressable_controls
-    ranges = RubyzipFastlaneGuard::ADDRESSABLE_AFFECTED
-    raise 'Addressable advisory inventory differs' unless ranges.keys == ADDRESSABLE_BOUNDARIES.keys
+  def self.check_boundaries(name, ranges, boundaries)
+    raise "#{name} advisory inventory differs" unless ranges.keys == boundaries.keys
 
-    ADDRESSABLE_BOUNDARIES.each do |advisory, (inside, outside)|
+    boundaries.each do |advisory, (inside, outside)|
       require_range = ranges.fetch(advisory)
       unless inside.all? { |v| require_range.satisfied_by?(Gem::Version.new(v)) } &&
              outside.none? { |v| require_range.satisfied_by?(Gem::Version.new(v)) }
-        raise "#{advisory}: Addressable boundary differs"
+        raise "#{advisory}: #{name} boundary differs"
       end
     end
+  end
 
+  def self.rubyzip_controls
+    check_boundaries('RubyZip', RubyzipFastlaneGuard::RUBYZIP_AFFECTED, RUBYZIP_BOUNDARIES)
+    surfaces = ['ios/Gemfile', 'ios/Gemfile.lock']
+    latest = 'rubyzip_advisory_postcondition_failed:GHSA-fmhr-2h97-2qjq'
+    overlap = "#{latest},GHSA-52ff-mjh2-chm5,GHSA-8r6w-687c-6m4x"
+    affected = {
+      '3.4.0' => overlap, '3.4.1' => overlap, '3.7.0' => overlap,
+      '3.7.1' => latest, '3.8.0' => latest, '3.8.9' => latest
+    }
+    affected.each do |version, diagnostic|
+      check_case(version, *fixture(version), surfaces, expected_hold: diagnostic)
+    end
+    manifest, lock = fixture
+    lock = lock.sub("PLATFORMS\n  ruby\n", "PLATFORMS\n  ruby\n  x86_64-linux\n")
+    mixed = lock.sub("    rubyzip (3.9.0)\n", "    rubyzip (3.9.0)\n    rubyzip (3.8.0-x86_64-linux)\n")
+    check_case('mixed-platform-pins', manifest, mixed, surfaces, expected_hold: 'rubyzip_exact_target_required')
+    safe = mixed.sub('3.8.0-x86_64-linux', '3.9.0-x86_64-linux')
+    report = check_case('safe-platform-pins', manifest, safe, surfaces, accepted: true)
+    raise 'incomplete RubyZip platform inventory' unless report[:rubyzip] == %w[3.9.0 3.9.0]
+
+    RUBYZIP_BOUNDARIES.length + affected.length + 2
+  end
+
+  def self.addressable_controls
+    check_boundaries('Addressable', RubyzipFastlaneGuard::ADDRESSABLE_AFFECTED, ADDRESSABLE_BOUNDARIES)
     surfaces = ['ios/Gemfile', 'ios/Gemfile.lock']
     positive = {
       'canonical-addressable' => [addressable_fixture, [['2.9.1', 'ruby']]],
@@ -157,30 +193,35 @@ module RubyzipFastlaneFixtures
     count = 0
     Dir.mktmpdir('rubyzip-fastlane-guard-fixtures') do |directory|
       Dir.chdir(directory) do
+        count += rubyzip_controls
         count += addressable_controls
-        ['3.4.0', '3.4.1', '3.9.0'].each do |version|
+        ['3.9.0', '3.9.1', '3.10.0'].each do |version|
           report = check_case(version, *fixture(version), ['ios/Gemfile', 'ios/Gemfile.lock'], accepted: true)
           unless report[:status] == 'PASS' && report[:rubyzip] == [version] &&
-                 report[:fastlane_revision] == REVISION && report[:independent_advisories] == 4 &&
-                 report[:advisory_records].length == 5 && report[:tracked_surfaces] == ['ios/Gemfile', 'ios/Gemfile.lock']
+                 report[:fastlane_revision] == REVISION && report[:independent_advisories] == 7 &&
+                 report[:advisory_records] == RUBYZIP_BOUNDARIES.keys &&
+                 report[:tracked_surfaces] == ['ios/Gemfile', 'ios/Gemfile.lock']
             raise "#{version}: incomplete accepted evidence"
           end
           count += 1
         end
         ['6.0.2', '7.0.5', '7.9.0'].each do |version|
-          report = check_case("public_suffix_#{version}", *fixture('3.4.0', version),
+          report = check_case("public_suffix_#{version}", *fixture('3.9.0', version),
                               ['ios/Gemfile', 'ios/Gemfile.lock'], accepted: true)
           raise "#{version}: incomplete selected suffix evidence" unless report[:status] == 'PASS'
 
           count += 1
         end
         ['7.0.5.pre', '8.0.0', 'nonsense'].each do |version|
-          check_case("public_suffix_#{version}", *fixture('3.4.0', version),
+          check_case("public_suffix_#{version}", *fixture('3.9.0', version),
                      ['ios/Gemfile', 'ios/Gemfile.lock'])
           count += 1
         end
-        ['1.2.0', '1.2.1', '1.2.2', '1.3.0', '2.4.1', '3.4.0.rc1', '3.4.0-pre', '4.0.0'].each do |version|
-          check_case(version, *fixture(version), ['ios/Gemfile', 'ios/Gemfile.lock'])
+        check_case('hyphenated-prerelease', *fixture('3.4.0-pre'), ['ios/Gemfile', 'ios/Gemfile.lock'])
+        count += 1
+        %w[1.2.0 1.2.1 1.2.2 1.3.0 2.4.1 3.4.0.rc1 3.9.1.pre 4.0.0].each do |version|
+          check_case(version, *fixture(version), ['ios/Gemfile', 'ios/Gemfile.lock'],
+                     expected_hold: 'rubyzip_incompatible')
           count += 1
         end
         %w[
@@ -208,7 +249,7 @@ module RubyzipFastlaneFixtures
           when 'escaped_name' then manifest = manifest.gsub('"rubyzip"') { '"\x72ubyzip"' }
           when 'dependency_alias'
             manifest, lock = manifest.gsub('rubyzip', 'RubyZip'), lock.gsub('rubyzip', 'RubyZip')
-          when 'duplicate_manifest' then manifest += "gem \"rubyzip\", \"= 3.4.0\"\n"
+          when 'duplicate_manifest' then manifest += "gem \"rubyzip\", \"= 3.9.0\"\n"
           when 'duplicate_option'
             manifest = manifest.gsub("git: \"#{FORK}\"", "git: \"#{FORK}\", git: \"#{FORK}\"")
           when 'wrong_source'
@@ -219,23 +260,23 @@ module RubyzipFastlaneFixtures
           when 'version_spoof'
             manifest, lock = manifest.gsub('2.237.0', '2.238.0'), lock.gsub('2.237.0', '2.238.0')
           when 'duplicate_spec'
-            lock = lock.gsub('    rubyzip (3.4.0)', "    rubyzip (3.4.0)\n    rubyzip (3.4.0)")
+            lock = lock.gsub('    rubyzip (3.9.0)', "    rubyzip (3.9.0)\n    rubyzip (3.9.0)")
           when 'duplicate_dependency'
-            lock = lock.gsub('  rubyzip (= 3.4.0)', "  rubyzip (= 3.4.0)\n  rubyzip (= 3.4.0)")
+            lock = lock.gsub('  rubyzip (= 3.9.0)', "  rubyzip (= 3.9.0)\n  rubyzip (= 3.9.0)")
           when 'duplicate_edge'
             lock = lock.gsub('      rubyzip (>= 3.4.0, < 4.0.0)', "      rubyzip (>= 3.4.0, < 4.0.0)\n      rubyzip (>= 3.4.0, < 4.0.0)")
           when 'duplicate_section' then lock += "\nBUNDLED WITH\n   2.4.22\n"
           when 'duplicate_source_option'
             lock = lock.gsub("  remote: #{FORK}", "  remote: #{FORK}\n  remote: #{FORK}")
           when 'unsupported_section' then lock += "\nUNTRUSTED\n  extension\n"
-          when 'malformed_lock' then lock = lock.gsub('    rubyzip (3.4.0)', '    rubyzip (nonsense)')
-          when 'missing_rubyzip' then lock = lock.gsub("    rubyzip (3.4.0)\n", '')
+          when 'malformed_lock' then lock = lock.gsub('    rubyzip (3.9.0)', '    rubyzip (nonsense)')
+          when 'missing_rubyzip' then lock = lock.gsub("    rubyzip (3.9.0)\n", '')
           when 'missing_pin_marker' then lock = lock.gsub('fastlane (= 2.237.0)!', 'fastlane (= 2.237.0)')
-          when 'manifest_lock_mismatch' then manifest = manifest.gsub('"= 3.4.0"', '"= 3.4.1"')
+          when 'manifest_lock_mismatch' then manifest = manifest.gsub('"= 3.9.0"', '"= 3.9.1"')
           when 'incompatible_fork'
             lock = lock.gsub('rubyzip (>= 3.4.0, < 4.0.0)', 'rubyzip (>= 2.0.0, < 3.0.0)')
           when 'unsafe_constraint'
-            manifest, lock = manifest.gsub('"= 3.4.0"', '">= 0"'), lock.gsub('rubyzip (= 3.4.0)', 'rubyzip (>= 0)')
+            manifest, lock = manifest.gsub('"= 3.9.0"', '">= 0"'), lock.gsub('rubyzip (= 3.9.0)', 'rubyzip (>= 0)')
           when 'cfpropertylist_floor' then lock = lock.gsub('    CFPropertyList (3.0.8)', '    CFPropertyList (4.0.0)')
           when 'public_suffix_constraint'
             manifest, lock = manifest.gsub('"< 8"', '"< 9"'), lock.gsub('public_suffix (< 8)', 'public_suffix (< 9)')
@@ -258,7 +299,16 @@ module RubyzipFastlaneFixtures
           when 'trailing_source_alias' then lock = lock.gsub("  remote: #{FORK}", "  remote: #{FORK}/")
           else raise "Unimplemented fixture: #{mutation}"
           end
-          expected_hold = mutation == 'excon_floor' ? 'retained_dependency_floor_failed' : nil
+          expected_hold = case mutation
+                          when 'excon_floor', 'jwt_floor', 'json_floor' then 'retained_dependency_floor_failed'
+                          when 'duplicate_manifest' then 'missing_or_duplicate_manifest_dependency'
+                          when 'duplicate_spec', 'duplicate_dependency' then 'missing_or_duplicate_lock_dependency'
+                          when 'malformed_lock' then 'Malformed version number string nonsense'
+                          when 'missing_rubyzip' then 'rubyzip_missing'
+                          when 'manifest_lock_mismatch' then 'manifest_lock_requirement_mismatch'
+                          when 'unsafe_constraint' then 'rubyzip_exact_target_required'
+                          when 'incompatible_fork' then 'fastlane_rubyzip_compatibility_missing'
+                          end
           check_case(mutation, manifest, lock, surfaces, expected_hold: expected_hold)
           count += 1
         end

@@ -170,7 +170,7 @@ packaging==26.3
     # via
     #   -c requirements.txt
     #   limits
-pillow==13.0.0
+pillow==13.0.0+pulseplate.1
     # via
     #   -c requirements.txt
     #   -r requirements-docker-runtime.in

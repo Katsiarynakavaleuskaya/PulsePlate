@@ -2543,10 +2543,20 @@ git grep -nE "spec_from_file_location|exec_module|sys\.modules\[" -- scripts || 
     the exact base with the recorded resolver version, configuration, and
     command. Every dependency transition must belong exactly once to `I_R` or
     replay-proven `C_R`; manual, unclassified, or unreplayable transitions fail.
-  - **`P` — remediation postcondition:** every governed head occurrence of `D`
+  - **`P` — remediation postcondition:** by default, every governed head occurrence of `D`
     must be advisory-comparable and outside every candidate range in `F_cutoff`,
     or `D` must be executably absent. This includes candidates that were not
     applicable at base. Unparseable, unresolved, or unreconciled state fails.
+  - **Pillow backport for #2523.** Only for CVE-2026-137940
+    (GHSA-rr9w-vmjp-9cg9), the separately authorized transition may establish
+    `P` through the [verified upstream correction](docs/security/CVE-2026-137940-pillow-backport.md)
+    at every exact `pillow==13.0.0+pulseplate.1` occurrence. The version
+    remains inside the affected range. Require reproducible builds, isolated
+    index readback, native tests and installed extension hashes for all four
+    targets. Preserve the strict upstream scanner failure and complete raw
+    evidence. Reject any other finding, incomplete proof, or use from the
+    first corrected upstream release or 2027-01-22 00:00 UTC, whichever comes
+    first. All other advisory checks and the suppression prohibition remain.
 - **Finite scanner-batch exception:** a direct external operator instruction may
   authorize one exact finite same-ecosystem batch whose complete all-and-only
   identity set is derived from one immutable terminal full-repository scanner
@@ -2606,7 +2616,19 @@ Surrounding or adjacent prose cannot redefine its fields.
   "non_applicable_candidates": "base_non_applicable_disposition_and_universal_head_safety_check",
   "disposition_only_lane": "separate_non_mutating_when_per_identity_applicable_inventory_empty",
   "remediation_postcondition_inventory": "every_candidate_advisory_in_each_per_identity_F_cutoff",
-  "occurrences": "for_every_F_cutoff_advisory_all_head_occurrences_outside_affected_range_or_executable_absence",
+  "occurrences": "for_every_F_cutoff_advisory_all_head_occurrences_outside_affected_range_or_executable_absence_or_exact_pillow_137940_backport",
+  "pillow_137940_backport": {
+    "transition": "PR_2523_external_operator_exact_transition_only",
+    "coordinate": "pypi:pillow==13.0.0+pulseplate.1",
+    "advisory": "CVE-2026-137940",
+    "sole_alias": "GHSA-rr9w-vmjp-9cg9",
+    "upstream_commit": "f1d7ae17507a9131ee5f7599dd045a6ef4d40e08",
+    "linux_targets": "x86_64:cp311,cp312,cp313;aarch64:cp313",
+    "proof": "every_exact_pin_reproducible_wheel_isolated_index_readback_native_tests_installed_extension_hash",
+    "scanner": "strict_pip_audit_2.10.1_upstream_pillow_13.0.0_exit_1_sole_unfixed_finding_complete_raw_evidence_separate_decision",
+    "other_findings_or_incomplete_proof": "fail",
+    "stop": "first_corrected_upstream_release_or_2027-01-22T00:00:00Z_whichever_is_earlier"
+  },
   "base_only_surfaces": "reconciled_by_operator_intent_or_solver_closure_or_fail",
   "postcondition": "conjunction_all_per_identity_universal_head_postconditions",
   "partial_success": "fail",

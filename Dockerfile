@@ -533,6 +533,10 @@ RUN apt-get update \
         libc-bin \
         libc6 \
         libgnutls30 \
+        libpam-modules \
+        libpam-modules-bin \
+        libpam-runtime \
+        libpam0g \
         libpcre2-8-0 \
         libssl3 \
         libzstd1 \
@@ -544,6 +548,20 @@ RUN apt-get update \
         version="$(dpkg-query -W -f='${Version}' "${package}")" || exit 1; \
         if ! dpkg --compare-versions "${version}" ge "1:4.13.1+dfsg1-0+deb12u1"; then \
             echo "${package} ${version} is below the fixed Bookworm shadow version" >&2; \
+            exit 1; \
+        fi; \
+    done \
+    && native_arch="$(dpkg --print-architecture)" \
+    && test -n "${native_arch}" \
+    && pam_version="$(dpkg-query -W -f='${source:Version}' libpam0g)" \
+    && dpkg --validate-version "${pam_version}" \
+    && dpkg --compare-versions "${pam_version}" ge "1.5.2-6+deb12u3" \
+    && for package in libpam0g libpam-modules libpam-modules-bin libpam-runtime; do \
+        arch="${native_arch}"; \
+        if [ "${package}" = libpam-runtime ]; then arch=all; fi; \
+        row="$(dpkg-query -W -f='${Package} ${Status} ${Architecture} ${source:Package} ${source:Version} ${Version}' "${package}")" || exit 1; \
+        if [ "${row}" != "${package} install ok installed ${arch} pam ${pam_version} ${pam_version}" ]; then \
+            echo "${package} does not match the installed Bookworm PAM release" >&2; \
             exit 1; \
         fi; \
     done \

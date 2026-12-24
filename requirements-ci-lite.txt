@@ -249,7 +249,7 @@ packaging==26.3
     #   pip-requirements-parser
     #   pytest
     #   virtualenv
-pillow==13.0.0
+pillow==13.0.0+pulseplate.1
     # via
     #   -c requirements.txt
     #   -r requirements-ci-lite.in

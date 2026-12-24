@@ -109,8 +109,8 @@ def _fetch(objects: Path, revision: str) -> None:
         )
 
 
-def prepare(root: Path) -> str:
-    """Return the exact verified revision, downloading only on positive absence."""
+def prepare(root: Path, *, offline: bool = False) -> str:
+    """Return the exact verified revision, downloading only on positive absence outside hooks."""
     workflows = root / ".github/workflows"
     revision = _pin(workflows / "ci.yml", "lint")
     if _pin(workflows / "cd.yml", "prometheus-image-security-pr") != revision:
@@ -139,6 +139,8 @@ def prepare(root: Path) -> str:
     found = _git(root, "rev-parse", "--disambiguate=" + revision)
     identity = _git(root, "cat-file", "--batch-check=%(objectname) %(objecttype)", data=oid + b"\n")
     if not found and identity == oid + b" missing\n":
+        if offline:
+            raise ValueError("Missing local controller")
         _fetch(objects, revision)
     elif found != oid + b"\n" or identity != oid + b" commit\n":
         raise ValueError("Ambiguous or non-commit controller")
@@ -146,13 +148,14 @@ def prepare(root: Path) -> str:
     commit = _git(root, "cat-file", "commit", revision)
     if _git(root, "hash-object", "-t", "commit", "--stdin", data=commit) != oid + b"\n":
         raise ValueError("Corrupt controller commit")
-    _git(root, "rev-list", "--objects", "--quiet", "--missing=error", revision)
+    if not offline:
+        _git(root, "rev-list", "--objects", "--quiet", "--missing=error", revision)
     return revision
 
 
-def main() -> int:
+def main(*, offline: bool = False) -> int:
     try:
-        print(f"Verified Prometheus controller {prepare(Path.cwd())}")
+        print(f"Verified Prometheus controller {prepare(Path.cwd(), offline=offline)}")
     except (
         AssertionError,
         AttributeError,
@@ -169,4 +172,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    if sys.argv[1:] not in ([], ["--offline"]):
+        raise SystemExit("Expected no arguments or --offline")
+    raise SystemExit(main(offline=bool(sys.argv[1:])))

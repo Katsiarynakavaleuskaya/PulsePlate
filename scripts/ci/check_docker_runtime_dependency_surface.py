@@ -3248,6 +3248,92 @@ _OTEL_REPAIR_PATHS = frozenset(
 )
 
 
+# The staging repair keeps the #2507 producer and changes only its consumers.
+_OPS_REPAIR_BASE = (
+    "1bdcd7fc0fb91cb7b2726f923169fc00760b697a"  # pragma: allowlist secret - public squash
+)
+_OPS_REPAIR_BRANCH = "codex/ops03a-staging-dispatch"
+_OPS_REPAIR_TECHNICAL = "4541a204c2291653497de908495a005ecd4d8d6f"  # pragma: allowlist secret
+_OPS_REPAIR_DELTA_SHA256 = "9bd61692a12ac7d5a3a56e57f1c2a552de4539ba0b796300dbc4e0f208d3d703"  # pragma: allowlist secret - reviewed Git objects
+_OPS_REPAIR_PATHS = frozenset(
+    {
+        ".github/workflows/cd.yml",
+        ".github/workflows/ci.yml",
+        ".github/workflows/staging-manual.yml",
+        ".pre-commit-config.yaml",
+        ".secrets.baseline",
+        ".trivyignore",
+        "AGENTS.md",
+        "Dockerfile",
+        "constraints.txt",
+        "deploy/AGENTS.md",
+        "docs/deploy/STAGING.md",
+        "docs/roadmap/BACKLOG_LEDGER.md",
+        "docs/security/CVE-2025-6020-pam.md",
+        "docs/security/CVE-2026-137940-pillow-backport.md",
+        "docs/security/CVE-2026-146838-glibc.md",
+        "docs/security/PR_2523_ES_TOOLKIT.md",
+        "docs/security/PR_2523_RUBYZIP.md",
+        "frontend/package-lock.json",
+        "ios/Gemfile",
+        "ios/Gemfile.lock",
+        "requirements-ci-lite.in",
+        "requirements-ci-lite.txt",
+        "requirements-dev.in",
+        "requirements-dev.txt",
+        "requirements-docker-runtime.in",
+        "requirements-docker-runtime.txt",
+        "requirements-lock.txt",
+        "requirements-rag-vector-cpu.txt",
+        "requirements-rag-vector.txt",
+        "requirements.in",
+        "requirements.txt",
+        "scripts/AGENTS.md",
+        "scripts/ci/audit_fastembed_compat.py",
+        "scripts/ci/build_pillow_backport.py",
+        "scripts/ci/check_docker_runtime_dependency_surface.py",
+        "scripts/ci/check_private_python_proxy_health.py",
+        "scripts/ci/check_rubyzip_fastlane.rb",
+        "scripts/ci/check_trivy_ignore_policy_native.py",
+        "scripts/ci/compile_locked_python_requirements.py",
+        "scripts/ci/fetch_docker_source_artifacts.py",
+        "scripts/ci/install_locked_python_requirements.py",
+        "scripts/ci/prepare_prometheus_control.py",
+        "scripts/ci_pip_audit.sh",
+        "scripts/deploy.sh",
+        "scripts/deploy_production.sh",
+        "scripts/hooks/frontend_tests.sh",
+        "scripts/ops/run_manual_staging.sh",
+        "scripts/ops/staging_runtime_diagnostics.py",
+        "scripts/ops/verify_staging_dispatch.py",
+        "scripts/run-backend-tests-pre-commit.sh",
+        "tests/fixtures/check_trivy_bookworm_backport.py",
+        "tests/guards/test_security_devtooling_regression_guards.py",
+        "tests/helpers/prometheus_control.py",
+        "tests/test_agent_docs_registry_guard.py",
+        "tests/test_alertmanager_compress_controls.py",
+        "tests/test_caddy_deploy_provenance.py",
+        "tests/test_ci_workflow_pr_size_governance_contract.py",
+        "tests/test_conftest_line58.py",
+        "tests/test_dependency_security_guard.py",
+        "tests/test_deploy_contract_scripts.py",
+        "tests/test_docker_runtime_dependency_surface.py",
+        "tests/test_docker_workflow_build_path_contract.py",
+        "tests/test_frontend_dependency_guards.py",
+        "tests/test_manual_staging_dispatch.py",
+        "tests/test_pillow_backport.py",
+        "tests/test_pre_commit_hook_python_resolver.py",
+        "tests/test_private_python_proxy_workflow_contract.py",
+        "tests/test_python_supply_chain_controls.py",
+        "tests/test_rubyzip_fastlane.rb",
+        "tests/test_staging_manual_workflow.py",
+        "tests/test_staging_runtime_diagnostics.py",
+        "tests/test_trivy_ignore_policy_expiry.py",
+        "trivy/ignore-policy.rego",
+    }
+)
+
+
 def _otel_repair_pr(pr: dict[str, Any]) -> bool:
     """A partial match must not enter the historical or ordinary receiver path."""
     from scripts.ci.prometheus_source_image import require
@@ -3268,7 +3354,17 @@ def _go_repair_material(
     """Verify the designated post-selection commit and its only two permitted successors."""
     from scripts.ci.prometheus_source_image import canonical_data, require
 
-    if _otel_repair_pr(pr):
+    if pr["head"]["ref"] == _OPS_REPAIR_BRANCH:
+        technical = _OPS_REPAIR_TECHNICAL
+        paths = _OPS_REPAIR_PATHS
+        expected_digest = _OPS_REPAIR_DELTA_SHA256
+        slot = b'\n_OPS_REPAIR_TECHNICAL = ""  # pragma: allowlist secret\n'
+        diagnostic = "publisher_ops_designated"
+        require(
+            base == _OPS_REPAIR_BASE and type(pr["number"]) is int and pr["number"] > 2507,
+            diagnostic + "_chain",
+        )
+    elif _otel_repair_pr(pr):
         technical = _OTEL_REPAIR_TECHNICAL
         paths = _OTEL_REPAIR_PATHS
         expected_digest = _OTEL_REPAIR_DELTA_SHA256
@@ -3439,11 +3535,16 @@ def _publisher_repair_material(
     otel_repair = _otel_repair_pr(pr)
     if otel_repair:
         require(base == _OTEL_REPAIR_BASE, "publisher_2507_reader_identity")
-    go_repair = otel_repair or (
-        base == _GO_REPAIR_BASE
-        and (pr.get("number") == 2508 or pr["head"]["ref"] == _AM_READER_BRANCH)
+    ops_repair = pr["head"]["ref"] == _OPS_REPAIR_BRANCH
+    go_repair = (
+        otel_repair
+        or ops_repair
+        or (
+            base == _GO_REPAIR_BASE
+            and (pr.get("number") == 2508 or pr["head"]["ref"] == _AM_READER_BRANCH)
+        )
     )
-    if special or stabilization or go_repair:
+    if special or stabilization or (go_repair and not ops_repair):
         # Only immutable Git data is cached within this material check.
         read = cache(read)
     prefix = "/repos/" + CADDY_REPOSITORY
@@ -3518,6 +3619,23 @@ def require_dispatched_publisher_repair_paths(
     """Cross-check AM's local full path set against the same authenticated B/K/W coordinates."""
     from scripts.ci.prometheus_source_image import require
 
+    if grant.get("base") == _OPS_REPAIR_BASE:
+        require(
+            type(number) is int and number > 2507 and grant.get("pr") == str(number),
+            "publisher_ops_reader_identity",
+        )
+        pr = read(f"/pulls/{number}")
+        require(
+            type(pr["number"]) is int
+            and pr["number"] == number
+            and pr["head"]["ref"] == _OPS_REPAIR_BRANCH
+            and publisher_repair_head(read, pr, historical=historical)
+            == (grant["base"], grant["controller"], grant["callers"]),
+            "publisher_ops_reader_identity",
+        )
+        _publisher_repair_material(read, grant["base"], grant["controller"], grant["callers"], pr)
+        require(changed == _OPS_REPAIR_PATHS, "publisher_ops_complete_reader_delta")
+        return
     if number == 2507 or grant.get("pr") == "2507":
         require(
             type(number) is int
@@ -3845,6 +3963,14 @@ def _publisher_git_inputs(
     selected_hash = (
         _GO_REPAIR_AM_ACCEPTED_SHA256 if go_repair else _STABILIZATION_AM_ACCEPTED_SHA256
     )
+    ops_repair = b == _OPS_REPAIR_BASE
+    if ops_repair:
+        require(
+            re.fullmatch(_REPAIR_SHA, _OPS_REPAIR_TECHNICAL) is not None
+            and _prometheus_repair_parent(read, k) == _OPS_REPAIR_TECHNICAL
+            and _prometheus_repair_parent(read, w) == k,
+            "publisher_ops_controller",
+        )
     otel_repair = b == _OTEL_REPAIR_BASE
     if otel_repair:
         selected_source = _OTEL_REPAIR_AM_SOURCE
@@ -3913,6 +4039,8 @@ def _publisher_git_inputs(
                 len(original) == len(observed) == 1, "publisher_repair_original_caller_coordinates"
             )
             actual = tuple(field.decode() for field in next(iter(observed)))
+            if ops_repair:
+                require(actual == _OTEL_REPAIR_AM_INPUTS[kind], "publisher_ops_caller_coordinates")
             if otel_repair:
                 require(
                     tuple(field.decode() for field in next(iter(original)))
@@ -4009,6 +4137,19 @@ def _publisher_git_inputs(
         )
     else:
         exact_data(accepted, incumbent)
+        if ops_repair:
+            from scripts.ci.prometheus_source_image import canonical_data
+
+            require(
+                accepted["source"] == _OTEL_REPAIR_AM_SOURCE
+                and hashlib.sha256(canonical_data(accepted)).hexdigest()
+                == _OTEL_REPAIR_AM_ACCEPTED_SHA256,
+                "publisher_ops_accepted_producer",
+            )
+            exact_data(
+                declared_producer(controller_tree, "_ALERT_OTEL_INPUTS"),
+                declared_producer(ast.parse(base[helper]), "_ALERT_OTEL_INPUTS"),
+            )
     image = incumbent["graph"]["manifest"]["digest"]
     require(re.fullmatch(_REPAIR_DIGEST, image) is not None, "publisher_repair_accepted_manifest")
     for path in compose:
@@ -4089,7 +4230,7 @@ def _publisher_input_source(
         )
         if native_job is None:
             raise ValueError("publisher_repair_original_native_producer")
-        if b == _OTEL_REPAIR_BASE:
+        if b in (_OTEL_REPAIR_BASE, _OPS_REPAIR_BASE):
             require(
                 source == _OTEL_REPAIR_AM_SOURCE
                 and (run, artifact, source) == _OTEL_REPAIR_AM_INPUTS[kind]
@@ -10505,8 +10646,8 @@ def _backend_image_id(image: str, *, staging: bool) -> str:
     return image_id
 
 
-def _check_backend_source_absence(image_id: str) -> None:
-    """Probe the final filesystem by immutable config ID, including dangling links."""
+def _check_backend_source_absence(image_id: str) -> bool:
+    """Require source absence and independently qualify the exact glibc environment."""
     if not _BACKEND_ID.fullmatch(image_id):
         raise ValueError("Backend image identity required")
     probe = r"""
@@ -10515,7 +10656,10 @@ for path in /usr/bin/dpkg-source /usr/local/bin/dpkg-source \
     /usr/share/perl5/Dpkg/Source /usr/share/perl5/Dpkg/Source/Package/V3/Quilt.pm; do
     if [ -e "$path" ] || [ -L "$path" ]; then exit 1; fi
 done
-exec /usr/bin/dpkg-query -W -f='${Package}\t${Version}\n'
+export LC_ALL=C
+/usr/bin/dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\t${Status}\n'
+printf '%s\n' '--locales--'
+exec /usr/bin/locale -a
 """
     result = _run_docker(
         [
@@ -10532,18 +10676,41 @@ exec /usr/bin/dpkg-query -W -f='${Package}\t${Version}\n'
             probe,
         ]
     )
-    packages: set[str] = set()
-    for line in result.stdout.splitlines():
-        name, _, version = line.partition("\t")
+    inventory, marker, locale_output = result.stdout.partition("\n--locales--\n")
+    locales = locale_output.splitlines()
+    if (
+        not marker
+        or not locales
+        or len(set(locales)) != len(locales)
+        or any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]*", value) for value in locales)
+    ):
+        raise ValueError("Backend locale inventory malformed")
+    packages: dict[str, tuple[str, str, str]] = {}
+    for line in inventory.splitlines():
+        fields = line.split("\t")
+        if len(fields) != 4:
+            raise ValueError("Backend source packages inventory malformed")
+        name, version, architecture, status = fields
         if (
             not re.fullmatch(r"[a-z0-9][a-z0-9+.-]+", name)
-            or not re.fullmatch(r"[^\s]+", version)
+            or not re.fullmatch(r"[0-9][A-Za-z0-9.+:~-]*", version)
+            or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", architecture)
+            or not re.fullmatch(
+                r"(unknown|install|hold|deinstall|purge) (ok|reinstreq) "
+                r"(not-installed|config-files|half-installed|unpacked|half-configured|"
+                r"triggers-awaited|triggers-pending|installed)",
+                status,
+            )
             or name in packages
         ):
             raise ValueError("Backend source packages inventory malformed")
-        packages.add(name)
-    if "dpkg" not in packages or packages & {"dpkg-dev", "libdpkg-perl"}:
+        packages[name] = (version, architecture, status)
+    if "dpkg" not in packages or packages.keys() & {"dpkg-dev", "libdpkg-perl"}:
         raise ValueError("Backend source packages present or inventory missing")
+    return set(locales) == {"C", "C.utf8", "POSIX"} and all(
+        packages.get(name) == ("2.36-9+deb12u15", "amd64", "install ok installed")
+        for name in ("libc6", "libc-bin")
+    )
 
 
 def _backend_scan_record() -> Path:
@@ -10557,7 +10724,7 @@ def _prepare_backend_policy(image: str, *, staging: bool = False) -> None:
     scan = Path(".trivy-ignore-policy.rego")
     policy._verify_policy_copy(shared, scan)
     image_id = _backend_image_id(image, staging=staging)
-    _check_backend_source_absence(image_id)
+    glibc = _check_backend_source_absence(image_id)
     if _backend_image_id(image, staging=staging) != image_id:
         raise ValueError("Backend image identity changed during inspection")
     source = policy._policy_bytes(shared)
@@ -10565,7 +10732,7 @@ def _prepare_backend_policy(image: str, *, staging: bool = False) -> None:
         policy.verify_retired_policy(source)
         active = source
     else:
-        active = policy.backend_policy_bytes(source, image_id)
+        active = policy.backend_policy_bytes(source, image_id, glibc=glibc)
     if not staging:
         with _backend_scan_record().open("x", encoding="ascii") as record:
             record.write(image_id + "\n" + hashlib.sha256(active).hexdigest())
