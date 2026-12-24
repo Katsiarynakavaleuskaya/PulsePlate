@@ -1449,7 +1449,7 @@ a module. Arbitrary execution, nested branch combinations and formatting
 specifications are outside this proof. A negative static result cannot
 establish that a third-party client has migrated. The CLI prints fixed
 diagnostic categories without echoing source values.
-See `scripts/ci/check_application_ownership.py:8813`.
+See `scripts/ci/check_application_ownership.py:8815`.
 
 ## Python import semantics
 

@@ -500,12 +500,14 @@ def _resolve_static_string(
         elif test not in (None, _DYNAMIC_STRING_BINDING, _POSSIBLE_LEGACY_REFERENCE):
             truth = bool(test)
         else:
-            left, right = writes.copy(), writes.copy()
-            yes = _resolve_static_string(node.body, bindings, writes=left)
-            no = _resolve_static_string(node.orelse, bindings, writes=right)
-            for key in left.keys() | right.keys():
+            yes_writes, no_writes = writes.copy(), writes.copy()
+            yes = _resolve_static_string(node.body, bindings, writes=yes_writes)
+            no = _resolve_static_string(node.orelse, bindings, writes=no_writes)
+            for key in yes_writes.keys() | no_writes.keys():
                 prior = bindings.get(key)
-                writes[key] = _join_import_strings(left.get(key, prior), right.get(key, prior))
+                writes[key] = _join_import_strings(
+                    yes_writes.get(key, prior), no_writes.get(key, prior)
+                )
             return _join_import_strings(yes, no)
         return _resolve_static_string(node.body if truth else node.orelse, bindings, writes=writes)
     if isinstance(node, ast.NamedExpr):
