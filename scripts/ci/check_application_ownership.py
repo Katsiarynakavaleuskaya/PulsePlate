@@ -491,9 +491,9 @@ def _join_import_strings(left: str | None, right: str | None) -> str | None:
 
 def _compose_static_string(parts: Sequence[str | None], separator: str | None = "") -> str | None:
     """Combine evaluated strings without rendering an abstract root as literal text."""
-    if _POSSIBLE_LEGACY_REFERENCE in parts or (
-        len(parts) > 1 and separator == _POSSIBLE_LEGACY_REFERENCE
-    ):
+    if len(parts) < 2:
+        return parts[0] if parts else ""
+    if _POSSIBLE_LEGACY_REFERENCE in parts or separator == _POSSIBLE_LEGACY_REFERENCE:
         return _POSSIBLE_LEGACY_REFERENCE
     if separator is None or None in parts:
         return None

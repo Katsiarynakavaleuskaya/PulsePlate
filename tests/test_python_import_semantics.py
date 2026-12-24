@@ -20,6 +20,13 @@ _PRELUDE = """from importlib import import_module as load
 _REBOUND_ROOT = "flag = False\nflag = True\nroot = 'legacy_app' if flag else 'core'\n"
 _CASES = MappingProxyType(
     {
+        "singleton-list": "from os import sep\nload(sep.join(['legacy_app']))",
+        "singleton-tuple": "from os import sep\nload(sep.join(('legacy_app',)))",
+        "empty-list": "from os import sep\nload(sep.join([]) + 'legacy_app')",
+        "empty-tuple": "from os import sep\nload(sep.join(()) + 'legacy_app')",
+        "singleton-safe": (
+            "from os import sep\nunused = 'legacy_app'\nload(sep.join(['safe_probe']))"
+        ),
         "inline-add": (
             "flag = False\nflag = True\nload(('legacy_app' if flag else 'core') + '.child')"
         ),
@@ -203,6 +210,11 @@ class TestPythonImportSemantics(unittest.TestCase):
         else:
             self.assertEqual(categories, {"retired"} if "legacy_app" in expected else set(), case)
         self.assertEqual(bool(errors), bool(categories), case)
+
+    def test_noncontributing_separator(self) -> None:
+        for case in ("singleton-list", "singleton-tuple", "empty-list", "empty-tuple"):
+            self._compare(case, "legacy_app")
+        self._compare("singleton-safe", "safe_probe")
 
     def test_composed_targets(self) -> None:
         for case in (

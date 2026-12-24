@@ -2392,6 +2392,8 @@ def test_live_checks_run_without_legacy(
     "source",
     [
         "from importlib import import_module\nimport_module('.child', package='core')",
+        "from os import sep\nfrom importlib import import_module as load\n"
+        "load(sep.join(['legacy_app', 'child']))",
         "flag = False\nflag = True\nif flag: pass\nprint('legacy_app')",
         "from importlib import import_module as load\nflag = True\nflag = False\n"
         "note = 'legacy_app' if flag else 'safe_probe'\nload(runtime_name)",
