@@ -9668,13 +9668,19 @@ def test_publisher_2507_requires_full_technical_designation_and_reader_paths(
         ("candidate-failure", "publisher_repair_original_native_producer"),
     ],
 )
-@pytest.mark.parametrize("ops", [False, True])
+@pytest.mark.parametrize("generation", ["otel", "ops", "history"])
 def test_publisher_2507_binds_otel_original_native_jobs_and_archives(
-    monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None, ops: bool
+    monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None, generation: str
 ) -> None:
     from scripts.ci.prometheus_source_image import QualificationError
 
-    api, pr, grant, _ = _publisher_2507_fixture(monkeypatch, historical=False, ops=ops)
+    api, pr, grant, _ = _publisher_2507_fixture(
+        monkeypatch, historical=False, ops=generation != "otel"
+    )
+    if generation == "history":
+        # Retain Q/S/C and the accepted producer without depending on the OPS K parent.
+        monkeypatch.setattr(runtime_surface, "_OPS_REPAIR_BASE", "9" * 40)
+        monkeypatch.setattr(runtime_surface, "_AM_HISTORY_BASE", grant["base"])
     source = runtime_surface._OTEL_REPAIR_AM_SOURCE
     _seed_otel_native_runs(api, fault)
 
@@ -9695,6 +9701,160 @@ def test_publisher_2507_binds_otel_original_native_jobs_and_archives(
             "s": "2/12",
             "c": "3/13",
         }
+
+
+@pytest.mark.parametrize(
+    "fault,reason",
+    [
+        (None, None),
+        ("other-branch", "publisher_history_identity"),
+        ("other-base", "publisher_history_identity"),
+        ("extra", "publisher_repair_complete_maintenance_delta"),
+        ("missing", "publisher_history_controller_delta"),
+        ("deleted", "publisher_history_controller_delta"),
+        ("missing-selector", "publisher_history_controller_delta"),
+        ("subset", "publisher_history_lint_selection"),
+        ("adjacent", "publisher_history_lint_selection"),
+        ("CD-drift", "publisher_repair_complete_maintenance_delta"),
+        ("caller", "publisher_history_caller_delta"),
+        ("staging-edit", "publisher_history_staging_pins"),
+        ("one-digest", "publisher_history_staging_pins"),
+        ("swapped", "publisher_history_staging_pins"),
+        ("wrapper", "publisher_history_wrapper_pin"),
+        ("production", "publisher_history_wrapper_pin"),
+    ],
+)
+def test_history_2514_controller_binds_both_staging_digests(
+    monkeypatch: pytest.MonkeyPatch, fault: str | None, reason: str | None
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    api, _, node = _publisher_git_fixture_objects(None)
+    ci, cd = ".github/workflows/ci.yml", ".github/workflows/cd.yml"
+    helper = "scripts/ci/fetch_docker_source_artifacts.py"
+    wrapper, production = "scripts/deploy.sh", "scripts/deploy_production.sh"
+    verifier = "scripts/ops/verify_staging_dispatch.py"
+    files = {
+        path: ("100644", path.encode())
+        for path in (
+            ci,
+            cd,
+            "scripts/ci/check_docker_runtime_dependency_surface.py",
+            "scripts/AGENTS.md",
+            "docs/roadmap/BACKLOG_LEDGER.md",
+            "tests/test_deploy_contract_scripts.py",
+            "tests/test_docker_runtime_dependency_surface.py",
+            "tests/test_docker_workflow_build_path_contract.py",
+        )
+    }
+
+    def bindings(raw: bytes) -> dict[str, tuple[str, bytes]]:
+        digest = hashlib.sha256(raw).hexdigest()
+        pin = f'ALERTMANAGER_CONTRACT_HELPER_SHA256="{digest}"\n'.encode()
+        wrapper_digest = hashlib.sha256(pin).hexdigest()
+        return {
+            helper: ("100644", raw),
+            wrapper: ("100755", pin),
+            production: ("100755", b"production\n" + pin),
+            verifier: ("100644", f"{wrapper_digest}\n{digest}\n".encode()),
+        }
+
+    tail = (
+        b"            .github/workflows/ci.yml .github/workflows/cd.yml "
+        b"scripts/deploy.sh scripts/deploy_production.sh; then\n"
+    )
+    addition = (
+        b"            scripts/ci/check_docker_runtime_dependency_surface.py "
+        b"scripts/ci/docker_source_artifacts.json deploy/alertmanager/Containerfile "
+        b"tests/__init__.py \\\n"
+    )
+    files[ci] = ("100644", b"prefix\n" + tail)
+    old = bindings(b"incumbent")
+    base = node(None, {**files, **old}, "B")
+    monkeypatch.setattr(
+        runtime_surface, "_AM_HISTORY_BASE", "f" * 40 if fault == "other-base" else base
+    )
+    target = {
+        path: (mode, data if path in (ci, cd) else data + b" change")
+        for path, (mode, data) in files.items()
+    }
+    if fault == "subset":
+        addition = addition.replace(b"tests/__init__.py ", b"")
+    if fault == "CD-drift":
+        target[cd] = ("100644", b"other caller")
+    if fault != "missing-selector":
+        prefix = b"drift\n" if fault == "adjacent" else b"prefix\n"
+        target[ci] = ("100644", prefix + addition + tail)
+    target.update(bindings(b"successor"))
+    if fault == "extra":
+        target["unrelated.py"] = ("100644", b"unexpected")
+    elif fault == "missing":
+        target[verifier] = old[verifier]
+    elif fault == "deleted":
+        del target[verifier]
+    elif fault == "one-digest":
+        target[verifier] = ("100644", old[verifier][1][:65] + target[verifier][1][65:])
+    elif fault == "swapped":
+        target[verifier] = ("100644", target[verifier][1][65:] + target[verifier][1][:65])
+    elif fault in {"wrapper", "production", "staging-edit"}:
+        path = {"wrapper": wrapper, "production": production, "staging-edit": verifier}[fault]
+        target[path] = (target[path][0], target[path][1] + b"# extra bytes\n")
+    controller = node(base, target, "K")
+    wired = {**target, ci: ("100644", b"new CI pin"), cd: ("100644", b"new CD pin")}
+    if fault == "caller":
+        wired[cd] = target[cd]
+    callers = node(controller, wired, "W")
+    branch = "other" if fault == "other-branch" else "codex/obs2a-am-history-2514"
+    repo = {"full_name": runtime_surface.CADDY_REPOSITORY, "id": 1043311030}
+    pr = {
+        "number": 3001,
+        "head": {"sha": callers, "repo": repo, "ref": branch},
+        "base": {"sha": base, "repo": repo, "ref": "main"},
+        "state": "open",
+        "merged": False,
+        "merge_commit_sha": node(base, wired, "squash"),
+    }
+    api["/pulls/3001"] = pr
+    api["/git/ref/heads/main"] = {
+        "ref": "refs/heads/main",
+        "object": {"type": "commit", "sha": base},
+    }
+    api[f"/commits/{callers}?per_page=100&page=1"] = {
+        "sha": callers,
+        "parents": [{"sha": controller}],
+        "files": [{"filename": path, "status": "modified"} for path in (ci, cd)],
+    }
+    api[f"/compare/{base}...{controller}"] = {
+        "status": "ahead",
+        "base_commit": {"sha": base},
+        "merge_base_commit": {"sha": base},
+        "behind_by": 0,
+        "ahead_by": 1,
+        "total_commits": 1,
+        "commits": [api["/git/commits/" + controller]],
+    }
+    if reason:
+        with pytest.raises(QualificationError, match=f"^{reason}$"):
+            runtime_surface._publisher_repair_material(
+                api.__getitem__, base, controller, callers, pr
+            )
+        return
+    runtime_surface._publisher_repair_material(api.__getitem__, base, controller, callers, pr)
+    changed = set(files).difference({cd}) | set(old)
+    grant = {"pr": "3001", "base": base, "controller": controller, "callers": callers}
+    with pytest.raises(QualificationError, match="publisher_repair_complete_maintenance_delta"):
+        runtime_surface.require_publisher_repair_paths(changed)
+    for historical in (False, True):
+        if historical:
+            pr.update(state="closed", merged=True)
+            changed.update((ci, cd))
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            api.__getitem__, 3001, grant, changed, historical=historical
+        )
+        with pytest.raises(QualificationError, match="publisher_history_complete_reader_delta"):
+            runtime_surface.require_dispatched_publisher_repair_paths(
+                api.__getitem__, 3001, grant, changed - {verifier}, historical=historical
+            )
 
 
 @pytest.mark.parametrize("event", ["pull_request", "push"])
