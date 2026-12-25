@@ -16,6 +16,13 @@ import shutil
 import subprocess
 from typing import cast
 
+from tests.helpers.prometheus_control import (
+    BOOTSTRAP_REF,
+    HISTORICAL_BOOTSTRAP_REF,
+    ORDINARY_BUILD_IF,
+    OTEL_BOOTSTRAP_REF,
+)
+
 import pytest
 import yaml
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
@@ -1267,10 +1274,10 @@ def test_all_active_checkout_uses_have_one_exact_v7_pin() -> None:
         ".github/workflows/release-control-plane-evidence.yml",
         ".github/workflows/release-manifest-evidence.yml",
         ".github/workflows/security.yml",
+        ".github/workflows/staging-manual.yml",
         ".github/workflows/trivy.yml",
     }
-    # Incoming 91 sites, six retained consumers and two restored manual producer/support sites.
-    assert len(observed_checkout_uses) == 99
+    assert len(observed_checkout_uses) == 102
     assert {path for path, _ in observed_checkout_uses} == expected_checkout_workflows
 
 
@@ -1291,6 +1298,44 @@ def _job_step_by_name(
         if step.get("name") == step_name:
             return step
     raise AssertionError(f"missing step {step_name!r} in {job_id!r}")
+
+
+def test_caddy_retention_uses_the_recipe_selected_by_the_metadata_step() -> None:
+    """The existing dispatch keeps the new and historical Caddy evidence distinct."""
+    workflow = _load_workflow(FRONTEND_CI_WORKFLOW_PATH)
+    qualify = _job_step_by_name(
+        workflow,
+        job_id="caddy-contract",
+        step_name="Qualify Caddy compiler and two independent root derivations",
+    )
+    retain = _job_step_by_name(
+        workflow,
+        job_id="caddy-contract",
+        step_name="Retain original Caddy candidate or current import binding",
+    )
+    assert qualify["id"] == "caddy-metadata"
+    env = retain["env"]
+    assert isinstance(env, dict)
+    assert env["CADDY_METADATA_OUTCOME"] == "${{ steps.caddy-metadata.outcome }}"
+    metadata, retention = qualify["run"], retain["run"]
+    assert isinstance(metadata, str) and isinstance(retention, str)
+    assert "otel = recipe_digest == CADDY_OTEL_RECIPE_SHA256" in metadata
+    assert "xnet064 = otel or recipe_digest == CADDY_XNET064_RECIPE_SHA256" in metadata
+    branch = retention.split("if recipe_digest == CADDY_OTEL_RECIPE_SHA256:", 1)[1]
+    actual = branch.split('if (os.environ.get("CADDY_METADATA_OUTCOME")', 1)[0]
+    assert [line.strip() for line in actual.splitlines() if line.strip()] == [
+        "status = CADDY_OTEL_METADATA_SUCCESS",
+        "epoch = CADDY_OTEL_METADATA_EPOCH",
+        'selected_phase = "otel"',
+        "elif recipe_digest == CADDY_XNET064_RECIPE_SHA256:",
+        "status = CADDY_XNET064_METADATA_SUCCESS",
+        "epoch = CADDY_XNET064_METADATA_EPOCH",
+        'selected_phase = "xnet064"',
+    ]
+    assert 'qualification["recipe_sha256"] != recipe_digest' in retention
+    assert 'value.get("epoch") != epoch' in retention
+    assert "phases.get(selected_phase)" in retention
+    assert 'selected_phase + "-packages.json"' in retention
 
 
 def test_backend_test_jobs_run_permanent_npm_dependency_guards() -> None:
@@ -1640,8 +1685,8 @@ def test_node24_runtime_baseline_surfaces_stay_coherent() -> None:
     assert "24.16.0" not in public_readme
     assert frontend_package["engines"]["node"] == ">=24.0.0 <25.0.0"
     assert frontend_lock["packages"][""]["engines"]["node"] == ">=24.0.0 <25.0.0"
-    assert frontend_package["overrides"]["ws"] == "8.21.0"
-    assert frontend_lock["packages"]["node_modules/ws"]["version"] == "8.21.0"
+    assert frontend_package["overrides"]["ws"] == "8.23.0"
+    assert frontend_lock["packages"]["node_modules/ws"]["version"] == "8.23.0"
     assert devcontainer["features"]["ghcr.io/devcontainers/features/node:1"]["version"] == "24"
     contract_errors = _node24_frontend_builder_contract_errors(dockerfile)
     assert contract_errors == [], "\n".join(contract_errors)
@@ -1746,10 +1791,10 @@ def test_node24_frontend_builder_guard_rejects_continued_canonical_owner() -> No
 
 
 @pytest.mark.parametrize("escape_character", ("\\", "`"))
-@pytest.mark.parametrize("stage_prefix", ("FROM golang:", "FROM node:", "FROM caddy:"))
+@pytest.mark.parametrize("stage_index", range(3), ids=("caddy-build", "frontend-build", "runtime"))
 def test_node24_frontend_builder_guard_rejects_absorbed_from_stage(
     escape_character: str,
-    stage_prefix: str,
+    stage_index: int,
 ) -> None:
     """A preceding continuation cannot absorb any physical FROM line."""
 
@@ -1760,7 +1805,7 @@ def test_node24_frontend_builder_guard_rejects_absorbed_from_stage(
             "# syntax=docker/dockerfile:1\n# escape=`",
             1,
         )
-    stage = next(line for line in dockerfile.splitlines() if line.startswith(stage_prefix))
+    stage = [line for line in dockerfile.splitlines() if line.startswith("FROM ")][stage_index]
     absorbed = dockerfile.replace(
         stage,
         "\n".join((f"RUN : {escape_character}", stage)),
@@ -2522,9 +2567,17 @@ def test_nightly_full_tests_uses_process_shards_without_xdist() -> None:
     """Nightly full coverage keeps slow tests but avoids xdist worker shutdown hangs."""
 
     workflow = _load_workflow(NIGHTLY_FULL_TESTS_WORKFLOW_PATH)
+    triggers = workflow.get("on", cast(dict[object, object], workflow).get(True))
+    assert triggers == {"schedule": [{"cron": "0 2 * * *"}], "workflow_dispatch": None}
     assert workflow["permissions"] == {"contents": "read"}
     job = workflow["jobs"]["tests"]
     assert "continue-on-error" not in job
+    assert "permissions" not in job
+    assert job["timeout-minutes"] == (
+        "${{ fromJSON(vars.NIGHTLY_FULL_TESTS_TIMEOUT_MINUTES || '180') }}"
+    )
+    matrix = _load_ci_workflow()["jobs"]["test-main"]["strategy"]["matrix"]["include"]
+    assert [row["timeout-minutes"] for row in matrix if row["python-version"] == "3.13"] == [180]
 
     checkout_step = _job_step_by_name(workflow, job_id="tests", step_name="Checkout")
     assert checkout_step["uses"] == f"actions/checkout@{CHECKOUT_V7_SHA}"
@@ -2541,7 +2594,9 @@ def test_nightly_full_tests_uses_process_shards_without_xdist() -> None:
     env = test_step["env"]
     assert isinstance(env, dict)
     assert "continue-on-error" not in test_step
+    assert "timeout-minutes" not in test_step
 
+    assert env["PYTEST_TIMEOUT"] == "300"
     assert env["BAYESIAN_PERSIST"] == "1"
     assert env["BAYESIAN_HISTORY_PATH"] == "/tmp/test_execution_history.json"
     assert env["MC_SEED"] == "2025"
@@ -2563,11 +2618,14 @@ def test_nightly_full_tests_uses_process_shards_without_xdist() -> None:
     assert "--htmlcov" in run_script
     assert "TEST_STEP_STARTED_AT=" in run_script
     assert "MAIN_TEST_COVERAGE_TIMEOUT_SECONDS=" in run_script
-    assert "TEST_STEP_FINISHED_AT=" in run_script
     assert "set +e" in run_script
-    assert "test_exit_code=$?" in run_script
-    assert "set -e" in run_script
-    assert 'exit "$test_exit_code"' in run_script
+    assert run_script.splitlines()[-5:] == [
+        "  --htmlcov",
+        "test_exit_code=$?",
+        "set -e",
+        'echo "TEST_STEP_FINISHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
+        'exit "$test_exit_code"',
+    ]
 
     assert "pytest -c pyproject.toml" not in run_script
     assert "-n auto" not in run_script
@@ -2584,6 +2642,10 @@ def test_nightly_full_tests_uses_process_shards_without_xdist() -> None:
         job_id="tests",
         step_name="Upload HTML coverage artifact",
     )
+    for upload in (coverage_upload, html_upload):
+        assert upload["if"] == "always()"
+        assert upload["uses"] == f"actions/upload-artifact@{UPLOAD_ARTIFACT_NODE24_SHA}"
+        assert "continue-on-error" not in upload
     assert coverage_upload["with"] == {"name": "coverage-xml", "path": "coverage.xml"}
     assert html_upload["with"] == {"name": "htmlcov", "path": "htmlcov"}
 
@@ -4024,9 +4086,7 @@ def test_active_sbom_action_refs_use_verified_v0_24_0_sha_and_preserve_contracts
                 "format": "spdx-json",
                 "output-file": "sbom.spdx.json",
             },
-            "github.event_name != 'pull_request' && "
-            "(github.event_name != 'workflow_dispatch' || "
-            "inputs.mode == 'normal')",
+            "github.event_name != 'pull_request' && (" + ORDINARY_BUILD_IF + ")",
             None,
             None,
             None,
@@ -4106,6 +4166,13 @@ def test_active_sbom_action_refs_use_verified_v0_24_0_sha_and_preserve_contracts
                 "format": "spdx-json",
                 "output-file": "${{ runner.temp }}/prometheus-pair-${{ github.run_id }}-1/evidence/sbom.spdx.json",
             },
+            "!cancelled() && (needs.prometheus-owner-admission.result == 'success' ||\n"
+            " (needs.prometheus-owner-admission.result == 'skipped' && inputs.prometheus_pr == '' && inputs.prometheus_binding == '' &&\n"
+            "  inputs.prometheus_source == '' && inputs.prometheus_control == '' &&\n"
+            "  inputs.prometheus_module_action != 'xnet064-replay' && inputs.prometheus_module_action != 'otel147-replay' &&\n"
+            f"  github.ref != '{HISTORICAL_BOOTSTRAP_REF}' &&\n"
+            f"  github.ref != '{BOOTSTRAP_REF}' &&\n"
+            f"  github.ref != '{OTEL_BOOTSTRAP_REF}')) &&\n"
             "github.event_name == 'workflow_dispatch' && inputs.mode == 'prometheus-source-pair' && github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'",
             None,
             None,
@@ -6238,7 +6305,7 @@ def _assert_frontend_node24_build_and_precommit_contract(
     ]
     assert len(matching_hooks) == 1
     hook = matching_hooks[0]
-    assert hook["entry"] == 'bash -c "cd frontend && npm run test:precommit"'
+    assert hook["entry"] == "bash scripts/hooks/frontend_tests.sh"
     assert hook["language"] == "system"
     assert hook["pass_filenames"] is False
     assert hook["stages"] == ["pre-commit"]
@@ -6305,7 +6372,7 @@ IOS_TESTS_JOB_IF = (
 )
 # SHA-256 of the exact yaml.safe_load() complete-unit run scalar; no normalization is permitted.
 IOS_UNIT_RUN_SHA256 = (
-    "db7b3a74ea8066fd3094627b8458c4c02c34178ffd212a35b9d3f32af771fbdb"  # pragma: allowlist secret
+    "63d001b51b0206b30847f59fbca2af404de37bd96e81f4ba9b742f79d8284d7c"  # pragma: allowlist secret
 )
 # SHA-256 of the exact yaml.safe_load() Release run scalar; no normalization is permitted.
 IOS_RELEASE_BUILD_RUN_SHA256 = (
@@ -6313,7 +6380,7 @@ IOS_RELEASE_BUILD_RUN_SHA256 = (
 )
 # Non-secret SHA-256 of the exact yaml.safe_load() UI smoke run scalar; no normalization.
 IOS_UI_SMOKE_RUN_SHA256 = (
-    "5f1d716454b29853b7b5e5356cfde3fd664110eb7620262f38a54a4f37c14e22"  # pragma: allowlist secret
+    "62583b464621aa55974ca97c5fc236ba78e56289a73336d09d17da3ee21a3030"  # pragma: allowlist secret
 )
 
 
@@ -7152,11 +7219,12 @@ def _assert_ci_lint_node24_frontend_hook_dependency_contract(
     assert lint_job["env"] == {
         "PROMETHEUS_CONSUME_SECONDS": "900",
         "PROMETHEUS_CLEANUP_SECONDS": "120",
-        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '190') }}",
+        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '305') }}",
         "ALERTMANAGER_CALLER_KIND": "ci-lint",
         "ALERTMANAGER_GENERIC_NATIVE_MINUTES": "${{ vars.OBS2A_NATIVE_JOB_TIMEOUT_MINUTES || '40' }}",
-        "ALERTMANAGER_LINT_CHECK_MINUTES": "${{ vars.CI_LINT_CHECKS_TIMEOUT_MINUTES || '60' }}",
+        "ALERTMANAGER_LINT_CHECK_MINUTES": "${{ vars.CI_LINT_CHECKS_TIMEOUT_MINUTES || '150' }}",
     }
+    assert lint_job["timeout-minutes"] == lint_job["env"]["ALERTMANAGER_JOB_TIMEOUT_MINUTES"]
     assert "environment" not in lint_job, "ci_lint_reader_environment"
     for forbidden_key in (
         "continue-on-error",
@@ -7168,6 +7236,8 @@ def _assert_ci_lint_node24_frontend_hook_dependency_contract(
     assert all(isinstance(step, dict) for step in lint_steps)
     health_gate = lint_steps[0]
     assert health_gate["name"] == "Enforce prerequisite results"
+    assert health_gate["timeout-minutes"] == 1
+    assert "if" not in health_gate and "continue-on-error" not in health_gate
     assert health_gate["env"] == {
         "PRIVATE_PYTHON_PROXY_HEALTH_RESULT": ("${{ needs.private_python_proxy_health.result }}")
     }

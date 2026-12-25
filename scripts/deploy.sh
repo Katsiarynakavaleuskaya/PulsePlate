@@ -162,8 +162,8 @@ import sys
 
 project = Path(sys.argv[1])
 expected = {
-    'scripts/verify_premium_alias_telemetry.py': 'sha256:906db8d718e5818593f81b7a6a19585a2b273d9d5ff0af8d015d812e8102f829',
-    'scripts/ops/notify_premium_alias_checkpoint_failure.py': 'sha256:6d8ab4b1c0b94f7c067d753fd21d69ecde31f669456bdf8724e9435bef09b2cf',
+    'scripts/verify_premium_alias_telemetry.py': 'sha256:eeb2331ef1c882eb8c3b4722aa1b8e770f9b92dad9553ae9104b8c44f6437af7',
+    'scripts/ops/notify_premium_alias_checkpoint_failure.py': 'sha256:b6ddd67147970ef998a4a87a43b9b3d7dabf216ff0dd9531d31c4999c8f26bb0',
     'systemd/pulseplate-premium-alias-checkpoint.service.example': 'sha256:a52742a89b87d02b3b75834b27db741b72a9c6c4a021711611db2a53b197a030',
     'systemd/pulseplate-premium-alias-checkpoint.timer.example': 'sha256:f6dd053b986cf68b133cf855208b86f44fc975e84dc7acbf490b35a6bb88c9cf',
     'systemd/pulseplate-premium-alias-checkpoint-failure.service.example': 'sha256:285c5e05bd72f4c99a22c9657a8443becfda4ff93975a21d70feb01812ed1b6d',
@@ -217,35 +217,72 @@ if [ "$secret_file_metadata" != "${EUID}:444" ]; then
 fi
 
 PROMETHEUS_CONTRACT_HELPER="${PROMETHEUS_CONTRACT_HELPER:-${PROJECT_DIR}/scripts/ci/prometheus_source_image.py}"
-PROMETHEUS_CONTRACT_HELPER_SHA256="f899596b9584c1e042c50ee34914309bae50bd4f5178a035a2980d506650b970" # pragma: allowlist secret - public source digest
+PROMETHEUS_CONTRACT_HELPER_SHA256="dff38ae4f75d22fc800d6bc46434ec0b448cb7c35646d30a719a95102ab6181f" # pragma: allowlist secret - public source digest
 readonly PROMETHEUS_CONTRACT_HELPER PROMETHEUS_CONTRACT_HELPER_SHA256
 
 run_trusted_contract() {
-  "$PYTHON_BIN" -I -c '
+  local -a launcher=("$PYTHON_BIN" -I)
+  if [[ "${3-}" == "--deploy-prometheus-image" ]]; then
+    launcher=(/usr/bin/env -i LC_ALL=C.UTF-8 "$PYTHON_BIN" -I -S)
+  fi
+  "${launcher[@]}" -c '
 import hashlib
 import os
 from pathlib import Path
 import re
 import stat
 import sys
-path, expected = sys.argv[1:3]
-if not os.path.isabs(path) or re.fullmatch(r"[0-9a-f]{64}", expected) is None:
-    raise SystemExit("Invalid trusted contract helper operand")
-for parent in Path(path).parents:
-    if parent.is_symlink() or not parent.is_dir():
-        raise SystemExit("Trusted contract helper parent is not a real directory")
-fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-before = os.fstat(fd)
-if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_uid not in (0, os.getuid())
-        or before.st_mode & 0o022 or not 0 < before.st_size <= 1048576):
-    raise SystemExit("Trusted contract helper leaf is invalid")
-raw = os.read(fd, before.st_size + 1)
-after, current = os.fstat(fd), os.lstat(path)
-if len(raw) != before.st_size or hashlib.sha256(raw).hexdigest() != expected or any(
-    getattr(before, key) != getattr(after, key) or getattr(before, key) != getattr(current, key)
-    for key in ("st_dev", "st_ino", "st_mode", "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")
-):
-    raise SystemExit("Trusted current-source contract helper binding changed")
+
+def verified(path: str, expected: str) -> tuple[int, bytes]:
+    if not os.path.isabs(path) or re.fullmatch(r"[0-9a-f]{64}", expected) is None:
+        raise SystemExit("Invalid trusted contract helper operand")
+    for parent in Path(path).parents:
+        if parent.is_symlink() or not parent.is_dir():
+            raise SystemExit("Trusted contract helper parent is not a real directory")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    before = os.fstat(fd)
+    if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_uid not in (0, os.getuid())
+            or before.st_mode & 0o022 or not 0 < before.st_size <= 1048576):
+        raise SystemExit("Trusted contract helper leaf is invalid")
+    raw = os.read(fd, before.st_size + 1)
+    after, current = os.fstat(fd), os.lstat(path)
+    if len(raw) != before.st_size or hashlib.sha256(raw).hexdigest() != expected or any(
+        getattr(before, key) != getattr(after, key) or getattr(before, key) != getattr(current, key)
+        for key in ("st_dev", "st_ino", "st_mode", "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")
+    ):
+        raise SystemExit("Trusted current-source contract helper binding changed")
+    return fd, raw
+
+if sys.argv[3:4] == ["--deploy-prometheus-image"]:
+    import fcntl
+
+    if len(sys.argv) != 8 or any(
+        int(name) > 2 and os.path.lexists("/proc/self/fd/" + name)
+        for name in os.listdir("/proc/self/fd")
+    ):
+        raise SystemExit("Invalid deploy reader operands or inherited descriptors")
+    # Keep both source descriptors open. Only the authenticated bytes are executed.
+    first, fetcher = verified(*sys.argv[1:3])
+    second, reader = verified(*sys.argv[4:6])
+    if (first, second) != (3, 4) or os.path.samestat(os.fstat(first), os.fstat(second)):
+        raise SystemExit("Invalid deploy reader descriptor pair")
+    seals = fcntl.F_SEAL_SEAL | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_WRITE
+    for target, data in ((3, fetcher), (4, reader)):
+        snapshot = os.memfd_create("monitor", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+        if os.write(snapshot, data) != len(data):
+            raise SystemExit("Incomplete deploy reader snapshot")
+        fcntl.fcntl(snapshot, fcntl.F_ADD_SEALS, seals)
+        if (fcntl.fcntl(snapshot, fcntl.F_GET_SEALS) & seals != seals
+                or os.pread(snapshot, len(data) + 1, 0) != data):
+            raise SystemExit("Unverified deploy reader snapshot")
+        os.lseek(snapshot, 0, os.SEEK_SET)
+        os.dup2(snapshot, target, inheritable=True)
+        os.close(snapshot)
+    os.execve(sys.executable, [
+        sys.executable, "-I", "-S", "/dev/fd/3", "--deploy-prometheus-image", *sys.argv[6:],
+    ], {"LC_ALL": "C.UTF-8"})
+
+fd, _ = verified(*sys.argv[1:3])
 os.lseek(fd, 0, os.SEEK_SET)
 os.set_inheritable(fd, True)
 os.execv(sys.executable, [sys.executable, "-I", "-S", "/dev/fd/" + str(fd), *sys.argv[3:]])
@@ -253,7 +290,7 @@ os.execv(sys.executable, [sys.executable, "-I", "-S", "/dev/fd/" + str(fd), *sys
 }
 
 ALERTMANAGER_CONTRACT_HELPER="${ALERTMANAGER_CONTRACT_HELPER:-${PROJECT_DIR}/scripts/ci/fetch_docker_source_artifacts.py}"
-ALERTMANAGER_CONTRACT_HELPER_SHA256="38793bd794a423d5263a787efb9588f6c04147b14210e466bc1b3f4746db9d25"  # pragma: allowlist secret - public AM helper SHA-256
+ALERTMANAGER_CONTRACT_HELPER_SHA256="2cd54d3173d597704b6e96dc12a4fb9c0cf79aa31eb01d721a07891e7555913d"  # pragma: allowlist secret - public AM helper SHA-256
 readonly ALERTMANAGER_CONTRACT_HELPER ALERTMANAGER_CONTRACT_HELPER_SHA256
 
 run_prometheus_contract() {
@@ -381,7 +418,7 @@ import stat
 import sys
 
 manifest_path = sys.argv[1]
-expected_file_sha256 = "2583671c942aa7dead7047631e68992bdd8c301c3e76a83ea21a24cc6fa1a3d0"  # pragma: allowlist secret
+expected_file_sha256 = "95d43f9e5e78c5b98648cc9b9e0ea71a9a21cc3d359dc01312e4877f9c0c502b"  # pragma: allowlist secret
 expected_keys = set(
     """
     schema repository tag platform platform_manifest_digest config_digest runtime_ref
@@ -409,8 +446,8 @@ expected_values = {
     "repository": "ghcr.io/katsiarynakavaleuskaya/pulseplate",
     "tag": "postgres-15.20-pgvector0.8.6-alpine3.23",
     "platform": "linux/amd64",
-    "platform_manifest_digest": "sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc",
-    "config_digest": "sha256:65d34d5f6a34bc6c365b3b326bfa593bdd43adbed1ece14c9b63171ba586004b",
+    "platform_manifest_digest": "sha256:d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78",
+    "config_digest": "sha256:8a8f9cd3d48e605e303827396f885ed2ec31df61c68cceff52adee467a10ebcf",
     "runtime_user": "70",
     "runtime_entrypoint": "/usr/local/bin/docker-entrypoint.sh",
     "runtime_default_pgdata": "/var/lib/postgresql/15/data",
@@ -598,7 +635,14 @@ if type(payload) is not list or len(payload) != 1 or type(payload[0]) is not dic
     raise SystemExit("PostgreSQL image inspect must return exactly one image")
 record = payload[0]
 image_id = record.get("Id")
-if sys.argv[3] == "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc":
+if sys.argv[3] == "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@sha256:d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78":
+    expected_config = "sha256:8a8f9cd3d48e605e303827396f885ed2ec31df61c68cceff52adee467a10ebcf"
+    expected_platform = "sha256:d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78"
+    expected_base = "sha256:f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74"
+    expected_minor = "20"
+elif not sys.argv[2]:
+    raise SystemExit("A PostgreSQL predecessor requires an existing container image ID")
+elif sys.argv[3] == "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc":
     expected_config = "sha256:65d34d5f6a34bc6c365b3b326bfa593bdd43adbed1ece14c9b63171ba586004b"
     expected_platform = "sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc"
     expected_base = "sha256:ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325"
@@ -800,6 +844,7 @@ print("\t".join((container, image_id, config["Image"], pgdata_values[0], mount["
 validate_existing_postgres_image_identity() {
   local image_id="$1"
   local configured_image="$2"
+  local prior_version
   case "$configured_image" in
     postgres:15-alpine | docker.io/library/postgres:15-alpine | \
       postgres:15-alpine@sha256:a2c20749c564b4eb73a77bfda626f8a3cde1bbfae020fb97c616a00cdc1a2181 | \
@@ -809,10 +854,11 @@ validate_existing_postgres_image_identity() {
         return 1
       fi
       printf '%s\n' 150019
+      return
       ;;
     "$POSTGRES_RUNTIME_REF")
       local platform_image_id="${POSTGRES_RUNTIME_REF##*@}"
-      if [ "$image_id" = "sha256:65d34d5f6a34bc6c365b3b326bfa593bdd43adbed1ece14c9b63171ba586004b" ] || \
+      if [ "$image_id" = "sha256:8a8f9cd3d48e605e303827396f885ed2ec31df61c68cceff52adee467a10ebcf" ] || \
          [ "$image_id" = "$platform_image_id" ]; then
         if validate_postgres_image_metadata \
             "$POSTGRES_RUNTIME_REF" "$POSTGRES_RUNTIME_REF" "$image_id" 2>/dev/null; then
@@ -826,21 +872,26 @@ validate_existing_postgres_image_identity() {
         return 1
       fi
       printf '%s\n' 150020
+      return
+      ;;
+    "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc")
+      prior_version=150020
       ;;
     "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.19-pgvector0.8.6-alpine3.23@sha256:d4437ad4970b4099e4cb7d05b7fa625c7e6959949d1374f1f2d4bd4149ae5fa3" | \
       "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.19-pgvector0.8.6-alpine3.23@sha256:06c914735c70f82424a2a9b1e57790590a21d0fbfe250504ff79a1cca2559380")
-      if [ -z "$image_id" ] || ! validate_postgres_image_metadata \
-          "$configured_image" "$configured_image" "$image_id" 2>/dev/null; then
-        echo "Existing prior PostgreSQL image metadata is not the frozen predecessor" >&2
-        return 1
-      fi
-      printf '%s\n' 150019
+      prior_version=150019
       ;;
     *)
       echo "❌ Existing PostgreSQL configured image is outside the closed transition set" >&2
       return 1
       ;;
   esac
+  if [ -z "$image_id" ] || ! validate_postgres_image_metadata \
+      "$configured_image" "$configured_image" "$image_id" 2>/dev/null; then
+    echo "Existing prior PostgreSQL image metadata is not the frozen predecessor" >&2
+    return 1
+  fi
+  printf '%s\n' "$prior_version"
 }
 
 read_existing_postgres_runtime_state() {
@@ -1193,7 +1244,9 @@ PY
 validate_pulled_prometheus_image() {
   local runtime_ref="$1"
   "$DOCKER_BIN" image inspect "$runtime_ref" | \
-    run_prometheus_contract --operation inspect-image --manifest "$PROMETHEUS_IMAGE_MANIFEST"
+    run_trusted_contract "$ALERTMANAGER_CONTRACT_HELPER" "$ALERTMANAGER_CONTRACT_HELPER_SHA256" \
+      --deploy-prometheus-image "$PROMETHEUS_CONTRACT_HELPER" "$PROMETHEUS_CONTRACT_HELPER_SHA256" \
+      "$PROMETHEUS_IMAGE_MANIFEST" "$runtime_ref"
 }
 
 validate_pulled_alertmanager_image() {

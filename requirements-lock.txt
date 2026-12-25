@@ -124,7 +124,7 @@ fastapi==0.138.1
     # via
     #   -c requirements.txt
     #   -r requirements.in
-filelock==4.2.1
+filelock==4.3.0
     # via
     #   -r requirements-dev.in
     #   cachecontrol
@@ -306,7 +306,7 @@ pathspec==1.1.1
     #   black
     #   mypy
     #   yamllint
-pillow==13.0.0
+pillow==13.0.0+pulseplate.1
     # via
     #   -c requirements.txt
     #   -r requirements-dev.in

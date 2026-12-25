@@ -6,11 +6,13 @@ from dataclasses import replace
 import base64
 import hashlib
 import copy
+import errno
 from email.message import Message
 import gzip
 import io
 import json
-from pathlib import Path
+import os
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import signal
@@ -24,9 +26,87 @@ from urllib.request import HTTPSHandler, ProxyHandler, build_opener
 from urllib.response import addinfourl
 import zipfile
 
+from tests.helpers.prometheus_control import OWNER_OR_LEGACY
+
 import pytest
 
 from scripts.ci import prometheus_source_image as source
+
+
+def test_prometheus_compress_fixed_manifest_preserves_historical_lock_projection(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "image-manifest.json"
+    manifest = {
+        "schema": source.IMAGE_SCHEMA,
+        "phase": "source_prepared",
+        "inputs": source.declared_inputs(compress_fixed=True),
+        "selection": None,
+        "candidate": None,
+    }
+    path.write_bytes(source.canonical_data(manifest))
+    # Only an explicit historical reader may select the previous compiler.
+    with pytest.raises(source.QualificationError, match="^image_input_lock_epoch$"):
+        source.read_image_manifest(path, preparation=True)
+    assert (
+        source.read_image_manifest(path, preparation=True, compiler_artifact=source.PREVIOUS_GO)
+        == manifest
+    )
+    with pytest.raises(source.QualificationError, match="source_prepared_not_consumable"):
+        source.read_image_manifest(path, compiler_artifact=source.PREVIOUS_GO)
+    manifest["inputs"]["source"]["derived_locks"] = {
+        **source.COMPRESS_FIXED_LOCKS,
+        "go.sum": source.DERIVED_LOCKS["go.sum"],
+    }
+    path.write_bytes(source.canonical_data(manifest))
+    with pytest.raises(source.QualificationError):
+        source.read_image_manifest(path, preparation=True, compiler_artifact=source.PREVIOUS_GO)
+    assert source.declared_inputs()["source"]["derived_locks"] == source.DERIVED_LOCKS
+
+
+@pytest.mark.parametrize("fault", [None, "missing", "duplicate", "old", "wrong-sum", "replacement"])
+def test_prometheus_compress_binary_buildinfo_is_exact(fault: str | None) -> None:
+    row = f"\tdep\t{source.COMPRESS_MODULE}\t{source.COMPRESS_FIXED}\t{source.COMPRESS_FIXED_SUM}\n"
+    if fault == "missing":
+        row = ""
+    elif fault == "duplicate":
+        row *= 2
+    elif fault == "old":
+        row = row.replace(source.COMPRESS_FIXED, source.COMPRESS_INCUMBENT)
+    elif fault == "wrong-sum":
+        row = row.replace(source.COMPRESS_FIXED_SUM, "h1:wrong")
+    elif fault == "replacement":
+        row += "\t=>\tlocal/replace\tv0.0.0\th1:unused\n"
+    raw = (
+        "binary: go1.27.4\n\tpath\tgithub.com/prometheus/prometheus/cmd/prometheus\n" + row
+    ).encode()
+    if fault is None:
+        source._require_fixed_compress_buildinfo(raw)
+    else:
+        with pytest.raises(source.QualificationError, match="prometheus_buildinfo_.*compress"):
+            source._require_fixed_compress_buildinfo(raw)
+
+
+@pytest.mark.parametrize("fault", [None, "extra", "replacement", "wrong-incumbent"])
+def test_prometheus_compress_terminal_transition_is_closed(fault: str | None) -> None:
+    incumbent: dict[str, Any] = {
+        "selected": {source.COMPRESS_MODULE: {"Version": source.COMPRESS_INCUMBENT}}
+    }
+    terminal: dict[str, Any] = {
+        "selected": {source.COMPRESS_MODULE: {"Version": source.COMPRESS_FIXED}}
+    }
+    transitions = [{"Path": source.COMPRESS_MODULE}]
+    if fault == "extra":
+        transitions.append({"Path": "golang.org/x/net"})
+    elif fault == "replacement":
+        terminal["selected"][source.COMPRESS_MODULE]["Replace"] = {"Path": "local"}
+    elif fault == "wrong-incumbent":
+        incumbent["selected"][source.COMPRESS_MODULE]["Version"] = source.COMPRESS_FIXED
+    if fault is None:
+        source._require_compress_transition(incumbent, terminal, transitions)
+    else:
+        with pytest.raises(source.QualificationError, match="prometheus_compress_only_transition"):
+            source._require_compress_transition(incumbent, terminal, transitions)
 
 
 @pytest.mark.parametrize("purpose", ["tool", "pair"])
@@ -4049,6 +4129,9 @@ def _fixed_native_capture_fixture(
     repository, package = ghcr_synthetic_responses()
     trace = runner / "synthetic-command-trace.jsonl"
     gh = runner / "synthetic-gh"
+    release_fifo = trace.with_suffix(".exec-release")
+    if mode == "owned_residual_exec_exit":
+        os.mkfifo(release_fifo, mode=0o600)
     child_code = (
         "import os,signal,time\nfrom pathlib import Path\n"
         + "marker=Path("
@@ -4066,7 +4149,12 @@ def _fixed_native_capture_fixture(
         )
         + "def terminate(signum, frame):\n marker.write_text('SIGTERM\\n')\n"
         + (
-            " os.execv('/bin/sleep', ['/bin/sleep', '0.2'])\n"
+            # Keep the changed executable alive through every cleanup observation.
+            # The alarm also bounds the native child if the assertion fails.
+            " signal.alarm(5)\n"
+            + " os.execv('/bin/cat', ['/bin/cat', "
+            + repr(str(release_fifo))
+            + "])\n"
             if mode == "owned_residual_exec_exit"
             else (
                 " while not release.exists():\n"
@@ -4194,6 +4282,22 @@ def _fixed_native_capture_fixture(
     )
     gh.chmod(0o700)
     return runner, trace, gh
+
+
+def _release_exec_fixture(trace: Path) -> None:
+    """Give the exec'd child EOF only after the test witnessed retained private state."""
+    fifo = trace.with_suffix(".exec-release")
+    deadline = time.monotonic() + 1
+    while True:
+        try:
+            writer = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError as exc:
+            if exc.errno != errno.ENXIO or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+        else:
+            os.close(writer)
+            return
 
 
 def _coordinate_residual_fixture_exit(
@@ -4460,6 +4564,7 @@ def test_ghcr_fixed_native_capture_and_hygiene(
             "GHCR cleanup also failed:GHCR_unknown_or_reused_group_member"
             in capsys.readouterr().err
         )
+        _release_exec_fixture(trace)
     assert not list(runner.glob("**/*.stdout")) and not list(runner.glob("**/*.stderr"))
     if mode in {"owned_residual", "owned_residual_exec_exit"}:
         child_pid = int(trace.with_suffix(".child-pid").read_text())
@@ -4687,6 +4792,7 @@ def test_github_fixed_native_capture_and_hygiene(
                     "GitHub cleanup also failed:GHCR_unknown_or_reused_group_member"
                     in capsys.readouterr().err
                 )
+                _release_exec_fixture(trace)
             group = int(trace.with_suffix(".child-group").read_text())
             cleanup_deadline = adapter.cleanup_deadline
             deadline = (
@@ -5410,16 +5516,26 @@ def test_promote_writer_success_does_not_bypass_main_or_package_guards(
         assert not state["inventory"]
 
 
+_REVIEWED_OWNER_WORKFLOW_SHA256 = "9988af462b6047b6406d0ff0e435d5cf4431e92d7927ff2ff443a964d1dc6e8e"  # pragma: allowlist secret - reviewed Git workflow
+
+
 def test_promote_known_writer_order_has_frozen_acyclic_workflow() -> None:
     import yaml
 
     # Historical published B at 762eed retained this separate raw workflow digest:
     # 17deb9c904594c23ca20ecc88fc917c51bcb392aca108fff08358910e148bdf8
     raw = (Path(__file__).resolve().parents[1] / ".github/workflows/build.yml").read_bytes()
+    # The predecessor keeps its original workflow identity across the separately reviewed #2508 change.
+    assert source.OWNER_2513_BUILD_SHA256 == (
+        "f70faa1f0df490a8f9dcd279e84ed7bec4b86752a6cd1fdafab0434e4bb8fdf4"  # pragma: allowlist secret - historical owner workflow
+    )
+    assert source.OWNER_2508_BUILD_SHA256 == (
+        "1297fcabef6073ba81fd9eed4f3a99b15edce141ffcb30035aca9498cd79bbfd"  # pragma: allowlist secret - historical owner workflow
+    )
     assert (
         hashlib.sha256(raw).hexdigest()
-        # Current raw workflow, including the maintained Go 1.27.4 source-problem comment.
-        == "3c22a13fbabdc282c40ed7b57fa02566a9625d9ce69f62f241ebc34ec124aa3e"
+        == _REVIEWED_OWNER_WORKFLOW_SHA256
+        == source.OWNER_2507_BUILD_SHA256
     )
     jobs = yaml.safe_load(raw)["jobs"]
     assert jobs["publish"]["needs"] == ["build", "security-scan"]
@@ -5941,8 +6057,9 @@ def test_GHCR_observation_job_has_only_read_permission_and_exact_public_artifact
     )
     job = workflow["jobs"]["prometheus-ghcr-package-qualification"]
     assert (
-        job["if"]
-        == "github.event_name == 'workflow_dispatch' && inputs.mode == 'prometheus-source-qualify' && github.repository == 'Katsiarynakavaleuskaya/PulsePlate'"
+        " ".join(job["if"].split())
+        == OWNER_OR_LEGACY
+        + " github.event_name == 'workflow_dispatch' && inputs.mode == 'prometheus-source-qualify' && github.repository == 'Katsiarynakavaleuskaya/PulsePlate'"
     )
     assert job["permissions"] == {"contents": "read", "packages": "read"}
     assert (
@@ -9169,6 +9286,40 @@ def test_historical_candidate_root_is_one_authenticated_data_snapshot(tmp_path: 
         source.authenticate_producer_inputs(api, selected, "1" * 40)
 
 
+@pytest.mark.parametrize("fault", ["missing", "extra", "empty", "oversized"])
+def test_historical_candidate_rejects_unbounded_original_before_materialization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    root, api, event = _historical_fixture(tmp_path)
+    admission = source.event_admission(api, root, event, "pull_request", "5" * 40)
+    assert admission["mode"] == "historical_pr_candidate"
+    historical_head = admission["historical_source_head"]
+    original = dict(api.files[historical_head])
+    helper = _HISTORICAL_SOURCE_PATHS[0]
+    if fault == "missing":
+        del original[helper]
+    elif fault == "extra":
+        original["unexpected-source.txt"] = b"unexpected source file"
+    elif fault == "empty":
+        original[helper] = b""
+    else:
+        original[helper] = b"x" * (1024**2 + 1)
+    read_files = api.source_files
+
+    def selected_files(revision: str, paths: tuple[str, ...]) -> dict[str, bytes]:
+        if revision == historical_head:
+            assert set(paths) == set(_HISTORICAL_SOURCE_PATHS)
+            return original
+        return read_files(revision, paths)
+
+    monkeypatch.setattr(api, "source_files", selected_files)
+    work = tmp_path / "consumer-work"
+    work.mkdir()
+    with pytest.raises(source.QualificationError, match="^source_change_inventory$"):
+        source.candidate_source_root(api, root, work, admission)
+    assert list(work.iterdir()) == []
+
+
 @pytest.mark.parametrize("mode", ["historical_pr_candidate", "historical_main_recovery"])
 @pytest.mark.parametrize("admission", ["success", "skipped", "failure", "cancelled", "unknown"])
 @pytest.mark.parametrize("promotion", ["success", "skipped", "failure", "cancelled", "unknown"])
@@ -10297,7 +10448,7 @@ class _ProductImportNative(source.Native):
         self.survive = False
         self.bad_id = False
         self.bad_version = False
-        self.version_token = "go1.27.4"
+        self.version_token = "go1.27.5"
         self.version_tokens: dict[str, str] = {}
         self.bad_terminal = False
         self.custody_fault = ""
@@ -10658,8 +10809,10 @@ def _run_product_import(
     )
 
 
-@pytest.mark.parametrize("compiler", [source.GO, source.RETAINED_GO, source.CURRENT_GO])
-@pytest.mark.parametrize("observed", ["go1.27.2", "go1.27.3", "go1.27.4"])
+@pytest.mark.parametrize(
+    "compiler", [source.GO, source.RETAINED_GO, source.PREVIOUS_GO, source.CURRENT_GO]
+)
+@pytest.mark.parametrize("observed", ["go1.27.2", "go1.27.3", "go1.27.4", "go1.27.5"])
 @pytest.mark.parametrize("modern", [False, True])
 @pytest.mark.parametrize("role", ["prometheus", "promtool"])
 def test_native_import_uses_explicit_compiler_tuple_for_both_binary_versions(
@@ -10690,7 +10843,7 @@ def test_native_import_uses_explicit_compiler_tuple_for_both_binary_versions(
     assert not native.loaded and not native.containers and native.cleanup_starts == 1
 
 
-@pytest.mark.parametrize("observed", ["go1X27X4", "xgo1.27.4", "go1.27.40"])
+@pytest.mark.parametrize("observed", ["go1X27X5", "xgo1.27.5", "go1.27.50"])
 def test_native_import_compiler_token_keeps_escaped_word_boundaries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, observed: str
 ) -> None:
@@ -11259,8 +11412,453 @@ def test_native_import_full_ID_export_does_not_relax_tagged_live_descriptor(
     assert native.created_count == 0 and native.loaded
 
 
+_OTEL = "go.opentelemetry.io/otel"
+_OTEL147 = {
+    _OTEL: "h1:j7ALJ/zgkS7Z6aeJW09p8VC9804bC+PpeTfCD4XPnOM=",  # pragma: allowlist secret - public Go sum
+    _OTEL
+    + "/metric": "h1:4PptaldXx3Eat1XjMZ68pPJEs5wrhlemctZE9a3UdWY=",  # pragma: allowlist secret - public Go sum
+    _OTEL
+    + "/log": "h1:cOTS1CcLbSQeZKanGJ+0JpF/+t4PELi3O3bbl2lqCcI=",  # pragma: allowlist secret - public Go sum
+    _OTEL
+    + "/trace": "h1:JOjX/Oci8K94QHddo+bbfya/Ai/nf6/dt9ZfrFNWSrM=",  # pragma: allowlist secret - public Go sum
+    _OTEL
+    + "/sdk": "h1:zWXEr4j2lFefG87TU6Yg8a7ngfohIKFZHKp0Hf5hC6I=",  # pragma: allowlist secret - public Go sum
+    _OTEL
+    + "/sdk/metric": "h1:lfISg2j93VT6yqdk9OfUaZmw/GfcZqCCV3jdXtsPnKw=",  # pragma: allowlist secret - public Go sum
+}
+
+
+def _otel_command_rows(command: str) -> list[dict[str, str]]:
+    names = [_OTEL, _OTEL + "/metric", _OTEL + "/log", _OTEL + "/trace"]
+    if command == "prometheus":
+        names.append(_OTEL + "/sdk")
+    rows = [{"Path": name, "Version": "v1.47.0", "Sum": _OTEL147[name]} for name in names]
+    if command == "prometheus":
+        exporter = _OTEL + "/exporters/otlp/otlptrace"
+        for suffix, digest in (
+            (
+                "",
+                "h1:OFnwLJr+pF3iHrlGSzbxyuo6/6HyBlnlN1CWEJmBVcw=",
+            ),  # pragma: allowlist secret - public Go sum
+            (
+                "/otlptracegrpc",
+                "h1:w53CDeOA/Kurp7yRsegSr6pbbr759dOvJ+yNmWM6Hxs=",
+            ),  # pragma: allowlist secret - public Go sum
+            (
+                "/otlptracehttp",
+                "h1:KrC1YrQeSt46ITMWAbgQx1M1eV1/1TKzttrBzymPmss=",
+            ),  # pragma: allowlist secret - public Go sum
+        ):
+            rows.append({"Path": exporter + suffix, "Version": "v1.46.0", "Sum": digest})
+    return rows
+
+
+def _runtime_scan_report() -> dict[str, Any]:
+    """Synthetic Trivy v2 transport only. Command identities come from the Go fixtures."""
+    config = "sha256:" + "a" * 64
+    results = []
+    for command in ("prometheus", "promtool"):
+        modules = {
+            "stdlib": "v1.27.5",
+            "golang.org/x/net": "v0.64.0",
+            "github.com/klauspost/compress": "v1.20.2",
+            **{row["Path"]: row["Version"] for row in _otel_command_rows(command)},
+        }
+        packages = [
+            {"ID": f"{name}@{version}", "Name": name, "Version": version}
+            for name, version in modules.items()
+        ]
+        root = "github.com/prometheus/prometheus"
+        packages.append({"Name": root, "ID": root + "@v3.15.0", "Version": "3.15.0"})
+        results.append(
+            {
+                "Target": "usr/bin/" + command,
+                "Class": "lang-pkgs",
+                "Type": "gobinary",
+                "Packages": packages,
+            }
+        )
+    return {
+        "SchemaVersion": 2,
+        "Trivy": {"Version": "0.74.0"},
+        "ArtifactType": "container_image",
+        "ArtifactName": config,
+        "Metadata": {
+            "ImageID": config,
+            "ImageConfig": {"architecture": "amd64", "os": "linux"},
+        },
+        "Results": results,
+    }
+
+
+def _runtime_scan_finding(package: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "VulnerabilityID": "CVE-2026-1280850",
+        "PkgName": package["Name"],
+        "PkgID": package["ID"],
+        "InstalledVersion": package["Version"],
+        "Severity": "MEDIUM",
+        "Status": "affected",
+    }
+
+
+def test_prometheus_runtime_scan_accepts_clean_commands_only_at_the_supplied_digest() -> None:
+    report = _runtime_scan_report()
+    source.validate_runtime_scan(source.canonical_data(report), report["ArtifactName"])
+    report["ArtifactName"] = report["Metadata"]["ImageID"] = "sha256:abc"
+    with pytest.raises(source.QualificationError, match="^sha256_digest_shape$"):
+        source.validate_runtime_scan(source.canonical_data(report), report["ArtifactName"])
+
+
+@pytest.mark.parametrize("distro", [False, True])
+def test_prometheus_runtime_scan_allows_unrelated_medium_and_optional_os(distro: bool) -> None:
+    report = _runtime_scan_report()
+    if distro:
+        package = {"ID": "tzdata@2026e", "Name": "tzdata", "Version": "2026e"}
+        report["Results"].append(
+            {
+                "Target": report["ArtifactName"] + " (debian 13)",
+                "Class": "os-pkgs",
+                "Type": "debian",
+                "Packages": [package],
+            }
+        )
+    for row in report["Results"]:
+        row["Secrets"] = []
+        row["Vulnerabilities"] = [_runtime_scan_finding(row["Packages"][0])]
+    source.validate_runtime_scan(source.canonical_data(report), report["ArtifactName"])
+
+
+@pytest.mark.parametrize("severity", ["UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"])
+@pytest.mark.parametrize("index", [0, 1, 2], ids=["prometheus", "promtool", "os"])
+def test_prometheus_runtime_scan_rejects_correlated_otel_at_every_severity(
+    severity: str, index: int
+) -> None:
+    report = _runtime_scan_report()
+    report["Results"].append(
+        {
+            "Target": report["ArtifactName"] + " (debian 13)",
+            "Class": "os-pkgs",
+            "Type": "debian",
+            "Packages": [{"ID": "tzdata@2026e", "Name": "tzdata", "Version": "2026e"}],
+        }
+    )
+    result = report["Results"][index]
+    name = (_OTEL + "/sdk", _OTEL + "/trace", "tzdata")[index]
+    package = next(p for p in result["Packages"] if p["Name"] == name)
+    finding = _runtime_scan_finding(package)
+    finding.update(VulnerabilityID="CVE-2026-128085", Severity=severity)
+    result["Vulnerabilities"] = [finding]
+    with pytest.raises(source.QualificationError, match="^prometheus_runtime_scan_otel_advisory$"):
+        source.validate_runtime_scan(source.canonical_data(report), report["ArtifactName"])
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "artifact",
+        "image-id",
+        "type",
+        "scanner",
+        "schema",
+        "arch",
+        "os",
+        "empty",
+        "missing-command",
+        "duplicate-target",
+        "aliased-command",
+        "class",
+        "language",
+        "null-packages",
+        "duplicate-package",
+        "root-id",
+        "root-release",
+        "missing-root",
+        "unversioned-dependency",
+        "old-sdk",
+        "foreign-sdk",
+        "sdk/log",
+        "sdk/trace",
+        "missing-log",
+        "crossed-id",
+        "crossed-package",
+        "crossed-version",
+        "empty-status",
+        "unknown-severity",
+        "high",
+        "critical",
+        "duplicate-finding",
+        "null-finding",
+        "malformed-finding",
+        "secret",
+        "null-secrets",
+    ],
+)
+def test_prometheus_runtime_scan_rejects_incomplete_or_unsafe_reports(fault: str) -> None:
+    report = _runtime_scan_report()
+    config = report["ArtifactName"]
+    server, tool = report["Results"]
+    finding = _runtime_scan_finding(tool["Packages"][0])
+    tool["Vulnerabilities"] = [finding]
+    if fault == "artifact":
+        report["ArtifactName"] = "sha256:" + "b" * 64
+    elif fault == "image-id":
+        report["Metadata"]["ImageID"] = "sha256:" + "b" * 64
+    elif fault == "type":
+        report["ArtifactType"] = "filesystem"
+    elif fault == "scanner":
+        report["Trivy"]["Version"] = "0.73.0"
+    elif fault == "schema":
+        report["SchemaVersion"] = 2.0
+    elif fault in ("arch", "os"):
+        key = "architecture" if fault == "arch" else "os"
+        report["Metadata"]["ImageConfig"][key] = "other"
+    elif fault == "empty":
+        report["Results"] = []
+    elif fault == "missing-command":
+        report["Results"].pop()
+    elif fault == "duplicate-target":
+        report["Results"].append(copy.deepcopy(server))
+    elif fault == "aliased-command":
+        server["Target"] = "./usr/bin/prometheus"
+    elif fault == "class":
+        tool["Class"] = "os-pkgs"
+    elif fault == "language":
+        tool["Type"] = "gomod"
+    elif fault == "null-packages":
+        tool["Packages"] = None
+    elif fault == "duplicate-package":
+        tool["Packages"].append(copy.deepcopy(tool["Packages"][1]))
+    elif fault == "unversioned-dependency":
+        tool["Packages"][1].pop("Version")
+    elif fault == "root-id":
+        tool["Packages"][-1]["ID"] = source.ROOT_MODULE + "@3.15.0"
+    elif fault == "root-release":
+        tool["Packages"][-1].update(ID=source.ROOT_MODULE + "@v3.14.0", Version="3.14.0")
+    elif fault == "missing-root":
+        tool["Packages"].pop()
+    elif fault == "old-sdk":
+        sdk = next(p for p in server["Packages"] if p["Name"] == _OTEL + "/sdk")
+        sdk.update(Version="v1.46.0", ID=_OTEL + "/sdk@v1.46.0")
+    elif fault in ("sdk/log", "sdk/trace", "foreign-sdk"):
+        name = _OTEL + "/" + ("sdk" if fault == "foreign-sdk" else fault)
+        tool["Packages"].append({"Name": name, "ID": name + "@v1.47.0", "Version": "v1.47.0"})
+    elif fault == "missing-log":
+        tool["Packages"] = [p for p in tool["Packages"] if p["Name"] != _OTEL + "/log"]
+    elif fault == "crossed-id":
+        finding["PkgID"] = tool["Packages"][1]["ID"]
+    elif fault == "crossed-package":
+        finding["PkgName"] = tool["Packages"][1]["Name"]
+    elif fault == "crossed-version":
+        finding["InstalledVersion"] = "v1.27.4"
+    elif fault == "empty-status":
+        finding["Status"] = " "
+    elif fault in ("high", "critical", "unknown-severity"):
+        finding["Severity"] = fault.upper()
+    elif fault == "duplicate-finding":
+        tool["Vulnerabilities"].append(copy.deepcopy(finding))
+    elif fault == "null-finding":
+        tool["Vulnerabilities"] = None
+    elif fault == "malformed-finding":
+        tool["Vulnerabilities"] = [False]
+    elif fault == "secret":
+        tool["Secrets"] = [{"Match": "private-synthetic-marker"}]
+    elif fault == "null-secrets":
+        tool["Secrets"] = None
+    with pytest.raises(source.QualificationError, match="^prometheus_runtime_scan_"):
+        source.validate_runtime_scan(source.canonical_data(report), config)
+
+
+def _runtime_scan_debian(
+    fields: dict[str, Any], installed: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Model binary and source versions independently in a synthetic finding."""
+    report = _runtime_scan_report()
+    package = {
+        "ID": "tzdata@" + installed,
+        "Name": "tzdata",
+        "Version": "2026e",
+        "SrcName": "other-source",
+        "SrcVersion": "2023b",
+        "SrcRelease": "8",
+        "SrcEpoch": 4,
+        **fields,
+    }
+    finding = _runtime_scan_finding(package)
+    finding["InstalledVersion"] = installed
+    report["Results"].append(
+        {
+            "Target": report["ArtifactName"] + " (debian 13)",
+            "Class": "os-pkgs",
+            "Type": "debian",
+            "Packages": [package],
+            "Vulnerabilities": [finding],
+        }
+    )
+    return report, finding
+
+
+@pytest.mark.parametrize(
+    ("fields", "installed"),
+    [
+        ({}, "2026e"),
+        ({"Epoch": 0}, "2026e"),
+        ({"Epoch": 1}, "1:2026e"),
+        ({"Release": "0+deb13u1"}, "2026e-0+deb13u1"),
+        ({"Epoch": 2, "Release": "1.3~deb13+u1"}, "2:2026e-1.3~deb13+u1"),
+    ],
+)
+def test_prometheus_runtime_scan_joins_debian_binary_version(
+    fields: dict[str, Any], installed: str
+) -> None:
+    report, finding = _runtime_scan_debian(fields, installed)
+    source.validate_runtime_scan(source.canonical_data(report), report["ArtifactName"])
+    finding["InstalledVersion"] = "4:2023b-8"
+    with pytest.raises(
+        source.QualificationError, match="^prometheus_runtime_scan_finding_package$"
+    ):
+        source.validate_runtime_scan(source.canonical_data(report), report["ArtifactName"])
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"Epoch": True},
+        {"Epoch": -1},
+        {"Epoch": 2**63},
+        {"Epoch": "1"},
+        {"Epoch": None},
+        {"Epoch": 1.0},
+        {"Release": "1:2"},
+        {"Release": "1-3"},
+        {"Release": " "},
+        {"Release": ""},
+        {"Release": None},
+        {"Release": 1},
+    ],
+)
+def test_prometheus_runtime_scan_rejects_invalid_debian_fields(fields: dict[str, Any]) -> None:
+    report, _ = _runtime_scan_debian(fields, "2026e")
+    with pytest.raises(source.QualificationError, match="^prometheus_runtime_scan_debian_version$"):
+        source.validate_runtime_scan(source.canonical_data(report), report["ArtifactName"])
+
+
+@pytest.mark.parametrize(
+    ("change", "diagnostic"),
+    [
+        ({"InstalledVersion": "2026e"}, "finding_package"),
+        ({"InstalledVersion": "1:2026e"}, "finding_package"),
+        ({"InstalledVersion": "2026e-1"}, "finding_package"),
+        ({"PkgID": "tzdata@2026e"}, "finding_package"),
+        ({"PkgName": "tzdata-legacy"}, "finding_package"),
+        ({"VulnerabilityID": "CVE-2026-128085", "Severity": "LOW"}, "otel_advisory"),
+        ({"Severity": "HIGH"}, "severity"),
+        ({"Severity": "CRITICAL"}, "severity"),
+    ],
+)
+def test_prometheus_runtime_scan_keeps_debian_finding_gates(
+    change: dict[str, str], diagnostic: str
+) -> None:
+    report, finding = _runtime_scan_debian({"Epoch": 1, "Release": "1"}, "1:2026e-1")
+    finding.update(change)
+    with pytest.raises(source.QualificationError, match=f"^prometheus_runtime_scan_{diagnostic}$"):
+        source.validate_runtime_scan(source.canonical_data(report), report["ArtifactName"])
+
+
+def test_prometheus_runtime_scan_never_applies_debian_release_to_go() -> None:
+    report = _runtime_scan_report()
+    row = report["Results"][0]
+    package = row["Packages"][0]
+    package.update(Epoch=2, Release="1")
+    finding = _runtime_scan_finding(package)
+    row["Vulnerabilities"] = [finding]
+    source.validate_runtime_scan(source.canonical_data(report), report["ArtifactName"])
+    finding["InstalledVersion"] = "2:" + package["Version"] + "-1"
+    with pytest.raises(
+        source.QualificationError, match="^prometheus_runtime_scan_finding_package$"
+    ):
+        source.validate_runtime_scan(source.canonical_data(report), report["ArtifactName"])
+
+
+def test_prometheus_runtime_scan_requires_one_strict_json_object() -> None:
+    report = _runtime_scan_report()
+    raw = source.canonical_data(report)
+    source.validate_runtime_scan(raw, report["ArtifactName"])
+    field = b'"SchemaVersion":2'
+    assert raw.count(field) == 1
+    repeated = raw.replace(field, field + b"," + field)
+    with pytest.raises(source.QualificationError, match="^duplicate_JSON_key$"):
+        source.validate_runtime_scan(repeated, report["ArtifactName"])
+    with pytest.raises(source.QualificationError, match="^exact_one_JSON_object$"):
+        source.validate_runtime_scan(raw + b"\n" + raw, report["ArtifactName"])
+
+
+@pytest.mark.parametrize(
+    ("payload", "diagnostic"),
+    [
+        (b"", "native_JSON_size"),
+        (b"{", "prometheus_runtime_scan_json"),
+        (b"\xff", "prometheus_runtime_scan_json"),
+    ],
+)
+def test_prometheus_runtime_scan_rejects_malformed_json(payload: bytes, diagnostic: str) -> None:
+    with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+        source.validate_runtime_scan(payload, "sha256:" + "a" * 64)
+
+
+def _otel_package_stream(command: str) -> bytes:
+    packages = source.decode_objects(package_stream(command))
+    for module in _otel_command_rows(command):
+        name = module["Path"]
+        if name == _OTEL + "/sdk":
+            name += "/trace"
+        packages[-1]["Imports"].append(name)
+        packages.insert(0, {"ImportPath": name, "Module": module})
+    return b"\n".join(json.dumps(row).encode() for row in packages)
+
+
+def _otel_selected_fixture(monkeypatch: pytest.MonkeyPatch, *, final: bool) -> list[dict[str, Any]]:
+    """Synthetic transport with the reviewed delta and inert unrelated module identities."""
+    rows: list[dict[str, Any]] = [
+        {"Path": source.ROOT_MODULE, "Main": True},
+        {"Path": "golang.org/x/net", "Version": "v0.64.0", "Sum": source.XNET064_SUM},
+        {
+            "Path": "github.com/klauspost/compress",
+            "Version": "v1.20.2",
+            "Sum": source.COMPRESS_FIXED_SUM,
+        },
+    ]
+    for name, digest in _OTEL147.items():
+        if final:
+            rows.append({"Path": name, "Version": "v1.47.0", "Sum": digest})
+        elif name != _OTEL + "/log":
+            rows.append({"Path": name, "Version": "v1.46.0", "Sum": "h1:before"})
+    rows.extend({"Path": f"fixture.invalid/module{i}", "Version": "v1.0.0"} for i in range(407))
+    inventory = sorted(
+        [row["Path"], row.get("Version", ""), row.get("Sum", ""), "", ""] for row in rows
+    )
+    monkeypatch.setattr(
+        source,
+        "OTEL147_AFTER_SHA256" if final else "OTEL147_BEFORE_SHA256",
+        hashlib.sha256(json.dumps(inventory, separators=(",", ":")).encode()).hexdigest(),
+    )
+    return rows
+
+
+def _otel_download_stream() -> bytes:
+    return b"\n".join(
+        json.dumps({"Path": name, "Version": "v1.47.0", "Sum": digest}).encode()
+        for name, digest in _OTEL147.items()
+        if name != _OTEL + "/sdk/metric"
+    )
+
+
 def _p062_retained_q_fixture(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    xnet064: bool = False,
+    otel147: bool = False,
 ) -> tuple[dict[str, bytes], Path, dict[str, Any], Path, dict[str, Any]]:
     """Exercise the real two-replay producer with inert native transport, then its reader.
 
@@ -11278,29 +11876,38 @@ def _p062_retained_q_fixture(
     (go / "bin/go").write_bytes(b"inert compiler")
     epochs = {
         version: {name: (version + " " + name + "\n").encode() for name in ("go.mod", "go.sum")}
-        for version in ("v0.58.0", "v0.60.0", "v0.62.0")
+        for version in ("v0.58.0", "v0.60.0", "v0.62.0", "v1.20.2", "v0.64.0", "v1.47.0")
     }
     for constant, version in (
         ("LOCKS", "v0.58.0"),
         ("XNET060_INCUMBENT_LOCKS", "v0.60.0"),
         ("DERIVED_LOCKS", "v0.62.0"),
+        ("COMPRESS_FIXED_LOCKS", "v1.20.2"),
+        ("XNET064_LOCKS", "v0.64.0"),
+        ("OTEL147_LOCKS", "v1.47.0"),
     ):
         monkeypatch.setattr(
             source, constant, {key: source.sha(raw) for key, raw in epochs[version].items()}
         )
+    target = "v0.64.0" if xnet064 else "v0.62.0"
+    if otel147:
+        target = "v1.47.0"
     patch = b"".join(
         b"".join(
             difflib.diff_bytes(
                 difflib.unified_diff,
                 epochs["v0.58.0"][name].splitlines(keepends=True),
-                epochs["v0.62.0"][name].splitlines(keepends=True),
+                epochs[target][name].splitlines(keepends=True),
                 fromfile=("a/" + name).encode(),
                 tofile=("b/" + name).encode(),
             )
         )
         for name in ("go.mod", "go.sum")
     )
-    monkeypatch.setattr(source, "XNET062_PATCH_SHA256", source.sha(patch))
+    digest_name = "XNET064_PATCH_SHA256" if xnet064 else "XNET062_PATCH_SHA256"
+    monkeypatch.setattr(
+        source, "OTEL147_PATCH_SHA256" if otel147 else digest_name, source.sha(patch)
+    )
     coordinates = {
         "source_head": "a" * 40,
         "run_id": 501,
@@ -11314,10 +11921,23 @@ def _p062_retained_q_fixture(
     manifest = {
         "schema": source.IMAGE_SCHEMA,
         "phase": "source_prepared",
-        "inputs": source.declared_inputs(),
+        "inputs": source.declared_inputs(xnet064=xnet064, otel147=otel147),
         "selection": None,
         "candidate": None,
     }
+    if otel147:
+        coordinates["owner_execution"] = {
+            "executor_ref": source.OWNER_2507_REF,
+            "executor_head": "a" * 40,
+            "nomination": {
+                "pr": "2507",
+                "control": "c" * 40,
+                "base": source.OWNER_2507_BASE,
+                "source": "a" * 40,
+                "p0": "a" * 40,
+                "source_digest": "f" * 64,
+            },
+        }
     manifest["inputs"]["oras"]["retained"] = coordinates
     for name in source.PRODUCER_FILES:
         path = root / name
@@ -11384,7 +12004,11 @@ def _p062_retained_q_fixture(
                             else (
                                 b"all modules verified\n"
                                 if guest == ["mod", "verify"]
-                                else package_stream(guest[-1].split("/")[-1])
+                                else (
+                                    _otel_package_stream(guest[-1].split("/")[-1])
+                                    if otel147 and "-incumbent-" not in name
+                                    else package_stream(guest[-1].split("/")[-1])
+                                )
                             )
                         )
                     else:
@@ -11448,6 +12072,8 @@ def _p062_retained_q_fixture(
                             "GoMod": str(directory / "go.mod"),
                         }
                     ).encode()
+                    if otel147 and version == "v1.47.0":
+                        raw = _otel_download_stream()
                 elif command == ["mod", "verify"]:
                     raw = b"all modules verified\n"
                 elif command == ["list", "-m", "-json", "all"]:
@@ -11460,6 +12086,31 @@ def _p062_retained_q_fixture(
                         },
                         {"Path": "golang.org/x/net", "Version": version, "Dir": str(directory)},
                     ]
+                    if otel147 and version in ("v0.64.0", "v1.47.0"):
+                        values = _otel_selected_fixture(monkeypatch, final=version == "v1.47.0")
+                    if xnet064 and version in ("v1.20.2", "v0.64.0"):
+                        values = [values[0]]
+                        for path, versions in source.XNET064_TRANSITIONS.items():
+                            values.append(
+                                {
+                                    "Path": path,
+                                    "Version": versions[int(version == "v0.64.0")],
+                                    "Sum": (
+                                        source.XNET064_SUM if version == "v0.64.0" else "h1:fixture"
+                                    ),
+                                }
+                            )
+                        values.append(
+                            {
+                                "Path": source.COMPRESS_MODULE,
+                                "Version": source.COMPRESS_FIXED,
+                                "Sum": source.COMPRESS_FIXED_SUM,
+                            }
+                        )
+                        values.extend(
+                            {"Path": f"fixture.invalid/module{i}", "Version": "v1.0.0"}
+                            for i in range(415 - len(values))
+                        )
                     raw = b"\n".join(json.dumps(v).encode() for v in values)
                 else:
                     assert command == ["mod", "graph"]
@@ -11488,7 +12139,7 @@ def _p062_retained_q_fixture(
         "DOCKER_CONFIG": str(config),
         "LANG": "C.UTF-8",
     }
-    qualified = {
+    qualified: dict[str, Any] = {
         "run": {
             "id": 502,
             "head_sha": "b" * 40,
@@ -11499,7 +12150,7 @@ def _p062_retained_q_fixture(
         },
         "job": {"id": 702},
     }
-    report = {
+    report: dict[str, Any] = {
         "source_revision": source.REVISION,
         "source_tree": source.TREE,
         "UI_transform": ui,
@@ -11535,6 +12186,24 @@ def _p062_retained_q_fixture(
             for v in (source.SOURCE, source.CURRENT_GO, source.UI, source.CHECKSUMS)
         ],
     }
+    if otel147:
+        qualified["run"]["head_branch"] = source.OWNER_2507_REF[11:]
+        qualified["owner_admission"] = {
+            "executor_ref": source.OWNER_2507_REF,
+            "ref": source.OWNER_2507_REF,
+            "pr_number": 2507,
+            "producer_epoch": "owner-otel147",
+        }
+        report["admission"].update(qualified["owner_admission"])
+    if xnet064:
+        qualified["run"]["head_branch"] = source.OWNER_2508_REF[11:]
+        qualified["owner_admission"] = {
+            "executor_ref": source.OWNER_2508_REF,
+            "ref": source.OWNER_2508_REF,
+            "pr_number": source.OWNER_2508_PR,
+            "producer_epoch": "owner-xnet064",
+        }
+        report["admission"].update(qualified["owner_admission"])
     source.derive_xnet_observe(
         native,
         work,
@@ -11547,7 +12216,8 @@ def _p062_retained_q_fixture(
         config,
         docker_env,
         report,
-        target_version="v0.62.0",
+        target_version="v0.64.0" if otel147 else target,
+        otel147=otel147,
     )
     native.begin_cleanup()
     report["cleanup"] = source.cleanup_owned(
@@ -11555,7 +12225,14 @@ def _p062_retained_q_fixture(
     )
     report["native_operations"] = native.records
     source._finalize_xnet062_report(
-        report, native, owned, "/usr/bin/docker", config, derive_completed=True
+        report,
+        native,
+        owned,
+        "/usr/bin/docker",
+        config,
+        derive_completed=True,
+        xnet064=xnet064,
+        otel147=otel147,
     )
     return (
         {p.name: p.read_bytes() for p in evidence.iterdir()},
@@ -12495,7 +13172,9 @@ def test_p062_output_receiver_requires_prepared_P1_and_equal_inputs(
             source.authenticate_producer_inputs(api, root, "b" * 40)
 
 
-@pytest.mark.parametrize("artifact", [source.GO, source.RETAINED_GO, source.CURRENT_GO])
+@pytest.mark.parametrize(
+    "artifact", [source.GO, source.RETAINED_GO, source.PREVIOUS_GO, source.CURRENT_GO]
+)
 def test_go_artifact_exact_data_reifies_equivalent_owner_instances(
     artifact: source.Artifact,
 ) -> None:
@@ -12504,19 +13183,23 @@ def test_go_artifact_exact_data_reifies_equivalent_owner_instances(
     for supplied in (replace(artifact), dict(vars(artifact)), SimpleNamespace(**vars(artifact))):
         canonical = source.Artifact.canonical(supplied)
         assert vars(canonical) == vars(artifact)
-        assert canonical.go_version.split()[2] in {"go1.27.2", "go1.27.3", "go1.27.4"}
-    assert source.CURRENT_GO.size == 70680823
-    assert (source.CURRENT_GO.members, source.CURRENT_GO.files) == (17375, 15659)
+        assert canonical.go_version.split()[2] in {"go1.27.2", "go1.27.3", "go1.27.4", "go1.27.5"}
+    assert source.PREVIOUS_GO.size == 70680823
+    assert (source.PREVIOUS_GO.members, source.PREVIOUS_GO.files) == (17375, 15659)
+    assert source.CURRENT_GO.size == 70771336
+    assert (source.CURRENT_GO.members, source.CURRENT_GO.files) == (17391, 15674)
+    assert source.CURRENT_GO.go_version_file == b"go1.27.5\ntime 2026-12-04T21:51:27Z\n"
+    assert source.PREVIOUS_GO.go_version_file == b"go1.27.4\ntime 2026-11-02T20:36:20Z\n"
 
 
 @pytest.mark.parametrize(
     "field,value",
     [
         ("size", True),
-        ("size", 70680823.0),
-        ("size", "70680823"),
+        ("size", 70771336.0),
+        ("size", "70771336"),
         ("release", 0),
-        ("members", 17375.0),
+        ("members", 17391.0),
         ("digest", []),
         ("url", "https://example.invalid/go"),
     ],
@@ -12878,3 +13561,4241 @@ def test_p062_zero_job_history_keeps_exact_original_identity_and_types(
     with pytest.raises(source.QualificationError):
         source.manual_hosted_admission(api, "tool", producer_root=root)
     assert api.jobs[source.P062_ZERO_JOB_HISTORY[0]] == []
+
+
+def test_owner_producer_inputs_are_stage_bound() -> None:
+    base, control, p0, p1 = (c * 40 for c in "abcd")
+    binding = "v1:" + ":".join((base, control, p0, p1, "1" * 64))
+    approved = source.owner_producer_inputs("2601", binding, "pair")
+    assert approved["p0"] == p0 and approved["source"] == p1
+    assert source._owner_binding(approved) == binding
+    with pytest.raises(source.QualificationError, match="^owner_producer_stage_source$"):
+        source.owner_producer_inputs("2601", binding, "tool")
+    with pytest.raises(source.QualificationError, match="^owner_producer_nomination$"):
+        source.owner_producer_inputs("02601", binding, "pair")
+
+
+@pytest.mark.parametrize(
+    ("kind", "number", "executor", "run_branch", "diagnostic"),
+    [
+        ("future", 2601, "b", "refs/heads/main", None),
+        ("bad-ref", 2601, "b", "refs/heads/main", "owner_producer_nominated_ref"),
+        ("future", 2601, "p", "refs/heads/main", "owner_producer_protected_main"),
+        ("future", 2601, "b", "refs/heads/topic", "owner_producer_protected_main"),
+        ("bootstrap", 2513, "p", source.OWNER_BOOTSTRAP_REF, None),
+        ("bootstrap", 2513, "p", "refs/heads/main", "owner_producer_bootstrap_scope"),
+        ("bootstrap", 2491, "b", "refs/heads/main", "owner_producer_protected_main"),
+    ],
+)
+def test_owner_producer_separates_executor_and_source(
+    kind: str, number: int, executor: str, run_branch: str, diagnostic: str | None
+) -> None:
+    head = "a" * 40
+    base = source.OWNER_BOOTSTRAP_BASE if kind == "bootstrap" else "b" * 40
+    owner = {"login": "Katsiarynakavaleuskaya", "id": 169792616, "type": "User"}
+    repo = {"id": 1043311030, "full_name": source.GHCR_REPOSITORY, "owner": owner}
+    branch = source.OWNER_BOOTSTRAP_REF[11:] if kind == "bootstrap" else "topic"
+    if kind == "bad-ref":
+        branch = "codex/review+dependency"
+    pr = {
+        "number": number,
+        "state": "open",
+        "merged": False,
+        "head": {"sha": head, "ref": branch, "repo": repo},
+        "base": {"sha": base, "ref": "main", "repo": repo},
+    }
+    prefix = "/repos/" + source.GHCR_REPOSITORY
+    records = {
+        prefix: repo,
+        prefix + "/branches/main": {"name": "main", "protected": True, "commit": {"sha": base}},
+        prefix + f"/pulls/{number}": pr,
+    }
+    records[prefix + "/git/ref/heads/" + source.quote(branch, safe="/")] = {
+        "ref": "refs/heads/" + branch,
+        "object": {"type": "commit", "sha": head},
+    }
+    records[
+        prefix
+        + "/pulls?state=open&base=main&per_page=2&head="
+        + source.quote(owner["login"] + ":" + branch, safe="")
+    ] = [pr]
+    grant = {"pr": str(number), "base": base, "source": head, "control": base}
+    run_sha = base if executor == "b" else head
+    if diagnostic:
+        with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+            source._owner_producer_scope(records.__getitem__, grant, owner, run_sha, run_branch)
+    else:
+        assert source._owner_producer_scope(
+            records.__getitem__, grant, owner, run_sha, run_branch
+        ) == (pr, "refs/heads/" + branch)
+        with pytest.raises(source.QualificationError, match="^owner_producer_native_owner$"):
+            source._owner_producer_scope(
+                records.__getitem__, grant, {**owner, "id": 99}, run_sha, run_branch
+            )
+        records[prefix + "/branches/main"]["protected"] = False
+        with pytest.raises(source.QualificationError, match="^owner_producer_live_PR$"):
+            source._owner_producer_scope(records.__getitem__, grant, owner, run_sha, run_branch)
+
+
+def test_owner_original_census_ignores_foreign_attempts_and_counts_owner_startup_failure() -> None:
+    owner = {"login": "Katsiarynakavaleuskaya", "id": 169792616, "type": "User"}
+    grant = {
+        "pr": "2601",
+        "base": "a" * 40,
+        "control": "a" * 40,
+        "p0": "b" * 40,
+        "source": "b" * 40,
+        "source_digest": "1" * 64,
+    }
+    uid = {"id": 1043311030}
+    record = {
+        "id": 42,
+        "head_branch": "main",
+        "head_sha": grant["control"],
+        "actor": owner,
+        "triggering_actor": owner,
+        "repository": uid,
+        "head_repository": uid,
+        "workflow_id": 199904435,
+        "path": ".github/workflows/build.yml",
+        "run_attempt": 1,
+        "event": "workflow_dispatch",
+        "display_title": "PP/2601/T/" + source._owner_binding(grant),
+        "status": "completed",
+        "conclusion": "startup_failure",
+    }
+    foreign = {**record, "id": 43, "actor": {**owner, "id": 17}, "run_attempt": 7}
+    calls = []
+
+    class History:
+        records = [foreign, record]
+
+        def json(self, endpoint: str) -> dict[str, Any]:
+            calls.append(endpoint)
+            if "/runs?" in endpoint:
+                assert "actor=Katsiarynakavaleuskaya&branch=main&created=" in endpoint
+                return {"total_count": len(self.records), "workflow_runs": self.records}
+            ident = int(endpoint.split("/runs/")[1].split("/")[0])
+            return next(r for r in self.records if r["id"] == ident)
+
+        def pages(self, endpoint: str, key: str, count: int) -> list[dict[str, Any]]:
+            return source.GitHubRead.pages(cast(Any, self), endpoint, key, count)
+
+    history = History()
+    assert source._owner_original_stages(
+        cast(Any, history), grant, "tool", "refs/heads/main", "2026-11-01T00:00:00Z"
+    ) == {"tool": record}
+    assert not any("/runs/43/" in e for e in calls)
+    history.records = [foreign, record, {**record, "id": 44}]
+    with pytest.raises(
+        source.QualificationError, match="^owner_producer_spent_or_ambiguous_stage$"
+    ):
+        source._owner_original_stages(
+            cast(Any, history), grant, "tool", "refs/heads/main", "2026-11-01T00:00:00Z"
+        )
+
+
+def _bootstrap_fixture_manifest(value: dict[str, Any]) -> bytes:
+    return (json.dumps(value, indent=2) + "\n").encode()
+
+
+def _bootstrap_fixture_baseline(manifest: bytes, *, retained: bool) -> bytes:
+    """A stable minimal row inventory for Git-shaped selection fixtures."""
+    value = source.one_object(manifest)
+    lines = manifest.decode().splitlines()
+    fields = [("revision", value["inputs"]["source"]["revision"], "Hex High Entropy String")]
+    if retained:
+        fields.append(("executor_ref", source.OWNER_BOOTSTRAP_REF, "Base64 High Entropy String"))
+    rows = [
+        {
+            "type": detector,
+            "filename": source.MANIFEST_PATH,
+            "hashed_secret": hashlib.sha1(operand.encode(), usedforsecurity=False).hexdigest(),
+            "is_verified": False,
+            "line_number": next(
+                index
+                for index, line in enumerate(lines, 1)
+                if line.strip().rstrip(",") == f'"{field}": "{operand}"'
+            ),
+        }
+        for field, operand, detector in fields
+    ]
+    return source.canonical_data(
+        {
+            "generated_at": "2026-12-06T00:00:00Z",
+            "version": "1.5.0",
+            "results": {source.MANIFEST_PATH: rows},
+        }
+    )
+
+
+class _OwnerStage:
+    """Native records for one completed-prefix dispatch, including its distinct source/executor."""
+
+    def __init__(
+        self,
+        purpose: str,
+        number: int,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        retain_tool_owner: bool = True,
+        corrected: bool = False,
+        selected_artifact_id: int = 11,
+    ) -> None:
+        repo = {"id": 1043311030, "full_name": source.GHCR_REPOSITORY}
+        owner = {"id": 169792616, "type": "User", "login": source.GHCR_REPOSITORY.split("/")[0]}
+        repair = number == 2508
+        otel147 = number == 2507
+        bootstrap = number in (2507, 2508, 2513)
+        base = source.OWNER_BOOTSTRAP_BASE if number == 2513 else "b" * 40
+        if repair:
+            base = source.OWNER_2508_BASE
+        if otel147:
+            base = source.OWNER_2507_BASE
+        control = "c" * 40 if bootstrap else base
+        p0, p1 = "a" * 40, "d" * 40
+        if number == 2513:
+            monkeypatch.setattr(source, "OWNER_FIRST_P0", "e" * 40 if corrected else p0)
+            monkeypatch.setattr(
+                source,
+                "OWNER_FIRST_CONTROL",
+                source.OWNER_BOOTSTRAP_OLD_CONTROL if corrected else control,
+            )
+        branch = source.OWNER_BOOTSTRAP_REF[11:] if number == 2513 else "codex/nominated-source"
+        if repair:
+            branch = source.OWNER_2508_REF[11:]
+        if otel147:
+            branch = source.OWNER_2507_REF[11:]
+        source_ref = "refs/heads/" + branch
+        head = p0 if purpose == "tool" else p1
+        executor = head if bootstrap else base
+        ref = source_ref if bootstrap else "refs/heads/main"
+        root = Path(source.__file__).resolve().parents[2]
+        materials = {n: (root / n).read_bytes() for n in source.PRODUCER_FILES}
+        k = "9" * 40
+        helper, workflow, recipe = source.PRODUCER_FILES
+        if corrected or repair or otel147:
+            key = f"OWNER_{number}_MATERIAL" if repair or otel147 else "OWNER_CORRECTED_MATERIAL"
+            monkeypatch.setattr(source, key, k)
+            slot = b"\n" + key.encode() + b' = ""  # pragma: allowlist secret\n'
+            # Rehearse the actual designation on private bytes before an actual K SHA exists.
+            prototype = re.sub(
+                rb"\n" + key.encode() + rb' = "[0-9a-f]{40}"  # pragma: allowlist secret\n',
+                lambda _: slot,
+                materials[helper],
+            )
+            assert prototype.count(slot) == 1
+            materials[helper] = prototype.replace(
+                slot, slot.replace(b'""', b'"' + k.encode() + b'"')
+            )
+            for name, data in materials.items():
+                destination = tmp_path / "corrected-checkout" / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(data)
+            monkeypatch.setattr(source, "__file__", str(tmp_path / "corrected-checkout" / helper))
+        initial = {
+            "schema": source.IMAGE_SCHEMA,
+            "phase": "source_prepared",
+            "inputs": source.declared_inputs(
+                xnet064=repair,
+                otel147=otel147,
+                compiler_artifact=source.PREVIOUS_GO if number == 2513 else source.CURRENT_GO,
+            ),
+            "candidate": None,
+            "selection": None,
+        }
+        encode = (
+            _bootstrap_fixture_manifest if corrected or repair or otel147 else source.canonical_data
+        )
+        p0files = {**materials, source.MANIFEST_PATH: encode(initial)}
+
+        def binding(commit: str, files: dict[str, bytes]) -> dict[str, str]:
+            digest = source.sha(
+                source.canonical_data(
+                    {
+                        name: {"bytes": len(files[name]), "sha256": source.sha(files[name])}
+                        for name in (*source.PRODUCER_FILES, source.MANIFEST_PATH)
+                    }
+                )
+            )
+            return {
+                "pr": str(number),
+                "control": control,
+                "base": base,
+                "p0": p0,
+                "source": commit,
+                "source_digest": digest,
+            }
+
+        t = binding(p0, p0files)
+        selected = copy.deepcopy(initial)
+        selected["inputs"]["oras"]["retained"] = {
+            "source_head": p0,
+            "run_id": 81,
+            "artifact_id": selected_artifact_id,
+            "artifact_name": "prometheus-oras-81-1",
+            "artifact_digest": "sha256:" + "1" * 64,
+            "binary_sha256": "2" * 64,
+            "input_digest": "sha256:" + "3" * 64,
+            "binary_bytes": 13,
+            "owner_execution": {
+                "executor_head": p0 if bootstrap else base,
+                "executor_ref": ref,
+                "nomination": t,
+            },
+        }
+        if not retain_tool_owner:
+            del selected["inputs"]["oras"]["retained"]["owner_execution"]
+        p1files = {**materials, source.MANIFEST_PATH: encode(selected)}
+        if corrected or repair or otel147:
+            for files, has_tool in ((p0files, False), (p1files, retain_tool_owner)):
+                files[".secrets.baseline"] = _bootstrap_fixture_baseline(
+                    files[source.MANIFEST_PATH], retained=has_tool and corrected
+                )
+        self.files = {
+            p0: p0files,
+            p1: p1files,
+            executor: (p0files if executor == p0 else p1files if executor == p1 else materials),
+        }
+        if bootstrap:
+            previous_control = (
+                source.OWNER_2508_OLD_CONTROL if repair else source.OWNER_BOOTSTRAP_OLD_CONTROL
+            )
+            if otel147:
+                previous_control = source.OWNER_2507_OLD_CONTROL
+            old = b"original trusted control"
+            old_assert = (
+                f'len(raw) != {len(old)} or hashlib.sha256(raw).hexdigest() != "{source.sha(old)}"'
+            )
+            ctl_assert = f'len(raw) != {len(materials[source.PRODUCER_FILES[0]])} or hashlib.sha256(raw).hexdigest() != "{source.sha(materials[source.PRODUCER_FILES[0]])}"'
+            before = (previous_control + "\n") * 4 + (old_assert + "\n") * 3
+
+            def tree_row(raw: bytes) -> str:
+                oid = hashlib.sha1(
+                    b"blob " + str(len(raw)).encode() + b"\0" + raw, usedforsecurity=False
+                ).hexdigest()
+                return rf"100644 blob {oid}\tscripts/ci/prometheus_source_image.py\0"
+
+            old_row, new_row = tree_row(old), tree_row(materials[source.PRODUCER_FILES[0]])
+            before += (old_row + "\n") * 3
+            nightly = ".github/workflows/nightly-tests.yml"
+            source_line = f"          CONTROLLER_SHA: {previous_control} # pragma: allowlist secret - public trusted control commit\n"
+            self.files[control] = {
+                source.PRODUCER_FILES[0]: materials[source.PRODUCER_FILES[0]],
+                nightly: source_line.encode(),
+            }
+            self.files[p0][nightly] = source_line.replace(previous_control, control).encode()
+            self.files[previous_control] = {source.PRODUCER_FILES[0]: old}
+            for filename in (".github/workflows/ci.yml", ".github/workflows/cd.yml"):
+                self.files[control][filename] = before.encode()
+                self.files[p0][filename] = (
+                    before.replace(previous_control, control)
+                    .replace(old_assert, ctl_assert)
+                    .replace(old_row, new_row)
+                    .encode()
+                )
+            if otel147:
+                self.files[control].update(
+                    {name: p0files[name] for name in (*source.PRODUCER_FILES, source.MANIFEST_PATH)}
+                )
+                historical = b"historical registered workflow"
+                previous_image = b"historical selected image"
+                monkeypatch.setattr(source, "OWNER_2508_BUILD_SHA256", source.sha(historical))
+                monkeypatch.setattr(
+                    source, "OWNER_2508_MANIFEST_SHA256", source.sha(previous_image)
+                )
+                self.files[base] = {
+                    helper: old,
+                    workflow: historical,
+                    recipe: materials[recipe],
+                    source.MANIFEST_PATH: previous_image,
+                }
+                self.files[k] = {**self.files[control], helper: prototype}
+            if repair:
+                self.files[control].update(
+                    {name: p0files[name] for name in (*source.PRODUCER_FILES, source.MANIFEST_PATH)}
+                )
+                monkeypatch.setattr(
+                    source, "OWNER_2513_BUILD_SHA256", source.sha(b"original registered workflow")
+                )
+                self.files[source.OWNER_2508_PREDECESSOR] = {
+                    **p0files,
+                    helper: old,
+                    workflow: b"original registered workflow",
+                }
+                self.files[k] = {**p0files, helper: prototype}
+            if corrected:
+                self.files[source.OWNER_FIRST_P0] = {
+                    **self.files[control],
+                    helper: old,
+                    workflow: b"original registered workflow",
+                    recipe: materials[recipe],
+                    source.MANIFEST_PATH: p0files[source.MANIFEST_PATH],
+                    ".secrets.baseline": p0files[".secrets.baseline"],
+                    "docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md": b"original security evidence",
+                }
+                raw_inventory = {
+                    n: {
+                        "bytes": len(self.files[source.OWNER_FIRST_P0][n]),
+                        "sha256": source.sha(self.files[source.OWNER_FIRST_P0][n]),
+                    }
+                    for n in (*source.PRODUCER_FILES, source.MANIFEST_PATH)
+                }
+                monkeypatch.setattr(
+                    source, "OWNER_FIRST_DIGEST", source.sha(source.canonical_data(raw_inventory))
+                )
+                self.files[k] = {
+                    **self.files[source.OWNER_FIRST_P0],
+                    **materials,
+                    source.MANIFEST_PATH: p0files[source.MANIFEST_PATH],
+                    helper: prototype,
+                }
+                for name in source.OWNER_FILELOCK_PATHS:
+                    if name != source.OWNER_FILELOCK_EVIDENCE:
+                        self.files[source.OWNER_FIRST_P0][name] = (
+                            b"historical dependency " + name.encode()
+                        )
+                    self.files[k][name] = b"reviewed dependency " + name.encode()
+                self.files[control].update(
+                    {name: p0files[name] for name in (*source.PRODUCER_FILES, source.MANIFEST_PATH)}
+                )
+                prior = {
+                    name: self.files[source.OWNER_FIRST_P0][name]
+                    for name in (*source.PRODUCER_FILES, source.MANIFEST_PATH)
+                }
+                prior[helper] += slot.replace(b'""', b'"' + b"1" * 40 + b'"')
+                self.files[source.OWNER_SECOND_P0] = prior
+                prior_inventory = {
+                    name: {"bytes": len(raw), "sha256": source.sha(raw)}
+                    for name, raw in prior.items()
+                }
+                monkeypatch.setattr(
+                    source,
+                    "OWNER_SECOND_DIGEST",
+                    source.sha(source.canonical_data(prior_inventory)),
+                )
+        self.current = head
+        self.grant = t if head == p0 else binding(p1, p1files)
+        self.deadline = time.monotonic() + 90
+        self.modes: dict[tuple[str, str], str] = {}
+        if repair:
+            am = "scripts/ci/fetch_docker_source_artifacts.py"
+            self.files[source.OWNER_2508_PREDECESSOR][am] = b"previous AM helper"
+            for revision in (k, control, p0, p1):
+                self.files[revision][am] = b"reviewed AM helper"
+        if corrected or repair or otel147:
+            assignment = rb'(?m)^PROMETHEUS_CONTRACT_HELPER_SHA256="[0-9a-f]{64}"'
+            for name in source.OWNER_BOOTSTRAP_DEPLOY_WRAPPERS:
+                template = (root / name).read_bytes()
+                if repair and name == "scripts/QUICK_FIX_PRODUCTION.sh":
+                    template = template.replace(b"1.26.11", b"1.26.12")
+                old_literal = (
+                    b'PROMETHEUS_CONTRACT_HELPER_SHA256="' + source.sha(old).encode() + b'"'
+                )
+                initial_wrapper, replaced = re.subn(assignment, lambda _: old_literal, template)
+                assert replaced == 1
+                selected_wrapper = initial_wrapper.replace(
+                    old_literal,
+                    old_literal.replace(
+                        source.sha(old).encode(), source.sha(materials[helper]).encode()
+                    ),
+                    1,
+                )
+                for revision, raw in (
+                    (
+                        (
+                            base
+                            if otel147
+                            else (
+                                source.OWNER_2508_PREDECESSOR if repair else source.OWNER_FIRST_P0
+                            )
+                        ),
+                        (
+                            initial_wrapper.replace(b"1.26.12", b"1.26.11")
+                            if repair and name == "scripts/QUICK_FIX_PRODUCTION.sh"
+                            else initial_wrapper
+                        ),
+                    ),
+                    (k, initial_wrapper),
+                    (control, initial_wrapper),
+                    (p0, selected_wrapper),
+                    (p1, selected_wrapper),
+                ):
+                    if repair and name != "scripts/QUICK_FIX_PRODUCTION.sh":
+                        old_pin = rb'(?m)^ALERTMANAGER_CONTRACT_HELPER_SHA256="[0-9a-f]{64}"'
+                        digest = source.sha(self.files[revision][am]).encode()
+                        raw, changed = re.subn(
+                            old_pin, b'ALERTMANAGER_CONTRACT_HELPER_SHA256="' + digest + b'"', raw
+                        )
+                        assert changed == 1
+                    self.files[revision][name] = raw
+                    self.modes[revision, name] = "100755"
+        self.records: dict[str, Any] = {}
+        self.listed: list[dict[str, Any]] = []
+        prefix = "/repos/" + source.GHCR_REPOSITORY
+        self.records[prefix] = {**repo, "owner": owner}
+        self.records[prefix + "/branches/main"] = {
+            "name": "main",
+            "protected": True,
+            "commit": {"sha": base},
+        }
+        graph = [{"sha": p0, "parents": [{"sha": control}]}]
+        self.selection_parent = "7" * 40 if corrected else p0
+        if purpose != "tool":
+            if corrected:
+                graph.append({"sha": self.selection_parent, "parents": [{"sha": p0}]})
+            graph.append({"sha": p1, "parents": [{"sha": self.selection_parent}]})
+        pr = {
+            "number": number,
+            "state": "open",
+            "merged": False,
+            "created_at": "2026-11-01T00:00:00Z",
+            "commits": len(graph),
+            "head": {"ref": branch, "repo": repo, "sha": head},
+            "base": {"ref": "main", "repo": repo, "sha": base},
+        }
+        self.records.update(
+            {
+                prefix + f"/pulls/{number}": pr,
+                prefix + f"/pulls/{number}/commits?per_page=100&page=1": graph,
+                prefix
+                + "/pulls?state=open&base=main&per_page=2&head="
+                + source.quote(owner["login"] + ":" + branch, safe=""): [pr],
+                prefix
+                + "/git/ref/heads/"
+                + branch: {"ref": source_ref, "object": {"sha": head, "type": "commit"}},
+                prefix
+                + "/actions/workflows/build.yml": {
+                    "id": 199904435,
+                    "path": ".github/workflows/build.yml",
+                },
+                prefix + "/git/commits/" + p0: graph[0],
+                prefix
+                + "/git/commits/"
+                + control: {
+                    "sha": control,
+                    "parents": [{"sha": source.OWNER_BOOTSTRAP_PREDECESSOR}],
+                },  # pragma: allowlist secret - public Git object
+                prefix
+                + f"/commits/{p0}?per_page=100&page=1": {
+                    "sha": p0,
+                    "parents": [{"sha": control}],
+                    "files": [
+                        {"filename": n, "status": "modified"}
+                        for n in (
+                            ".github/workflows/ci.yml",
+                            ".github/workflows/cd.yml",
+                            ".github/workflows/nightly-tests.yml",
+                            source.MANIFEST_PATH,
+                        )
+                    ],
+                },
+                prefix
+                + f"/commits/{p1}?per_page=100&page=1": {
+                    "sha": p1,
+                    "parents": [{"sha": self.selection_parent}],
+                    "files": [{"filename": source.MANIFEST_PATH, "status": "modified"}],
+                },
+                prefix
+                + f"/compare/{base}...{p0}": {
+                    "base_commit": {"sha": base},
+                    "merge_base_commit": {"sha": base},
+                    "status": "ahead",
+                    "behind_by": 0,
+                    "total_commits": 1,
+                    "ahead_by": 1,
+                    "commits": [{"sha": p0, "parents": [{"sha": base}]}],
+                },
+            }
+        )
+        if otel147:
+            for ancestor in (base, source.OWNER_2507_PREDECESSOR, source.OWNER_2507_SPENT_P1):
+                self.records[prefix + f"/compare/{ancestor}...{k}"] = {
+                    "base_commit": {"sha": ancestor},
+                    "merge_base_commit": {"sha": ancestor},
+                    "status": "ahead",
+                    "behind_by": 0,
+                    "total_commits": 1,
+                    "ahead_by": 1,
+                    "commits": [{"sha": k, "parents": [{"sha": ancestor}]}],
+                }
+        if repair:
+            predecessor = source.OWNER_2508_PREDECESSOR
+            self.records[prefix + f"/compare/{predecessor}...{k}"] = {
+                "base_commit": {"sha": predecessor},
+                "merge_base_commit": {"sha": predecessor},
+                "status": "ahead",
+                "behind_by": 0,
+                "total_commits": 1,
+                "ahead_by": 1,
+                "commits": [{"sha": k, "parents": [{"sha": predecessor}]}],
+            }
+            spent = "436aab93c7c09f1385e7d0f8cc34c8922a9e89d7"  # pragma: allowlist secret - public Git object
+            self.records[prefix + f"/compare/{spent}...{k}"] = {
+                "base_commit": {"sha": spent},
+                "merge_base_commit": {"sha": spent},
+                "status": "ahead",
+                "behind_by": 0,
+                "total_commits": 1,
+                "ahead_by": 1,
+                "commits": [{"sha": k, "parents": [{"sha": spent}]}],
+            }
+        if corrected:
+            self.records[prefix + f"/commits/{self.selection_parent}?per_page=100&page=1"] = {
+                "sha": self.selection_parent,
+                "parents": [{"sha": p0}],
+                "files": [{"status": "modified", "filename": ".secrets.baseline"}],
+            }
+            self.records[prefix + "/git/commits/" + k] = {
+                "sha": k,
+                "parents": [{"sha": source.OWNER_SECOND_P0}],
+            }
+            self.records[prefix + "/git/commits/" + source.OWNER_SECOND_P0] = {
+                "sha": source.OWNER_SECOND_P0,
+                "parents": [{"sha": source.OWNER_FIRST_P0}],
+            }
+        if corrected or repair or otel147:
+            self.records[prefix + f"/commits/{control}?per_page=100&page=1"] = {
+                "sha": control,
+                "parents": [{"sha": k}],
+                "files": [{"status": "modified", "filename": helper}],
+            }
+            self.records[prefix + f"/commits/{p0}?per_page=100&page=1"]["files"] = [
+                {"status": "modified", "filename": name}
+                for name in sorted(source.OWNER_CORRECTED_PREPARATION_PATHS)
+            ]
+        dispatch_date = {2507: "2026-12-20", 2508: "2026-12-18"}.get(number, "2026-11-01")
+        for i, stage in enumerate(source.OWNER_PRODUCER_STAGES, 1):
+            run_id = 80 + i
+            native_head = (p0 if stage == "tool" else p1) if bootstrap else base
+            stage_binding = t if stage == "tool" else self.grant
+            stage_job = source.OWNER_PRODUCER_STAGES[stage][1]
+            run = {
+                "id": run_id,
+                "created_at": f"{dispatch_date}T0{i-1}:58:00Z",
+                "run_started_at": f"{dispatch_date}T0{i-1}:59:00Z",
+                "updated_at": f"{dispatch_date}T0{i}:20:00Z",
+                "run_attempt": 1,
+                "head_sha": native_head,
+                "head_branch": ref[11:],
+                "actor": owner,
+                "triggering_actor": owner,
+                "repository": repo,
+                "head_repository": repo,
+                "event": "workflow_dispatch",
+                "workflow_id": 199904435,
+                "path": ".github/workflows/build.yml",
+                "display_title": "PP/"
+                + str(number)
+                + "/"
+                + source._owner_stage_code(stage)
+                + "/"
+                + source._owner_binding(stage_binding),
+                "status": "in_progress" if stage == purpose else "completed",
+                "conclusion": None if stage == purpose else "success",
+            }
+            jobs = [
+                {
+                    "id": 100 + run_id,
+                    "run_id": run_id,
+                    "run_attempt": 1,
+                    "name": stage_job,
+                    "head_sha": native_head,
+                    "status": run["status"],
+                    "conclusion": run["conclusion"],
+                    "started_at": f"{dispatch_date}T0{i}:00:00Z",
+                    "completed_at": None if stage == purpose else f"{dispatch_date}T0{i}:15:00Z",
+                }
+            ]
+            if stage == "qualification":
+                jobs.append({**jobs[0], "name": source.P062_COMPANION, "id": 200 + run_id})
+            self.listed.append(run)
+            self.records[prefix + f"/actions/runs/{run_id}/attempts/1"] = run
+            self.records[prefix + f"/actions/runs/{run_id}/attempts/1/jobs?per_page=100&page=1"] = {
+                "total_count": len(jobs),
+                "jobs": jobs,
+            }
+            if stage == purpose:
+                break
+        if otel147:
+            self._add_2507_spent_tool(prefix)
+        if repair:
+            self._add_2508_spent_runs(prefix)
+        native_artifacts = [(11, 81, p0 if bootstrap else base, "sha256:" + "1" * 64)]
+        if corrected:
+            for i, history in enumerate(source._owner_historical_tools()):
+                nomination = {
+                    **t,
+                    "p0": history.source,
+                    "source": history.source,
+                    "control": history.control,
+                    "source_digest": history.source_digest,
+                }
+                old_run = {
+                    **self.listed[-1],
+                    "id": history.run_id,
+                    "head_sha": history.source,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "updated_at": f"2026-11-01T00:{i}9:01Z",
+                    "created_at": f"2026-11-01T00:{i}0:00Z",
+                    "run_started_at": f"2026-11-01T00:{i}0:01Z",
+                    "display_title": "PP/2513/T/" + source._owner_binding(nomination),
+                }
+                self.listed.insert(i, old_run)
+                self.records[prefix + f"/actions/runs/{history.run_id}/attempts/1"] = old_run
+                self.records[
+                    prefix + f"/actions/runs/{history.run_id}/attempts/1/jobs?per_page=100&page=1"
+                ] = {
+                    "total_count": 1,
+                    "jobs": [
+                        {
+                            "id": history.job_id,
+                            "name": source.OWNER_PRODUCER_STAGES["tool"][1],
+                            "run_id": history.run_id,
+                            "run_attempt": 1,
+                            "head_sha": history.source,
+                            "status": "completed",
+                            "conclusion": "success",
+                            "started_at": f"2026-11-01T00:{i}1:00Z",
+                            "completed_at": f"2026-11-01T00:{i}9:00Z",
+                        }
+                    ],
+                }
+                native_artifacts.append(
+                    (history.artifact_id, history.run_id, history.source, history.archive_digest)
+                )
+        for aid, rid, sha, digest in native_artifacts:
+            path = prefix + f"/actions/artifacts/{aid}"
+            self.records[path] = {
+                "id": aid,
+                "name": f"prometheus-oras-{rid}-1",
+                "digest": digest,
+                "url": "https://api.github.com" + path,
+                "archive_download_url": "https://api.github.com" + path + "/zip",
+                "expired": False,
+                "expires_at": "2099-01-01T00:00:00Z",
+                "size_in_bytes": 15109884,
+                "workflow_run": {
+                    "id": rid,
+                    "head_sha": sha,
+                    "head_branch": ref.removeprefix("refs/heads/"),
+                    "repository_id": repo["id"],
+                    "head_repository_id": repo["id"],
+                },
+            }
+        mode, job = source.OWNER_PRODUCER_STAGES[purpose]
+        expression = source._owner_binding(self.grant)
+        event = tmp_path / "native-event.json"
+        self.event = event
+        event.write_text(
+            json.dumps(
+                {
+                    "inputs": {
+                        "prometheus_pr": str(number),
+                        "prometheus_binding": expression,
+                        "prometheus_source": self.grant["source"],
+                        "prometheus_control": self.grant["control"],
+                        "mode": mode,
+                        "prometheus_module_action": (
+                            {2507: "otel147-replay", 2508: "xnet064-replay"}.get(
+                                number, "xnet062-replay"
+                            )
+                            if purpose == "qualification"
+                            else "unchanged"
+                        ),
+                    },
+                    "ref": ref,
+                    "sender": owner,
+                    "repository": repo,
+                }
+            )
+        )
+        for key, val in {
+            "GITHUB_EVENT_PATH": str(event),
+            "GITHUB_SHA": executor,
+            "GITHUB_REF": ref,
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_RUN_ID": str(run_id),
+            "GITHUB_REPOSITORY": source.GHCR_REPOSITORY,
+            "GITHUB_REPOSITORY_ID": "1043311030",
+            "GITHUB_WORKFLOW_SHA": executor,
+            "GITHUB_WORKFLOW_REF": source.GHCR_REPOSITORY + "/.github/workflows/build.yml@" + ref,
+            "GITHUB_ACTOR_ID": "169792616",
+            "GITHUB_ACTOR": owner["login"],
+            "GITHUB_JOB": job,
+            "PROMETHEUS_NOMINATED_PR": str(number),
+            "PROMETHEUS_NOMINATED_BINDING": expression,
+            "PROMETHEUS_NOMINATED_SOURCE": self.grant["source"],
+            "PROMETHEUS_NOMINATED_CONTROL": self.grant["control"],
+        }.items():
+            monkeypatch.setenv(key, val)
+
+    def _add_2507_spent_tool(self, prefix: str) -> None:
+        """The original December 20 T, including all eight skipped jobs and its P1 receipt."""
+        head = "37094531fc1634fed10fb8ba6027d8c67c17a83d"  # pragma: allowlist secret - public P0
+        companion = (
+            "c4c47c615347589118ce498b5fd7d4501dee90b6"  # pragma: allowlist secret - baseline
+        )
+        p1 = "2cf1f6afb671b8c8cd41fe084e0339bec4d57976"  # pragma: allowlist secret - public P1
+        control = (
+            "c2a81d9389333496fa7d3239f6526e22e38ec772"  # pragma: allowlist secret - public control
+        )
+        digest = "d230c14ef46e7b5c8a6d3af08f01573d929bea8e5c5006128b3afd9400ea0cb9"  # pragma: allowlist secret - public input
+        run_id = 50556994465
+        for revision, parent, path in (
+            (companion, head, ".secrets.baseline"),
+            (p1, companion, source.MANIFEST_PATH),
+        ):
+            self.records[prefix + f"/commits/{revision}?per_page=100&page=1"] = {
+                "sha": revision,
+                "parents": [{"sha": parent}],
+                "files": [{"filename": path, "status": "modified"}],
+            }
+        historical: dict[str, Any] = {
+            "schema": source.IMAGE_SCHEMA,
+            "phase": "source_prepared",
+            "inputs": source.declared_inputs(otel147=True),
+            "selection": None,
+            "candidate": None,
+        }
+        historical["inputs"]["oras"]["retained"] = {
+            "source_head": head,
+            "run_id": run_id,
+            "artifact_id": 17337850894,
+            "artifact_name": "prometheus-oras-50556994465-1",
+            "artifact_digest": "sha256:019f1a5ec4c4c0efcbf07128bac2a134f51b645a350a8662878a78dd600fce2e",  # pragma: allowlist secret - public artifact
+            "binary_sha256": "8dfa238e7d55b3cb896aac1973560ce63c70db464dec418fe776a360251a2243",  # pragma: allowlist secret - public binary
+            "binary_bytes": 18540995,
+            "input_digest": "sha256:7ec19be619c62e7f34aa2c90b21bb72ad7cc24f29488c691a3ccff7cd394aaab",  # pragma: allowlist secret - public input
+            "owner_execution": {
+                "executor_head": head,
+                "executor_ref": source.OWNER_2507_REF,
+                "nomination": {
+                    "pr": "2507",
+                    "base": source.OWNER_2507_BASE,
+                    "control": control,
+                    "p0": head,
+                    "source": head,
+                    "source_digest": digest,
+                },
+            },
+        }
+        self.files[p1] = {source.MANIFEST_PATH: _bootstrap_fixture_manifest(historical)}
+        title = f"PP/2507/T/v1:{source.OWNER_2507_BASE}:{control}:{head}:{head}:{digest}"
+        run = {
+            **self.listed[0],
+            "id": run_id,
+            "head_sha": head,
+            "display_title": title,
+            "created_at": "2026-12-20T00:02:08Z",
+            "run_started_at": "2026-12-20T00:02:08Z",
+            "status": "completed",
+            "conclusion": "success",
+        }
+        self.listed.insert(0, run)
+        endpoint = prefix + f"/actions/runs/{run_id}/attempts/1"
+        self.records[endpoint] = copy.deepcopy(run)
+        jobs = (
+            (155998543438, "prometheus-owner-admission", "success", "02:13", "02:41"),
+            (155998544814, "backend-arm-sdk-qualification", "skipped", "02:10", "02:10"),
+            (155998544867, "security-scan", "skipped", "02:10", "02:10"),
+            (155998544921, "prometheus-publish", "skipped", "02:10", "02:10"),
+            (155998544929, "publish", "skipped", "02:10", "02:10"),
+            (155998544943, "build", "skipped", "02:10", "02:10"),
+            (155998700114, "prometheus-oras-qualification", "success", "02:44", "04:56"),
+            (155998701843, "prometheus-source-build-pair", "skipped", "02:42", "02:41"),
+            (155998702107, "prometheus-ghcr-package-qualification", "skipped", "02:42", "02:41"),
+            (155998702534, "prometheus-source-qualification", "skipped", "02:42", "02:41"),
+        )
+        self.records[endpoint + "/jobs?per_page=100&page=1"] = {
+            "total_count": len(jobs),
+            "jobs": [
+                {
+                    "id": job_id,
+                    "run_id": run_id,
+                    "run_attempt": 1,
+                    "head_sha": head,
+                    "name": name,
+                    "status": "completed",
+                    "conclusion": conclusion,
+                    "started_at": f"2026-12-20T00:{started}Z",
+                    "completed_at": f"2026-12-20T00:{ended}Z",
+                }
+                for job_id, name, conclusion, started, ended in jobs
+            ],
+        }
+
+    def _add_2508_spent_runs(self, prefix: str) -> None:
+        """Original Dec 17 dispatches and jobs as returned by GitHub's Actions API."""
+        base = "81500b693bc4e7b7186829182e49712a0dc6a33a"  # pragma: allowlist secret - public Git object
+        control = "c8d5dc59e04830876e1bcf5f5fe3862b55f06c1d"  # pragma: allowlist secret - public Git object
+        p0 = "54dc9d25d821a70a9e667bc5f420336d9ee9b47e"  # pragma: allowlist secret - public Git object
+        p1 = "436aab93c7c09f1385e7d0f8cc34c8922a9e89d7"  # pragma: allowlist secret - public Git object
+        tool_digest = "10d626b2a5f7865897bceb33d258673196e7b70b733c995e857fe5363b214f0a"  # pragma: allowlist secret - public input digest
+        pair_digest = "7fdbd36dabcc5c045e49a4c1559725fe3d94a7ab1155617202b3586cc88228c8"  # pragma: allowlist secret - public input digest
+        admission = "prometheus-owner-admission"
+        tool = "prometheus-oras-qualification"
+        qualification = "prometheus-source-qualification"
+        companion = "prometheus-ghcr-package-qualification"
+        pair = "prometheus-source-build-pair"
+        observations = (
+            (
+                50035396882,
+                "T",
+                p0,
+                tool_digest,
+                "10:49:28",
+                "10:49:28",
+                "10:52:33",
+                "10:52:33",
+                "success",
+                (
+                    (154243584239, admission, "success", "10:49:32", "10:50:03"),
+                    (154243904515, tool, "success", "10:50:09", "10:52:32"),
+                ),
+            ),
+            (
+                50068988606,
+                "Q",
+                p1,
+                pair_digest,
+                "13:54:16",
+                "13:54:16",
+                "14:13:37",
+                "14:13:37",
+                "success",
+                (
+                    (154359187395, admission, "success", "13:54:21", "13:55:07"),
+                    (154359744566, qualification, "success", "13:55:10", "14:13:36"),
+                    (154359744764, companion, "success", "13:55:10", "13:55:29"),
+                ),
+            ),
+            (
+                50073879673,
+                "B",
+                p1,
+                pair_digest,
+                "14:18:29",
+                "14:18:30",
+                "14:19:16",
+                "14:19:17",
+                "failure",
+                (
+                    (154376310392, admission, "failure", "14:18:37", "14:19:16"),
+                    (154376821713, pair, "skipped", "14:19:16", "14:19:16"),
+                    (154376820341, qualification, "skipped", "14:19:16", "14:19:16"),
+                ),
+            ),
+        )
+        template = self.listed[0]
+        for index, row in enumerate(observations):
+            (
+                run_id,
+                stage,
+                head,
+                digest,
+                listed_at,
+                attempt_at,
+                listed_updated,
+                attempt_updated,
+                result,
+                jobs,
+            ) = row
+            title = f"PP/2508/{stage}/v1:{base}:{control}:{p0}:{head}:{digest}"
+            run = {
+                **template,
+                "id": run_id,
+                "head_sha": head,
+                "created_at": f"2026-12-17T{listed_at}Z",
+                "run_started_at": f"2026-12-17T{listed_at}Z",
+                "updated_at": f"2026-12-17T{listed_updated}Z",
+                "name": title,
+                "display_title": title,
+                "status": "completed",
+                "conclusion": result,
+            }
+            self.listed.insert(index, run)
+            endpoint = prefix + f"/actions/runs/{run_id}/attempts/1"
+            self.records[endpoint] = {
+                **run,
+                "created_at": f"2026-12-17T{attempt_at}Z",
+                "updated_at": f"2026-12-17T{attempt_updated}Z",
+            }
+            self.records[endpoint + "/jobs?per_page=100&page=1"] = {
+                "total_count": len(jobs),
+                "jobs": [
+                    {
+                        "id": job_id,
+                        "run_id": run_id,
+                        "run_attempt": 1,
+                        "head_sha": head,
+                        "name": name,
+                        "status": "completed",
+                        "conclusion": conclusion,
+                        "started_at": f"2026-12-17T{started}Z",
+                        "completed_at": f"2026-12-17T{completed}Z",
+                    }
+                    for job_id, name, conclusion, started, completed in jobs
+                ],
+            }
+
+    def _capture(self, argv: list[str], maximum: int) -> bytes:
+        # The native client owns URL validation, JSON, pagination, path modes and blob hashing.
+        assert argv[:6] == [self.gh, "api", "--hostname", "github.com", "--method", "GET"]
+        path = argv[6]
+        prefix = "/repos/" + source.GHCR_REPOSITORY
+        if path.startswith(prefix + "/actions/workflows/build.yml/runs?"):
+            assert re.fullmatch(
+                re.escape(prefix)
+                + r"/actions/workflows/build\.yml/runs\?event=workflow_dispatch&actor=Katsiarynakavaleuskaya&branch=[^&]+&created=[0-9T:Z-]+%2E%2E[0-9T:Z-]+&per_page=100&page=[1-9][0-9]*",
+                path,
+            )
+            value = {"total_count": len(self.listed), "workflow_runs": self.listed}
+        elif path.startswith(prefix + "/git/commits/") and path.rsplit("/", 1)[1] in self.files:
+            sha = path.rsplit("/", 1)[1]
+            tree = hashlib.sha1(("tree fixture " + sha).encode(), usedforsecurity=False).hexdigest()
+            rows = []
+            for filename, raw in self.files[sha].items():
+                oid = hashlib.sha1(
+                    b"blob " + str(len(raw)).encode() + bytes(1) + raw, usedforsecurity=False
+                ).hexdigest()
+                rows.append(
+                    {
+                        "mode": self.modes.get((sha, filename), "100644"),
+                        "path": filename,
+                        "type": "blob",
+                        "sha": oid,
+                    }
+                )
+                self.records[prefix + "/git/blobs/" + oid] = {
+                    "size": len(raw),
+                    "sha": oid,
+                    "encoding": "base64",
+                    "content": base64.b64encode(raw).decode(),
+                }
+            directories = {
+                str(parent)
+                for row in rows
+                for parent in PurePosixPath(row["path"]).parents
+                if str(parent) != "."
+            }
+            leaves = tuple(rows)
+            for directory in sorted(directories):
+                contents = source.canonical_data(
+                    sorted(
+                        (row["path"], row["sha"])
+                        for row in leaves
+                        if row["path"].startswith(directory + "/")
+                    )
+                )
+                rows.append(
+                    {
+                        "mode": "040000",
+                        "path": directory,
+                        "type": "tree",
+                        "sha": hashlib.sha1(contents, usedforsecurity=False).hexdigest(),
+                    }
+                )
+            self.records[prefix + "/git/trees/" + tree + "?recursive=1"] = {
+                "sha": tree,
+                "truncated": False,
+                "tree": rows,
+            }
+            value = {**self.records.get(path, {}), "sha": sha, "tree": {"sha": tree}}
+        else:
+            value = self.records[path]
+        raw = source.canonical_data(value)
+        assert len(raw) <= maximum
+        return raw
+
+    gh = "/usr/bin/gh"
+    deadline: float
+    json = source.GitHubRead.json
+    raw = source.GitHubRead.raw
+    pages = source.GitHubRead.pages
+    source_files = source.GitHubRead.source_files
+    owner_control_files = source.GitHubRead.owner_control_files
+
+
+def test_owner_stage_read_counts_only_distinct_immutable_objects() -> None:
+    calls: list[str] = []
+
+    class Reader:
+        deadline = time.monotonic() + 30
+
+        def json(self, endpoint: str) -> int:
+            calls.append(endpoint)
+            return len(calls)
+
+    reader = source._OwnerStageRead(cast(Any, Reader()))
+    base = f"/repos/{source.GHCR_REPOSITORY}"
+    first = f"{base}/git/blobs/{0:040x}"
+    assert reader.json(first) == reader.json(first) == 1
+    run = f"{base}/actions/runs/1/attempts/1"
+    assert [reader.json(run), reader.json(run)] == [2, 3]
+    for index in range(1, 64):
+        reader.json(f"{base}/git/blobs/{index:040x}")
+    assert len(reader.objects) == 64 and calls.count(first) == 1 and calls.count(run) == 2
+    over = f"{base}/git/blobs/{64:040x}"
+    with pytest.raises(source.QualificationError, match="^owner_producer_immutable_read_bound$"):
+        reader.json(over)
+    assert over not in calls and reader.json(first) == 1
+
+
+@pytest.mark.parametrize("number", [2507, 2508, 2513, 2678])
+@pytest.mark.parametrize("purpose", ["tool", "qualification", "pair"])
+def test_owner_stage_native_entrypoint(
+    number: int, purpose: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    control = _OwnerStage(purpose, number, tmp_path, monkeypatch)
+    admission, files = source._owner_stage_admission(cast(Any, control), purpose)
+    assert admission["head"] == control.current and admission["executor_head"] == (
+        control.current if number in (2507, 2508, 2513) else control.grant["base"]
+    )
+    compiler = source.PREVIOUS_GO if number == 2513 else source.CURRENT_GO
+    assert source.one_object(files[source.MANIFEST_PATH])["inputs"]["go"] == {
+        "archive": vars(compiler),
+        "version": compiler.go_version,
+    }
+    assert admission["producer_epoch"] == {
+        2507: "owner-otel147",
+        2508: "owner-xnet064",
+    }.get(number, "owner-xnet062")
+    assert admission["budget"] == (2 if purpose == "pair" else 1)
+    assert set(files) == {*source.PRODUCER_FILES, source.MANIFEST_PATH}
+    prior = admission["actual_prior_invocations"]
+    if number == 2507:
+        assert [(row["run_id"], row["job_id"], row["job"]) for row in prior[:2]] == [
+            (50556994465, 155998543438, "prometheus-owner-admission"),
+            (50556994465, 155998700114, "prometheus-oras-qualification"),
+        ]
+        prior = prior[2:]
+    if number == 2508:
+        assert [(row["run_id"], row["job_id"], row["job"]) for row in prior[:6]] == [
+            (50035396882, 154243584239, "prometheus-owner-admission"),
+            (50035396882, 154243904515, "prometheus-oras-qualification"),
+            (50068988606, 154359187395, "prometheus-owner-admission"),
+            (50068988606, 154359744566, "prometheus-source-qualification"),
+            (50068988606, 154359744764, "prometheus-ghcr-package-qualification"),
+            (50073879673, 154376310392, "prometheus-owner-admission"),
+        ]
+        prior = prior[6:]
+    assert [r["job"] for r in prior] == {
+        "tool": [],
+        "qualification": [source.P062_JOB_NAMES["tool"]],
+        "pair": [
+            source.P062_JOB_NAMES["tool"],
+            source.P062_JOB_NAMES["qualification"],
+            source.P062_COMPANION,
+        ],
+    }[purpose]
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("premature-release", "owner_producer_predecessor_before_release"),
+        ("missing-companion", "owner_producer_unique_native_job"),
+        ("empty-slot", "owner_producer_stage_prefix"),
+        ("missing-actor", "owner_producer_original_actor_unknown"),
+        ("missing-tool-owner", "owner_producer_actual_T_binding"),
+        ("rerun", "owner_producer_original_attempt"),
+        ("raw", "owner_producer_raw_source_digest"),
+        ("wrong-checkout", "owner_producer_actual_dispatch"),
+        ("duplicate", "owner_producer_spent_or_ambiguous_stage"),
+    ],
+)
+def test_owner_pair_rejects_incomplete_or_substituted_native_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
+) -> None:
+    service = _OwnerStage(
+        "pair", 2678, tmp_path, monkeypatch, retain_tool_owner=fault != "missing-tool-owner"
+    )
+    prefix = "/repos/" + source.GHCR_REPOSITORY + "/actions/runs/"
+    run = service.listed[-1]
+    if fault == "premature-release":
+        run["created_at"] = "2026-11-01T02:14:59Z"
+    elif fault == "missing-companion":
+        jobs = service.records[prefix + "82/attempts/1/jobs?per_page=100&page=1"]
+        jobs["jobs"] = jobs["jobs"][:1]
+        jobs["total_count"] = 1
+    elif fault == "empty-slot":
+        del service.listed[0]
+    elif fault == "missing-actor":
+        del run["actor"]
+    elif fault == "rerun":
+        service.listed[0]["run_attempt"] = 2
+    elif fault == "raw":
+        service.files[service.current][source.MANIFEST_PATH] += b" "
+    elif fault == "wrong-checkout":
+        monkeypatch.setenv("GITHUB_WORKFLOW_SHA", "9" * 40)
+    elif fault == "duplicate":
+        second = {**service.listed[0], "id": 91}
+        service.listed.append(second)
+        service.records[prefix + "91/attempts/1"] = second
+    with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+        source._owner_stage_admission(cast(Any, service), "pair")
+
+
+def test_owner_producer_signed_spdx_uses_exact_original_executor_and_material(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _OwnerStage("pair", 2678, tmp_path, monkeypatch)
+    admission, _ = source._owner_stage_admission(cast(Any, service), "pair")
+    raw = b'{"manifest":"synthetic byte identity"}'
+    digest = "sha256:" + source.sha(raw)
+    report = {
+        "status": "observed_equal_real_source_pair",
+        "selection": {"manifest_digest": digest},
+        "admission": admission,
+        "raw_producer": {
+            k: {"bytes": len(v), "sha256": source.sha(v)}
+            for k, v in service.files[service.current].items()
+            if k in source.PRODUCER_FILES
+        },
+        "input_projection_sha256": "2" * 64,
+    }
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    material = source._owner_material_root()
+    for name, value in service.source_files(
+        service.current, (*source.PRODUCER_FILES, source.MANIFEST_PATH)
+    ).items():
+        path = material / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(value)
+        path.chmod(0o644)
+    _, _, acquired = _projection_case(tmp_path)
+    acquired["tool_implementations"]["oras_sha256"] = source.one_object(
+        (material / source.MANIFEST_PATH).read_bytes()
+    )["inputs"]["oras"]["retained"]["binary_sha256"]
+    projection = source.producer_projection(material, acquired)
+    projection_sha = source.sha(source.canonical_data(projection))
+    report.update(
+        input_projection=projection,
+        input_projection_sha256=projection_sha,
+        failure=None,
+        logical_build_invocations=2,
+        binary_compile_starts=4,
+        automatic_retries=0,
+    )
+    service.deadline = time.monotonic() + 90
+    (tmp_path / "pair.json").write_bytes(source.canonical_data(report))
+    (tmp_path / "sbom.spdx.json").write_bytes(
+        source.canonical_data({"spdxVersion": "SPDX-2.3", "packages": [{"name": "fixture"}]})
+    )
+    source.bind_owner_spdx(tmp_path, digest, projection_sha, cast(Any, service))
+    sbom = source.one_object((tmp_path / "sbom.spdx.json").read_bytes())
+    expected = source._owner_signed_input(report, digest)
+    source._owner_spdx_binding(sbom, expected)
+    with pytest.raises(source.QualificationError, match="^owner_producer_signed_source_absent$"):
+        source._owner_spdx_binding({k: v for k, v in sbom.items() if k != "annotations"}, expected)
+    with pytest.raises(source.QualificationError, match="^owner_producer_signed_source_binding$"):
+        source._owner_spdx_binding(sbom, {**expected, "executor_head": service.current})
+    execution = {k: admission[k] for k in ("nomination", "executor_head", "executor_ref")}
+    producer = {"source_head": service.current, "pr_number": 2678, "owner_execution": execution}
+
+    class Verification:
+        gh = "/usr/bin/gh"
+
+        def _capture(self, argv: list[str], maximum: int) -> bytes:
+            assert int(maximum) > 0 and "--deny-self-hosted-runners" in argv
+            assert (
+                argv[argv.index("--signer-digest") + 1]
+                == argv[argv.index("--source-digest") + 1]
+                == admission["executor_head"]
+                != service.current
+            )
+            assert argv[argv.index("--source-ref") + 1] == "refs/heads/main"
+            assert Path(argv[3]).read_bytes() == raw
+            return source.canonical_data(
+                [
+                    {
+                        "verificationResult": {
+                            "statement": {
+                                "predicateType": "https://spdx.dev/Document/v2.3",
+                                "predicate": sbom,
+                                "subject": [
+                                    {
+                                        "name": source.IMAGE_REPOSITORY,
+                                        "digest": {"sha256": source.sha(raw)},
+                                    }
+                                ],
+                            }
+                        }
+                    }
+                ]
+            )
+
+    source._verify_owner_signed_spdx(cast(Any, Verification()), tmp_path, raw, producer, sbom)
+    for mutation in ("job", "source", "projection"):
+        changed = copy.deepcopy(report)
+        if mutation == "job":
+            changed["admission"]["job_id"] += 1
+        elif mutation == "source":
+            changed["admission"]["nomination"]["source"] = "e" * 40
+        else:
+            changed["input_projection"]["acquired"]["modules"] = "9" * 64
+        (tmp_path / "pair.json").write_bytes(source.canonical_data(changed))
+        with pytest.raises(source.QualificationError):
+            source.bind_owner_spdx(tmp_path, digest, projection_sha, cast(Any, service))
+    (tmp_path / "pair.json").write_bytes(source.canonical_data(report))
+    with pytest.raises(source.QualificationError, match="^owner_producer_original_spdx$"):
+        source.bind_owner_spdx(tmp_path, digest, projection_sha, cast(Any, service))
+
+
+@pytest.mark.parametrize("number", [2507, 2508, 2678])
+@pytest.mark.parametrize("fault", [None, "tampered-selection", "different-run", "extra-child"])
+def test_owner_selection_requires_output_only_child_and_original_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None, number: int
+) -> None:
+    from tests.test_deploy_contract_scripts import _synthetic_prometheus_manifest
+
+    service = _OwnerStage("pair", number, tmp_path, monkeypatch)
+    admission, files = source._owner_stage_admission(cast(Any, service), "pair")
+    prefix = "/repos/" + source.GHCR_REPOSITORY
+    p2, final = "e" * 40, "f" * 40
+    pair = service.listed[-1]
+    pair.update(status="completed", conclusion="success")
+    pr = service.records[prefix + f"/pulls/{number}"]
+    pr["head"]["sha"] = final
+    pr["commits"] = 4
+    graph = service.records[prefix + f"/pulls/{number}/commits?per_page=100&page=1"]
+    graph.extend(
+        [
+            {"sha": p2, "parents": [{"sha": service.current}]},
+            {"sha": final, "parents": [{"sha": p2}]},
+        ]
+    )
+    service.records[prefix + f"/commits/{p2}?per_page=100&page=1"] = {
+        **graph[-2],
+        "files": [{"filename": source.MANIFEST_PATH, "status": "modified"}],
+    }
+    service.records[prefix + f"/compare/{p2}...{final}"] = {
+        "status": "ahead",
+        "merge_base_commit": {"sha": p2},
+        "base_commit": {"sha": p2},
+        "ahead_by": 1,
+        "behind_by": 0,
+        "total_commits": 1,
+        "commits": [graph[-1]],
+    }
+    manifest = _synthetic_prometheus_manifest()
+    manifest["inputs"] = source.one_object(files[source.MANIFEST_PATH])["inputs"]
+    manifest["candidate"]["producer"].update(
+        pr_number=number,
+        source_head=service.current,
+        source_ref=admission["ref"],
+        run_id=pair["id"],
+        owner_execution={k: admission[k] for k in ("nomination", "executor_head", "executor_ref")},
+    )
+    manifest["candidate"]["artifact"]["name"] = f"prometheus-source-candidate-{pair['id']}-1"
+    raw = _bootstrap_fixture_manifest(manifest)
+    service.files[p2] = {source.MANIFEST_PATH: raw}
+    service.files[final] = {source.MANIFEST_PATH: raw}
+    if number in (2507, 2508):
+        service.files[p2][".secrets.baseline"] = _bootstrap_fixture_baseline(raw, retained=False)
+        path = tmp_path / "selected.json"
+        path.write_bytes(raw)
+        source.read_image_manifest(path)
+        mixed = copy.deepcopy(manifest)
+        mixed["inputs"]["oras"]["retained"]["owner_execution"]["nomination"]["control"] = "6" * 40
+        path.write_bytes(source.canonical_data(mixed))
+        with pytest.raises(source.QualificationError, match=f"owner_{number}_selected_generation"):
+            source.read_image_manifest(path)
+    if fault == "tampered-selection":
+        service.files[final][source.MANIFEST_PATH] += b" "
+    elif fault == "different-run":
+        pair["display_title"] += "unverified"
+    elif fault == "extra-child":
+        graph.append({"sha": "9" * 40, "parents": [{"sha": service.current}]})
+        pr["commits"] += 1
+    diagnostics = {
+        "tampered-selection": "owner_producer_selected_manifest_drift",
+        "different-run": "owner_producer_original_signed_source",
+        "extra-child": "owner_producer_single_selection_child",
+    }
+    if fault:
+        with pytest.raises(source.QualificationError, match=f"^{diagnostics[fault]}$"):
+            source._owner_selected_graph(cast(Any, service), pr, manifest, final)
+    else:
+        source._owner_selected_graph(cast(Any, service), pr, manifest, final)
+
+
+def test_owner_history_splits_capped_time_windows_without_losing_originals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = _OwnerStage("tool", 2678, tmp_path, monkeypatch)
+    original = api.json
+    intervals: list[str] = []
+    first: str | None = None
+
+    def bounded(endpoint: str) -> Any:
+        nonlocal first
+        if "/runs?" not in endpoint:
+            return original(endpoint)
+        if first is None:
+            first = endpoint
+        if endpoint == first:
+            return {"total_count": 1000, "workflow_runs": []}
+        window = endpoint.split("&created=", 1)[1].split("&per_page", 1)[0]
+        if window not in intervals:
+            intervals.append(window)
+        if len(intervals) == 1:
+            return {"total_count": 0, "workflow_runs": []}
+        return original(endpoint)
+
+    monkeypatch.setattr(api, "json", bounded)
+    result = source._owner_original_stages(
+        cast(Any, api), api.grant, "tool", "refs/heads/main", "2026-11-01T00:00:00Z"
+    )
+    assert len(intervals) == 2
+    assert result["tool"]["id"] == 81
+
+
+@pytest.mark.parametrize("field", ["source", "control", "pr", "digest", "prefetch"])
+def test_owner_preflight_rejects_mixed_inputs_before_native_reads(
+    field: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _OwnerStage("tool", 2678, tmp_path, monkeypatch)
+    event = json.loads(service.event.read_text())
+    key = {
+        "source": "prometheus_source",
+        "control": "prometheus_control",
+        "pr": "prometheus_pr",
+        "digest": "prometheus_binding",
+        "prefetch": "tool_prefetch_predecessor",
+    }[field]
+    event["inputs"][key] = (
+        "2679" if field == "pr" else "f" * 40 if field in ("source", "control") else "unbound"
+    )
+    service.event.write_text(json.dumps(event))
+
+    def forbidden(path: str) -> Any:
+        raise AssertionError(f"Unexpected lookup {path}")
+
+    monkeypatch.setattr(service, "json", forbidden)
+    error = "owner_producer_nomination" if field == "digest" else "owner_producer_actual_dispatch"
+    with pytest.raises(source.QualificationError, match=f"^{error}$"):
+        source._owner_stage_admission(cast(Any, service), "tool")
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "foreign-config",
+        "foreign-file",
+        "triage",
+        "unbound-row",
+        "wrong-source-line",
+        "extra-commit",
+    ],
+)
+def test_owner_phase_edge_binds_only_stock_generated_public_manifest_findings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None
+) -> None:
+    service = _OwnerStage("qualification", 2678, tmp_path, monkeypatch)
+    p0, p1 = service.grant["p0"], service.current
+    h = "8" * 40
+    prefix = "/repos/" + source.GHCR_REPOSITORY
+    old = source.one_object(service.files[p0][source.MANIFEST_PATH])
+    new = source.one_object(service.files[p1][source.MANIFEST_PATH])
+    old_raw, new_raw = [(json.dumps(v, indent=2) + "\n").encode() for v in (old, new)]
+
+    def row(raw: bytes, field: str, value: str) -> dict[str, Any]:
+        positions = [
+            i + 1
+            for i, line in enumerate(raw.decode().splitlines())
+            if line.strip().rstrip(",") == f'"{field}": "{value}"'
+        ]
+        assert len(positions) == 1
+        return {
+            "filename": source.MANIFEST_PATH,
+            "type": "Hex High Entropy String",
+            "line_number": positions[0],
+            "is_verified": False,
+            "hashed_secret": hashlib.sha1(value.encode(), usedforsecurity=False).hexdigest(),
+        }
+
+    digest = old["inputs"]["source"]["revision"]
+    old_row = row(old_raw, "revision", digest)
+    old_row["is_secret"] = False
+    current_row = row(new_raw, "revision", digest)
+    current_row["is_secret"] = False
+    addition = row(new_raw, "binary_sha256", new["inputs"]["oras"]["retained"]["binary_sha256"])
+
+    def baseline(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        return {
+            "generated_at": "2026-11-01T01:10:00Z",
+            "version": "1.5.0",
+            "results": {source.MANIFEST_PATH: rows},
+        }
+
+    left = baseline([old_row])
+    right = baseline([current_row, addition])
+    if fault == "foreign-config":
+        right["version"] = "changed"
+    elif fault == "foreign-file":
+        right["results"]["unrelated"] = []
+    elif fault == "triage":
+        current_row["is_secret"] = True
+    elif fault == "unbound-row":
+        addition["hashed_secret"] = "f" * 40
+    elif fault == "wrong-source-line":
+        addition["line_number"] = 1
+    service.records[prefix + f"/commits/{p1}?per_page=100&page=1"]["parents"] = [{"sha": h}]
+    service.records[prefix + f"/commits/{h}?per_page=100&page=1"] = {
+        "sha": h,
+        "parents": [{"sha": p0 if fault != "extra-commit" else "7" * 40}],
+        "files": [{"filename": ".secrets.baseline", "status": "modified"}],
+    }
+    service.files[p0][source.MANIFEST_PATH] = old_raw
+    service.files[p1][source.MANIFEST_PATH] = new_raw
+    service.files[p0][".secrets.baseline"] = source.canonical_data(left)
+    service.files[p1][".secrets.baseline"] = source.canonical_data(right)
+    if fault:
+        with pytest.raises(source.QualificationError):
+            source._owner_phase_edge(cast(Any, service), p0, p1, {source.MANIFEST_PATH})
+    else:
+        source._owner_phase_edge(cast(Any, service), p0, p1, {source.MANIFEST_PATH})
+        source._owner_selection_baseline(
+            source.canonical_data(right),
+            source.canonical_data(left),
+            new_raw,
+            old_raw,
+            preparing=True,
+        )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "retained-position",
+        "wrong-type",
+        "wrong-fingerprint",
+        "wrong-line",
+        "duplicate",
+        "missing",
+        "foreign-slot",
+        "foreign-key",
+        "retained-triage",
+        "config",
+        "unsupported-stock-version",
+        "ordinary",
+        "reverse-prepare",
+    ],
+)
+def test_bootstrap_public_ref_baseline_binds_typed_slot_and_deduplicates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None
+) -> None:
+    from tests.test_deploy_contract_scripts import _synthetic_prometheus_manifest
+
+    service = _OwnerStage("qualification", 2513, tmp_path, monkeypatch, corrected=True)
+    p0, p1 = service.grant["p0"], service.current
+    old = source.one_object(service.files[p0][source.MANIFEST_PATH])
+    prepared = source.one_object(service.files[p1][source.MANIFEST_PATH])
+    selected = _synthetic_prometheus_manifest()
+    selected["inputs"] = prepared["inputs"]
+    candidate = cast(dict[str, Any], selected["candidate"])
+    producer = candidate["producer"]
+    producer.update(
+        source_head=p1,
+        source_ref=source.OWNER_BOOTSTRAP_REF,
+        pr_number=2513,
+        owner_execution={
+            "executor_head": p1,
+            "executor_ref": source.OWNER_BOOTSTRAP_REF,
+            "nomination": service.grant,
+        },
+    )
+    if fault == "foreign-slot":
+        selected["unapproved"] = source.OWNER_BOOTSTRAP_REF
+    elif fault == "foreign-key":
+        selected[source.OWNER_BOOTSTRAP_REF] = None
+
+    def raw(value: Any) -> bytes:
+        return (json.dumps(value, indent=2) + "\n").encode()
+
+    revision = old["inputs"]["source"]["revision"]
+
+    def row(
+        manifest: dict[str, Any],
+        key: str,
+        value: str,
+        detector: str,
+        position: int = 0,
+    ) -> dict[str, Any]:
+        line = f'"{key}": "{value}"'
+        positions = [
+            i
+            for i, text in enumerate(raw(manifest).decode().splitlines(), 1)
+            if text.strip().rstrip(",") == line
+        ]
+        return {
+            "type": detector,
+            "filename": source.MANIFEST_PATH,
+            "hashed_secret": hashlib.sha1(value.encode(), usedforsecurity=False).hexdigest(),
+            "is_verified": False,
+            "line_number": positions[position],
+        }
+
+    def baseline(*rows: dict[str, Any], hex_limit: float = 3.0) -> bytes:
+        return raw(
+            {
+                "generated_at": "2026-12-06T00:00:00Z",
+                "version": "1.5.0",
+                "plugins_used": [{"name": "HexHighEntropyString", "limit": hex_limit}],
+                "results": {source.MANIFEST_PATH: rows},
+            }
+        )
+
+    h, b = "Hex High Entropy String", "Base64 High Entropy String"
+    ref = source.OWNER_BOOTSTRAP_REF
+    before = baseline(row(old, "revision", revision, h))
+    p1_ref = row(prepared, "executor_ref", ref, b)
+    after = baseline(row(prepared, "revision", revision, h), p1_ref)
+    source._owner_selection_baseline(
+        before,
+        after,
+        raw(old),
+        raw(prepared),
+        preparing=False,
+        allow_owner_ref=True,
+    )
+
+    p2_ref = row(selected, "source_ref", ref, b)
+    if fault == "retained-position":
+        p2_ref = row(selected, "executor_ref", ref, b)
+    elif fault == "wrong-type":
+        p2_ref["type"] = h
+    elif fault == "wrong-fingerprint":
+        p2_ref["hashed_secret"] = "5" * 40
+    elif fault == "wrong-line":
+        p2_ref["line_number"] = 1
+    elif fault == "retained-triage":
+        p2_ref["is_secret"] = False
+    rows = [row(selected, "revision", revision, h), p2_ref]
+    # Choose a known newly selectable field so a P2 check still establishes a change
+    # when stock keeps the existing ref representative.
+    rows.append(row(selected, "source_head", p1, h))
+    if fault == "duplicate":
+        rows.append(row(selected, "executor_ref", ref, b, position=1))
+    elif fault == "missing":
+        rows.remove(p2_ref)
+    after_p2 = baseline(*rows, hex_limit=2.9 if fault == "config" else 3.0)
+    if fault in (None, "retained-position"):
+        source._owner_selection_baseline(
+            after,
+            after_p2,
+            raw(prepared),
+            raw(selected),
+            preparing=False,
+            allow_owner_ref=True,
+        )
+    elif fault == "reverse-prepare":
+        with pytest.raises(source.QualificationError, match="^rdev_selection_baseline$"):
+            source._owner_selection_baseline(
+                after_p2,
+                after,
+                raw(selected),
+                raw(prepared),
+                preparing=True,
+                allow_owner_ref=True,
+            )
+    elif fault == "unsupported-stock-version":
+        with pytest.raises(source.QualificationError, match="^rdev_selection_baseline$"):
+            source._owner_selection_baseline(
+                after.replace(b"1.5.0", b"2.0.0"),
+                after_p2.replace(b"1.5.0", b"2.0.0"),
+                raw(prepared),
+                raw(selected),
+                preparing=False,
+                allow_owner_ref=True,
+            )
+    else:
+        diagnostic = {"config": "declared_data_value", "retained-triage": "declared_data_keys"}.get(
+            fault, "rdev_selection_baseline"
+        )
+        with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+            source._owner_selection_baseline(
+                after,
+                after_p2,
+                raw(prepared),
+                raw(selected),
+                preparing=False,
+                allow_owner_ref=fault != "ordinary",
+            )
+
+
+@pytest.mark.parametrize("preparing", [False, True])
+def test_owner_phase_edge_old_direct_keeps_single_rest_read(preparing: bool) -> None:
+    before, after = "a" * 40, "b" * 40
+    paths = {source.MANIFEST_PATH}
+    if preparing:
+        paths.update(source.OWNER_BOOTSTRAP_WORKFLOWS)
+    calls = []
+
+    class Reader:
+        def json(self, endpoint: str) -> dict[str, Any]:
+            calls.append(endpoint)
+            return {
+                "sha": after,
+                "parents": [{"sha": before}],
+                "files": [{"filename": path, "status": "modified"} for path in paths],
+            }
+
+    source._owner_phase_edge(cast(Any, Reader()), before, after, paths, preparing=preparing)
+    assert calls == [f"/repos/{source.GHCR_REPOSITORY}/commits/{after}?per_page=100&page=1"]
+
+
+def test_corrected_stage_rejects_direct_p1_without_stock_ref_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _OwnerStage("qualification", 2513, tmp_path, monkeypatch, corrected=True)
+    p0, p1 = service.grant["p0"], service.current
+    base = f"/repos/{source.GHCR_REPOSITORY}"
+    pr = service.records[f"{base}/pulls/2513"]
+    graph = service.records[f"{base}/pulls/2513/commits?per_page=100&page=1"]
+    pr["commits"] -= 1
+    graph[:] = [row for row in graph if row["sha"] != service.selection_parent]
+    graph[-1]["parents"] = [{"sha": p0}]
+    service.records[f"{base}/commits/{p1}?per_page=100&page=1"]["parents"] = [{"sha": p0}]
+    # The direct edge has exactly the producer-authenticated P1 manifest and
+    # the untouched P0 baseline. It still lacks the required typed P1 row.
+    service.files[p1][".secrets.baseline"] = service.files[p0][".secrets.baseline"]
+    with pytest.raises(source.QualificationError, match="^rdev_selection_baseline$"):
+        source._owner_stage_admission(cast(Any, service), "qualification")
+
+
+@pytest.mark.parametrize(
+    ("predecessor", "changed_recipe", "expected"),
+    [
+        ("success", False, "unchanged_published"),
+        ("failure", False, "historical_pr_candidate"),
+        ("missing", False, "historical_pr_candidate"),
+        ("failure", True, "historical_recipe_drift"),
+        ("missing", True, "historical_recipe_drift"),
+    ],
+)
+def test_new_owner_selection_preserves_following_pr_publication_and_raw_recovery(
+    tmp_path: Path, predecessor: str, changed_recipe: bool, expected: str
+) -> None:
+    root, api, event = _unchanged_pr_fixture(tmp_path)
+    selected = source.one_object(api.files["3" * 40][source.MANIFEST_PATH])
+    producer = selected["candidate"]["producer"]
+    control = "a" * 40
+    p0 = "0" * 40
+    p1 = producer["source_head"]
+
+    def execution(source_sha: str) -> dict[str, Any]:
+        return {
+            "executor_head": control,
+            "executor_ref": "refs/heads/main",
+            "nomination": {
+                "pr": str(producer["pr_number"]),
+                "base": control,
+                "control": control,
+                "p0": p0,
+                "source": source_sha,
+                "source_digest": "c" * 64,
+            },
+        }
+
+    tool = selected["inputs"]["oras"]["retained"]
+    tool.update(source_head=p0, owner_execution=execution(p0))
+    producer["owner_execution"] = execution(p1)
+    raw = source.canonical_data(selected)
+    for identity in ("2", "3", "4", "5"):
+        api.files[identity * 40][source.MANIFEST_PATH] = raw
+    (root / source.MANIFEST_PATH).write_bytes(raw)
+    prepared = copy.deepcopy(selected)
+    prepared.update(phase="source_prepared", selection=None, candidate=None)
+    api.files["1" * 40][source.MANIFEST_PATH] = source.canonical_data(prepared)
+    if changed_recipe:
+        api.files["3" * 40][source.PRODUCER_FILES[1]] += b"\nchanged selected workflow"
+    run, job = _publication_run(conclusion=predecessor), _publication_job(conclusion=predecessor)
+    run["head_sha"] = job["head_sha"] = "4" * 40
+    api.publication = _PublicationPredecessorAPI(
+        [] if predecessor == "missing" else [run], {} if predecessor == "missing" else {12: [job]}
+    )
+    if expected == "historical_recipe_drift":
+        with pytest.raises(source.QualificationError, match="^historical_recipe_drift$"):
+            source.event_admission(api, root, event, "pull_request", "5" * 40)
+    else:
+        result = source.event_admission(api, root, event, "pull_request", "5" * 40)
+        assert result["mode"] == expected
+        if expected == "historical_pr_candidate":
+            assert result["historical_source_head"] == "3" * 40
+
+
+@pytest.mark.parametrize(
+    ("filename", "diagnostic"),
+    [
+        ("ci.yml", "publisher_stabilization_producer_caller_bytes"),
+        ("cd.yml", "publisher_stabilization_producer_caller_bytes"),
+        ("nightly-tests.yml", "publisher_prometheus_nightly_operand"),
+    ],
+)
+def test_owner_bootstrap_rejects_one_stale_prepared_operand(
+    filename: str, diagnostic: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _OwnerStage("tool", 2513, tmp_path, monkeypatch)
+    name = ".github/workflows/" + filename
+    original = service.files[service.grant["control"]][name]
+    prepared = service.files[service.grant["p0"]][name]
+    if filename == "nightly-tests.yml":
+        stale = original
+    else:
+        old_rows = [line for line in original.splitlines() if line.startswith(b"100644 blob ")]
+        new_rows = [line for line in prepared.splitlines() if line.startswith(b"100644 blob ")]
+        assert len(new_rows) == len(old_rows) == 3
+        stale = prepared.replace(new_rows[0], old_rows[0], 1)
+    service.files[service.grant["p0"]][name] = stale
+    with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+        source._owner_stage_admission(cast(Any, service), "tool")
+
+
+@pytest.mark.parametrize(
+    "path", [".github/workflows/ci.yml", ".github/workflows/nightly-tests.yml"]
+)
+@pytest.mark.parametrize("mode", ["100755", "120000", "160000"])
+def test_owner_control_reader_rejects_nonregular_caller_before_tool(
+    mode: str, path: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _OwnerStage("tool", 2513, tmp_path, monkeypatch)
+    service.modes[(service.grant["p0"], path)] = mode
+    with pytest.raises(source.QualificationError, match="GitHub_.*source.*"):
+        source._owner_stage_admission(cast(Any, service), "tool")
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        (".secrets.baseline",),
+        (".github/workflows/ci.yml", ".github/workflows/cd.yml", ".secrets.baseline"),
+        ("../README.md", source.MANIFEST_PATH),
+        (".secrets.baseline", ".secrets.baseline"),
+    ],
+)
+def test_owner_control_reader_rejects_unregistered_tuple_without_transport(
+    paths: tuple[str, ...], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _OwnerStage("tool", 2513, tmp_path, monkeypatch)
+    with pytest.raises(source.QualificationError, match="^owner_producer_finite_control_paths$"):
+        service.owner_control_files(service.current, paths)
+    with pytest.raises(source.QualificationError, match="^GitHub_finite_source_path$"):
+        service.source_files(service.current, (".secrets.baseline",))
+
+
+@pytest.mark.parametrize(
+    "branch",
+    [
+        "main",
+        "codex%2Fstabilize-main-docker-proxy-20261204",
+        "codex%2Fcaddy-retained-ordinary-consumer",
+        "codex%2Fobs2a-rolling-staging-30d",
+    ],
+)
+@pytest.mark.parametrize(
+    "change",
+    [
+        "valid",
+        "traversal",
+        "duplicate",
+        "wrong-order",
+        "encoded-path",
+        "bad-percent",
+        "page11",
+        "wrong-actor",
+        "adjacent-branch",
+        "raw-slash",
+        "double-encoded",
+        "lowercase-escape",
+        "duplicate-branch",
+    ],
+)
+def test_owner_dates_use_exact_native_query_and_preserve_endpoint_policy(
+    branch: str, change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = source.GitHubRead.__new__(source.GitHubRead)
+    client.gh = "/usr/bin/gh"
+    url = (
+        "/repos/"
+        + source.GHCR_REPOSITORY
+        + "/actions/workflows/build.yml/runs?event=workflow_dispatch&actor=Katsiarynakavaleuskaya"
+        + f"&branch={branch}"
+        "&created=2026-01-01T00:00:00Z%2E%2E2026-12-05T00:00:00Z&per_page=100&page=1"
+    )
+    encoded = branch if branch != "main" else "codex%2Fcaddy-retained-ordinary-consumer"
+    modifications = {
+        "traversal": url.replace("build.yml", "../build.yml"),
+        "duplicate": url + "&page=1",
+        "wrong-order": url.replace("2026-12-05", "2025-12-05"),
+        "encoded-path": url.replace("&created=", "%2F..%2Fother&created="),
+        "bad-percent": url.replace("%2E%2E", "%252E%252E"),
+        "page11": url + "1",
+        "wrong-actor": url.replace("actor=Katsiarynakavaleuskaya", "actor=other"),
+        "adjacent-branch": url.replace("&created=", "-other&created="),
+        "raw-slash": url.replace(f"branch={branch}", "branch=" + encoded.replace("%2F", "/")),
+        "double-encoded": url.replace(
+            f"branch={branch}", "branch=" + encoded.replace("%2F", "%252F")
+        ),
+        "lowercase-escape": url.replace(
+            f"branch={branch}", "branch=" + encoded.replace("%2F", "%2f")
+        ),
+        "duplicate-branch": url.replace("&created=", "&branch=main&created="),
+    }
+    calls = []
+
+    def capture(argv: list[str], maximum: int) -> bytes:
+        calls.append(argv)
+        return b"{}"
+
+    monkeypatch.setattr(client, "_capture", capture)
+    if change == "valid":
+        assert client.json(url) == {}
+        assert calls == [[client.gh, "api", "--hostname", "github.com", "--method", "GET", url]]
+    else:
+        with pytest.raises(source.QualificationError, match="^GitHub_same_repository_endpoint$"):
+            client.json(modifications[change])
+        assert calls == []
+
+
+@pytest.mark.parametrize("fault", ["job", "nomination", "raw-projection"])
+def test_owner_consumer_rejects_independently_mismatched_pair_receipt(
+    fault: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = _OwnerStage("pair", 2678, tmp_path, monkeypatch)
+    admission, files = source._owner_stage_admission(cast(Any, api), "pair")
+    execution = {k: admission[k] for k in ("nomination", "executor_head", "executor_ref")}
+    native = api.records[
+        "/repos/" + source.GHCR_REPOSITORY + "/actions/runs/83/attempts/1/jobs?per_page=100&page=1"
+    ]["jobs"][0]
+    producer = {
+        "source_head": admission["head"],
+        "source_ref": admission["ref"],
+        "pr_number": 2678,
+        "run_id": 83,
+        "job_ids": [native["id"]],
+        "workflow_id": 199904435,
+        "owner_execution": copy.deepcopy(execution),
+    }
+    p = {
+        name: {"sha256": source.sha(files[name]), "bytes": len(files[name])}
+        for name in source.PRODUCER_FILES
+    }
+    report = {
+        "admission": copy.deepcopy(admission),
+        "raw_producer": p,
+        "input_projection_sha256": "1" * 64,
+    }
+    source._require_owner_pair_identity(report, producer, native)
+    signed = {
+        "annotations": [
+            {
+                "annotator": source.OWNER_SPDX_ANNOTATOR,
+                "annotationType": "OTHER",
+                "comment": source.canonical_data(
+                    source._owner_signed_input(report, "sha256:" + "2" * 64)
+                ).decode(),
+            }
+        ]
+    }
+    if fault == "raw-projection":
+        report["input_projection_sha256"] = "9" * 64
+        with pytest.raises(
+            source.QualificationError, match="^owner_producer_signed_source_binding$"
+        ):
+            source._owner_spdx_binding(
+                signed, source._owner_signed_input(report, "sha256:" + "2" * 64)
+            )
+    else:
+        if fault == "job":
+            report["admission"]["job_id"] += 1
+        else:
+            report["admission"]["nomination"]["source"] = "9" * 40
+        with pytest.raises(source.QualificationError):
+            source._require_owner_pair_identity(report, producer, native)
+
+
+@pytest.mark.parametrize(
+    "fault", ["valid-identity", "job", "run", "ref", "pr", "phase", "nomination"]
+)
+def test_owner_tool_receipt_uses_original_native_identity_before_binary_use(
+    fault: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _OwnerStage("qualification", 2678, tmp_path, monkeypatch)
+    prefix = "/repos/" + source.GHCR_REPOSITORY
+    native = service.listed[0]
+    tool_job = service.records[prefix + "/actions/runs/81/attempts/1/jobs?per_page=100&page=1"][
+        "jobs"
+    ][0]
+    manifest = source.one_object(service.files[service.current][source.MANIFEST_PATH])
+    coords = manifest["inputs"]["oras"]["retained"]
+    receipt = {
+        **copy.deepcopy(coords["owner_execution"]),
+        "job_id": tool_job["id"],
+        "job": tool_job["name"],
+        "run_id": 81,
+        "workflow_id": 199904435,
+        "ref": "refs/heads/codex/nominated-source",
+        "head": coords["source_head"],
+        "pr_number": 2678,
+        "producer_epoch": "owner-xnet062",
+    }
+    wrong = {
+        "job": ("job_id", 999),
+        "run": ("run_id", 999),
+        "ref": ("ref", "refs/heads/other"),
+        "pr": ("pr_number", 999),
+        "phase": ("job", "prometheus-source-build-pair"),
+    }
+    if fault in wrong:
+        field, value = wrong[fault]
+        receipt[field] = value
+    elif fault == "nomination":
+        receipt["nomination"]["source_digest"] = "f" * 64
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as writer:
+        writer.writestr(
+            "tool.json",
+            source.canonical_data(
+                {"admission": receipt, "status": "fixture-without-binary-qualification"}
+            ),
+        )
+        for path in ("oras", "LICENSE", "vendor.oci.tar", "tool-full.raw.json"):
+            writer.writestr(path, b"unverified fixture")
+    raw = archive.getvalue()
+    coords["artifact_digest"] = "sha256:" + source.sha(raw)
+    service.files[service.current][source.MANIFEST_PATH] = source.canonical_data(manifest)
+    material = tmp_path / "material"
+    for name, data in service.files[service.current].items():
+        target = material / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        target.chmod(0o644)
+    work = tmp_path / "validation"
+    work.mkdir()
+    service.records[prefix + "/actions/runs/81"] = native
+    service.records[prefix + "/actions/artifacts/11"] = {
+        "id": 11,
+        "name": coords["artifact_name"],
+        "expired": False,
+        "expires_at": "2099-01-01T00:00:00Z",
+        "size_in_bytes": len(raw),
+        "digest": coords["artifact_digest"],
+        "workflow_run": {
+            "id": 81,
+            "repository_id": 1043311030,
+            "head_repository_id": 1043311030,
+            "head_sha": native["head_sha"],
+        },
+    }
+    original = service._capture
+
+    def get(argv: list[str], maximum: int) -> bytes:
+        return raw if argv[-1] == prefix + "/actions/artifacts/11/zip" else original(argv, maximum)
+
+    monkeypatch.setattr(service, "_capture", get)
+    expected = (
+        "retained_tool_native_outcome" if fault == "valid-identity" else "declared_data_value"
+    )
+    with pytest.raises(source.QualificationError, match=f"^{expected}$"):
+        source.retained_tool(cast(Any, service), material, work)
+    assert not (work / "oras").exists()
+
+
+@pytest.mark.parametrize("purpose", ["tool", "qualification", "pair"])
+def test_corrected_stage_accounts_for_original_without_selecting_its_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, purpose: str
+) -> None:
+    native = _OwnerStage(purpose, 2513, tmp_path, monkeypatch, corrected=True)
+    result, _ = source._owner_stage_admission(cast(Any, native), purpose)
+    prior = result["actual_prior_invocations"]
+    assert prior[0] == {
+        "run_id": source.OWNER_FIRST_TOOL_RUN,
+        "job_id": source.OWNER_FIRST_TOOL_JOB,
+        "job": source.OWNER_PRODUCER_STAGES["tool"][1],
+        "head": source.OWNER_FIRST_P0,
+    }
+    assert prior[1] == {
+        "run_id": source.OWNER_SECOND_TOOL_RUN,
+        "job_id": source.OWNER_SECOND_TOOL_JOB,
+        "job": source.OWNER_PRODUCER_STAGES["tool"][1],
+        "head": source.OWNER_SECOND_P0,
+    }
+    assert [row["run_id"] for row in prior[2:]] == {
+        "tool": [],
+        "qualification": [81],
+        "pair": [81, 82, 82],
+    }[purpose]
+    assert result["nomination"] == native.grant
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("missing-original", "owner_producer_stage_prefix"),
+        ("duplicate-original", "GitHub_complete_distinct_pages"),
+        ("missing-second-original", "owner_producer_stage_prefix"),
+        ("duplicate-second-original", "GitHub_complete_distinct_pages"),
+        ("wrong-second-title", "owner_producer_historical_tool"),
+        ("cross-bound-second-archive", "owner_producer_historical_tool_artifact"),
+        ("second-rerun", "owner_producer_original_attempt"),
+        ("second-not-successful", "owner_producer_historical_tool"),
+        ("same-second-second-release", "owner_producer_predecessor_before_release"),
+        ("missing-second-ancestor", "owner_producer_corrected_material_history"),
+        ("wrong-archive", "owner_producer_historical_tool_artifact"),
+        ("old-job", "owner_producer_historical_tool_job"),
+        ("old-head", "owner_producer_historical_tool"),
+        ("old-Q", "owner_producer_spent_generation"),
+        ("second-historical-T", "owner_producer_spent_generation"),
+        ("corrected-retry", "owner_producer_original_attempt"),
+        ("same-second-companion", "owner_producer_predecessor_before_release"),
+        ("failed-run", "owner_producer_prior_stage_outcome"),
+        ("missing-job-end", "owner_producer_prior_stage_outcome"),
+        ("manifest-drift", "owner_producer_corrected_material_paths"),
+        ("extra-material", "owner_producer_corrected_material_paths"),
+        ("wrong-material-mode", "owner_producer_corrected_material_paths"),
+        ("filelock-owner-absent", "owner_producer_corrected_material_paths"),
+        ("filelock-owner-symlink", "owner_producer_corrected_material_paths"),
+        ("filelock-owner-present-before", "owner_producer_corrected_material_paths"),
+        ("filelock-lock-unchanged", "owner_producer_corrected_material_paths"),
+        ("filelock-lock-removed", "owner_producer_corrected_material_paths"),
+        ("stale-quick-fix-wrapper", "owner_producer_corrected_deploy_wrapper_bytes"),
+        ("wrong-wrapper-mode", "GitHub_regular_source_blob"),
+        ("wrapper-extra-bytes", "owner_producer_corrected_deploy_wrapper_bytes"),
+        ("extra-preparation-path", "owner_producer_closed_selection_edge"),
+        ("wrong-parent", "owner_producer_corrected_direct_edges"),
+    ],
+)
+def test_corrected_stage_rejects_substituted_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
+) -> None:
+    service = _OwnerStage("pair", 2513, tmp_path, monkeypatch, corrected=True)
+    prefix = "/repos/" + source.GHCR_REPOSITORY
+    old, second, corrected_t, q, b = service.listed
+    if fault == "missing-original":
+        service.listed.remove(old)
+    elif fault == "duplicate-original":
+        service.listed.append(old)
+    elif fault == "missing-second-original":
+        service.listed.remove(second)
+    elif fault == "duplicate-second-original":
+        service.listed.append(second)
+    elif fault == "wrong-second-title":
+        second["display_title"] = old["display_title"]
+    elif fault == "cross-bound-second-archive":
+        artifact = service.records[
+            prefix + f"/actions/artifacts/{source.OWNER_SECOND_TOOL_ARTIFACT}"
+        ]
+        artifact["digest"] = source.OWNER_FIRST_ARCHIVE
+    elif fault == "second-rerun":
+        second["run_attempt"] = 2
+    elif fault == "second-not-successful":
+        second["conclusion"] = "failure"
+    elif fault == "same-second-second-release":
+        second["created_at"] = "2026-11-01T00:09:00Z"
+    elif fault == "missing-second-ancestor":
+        service.records[prefix + "/git/commits/" + source.OWNER_CORRECTED_MATERIAL]["parents"] = [
+            {"sha": source.OWNER_FIRST_P0}
+        ]
+    elif fault == "wrong-archive":
+        service.records[prefix + f"/actions/artifacts/{source.OWNER_FIRST_TOOL_ARTIFACT}"][
+            "digest"
+        ] = ("sha256:" + "0" * 64)
+    elif fault == "old-job":
+        page = service.records[
+            prefix + f"/actions/runs/{old['id']}/attempts/1/jobs?per_page=100&page=1"
+        ]
+        page["jobs"][0]["id"] += 1
+    elif fault == "old-head":
+        old["head_sha"] = service.current
+    elif fault == "second-historical-T":
+        second = {**old, "id": old["id"] + 1}
+        service.listed.insert(1, second)
+        service.records[prefix + f"/actions/runs/{second['id']}/attempts/1"] = second
+    elif fault == "old-Q":
+        old_q = dict(service.grant, control=source.OWNER_FIRST_CONTROL, p0=source.OWNER_FIRST_P0)
+        q["display_title"] = "PP/2513/Q/" + source._owner_binding(old_q)
+    elif fault == "corrected-retry":
+        corrected_t["run_attempt"] = 2
+    elif fault == "failed-run":
+        q["conclusion"] = "failure"
+    elif fault in {"same-second-companion", "missing-job-end"}:
+        jobs = service.records[prefix + "/actions/runs/82/attempts/1/jobs?per_page=100&page=1"][
+            "jobs"
+        ]
+        if fault == "same-second-companion":
+            jobs[1]["completed_at"] = b["created_at"]
+        else:
+            del jobs[0]["completed_at"]
+    elif fault == "manifest-drift":
+        service.files[source.OWNER_CORRECTED_MATERIAL][source.MANIFEST_PATH] += b" "
+    elif fault == "extra-material":
+        service.files[source.OWNER_CORRECTED_MATERIAL]["unreviewed.py"] = b"unrelated"
+    elif fault == "wrong-material-mode":
+        service.modes[(source.OWNER_CORRECTED_MATERIAL, source.PRODUCER_FILES[1])] = "100755"
+    elif fault == "filelock-owner-absent":
+        del service.files[source.OWNER_CORRECTED_MATERIAL][source.OWNER_FILELOCK_EVIDENCE]
+    elif fault == "filelock-owner-symlink":
+        service.modes[(source.OWNER_CORRECTED_MATERIAL, source.OWNER_FILELOCK_EVIDENCE)] = "120000"
+    elif fault == "filelock-owner-present-before":
+        service.files[source.OWNER_FIRST_P0][source.OWNER_FILELOCK_EVIDENCE] = b"old document"
+    elif fault == "filelock-lock-unchanged":
+        service.files[source.OWNER_CORRECTED_MATERIAL]["requirements-dev.txt"] = service.files[
+            source.OWNER_FIRST_P0
+        ]["requirements-dev.txt"]
+    elif fault == "filelock-lock-removed":
+        del service.files[source.OWNER_CORRECTED_MATERIAL]["requirements-dev.txt"]
+    elif fault == "stale-quick-fix-wrapper":
+        path = "scripts/QUICK_FIX_PRODUCTION.sh"
+        service.files[service.grant["p0"]][path] = service.files[source.OWNER_FIRST_P0][path]
+    elif fault == "wrong-wrapper-mode":
+        service.modes[service.grant["p0"], "scripts/deploy_production.sh"] = "100644"
+    elif fault == "wrapper-extra-bytes":
+        service.files[service.grant["p0"]]["scripts/deploy.sh"] += b"\n# unreviewed change"
+    elif fault == "extra-preparation-path":
+        service.records[prefix + f"/commits/{service.grant['p0']}?per_page=100&page=1"][
+            "files"
+        ].append({"filename": "scripts/other.sh", "status": "modified"})
+    elif fault == "wrong-parent":
+        service.records[prefix + f"/commits/{service.grant['control']}?per_page=100&page=1"][
+            "parents"
+        ] = [{"sha": source.OWNER_FIRST_P0}]
+    with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+        source._owner_stage_admission(cast(Any, service), "pair")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "active-metadata",
+        "prior-metadata",
+        "historical-metadata",
+        "prior-job-clock",
+        "historical-job-clock",
+    ],
+)
+def test_owner_stage_second_census_compares_only_evidence_used_for_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    api = _OwnerStage("pair", 2513, tmp_path, monkeypatch, corrected=True)
+    target = (
+        source.OWNER_FIRST_TOOL_RUN
+        if change.startswith("historical")
+        else (83 if change == "active-metadata" else 82)
+    )
+    jobs = change.endswith("-clock")
+    endpoint = f"/repos/{source.GHCR_REPOSITORY}/actions/runs/{target}/attempts/1"
+    if jobs:
+        endpoint += "/jobs?per_page=100&page=1"
+    reads = 0
+    original = api.json
+
+    def fetch(path: str) -> Any:
+        nonlocal reads
+        value = original(path)
+        if path == endpoint:
+            reads += 1
+            if jobs and reads > 2:
+                row = value["jobs"][-1]
+                row["completed_at"] = row["started_at"]
+            elif not jobs:
+                value["updated_at"] = f"2099-12-01T04:05:{reads:02d}Z"
+        return value
+
+    monkeypatch.setattr(api, "json", fetch)
+    if jobs:
+        diagnostic = (
+            "declared_data_value"
+            if change == "historical-job-clock"
+            else "owner_producer_job_observation_changed"
+        )
+        with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+            source._owner_stage_admission(cast(Any, api), "pair")
+    else:
+        assert source._owner_stage_admission(cast(Any, api), "pair")[0]["run_id"] == 83
+    assert reads == (4 if jobs else 2)
+
+
+@pytest.mark.parametrize(
+    ("change", "diagnostic"),
+    [
+        ("admitted", None),
+        ("original-T-id", "artifact_run_repository_source"),
+        ("wrong-head", "artifact_run_repository_source"),
+        ("wrong-digest", "owner_producer_selected_tool_artifact"),
+        ("wrong-name", "owner_producer_selected_tool_artifact"),
+        ("wrong-archive-path", "owner_producer_selected_tool_artifact"),
+        ("expired", "artifact_identity_expiry_size"),
+        ("malformed-expiry", "artifact_current_expiry"),
+    ],
+)
+def test_corrected_stage_checks_retained_tool_before_package_admission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str, diagnostic: str | None
+) -> None:
+    api = _OwnerStage(
+        "qualification",
+        2513,
+        tmp_path,
+        monkeypatch,
+        corrected=True,
+        selected_artifact_id=source.OWNER_FIRST_TOOL_ARTIFACT if change == "original-T-id" else 11,
+    )
+    current = api.records[f"/repos/{source.GHCR_REPOSITORY}/actions/artifacts/11"]
+    if change == "wrong-head":
+        current["workflow_run"]["head_sha"] = source.OWNER_FIRST_P0
+    elif change == "wrong-digest":
+        current["digest"] = source.OWNER_FIRST_ARCHIVE
+    elif change == "wrong-name":
+        current["name"] = "other-artifact"
+    elif change == "wrong-archive-path":
+        current["archive_download_url"] = current["url"] + "/other"
+    elif change == "expired":
+        current["expired"] = True
+    elif change == "malformed-expiry":
+        current["expires_at"] = "yesterday"
+    job_name = "prometheus-owner-admission"
+    monkeypatch.setenv("GITHUB_JOB", job_name)
+    jobs = api.records[
+        f"/repos/{source.GHCR_REPOSITORY}/actions/runs/82/attempts/1/jobs?per_page=100&page=1"
+    ]
+    jobs["jobs"].append({**jobs["jobs"][0], "name": job_name, "id": 1234567})
+    jobs["total_count"] = len(jobs["jobs"])
+    if diagnostic is None:
+        result, _ = source._owner_stage_admission(
+            cast(Any, api), "qualification", expected_job=job_name
+        )
+        assert result["job"] == job_name and result["job_id"] == 1234567
+    else:
+        with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+            source._owner_stage_admission(cast(Any, api), "qualification", expected_job=job_name)
+
+
+@pytest.mark.parametrize("wrong_source", [False, True])
+def test_owner_stage_binds_protected_main_tool_archive_to_executor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wrong_source: bool
+) -> None:
+    api = _OwnerStage("qualification", 2678, tmp_path, monkeypatch)
+    record = api.records[f"/repos/{source.GHCR_REPOSITORY}/actions/artifacts/11"]
+    assert record["workflow_run"]["head_sha"] == api.grant["control"] != api.grant["p0"]
+    if wrong_source:
+        record["workflow_run"]["head_sha"] = api.grant["p0"]
+        with pytest.raises(source.QualificationError, match="^artifact_run_repository_source$"):
+            source._owner_stage_admission(cast(Any, api), "qualification")
+    else:
+        admission, _ = source._owner_stage_admission(cast(Any, api), "qualification")
+        assert admission["actual_prior_invocations"][0]["run_id"] == 81
+
+
+@pytest.mark.parametrize(
+    ("number", "purpose", "fault", "diagnostic"),
+    [
+        (2513, "tool", "", None),
+        (2678, "qualification", "", None),
+        (2678, "tool", "inadmissible", "owner_producer_nominated_ref"),
+        (2678, "tool", "foreign-owner", "owner_producer_native_owner"),
+        (2678, "tool", "changed-ref", "owner_producer_expected_ref"),
+        (2678, "qualification", "moved-main", "owner_producer_live_PR"),
+    ],
+)
+def test_owner_predispatch_cli_reads_exact_live_nomination_without_spending(
+    number: int,
+    purpose: str,
+    fault: str,
+    diagnostic: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    api = _OwnerStage(purpose, number, tmp_path, monkeypatch)
+    prefix = "/repos/" + source.GHCR_REPOSITORY
+    owner = dict(api.records[prefix]["owner"])
+    api.records["/user"] = owner
+    ref = "refs/heads/" + api.records[prefix + f"/pulls/{number}"]["head"]["ref"]
+    if fault == "inadmissible":
+        ref = "refs/heads/codex/review+dependency"
+    elif fault == "foreign-owner":
+        owner["id"] += 1
+    elif fault == "changed-ref":
+        ref += "-changed"
+    elif fault == "moved-main":
+        api.records[prefix + "/branches/main"]["commit"]["sha"] = "1" * 40
+    calls = []
+    capture = api._capture
+
+    def read(argv: list[str], maximum: int) -> bytes:
+        assert argv[:6] == [api.gh, "api", "--hostname", "github.com", "--method", "GET"]
+        assert "/actions/" not in argv[-1]
+        calls.append(argv[-1])
+        return capture(argv, maximum)
+
+    monkeypatch.setattr(api, "_capture", read)
+    monkeypatch.setattr(api, "close", lambda: None, raising=False)
+    monkeypatch.setattr(source, "GitHubRead", lambda *_args: api)
+    work = tmp_path / "preflight"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "prometheus",
+            "--operation",
+            "owner-preflight",
+            "--work-dir",
+            str(work),
+            "--timeout-seconds",
+            "360",
+            "--cleanup-seconds",
+            "30",
+            "--owner-pr",
+            str(number),
+            "--owner-binding",
+            source._owner_binding(api.grant),
+            "--owner-stage",
+            purpose,
+            "--owner-source-ref",
+            ref,
+        ],
+    )
+    assert source.main() == (1 if fault else 0)
+    output = capsys.readouterr()
+    if diagnostic is None:
+        checked = json.loads(output.out)
+        assert checked["source_ref"] == ref and checked["source"] == api.current
+        assert checked["executor_head"] == (api.grant["control"] if number != 2513 else api.current)
+        assert calls[0] == "/user"
+    else:
+        assert diagnostic in output.err
+    if fault == "inadmissible":
+        assert calls == [] and not work.exists()
+
+
+@pytest.mark.parametrize("stage", ["K", "C", "P0"])
+def test_owner_corrected_preparation_uses_reviewed_workflow_at_each_stage(
+    stage: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = _OwnerStage("tool", 2513, tmp_path, monkeypatch, corrected=True)
+    k, control, p0 = source.OWNER_CORRECTED_MATERIAL, api.grant["control"], api.grant["p0"]
+    helper, workflow, recipe = source.PRODUCER_FILES
+    slot = b'\nOWNER_CORRECTED_MATERIAL = ""  # pragma: allowlist secret\n'
+    prototype, designated, prepared = (api.files[revision] for revision in (k, control, p0))
+    assert prototype[helper].count(slot) == 1
+    assert (
+        prototype[helper].replace(slot, slot.replace(b'""', b'"' + k.encode() + b'"'))
+        == designated[helper]
+        == prepared[helper]
+    )
+    for name in (workflow, recipe, source.MANIFEST_PATH):
+        assert prototype[name] == designated[name] == prepared[name]
+    assert source.sha(prepared[workflow]) == _REVIEWED_OWNER_WORKFLOW_SHA256
+    source.verify_owner_corrected_bootstrap(cast(Any, api), control, p0)
+    api.files[{"K": k, "C": control, "P0": p0}[stage]][workflow] += b"\n# changed producer"
+    with pytest.raises(source.QualificationError, match="^owner_producer_corrected_source_bytes$"):
+        source.verify_owner_corrected_bootstrap(cast(Any, api), control, p0)
+
+
+def test_corrected_prepared_wrappers_preserve_runtime_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = _OwnerStage("tool", 2513, tmp_path, monkeypatch, corrected=True)
+    p0 = api.grant["p0"]
+    source.verify_owner_corrected_bootstrap(cast(Any, api), api.grant["control"], p0)
+    manifest = tmp_path / "image-manifest.json"
+    manifest.write_bytes(api.files[p0][source.MANIFEST_PATH])
+    prepared = source.read_image_manifest(
+        manifest, preparation=True, compiler_artifact=source.PREVIOUS_GO
+    )
+    assert [prepared["phase"], prepared["selection"], prepared["candidate"]] == [
+        "source_prepared",
+        None,
+        None,
+    ]
+    with pytest.raises(source.QualificationError, match="^source_prepared_not_consumable$"):
+        source.read_image_manifest(manifest, compiler_artifact=source.PREVIOUS_GO)
+
+
+def _corrected_caddy_compiler_manifest() -> bytes:
+    # Keep the native BuildKit field order and whitespace; the digest covers the raw bytes.
+    return b"""{
+  "schemaVersion": 2,
+  "mediaType": "application/vnd.oci.image.manifest.v1+json",
+  "config": {
+    "mediaType": "application/vnd.oci.image.config.v1+json",
+    "digest": "sha256:2dbac8dc2b997911a9fd53e07708bdb3f69676cb1ad5149f3a5446837fe69ded",
+    "size": 2560
+  },
+  "layers": [
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:da0a1c98e295b19bf90c5840431e659b00b7b814a34fb0f154b38040131cf2a1",
+      "size": 3873817
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:b4af416520b6a5b613ef975e7395c2a23fc65b68f0181e122b0449f7337534c4",
+      "size": 244469
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:c47c3303b1366b81636a10ea5346d0373fdfc43f512a0221b170c41406674d1c",
+      "size": 67533647
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:bafea23e65354b905b9525c475d3f2bc7b7ca878875cb19f1da66973ead13aee",
+      "size": 126
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:4f4fb700ef54461cfa02571ae0db9a0dc1e0cdb5577484a6d75e68dc38e8acc1",
+      "size": 32
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:4f4fb700ef54461cfa02571ae0db9a0dc1e0cdb5577484a6d75e68dc38e8acc1",
+      "size": 32,
+      "annotations": {
+        "buildkit/rewritten-timestamp": "1797465600"
+      }
+    }
+  ]
+}"""
+
+
+def test_caddy_compiler_manifest_binds_buildkit_output_and_registry_source() -> None:
+    raw = _corrected_caddy_compiler_manifest()
+    digest = "sha256:7a98818e36855681dc116d5166b30aa4efb7d8f6f7ece6d37d9653ab7e4bd215"
+    assert source.caddy_compiler_manifest(raw) == {
+        "mediaType": source.OCI_MANIFEST,
+        "digest": digest,
+        "size": 1512,
+    }
+    assert source.CADDY_COMPILER_SOURCE == "ghcr.io/katsiarynakavaleuskaya/pulseplate@" + digest
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        (b'"size": 2560', b'"size": 2650'),
+        (b"sha256:2dbac8", b"sha256:048705"),
+        (b"sha256:da0a1c", b"sha256:04c614"),
+        (b"sha256:4f4fb7", b"sha256:0f0ff4"),
+        (b"1797465600", b"1797465601"),
+        (b"\n  ", b" \n "),
+    ],
+)
+def test_caddy_compiler_manifest_rejects_changed_raw_bytes(
+    original: bytes, replacement: bytes
+) -> None:
+    raw = _corrected_caddy_compiler_manifest()
+    mutated = raw.replace(original, replacement, 1)
+    assert mutated != raw and len(mutated) == len(raw)
+    with pytest.raises(source.QualificationError, match="^caddy_compiler_manifest_digest$"):
+        source.caddy_compiler_manifest(mutated)
+
+
+def test_caddy_compiler_manifest_rejects_layout_index_or_truncated_body() -> None:
+    raw = _corrected_caddy_compiler_manifest()
+    for body in (b'{"schemaVersion":2,"manifests":[]}', raw[:-1], raw + b"\n"):
+        with pytest.raises(
+            source.QualificationError, match="^caddy_compiler_direct_manifest_size$"
+        ):
+            source.caddy_compiler_manifest(body)
+
+
+def test_caddy_compiler_oci_content_cannot_authorize_a_native_engine_or_child() -> None:
+    manifest = _corrected_caddy_compiler_manifest()
+    expected = source.CADDY_COMPILER_SOURCE
+    descriptor = source.caddy_compiler_manifest(manifest)
+    image = {"Id": descriptor["digest"], "Descriptor": descriptor, "RepoDigests": [expected]}
+    with pytest.raises(
+        source.QualificationError, match="^caddy_compiler_registry_image_profile_unqualified$"
+    ):
+        source.native_go_identity(image, None, manifest, expected_source=expected)
+    with pytest.raises(source.QualificationError, match="^caddy_compiler_direct_manifest_role$"):
+        source.native_go_identity(image, manifest, manifest, expected_source=expected)
+    with pytest.raises(source.QualificationError, match="^caddy_compiler_direct_manifest_role$"):
+        source.native_go_identity(image, None, manifest, indexed=True, expected_source=expected)
+    with pytest.raises(source.QualificationError, match="^caddy_compiler_manifest_digest$"):
+        source.native_go_identity(image, None, manifest[::-1], expected_source=expected)
+    with pytest.raises(source.QualificationError, match="^native_Go_index_required$"):
+        source.native_go_identity(image, None, manifest)
+    with pytest.raises(source.QualificationError, match="^native_container_expected_source_join$"):
+        source.native_container_image_identity(
+            {}, {"manifest": descriptor}, expected_source=expected
+        )
+
+
+def _retained_compiler_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, bytes, dict[str, Any]]:
+    archive = tmp_path / "retained.oci.tar"
+    archive.write_bytes(b"synthetic archived image for the native storage projection")
+    monkeypatch.setattr(source, "CADDY_RETAINED_COMPILER_BYTES", archive.stat().st_size)
+    monkeypatch.setattr(
+        source,
+        "CADDY_RETAINED_COMPILER_SOURCE",
+        "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest(),
+    )
+    raw = _corrected_caddy_compiler_manifest()
+    descriptor = source.caddy_compiler_manifest(raw)
+    image = {
+        "Id": descriptor["digest"],
+        "Os": "linux",
+        "Architecture": "amd64",
+        "RepoTags": ["pp2508-caddy-compiler:go1.26.12-alpine3.25"],
+        "RepoDigests": ["pp2508-caddy-compiler@" + descriptor["digest"]],
+        "Config": copy.deepcopy(source._CADDY_RETAINED_CONFIG_FIELDS),
+        "RootFS": {
+            "Type": "layers",
+            "Layers": list(source._CADDY_RETAINED_DIFF_IDS),
+        },
+        "Descriptor": {
+            **descriptor,
+            "annotations": {
+                "io.containerd.image.name": "docker.io/library/pp2508-caddy-compiler:go1.26.12-alpine3.25",
+                "org.opencontainers.image.created": "2026-12-17T00:00:00Z",
+                "org.opencontainers.image.ref.name": "go1.26.12-alpine3.25",
+            },
+        },
+    }
+    return archive, raw, image
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("", ""),
+        ("missing-default", "declared_data_keys"),
+        ("extra-default", "declared_data_keys"),
+        ("nondefault-entrypoint", "declared_data_type"),
+        ("integer-false", "declared_data_type"),
+        ("changed-command", "declared_data_value"),
+        ("wrong-rootfs", "declared_data_value"),
+        ("missing-descriptor", "declared_data_type"),
+    ],
+)
+def test_retained_caddy_compiler_engine_28_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
+) -> None:
+    archive, raw, image = _retained_compiler_fixture(tmp_path, monkeypatch)
+    image["Config"].update(_CURRENT_GO_CLASSIC_DEFAULTS)
+    relation = source.native_retained_caddy_compiler_identity(image, archive, raw)
+    assert relation["operand"] == image["Id"]
+    if not fault:
+        return
+    if fault == "missing-default":
+        del image["Config"]["Hostname"]
+    elif fault == "extra-default":
+        image["Config"]["ExposedPorts"] = {}
+    elif fault == "nondefault-entrypoint":
+        image["Config"]["Entrypoint"] = ["/bin/sh"]
+    elif fault == "integer-false":
+        image["Config"]["AttachStdin"] = 0
+    elif fault == "changed-command":
+        image["Config"]["Cmd"] = ["/bin/false"]
+    elif fault == "wrong-rootfs":
+        image["RootFS"]["Layers"].reverse()
+    else:
+        del image["Descriptor"]
+    with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
+        source.native_retained_caddy_compiler_identity(image, archive, raw)
+
+
+def test_retained_caddy_compiler_source_is_the_archive() -> None:
+    assert source.CADDY_RETAINED_COMPILER_BYTES == 71666176
+    assert source.CADDY_RETAINED_COMPILER_SOURCE == (
+        "sha256:9a8d9932f37e5c29329020adf79039633440c3ca1e3b1f91e8278765127e825e"
+    )
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("archive-size", "caddy_compiler_retained_archive"),
+        ("archive-digest", "caddy_compiler_retained_archive"),
+        ("manifest", "caddy_compiler_manifest_digest"),
+        ("tag", "declared_data_length"),
+        ("registry", "declared_data_value"),
+        ("config-id", "declared_data_value"),
+        ("platform", "declared_data_value"),
+        ("diff-ids", "declared_data_value"),
+        ("env", "declared_data_length"),
+        ("descriptor-annotations", "declared_data_keys"),
+    ],
+)
+def test_retained_caddy_compiler_requires_original_archive_and_load_projection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
+) -> None:
+    archive, raw, image = _retained_compiler_fixture(tmp_path, monkeypatch)
+    source.native_retained_caddy_compiler_identity(image, archive, raw)
+    if fault == "archive-size":
+        archive.write_bytes(b"")
+    elif fault == "archive-digest":
+        archive.write_bytes(b"x" * archive.stat().st_size)
+    elif fault == "manifest":
+        raw = raw[::-1]
+    elif fault == "tag":
+        image["RepoTags"].append("extra")
+    elif fault == "registry":
+        image["RepoDigests"] = [source.CADDY_COMPILER_SOURCE]
+    elif fault == "config-id":
+        image["Id"] = source._CADDY_COMPILER_CONFIG
+    elif fault == "platform":
+        image["Architecture"] = "arm64"
+    elif fault == "diff-ids":
+        image["RootFS"]["Layers"].reverse()
+    elif fault == "env":
+        image["Config"]["Env"].append("GOTOOLCHAIN=auto")
+    else:
+        del image["Descriptor"]["annotations"]
+    with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
+        source.native_retained_caddy_compiler_identity(image, archive, raw)
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (None, ""),
+        ("registry", "native_container_expected_source_join"),
+        ("relation", "declared_data_value"),
+        ("config", "caddy_compiler_retained_container"),
+        ("image", "declared_data_value"),
+        ("config-image", "declared_data_value"),
+        ("descriptor", "declared_data_type"),
+        ("annotation", "declared_data_keys"),
+        ("platform", "declared_data_value"),
+    ],
+)
+def test_retained_caddy_compiler_child_requires_loaded_operand_and_archive_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str
+) -> None:
+    archive, raw, image = _retained_compiler_fixture(tmp_path, monkeypatch)
+    relation = source.native_retained_caddy_compiler_identity(image, archive, raw)
+    expected = source.CADDY_RETAINED_COMPILER_SOURCE
+    assert relation["operand"] == image["Id"] == relation["engine_id"]
+    assert relation["requested_root"] == expected
+    actual = {
+        "Image": image["Id"],
+        "Config": {"Image": image["Id"]},
+        "ImageManifestDescriptor": {
+            **image["Descriptor"],
+            "platform": {"architecture": "amd64", "os": "linux"},
+        },
+    }
+    source.native_container_image_identity(actual, relation, expected_source=expected)
+    if fault is None:
+        return
+    if fault == "registry":
+        expected = source.CADDY_COMPILER_SOURCE
+    elif fault == "relation":
+        relation["requested_root"] = source.CADDY_COMPILER_SOURCE
+    elif fault == "config":
+        del actual["Config"]
+    elif fault == "image":
+        actual["Image"] = relation["config_digest"]
+    elif fault == "config-image":
+        actual["Config"]["Image"] = source.CADDY_RETAINED_COMPILER_TAG
+    elif fault == "descriptor":
+        del actual["ImageManifestDescriptor"]
+    elif fault == "annotation":
+        del actual["ImageManifestDescriptor"]["annotations"]
+    else:
+        actual["ImageManifestDescriptor"]["platform"]["architecture"] = "arm64"
+    with pytest.raises(source.QualificationError, match=rf"\A{diagnostic}\Z"):
+        source.native_container_image_identity(actual, relation, expected_source=expected)
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (None, None),
+        ("extra_file", "owner_fourth_material_paths"),
+        ("fork", "owner_fourth_direct_material"),
+        ("old_manifest", "owner_fourth_prepared_source"),
+        ("self_designation", "owner_fourth_designated_source"),
+        ("missing_pin", "owner_fourth_incumbent_callers"),
+        ("cd_extra_byte", "publisher_stabilization_producer_caller_bytes"),
+        ("altered_wrapper", "owner_producer_corrected_deploy_wrapper_bytes"),
+    ],
+)
+def test_owner_fourth_prepared_control_and_rendered_callers(
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str | None,
+    diagnostic: str | None,
+) -> None:
+    from types import SimpleNamespace
+    from tests.test_docker_runtime_dependency_surface import _publisher_git_fixture_objects
+
+    endpoints, blob, node = _publisher_git_fixture_objects(None)
+    payloads: dict[str, dict[str, tuple[str, bytes]]] = {}
+
+    def commit(parent: str | None, files: dict[str, tuple[str, bytes]], label: str) -> str:
+        revision = node(parent, files, label)
+        payloads[revision] = files
+        names = {
+            p
+            for p in files.keys() | payloads.get(parent or "", {}).keys()
+            if files.get(p) != payloads.get(parent or "", {}).get(p)
+        }
+        endpoints[f"/commits/{revision}?per_page=100&page=1"] = {
+            "sha": revision,
+            "parents": [{"sha": parent}] if parent else [],
+            "files": [{"filename": n, "status": "modified"} for n in names],
+        }
+        return revision
+
+    def diff(
+        before: dict[str, tuple[str, bytes]], after: dict[str, tuple[str, bytes]]
+    ) -> tuple[frozenset[str], str]:
+        changed = {}
+        for path in before.keys() | after.keys():
+            old, new = before.get(path), after.get(path)
+            if old != new:
+                changed[path] = (
+                    (old[0], blob(old[1])) if old else None,
+                    (new[0], blob(new[1])) if new else None,
+                )
+        return (
+            frozenset(changed),
+            hashlib.sha256(
+                json.dumps(changed, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest(),
+        )
+
+    def files(rev: str, paths: tuple[str, ...]) -> dict[str, bytes]:
+        return {p: payloads[rev][p][1] for p in paths}
+
+    def inventory(rev: str) -> str:
+        return source.sha(
+            source.canonical_data(
+                {
+                    p: {"bytes": len(b), "sha256": source.sha(b)}
+                    for p, b in files(rev, (*source.PRODUCER_FILES, source.MANIFEST_PATH)).items()
+                }
+            )
+        )
+
+    def prototype(control: str, helper: bytes) -> bytes:
+        ref = (control + "\n") * 4
+        assertion = f'len(raw) != {len(helper)} or hashlib.sha256(raw).hexdigest() != "{source.sha(helper)}"\n'
+        row = rf"100644 blob {blob(helper)}\tscripts/ci/prometheus_source_image.py\0" + "\n"
+        return (ref + assertion * 3 + row * 3).encode()
+
+    helper, workflow, recipe = source.PRODUCER_FILES
+    ci, cd, nightly = source.OWNER_BOOTSTRAP_WORKFLOWS
+    prior = b"previous helper"
+    prior_control = "d" * 40
+    p0_files = {
+        n: ("100644", data)
+        for n, data in (
+            (helper, prior),
+            (workflow, b"workflow"),
+            (recipe, b"recipe"),
+            (source.MANIFEST_PATH, b"prepared"),
+        )
+    }
+    first = commit(None, p0_files, "third P0")
+    p1 = commit(first, {**p0_files, source.MANIFEST_PATH: ("100644", b"tool selected")}, "third P1")
+    index = source.MANIFEST_PATH
+    selected = b"pair selected"
+    p2 = commit(p1, {**p0_files, index: ("100644", selected)}, "third P2")
+    suffix = b" # pragma: allowlist secret - public source digest"
+
+    def wrapper(raw: bytes) -> bytes:
+        return b'PROMETHEUS_CONTRACT_HELPER_SHA256="' + source.sha(raw).encode() + b'"' + suffix
+
+    am = b"  ALERTMANAGER_CONTROLLER_SOURCE: '7ac70b7c8097695a4049b50a5bf1eb9afa58b752'"  # pragma: allowlist secret - public fixture
+    old_am = b"  ALERTMANAGER_CONTROLLER_SOURCE: 'old W2'"
+    initial = {
+        **payloads[p2],
+        "scripts/AGENTS.md": ("100644", b"old guidance"),
+        ".secrets.baseline": ("100644", b"old baseline"),
+        ci: ("100644", old_am + b"\n" + prototype(prior_control, prior)),
+        cd: ("100644", old_am + b"\n" + prototype(prior_control, prior)),
+        nightly: (
+            "100644",
+            f"          CONTROLLER_SHA: {prior_control} # pragma: allowlist secret - public trusted control commit\n".encode(),
+        ),
+        **{n: ("100755", wrapper(prior)) for n in source.OWNER_BOOTSTRAP_DEPLOY_WRAPPERS},
+    }
+    w = commit(p2, initial, "W2")
+    for attr, val in {
+        "_OWNER_W2": w,
+        "_OWNER_THIRD_CONTROL": prior_control,
+        "_OWNER_THIRD_P0": first,
+        "_OWNER_THIRD_P1": p1,
+        "_OWNER_THIRD_P2": p2,
+        "_OWNER_THIRD_P0_DIGEST": inventory(first),
+        "_OWNER_THIRD_P1_DIGEST": inventory(p1),
+        "_OWNER_THIRD_P2_RAW": source.sha(selected),
+    }.items():
+        monkeypatch.setattr(source, attr, val)
+    edges = []
+    last = w
+    for path in ("scripts/AGENTS.md", ".secrets.baseline"):
+        tree = {**payloads[last], path: ("100644", b"updated")}
+        names, digest = diff(payloads[last], tree)
+        last = commit(last, tree, path)
+        edges.append((last, digest, names))
+    monkeypatch.setattr(source, "_OWNER_COMPILER_PREFIX", tuple(edges))
+    empty = b' = ""  # pragma: allowlist secret\n'
+    candidate = (
+        b"reviewed native helper\nOWNER_COMPILER_K"
+        + empty
+        + b"OWNER_COMPILER_DELTA"
+        + empty.rstrip(b"\n")
+        + b" - reviewed fourth compiler material delta\n"
+    )
+    material = {
+        **tree,
+        helper: ("100644", candidate),
+        index: ("100644", b"prepared"),
+        "new.py": ("100644", b"new"),
+    }
+    for n in (ci, cd):
+        material[n] = ("100644", tree[n][1].replace(old_am, am))
+    material[cd] = ("100644", material[cd][1] + b"new reviewed publisher\n")
+    if fault == "old_manifest":
+        material[index] = ("100644", selected)
+    if fault == "missing_pin":
+        material[cd] = ("100644", material[cd][1].replace(am, b"old"))
+    pathset, k_digest = diff(tree, material)
+    monkeypatch.setattr(source, "OWNER_FOURTH_MATERIAL_PATHS", pathset)
+    if fault == "extra_file":
+        material["foreign.md"] = ("100644", b"no")
+    k = commit(w if fault == "fork" else last, material, "K4")
+    monkeypatch.setattr(source, "OWNER_COMPILER_K", k)
+    monkeypatch.setattr(source, "OWNER_COMPILER_DELTA", k_digest)
+    actual = candidate.replace(b'""', f'"{k}"'.encode(), 1).replace(
+        b'""', f'"{k_digest}"'.encode(), 1
+    )
+    if fault == "self_designation":
+        actual += b"extra"
+    designated = {**material, helper: ("100644", actual)}
+    c = commit(k, designated, "C4")
+    prep = dict(designated)
+    for n in (ci, cd):
+        prep[n] = (
+            "100644",
+            prep[n][1].replace(prototype(prior_control, prior), prototype(c, actual)),
+        )
+    if fault == "cd_extra_byte":
+        prep[cd] = ("100644", prep[cd][1] + b"extra")
+    prep[nightly] = ("100644", prep[nightly][1].replace(prior_control.encode(), c.encode()))
+    for n in source.OWNER_BOOTSTRAP_DEPLOY_WRAPPERS:
+        prep[n] = ("100755", wrapper(actual))
+    if fault == "altered_wrapper":
+        n = source.OWNER_BOOTSTRAP_DEPLOY_WRAPPERS[0]
+        prep[n] = ("100755", prep[n][1] + b"unsafe")
+    p0 = commit(c, prep, "P04")
+    transport = SimpleNamespace(
+        deadline=time.monotonic() + 30,
+        json=lambda path: endpoints[path.removeprefix("/repos/" + source.GHCR_REPOSITORY)],
+    )
+    api = cast(Any, source._OwnerStageRead(cast(Any, transport)))
+    if diagnostic:
+        with pytest.raises(source.QualificationError, match=diagnostic):
+            source.verify_owner_corrected_bootstrap(api, c, p0)
+    else:
+        source.verify_owner_corrected_bootstrap(api, c, p0)
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (None, None),
+        ("missing_B3", "owner_producer_stage_prefix"),
+        ("wrong_PG3", "owner_compiler_historical_job"),
+        ("wrong_archive", "owner_compiler_historical_artifact"),
+        ("wrong_actor", "owner_producer_stage_prefix"),
+        ("rerun", "owner_producer_original_attempt"),
+        ("late_PG3", "owner_producer_predecessor_before_release"),
+        ("T4_too_soon", "owner_producer_predecessor_before_release"),
+    ],
+)
+def test_owner_fourth_stage_census_keeps_full_completed_prior_generation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str | None,
+    diagnostic: str | None,
+) -> None:
+    native = _OwnerStage("pair", 2513, tmp_path, monkeypatch, corrected=True)
+    control = native.grant["control"]
+    prefix = f"/repos/{source.GHCR_REPOSITORY}"
+    k = native.records[prefix + f"/commits/{control}?per_page=100&page=1"]["parents"][0]["sha"]
+    monkeypatch.setattr(source, "OWNER_COMPILER_K", k)
+    expected = (
+        (
+            47685562020,
+            "tool",
+            "5fc718106f31d01b4e38eab78618e44d9eabc1b3",  # pragma: allowlist secret - historical public Git object
+            (
+                (
+                    146196426528,
+                    "prometheus-oras-qualification",
+                    16002413459,
+                    16482382,
+                    "prometheus-oras",
+                ),
+            ),
+        ),
+        (
+            47694931224,
+            "qualification",
+            "e258c34913d2405776e9e62bc62e53ccb10204d5",  # pragma: allowlist secret - historical public Git object
+            (
+                (
+                    146225910176,
+                    "prometheus-source-qualification",
+                    16007392090,
+                    61236540,
+                    "prometheus-source-qualification",
+                ),
+                (
+                    146225910079,
+                    "prometheus-ghcr-package-qualification",
+                    16007205739,
+                    606,
+                    "prometheus-ghcr-package",
+                ),
+            ),
+        ),
+        (
+            47698436151,
+            "pair",
+            "e258c34913d2405776e9e62bc62e53ccb10204d5",  # pragma: allowlist secret - historical public Git object
+            (
+                (
+                    146236941977,
+                    "prometheus-source-build-pair",
+                    16008991416,
+                    939172858,
+                    "prometheus-source-candidate",
+                ),
+            ),
+        ),
+    )
+    for index, (run_id, stage, head, jobs) in enumerate(expected, 2):
+        if fault == "missing_B3" and stage == "pair":
+            continue
+        grant = {
+            **native.grant,
+            "control": source._OWNER_THIRD_CONTROL,
+            "p0": source._OWNER_THIRD_P0,
+            "source": head,
+            "source_digest": (
+                source._OWNER_THIRD_P0_DIGEST if stage == "tool" else source._OWNER_THIRD_P1_DIGEST
+            ),
+        }
+        started = f"2026-11-01T00:{index}1:00Z"
+        record = {
+            **native.listed[-1],
+            "id": run_id,
+            "head_sha": head,
+            "status": "completed",
+            "conclusion": "success",
+            "created_at": f"2026-11-01T00:{index}0:00Z",
+            "run_started_at": started,
+            "display_title": f"PP/2513/{source._owner_stage_code(stage)}/{source._owner_binding(grant)}",
+        }
+        if fault == "wrong_actor" and stage == "pair":
+            record["actor"] = {**record["actor"], "id": 42}
+        if fault == "rerun" and stage == "tool":
+            record["run_attempt"] = 2
+        native.listed.append(record)
+        native.records[prefix + f"/actions/runs/{run_id}/attempts/1"] = record
+        reports = []
+        for j, (job_id, name, artifact, size, archive_name) in enumerate(jobs):
+            end = f"2026-11-01T00:{index}5:00Z"
+            if fault == "late_PG3" and name == source.P062_COMPANION:
+                end = "2026-11-01T00:40:00Z"
+            if fault == "T4_too_soon" and stage == "pair":
+                end = "2026-11-01T00:58:00Z"
+            reports.append(
+                {
+                    "id": job_id,
+                    "name": name,
+                    "run_id": run_id,
+                    "run_attempt": 1,
+                    "head_sha": head,
+                    "status": "completed",
+                    "conclusion": (
+                        "failure"
+                        if fault == "wrong_PG3" and name == source.P062_COMPANION
+                        else "success"
+                    ),
+                    "started_at": started,
+                    "completed_at": end,
+                }
+            )
+            native.records[prefix + f"/actions/artifacts/{artifact}"] = {
+                "id": artifact,
+                "name": f"{archive_name}-{run_id}-1",
+                "size_in_bytes": size,
+                "digest": (
+                    "sha256:" + "0" * 64
+                    if fault == "wrong_archive" and stage == "pair"
+                    else source._OWNER_THIRD_RUNS[run_id][1][j].digest
+                ),
+                "workflow_run": {
+                    "id": run_id,
+                    "head_sha": head,
+                    "head_branch": record["head_branch"],
+                    "repository_id": 1043311030,
+                    "head_repository_id": 1043311030,
+                },
+            }
+        native.records[prefix + f"/actions/runs/{run_id}/attempts/1/jobs?per_page=100&page=1"] = {
+            "total_count": len(reports),
+            "jobs": reports,
+        }
+
+    def observe() -> list[dict[str, Any]]:
+        api = cast(Any, native)
+        stages = source._owner_original_stages(
+            api, native.grant, "pair", source.OWNER_BOOTSTRAP_REF, "2026-11-01T00:00:00Z"
+        )
+        observed, _ = source._owner_job_observations(
+            api, stages, "pair", "prometheus-source-build-pair", native.grant
+        )
+        return observed
+
+    if diagnostic:
+        with pytest.raises(source.QualificationError, match=diagnostic):
+            observe()
+    else:
+        rows = observe()
+        assert [r["job_id"] for r in rows[2:6]] == [
+            146196426528,
+            146225910176,
+            146225910079,
+            146236941977,
+        ]
+        assert [r["run_id"] for r in rows[6:]] == [81, 82, 82, 83]
+
+
+@pytest.mark.parametrize("stage", ["tool", "qualification", "pair"])
+@pytest.mark.parametrize("bad_archive", [False, True])
+def test_prometheus_compress_fourth_generation_requires_all_historic_receipts(
+    monkeypatch: pytest.MonkeyPatch, stage: str, bad_archive: bool
+) -> None:
+    run_id, subjects = next(
+        (run_id, jobs)
+        for run_id, (phase, jobs) in source._OWNER_FOURTH_RUNS.items()
+        if phase == stage
+    )
+    head = source._OWNER_FOURTH_P0 if stage == "tool" else source._OWNER_FOURTH_P1
+    refs = (
+        "2026-12-12T05:00:00Z",
+        "2026-12-12T05:01:00Z",
+        "2026-12-12T05:02:00Z",
+        "2026-12-12T05:03:00Z",
+    )
+    original = {"id": run_id, "created_at": refs[0], "run_started_at": refs[1]}
+    branch = source.OWNER_BOOTSTRAP_REF.removeprefix("refs/heads/")
+    records = {
+        f"/repos/{source.GHCR_REPOSITORY}/actions/artifacts/{item.artifact_id}": {
+            "id": item.artifact_id,
+            "name": item.artifact_name,
+            "digest": (
+                "sha256:" + "0" * 64 if bad_archive and item == subjects[-1] else item.digest
+            ),
+            "size_in_bytes": item.size,
+            "workflow_run": {
+                "id": run_id,
+                "head_sha": head,
+                "head_branch": branch,
+                "repository_id": 1043311030,
+                "head_repository_id": 1043311030,
+            },
+        }
+        for item in subjects
+    }
+    native_jobs = [
+        {
+            "id": item.job_id,
+            "name": item.job,
+            "run_id": run_id,
+            "run_attempt": 1,
+            "head_sha": head,
+            "status": "completed",
+            "conclusion": "success",
+            "started_at": refs[2],
+            "completed_at": refs[3],
+        }
+        for item in subjects
+    ]
+
+    def corroborate(run: dict[str, Any], binding: dict[str, Any], purpose: str) -> None:
+        assert run is original and purpose == stage
+        nomination = binding["owner_execution"]["nomination"]
+        assert nomination["pr"] == "2513"
+        assert nomination["control"] == source._OWNER_FOURTH_CONTROL
+        assert nomination["source"] == head
+
+    from types import SimpleNamespace
+
+    api = cast(source.GitHubRead, SimpleNamespace(json=records.__getitem__))
+    monkeypatch.setattr(source, "_verified_owner_original", corroborate)
+    monkeypatch.setattr(source, "_owner_stage_jobs", lambda _api, _run: native_jobs)
+    if bad_archive:
+        with pytest.raises(source.QualificationError, match="owner_compiler_historical_artifact"):
+            source._owner_prior_generation_stage(api, original)
+    else:
+        rows = source._owner_prior_generation_stage(api, original)
+        assert [row["job_id"] for row in rows] == [item.job_id for item in subjects]
+        assert {row["head"] for row in rows} == {head}
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_owner_pair_resolves_qualification_only_on_fresh_executor(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ambiguous: bool,
+) -> None:
+    from types import SimpleNamespace
+
+    native = _OwnerStage("pair", 2513, tmp_path, monkeypatch, corrected=True)
+    admission, _ = source._owner_stage_admission(cast(Any, native), "pair")
+    qjob = source.P062_JOB_NAMES["qualification"]
+    old = {
+        "job": qjob,
+        "run_id": 47694931224,
+        "job_id": 146225910176,
+        "head": admission["executor_head"] if ambiguous else source._OWNER_THIRD_P1,
+    }
+    admission["actual_prior_invocations"].insert(0, old)
+    aid = 4432
+    root = Path(source.__file__).resolve().parents[2]
+    for path in source.PRODUCER_FILES:
+        assert (root / path).read_bytes() == native.files[native.current][path]
+    manifest = root / source.MANIFEST_PATH
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_bytes(native.files[native.current][source.MANIFEST_PATH])
+
+    def acquire(api: Any, artifact: int, destination: Path, **kwargs: Any) -> dict[str, Any]:
+        assert artifact == aid and kwargs == dict(
+            expected_run=82, expected_job=qjob, expected_head=native.current
+        )
+        prefix = f"/repos/{source.GHCR_REPOSITORY}"
+        run = native.records[prefix + "/actions/runs/82/attempts/1"]
+        job = native.records[prefix + "/actions/runs/82/attempts/1/jobs?per_page=100&page=1"][
+            "jobs"
+        ][0]
+        return {"run": run, "job": job}
+
+    monkeypatch.setattr(source, "authenticated_artifact", acquire)
+    api = cast(
+        Any,
+        SimpleNamespace(
+            json=lambda path: {"total_count": 1},
+            pages=lambda *args: [{"name": "prometheus-source-qualification-82-1", "id": aid}],
+            source_files=native.source_files,
+        ),
+    )
+    if ambiguous:
+        with pytest.raises(source.QualificationError, match="owner_producer_one_Q"):
+            source._current_qualification_artifact(api, root, admission, tmp_path / "q.zip")
+    else:
+        assert (
+            source._current_qualification_artifact(api, root, admission, tmp_path / "q.zip")["job"][
+                "run_id"
+            ]
+            == 82
+        )
+
+
+@pytest.mark.parametrize(
+    "fault", ["missing", "stale", "duplicate", "replacement", "wrong-sum", "compress", None]
+)
+def test_prometheus_xnet064_both_linked_modules_required(fault: str | None) -> None:
+    network = f"\tdep\tgolang.org/x/net\tv0.64.0\t{source.XNET064_SUM}\n"
+    compress = f"\tdep\t{source.COMPRESS_MODULE}\tv1.20.2\t{source.COMPRESS_FIXED_SUM}\n"
+    if fault == "missing":
+        network = ""
+    elif fault == "stale":
+        network = network.replace("v0.64.0", "v0.62.0")
+    elif fault == "duplicate":
+        network *= 2
+    elif fault == "replacement":
+        network += "\t=>\tsomewhere.else/net\tv0.64.0\th1:untrusted\n"
+    elif fault == "wrong-sum":
+        network = network.replace(source.XNET064_SUM, "h1:wrong")
+    elif fault == "compress":
+        compress = compress.replace("v1.20.2", "v1.20.0")
+    raw = (compress + network).encode()
+    if fault is None:
+        source._require_fixed_compress_buildinfo(raw, xnet064=True)
+    else:
+        with pytest.raises(source.QualificationError, match="prometheus_buildinfo_"):
+            source._require_fixed_compress_buildinfo(raw, xnet064=True)
+
+
+@pytest.mark.parametrize(
+    "fault", [None, "omission", "extra", "replace", "old", "compress", "sum", "incumbent"]
+)
+def test_prometheus_xnet064_exact_selection_delta(fault: str | None) -> None:
+    versions = {
+        "crypto": ("v0.58.0", "v0.60.0"),
+        "mod": ("v0.41.0", "v0.42.0"),
+        "net": ("v0.62.0", "v0.64.0"),
+        "sync": ("v0.24.0", "v0.25.0"),
+        "sys": ("v0.49.0", "v0.50.0"),
+        "term": ("v0.47.0", "v0.48.0"),
+        "text": ("v0.43.0", "v0.44.0"),
+        "tools": ("v0.51.0", "v0.52.0"),
+    }
+    initial: dict[str, Any] = {
+        "golang.org/x/" + name: {"Version": pair[0]} for name, pair in versions.items()
+    }
+    initial[source.COMPRESS_MODULE] = {"Version": "v1.20.2", "Sum": source.COMPRESS_FIXED_SUM}
+    for index in range(415 - len(initial)):
+        initial[f"fixture.invalid/module{index}"] = {"Version": "v1.0.0"}
+    final = copy.deepcopy(initial)
+    for name, pair in versions.items():
+        final["golang.org/x/" + name]["Version"] = pair[1]
+    final["golang.org/x/net"]["Sum"] = source.XNET064_SUM
+    if fault == "omission":
+        del final["golang.org/x/sys"]
+    elif fault == "extra":
+        final["fixture.invalid/module2"]["Version"] = "v1.0.1"
+    elif fault == "replace":
+        final["golang.org/x/tools"]["Replace"] = {"Path": "fixture.invalid"}
+    elif fault == "old":
+        final["golang.org/x/net"]["Version"] = "v0.62.0"
+    elif fault == "compress":
+        for selected in (initial, final):
+            selected[source.COMPRESS_MODULE]["Version"] = "v1.20.0"
+    elif fault == "sum":
+        final["golang.org/x/net"]["Sum"] = "h1:wrong"
+    elif fault == "incumbent":
+        initial["golang.org/x/net"]["Version"] = "v0.60.0"
+    transitions = [{"Path": name} for name in sorted(initial) if initial[name] != final.get(name)]
+    if fault is None:
+        source._require_xnet064_transition({"selected": initial}, {"selected": final}, transitions)
+    else:
+        with pytest.raises(source.QualificationError, match="prometheus_xnet064_exact_transition"):
+            source._require_xnet064_transition(
+                {"selected": initial}, {"selected": final}, transitions
+            )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "designation",
+        "wrong-parent",
+        "missing-spent-ancestor",
+        "recipe",
+        "old-Q",
+        "caller",
+        "mixed-pins",
+        "stale-AM",
+    ],
+)
+def test_owner_2508_requires_separate_designation_and_exact_preparation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    fixture = _OwnerStage("qualification", 2508, tmp_path, monkeypatch)
+    prefix = "/repos/" + source.GHCR_REPOSITORY
+    control, p0 = fixture.grant["control"], fixture.grant["p0"]
+    if fault == "designation":
+        monkeypatch.setattr(source, "OWNER_2508_MATERIAL", "")
+    elif fault == "wrong-parent":
+        fixture.records[prefix + f"/commits/{control}?per_page=100&page=1"]["parents"] = [
+            {"sha": source.OWNER_2508_PREDECESSOR}
+        ]
+    elif fault == "missing-spent-ancestor":
+        endpoint = prefix + f"/compare/{source.OWNER_2508_SPENT_P1}...{source.OWNER_2508_MATERIAL}"
+        fixture.records[endpoint]["merge_base_commit"]["sha"] = source.OWNER_2508_PREDECESSOR
+    elif fault == "recipe":
+        fixture.files[source.OWNER_2508_MATERIAL][source.PRODUCER_FILES[2]] += b"# drift\n"
+    elif fault == "old-Q":
+        event = json.loads(fixture.event.read_bytes())
+        event["inputs"]["prometheus_module_action"] = "xnet062-replay"
+        fixture.event.write_bytes(source.canonical_data(event))
+    elif fault == "caller":
+        fixture.files[p0][source.OWNER_BOOTSTRAP_WORKFLOWS[0]] += b"# drift\n"
+    elif fault == "stale-AM":
+        am = "scripts/ci/fetch_docker_source_artifacts.py"
+        fixture.files[source.OWNER_2508_MATERIAL][am] = fixture.files[
+            source.OWNER_2508_PREDECESSOR
+        ][am]
+    elif fault == "mixed-pins":
+        fixture.files[p0][source.OWNER_BOOTSTRAP_DEPLOY_WRAPPERS[0]] += b"# drift\n"
+    with pytest.raises(
+        source.QualificationError,
+        match={
+            "designation": "owner_2508_designated_control_edges",
+            "wrong-parent": "owner_2508_designated_control_edges",
+            "missing-spent-ancestor": "native_ancestor_relation",
+            "recipe": "owner_2508_prepared_producer_inputs",
+            "old-Q": "owner_producer_actual_dispatch",
+            "caller": "publisher_stabilization_producer_caller_bytes",
+            "mixed-pins": "owner_producer_corrected_deploy_wrapper_bytes",
+            "stale-AM": "owner_2508_am_helper_transition",
+        }[fault],
+    ):
+        source._owner_stage_admission(cast(Any, fixture), "qualification")
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("missing-original-pair", "owner_producer_stage_prefix"),
+        ("rerun-original-pair", "owner_producer_original_attempt"),
+        ("original-title", "owner_2508_spent_generation"),
+        ("original-listing-creation", "owner_2508_spent_generation"),
+        ("original-attempt-creation", "owner_2508_spent_generation"),
+        ("original-start", "owner_2508_spent_generation"),
+        ("original-outcome", "owner_2508_spent_generation"),
+        ("listing-outcome", "owner_2508_spent_generation"),
+        ("unexpected-executed-job", "owner_2508_spent_generation"),
+        ("changed-admission-job", "owner_2508_spent_generation"),
+        ("missing-skipped-pair", "owner_2508_spent_generation"),
+        ("changed-skipped-pair-start", "owner_2508_spent_generation"),
+    ],
+)
+def test_owner_2508_rejects_altered_spent_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
+) -> None:
+    fixture = _OwnerStage("tool", 2508, tmp_path, monkeypatch)
+    original_pair = next(row for row in fixture.listed if row["id"] == 50073879673)
+    endpoint = f"/repos/{source.GHCR_REPOSITORY}/actions/runs/50073879673/attempts/1"
+    attempt = fixture.records[endpoint]
+    jobs = fixture.records[endpoint + "/jobs?per_page=100&page=1"]
+    skipped_pair = next(job for job in jobs["jobs"] if job["id"] == 154376821713)
+    if fault == "missing-original-pair":
+        fixture.listed.remove(original_pair)
+    elif fault == "rerun-original-pair":
+        original_pair["run_attempt"] = 2
+    elif fault == "original-title":
+        for row in (original_pair, attempt):
+            row["display_title"] = row["display_title"][:-1] + "9"
+    elif fault == "original-listing-creation":
+        original_pair["created_at"] = "2026-12-17T14:18:28Z"
+    elif fault == "original-attempt-creation":
+        attempt["created_at"] = "2026-12-17T14:18:31Z"
+    elif fault == "original-start":
+        for row in (original_pair, attempt):
+            row["run_started_at"] = "2026-12-17T14:18:30Z"
+    elif fault == "listing-outcome":
+        original_pair["conclusion"] = "success"
+    elif fault == "original-outcome":
+        for row in (original_pair, attempt):
+            row["conclusion"] = "success"
+    elif fault == "unexpected-executed-job":
+        unrelated = next(job for job in jobs["jobs"] if job["id"] == 154376820341)
+        unrelated["conclusion"] = "success"
+    elif fault == "changed-admission-job":
+        jobs["jobs"][0]["id"] += 1
+    elif fault == "missing-skipped-pair":
+        jobs["jobs"].remove(skipped_pair)
+        jobs["total_count"] -= 1
+    elif fault == "changed-skipped-pair-start":
+        skipped_pair["started_at"] = "2026-12-17T14:19:15Z"
+    with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+        source._owner_stage_admission(cast(Any, fixture), "tool")
+
+
+@pytest.mark.parametrize(
+    ("listed_at", "attempt_at", "started_at", "diagnostic"),
+    [
+        pytest.param(
+            "2026-12-18T00:59:00Z",
+            "2026-12-18T00:59:01Z",
+            "2026-12-18T00:59:00Z",
+            None,
+            id="valid-original-clock-difference",
+        ),
+        pytest.param(
+            "2026-12-17T14:19:16Z",
+            "2026-12-17T14:19:18Z",
+            "2026-12-17T14:19:17Z",
+            "owner_producer_predecessor_before_release",
+            id="premature-listing",
+        ),
+        pytest.param(
+            "2026-12-17T14:19:18Z",
+            "2026-12-17T14:19:16Z",
+            "2026-12-17T14:19:17Z",
+            "owner_producer_predecessor_before_release",
+            id="premature-attempt",
+        ),
+        pytest.param(
+            "2026-12-17T14:19:17Z",
+            "2026-12-17T14:19:18Z",
+            "2026-12-17T14:19:16Z",
+            "owner_producer_predecessor_before_release",
+            id="premature-run-start",
+        ),
+        pytest.param(
+            "2026-12-18T01:00:01Z",
+            "2026-12-18T00:58:00Z",
+            "2026-12-18T00:59:00Z",
+            "owner_producer_stage_binding",
+            id="listing-after-job",
+        ),
+        pytest.param(
+            "2026-12-18T00:58:00Z",
+            "2026-12-18T01:00:01Z",
+            "2026-12-18T00:59:00Z",
+            "owner_producer_stage_binding",
+            id="attempt-after-job",
+        ),
+        pytest.param(
+            "2026-12-18T00:58:00Z",
+            "2026-12-18T00:58:00Z",
+            "2026-12-18T01:00:01Z",
+            "owner_producer_stage_binding",
+            id="run-start-after-job",
+        ),
+    ],
+)
+def test_owner_2508_bounds_all_live_release_clocks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    listed_at: str,
+    attempt_at: str,
+    started_at: str,
+    diagnostic: str | None,
+) -> None:
+    fixture = _OwnerStage("tool", 2508, tmp_path, monkeypatch)
+    listing = fixture.listed[-1]
+    endpoint = f"/repos/{source.GHCR_REPOSITORY}/actions/runs/81/attempts/1"
+    fixture.records[endpoint] = {**listing, "created_at": attempt_at, "run_started_at": started_at}
+    listing.update(created_at=listed_at, run_started_at=started_at)
+    if diagnostic is None:
+        admission, _ = source._owner_stage_admission(cast(Any, fixture), "tool")
+        assert admission["run_id"] == 81
+        assert len(admission["actual_prior_invocations"]) == 6
+    else:
+        with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+            source._owner_stage_admission(cast(Any, fixture), "tool")
+
+
+def test_owner_2508_spent_release_floor_covers_every_executed_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = _OwnerStage("tool", 2508, tmp_path, monkeypatch)
+    fixture.listed = [row for row in fixture.listed if row["id"] != 81]
+    prefix = f"/repos/{source.GHCR_REPOSITORY}"
+    stages = source._owner_original_stages(
+        cast(Any, fixture),
+        fixture.grant,
+        "before_tool",
+        source.OWNER_2508_REF,
+        fixture.records[prefix + "/pulls/2508"]["created_at"],
+    )
+    jobs, release_floor = source._owner_historical_jobs(stages)
+    observed = [
+        row
+        for run in fixture.listed
+        for row in fixture.records[
+            prefix + f"/actions/runs/{run['id']}/attempts/1/jobs?per_page=100&page=1"
+        ]["jobs"]
+        if row["conclusion"] != "skipped"
+    ]
+    assert len(observed) == 6
+    assert {job["job_id"] for job in jobs} == {row["id"] for row in observed}
+    assert release_floor == max(source._owner_stage_time(row["completed_at"]) for row in observed)
+
+
+def test_owner_2508_rejects_disagreement_on_live_run_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = _OwnerStage("tool", 2508, tmp_path, monkeypatch)
+    endpoint = f"/repos/{source.GHCR_REPOSITORY}/actions/runs/81/attempts/1"
+    fixture.records[endpoint] = {
+        **fixture.listed[-1],
+        "run_started_at": "2026-12-18T00:59:01Z",
+    }
+    with pytest.raises(source.QualificationError, match="^declared_data_value$"):
+        source._owner_stage_admission(cast(Any, fixture), "tool")
+
+
+def test_owner_2508_historical_compiler_cannot_select_current_locks(tmp_path: Path) -> None:
+    with pytest.raises(source.QualificationError, match="image_input_lock_epoch"):
+        source.declared_inputs(xnet064=True, compiler_artifact=source.PREVIOUS_GO)
+    with pytest.raises(source.QualificationError, match="image_input_lock_epoch"):
+        source.declared_inputs(compress_fixed=True, compiler_artifact=source.CURRENT_GO)
+    with pytest.raises(source.QualificationError, match="image_input_lock_epoch"):
+        source.declared_inputs(xnet064=True, compress_fixed=True)
+    manifest = tmp_path / "manifest.json"
+    prepared = {
+        "schema": source.IMAGE_SCHEMA,
+        "phase": "source_prepared",
+        "inputs": source.declared_inputs(xnet064=True),
+        "selection": None,
+        "candidate": None,
+    }
+    manifest.write_bytes(source.canonical_data(prepared))
+    assert source.read_image_manifest(manifest, preparation=True) == prepared
+    with pytest.raises(source.QualificationError, match="source_prepared_not_consumable"):
+        source.read_image_manifest(manifest)
+    with pytest.raises(source.QualificationError, match="image_input_lock_epoch"):
+        source.read_image_manifest(manifest, preparation=True, compiler_artifact=source.PREVIOUS_GO)
+
+
+def test_xnet064_requires_owner_before_qualification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for key in ("PR", "SOURCE", "CONTROL", "BINDING"):
+        monkeypatch.delenv("PROMETHEUS_NOMINATED_" + key, raising=False)
+    with pytest.raises(source.QualificationError, match="owner_2508_Q_nomination"):
+        source.qualify(tmp_path / "held", 1800, 120, derive_xnet064=True)
+    assert not (tmp_path / "held").exists()
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (None, None),
+        ("old-action", "declared_data_value"),
+        ("stale-epoch", "p062_Q_current_epoch"),
+        ("omit-compress", "declared_data_length"),
+        ("swapped-lock", "declared_data_value"),
+    ],
+)
+def test_owner_2508_retained_q_replays_exact_incumbent(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str | None,
+    diagnostic: str | None,
+) -> None:
+    files, root, qualified, work, vendor = _p062_retained_q_fixture(
+        tmp_path, monkeypatch, xnet064=True
+    )
+    report = source.one_object(files["qualification.json"])
+    assert report["module_derivation"]["authored_action"] == "golang.org/x/net@v0.64.0"
+    assert len(report["native_operations"]) == 175
+    if fault == "old-action":
+        report["module_action"] = "xnet062-replay"
+    elif fault == "stale-epoch":
+        qualified["owner_admission"]["producer_epoch"] = "owner-xnet062"
+    elif fault == "omit-compress":
+        report["native_operations"] = [
+            row
+            for row in report["native_operations"]
+            if not row["stdout"].endswith("b-compress-get.stdout")
+        ]
+    elif fault == "swapped-lock":
+        files["a-incumbent-go.sum"] = files["a-xnet062-go.sum"]
+    files["qualification.json"] = source.canonical_data(report)
+    if fault is None:
+        assert source._qualification_xnet062(files, root, qualified, work, vendor) == {
+            name: ("v0.64.0 " + name + "\n").encode() for name in ("go.mod", "go.sum")
+        }
+    else:
+        rejected_comparisons: list[tuple[Any, Any]] = []
+        original_exact_data = source.exact_data
+
+        def observe_exact_data(actual: Any, expected: Any) -> None:
+            try:
+                original_exact_data(actual, expected)
+            except source.QualificationError:
+                rejected_comparisons.append((actual, expected))
+                raise
+
+        monkeypatch.setattr(source, "exact_data", observe_exact_data)
+        with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+            source._qualification_xnet062(files, root, qualified, work, vendor)
+        if fault == "old-action":
+            assert rejected_comparisons == [("xnet062-replay", "xnet064-replay")]
+        elif fault == "stale-epoch":
+            assert not rejected_comparisons
+        elif fault == "omit-compress":
+            actual, expected = rejected_comparisons[-1]
+            assert actual["stdout"] == str(work / "evidence/b-incumbent-version.stdout")
+            assert expected["stdout"] == str(work / "evidence/b-compress-get.stdout")
+            assert actual["argv"] == [str(work / "go/bin/go"), "version"]
+            assert expected["argv"] == [
+                str(work / "go/bin/go"),
+                "get",
+                source.COMPRESS_MODULE + "@" + source.COMPRESS_FIXED,
+            ]
+        elif fault == "swapped-lock":
+            assert rejected_comparisons[-1] == (
+                {
+                    "go.mod": source.sha(files["a-incumbent-go.mod"]),
+                    "go.sum": source.sha(files["a-xnet062-go.sum"]),
+                },
+                source.COMPRESS_FIXED_LOCKS,
+            )
+
+
+@pytest.mark.parametrize(
+    ("number", "fault"),
+    [
+        (2508, None),
+        (2508, "source-drift"),
+        (2508, "missing-spent-pair"),
+        (2507, None),
+        (2507, "source-drift"),
+        (2507, "already-spent"),
+        (2507, "second-spent-drift"),
+        (2507, "second-ref-drift"),
+        (2507, "same-second"),
+        (2507, "before-qualification"),
+        (2507, "before-pair"),
+    ],
+)
+def test_owner_preflight_binds_actual_prepared_source_before_tool_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, number: int, fault: str | None
+) -> None:
+    purpose = {"before-qualification": "qualification", "before-pair": "pair"}.get(
+        fault or "", "tool"
+    )
+    from datetime import datetime, timezone
+
+    class PreflightClock(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            second = 56 if fault == "same-second" else 57
+            return cls(2026, 12, 20, 0, 4, second, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(source, "datetime", PreflightClock)
+    fixture = _OwnerStage(purpose, number, tmp_path, monkeypatch)
+    ref = source.OWNER_2507_REF if number == 2507 else source.OWNER_2508_REF
+    if fault != "already-spent":
+        fixture.listed = [row for row in fixture.listed if row["status"] == "completed"]
+    fixture.records["/user"] = fixture.records["/repos/" + source.GHCR_REPOSITORY]["owner"]
+    closed: list[bool] = []
+
+    def initialize(self: Any, *args: Any) -> None:
+        self.gh = fixture.gh
+        self.deadline = fixture.deadline
+
+    calls: list[str] = []
+    spent = f"/repos/{source.GHCR_REPOSITORY}/actions/runs/50556994465/attempts/1"
+    current = f"/repos/{source.GHCR_REPOSITORY}/git/ref/heads/{ref[11:]}"
+
+    def capture(self: Any, argv: list[str], maximum: int) -> bytes:
+        calls.append(argv[-1])
+        if fault == "second-spent-drift" and argv[-1] == spent and calls.count(spent) == 2:
+            fixture.records[spent]["created_at"] = "2026-12-20T00:02:09Z"
+        if fault == "second-ref-drift" and argv[-1] == current and calls.count(current) == 2:
+            fixture.records[current]["object"]["sha"] = "7" * 40
+        return fixture._capture(argv, maximum)
+
+    monkeypatch.setattr(source.GitHubRead, "__init__", initialize)
+    monkeypatch.setattr(source.GitHubRead, "_capture", capture)
+    monkeypatch.setattr(source.GitHubRead, "close", lambda _self: closed.append(True))
+    grant = dict(fixture.grant)
+    if fault == "source-drift":
+        grant["source_digest"] = "1" * 64
+    elif fault == "missing-spent-pair":
+        fixture.listed = [row for row in fixture.listed if row["id"] != 50073879673]
+
+    def preflight() -> dict[str, str]:
+        return source.preflight_owner_nomination(
+            tmp_path / "preflight",
+            360,
+            30,
+            pr=str(number),
+            binding=source._owner_binding(grant),
+            purpose=purpose,
+            source_ref=ref,
+        )
+
+    if purpose == "tool" and fault is not None:
+        diagnostic = {
+            "source-drift": "declared_data_value",
+            "missing-spent-pair": "owner_producer_stage_prefix",
+            "already-spent": "owner_producer_stage_prefix",
+            "second-spent-drift": "owner_2507_spent_generation",
+            "second-ref-drift": "owner_producer_live_ref",
+            "same-second": "owner_producer_predecessor_before_release",
+        }[fault]
+        with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+            preflight()
+    else:
+        result = preflight()
+        assert result["executor_head"] == grant["source"]
+        assert result["executor_ref"] == ref
+        if number == 2507 and purpose == "tool":
+            assert calls.count(spent) == calls.count(current) == 2
+            assert all("/actions/artifacts/" not in endpoint for endpoint in calls)
+    assert closed == [True]
+
+
+@pytest.mark.parametrize(
+    "epoch", ["2513-before-compress", "2513-compress", "2508-xnet064", "2507-otel147"]
+)
+def test_owner_baseline_rejects_compiler_from_another_generation(epoch: str) -> None:
+    current = epoch in ("2508-xnet064", "2507-otel147")
+    compiler = source.CURRENT_GO if current else source.PREVIOUS_GO
+    inputs = source.declared_inputs(
+        compiler_artifact=compiler,
+        compress_fixed=epoch == "2513-compress",
+        xnet064=epoch == "2508-xnet064",
+        otel147=epoch == "2507-otel147",
+    )
+    manifest = {
+        "schema": source.IMAGE_SCHEMA,
+        "phase": "source_prepared",
+        "inputs": inputs,
+        "selection": None,
+        "candidate": None,
+    }
+    assert source._owner_public_ref_slots(manifest) == ()
+    other = source.PREVIOUS_GO if current else source.CURRENT_GO
+    crossed = source.declared_inputs(compiler_artifact=other)
+    inputs["go"] = crossed["go"]
+    inputs["oras"]["compiler"] = crossed["oras"]["compiler"]
+    with pytest.raises(source.QualificationError, match="^declared_data_value$"):
+        source._owner_public_ref_slots(manifest)
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("missing", "owner_producer_stage_prefix"),
+        ("rerun", "owner_producer_original_attempt"),
+        ("actor", "owner_2507_spent_identity"),
+        ("job", "owner_2507_spent_generation"),
+        ("skipped", "owner_2507_spent_generation"),
+        ("extra", "owner_2507_spent_generation"),
+        ("listed", "owner_2507_spent_generation"),
+        ("old-tool", "owner_producer_spent_generation"),
+        ("ancestor", "native_ancestor_relation"),
+        ("companion", "owner_2507_spent_selection"),
+        ("selection", "owner_2507_spent_selection"),
+        ("receipt", "owner_2507_spent_selection"),
+        ("listing-floor", "owner_producer_predecessor_before_release"),
+        ("attempt-floor", "owner_producer_predecessor_before_release"),
+        ("start-floor", "owner_producer_predecessor_before_release"),
+    ],
+)
+def test_owner_2507_spent_tool_requires_original_history_before_new_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
+) -> None:
+    fixture = _OwnerStage("tool", 2507, tmp_path, monkeypatch)
+    prefix = "/repos/" + source.GHCR_REPOSITORY
+    previous, current = fixture.listed
+    assert previous["id"] == 50556994465 and current["id"] == 81
+    endpoint = prefix + "/actions/runs/50556994465/attempts/1"
+    jobs = fixture.records[endpoint + "/jobs?per_page=100&page=1"]
+    p1 = source.OWNER_2507_SPENT_P1
+    if fault == "missing":
+        fixture.listed.remove(previous)
+    elif fault == "rerun":
+        previous["run_attempt"] = 2
+    elif fault == "actor":
+        previous["triggering_actor"] = {**previous["triggering_actor"], "id": 42}
+    elif fault == "job":
+        jobs["jobs"][0]["id"] += 1
+    elif fault == "skipped":
+        jobs["jobs"].pop()
+        jobs["total_count"] -= 1
+    elif fault == "extra":
+        jobs["jobs"].append({**jobs["jobs"][1], "id": 42})
+        jobs["total_count"] += 1
+    elif fault == "listed":
+        previous["created_at"] = "2026-12-20T00:02:07Z"
+    elif fault == "old-tool":
+        current["display_title"] = previous["display_title"]
+    elif fault == "ancestor":
+        path = prefix + f"/compare/{p1}...{source.OWNER_2507_MATERIAL}"
+        fixture.records[path]["merge_base_commit"]["sha"] = "7" * 40
+    elif fault in ("companion", "selection"):
+        revision = source.OWNER_2507_SPENT_BASELINE if fault == "companion" else p1
+        path = prefix + f"/commits/{revision}?per_page=100&page=1"
+        fixture.records[path]["parents"][0]["sha"] = "7" * 40
+    elif fault == "receipt":
+        fixture.files[p1][source.MANIFEST_PATH] = fixture.files[p1][source.MANIFEST_PATH].replace(
+            b"17337850894", b"17337850895"
+        )
+    else:
+        floor = "2026-12-20T00:04:56Z"
+        attempt = dict(current)
+        fixture.records[prefix + "/actions/runs/81/attempts/1"] = attempt
+        if fault == "listing-floor":
+            current["created_at"] = floor
+        elif fault == "attempt-floor":
+            attempt["created_at"] = floor
+        else:
+            assert fault == "start-floor"
+            current["run_started_at"] = attempt["run_started_at"] = floor
+    with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+        source._owner_stage_admission(cast(Any, fixture), "tool")
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("empty", "owner_2507_designated_control_edges"),
+        ("old-branch", "owner_2507_bootstrap_scope"),
+        ("wrong-parent", "owner_2507_designated_control_edges"),
+        ("prior-branch", "native_ancestor_relation"),
+        ("prior-main", "native_ancestor_relation"),
+        ("old-selection", "owner_2507_prepared_producer_inputs"),
+        ("old-helper", "owner_2507_prepared_producer_inputs"),
+        ("wrong-workflow", "owner_2507_prepared_producer_inputs"),
+        ("unreviewed-control", "declared_data_value"),
+        ("old-action", "owner_producer_actual_dispatch"),
+        ("old-artifact", "owner_producer_selected_tool_artifact"),
+        ("clock", "declared_data_value"),
+        ("extra-caller", "owner_producer_closed_selection_edge"),
+        ("carried-selection", "declared_data_type"),
+    ],
+)
+def test_owner_2507_rejects_crossed_material_and_historical_bindings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
+) -> None:
+    fixture = _OwnerStage("qualification", 2507, tmp_path, monkeypatch)
+    prefix = "/repos/" + source.GHCR_REPOSITORY
+    material = source.OWNER_2507_MATERIAL
+    control, p0 = fixture.grant["control"], fixture.grant["p0"]
+    helper, workflow, _ = source.PRODUCER_FILES
+    if fault == "empty":
+        monkeypatch.setattr(source, "OWNER_2507_MATERIAL", "")
+    elif fault == "old-branch":
+        event = json.loads(fixture.event.read_bytes())
+        event["ref"] = source.OWNER_2508_REF
+        fixture.event.write_bytes(source.canonical_data(event))
+        monkeypatch.setenv("GITHUB_REF", source.OWNER_2508_REF)
+        monkeypatch.setenv(
+            "GITHUB_WORKFLOW_REF",
+            source.GHCR_REPOSITORY + "/.github/workflows/build.yml@" + source.OWNER_2508_REF,
+        )
+    elif fault == "wrong-parent":
+        fixture.records[prefix + f"/commits/{control}?per_page=100&page=1"]["parents"] = [
+            {"sha": source.OWNER_2507_PREDECESSOR}
+        ]
+    elif fault in ("prior-branch", "prior-main"):
+        prior = source.OWNER_2507_BASE if fault == "prior-main" else source.OWNER_2507_PREDECESSOR
+        endpoint = prefix + f"/compare/{prior}...{material}"
+        fixture.records[endpoint]["merge_base_commit"]["sha"] = "4" * 40
+    elif fault == "old-selection":
+        fixture.files[source.OWNER_2507_BASE][source.MANIFEST_PATH] += b" "
+    elif fault == "old-helper":
+        fixture.files[source.OWNER_2507_OLD_CONTROL][helper] += b"# drift"
+    elif fault == "wrong-workflow":
+        fixture.files[material][workflow] += b"# drift"
+    elif fault == "unreviewed-control":
+        fixture.files[control][helper] += b"# drift"
+    elif fault == "old-action":
+        event = json.loads(fixture.event.read_bytes())
+        event["inputs"]["prometheus_module_action"] = "xnet064-replay"
+        fixture.event.write_bytes(source.canonical_data(event))
+    elif fault == "old-artifact":
+        fixture.records[prefix + "/actions/artifacts/11"]["workflow_run"]["head_branch"] = (
+            source.OWNER_2508_REF[11:]
+        )
+    elif fault == "clock":
+        fixture.listed[1] = {**fixture.listed[1], "run_started_at": "2026-12-20T01:00:00Z"}
+    elif fault == "extra-caller":
+        fixture.records[prefix + f"/commits/{p0}?per_page=100&page=1"]["files"].append(
+            {"filename": "scripts/extra.sh", "status": "modified"}
+        )
+    elif fault == "carried-selection":
+        fixture.files[material][source.MANIFEST_PATH] = fixture.files[fixture.current][
+            source.MANIFEST_PATH
+        ]
+    with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+        source._owner_stage_admission(cast(Any, fixture), "qualification")
+
+
+@pytest.mark.parametrize("path", sorted(source.OWNER_CORRECTED_PREPARATION_PATHS))
+@pytest.mark.parametrize("fault", ["mixed-control", "mutated-preparation", "mode"])
+def test_owner_2507_binds_all_six_reviewed_callers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str, fault: str
+) -> None:
+    fixture = _OwnerStage("tool", 2507, tmp_path, monkeypatch)
+    control, p0 = fixture.grant["control"], fixture.grant["p0"]
+    if fault == "mixed-control":
+        fixture.files[control][path] += b"# crossed caller"
+        reason = "declared_data_value"
+    elif fault == "mutated-preparation":
+        fixture.files[p0][path] += b"# non-pin change"
+        reason = "publisher_stabilization_producer_caller_bytes"
+        if path == source.OWNER_BOOTSTRAP_WORKFLOWS[-1]:
+            reason = "publisher_prometheus_nightly_operand"
+        if path in source.OWNER_BOOTSTRAP_DEPLOY_WRAPPERS:
+            reason = "owner_producer_corrected_deploy_wrapper_bytes"
+    else:
+        fixture.modes[source.OWNER_2507_MATERIAL, path] = "120000"
+        reason = "GitHub_regular_source_blob"
+    with pytest.raises(source.QualificationError, match=f"^{reason}$"):
+        source.verify_owner_2507_bootstrap(cast(Any, fixture), control, p0)
+
+
+def test_owner_2507_requires_fresh_qualification_and_compiler(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for key in ("PR", "SOURCE", "CONTROL", "BINDING"):
+        monkeypatch.delenv("PROMETHEUS_NOMINATED_" + key, raising=False)
+    with pytest.raises(source.QualificationError, match="owner_2507_Q_nomination"):
+        source.qualify(tmp_path / "held", 1800, 120, derive_otel147=True)
+    with pytest.raises(source.QualificationError, match="conflicting_xnet_derivation_targets"):
+        source.qualify(tmp_path / "held", 1800, 120, derive_xnet064=True, derive_otel147=True)
+    assert not (tmp_path / "held").exists()
+    with pytest.raises(source.QualificationError, match="image_input_lock_epoch"):
+        source.declared_inputs(otel147=True, compiler_artifact=source.PREVIOUS_GO)
+    with pytest.raises(source.QualificationError, match="image_input_lock_epoch"):
+        source.declared_inputs(xnet064=True, otel147=True)
+    prepared = {
+        "schema": source.IMAGE_SCHEMA,
+        "phase": "source_prepared",
+        "inputs": source.declared_inputs(otel147=True),
+        "candidate": None,
+        "selection": None,
+    }
+    path = tmp_path / "prepared.json"
+    path.write_bytes(source.canonical_data(prepared))
+    assert source.read_image_manifest(path, preparation=True) == prepared
+    with pytest.raises(source.QualificationError, match="source_prepared_not_consumable"):
+        source.read_image_manifest(path)
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        (None, None),
+        ("old-selector", "declared_data_value"),
+        ("old-generation", "p062_Q_current_epoch"),
+        ("missing-xnet", "p062_Q_raw_member"),
+        ("stale-compress", "declared_data_value"),
+        ("missing-get-operand", "declared_data_length"),
+        ("wrong-action", "declared_data_value"),
+        ("extra-authored-module", "declared_data_value"),
+        ("missing-download", "p062_Q_raw_member"),
+    ],
+)
+def test_owner_2507_replays_both_native_chains_and_rejects_stale_receipts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None, reason: str | None
+) -> None:
+    files, root, qualified, work, vendor = _p062_retained_q_fixture(
+        tmp_path, monkeypatch, otel147=True
+    )
+    report = source.one_object(files["qualification.json"])
+    assert report["module_action"] == "otel147-replay"
+    operands = [
+        "go.opentelemetry.io/otel@v1.47.0",
+        "go.opentelemetry.io/otel/sdk@v1.47.0",
+        "go.opentelemetry.io/otel/trace@v1.47.0",
+    ]
+    derivation = report["module_derivation"]
+    assert derivation["authored_action"] == " ".join(operands)
+    assert [row["argv"][2:] for row in report["native_operations"] if row["argv"][1] == "get"] == [
+        ["golang.org/x/net@v0.60.0"],
+        ["golang.org/x/net@v0.62.0"],
+        ["github.com/klauspost/compress@v1.20.2"],
+        ["golang.org/x/net@v0.64.0"],
+        operands,
+    ] * 2
+    for replay in derivation["replays"]:
+        delta = replay["complete_module_transitions"]
+        assert [row["Path"] for row in delta] == sorted(_OTEL147)
+        assert [row["Path"] for row in delta if row["class"] == "I_R"] == [
+            _OTEL,
+            _OTEL + "/sdk",
+            _OTEL + "/trace",
+        ]
+        assert [row["Path"] for row in delta if row["before"] is None] == [_OTEL + "/log"]
+    if fault == "old-selector":
+        report["module_action"] = "xnet064-replay"
+    elif fault == "old-generation":
+        qualified["owner_admission"]["producer_epoch"] = "owner-xnet064"
+    elif fault == "missing-xnet":
+        del files["a-xnet064-get.stdout"]
+    elif fault == "stale-compress":
+        files["a-compress-go.sum"] = files["a-xnet062-go.sum"]
+    elif fault == "missing-get-operand":
+        row = next(
+            r for r in report["native_operations"] if r["stdout"].endswith("b-sole-get.stdout")
+        )
+        row["argv"].pop()
+    elif fault == "wrong-action":
+        derivation["authored_action"] = operands[1]
+    elif fault == "extra-authored-module":
+        derivation["replays"][1]["complete_module_transitions"][1]["class"] = "I_R"
+    elif fault == "missing-download":
+        del files["b-derived-download.stdout"]
+    files["qualification.json"] = source.canonical_data(report)
+    if reason:
+        with pytest.raises(source.QualificationError, match=f"^{reason}$"):
+            source._qualification_xnet062(files, root, qualified, work, vendor)
+    else:
+        assert source._qualification_xnet062(files, root, qualified, work, vendor) == {
+            name: ("v1.47.0 " + name + "\n").encode() for name in ("go.mod", "go.sum")
+        }
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "incumbent",
+        "renamed",
+        "sum",
+        "missing",
+        "extra",
+        "replacement",
+        "sdk-log",
+        "compress",
+        "xnet",
+    ],
+)
+def test_owner_2507_checks_the_whole_selected_inventory(
+    monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    final = fault != "incumbent"
+    selected = {row["Path"]: row for row in _otel_selected_fixture(monkeypatch, final=final)}
+    if fault == "incumbent":
+        selected[_OTEL + "/sdk"]["Version"] = "v1.47.0"
+    elif fault == "renamed":
+        selected["fixture.invalid/substitute"] = selected.pop("fixture.invalid/module1")
+    elif fault == "sum":
+        selected[_OTEL + "/log"].pop("Sum")
+    elif fault == "missing":
+        del selected[_OTEL + "/log"]
+    elif fault == "extra":
+        selected["fixture.invalid/extra"] = {"Version": "v1.47.0"}
+    elif fault == "replacement":
+        selected[_OTEL + "/sdk"]["Replace"] = {"Path": "foreign.invalid", "Version": "v1.47.0"}
+    elif fault == "sdk-log":
+        selected[_OTEL + "/sdk/log"] = selected.pop(_OTEL + "/log")
+    elif fault == "compress":
+        selected[source.COMPRESS_MODULE]["Version"] = "v1.20.0"
+    elif fault == "xnet":
+        selected["golang.org/x/net"]["Version"] = "v0.62.0"
+    with pytest.raises(source.QualificationError, match="prometheus_otel147_selected_inventory"):
+        source._require_otel147_selection(selected, final=final)
+
+
+def _otel_buildinfo(command: str) -> bytes:
+    rows = [
+        f"/output/{command}: go1.27.5",
+        "\tpath\tgithub.com/prometheus/prometheus/cmd/" + command,
+        "\tdep\tgolang.org/x/net\tv0.64.0\t" + source.XNET064_SUM,
+        "\tdep\tgithub.com/klauspost/compress\tv1.20.2\t" + source.COMPRESS_FIXED_SUM,
+        *(
+            "\tdep\t{Path}\t{Version}\t{Sum}".format(**module)
+            for module in _otel_command_rows(command)
+        ),
+        "\tbuild\tCGO_ENABLED=0",
+    ]
+    return ("\n".join(rows) + "\n").encode()
+
+
+@pytest.mark.parametrize("command", ["prometheus", "promtool"])
+@pytest.mark.parametrize(
+    "fault",
+    [None, "old", "missing", "duplicate", "checksum", "replace", "wrong-binary", "go", "sdk/log"],
+)
+def test_owner_2507_buildinfo_matches_each_command(command: str, fault: str | None) -> None:
+    raw = _otel_buildinfo(command)
+    key = "/sdk" if command == "prometheus" else "/trace"
+    module = _OTEL + key
+    row = f"\tdep\t{module}\tv1.47.0\t{_OTEL147[module]}\n".encode()
+    assert raw.count(row) == 1
+    if fault == "old":
+        raw = raw.replace(row, row.replace(b"v1.47.0", b"v1.46.0"))
+    elif fault == "missing":
+        raw = raw.replace(row, b"")
+    elif fault == "duplicate":
+        raw += row
+    elif fault == "checksum":
+        raw = raw.replace(_OTEL147[module].encode(), b"h1:stale")
+    elif fault == "replace":
+        raw = raw.replace(row, row + b"\t=>\tforeign.invalid\tv1.47.0\th1:wrong\n")
+    elif fault == "wrong-binary":
+        raw = _otel_buildinfo("promtool" if command == "prometheus" else "prometheus")
+    elif fault == "go":
+        raw = raw.replace(b"go1.27.5", b"go1.27.4")
+    elif fault == "sdk/log":
+        raw += b"\tdep\tgo.opentelemetry.io/otel/sdk/log\tv1.47.0\th1:wrong\n"
+    if fault:
+        with pytest.raises(source.QualificationError, match="prometheus_otel147_build_"):
+            source._require_otel147_buildinfo(raw, command)
+    else:
+        source._require_otel147_buildinfo(raw, command)
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (None, None),
+        ("missing", "owner_2507_pair_native_binding"),
+        ("duplicate", "owner_2507_pair_native_binding"),
+        ("old-generation", "owner_2507_pair_generation"),
+        ("crossed-buildinfo", "prometheus_otel147_build_identity"),
+        ("unbound", "owner_2507_pair_native_binding"),
+        ("stale-graph", "prometheus_otel147_package_module"),
+        ("missing-download", "prometheus_otel147_downloads"),
+        ("unexpected-sdk", "prometheus_otel147_build_module"),
+    ],
+)
+def test_owner_2507_retained_pair_requires_four_bound_buildinfo_outputs(
+    monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None
+) -> None:
+    report: dict[str, Any] = {
+        "admission": {
+            "ref": source.OWNER_2507_REF,
+            "executor_ref": source.OWNER_2507_REF,
+            "pr_number": 2507,
+            "run_id": 503,
+            "producer_epoch": "owner-otel147",
+        },
+        "builds": [],
+        "native_commands": [],
+    }
+    selected = b"\n".join(
+        json.dumps(row).encode() for row in _otel_selected_fixture(monkeypatch, final=True)
+    )
+    files: dict[str, bytes] = {}
+
+    def add(lane: str, name: str, raw: bytes) -> None:
+        member = f"{lane}/{lane}-{name}.stdout"
+        files[member] = raw
+        report["native_commands"].append(
+            {
+                "stdout": "/home/runner/work/_temp/prometheus-pair-503-1/evidence/" + member,
+                "stdout_sha256": source.sha(raw),
+                "exit": 0,
+                "failure": None,
+            }
+        )
+
+    for lane in ("a", "b"):
+        build: dict[str, Any] = {"label": lane, "graph_sha256": {}, "command_graphs": {}}
+        report["builds"].append(build)
+        add(lane, "selected", selected)
+        download = _otel_download_stream()
+        if fault == "missing-download" and lane == "b":
+            download = b"\n".join(download.splitlines()[1:])
+        add(lane, "download", download)
+        for command in ("prometheus", "promtool"):
+            graph = _otel_package_stream(command)
+            if fault == "stale-graph" and lane == "a" and command == "promtool":
+                graph = graph.replace(b"v1.47.0", b"v1.46.0")
+            add(lane, command + "-graph-native", graph)
+            build["graph_sha256"][command] = source.sha(graph)
+            build["command_graphs"][command] = source.decode_packages(graph, command)
+            binary = _otel_buildinfo(command)
+            if fault == "crossed-buildinfo" and lane == "b" and command == "prometheus":
+                binary = _otel_buildinfo("promtool")
+            if fault == "unexpected-sdk" and lane == "b" and command == "promtool":
+                binary += b"\tdep\tgo.opentelemetry.io/otel/sdk\tv1.47.0\th1:extra\n"
+            add(lane, command + "-buildinfo-native", binary)
+    if fault == "missing":
+        del files["b/b-promtool-buildinfo-native.stdout"]
+    elif fault == "unbound":
+        files["a/a-prometheus-buildinfo-native.stdout"] += b"\n"
+    elif fault == "duplicate":
+        report["native_commands"].append(report["native_commands"][-1])
+    elif fault == "old-generation":
+        report["admission"]["producer_epoch"] = "owner-xnet064"
+    if diagnostic:
+        with pytest.raises(source.QualificationError, match=f"^{diagnostic}$"):
+            source._require_otel147_pair_report(files, report)
+    else:
+        source._require_otel147_pair_report(files, report)

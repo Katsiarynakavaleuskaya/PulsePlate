@@ -295,7 +295,6 @@ for token usage, thin-client networking and platform-specific validation.
 - Allowlist command execution only (terminal-first, no GUI/RPA in MVP)
 - Evidence contract: raw failing lines + `file:line:error` + rerun commands
 
-
 **Finite operational catalogue (both environments):**
 
 - `docs/deploy/OPS_CONTEXT_SOURCES.json`

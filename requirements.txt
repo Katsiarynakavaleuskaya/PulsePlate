@@ -131,7 +131,7 @@ packaging==26.3
     # via
     #   limits
     #   matplotlib
-pillow==13.0.0
+pillow==13.0.0+pulseplate.1
     # via
     #   -r requirements.in
     #   matplotlib

@@ -533,6 +533,10 @@ def _historical_deploy_script(relative: str) -> Path:
     return path
 
 
+# Capture the integrated selection before the isolated historical fixture below.
+_DEPLOY_SELECTED_AM = alertmanager_source._ALERT_ACCEPTED_CANDIDATE
+
+
 @pytest.fixture(autouse=True)
 def historical_AM_selection_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Existing deployment cases exercise explicit C10 data, never a production fallback."""
@@ -949,13 +953,13 @@ def test_deploy_relative_directory_reaches_verified_helper_without_product_mutat
 
 POSTGRES_RUNTIME_REF = (
     "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@"
-    "sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc"
+    "sha256:d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78"
 )
 POSTGRES_PLATFORM_MANIFEST_DIGEST = (
-    "sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc"
+    "sha256:d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78"
 )
-POSTGRES_CONFIG_DIGEST = "sha256:65d34d5f6a34bc6c365b3b326bfa593bdd43adbed1ece14c9b63171ba586004b"
-POSTGRES_BASE_DIGEST = "sha256:ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325"
+POSTGRES_CONFIG_DIGEST = "sha256:8a8f9cd3d48e605e303827396f885ed2ec31df61c68cceff52adee467a10ebcf"
+POSTGRES_BASE_DIGEST = "sha256:f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74"
 POSTGRES_PRIOR_PLATFORM_DIGEST = (
     "sha256:06c914735c70f82424a2a9b1e57790590a21d0fbfe250504ff79a1cca2559380"
 )
@@ -982,6 +986,19 @@ POSTGRES_LAST_RUNTIME_REF = (
     "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.19-pgvector0.8.6-alpine3.23@"
     + POSTGRES_LAST_PLATFORM_DIGEST
 )
+POSTGRES_PRIOR20_PLATFORM_DIGEST = (
+    "sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc"
+)
+POSTGRES_PRIOR20_CONFIG_DIGEST = (
+    "sha256:65d34d5f6a34bc6c365b3b326bfa593bdd43adbed1ece14c9b63171ba586004b"
+)
+POSTGRES_PRIOR20_BASE_DIGEST = (
+    "sha256:ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325"
+)
+POSTGRES_PRIOR20_RUNTIME_REF = (
+    "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@"
+    + POSTGRES_PRIOR20_PLATFORM_DIGEST
+)
 POSTGRES_DERIVED_IMAGES = {
     "prior": (
         POSTGRES_PRIOR_RUNTIME_REF,
@@ -994,6 +1011,12 @@ POSTGRES_DERIVED_IMAGES = {
         POSTGRES_LAST_PLATFORM_DIGEST,
         POSTGRES_LAST_CONFIG_DIGEST,
         POSTGRES_LAST_BASE_DIGEST,
+    ),
+    "prior20": (
+        POSTGRES_PRIOR20_RUNTIME_REF,
+        POSTGRES_PRIOR20_PLATFORM_DIGEST,
+        POSTGRES_PRIOR20_CONFIG_DIGEST,
+        POSTGRES_PRIOR20_BASE_DIGEST,
     ),
     "current": (
         POSTGRES_RUNTIME_REF,
@@ -1127,9 +1150,7 @@ FAKE_POSTGRES_IMAGE_INSPECT_JSON = json.dumps(
                     "com.pulseplate.pgvector.source-commit": (
                         "8ee86c96f0fd72390f890aa8a336fda6d3ab4c6c"
                     ),
-                    "com.pulseplate.postgres.base-manifest": (
-                        "sha256:ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325"
-                    ),
+                    "com.pulseplate.postgres.base-manifest": POSTGRES_BASE_DIGEST,
                 },
             },
         }
@@ -1486,7 +1507,7 @@ def test_postgres_pgvector_manifest_binds_reproducible_image_and_scan_contract()
     """Bind the image recipe and every deployment consumer to the same immutable subject."""
     manifest_bytes = POSTGRES_MANIFEST_PATH.read_bytes()
     assert hashlib.sha256(manifest_bytes).hexdigest() == (
-        "2583671c942aa7dead7047631e68992bdd8c301c3e76a83ea21a24cc6fa1a3d0"  # pragma: allowlist secret
+        "95d43f9e5e78c5b98648cc9b9e0ea71a9a21cc3d359dc01312e4877f9c0c502b"  # pragma: allowlist secret
     )
     manifest = json.loads(manifest_bytes)
     assert manifest["schema"] == "pulseplate.postgres_pgvector_image_manifest.v1"
@@ -1505,16 +1526,19 @@ def test_postgres_pgvector_manifest_binds_reproducible_image_and_scan_contract()
     assert manifest["compose_pgdata"] == "/var/lib/postgresql/data"
     assert manifest["compose_volume_target"] == "/var/lib/postgresql/data"
     assert manifest["runtime_base_platform_manifest_digest"] == (
-        "sha256:ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325"
+        "sha256:f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74"
     )
     assert manifest["builder_base_platform_manifest_digest"] == (
-        "sha256:d518873fc4894f792f948bca16ab195f34212057dddc78ff2f0e4329469ecacd"
+        "sha256:c5dc99036b02cca8551b297f91083d9e02826917ad233200aff1171b310d05a9"
     )
     assert manifest["legacy_platform_manifest_digest"] == (
         "sha256:a2c20749c564b4eb73a77bfda626f8a3cde1bbfae020fb97c616a00cdc1a2181"
     )
     assert manifest["builder_packages"] == "build-base=0.5-r3,postgresql15-dev=15.20-r0"
     assert manifest["builder_apk_closure_count"] == "94"
+    assert manifest["builder_apk_closure_sha256"] == (
+        "sha256:99fc9b3fa59ec0e462905d10e8b4c55d2a601fdddf43fb89d67c22b4337f4cd1"
+    )
     assert manifest["runtime_artifact_count"] == "64"
     assert manifest["runtime_artifact_inventory_sha256"] == (
         "sha256:1bca0c016eec425dd0c6dfd0bf866d9f95a17cc75c88d9c1362976d32aef15a7"
@@ -1600,6 +1624,15 @@ def test_postgres_builder_uses_only_authenticated_offline_apk_inputs() -> None:
     assert "apk verify /tmp/builder-apks/x86_64/APKINDEX.tar.gz" in builder
     assert "--no-network --no-cache --repositories-file /dev/null" in builder
     assert "--repository /tmp/builder-apks" in builder
+    # Inventory must neither consult distribution mirrors nor mask apk's exit behind sort.
+    inventory = (
+        "apk --no-network --no-cache --repositories-file /dev/null info -v "
+        "> /tmp/builder-apk-installed.txt;"
+    )
+    canonicalize = "sort /tmp/builder-apk-installed.txt > /tmp/builder-apk-closure.txt;"
+    assert builder.count(" info -v ") == builder.count(inventory) == 1
+    assert builder.index("--repository /tmp/builder-apks") < builder.index(inventory)
+    assert builder.index(inventory) < builder.index(canonicalize)
     assert "--allow-untrusted" not in recipe
     manifest = json.loads(POSTGRES_MANIFEST_PATH.read_bytes())
     record = POSTGRES_MANIFEST_PATH.parent / "builder-apk-inputs.tsv"
@@ -1610,6 +1643,13 @@ def test_postgres_builder_uses_only_authenticated_offline_apk_inputs() -> None:
     assert "sha256:" + hashlib.sha256(index.read_bytes()).hexdigest() == (
         manifest["builder_apk_index_sha256"]
     )
+    for key, target in (
+        ("builder_apk_inputs_sha256", "builder-apk-inputs.tsv"),
+        ("builder_apk_index_sha256", "builder-apks/x86_64/APKINDEX.tar.gz"),
+        ("builder_apk_closure_sha256", "builder-apk-closure.txt"),
+    ):
+        digest = manifest[key].removeprefix("sha256:")
+        assert f'echo "{digest}  /tmp/{target}" | sha256sum -c -' in builder
 
 
 @pytest.mark.parametrize(
@@ -1766,12 +1806,12 @@ def test_postgres_containerfile_is_exact_multistage_source_build() -> None:
     assert containerfile.count("FROM dhi.io/postgres@sha256:") == 2
     assert (
         "FROM dhi.io/postgres@sha256:"
-        "d518873fc4894f792f948bca16ab195f34212057dddc78ff2f0e4329469ecacd AS builder"  # pragma: allowlist secret
+        "c5dc99036b02cca8551b297f91083d9e02826917ad233200aff1171b310d05a9 AS builder"  # pragma: allowlist secret
         in containerfile
     )
     assert (
         "FROM dhi.io/postgres@sha256:"
-        "ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325"  # pragma: allowlist secret
+        "f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74"  # pragma: allowlist secret
         in containerfile
     )
     assert "--repository /tmp/builder-apks add" in containerfile
@@ -1801,7 +1841,7 @@ def test_postgres_containerfile_is_exact_multistage_source_build() -> None:
     )
     final_stage = containerfile.split(
         "FROM dhi.io/postgres@sha256:"
-        "ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325",  # pragma: allowlist secret
+        "f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74",  # pragma: allowlist secret
         maxsplit=1,
     )[1]
     for forbidden in ("\nRUN ", "\nUSER ", "\nENV ", "\nVOLUME ", "\nENTRYPOINT ", "\nCMD "):
@@ -3188,9 +3228,9 @@ def test_cd_postgres_pins_scout_and_binds_exact_dhi_source_subjects() -> None:
     assert "--verify" in verify_run and "--skip-tlog" in verify_run
     for exact_subject in (
         "pkg:docker/dhi/postgres@15.20-alpine3.23&platform=linux/amd64",
-        "ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325",  # pragma: allowlist secret
+        "f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74",  # pragma: allowlist secret
         "pkg:docker/dhi/postgres@15.20-alpine3.23-dev&platform=linux/amd64",
-        "d518873fc4894f792f948bca16ab195f34212057dddc78ff2f0e4329469ecacd",  # pragma: allowlist secret
+        "c5dc99036b02cca8551b297f91083d9e02826917ad233200aff1171b310d05a9",  # pragma: allowlist secret
         "https://slsa.dev/provenance/v1",
     ):
         assert exact_subject in verify_run
@@ -3293,11 +3333,11 @@ def test_postgres_scout_source_statement_consumer(
     identities = {
         "runtime": (
             "pkg:docker/dhi/postgres@15.20-alpine3.23&platform=linux/amd64",
-            "ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325",  # pragma: allowlist secret
+            "f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74",  # pragma: allowlist secret
         ),
         "builder": (
             "pkg:docker/dhi/postgres@15.20-alpine3.23-dev&platform=linux/amd64",
-            "d518873fc4894f792f948bca16ab195f34212057dddc78ff2f0e4329469ecacd",  # pragma: allowlist secret
+            "c5dc99036b02cca8551b297f91083d9e02826917ad233200aff1171b310d05a9",  # pragma: allowlist secret
         ),
     }
     fixtures = tmp_path / "fixtures"
@@ -3760,8 +3800,10 @@ def test_postgres_cleanup_distinguishes_inventory_failure_from_absence(
         '  if [ "$INVENTORY_STATUS" != 0 ]; then exit "$INVENTORY_STATUS"; fi\n'
         '  if [ "$PRESENT" = yes ]; then\n'
         '    case "$1" in\n'
-        '      container) printf "%s\\n" pulseplate-pgvector-1234-2-postgres;;\n'
-        '      volume) printf "%s\\n" pulseplate-pgvector-1234-2-data;;\n'
+        '      container) printf "%s\\n" pulseplate-pgvector-1234-2-postgres '
+        "pulseplate-pgvector-1234-2-prior20-postgres;;\n"
+        '      volume) printf "%s\\n" pulseplate-pgvector-1234-2-data '
+        "pulseplate-pgvector-1234-2-prior20-data;;\n"
         '      image) printf "%s\\n" pulseplate-pgvector-1234-2-final:latest;;\n'
         '      buildx) printf "%s\\n" pulseplate-pgvector-builder-1234-2;;\n'
         "    esac\n  fi\nfi\n",
@@ -3800,6 +3842,9 @@ def test_postgres_cleanup_distinguishes_inventory_failure_from_absence(
     assert not config.exists() and not scout.exists()
     removed = [line for line in commands if " rm " in line or "|rm " in line]
     assert bool(removed) == present
+    if present:
+        assert f"{config}|rm -f pulseplate-pgvector-1234-2-prior20-postgres" in removed
+        assert f"{config}|volume rm pulseplate-pgvector-1234-2-prior20-data" in removed
     if inventory_status:
         assert "inventory query failed" in completed.stderr
         if primary_status == "failure":
@@ -4456,7 +4501,7 @@ def test_prometheus_cd_uses_authenticated_finite_consumer_and_retains_strict_sca
     assert selector["env"] == {
         "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
         "GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
-        "PROMETHEUS_SELECT_SECONDS": "60",
+        "PROMETHEUS_SELECT_SECONDS": "100",
         "PROMETHEUS_ROUTE_HEAD": "${{ steps.prometheus-route.outputs.head }}",
         "PROMETHEUS_ROUTE_BASE": "${{ steps.prometheus-route.outputs.base }}",
         "PROMETHEUS_CLASSIFIED_MODE": "${{ steps.prometheus-route.outputs.mode }}",
@@ -4508,7 +4553,7 @@ def test_prometheus_cd_uses_authenticated_finite_consumer_and_retains_strict_sca
     assert job["env"] == {
         "PROMETHEUS_CONSUME_SECONDS": "900",
         "PROMETHEUS_CLEANUP_SECONDS": "120",
-        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.ALERTMANAGER_CD_PR_JOB_TIMEOUT_MINUTES || '170') }}",
+        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.ALERTMANAGER_CD_PR_JOB_TIMEOUT_MINUTES || '190') }}",
         "ALERTMANAGER_CALLER_KIND": "shared-pr",
     }
     assert consumer["env"] == {
@@ -4567,7 +4612,7 @@ class GitHubRead(GitHubRead):
         if self.selecting:
             assert os.environ["GH_TOKEN"] == os.environ["GITHUB_TOKEN"] == "synthetic.ephemeral.reader"
             assert not os.environ.get("GHCR_READ_TOKEN")
-            assert cleanup == 120 and 0 < deadline-time.monotonic() <= 60
+            assert cleanup == 120 and 60 < deadline-time.monotonic() <= 100
             private.mkdir()
             with Path(os.environ["SYNTHETIC_TRACE"]).open("a") as stream: print(json.dumps("CONTROL-select"), file=stream)
     def source_files(self, ref, names):
@@ -4680,7 +4725,11 @@ def _synthetic_fixed_prometheus_control(
             " admission={'mode':mode,'head':event['pull_request']['head']['sha'],'publisher_head':event['pull_request']['base']['sha'] if route=='unchanged_pr_published' else None}\n"
             " selection={'manifest_digest':'sha256:'+ '1'*64,'config_digest':'sha256:'+ '2'*64,'source_revision':'3'*40,'runtime_ref':'synthetic@sha256:'+ '1'*64}\n"
             " runtime_ref=selection['runtime_ref'] if route=='unchanged_pr_published' else selection['config_digest']\n"
-            " result={'admission':dict(admission),'selection':selection,'runtime_ref':runtime_ref}\n"
+            " native_id=selection['config_digest']\n"
+            " if route=='unchanged_pr_published' and outcome!='unchanged-published-config':\n"
+            "  native_id=selection['manifest_digest']\n"
+            " result={'admission':dict(admission),'selection':selection,\n"
+            "         'runtime_ref':runtime_ref,'native_image':{'Id':native_id}}\n"
             " if outcome=='missing-runtime-ref': del result['runtime_ref']\n"
             " if outcome=='swapped-runtime-ref': result['runtime_ref']=selection['config_digest'] if route=='unchanged_pr_published' else selection['runtime_ref']\n"
             " if outcome=='head-drift': admission['head']='f'*40\n"
@@ -4960,7 +5009,7 @@ def _run_prometheus_pr_selector(
         PROMETHEUS_ROUTE_HEAD=classified["head"],
         PROMETHEUS_ROUTE_BASE=classified["base"],
         PROMETHEUS_CLASSIFIED_MODE=classified["mode"],
-        PROMETHEUS_SELECT_SECONDS="60",
+        PROMETHEUS_SELECT_SECONDS=step["env"]["PROMETHEUS_SELECT_SECONDS"],
         ALERTMANAGER_JOB_TIMEOUT_MINUTES=str(budget),
         ALERTMANAGER_GENERIC_NATIVE_MINUTES="40",
         ALERTMANAGER_LINT_CHECK_MINUTES="60",
@@ -4971,7 +5020,11 @@ def _run_prometheus_pr_selector(
         "GITHUB_TOKEN": "synthetic.ephemeral.reader",
     }
     outcome = env["SYNTHETIC_OUTCOME"]
-    if outcome == "selector-registry-env":
+    if outcome == "selector-old-budget":
+        env["PROMETHEUS_SELECT_SECONDS"] = "60"
+    elif outcome == "selector-oversized-budget":
+        env["PROMETHEUS_SELECT_SECONDS"] = "101"
+    elif outcome == "selector-registry-env":
         env["GHCR_READ_TOKEN"] = "synthetic.registry.reader"
     elif outcome == "selector-missing-api":
         env.pop("GH_TOKEN")
@@ -5006,6 +5059,7 @@ def _run_prometheus_pr_selector(
     [
         ("changed", None),
         ("unchanged", None),
+        ("unchanged-published-config", None),
         ("historical", None),
         ("manifest-and-helper", None),
         ("recipe-only", None),
@@ -5023,6 +5077,8 @@ def _run_prometheus_pr_selector(
         ("selector-cleanup-error", "synthetic_selector_cleanup"),
         ("selector-private-remains", "Prometheus_selection_cleanup_HOLD"),
         ("selector-small-budget", "Prometheus_selection_enclosing_budget_HOLD"),
+        ("selector-old-budget", "Prometheus_selection_budget_HOLD"),
+        ("selector-oversized-budget", "Prometheus_selection_budget_HOLD"),
         ("changed-selector-control-object", "Prometheus_control_object_HOLD"),
         ("metadata-failure", "synthetic_docker_metadata_failed"),
         ("changed-control-bytes", "Prometheus_control_bytes_HOLD"),
@@ -5087,6 +5143,9 @@ def test_prometheus_cd_classifies_before_pr_code_and_binds_trusted_handoff(
         ]["steps"]
     }
     output_file = tmp_path / "outputs"
+    fixed_control = repository / "artifacts/orchestration/prometheus-control"
+    scan_control = tmp_path / "prometheus-consumer-123-1/scan-control.py"
+    fixed_control_bytes: bytes | None = None
 
     def python_step(name: str) -> subprocess.CompletedProcess[str]:
         """Execute the actual isolated workflow adapter with synthetic environment."""
@@ -5136,7 +5195,7 @@ def test_prometheus_cd_classifies_before_pr_code_and_binds_trusted_handoff(
             environment,
             selector,
             output_file,
-            budget=166 if variant == "selector-small-budget" else 170,
+            budget=187 if variant == "selector-small-budget" else 190,
         )
     if result.returncode == 0:
         route = dict(line.split("=", 1) for line in output_file.read_text().splitlines())
@@ -5145,8 +5204,11 @@ def test_prometheus_cd_classifies_before_pr_code_and_binds_trusted_handoff(
             assert mode == "changed_pr_candidate"
         elif variant in {"historical", "unchanged-candidate", "selector-consumer-drift"}:
             assert mode == "historical_pr_candidate"
-        elif variant == "unchanged":
+        elif variant in {"unchanged", "unchanged-published-config", "recipe-only"}:
             assert mode == "unchanged_pr_published"
+        if diagnostic is None:
+            fixed_helper = fixed_control / "scripts/ci/prometheus_source_image.py"
+            fixed_control_bytes = fixed_helper.read_bytes()
         consumer_env = dict(
             environment,
             GH_TOKEN="synthetic.ephemeral.reader",
@@ -5181,7 +5243,7 @@ def test_prometheus_cd_classifies_before_pr_code_and_binds_trusted_handoff(
             check=False,
         )
         assert cleanup.returncode == 0, cleanup.stderr
-        assert not (repository / "artifacts/orchestration/prometheus-control").exists()
+        assert not fixed_control.exists()
     trace = tmp_path / "trace.jsonl"
     observed = (
         [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
@@ -5213,6 +5275,7 @@ def test_prometheus_cd_classifies_before_pr_code_and_binds_trusted_handoff(
         assert not (tmp_path / "synthetic-registry-state").exists()
     if diagnostic is not None:
         assert result.returncode != 0 and diagnostic in result.stderr
+        assert not scan_control.exists() and not scan_control.is_symlink()
         return
     assert result.returncode == 0, result.stderr
     assert observed == [
@@ -5224,8 +5287,24 @@ def test_prometheus_cd_classifies_before_pr_code_and_binds_trusted_handoff(
         "CONTROL-consume",
         "CONTROL-cleanup",
     ]
-    values = dict(line.split("=", 1) for line in output_file.read_text().splitlines())
-    assert {"manifest_digest", "config_digest", "source_revision", "runtime_ref"} <= values.keys()
+    assert fixed_control_bytes is not None
+    assert scan_control.is_file() and not scan_control.is_symlink()
+    assert scan_control.read_bytes() == fixed_control_bytes
+    output_lines = output_file.read_text().splitlines()
+    values = dict(line.split("=", 1) for line in output_lines)
+    assert len(output_lines) == len(values)
+    manifest_digest = "sha256:" + "1" * 64
+    config_digest = "sha256:" + "2" * 64
+    published = variant in {"unchanged", "unchanged-published-config", "recipe-only"}
+    native_id = manifest_digest if variant in {"unchanged", "recipe-only"} else config_digest
+    assert values == {
+        "manifest_digest": manifest_digest,
+        "config_digest": config_digest,
+        "native_image_id": native_id,
+        "scan_control_sha256": hashlib.sha256(fixed_control_bytes).hexdigest(),
+        "source_revision": "3" * 40,
+        "runtime_ref": f"synthetic@{manifest_digest}" if published else config_digest,
+    }
     assert not (tmp_path / "synthetic-registry-state").exists()
     startup = subprocess.run(
         [sys.executable, "-c", "import scripts.ci.prometheus_source_image"],
@@ -5262,6 +5341,8 @@ def test_prometheus_cd_classifies_before_pr_code_and_binds_trusted_handoff(
         ("selector-cleanup-error", "synthetic_selector_cleanup"),
         ("selector-private-remains", "Prometheus_selection_cleanup_HOLD"),
         ("selector-small-budget", "Prometheus_selection_enclosing_budget_HOLD"),
+        ("selector-old-budget", "Prometheus_selection_budget_HOLD"),
+        ("selector-oversized-budget", "Prometheus_selection_budget_HOLD"),
         ("changed-selector-control-object", "Prometheus_control_object_HOLD"),
         ("unselected", None),
         ("changed-control-bytes", "Prometheus_control_bytes_HOLD"),
@@ -5353,7 +5434,7 @@ def test_prometheus_ci_trusted_control_precedes_first_pr_import(
             environment,
             selector,
             output,
-            budget=189 if variant == "selector-small-budget" else 190,
+            budget=214 if variant == "selector-small-budget" else 215,
         )
     if result.returncode == 0:
         route = dict(line.split("=", 1) for line in output.read_text().splitlines())["mode"]
@@ -6913,6 +6994,8 @@ print(json.dumps(payload))
     server_version=150019
     case "${{STUB_POSTGRES_CONTAINER_INSPECT_JSON:-}}" in
       *'{POSTGRES_RUNTIME_REF}'*) server_version=150020 ;;
+      *'{POSTGRES_PRIOR20_RUNTIME_REF}'*)
+        server_version="${{STUB_PRIOR20_SERVER_VERSION:-150020}}" ;;
     esac
     test "$server_version" = "$7" || exit 65
     printf '70\\t%s\\t/var/lib/postgresql/data\\n' "$server_version"
@@ -6945,7 +7028,11 @@ print(json.dumps(payload))
     fi
     printf '%s' "$volume_list_output"
     ;;
-  image\\ inspect\\ *postgres-15.20-pgvector0.8.6-alpine3.23*)
+  image\\ inspect\\ {POSTGRES_PRIOR20_RUNTIME_REF})
+    printf 'docker %s\\n' "$*" >> "$STUB_DEPLOY_LOG_FILE"
+    printf '%s\\n' "$STUB_POSTGRES_PRIOR20_IMAGE_JSON"
+    exit 0 ;;
+  image\\ inspect\\ {POSTGRES_RUNTIME_REF})
     if [ -n "${{STUB_POSTGRES_IMAGE_INSPECT_COUNTER_FILE:-}}" ]; then
       inspect_count=0
       if [ -f "$STUB_POSTGRES_IMAGE_INSPECT_COUNTER_FILE" ]; then
@@ -11545,6 +11632,8 @@ esac
         fi
       fi
       ;;
+    '{POSTGRES_PRIOR20_RUNTIME_REF}')
+      printf '%s\\n' "$STUB_POSTGRES_PRIOR20_IMAGE_JSON" ;;
     '{POSTGRES_CONFIG_DIGEST}'|'{POSTGRES_PLATFORM_MANIFEST_DIGEST}')
       printf '%s\\n' 'unexpected bare-ID image inspect' >&2
       exit 92 ;;
@@ -13964,6 +14053,17 @@ def test_staging_existing_postgres_requires_closed_image_and_pgdata_identity(
     assert all(" up -d --pull never postgres" not in line for line in log_lines)
 
 
+def _derived_postgres_image_record(image_case: str, image_id: str) -> dict[str, Any]:
+    _, platform, _, base = POSTGRES_DERIVED_IMAGES[image_case]
+    record: dict[str, Any] = json.loads(FAKE_POSTGRES_IMAGE_INSPECT_JSON)[0]
+    record["Id"] = image_id
+    record["RepoDigests"] = [f"ghcr.io/katsiarynakavaleuskaya/pulseplate@{platform}"]
+    record["Config"]["Labels"]["com.pulseplate.postgres.base-manifest"] = base
+    if image_case in {"prior", "last"}:
+        record["Config"]["Env"][-1] = "PG_MINOR=19"
+    return record
+
+
 def _current_postgres_container_inspect(image_id: str) -> str:
     inspected = json.loads(FAKE_POSTGRES_CONTAINER_INSPECT_JSON)
     inspected[0]["Config"]["Image"] = POSTGRES_RUNTIME_REF
@@ -14012,6 +14112,79 @@ def _current_postgres_image_inspect_variant(
     else:
         raise AssertionError(f"unsupported current PostgreSQL image variant: {variant}")
     return json.dumps(payload)
+
+
+@pytest.mark.parametrize("surface", ("staging", "production"))
+@pytest.mark.parametrize(
+    ("id_form", "fault"),
+    (
+        ("config", None),
+        ("platform", None),
+        ("platform", "substitute-pull"),
+        ("config", "substitute-existing"),
+        ("config", "wrong-live-version"),
+    ),
+)
+def test_postgres_same_tag_predecessor_only_transitions_to_the_current_image(
+    tmp_path: Path, surface: str, id_form: str, fault: str | None
+) -> None:
+    """Exercise the full deploy script with different immutable subjects sharing a tag."""
+    if surface == "staging":
+        env, log_file = _staging_deploy_fixture(tmp_path)
+        command = [
+            str(_historical_deploy_script("scripts/deploy.sh")),
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64,
+        ]
+        pull_key = "STUB_POSTGRES_IMAGE_INSPECT_JSON"
+    else:
+        env, log_file = _production_self_hosted_image_identity_fixture(tmp_path)
+        command = [str(_historical_deploy_script("scripts/deploy_production.sh"))]
+        pull_key = "STUB_PRODUCTION_PULLED_POSTGRES_IMAGE_JSON"
+
+    image_id = (
+        POSTGRES_PRIOR20_CONFIG_DIGEST if id_form == "config" else POSTGRES_PRIOR20_PLATFORM_DIGEST
+    )
+    existing = json.loads(FAKE_POSTGRES_CONTAINER_INSPECT_JSON)
+    existing[0]["Config"]["Image"] = POSTGRES_PRIOR20_RUNTIME_REF
+    existing[0]["Image"] = image_id
+    env["STUB_POSTGRES_CONTAINER_INSPECT_JSON"] = json.dumps(existing)
+    predecessor = json.dumps([_derived_postgres_image_record("prior20", image_id)])
+    env["STUB_POSTGRES_PRIOR20_IMAGE_JSON"] = predecessor
+    env["STUB_PRIOR20_SERVER_VERSION"] = "150020"
+    if fault == "substitute-pull":
+        env[pull_key] = predecessor
+    elif fault == "substitute-existing":
+        env["STUB_POSTGRES_PRIOR20_IMAGE_JSON"] = FAKE_POSTGRES_CONFIG_IMAGE_INSPECT_JSON
+    elif fault == "wrong-live-version":
+        env["STUB_PRIOR20_SERVER_VERSION"] = "150019"
+
+    result = subprocess.run(
+        command, cwd=REPO_ROOT, env=env, text=True, capture_output=True, check=False, timeout=60
+    )
+    calls = log_file.read_text().splitlines()
+    current = f"docker image inspect {POSTGRES_RUNTIME_REF}"
+    prior = f"docker image inspect {POSTGRES_PRIOR20_RUNTIME_REF}"
+    assert calls.count(current) == 1
+    assert calls.count(prior) == (0 if fault == "substitute-pull" else 1)
+    if fault is not None:
+        assert result.returncode != 0
+        if fault == "substitute-pull":
+            assert "Pulled PostgreSQL image metadata is not the frozen candidate" in result.stderr
+        elif fault == "substitute-existing":
+            assert "Existing prior PostgreSQL image metadata is not the frozen predecessor" in (
+                result.stderr
+            )
+        else:
+            assert result.returncode == 65
+        assert not any(" stop " in s or " up " in s or s.startswith("backup") for s in calls)
+        return
+    assert result.returncode == 0, result.stderr
+    quiesce = next(i for i, call in enumerate(calls) if " stop worker caddy app" in call)
+    backup = next(i for i, call in enumerate(calls) if call.startswith("backup"))
+    stop = calls.index(f"docker stop {'a' * 64}")
+    start = next(i for i, call in enumerate(calls) if " up -d --pull never postgres" in call)
+    assert calls.index(current) < calls.index(prior) < quiesce < backup < stop < start
 
 
 @pytest.mark.parametrize("image_id", (POSTGRES_CONFIG_DIGEST, POSTGRES_PLATFORM_MANIFEST_DIGEST))
@@ -14724,8 +14897,11 @@ def test_signed_apk_index_size_exception_preserves_unrelated_file_limit() -> Non
     assert len(hooks) == 2
     normal, index = hooks
     assert normal.get("args", []) == []
-    assert index["args"] == ["--maxkb=2641", "--enforce-all"]
     index_path = "deploy/postgres-pgvector/builder-apk-index.tar.gz"
+    size_bytes = (REPO_ROOT / index_path).stat().st_size
+    minimum_kib = (size_bytes + 1023) // 1024
+    assert minimum_kib == 3149
+    assert index["args"] == [f"--maxkb={minimum_kib}", "--enforce-all"]
     for path in (index_path, index_path + ".extra", "unrelated.bin", "deploy/other/index.tar.gz"):
         selected = [
             hook
@@ -15668,7 +15844,16 @@ validate_staging_database_binding --storage-only
 
 
 @pytest.mark.parametrize("surface", ("staging", "production"))
-@pytest.mark.parametrize("image_case", ("prior", "last", "current"))
+@pytest.mark.parametrize(
+    ("image_case", "other_case"),
+    (
+        ("prior", "current"),
+        ("last", "current"),
+        ("current", "prior"),
+        ("current", "prior20"),
+        ("prior20", "current"),
+    ),
+)
 @pytest.mark.parametrize("id_form", ("config", "platform"))
 @pytest.mark.parametrize(
     "fault",
@@ -15687,7 +15872,7 @@ validate_staging_database_binding --storage-only
     ),
 )
 def test_postgres_metadata_selects_one_exact_derived_tuple(
-    tmp_path: Path, surface: str, image_case: str, id_form: str, fault: str
+    tmp_path: Path, surface: str, image_case: str, other_case: str, id_form: str, fault: str
 ) -> None:
     """Execute the actual reader; independent old/new field unions must reject."""
     bash = shutil.which("bash")
@@ -15695,17 +15880,10 @@ def test_postgres_metadata_selects_one_exact_derived_tuple(
     script_name = "deploy.sh" if surface == "staging" else "deploy_production.sh"
     source = (REPO_ROOT / "scripts" / script_name).read_text(encoding="utf-8")
     program = _postgres_function_source(source, "validate_postgres_image_metadata")
-    runtime_ref, platform, config, base = POSTGRES_DERIVED_IMAGES[image_case]
-    other_ref, other_platform, other_config, other_base = POSTGRES_DERIVED_IMAGES[
-        "prior" if image_case == "current" else "current"
-    ]
+    runtime_ref, platform, config, _ = POSTGRES_DERIVED_IMAGES[image_case]
+    other_ref, other_platform, other_config, other_base = POSTGRES_DERIVED_IMAGES[other_case]
     image_id = config if id_form == "config" else platform
-    record = json.loads(FAKE_POSTGRES_IMAGE_INSPECT_JSON)[0]
-    record["Id"] = image_id
-    record["RepoDigests"] = [f"ghcr.io/katsiarynakavaleuskaya/pulseplate@{platform}"]
-    record["Config"]["Labels"]["com.pulseplate.postgres.base-manifest"] = base
-    if image_case != "current":
-        record["Config"]["Env"][-1] = "PG_MINOR=19"
+    record = _derived_postgres_image_record(image_case, image_id)
     captured_image = image_id
     inspect_subject = runtime_ref
     if fault == "extra-repo-digest":
@@ -15714,7 +15892,9 @@ def test_postgres_metadata_selects_one_exact_derived_tuple(
         record["Id"] = other_config if fault == "config-crosspair" else other_platform
         captured_image = record["Id"]
     elif fault == "minor-crosspair":
-        record["Config"]["Env"][-1] = "PG_MINOR=19" if image_case == "current" else "PG_MINOR=20"
+        record["Config"]["Env"][-1] = (
+            "PG_MINOR=19" if image_case in {"prior20", "current"} else "PG_MINOR=20"
+        )
     elif fault == "base-crosspair":
         record["Config"]["Labels"]["com.pulseplate.postgres.base-manifest"] = other_base
     elif fault == "repo-crosspair":
@@ -15762,12 +15942,24 @@ def test_postgres_metadata_selects_one_exact_derived_tuple(
     else:
         assert result.returncode != 0
         assert "accepted" not in result.stdout
+        reason = {
+            "config-crosspair": "image inspect ID is outside the frozen candidate",
+            "platform-crosspair": "image inspect ID is outside the frozen candidate",
+            "base-crosspair": "image labels do not match the closed build",
+            "minor-crosspair": "image version or default PGDATA drifted",
+            "repo-crosspair": "image is not bound to the canonical GHCR digest",
+            "captured-crosspair": "image inspect ID does not match the container",
+            "inspect-crosspair": "inspection subject differs from the selected reference",
+            "foreign-ref": "image reference is outside the closed transition set",
+            "floating-ref": "image reference is outside the closed transition set",
+        }
+        assert reason[fault] in result.stderr
         if fault == "inspect-crosspair":
             assert not log.exists(), "substituted subject must reject before native inspect"
 
 
 @pytest.mark.parametrize("surface", ("staging", "production"))
-@pytest.mark.parametrize("image_case", ("prior", "last", "current"))
+@pytest.mark.parametrize("image_case", tuple(POSTGRES_DERIVED_IMAGES))
 @pytest.mark.parametrize("id_form", ("config", "platform"))
 def test_existing_postgres_prior_and_current_use_own_inspection(
     tmp_path: Path, surface: str, image_case: str, id_form: str
@@ -15785,14 +15977,9 @@ def test_existing_postgres_prior_and_current_use_own_inspection(
             "validate_existing_postgres_image_identity",
         )
     )
-    runtime_ref, platform, config, base = POSTGRES_DERIVED_IMAGES[image_case]
+    runtime_ref, platform, config, _ = POSTGRES_DERIVED_IMAGES[image_case]
     image_id = config if id_form == "config" else platform
-    record = json.loads(FAKE_POSTGRES_IMAGE_INSPECT_JSON)[0]
-    record["Id"] = image_id
-    record["RepoDigests"] = [f"ghcr.io/katsiarynakavaleuskaya/pulseplate@{platform}"]
-    record["Config"]["Labels"]["com.pulseplate.postgres.base-manifest"] = base
-    if image_case != "current":
-        record["Config"]["Env"][-1] = "PG_MINOR=19"
+    record = _derived_postgres_image_record(image_case, image_id)
     inspect_file = tmp_path / "inspect.json"
     inspect_file.write_text(json.dumps([record]), encoding="utf-8")
     log = tmp_path / "inspect-log"
@@ -15827,7 +16014,8 @@ def test_existing_postgres_prior_and_current_use_own_inspection(
         check=False,
     )
     assert existing.returncode == 0, existing.stderr
-    assert existing.stdout.strip() == ("150020" if image_case == "current" else "150019")
+    expected_version = "150020" if image_case in {"prior20", "current"} else "150019"
+    assert existing.stdout.strip() == expected_version
     assert log.read_text().splitlines() == [f"image inspect {runtime_ref}"]
     pulled = subprocess.run(
         [
@@ -15846,7 +16034,24 @@ def test_existing_postgres_prior_and_current_use_own_inspection(
     )
     assert (pulled.returncode == 0) is (image_case == "current"), pulled.stderr
     if image_case != "current":
+        assert "Pulled PostgreSQL reference is not the selected current image" in pulled.stderr
         assert log.read_text().splitlines() == [f"image inspect {runtime_ref}"]
+        unbound = subprocess.run(
+            [
+                bash,
+                "-ec",
+                program + 'validate_postgres_image_metadata "$1" "$1" ""',
+                "sh",
+                runtime_ref,
+            ],
+            env=environment,
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        assert unbound.returncode != 0
+        assert "predecessor requires an existing container image ID" in unbound.stderr
 
 
 @pytest.mark.parametrize("script", ("deploy.sh", "deploy_production.sh"))
@@ -16122,7 +16327,9 @@ def test_cd_postgres_source_base_parent_equality_blocks_before_initialization(
     assert ("initialize" in result.stdout) is (scenario == "valid")
 
 
-@pytest.mark.parametrize("scenario", ("valid", "omit-legacy-release", "legacy-proof-fails"))
+@pytest.mark.parametrize(
+    "scenario", ("valid", "omit-legacy-release", "legacy-proof-fails", "prior20-proof-fails")
+)
 def test_cd_postgres_prior_transition_releases_fixed_port_after_legacy_proof(
     tmp_path: Path, scenario: str
 ) -> None:
@@ -16205,7 +16412,12 @@ case "$1:$2" in
       *'SELECT value FROM pulseplate_pgvector_sentinel'*) printf 'persistent\n' ;;
       *'SELECT value FROM pulseplate_legacy_sentinel'*) printf 'legacy-persistent\n' ;;
       *'SELECT value || '*pulseplate_prior_sentinel*) printf 'prior-persistent:[1,2,3]\n' ;;
-      *'SELECT embedding <-> '*) printf '0\n' ;;
+      *'SELECT embedding <-> '*)
+        case "$2:$CASE_SCENARIO" in
+          *-prior20-postgres:prior20-proof-fails) printf '1\n' ;;
+          *) printf '0\n' ;;
+        esac
+        ;;
       *'CREATE EXTENSION vector;'*|*'CREATE TABLE '*|*'INSERT INTO '*) exit 0 ;;
       *) exit 92 ;;
     esac
@@ -16236,17 +16448,37 @@ esac
     assert (state / "volumes" / (prefix + "-legacy-data")).read_text() == ("retained-volume-data\n")
     legacy_version = events.index("version:" + legacy)
     stops = [index for index, event in enumerate(events) if event == "stop:" + legacy]
-    if scenario == "valid":
-        assert result.returncode == 0, result.stderr
+    if scenario in {"valid", "prior20-proof-fails"}:
         assert len(stops) == 2
         assert legacy_version < stops[-1] < events.index("start:" + prior)
         last = prefix + "-last-postgres"
+        prior20 = prefix + "-prior20-postgres"
         assert events.index("version:" + prior) < events.index("start:" + last)
-        assert events[-2:] == ["version:" + last, "stop:" + last]
-        assert not (state / "port-owner").exists()
+        assert events.index("version:" + last) < events.index("start:" + prior20)
         calls = (state / "commands").read_text().splitlines()
-        for ref in (POSTGRES_PRIOR_RUNTIME_REF, POSTGRES_LAST_RUNTIME_REF):
+        for name, ref in (
+            ("prior", POSTGRES_PRIOR_RUNTIME_REF),
+            ("last", POSTGRES_LAST_RUNTIME_REF),
+            ("prior20", POSTGRES_PRIOR20_RUNTIME_REF),
+        ):
             assert calls.count("pull --platform linux/amd64 " + ref) == 1
+            volume = f"{prefix}-{name}-data"
+            runs = [
+                call
+                for call in calls
+                if call.startswith(f"run --detach --name {prefix}-{name}-postgres ")
+            ]
+            assert [run.split()[-1] for run in runs] == [ref, "synthetic-current"]
+            assert all(f"source={volume},target=/var/lib/postgresql/data " in run for run in runs)
+            assert (state / "volumes" / volume).read_text() == "retained-volume-data\n"
+        if scenario == "prior20-proof-fails":
+            assert result.returncode != 0
+            assert events[-1] == "version:" + prior20
+            assert (state / "port-owner").read_text().strip() == prior20
+        else:
+            assert result.returncode == 0, result.stderr
+            assert events[-2:] == ["version:" + prior20, "stop:" + prior20]
+            assert not (state / "port-owner").exists()
     else:
         assert result.returncode != 0
         assert len(stops) == 1 and stops[0] < legacy_version
@@ -16457,6 +16689,10 @@ def test_checkpoint_admission_rejects_before_protected_publication(
         "candidate-placement",
         "candidate-copy",
         "early-cleanup",
+        "missing-image-id",
+        "wrong-image-id",
+        "missing-observation",
+        "wrong-observation",
         "missing-checkout",
         "missing-subject",
         "missing-scanner",
@@ -16548,6 +16784,14 @@ def test_alertmanager_current_four_controls_live_steps_are_in_same_trusted_consu
                 "${{ steps.alertmanager-image.outputs.controller_source }}"
             )
             assert live_step["env"]["TRIVY_BIN"] == "${{ steps.prometheus_trivy.outputs.path }}"
+            assert (
+                live_step["env"].get("AM_IMAGE_ID")
+                == "${{ steps.alertmanager-image.outputs.image_id }}"
+            )
+            assert (
+                live_step["env"].get("AM_OBSERVATION")
+                == "${{ steps.alertmanager-image.outputs.observation }}"
+            )
             for token in ("GH_TOKEN", "GITHUB_TOKEN"):
                 assert live_step["env"][token] == "${{ secrets.GITHUB_TOKEN }}"
                 assert token not in job.get("env", {})
@@ -16571,7 +16815,14 @@ def test_alertmanager_current_four_controls_live_steps_are_in_same_trusted_consu
     steps = changed["prometheus-image-security-pr"]["steps"]
     live = next(step for step in steps if step.get("name") == live_name)
     cleanup = next(step for step in steps if step.get("name") == cleanup_name)
-    if fault in {"candidate-placement", "candidate-copy"}:
+    if fault in {"missing-image-id", "wrong-image-id", "missing-observation", "wrong-observation"}:
+        key = "AM_IMAGE_ID" if fault.endswith("image-id") else "AM_OBSERVATION"
+        if fault.startswith("missing"):
+            del live["env"][key]
+        else:
+            other = "AM_OBSERVATION" if key == "AM_IMAGE_ID" else "AM_IMAGE_ID"
+            live["env"][key] = live["env"][other]
+    elif fault in {"candidate-placement", "candidate-copy"}:
         changed["alertmanager-candidate-build"]["steps"].extend([live, cleanup])
         if fault == "candidate-placement":
             steps.remove(live)
@@ -16996,6 +17247,7 @@ def _run_alertmanager_pure_contract(
     profiles: str = "",
     fault: str | None = None,
     instant: str | None = None,
+    native: tuple[Path, dict[str, object], dict[str, Any]] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Exercise the real same-FD input protocol with native-shaped synthetic captures."""
     selected, config_id = alertmanager_source._alertmanager_contract_subject()
@@ -17052,6 +17304,8 @@ def _run_alertmanager_pure_contract(
         installed = b'{"name":"deploy","x":NaN}'
     elif fault == "oversize":
         installed = b" " * (1048576 + 1)
+    if native is not None:
+        _, container, image = native
     capture_values = {"candidate": candidate, "installed-compose": installed, "census": census}
     if runtime != "absent":
         capture_values["container"] = json.dumps([container]).encode()
@@ -17066,7 +17320,7 @@ def _run_alertmanager_pure_contract(
             opened[name] = path.open("rb")
             # A previous prefix has exhausted the file description; final must pread offset zero.
             opened[name].read()
-        script = _historical_AM_helper()
+        script = _historical_AM_helper() if native is None else native[0]
         if instant is not None:
             frozen = root / "clock-bound-fetcher.py"
             source = script.read_text()
@@ -17098,13 +17352,14 @@ def _run_alertmanager_pure_contract(
             "staging",
             "--profiles=" + profiles,
         ]
+        exits = {"census": status, "image": int(fault == "image-exit")}
         for name in capture_values:
             if name != "candidate":
                 argv += [
                     "--" + name + "-fd",
                     str(opened[name].fileno()),
                     "--" + name + "-exit",
-                    str(status if name == "census" else 0),
+                    str(exits.get(name, 0)),
                 ]
         if fault == "alias":
             index = argv.index("--installed-compose-fd") + 1
@@ -17837,6 +18092,395 @@ def test_alertmanager_pure_image_keeps_unconfigured_subject_hold_before_optional
         alertmanager_source._alertmanager_contract_image(image, config_id)
 
 
+def test_deploy29_integrated_roots_bind_current_selected_images() -> None:
+    """Renew the two root slots alongside the corresponding reviewed selection."""
+    assert _DEPLOY_SELECTED_AM is not None
+    graph = _DEPLOY_SELECTED_AM["graph"]
+    selection = prometheus_source.read_image_manifest(PROMETHEUS_MANIFEST_PATH)["selection"]
+    am_root = alertmanager_source._DEPLOY_ALERTMANAGER_OCI_ROOT
+    assert len(am_root) == graph["manifest"]["size"]
+    assert json.loads(am_root)["config"] == graph["config"]
+    for raw, digest, config, layers in (
+        (
+            alertmanager_source._DEPLOY_PROMETHEUS_OCI_ROOT,
+            selection["manifest_digest"],
+            selection["config_digest"],
+            selection["layers"],
+        ),
+        (
+            am_root,
+            graph["manifest"]["digest"],
+            graph["config"]["digest"],
+            graph["layers"],
+        ),
+    ):
+        assert type(raw) is bytes and 0 < len(raw) <= 1024**2
+        assert "sha256:" + hashlib.sha256(raw).hexdigest() == digest
+        decoded = json.loads(raw)
+        assert decoded["config"]["digest"] == config
+        assert decoded["layers"] == layers
+
+
+def _deploy29_images(
+    manifest: Path, helper: Path, fault: str = ""
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Synthetic parser inputs only. Keep the original C10 and config-only fixtures isolated."""
+    metadata = json.loads(_synthetic_prometheus_manifest_text())
+    selection = metadata["selection"]
+    graph = alertmanager_source._ALERT_HISTORICAL_C10["graph"]
+    prom = json.loads(FAKE_PROMETHEUS_IMAGE_INSPECT_JSON)[0]
+    am = json.loads(FAKE_ALERTMANAGER_IMAGE_INSPECT_JSON)[0]
+    am["Config"] = json.loads(json.dumps(graph["configuration"]["config"]))
+    am["RootFS"]["Type"] = "layers"
+    slots: dict[str, bytes] = {}
+    am_fields: dict[str, Any] = {}
+    for name, row, layers in (
+        ("PROMETHEUS", prom, selection["layers"]),
+        ("ALERTMANAGER", am, graph["layers"]),
+    ):
+        configuration = (
+            graph["configuration"]
+            if name == "ALERTMANAGER"
+            else {
+                "architecture": "amd64",
+                "os": "linux",
+                "config": row["Config"],
+                "rootfs": {"type": "layers", "diff_ids": row["RootFS"]["Layers"]},
+            }
+        )
+        config_raw = json.dumps(configuration, separators=(",", ":")).encode()
+        config = {
+            "mediaType": prometheus_source.OCI_CONFIG,
+            "size": len(config_raw),
+            "digest": "sha256:" + hashlib.sha256(config_raw).hexdigest(),
+        }
+        root = {
+            "schemaVersion": 2,
+            "mediaType": prometheus_source.OCI_MANIFEST,
+            "config": config,
+            "layers": layers,
+        }
+        if fault == name + "-config":
+            root["config"] = {**config, "digest": "sha256:" + "d" * 64}
+        elif fault == name + "-layers":
+            root["layers"] = layers[::-1]
+        raw = json.dumps(root, separators=(",", ":")).encode()
+        digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+        row["Id"] = digest
+        row["RepoDigests"] = [prometheus_source.IMAGE_REPOSITORY + "@" + digest]
+        row["Descriptor"] = {
+            "mediaType": prometheus_source.OCI_MANIFEST,
+            "size": len(raw),
+            "digest": digest,
+        }
+        if name == "PROMETHEUS":
+            selection.update(
+                manifest_digest=digest,
+                config_digest=config["digest"],
+                runtime_ref=row["RepoDigests"][0],
+            )
+        else:
+            am_fields = {"config": config, "manifest": row["Descriptor"]}
+        if fault == name + "-missing":
+            raw = b""
+        elif fault == name + "-tamper":
+            raw += b"\n"
+        slots[name] = raw
+    manifest.write_text(json.dumps(metadata))
+    # Override only test data before dispatch, then pin this exact helper copy in the caller.
+    guard = b'\nif __name__ == "__main__":\n'
+    original = _historical_AM_source()
+    assert original.count(guard) == 1
+    data = (
+        f"\n_DEPLOY_PROMETHEUS_OCI_ROOT = {slots['PROMETHEUS']!r}\n"
+        f"_DEPLOY_ALERTMANAGER_OCI_ROOT = {slots['ALERTMANAGER']!r}\n"
+        "_ALERT_ACCEPTED_CANDIDATE = {**_ALERT_HISTORICAL_C10, "
+        "'graph': dict(_ALERT_HISTORICAL_C10['graph'], **" + repr(am_fields) + ")}\n"
+    )
+    helper.write_bytes(original.replace(guard, data.encode() + guard, 1))
+    return prom, am
+
+
+def _deploy29_container(image: dict[str, Any], project: str) -> dict[str, Any]:
+    row: dict[str, Any] = _alertmanager_census_inspect_record(project=project)
+    row["Image"] = image["Id"]
+    row["Config"]["Image"] = image["RepoDigests"][0]
+    row["ImageManifestDescriptor"] = {
+        **image["Descriptor"],
+        "platform": {"architecture": "amd64", "os": "linux"},
+    }
+    return row
+
+
+@pytest.mark.parametrize("contour", ("staging", "production"))
+@pytest.mark.parametrize("fault", ("", "prom-status", "am-descriptor"))
+def test_deploy29_both_post_pull_readers_before_product_effects(
+    tmp_path: Path, contour: str, fault: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as clean:
+        clean.setattr(os, "environ", {"PATH": os.defpath})
+        env, argv, log, project = _alertmanager_dependency_fixture(tmp_path, contour)
+    argv.remove("--preflight-only")
+    directory = project if contour == "staging" else project / "deploy"
+    helper = project / "scripts/ci/fetch_docker_source_artifacts.py"
+    prom, am = _deploy29_images(directory / "prometheus/image-manifest.json", helper)
+    prom_ref, am_ref = prom["RepoDigests"][0], am["RepoDigests"][0]
+    compose = directory / f"docker-compose.{contour}.yaml"
+    compose.write_text(compose.read_text().replace(ALERTMANAGER_RUNTIME_REF, am_ref))
+    model = json.loads(env["STUB_PROMETHEUS_COMPOSE_JSON"])
+    model["services"]["prometheus"]["image"] = prom_ref
+    model["services"]["alertmanager"]["image"] = am_ref
+    env["STUB_PROMETHEUS_COMPOSE_JSON"] = json.dumps(model)
+    env["COMPOSE_PROFILES"] = "alerting"
+    if contour == "production":
+        env.update(IMAGE_REF=prometheus_source.IMAGE_REPOSITORY + "@sha256:test", TAG="prod-vtest")
+    key = directory / "secrets/alertmanager_smtp_key"
+    key.write_text("synthetic-only")
+    key.chmod(0o444)
+    script = Path(argv[0])
+    old = hashlib.sha256(_historical_AM_source()).hexdigest()
+    assert script.read_text().count(old) == 1
+    new = hashlib.sha256(helper.read_bytes()).hexdigest()
+    script.write_text(script.read_text().replace(old, new))
+    if fault == "am-descriptor":
+        am["Descriptor"]["size"] += 1
+    elif not fault:
+        container = _deploy29_container(am, model["name"])
+        env["STUB_ALERTMANAGER_PS_IDS"] = container["Id"]
+        env["STUB_ALERTMANAGER_INSPECT_JSON"] = json.dumps([container])
+    # Capture both exact operands even on an inspect failure after complete stdout.
+    docker = Path(env["DOCKER_BIN"])
+    heading = "set -euo pipefail\n"
+    cases = f"""case "$*" in
+  "image inspect {prom_ref}"|"image inspect {am_ref}"|"image inspect {am['Id']}")
+    printf 'docker %s\\n' "$*" >> {shlex.quote(str(log))}
+    if [ "$3" = "{prom_ref}" ]; then
+      printf '%s\\n' {shlex.quote(json.dumps([prom]))}
+      exit {23 if fault == "prom-status" else 0}
+    fi
+    printf '%s\\n' {shlex.quote(json.dumps([am]))}
+    exit 0 ;;
+  *"ps -q app"*) if [ -n "${{DEPLOY_DIR:-}}" ]; then echo app-id; exit 0; fi ;;
+esac
+"""
+    assert docker.read_text().count(heading) == 1
+    docker.write_text(docker.read_text().replace(heading, heading + cases))
+    result = subprocess.run(
+        argv, env=env, cwd=REPO_ROOT, capture_output=True, text=True, timeout=60, check=False
+    )
+    assert log.is_file(), result.stderr
+    trace = log.read_text()
+    for sentinel in ("synthetic-only", "test-only-token", METRICS_SECRET_SENTINEL):
+        assert sentinel not in trace + result.stderr + result.stdout
+    assert " pull alertmanager" in trace, result.stderr
+    assert "docker image inspect " + prom_ref in trace, result.stderr
+    assert trace.index(" pull alertmanager") < trace.index("docker image inspect " + prom_ref)
+    if fault:
+        assert result.returncode != 0
+        if fault == "prom-status":
+            assert result.returncode == 23 and "docker image inspect " + am_ref not in trace
+        else:
+            assert "docker image inspect " + am_ref in trace
+            assert "AM_contract_image_descriptor" in result.stderr
+        for token in ("promtool", "amtool", " stop ", " up ", "alembic"):
+            assert token not in trace
+    else:
+        assert result.returncode == 0, result.stderr
+        assert trace.index("docker image inspect " + am["Id"]) < trace.index(" pull alertmanager")
+        assert trace.index("docker image inspect " + am_ref) < trace.index("/bin/promtool")
+        assert "/bin/amtool " + am_ref in trace
+
+
+@pytest.mark.parametrize(
+    "fault",
+    (
+        "",
+        "classic",
+        "classic-descriptor",
+        "PROMETHEUS-missing",
+        "PROMETHEUS-tamper",
+        "PROMETHEUS-config",
+        "PROMETHEUS-layers",
+        "descriptor-absent",
+        "descriptor-size",
+        "descriptor-type",
+        "native-layers",
+        "native-config",
+        "wrong-ref",
+        "other-repo",
+        "relative-manifest",
+        "extra",
+        "inherited",
+        "same-file",
+        "helper-edited",
+        "reader-edited",
+        "reader-repinned",
+        "unsealed",
+    ),
+)
+def test_deploy29_prometheus_sealed_launcher(tmp_path: Path, fault: str) -> None:
+    manifest = tmp_path / "image-manifest.json"
+    helper = tmp_path / "fetcher.py"
+    reader = tmp_path / "reader.py"
+    reader.write_bytes((REPO_ROOT / "scripts/ci/prometheus_source_image.py").read_bytes())
+    prom, _ = _deploy29_images(manifest, helper, fault)
+    reference = prom["RepoDigests"][0]
+    helper_sha = hashlib.sha256(helper.read_bytes()).hexdigest()
+    reader_sha = hashlib.sha256(reader.read_bytes()).hexdigest()
+    expected = {
+        "PROMETHEUS-tamper": "published_raw_OCI_root",
+        "PROMETHEUS-config": "published_config_descriptor",
+        "PROMETHEUS-layers": "declared_data_value",
+        "classic-descriptor": "declared_data_value",
+        "descriptor-absent": "native_descriptor_role_keys",
+        "descriptor-size": "declared_data_value",
+        "descriptor-type": "declared_data_type",
+        "native-layers": "consumer_native_config_layers",
+        "native-config": "consumer_native_runtime_contract",
+        "other-repo": "consumer_published_immutable_subject",
+    }.get(fault, "Prometheus_deploy_image_HOLD")
+    if fault.startswith("classic"):
+        prom["Id"] = json.loads(manifest.read_text())["selection"]["config_digest"]
+        if fault == "classic":
+            del prom["Descriptor"]
+        else:
+            prom["Descriptor"]["digest"] = prom["Id"]
+    elif fault == "descriptor-absent":
+        del prom["Descriptor"]
+    elif fault == "descriptor-size":
+        prom["Descriptor"]["size"] += 1
+    elif fault == "descriptor-type":
+        prom["Descriptor"]["size"] = True
+    elif fault == "native-layers":
+        prom["RootFS"]["Layers"].reverse()
+    elif fault == "native-config":
+        prom["Config"]["Entrypoint"] = ["/bin/sh"]
+    elif fault == "wrong-ref":
+        reference = PROMETHEUS_RUNTIME_REF
+    elif fault == "other-repo":
+        prom["RepoDigests"] = ["example.invalid/prometheus@" + prom["Id"]]
+    elif fault == "relative-manifest":
+        manifest = Path(manifest.name)
+    elif fault in ("inherited", "extra"):
+        expected = "Invalid deploy reader operands or inherited descriptors"
+    elif fault == "same-file":
+        reader, reader_sha = helper, helper_sha
+        expected = "Invalid deploy reader descriptor pair"
+    elif fault in ("helper-edited", "reader-edited", "reader-repinned"):
+        target = helper if fault == "helper-edited" else reader
+        target.write_bytes(target.read_bytes() + b'\nraise SystemExit("untrusted-sentinel")\n')
+        if fault == "reader-repinned":
+            reader_sha = hashlib.sha256(reader.read_bytes()).hexdigest()
+        else:
+            expected = "Trusted current-source contract helper binding changed"
+    script = (REPO_ROOT / "scripts/deploy.sh").read_text()
+    start = script.index("run_trusted_contract() {")
+    end = script.index("\nALERTMANAGER_CONTRACT_HELPER=", start)
+    launcher = script[start:end] + '\nrun_trusted_contract "$@"\n'
+    bash = shutil.which("bash")
+    assert bash
+    if fault == "unsealed":
+        launcher = (
+            'exec 3<"$1" 4<"$4"\n'
+            'exec /usr/bin/env -i LC_ALL=C.UTF-8 "$PYTHON_BIN" -I -S /dev/fd/3 "$3" "$6" "$7"'
+        )
+    with helper.open("rb") as extra:
+        actual = subprocess.run(
+            [
+                bash,
+                "-euc",
+                launcher,
+                "fixture",
+                str(helper),
+                helper_sha,
+                "--deploy-prometheus-image",
+                str(reader),
+                reader_sha,
+                str(manifest),
+                reference,
+                *(["extra"] if fault == "extra" else []),
+            ],
+            env={"PATH": os.defpath, "PYTHON_BIN": sys.executable, "GH_TOKEN": "private-sentinel"},
+            pass_fds=(extra.fileno(),) if fault == "inherited" else (),
+            cwd=tmp_path,
+            input=json.dumps([prom]),
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    assert actual.stdout == ""
+    assert "private-sentinel" not in actual.stderr and "untrusted-sentinel" not in actual.stderr
+    if fault in ("", "classic"):
+        assert actual.returncode == 0, actual.stderr
+    else:
+        assert actual.returncode != 0 and expected in actual.stderr, actual.stderr
+
+
+@pytest.mark.parametrize(
+    "fault,diagnostic",
+    (
+        ("", ""),
+        ("ALERTMANAGER-missing", "AM_contract_raw_manifest"),
+        ("ALERTMANAGER-tamper", "AM_contract_raw_manifest"),
+        ("ALERTMANAGER-config", "AM_contract_manifest_graph"),
+        ("ALERTMANAGER-layers", "AM_contract_manifest_graph"),
+        ("missing", "AM_contract_image_descriptor"),
+        ("size", "AM_contract_image_descriptor"),
+        ("media", "AM_contract_image_descriptor"),
+        ("ambiguous", "AM_contract_runtime_image"),
+        ("wrong-ref", "AM_contract_runtime_image"),
+        ("native-layers", "AM_contract_runtime_layers"),
+        ("native-config", "AM_contract_runtime_config"),
+        ("no-running-descriptor", "AM_contract_container_descriptor"),
+        ("platform", "AM_contract_container_descriptor"),
+        ("container-ref", "AM_contract_container_image"),
+        ("image-exit", "AM_contract_native_status"),
+    ),
+)
+def test_deploy29_running_alertmanager_off_profile(
+    alertmanager_contract_inputs: tuple[Path, dict[str, object]], fault: str, diagnostic: str
+) -> None:
+    root, model = alertmanager_contract_inputs
+    helper = root / "fetcher.py"
+    _, image = _deploy29_images(root / "image-manifest.json", helper, fault)
+    ref = image["RepoDigests"][0]
+    compose = root / "docker-compose.staging.yaml"
+    compose.write_text(compose.read_text().replace(ALERTMANAGER_RUNTIME_REF, ref))
+    services = model["services"]
+    assert isinstance(services, dict)
+    services["alertmanager"]["image"] = ref
+    container = _deploy29_container(image, "deploy")
+    if fault == "missing":
+        del image["Descriptor"]
+    elif fault == "size":
+        image["Descriptor"]["size"] = True
+    elif fault == "media":
+        image["Descriptor"]["mediaType"] = prometheus_source.OCI_CONFIG
+    elif fault == "ambiguous":
+        image["RepoDigests"].append(alertmanager_source._ALERT_OLD_RUNTIME_REF)
+    elif fault == "wrong-ref":
+        image["RepoDigests"] = ["example.invalid/alertmanager@" + image["Id"]]
+    elif fault == "native-layers":
+        image["RootFS"]["Layers"].reverse()
+    elif fault == "native-config":
+        image["Config"]["User"] = "0"
+    elif fault == "no-running-descriptor":
+        del container["ImageManifestDescriptor"]
+    elif fault == "platform":
+        container["ImageManifestDescriptor"]["platform"]["architecture"] = "arm64"
+    elif fault == "container-ref":
+        container["Config"]["Image"] = "example.invalid/alertmanager@" + image["Id"]
+    actual = _run_alertmanager_pure_contract(
+        root, model, runtime="accepted", native=(helper, container, image), fault=fault
+    )
+    if diagnostic:
+        assert actual.returncode != 0 and diagnostic in actual.stderr, actual.stderr
+        assert actual.stdout == ""
+    else:
+        assert actual.returncode == 0 and actual.stdout == "off\n", actual.stderr
+
+
 def test_alertmanager_trusted_helper_readers_bind_complete_current_source_bytes() -> None:
     """Reader consistency only; hashes do not grant independent trust or authorization."""
     expected = hashlib.sha256(
@@ -18333,7 +18977,7 @@ def test_alertmanager_requires_actual_completed_S_upload(fault: str | None) -> N
 @pytest.mark.parametrize(
     "name,minimum,maximum,diagnostic",
     [
-        ("native-support/trivy-cache/db/trivy.db", 1, 1856 * 1024**2, "DB_size"),
+        ("native-support/trivy-cache/db/trivy.db", 1, 2048 * 1024**2, "DB_size"),
         ("native-support/trivy", 0, 192 * 1024**2, "native_size"),
         ("native-support/artifact-payload-members.json", 1, 2 * 1024**2, "size"),
         ("native-support/evidence/native-report.json", 0, 16 * 1024**2, "native_size"),
@@ -18353,17 +18997,34 @@ def test_alertmanager_support_file_resource_boundaries(
         budget([(name, maximum + 1)])
 
 
+def test_alertmanager_support_retains_the_observed_db_and_requires_its_footer() -> None:
+    """CD 49179045127 reached cleanup with a larger, otherwise admitted database."""
+    budget = alertmanager_source._alertmanager_support_sizes
+    files = [
+        ("native-support/trivy-cache/db/trivy.db", 2_002_374_656),
+        ("native-support/trivy", 168_456_354),
+        ("native-support/known-vulnerable-control.tar", 82_738_176),
+        ("native-support/empty-docker-config/cli-plugins/docker-buildx", 65_798_306),
+        ("github-read-evidence/GitHub-1.stdout", 1),
+        ("input-inspection.json", 382_092),
+    ]
+    with pytest.raises(prometheus_source.QualificationError, match="AM_support_required_classes"):
+        budget(files, complete=True)
+    files.append(("native-support/artifact-payload-members.json", 2 * 1024**2))
+    assert budget(files, complete=True) == sum(size for _, size in files)
+
+
 def test_alertmanager_support_accounts_for_all_four_classes_and_shared_space() -> None:
     budget = alertmanager_source._alertmanager_support_sizes
     mib = 1024**2
     # Two admitted class limits can fill the independent expanded ceiling.
-    db = ("native-support/trivy-cache/db/trivy.db", 1856 * mib)
+    db = ("native-support/trivy-cache/db/trivy.db", 2048 * mib)
     native = [("native-support/a", 192 * mib), ("native-support/b", 192 * mib - 3)]
     footer = ("native-support/artifact-payload-members.json", 1)
     api = ("github-read-evidence/GitHub-1.stdout", 1)
     inspection = ("input-inspection.json", 1)
     files = [db, *native, footer, api, inspection]
-    assert budget(files, complete=True) == 2240 * mib
+    assert budget(files, complete=True) == 2432 * mib
     for omitted in (db, footer, api, inspection):
         with pytest.raises(prometheus_source.QualificationError, match="required_classes"):
             budget((row for row in files if row != omitted), complete=True)
@@ -18440,10 +19101,28 @@ def test_alertmanager_support_bounds_zip_metadata_without_restricting_member_rea
 
 
 @pytest.mark.parametrize(
-    "hook,job,accepted", [(60, 190, True), (40, 190, False), (60, 189, False), (60, 170, False)]
+    ("hook", "job", "native", "diagnostic"),
+    [
+        ("60", "215", "40", None),
+        ("150", "305", "40", None),
+        ("150", "306", "40", None),
+        ("205", "360", "40", None),
+        ("59", "360", "40", "AM_lint_step_budget"),
+        ("206", "360", "40", "AM_lint_step_budget"),
+        ("0150", "305", "40", "AM_lint_step_budget"),
+        ("150.0", "305", "40", "AM_lint_step_budget"),
+        ("150", " 305", "40", "AM_caller_job_budget_shape"),
+        ("150", "3e2", "40", "AM_caller_job_budget_shape"),
+        ("60", "190", "40", "AM_caller_maintained_steps_and_margin"),
+        ("60", "214", "40", "AM_caller_maintained_steps_and_margin"),
+        ("150", "304", "40", "AM_caller_maintained_steps_and_margin"),
+        ("205", "359", "40", "AM_caller_maintained_steps_and_margin"),
+        ("205", "361", "40", "AM_caller_maintained_steps_and_margin"),
+        ("150", "305", "41", "AM_generic_native_step_budget"),
+    ],
 )
 def test_alertmanager_ci_lint_budget_preserves_native_caps(
-    monkeypatch: pytest.MonkeyPatch, hook: int, job: int, accepted: bool
+    monkeypatch: pytest.MonkeyPatch, hook: str, job: str, native: str, diagnostic: str | None
 ) -> None:
     phases = {
         "PREP_SECONDS": 600,
@@ -18460,16 +19139,20 @@ def test_alertmanager_ci_lint_budget_preserves_native_caps(
         monkeypatch.setenv("ALERTMANAGER_" + key, str(value))
     for key, value in {
         "CALLER_KIND": "ci-lint",
-        "JOB_TIMEOUT_MINUTES": str(job),
-        "GENERIC_NATIVE_MINUTES": "40",
-        "LINT_CHECK_MINUTES": str(hook),
+        "HISTORY_SECONDS": "1800",
+        "JOB_TIMEOUT_MINUTES": job,
+        "GENERIC_NATIVE_MINUTES": native,
+        "LINT_CHECK_MINUTES": hook,
     }.items():
         monkeypatch.setenv("ALERTMANAGER_" + key, value)
-    if accepted:
-        assert alertmanager_source._alertmanager_limits(caller=True) == phases
+    if diagnostic is None:
+        assert alertmanager_source._alertmanager_limits(caller=True, prepare=True) == {
+            **phases,
+            "PREP_SECONDS": 1800,
+        }
     else:
-        with pytest.raises(prometheus_source.QualificationError):
-            alertmanager_source._alertmanager_limits(caller=True)
+        with pytest.raises(prometheus_source.QualificationError, match=diagnostic):
+            alertmanager_source._alertmanager_limits(caller=True, prepare=True)
 
 
 @pytest.mark.parametrize(
@@ -19078,6 +19761,7 @@ def test_alertmanager_transition_merge_proves_distant_native_ancestry(
         "matching-foreign-pin",
         "wrong-executing-PR",
         "approved-executing-PR",
+        "postgres-history",
         "unbound-content",
         "symlink-final-caller",
         "extra-W-file",
@@ -19185,8 +19869,14 @@ def test_corrective_squash_preserves_controller_callers_and_original_producer(
 
     monkeypatch.setattr(source, "_alertmanager_native_ancestor", ancestor)
 
-    def history(api: Any, root: Path, start: str, end: str, active: str) -> str:
+    history_requests: list[bool] = []
+
+    def history(
+        api: Any, root: Path, start: str, end: str, active: str, *, require_postgres: bool
+    ) -> str:
         assert root == tmp_path and start == merged and end == publisher
+        assert require_postgres is (fault == "postgres-history")
+        history_requests.append(require_postgres)
         # The real first-parent recognizer has separate immutable Git fixtures.
         return active
 
@@ -19257,8 +19947,13 @@ def test_corrective_squash_preserves_controller_callers_and_original_producer(
                 "content": base64.b64encode(raw).decode(),
             }
 
-    if fault in (None, "no-closeout", "approved-executing-PR"):
-        source._alertmanager_copy_merge(API(), tmp_path, publisher)
+    if fault in (None, "no-closeout", "approved-executing-PR", "postgres-history"):
+        if fault == "postgres-history":
+            source._alertmanager_copy_merge(API(), tmp_path, publisher, require_postgres=True)
+            assert history_requests == [True]
+        else:
+            source._alertmanager_copy_merge(API(), tmp_path, publisher)
+            assert history_requests == [False]
         assert set(seen) == required_edges
     else:
         diagnostic = {
@@ -19292,6 +19987,7 @@ def _exercise_publisher_history(
     cab_workflow: tuple[bytes, bytes] = (b"prior frontend CI", b"CAB ordinary web lint"),
 ) -> dict[str, str]:
     """Replay exact supplied #2495 bytes, unrelated main material and a second owner-designated repair."""
+    import time
     from scripts.ci.prometheus_source_image import GHCR_REPOSITORY
 
     source = alertmanager_source
@@ -19507,6 +20203,7 @@ def _exercise_publisher_history(
 
     class API:
         gh = "/synthetic/gh"
+        deadline = time.monotonic() + 120
 
         def _capture(
             self, argv: list[str], maximum: int, *, environment: dict[str, str] | None = None
@@ -19514,7 +20211,11 @@ def _exercise_publisher_history(
             assert argv[0] == git and "--no-replace-objects" in argv
             return subprocess.run(argv, check=True, capture_output=True, env=environment).stdout
 
-        def raw(self, path: str, *, maximum: int) -> bytes:
+        def raw(self, path: str, *, maximum: int = 16 * 1024**2) -> bytes:
+            if path.startswith(api_prefix + "/git/"):
+                payload = json.dumps(self.json(path)).encode()
+                assert len(payload) <= maximum
+                return payload
             assert re.fullmatch(re.escape(api_prefix) + r"/actions/artifacts/[1-9][0-9]*/zip", path)
             raw = dispatch.read(path.removeprefix(api_prefix))
             assert isinstance(raw, bytes) and len(raw) <= maximum

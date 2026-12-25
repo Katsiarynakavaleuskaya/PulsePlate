@@ -74,7 +74,9 @@ FitChef is one assistant. It explains calculations, meals and evidence, and
 supports reflection, adherence and sustainable changes within wellness boundaries.
 Use explicit permitted signals, acknowledge uncertainty, and use an approved
 fallback when AI execution is unavailable. Present only actions supported by the
-structured response and the applicable product flow.
+structured response and the applicable product flow. For AI, CBT-inspired or
+free-text features, disclose the wellness-only scope and obtain explicit consent
+before transmitting user input.
 
 CRM provides account-owned continuity for current goals, preferences, relevant
 history and authorized support outcomes. Managed memory requires permission,
@@ -123,11 +125,11 @@ and operations included in the accepted release scope.
 
 ### PP-J01 — Free BMI
 
-Given an adult reference profile, enter 180 cm and 81 kg in the free calculator.
-The independent expected result is 25.0 kg/m² (81 divided by 1.80 squared),
-with the applicable limitations explained. In RU, enter `81,0` and expect the
-same value. Invalid height identifies the field to correct and yields no fresh
-successful result.
+Given an adult reference profile at 180 cm, enter `81,9` kg in RU and `81.9` kg
+in EN. Both inputs represent 81.9 kg. The independent result, 81.9 divided by
+1.80 squared and rounded to one decimal place, is 25.3 kg/m². Check the
+displayed value in each locale and its explanation of the applicable limitations.
+Invalid height identifies the field to correct and yields no fresh successful result.
 
 ### PP-J02 — Profile and goal
 
@@ -161,12 +163,13 @@ surface the unmet constraint before the user accepts the plan.
 
 ### PP-J06 — Foods, recipes and portions
 
-In a controlled four-serving recipe with 200 g edible ingredient contributing
-20 g protein, select one serving. For even division, that serving accounts for
-50 g of that ingredient and 5 g of its protein. Two such servings contribute
-10 g protein from this ingredient to the plan. Record the finished recipe yield
-separately. A restaurant estimate remains labeled, and an image without suitable
-calibration yields no verified mass.
+A controlled homogeneous dish has a measured finished yield of 600 g. Its recipe
+uses 200 g of one edible ingredient that contributes 20 g protein to the finished
+dish. Divide the dish into four equal servings. Each finished serving weighs
+150 g and represents 50 g of that input ingredient and 5 g of its protein. Adding
+two servings to the plan contributes 300 g of finished dish and 10 g protein
+from that ingredient. A restaurant estimate remains labeled, and an image
+without suitable calibration yields no verified mass.
 
 ### PP-J07 — Shopping
 
@@ -178,18 +181,30 @@ valid conversion must not be silently added to those grams.
 
 ### PP-J08 — FitChef
 
-Given a permitted request to explain a meal choice, use the authorized context,
-show an understandable wellness-safe explanation and offer a supported next
-action. Follow the action and check its actual destination. With the AI provider
-unavailable for an AI-backed operation, observe the approved fallback. Receiving
-a suggestion leaves the saved plan intact.
+Start with a meal whose backend record gives 20 g of protein per serving and a
+user who explicitly chose a goal of including a protein source at lunch. Show
+the wellness-only disclosure and request consent for the AI-backed explanation.
+If the user declines, verify that their request and profile data are not sent.
+With consent, ask FitChef how one serving fits that goal. Check that the answer
+preserves the 20 g value and relates it to the chosen goal. If no daily target is
+available, the answer explains that the share of the person's daily requirement
+cannot be determined from the available evidence.
+
+Follow a supported next action and inspect its destination. Receiving the
+suggestion leaves the saved plan intact. For the AI-backed operation, make the
+provider unavailable and observe the approved fallback. The separate deterministic
+PRO recommendation handoff selects a destination without using an AI provider.
 
 ### PP-J09 — CRM continuity
 
 Account A corrects its goal and clears a saved preference. On a later session,
 read the corrected goal and observe the defined fallback for the cleared signal.
-Use account B to check that neither A's goal nor its preference is available to B.
-If the read fails, do not display a stale or foreign goal as confirmed.
+From an older session, submit an edit based on the profile from before the
+correction and deletion. Reload A's current profile and confirm the newer goal
+and cleared preference still apply. Any subsequent change uses the current
+state and an explicit user choice. Use account B to check that neither A's goal
+nor its preference is available to B. If the read fails, do not display a stale
+or foreign goal as confirmed.
 
 ### PP-J10 — Plan adaptation
 
@@ -198,6 +213,12 @@ Inspect the proposed differences, accept them and reopen the plan. Verify the
 affected targets and meals against the expected revision. Repeat from the same
 initial state and cancel: the prior plan remains current. Verify the saved version
 after interruption before offering another write.
+
+Open the same plan in two sessions. Accept a changed plan in the first session,
+then submit the second session's older proposal. Reload the current plan and
+verify that the newer accepted targets and meals are intact. Let the user
+reconsider the older proposal against that current plan before accepting any
+further change through the supported product action.
 
 ### PP-J11 — Subscription
 
