@@ -16167,6 +16167,124 @@ _ALERT_PROTECTED_INPUT_PATHS = (
 )
 
 
+_ALERT_SELECTOR_GROUPS = (
+    "billing_entitlement",
+    "insight_ai",
+    "openapi_contract",
+    "food_catalog",
+    "route_contract_safety",
+    "merge_governance",
+    "operator_plane_slack",
+)
+# The reviewed CI bytes with the incumbent pin normalized and only the 14 list bodies removed.
+_ALERT_SELECTOR_SKELETONS = {
+    "cd602b7287b121bd1517a56f391de67d6e8a314da6ecfdfa74c2343d1db8d762",  # pragma: allowlist secret - historical workflow SHA256
+    "2a3990d75c098ba67e16a3d3ca1ea07caff6bacb70a7634fc7ea95f709523944",  # pragma: allowlist secret - expanded lint workflow SHA256
+}
+
+
+def _alertmanager_regular_entries(
+    query: Callable[..., bytes], revision: str, paths: set[str]
+) -> dict[str, bytes]:
+    """Require exactly the requested regular leaves, including mode and object identity."""
+    from scripts.ci.prometheus_source_image import require
+
+    rows = query("ls-tree", "-z", revision, "--", *sorted(paths)).split(b"\0")
+    require(rows.pop() == b"" and len(rows) == len(paths), "AM_ordinary_input_inventory")
+    result = {}
+    for row in rows:
+        identity, _, name = row.partition(b"\t")
+        require(
+            re.fullmatch(rb"100644 blob [0-9a-f]{40}", identity) is not None,
+            "AM_ordinary_regular_input",
+        )
+        result[name.decode()] = identity
+    require(set(result) == paths, "AM_ordinary_input_inventory")
+    return result
+
+
+def _alertmanager_protected_changes(query: Callable[..., bytes], base: str, head: str) -> set[str]:
+    paths = _ALERT_PROTECTED_INPUT_PATHS
+    before = _alertmanager_regular_entries(query, base, paths)
+    after = _alertmanager_regular_entries(query, head, paths)
+    return {path for path in paths if before[path] != after[path]}
+
+
+def _alertmanager_ci_selectors(raw: bytes) -> tuple[bytes, dict[str, tuple[str, ...]]]:
+    """Parse the two ordered copies of the reviewed shell case arms, without executing them."""
+    from scripts.ci.prometheus_source_image import require
+
+    parts: list[bytes] = []
+    cursor = 0
+    groups: dict[str, tuple[str, ...]] = {}
+    for name in _ALERT_SELECTOR_GROUPS * 2:
+        header = f"              {name})\n                add_suite \\\n".encode()
+        start = raw.find(header, cursor)
+        require(start > 0 and raw[start - 1 : start] == b"\n", "AM_selector_group_header")
+        start += len(header)
+        end = raw.find(b"                ;;\n", start)
+        require(end > start and raw[end - 1 : end] == b"\n", "AM_selector_group_terminator")
+        parts.append(raw[cursor:start])
+        cursor = end
+        lines = raw[start : end - 1].split(b" \\\n")
+        require(1 <= len(lines) <= 128, "AM_selector_count")
+        paths = []
+        for line in lines:
+            require(
+                len(line) <= 258
+                and re.fullmatch(
+                    rb"                  tests/(?:[A-Za-z0-9_]+/)*test_[A-Za-z0-9_]+\.py", line
+                )
+                is not None,
+                "AM_selector_test_path",
+            )
+            paths.append(line[18:].decode("ascii"))
+        require(len(paths) == len(set(paths)), "AM_selector_duplicate")
+        require(groups.setdefault(name, tuple(paths)) == tuple(paths), "AM_selector_mirror")
+    parts.append(raw[cursor:])
+    skeleton = b"".join(parts)
+    require(sha256(skeleton).hexdigest() in _ALERT_SELECTOR_SKELETONS, "AM_selector_workflow")
+    return skeleton, groups
+
+
+def _alertmanager_selector_change(
+    query: Callable[..., bytes], base: str, head: str, controller: str
+) -> None:
+    """A CI-only change cannot replace a caller pin or deselect a retained test in any arm."""
+    from scripts.ci.check_docker_runtime_dependency_surface import _PUBLISHER_CONTROLLER_PIN
+    from scripts.ci.prometheus_source_image import require
+
+    ci, cd = _ALERT_CALLERS
+
+    def caller(revision: str, path: str) -> bytes:
+        raw = query("cat-file", "blob", revision + ":" + path)
+        pin = f"  ALERTMANAGER_CONTROLLER_SOURCE: '{controller}'".encode()
+        require(
+            0 < len(raw) <= 1024**2
+            and re.findall(_PUBLISHER_CONTROLLER_PIN, raw, re.M) == [controller.encode()]
+            and raw.count(pin) == 1,
+            "AM_selector_incumbent_pin",
+        )
+        return raw.replace(pin, b"  ALERTMANAGER_CONTROLLER_SOURCE: '<controller>'", 1)
+
+    # Both callers are regular. The complete protected comparison proves CD is identical.
+    caller(base, cd)
+    old_skeleton, before = _alertmanager_ci_selectors(caller(base, ci))
+    new_skeleton, after = _alertmanager_ci_selectors(caller(head, ci))
+    require(old_skeleton == new_skeleton, "AM_selector_workflow_transition")
+    require(before != after, "AM_selector_empty_change")
+    removed: set[str] = set()
+    for name in _ALERT_SELECTOR_GROUPS:
+        removed.update(set(before[name]) - set(after[name]))
+    require(
+        not removed or query("ls-tree", "-z", head, "--", *sorted(removed)) == b"",
+        "AM_selector_retained_test",
+    )
+    for revision, groups in ((base, before), (head, after)):
+        paths = {path for group in groups.values() for path in group}
+        _alertmanager_regular_entries(query, revision, paths)
+
+
 _ALERT_PRIOR_REPAIR_MERGES = {
     2503: "b67d9f5e0a85b99fa77d31464daa169fc0520923",  # pragma: allowlist secret - public squash
     2504: "c873581deaa781404f176f7aa5f5c3794605ca6b",  # pragma: allowlist secret - public squash
@@ -16344,8 +16462,8 @@ def _alertmanager_publisher_history(
             _postgres_receiver_material(read, pr, old, head)
             postgres_seen = True
             continue
-        before, after = blobs(old), blobs(sha)
         if pr["number"] == 2495:
+            before, after = blobs(old), blobs(sha)
             original = read("/git/commits/" + pr["head"]["sha"])
             require(
                 original.get("sha") == pr["head"]["sha"]
@@ -16369,6 +16487,25 @@ def _alertmanager_publisher_history(
         require(
             pr["number"] not in (2484, 2494, 2497, 2501), "AM_history_ordinary_PR_cannot_be_repair"
         )
+        if names == {_ALERT_CALLERS[0]}:
+            head = pr["head"]["sha"]
+            require(
+                type(head) is str and re.fullmatch(r"[0-9a-f]{40}", head) is not None,
+                "AM_history_selector_head",
+            )
+            original = read("/git/commits/" + head)
+            require(
+                original["sha"] == head
+                and original["tree"]["sha"] == query("rev-parse", sha + "^{tree}").decode().strip(),
+                "AM_history_selector_original_squash",
+            )
+            require(
+                _alertmanager_protected_changes(query, old, sha) == names,
+                "AM_history_selector_protected_inputs",
+            )
+            _alertmanager_selector_change(query, old, sha, controller)
+            continue
+        before, after = blobs(old), blobs(sha)
         require(set(_ALERT_CALLERS) <= names, "AM_history_protected_repair_dispatch")
         coordinates = {}
         for kind in ("qualification", "support"):
@@ -16899,6 +17036,73 @@ def _alertmanager_transition_successor(
             and query("cat-file", "blob", successor + ":" + path) == expected,
             "AM_transition_exact_caller_pin",
         )
+
+
+def _alertmanager_ordinary_inputs(
+    api: GitHubRead, root: Path, base: str, head: str, *, consumer_2495: bool
+) -> None:
+    """Compare regular Git leaves before an ordinary reader can use registry credentials."""
+    import shutil
+    from scripts.ci.prometheus_source_image import require
+
+    git = shutil.which("git")
+    require(
+        git is not None
+        and Path(git).is_absolute()
+        and root.is_absolute()
+        and all(re.fullmatch(r"[0-9a-f]{40}", revision) for revision in (base, head)),
+        "AM_ordinary_git_inputs",
+    )
+
+    def query(*args: str) -> bytes:
+        raw: object = api._capture(
+            [
+                cast(str, git),
+                "--no-replace-objects",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-C",
+                str(root),
+                *args,
+            ],
+            2 * 1024**2,
+            environment={
+                "PATH": "/usr/bin:/bin",
+                "LANG": "C",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_ALLOW_PROTOCOL": "",
+            },
+        )
+        require(type(raw) is bytes, "AM_ordinary_native_bytes")
+        return cast(bytes, raw)
+
+    changed = _alertmanager_protected_changes(query, base, head)
+    if not changed:
+        return
+    if not consumer_2495 and changed == {_ALERT_CALLERS[0]}:
+        _alertmanager_selector_change(
+            query, base, head, os.environ.get("ALERTMANAGER_CONTROLLER_SOURCE", "")
+        )
+        return
+    composes = {_ALERT_SELECTION_FILES[0], _ALERT_SELECTION_FILES[2]}
+    require(consumer_2495 and composes <= changed, "AM_ordinary_protected_change")
+    old, new = (
+        {path: query("cat-file", "blob", revision + ":" + path) for path in changed}
+        for revision in (base, head)
+    )
+    require(
+        _alertmanager_2495_compose_sources(
+            {p: old[p] for p in composes}, {p: new[p] for p in composes}
+        )
+        and all(
+            _alertmanager_2495_publisher_consumer_bytes(p, old[p], new[p])
+            for p in changed - composes
+        ),
+        "AM_ordinary_2495_exact_bytes",
+    )
 
 
 def _alertmanager_reader_route(
@@ -17543,6 +17747,16 @@ def _alertmanager_pull_published(
         require,
     )
 
+    postgres = route.get("consumer_postgres") is True
+    if route["mode"] == "ordinary_published_PR" and not postgres:
+        require(route["head"] == args.source_sha, "AM_ordinary_PR_head")
+        _alertmanager_ordinary_inputs(
+            api,
+            args.material_root,
+            route["base"],
+            route["head"],
+            consumer_2495=route.get("consumer_2495") is True and route["pr"] == 2495,
+        )
     base = _alertmanager_regular_sources(
         args.material_root, route["base"], output / "published-BASE-native-Git", deadline
     )
@@ -17550,7 +17764,6 @@ def _alertmanager_pull_published(
         api, os.environ.get("ALERTMANAGER_CONTROLLER_SOURCE", ""), controller_templates=True
     )
     base_templates = {path: base[path] for path in _ALERT_SELECTION_FILES[:5]}
-    postgres = route.get("consumer_postgres") is True
     # Require the actual reviewed squash in the native protected history before login.
     advanced = base_templates != templates and _alertmanager_postgres_sources(
         templates, base_templates
