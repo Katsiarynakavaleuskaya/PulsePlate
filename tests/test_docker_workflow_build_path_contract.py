@@ -10789,7 +10789,7 @@ def alertmanager_published_reader_io(
             "output": tmp_path,
             "deadline": time.monotonic() + 60,
             "args": Namespace(material_root=tmp_path),
-            "route": {"base": "b" * 40},
+            "route": {"base": "b" * 40, "mode": "ordinary_published_main"},
         }
     )
     return data
@@ -10907,6 +10907,81 @@ def test_alertmanager_published_route_requires_native_predecessor_before_login(
         login = [entry for entry in data["calls"] if isinstance(entry, list) and "login" in entry]
         assert bool(login) is (fault == "manifest-drift")
     assert data["calls"][:2] == ["read separate C templates", "validated BASE first"]
+
+
+@pytest.mark.parametrize(
+    "fault,reason",
+    [
+        (None, None),
+        ("selector", "AM_selector_group_header"),
+        ("controller", "AM_ordinary_protected_change"),
+        ("mode", "AM_ordinary_regular_input"),
+        ("removed", "AM_ordinary_input_inventory"),
+        ("duplicate", "AM_ordinary_input_inventory"),
+        ("truncated", "AM_ordinary_input_inventory"),
+        ("wrong-head", "AM_ordinary_PR_head"),
+    ],
+)
+def test_ordinary_am_reader_rejects_protected_changes_before_login(
+    alertmanager_published_reader_io: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str | None,
+    reason: str | None,
+) -> None:
+    data = alertmanager_published_reader_io
+    head = "d" * 40
+    data["args"].source_sha = "e" * 40 if fault == "wrong-head" else head
+    data["route"].update(mode="ordinary_published_PR", head=head, pr=2600)
+    capture = data["api"]._capture
+    inspected = []
+
+    def observe(argv: list[str], maximum: int, **kwargs: Any) -> bytes:
+        if fault == "selector" and "cat-file" in argv:
+            return f"  ALERTMANAGER_CONTROLLER_SOURCE: '{'c' * 40}'\n".encode()
+        if "ls-tree" not in argv:
+            return capture(argv, maximum, **kwargs)
+        assert "--no-replace-objects" in argv and kwargs["environment"]["GIT_ALLOW_PROTOCOL"] == ""
+        assert not {"GH_TOKEN", "GITHUB_TOKEN"} & kwargs["environment"].keys()
+        paths = sorted(docker_sources._ALERT_PROTECTED_INPUT_PATHS)
+        revision = argv[argv.index("--") - 1]
+        assert argv[argv.index("--") + 1 :] == paths
+        inspected.append(revision)
+        rows = {path: f"100644 blob {'1' * 40}\t{path}\0".encode() for path in paths}
+        if revision == head:
+            ci = ".github/workflows/ci.yml"
+            checker = "scripts/ci/check_docker_runtime_dependency_surface.py"
+            if fault in {"selector", "controller"}:
+                path = ci if fault == "selector" else checker
+                rows[path] = rows[path].replace(b"1" * 40, b"2" * 40)
+            elif fault == "mode":
+                rows[ci] = rows[ci].replace(b"100644", b"120000")
+            elif fault == "removed":
+                del rows[ci]
+            elif fault == "duplicate":
+                rows[ci] = rows[checker]
+            elif fault == "truncated":
+                return b"".join(rows.values())[:-1]
+        return b"".join(rows.values())
+
+    monkeypatch.setattr(data["api"], "_capture", observe)
+
+    def invoke() -> dict[str, Any]:
+        return docker_sources._alertmanager_pull_published(
+            data["api"],
+            data["args"],
+            data["route"],
+            data["sources"],
+            data["output"],
+            data["deadline"],
+        )
+
+    if reason is None:
+        assert invoke()["registry_login"] is True
+    else:
+        with pytest.raises(source_image.QualificationError, match=f"^{reason}$"):
+            invoke()
+        assert data["calls"] == []
+    assert inspected == ([] if fault == "wrong-head" else [data["route"]["base"], head])
 
 
 def test_alertmanager_preparation_shorter_parent_preempts_before_own_budget(

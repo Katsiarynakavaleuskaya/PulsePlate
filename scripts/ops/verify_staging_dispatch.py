@@ -74,11 +74,11 @@ SOURCES = (
 CONTROLLER_FILES = {
     "scripts/deploy.sh": (
         "100755",
-        "91b1aec6508c35674bf0c7e8341d1b5d97116029461283475976a168b6b680d7",  # pragma: allowlist secret - public file digest
+        "0631982685cf164304b7b8feeb843ba37f1bd558cae38d307c67f5fbc25a3c48",  # pragma: allowlist secret - public file digest
     ),
     "scripts/ci/fetch_docker_source_artifacts.py": (
         "100644",
-        "2cd54d3173d597704b6e96dc12a4fb9c0cf79aa31eb01d721a07891e7555913d",  # pragma: allowlist secret - public file digest
+        "bec8e6db23fb9dbe37a0ea4717ee20fc03378f31a50fa38d8473e39ddf217351",  # pragma: allowlist secret - public file digest
     ),
 }
 RENAMES = {

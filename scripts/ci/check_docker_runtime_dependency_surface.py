@@ -3485,6 +3485,92 @@ def _compiler_recovery_amendment(
         )
 
 
+_AM_HISTORY_BASE = (
+    "f16b44822b0cfefd9f1163b3d68c6bee192f481d"  # pragma: allowlist secret - #2514 squash
+)
+_AM_HISTORY_BRANCH = "codex/obs2a-am-history-2514"
+_AM_HISTORY_VERIFIER = "scripts/ops/verify_staging_dispatch.py"
+_AM_HISTORY_PATHS = frozenset(
+    {
+        "scripts/ci/check_docker_runtime_dependency_surface.py",
+        "scripts/ci/fetch_docker_source_artifacts.py",
+        "scripts/deploy.sh",
+        "scripts/deploy_production.sh",
+        _AM_HISTORY_VERIFIER,
+        "scripts/AGENTS.md",
+        "docs/roadmap/BACKLOG_LEDGER.md",
+        "tests/test_deploy_contract_scripts.py",
+        "tests/test_docker_runtime_dependency_surface.py",
+        "tests/test_docker_workflow_build_path_contract.py",
+    }
+)
+
+
+def _am_history_controller_delta(
+    read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
+) -> _PublisherDelta:
+    """Bind the #2514 reader correction and its two controller-only staging digests."""
+    from scripts.ci.prometheus_source_image import require
+
+    require(
+        base == _AM_HISTORY_BASE
+        and pr["head"]["ref"] == _AM_HISTORY_BRANCH
+        and type(pr["number"]) is int
+        and pr["number"] > 2514,
+        "publisher_history_identity",
+    )
+    delta = _publisher_tree_delta(read, base, controller, _AM_HISTORY_PATHS | {".secrets.baseline"})
+    require(
+        set(delta) - {".secrets.baseline"} == _AM_HISTORY_PATHS
+        and all(old is not None and new is not None for old, new in delta.values()),
+        "publisher_history_controller_delta",
+    )
+    workflows = {".github/workflows/ci.yml", ".github/workflows/cd.yml"}
+    require(
+        _prometheus_repair_parent(read, callers) == controller
+        and set(_publisher_tree_delta(read, controller, callers, workflows)) == workflows,
+        "publisher_history_caller_delta",
+    )
+
+    def pair(path: str, mode: str) -> tuple[bytes, bytes]:
+        old, new = delta[path]
+        if old is None or new is None or old[0] != mode or new[0] != mode:
+            raise ValueError("publisher_history_regular_file")
+        return _publisher_git_blob(read, old[1]), _publisher_git_blob(read, new[1])
+
+    def digest(data: bytes) -> bytes:
+        return hashlib.sha256(data).hexdigest().encode("ascii")
+
+    helper, updated = pair("scripts/ci/fetch_docker_source_artifacts.py", "100644")
+    old_hash, new_hash = digest(helper), digest(updated)
+    pin = b'ALERTMANAGER_CONTRACT_HELPER_SHA256="' + old_hash + b'"'
+    verifier, revised = pair(_AM_HISTORY_VERIFIER, "100644")
+    for path in ("scripts/deploy.sh", "scripts/deploy_production.sh"):
+        before, after = pair(path, "100755")
+        require(
+            before.count(pin) == before.count(old_hash) == 1
+            and before.replace(old_hash, new_hash, 1) == after,
+            "publisher_history_wrapper_pin",
+        )
+        if path == "scripts/deploy.sh":
+            expected = verifier.replace(old_hash, new_hash, 1)
+            require(
+                verifier.count(old_hash) == verifier.count(digest(before)) == 1
+                and expected.replace(digest(before), digest(after), 1) == revised,
+                "publisher_history_staging_pins",
+            )
+    if ".secrets.baseline" in delta:
+        prior, current = delta[".secrets.baseline"]
+        require(
+            prior is not None
+            and current is not None
+            and _publisher_baseline_projection(read, prior[1])
+            == _publisher_baseline_projection(read, current[1]),
+            "publisher_history_baseline",
+        )
+    return delta
+
+
 def _publisher_maintenance_delta(
     read: Callable[[str], Any],
     base: str,
@@ -3550,6 +3636,9 @@ def _publisher_repair_material(
     prefix = "/repos/" + CADDY_REPOSITORY
     proof = SimpleNamespace(json=lambda path: read(path.removeprefix(prefix)))
     require_native_ancestor(cast(GitHubRead, proof), base, controller)
+    if base == _AM_HISTORY_BASE or pr["head"]["ref"] == _AM_HISTORY_BRANCH:
+        _am_history_controller_delta(read, base, controller, callers, pr)
+        return
     if otel_repair:
         # Reuse the complete, validated comparison cached above. The original
         # branch Q/S/C source must precede T and its sole designation child K.
@@ -3619,6 +3708,25 @@ def require_dispatched_publisher_repair_paths(
     """Cross-check AM's local full path set against the same authenticated B/K/W coordinates."""
     from scripts.ci.prometheus_source_image import require
 
+    if grant.get("base") == _AM_HISTORY_BASE or (
+        _AM_HISTORY_VERIFIER in changed and grant.get("base") != _OPS_REPAIR_BASE
+    ):
+        require(
+            type(number) is int and number > 2514 and grant.get("pr") == str(number),
+            "publisher_history_reader_identity",
+        )
+        pr = read(f"/pulls/{number}")
+        b, k, w = grant["base"], grant["controller"], grant["callers"]
+        require(
+            pr["number"] == number
+            and publisher_repair_head(read, pr, historical=historical) == (b, k, w),
+            "publisher_history_reader_identity",
+        )
+        history_paths = set(_am_history_controller_delta(read, b, k, w, pr))
+        if historical:
+            history_paths.update((".github/workflows/ci.yml", ".github/workflows/cd.yml"))
+        require(changed == history_paths, "publisher_history_complete_reader_delta")
+        return
     if grant.get("base") == _OPS_REPAIR_BASE:
         require(
             type(number) is int and number > 2507 and grant.get("pr") == str(number),
@@ -3964,6 +4072,7 @@ def _publisher_git_inputs(
         _GO_REPAIR_AM_ACCEPTED_SHA256 if go_repair else _STABILIZATION_AM_ACCEPTED_SHA256
     )
     ops_repair = b == _OPS_REPAIR_BASE
+    retained_otel = ops_repair or b == _AM_HISTORY_BASE
     if ops_repair:
         require(
             re.fullmatch(_REPAIR_SHA, _OPS_REPAIR_TECHNICAL) is not None
@@ -4039,7 +4148,7 @@ def _publisher_git_inputs(
                 len(original) == len(observed) == 1, "publisher_repair_original_caller_coordinates"
             )
             actual = tuple(field.decode() for field in next(iter(observed)))
-            if ops_repair:
+            if retained_otel:
                 require(actual == _OTEL_REPAIR_AM_INPUTS[kind], "publisher_ops_caller_coordinates")
             if otel_repair:
                 require(
@@ -4137,7 +4246,7 @@ def _publisher_git_inputs(
         )
     else:
         exact_data(accepted, incumbent)
-        if ops_repair:
+        if retained_otel:
             from scripts.ci.prometheus_source_image import canonical_data
 
             require(
@@ -4230,7 +4339,7 @@ def _publisher_input_source(
         )
         if native_job is None:
             raise ValueError("publisher_repair_original_native_producer")
-        if b in (_OTEL_REPAIR_BASE, _OPS_REPAIR_BASE):
+        if b in (_OTEL_REPAIR_BASE, _OPS_REPAIR_BASE, _AM_HISTORY_BASE):
             require(
                 source == _OTEL_REPAIR_AM_SOURCE
                 and (run, artifact, source) == _OTEL_REPAIR_AM_INPUTS[kind]

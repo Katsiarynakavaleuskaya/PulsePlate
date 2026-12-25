@@ -19455,10 +19455,24 @@ def test_alertmanager_062_old_control_requires_exact_vendor_pair(
         )
 
 
+class _AlertmanagerGitCapture:
+    def _capture(self, argv: list[str], maximum: int, *, environment: dict[str, str]) -> bytes:
+        assert argv[0] == shutil.which("git") and "--no-replace-objects" in argv
+        result = subprocess.run(
+            argv, env=environment, capture_output=True, check=True, timeout=10
+        ).stdout
+        assert len(result) <= maximum
+        return result
+
+
 @pytest.mark.parametrize(
     "fault", [None, "missing-swap", "extra-byte", "duplicate-source", "policy"]
 )
-def test_alertmanager_2495_only_the_two_regular_compose_images(fault: str | None) -> None:
+def test_alertmanager_2495_only_the_two_regular_compose_images(
+    tmp_path: Path, fault: str | None
+) -> None:
+    from tests.test_docker_runtime_dependency_surface import _publisher_git_fixture_objects
+
     files = alertmanager_source._ALERT_SELECTION_FILES
     base = {path: b"other data\n" for path in files}
     old = b"    image: ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.19-pgvector0.8.6-alpine3.23@sha256:d4437ad4970b4099e4cb7d05b7fa625c7e6959949d1374f1f2d4bd4149ae5fa3\n"
@@ -19476,6 +19490,38 @@ def test_alertmanager_2495_only_the_two_regular_compose_images(fault: str | None
     elif fault == "policy":
         head[files[4]] += b"# altered\n"
     assert alertmanager_source._alertmanager_2495_compose_sources(base, head) is (fault is None)
+
+    root = tmp_path / "consumer"
+    _, _, node = _publisher_git_fixture_objects(root)
+
+    def tree(data: dict[str, bytes]) -> dict[str, tuple[str, bytes]]:
+        return {
+            path: ("100644", data.get(path, b"unchanged"))
+            for path in alertmanager_source._ALERT_PROTECTED_INPUT_PATHS
+        }
+
+    before = node(None, tree(base), "base")
+    after = node(before, tree(head), "consumer")
+
+    def admit(special: bool) -> None:
+        alertmanager_source._alertmanager_ordinary_inputs(
+            _AlertmanagerGitCapture(), root, before, after, consumer_2495=special
+        )
+
+    if fault is None:
+        admit(True)
+    else:
+        reason = (
+            "AM_ordinary_protected_change"
+            if fault == "missing-swap"
+            else "AM_ordinary_2495_exact_bytes"
+        )
+        with pytest.raises(prometheus_source.QualificationError, match=f"^{reason}$"):
+            admit(True)
+    with pytest.raises(
+        prometheus_source.QualificationError, match="^AM_ordinary_protected_change$"
+    ):
+        admit(False)
 
 
 @pytest.mark.parametrize(
@@ -19977,6 +20023,155 @@ def test_corrective_squash_preserves_controller_callers_and_original_producer(
         }
         with pytest.raises(RuntimeError, match=diagnostic[fault]):
             source._alertmanager_copy_merge(API(), tmp_path, publisher)
+
+
+def test_alertmanager_selector_history_and_ordinary_reader_share_the_same_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Replay the #2514 selector transition and a different PR with real native Git trees."""
+    import time
+    from tests.test_docker_runtime_dependency_surface import _publisher_git_fixture_objects
+
+    source = alertmanager_source
+    root = tmp_path / "history"
+    rows, _, node = _publisher_git_fixture_objects(root)
+    prefix = "/repos/" + prometheus_source.GHCR_REPOSITORY
+    repo = {"id": 1043311030, "full_name": prometheus_source.GHCR_REPOSITORY}
+    ci, cd = source._ALERT_CALLERS
+    controller = (
+        "820ceacc73ea96f6156e48e516a7b1c7902b4476"  # pragma: allowlist secret - public Git commit
+    )
+    monkeypatch.setenv("ALERTMANAGER_CONTROLLER_SOURCE", controller)
+    pin = f"  ALERTMANAGER_CONTROLLER_SOURCE: '{controller}'".encode()
+
+    def workflow(path: str) -> bytes:
+        raw = (REPO_ROOT / path).read_bytes()
+        normalized, count = re.subn(
+            rb"(?m)^  ALERTMANAGER_CONTROLLER_SOURCE: '[a-f0-9]{40}'", pin, raw
+        )
+        assert count == 1
+        return normalized
+
+    old = b"                  tests/test_legacy_growth_guard.py \\\n"
+    new = (
+        b"                  tests/test_application_ownership.py \\\n"
+        b"                  tests/test_python_import_semantics.py \\\n"
+    )
+    slot = b"                  tests/test_other_group.py \\\n"
+
+    def miniature(match: re.Match[bytes]) -> bytes:
+        name = match[2]
+        fixed = b"                  tests/test_" + name + b".py\n"
+        prefix = {b"route_contract_safety": new, b"merge_governance": slot}.get(name, b"")
+        return match[1] + prefix + fixed
+
+    # Preserve the reviewed shell independently of future changes to real selector membership.
+    current, count = re.subn(
+        rb"(?m)(^              ([a-z_]+)\)\n                add_suite \\\n)"
+        rb"(?:                  tests/[a-zA-Z0-9_/]+\.py(?: \\)?\n)+(?=                ;;\n)",
+        miniature,
+        workflow(ci),
+    )
+    assert count == 14 and current.count(new) == current.count(slot) == 2
+    prior = current.replace(new, old)
+    selected = re.findall(rb"(?m)^                  (tests/[^ \n]+\.py)", current)
+    accepted = {path: ("100644", b"protected\n") for path in source._ALERT_PROTECTED_INPUT_PATHS}
+    accepted.update({path.decode(): ("100644", b"test\n") for path in selected})
+    accepted.update({ci: ("100644", current), cd: ("100644", workflow(cd))})
+    retired = "tests/test_legacy_growth_guard.py"
+    initial = {**accepted, ci: ("100644", prior), retired: ("100644", b"test\n")}
+    base = node(None, initial, "base")
+    original = node(base, accepted, "final PR head")
+    squash = node(base, accepted, "squash")
+
+    class API(_AlertmanagerGitCapture):
+        deadline = time.monotonic() + 90
+
+        def raw(self, endpoint: str) -> bytes:
+            assert endpoint.startswith(prefix + "/git/commits/")
+            return json.dumps(rows[endpoint.removeprefix(prefix)]).encode()
+
+        def json(self, endpoint: str) -> Any:
+            assert endpoint.startswith(prefix)
+            return rows[endpoint.removeprefix(prefix)]
+
+    def observe(start: str, end: str, head: str, number: int = 2801) -> str:
+        rows[f"/commits/{end}/pulls?per_page=2"] = [{"number": number}]
+        branch = "codex/retire-legacy-app-module" if number == 2514 else "other"
+        rows[f"/pulls/{number}"] = {
+            "number": number,
+            "state": "closed",
+            "merged": True,
+            "merge_commit_sha": end,
+            "head": {"ref": branch, "repo": repo, "sha": head},
+            "base": {"ref": "main", "repo": repo, "sha": start},
+        }
+        return source._alertmanager_publisher_history(API(), root, start, end, controller)
+
+    def ordinary(start: str, end: str) -> None:
+        source._alertmanager_ordinary_inputs(API(), root, start, end, consumer_2495=False)
+
+    error = prometheus_source.QualificationError
+    ordinary(base, original)
+    assert observe(base, squash, original, 2514) == controller
+    with pytest.raises(error, match="^AM_history_selector_original_squash$"):
+        observe(base, squash, base)
+    with pytest.raises(error, match="^AM_history_selector_head$"):
+        observe(base, squash, "not-a-commit")
+
+    extra = "tests/guards/test_independent_123.py"
+    line = f"                  {extra} \\\n".encode()
+    extended = current.replace(slot, slot + line)
+    candidate = {**accepted, ci: ("100644", extended), extra: ("100644", b"test\n")}
+    proposed = node(squash, candidate, "unrelated PR")
+    merged = node(squash, candidate, "unrelated squash")
+    ordinary(squash, proposed)
+    assert observe(squash, merged, proposed) == controller
+    with pytest.raises(error, match="^AM_ordinary_protected_change$"):
+        source._alertmanager_ordinary_inputs(API(), root, squash, proposed, consumer_2495=True)
+
+    moved = current.replace(slot, old + slot)
+    duplicate_pin = current.replace(pin, pin + b"\n" + pin)
+    other_pin = current.replace(controller.encode(), b"b" * 40)
+    for files, reason in (
+        ({**accepted, retired: initial[retired]}, "AM_selector_retained_test"),
+        (
+            {**accepted, retired: initial[retired], ci: ("100644", moved)},
+            "AM_selector_retained_test",
+        ),
+        ({**accepted, ci: ("100644", prior.replace(old, new, 1))}, "AM_selector_mirror"),
+        ({**accepted, ci: ("100644", duplicate_pin)}, "AM_selector_incumbent_pin"),
+        ({**accepted, ci: ("100644", other_pin)}, "AM_selector_incumbent_pin"),
+        ({**accepted, ci: ("100644", extended)}, "AM_ordinary_input_inventory"),
+        ({**candidate, extra: ("120000", b"another")}, "AM_ordinary_regular_input"),
+    ):
+        alternate = node(base, files, reason)
+        with pytest.raises(error, match=f"^{reason}$"):
+            ordinary(base, alternate)
+        with pytest.raises(error, match=f"^{reason}$"):
+            observe(base, alternate, alternate)
+
+    changed = node(base, {**accepted, "tests/__init__.py": ("100644", b"changed")}, "mixed")
+    with pytest.raises(error, match="^AM_ordinary_protected_change$"):
+        ordinary(base, changed)
+    with pytest.raises(error, match="^AM_history_protected_repair_dispatch$"):
+        observe(base, changed, changed)
+
+    for replacement, reason in (
+        (slot + slot, "AM_selector_duplicate"),
+        (slot.lstrip(), "AM_selector_test_path"),
+        (slot.replace(b".py", b".py;echo"), "AM_selector_test_path"),
+        (slot.replace(b"tests/", b"tests/../"), "AM_selector_test_path"),
+        (slot.replace(b"tests/", b"tests/\xc3\xa9/"), "AM_selector_test_path"),
+        (slot.replace(b" \\\n", b"\n"), "AM_selector_test_path"),
+        (slot * 129, "AM_selector_count"),
+    ):
+        with pytest.raises(error, match=f"^{reason}$"):
+            source._alertmanager_ci_selectors(current.replace(slot, replacement))
+    normalized = current.replace(pin, b"  ALERTMANAGER_CONTROLLER_SOURCE: '<controller>'")
+    assert b'case "$group" in' in normalized
+    with pytest.raises(error, match="^AM_selector_workflow$"):
+        source._alertmanager_ci_selectors(normalized.replace(b'case "$group" in', b"case x in"))
 
 
 def _exercise_publisher_history(
