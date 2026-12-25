@@ -10919,6 +10919,7 @@ def test_alertmanager_published_route_requires_native_predecessor_before_login(
         ("removed", "AM_ordinary_input_inventory"),
         ("duplicate", "AM_ordinary_input_inventory"),
         ("truncated", "AM_ordinary_input_inventory"),
+        ("nonbytes", "AM_ordinary_native_bytes"),
         ("wrong-head", "AM_ordinary_PR_head"),
     ],
 )
@@ -10935,7 +10936,7 @@ def test_ordinary_am_reader_rejects_protected_changes_before_login(
     capture = data["api"]._capture
     inspected = []
 
-    def observe(argv: list[str], maximum: int, **kwargs: Any) -> bytes:
+    def observe(argv: list[str], maximum: int, **kwargs: Any) -> object:
         if fault == "selector" and "cat-file" in argv:
             return f"  ALERTMANAGER_CONTROLLER_SOURCE: '{'c' * 40}'\n".encode()
         if "ls-tree" not in argv:
@@ -10961,6 +10962,8 @@ def test_ordinary_am_reader_rejects_protected_changes_before_login(
                 rows[ci] = rows[checker]
             elif fault == "truncated":
                 return b"".join(rows.values())[:-1]
+            elif fault == "nonbytes":
+                return bytearray(b"".join(rows.values()))
         return b"".join(rows.values())
 
     monkeypatch.setattr(data["api"], "_capture", observe)

@@ -17050,7 +17050,7 @@ def _alertmanager_ordinary_inputs(
     )
 
     def query(*args: str) -> bytes:
-        return api._capture(
+        raw: object = api._capture(
             [
                 cast(str, git),
                 "--no-replace-objects",
@@ -17071,6 +17071,8 @@ def _alertmanager_ordinary_inputs(
                 "GIT_ALLOW_PROTOCOL": "",
             },
         )
+        require(type(raw) is bytes, "AM_ordinary_native_bytes")
+        return cast(bytes, raw)
 
     changed = _alertmanager_protected_changes(query, base, head)
     if not changed:
