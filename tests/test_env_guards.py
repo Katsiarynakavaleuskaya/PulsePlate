@@ -17,7 +17,7 @@ from app.effective_routes import (
 
 
 def test_testing_env_enabled() -> None:
-    """Guard: TESTING must be set before legacy_app import."""
+    """Guard: TESTING must be set before application import."""
     assert os.getenv("TESTING") == "true", "TESTING env var must be 'true' in tests"
 
 
@@ -43,12 +43,12 @@ def test_export_route_registration_contract() -> None:
         assert 429 in route_responses(matching_routes[0])
 
 
-def test_app_is_legacy_instance() -> None:
-    """Guard: app.app must be the same instance as legacy_app.app."""
+def test_package_resolves_bootstrap_instance() -> None:
+    """Guard: app.app must be the same instance as application.app."""
     import app
-    import legacy_app
+    from app.bootstrap import application
 
-    assert app.app is legacy_app.app, "app.app must be legacy_app.app instance"
+    assert app.app is application.app, "app.app must be application.app instance"
 
 
 def test_rate_limit_bootstrap_disabled_for_canonical_app_import(app: FastAPI) -> None:

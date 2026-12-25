@@ -1366,7 +1366,7 @@ sed -n '1,200p' app/models/__init__.py 2>/dev/null || true
 **D. Who imports models at startup:**
 
 ```bash
-rg -n "import app\.models|from app\.models import|import models" app legacy_app.py app/main.py core -S
+rg -n "import app\.models|from app\.models import|import models" app app/main.py core -S
 ```
 
 **Fix pattern:**
@@ -1455,8 +1455,8 @@ configuration, while the canonical signed plan-export security gate has a separa
 and still-active meaning.
 
 ```bash
-git grep -nE "PRIVATE_EXPORTS_ENABLED|VIP_ENABLED|TESTING|DEBUG" -- app legacy_app.py core tests
-git grep -nE -w "FEATURE_EXPORTS|EXPORTS_ENABLED" -- app legacy_app.py core
+git grep -nE "PRIVATE_EXPORTS_ENABLED|VIP_ENABLED|TESTING|DEBUG" -- app core tests
+git grep -nE -w "FEATURE_EXPORTS|EXPORTS_ENABLED" -- app core
 ```
 
 - For the retired whole-symbol audit, no output with exit status 1 is expected
@@ -1511,7 +1511,7 @@ python -c "import app.services.recipe_store as rs; print(hasattr(rs,'_con'), rs.
 
 ```bash
 git grep -nE "include_router\(.*vip|VIP|vip_router" app
-git grep -nE "VIP_ENABLED|VIP_MODULE_ENABLED|FEATURE_VIP" app core legacy_app.py
+git grep -nE "VIP_ENABLED|VIP_MODULE_ENABLED|FEATURE_VIP" app core
 ```
 
 ### 2.8 Docker build (COPY app.py not found / entrypoint drift)
@@ -1519,7 +1519,7 @@ git grep -nE "VIP_ENABLED|VIP_MODULE_ENABLED|FEATURE_VIP" app core legacy_app.py
 **Problem:** Dockerfile copies `app.py` but file was renamed/moved.
 
 ```bash
-rg -n "COPY .*app\.py|COPY .*legacy_app\.py" Dockerfile
+rg -n "COPY .*main\.py|COPY .*legacy_app\.py" Dockerfile
 rg -n "uvicorn\s+app(:|\.main:app)|legacy_app" Dockerfile Makefile docker-compose.yaml -S
 ```
 
@@ -1586,7 +1586,7 @@ See section 2 (PR #403 Specific Checks) above for detailed grep commands.
 git grep -nE "PRIVATE_EXPORTS_ENABLED|VIP_ENABLED|TESTING|DEBUG"
 ```
 
-Set test environment values before importing `legacy_app`. Confirm that the
+Set test environment values before importing `app.main`. Confirm that the
 canonical API-key dependency protects both registered export families: plan
 signing/weekly CSV/PDF and shoplist JSON/CSV/PDF. Use
 `PRIVATE_EXPORTS_ENABLED` only to diagnose the additional signed-token check on

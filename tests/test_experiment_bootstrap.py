@@ -1270,7 +1270,7 @@ def test_main_fails_cleanly_on_output_write_error(
 
 
 # A fixed source-governance counterexample, not optical data or a live evidence receipt.
-_CV_ORACLE_REVIEW_PATHS = (
+_PR2493_REVIEW_PATHS = (
     ".github/workflows/cd.yml",
     ".github/workflows/ci.yml",
     ".secrets.baseline",
@@ -1291,6 +1291,12 @@ _CV_ORACLE_REVIEW_PATHS = (
     "tests/test_experiment_bootstrap.py",
     "tests/test_legacy_growth_guard.py",
     "tests/test_prometheus_source_image.py",
+)
+# Keep the original PR inventory above. The live validator requires tracked
+# paths, so exercise the same twenty roles with the successor ownership suite.
+_CV_ORACLE_REVIEW_PATHS = tuple(
+    "tests/test_application_ownership.py" if path == "tests/test_legacy_growth_guard.py" else path
+    for path in _PR2493_REVIEW_PATHS
 )
 _CV_ORACLE_REVIEW_QUESTION = (
     "For PR2493 actual post-sync committed head "
@@ -1322,7 +1328,11 @@ def _cv_applicability_inputs() -> dict[str, Any]:
 
 
 def test_cv_oracle_constructor_retains_complete_source_review_context() -> None:
-    """Keep all twenty real review paths without fabricating an optical overlay."""
+    """Exercise the historical review question against twenty tracked paths."""
+    assert len(set(_CV_ORACLE_REVIEW_PATHS)) == len(_PR2493_REVIEW_PATHS) == 20
+    assert set(_CV_ORACLE_REVIEW_PATHS) - set(_PR2493_REVIEW_PATHS) == {
+        "tests/test_application_ownership.py"
+    }
     kwargs = _cv_applicability_inputs()
     kwargs.update(
         decision_question=_CV_ORACLE_REVIEW_QUESTION,
