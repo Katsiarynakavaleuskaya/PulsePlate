@@ -16177,7 +16177,10 @@ _ALERT_SELECTOR_GROUPS = (
     "operator_plane_slack",
 )
 # The reviewed CI bytes with the incumbent pin normalized and only the 14 list bodies removed.
-_ALERT_SELECTOR_SKELETON = "cd602b7287b121bd1517a56f391de67d6e8a314da6ecfdfa74c2343d1db8d762"  # pragma: allowlist secret - public workflow SHA256
+_ALERT_SELECTOR_SKELETONS = {
+    "cd602b7287b121bd1517a56f391de67d6e8a314da6ecfdfa74c2343d1db8d762",  # pragma: allowlist secret - historical workflow SHA256
+    "2a3990d75c098ba67e16a3d3ca1ea07caff6bacb70a7634fc7ea95f709523944",  # pragma: allowlist secret - expanded lint workflow SHA256
+}
 
 
 def _alertmanager_regular_entries(
@@ -16207,11 +16210,11 @@ def _alertmanager_protected_changes(query: Callable[..., bytes], base: str, head
     return {path for path in paths if before[path] != after[path]}
 
 
-def _alertmanager_ci_selectors(raw: bytes) -> dict[str, tuple[str, ...]]:
+def _alertmanager_ci_selectors(raw: bytes) -> tuple[bytes, dict[str, tuple[str, ...]]]:
     """Parse the two ordered copies of the reviewed shell case arms, without executing them."""
     from scripts.ci.prometheus_source_image import require
 
-    skeleton = sha256()
+    parts: list[bytes] = []
     cursor = 0
     groups: dict[str, tuple[str, ...]] = {}
     for name in _ALERT_SELECTOR_GROUPS * 2:
@@ -16221,7 +16224,7 @@ def _alertmanager_ci_selectors(raw: bytes) -> dict[str, tuple[str, ...]]:
         start += len(header)
         end = raw.find(b"                ;;\n", start)
         require(end > start and raw[end - 1 : end] == b"\n", "AM_selector_group_terminator")
-        skeleton.update(raw[cursor:start])
+        parts.append(raw[cursor:start])
         cursor = end
         lines = raw[start : end - 1].split(b" \\\n")
         require(1 <= len(lines) <= 128, "AM_selector_count")
@@ -16238,9 +16241,10 @@ def _alertmanager_ci_selectors(raw: bytes) -> dict[str, tuple[str, ...]]:
             paths.append(line[18:].decode("ascii"))
         require(len(paths) == len(set(paths)), "AM_selector_duplicate")
         require(groups.setdefault(name, tuple(paths)) == tuple(paths), "AM_selector_mirror")
-    skeleton.update(raw[cursor:])
-    require(skeleton.hexdigest() == _ALERT_SELECTOR_SKELETON, "AM_selector_workflow")
-    return groups
+    parts.append(raw[cursor:])
+    skeleton = b"".join(parts)
+    require(sha256(skeleton).hexdigest() in _ALERT_SELECTOR_SKELETONS, "AM_selector_workflow")
+    return skeleton, groups
 
 
 def _alertmanager_selector_change(
@@ -16265,8 +16269,9 @@ def _alertmanager_selector_change(
 
     # Both callers are regular. The complete protected comparison proves CD is identical.
     caller(base, cd)
-    before = _alertmanager_ci_selectors(caller(base, ci))
-    after = _alertmanager_ci_selectors(caller(head, ci))
+    old_skeleton, before = _alertmanager_ci_selectors(caller(base, ci))
+    new_skeleton, after = _alertmanager_ci_selectors(caller(head, ci))
+    require(old_skeleton == new_skeleton, "AM_selector_workflow_transition")
     require(before != after, "AM_selector_empty_change")
     removed: set[str] = set()
     for name in _ALERT_SELECTOR_GROUPS:

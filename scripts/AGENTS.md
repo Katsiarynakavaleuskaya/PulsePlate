@@ -286,14 +286,19 @@ groups nonempty with at most 128 distinct regular `tests/**/test_*.py`
 paths per group. Remove a path from a group only when the file disappears
 from the head tree. Preserve indentation, continuations, shell commands,
 the incumbent controller pin and every other protected input and mode.
-Changes outside the reviewed workflow skeleton require the existing
-designated repair procedure. Verify both reader paths with
+Keep the same reviewed workflow skeleton on both sides. A transition
+between historical and current CI requires a designated repair. Required
+lint must select every protected input independently, even if advisory
+CD covers it. Verify the real lint selector and both reader paths with
 `tests/test_deploy_contract_scripts.py` and
 `tests/test_docker_workflow_build_path_contract.py`.
 
-For `codex/obs2a-am-history-2514` on the #2514 squash, keep the accepted
-#2507 producer and both caller files unchanged in K. Bind the new helper
-digest in both deployment wrappers. Replace only the staging wrapper and
+For `codex/obs2a-am-history-2514` on the #2514 squash, K retains the
+accepted #2507 producer, both incumbent pins and every CD byte. The sole
+CI change in K adds the four missing paths in one continuation line of
+the native OBS2A selector, exactly as checked by
+`_am_history_controller_delta`. Bind the new helper digest in both
+deployment wrappers. Replace only the staging wrapper and
 helper digests in `scripts/ops/verify_staging_dispatch.py`. Verify the
 installed release checksums separately with
 `tests/test_manual_staging_dispatch.py`. The original installed files

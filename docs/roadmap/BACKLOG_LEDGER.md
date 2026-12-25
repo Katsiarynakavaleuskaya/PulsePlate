@@ -194,14 +194,6 @@ If it is not recorded here — it does not exist.
   - Links: `core/db.py`, `core/db_fallback.py`, `docs/deploy/OPERATIONAL_SIGNALS.md`.
   - DoD: Same fully parsed URL reuses an engine; candidate failure preserves the prior pair; supported new session acquisitions bind to the selected engine; replacement disposes owned sync or awaited async resources. Prove focused SQLite, native PostgreSQL and current-head PR gates without asserting closure of previously issued sessions.
 
-<a id="ledger-p2-thesvg-root-compatibility"></a>
-- [ ] P2: Check root `thesvg` 2.0.1 to 4.0.0 compatibility
-  - Owner: dependency triage
-  - Priority: P2
-  - Target PR: [#2499](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2499)
-  - Reason for deferral: The major upgrade affects root icon tooling outside the Alertmanager repair.
-  - DoD: Verify the root icon workflow against 4.0.0 and reconcile the generated [root lockfile](../../package-lock.json) with the [root manifest](../../package.json).
-
 <a id="ledger-p1-pillow-137940-retirement"></a>
 - [ ] P1: Retire the private Pillow coordinate from #2523
   - Owner: dependency security
@@ -210,11 +202,18 @@ If it is not recorded here — it does not exist.
   - Reason for deferral: The [temporary backport](../security/CVE-2026-137940-pillow-backport.md) requires a separately verified upstream replacement. Retire `pillow==13.0.0+pulseplate.1` on the first corrected upstream release or 2027-01-22 00:00 UTC, whichever comes first. On failure or expiry, hold affected installations and releases and retain negative evidence. Restoring the affected public pin would restore exposure.
   - DoD: Reconcile all seven alerts. Update the governed inputs and regenerate all affected locks with `make requirements-locks` through the approved private proxy. Verify the replacement natively on every supported target and repeat the audits without suppressions.
 
+<a id="ledger-p1-alertmanager-selector-history"></a>
+- [ ] P1: Validate Alertmanager test selection before merge and in main history
+  - Owner: dev-operator / agent-coordinator
+  - Priority: P1
+  - Target PR: [#2527](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2527) (`codex/obs2a-am-history-2514`)
+  - Reason for deferral: The [#2514 squash](https://github.com/Katsiarynakavaleuskaya/PulsePlate/commit/f16b44822b0cfefd9f1163b3d68c6bee192f481d) changed mirrored CI test lists and retained the incumbent controller. The main reader rejected it at `AM_history_protected_repair_dispatch`. Required lint also omitted four protected paths that advisory CD could select.
+  - DoD: Verify the [bounded selector check](../../scripts/AGENTS.md#publisher-repair-designation) on #2514 and an independent change. Prove required lint selects every protected input in isolation. Reject retained-test removal, adjacent shell edits and changes between workflow versions. Verify both designated readers and the next main CD. [Manual staging](#ledger-p1-ops03a-staging-dispatch) still needs separate verification and operator authorization.
+
 <a id="ledger-p1-ops03a-staging-dispatch"></a>
 - [ ] P1: OPS-03A-STAGING-01 protected manual staging release
   - Owner: dev-operator / agent-coordinator
   - Priority: P1
-  - Alertmanager follow-up, 2026-12-25 (`codex/obs2a-am-history-2514`). The [#2514 squash](https://github.com/Katsiarynakavaleuskaya/PulsePlate/commit/f16b44822b0cfefd9f1163b3d68c6bee192f481d) changed mirrored CI test lists and retained the incumbent controller. The main reader rejected it at `AM_history_protected_repair_dispatch`. Apply the [same bounded selector check](../../scripts/AGENTS.md#publisher-repair-designation) before ordinary PR login and during authenticated history replay. Verify #2514, a separate selector change, rejection of retained-test removals and adjacent edits, both designated readers and the next main CD. Manual staging still needs separate verification and operator authorization.
   - Target PR: [#2523](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2523) (`codex/ops03a-staging-dispatch`)
   - Status: OPEN. The owner approved emergency scope above 30 files in this PR for the staging dependency blocker. The [Pillow backport record](../security/CVE-2026-137940-pillow-backport.md) limits the v2 transition to `pillow==13.0.0+pulseplate.1` for CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9). No waiver or deployment authorization follows.
   - Dependency evidence, 2026-12-22: At 10:25 UTC all four isolated DevPi readbacks matched the qualified sizes and hashes. The shared index retained the original public wheel and excluded the private coordinate. Each Linux ABI passed 53 offline tests, including separate Apple Container verification for arm64. At 10:31:04 UTC one of 122 advisory records was an active match.
@@ -8647,6 +8646,14 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
 
 
 ### P2
+
+<a id="ledger-p2-thesvg-root-compatibility"></a>
+- [ ] P2: Check root `thesvg` 2.0.1 to 4.0.0 compatibility
+  - Owner: dependency triage
+  - Priority: P2
+  - Target PR: [#2499](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2499)
+  - Reason for deferral: The major upgrade affects root icon tooling outside the Alertmanager repair.
+  - DoD: Verify the root icon workflow against 4.0.0 and reconcile the generated [root lockfile](../../package-lock.json) with the [root manifest](../../package.json).
 
 <a id="ledger-p2-experiment-runner-slack-identity-boundary"></a>
 - [x] P2: Experiment Runner Slack identity boundary

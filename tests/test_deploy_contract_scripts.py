@@ -20025,6 +20025,47 @@ def test_corrective_squash_preserves_controller_callers_and_original_producer(
             source._alertmanager_copy_merge(API(), tmp_path, publisher)
 
 
+@pytest.mark.parametrize("path", sorted(alertmanager_source._ALERT_PROTECTED_INPUT_PATHS))
+def test_required_lint_selects_each_protected_alertmanager_input(tmp_path: Path, path: str) -> None:
+    """Run the actual lint selector with a single changed Git leaf and no credentials."""
+    from tests.test_docker_runtime_dependency_surface import (
+        _fixture_git,
+        _publisher_git_fixture_objects,
+    )
+
+    root = tmp_path / "repository"
+    _, _, node = _publisher_git_fixture_objects(root)
+    base = node(None, {path: ("100644", b"base\n")}, "base")
+    head = node(base, {path: ("100644", b"head\n")}, "head")
+    _fixture_git(root, "update-ref", "HEAD", head)
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_bytes())
+    (selector,) = (
+        step["run"]
+        for step in workflow["jobs"]["lint"]["steps"]
+        if step.get("name") == "Select native OBS2A material before PR startup"
+    )
+    output = tmp_path / "outputs"
+    result = subprocess.run(
+        ["/bin/bash", "-c", selector],
+        cwd=root,
+        env={
+            "HOME": str(tmp_path),
+            "PATH": os.defpath,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GITHUB_OUTPUT": str(output),
+            "OBS2A_BASE_SHA": base,
+            "OBS2A_HEAD_SHA": head,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert output.read_text() == "selected=true\n"
+
+
 def test_alertmanager_selector_history_and_ordinary_reader_share_the_same_boundary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -20112,8 +20153,27 @@ def test_alertmanager_selector_history_and_ordinary_reader_share_the_same_bounda
         source._alertmanager_ordinary_inputs(API(), root, start, end, consumer_2495=False)
 
     error = prometheus_source.QualificationError
+    expansion = (
+        b"            scripts/ci/check_docker_runtime_dependency_surface.py "
+        b"scripts/ci/docker_source_artifacts.json deploy/alertmanager/Containerfile "
+        b"tests/__init__.py \\\n"
+    )
+    assert current.count(expansion) == 1
+    historical = {**initial, ci: ("100644", prior.replace(expansion, b""))}
+    landed = {**accepted, ci: ("100644", current.replace(expansion, b""))}
+    old_base = node(None, historical, "historical base")
+    old_head = node(old_base, landed, "historical head")
+    old_squash = node(old_base, landed, "historical squash")
+    ordinary(old_base, old_head)
+    assert observe(old_base, old_squash, old_head, 2514) == controller
     ordinary(base, original)
-    assert observe(base, squash, original, 2514) == controller
+    assert observe(base, squash, original) == controller
+    for start, files in ((old_base, accepted), (base, landed)):
+        transition = node(start, files, "changed selector shell and lists")
+        with pytest.raises(error, match="^AM_selector_workflow_transition$"):
+            ordinary(start, transition)
+        with pytest.raises(error, match="^AM_selector_workflow_transition$"):
+            observe(start, transition, transition)
     with pytest.raises(error, match="^AM_history_selector_original_squash$"):
         observe(base, squash, base)
     with pytest.raises(error, match="^AM_history_selector_head$"):

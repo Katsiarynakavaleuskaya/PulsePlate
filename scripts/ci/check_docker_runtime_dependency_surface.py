@@ -3492,6 +3492,7 @@ _AM_HISTORY_BRANCH = "codex/obs2a-am-history-2514"
 _AM_HISTORY_VERIFIER = "scripts/ops/verify_staging_dispatch.py"
 _AM_HISTORY_PATHS = frozenset(
     {
+        ".github/workflows/ci.yml",
         "scripts/ci/check_docker_runtime_dependency_surface.py",
         "scripts/ci/fetch_docker_source_artifacts.py",
         "scripts/deploy.sh",
@@ -3541,6 +3542,22 @@ def _am_history_controller_delta(
     def digest(data: bytes) -> bytes:
         return hashlib.sha256(data).hexdigest().encode("ascii")
 
+    ci, revised_ci = pair(".github/workflows/ci.yml", "100644")
+    anchor = (
+        b"            .github/workflows/ci.yml .github/workflows/cd.yml "
+        b"scripts/deploy.sh scripts/deploy_production.sh; then\n"
+    )
+    selection = (
+        b"            scripts/ci/check_docker_runtime_dependency_surface.py "
+        b"scripts/ci/docker_source_artifacts.json deploy/alertmanager/Containerfile "
+        b"tests/__init__.py \\\n"
+    )
+    require(
+        ci.count(anchor) == 1
+        and selection not in ci
+        and ci.replace(anchor, selection + anchor, 1) == revised_ci,
+        "publisher_history_lint_selection",
+    )
     helper, updated = pair("scripts/ci/fetch_docker_source_artifacts.py", "100644")
     old_hash, new_hash = digest(helper), digest(updated)
     pin = b'ALERTMANAGER_CONTRACT_HELPER_SHA256="' + old_hash + b'"'

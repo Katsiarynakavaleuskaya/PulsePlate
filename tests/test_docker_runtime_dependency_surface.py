@@ -9712,6 +9712,10 @@ def test_publisher_2507_binds_otel_original_native_jobs_and_archives(
         ("extra", "publisher_repair_complete_maintenance_delta"),
         ("missing", "publisher_history_controller_delta"),
         ("deleted", "publisher_history_controller_delta"),
+        ("missing-selector", "publisher_history_controller_delta"),
+        ("subset", "publisher_history_lint_selection"),
+        ("adjacent", "publisher_history_lint_selection"),
+        ("CD-drift", "publisher_repair_complete_maintenance_delta"),
         ("caller", "publisher_history_caller_delta"),
         ("staging-edit", "publisher_history_staging_pins"),
         ("one-digest", "publisher_history_staging_pins"),
@@ -9755,6 +9759,16 @@ def test_history_2514_controller_binds_both_staging_digests(
             verifier: ("100644", f"{wrapper_digest}\n{digest}\n".encode()),
         }
 
+    tail = (
+        b"            .github/workflows/ci.yml .github/workflows/cd.yml "
+        b"scripts/deploy.sh scripts/deploy_production.sh; then\n"
+    )
+    addition = (
+        b"            scripts/ci/check_docker_runtime_dependency_surface.py "
+        b"scripts/ci/docker_source_artifacts.json deploy/alertmanager/Containerfile "
+        b"tests/__init__.py \\\n"
+    )
+    files[ci] = ("100644", b"prefix\n" + tail)
     old = bindings(b"incumbent")
     base = node(None, {**files, **old}, "B")
     monkeypatch.setattr(
@@ -9764,6 +9778,13 @@ def test_history_2514_controller_binds_both_staging_digests(
         path: (mode, data if path in (ci, cd) else data + b" change")
         for path, (mode, data) in files.items()
     }
+    if fault == "subset":
+        addition = addition.replace(b"tests/__init__.py ", b"")
+    if fault == "CD-drift":
+        target[cd] = ("100644", b"other caller")
+    if fault != "missing-selector":
+        prefix = b"drift\n" if fault == "adjacent" else b"prefix\n"
+        target[ci] = ("100644", prefix + addition + tail)
     target.update(bindings(b"successor"))
     if fault == "extra":
         target["unrelated.py"] = ("100644", b"unexpected")
@@ -9819,7 +9840,7 @@ def test_history_2514_controller_binds_both_staging_digests(
             )
         return
     runtime_surface._publisher_repair_material(api.__getitem__, base, controller, callers, pr)
-    changed = set(files).difference({ci, cd}) | set(old)
+    changed = set(files).difference({cd}) | set(old)
     grant = {"pr": "3001", "base": base, "controller": controller, "callers": callers}
     with pytest.raises(QualificationError, match="publisher_repair_complete_maintenance_delta"):
         runtime_surface.require_publisher_repair_paths(changed)

@@ -10929,6 +10929,8 @@ def test_ordinary_am_reader_rejects_protected_changes_before_login(
     fault: str | None,
     reason: str | None,
 ) -> None:
+    import re
+
     data = alertmanager_published_reader_io
     head = "d" * 40
     data["args"].source_sha = "e" * 40 if fault == "wrong-head" else head
@@ -10938,7 +10940,20 @@ def test_ordinary_am_reader_rejects_protected_changes_before_login(
 
     def observe(argv: list[str], maximum: int, **kwargs: Any) -> object:
         if fault == "selector" and "cat-file" in argv:
-            return f"  ALERTMANAGER_CONTROLLER_SOURCE: '{'c' * 40}'\n".encode()
+            revision, path = argv[-1].split(":", 1)
+            assert path in docker_sources._ALERT_CALLERS
+            pin = f"  ALERTMANAGER_CONTROLLER_SOURCE: '{'c' * 40}'".encode()
+            if revision == head:
+                assert path == ".github/workflows/ci.yml"
+                return pin + b"\n"
+            assert revision == data["route"]["base"]
+            raw, count = re.subn(
+                rb"(?m)^  ALERTMANAGER_CONTROLLER_SOURCE: '[a-f0-9]{40}'",
+                pin,
+                (REPO_ROOT / path).read_bytes(),
+            )
+            assert count == 1
+            return raw
         if "ls-tree" not in argv:
             return capture(argv, maximum, **kwargs)
         assert "--no-replace-objects" in argv and kwargs["environment"]["GIT_ALLOW_PROTOCOL"] == ""
