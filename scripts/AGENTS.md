@@ -278,6 +278,27 @@ phase budget, and its failure still blocks a successful cleanup result.
 
 ## Publisher repair designation
 
+Before changing a path in `_ALERT_PROTECTED_INPUT_PATHS`, check the
+Alertmanager reader. Ordinary PRs before registry login and authenticated
+squash history use the same rule for CI-only test selectors. Edit both
+copies of each affected `add_suite` list in the same order. Keep all seven
+groups nonempty with at most 128 distinct regular `tests/**/test_*.py`
+paths per group. Remove a path from a group only when the file disappears
+from the head tree. Preserve indentation, continuations, shell commands,
+the incumbent controller pin and every other protected input and mode.
+Changes outside the reviewed workflow skeleton require the existing
+designated repair procedure. Verify both reader paths with
+`tests/test_deploy_contract_scripts.py` and
+`tests/test_docker_workflow_build_path_contract.py`.
+
+For `codex/obs2a-am-history-2514` on the #2514 squash, keep the accepted
+#2507 producer and both caller files unchanged in K. Bind the new helper
+digest in both deployment wrappers. Replace only the staging wrapper and
+helper digests in `scripts/ops/verify_staging_dispatch.py`. Verify the
+installed release checksums separately with
+`tests/test_manual_staging_dispatch.py`. The original installed files
+remain bound to the release source. W changes only the two caller pins.
+
 When a repair changes `deploy/docker-compose.staging.yaml`, review its
 complete diff and run `python -m pytest -q tests/test_staging_runtime_diagnostics.py`
 before the long branch checks or any image qualification. Include this

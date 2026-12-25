@@ -194,10 +194,27 @@ If it is not recorded here — it does not exist.
   - Links: `core/db.py`, `core/db_fallback.py`, `docs/deploy/OPERATIONAL_SIGNALS.md`.
   - DoD: Same fully parsed URL reuses an engine; candidate failure preserves the prior pair; supported new session acquisitions bind to the selected engine; replacement disposes owned sync or awaited async resources. Prove focused SQLite, native PostgreSQL and current-head PR gates without asserting closure of previously issued sessions.
 
+<a id="ledger-p2-thesvg-root-compatibility"></a>
+- [ ] P2: Check root `thesvg` 2.0.1 to 4.0.0 compatibility
+  - Owner: dependency triage
+  - Priority: P2
+  - Target PR: [#2499](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2499)
+  - Reason for deferral: The major upgrade affects root icon tooling outside the Alertmanager repair.
+  - DoD: Verify the root icon workflow against 4.0.0 and reconcile the generated [root lockfile](../../package-lock.json) with the [root manifest](../../package.json).
+
+<a id="ledger-p1-pillow-137940-retirement"></a>
+- [ ] P1: Retire the private Pillow coordinate from #2523
+  - Owner: dependency security
+  - Priority: P1
+  - Target PR: Dedicated Pillow replacement after [#2523](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2523)
+  - Reason for deferral: The [temporary backport](../security/CVE-2026-137940-pillow-backport.md) requires a separately verified upstream replacement. Retire `pillow==13.0.0+pulseplate.1` on the first corrected upstream release or 2027-01-22 00:00 UTC, whichever comes first. On failure or expiry, hold affected installations and releases and retain negative evidence. Restoring the affected public pin would restore exposure.
+  - DoD: Reconcile all seven alerts. Update the governed inputs and regenerate all affected locks with `make requirements-locks` through the approved private proxy. Verify the replacement natively on every supported target and repeat the audits without suppressions.
+
 <a id="ledger-p1-ops03a-staging-dispatch"></a>
 - [ ] P1: OPS-03A-STAGING-01 protected manual staging release
   - Owner: dev-operator / agent-coordinator
   - Priority: P1
+  - Alertmanager follow-up, 2026-12-25 (`codex/obs2a-am-history-2514`). The [#2514 squash](https://github.com/Katsiarynakavaleuskaya/PulsePlate/commit/f16b44822b0cfefd9f1163b3d68c6bee192f481d) changed mirrored CI test lists and retained the incumbent controller. The main reader rejected it at `AM_history_protected_repair_dispatch`. Apply the [same bounded selector check](../../scripts/AGENTS.md#publisher-repair-designation) before ordinary PR login and during authenticated history replay. Verify #2514, a separate selector change, rejection of retained-test removals and adjacent edits, both designated readers and the next main CD. Manual staging still needs separate verification and operator authorization.
   - Target PR: [#2523](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2523) (`codex/ops03a-staging-dispatch`)
   - Status: OPEN. The owner approved emergency scope above 30 files in this PR for the staging dependency blocker. The [Pillow backport record](../security/CVE-2026-137940-pillow-backport.md) limits the v2 transition to `pillow==13.0.0+pulseplate.1` for CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9). No waiver or deployment authorization follows.
   - Dependency evidence, 2026-12-22: At 10:25 UTC all four isolated DevPi readbacks matched the qualified sizes and hashes. The shared index retained the original public wheel and excluded the private coordinate. Each Linux ABI passed 53 offline tests, including separate Apple Container verification for arm64. At 10:31:04 UTC one of 122 advisory records was an active match.
@@ -211,7 +228,7 @@ If it is not recorded here — it does not exist.
   - RDEV glibc controls: The immutable-ID probe qualified the retained `358fed4c` image. Trivy 0.74.0 passed 122 historical, 28 dpkg and 74 glibc controls. Trivy 0.76.2 passed 225 controls. The selected `gtest37` run recorded 473 passes. Fresh build and hosted scan evidence remain separate.
   - Security and DevOps review the Debian tracker and package availability weekly from 2026-12-29. Remove the glibc exception immediately on an applicable fix or changed exposure, with a hard stop at 2027-01-22 00:00 UTC. The shared policy deadline remains January 15 inclusive and the dpkg cutoff remains January 16 00:00 UTC. On rollback restore strict glibc visibility and hold affected publication and deployment until verified remediation.
   - Open checkpoints: Verify the complete hosted CD installation. Rebind the reviewed technical change, controller and both CI/CD callers to the final material. Preserve the #2507 producer and publication evidence. Current-head CI, review, merge and staging activation remain unconfirmed.
-  - Retirement: The security owner must retire the backport on the first corrected upstream release or 2027-01-22 00:00 UTC, whichever comes first. On failure or expiry, hold affected installations and releases, retain negative evidence and qualify the corrected upstream replacement through the governed lock workflow. Restoring the affected public pin would restore exposure.
+  - Track [Pillow backport retirement](#ledger-p1-pillow-137940-retirement) separately from staging activation.
   - Reason for deferral: The automatic release lock remains closed. Agent-initiated staging needs an authorized runner route, reviewed controller, verified host bundle and an approved release window.
   - Links: [Runbook](../deploy/STAGING.md#protected-manual-staging), [published CD pair](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50776573645), [checkpoint](../deploy/OPERATIONAL_SIGNALS.md#daily-checkpoint).
   - Shared gate: Verify the [timed-out history read](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50818498179/job/156835051232) and [repeated commit GET](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50834520827/job/156890972244) against the next ordinary PR in both lint and CD. Keep the [original publication](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50784186730) binding.
