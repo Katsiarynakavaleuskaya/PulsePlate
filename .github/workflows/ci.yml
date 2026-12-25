@@ -1817,7 +1817,8 @@ jobs:
                   tests/test_judgment_eval_contract.py \
                   tests/test_legacy_bmi_shims.py \
                   tests/test_legacy_app_diff_coverage.py \
-                  tests/test_legacy_growth_guard.py \
+                  tests/test_application_ownership.py \
+                  tests/test_python_import_semantics.py \
                   tests/test_legacy_premium_weekly_plan_registration_bootstrap.py \
                   tests/test_legacy_weekly_menu_builder_access.py \
                   tests/test_legacy_weekly_plan_alias_api.py \
@@ -2640,7 +2641,8 @@ jobs:
                   tests/test_judgment_eval_contract.py \
                   tests/test_legacy_bmi_shims.py \
                   tests/test_legacy_app_diff_coverage.py \
-                  tests/test_legacy_growth_guard.py \
+                  tests/test_application_ownership.py \
+                  tests/test_python_import_semantics.py \
                   tests/test_legacy_premium_weekly_plan_registration_bootstrap.py \
                   tests/test_legacy_weekly_menu_builder_access.py \
                   tests/test_legacy_weekly_plan_alias_api.py \

@@ -5,6 +5,15 @@
 - This AGENTS.md applies to: `scripts/` and below.
 - Scripts are repo automation utilities; run from repo root.
 
+## Application ownership checks
+
+Keep canonical API-key, lifecycle, metadata, OpenAPI and package checks
+independent of the removed module. Require direct synchronous declarations
+of `get_api_key`, `_get_api_key_dynamic`, `validate_app_api_key` and
+`require_app_api_key`, plus a direct valued assignment for `api_key_header`.
+Scan the owner itself for reverse lookups. Keep the CLI and both CI route
+contract groups covered by executable tests.
+
 ## Conventions
 
 - Treat scripts as production automation: avoid breaking flags or outputs.

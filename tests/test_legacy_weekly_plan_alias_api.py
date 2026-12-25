@@ -25,7 +25,6 @@ from app.schemas.legacy_premium_weekly_plan import (
     WeeklyMenuResponse,
 )
 import app.services.legacy_premium_weekly_plan as weekly_plan_service
-import legacy_app
 import app.routers.legacy_premium_weekly_plan as weekly_plan_router
 import app.routers.vip as vip_router
 

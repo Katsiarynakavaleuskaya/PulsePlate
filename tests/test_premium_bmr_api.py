@@ -992,18 +992,10 @@ def test_feature_disabled_returns_exact_503_on_both_routes(
 
 
 def test_static_ownership_has_no_legacy_handler_or_dynamic_wrapper_rail() -> None:
-    legacy_path = _REPO_ROOT / "legacy_app.py"
     router_path = _REPO_ROOT / "app/routers/legacy_premium_nutrition.py"
     service_path = _REPO_ROOT / "app/services/pro_nutrition_bmr.py"
     wrapper_path = _REPO_ROOT / "app/utils/nutrition_wrappers.py"
 
-    legacy_tree = ast.parse(legacy_path.read_text(encoding="utf-8"))
-    legacy_function_names = {
-        node.name
-        for node in legacy_tree.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
-    legacy_source = legacy_path.read_text(encoding="utf-8")
     router_source = router_path.read_text(encoding="utf-8")
     service_source = service_path.read_text(encoding="utf-8")
     service_tree = ast.parse(service_source)
@@ -1021,11 +1013,6 @@ def test_static_ownership_has_no_legacy_handler_or_dynamic_wrapper_rail() -> Non
         node.id for node in ast.walk(service_tree) if isinstance(node, ast.Name)
     } | {node.attr for node in ast.walk(service_tree) if isinstance(node, ast.Attribute)}
 
-    assert "api_premium_bmr" not in legacy_function_names
-    assert "premium_bmr_legacy" not in legacy_function_names
-    assert "_BASELINE_CALCULATE_ALL_BMR" not in legacy_source
-    assert "_calculate_all_bmr_wrapper" not in legacy_source
-    assert "nutrition_wrappers" not in legacy_source
     assert "legacy_app" not in router_source
     assert "calculate_bmr_response" in router_source
     assert not wrapper_path.exists()

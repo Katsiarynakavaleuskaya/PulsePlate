@@ -129,9 +129,9 @@ def _run_application_probe(
         startup_app = application.app
         if {post_bootstrap_env!r} is not None:
             os.environ["ENVIRONMENT"] = {post_bootstrap_env!r}
-        import legacy_app
+        from app.bootstrap import application as repeated
         setup_unchanged = counts == baseline_counts and events == baseline_events
-        same_app = legacy_app.app is application.app is startup_app
+        same_app = repeated.app is application.app is startup_app
         metadata_snapshot = (
             application.APPLICATION_METADATA is startup_metadata
             and application.RUNTIME_ENV == startup_env
@@ -411,7 +411,7 @@ def test_test_router_request_gate_blocks_staging_without_enable_even_if_app_env_
         ("development", "production"),
     ),
 )
-def test_legacy_import_preserves_bootstrap_snapshot_after_environment_change(
+def test_repeated_import_preserves_bootstrap_snapshot_after_environment_change(
     initial_env: str,
     changed_env: str,
 ) -> None:

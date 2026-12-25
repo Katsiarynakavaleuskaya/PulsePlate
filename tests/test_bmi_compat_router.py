@@ -23,7 +23,6 @@ from app.effective_routes import (
 from app.routers.bmi_compat import BMI_COMPAT_ROUTE_SPECS, router
 from app.schemas.bmi_compat import BMIRequest, BMIRequestV1
 import app.services.bmi_compat as bmi_compat_service
-import legacy_app
 
 
 def _post_routes_for(path: str) -> list[Any]:
@@ -510,27 +509,14 @@ def test_bmi_route_uses_service_visualization_bindings_not_facades(
         """Return the service sentinel so the route can distinguish it from facade output."""
         return {"available": True, "source": "service"}
 
-    legacy_names = ("MATPLOTLIB_AVAILABLE", "generate_bmi_visualization")
     package_flag = app_package.MATPLOTLIB_AVAILABLE
     package_generator = app_package.generate_bmi_visualization
-    for name in legacy_names:
-        assert name not in vars(legacy_app)
-        with pytest.raises(AttributeError):
-            getattr(legacy_app, name)
-
     with monkeypatch.context() as patch:
         patch.setattr(app_package, "MATPLOTLIB_AVAILABLE", False)
         patch.setattr(
             app_package,
             "generate_bmi_visualization",
             _facade_visualization,
-        )
-        patch.setattr(legacy_app, "MATPLOTLIB_AVAILABLE", False, raising=False)
-        patch.setattr(
-            legacy_app,
-            "generate_bmi_visualization",
-            _facade_visualization,
-            raising=False,
         )
         patch.setattr(bmi_compat_service, "MATPLOTLIB_AVAILABLE", True)
         patch.setattr(
@@ -539,8 +525,6 @@ def test_bmi_route_uses_service_visualization_bindings_not_facades(
             _service_visualization,
         )
 
-        assert legacy_app.MATPLOTLIB_AVAILABLE is False
-        assert legacy_app.generate_bmi_visualization is _facade_visualization
         assert app_package.generate_bmi_visualization is _facade_visualization
         assert bmi_compat_service.generate_bmi_visualization is _service_visualization
 
@@ -560,10 +544,6 @@ def test_bmi_route_uses_service_visualization_bindings_not_facades(
         assert response.json()["visualization"] == {"available": True, "source": "service"}
         assert facade_calls == []
 
-    for name in legacy_names:
-        assert name not in vars(legacy_app)
-        with pytest.raises(AttributeError):
-            getattr(legacy_app, name)
     assert app_package.MATPLOTLIB_AVAILABLE is package_flag
     assert app_package.generate_bmi_visualization is package_generator
 

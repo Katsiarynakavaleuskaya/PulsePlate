@@ -19,7 +19,6 @@ from typing import Any, Literal, get_args, get_origin
 import pytest
 from fastapi.testclient import TestClient
 
-import scripts.ci.check_legacy_growth_guard as legacy_guard
 from core.bmi.engine import BMICalculateResult
 from core.bmi.risk import WaistRiskResult
 from core.i18n import t
@@ -298,6 +297,12 @@ def _run_legacy_retirement_probe(
                 "FITCHEF_MASCOT_EXECUTION_MODE": "auto-safe",
             }
         )
+    scenario += textwrap.dedent("""
+        import importlib.util
+        import sys
+        assert "legacy_app" not in sys.modules
+        assert importlib.util.find_spec("legacy_app") is None
+        """)
     completed = subprocess.run(
         [sys.executable, "-c", _NETWORK_DISABLED_PREAMBLE + scenario],
         cwd=REPO_ROOT,
@@ -343,7 +348,7 @@ def test_legacy_retirement_probe_excludes_ambient_credentials(
     assert _run_legacy_retirement_probe(scenario) == {"ambient_credentials_present": False}
 
 
-@pytest.mark.parametrize("import_order", ("legacy-first", "api-key-first"))
+@pytest.mark.parametrize("import_order", ("bootstrap-first", "api-key-first"))
 def test_api_key_retirement_preserves_canonical_identity_in_fresh_orders(
     import_order: str,
 ) -> None:
@@ -351,14 +356,13 @@ def test_api_key_retirement_preserves_canonical_identity_in_fresh_orders(
     imports = (
         "assert 'app.routers.api_key' not in sys.modules\n"
         "assert 'legacy_app' not in sys.modules\n"
-        "import legacy_app\n"
-        "assert sys.modules['legacy_app'] is legacy_app\n"
+        "import app.bootstrap.application as bootstrap\n"
         "from app.routers import api_key\n"
-        if import_order == "legacy-first"
+        if import_order == "bootstrap-first"
         else "assert 'legacy_app' not in sys.modules\n"
         "from app.routers import api_key\n"
         "assert 'legacy_app' not in sys.modules\n"
-        "import legacy_app\n"
+        "import app.bootstrap.application as bootstrap\n"
     )
     scenario = "import sys\n" + imports + textwrap.dedent("""
         import inspect
@@ -368,27 +372,6 @@ def test_api_key_retirement_preserves_canonical_identity_in_fresh_orders(
         from app.bootstrap.application import app as canonical_app
 
         retired = ("get_api_key", "_get_api_key_dynamic")
-        assert set(retired).isdisjoint(vars(legacy_app))
-        assert set(retired).isdisjoint(vars(legacy_app).get("__annotations__", {}))
-        for name in retired:
-            try:
-                getattr(legacy_app, name)
-            except AttributeError:
-                pass
-            else:
-                raise AssertionError("legacy API-key attribute remains: " + name)
-        try:
-            from legacy_app import get_api_key
-        except ImportError:
-            pass
-        else:
-            raise AssertionError("legacy get_api_key import remains")
-        try:
-            from legacy_app import _get_api_key_dynamic
-        except ImportError:
-            pass
-        else:
-            raise AssertionError("legacy _get_api_key_dynamic import remains")
         assert app_package.api_key_header is api_key.api_key_header
         assert app_package.get_api_key is api_key.get_api_key
         assert app_package._get_api_key_dynamic is api_key._get_api_key_dynamic
@@ -399,7 +382,7 @@ def test_api_key_retirement_preserves_canonical_identity_in_fresh_orders(
         for guard in (api_key.get_api_key, api_key._get_api_key_dynamic):
             dependency = inspect.signature(guard).parameters["api_key"].default
             assert dependency.dependency is api_key.api_key_header
-        assert app_package.app is app_main.app is canonical_app is legacy_app.app
+        assert app_package.app is app_main.app is canonical_app
         assert all(
             getattr(call, "__module__", None) != "legacy_app"
             for route in app_main.app.routes
@@ -417,60 +400,19 @@ def test_api_key_retirement_preserves_canonical_identity_in_fresh_orders(
     }
 
 
-def test_retired_rate_limit_bindings_are_absent() -> None:
-    """Require whole-cohort namespace, annotation, attribute and direct-import absence."""
-    import_checks = "\n".join(textwrap.dedent(f"""
-        try:
-            from legacy_app import {binding_name}
-        except ImportError:
-            pass
-        else:
-            raise AssertionError("legacy from-import remains: {binding_name}")
-        """) for binding_name in RETIRED_RATE_LIMIT_BINDINGS)
-    scenario = (
-        textwrap.dedent(f"""
-        import json
-        import legacy_app
-        retired = {RETIRED_RATE_LIMIT_BINDINGS!r}
-        assert set(retired).isdisjoint(vars(legacy_app)), "legacy rate-limit bindings remain"
-        assert set(retired).isdisjoint(vars(legacy_app).get("__annotations__", {{}}))
-        for name in retired:
-            try:
-                getattr(legacy_app, name)
-            except AttributeError:
-                pass
-            else:
-                raise AssertionError(f"legacy attribute remains: {{name}}")
-        """)
-        + import_checks
-        + textwrap.dedent("""
-        print("LEGACY_RETIREMENT_RESULT=" + json.dumps({"absent": list(retired)}))
-        """)
-    )
-    assert _run_legacy_retirement_probe(scenario) == {"absent": list(RETIRED_RATE_LIMIT_BINDINGS)}
-
-
-@pytest.mark.parametrize("import_order", ("legacy-first", "rate-limit-first", "main-first"))
+@pytest.mark.parametrize("import_order", ("bootstrap-first", "rate-limit-first", "main-first"))
 def test_rate_limit_canonical_wiring_survives_retirement_import_orders(import_order: str) -> None:
     """Preserve real canonical wiring, route/model and handler across three fresh import orders."""
     sequences = {
-        "legacy-first": "import legacy_app\nimport app.security.rate_limit as rate_limit\n"
-        "import app.main as main\nbefore_legacy = None\n",
+        "bootstrap-first": "import app.bootstrap.application as bootstrap\nimport app.security.rate_limit as rate_limit\n"
+        "import app.main as main\nbefore_bootstrap = None\n",
         "rate-limit-first": "import app.security.rate_limit as rate_limit\n"
-        "assert 'legacy_app' not in sys.modules\nimport legacy_app\n"
-        "import app.main as main\nbefore_legacy = None\n",
+        "assert 'legacy_app' not in sys.modules\nimport app.bootstrap.application as bootstrap\n"
+        "import app.main as main\nbefore_bootstrap = None\n",
         "main-first": "import app.main as main\nimport app.security.rate_limit as rate_limit\n"
-        "assert 'legacy_app' not in sys.modules\nbefore_legacy = snapshot(main.app)\n"
-        "import legacy_app\n",
+        "assert 'legacy_app' not in sys.modules\nbefore_bootstrap = snapshot(main.app)\n"
+        "import app.bootstrap.application as bootstrap\n",
     }
-    import_checks = "\n".join(textwrap.dedent(f"""
-        try:
-            from legacy_app import {binding_name}
-        except ImportError:
-            pass
-        else:
-            raise AssertionError("legacy from-import remains: {binding_name}")
-        """) for binding_name in RETIRED_RATE_LIMIT_BINDINGS)
     scenario = (
         textwrap.dedent("""
         import importlib
@@ -503,19 +445,10 @@ def test_rate_limit_canonical_wiring_survives_retirement_import_orders(import_or
         from core.i18n import t
 
         retired = {RETIRED_RATE_LIMIT_BINDINGS!r}
-        assert set(retired).isdisjoint(vars(legacy_app))
-        assert set(retired).isdisjoint(vars(legacy_app).get("__annotations__", {{}}))
-        for name in retired:
-            try:
-                getattr(legacy_app, name)
-            except AttributeError:
-                pass
-            else:
-                raise AssertionError(f"legacy attribute remains: {{name}}")
         assert all(name in vars(rate_limit) for name in retired[:5])
         assert rate_limit.limiter is not None
         assert isinstance(rate_limit.limiter, rate_limit.Limiter)
-        assert main.app is application_bootstrap.app is app_facade.app is legacy_app.app
+        assert main.app is application_bootstrap.app is app_facade.app
         assert main.app.state.limiter is rate_limit.limiter
         assert rate_limit.limiter.enabled is True
         assert sum(item.cls is rate_limit.SlowAPIMiddleware
@@ -530,9 +463,9 @@ def test_rate_limit_canonical_wiring_survives_retirement_import_orders(import_or
         assert route_endpoint(routes[0]) is fitchef_insight.fitchef_weekly_reflection
         assert route_responses(routes[0])[429]['model'] is rate_limit.RateLimitErrorResponse
         before_repeat = snapshot(main.app)
-        if before_legacy is not None:
-            assert before_legacy == before_repeat
-        assert importlib.import_module('legacy_app') is legacy_app
+        if before_bootstrap is not None:
+            assert before_bootstrap == before_repeat
+        assert importlib.util.find_spec('legacy_app') is None
         rate_limit.wire_rate_limiting(main.app)
         assert snapshot(main.app) == before_repeat
         request = Request({{
@@ -548,7 +481,6 @@ def test_rate_limit_canonical_wiring_survives_retirement_import_orders(import_or
         assert payload == {{'detail': t('en', 'rate_limit.exceeded')}}
         assert rate_limit.RateLimitErrorResponse.model_validate(payload).model_dump() == payload
         """)
-        + import_checks
         + textwrap.dedent("""
         print("LEGACY_RETIREMENT_RESULT=" + json.dumps({
             'absent': list(retired), 'canonical_wiring_preserved': True,
@@ -561,99 +493,6 @@ def test_rate_limit_canonical_wiring_survives_retirement_import_orders(import_or
         "canonical_wiring_preserved": True,
         "canonical_handler_contract_preserved": True,
     }
-
-
-@pytest.mark.parametrize("binding_name", ("lifespan", "get_update_scheduler"))
-def test_retired_lifecycle_access_bindings_are_absent(binding_name: str) -> None:
-    scenario = textwrap.dedent(f"""
-        import json
-        import legacy_app
-        assert {binding_name!r} not in vars(legacy_app), "legacy binding remains: {binding_name}"
-        try:
-            getattr(legacy_app, {binding_name!r})
-        except AttributeError:
-            pass
-        else:
-            raise AssertionError("legacy attribute remains: {binding_name}")
-        try:
-            from legacy_app import {binding_name}
-        except ImportError:
-            pass
-        else:
-            raise AssertionError("legacy from-import remains: {binding_name}")
-        print("LEGACY_RETIREMENT_RESULT=" + json.dumps({{"absent": {binding_name!r}}}))
-        """)
-    assert _run_legacy_retirement_probe(scenario) == {"absent": binding_name}
-
-
-@pytest.mark.parametrize("binding_name", RETIRED_BMI_COMPAT_BINDINGS)
-def test_retired_bmi_compat_bindings_are_absent(binding_name: str) -> None:
-    """Require exact BMI retirement independently of production guard data."""
-    import legacy_app
-
-    assert binding_name not in vars(legacy_app)
-    with pytest.raises(AttributeError):
-        getattr(legacy_app, binding_name)
-    scenario = textwrap.dedent(f"""
-        import json
-        try:
-            from legacy_app import {binding_name}
-        except ImportError:
-            pass
-        else:
-            raise AssertionError("legacy from-import remains: {binding_name}")
-        print("LEGACY_RETIREMENT_RESULT=" + json.dumps({{"absent": {binding_name!r}}}))
-        """)
-    assert _run_legacy_retirement_probe(scenario) == {"absent": binding_name}
-
-
-@pytest.mark.parametrize(
-    "binding_name",
-    (
-        "build_application_metadata",
-        "ENHANCED_PLATE_GENERATION_FAILED_DETAIL",
-        "INVALID_PREMIUM_PLATE_INPUT_DETAIL",
-    ),
-)
-def test_retired_metadata_error_bindings_are_absent(binding_name: str) -> None:
-    """Require exact metadata/error retirement independently of production guard data."""
-    import legacy_app
-
-    assert binding_name not in vars(legacy_app)
-    with pytest.raises(AttributeError):
-        getattr(legacy_app, binding_name)
-    scenario = textwrap.dedent(f"""
-        import json
-        try:
-            from legacy_app import {binding_name}
-        except ImportError:
-            pass
-        else:
-            raise AssertionError("legacy from-import remains: {binding_name}")
-        print("LEGACY_RETIREMENT_RESULT=" + json.dumps({{"absent": {binding_name!r}}}))
-        """)
-    assert _run_legacy_retirement_probe(scenario) == {"absent": binding_name}
-
-
-@pytest.mark.parametrize("binding_name", RETIRED_CORE_UTILITY_BINDINGS)
-def test_retired_core_utility_bindings_are_absent(binding_name: str) -> None:
-    """Require each selected binding to disappear independently of guard data."""
-    import legacy_app
-
-    assert binding_name not in vars(legacy_app)
-    with pytest.raises(AttributeError):
-        getattr(legacy_app, binding_name)
-    scenario = textwrap.dedent(f"""
-        import json
-        try:
-            from legacy_app import {binding_name}
-        except ImportError:
-            pass
-        else:
-            raise AssertionError("legacy from-import remains: {binding_name}")
-        print("LEGACY_RETIREMENT_RESULT=" + json.dumps({{"absent": {binding_name!r}}}))
-        """)
-    assert _run_legacy_retirement_probe(scenario) == {"absent": binding_name}
 
 
 def test_retired_legacy_python_bindings_are_absent_with_canonical_owners_present() -> None:
@@ -685,7 +524,6 @@ def test_retired_legacy_python_bindings_are_absent_with_canonical_owners_present
     import core.plate as plate
     import core.recommendations as recommendations
     import bmi_visualization
-    import legacy_app
 
     import app.application_metadata as application_metadata
     import app.bootstrap.application as application_bootstrap
@@ -835,7 +673,7 @@ def test_retired_legacy_python_bindings_are_absent_with_canonical_owners_present
         is canonical_migrations["_application_metadata"]
     )
     assert canonical_migrations["RUNTIME_ENV"] is canonical_migrations["_app_env"]
-    assert application_bootstrap.app is legacy_app.app is app_facade.app
+    assert application_bootstrap.app is app_facade.app
     assert app_facade.lifespan is application_lifespan
     assert app_facade.get_update_scheduler is scheduler_access.get_update_scheduler
     assert application_bootstrap.app.router.lifespan_context is application_lifespan
@@ -901,7 +739,6 @@ def test_retired_legacy_python_bindings_are_absent_with_canonical_owners_present
     assert type(rate_limit.RATE_LIMIT_INSIGHT) is str
     assert rate_limit.RATE_LIMIT_429_RESPONSES[429]["model"] is rate_limit.RateLimitErrorResponse
     assert rate_limit.limit_if_available.__module__ == rate_limit.__name__
-    assert RETIRED_LEGACY_PYTHON_BINDINGS == legacy_guard.RETIRED_LEGACY_PYTHON_BINDINGS
     assert len(RETIRED_LEGACY_PYTHON_BINDINGS) == 132
     assert canonical_migrations["TargetsIn"] is canonical_migrations["CanonicalTargetsIn"]
     assert (
@@ -952,7 +789,6 @@ def test_retired_legacy_python_bindings_are_absent_with_canonical_owners_present
         "potassium_mg": ("potassium", "k"),
         "iodine_ug": ("iodine",),
     }
-    assert RETIRED_LEGACY_PYTHON_BINDINGS.isdisjoint(vars(legacy_app))
     assert app_facade._macros_to_kcal is plate_service._macros_to_kcal
     assert app_facade._is_truthy is feature_flags._is_truthy
     assert health.get_session is core_db.get_session
@@ -1012,25 +848,23 @@ def test_retired_legacy_python_bindings_are_absent_with_canonical_owners_present
                 assert not callable(canonical_migration)
         elif canonical_migration is not None:
             assert callable(canonical_migration)
-        with pytest.raises(AttributeError):
-            getattr(legacy_app, binding_name)
 
 
 @pytest.mark.parametrize(
     "imports",
     (
-        "import legacy_app\n"
+        "import app.bootstrap.application as bootstrap\n"
         "assert 'app.services.bmi_compat' not in sys.modules\n"
         "import app.services.bmi_compat as bmi_service\n",
         "import app.services.bmi_compat as bmi_service\n"
         "assert 'legacy_app' not in sys.modules\n"
-        "import legacy_app\n",
+        "import app.bootstrap.application as bootstrap\n",
     ),
-    ids=("legacy-first", "canonical-service-first"),
+    ids=("bootstrap-first", "canonical-service-first"),
 )
 def test_bmi_canonical_and_package_exports_survive_retirement_import_orders(imports: str) -> None:
     """Preserve the original visualization identities in the protected import probe."""
-    scenario = "import sys\n" + imports + textwrap.dedent(f"""
+    scenario = "import sys\n" + imports + textwrap.dedent("""
         import json
         import bmi_visualization
         import app as app_package
@@ -1045,30 +879,22 @@ def test_bmi_canonical_and_package_exports_survive_retirement_import_orders(impo
         assert bmi_schemas.BMIRequest is not bmi_schemas.BMIRequestV1
         assert bmi_service.BMIRequest is bmi_schemas.BMIRequest
         assert bmi_service.BMIRequestV1 is bmi_schemas.BMIRequestV1
-        package_exports = {{
+        package_exports = {
             "app", "resolve_attr", "make_weekly_menu", "build_nutrition_targets",
             "metrics", "lifespan", "get_update_scheduler", "api_key_header",
             "get_api_key", "_get_api_key_dynamic", "get_bodyfat_router",
             "MATPLOTLIB_AVAILABLE", "generate_bmi_visualization", "BMIRequest",
             "_is_truthy", "_macros_to_kcal",
-        }}
-        assert set(app_package._LOCAL_EXPORTS) | {{
+        }
+        assert set(app_package._LOCAL_EXPORTS) | {
             "app", "MATPLOTLIB_AVAILABLE", "generate_bmi_visualization"
-        }} == package_exports
+        } == package_exports
         assert all(hasattr(app_package, name) for name in package_exports)
-        assert app_package.app is legacy_app.app
-        for name in {RETIRED_BMI_COMPAT_BINDINGS!r}:
-            assert name not in vars(legacy_app)
-            try:
-                getattr(legacy_app, name)
-            except AttributeError:
-                pass
-            else:
-                raise AssertionError(f"legacy BMI attribute remains: {{name}}")
-        print("LEGACY_RETIREMENT_RESULT=" + json.dumps({{
+        assert app_package.app is bootstrap.app
+        print("LEGACY_RETIREMENT_RESULT=" + json.dumps({
             "canonical_models_distinct": True, "package_exports": 16,
             "visualization_identity_preserved": True,
-        }}))
+        }))
         """)
     assert _run_legacy_retirement_probe(scenario) == {
         "canonical_models_distinct": True,
@@ -1156,7 +982,7 @@ def test_canonical_nutrition_contracts_remain_importable_in_fresh_process() -> N
     (
         "assert 'app.application_metadata' not in sys.modules\n"
         "assert 'app.http_error_details' not in sys.modules\n"
-        "import legacy_app\n"
+        "import app.bootstrap.application as bootstrap\n"
         "import app.application_metadata as application_metadata\n"
         "import app.http_error_details as http_error_details\n"
         "import app.schemas.nutrition_targets as planning_targets\n"
@@ -1177,23 +1003,15 @@ def test_canonical_nutrition_contracts_remain_importable_in_fresh_process() -> N
         "import app.application_metadata as application_metadata\n"
         "import app.http_error_details as http_error_details\n"
         "assert 'legacy_app' not in sys.modules\n"
-        "import legacy_app\n",
+        "import app.bootstrap.application as bootstrap\n",
     ),
-    ids=("legacy-first", "canonical-first"),
+    ids=("bootstrap-first", "canonical-first"),
 )
 def test_retired_legacy_python_bindings_fail_closed_in_a_fresh_process(
     import_sequence: str,
 ) -> None:
     """Prove fresh-import retirement and canonical helper availability."""
     retired_bindings = tuple(sorted(RETIRED_LEGACY_PYTHON_BINDINGS))
-    import_failure_checks = "\n".join(textwrap.dedent(f"""
-            try:
-                from legacy_app import {binding_name}
-            except ImportError:
-                pass
-            else:
-                raise AssertionError("legacy from-import remains: {binding_name}")
-            """) for binding_name in retired_bindings)
     scenario = "import sys\n" + import_sequence + textwrap.dedent(f"""
         import json
         import inspect
@@ -1226,7 +1044,7 @@ def test_retired_legacy_python_bindings_fail_closed_in_a_fresh_process(
         assert app_facade.get_update_scheduler is scheduler_access.get_update_scheduler
         assert inspect.iscoroutinefunction(scheduler_access.get_update_scheduler)
         assert "core.food_apis.scheduler" not in sys.modules
-        assert legacy_app.app is application_bootstrap.app
+        assert "legacy_app" not in sys.modules
         assert application_bootstrap.app.description == application_bootstrap.APPLICATION_METADATA.description
         assert application_bootstrap.app.openapi_tags == application_bootstrap.APPLICATION_METADATA.openapi_tags_list()
         assert app_facade.app is application_bootstrap.app
@@ -1286,7 +1104,6 @@ def test_retired_legacy_python_bindings_fail_closed_in_a_fresh_process(
             "fallback_targets_response",
             "analyze_nutrient_gaps_response",
         )
-        assert set(retired).isdisjoint(vars(legacy_app))
         planning_migrations = {{
             "TargetsIn": planning_targets.TargetsIn,
             "CanonicalTargetsIn": planning_targets.TargetsIn,
@@ -1326,13 +1143,6 @@ def test_retired_legacy_python_bindings_fail_closed_in_a_fresh_process(
             canonical_object = getattr(targets_service, binding_name)
             assert callable(canonical_object)
             assert canonical_object.__module__ == targets_service.__name__
-        for binding_name in retired:
-            try:
-                getattr(legacy_app, binding_name)
-            except AttributeError:
-                pass
-            else:
-                raise AssertionError(f"legacy attribute remains: {{binding_name}}")
         assert isinstance(canonical_openapi._OPENAPI_ALLOWED_PREFIXES, tuple)
         assert isinstance(canonical_openapi._OPENAPI_ALLOWED_EXACT, frozenset)
         assert (
@@ -1342,7 +1152,6 @@ def test_retired_legacy_python_bindings_fail_closed_in_a_fresh_process(
         for binding_name in openapi_helpers[2:]:
             assert callable(getattr(canonical_openapi, binding_name))
         """)
-    scenario += import_failure_checks
     scenario += textwrap.dedent("""
         print(
             "LEGACY_RETIREMENT_RESULT="
@@ -1390,7 +1199,7 @@ def test_retired_legacy_python_bindings_fail_closed_in_a_fresh_process(
 @pytest.mark.parametrize(
     "import_sequence",
     (
-        "import legacy_app\n"
+        "import app.bootstrap.application as bootstrap\n"
         "import app as app_facade\n"
         "import app.main as app_main\n"
         "import app.schemas.insight as insight_schemas\n"
@@ -1399,27 +1208,13 @@ def test_retired_legacy_python_bindings_fail_closed_in_a_fresh_process(
         "import app.main as app_main\n"
         "import app.schemas.insight as insight_schemas\n"
         "import app.services.insight_compat as insight_compat\n"
-        "import legacy_app\n",
-        "import legacy_app\n"
-        "import app as app_facade\n"
-        "import app.main as app_main\n"
-        "import app.schemas.insight as insight_schemas\n"
-        "import app.services.insight_compat as insight_compat\n"
-        "legacy_app = importlib.reload(legacy_app)\n",
+        "import app.bootstrap.application as bootstrap\n",
     ),
-    ids=("legacy-first", "canonical-first", "reload"),
+    ids=("bootstrap-first", "canonical-first"),
 )
 def test_insight_bindings_fail_closed_with_canonical_owners_in_a_fresh_process(
     import_sequence: str,
 ) -> None:
-    import_failure_checks = "\n".join(textwrap.dedent(f"""
-            try:
-                from legacy_app import {binding_name}
-            except ImportError:
-                pass
-            else:
-                raise AssertionError("legacy from-import remains: {binding_name}")
-            """) for binding_name in RETIRED_INSIGHT_BINDINGS)
     scenario = textwrap.dedent("""
         import importlib
         import json
@@ -1441,22 +1236,14 @@ def test_insight_bindings_fail_closed_with_canonical_owners_in_a_fresh_process(
         }}
         assert tuple(canonical) == retired
         assert app_facade.app is app_main.app
-        assert legacy_app.app is app_main.app
+        assert importlib.util.find_spec("legacy_app") is None
         assert insight_schemas.InsightRequest.__module__ == insight_schemas.__name__
         assert insight_schemas.RAGSourceItem.__module__ == insight_schemas.__name__
         assert insight_schemas.InsightResponse.__module__ == insight_schemas.__name__
         assert insight_compat._execute_insight_request.__module__ == insight_compat.__name__
         assert insight_compat.insight_v1.__module__ == insight_compat.__name__
         assert insight_compat.insight.__module__ == insight_compat.__name__
-        for binding_name in retired:
-            try:
-                getattr(legacy_app, binding_name)
-            except AttributeError:
-                pass
-            else:
-                raise AssertionError(f"legacy attribute remains: {{binding_name}}")
         """)
-    scenario += import_failure_checks
     scenario += textwrap.dedent("""
         print(
             "LEGACY_RETIREMENT_RESULT="
@@ -1483,12 +1270,10 @@ def test_insight_bindings_fail_closed_with_canonical_owners_in_a_fresh_process(
 @pytest.mark.parametrize(
     "import_sequence",
     (
-        "import legacy_app\nimport app.routers.plan_export as canonical_plan_export\n",
-        "import app.routers.plan_export as canonical_plan_export\nimport legacy_app\n",
-        "import legacy_app\nimport app.routers.plan_export as canonical_plan_export\n"
-        "legacy_app = importlib.reload(legacy_app)\n",
+        "import app.bootstrap.application as bootstrap\nimport app.routers.plan_export as canonical_plan_export\n",
+        "import app.routers.plan_export as canonical_plan_export\nimport app.bootstrap.application as bootstrap\n",
     ),
-    ids=("legacy-first", "router-first", "reload"),
+    ids=("bootstrap-first", "router-first"),
 )
 def test_plan_export_canonical_module_has_no_legacy_synthetic_namespace(
     import_sequence: str,
@@ -1501,10 +1286,7 @@ def test_plan_export_canonical_module_has_no_legacy_synthetic_namespace(
     scenario += textwrap.dedent("""
         resolved = importlib.import_module("app.routers.plan_export")
         assert resolved is canonical_plan_export
-        legacy_routers = getattr(legacy_app, "routers", None)
-        synthetic_surface_present = legacy_routers is not None and hasattr(
-            legacy_routers, "plan_export"
-        )
+        synthetic_surface_present = importlib.util.find_spec("legacy_app") is not None
         assert not synthetic_surface_present
         print(
             "LEGACY_RETIREMENT_RESULT="
@@ -1764,7 +1546,7 @@ def test_bmi_endpoint_v1_athlete_note_appends_waist_risk_notes_and_unknown_categ
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
-    Covers legacy_app.py:
+    Covers the canonical BMI adapter:
     - unknown category fallback to slug
     - athlete note appends waist risk notes
     """
@@ -1807,23 +1589,3 @@ def test_bmi_endpoint_v1_athlete_note_appends_waist_risk_notes_and_unknown_categ
     assert data["group"] == "athlete"
     assert data["athlete"] is True
     assert data["note"] == f"{t('en', 'advice_athlete_bmi')} | Extra waist note"
-
-
-@pytest.mark.parametrize(
-    "binding_name",
-    (
-        "APPLICATION_METADATA",
-        "RUNTIME_ENV",
-        "_app_env",
-        "_application_metadata",
-        "tags_metadata",
-        "_api_description",
-    ),
-)
-def test_retired_metadata_projection_bindings_are_absent(binding_name: str) -> None:
-    """The selected compatibility access paths are absent in the ordinary namespace."""
-    import legacy_app
-
-    assert binding_name not in vars(legacy_app)
-    with pytest.raises(AttributeError):
-        getattr(legacy_app, binding_name)
