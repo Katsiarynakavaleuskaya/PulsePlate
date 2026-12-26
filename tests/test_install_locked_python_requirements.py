@@ -661,6 +661,31 @@ def test_exact_prefetch_admits_compiled_binary_extras_through_wheel_validation(
     )[0].artifact_key == (name, version)
 
 
+def test_development_sdk_combines_exact_runtime_test_and_dev_pins(tmp_path: Path) -> None:
+    selected = installer.resolve_requirement_files(
+        requirements_file=REPO_ROOT / "requirements.txt",
+        dev_requirements_file=REPO_ROOT / "requirements-dev.txt",
+        test_requirements_file=REPO_ROOT / "requirements-test.txt",
+        ci_lite_requirements_file=REPO_ROOT / "requirements-ci-lite.txt",
+        rag_vector_requirements_file=REPO_ROOT / "requirements-rag-vector.txt",
+        install_dev=True,
+        install_test=True,
+        requirements_profile=None,
+    )
+    assert [path.name for path in selected] == [
+        "requirements.txt",
+        "requirements-test.txt",
+        "requirements-dev.txt",
+    ]
+    pins = dict(installer._exact_locked_artifacts(selected))
+    assert {"psycopg-c", "prometheus-client", "pgvector", "pre-commit"} <= pins.keys()
+    assert pins["pgvector"] == dict(installer._exact_locked_artifacts([selected[1]]))["pgvector"]
+    conflicting_dev = tmp_path / "requirements-dev.txt"
+    conflicting_dev.write_text(f"pgvector=={pins['pgvector']}.1\n")
+    with pytest.raises(RuntimeError, match="conflicting exact pins"):
+        installer._exact_locked_artifacts([*selected[:2], conflicting_dev])
+
+
 def test_real_compiled_ci_test_pins_keep_extras_and_exact_sdk_requirement(tmp_path: Path) -> None:
     selected = [REPO_ROOT / "requirements-ci-lite.txt", REPO_ROOT / "requirements-test.txt"]
     pins = installer._exact_locked_artifacts(selected)

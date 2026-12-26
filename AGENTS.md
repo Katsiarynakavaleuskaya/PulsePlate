@@ -64,12 +64,29 @@ the browser, Apple Container Oracle, Xcode, Simulator, Apple builds and
 lightweight control operations on the Mac. A VPS outage or busy host does
 not authorize a local Linux workload or duplicate verification.
 
+Before reusing an environment, match the selected CI job's toolchain and
+the checkout's active profile, locks and constraints. Check the interpreter
+and tools actually used by the command. For a Linux `psycopg[c]` profile,
+verify `psycopg.pq.__impl__ == "c"` in that interpreter on the VPS. If it
+differs, use the [matching SDK and locked environment](docs/dev/REMOTE_DEVELOPMENT.md#choose-the-validation-environment).
+Keep a working macOS `psycopg-binary` installation for control tasks. It
+cannot establish Linux parity. Never force Linux wheels onto macOS or
+rewrite repository pins to accommodate a local host.
+
 Complete coordinator, preflight and role admission for the exact source and
 owned workspace. Independent PRs may run heavy jobs concurrently after a
 [capacity and isolation check](docs/dev/REMOTE_DEVELOPMENT.md#bounded-resource-observation-and-validation)
 immediately before launch. Preserve exclusive operations, role order and
 other jobs. Reduce parallelism or queue the new job if resources or isolation
 are uncertain.
+
+Start long-running or unattended VPS work, including builds, test suites and
+remote Git hooks, in a dedicated, uniquely named `tmux` session on the VPS.
+Record its run ID, private logs and the command's actual exit status on the
+server. After a disconnect, [reconnect to the same run](docs/dev/REMOTE_DEVELOPMENT.md#dirty-checks-persistent-runs-and-reconnect)
+and inspect its processes and results before retrying. Verify any publication
+at its destination. Use ordinary SSH for short checks and transfers. Preserve
+non-interactive SSH and forwarding behavior.
 
 Compatible local Docker/devcontainer development
 remains a future option only after applicable explicit owner approval and per-task
@@ -756,11 +773,11 @@ If adding rate-limit to endpoints, use thin **route wrappers**; do not change ca
 **AI agent input guard policy (Hard rule):**
 
 - AI-facing insight and MCP entrypoints MUST screen text with shared helpers in `app/security/agent_input_guard.py` before quota, RAG, provider calls, or tool execution.
-- Legacy compatibility routes MUST stay thin: use shared helpers such as `prepare_safe_ai_prompt_input(...)` instead of inlining guard enforcement inside `legacy_app.py`.
+- Legacy compatibility routes MUST stay thin: use shared helpers such as `prepare_safe_ai_prompt_input(...)` before calling providers.
 - MCP tool-level blocking MUST preserve JSON-RPC contract: reject unsafe or malformed guarded fields with `-32602 Invalid params` from `_call_tool`.
 - Direct helper paths that bypass `_call_tool` MUST still fail closed before the provider call and return the stable local error shape already covered by tests.
 - Broad fallback regexes are intentionally scoped to AI-agent control surfaces; do not reuse them for general educational/free-form developer text without a separate contract review.
-- See: `app/security/agent_input_guard.py` (`prepare_safe_ai_prompt_input`, `scan_ai_agent_input`), `mcp_pulseplate_server.py` (`_call_tool`, `_find_blocked_tool_argument`), `legacy_app.py` (`/insight`, `/api/v1/insight`), `tests/test_agent_input_guard.py`, `tests/test_mcp_pulseplate_server_coverage.py`, `tests/test_insight_error_hygiene.py`.
+- See: `app/security/agent_input_guard.py` (`prepare_safe_ai_prompt_input`, `scan_ai_agent_input`), `mcp_pulseplate_server.py` (`_call_tool`, `_find_blocked_tool_argument`), `app/routers/legacy_insight.py` (`/insight`, `/api/v1/insight`), `tests/test_agent_input_guard.py`, `tests/test_mcp_pulseplate_server_coverage.py`, `tests/test_insight_error_hygiene.py`.
 
 **Rationale:**
 
@@ -792,8 +809,8 @@ If adding rate-limit to endpoints, use thin **route wrappers**; do not change ca
 - Future semantic-cache admission and side-effectful cache/action execution must reuse the same canonical verification-bundle contract when their dedicated gates open.
 - `prepare_insight_runtime(...)` is the canonical seam for runtime knowledge policy.
 - Recursive retrieval verification and philosophical runtime verification must converge into one canonical registry/bundle path.
-- Route layer and `legacy_app.py` must never write or mutate knowledge records.
-- Route layer, service adapters, and `legacy_app.py` must never author verification truth.
+- Routes must never write or mutate knowledge records.
+- Routes and service adapters must never author verification truth.
 - Request-local recursive caches are optimization helpers only and must never be treated as persistent knowledge.
 - Promotion must fail closed on degraded retrieval/orchestration reasons.
 - Failed verification must degrade safely and must not break the response path.
@@ -1164,19 +1181,19 @@ make diff-cov   # Diff-coverage ≥97% on changed lines
   including the OPS-03A dedicated coverage producer and script-only selection.
   Do not add a collector, exclusion or threshold change solely for a percentage.
 
-**legacy_app.py policy (hard):**
+**Application ownership (hard rule)**
 
-- `legacy_app.py` is a thin compatibility proxy only.
-- Forbidden: registering middleware, observability/instrumentation, infra routes (/metrics), or any runtime behavior changes.
-- All middleware/observability registration must live in bootstrap modules (e.g., `app/bootstrap/metrics.py`) and be called from the primary app entrypoint (e.g., `app/main.py`).
-- `legacy_app.py` must only contain: thin proxies, response formatting, legacy endpoint shims.
-- Legacy alias observability (e.g., counters for deprecated routes) must live in **shim routers under `app/routers/`**, not inside `legacy_app.py`.
-- This prevents drift and keeps legacy as a pure compatibility layer.
+- Keep the retired `legacy_app` Python module, package and runtime imports absent.
+- Use `app.main:app` for ASGI. The singleton is constructed in
+  `app/bootstrap/application.py` and composed in `app/main.py`.
+- Implement HTTP middleware in `app/middleware/`. Register it through
+  `app/bootstrap/http_stack.py` from `app/main.py`. Retained HTTP
+  compatibility routes and their alias counters belong in `app/routers/`.
+- Run `python3 scripts/ci/check_application_ownership.py` from the repository root.
 
 **DB fallback policy (hard, TP2):**
 
 - DB fallback implementation lives **only** in `core/db_fallback.py`. Single source of truth.
-- `legacy_app.py` must **not** define fallback helpers or `_db_fallback_active`; it may only *delegate* to `core.db_fallback`.
 - **DB lifecycle invariant:** In `core/`, `SessionLocal.configure()` is forbidden; on fallback use only reassignment via `sessionmaker(bind=engine, ...)`.
 - **State mutation policy:** `_db_fallback_active` must not be written/read directly outside `core/db_fallback.py`; use `set_fallback_active()`, `clear_fallback_active()`, `reset_fallback_state()`, and `is_fallback_active()`.
 - Health/status checks must use `is_fallback_active()` (or module access `fallback_mod.is_fallback_active()`). **Forbidden:** `from core.db_fallback import _db_fallback_active` (stale-value risk).
@@ -1262,8 +1279,8 @@ python scripts/ci/check_docs_phase1_gates.py --files docs/audit/PR_XXX_API_TIERS
 
 Start here: AGENTS.md → RUNBOOK_AGENT.md → module AGENTS.
 
-- RUNBOOK_AGENT.md: greps + CI failure triage
-- tests/test_repo_policy_guards.py: enforced architecture rules
+- [Engineering runbook](RUNBOOK_AGENT.md) for CI triage and [policy guards](tests/test_repo_policy_guards.py) for enforced architecture rules.
+- [Project Constitution](docs/product/PROJECT_CONSTITUTION.md) for product principles and [Product Specification](docs/product/PRODUCT_SPEC.md) for journeys and availability evidence requirements.
 
 ## Engineering lessons
 
@@ -1286,7 +1303,7 @@ make lint
 pytest -q tests/<failing_surface>.py --maxfail=20
 
 # 5. Docker entrypoint sanity
-rg -n "COPY .*app\.py" Dockerfile
+rg -n 'app\.main:app' Dockerfile
 ```
 
 ## CI PR scope guard (scripts/ci/pr_scope_guard.sh)
@@ -1356,7 +1373,6 @@ neighboring paths, and other Web/iOS files retain the ordinary client policy.
 **What it enforces:**
 
 - BMI formulas/thresholds/constants ONLY allowed in `core/bmi/*`
-- `legacy_app.py` is scanned (no longer whitelisted)
 - Any hardcoded thresholds (18.5/24.9/25/30 for BMI, 80/88/94/102 for waist, 0.95/0.80/0.90/0.85 for WHR) outside `core/bmi/` → FAIL
 
 **Canonical sources:**
@@ -1390,17 +1406,6 @@ neighboring paths, and other Web/iOS files retain the ordinary client policy.
 - Every FitChef action must resolve to an existing routed product flow before the action is exposed in UI.
 - Template/fallback responses are mandatory whenever LLM execution is unavailable, disallowed, or feature-gated.
 
-**❌ Forbidden in `legacy_app.py`:**
-
-- `warn, high = (94, 102)` or similar
-- `{"min": 18.5, "max": 24.9}` or similar BMI literals
-- Any BMI category logic (use `core/bmi/engine`)
-
-**✅ Allowed in `legacy_app.py`:**
-
-- Thin proxies that import and delegate to `core/bmi/*`
-- Response shape formatting (no domain logic)
-
 **Guard scanner requirements:**
 
 - **Docstring tracking:** Guard scanners must not be state-breakable by one-line triple-quoted docstrings. Parity-based tracking (or tokenize) required.
@@ -1424,7 +1429,7 @@ neighboring paths, and other Web/iOS files retain the ordinary client policy.
 
 ### ENV-gating order
 
-- `TESTING=true` MUST be set BEFORE importing app/legacy_app
+- `TESTING=true` MUST be set BEFORE importing app
 - Handled in tests/conftest.py pytest_configure
 
 ### Model registration
@@ -2234,7 +2239,7 @@ import { NumberInput } from "@/components/ui/number-input";
 - Domain logic → `core/`
 - FastAPI layer → `app/routers/` (thin)
 - Storage adapters → `app/services/` (thin wrappers calling `core/`)
-- Legacy entrypoint → `legacy_app.py` (compat only; no new features here)
+- HTTP compatibility → canonical shim routers in `app/routers/`
 
 ### If you see duplicate behavior
 
@@ -2427,7 +2432,7 @@ git grep -nE "TESTING" -- tests/conftest.py
 git grep -nE "import app|import legacy_app|from app import|from legacy_app import" -- tests/conftest.py
 ```
 
-Ensure `TESTING=true` is set BEFORE importing app/legacy_app.
+Ensure `TESTING=true` is set BEFORE importing app.
 
 ### 6) Guard tests must pass
 
@@ -2547,10 +2552,20 @@ git grep -nE "spec_from_file_location|exec_module|sys\.modules\[" -- scripts || 
     the exact base with the recorded resolver version, configuration, and
     command. Every dependency transition must belong exactly once to `I_R` or
     replay-proven `C_R`; manual, unclassified, or unreplayable transitions fail.
-  - **`P` — remediation postcondition:** every governed head occurrence of `D`
+  - **`P` — remediation postcondition:** by default, every governed head occurrence of `D`
     must be advisory-comparable and outside every candidate range in `F_cutoff`,
     or `D` must be executably absent. This includes candidates that were not
     applicable at base. Unparseable, unresolved, or unreconciled state fails.
+  - **Pillow backport for #2523.** Only for CVE-2026-137940
+    (GHSA-rr9w-vmjp-9cg9), the separately authorized transition may establish
+    `P` through the [verified upstream correction](docs/security/CVE-2026-137940-pillow-backport.md)
+    at every exact `pillow==13.0.0+pulseplate.1` occurrence. The version
+    remains inside the affected range. Require reproducible builds, isolated
+    index readback, native tests and installed extension hashes for all four
+    targets. Preserve the strict upstream scanner failure and complete raw
+    evidence. Reject any other finding, incomplete proof, or use from the
+    first corrected upstream release or 2027-01-22 00:00 UTC, whichever comes
+    first. All other advisory checks and the suppression prohibition remain.
 - **Finite scanner-batch exception:** a direct external operator instruction may
   authorize one exact finite same-ecosystem batch whose complete all-and-only
   identity set is derived from one immutable terminal full-repository scanner
@@ -2610,7 +2625,19 @@ Surrounding or adjacent prose cannot redefine its fields.
   "non_applicable_candidates": "base_non_applicable_disposition_and_universal_head_safety_check",
   "disposition_only_lane": "separate_non_mutating_when_per_identity_applicable_inventory_empty",
   "remediation_postcondition_inventory": "every_candidate_advisory_in_each_per_identity_F_cutoff",
-  "occurrences": "for_every_F_cutoff_advisory_all_head_occurrences_outside_affected_range_or_executable_absence",
+  "occurrences": "for_every_F_cutoff_advisory_all_head_occurrences_outside_affected_range_or_executable_absence_or_exact_pillow_137940_backport",
+  "pillow_137940_backport": {
+    "transition": "PR_2523_external_operator_exact_transition_only",
+    "coordinate": "pypi:pillow==13.0.0+pulseplate.1",
+    "advisory": "CVE-2026-137940",
+    "sole_alias": "GHSA-rr9w-vmjp-9cg9",
+    "upstream_commit": "f1d7ae17507a9131ee5f7599dd045a6ef4d40e08",
+    "linux_targets": "x86_64:cp311,cp312,cp313;aarch64:cp313",
+    "proof": "every_exact_pin_reproducible_wheel_isolated_index_readback_native_tests_installed_extension_hash",
+    "scanner": "strict_pip_audit_2.10.1_upstream_pillow_13.0.0_exit_1_sole_unfixed_finding_complete_raw_evidence_separate_decision",
+    "other_findings_or_incomplete_proof": "fail",
+    "stop": "first_corrected_upstream_release_or_2027-01-22T00:00:00Z_whichever_is_earlier"
+  },
   "base_only_surfaces": "reconciled_by_operator_intent_or_solver_closure_or_fail",
   "postcondition": "conjunction_all_per_identity_universal_head_postconditions",
   "partial_success": "fail",

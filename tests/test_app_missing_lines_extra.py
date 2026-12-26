@@ -17,10 +17,8 @@ def _api_key(monkeypatch: pytest.MonkeyPatch) -> None:
 
 class TestAppMissingLinesExtra:
     def test_get_update_scheduler_public_identity(self) -> None:
-        import legacy_app
         from app.services import scheduler_access
 
-        assert "get_update_scheduler" not in vars(legacy_app)
         assert app_mod.get_update_scheduler is scheduler_access.get_update_scheduler
 
     def test_insight_implicit_disabled_flag_branch(self, client: TestClient) -> None:

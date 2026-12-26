@@ -241,14 +241,31 @@ def _build(
     *,
     version: str = "v1.20.2",
     retained: bool = False,
+    native_sdk_checksum: str | None = None,
 ) -> dict[str, Any]:
     compiler = "go1.27.3" if retained else "go1.27.4"
+    artifact = source.RETAINED_GO if retained else source.PREVIOUS_GO
+    net, checksum = "v0.62.0", "h1:" + "A" * 43 + "="
+    if plan["derivation_epoch"] in (am._ALERT_XNET064_EPOCH, am._ALERT_OTEL_EPOCH):
+        net, checksum = "v0.64.0", _NET_SUM
+        compiler = "go1.27.4" if retained else "go1.27.5"
+        artifact = source.PREVIOUS_GO if retained else source.CURRENT_GO
+    native_modules = dict(plan["command_module_inputs"][binary])
+    if native_sdk_checksum is not None:
+        sdk = "go.opentelemetry.io/otel/sdk"
+        native_modules[sdk] = [native_modules[sdk][0], native_sdk_checksum]
+    extra_links = "".join(
+        f"\tdep\t{name}\t{pair[0]}\t{pair[1]}\n"
+        for name, pair in native_modules.items()
+        if name not in (_MODULE, "golang.org/x/net") and pair
+    )
     stream = (
         f"/out/{binary}: {compiler}\n"
         f"\tpath\tgithub.com/prometheus/alertmanager/cmd/{binary}\n"
         "\tmod\tgithub.com/prometheus/alertmanager\t(devel)\n"
         f"\tdep\t{_MODULE}\t{version}\t{_SUM}\n"
-        f"\tdep\tgolang.org/x/net\tv0.62.0\th1:{'A' * 43}=\n"
+        f"\tdep\tgolang.org/x/net\t{net}\t{checksum}\n"
+        f"{extra_links}"
         "\tbuild\tCGO_ENABLED=0\n\tbuild\tGOOS=linux\n\tbuild\tGOARCH=amd64\n"
         "\tbuild\t-tags=netgo\n\tbuild\t-trimpath=true\n"
     )
@@ -258,7 +275,7 @@ def _build(
         current=True,
         upstream_version="0.34.2",
         qualification_plan=plan,
-        compiler_artifact=source.RETAINED_GO if retained else source.CURRENT_GO,
+        compiler_artifact=artifact,
     )
 
 
@@ -350,7 +367,7 @@ def test_compress_candidate_requires_exact_native_and_static_pair(
             proof_mode="dynamic" if mode == "dynamic" else "accepted-live",
             current=True,
             upstream_version="0.34.2",
-            compiler_artifact=source.CURRENT_GO,
+            compiler_artifact=source.PREVIOUS_GO,
             qualification_plan=None if mode == "static" and not crossed else plan,
         )
 
@@ -389,3 +406,447 @@ def test_compress_candidate_requires_exact_native_and_static_pair(
         ]
     with pytest.raises(source.QualificationError, match=diagnostic):
         check()
+
+
+_NET_SUM = (
+    "h1:53ifrhEzp+ONK30skBCpjs0ucZyn/eIpWUhqQQjrFNM="  # pragma: allowlist secret - public Go sum
+)
+
+
+def _xnet064_plan() -> dict[str, Any]:
+    plan = _plan()
+    plan["derivation_epoch"] = "alertmanager-0.34.2-xnet062-compress1202-xnet064"
+    for name in _COMMANDS:
+        plan["command_module_inputs"][name]["golang.org/x/net"] = ["v0.64.0", _NET_SUM]
+    return plan
+
+
+def _add_xnet064_control_findings(report: dict[str, Any]) -> None:
+    for row in report["Results"]:
+        for name, version, ids in (
+            ("stdlib", "v1.26.8", (97044, 97047, 97048, 97049, 97053)),
+            ("golang.org/x/net", "v0.58.0", (97044, 97047)),
+        ):
+            for identifier in ids:
+                row["Vulnerabilities"].append(
+                    {
+                        "VulnerabilityID": "CVE-2026-" + str(identifier),
+                        "PkgName": name,
+                        "InstalledVersion": version,
+                        "PkgIdentifier": {"PURL": f"pkg:golang/{name}@{version}"},
+                        "Severity": "HIGH",
+                    }
+                )
+
+
+@pytest.mark.parametrize("target", [0, 1], ids=_COMMANDS)
+@pytest.mark.parametrize("fresh", [False, True])
+def test_xnet064_control_is_distinct_from_retained_2513(target: int, fresh: bool) -> None:
+    report = _control()
+    plan = _xnet064_plan()
+
+    def check() -> int:
+        result = am._alertmanager_vulnerability_control(
+            report, _OLD, current=True, qualification_plan=plan, fresh_scan=fresh
+        )
+        return int(result["known_HIGH_occurrences"])
+
+    with pytest.raises(source.QualificationError, match="inventory_changed_HOLD"):
+        check()
+    _add_xnet064_control_findings(report)
+    assert check() == 30
+    plan = _plan()
+    with pytest.raises(source.QualificationError, match="inventory_changed_HOLD"):
+        check()
+    plan = _xnet064_plan()
+    selected = report["Results"][target]
+    finding = selected["Vulnerabilities"][-1]
+    original_id = finding["VulnerabilityID"]
+    finding["VulnerabilityID"] = "CVE-2026-97050"
+    with pytest.raises(source.QualificationError, match="inventory_changed_HOLD"):
+        check()
+    finding["VulnerabilityID"] = original_id
+    assert check() == 30
+    selected["Packages"].append({"Name": "stdlib", "Version": "v1.26.8"})
+    with pytest.raises(source.QualificationError, match="AM_xnet064_control_inventory"):
+        check()
+
+
+@pytest.mark.parametrize("binary", _COMMANDS)
+def test_xnet064_native_link_and_archive_compiler_are_one_epoch(binary: str) -> None:
+    plan = _xnet064_plan()
+    result = _build(binary, plan)
+    assert result["Go"] == "go1.27.5"
+    assert result["linked_modules"] == plan["command_module_inputs"][binary]
+    with pytest.raises(source.QualificationError, match="AM_compress_build_compiler"):
+        _build(binary, plan, retained=True)
+    plan["command_module_inputs"][binary]["golang.org/x/net"][1] = _SUM
+    with pytest.raises(source.QualificationError, match="AM_xnet064_qualified_module_version"):
+        _build(binary, plan)
+
+
+@pytest.mark.parametrize("target", [1, 2], ids=_COMMANDS)
+@pytest.mark.parametrize("identifier", [97044, 97047, 97048, 97049, 97050, 97053])
+def test_xnet064_dynamic_candidate_rejects_any_residual(target: int, identifier: int) -> None:
+    from tests.test_docker_workflow_build_path_contract import _alertmanager_current_scan_report
+
+    report = _alertmanager_current_scan_report()
+    base = deepcopy(report)
+    base["Metadata"]["ImageID"] = source.BASE_CONFIG
+    base["Results"] = base["Results"][:1]
+    plan = _xnet064_plan()
+    native = {binary: _build(binary, plan) for binary in _COMMANDS}
+    for row in report["Results"][1:]:
+        row["Packages"] = [
+            {"Name": "github.com/prometheus/alertmanager", "Version": "v0.34.2"},
+            {"Name": "stdlib", "Version": "v1.27.5"},
+            {"Name": _MODULE, "Version": "v1.20.2"},
+            {"Name": "golang.org/x/net", "Version": "v0.64.0"},
+        ]
+
+    def check() -> dict[str, Any]:
+        return am._alertmanager_candidate_inventory(
+            report,
+            report["Metadata"]["ImageID"],
+            base,
+            native,
+            proof_mode="dynamic",
+            current=True,
+            upstream_version="0.34.2",
+            compiler_artifact=source.CURRENT_GO,
+            qualification_plan=plan,
+        )
+
+    assert check()["findings"] == []
+    selected = report["Results"][target]
+    selected["Vulnerabilities"] = [
+        {
+            "VulnerabilityID": "CVE-2026-" + str(identifier),
+            "PkgName": "stdlib",
+            "InstalledVersion": "v1.27.5",
+            "Severity": "LOW",
+        }
+    ]
+    with pytest.raises(source.QualificationError, match="AM_xnet064_candidate_finding_persists"):
+        check()
+    selected["Vulnerabilities"].clear()
+    selected["Packages"][3]["Version"] = "v0.62.0"
+    with pytest.raises(source.QualificationError, match="AM_xnet064_candidate_package"):
+        check()
+
+
+@pytest.mark.parametrize("target", [1, 2], ids=_COMMANDS)
+def test_xnet064_retained_live_profile_requires_exact_epoch_and_compiler(
+    target: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.test_docker_workflow_build_path_contract import _alertmanager_current_scan_report
+
+    monkeypatch.setattr(am, "_ALERT_ACCEPTED_CANDIDATE", am._ALERT_HISTORICAL_2508)
+    monkeypatch.setattr(am, "_ALERT_CURRENT_SCAN_ORACLE", am._ALERT_HISTORICAL_2508_SCAN_ORACLE)
+    report = _alertmanager_current_scan_report()
+    image = report["Metadata"]["ImageID"]
+
+    def check(plan: dict[str, Any] | None, compiler: object) -> dict[str, Any]:
+        return am._alertmanager_candidate_inventory(
+            report,
+            image,
+            None,
+            None,
+            proof_mode="accepted-live",
+            current=True,
+            upstream_version="0.34.2",
+            compiler_artifact=compiler,
+            qualification_plan=plan,
+        )
+
+    assert check(_xnet064_plan(), source.CURRENT_GO)["findings"] == []
+    for plan in (None, _plan()):
+        with pytest.raises(source.QualificationError, match="AM_live_compress_source_epoch"):
+            check(plan, source.CURRENT_GO)
+    with pytest.raises(source.QualificationError, match="AM_compress_candidate_context"):
+        check(_xnet064_plan(), source.PREVIOUS_GO)
+    packages = report["Results"][target]["Packages"]
+    package = next(p for p in packages if p["Name"] == "golang.org/x/net")
+    package["Version"] = "v0.62.0"
+    with pytest.raises(source.QualificationError, match="AM_xnet064_candidate_package"):
+        check(_xnet064_plan(), source.CURRENT_GO)
+
+
+def _otel_plan() -> dict[str, Any]:
+    plan = _xnet064_plan()
+    plan["derivation_epoch"] = "alertmanager-0.34.2-xnet062-compress1202-xnet064-otel147"
+    pairs = {
+        "go.opentelemetry.io/otel": (
+            "v1.47.0",
+            "h1:j7ALJ/zgkS7Z6aeJW09p8VC9804bC+PpeTfCD4XPnOM=",
+        ),  # pragma: allowlist secret - public Go sum
+        "go.opentelemetry.io/otel/log": (
+            "v1.47.0",
+            "h1:cOTS1CcLbSQeZKanGJ+0JpF/+t4PELi3O3bbl2lqCcI=",
+        ),  # pragma: allowlist secret - public Go sum
+        "go.opentelemetry.io/otel/metric": (
+            "v1.47.0",
+            "h1:4PptaldXx3Eat1XjMZ68pPJEs5wrhlemctZE9a3UdWY=",
+        ),  # pragma: allowlist secret - public Go sum
+        "go.opentelemetry.io/otel/sdk": (
+            "v1.47.0",
+            "h1:zWXEr4j2lFefG87TU6Yg8a7ngfohIKFZHKp0Hf5hC6I=",
+        ),  # pragma: allowlist secret - public Go sum
+        "go.opentelemetry.io/otel/trace": (
+            "v1.47.0",
+            "h1:JOjX/Oci8K94QHddo+bbfya/Ai/nf6/dt9ZfrFNWSrM=",
+        ),  # pragma: allowlist secret - public Go sum
+        "go.yaml.in/yaml/v3": (
+            "v3.0.5",
+            "h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=",
+        ),  # pragma: allowlist secret - public Go sum
+    }
+    for modules in plan["command_module_inputs"].values():
+        modules.update({name: list(pair) for name, pair in pairs.items()})
+    return plan
+
+
+@pytest.mark.parametrize("target", [0, 1], ids=_COMMANDS)
+@pytest.mark.parametrize(
+    "fault", ["omitted", "duplicate", "severity", "version", "package", "purl"]
+)
+def test_otel_old_control_requires_all_four_medium_occurrences(target: int, fault: str) -> None:
+    report = _control()
+    _add_xnet064_control_findings(report)
+    plan = _otel_plan()
+
+    def check() -> int:
+        return int(
+            am._alertmanager_vulnerability_control(
+                report, _OLD, current=True, qualification_plan=plan
+            )["known_HIGH_occurrences"]
+        )
+
+    for row in report["Results"]:
+        for suffix in ("sdk", "trace"):
+            name = "go.opentelemetry.io/otel/" + suffix
+            row["Packages"].append({"Name": name, "Version": "v1.44.0"})
+            row["Vulnerabilities"].append(
+                {
+                    "VulnerabilityID": "CVE-2026-128085",
+                    "PkgName": name,
+                    "InstalledVersion": "v1.44.0",
+                    "PkgIdentifier": {"PURL": f"pkg:golang/{name}@v1.44.0"},
+                    "Severity": "MEDIUM",
+                }
+            )
+    assert check() == 30
+    row = report["Results"][target]
+    findings = row["Vulnerabilities"]
+    diagnostic = "AM_known_vulnerable_control_inventory_changed_HOLD"
+    if fault == "omitted":
+        findings.pop(-2)
+    elif fault == "duplicate":
+        findings.append(deepcopy(findings[-1]))
+    elif fault == "severity":
+        findings[-1]["Severity"] = "UNKNOWN"
+    elif fault == "version":
+        findings[-1]["InstalledVersion"] = "v1.45.0"
+        diagnostic = "AM_compress_control_package_identity"
+    elif fault == "package":
+        row["Packages"][-1]["Version"] = "v1.45.0"
+        diagnostic = "AM_otel_control_inventory"
+    else:
+        findings[-1]["PkgIdentifier"]["PURL"] += "0"
+        diagnostic = "AM_compress_control_package_identity"
+    with pytest.raises(source.QualificationError, match=diagnostic):
+        check()
+
+
+@pytest.mark.parametrize("binary", _COMMANDS)
+@pytest.mark.parametrize("suffix", ["sdk", "trace", "log"])
+def test_otel_build_requires_both_fixed_links_and_real_module_sums(
+    binary: str, suffix: str
+) -> None:
+    plan = _otel_plan()
+    result = _build(binary, plan)
+    assert result["Go"] == "go1.27.5"
+    assert result["derivation_epoch"] == plan["derivation_epoch"]
+    assert result["linked_modules"] == plan["command_module_inputs"][binary]
+    with pytest.raises(source.QualificationError, match="AM_compress_build_compiler"):
+        _build(binary, plan, retained=True)
+    name = "go.opentelemetry.io/otel/" + suffix
+    modules = plan["command_module_inputs"][binary]
+    for invalid in (["v1.47.0", _SUM], ["v1.45.0", modules[name][1]], []):
+        modules[name] = invalid
+        with pytest.raises(source.QualificationError, match="AM_otel_qualified_module_version"):
+            _build(binary, plan)
+
+
+@pytest.mark.parametrize("binary", _COMMANDS)
+def test_otel_build_rejects_native_sdk_checksum_drift_under_valid_plan(binary: str) -> None:
+    plan = _otel_plan()
+    expected_modules = deepcopy(plan["command_module_inputs"])
+    assert _build(binary, plan)["linked_modules"] == expected_modules[binary]
+    with pytest.raises(source.QualificationError, match="^AM_062_native_command_module_join$"):
+        _build(binary, plan, native_sdk_checksum="h1:" + "A" * 43 + "=")
+    assert plan["command_module_inputs"] == expected_modules
+
+
+@pytest.mark.parametrize("target", [1, 2], ids=_COMMANDS)
+@pytest.mark.parametrize(
+    "fault", ["medium", "unknown", "absent", "stale", "duplicate", "log", "epoch"]
+)
+def test_otel_candidate_checks_native_and_scanned_modules_together(target: int, fault: str) -> None:
+    from tests.test_docker_workflow_build_path_contract import _alertmanager_current_scan_report
+
+    report = _alertmanager_current_scan_report()
+    base = deepcopy(report)
+    base["Metadata"]["ImageID"] = source.BASE_CONFIG
+    base["Results"] = base["Results"][:1]
+    plan = _otel_plan()
+    native = {binary: _build(binary, plan) for binary in _COMMANDS}
+    for row in report["Results"][1:]:
+        binary = row["Target"].split("/")[-1]
+        row["Packages"] = [
+            {"Name": "github.com/prometheus/alertmanager", "Version": "v0.34.2"},
+            {"Name": "stdlib", "Version": "v1.27.5"},
+            *[
+                {"Name": key, "Version": value[0]}
+                for key, value in plan["command_module_inputs"][binary].items()
+            ],
+        ]
+
+    def check() -> dict[str, Any]:
+        return am._alertmanager_candidate_inventory(
+            report,
+            report["Metadata"]["ImageID"],
+            base,
+            native,
+            proof_mode="dynamic",
+            current=True,
+            upstream_version="0.34.2",
+            compiler_artifact=source.CURRENT_GO,
+            qualification_plan=plan,
+        )
+
+    assert check()["findings"] == []
+    row = report["Results"][target]
+    packages = row["Packages"]
+    name = "go.opentelemetry.io/otel/trace"
+    package = next(p for p in packages if p["Name"] == name)
+    diagnostic = "AM_otel_candidate_package"
+    if fault in ("medium", "unknown"):
+        row["Vulnerabilities"] = [
+            {
+                "VulnerabilityID": "CVE-2026-128085",
+                "PkgName": name,
+                "InstalledVersion": "v1.47.0",
+                "Severity": fault.upper(),
+            }
+        ]
+        diagnostic = "AM_otel_candidate_finding_persists"
+    elif fault == "stale":
+        package["Version"] = "v1.45.0"
+    elif fault == "duplicate":
+        packages.append(package.copy())
+    elif fault == "absent":
+        packages.remove(package)
+    elif fault == "log":
+        packages.append({"Name": "go.opentelemetry.io/otel/sdk/log", "Version": "v0.19.0"})
+        diagnostic = "AM_otel_unselected_module"
+    else:
+        native[row["Target"].split("/")[-1]]["derivation_epoch"] = am._ALERT_XNET064_EPOCH
+        diagnostic = "AM_compress_build_epoch"
+    with pytest.raises(source.QualificationError, match=diagnostic):
+        check()
+
+
+@pytest.mark.parametrize("plan", [None, _xnet064_plan()])
+def test_otel_accepted_live_cannot_use_missing_or_older_qualification(
+    monkeypatch: pytest.MonkeyPatch, plan: dict[str, Any] | None
+) -> None:
+    from tests.test_alertmanager_compress_admission import _select_synthetic_otel
+    from tests.test_docker_workflow_build_path_contract import _alertmanager_current_scan_report
+
+    candidate = _select_synthetic_otel(monkeypatch)
+    oracle = deepcopy(am._ALERT_HISTORICAL_2508_SCAN_ORACLE)
+    graph = candidate["graph"]
+    oracle["subject"].update(
+        source=candidate["source"],
+        manifest=graph["manifest"]["digest"],
+        config=graph["config"]["digest"],
+        binary_sha256={name: graph["files"]["usr/bin/" + name] for name in _COMMANDS},
+    )
+    monkeypatch.setattr(am, "_ALERT_CURRENT_SCAN_ORACLE", oracle)
+    with pytest.raises(source.QualificationError, match="AM_live_compress_source_epoch"):
+        am._alertmanager_candidate_inventory(
+            _alertmanager_current_scan_report(),
+            graph["config"]["digest"],
+            None,
+            None,
+            proof_mode="accepted-live",
+            current=True,
+            upstream_version="0.34.2",
+            compiler_artifact=source.CURRENT_GO,
+            qualification_plan=plan,
+        )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [None, "historical", "mixed", "duplicate", "missing", "critical", "other-cve", "archive"],
+)
+def test_otel_old_control_97047_requires_one_complete_native_profile(fault: str | None) -> None:
+    report = _control() if fault == "archive" else _live_control()
+    _add_xnet064_control_findings(report)
+    affected = []
+    for row in report["Results"]:
+        for suffix in ("sdk", "trace"):
+            name = "go.opentelemetry.io/otel/" + suffix
+            row["Packages"].append({"Name": name, "Version": "v1.44.0"})
+            row["Vulnerabilities"].append(
+                {
+                    "VulnerabilityID": "CVE-2026-128085",
+                    "PkgName": name,
+                    "InstalledVersion": "v1.44.0",
+                    "PkgIdentifier": {"PURL": f"pkg:golang/{name}@v1.44.0"},
+                    "Severity": "MEDIUM",
+                }
+            )
+        for finding in row["Vulnerabilities"]:
+            if finding["VulnerabilityID"] == "CVE-2026-97047":
+                affected.append(finding)
+                if fault != "historical":
+                    finding["Severity"] = "MEDIUM"
+    assert len(affected) == 4
+    findings = report["Results"][0]["Vulnerabilities"]
+    if fault == "mixed":
+        affected[0]["Severity"] = "HIGH"
+    elif fault == "duplicate":
+        findings.append(deepcopy(affected[0]))
+    elif fault == "missing":
+        findings.remove(affected[0])
+    elif fault == "critical":
+        affected[0]["Severity"] = "CRITICAL"
+    elif fault == "other-cve":
+        other = next(f for f in findings if f["VulnerabilityID"] == "CVE-2026-97044")
+        other["Severity"] = "MEDIUM"
+
+    def verify() -> dict[str, Any]:
+        return am._alertmanager_vulnerability_control(
+            report,
+            _OLD,
+            current=True,
+            qualification_plan=_otel_plan(),
+            live_docker=fault != "archive",
+            fresh_scan=True,
+        )
+
+    if fault in (None, "historical"):
+        before = deepcopy(report)
+        result = verify()
+        assert result["known_HIGH_occurrences"] == (30 if fault else 26)
+        assert result["scope"] == "KNOWN_VULNERABLE_CONTROL_ONLY_NEVER_CANDIDATE"
+        assert report == before
+    else:
+        with pytest.raises(
+            source.QualificationError,
+            match="^AM_known_vulnerable_control_inventory_changed_HOLD_duplicate_or_identity$",
+        ):
+            verify()

@@ -182,7 +182,7 @@ omissions must remain truthful. Its six candidate/official/secret full+HC scans
 share a frozen scanner/DB epoch, and complete native finding/fingerprint relations
 plus owned cleanup must pass before candidate artifact release. No D policy
 filter or calendar renewal substitutes for this proof. Preserve all lower findings
-and v3 UNKNOWN. The owning job declares a 225-minute fallback. Its shared
+and v3 UNKNOWN. The owning job declares a 265-minute fallback. Its shared
 ledger derives the metadata step's 22-minute limit from 1,200 seconds of work
 and 120 seconds of cleanup. The configured limit must cover every phase.
 Each 330-second scan includes 300 seconds of work and bounded

@@ -155,7 +155,7 @@ pathspec==1.0.3
     #   black
     #   mypy
     #   yamllint
-pillow==13.0.0
+pillow==13.0.0+pulseplate.1
     # via
     #   -c requirements.txt
     #   -r requirements-dev.in

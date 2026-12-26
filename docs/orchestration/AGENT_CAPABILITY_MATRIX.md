@@ -39,7 +39,7 @@ Slug-first: first column = canonical agent slug (aligns with inventory and routi
 |-------|---------|----------------|-----------------|------------|-----------------|
 | **agent-coordinator** | Coordinator | All | Routing, synthesis, orchestration | All agents | All agents |
 | **backend-engineer** | Backend Engineer | `app/`, `core/` | FastAPI/core implementation, API contracts, policy-safe endpoints | Architecture, Security | Bug Hunter, Architecture |
-| **frontend-engineer** | Frontend Engineer | `frontend/` | Web UI, thin-client rules, contract-safe updates | Architecture | Coordinator |
+| **frontend-engineer** | Frontend Engineer | `frontend/`, `ios/` | Web and Apple/iOS UI, thin-client rules, contract-safe updates | Architecture | Coordinator |
 | **dev-operator** | Dev Operator | Terminal, CI | `make lint`, `make test-fast`, failure triage, evidence capture | Bug Hunter | Coordinator |
 | **qa-engineer-agent** | QA Engineer | `tests/`, cross-surface | Acceptance gates, regression packs, release confidence, independent review | Backend, Frontend, Orchestration | Bug Hunter, Coordinator |
 | **architecture-specialist** | Architecture | `core/`, `app/`, `frontend/`, `ios/` | Design patterns, invariants, layer boundaries | Bug Hunter, Security | AI Innovation, Bug Hunter |

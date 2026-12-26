@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed guard for legacy_app.py compatibility-seam growth."""
+"""Enforce canonical application ownership after retirement of the legacy Python module."""
 
 from __future__ import annotations
 
@@ -7,16 +7,17 @@ import argparse
 import ast
 import copy
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from importlib import import_module
 from importlib.util import resolve_name
+from inspect import signature
 from pathlib import Path
 import re
 import sys
 from typing import AbstractSet, cast
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-LEGACY_APP = "legacy_app.py"
 LEGACY_SEAM_DOC = "docs/architecture/LEGACY_COMPATIBILITY_SEAM.md"
 FOOD_SEARCH_BOOTSTRAP = "app/bootstrap/food_search.py"
 CANONICAL_LIFESPAN = "app/bootstrap/lifespan.py"
@@ -25,7 +26,10 @@ CANONICAL_APPLICATION_METADATA = "app/application_metadata.py"
 CANONICAL_OPENAPI = "app/bootstrap/openapi.py"
 CANONICAL_MAIN = "app/main.py"
 APP_FACADE = "app/__init__.py"
-CANONICAL_API_KEY_SYMBOLS = frozenset({"get_api_key", "_get_api_key_dynamic"})
+CANONICAL_API_KEY_FUNCTIONS = frozenset(
+    {"get_api_key", "_get_api_key_dynamic", "validate_app_api_key", "require_app_api_key"}
+)
+CANONICAL_API_KEY_SYMBOLS = CANONICAL_API_KEY_FUNCTIONS | {"api_key_header"}
 CANONICAL_OPENAPI_SYMBOLS = frozenset(
     {
         "_OPENAPI_ALLOWED_PREFIXES",
@@ -37,142 +41,6 @@ CANONICAL_OPENAPI_SYMBOLS = frozenset(
         "_install_openapi_builder",
     }
 )
-RETIRED_LEGACY_PYTHON_BINDINGS = frozenset(
-    {
-        "admin_status",
-        "cleanup_expired_logs",
-        "debug_env",
-        "get_database_status",
-        "force_database_update",
-        "check_for_updates",
-        "rollback_database",
-        "bmi_endpoint",
-        "plan_endpoint",
-        "bmi_endpoint_v1",
-        "_resolve_build_targets_callable",
-        "PlateDependencies",
-        "_compute_premium_plate",
-        "api_premium_plate",
-        "build_fallback_plate",
-        "align_macros_with_targets",
-        "aggregate_day_micros",
-        "premium_targets_legacy",
-        "api_who_targets",
-        "api_nutrient_gaps",
-        "analyze_nutrient_gaps",
-        "make_daily_menu",
-        "make_weekly_menu",
-        "repair_week_plan",
-        "make_plate",
-        "build_nutrition_targets",
-        "to_csv_day",
-        "to_pdf_day",
-        "to_csv_week",
-        "to_pdf_week",
-        "WeeklyPlanFlexibleRequest",
-        "INSIGHT_TEXT_MAX_LENGTH",
-        "InsightRequest",
-        "RAGSourceItem",
-        "InsightResponse",
-        "INSIGHT_TEMP_UNAVAILABLE_MESSAGE",
-        "_execute_insight_request",
-        "insight_v1",
-        "insight",
-        "DB_TO_ALIAS_NUTRIENT_MAP",
-        "PlateServiceDependencies",
-        "_convert_db_nutrients_to_alias_format",
-        "_aggregate_meal_micronutrients",
-        "_get_recipe_ingredients_for_meal",
-        "_aggregate_day_micronutrients",
-        "_macros_to_kcal",
-        "sanitize_plate_data",
-        "_iter_exception_chain",
-        "_is_missing_nh3_error",
-        "_raise_missing_nh3_http_error",
-        "calculate_heuristic_macros",
-        "MANDATORY_MICRO_DEFAULTS",
-        "MAX_DAILY_KCAL",
-        "MICRO_ALIAS_MAP",
-        "MIN_DAILY_KCAL",
-        "_alias_micros",
-        "_clamp_daily_kcal",
-        "_ensure_priority_micros",
-        "_generate_who_targets_response",
-        "_fallback_targets_response",
-        "analyze_nutrient_gaps_response",
-        "_OPENAPI_ALLOWED_PREFIXES",
-        "_OPENAPI_ALLOWED_EXACT",
-        "_is_openapi_public_path",
-        "_collect_schema_refs",
-        "_prune_unreferenced_schema_components",
-        "_build_canonical_openapi",
-        "_install_openapi_builder",
-        "BMRRequest",
-        "BMRRequestLegacy",
-        "BMRResponse",
-        "NutrientGapsRequest",
-        "NutrientGapsResponse",
-        "PlateRequest",
-        "PlateResponse",
-        "VisualShape",
-        "WHOTargetsRequest",
-        "WHOTargetsResponse",
-        "Activity",
-        "DietFlag",
-        "Goal",
-        "Sex",
-        "build_who_targets_ui_labels",
-        "DataClass",
-        "get_retention_manager",
-        "LogRetentionManager",
-        "_log_retention_manager",
-        "TargetsIn",
-        "CanonicalTargetsIn",
-        "LegacyWeekPlanRequest",
-        "WeeklyMenuResponse",
-        "get_session",
-        "Language",
-        "normalize_lang",
-        "t",
-        "FIBER_MIN_G",
-        "_short_git_sha",
-        "_is_truthy",
-        "_LEGACY_IMPORT_COMPAT_REEXPORTS",
-        "BMIRequest",
-        "BMIRequestV1",
-        "MATPLOTLIB_AVAILABLE",
-        "generate_bmi_visualization",
-        "add_visualization_if_requested",
-        "_BMI_COMPAT_REEXPORTS",
-        "_BMI_SCHEMA_COMPAT_REEXPORTS",
-        "build_application_metadata",
-        "ENHANCED_PLATE_GENERATION_FAILED_DETAIL",
-        "INVALID_PREMIUM_PLATE_INPUT_DETAIL",
-        "APPLICATION_METADATA",
-        "RUNTIME_ENV",
-        "_app_env",
-        "_application_metadata",
-        "tags_metadata",
-        "_api_description",
-        "lifespan",
-        "get_update_scheduler",
-        "limiter",
-        "limit_if_available",
-        "RATE_LIMIT_EXPORTS",
-        "RATE_LIMIT_INSIGHT",
-        "RATE_LIMIT_429_RESPONSES",
-        "_RATE_LIMIT_429_RESPONSES",
-        "_TypeVar",
-        "_F",
-        "_LimitValue",
-        "LimiterType",
-        "_Limiter",
-        "Limiter",
-        "slowapi_available",
-        "get_api_key",
-        "_get_api_key_dynamic",
-    }
-)
 ALLOWED_CANONICAL_LIFESPAN_APP_IMPORTS = frozenset(
     {
         "app.bootstrap.food_search",
@@ -180,20 +48,6 @@ ALLOWED_CANONICAL_LIFESPAN_APP_IMPORTS = frozenset(
         "app.dependencies",
     }
 )
-
-
-@dataclass(frozen=True, order=True)
-class LegacyFact:
-    """One static fact that may not grow inside legacy_app.py."""
-
-    kind: str
-    action: str
-    target: str
-    owner: str
-
-    def display(self) -> str:
-        suffix = f" -> {self.owner}" if self.owner else ""
-        return f"{self.kind}:{self.action}:{self.target}{suffix}"
 
 
 APP_ROUTE_METHODS = frozenset(
@@ -216,70 +70,10 @@ APP_ROUTE_METHODS = frozenset(
 APP_REGISTRATION_METHODS = frozenset(
     {"add_api_route", "add_middleware", "add_route", "add_websocket_route", "include_router"}
 )
-SENSITIVE_CALL_KEYWORDS: tuple[str, ...] = (
-    "api_key",
-    "auth",
-    "billing",
-    "entitlement",
-    "llm",
-    "provider",
-    "quota",
-    "receipt",
-    "subscription",
-)
-SENSITIVE_CALL_LIMITS: Mapping[str, int] = {
-    "api_key": 0,
-    "auth": 0,
-    "billing": 0,
-    "entitlement": 0,
-    "llm": 1,
-    "provider": 1,
-    "quota": 1,
-    "receipt": 0,
-    "subscription": 0,
-}
-SENSITIVE_APP_SURFACE_LIMITS: Mapping[str, int] = {
-    "api_key": 0,
-    "auth": 0,
-    "billing": 0,
-    "entitlement": 0,
-    "llm": 0,
-    "provider": 0,
-    "quota": 0,
-    "receipt": 0,
-    "subscription": 0,
-}
-UNRESOLVED_APP_ROUTER_IMPORT = "<unresolved app.routers import>"
-UNRESOLVED_DYNAMIC_ROUTER_IMPORT = "<unresolved dynamic router import>"
 
-ALLOWED_LEGACY_ROUTE_FACTS: frozenset[LegacyFact] = frozenset()
-
-FORBIDDEN_LEGACY_RUNTIME_REGISTRARS: Mapping[str, str] = {
-    "app.bootstrap.http_stack.register_http_middleware_stack": ("register_http_middleware_stack"),
-    "app.security.rate_limit.wire_rate_limiting": "wire_rate_limiting",
-}
-
-ALLOWED_ROUTER_IMPORT_FACTS = frozenset(
-    {
-        LegacyFact("router_import", "app.routers", "vip", "_vip_mod"),
-        LegacyFact("router_import", "app.routers.bmi", "bmi_calculate_handler", ""),
-        LegacyFact(
-            "router_import", "app.routers.pro_nutrition_contracts", "pro_nutrition_plate", ""
-        ),
-        LegacyFact(
-            "router_import", "app.routers.pro_nutrition_contracts", "pro_nutrition_targets", ""
-        ),
-        LegacyFact(
-            "router_import",
-            "app.routers.vip",
-            "execute_legacy_premium_week_alias_payload",
-            "",
-        ),
-    }
-)
 
 REQUIRED_DOC_MARKERS: Mapping[str, str] = {
-    "LEGACY_SEAM_STATUS": "accepted_guardrail",
+    "LEGACY_SEAM_STATUS": "python_module_retired",
     "LEGACY_SEAM_RUNTIME_BEHAVIOR_CHANGED": "false",
     "LEGACY_SEAM_OPENAPI_CHANGED": "false",
     "LEGACY_SEAM_SEMANTIC_CACHE_SERVING": "false",
@@ -325,893 +119,6 @@ def _parse_source(source_text: str, *, filename: str) -> tuple[ast.Module | None
         return None, [f"{filename}:{line}: syntax error: {exc.msg}"]
 
 
-def _collect_app_aliases(tree: ast.Module) -> tuple[frozenset[str], frozenset[str]]:
-    app_aliases: set[str] = {"app"}
-    router_aliases: set[str] = set()
-    changed = True
-    while changed:
-        changed = False
-        for node in ast.walk(tree):
-            value: ast.AST | None = None
-            targets: list[ast.expr] = []
-            if isinstance(node, ast.Assign):
-                value = node.value
-                targets = list(node.targets)
-            elif isinstance(node, ast.AnnAssign) and node.value is not None:
-                value = node.value
-                targets = [node.target]
-            if value is None:
-                continue
-
-            for target in targets:
-                if not isinstance(target, ast.Name):
-                    continue
-                if (
-                    isinstance(value, ast.Name)
-                    and value.id in app_aliases
-                    and target.id not in app_aliases
-                ):
-                    app_aliases.add(target.id)
-                    changed = True
-                elif (
-                    isinstance(value, ast.Name)
-                    and value.id in router_aliases
-                    and target.id not in router_aliases
-                ):
-                    router_aliases.add(target.id)
-                    changed = True
-                elif (
-                    isinstance(value, ast.Attribute)
-                    and value.attr == "router"
-                    and isinstance(value.value, ast.Name)
-                    and value.value.id in app_aliases
-                    and target.id not in router_aliases
-                ):
-                    router_aliases.add(target.id)
-                    changed = True
-    return frozenset(app_aliases), frozenset(router_aliases)
-
-
-def _app_call_action(
-    func: ast.AST,
-    methods: AbstractSet[str],
-    *,
-    app_aliases: frozenset[str] = frozenset({"app"}),
-    router_aliases: frozenset[str] = frozenset(),
-    static_string_bindings: Mapping[str, str] | None = None,
-) -> str | None:
-    if isinstance(func, ast.Attribute) and func.attr in methods:
-        if isinstance(func.value, ast.Name) and func.value.id in app_aliases:
-            return func.attr
-        if isinstance(func.value, ast.Name) and func.value.id in router_aliases:
-            return f"router.{func.attr}"
-        if (
-            isinstance(func.value, ast.Attribute)
-            and func.value.attr == "router"
-            and isinstance(func.value.value, ast.Name)
-            and func.value.value.id in app_aliases
-        ):
-            return f"router.{func.attr}"
-
-    getattr_action = _getattr_app_call_action(
-        func,
-        methods,
-        app_aliases=app_aliases,
-        router_aliases=router_aliases,
-        static_string_bindings=static_string_bindings,
-    )
-    if getattr_action is not None:
-        return getattr_action
-    return None
-
-
-def _getattr_app_call_action(
-    func: ast.AST,
-    methods: AbstractSet[str],
-    *,
-    app_aliases: frozenset[str],
-    router_aliases: frozenset[str],
-    static_string_bindings: Mapping[str, str] | None = None,
-) -> str | None:
-    if not isinstance(func, ast.Call) or not func.args:
-        return None
-    target = func.args[0]
-    target_prefix: str | None = None
-    if isinstance(target, ast.Name) and target.id in app_aliases:
-        target_prefix = ""
-    elif isinstance(target, ast.Name) and target.id in router_aliases:
-        target_prefix = "router."
-    elif (
-        isinstance(target, ast.Attribute)
-        and target.attr == "router"
-        and isinstance(target.value, ast.Name)
-        and target.value.id in app_aliases
-    ):
-        target_prefix = "router."
-    if target_prefix is None:
-        return None
-
-    method = _getattr_method_name(
-        func,
-        methods,
-        static_string_bindings=static_string_bindings,
-    )
-    if method is not None:
-        return f"{target_prefix}{method}"
-    if _is_unresolved_getattr_method(func, static_string_bindings=static_string_bindings):
-        return f"{target_prefix}dynamic"
-    return None
-
-
-def collect_legacy_route_facts(source_text: str, *, filename: str = LEGACY_APP) -> set[LegacyFact]:
-    """Return route and router-registration facts from legacy_app.py source."""
-
-    tree, errors = _parse_source(source_text, filename=filename)
-    if errors or tree is None:
-        return set()
-
-    facts: set[LegacyFact] = set()
-    static_string_bindings = _collect_static_string_bindings(tree)
-    (
-        route_reference_snapshots,
-        route_string_snapshots,
-        route_call_result_snapshots,
-    ) = _collect_lexical_binding_snapshots(
-        tree,
-        initial_references={
-            "app": "pulseplate.app",
-            "FastAPI": "fastapi.FastAPI",
-            "getattr": "builtins.getattr",
-        },
-        preserve_route_method_conflicts=True,
-    )
-
-    class_nodes_by_reference = {
-        f"{_CLASS_REFERENCE_PREFIX}{class_node.name}:{id(class_node)}>": class_node
-        for class_node in ast.walk(tree)
-        if isinstance(class_node, ast.ClassDef)
-    }
-
-    def static_reference(node: ast.AST) -> str | None:
-        references = route_reference_snapshots.get(id(node), {})
-        strings = route_string_snapshots.get(id(node), static_string_bindings)
-        return _static_module_reference(
-            node,
-            module_aliases=references,
-            import_module_aliases=frozenset(),
-            static_string_bindings=strings,
-        )
-
-    def class_owner_reference(node: ast.AST) -> tuple[str, bool] | None:
-        reference = static_reference(node)
-        if reference is not None and reference.startswith(_CLASS_REFERENCE_PREFIX):
-            return reference, False
-        if reference is not None and reference.startswith(_INSTANCE_REFERENCE_PREFIX):
-            return (
-                reference.replace(
-                    _INSTANCE_REFERENCE_PREFIX,
-                    _CLASS_REFERENCE_PREFIX,
-                    1,
-                ),
-                True,
-            )
-        if isinstance(node, ast.Call):
-            constructor_reference = static_reference(node.func)
-            if constructor_reference is not None and constructor_reference.startswith(
-                _CLASS_REFERENCE_PREFIX
-            ):
-                return constructor_reference, True
-        return None
-
-    def class_member_binding(
-        class_reference: str,
-        member_name: str,
-        *,
-        instance: bool,
-        before_line: int,
-    ) -> str | None:
-        class_node = class_nodes_by_reference.get(class_reference)
-        if class_node is None:
-            return None
-
-        def merge_binding_flows(
-            flows: Sequence[
-                tuple[
-                    set[str | None],
-                    set[str | None],
-                    set[str | None],
-                    set[str | None],
-                ]
-            ],
-        ) -> tuple[
-            set[str | None],
-            set[str | None],
-            set[str | None],
-            set[str | None],
-        ]:
-            live: set[str | None] = set()
-            terminal: set[str | None] = set()
-            breaks: set[str | None] = set()
-            continues: set[str | None] = set()
-            for flow_live, flow_terminal, flow_breaks, flow_continues in flows:
-                live.update(flow_live)
-                terminal.update(flow_terminal)
-                breaks.update(flow_breaks)
-                continues.update(flow_continues)
-            return live, terminal, breaks, continues
-
-        no_binding_update = object()
-
-        def literal_bool(node: ast.AST) -> bool | None:
-            if isinstance(node, ast.Constant) and isinstance(node.value, bool):
-                return node.value
-            return None
-
-        def literal_iterable_nonempty(node: ast.AST) -> bool | None:
-            if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
-                if any(isinstance(element, ast.Starred) for element in node.elts):
-                    return None
-                return bool(node.elts)
-            if isinstance(node, ast.Dict):
-                return bool(node.keys)
-            return None
-
-        def assignment_reference(
-            statement: ast.stmt,
-            target_matches: Callable[[ast.expr], bool],
-        ) -> object:
-            value: ast.AST | None = None
-            targets: tuple[ast.expr, ...] = ()
-            if isinstance(statement, ast.Assign):
-                value = statement.value
-                targets = tuple(statement.targets)
-            elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
-                value = statement.value
-                targets = (statement.target,)
-            if value is None or not any(target_matches(target) for target in targets):
-                return no_binding_update
-            return static_reference(value)
-
-        def descriptor_return_reference(
-            statement: ast.FunctionDef | ast.AsyncFunctionDef,
-        ) -> str | None:
-            decorator_references = {
-                static_reference(decorator) for decorator in statement.decorator_list
-            }
-            if not decorator_references & {
-                "builtins.property",
-                "functools.cached_property",
-            }:
-                return None
-
-            return_references: set[str | None] = set()
-
-            class ReturnVisitor(ast.NodeVisitor):
-                def visit_Return(self, child: ast.Return) -> None:
-                    return_references.add(
-                        static_reference(child.value) if child.value is not None else None
-                    )
-
-                def visit_FunctionDef(self, child: ast.FunctionDef) -> None:
-                    return
-
-                def visit_AsyncFunctionDef(self, child: ast.AsyncFunctionDef) -> None:
-                    return
-
-                def visit_Lambda(self, child: ast.Lambda) -> None:
-                    return
-
-                def visit_ClassDef(self, child: ast.ClassDef) -> None:
-                    return
-
-            visitor = ReturnVisitor()
-            for child in statement.body:
-                visitor.visit(child)
-            if len(return_references) == 1:
-                return next(iter(return_references))
-            if any(
-                _registration_action_for_reference(reference, APP_ROUTE_METHODS) is not None
-                for reference in return_references
-            ):
-                return _CAPTURED_POSSIBLE_APP_FACTORY_REFERENCE
-            return None
-
-        def evaluate_binding_statements(
-            statements: Sequence[ast.stmt],
-            bindings: set[str | None],
-            binding_update: Callable[[ast.stmt], object],
-        ) -> tuple[
-            set[str | None],
-            set[str | None],
-            set[str | None],
-            set[str | None],
-        ]:
-            live = set(bindings)
-            terminal: set[str | None] = set()
-            breaks: set[str | None] = set()
-            continues: set[str | None] = set()
-            for block_statement in statements:
-                if not live:
-                    break
-                (
-                    live,
-                    statement_terminal,
-                    statement_breaks,
-                    statement_continues,
-                ) = evaluate_binding_statement(
-                    block_statement,
-                    live,
-                    binding_update,
-                )
-                terminal.update(statement_terminal)
-                breaks.update(statement_breaks)
-                continues.update(statement_continues)
-            return live, terminal, breaks, continues
-
-        def evaluate_binding_statement(
-            statement: ast.stmt,
-            bindings: set[str | None],
-            binding_update: Callable[[ast.stmt], object],
-        ) -> tuple[
-            set[str | None],
-            set[str | None],
-            set[str | None],
-            set[str | None],
-        ]:
-            updated_reference = binding_update(statement)
-            if updated_reference is not no_binding_update:
-                return {cast(str | None, updated_reference)}, set(), set(), set()
-            if isinstance(statement, (ast.Return, ast.Raise)):
-                return set(), set(bindings), set(), set()
-            if isinstance(statement, ast.Break):
-                return set(), set(), set(bindings), set()
-            if isinstance(statement, ast.Continue):
-                return set(), set(), set(), set(bindings)
-            if isinstance(statement, ast.If):
-                condition = literal_bool(statement.test)
-                if condition is not None:
-                    branch = statement.body if condition else statement.orelse
-                    return evaluate_binding_statements(branch, bindings, binding_update)
-                return merge_binding_flows(
-                    [
-                        evaluate_binding_statements(statement.body, bindings, binding_update),
-                        evaluate_binding_statements(statement.orelse, bindings, binding_update),
-                    ],
-                )
-            if isinstance(statement, ast.While):
-                condition = literal_bool(statement.test)
-                if condition is False:
-                    return evaluate_binding_statements(statement.orelse, bindings, binding_update)
-                body_flow = evaluate_binding_statements(
-                    statement.body,
-                    bindings,
-                    binding_update,
-                )
-                if condition is True:
-                    return body_flow[2], body_flow[1], set(), set()
-                normal_flow = evaluate_binding_statements(
-                    statement.orelse,
-                    body_flow[0] | body_flow[3] | bindings,
-                    binding_update,
-                )
-                return (
-                    normal_flow[0] | body_flow[2],
-                    normal_flow[1] | body_flow[1],
-                    set(),
-                    set(),
-                )
-            if isinstance(statement, (ast.For, ast.AsyncFor)):
-                nonempty = literal_iterable_nonempty(statement.iter)
-                if nonempty is False:
-                    return evaluate_binding_statements(statement.orelse, bindings, binding_update)
-                body_flow = evaluate_binding_statements(
-                    statement.body,
-                    bindings,
-                    binding_update,
-                )
-                if nonempty is True:
-                    after_body = body_flow[0] | body_flow[2] | body_flow[3]
-                    if not after_body:
-                        return body_flow
-                    orelse_flow = evaluate_binding_statements(
-                        statement.orelse,
-                        after_body,
-                        binding_update,
-                    )
-                    return merge_binding_flows([body_flow, orelse_flow])
-                zero_iteration_flow = evaluate_binding_statements(
-                    statement.orelse,
-                    bindings,
-                    binding_update,
-                )
-                iterated_flow = evaluate_binding_statements(
-                    statement.orelse,
-                    body_flow[0] | body_flow[2] | body_flow[3],
-                    binding_update,
-                )
-                return merge_binding_flows([body_flow, zero_iteration_flow, iterated_flow])
-            return set(bindings), set(), set(), set()
-
-        def class_body_update(statement: ast.stmt) -> object:
-            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                return (
-                    descriptor_return_reference(statement)
-                    if statement.name == member_name
-                    else no_binding_update
-                )
-            assignment = assignment_reference(
-                statement,
-                lambda target: isinstance(target, ast.Name) and target.id == member_name,
-            )
-            if assignment is no_binding_update:
-                return no_binding_update
-            value = statement.value if isinstance(statement, (ast.Assign, ast.AnnAssign)) else None
-            if (
-                isinstance(value, ast.Call)
-                and len(value.args) == 1
-                and not value.keywords
-                and static_reference(value.func) == "builtins.staticmethod"
-            ):
-                return static_reference(value.args[0])
-            return assignment
-
-        def class_body_defines_member(statements: Sequence[ast.stmt]) -> bool:
-            for statement in statements:
-                if class_body_update(statement) is not no_binding_update:
-                    return True
-                if isinstance(statement, ast.If):
-                    condition = literal_bool(statement.test)
-                    if condition is not None:
-                        if class_body_defines_member(
-                            statement.body if condition else statement.orelse
-                        ):
-                            return True
-                    elif class_body_defines_member(statement.body) and class_body_defines_member(
-                        statement.orelse,
-                    ):
-                        return True
-                    continue
-                if isinstance(statement, (ast.For, ast.AsyncFor)):
-                    nonempty = literal_iterable_nonempty(statement.iter)
-                    if nonempty is True and class_body_defines_member(statement.body):
-                        return True
-                    if nonempty is False and class_body_defines_member(statement.orelse):
-                        return True
-                    if (
-                        nonempty is None
-                        and class_body_defines_member(statement.body)
-                        and class_body_defines_member(statement.orelse)
-                    ):
-                        return True
-            return False
-
-        def module_update(statement: ast.stmt) -> object:
-            assignment = assignment_reference(
-                statement,
-                lambda target: (
-                    isinstance(target, ast.Attribute)
-                    and target.attr == member_name
-                    and class_owner_reference(target.value) == (class_reference, False)
-                ),
-            )
-            if assignment is not no_binding_update:
-                return assignment
-            if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
-                return no_binding_update
-            call = statement.value
-            if static_reference(call.func) != "builtins.setattr" or len(call.args) < 3:
-                return no_binding_update
-            if _literal_value(call.args[1]) == member_name and class_owner_reference(
-                call.args[0]
-            ) == (class_reference, False):
-                return static_reference(call.args[2])
-            return no_binding_update
-
-        class_flow = evaluate_binding_statements(
-            class_node.body,
-            {None},
-            class_body_update,
-        )
-        class_bindings = set().union(*class_flow)
-        class_defines_member = class_body_defines_member(class_node.body)
-        if not class_defines_member:
-            for base in class_node.bases:
-                base_reference = static_reference(base)
-                if base_reference is None or not base_reference.startswith(
-                    _CLASS_REFERENCE_PREFIX,
-                ):
-                    continue
-                if (
-                    class_member_binding(
-                        base_reference,
-                        member_name,
-                        instance=False,
-                        before_line=before_line,
-                    )
-                    == _CAPTURED_POSSIBLE_APP_FACTORY_REFERENCE
-                ):
-                    class_bindings.add(_CAPTURED_POSSIBLE_APP_FACTORY_REFERENCE)
-                    break
-        module_statements = tuple(
-            statement for statement in tree.body if getattr(statement, "lineno", 0) < before_line
-        )
-        module_flow = evaluate_binding_statements(
-            module_statements,
-            class_bindings,
-            module_update,
-        )
-        possible_bindings = set().union(*module_flow)
-
-        if instance:
-            for statement in class_node.body:
-                if not (
-                    isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    and statement.name == "__init__"
-                ):
-                    continue
-                parameters = (*statement.args.posonlyargs, *statement.args.args)
-                if not parameters:
-                    break
-                instance_name = parameters[0].arg
-
-                def instance_update(init_statement: ast.stmt) -> object:
-                    assignment = assignment_reference(
-                        init_statement,
-                        lambda target: (
-                            isinstance(target, ast.Attribute)
-                            and isinstance(target.value, ast.Name)
-                            and target.value.id == instance_name
-                            and target.attr == member_name
-                        ),
-                    )
-                    if assignment is not no_binding_update:
-                        return assignment
-                    if not isinstance(init_statement, ast.Expr) or not isinstance(
-                        init_statement.value,
-                        ast.Call,
-                    ):
-                        return no_binding_update
-                    call = init_statement.value
-                    if static_reference(call.func) != "builtins.setattr" or len(call.args) < 3:
-                        return no_binding_update
-                    if (
-                        isinstance(call.args[0], ast.Name)
-                        and call.args[0].id == instance_name
-                        and _literal_value(call.args[1]) == member_name
-                    ):
-                        return static_reference(call.args[2])
-                    return no_binding_update
-
-                instance_flow = evaluate_binding_statements(
-                    statement.body,
-                    possible_bindings,
-                    instance_update,
-                )
-                possible_bindings = set().union(*instance_flow)
-                break
-
-        if _CAPTURED_POSSIBLE_APP_FACTORY_REFERENCE in possible_bindings:
-            return _CAPTURED_POSSIBLE_APP_FACTORY_REFERENCE
-        return next(iter(possible_bindings)) if len(possible_bindings) == 1 else None
-
-    def captured_factory_reference(node: ast.AST, *, before_line: int) -> str | None:
-        call_result = route_call_result_snapshots.get(id(node))
-        if call_result is not None and (
-            call_result.reference == _CAPTURED_POSSIBLE_APP_FACTORY_REFERENCE
-        ):
-            return call_result.reference
-        reference = static_reference(node)
-        if reference == _CAPTURED_POSSIBLE_APP_FACTORY_REFERENCE:
-            return reference
-        if isinstance(node, ast.Attribute):
-            owner = class_owner_reference(node.value)
-            if owner is None:
-                return reference
-            class_reference, instance = owner
-            return class_member_binding(
-                class_reference,
-                node.attr,
-                instance=instance,
-                before_line=before_line,
-            )
-        if not (
-            isinstance(node, ast.Call)
-            and len(node.args) >= 2
-            and static_reference(node.func) == "builtins.getattr"
-        ):
-            return reference
-        member_name = _literal_value(node.args[1])
-        if not isinstance(member_name, str):
-            return reference
-        owner = class_owner_reference(node.args[0])
-        if owner is None:
-            return reference
-        class_reference, instance = owner
-        return class_member_binding(
-            class_reference,
-            member_name,
-            instance=instance,
-            before_line=before_line,
-        )
-
-    def scoped_route_bindings(
-        node: ast.AST,
-    ) -> tuple[frozenset[str], frozenset[str], Mapping[str, str]]:
-        references = route_reference_snapshots.get(id(node), {})
-        scoped_app_aliases = frozenset(
-            name
-            for name, reference in references.items()
-            if reference in {"pulseplate.app", _POSSIBLE_APP_REFERENCE}
-        )
-        scoped_router_aliases = frozenset(
-            name
-            for name, reference in references.items()
-            if reference in {"pulseplate.app.router", _POSSIBLE_ROUTER_REFERENCE}
-        )
-        return (
-            scoped_app_aliases,
-            scoped_router_aliases,
-            route_string_snapshots.get(id(node), static_string_bindings),
-        )
-
-    def scoped_call_action(
-        node: ast.AST,
-        func: ast.AST,
-        methods: AbstractSet[str],
-    ) -> str | None:
-        call_result = route_call_result_snapshots.get(id(func))
-        if call_result is not None:
-            action = _registration_action_for_reference(call_result.reference, methods)
-            if action is not None:
-                return action
-        if isinstance(func, ast.Attribute):
-            owner_result = route_call_result_snapshots.get(id(func.value))
-            if owner_result is not None and func.attr in methods:
-                if owner_result.reference == "pulseplate.app":
-                    return func.attr
-                if owner_result.reference == "pulseplate.app.router":
-                    return f"router.{func.attr}"
-                if owner_result.reference in {
-                    _POSSIBLE_APP_REFERENCE,
-                    _POSSIBLE_ROUTER_REFERENCE,
-                }:
-                    return "dynamic"
-            class_owner = class_owner_reference(func.value)
-            if class_owner is not None:
-                class_reference, instance = class_owner
-                member_reference = class_member_binding(
-                    class_reference,
-                    func.attr,
-                    instance=instance,
-                    before_line=func.lineno,
-                )
-                action = _registration_action_for_reference(member_reference, methods)
-                if action is not None:
-                    return action
-        node_id = id(node)
-        if node_id not in route_reference_snapshots:
-            return None
-        references = route_reference_snapshots[node_id]
-        strings = route_string_snapshots[node_id]
-        scoped_app_aliases, scoped_router_aliases, _scoped_strings = scoped_route_bindings(node)
-        if not isinstance(func, (ast.Name, ast.Call)):
-            direct_action = _app_call_action(
-                func,
-                methods,
-                app_aliases=scoped_app_aliases,
-                router_aliases=scoped_router_aliases,
-                static_string_bindings=strings,
-            )
-            if direct_action is not None:
-                return direct_action
-            if (
-                isinstance(func, ast.Attribute)
-                and func.attr in APP_ROUTE_METHODS | APP_REGISTRATION_METHODS
-            ):
-                return None
-        reference = _static_module_reference(
-            func,
-            module_aliases=references,
-            import_module_aliases=frozenset(),
-            static_string_bindings=strings,
-        )
-        action = _registration_action_for_reference(reference, methods)
-        if action is not None:
-            return action
-        if not isinstance(func, (ast.Name, ast.Call)):
-            return None
-        if isinstance(func, ast.Name):
-            return None
-        lookup_reference = _static_module_reference(
-            func.func,
-            module_aliases=references,
-            import_module_aliases=frozenset(),
-            static_string_bindings=strings,
-        )
-        if lookup_reference not in {"builtins.getattr", _POSSIBLE_GETATTR_REFERENCE}:
-            return None
-        if len(func.args) < 2:
-            return None
-        target_reference = _static_module_reference(
-            func.args[0],
-            module_aliases=references,
-            import_module_aliases=frozenset(),
-            static_string_bindings=strings,
-        )
-        if target_reference in {"pulseplate.app", _POSSIBLE_APP_REFERENCE}:
-            action_prefix = ""
-        elif target_reference in {
-            "pulseplate.app.router",
-            _POSSIBLE_ROUTER_REFERENCE,
-        }:
-            action_prefix = "router."
-        else:
-            return None
-        resolved_method = _resolve_static_string(func.args[1], strings)
-        if resolved_method in methods:
-            return f"{action_prefix}{resolved_method}"
-        if resolved_method in {
-            None,
-            _DYNAMIC_STRING_BINDING,
-            _POSSIBLE_ROUTE_METHOD,
-            _CONFLICTED_ROUTE_METHOD,
-        }:
-            return f"{action_prefix}dynamic"
-        return None
-
-    def scoped_middleware_target(node: ast.AST, name: str) -> str | None:
-        references = route_reference_snapshots.get(id(node))
-        if references is None:
-            return None
-        reference = references.get(name)
-        if reference == _POSSIBLE_MIDDLEWARE_DECORATOR_REFERENCE:
-            return "<dynamic>"
-        if reference is not None and reference.startswith(_MIDDLEWARE_DECORATOR_REFERENCE_PREFIX):
-            return reference.removeprefix(_MIDDLEWARE_DECORATOR_REFERENCE_PREFIX)
-        return None
-
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            for decorator in node.decorator_list:
-                if id(decorator) not in route_reference_snapshots:
-                    continue
-                scoped_app_aliases, scoped_router_aliases, scoped_strings = scoped_route_bindings(
-                    decorator
-                )
-                if isinstance(decorator, ast.Name):
-                    target = scoped_middleware_target(decorator, decorator.id)
-                    if target is not None:
-                        facts.add(
-                            LegacyFact(
-                                "decorator",
-                                "middleware",
-                                target,
-                                node.name,
-                            )
-                        )
-                    continue
-                if not isinstance(decorator, ast.Call):
-                    continue
-                action = scoped_call_action(
-                    decorator,
-                    decorator.func,
-                    APP_ROUTE_METHODS,
-                )
-                if action is None:
-                    reference = captured_factory_reference(
-                        decorator.func,
-                        before_line=decorator.lineno,
-                    )
-                    if reference == _CAPTURED_POSSIBLE_APP_FACTORY_REFERENCE:
-                        action = "dynamic"
-                if action is not None:
-                    facts.add(
-                        LegacyFact("decorator", action, _first_arg_label(decorator), node.name)
-                    )
-        elif isinstance(node, ast.Call):
-            call = node
-            if id(call) not in route_reference_snapshots:
-                continue
-            scoped_app_aliases, scoped_router_aliases, scoped_strings = scoped_route_bindings(call)
-            if isinstance(call.func, ast.Call):
-                returned_action = scoped_call_action(
-                    call,
-                    call.func,
-                    APP_ROUTE_METHODS,
-                )
-                if returned_action is not None:
-                    facts.add(
-                        LegacyFact(
-                            "registration",
-                            returned_action,
-                            _first_arg_label(call),
-                            "",
-                        )
-                    )
-                action = scoped_call_action(
-                    call,
-                    call.func.func,
-                    APP_ROUTE_METHODS,
-                )
-                if action is not None:
-                    facts.add(
-                        LegacyFact(
-                            "registration",
-                            action,
-                            _first_arg_label(call.func),
-                            "",
-                        )
-                    )
-                returned_binding = route_call_result_snapshots.get(id(call.func))
-                if returned_binding is not None:
-                    middleware_reference = returned_binding.reference
-                    if middleware_reference == _POSSIBLE_MIDDLEWARE_DECORATOR_REFERENCE:
-                        middleware_target = "<dynamic>"
-                    elif middleware_reference is not None and middleware_reference.startswith(
-                        _MIDDLEWARE_DECORATOR_REFERENCE_PREFIX
-                    ):
-                        middleware_target = middleware_reference.removeprefix(
-                            _MIDDLEWARE_DECORATOR_REFERENCE_PREFIX
-                        )
-                    else:
-                        middleware_target = None
-                    if middleware_target is not None:
-                        facts.add(
-                            LegacyFact(
-                                "registration",
-                                "middleware",
-                                middleware_target,
-                                "",
-                            )
-                        )
-            action = scoped_call_action(
-                call,
-                call.func,
-                APP_REGISTRATION_METHODS,
-            )
-            if isinstance(call.func, ast.Name):
-                captured_path = scoped_strings.get(call.func.id)
-                captured_reference = route_reference_snapshots[id(call)].get(call.func.id)
-                if (
-                    captured_path is not None
-                    and captured_reference is not None
-                    and captured_reference.startswith(_ROUTE_DECORATOR_REFERENCE_PREFIX)
-                ):
-                    captured_route_action = _registration_action_for_reference(
-                        captured_reference.removeprefix(_ROUTE_DECORATOR_REFERENCE_PREFIX),
-                        APP_ROUTE_METHODS,
-                    )
-                else:
-                    captured_route_action = None
-                if captured_route_action is not None and captured_path is not None:
-                    facts.add(
-                        LegacyFact(
-                            "registration",
-                            captured_route_action,
-                            (
-                                "<dynamic>"
-                                if captured_path == _DYNAMIC_STRING_BINDING
-                                else captured_path
-                            ),
-                            "",
-                        )
-                    )
-            if isinstance(call.func, ast.Name):
-                middleware_target = scoped_middleware_target(call, call.func.id)
-                if middleware_target is not None:
-                    facts.add(
-                        LegacyFact(
-                            "registration",
-                            "middleware",
-                            middleware_target,
-                            "",
-                        )
-                    )
-            if action is not None:
-                facts.add(LegacyFact("registration", action, _first_arg_label(call), ""))
-    return facts
-
-
 def _is_registration_callable_reference(reference: str | None) -> bool:
     if reference in {
         _POSSIBLE_APP_CALL_REFERENCE,
@@ -1225,23 +132,6 @@ def _is_registration_callable_reference(reference: str | None) -> bool:
     return reference.startswith("pulseplate.app.") and (
         reference.rsplit(".", maxsplit=1)[-1] in APP_ROUTE_METHODS | APP_REGISTRATION_METHODS
     )
-
-
-def _registration_action_for_reference(
-    reference: str | None,
-    methods: AbstractSet[str],
-) -> str | None:
-    if reference == _POSSIBLE_APP_CALL_REFERENCE:
-        return "dynamic"
-    for prefix, action_prefix in (
-        ("pulseplate.app.router.", "router."),
-        ("pulseplate.app.", ""),
-    ):
-        if reference is not None and reference.startswith(prefix):
-            method = reference.removeprefix(prefix)
-            if method in methods:
-                return f"{action_prefix}{method}"
-    return None
 
 
 _UNRESOLVED_LITERAL_VALUE = object()
@@ -1495,281 +385,7 @@ def _static_module_reference(
     )
     if not is_import_module:
         return None
-    module_node = node.args[0] if node.args else None
-    package_node = node.args[1] if len(node.args) >= 2 else None
-    for keyword in node.keywords:
-        if keyword.arg == "name":
-            module_node = keyword.value
-        elif keyword.arg == "package":
-            package_node = keyword.value
-    if module_node is None:
-        return None
-
-    module_name = _resolve_static_string(module_node, static_string_bindings)
-    if module_name is None or not module_name.startswith("."):
-        return module_name
-    if package_node is None:
-        return None
-    package_name = _resolve_static_string(package_node, static_string_bindings)
-    if not package_name:
-        return None
-    try:
-        return resolve_name(module_name, package_name)
-    except ImportError:
-        return None
-
-
-def _forbidden_registrar_label(
-    node: ast.AST,
-    *,
-    callable_aliases: Mapping[str, str],
-    module_aliases: Mapping[str, str],
-    import_module_aliases: AbstractSet[str],
-    static_string_bindings: Mapping[str, str],
-) -> str | None:
-    if isinstance(node, ast.Name):
-        return callable_aliases.get(node.id)
-    if isinstance(node, ast.Attribute):
-        module_name = _static_module_reference(
-            node.value,
-            module_aliases=module_aliases,
-            import_module_aliases=import_module_aliases,
-            static_string_bindings=static_string_bindings,
-        )
-        if module_name is None:
-            return None
-        return FORBIDDEN_LEGACY_RUNTIME_REGISTRARS.get(f"{module_name}.{node.attr}")
-    if (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "getattr"
-        and len(node.args) >= 2
-    ):
-        module_name = _static_module_reference(
-            node.args[0],
-            module_aliases=module_aliases,
-            import_module_aliases=import_module_aliases,
-            static_string_bindings=static_string_bindings,
-        )
-        if module_name is None:
-            return None
-        method_name = _resolve_static_string(node.args[1], static_string_bindings)
-        if method_name is None:
-            return None
-        return FORBIDDEN_LEGACY_RUNTIME_REGISTRARS.get(f"{module_name}.{method_name}")
-    return None
-
-
-def collect_forbidden_runtime_registration_facts(
-    source_text: str,
-    *,
-    filename: str = LEGACY_APP,
-) -> set[LegacyFact]:
-    """Return canonical runtime registrars invoked from the legacy seam."""
-
-    tree, errors = _parse_source(source_text, filename=filename)
-    if errors or tree is None:
-        return set()
-
-    module_aliases: dict[str, str] = {}
-    import_module_aliases: set[str] = {"import_module"}
-    callable_aliases: dict[str, str] = {}
-    facts: set[LegacyFact] = set()
-    static_string_bindings = _collect_static_string_bindings(tree)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name in {
-                    "app.bootstrap.http_stack",
-                    "app.security.rate_limit",
-                    "importlib",
-                }:
-                    local_name = alias.asname or alias.name.split(".")[0]
-                    module_aliases[local_name] = alias.name if alias.asname else local_name
-        elif isinstance(node, ast.ImportFrom) and node.module is not None:
-            for alias in node.names:
-                if alias.name == "*":
-                    module_prefix = f"{node.module}."
-                    for qualified, registrar_label in FORBIDDEN_LEGACY_RUNTIME_REGISTRARS.items():
-                        if qualified.startswith(module_prefix):
-                            facts.add(
-                                LegacyFact(
-                                    "runtime_registration",
-                                    registrar_label,
-                                    "star_import",
-                                    "",
-                                )
-                            )
-                    continue
-                local_name = alias.asname or alias.name
-                qualified = f"{node.module}.{alias.name}"
-                label = FORBIDDEN_LEGACY_RUNTIME_REGISTRARS.get(qualified)
-                if label is not None:
-                    callable_aliases[local_name] = label
-                elif qualified in {
-                    "app.bootstrap.http_stack",
-                    "app.security.rate_limit",
-                }:
-                    module_aliases[local_name] = qualified
-                elif node.module == "importlib" and alias.name == "import_module":
-                    import_module_aliases.add(local_name)
-
-    changed = True
-    while changed:
-        changed = False
-        for node in ast.walk(tree):
-            value: ast.AST | None = None
-            targets: list[ast.expr] = []
-            if isinstance(node, ast.Assign):
-                value = node.value
-                targets = list(node.targets)
-            elif isinstance(node, ast.AnnAssign) and node.value is not None:
-                value = node.value
-                targets = [node.target]
-            elif isinstance(node, ast.NamedExpr):
-                value = node.value
-                targets = [node.target]
-            if value is None:
-                continue
-
-            module_name = _static_module_reference(
-                value,
-                module_aliases=module_aliases,
-                import_module_aliases=import_module_aliases,
-                static_string_bindings=static_string_bindings,
-            )
-            label = _forbidden_registrar_label(
-                value,
-                callable_aliases=callable_aliases,
-                module_aliases=module_aliases,
-                import_module_aliases=import_module_aliases,
-                static_string_bindings=static_string_bindings,
-            )
-            for target in targets:
-                if not isinstance(target, ast.Name):
-                    continue
-                if module_name is not None and module_aliases.get(target.id) != module_name:
-                    module_aliases[target.id] = module_name
-                    changed = True
-                if label is not None and callable_aliases.get(target.id) != label:
-                    callable_aliases[target.id] = label
-                    changed = True
-
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        label = _forbidden_registrar_label(
-            node.func,
-            callable_aliases=callable_aliases,
-            module_aliases=module_aliases,
-            import_module_aliases=import_module_aliases,
-            static_string_bindings=static_string_bindings,
-        )
-        if label is not None:
-            facts.add(
-                LegacyFact(
-                    "runtime_registration",
-                    label,
-                    _first_arg_label(node),
-                    "",
-                )
-            )
-    return facts
-
-
-def collect_router_import_facts(source_text: str, *, filename: str = LEGACY_APP) -> set[LegacyFact]:
-    """Return app.routers import facts from legacy_app.py source."""
-
-    tree, errors = _parse_source(source_text, filename=filename)
-    if errors or tree is None:
-        return set()
-
-    facts: set[LegacyFact] = set()
-    dynamic_import_names = _collect_dynamic_import_function_names(tree)
-    static_string_bindings = _collect_static_string_bindings(tree)
-    static_app_router_hint_bindings = _collect_static_app_router_hint_bindings(
-        tree,
-        static_string_bindings,
-    )
-    dynamic_import_target_modules = _collect_unresolved_dynamic_import_target_modules(
-        tree,
-        import_func_names=dynamic_import_names,
-        static_string_bindings=static_string_bindings,
-    )
-    registered_router_targets = _collect_registered_router_targets(
-        tree,
-        static_string_bindings=static_string_bindings,
-    )
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module is not None:
-            if node.module != "app.routers" and not node.module.startswith("app.routers."):
-                continue
-            for alias in node.names:
-                facts.add(LegacyFact("router_import", node.module, alias.name, alias.asname or ""))
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name == "app.routers" or alias.name.startswith("app.routers."):
-                    facts.add(LegacyFact("router_import", "import", alias.name, alias.asname or ""))
-        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-            value = node.value
-            if value is None:
-                continue
-            targets = list(node.targets) if isinstance(node, ast.Assign) else [node.target]
-            for target in targets:
-                for module_name, target_name in _dynamic_app_router_import_assignments(
-                    value,
-                    target,
-                    import_func_names=dynamic_import_names,
-                    static_string_bindings=static_string_bindings,
-                    static_app_router_hint_bindings=static_app_router_hint_bindings,
-                    registered_router_targets=registered_router_targets,
-                ):
-                    facts.add(LegacyFact("router_import", "dynamic", module_name, target_name))
-        elif isinstance(node, ast.NamedExpr):
-            for module_name, target_name in _dynamic_app_router_import_assignments(
-                node.value,
-                node.target,
-                import_func_names=dynamic_import_names,
-                static_string_bindings=static_string_bindings,
-                static_app_router_hint_bindings=static_app_router_hint_bindings,
-                registered_router_targets=registered_router_targets,
-            ):
-                facts.add(LegacyFact("router_import", "dynamic", module_name, target_name))
-        elif isinstance(node, ast.Call):
-            if not _is_router_registration_call(
-                node,
-                static_string_bindings=static_string_bindings,
-            ):
-                continue
-            for module_name in _dynamic_app_router_import_modules(
-                node,
-                import_func_names=dynamic_import_names,
-                static_string_bindings=static_string_bindings,
-                static_app_router_hint_bindings=static_app_router_hint_bindings,
-                unresolved_router_registration=True,
-            ):
-                facts.add(
-                    LegacyFact(
-                        "router_import",
-                        "dynamic",
-                        module_name,
-                        _safe_unparse(node.func),
-                    )
-                )
-            for module_name in _tainted_dynamic_router_modules_in_registration_call(
-                node,
-                dynamic_import_target_modules,
-                static_string_bindings=static_string_bindings,
-            ):
-                facts.add(
-                    LegacyFact(
-                        "router_import",
-                        "dynamic",
-                        module_name,
-                        _safe_unparse(node.func),
-                    )
-                )
-    return facts
+    return _import_target(node, "importlib.import_module", static_string_bindings)
 
 
 def _collect_static_string_bindings(tree: ast.Module) -> Mapping[str, str]:
@@ -1865,32 +481,73 @@ def _collect_binding_counts(tree: ast.Module) -> Counter[str]:
     return counts
 
 
-def _resolve_static_string(node: ast.AST, bindings: Mapping[str, str]) -> str | None:
+def _join_import_strings(left: str | None, right: str | None) -> str | None:
+    if left == right:
+        return left
+    if any(_ApiKeyLookupVisitor._may_reference_legacy(value) for value in (left, right)):
+        return _POSSIBLE_LEGACY_REFERENCE
+    return None
+
+
+def _compose_static_string(parts: Sequence[str | None], separator: str | None = "") -> str | None:
+    """Combine evaluated strings without rendering an abstract root as literal text."""
+    if len(parts) < 2:
+        return parts[0] if parts else ""
+    if _POSSIBLE_LEGACY_REFERENCE in parts or separator == _POSSIBLE_LEGACY_REFERENCE:
+        return _POSSIBLE_LEGACY_REFERENCE
+    if separator is None or None in parts:
+        return None
+    return separator.join(cast(str, part) for part in parts)
+
+
+def _resolve_static_string(
+    node: ast.AST, bindings: Mapping[str, str], *, writes: dict[str, str | None] | None = None
+) -> str | None:
+    if writes is not None and isinstance(node, ast.IfExp):
+        # Evaluate the test once, before either arm reads its assignments.
+        test = _resolve_static_string(node.test, bindings, writes=writes)
+        if isinstance(node.test, ast.Constant):
+            truth = bool(node.test.value)
+        elif test not in (None, _DYNAMIC_STRING_BINDING, _POSSIBLE_LEGACY_REFERENCE):
+            truth = bool(test)
+        else:
+            yes_writes, no_writes = writes.copy(), writes.copy()
+            yes = _resolve_static_string(node.body, bindings, writes=yes_writes)
+            no = _resolve_static_string(node.orelse, bindings, writes=no_writes)
+            for key in yes_writes.keys() | no_writes.keys():
+                prior = bindings.get(key)
+                writes[key] = _join_import_strings(
+                    yes_writes.get(key, prior), no_writes.get(key, prior)
+                )
+            return _join_import_strings(yes, no)
+        return _resolve_static_string(node.body if truth else node.orelse, bindings, writes=writes)
     if isinstance(node, ast.NamedExpr):
-        return _resolve_static_string(node.value, bindings)
+        assigned = _resolve_static_string(node.value, bindings, writes=writes)
+        if writes is not None and isinstance(node.target, ast.Name):
+            writes[node.target.id] = assigned
+        return assigned
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.Name):
+        if writes is not None and node.id in writes:
+            return writes[node.id]
         return bindings.get(node.id)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left = _resolve_static_string(node.left, bindings)
-        right = _resolve_static_string(node.right, bindings)
-        if left is not None and right is not None:
-            return left + right
-        return None
+        left = _resolve_static_string(node.left, bindings, writes=writes)
+        right = _resolve_static_string(node.right, bindings, writes=writes)
+        return _compose_static_string((left, right))
     if isinstance(node, ast.JoinedStr):
-        parts: list[str] = []
+        parts: list[str | None] = []
         for value in node.values:
             if isinstance(value, ast.Constant) and isinstance(value.value, str):
                 parts.append(value.value)
             elif isinstance(value, ast.FormattedValue):
-                formatted_value = _resolve_static_string(value.value, bindings)
-                if formatted_value is None:
+                if value.format_spec is not None or value.conversion != -1:
                     return None
-                parts.append(formatted_value)
+                parts.append(_resolve_static_string(value.value, bindings, writes=writes))
             else:
                 return None
-        return "".join(parts)
+        return _compose_static_string(parts)
     if (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
@@ -1898,249 +555,12 @@ def _resolve_static_string(node: ast.AST, bindings: Mapping[str, str]) -> str | 
         and len(node.args) == 1
         and isinstance(node.args[0], (ast.List, ast.Tuple))
     ):
-        separator = _resolve_static_string(node.func.value, bindings)
-        if separator is None:
-            return None
-        items: list[str] = []
-        for item in node.args[0].elts:
-            item_value = _resolve_static_string(item, bindings)
-            if item_value is None:
-                return None
-            items.append(item_value)
-        return separator.join(items)
+        separator = _resolve_static_string(node.func.value, bindings, writes=writes)
+        items = [
+            _resolve_static_string(item, bindings, writes=writes) for item in node.args[0].elts
+        ]
+        return _compose_static_string(items, separator)
     return None
-
-
-def _collect_static_app_router_hint_bindings(
-    tree: ast.Module,
-    static_string_bindings: Mapping[str, str],
-) -> frozenset[str]:
-    hints: set[str] = set()
-    changed = True
-    while changed:
-        changed = False
-        for node in ast.walk(tree):
-            value: ast.AST | None = None
-            targets: list[ast.expr] = []
-            if isinstance(node, ast.Assign):
-                value = node.value
-                targets = list(node.targets)
-            elif isinstance(node, ast.AnnAssign) and node.value is not None:
-                value = node.value
-                targets = [node.target]
-            elif isinstance(node, ast.NamedExpr):
-                value = node.value
-                targets = [node.target]
-            if value is None or not _static_app_router_hint(
-                value,
-                static_string_bindings,
-                frozenset(hints),
-            ):
-                continue
-            for target in targets:
-                for target_name in _assignment_target_names(target):
-                    if target_name not in hints:
-                        hints.add(target_name)
-                        changed = True
-    return frozenset(hints)
-
-
-def _static_app_router_hint(
-    node: ast.AST,
-    bindings: Mapping[str, str],
-    hint_bindings: frozenset[str],
-) -> bool:
-    resolved = _resolve_static_string(node, bindings)
-    if resolved is not None:
-        return resolved == "app.routers" or resolved.startswith("app.routers.")
-    if isinstance(node, ast.Name) and node.id in hint_bindings:
-        return True
-    for child in ast.walk(node):
-        if isinstance(child, ast.Constant) and isinstance(child.value, str):
-            if "app.routers" in child.value:
-                return True
-        elif isinstance(child, ast.Name):
-            if child.id in hint_bindings:
-                return True
-            bound = bindings.get(child.id)
-            if bound is not None and (bound == "app.routers" or bound.startswith("app.routers.")):
-                return True
-    return False
-
-
-def _collect_registered_router_targets(
-    tree: ast.Module,
-    *,
-    static_string_bindings: Mapping[str, str] | None = None,
-) -> frozenset[str]:
-    targets: set[str] = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not _is_router_registration_call(
-            node,
-            static_string_bindings=static_string_bindings,
-        ):
-            continue
-        if not node.args:
-            continue
-        first_arg = node.args[0]
-        if isinstance(first_arg, ast.Name):
-            targets.add(first_arg.id)
-    return frozenset(targets)
-
-
-def _collect_dynamic_import_function_names(tree: ast.Module) -> frozenset[str]:
-    """Return names that may call Python's dynamic import helpers."""
-
-    names: set[str] = {"__import__", "import_module"}
-    changed = True
-    while changed:
-        changed = False
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module in {"builtins", "importlib"}:
-                for alias in node.names:
-                    if (node.module, alias.name) not in {
-                        ("builtins", "__import__"),
-                        ("importlib", "import_module"),
-                    }:
-                        continue
-                    imported_name = alias.asname or alias.name
-                    if imported_name not in names:
-                        names.add(imported_name)
-                        changed = True
-                continue
-
-            value: ast.AST | None = None
-            targets: list[ast.expr] = []
-            if isinstance(node, ast.Assign):
-                value = node.value
-                targets = list(node.targets)
-            elif isinstance(node, ast.AnnAssign) and node.value is not None:
-                value = node.value
-                targets = [node.target]
-            elif isinstance(node, ast.NamedExpr):
-                value = node.value
-                targets = [node.target]
-            if value is None or not _is_dynamic_import_function_reference(
-                value,
-                import_func_names=frozenset(names),
-            ):
-                continue
-
-            for target in targets:
-                for target_name in _assignment_target_names(target):
-                    if target_name not in names:
-                        names.add(target_name)
-                        changed = True
-    return frozenset(names)
-
-
-def _collect_unresolved_dynamic_import_target_modules(
-    tree: ast.Module,
-    *,
-    import_func_names: frozenset[str],
-    static_string_bindings: Mapping[str, str],
-) -> Mapping[str, frozenset[str]]:
-    """Return unresolved dynamic-import targets for fail-closed router registration checks."""
-
-    targets: dict[str, set[str]] = {}
-    changed = True
-    while changed:
-        changed = False
-        for node in ast.walk(tree):
-            value: ast.AST | None = None
-            assignment_targets: list[ast.expr] = []
-            if isinstance(node, ast.Assign):
-                value = node.value
-                assignment_targets = list(node.targets)
-            elif isinstance(node, ast.AnnAssign) and node.value is not None:
-                value = node.value
-                assignment_targets = [node.target]
-            elif isinstance(node, ast.NamedExpr):
-                value = node.value
-                assignment_targets = [node.target]
-            if value is None:
-                continue
-
-            module_names: set[str] = set()
-            if _contains_unresolved_dynamic_import(
-                value,
-                import_func_names=import_func_names,
-                static_string_bindings=static_string_bindings,
-            ):
-                module_names.add(UNRESOLVED_DYNAMIC_ROUTER_IMPORT)
-            module_names.update(_tainted_dynamic_router_modules_in_node(value, targets))
-            if not module_names:
-                continue
-
-            for target in assignment_targets:
-                for target_name in _assignment_target_names(target):
-                    target_modules = targets.setdefault(target_name, set())
-                    before = len(target_modules)
-                    target_modules.update(module_names)
-                    changed = changed or len(target_modules) != before
-    return {name: frozenset(module_names) for name, module_names in targets.items()}
-
-
-def _is_dynamic_import_function_reference(
-    node: ast.AST,
-    *,
-    import_func_names: frozenset[str],
-) -> bool:
-    if isinstance(node, ast.Name):
-        return node.id in import_func_names
-    return isinstance(node, ast.Attribute) and node.attr == "import_module"
-
-
-def _is_router_registration_call(
-    call: ast.Call,
-    *,
-    static_string_bindings: Mapping[str, str] | None = None,
-) -> bool:
-    return (
-        isinstance(call.func, ast.Attribute)
-        and call.func.attr in APP_REGISTRATION_METHODS
-        or _getattr_method_name(
-            call.func,
-            APP_REGISTRATION_METHODS,
-            static_string_bindings=static_string_bindings,
-        )
-        is not None
-    )
-
-
-def _getattr_method_name(
-    func: ast.AST,
-    methods: AbstractSet[str],
-    *,
-    static_string_bindings: Mapping[str, str] | None = None,
-) -> str | None:
-    if not isinstance(func, ast.Call):
-        return None
-    if not isinstance(func.func, ast.Name) or func.func.id != "getattr":
-        return None
-    if len(func.args) < 2:
-        return None
-    method = _resolve_static_string(func.args[1], static_string_bindings or {})
-    if method in methods:
-        return method
-    return None
-
-
-def _is_unresolved_getattr_method(
-    func: ast.Call,
-    *,
-    static_string_bindings: Mapping[str, str] | None = None,
-) -> bool:
-    if not isinstance(func.func, ast.Name) or func.func.id != "getattr":
-        return False
-    if len(func.args) < 2:
-        return False
-    return _resolve_static_string(func.args[1], static_string_bindings or {}) in {
-        None,
-        _POSSIBLE_ROUTE_METHOD,
-        _CONFLICTED_ROUTE_METHOD,
-        _DYNAMIC_STRING_BINDING,
-    }
 
 
 def _assignment_target_names(node: ast.AST) -> tuple[str, ...]:
@@ -2164,452 +584,6 @@ def _assignment_target_escapes_value(node: ast.AST) -> bool:
     if isinstance(node, (ast.Tuple, ast.List)):
         return any(_assignment_target_escapes_value(element) for element in node.elts)
     return False
-
-
-def _dynamic_app_router_import_assignments(
-    value: ast.AST,
-    target: ast.AST,
-    *,
-    import_func_names: frozenset[str],
-    static_string_bindings: Mapping[str, str],
-    static_app_router_hint_bindings: frozenset[str],
-    registered_router_targets: frozenset[str],
-) -> tuple[tuple[str, str], ...]:
-    """Return dynamic app.routers imports paired with the assigned target name."""
-
-    if isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)):
-        destructured_pairs: list[tuple[str, str]] = []
-        for value_item, target_item in zip(value.elts, target.elts, strict=False):
-            destructured_pairs.extend(
-                _dynamic_app_router_import_assignments(
-                    value_item,
-                    target_item,
-                    import_func_names=import_func_names,
-                    static_string_bindings=static_string_bindings,
-                    static_app_router_hint_bindings=static_app_router_hint_bindings,
-                    registered_router_targets=registered_router_targets,
-                )
-            )
-        return tuple(destructured_pairs)
-
-    target_names = _assignment_target_names(target)
-    if not target_names:
-        return ()
-
-    pairs: list[tuple[str, str]] = []
-    for module_name in _dynamic_app_router_import_modules(
-        value,
-        import_func_names=import_func_names,
-        static_string_bindings=static_string_bindings,
-        static_app_router_hint_bindings=static_app_router_hint_bindings,
-        unresolved_router_registration=False,
-    ):
-        for target_name in target_names:
-            pairs.append((module_name, target_name))
-    for target_name in target_names:
-        if target_name not in registered_router_targets:
-            continue
-        if pairs:
-            continue
-        if _contains_unresolved_dynamic_import(value, import_func_names=import_func_names):
-            pairs.append((UNRESOLVED_DYNAMIC_ROUTER_IMPORT, target_name))
-    return tuple(pairs)
-
-
-def _tainted_dynamic_router_modules_in_registration_call(
-    call: ast.Call,
-    dynamic_import_target_modules: Mapping[str, AbstractSet[str]],
-    *,
-    static_string_bindings: Mapping[str, str] | None = None,
-) -> frozenset[str]:
-    """Return unresolved dynamic imports routed through wrapper-router registration args."""
-
-    if not call.args:
-        return frozenset()
-    if isinstance(call.args[0], ast.Name) and _is_app_include_router_func(
-        call.func,
-        static_string_bindings=static_string_bindings,
-    ):
-        return frozenset()
-    return _tainted_dynamic_router_modules_in_node(call.args[0], dynamic_import_target_modules)
-
-
-def _is_app_include_router_func(
-    func: ast.AST,
-    *,
-    static_string_bindings: Mapping[str, str] | None = None,
-) -> bool:
-    if (
-        isinstance(func, ast.Attribute)
-        and func.attr == "include_router"
-        and isinstance(func.value, ast.Name)
-        and func.value.id == "app"
-    ):
-        return True
-    if (
-        _getattr_method_name(
-            func,
-            frozenset({"include_router"}),
-            static_string_bindings=static_string_bindings,
-        )
-        != "include_router"
-    ):
-        return False
-    if not isinstance(func, ast.Call) or not func.args:
-        return False
-    target = func.args[0]
-    return isinstance(target, ast.Name) and target.id == "app"
-
-
-def _tainted_dynamic_router_modules_in_node(
-    node: ast.AST,
-    dynamic_import_target_modules: Mapping[str, AbstractSet[str]],
-) -> frozenset[str]:
-    """Return unresolved dynamic imports referenced by names or attributes in node."""
-
-    modules: set[str] = set()
-    for child in ast.walk(node):
-        if isinstance(child, ast.Name):
-            modules.update(dynamic_import_target_modules.get(child.id, ()))
-        elif isinstance(child, ast.Attribute):
-            root_name = _attribute_root_name(child)
-            if root_name is not None:
-                modules.update(dynamic_import_target_modules.get(root_name, ()))
-    return frozenset(modules)
-
-
-def _dynamic_app_router_import_modules(
-    node: ast.AST,
-    *,
-    import_func_names: frozenset[str],
-    static_string_bindings: Mapping[str, str],
-    static_app_router_hint_bindings: frozenset[str],
-    unresolved_router_registration: bool,
-) -> frozenset[str]:
-    """Return dynamic app.routers module imports embedded in an AST node."""
-
-    modules: set[str] = set()
-    for child in ast.walk(node):
-        if not isinstance(child, ast.Call):
-            continue
-        module_name = _dynamic_import_module_name(
-            child,
-            import_func_names=import_func_names,
-            static_string_bindings=static_string_bindings,
-            static_app_router_hint_bindings=static_app_router_hint_bindings,
-            unresolved_router_registration=unresolved_router_registration,
-        )
-        if module_name is None:
-            continue
-        if (
-            module_name == UNRESOLVED_APP_ROUTER_IMPORT
-            or module_name == UNRESOLVED_DYNAMIC_ROUTER_IMPORT
-            or module_name == "app.routers"
-            or module_name.startswith("app.routers.")
-        ):
-            modules.add(module_name)
-    return frozenset(modules)
-
-
-def _attribute_root_name(node: ast.Attribute) -> str | None:
-    value: ast.AST = node
-    while isinstance(value, ast.Attribute):
-        value = value.value
-    if isinstance(value, ast.Name):
-        return value.id
-    return None
-
-
-def _dynamic_import_module_name(
-    call: ast.Call,
-    *,
-    import_func_names: frozenset[str],
-    static_string_bindings: Mapping[str, str],
-    static_app_router_hint_bindings: frozenset[str],
-    unresolved_router_registration: bool,
-) -> str | None:
-    func = call.func
-    if not (
-        (isinstance(func, ast.Name) and func.id in import_func_names)
-        or (isinstance(func, ast.Attribute) and func.attr == "import_module")
-    ):
-        return None
-
-    module_arg = _dynamic_import_module_arg(call)
-    if module_arg is None:
-        return None
-
-    resolved = _resolve_static_string(module_arg, static_string_bindings)
-    if resolved is not None:
-        return resolved
-    if _static_app_router_hint(
-        module_arg,
-        static_string_bindings,
-        static_app_router_hint_bindings,
-    ):
-        return UNRESOLVED_APP_ROUTER_IMPORT
-    if unresolved_router_registration:
-        return UNRESOLVED_DYNAMIC_ROUTER_IMPORT
-    return None
-
-
-def _dynamic_import_module_arg(call: ast.Call) -> ast.AST | None:
-    if call.args:
-        return call.args[0]
-    for keyword in call.keywords:
-        if keyword.arg == "name":
-            return keyword.value
-    return None
-
-
-def _contains_unresolved_dynamic_import(
-    node: ast.AST,
-    *,
-    import_func_names: frozenset[str],
-    static_string_bindings: Mapping[str, str] | None = None,
-) -> bool:
-    static_string_bindings = static_string_bindings or {}
-    for child in ast.walk(node):
-        if not isinstance(child, ast.Call):
-            continue
-        func = child.func
-        if (isinstance(func, ast.Name) and func.id in import_func_names) or (
-            isinstance(func, ast.Attribute) and func.attr == "import_module"
-        ):
-            module_arg = _dynamic_import_module_arg(child)
-            if module_arg is None:
-                continue
-            resolved = _resolve_static_string(module_arg, static_string_bindings)
-            if resolved is None:
-                return True
-    return False
-
-
-def collect_sensitive_call_counts(
-    source_text: str,
-    *,
-    filename: str = LEGACY_APP,
-) -> Counter[str]:
-    """Return counts for sensitive call families that must not grow in legacy_app.py."""
-
-    counts: Counter[str] = Counter()
-    tree, errors = _parse_source(source_text, filename=filename)
-    if errors or tree is None:
-        return counts
-
-    sensitive_aliases = _collect_sensitive_aliases(tree)
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func_name = _safe_unparse(node.func).casefold()
-        call_keywords = {keyword for keyword in SENSITIVE_CALL_KEYWORDS if keyword in func_name}
-        for alias_name in _function_alias_names(node.func):
-            call_keywords.update(sensitive_aliases.get(alias_name, set()))
-        for keyword in SENSITIVE_CALL_KEYWORDS:
-            if keyword in call_keywords:
-                counts[keyword] += 1
-    return counts
-
-
-def _collect_sensitive_import_aliases(tree: ast.Module) -> dict[str, set[str]]:
-    sensitive_aliases: dict[str, set[str]] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module:
-            module_text = node.module.casefold()
-            module_keywords = {
-                keyword for keyword in SENSITIVE_CALL_KEYWORDS if keyword in module_text
-            }
-            for alias in node.names:
-                alias_text = alias.name.casefold()
-                alias_keywords = {
-                    keyword for keyword in SENSITIVE_CALL_KEYWORDS if keyword in alias_text
-                }
-                keywords = module_keywords | alias_keywords
-                if keywords:
-                    sensitive_aliases.setdefault(alias.asname or alias.name, set()).update(keywords)
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                import_text = alias.name.casefold()
-                import_keywords = {
-                    keyword for keyword in SENSITIVE_CALL_KEYWORDS if keyword in import_text
-                }
-                if not import_keywords:
-                    continue
-                sensitive_aliases.setdefault(
-                    alias.asname or alias.name.split(".", maxsplit=1)[0],
-                    set(),
-                ).update(import_keywords)
-    return sensitive_aliases
-
-
-def _propagate_sensitive_aliases(
-    tree: ast.Module,
-    aliases: dict[str, set[str]],
-) -> dict[str, set[str]]:
-    sensitive_aliases = {name: set(keywords) for name, keywords in aliases.items()}
-    changed = True
-    while changed:
-        changed = False
-        for node in ast.walk(tree):
-            value: ast.AST | None = None
-            targets: list[ast.expr] = []
-            if isinstance(node, ast.Assign):
-                value = node.value
-                targets = list(node.targets)
-            elif isinstance(node, ast.AnnAssign) and node.value is not None:
-                value = node.value
-                targets = [node.target]
-            if value is None:
-                continue
-            source_names = _function_alias_names(value)
-            keywords: set[str] = set()
-            for source_name in source_names:
-                keywords.update(sensitive_aliases.get(source_name, set()))
-            if not keywords:
-                continue
-            for target in targets:
-                if not isinstance(target, ast.Name):
-                    continue
-                before = len(sensitive_aliases.get(target.id, set()))
-                sensitive_aliases.setdefault(target.id, set()).update(keywords)
-                if len(sensitive_aliases[target.id]) > before:
-                    changed = True
-    return sensitive_aliases
-
-
-def _collect_sensitive_aliases(tree: ast.Module) -> dict[str, set[str]]:
-    aliases = _collect_sensitive_import_aliases(tree)
-    for name, keywords in _collect_sensitive_names(tree).items():
-        aliases.setdefault(name, set()).update(keywords)
-    return _propagate_sensitive_aliases(tree, aliases)
-
-
-def _function_alias_names(func: ast.AST) -> set[str]:
-    aliases: set[str] = set()
-    current = func
-    while isinstance(current, ast.Attribute):
-        current = current.value
-    if isinstance(current, ast.Name):
-        aliases.add(current.id)
-    if isinstance(func, ast.Name):
-        aliases.add(func.id)
-    return aliases
-
-
-def _collect_sensitive_names(tree: ast.Module) -> dict[str, set[str]]:
-    sensitive_names: dict[str, set[str]] = {}
-    for node in ast.walk(tree):
-        value: ast.AST | None = None
-        targets: list[ast.expr] = []
-        if isinstance(node, ast.Assign):
-            value = node.value
-            targets = list(node.targets)
-        elif isinstance(node, ast.AnnAssign) and node.value is not None:
-            value = node.value
-            targets = [node.target]
-        if value is None:
-            continue
-
-        value_text = _safe_unparse(value).casefold()
-        keywords = {keyword for keyword in SENSITIVE_CALL_KEYWORDS if keyword in value_text}
-        if not keywords:
-            continue
-        for target in targets:
-            if isinstance(target, ast.Name):
-                sensitive_names.setdefault(target.id, set()).update(keywords)
-    return sensitive_names
-
-
-def collect_sensitive_app_surface_counts(
-    source_text: str,
-    *,
-    filename: str = LEGACY_APP,
-) -> Counter[str]:
-    """Return sensitive terms present on app route/router registration calls."""
-
-    counts: Counter[str] = Counter()
-    tree, errors = _parse_source(source_text, filename=filename)
-    if errors or tree is None:
-        return counts
-
-    app_surface_methods = APP_ROUTE_METHODS | APP_REGISTRATION_METHODS
-    sensitive_names = _collect_sensitive_names(tree)
-    app_aliases, router_aliases = _collect_app_aliases(tree)
-    static_string_bindings = _collect_static_string_bindings(tree)
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        if (
-            _app_call_action(
-                node.func,
-                app_surface_methods,
-                app_aliases=app_aliases,
-                router_aliases=router_aliases,
-                static_string_bindings=static_string_bindings,
-            )
-            is None
-        ):
-            continue
-        call_text = _safe_unparse(node).casefold()
-        call_keywords = {keyword for keyword in SENSITIVE_CALL_KEYWORDS if keyword in call_text}
-        for child in ast.walk(node):
-            if isinstance(child, ast.Name):
-                call_keywords.update(sensitive_names.get(child.id, set()))
-        for keyword in SENSITIVE_CALL_KEYWORDS:
-            if keyword in call_keywords:
-                counts[keyword] += 1
-    return counts
-
-
-def validate_legacy_growth(
-    source_text: str,
-    *,
-    filename: str = LEGACY_APP,
-    allowed_route_facts: set[LegacyFact] | frozenset[LegacyFact] = ALLOWED_LEGACY_ROUTE_FACTS,
-    allowed_router_import_facts: set[LegacyFact] | frozenset[LegacyFact] = (
-        ALLOWED_ROUTER_IMPORT_FACTS
-    ),
-    sensitive_call_limits: Mapping[str, int] = SENSITIVE_CALL_LIMITS,
-    sensitive_app_surface_limits: Mapping[str, int] = SENSITIVE_APP_SURFACE_LIMITS,
-) -> list[str]:
-    """Return deterministic errors for legacy_app.py growth."""
-
-    tree, parse_errors = _parse_source(source_text, filename=filename)
-    if parse_errors or tree is None:
-        return parse_errors
-
-    errors: list[str] = []
-    route_facts = collect_legacy_route_facts(source_text, filename=filename)
-    runtime_registration_facts = collect_forbidden_runtime_registration_facts(
-        source_text,
-        filename=filename,
-    )
-    router_import_facts = collect_router_import_facts(source_text, filename=filename)
-    sensitive_counts = collect_sensitive_call_counts(source_text, filename=filename)
-    sensitive_app_surface_counts = collect_sensitive_app_surface_counts(
-        source_text,
-        filename=filename,
-    )
-
-    for fact in sorted(route_facts - set(allowed_route_facts)):
-        errors.append(f"{filename}: unexpected legacy route growth: {fact.display()}")
-    for fact in sorted(runtime_registration_facts):
-        errors.append(f"{filename}: forbidden legacy runtime registration: {fact.display()}")
-    for fact in sorted(router_import_facts - set(allowed_router_import_facts)):
-        errors.append(f"{filename}: unexpected app.routers import growth: {fact.display()}")
-    for keyword, limit in sorted(sensitive_call_limits.items()):
-        actual = sensitive_counts[keyword]
-        if actual > limit:
-            errors.append(
-                f"{filename}: sensitive call family grew for {keyword}: {actual} > {limit}"
-            )
-    for keyword, limit in sorted(sensitive_app_surface_limits.items()):
-        actual = sensitive_app_surface_counts[keyword]
-        if actual > limit:
-            errors.append(
-                f"{filename}: sensitive app surface grew for {keyword}: {actual} > {limit}"
-            )
-    return errors
 
 
 _MAX_ITERABLE_ELEMENT_BINDING_DEPTH = 8
@@ -3343,8 +1317,16 @@ def _indexed_tuple_shape(reference: str | None) -> tuple[int, int] | None:
     return sensitive_index, arity
 
 
-class LegacyGrowthAnalysisError(RuntimeError):
+class ApplicationOwnershipAnalysisError(RuntimeError):
     """Fail-closed diagnostic for bounded lexical analysis exhaustion."""
+
+
+class _LoopBudgetError(ApplicationOwnershipAnalysisError):
+    """The lexical analyzer exhausted its loop budget."""
+
+
+class _UnresolvedImport(ApplicationOwnershipAnalysisError):
+    """A potential retired import lacks a reliable lexical context."""
 
 
 class _ApiKeyLookupVisitor(ast.NodeVisitor):
@@ -4225,7 +2207,11 @@ class _ApiKeyLookupVisitor(ast.NodeVisitor):
             mapping_binding, _unresolved = self._resolve_mapping_subscript_binding(node)
             if mapping_binding is not None:
                 return mapping_binding.string
-        return _resolve_static_string(node, self.scope.visible_strings())
+        return _resolve_static_string(
+            node,
+            self.scope.visible_strings(),
+            writes={} if self.preserve_lifecycle_conflicts else None,
+        )
 
     def _join_expression_bindings(
         self,
@@ -4336,7 +2322,7 @@ class _ApiKeyLookupVisitor(ast.NodeVisitor):
 
     def _consume_loop_iteration(self) -> None:
         if self._remaining_loop_iterations <= 0:
-            raise LegacyGrowthAnalysisError(
+            raise _LoopBudgetError(
                 f"{self.filename}: loop binding analysis exceeded "
                 f"{_MAX_TOTAL_LOOP_BINDING_ITERATIONS} total iterations"
             )
@@ -4492,6 +2478,10 @@ class _ApiKeyLookupVisitor(ast.NodeVisitor):
                 for value in values
             ):
                 joined_strings[name] = _POSSIBLE_ROUTE_METHOD
+            elif self.preserve_lifecycle_conflicts and any(
+                self._may_reference_legacy(value) for value in values
+            ):
+                joined_strings[name] = _POSSIBLE_LEGACY_REFERENCE
             elif any(value in CANONICAL_API_KEY_SYMBOLS for value in values):
                 joined_strings[name] = _POSSIBLE_API_KEY_SYMBOL
         self.scope.strings = joined_strings
@@ -4929,7 +2919,7 @@ class _ApiKeyLookupVisitor(ast.NodeVisitor):
                 )
             return
         if namespace_kind != "module":
-            raise LegacyGrowthAnalysisError(
+            raise ApplicationOwnershipAnalysisError(
                 f"{self.filename}: unsupported object namespace kind: {namespace_kind}"
             )
         module_scope.bind(
@@ -6071,7 +4061,7 @@ class _ApiKeyLookupVisitor(ast.NodeVisitor):
                 break
             loop_head = next_head
         else:
-            raise LegacyGrowthAnalysisError(
+            raise _LoopBudgetError(
                 f"{self.filename}: loop binding analysis did not converge within "
                 f"{_MAX_LOOP_BINDING_ITERATIONS} iterations"
             )
@@ -6165,7 +4155,7 @@ class _ApiKeyLookupVisitor(ast.NodeVisitor):
                 break
             loop_head = next_head
         else:
-            raise LegacyGrowthAnalysisError(
+            raise _LoopBudgetError(
                 f"{self.filename}: loop binding analysis did not converge within "
                 f"{_MAX_LOOP_BINDING_ITERATIONS} iterations"
             )
@@ -7081,7 +5071,7 @@ class _ApiKeyLookupVisitor(ast.NodeVisitor):
         mapping: _StaticMapping | None = None
         if mapping_entries is not None:
             if mapping_site is None:
-                raise LegacyGrowthAnalysisError(
+                raise ApplicationOwnershipAnalysisError(
                     f"{self.filename}: variadic mapping entries require a binding site"
                 )
             candidate = _StaticMapping(
@@ -7125,7 +5115,7 @@ class _ApiKeyLookupVisitor(ast.NodeVisitor):
         replacement: _ResolvedBinding,
     ) -> None:
         if replacement.mapping is None:
-            raise LegacyGrowthAnalysisError(
+            raise ApplicationOwnershipAnalysisError(
                 f"{self.filename}: replacement mapping binding lost its mapping shape"
             )
         scope: _LexicalBindings | None = self.scope
@@ -8189,9 +6179,7 @@ class _ApiKeyLookupVisitor(ast.NodeVisitor):
                     f"{symbol_name if symbol_name in CANONICAL_API_KEY_SYMBOLS else '<dynamic>'}"
                 )
         if (
-            self.filename != CANONICAL_API_KEY
-            and self._resolve_reference(node.func)
-            in {"builtins.getattr", _POSSIBLE_GETATTR_REFERENCE}
+            self._resolve_reference(node.func) in {"builtins.getattr", _POSSIBLE_GETATTR_REFERENCE}
             and len(node.args) >= 2
             and self._is_legacy_module_reference(self._resolve_reference(node.args[0]))
         ):
@@ -9182,7 +7170,7 @@ class _ApiKeyLookupVisitor(ast.NodeVisitor):
 def _collect_module_final_bindings(
     tree: ast.Module,
     *,
-    filename: str = LEGACY_APP,
+    filename: str,
     initial_references: Mapping[str, str],
     preserve_fastapi_conflicts: bool = False,
     preserve_lifecycle_conflicts: bool = False,
@@ -9204,10 +7192,7 @@ def _collect_module_final_bindings(
 def _collect_lexical_binding_snapshots(
     tree: ast.Module,
     *,
-    initial_references: Mapping[str, str],
-    preserve_fastapi_conflicts: bool = False,
-    preserve_lifecycle_conflicts: bool = False,
-    preserve_route_method_conflicts: bool = False,
+    filename: str,
 ) -> tuple[
     Mapping[int, Mapping[str, str]],
     Mapping[int, Mapping[str, str]],
@@ -9215,139 +7200,68 @@ def _collect_lexical_binding_snapshots(
 ]:
     """Collect statement-ordered reference/string environments at call sites."""
 
+    initial_references = {
+        "__builtins__": "builtins",
+        "__import__": "builtins.__import__",
+        "dict": "builtins.dict",
+        "getattr": "builtins.getattr",
+        "vars": "builtins.vars",
+    }
     reference_snapshots: dict[int, dict[str, str]] = {}
     string_snapshots: dict[int, dict[str, str]] = {}
     call_result_snapshots: dict[int, _ResolvedBinding] = {}
     module_late_references, module_late_strings = _collect_module_final_bindings(
         tree,
-        filename=LEGACY_APP,
+        filename=filename,
         initial_references=initial_references,
-        preserve_fastapi_conflicts=preserve_fastapi_conflicts,
-        preserve_lifecycle_conflicts=preserve_lifecycle_conflicts,
-        preserve_route_method_conflicts=preserve_route_method_conflicts,
+        preserve_lifecycle_conflicts=True,
     )
     _ApiKeyLookupVisitor(
-        filename=LEGACY_APP,
+        filename=filename,
         errors=[],
         initial_references=initial_references,
         reference_snapshots=reference_snapshots,
         string_snapshots=string_snapshots,
         call_result_snapshots=call_result_snapshots,
-        preserve_fastapi_conflicts=preserve_fastapi_conflicts,
-        preserve_lifecycle_conflicts=preserve_lifecycle_conflicts,
-        preserve_route_method_conflicts=preserve_route_method_conflicts,
+        preserve_lifecycle_conflicts=True,
         module_late_references=module_late_references,
         module_late_strings=module_late_strings,
     ).visit(tree)
     return reference_snapshots, string_snapshots, call_result_snapshots
 
 
+def _missing_api_key_declarations(tree: ast.Module) -> list[str]:
+    """Check direct declaration shapes without inferring runtime object identity."""
+    missing = set(CANONICAL_API_KEY_SYMBOLS)
+    for statement in tree.body:
+        if isinstance(statement, ast.FunctionDef) and statement.name in CANONICAL_API_KEY_FUNCTIONS:
+            missing.discard(statement.name)
+        elif isinstance(statement, (ast.Assign, ast.AnnAssign)) and statement.value is not None:
+            targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+            if any(
+                isinstance(target, ast.Name) and target.id == "api_key_header" for target in targets
+            ):
+                missing.discard("api_key_header")
+    return sorted(missing)
+
+
 def validate_api_key_dependency_ownership(
-    legacy_source: str,
     app_sources: Mapping[str, str],
 ) -> list[str]:
-    """Keep client API-key dependency ownership canonical and identity-preserving."""
+    """Require canonical declarations and reject reverse Legacy lookups."""
 
     errors: list[str] = []
-    legacy_tree, parse_errors = _parse_source(legacy_source, filename=LEGACY_APP)
-    errors.extend(parse_errors)
-    if legacy_tree is not None:
-        locally_defined: set[str] = set()
-
-        class _ModuleApiKeyDefinitionVisitor(ast.NodeVisitor):
-            def _visit_function_header(
-                self,
-                node: ast.FunctionDef | ast.AsyncFunctionDef,
-            ) -> None:
-                for decorator in node.decorator_list:
-                    self.visit(decorator)
-                for default in (*node.args.defaults, *node.args.kw_defaults):
-                    if default is not None:
-                        self.visit(default)
-                if node.returns is not None:
-                    self.visit(node.returns)
-
-            def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-                if node.name in CANONICAL_API_KEY_SYMBOLS:
-                    locally_defined.add(node.name)
-                self._visit_function_header(node)
-
-            def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-                if node.name in CANONICAL_API_KEY_SYMBOLS:
-                    locally_defined.add(node.name)
-                self._visit_function_header(node)
-
-            def visit_ClassDef(self, node: ast.ClassDef) -> None:
-                for decorator in node.decorator_list:
-                    self.visit(decorator)
-                for base in node.bases:
-                    self.visit(base)
-                for keyword in node.keywords:
-                    self.visit(keyword.value)
-
-            def visit_Lambda(self, node: ast.Lambda) -> None:
-                return
-
-        definition_visitor = _ModuleApiKeyDefinitionVisitor()
-        for statement in legacy_tree.body:
-            definition_visitor.visit(statement)
-        for name in sorted(locally_defined):
-            errors.append(f"{LEGACY_APP}: API-key dependency must not be defined locally: {name}")
-
-        rebound_names: set[str] = set()
-
-        class _TopLevelBindingVisitor(ast.NodeVisitor):
-            def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-                return
-
-            def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-                return
-
-            def visit_ClassDef(self, node: ast.ClassDef) -> None:
-                rebound_names.add(node.name)
-
-            def visit_Lambda(self, node: ast.Lambda) -> None:
-                return
-
-            def visit_Name(self, node: ast.Name) -> None:
-                if isinstance(node.ctx, ast.Store):
-                    rebound_names.add(node.id)
-
-            def visit_Import(self, node: ast.Import) -> None:
-                for alias in node.names:
-                    rebound_names.add(alias.asname or alias.name.split(".", maxsplit=1)[0])
-
-            def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-                for alias in node.names:
-                    bound_name = alias.asname or alias.name
-                    if (
-                        node.module == "app.routers.api_key"
-                        and alias.name in CANONICAL_API_KEY_SYMBOLS
-                        and bound_name == alias.name
-                    ):
-                        continue
-                    if alias.name != "*":
-                        rebound_names.add(bound_name)
-
-            def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-                if node.name is not None:
-                    rebound_names.add(node.name)
-                for statement in node.body:
-                    self.visit(statement)
-
-        binding_visitor = _TopLevelBindingVisitor()
-        for statement in legacy_tree.body:
-            binding_visitor.visit(statement)
-        for name in sorted(rebound_names & CANONICAL_API_KEY_SYMBOLS):
-            errors.append(
-                f"{LEGACY_APP}: canonical API-key compatibility re-export must not be "
-                f"rebound: {name}"
-            )
-
+    if CANONICAL_API_KEY not in app_sources:
+        errors.append(f"{CANONICAL_API_KEY}: canonical API-key owner source is missing")
     for filename, source_text in sorted(app_sources.items()):
         tree, source_errors = _parse_source(source_text, filename=filename)
         errors.extend(source_errors)
         if tree is not None:
+            if filename == CANONICAL_API_KEY:
+                for name in _missing_api_key_declarations(tree):
+                    errors.append(
+                        f"{CANONICAL_API_KEY}: canonical API-key owner symbol is missing: {name}"
+                    )
             module_late_references, module_late_strings = _collect_module_final_bindings(
                 tree,
                 filename=filename,
@@ -9923,86 +7837,6 @@ def _registers_lifecycle_event(tree: ast.Module) -> bool:
     return False
 
 
-def _uses_noncanonical_fastapi_lifespan(tree: ast.Module) -> bool:
-    _references, canonical_lifespan_aliases = _collect_lifecycle_references(tree)
-    static_string_bindings = _collect_static_string_bindings(tree)
-    static_mapping_bindings = _collect_static_mapping_bindings(tree)
-    reference_snapshots, string_snapshots, _call_results = _collect_lexical_binding_snapshots(
-        tree,
-        initial_references={
-            "FastAPI": "fastapi.FastAPI",
-            "__import__": "builtins.__import__",
-            "dict": "builtins.dict",
-            "getattr": "builtins.getattr",
-            "setattr": "builtins.setattr",
-            "vars": "builtins.vars",
-        },
-        preserve_fastapi_conflicts=True,
-    )
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        node_id = id(node)
-        if node_id not in reference_snapshots:
-            continue
-        scoped_references = reference_snapshots[node_id]
-        scoped_strings = string_snapshots[node_id]
-        resolved_constructor = _resolve_lifecycle_reference(
-            node.func,
-            references=scoped_references,
-            static_string_bindings=scoped_strings,
-        )
-        if resolved_constructor == _DYNAMIC_LIFECYCLE_REFERENCE:
-            if any(keyword.arg in {None, "lifespan"} for keyword in node.keywords):
-                return True
-            continue
-        if resolved_constructor not in {
-            "fastapi.FastAPI",
-            "fastapi.applications.FastAPI",
-            _POSSIBLE_FASTAPI_REFERENCE,
-            _CONFLICTED_FASTAPI_REFERENCE,
-        }:
-            continue
-        has_canonical_lifespan = False
-        for keyword in node.keywords:
-            if keyword.arg is None:
-                expanded_mapping = _resolve_static_mapping(
-                    keyword.value,
-                    static_mapping_bindings,
-                )
-                if expanded_mapping is None:
-                    return True
-                for key, value in expanded_mapping:
-                    if key is None:
-                        return True
-                    resolved_key = _resolve_static_string(key, static_string_bindings)
-                    if resolved_key is None:
-                        return True
-                    if resolved_key == "lifespan":
-                        if not _is_canonical_lifespan_value(
-                            value,
-                            canonical_lifespan_aliases,
-                            references=scoped_references,
-                            static_string_bindings=scoped_strings,
-                        ):
-                            return True
-                        has_canonical_lifespan = True
-                continue
-            if keyword.arg != "lifespan":
-                continue
-            if not _is_canonical_lifespan_value(
-                keyword.value,
-                canonical_lifespan_aliases,
-                references=scoped_references,
-                static_string_bindings=scoped_strings,
-            ):
-                return True
-            has_canonical_lifespan = True
-        if not has_canonical_lifespan:
-            return True
-    return False
-
-
 def _collect_static_mapping_bindings(tree: ast.Module) -> Mapping[str, ast.Dict]:
     """Return simple literal mappings that are safe to inspect for ``**kwargs``."""
 
@@ -10073,42 +7907,141 @@ def _resolve_static_mapping(
     return tuple(zip(node.keys, node.values, strict=True))
 
 
-def _is_canonical_lifespan_value(
-    node: ast.AST,
-    canonical_lifespan_aliases: AbstractSet[str],
-    *,
-    references: Mapping[str, str] | None = None,
-    static_string_bindings: Mapping[str, str] | None = None,
-) -> bool:
-    if references is not None:
-        return (
-            _resolve_lifecycle_reference(
-                node,
-                references=references,
-                static_string_bindings=static_string_bindings or {},
-            )
-            == "app.bootstrap.lifespan.application_lifespan"
-        )
-    return isinstance(node, ast.Name) and node.id in canonical_lifespan_aliases
-
-
 def _is_facade_module_name(module_name: str) -> bool:
     return module_name in {"app", "legacy_app"} or module_name.startswith(("app.", "legacy_app."))
 
 
+_IMPORT_SIGNATURES = {
+    "importlib.import_module": signature(import_module),
+    "builtins.__import__": signature(__import__),
+}
+
+
+def _import_arguments(
+    call: ast.Call,
+) -> tuple[tuple[ast.expr, ...], dict[str, ast.AST], list[ast.AST]] | None:
+    """Keep evaluation order separate from the effective keyword mapping."""
+    args, unknown = _expand_static_positional_arguments(call.args)
+    if unknown:
+        return None
+    evaluation_order: list[ast.AST] = list(args)
+    keywords: dict[str, ast.AST] = {}
+    for keyword in call.keywords:
+        if keyword.arg is not None:
+            if keyword.arg in keywords:
+                return None
+            evaluation_order.append(keyword.value)
+            keywords[keyword.arg] = keyword.value
+            continue
+        entries = _resolve_static_mapping(keyword.value, {})
+        if entries is None:
+            return None
+        unpacked: dict[str, ast.AST] = {}
+        for key, value in entries:
+            if key is None or (name := _resolve_static_string(key, {})) is None:
+                return None
+            # A later duplicate replaces its value but cannot undo its side effects.
+            evaluation_order.extend((key, value))
+            unpacked[name] = value
+        if keywords.keys() & unpacked.keys():
+            return None
+        keywords.update(unpacked)
+    return args, keywords, evaluation_order
+
+
+def _import_target(
+    call: ast.Call,
+    loader: str,
+    strings: Mapping[str, str],
+    filename: str | None = None,
+    *,
+    snapshots: Mapping[int, Mapping[str, str]] | None = None,
+    references: Mapping[int, Mapping[str, str]] | None = None,
+) -> str | None:
+    """Bind the real loader signature and resolve a known relative package."""
+    arguments = _import_arguments(call)
+    if arguments is None or loader not in _IMPORT_SIGNATURES:
+        return None
+    args, keywords, evaluation_order = arguments
+    try:
+        bound = _IMPORT_SIGNATURES[loader].bind(*args, **keywords).arguments
+    except TypeError:
+        return None
+
+    # Binding a signature reorders keyword arguments. Evaluate the original
+    # argument sequence once, retaining left-to-right writes only in this call.
+    writes: dict[str, str | None] = {}
+    values: dict[ast.AST, str | None] = {}
+    for argument in evaluation_order:
+        visible = snapshots.get(id(argument), strings) if snapshots is not None else strings
+        values[argument] = _resolve_static_string(argument, visible, writes=writes)
+
+    name = values[bound["name"]]
+    if name is None:
+        return None
+    package: str | None
+    level = _literal_value(bound["level"]) if "level" in bound else 0
+    if loader == "builtins.__import__" and level != 0:
+        unknown_level = level is _UNRESOLVED_LITERAL_VALUE
+        if unknown_level:
+            if _ApiKeyLookupVisitor._may_reference_legacy(name):
+                raise _UnresolvedImport(f"{filename}: absolute import level cannot be established")
+            if "globals" not in bound:
+                return None
+        elif not isinstance(level, int) or level < 1:
+            return None
+        context = bound.get("globals")
+        if (
+            filename is not None
+            and isinstance(context, ast.Call)
+            and isinstance(context.func, ast.Name)
+            and context.func.id == "globals"
+            and not context.args
+            and not context.keywords
+            and references is not None
+            and references.get(id(context), {}).get("globals") == "builtins.globals"
+        ):
+            package = ".".join(Path(filename).parent.parts)
+        else:
+            literal = _literal_value(context) if isinstance(context, ast.Dict) else None
+            explicit = literal.get("__package__") if isinstance(literal, dict) else None
+            if not isinstance(explicit, str):
+                raise _UnresolvedImport(
+                    f"{filename}: relative import context cannot be established"
+                )
+            package = explicit
+        if unknown_level and _ApiKeyLookupVisitor._may_reference_legacy(package):
+            raise _UnresolvedImport(f"{filename}: relative import level cannot be established")
+        if not isinstance(level, int) or level > len(package.split(".")):
+            return None
+        name = "." * level + name
+    elif loader == "importlib.import_module" and name.startswith("."):
+        package_arg = bound.get("package")
+        if package_arg is None:
+            return None
+        package = values[package_arg]
+        if package == _POSSIBLE_LEGACY_REFERENCE:
+            if filename is None:
+                return None
+            raise _UnresolvedImport(f"{filename}: conditional import package cannot be established")
+    else:
+        if name == _POSSIBLE_LEGACY_REFERENCE:
+            if filename is None:
+                return None
+            raise _UnresolvedImport(f"{filename}: conditional import target cannot be established")
+        return name
+    if not package:
+        return None
+    try:
+        return resolve_name(name, package)
+    except ImportError:
+        return None
+
+
 def _uses_dynamic_facade_lookup(tree: ast.Module) -> bool:
-    _references, _canonical_lifespan_aliases = _collect_lifecycle_references(tree)
-    static_string_bindings = _collect_static_string_bindings(tree)
     reference_snapshots, string_snapshots, _call_results = _collect_lexical_binding_snapshots(
         tree,
-        initial_references={
-            "__builtins__": "builtins",
-            "__import__": "builtins.__import__",
-            "dict": "builtins.dict",
-            "getattr": "builtins.getattr",
-            "vars": "builtins.vars",
-        },
-        preserve_lifecycle_conflicts=True,
+        filename=CANONICAL_LIFESPAN,
     )
     for node in ast.walk(tree):
         node_id = id(node)
@@ -10130,51 +8063,33 @@ def _uses_dynamic_facade_lookup(tree: ast.Module) -> bool:
             references=scoped_references,
             static_string_bindings=scoped_strings,
         )
-        if function_reference not in {
+        if function_reference is None or function_reference not in {
             "builtins.__import__",
             "importlib.import_module",
             _POSSIBLE_IMPORT_CALLABLE_REFERENCE,
             _DYNAMIC_LIFECYCLE_REFERENCE,
         }:
             continue
-        module_node = node.args[0] if node.args else None
-        package_node = (
-            node.args[1]
-            if function_reference == "importlib.import_module" and len(node.args) >= 2
-            else None
+        module_name = _import_target(
+            node,
+            function_reference,
+            scoped_strings,
+            CANONICAL_LIFESPAN,
+            snapshots=string_snapshots,
+            references=reference_snapshots,
         )
-        for keyword in node.keywords:
-            if keyword.arg in {"name", "module"}:
-                module_node = keyword.value
-            elif keyword.arg == "package" and function_reference == "importlib.import_module":
-                package_node = keyword.value
-        if module_node is None:
-            continue
-        module_name = _resolve_static_string(module_node, scoped_strings)
-        if module_name is not None and module_name.startswith("."):
-            if package_node is None:
-                return True
-            package_name = _resolve_static_string(package_node, scoped_strings)
-            if package_name is None:
-                return True
-            try:
-                module_name = resolve_name(module_name, package_name)
-            except ImportError:
-                return True
         if module_name is None or _is_facade_module_name(module_name):
             return True
     return False
 
 
 def validate_lifecycle_ownership(
-    legacy_source: str,
     food_search_source: str,
     lifespan_source: str,
 ) -> list[str]:
     """Return errors when lifecycle ownership leaks outside the canonical module."""
 
     errors: list[str] = []
-    legacy_tree, legacy_parse_errors = _parse_source(legacy_source, filename=LEGACY_APP)
     food_tree, food_parse_errors = _parse_source(
         food_search_source,
         filename=FOOD_SEARCH_BOOTSTRAP,
@@ -10183,21 +8098,8 @@ def validate_lifecycle_ownership(
         lifespan_source,
         filename=CANONICAL_LIFESPAN,
     )
-    errors.extend(legacy_parse_errors)
     errors.extend(food_parse_errors)
     errors.extend(lifespan_parse_errors)
-    if legacy_tree is not None:
-        if any(
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "lifespan"
-            for node in ast.walk(legacy_tree)
-        ):
-            errors.append(f"{LEGACY_APP}: lifecycle implementation must be canonical")
-        if _registers_lifecycle_event(legacy_tree):
-            errors.append(f"{LEGACY_APP}: startup/shutdown event registration is forbidden")
-        if _assigns_lifespan_context(legacy_tree):
-            errors.append(f"{LEGACY_APP}: lifespan_context mutation is forbidden")
-        if _uses_noncanonical_fastapi_lifespan(legacy_tree):
-            errors.append(f"{LEGACY_APP}: FastAPI lifespan must use the canonical re-export")
     if food_tree is not None:
         if _registers_lifecycle_event(food_tree):
             errors.append(
@@ -10230,132 +8132,6 @@ def validate_lifecycle_ownership(
         if _uses_dynamic_facade_lookup(lifespan_tree):
             errors.append(f"{CANONICAL_LIFESPAN}: dynamic facade lookup is forbidden")
     return sorted(set(errors))
-
-
-def _assigned_names(tree: ast.Module) -> set[str]:
-    names: set[str] = set()
-
-    class _ModuleBindingVisitor(ast.NodeVisitor):
-        def _visit_function_header(
-            self,
-            node: ast.FunctionDef | ast.AsyncFunctionDef,
-        ) -> None:
-            names.add(node.name)
-            for decorator in node.decorator_list:
-                self.visit(decorator)
-            for default in (*node.args.defaults, *node.args.kw_defaults):
-                if default is not None:
-                    self.visit(default)
-            for argument in (
-                *node.args.posonlyargs,
-                *node.args.args,
-                *node.args.kwonlyargs,
-            ):
-                if argument.annotation is not None:
-                    self.visit(argument.annotation)
-            if node.args.vararg is not None and node.args.vararg.annotation is not None:
-                self.visit(node.args.vararg.annotation)
-            if node.args.kwarg is not None and node.args.kwarg.annotation is not None:
-                self.visit(node.args.kwarg.annotation)
-            if node.returns is not None:
-                self.visit(node.returns)
-            for type_param in getattr(node, "type_params", ()):
-                self.visit(type_param)
-
-        def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-            self._visit_function_header(node)
-
-        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-            self._visit_function_header(node)
-
-        def visit_ClassDef(self, node: ast.ClassDef) -> None:
-            names.add(node.name)
-            for decorator in node.decorator_list:
-                self.visit(decorator)
-            for base in node.bases:
-                self.visit(base)
-            for keyword in node.keywords:
-                self.visit(keyword.value)
-            for type_param in getattr(node, "type_params", ()):
-                self.visit(type_param)
-
-        def visit_Lambda(self, node: ast.Lambda) -> None:
-            for default in (*node.args.defaults, *node.args.kw_defaults):
-                if default is not None:
-                    self.visit(default)
-
-        def visit_ListComp(self, node: ast.ListComp) -> None:
-            self._visit_comprehension(node.generators)
-            self.visit(node.elt)
-
-        def visit_SetComp(self, node: ast.SetComp) -> None:
-            self._visit_comprehension(node.generators)
-            self.visit(node.elt)
-
-        def visit_DictComp(self, node: ast.DictComp) -> None:
-            self._visit_comprehension(node.generators)
-            self.visit(node.key)
-            self.visit(node.value)
-
-        def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
-            self._visit_comprehension(node.generators)
-            self.visit(node.elt)
-
-        def _visit_comprehension(self, generators: Sequence[ast.comprehension]) -> None:
-            for generator in generators:
-                self.visit(generator.iter)
-                for condition in generator.ifs:
-                    self.visit(condition)
-
-        def visit_Name(self, node: ast.Name) -> None:
-            if isinstance(node.ctx, (ast.Store, ast.Del)):
-                names.add(node.id)
-
-        def visit_Import(self, node: ast.Import) -> None:
-            for alias in node.names:
-                names.add(alias.asname or alias.name.split(".", maxsplit=1)[0])
-
-        def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-            for alias in node.names:
-                if alias.name == "*":
-                    names.update(CANONICAL_OPENAPI_SYMBOLS)
-                    continue
-                bound_name = alias.asname or alias.name
-                if (
-                    node.module == "app.bootstrap.openapi"
-                    and alias.name in CANONICAL_OPENAPI_SYMBOLS
-                    and bound_name == alias.name
-                    and alias.name not in RETIRED_LEGACY_PYTHON_BINDINGS
-                ):
-                    continue
-                names.add(bound_name)
-
-        def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-            if node.name is not None:
-                names.add(node.name)
-            for statement in node.body:
-                self.visit(statement)
-
-        def visit_MatchAs(self, node: ast.MatchAs) -> None:
-            if node.name is not None:
-                names.add(node.name)
-            if node.pattern is not None:
-                self.visit(node.pattern)
-
-        def visit_MatchStar(self, node: ast.MatchStar) -> None:
-            if node.name is not None:
-                names.add(node.name)
-
-        def visit_MatchMapping(self, node: ast.MatchMapping) -> None:
-            if node.rest is not None:
-                names.add(node.rest)
-            for pattern in node.patterns:
-                self.visit(pattern)
-
-    visitor = _ModuleBindingVisitor()
-    for statement in tree.body:
-        visitor.visit(statement)
-    return names
 
 
 def _static_string(node: ast.AST, bindings: dict[str, str] | None = None) -> str | None:
@@ -10446,19 +8222,6 @@ def _binds_namespace_alias(tree: ast.Module) -> bool:
     return False
 
 
-def _references_protected_openapi_compat_symbol(tree: ast.Module) -> bool:
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and node.attr in CANONICAL_OPENAPI_SYMBOLS:
-            return True
-        if (
-            isinstance(node, ast.Constant)
-            and isinstance(node.value, str)
-            and node.value in CANONICAL_OPENAPI_SYMBOLS
-        ):
-            return True
-    return False
-
-
 _NAMESPACE_KEY_MUTATORS = {
     "__delitem__",
     "__setitem__",
@@ -10503,152 +8266,6 @@ def _namespace_mapping_mutation_names(
                 return None
             names.add(name)
     return names
-
-
-def _namespace_rebindings(
-    tree: ast.Module,
-    protected_names: set[str],
-) -> set[str]:
-    bindings = _module_static_string_bindings(tree)
-    rebound: set[str] = set()
-    current_module_aliases: set[str] = set()
-    attribute_mutator_aliases: set[str] = {"delattr", "setattr"}
-
-    def same_module_scope_nodes(node: ast.AST) -> Iterator[ast.AST]:
-        """Walk a module statement without borrowing names from nested scopes."""
-
-        yield node
-        if isinstance(node, (ast.AsyncFunctionDef, ast.ClassDef, ast.FunctionDef, ast.Lambda)):
-            return
-        for child in ast.iter_child_nodes(node):
-            yield from same_module_scope_nodes(child)
-
-    def record_target(target: ast.AST) -> None:
-        if (
-            isinstance(target, ast.Attribute)
-            and _is_current_module_object_shape(target.value)
-            and target.attr in protected_names
-        ):
-            rebound.add(target.attr)
-            return
-        if not isinstance(target, ast.Subscript) or not _is_namespace_mapping(target.value):
-            return
-        name = _static_string(target.slice, bindings)
-        if name is None:
-            rebound.update(protected_names)
-        elif name in protected_names:
-            rebound.add(name)
-
-    for statement in tree.body:
-        for node in same_module_scope_nodes(statement):
-            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
-                continue
-            if node.func.id not in attribute_mutator_aliases or len(node.args) < 2:
-                continue
-            if not (
-                isinstance(node.args[0], ast.Name) and node.args[0].id in current_module_aliases
-            ):
-                continue
-            attribute_name = _static_string(node.args[1], bindings)
-            if attribute_name is None:
-                rebound.update(protected_names)
-            elif attribute_name in protected_names:
-                rebound.add(attribute_name)
-
-        value: ast.AST | None = None
-        targets: Sequence[ast.expr] = ()
-        if isinstance(statement, ast.Assign):
-            value = statement.value
-            targets = statement.targets
-        elif isinstance(statement, ast.AnnAssign):
-            value = statement.value
-            targets = (statement.target,)
-        if value is not None:
-            binds_current_module = _is_current_module_object_shape(value) or (
-                isinstance(value, ast.Name) and value.id in current_module_aliases
-            )
-            binds_attribute_mutator = (
-                isinstance(value, ast.Name) and value.id in attribute_mutator_aliases
-            )
-            for target in targets:
-                if not isinstance(target, ast.Name):
-                    continue
-                if binds_current_module:
-                    current_module_aliases.add(target.id)
-                else:
-                    current_module_aliases.discard(target.id)
-                if binds_attribute_mutator:
-                    attribute_mutator_aliases.add(target.id)
-                else:
-                    attribute_mutator_aliases.discard(target.id)
-
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                record_target(target)
-        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
-            record_target(node.target)
-        elif isinstance(node, ast.Delete):
-            for target in node.targets:
-                record_target(target)
-        elif isinstance(node, ast.Call):
-            if (
-                isinstance(node.func, ast.Name)
-                and node.func.id in {"delattr", "setattr"}
-                and len(node.args) >= 2
-                and _is_current_module_object_shape(node.args[0])
-            ):
-                attribute_name = _static_string(node.args[1], bindings)
-                if attribute_name is None:
-                    rebound.update(protected_names)
-                elif attribute_name in protected_names:
-                    rebound.add(attribute_name)
-            mutation_names = _namespace_mapping_mutation_names(node, bindings)
-            if mutation_names is None:
-                rebound.update(protected_names)
-            else:
-                rebound.update(mutation_names & protected_names)
-    return rebound
-
-
-def validate_retired_legacy_python_bindings(
-    source_text: str,
-    *,
-    filename: str = LEGACY_APP,
-) -> list[str]:
-    """Reject exact retired ordinary module bindings in legacy_app.py only."""
-
-    if filename != LEGACY_APP:
-        return []
-
-    tree, parse_errors = _parse_source(source_text, filename=filename)
-    if parse_errors or tree is None:
-        return parse_errors
-
-    protected_names = set(RETIRED_LEGACY_PYTHON_BINDINGS)
-    assigned_names = _assigned_names(tree)
-    explicit_globals = {
-        name for node in ast.walk(tree) if isinstance(node, ast.Global) for name in node.names
-    }
-    rebound = (assigned_names | explicit_globals) & protected_names
-
-    errors = [
-        f"{filename}: retired Python compatibility binding is forbidden: {name}"
-        for name in sorted(rebound)
-    ]
-    if any(
-        isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names)
-        for node in ast.walk(tree)
-    ):
-        errors.append(
-            f"{filename}: star import is forbidden after legacy Python binding retirement"
-        )
-    if "__getattr__" in assigned_names | explicit_globals:
-        errors.append(
-            f"{filename}: module-level __getattr__ is forbidden after legacy Python "
-            "binding retirement"
-        )
-    return errors
 
 
 def _subscript_attribute_name(
@@ -10912,7 +8529,6 @@ def _parses_environment_directly(tree: ast.Module) -> bool:
 
 
 def validate_application_metadata_openapi_ownership(
-    legacy_source: str,
     metadata_source: str,
     openapi_source: str,
     main_source: str,
@@ -10921,7 +8537,6 @@ def validate_application_metadata_openapi_ownership(
     """Keep metadata and OpenAPI implementation in their canonical modules."""
 
     sources = {
-        LEGACY_APP: legacy_source,
         CANONICAL_APPLICATION_METADATA: metadata_source,
         CANONICAL_OPENAPI: openapi_source,
         CANONICAL_MAIN: main_source,
@@ -10936,55 +8551,6 @@ def validate_application_metadata_openapi_ownership(
             trees[filename] = tree
     if errors:
         return sorted(set(errors))
-
-    legacy_tree = trees[LEGACY_APP]
-    local_openapi_defs = {
-        node.name
-        for node in legacy_tree.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and node.name in CANONICAL_OPENAPI_SYMBOLS
-    }
-    for name in sorted(local_openapi_defs):
-        errors.append(f"{LEGACY_APP}: OpenAPI implementation must be canonical: {name}")
-
-    foreign_import_rebindings: set[str] = set()
-    for statement in legacy_tree.body:
-        if isinstance(statement, ast.ImportFrom) and statement.module == CANONICAL_OPENAPI.replace(
-            "/", "."
-        ).removesuffix(".py"):
-            continue
-        if isinstance(statement, ast.ImportFrom):
-            for alias in statement.names:
-                bound_name = alias.asname or alias.name
-                if bound_name in CANONICAL_OPENAPI_SYMBOLS:
-                    foreign_import_rebindings.add(bound_name)
-        elif isinstance(statement, ast.Import):
-            for alias in statement.names:
-                bound_name = alias.asname or alias.name.split(".", 1)[0]
-                if bound_name in CANONICAL_OPENAPI_SYMBOLS:
-                    foreign_import_rebindings.add(bound_name)
-    explicit_globals = {
-        name
-        for node in ast.walk(legacy_tree)
-        if isinstance(node, ast.Global)
-        for name in node.names
-    }
-    rebound = (
-        ((_assigned_names(legacy_tree) | explicit_globals) & CANONICAL_OPENAPI_SYMBOLS)
-        | foreign_import_rebindings
-        | _namespace_rebindings(
-            legacy_tree,
-            set(CANONICAL_OPENAPI_SYMBOLS),
-        )
-    )
-    if _binds_namespace_alias(legacy_tree) or _references_protected_openapi_compat_symbol(
-        legacy_tree
-    ):
-        rebound.update(CANONICAL_OPENAPI_SYMBOLS)
-    for name in sorted(rebound):
-        errors.append(f"{LEGACY_APP}: canonical OpenAPI re-export must not be rebound: {name}")
-    if _mutates_openapi_callable_or_cache(legacy_tree):
-        errors.append(f"{LEGACY_APP}: OpenAPI callable/cache mutation is forbidden")
 
     metadata_tree = trees[CANONICAL_APPLICATION_METADATA]
     openapi_tree = trees[CANONICAL_OPENAPI]
@@ -11024,6 +8590,18 @@ def validate_application_metadata_openapi_ownership(
     main_module_aliases: dict[str, str] = {}
     main_import_module_aliases: set[str] = set()
     main_string_bindings: dict[str, str] = {}
+
+    def bind_main_name(name: str, reference: str | None, string: str | None = None) -> None:
+        """Replace all facts for one binding after evaluating its right-hand side."""
+        main_module_aliases.pop(name, None)
+        main_import_module_aliases.discard(name)
+        main_string_bindings.pop(name, None)
+        if reference == "importlib.import_module":
+            main_import_module_aliases.add(name)
+        elif reference in {"importlib", "legacy_app"}:
+            main_module_aliases[name] = reference
+        if string is not None:
+            main_string_bindings[name] = string
 
     def record_main_legacy_openapi_lookups(expression: ast.AST) -> None:
         def is_legacy_module(node: ast.AST) -> bool:
@@ -11065,17 +8643,17 @@ def validate_application_metadata_openapi_ownership(
         if isinstance(statement, ast.Import):
             for alias in statement.names:
                 bound_name = alias.asname or alias.name.split(".", maxsplit=1)[0]
-                if alias.name in {"importlib", "legacy_app"}:
-                    main_module_aliases[bound_name] = alias.name
-                else:
-                    main_module_aliases.pop(bound_name, None)
+                bind_main_name(bound_name, alias.name if alias.asname else bound_name)
             continue
         if isinstance(statement, ast.ImportFrom):
             for alias in statement.names:
                 bound_name = alias.asname or alias.name
-                main_module_aliases.pop(bound_name, None)
-                if statement.module == "importlib" and alias.name == "import_module":
-                    main_import_module_aliases.add(bound_name)
+                is_loader = (
+                    statement.level == 0
+                    and statement.module == "importlib"
+                    and alias.name == "import_module"
+                )
+                bind_main_name(bound_name, "importlib.import_module" if is_loader else None)
             continue
 
         value: ast.AST | None = None
@@ -11094,17 +8672,12 @@ def validate_application_metadata_openapi_ownership(
             import_module_aliases=main_import_module_aliases,
             static_string_bindings=main_string_bindings,
         )
+        if isinstance(value, ast.Name) and value.id in main_import_module_aliases:
+            reference = "importlib.import_module"
         static_string = _static_string(value, main_string_bindings)
         for target in targets:
             for target_name in _assignment_target_names(target):
-                if reference == "legacy_app":
-                    main_module_aliases[target_name] = reference
-                else:
-                    main_module_aliases.pop(target_name, None)
-                if static_string is None:
-                    main_string_bindings.pop(target_name, None)
-                else:
-                    main_string_bindings[target_name] = static_string
+                bind_main_name(target_name, reference, static_string)
 
     if _function_references_legacy_openapi_symbol(main_tree):
         errors.append(f"{CANONICAL_MAIN}: OpenAPI symbol must not be accessed through legacy")
@@ -11133,7 +8706,7 @@ def validate_legacy_seam_doc(text: str, *, filename: str = LEGACY_SEAM_DOC) -> l
         if actual is None:
             errors.append(f"{filename}: missing marker {key}")
         elif actual != expected:
-            errors.append(f"{filename}: marker {key} must be {expected}, got {actual}")
+            errors.append(f"{filename}: marker {key} must be {expected}")
     lowered = text.casefold()
     for token in REQUIRED_DOC_TOKENS:
         if token.casefold() not in lowered:
@@ -11149,94 +8722,232 @@ def _display(path: Path, repo_root: Path) -> str:
 
 
 def _read(path: Path, repo_root: Path, errors: list[str]) -> str | None:
+    if path.is_symlink():
+        errors.append(f"{path.relative_to(repo_root)}: symbolic link cannot own source")
+        return None
     try:
         return path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         errors.append(f"{_display(path, repo_root)}: unable to read: {type(exc).__name__}")
         return None
 
 
-def validate_repo(repo_root: Path) -> list[str]:
-    """Validate the repo's legacy compatibility seam."""
+def _imports_retired_module(tree: ast.Module, filename: str) -> bool:
+    """Reject absolute imports and known loader calls in their actual lexical scope."""
 
-    errors: list[str] = []
+    def retired(name: str | None) -> bool:
+        return name is not None and name.partition(".")[0] == "legacy_app"
 
-    def extend_analysis(operation: Callable[[], Sequence[str]]) -> None:
-        try:
-            errors.extend(operation())
-        except LegacyGrowthAnalysisError as exc:
-            errors.append(str(exc))
+    candidates = False
+    missing = set("legacy_app")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import) and any(retired(alias.name) for alias in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and retired(node.module):
+            return True
+        # Every supported static spelling is assembled from literal fragments.
+        # Avoid expensive lexical replay only when the target cannot be formed.
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            fragment = node.value.partition(".")[0]
+            if fragment in "legacy_app":
+                missing.difference_update(fragment)
+        if isinstance(node, ast.Call):
+            expanded = _import_arguments(node)
+            if expanded is None:
+                continue
+            args, keywords, _ = expanded
+            argument = args[0] if args else keywords.get("name")
+            if argument is None:
+                continue
+            literal = _resolve_static_string(argument, {})
+            if (
+                literal is None
+                or literal.startswith(".")
+                or retired(literal)
+                or "level" in keywords
+                or len(args) >= 5
+            ):
+                candidates = True
+    if missing or not candidates:
+        return False
 
-    legacy_path = repo_root / LEGACY_APP
-    doc_path = repo_root / LEGACY_SEAM_DOC
-    food_search_path = repo_root / FOOD_SEARCH_BOOTSTRAP
-    lifespan_path = repo_root / CANONICAL_LIFESPAN
-    metadata_path = repo_root / CANONICAL_APPLICATION_METADATA
-    openapi_path = repo_root / CANONICAL_OPENAPI
-    main_path = repo_root / CANONICAL_MAIN
-    facade_path = repo_root / APP_FACADE
-    legacy_source = _read(legacy_path, repo_root, errors)
-    doc_text = _read(doc_path, repo_root, errors)
-    food_search_source = _read(food_search_path, repo_root, errors)
-    lifespan_source = _read(lifespan_path, repo_root, errors)
-    metadata_source = _read(metadata_path, repo_root, errors)
-    openapi_source = _read(openapi_path, repo_root, errors)
-    main_source = _read(main_path, repo_root, errors)
-    facade_source = _read(facade_path, repo_root, errors)
-    app_sources: dict[str, str] = {}
-    app_root = repo_root / "app"
-    if not app_root.is_dir():
-        errors.append("app: canonical source scan root is missing")
-    else:
-        for app_path in sorted(app_root.rglob("*.py")):
-            source = _read(app_path, repo_root, errors)
-            if source is not None:
-                app_sources[_display(app_path, repo_root)] = source
-    if legacy_source is not None:
-        extend_analysis(
-            lambda: validate_legacy_growth(
-                legacy_source,
-                filename=LEGACY_APP,
+    # One simple, stable condition is sufficient to retain the correlation
+    # between loader, target and package. Reuse the lexical visitor per arm.
+    variants, ambiguous = _import_branches(tree)
+    for variant in variants:
+        references, strings, _ = _collect_lexical_binding_snapshots(variant, filename=filename)
+        for call in ast.walk(variant):
+            if not isinstance(call, ast.Call) or id(call) not in references:
+                continue
+            bindings = strings[id(call)]
+            loader = _resolve_lifecycle_reference(
+                call.func, references=references[id(call)], static_string_bindings=bindings
             )
-        )
-        errors.extend(
-            validate_retired_legacy_python_bindings(
-                legacy_source,
-                filename=LEGACY_APP,
+            if loader not in _IMPORT_SIGNATURES and loader != _POSSIBLE_IMPORT_CALLABLE_REFERENCE:
+                continue
+            if ambiguous and loader == _POSSIBLE_IMPORT_CALLABLE_REFERENCE:
+                raise _UnresolvedImport("conditional import flag has multiple bindings")
+            choices = (
+                _IMPORT_SIGNATURES if loader == _POSSIBLE_IMPORT_CALLABLE_REFERENCE else (loader,)
             )
-        )
-    if doc_text is not None:
-        errors.extend(validate_legacy_seam_doc(doc_text, filename=_display(doc_path, repo_root)))
-    if legacy_source is not None and food_search_source is not None and lifespan_source is not None:
-        extend_analysis(
-            lambda: validate_lifecycle_ownership(
-                legacy_source,
-                food_search_source,
-                lifespan_source,
-            )
-        )
-    if legacy_source is not None:
-        extend_analysis(lambda: validate_api_key_dependency_ownership(legacy_source, app_sources))
-    if all(
-        source is not None
-        for source in (
-            legacy_source,
-            metadata_source,
-            openapi_source,
-            main_source,
-            facade_source,
-        )
+            if any(
+                choice is not None
+                and retired(
+                    _import_target(
+                        call, choice, bindings, filename, snapshots=strings, references=references
+                    )
+                )
+                for choice in choices
+            ):
+                return True
+    return False
+
+
+def _import_branches(tree: ast.Module) -> tuple[tuple[ast.Module, ...], bool]:
+    """Project at most two arms of a single unmodified simple flag."""
+    flags = {
+        node.test.id
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.If, ast.IfExp)) and isinstance(node.test, ast.Name)
+    }
+    if len(flags) != 1:
+        return (tree,), bool(flags)
+    flag = next(iter(flags))
+    if _collect_binding_counts(tree)[flag] > 1 or any(
+        isinstance(node, ast.arg)
+        and node.arg == flag
+        or isinstance(node, ast.Name)
+        and node.id == flag
+        and not isinstance(node.ctx, ast.Load)
+        for node in ast.walk(tree)
     ):
-        extend_analysis(
-            lambda: validate_application_metadata_openapi_ownership(
-                cast(str, legacy_source),
-                cast(str, metadata_source),
-                cast(str, openapi_source),
-                cast(str, main_source),
-                cast(str, facade_source),
+        # A repeated spelling may refer to unrelated bindings. Only report
+        # uncertainty if lexical resolution finds a possible import callable.
+        return (tree,), True
+    variants = (copy.deepcopy(tree), copy.deepcopy(tree))
+    for variant, truth in zip(variants, (True, False), strict=True):
+        for node in ast.walk(variant):
+            if (
+                isinstance(node, (ast.If, ast.IfExp))
+                and isinstance(node.test, ast.Name)
+                and node.test.id == flag
+            ):
+                node.test = ast.Constant(value=truth)
+    return variants, False
+
+
+def validate_repo(repo_root: Path) -> list[str]:
+    """Run independent checks even when the retired module is absent."""
+    return _validate_repo(repo_root, set())
+
+
+def _validate_repo(repo_root: Path, categories: set[str]) -> list[str]:
+    errors: list[str] = []
+    for name in ("legacy_app.py", "legacy_app", "legacy_app.pyc"):
+        path = repo_root / name
+        if path.exists() or path.is_symlink():
+            categories.add("retired")
+            errors.append(f"{name}: retired Python module must remain absent")
+
+    doc_text = _read(repo_root / LEGACY_SEAM_DOC, repo_root, errors)
+    if doc_text is not None:
+        doc_errors = validate_legacy_seam_doc(doc_text)
+        if doc_errors:
+            categories.add("document")
+        errors.extend(doc_errors)
+
+    app_sources: dict[str, str] = {}
+    for package in ("app", "core", "providers"):
+        root = repo_root / package
+        if root.is_symlink():
+            errors.append(f"{package}: symbolic link cannot own a source tree")
+            continue
+        if not root.is_dir():
+            errors.append(f"{package}: canonical source scan root is missing")
+            continue
+        for path in sorted(root.rglob("*")):
+            filename = path.relative_to(repo_root).as_posix()
+            if path.is_symlink():
+                errors.append(f"{filename}: symbolic link in canonical source tree")
+                continue
+            if path.suffix != ".py":
+                continue
+            source = _read(path, repo_root, errors)
+            if source is None:
+                continue
+            if package == "app":
+                app_sources[filename] = source
+            _check_retired_import(source, filename, errors, categories)
+
+    for path in sorted(repo_root.glob("*.py")):
+        if path.name == "legacy_app.py":
+            continue
+        source = _read(path, repo_root, errors)
+        if source is not None:
+            _check_retired_import(source, path.name, errors, categories)
+
+    owners = (
+        FOOD_SEARCH_BOOTSTRAP,
+        CANONICAL_LIFESPAN,
+        CANONICAL_APPLICATION_METADATA,
+        CANONICAL_OPENAPI,
+        CANONICAL_MAIN,
+        APP_FACADE,
+    )
+    for filename in owners:
+        if not app_sources.get(filename, "").strip():
+            errors.append(f"{filename}: canonical source is missing or empty")
+
+    try:
+        owner_errors = validate_api_key_dependency_ownership(app_sources)
+        # All syntax errors were already recorded by the source scan.
+        if set(owner_errors).difference(errors):
+            categories.add("owner")
+        errors.extend(owner_errors)
+    except ApplicationOwnershipAnalysisError as exc:
+        if isinstance(exc, _LoopBudgetError):
+            categories.add("budget")
+        errors.append(str(exc))
+    if FOOD_SEARCH_BOOTSTRAP in app_sources and CANONICAL_LIFESPAN in app_sources:
+        try:
+            errors.extend(
+                validate_lifecycle_ownership(
+                    app_sources[FOOD_SEARCH_BOOTSTRAP], app_sources[CANONICAL_LIFESPAN]
+                )
+            )
+        except ApplicationOwnershipAnalysisError as exc:
+            if isinstance(exc, _LoopBudgetError):
+                categories.add("budget")
+            elif isinstance(exc, _UnresolvedImport):
+                categories.add("unresolved")
+            errors.append(str(exc))
+    if all(filename in app_sources for filename in owners[2:]):
+        errors.extend(
+            validate_application_metadata_openapi_ownership(
+                app_sources[CANONICAL_APPLICATION_METADATA],
+                app_sources[CANONICAL_OPENAPI],
+                app_sources[CANONICAL_MAIN],
+                app_sources[APP_FACADE],
             )
         )
-    return errors
+    return sorted(set(errors))
+
+
+def _check_retired_import(
+    source: str, filename: str, errors: list[str], categories: set[str]
+) -> None:
+    tree, parse_errors = _parse_source(source, filename=filename)
+    errors.extend(parse_errors)
+    try:
+        if tree is not None and _imports_retired_module(tree, filename):
+            categories.add("retired")
+            errors.append(f"{filename}: import of retired legacy_app is forbidden")
+    except ApplicationOwnershipAnalysisError as exc:
+        if isinstance(exc, _LoopBudgetError):
+            categories.add("budget")
+        elif isinstance(exc, _UnresolvedImport):
+            categories.add("unresolved")
+        errors.append(str(exc))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -11252,12 +8963,22 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     repo_root = Path(args.repo_root).resolve()
-    errors = validate_repo(repo_root)
-    if errors:
-        for error in errors:
-            print(f"ERROR: {error}", file=sys.stderr)
+    categories: set[str] = set()
+    if _validate_repo(repo_root, categories):
+        # Never log source-derived text, filenames or exception payloads.
+        if "document" in categories:
+            print("ERROR: compatibility document check failed", file=sys.stderr)
+        if "budget" in categories:
+            print("ERROR: loop binding analysis exceeded its iteration budget", file=sys.stderr)
+        if "owner" in categories:
+            print("ERROR: API-key ownership check failed", file=sys.stderr)
+        if "unresolved" in categories:
+            print("ERROR: potential retired import cannot be resolved", file=sys.stderr)
+        if "retired" in categories:
+            print("ERROR: retired module or import detected", file=sys.stderr)
+        print("ERROR: application ownership validation failed", file=sys.stderr)
         return 1
-    print("legacy compatibility seam guard passed")
+    print("application ownership guard passed")
     return 0
 
 

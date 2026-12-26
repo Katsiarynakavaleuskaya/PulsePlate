@@ -308,6 +308,12 @@ def test_devcontainer_sdk_artifacts_keep_source_build_and_auth_in_the_producer()
     assert "chmod 644 /opt/dev-wheelhouse/*.whl" in tooling
     dockerfile = (REPO_ROOT / "Dockerfile").read_text()
     acquisition = dockerfile.split(" AS dev-bootstrap-inputs\n", 1)[1].split("\nFROM ", 1)[0]
+    assert (
+        "COPY requirements.txt requirements-test.txt requirements-dev.txt constraints.txt /input/"
+        in acquisition
+    )
+    assert "--test-requirements-file /input/requirements-test.txt" in acquisition
+    assert "--install-test --install-dev" in acquisition
     assert 'index="${PULSEPLATE_PYTHON_INDEX_URL:-}"' in acquisition
     assert "--mount=type=secret,id=pp_py_index,required=false" in acquisition
     assert "--mount=type=secret,id=pp_netrc,required=false" in acquisition
@@ -518,6 +524,8 @@ def _write_sdk_admission_fixture(sdk: Path, wheelhouse: Path, native_root: Path)
         )
     )
     shutil.copyfile(wheel, wheelhouse / filename)
+    with zipfile.ZipFile(wheelhouse / "pgvector-1.0-py3-none-any.whl", "w") as archive:
+        archive.writestr("pgvector-1.0.dist-info/METADATA", "Name: pgvector\nVersion: 1.0\n")
     with zipfile.ZipFile(wheelhouse / "example_lock-1.0-py3-none-any.whl", "w") as archive:
         archive.writestr(
             "example_lock-1.0.dist-info/METADATA", "Name: example-lock\nVersion: 1.0\n"
@@ -532,6 +540,7 @@ def _write_sdk_admission_fixture(sdk: Path, wheelhouse: Path, native_root: Path)
         ("wrong-sdk-wheel", "wheel/member/METADATA identity mismatch"),
         ("wrong-dso", "actual native library bytes differ from receipt"),
         ("missing-wheelhouse", "does not contain exactly the selected compiled artifacts"),
+        ("missing-test-wheel", "does not contain exactly the selected compiled artifacts"),
         ("stale-wheelhouse", "unexpected wheel artifact"),
         ("different-wheelhouse-sdk", "Consumed Psycopg C differs from the admitted SDK wheel"),
     ],
@@ -550,6 +559,7 @@ def test_devcontainer_final_sdk_admission_rejects_stale_or_wrong_copied_bytes(
     sdk, wheelhouse, native = (root / name for name in ("sdk", "wheelhouse", "native"))
     wheel = _write_sdk_admission_fixture(sdk, wheelhouse, native)
     (root / "requirements.txt").write_text("psycopg-c==3.3.4\n")
+    (root / "requirements-test.txt").write_text("pgvector==1.0\n")
     compiled_dev = root / "requirements-dev.txt"
     compiled_dev.write_text("example-lock==1.0\n")
     dockerfile = (DEVCONTAINER_DIR / "Dockerfile").read_text()
@@ -563,6 +573,7 @@ def test_devcontainer_final_sdk_admission_rejects_stale_or_wrong_copied_bytes(
         for name in (
             "scripts/ci/install_locked_python_requirements.py",
             "requirements.txt",
+            "requirements-test.txt",
             "requirements-dev.txt",
         )
     )
@@ -587,6 +598,8 @@ def test_devcontainer_final_sdk_admission_rejects_stale_or_wrong_copied_bytes(
         (native / "usr/local/lib/libssl.so.3").write_bytes(b"not the receipt's DSO")
     elif fault == "missing-wheelhouse":
         (wheelhouse / "example_lock-1.0-py3-none-any.whl").unlink()
+    elif fault == "missing-test-wheel":
+        (wheelhouse / "pgvector-1.0-py3-none-any.whl").unlink()
     else:
         assert fault == "stale-wheelhouse"
         compiled_dev.write_text("example-lock==2.0\n")
@@ -784,12 +797,15 @@ def test_root_development_consumes_prefetched_sdk_offline_and_provides_make() ->
         "/opt/venv/bin/python",
         "--requirements-file",
         "requirements.txt",
+        "--test-requirements-file",
+        "requirements-test.txt",
         "--dev-requirements-file",
         "requirements-dev.txt",
         "--guard-script",
         "/tooling/scripts/ci/check_python_startup_hooks.py",
         "--constraints-file",
         "constraints.txt",
+        "--install-test",
         "--install-dev",
         "--psycopg-sdk",
         "/opt/psycopg-sdk",
@@ -866,7 +882,11 @@ def _standalone_bootstrap_fixture(tmp_path: Path) -> tuple[Path, dict[str, str],
     (fixture / "Makefile").write_bytes((REPO_ROOT / "Makefile").read_bytes())
     (scripts / "dev_shell.sh").write_bytes((REPO_ROOT / "scripts/dev_shell.sh").read_bytes())
     (scripts / "setup_git_aliases.sh").write_text("#!/bin/sh\nexit 0\n")
-    (scripts / "ci/install_locked_python_requirements.py").write_text("# isolated transport\n")
+    shutil.copyfile(
+        REPO_ROOT / "scripts/ci/install_locked_python_requirements.py",
+        scripts / "ci/install_locked_python_requirements.py",
+    )
+    (fixture / "requirements-test.txt").write_text("pgvector==1.0\n")
     (fixture / "constraints.txt").write_text("# synthetic caller input\n")
     control = tmp_path / "control"
     control.mkdir()
@@ -885,11 +905,15 @@ def _standalone_bootstrap_fixture(tmp_path: Path) -> tuple[Path, dict[str, str],
         "    (directory / 'pyvenv.cfg').write_text('include-system-site-packages = false\\n')\n"
         "    executable = directory / 'bin/python'\n"
         "    executable.write_text(pathlib.Path(sys.argv[0]).read_text()); executable.chmod(0o755)\n"
-        "    (directory / 'bin/activate').write_text('export VIRTUAL_ENV=' + shlex.quote(str(directory.resolve())) + '\\n')\n"
+        "    (directory / 'bin/activate').write_text('export VIRTUAL_ENV=' + shlex.quote(str(directory.resolve())) + '\\n'\n"
+        "        'export PATH=\"$VIRTUAL_ENV/bin:$PATH\"\\n')\n"
         "elif args == ['scripts/ci/fetch_docker_source_artifacts.py']:\n"
         "    if not pathlib.Path(args[0]).is_file() or not pathlib.Path('scripts/ci/docker_source_artifacts.json').is_file(): raise SystemExit(6)\n"
+        "elif args[:2] == ['-I', '-']:\n"
+        "    sys.argv = args[1:]\n"
+        "    exec(compile(sys.stdin.read(), '<dev-shell-probe>', 'exec'), {})\n"
         "elif args and args[0].endswith('install_locked_python_requirements.py'):\n"
-        "    required = {'--install-dev', '--require-virtualenv', '--psycopg-sdk'}\n"
+        "    required = {'--install-test', '--install-dev', '--require-virtualenv', '--psycopg-sdk'}\n"
         "    offline = os.environ.get('CALLER_INSTALL_MODE', 'offline') == 'offline'\n"
         "    if offline: required.update({'--consume-only', '--wheelhouse-dir'})\n"
         "    if not required.issubset(args) or os.environ.get('PIP_REQUIRE_VIRTUALENV') != '1':\n"
@@ -898,6 +922,20 @@ def _standalone_bootstrap_fixture(tmp_path: Path) -> tuple[Path, dict[str, str],
         "    if args[args.index('--psycopg-sdk') + 1] != os.environ['PULSEPLATE_PSYCOPG_C_SDK']: raise SystemExit(4)\n"
         "    if offline and args[args.index('--wheelhouse-dir') + 1] != os.environ['PULSEPLATE_BOOTSTRAP_WHEELHOUSE']: raise SystemExit(4)\n"
         "    if os.environ.get('CALLER_INSTALL_EXIT'): raise SystemExit(int(os.environ['CALLER_INSTALL_EXIT']))\n"
+        "    if os.environ.get('CALLER_VECTOR_ALREADY_SATISFIED'):\n"
+        "        from importlib.metadata import version\n"
+        "        if version('pgvector') != os.environ['CALLER_VECTOR_VERSION']: raise SystemExit(7)\n"
+        "        print('Requirement already satisfied: pgvector', file=sys.stderr)\n"
+        "        raise SystemExit(0)\n"
+        "    if os.environ.get('CALLER_VECTOR_VERSION'):\n"
+        "        site = pathlib.Path(sys.argv[0]).parent\n"
+        "        package = site / 'pgvector'\n"
+        "        package.mkdir(exist_ok=True)\n"
+        "        (package / '__init__.py').write_text('# synthetic package\\n')\n"
+        "        (package / 'sqlalchemy.py').write_text('class VECTOR: pass\\n')\n"
+        "        info = site / 'pgvector-1.0.dist-info'\n"
+        "        info.mkdir(exist_ok=True)\n"
+        "        (info / 'METADATA').write_text('Name: pgvector\\nVersion: ' + os.environ['CALLER_VECTOR_VERSION'] + '\\n')\n"
         "elif args[:2] != ['-m', 'pre_commit']:\n"
         "    raise SystemExit(5)\n"
     )
@@ -1283,6 +1321,7 @@ def test_source_backend_shell_initializes_existing_empty_volume_and_then_activat
     tmp_path: Path,
 ) -> None:
     fixture, environment, log = _standalone_bootstrap_fixture(tmp_path)
+    environment["CALLER_VECTOR_VERSION"] = "1.0"
     bash = shutil.which("bash")
     assert bash is not None
     program = (
@@ -1303,7 +1342,171 @@ def test_source_backend_shell_initializes_existing_empty_volume_and_then_activat
     assert "activated-from-empty-volume" in result.stdout
     events = [json.loads(line) for line in log.read_text().splitlines()]
     assert events[0] == ["-m", "venv", str(fixture / ".venv")]
-    assert len(events) == 2 and events[1][0].endswith("install_locked_python_requirements.py")
+    assert len(events) == 3 and events[1][0].endswith("install_locked_python_requirements.py")
+    assert events[2][:2] == ["-I", "-"]
+
+
+@pytest.mark.parametrize(
+    "redirect", (".venv", ".venv/bin", ".venv/pyvenv.cfg", ".venv/bin/activate")
+)
+def test_backend_shell_refuses_redirected_paths_before_touching_external_environment(
+    tmp_path: Path, redirect: str
+) -> None:
+    fixture, environment, log = _standalone_bootstrap_fixture(tmp_path)
+    bash = shutil.which("bash")
+    assert bash is not None
+    venv = fixture / ".venv"
+    (venv / "bin").mkdir()
+    (venv / "pyvenv.cfg").write_text("include-system-site-packages = false\n")
+    (venv / "bin/python").symlink_to(tmp_path / "control/python3")
+    (venv / "bin/activate").write_text('echo activated > "$HOME/sentinel"\n')
+    sentinel = tmp_path / "sentinel"
+    sentinel.write_text("untouched\n")
+    path = fixture / redirect
+    external = tmp_path / "external"
+    path.rename(external)
+    path.symlink_to(external, target_is_directory=external.is_dir())
+
+    result = subprocess.run(
+        [bash, "-c", "source scripts/dev_shell.sh"],
+        cwd=fixture,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert result.returncode == 1 and "Refusing redirected" in result.stderr
+    assert not log.exists()
+    assert sentinel.read_text() == "untouched\n"
+
+
+@pytest.mark.parametrize("relocated", (False, True))
+def test_backend_shell_checks_stale_activation_with_symlinked_interpreter(
+    tmp_path: Path, relocated: bool
+) -> None:
+    fixture, environment, log = _standalone_bootstrap_fixture(tmp_path)
+    bash = shutil.which("bash")
+    assert bash is not None
+    environment["CALLER_VECTOR_VERSION"] = "1.0"
+    subprocess.run(
+        [bash, "-c", "source scripts/dev_shell.sh"],
+        cwd=fixture,
+        env=environment,
+        capture_output=True,
+        timeout=15,
+        check=True,
+    )
+    log.unlink()
+    binary = fixture / ".venv/bin/python"
+    binary.rename(binary.with_name("python3"))
+    binary.symlink_to("python3")
+    environment["VIRTUAL_ENV"] = str(fixture / ".venv")
+    if relocated:
+        binary.with_name("activate").write_text(
+            'export VIRTUAL_ENV="$HOME/old"\nexport PATH="$VIRTUAL_ENV/bin:$PATH"\n'
+        )
+    program = (
+        'before="$PATH"; if source scripts/dev_shell.sh; then '
+        'test "$(command -v python)" = "$PWD/.venv/bin/python"; '
+        'else test "$PATH" = "$before" && test -z "${VIRTUAL_ENV:-}" && exit 1; exit 2; fi'
+    )
+    result = subprocess.run(
+        [bash, "-c", program],
+        cwd=fixture,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert result.returncode == int(relocated), result.stdout + result.stderr
+    assert ("relocated environment" in result.stderr) is relocated
+    assert json.loads(log.read_text())[:2] == ["-I", "-"]
+
+
+@pytest.mark.parametrize(
+    "state",
+    (
+        "current",
+        "stale",
+        "unimportable",
+        "failed-repair",
+        "already-satisfied",
+        "missing-adapter",
+        "missing-vector",
+        "noncallable-vector",
+    ),
+)
+def test_source_backend_shell_checks_warm_test_lock_before_activation(
+    tmp_path: Path, state: str
+) -> None:
+    fixture, environment, log = _standalone_bootstrap_fixture(tmp_path)
+    bash = shutil.which("bash")
+    assert bash is not None
+    environment["CALLER_VECTOR_VERSION"] = "1.0"
+    command = [bash, "-c", "source scripts/dev_shell.sh"]
+
+    def source_shell() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            command, cwd=fixture, env=environment, capture_output=True, text=True, timeout=15
+        )
+
+    initial = source_shell()
+    assert initial.returncode == 0, initial.stdout + initial.stderr
+    log.unlink()
+    site = fixture / ".venv/bin"
+    package = site / "pgvector/__init__.py"
+    adapter = site / "pgvector/sqlalchemy.py"
+    already_satisfied = state in {
+        "already-satisfied",
+        "missing-adapter",
+        "missing-vector",
+        "noncallable-vector",
+    }
+    if state in ("stale", "failed-repair"):
+        (fixture / "requirements-test.txt").write_text("pgvector==2.0\n")
+        if state == "stale":
+            environment["CALLER_VECTOR_VERSION"] = "2.0"
+    elif state in ("unimportable", "already-satisfied"):
+        package.write_text("raise ImportError('broken module')\n")
+    elif state == "missing-adapter":
+        adapter.unlink()
+    elif state == "missing-vector":
+        adapter.write_text("# adapter without VECTOR\n")
+    elif state == "noncallable-vector":
+        adapter.write_text("VECTOR = None\n")
+    before = {path: path.read_bytes() for path in (package, adapter) if path.exists()}
+    if already_satisfied:
+        environment["CALLER_VECTOR_ALREADY_SATISFIED"] = "1"
+        with (fixture / ".venv/bin/activate").open("a") as activation:
+            activation.write('echo unexpected > "$HOME/activated"\n')
+
+    result = source_shell()
+    events = [json.loads(line) for line in log.read_text().splitlines()]
+    assert events[0][:2] == ["-I", "-"]
+    if state == "current":
+        assert len(events) == 1
+    else:
+        assert len(events) == 3 and events[1][0].endswith("install_locked_python_requirements.py")
+        assert events[2] == events[0]
+    if state == "failed-repair" or already_satisfied:
+        assert result.returncode == 1 and "importable pgvector" in result.stderr
+        assert "VIRTUAL_ENV" not in result.stdout
+        if already_satisfied:
+            assert result.stderr.count("Requirement already satisfied: pgvector") == 1
+            assert "callable pgvector.sqlalchemy.VECTOR" in result.stderr
+            assert "recreate only that environment" in result.stderr
+            assert "verified SDK and wheelhouse" in result.stderr
+            assert not (tmp_path / "activated").exists()
+            after = {path: path.read_bytes() for path in (package, adapter) if path.exists()}
+            assert after == before
+            assert (site / "pgvector-1.0.dist-info/METADATA").read_text() == (
+                "Name: pgvector\nVersion: 1.0\n"
+            )
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "VIRTUAL_ENV" in result.stdout
 
 
 @pytest.mark.parametrize("missing", ("SDK", "wheelhouse"))

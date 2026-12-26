@@ -666,6 +666,12 @@ def test_proxy_dependent_jobs_fail_before_work_on_invalid_needs(
     def execute(overrides: dict[str, str]) -> subprocess.CompletedProcess[str]:
         env = {"HOME": str(home), "PATH": os.defpath, "LC_ALL": "C"}
         env.update({key: "success" for key in expected_keys})
+        if job_name == "lint":
+            env.update(
+                ALERTMANAGER_JOB_TIMEOUT_MINUTES="305",
+                ALERTMANAGER_LINT_CHECK_MINUTES="150",
+                ALERTMANAGER_GENERIC_NATIVE_MINUTES="40",
+            )
         if job_name == "security":
             env.update(PGVECTOR_RESULT="skipped", PGVECTOR_SELECTION="false")
         if job_name == "merge_readiness_gate":

@@ -2,7 +2,6 @@
 Combined basic app tests: import, VIP integration, and package spec.
 """
 
-import importlib
 import sys
 from fastapi import FastAPI
 
@@ -54,9 +53,7 @@ class TestAppImport:
         from app.bootstrap.application import app as canonical_app
         from app.main import app as main_app
 
-        legacy_module = importlib.import_module("legacy_app")
-
-        assert app.app is canonical_app is main_app is legacy_module.app
+        assert app.app is canonical_app is main_app
 
 
 class TestAppVIPIntegration:

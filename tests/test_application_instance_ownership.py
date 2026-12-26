@@ -18,7 +18,6 @@ import app.main as main
 from app.bootstrap import application
 from app.bootstrap.lifespan import application_lifespan
 from app.effective_routes import route_endpoint_for_path_method
-import legacy_app
 
 _RETIRED_REGISTRATION_MIRRORS = (
     "VIP_MODULE_ENABLED",
@@ -30,9 +29,9 @@ _RETIRED_REGISTRATION_MIRRORS = (
     "bmi_pro_router",
     "bmi_pro_legacy_alias_router",
 )
-_IMPORT_SCENARIOS = """import app as package; import app.main as main; import legacy_app; from app.bootstrap import application as canonical
-import app.main as main; import app as package; import legacy_app; from app.bootstrap import application as canonical
-import legacy_app; import app.main as main; import app as package; from app.bootstrap import application as canonical""".splitlines()
+_IMPORT_SCENARIOS = """import app as package; import app.main as main; from app.bootstrap import application as canonical
+import app.main as main; import app as package; from app.bootstrap import application as canonical
+from app.bootstrap import application as canonical; import app.main as main; import app as package""".splitlines()
 _HTTP_CONTRACT_SPEC = "/:GET|/legacy/bmi-calculator:GET|/sitemap.xml:GET|/api/v1/feedback/rag:POST|/api/v1/pro/cbt/insight:POST|/api/v1/pro/fitchef/explain:POST|/api/v1/pro/fitchef/recommend:POST|/api/v1/internal/creative-research/pilot:POST|/api/v1/internal/paywall/events:POST"
 _HTTP_CONTRACTS = tuple(x.rsplit(":", 1) for x in _HTTP_CONTRACT_SPEC.split("|"))
 _HTTP_SOURCES = "_FEEDBACK_ROUTE_PATH:feedback_router _CBT_INSIGHT_ROUTE_PATH:cbt_insight_router _FITCHEF_STRUCTURED_ROUTE_PATH:fitchef_structured_router _CREATIVE_RESEARCH_PILOT_ROUTE_PATH:creative_research_internal_router _PAYWALL_EVENTS_ROUTE_PATH:paywall_analytics_router".split()
@@ -49,7 +48,7 @@ def _assert_atomic_bootstrap_failure(target: FastAPI, match: str | None = None) 
 
 
 def test_one_direct_constructor_belongs_to_the_canonical_owner() -> None:
-    sources = [Path("legacy_app.py"), *sorted(Path("app").rglob("*.py"))]
+    sources = sorted(Path("app").rglob("*.py"))
     trees = {path: ast.parse(path.read_bytes(), filename=str(path)) for path in sources}
     calls = [
         path
@@ -67,7 +66,7 @@ def test_one_direct_constructor_belongs_to_the_canonical_owner() -> None:
 
 
 def test_runtime_identity_lifespan_and_private_constructor_isolation() -> None:
-    assert application.app is main.app is legacy_app.app is app.app
+    assert application.app is main.app is app.app
     assert application.app.router.lifespan_context is application_lifespan
     metadata = application.APPLICATION_METADATA
     first, second = (application._create_fastapi_application(metadata) for _ in range(2))
@@ -81,7 +80,7 @@ def test_runtime_identity_lifespan_and_private_constructor_isolation() -> None:
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-_OWNERSHIP_SCENARIO_LABELS = ("package-first", "main-first", "legacy-first")
+_OWNERSHIP_SCENARIO_LABELS = ("package-first", "main-first", "bootstrap-first")
 _OWNERSHIP_RECORD_MAX_BYTES = 1024 * 1024
 _OWNERSHIP_MAX_ROUTES = 4096
 _OWNERSHIP_MAX_MIDDLEWARE = 64
@@ -119,17 +118,7 @@ _OWNERSHIP_NETWORK_DENIAL = textwrap.dedent("""
     """)
 
 
-def _run_ownership_parity_probe(index: int) -> list[object]:
-    """Observe one existing fixed import program without ambient payload diagnostics."""
-    imports = _IMPORT_SCENARIOS[index]
-    label = _OWNERSHIP_SCENARIO_LABELS[index]
-    scenario = textwrap.dedent(f"""
-        import hashlib, json; {imports}
-        from app.bootstrap.http_stack import _owned_middleware_projection; from app.bootstrap.lifespan import application_lifespan; from app.effective_routes import iter_effective_route_candidates, route_endpoint, route_include_in_schema, route_methods, route_path
-        def routes(target): return [[route_path(route), sorted(route_methods(route)) or ["WEBSOCKET"], f"{{route_endpoint(route).__module__}}.{{route_endpoint(route).__qualname__}}", route_include_in_schema(route)] for route in iter_effective_route_candidates(target.routes)]
-        def snapshot(): schema = json.dumps(canonical.app.openapi(), sort_keys=True, separators=(",", ":")); return [routes(canonical.app), list(_owned_middleware_projection(canonical.app)), hashlib.sha256(schema.encode()).hexdigest()]
-        before = snapshot(); assert canonical.app is main.app is legacy_app.app is package.app; assert "app_module" not in __import__("sys").modules; assert not hasattr(legacy_app, "start_background_updates"); assert not hasattr(legacy_app, "stop_background_updates"); assert canonical.app.router.lifespan_context is application_lifespan; assert all(not hasattr(module, name) for module in (package, main, legacy_app) for name in {_RETIRED_REGISTRATION_MIRRORS!r}); assert main.ensure_canonical_app_bootstrap(canonical.app) is canonical.app; assert snapshot() == before; print("OWNERSHIP_RESULT=" + json.dumps(before, sort_keys=True))
-    """)
+def _ownership_env() -> dict[str, str]:
     passthrough = ("LANG", "LC_ALL", "PATH", "PYTHONIOENCODING", "PYTHONUTF8", "TMPDIR")
     env = {name: value for name in passthrough if (value := os.environ.get(name)) is not None}
     env.update(
@@ -141,6 +130,21 @@ def _run_ownership_parity_probe(index: int) -> list[object]:
             "PRIVATE_EXPORTS_ENABLED": "false",
         }
     )
+    return env
+
+
+def _run_ownership_parity_probe(index: int) -> list[object]:
+    """Observe one existing fixed import program without ambient payload diagnostics."""
+    imports = _IMPORT_SCENARIOS[index]
+    label = _OWNERSHIP_SCENARIO_LABELS[index]
+    scenario = textwrap.dedent(f"""
+        import hashlib, json; {imports}
+        from app.bootstrap.http_stack import _owned_middleware_projection; from app.bootstrap.lifespan import application_lifespan; from app.effective_routes import iter_effective_route_candidates, route_endpoint, route_include_in_schema, route_methods, route_path
+        def routes(target): return [[route_path(route), sorted(route_methods(route)) or ["WEBSOCKET"], f"{{route_endpoint(route).__module__}}.{{route_endpoint(route).__qualname__}}", route_include_in_schema(route)] for route in iter_effective_route_candidates(target.routes)]
+        def snapshot(): schema = json.dumps(canonical.app.openapi(), sort_keys=True, separators=(",", ":")); return [routes(canonical.app), list(_owned_middleware_projection(canonical.app)), hashlib.sha256(schema.encode()).hexdigest()]
+        before = snapshot(); assert canonical.app is main.app is package.app; assert "app_module" not in __import__("sys").modules; assert canonical.app.router.lifespan_context is application_lifespan; assert all(not hasattr(module, name) for module in (package, main) for name in {_RETIRED_REGISTRATION_MIRRORS!r}); assert main.ensure_canonical_app_bootstrap(canonical.app) is canonical.app; assert snapshot() == before; print("OWNERSHIP_RESULT=" + json.dumps(before, sort_keys=True))
+    """)
+    env = _ownership_env()
     try:
         completed = subprocess.run(
             [sys.executable, "-c", _OWNERSHIP_NETWORK_DENIAL + scenario],
@@ -225,11 +229,36 @@ def test_fresh_import_orders_have_relative_runtime_parity() -> None:
     _assert_ownership_parity(results)
 
 
+def _run_import_probe(scenario: str) -> None:
+    completed = subprocess.run(
+        [sys.executable, "-c", _OWNERSHIP_NETWORK_DENIAL + scenario],
+        capture_output=True,
+        text=True,
+        env=_ownership_env(),
+        cwd=REPO_ROOT,
+        timeout=30,
+        check=False,
+    )
+    assert completed.returncode == 0, f"import probe exit={completed.returncode}"
+
+
 def test_fresh_package_facade_and_canonical_main_do_not_load_legacy_app() -> None:
     scenario = textwrap.dedent("""
-        import importlib
+        import importlib.util
         import sys
 
+        def assert_retired(module_name):
+            assert module_name not in sys.modules
+            assert importlib.util.find_spec(module_name) is None
+            try:
+                importlib.import_module(module_name)
+            except ModuleNotFoundError as exc:
+                assert exc.name == module_name
+            else:
+                raise AssertionError(f"retired module still importable: {module_name}")
+
+        assert "app" not in sys.modules
+        assert_retired("legacy_app")
         import app
 
         assert "legacy_app" not in sys.modules
@@ -247,30 +276,20 @@ def test_fresh_package_facade_and_canonical_main_do_not_load_legacy_app() -> Non
         assert "app_module" not in sys.modules
 
         for module_name in ("app_module", "app.scheduler_helpers"):
-            try:
-                importlib.import_module(module_name)
-            except ModuleNotFoundError as exc:
-                assert exc.name == module_name
-            else:
-                raise AssertionError(f"retired module still importable: {module_name}")
-
+            assert_retired(module_name)
         canonical = app.app
         assert "app.main" in sys.modules
         assert "legacy_app" not in sys.modules
         import app.main as main
         assert "legacy_app" not in sys.modules
-        import legacy_app
 
-        assert canonical is main.app is legacy_app.app
+        from app.bootstrap import application
+        assert application.app is main.app is app.app is canonical
+        before = (tuple(canonical.routes), tuple(canonical.user_middleware))
+        assert main.ensure_canonical_app_bootstrap(canonical) is canonical
+        assert before == (tuple(canonical.routes), tuple(canonical.user_middleware))
+        assert_retired("legacy_app")
         assert "app_module" not in sys.modules
-        for name in (
-            "start_background_updates",
-            "stop_background_updates",
-            "_scheduler_start_background_updates",
-            "_scheduler_stop_background_updates",
-        ):
-            assert not hasattr(legacy_app, name), name
-
         retired = (
             "VIP_MODULE_ENABLED",
             "vip_router",
@@ -283,18 +302,11 @@ def test_fresh_package_facade_and_canonical_main_do_not_load_legacy_app() -> Non
         )
         assert all(
             not hasattr(module, name)
-            for module in (app, main, legacy_app)
+            for module in (app, main)
             for name in retired
         )
         """)
-    env = os.environ | {"APP_ENV": "test", "ENVIRONMENT": "test", "TESTING": "true"}
-    completed = subprocess.run(
-        [sys.executable, "-c", scenario],
-        capture_output=True,
-        text=True,
-        env=env,
-    )
-    assert completed.returncode == 0, completed.stdout + completed.stderr
+    _run_import_probe(scenario)
 
 
 def test_fresh_direct_main_import_does_not_load_legacy_app() -> None:
@@ -305,14 +317,7 @@ def test_fresh_direct_main_import_does_not_load_legacy_app() -> None:
         assert main.app is not None
         assert "legacy_app" not in sys.modules
         """)
-    env = os.environ | {"APP_ENV": "test", "ENVIRONMENT": "test", "TESTING": "true"}
-    completed = subprocess.run(
-        [sys.executable, "-c", scenario],
-        capture_output=True,
-        text=True,
-        env=env,
-    )
-    assert completed.returncode == 0, completed.stdout + completed.stderr
+    _run_import_probe(scenario)
 
 
 @pytest.mark.parametrize(("path", "method"), _HTTP_CONTRACTS)
@@ -744,9 +749,8 @@ def test_test_owned_app_does_not_rebind_canonical(monkeypatch: pytest.MonkeyPatc
     composed = (tuple(test_owned.routes), tuple(test_owned.user_middleware))
     assert main.ensure_canonical_app_bootstrap(test_owned) is test_owned
     assert (tuple(test_owned.routes), tuple(test_owned.user_middleware)) == composed
-    monkeypatch.setattr(legacy_app, "app", test_owned)
     assert app.app is application.app is main.app
-    assert legacy_app.app is test_owned
+    assert test_owned is not main.app
 
 
 def _ownership_observation_fixture() -> list[object]:

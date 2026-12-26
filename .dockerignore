@@ -15,6 +15,7 @@
 !requirements-ci-lite.txt
 !requirements-docker-runtime.in
 !requirements-docker-runtime.txt
+!requirements-test.txt
 !requirements-dev.txt
 !requirements-lock.txt
 !constraints.txt
@@ -44,7 +45,6 @@
 !alembic.ini
 
 # Root-level Python modules copied by Dockerfile
-!legacy_app.py
 !main.py
 !settings.py
 !bmi_core.py

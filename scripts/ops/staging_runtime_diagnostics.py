@@ -15,7 +15,6 @@ import os
 from pathlib import Path
 import re
 import selectors
-import shutil
 import stat
 import subprocess  # nosec B404: bounded fixed SSH observer has no stdlib transport replacement (remove-by: 2026-12-31, ref: OPS-03A)
 import sys
@@ -55,9 +54,9 @@ REMOTE_ERRORS = frozenset(
     }
 )
 
-# These reviewed refs are the only substitutions in the fixed remote program.
-BACKEND_REF = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:a78a9d920bb917c395dff08c5bc244bd299fef803c99eca332bbc4b60fdeff26"
-CADDY_REF = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:5b99acd0ffaf7a93822341b64e053fe8d5b5a6bdf0dfd467e31e870c5f49584c"
+# CD 50776573645 supplies the only reviewed target refs for the fixed remote program.
+BACKEND_REF = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:3e94abf0f8e50e1d40b5152dcef81c42d3fa6a84a6dad1ade95ac3c0ec916569"
+CADDY_REF = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:133ff518c7b3d3a6539e8d81d4fd66e151af1a87a8edde526aee815e52b6dde0"
 
 # This text is sent to the already authenticated host's Python stdin. All
 # native argv, SQL, paths and output fields are fixed or selected from the
@@ -76,7 +75,7 @@ import time
 
 PROJECT = "/srv/pulseplate-staging"
 COMPOSE = PROJECT + "/docker-compose.staging.yaml"
-COMPOSE_SOURCE_SHA = "12b0a422b49045a7e7b57112a4eaebb88fa17174a3babbf5ec6fabbc424d31ed"
+COMPOSE_SOURCE_SHA = "2e39516d94a867c914a6eab8cf31d2f5af9c32f2b704d3c6c3505ac4479c6f66"
 BACKEND_REF = __BACKEND_IMAGE_REF__
 CADDY_REF = __CADDY_IMAGE_REF__
 CHECKER = PROJECT + "/scripts/ops/check_staging_security.py"
