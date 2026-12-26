@@ -3106,7 +3106,26 @@ with patch.dict(os.environ, {
                 except ValueError as error: assert error.args==('ocw_record_binding',)
                 else: raise AssertionError('currency-less or foreign known USD admitted:'+arm+':'+str(currency))
                 currency_rejections+=1
-            for amount,currency,status in ((0,'USD','known'),(0.14,'USD','known'),(0.14,None,'unknown')):
+            for amount, status in ((0, 'unknown'), (0.15, 'unknown'), (0.20, 'unknown'), (0.20, 'known')):
+                frozen = json.loads(json.dumps(records))
+                row = next(row for row in frozen if row['arm'] == arm)
+                provider = row['provider']
+                attempt = provider['attempts'][0]
+                declared = {'total_cost': amount, 'currency': 'USD'}
+                attempt['usage']['cost'] = declared
+                attempt['provider_declared_cost'] = dict(declared)
+                attempt['cost_status'] = provider['cost_status'] = status
+                attempt['cost_usd'] = provider['cost_usd'] = amount if status == 'known' else None
+                attempt['cost_basis'] = 'provider_declaration_usd' if status == 'known' else 'unknown_currency'
+                rehash_records(frozen, run)
+                try:
+                    collector.validate_ocw_records(frozen, expected_run=run)
+                except ValueError as error:
+                    assert error.args == ('ocw_record_binding',)
+                else:
+                    raise AssertionError((arm, amount, status))
+                currency_rejections += 1
+            for amount,currency,status in ((0,'USD','known'),(0.14,'USD','known'),(0.15,'USD','known'),(0.14,None,'unknown')):
                 frozen=json.loads(json.dumps(records)); row=next(row for row in frozen if row['arm']==arm)
                 attempt=row['provider']['attempts'][0]; declared={'total_cost':amount}
                 if currency is not None: declared['currency']=currency
@@ -3117,6 +3136,15 @@ with patch.dict(os.environ, {
                 rehash_records(frozen,run)
                 assert collector.validate_ocw_records(frozen,expected_run=run)==frozen
                 currency_positives+=1
+                if amount == 0:
+                    row['provider']['cost_usd'] = False
+                    rehash_records(frozen, run)
+                    try:
+                        collector.validate_ocw_records(frozen, expected_run=run)
+                    except ValueError as error:
+                        assert error.args == ('ocw_record_binding',)
+                    else:
+                        raise AssertionError('boolean aggregate admitted as zero USD')
         run_mutations=[('missing',field,None) for field in run]
         run_mutations += [('root','extra','unadmitted'),('root','id',True),('root','id',''),
             ('root','id','x'*81),('root','id','not admitted'),('root','code_sha',True),
@@ -3449,8 +3477,8 @@ with patch.dict(os.environ, {
         assert '"frozen_usage_rejections": 28' in completed.stdout
         assert '"rehashed_unsafe_query_rejections": 2' in completed.stdout
         assert '"unexpected_guard_failures_preserved": 3' in completed.stdout
-        assert '"frozen_currency_rejections": 8' in completed.stdout
-        assert '"frozen_currency_positives": 6' in completed.stdout
+        assert '"frozen_currency_rejections": 16' in completed.stdout
+        assert '"frozen_currency_positives": 8' in completed.stdout
         assert '"complete_run_rejections": 82' in completed.stdout
     if outcome == "currency-absent":
         assert '"currency_absent_unknown_records": 16' in completed.stdout

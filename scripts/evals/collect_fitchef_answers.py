@@ -2623,20 +2623,19 @@ def _validate_ocw_records(
             declared_cost = usage.get("cost") if usage is not None else None
             if _canonical(attempt.get("provider_declared_cost")) != _canonical(declared_cost):
                 raise ValueError("ocw_record_binding")
-            if _ocw_cost_currency(declared_cost) not in (None, "USD"):
+            currency = _ocw_cost_currency(declared_cost)
+            if currency not in (None, "USD"):
                 raise ValueError("ocw_record_binding")
-            if attempt["cost_status"] == "unknown":
-                if attempt.get("cost_usd") is not None:
+            if currency is None:
+                if attempt["cost_status"] != "unknown" or attempt.get("cost_usd") is not None:
                     raise ValueError("ocw_record_binding")
             elif (
-                type(attempt.get("cost_usd")) not in (int, float)
-                or (type(attempt["cost_usd"]) is float and not math.isfinite(attempt["cost_usd"]))
-                or not 0 <= attempt["cost_usd"] <= 0.15
-                or declared_amount is None
-                or type(declared_cost) is not dict
+                declared_amount is None
+                or declared_amount > _RESERVE_USD
+                or attempt["cost_status"] != "known"
+                or type(attempt.get("cost_usd")) not in (int, float)
                 or attempt["cost_usd"] != declared_amount
                 or attempt.get("cost_basis") != "provider_declaration_usd"
-                or declared_cost.get("currency") != "USD"
                 or attempt.get("invoice_verified") is not False
             ):
                 raise ValueError("ocw_record_binding")
@@ -2659,11 +2658,12 @@ def _validate_ocw_records(
                 )
             ):
                 raise ValueError("ocw_record_binding")
-        known = len(provider["attempts"]) == 1
-        if provider["cost_usd"] != (
-            provider["attempts"][0].get("cost_usd") if known else None
-        ) or provider["cost_status"] != (
-            provider["attempts"][0]["cost_status"] if known else "unknown"
+        single = provider["attempts"][0] if len(provider["attempts"]) == 1 else None
+        aggregate = provider["cost_usd"]
+        if (
+            (aggregate is not None and type(aggregate) not in (int, float))
+            or aggregate != (single.get("cost_usd") if single else None)
+            or provider["cost_status"] != (single["cost_status"] if single else "unknown")
         ):
             raise ValueError("ocw_record_binding")
         draft = row["draft"]
