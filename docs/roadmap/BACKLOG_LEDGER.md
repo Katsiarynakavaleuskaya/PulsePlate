@@ -10076,7 +10076,7 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
     - ✅ All P0 security fixes complete (rate-limiting, tier guards)
     - ✅ All P1 migrations complete (constants extracted, WebSocket secured)
     - 🟡 Repository-owned Web BMR migration merged in PR #2314; staging verification and the telemetry-window start remain unclaimed
-    - 🟡 Versioned nutrition alias retirement requires the exact 30-day zero-hit production gate below
+    - 🟡 Versioned nutrition aliases follow the [production gate or the one-time LEGACY-FINAL-2A exception](#ledger-p2-premium-nutrition-alias-retirement)
   - DoD:
     - All endpoints migrated to modular routers
     - All helpers moved to canonical modules
@@ -10291,12 +10291,18 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
 
 
 <a id="ledger-p2-premium-nutrition-alias-retirement"></a>
-- [ ] P2: Retire versioned premium nutrition aliases after exact-zero production evidence
+- [ ] P2: Retire versioned premium nutrition aliases after exact-zero evidence
   - Owner: @katsiaryna_kavaleuskaya
-  - Priority: P2 (legacy compatibility / telemetry-governed retirement)
-  - Target PR: merged [PR #2319](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2319) (OBS1A application/evidence foundation) → merged [PR #2324](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2324) (OBS1B repository contour) → merged [PR #2331](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2331) (Alembic image collision prerequisite) → merged bounded immutable PG15+pgvector carrier [PR #2347](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2347) → separate future alias-retirement PR
+  - Priority: P2
+  - Target PR: merged [PR #2319](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2319) (OBS1A application/evidence foundation) → merged [PR #2324](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2324) (OBS1B repository contour) → merged [PR #2331](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2331) (Alembic image collision prerequisite) → merged bounded immutable PG15+pgvector carrier [PR #2347](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2347) → open [PR #2530](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2530) (LEGACY-FINAL-2A documentation) → separate LEGACY-FINAL-2B alias-retirement PR
   - Status: ⏳ OBS1A merged as `7e8f0f69e7a893c851cba6a3e3e87ac581b7c9e2`; OBS1B merged as `9fd673cca03ca1fd9cab3cecfba20b70803c5620`; the Alembic image collision prerequisite merged in PR #2331 as `5599317c848bcc9f094b6e9ba486d43c9ee1de2c`. The earlier authorized private-staging attempt stopped before any migration revision executed. PR #2347 replaces the floating local PostgreSQL image only for staging and `production.selfhosted` with one reproducible DHI Alpine PostgreSQL 15.19 plus pgvector 0.8.6 image, an exact existing-package GHCR digest, Trivy 0.74 suppression-free admission, one exact empty UID-70 compatibility mountpoint for fresh Docker named volumes, and fail-closed deploy contracts. Its main-only PostgreSQL compatibility job is credential-free: it consumes only credential-free repository proxy variables, while the protected `pgvector-publish` environment begins only after compatibility admission succeeds. The mountpoint does not repair or mutate existing volumes. Late exact-head review hardening makes the main classifier cover the complete finite pgvector compatibility surface, gives reuse one final read-only main/tag recheck, and requires rendered staging app/worker DSNs to match the local PostgreSQL service before any pull or quiesce. PR #2347 merged as `e5d162168a866b64f1750f396e6034643f210cca` on 2026-09-09. Its first main publication failed; MAIN-RECOVERY-1 owns the distinct CI/CD restoration and exact-main admission proof. This lane does not activate staging, change managed production, deploy production, author `T₀`, start the `30 × 24h` window, classify consumers, or authorize alias retirement; all remain required and unclaimed
-  - Reason (EN): Unknown external consumers must not be broken by inference. Removal of `/api/v1/premium/{bmr,targets,plate,gaps}` is admitted only by complete aggregated production evidence after the repository-owned Web cutover; missing or partial data fails closed. (RU: Удаление versioned aliases разрешается только после полного 30-дневного exact-zero production evidence.)
+  - Reason (EN): A Web cutover alone cannot establish that other clients have stopped using the aliases. The default remains [720 hours of exact-zero production evidence](../deploy/OPERATIONAL_SIGNALS.md#final-30-day-evidence).
+  - **LEGACY-FINAL-2A · owner decision of 2026-12-26.** The owner confirmed internal use only and granted a one-time exception to the production window for LEGACY-FINAL-2B. It covers only POST `/api/v1/premium/bmr`, `/api/v1/premium/targets`, `/api/v1/premium/plate` and `/api/v1/premium/gaps`. This documentation change leaves all routes live. It neither starts production T₀ nor certifies production traffic.
+  - Start 2B only after 2A merges and the synchronized main revision passes verification. Recheck internal-only use and the three exception conditions before removal and again before merge. First external access permanently expires the exception and restores the default rule. Rollback cannot renew it. Missing, stale, conflicting or unsupported evidence means `HOLD`.
+    - Verify the full 30-day staging interval from retained evidence with UTC bounds, source identities, raw results and a current evidence cutoff. Require finite numeric zero for each POST path across all statuses and every serving instance with continuous scrape coverage. Reconcile every later observation through each cutoff, including original `HOLD` receipts and recovery evidence. Any hit, positive current count, unresolved `HOLD` or unexplained gap blocks removal. No new 30-day wait applies.
+    - Check supported clients, including Web Nutrition Setup, against their canonical PRO routes with their actual credential classes. Any remaining dependency or unresolved legacy `200` to PRO `403` mismatch blocks removal. Preserve PRO authorization, public `/premium_bmr` and key-protected `/premium_targets`.
+    - Demonstrate [continuous monitoring and rollback](../deploy/OPERATIONAL_SIGNALS.md#versioned-alias-monitoring) before removal. Keep telemetry verifiers, history and infrastructure unchanged. Scope limits, hooks, CI and review still apply. Release and deployment require separate authorization.
+  - For either evidence path, repeat the [production authorization checks](../deploy/OPERATIONAL_SIGNALS.md#production-authorization-and-baseline) immediately before deploying the release that removes the four aliases. A merge cannot establish eligibility at cutover.
   - Current-PR security prerequisite (EN): On 2026-09-08 the operator revised C3 to adopt the verified official Prometheus main-distroless linux/amd64 image (gRPC v1.83.2) through the existing seven-field v2 selector and retire the unused unmerged derivative builder. Caddy retains gRPC v1.83.1. C3-v1 owned publication is superseded, not achieved: historical receipts 00-30 remain unchanged and no 40-80 publication occurred. Exact-image three-target Trivy and bounded version/config observations are retained; current-head CI, closeout, merge and exact-main proof remain required. No deploy, T0, credential or volume authority is added. Canonical owner: [`PR_2347_CVE_2026_84304_GRPC_GO_DERIVATIVE_REMEDIATION.md`](../security/PR_2347_CVE_2026_84304_GRPC_GO_DERIVATIVE_REMEDIATION.md).
   - Links:
     - `app/security/production_invariants.py`
@@ -10311,11 +10317,13 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
     - `docs/contracts/API_CANONICAL_MAP.md`
     - `docs/architecture/LEGACY_COMPATIBILITY_SEAM.md`
   - DoD:
-    - After separately authorized production activation, record the human-approved `T₀` and evaluate only at `T₁ >= T₀ + 30 × 24h`; staging evidence never starts the production clock
-    - For each exact route `/api/v1/premium/bmr`, `/api/v1/premium/targets`, `/api/v1/premium/plate`, and `/api/v1/premium/gaps`, preserve the query/result evidence for `sum(increase(http_requests_total{method="POST", route="<exact-path>"}[30d])) == 0`
-    - Prove aggregation across every API replica/worker plus complete scrape coverage and retention for the whole window
-    - Confirm there is no known supported consumer; no-data, partial retention, per-process-only evidence, or any hit blocks removal
-    - Remove all and only the admitted versioned aliases in a separate PR with contract and rollback tests
+    - Under the default production rule
+      - After separately authorized production activation, record the human-approved `T₀` and evaluate only at `T₁ >= T₀ + 30 × 24h`; staging evidence never starts the production clock
+      - For each exact route `/api/v1/premium/bmr`, `/api/v1/premium/targets`, `/api/v1/premium/plate`, and `/api/v1/premium/gaps`, preserve the query/result evidence for `sum(increase(http_requests_total{method="POST", route="<exact-path>"}[30d])) == 0`
+      - Prove aggregation across every API replica/worker plus complete scrape coverage and retention for the whole window
+      - Confirm there is no known supported consumer; no-data, partial retention, per-process-only evidence, or any hit blocks removal
+    - For either evidence path
+      - In a separate removal PR, test that only those four POST registrations disappear and each returns the ordinary 404. Verify unchanged public OpenAPI, both root access contracts, canonical PRO response and failure parity including authorization, and monitoring through a tested rollback.
 
 
 <a id="ledger-p1-fastlane-rubyzip-return-to-official"></a>
