@@ -1,39 +1,36 @@
-"""
-Combined coverage tests for premium week functionality.
-Includes tests from coverage_96, coverage_97, additional_coverage, and coverage_boost.
-"""
+"""HTTP and model contracts for the legacy premium weekly plan."""
+
+from __future__ import annotations
 
 import os
-from typing import Any, Dict, Generator
+from collections.abc import Iterator
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
-
-import app as app_mod
 
 
 @pytest.fixture
-def premium_client(monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient, None, None]:
-    """Fixture for premium week tests with proper environment setup."""
-    monkeypatch.setenv("API_KEY", "test_key")
-    monkeypatch.setenv("API_KEY_REQUIRED", "true")
-
-    # Create test client
-    app_instance = app_mod.app
-    if app_instance is None:
-        pytest.skip("App instance not available")
-    client = TestClient(app_instance)
-
-    try:
-        yield client
-    finally:
-        client.close()
+def weekly_environment(
+    test_environment: None, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Require the test key and VIP throughout the managed client's lifespan."""
+    previous = {
+        key: os.getenv(key) for key in ("API_KEY", "API_KEY_REQUIRED", "VIP_MODULE_ENABLED")
+    }
+    with monkeypatch.context() as patch:
+        patch.setenv("API_KEY", "test_key")
+        patch.setenv("API_KEY_REQUIRED", "true")
+        patch.setenv("VIP_MODULE_ENABLED", "true")
+        yield
+    assert {key: os.getenv(key) for key in previous} == previous
 
 
+@pytest.mark.usefixtures("weekly_environment")
 class TestPremiumWeekCoverageCombined:
     """Combined test class for premium week coverage."""
 
-    def test_premium_week_plan_creation(self, premium_client: TestClient) -> None:
+    def test_premium_week_plan_creation(self, client: TestClient) -> None:
         """Test basic premium week plan creation."""
         payload = {
             "sex": "male",
@@ -46,18 +43,19 @@ class TestPremiumWeekCoverageCombined:
             "diet_flags": [],
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
         )
 
         assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/json")
         data = response.json()
         assert "daily_menus" in data
         assert "weekly_coverage" in data
 
-    def test_premium_week_plan_creation_female(self, premium_client: TestClient) -> None:
+    def test_premium_week_plan_creation_female(self, client: TestClient) -> None:
         """Test premium week plan creation for female."""
         payload = {
             "sex": "female",
@@ -70,7 +68,7 @@ class TestPremiumWeekCoverageCombined:
             "diet_flags": [],
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -78,7 +76,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code == 200
 
-    def test_premium_week_plan_creation_athlete(self, premium_client: TestClient) -> None:
+    def test_premium_week_plan_creation_athlete(self, client: TestClient) -> None:
         """Test premium week plan creation for athlete."""
         payload = {
             "sex": "male",
@@ -91,7 +89,7 @@ class TestPremiumWeekCoverageCombined:
             "diet_flags": [],
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -99,7 +97,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code == 200
 
-    def test_premium_week_plan_creation_pregnant(self, premium_client: TestClient) -> None:
+    def test_premium_week_plan_creation_pregnant(self, client: TestClient) -> None:
         """Test premium week plan creation for pregnant woman."""
         payload = {
             "sex": "female",
@@ -112,7 +110,7 @@ class TestPremiumWeekCoverageCombined:
             "diet_flags": ["pregnant"],
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -121,7 +119,7 @@ class TestPremiumWeekCoverageCombined:
         # Pregnant flag may trigger stricter validation; 200 indicates success for this profile.
         assert response.status_code in [200, 422]
 
-    def test_premium_week_plan_creation_russian(self, premium_client: TestClient) -> None:
+    def test_premium_week_plan_creation_russian(self, client: TestClient) -> None:
         """Test premium week plan creation in Russian."""
         payload = {
             "sex": "male",
@@ -134,7 +132,7 @@ class TestPremiumWeekCoverageCombined:
             "diet_flags": [],
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -142,7 +140,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code == 200
 
-    def test_premium_week_plan_creation_spanish(self, premium_client: TestClient) -> None:
+    def test_premium_week_plan_creation_spanish(self, client: TestClient) -> None:
         """Test premium week plan creation in Spanish."""
         payload = {
             "sex": "female",
@@ -155,7 +153,7 @@ class TestPremiumWeekCoverageCombined:
             "diet_flags": [],
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -163,7 +161,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code == 200
 
-    def test_premium_week_plan_creation_edge_ages(self, premium_client: TestClient) -> None:
+    def test_premium_week_plan_creation_edge_ages(self, client: TestClient) -> None:
         """Test premium week plan creation with edge ages."""
         # Test with minimum age
         payload_min = {
@@ -177,7 +175,7 @@ class TestPremiumWeekCoverageCombined:
             "diet_flags": [],
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload_min,
             headers={"X-API-Key": "test_key"},
@@ -185,7 +183,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code == 200
 
-    def test_premium_week_plan_creation_validation_errors(self, premium_client: TestClient) -> None:
+    def test_premium_week_plan_creation_validation_errors(self, client: TestClient) -> None:
         """Test premium week plan creation with validation errors."""
         # Test with missing required fields
         invalid_payload = {
@@ -198,7 +196,7 @@ class TestPremiumWeekCoverageCombined:
             "diet_flags": [],
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=invalid_payload,
             headers={"X-API-Key": "test_key"},
@@ -206,7 +204,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code in [400, 422]
 
-    def test_premium_week_plan_creation_malformed_json(self, premium_client: TestClient) -> None:
+    def test_premium_week_plan_creation_malformed_json(self, client: TestClient) -> None:
         """Test premium week plan creation with malformed JSON."""
         # This test would need to be implemented with raw request
         # For now, we'll test with invalid data types
@@ -221,7 +219,7 @@ class TestPremiumWeekCoverageCombined:
             "diet_flags": [],
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=invalid_payload,
             headers={"X-API-Key": "test_key"},
@@ -229,9 +227,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code in [400, 422]
 
-    def test_premium_week_plan_creation_truly_malformed_json(
-        self, premium_client: TestClient
-    ) -> None:
+    def test_premium_week_plan_creation_truly_malformed_json(self, client: TestClient) -> None:
         """Test premium week plan creation with truly malformed JSON syntax."""
         # Missing closing bracket and brace - intentionally malformed
         malformed_json = (
@@ -240,7 +236,7 @@ class TestPremiumWeekCoverageCombined:
             '"goal": "maintain", "lang": "en", "diet_flags": ['
         )
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             content=malformed_json,
             headers={
@@ -252,7 +248,7 @@ class TestPremiumWeekCoverageCombined:
         # The API should reject malformed JSON with a 400 or 422 error
         assert response.status_code in [400, 422]
 
-    def test_premium_week_plan_creation_high_weight(self, premium_client: TestClient) -> None:
+    def test_premium_week_plan_creation_high_weight(self, client: TestClient) -> None:
         """Test premium week plan creation with high weight."""
         payload = {
             "sex": "male",
@@ -265,7 +261,7 @@ class TestPremiumWeekCoverageCombined:
             "diet_flags": [],
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -273,7 +269,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code in [200, 503, 403, 422]
 
-    def test_premium_week_plan_creation_low_weight(self, premium_client: TestClient) -> None:
+    def test_premium_week_plan_creation_low_weight(self, client: TestClient) -> None:
         """Test premium week plan creation with low weight."""
         payload = {
             "sex": "female",
@@ -286,7 +282,7 @@ class TestPremiumWeekCoverageCombined:
             "diet_flags": [],
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -294,7 +290,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code in [200, 503, 403, 422]
 
-    def test_premium_week_plan_creation_tall_person(self, premium_client: TestClient) -> None:
+    def test_premium_week_plan_creation_tall_person(self, client: TestClient) -> None:
         """Test premium week plan creation for tall person."""
         payload = {
             "sex": "male",
@@ -307,7 +303,7 @@ class TestPremiumWeekCoverageCombined:
             "diet_flags": [],
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -315,7 +311,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code in [200, 503, 403, 422]
 
-    def test_premium_week_plan_creation_short_person(self, premium_client: TestClient) -> None:
+    def test_premium_week_plan_creation_short_person(self, client: TestClient) -> None:
         """Test premium week plan creation for short person."""
         payload = {
             "sex": "female",
@@ -328,7 +324,7 @@ class TestPremiumWeekCoverageCombined:
             "diet_flags": [],
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -336,7 +332,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code in [200, 503, 403, 422]
 
-    def test_premium_week_plan_creation_teen(self, premium_client: TestClient) -> None:
+    def test_premium_week_plan_creation_teen(self, client: TestClient) -> None:
         """Test premium week plan creation for teenager."""
         payload = {
             "sex": "male",
@@ -349,7 +345,7 @@ class TestPremiumWeekCoverageCombined:
             "diet_flags": [],
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -357,7 +353,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code in [200, 503, 403, 422]
 
-    def test_premium_week_plan_creation_elderly(self, premium_client: TestClient) -> None:
+    def test_premium_week_plan_creation_elderly(self, client: TestClient) -> None:
         """Test premium week plan creation for elderly person."""
         payload = {
             "sex": "female",
@@ -370,7 +366,7 @@ class TestPremiumWeekCoverageCombined:
             "diet_flags": [],
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -378,7 +374,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code in [200, 503, 403, 422]
 
-    def test_premium_week_plan_creation_high_activity(self, premium_client: TestClient) -> None:
+    def test_premium_week_plan_creation_high_activity(self, client: TestClient) -> None:
         """Test premium week plan creation with high activity level."""
         payload = {
             "sex": "male",
@@ -391,7 +387,7 @@ class TestPremiumWeekCoverageCombined:
             "diet_flags": [],
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -399,7 +395,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code in [200, 503, 403, 422]
 
-    def test_premium_week_plan_creation_low_activity(self, premium_client: TestClient) -> None:
+    def test_premium_week_plan_creation_low_activity(self, client: TestClient) -> None:
         """Test premium week plan creation with low activity level."""
         payload = {
             "sex": "female",
@@ -412,7 +408,7 @@ class TestPremiumWeekCoverageCombined:
             "diet_flags": [],
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -420,7 +416,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code in [200, 503, 403, 422]
 
-    def test_premium_week_plan_creation_weight_loss_goal(self, premium_client: TestClient) -> None:
+    def test_premium_week_plan_creation_weight_loss_goal(self, client: TestClient) -> None:
         """Test premium week plan creation with weight loss goal."""
         payload = {
             "sex": "male",
@@ -433,7 +429,7 @@ class TestPremiumWeekCoverageCombined:
             "diet_flags": [],
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -441,7 +437,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code in [200, 503, 403, 422]
 
-    def test_premium_week_plan_creation_weight_gain_goal(self, premium_client: TestClient) -> None:
+    def test_premium_week_plan_creation_weight_gain_goal(self, client: TestClient) -> None:
         """Test premium week plan creation with weight gain goal."""
         payload = {
             "sex": "male",
@@ -454,7 +450,7 @@ class TestPremiumWeekCoverageCombined:
             "diet_flags": [],
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -462,12 +458,12 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code in [200, 503, 403, 422]
 
-    def test_week_plan_missing_all_fields_line_140(self, premium_client: TestClient) -> None:
+    def test_week_plan_missing_all_fields_line_140(self, client: TestClient) -> None:
         """Test line 140: WeekPlanRequest with all fields missing."""
         # Test with empty payload
-        payload: Dict[str, Any] = {}
+        payload: dict[str, object] = {}
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -475,7 +471,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code in [400, 422]
 
-    def test_week_plan_valid_request(self, premium_client: TestClient) -> None:
+    def test_week_plan_valid_request(self, client: TestClient) -> None:
         """Test valid week plan request."""
         payload = {
             "sex": "male",
@@ -488,7 +484,7 @@ class TestPremiumWeekCoverageCombined:
             "diet_flags": [],
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -496,9 +492,9 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code in [200, 503, 403, 422]
 
-    def test_week_plan_targets_only_returns_422(self, premium_client: TestClient) -> None:
+    def test_week_plan_targets_only_returns_422(self, client: TestClient) -> None:
         """Targets-only payloads should be rejected with validation error instead of 500."""
-        payload: Dict[str, Any] = {
+        payload: dict[str, object] = {
             "targets": {
                 "kcal": 2000.0,
                 "protein": 80.0,
@@ -510,17 +506,18 @@ class TestPremiumWeekCoverageCombined:
             "diet_flags": [],
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
         )
 
         assert response.status_code == 422
+        assert response.headers["content-type"].startswith("application/json")
         detail = response.json().get("detail", "")
         assert "Targets-based weekly plans are not supported" in str(detail)
 
-    def test_week_plan_with_macros_validation(self, premium_client: TestClient) -> None:
+    def test_week_plan_with_macros_validation(self, client: TestClient) -> None:
         """Test week plan with macros validation."""
         payload = {
             "sex": "male",
@@ -540,7 +537,7 @@ class TestPremiumWeekCoverageCombined:
             },
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -548,7 +545,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code in [200, 503, 403, 422]
 
-    def test_week_plan_with_micros_validation(self, premium_client: TestClient) -> None:
+    def test_week_plan_with_micros_validation(self, client: TestClient) -> None:
         """Test week plan with micronutrients validation."""
         payload = {
             "sex": "male",
@@ -567,7 +564,7 @@ class TestPremiumWeekCoverageCombined:
             },
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -575,7 +572,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code in [200, 503, 403, 422]
 
-    def test_week_plan_with_invalid_macros(self, premium_client: TestClient) -> None:
+    def test_week_plan_with_invalid_macros(self, client: TestClient) -> None:
         """Test week plan with invalid macros.
 
         The TargetsIn model has validation that rejects negative values.
@@ -602,7 +599,7 @@ class TestPremiumWeekCoverageCombined:
             },
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -610,7 +607,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code in [400, 422]
 
-    def test_week_plan_with_invalid_micros(self, premium_client: TestClient) -> None:
+    def test_week_plan_with_invalid_micros(self, client: TestClient) -> None:
         """Test week plan with invalid micronutrients.
 
         The TargetsIn model has validation that rejects negative values.
@@ -636,7 +633,7 @@ class TestPremiumWeekCoverageCombined:
             },
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -644,7 +641,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code in [400, 422]
 
-    def test_week_plan_with_negative_macros(self, premium_client: TestClient) -> None:
+    def test_week_plan_with_negative_macros(self, client: TestClient) -> None:
         """Test week plan with negative macros.
 
         The TargetsIn model has validation that rejects negative values.
@@ -671,7 +668,7 @@ class TestPremiumWeekCoverageCombined:
             },
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -679,7 +676,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code in [400, 422]
 
-    def test_week_plan_with_negative_micros(self, premium_client: TestClient) -> None:
+    def test_week_plan_with_negative_micros(self, client: TestClient) -> None:
         """Test week plan with negative micronutrients.
 
         The TargetsIn model has validation that rejects negative values.
@@ -705,7 +702,7 @@ class TestPremiumWeekCoverageCombined:
             },
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -713,7 +710,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code in [400, 422]
 
-    def test_week_plan_with_non_numeric_macros(self, premium_client: TestClient) -> None:
+    def test_week_plan_with_non_numeric_macros(self, client: TestClient) -> None:
         """macros values must be numeric and non-boolean."""
         payload = {
             "sex": "male",
@@ -734,7 +731,7 @@ class TestPremiumWeekCoverageCombined:
             },
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -742,7 +739,7 @@ class TestPremiumWeekCoverageCombined:
 
         assert response.status_code in [400, 422]
 
-    def test_week_plan_with_non_numeric_micros(self, premium_client: TestClient) -> None:
+    def test_week_plan_with_non_numeric_micros(self, client: TestClient) -> None:
         """micro values must be numeric and non-boolean."""
         payload = {
             "sex": "male",
@@ -763,7 +760,7 @@ class TestPremiumWeekCoverageCombined:
             },
         }
 
-        response = premium_client.post(
+        response = client.post(
             "/api/v1/premium/plan/week",
             json=payload,
             headers={"X-API-Key": "test_key"},
@@ -794,7 +791,8 @@ def test_targets_in_micro_type_validation_direct() -> None:
         )
 
 
-def test_week_plan_validator_accepts_low_numeric_values(premium_client: TestClient) -> None:
+@pytest.mark.usefixtures("weekly_environment")
+def test_week_plan_validator_accepts_low_numeric_values(client: TestClient) -> None:
     """Test that WeekPlanRequest validator accepts valid non-None/falsy numeric values.
 
     Regression test ensuring the validator uses explicit 'is not None' checks rather than
@@ -814,7 +812,7 @@ def test_week_plan_validator_accepts_low_numeric_values(premium_client: TestClie
         "diet_flags": [],
     }
 
-    response = premium_client.post(
+    response = client.post(
         "/api/v1/premium/plan/week",
         json=payload,
         headers={"X-API-Key": "test_key"},
@@ -826,6 +824,7 @@ def test_week_plan_validator_accepts_low_numeric_values(premium_client: TestClie
 
     # If it's 422, make sure it's NOT because of the falsy value bug
     if response.status_code == 422:
+        assert response.headers["content-type"].startswith("application/json")
         error_detail = response.json().get("detail", "")
         # Should NOT contain the "all profile fields must be present" error
         assert "all profile fields" not in str(error_detail).lower()
