@@ -1052,7 +1052,7 @@ def test_native_guide_examples_match_bindings_and_override_boundary(
         assert "model" not in args and "reasoning_effort" not in args
     else:
         fields |= {"fork_turns", "model", "reasoning_effort"}
-        assert args["model"] == "gpt-5.6-sol"
+        assert args["model"] == "gpt-6.2-sol"
         assert args["reasoning_effort"] == effort
         assert args["fork_turns"] == "none"
     assert set(args) == fields
