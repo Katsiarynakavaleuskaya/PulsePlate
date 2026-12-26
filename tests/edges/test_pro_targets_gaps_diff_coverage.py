@@ -15,9 +15,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from app import app
-from app.middleware.api_tiers import TEST_KEY_PRO
-from app.routers import legacy_premium_nutrition
+from app.routers import legacy_premium_nutrition, pro_nutrition_contracts
 from app.schemas.premium_contracts import (
     NutrientGapsRequest,
     NutrientGapsResponse,
@@ -32,13 +30,6 @@ from core.nutrition_utils import alias_micros, clamp_daily_kcal, ensure_priority
 
 _LEGACY_HEADER_VALUE = "targets-gaps-edge-value"
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-
-
-@pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
-    monkeypatch.setenv("API_KEY", _LEGACY_HEADER_VALUE)
-    with TestClient(app) as test_client:
-        yield test_client
 
 
 def _request(
@@ -101,8 +92,9 @@ def _assert_http_exception(
     assert raised.value.detail == detail
 
 
-def test_canonical_targets_route_and_deprecated_validation_envelope(
+def test_canonical_targets_route_and_validation_envelope(
     client: TestClient,
+    pro_headers: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -113,7 +105,7 @@ def test_canonical_targets_route_and_deprecated_validation_envelope(
 
     canonical = client.post(
         "/api/v1/pro/nutrition/targets",
-        headers={"X-API-Key": TEST_KEY_PRO},
+        headers=pro_headers,
         json=_payload(lang="es"),
     )
 
@@ -126,35 +118,37 @@ def test_canonical_targets_route_and_deprecated_validation_envelope(
         "message": "Keep hydration within the calculated range",
     } in canonical_payload["warnings"]
 
-    deprecated_invalid = client.post(
-        "/api/v1/premium/targets",
-        headers={"X-API-Key": _LEGACY_HEADER_VALUE},
+    invalid = client.post(
+        "/api/v1/pro/nutrition/targets",
+        headers=pro_headers,
         json=_payload(unexpected="not-part-of-the-wire-contract"),
     )
 
-    assert deprecated_invalid.status_code == 422
-    assert deprecated_invalid.headers["content-type"].startswith("application/json")
-    assert deprecated_invalid.json()["detail"]
+    assert invalid.status_code == 422
+    assert invalid.headers["content-type"].startswith("application/json")
+    assert invalid.json()["detail"][0]["loc"] == ["body", "unexpected"]
+    assert invalid.json()["detail"][0]["type"] == "extra_forbidden"
 
 
-def test_legacy_target_and_gaps_routes_execute_canonical_services(
+def test_pro_targets_and_gaps_and_legacy_root_execute_canonical_services(
     client: TestClient,
+    pro_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    headers = {"X-API-Key": _LEGACY_HEADER_VALUE}
-
-    deprecated_targets = client.post(
-        "/api/v1/premium/targets",
-        headers=headers,
+    monkeypatch.setenv("API_KEY", _LEGACY_HEADER_VALUE)
+    canonical_targets = client.post(
+        "/api/v1/pro/nutrition/targets",
+        headers=pro_headers,
         json=_payload(),
     )
     strict_targets = client.post(
         "/premium_targets",
-        headers=headers,
+        headers={"X-API-Key": _LEGACY_HEADER_VALUE},
         json=_payload(),
     )
     gaps = client.post(
-        "/api/v1/premium/gaps",
-        headers=headers,
+        "/api/v1/pro/nutrition/gaps",
+        headers=pro_headers,
         json={
             "user_profile": _payload(lang="ru_RU"),
             "consumed_nutrients": {
@@ -165,7 +159,7 @@ def test_legacy_target_and_gaps_routes_execute_canonical_services(
         },
     )
 
-    assert deprecated_targets.status_code == 200
+    assert canonical_targets.status_code == 200
     assert strict_targets.status_code == 200
     assert gaps.status_code == 200
     assert gaps.headers["content-type"].startswith("application/json")
@@ -575,7 +569,7 @@ def test_plate_alignment_uses_resolved_builder_override() -> None:
     assert aligned is True
 
 
-def test_retained_legacy_route_handlers_delegate_exactly_once(
+def test_pro_and_root_handlers_delegate_exactly_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     target_calls: list[tuple[WHOTargetsRequest, bool]] = []
@@ -601,7 +595,12 @@ def test_retained_legacy_route_handlers_delegate_exactly_once(
         _targets_delegate,
     )
     monkeypatch.setattr(
-        legacy_premium_nutrition,
+        pro_nutrition_contracts,
+        "generate_who_targets_response",
+        _targets_delegate,
+    )
+    monkeypatch.setattr(
+        pro_nutrition_contracts,
         "analyze_nutrient_gaps_response",
         _gaps_delegate,
     )
@@ -609,11 +608,11 @@ def test_retained_legacy_route_handlers_delegate_exactly_once(
     gaps_request = _gaps_request()
 
     strict_result = asyncio.run(legacy_premium_nutrition.premium_targets_legacy(request))
-    alias_result = asyncio.run(legacy_premium_nutrition.api_who_targets(_payload()))
-    gaps_result = asyncio.run(legacy_premium_nutrition.api_nutrient_gaps(gaps_request))
+    pro_result = asyncio.run(pro_nutrition_contracts.pro_nutrition_targets(request))
+    gaps_result = asyncio.run(pro_nutrition_contracts.pro_nutrition_gaps(gaps_request))
 
     assert strict_result is target_marker
-    assert alias_result is target_marker
+    assert pro_result is target_marker
     assert gaps_result is gaps_marker
     assert target_calls == [(request, False), (request, True)]
     assert gaps_calls == [gaps_request]
@@ -681,11 +680,8 @@ def test_targets_and_gaps_runtime_owners_do_not_resolve_through_legacy_facades()
     pro_router = _REPO_ROOT / "app/routers/pro_nutrition_contracts.py"
     legacy_router = _REPO_ROOT / "app/routers/legacy_premium_nutrition.py"
     for path, function_names in (
-        (pro_router, ("pro_nutrition_targets",)),
-        (
-            legacy_router,
-            ("api_who_targets", "premium_targets_legacy", "api_nutrient_gaps"),
-        ),
+        (pro_router, ("pro_nutrition_targets", "pro_nutrition_gaps")),
+        (legacy_router, ("premium_targets_legacy",)),
     ):
         router_tree = ast.parse(path.read_text(encoding="utf-8"))
         _assert_no_module_scope_legacy_imports(router_tree)

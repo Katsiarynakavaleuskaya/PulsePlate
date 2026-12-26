@@ -492,6 +492,7 @@ def test_metrics_build_is_atomic_on_late_constructor_failure(
     assert metrics_mod._build_metrics() is None
     exposed = prometheus_client.generate_latest(global_registry).decode()
     for metric_name in (
+        "premium_alias_post_",
         "http_requests_total",
         "http_request_duration_seconds",
         "ws_connect_total",
@@ -532,6 +533,7 @@ def test_metrics_atomic_global_registration_preserves_duplicate_owner_without_or
     exposed = prometheus_client.generate_latest(global_registry).decode()
     assert "ws_active_connections" in exposed
     for metric_name in (
+        "premium_alias_post_",
         "http_requests_total",
         "http_request_duration_seconds",
         "ws_connect_total",
@@ -1217,23 +1219,113 @@ def test_premium_alias_zero_series_is_closed_numeric_census() -> None:
         )
 
 
-def test_premium_alias_request_records_exact_route_and_status(client: TestClient) -> None:
-    before = client.get("/metrics").text
-    response = client.post("/api/v1/premium/bmr", json={})
-    assert response.status_code == 422
-    after = client.get("/metrics").text
+def test_premium_alias_post_ingress_without_routes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unmatched requests keep the generic unknown label and separate POST counters."""
+    import prometheus_client
 
-    route = "/api/v1/premium/bmr"
-    assert _metric_sample(after, method="POST", route=route, status="200") is not None
-    assert _metric_value(after, method="POST", route=route, status="422") >= (
-        _metric_value(before, method="POST", route=route, status="422") + 1
-    )
+    import app.middleware.metrics as metrics_mod
+
+    registry = prometheus_client.CollectorRegistry(auto_describe=True)
+    monkeypatch.setattr(prometheus_client, "REGISTRY", registry)
+    metrics = metrics_mod._build_metrics()
+    assert metrics is not None
+    monkeypatch.setattr(metrics_mod, "PROMETHEUS_METRICS", metrics)
+    isolated = FastAPI()
+    register_metrics(isolated)
+
+    def ingress_counts() -> dict[str, float]:
+        result: dict[str, float] = {}
+        for family in registry.collect():
+            for sample in family.samples:
+                if sample.name.startswith("premium_alias_post_") and sample.name.endswith("_total"):
+                    assert sample.labels == {"status": "404"}
+                    assert sample.name not in result
+                    result[sample.name] = sample.value
+        return result
+
+    aliases = ("bmr", "targets", "plate", "gaps")
+    expected = {f"premium_alias_post_{name}_total": 0.0 for name in aliases}
+    assert ingress_counts() == expected
+    with open_test_client(isolated, follow_redirects=False) as probe:
+        for name in aliases:
+            path = f"/api/v1/premium/{name}"
+            response = probe.post(
+                path,
+                params={"q": "private-query"},
+                headers={"X-API-Key": "private-header"},
+                json={"input": "private-body"},
+            )
+            assert response.status_code == 404
+            expected[f"premium_alias_post_{name}_total"] += 1
+            assert ingress_counts() == expected
+            assert (
+                registry.get_sample_value(
+                    "http_requests_total", {"method": "POST", "route": path, "status": "404"}
+                )
+                is None
+            )
+        assert registry.get_sample_value(
+            "http_requests_total", {"method": "POST", "route": "unknown", "status": "404"}
+        ) == len(aliases)
+
+        for name in aliases:
+            path = f"/api/v1/premium/{name}"
+            assert probe.get(path).status_code == 404
+            for other in (
+                f"{path}/",
+                f"{path}/private-suffix",
+                f"/premium_{name}",
+                f"/api/v1/pro/nutrition/{name}",
+            ):
+                assert probe.post(other).status_code == 404
+        assert ingress_counts() == expected
+    assert b"private-" not in prometheus_client.generate_latest(registry)
 
 
-@pytest.mark.parametrize("status_code", [401, 403, 422, 500])
+@pytest.mark.parametrize("endpoint", ["bmr", "targets", "plate", "gaps"])
+def test_retired_post_metrics_preserve_ingress_and_unknown_route(
+    client: TestClient, endpoint: str
+) -> None:
+    from prometheus_client.parser import text_string_to_metric_families
+
+    def snapshot() -> tuple[float, float]:
+        response = client.get("/metrics")
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/plain")
+        route = f"/api/v1/premium/{endpoint}"
+        assert _metric_sample(response.text, method="POST", route=route, status="200") == 0
+        assert _metric_sample(response.text, method="POST", route=route, status="404") is None
+        (count,) = (
+            sample.value
+            for family in text_string_to_metric_families(response.text)
+            for sample in family.samples
+            if sample.name == f"premium_alias_post_{endpoint}_total"
+            and sample.labels == {"status": "404"}
+        )
+        return count, _metric_value(response.text, method="POST", route="unknown", status="404")
+
+    before, unknown = snapshot()
+    response = client.post(f"/api/v1/premium/{endpoint}", json={}, follow_redirects=False)
+    assert response.status_code == 404
+    assert snapshot() == (before + 1, unknown + 1)
+
+
+@pytest.mark.parametrize(
+    ("status_code", "failed_counter"),
+    [
+        (200, None),
+        (401, None),
+        (403, None),
+        (422, None),
+        (500, None),
+        (404, "ingress"),
+        (404, "http"),
+    ],
+)
 def test_premium_alias_metrics_preserve_error_statuses(
     monkeypatch: pytest.MonkeyPatch,
     status_code: int,
+    failed_counter: str | None,
 ) -> None:
     from starlette.requests import Request
     from starlette.responses import Response
@@ -1241,6 +1333,7 @@ def test_premium_alias_metrics_preserve_error_statuses(
     import app.middleware.metrics as metrics_mod
 
     recorded: list[tuple[str, str, str]] = []
+    ingress: list[str] = []
 
     class _Child:
         def inc(self, amount: float = 1.0) -> None:
@@ -1251,6 +1344,8 @@ def test_premium_alias_metrics_preserve_error_statuses(
 
     class _Counter:
         def labels(self, *, method: str, route: str, status: str) -> _Child:
+            if failed_counter == "http":
+                raise RuntimeError("HTTP counter offline")
             recorded.append((method, route, status))
             return _Child()
 
@@ -1259,11 +1354,20 @@ def test_premium_alias_metrics_preserve_error_statuses(
             assert (method, route, status) == recorded[-1]
             return _Child()
 
+    class _IngressCounter:
+        def labels(self, *, status: str) -> _Child:
+            if failed_counter == "ingress":
+                raise RuntimeError("Ingress counter offline")
+            ingress.append(status)
+            return _Child()
+
     class _Metrics:
         requests_total = _Counter()
         request_duration_seconds = _Histogram()
+        premium_alias_posts = {"/api/v1/premium/bmr": _IngressCounter()}
 
     async def _call_next(_request: Request) -> Response:
+        _request.scope["path"] = "/rewritten"
         return Response(status_code=status_code)
 
     monkeypatch.setattr(metrics_mod, "PROMETHEUS_METRICS", _Metrics())
@@ -1291,7 +1395,9 @@ def test_premium_alias_metrics_preserve_error_statuses(
     response = asyncio.run(metrics_mod.metrics_middleware(request, _call_next))
 
     assert response.status_code == status_code
-    assert recorded == [("POST", "/api/v1/premium/bmr", str(status_code))]
+    expected = [("POST", "/api/v1/premium/bmr", str(status_code))]
+    assert recorded == ([] if failed_counter == "http" else expected)
+    assert ingress == ([] if failed_counter == "ingress" else [str(status_code)])
 
 
 def _write_scrape_key(file_name: Path, token: str) -> None:
@@ -1586,7 +1692,7 @@ def test_metrics_only_key_authenticates_only_metrics_route(
 
     metrics_response = client.get("/metrics", headers={"X-API-Key": token})
     protected_response = client.post(
-        "/api/v1/premium/bmr",
+        "/premium_targets",
         headers={"X-API-Key": token},
         json={},
     )

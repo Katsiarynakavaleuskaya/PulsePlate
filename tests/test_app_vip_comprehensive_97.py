@@ -3,6 +3,7 @@ import os
 from unittest.mock import patch
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app.effective_routes import iter_effective_route_candidates, route_path
 from app.services import pro_nutrition_plate
@@ -13,9 +14,10 @@ class TestAppVIPComprehensive97:
 
     def test_premium_plate_fallback_mode(
         self,
-        test_client,
+        test_client: TestClient,
         monkeypatch: pytest.MonkeyPatch,
-    ):
+        pro_headers: dict[str, str],
+    ) -> None:
         """Test premium plate endpoint in fallback mode when backends are unavailable."""
         # This tests lines 1338-1399 in app.py (the fallback code path)
         client = test_client
@@ -34,7 +36,7 @@ class TestAppVIPComprehensive97:
             None,
         )
         response = client.post(
-            "/api/v1/premium/plate",
+            "/api/v1/pro/nutrition/plate",
             json={
                 "sex": "male",
                 "age": 30,
@@ -43,19 +45,21 @@ class TestAppVIPComprehensive97:
                 "activity": "moderate",
                 "goal": "maintain",
             },
-            headers={"X-API-Key": "test_key"},
+            headers=pro_headers,
         )
 
         assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/json")
         data = response.json()
         assert "kcal" in data
         assert "macros" in data
 
     def test_premium_plate_fallback_with_build_nutrition_targets(
         self,
-        test_client,
+        test_client: TestClient,
         monkeypatch: pytest.MonkeyPatch,
-    ):
+        pro_headers: dict[str, str],
+    ) -> None:
         """Test premium plate fallback with build_nutrition_targets available."""
         # This tests lines 1358-1377 in app.py (the WHO targets alignment in fallback)
         client = test_client
@@ -74,7 +78,7 @@ class TestAppVIPComprehensive97:
             None,
         )
         response = client.post(
-            "/api/v1/premium/plate",
+            "/api/v1/pro/nutrition/plate",
             json={
                 "sex": "male",
                 "age": 30,
@@ -83,19 +87,23 @@ class TestAppVIPComprehensive97:
                 "activity": "moderate",
                 "goal": "maintain",
             },
-            headers={"X-API-Key": "test_key"},
+            headers=pro_headers,
         )
 
         assert response.status_code == 200
 
-    def test_premium_plate_feature_flag_disabled(self, test_client):
+    def test_premium_plate_feature_flag_disabled(
+        self,
+        test_client: TestClient,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Test premium plate endpoint when FEATURE_PREMIUM_NUTRITION is disabled."""
         # This tests lines 1402-1408 in app.py
         client = test_client
 
         with patch.dict(os.environ, {"FEATURE_PREMIUM_NUTRITION": "false"}):
             response = client.post(
-                "/api/v1/premium/plate",
+                "/api/v1/pro/nutrition/plate",
                 json={
                     "sex": "male",
                     "age": 30,
@@ -104,20 +112,25 @@ class TestAppVIPComprehensive97:
                     "activity": "moderate",
                     "goal": "maintain",
                 },
-                headers={"X-API-Key": "test_key"},
+                headers=pro_headers,
             )
 
             # Should return 503 when feature is disabled
             assert response.status_code == 503
+            assert response.headers["content-type"].startswith("application/json")
             assert "Enhanced plate feature not available" in response.json().get("detail", "")
 
-    def test_premium_plate_with_diet_flags(self, test_client):
+    def test_premium_plate_with_diet_flags(
+        self,
+        test_client: TestClient,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Test premium plate endpoint with diet flags."""
         # This tests the diet_flags handling in lines around 1420-1430
         client = test_client
 
         response = client.post(
-            "/api/v1/premium/plate",
+            "/api/v1/pro/nutrition/plate",
             json={
                 "sex": "female",
                 "age": 25,
@@ -128,10 +141,11 @@ class TestAppVIPComprehensive97:
                 "deficit_pct": 15,
                 "diet_flags": ["VEG", "GF"],
             },
-            headers={"X-API-Key": "test_key"},
+            headers=pro_headers,
         )
 
         assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/json")
         data = response.json()
         meal_titles = " ".join(meal["title"] for meal in data["meals"])
         assert "тофу" in meal_titles
@@ -140,13 +154,17 @@ class TestAppVIPComprehensive97:
         assert "Рис" not in meal_titles
         assert "Гречка" in meal_titles
 
-    def test_premium_plate_macro_alignment(self, test_client):
+    def test_premium_plate_macro_alignment(
+        self,
+        test_client: TestClient,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Test premium plate macro alignment with WHO targets."""
         # This tests lines 1474-1520 in app.py
         client = test_client
 
         response = client.post(
-            "/api/v1/premium/plate",
+            "/api/v1/pro/nutrition/plate",
             json={
                 "sex": "male",
                 "age": 35,
@@ -156,10 +174,11 @@ class TestAppVIPComprehensive97:
                 "goal": "gain",
                 "surplus_pct": 10,
             },
-            headers={"X-API-Key": "test_key"},
+            headers=pro_headers,
         )
 
         assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/json")
         data = response.json()
         macros = data["macros"]
         assert set(macros) == {
@@ -176,9 +195,10 @@ class TestAppVIPComprehensive97:
 
     def test_premium_plate_heuristic_fallback(
         self,
-        test_client,
+        test_client: TestClient,
         monkeypatch: pytest.MonkeyPatch,
-    ):
+        pro_headers: dict[str, str],
+    ) -> None:
         """Test premium plate heuristic fallback when WHO targets unavailable."""
         # This tests lines 1522-1528 in app.py
         client = test_client
@@ -190,7 +210,7 @@ class TestAppVIPComprehensive97:
         )
         monkeypatch.setattr(pro_nutrition_plate.nutrition_plate, "make_plate", None)
         response = client.post(
-            "/api/v1/premium/plate",
+            "/api/v1/pro/nutrition/plate",
             json={
                 "sex": "female",
                 "age": 30,
@@ -199,10 +219,11 @@ class TestAppVIPComprehensive97:
                 "activity": "light",
                 "goal": "maintain",
             },
-            headers={"X-API-Key": "test_key"},
+            headers=pro_headers,
         )
 
         assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/json")
         data = response.json()
         assert data["kcal"] == 2145
         assert data["macros"] == {

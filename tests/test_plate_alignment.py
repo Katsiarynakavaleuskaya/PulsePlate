@@ -1,21 +1,24 @@
 from __future__ import annotations
 
-import importlib
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.services import pro_nutrition_plate as plate_service
 
 
-def test_plate_alignment_with_targets(monkeypatch):
+def test_plate_alignment_with_targets(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    pro_headers: dict[str, str],
+) -> None:
     """Plate API aligns macros to targets when deviation is large."""
-    app_mod = importlib.import_module("app")
 
     # Provide a build_nutrition_targets that returns macros far from plate defaults
     # to ensure alignment path is taken.
     class FakeTargets:
-        def __init__(self):
+        def __init__(self) -> None:
             # Make carbs high enough to force deviation >= 40%
             self.macros = SimpleNamespace(
                 protein_g=96,  # arbitrary, near typical
@@ -36,7 +39,7 @@ def test_plate_alignment_with_targets(monkeypatch):
         def validate_consistency() -> bool:
             return True
 
-    def fake_build_targets(_profile):
+    def fake_build_targets(_profile: object) -> FakeTargets:
         return FakeTargets()
 
     monkeypatch.setattr(
@@ -45,17 +48,17 @@ def test_plate_alignment_with_targets(monkeypatch):
         fake_build_targets,
     )
 
-    with TestClient(app_mod.app) as client:
-        payload = {
-            "sex": "male",
-            "age": 59,
-            "height_cm": 150.0,
-            "weight_kg": 53.0,
-            "activity": "sedentary",
-            "goal": "loss",
-        }
-        r = client.post("/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"})
-        assert r.status_code == 200
-        data = r.json()
-        # Expect carbs aligned to target value when deviation exceeds threshold
-        assert data["macros"]["carbs_g"] == 186
+    payload = {
+        "sex": "male",
+        "age": 59,
+        "height_cm": 150.0,
+        "weight_kg": 53.0,
+        "activity": "sedentary",
+        "goal": "loss",
+    }
+    r = client.post("/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers)
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("application/json")
+    data = r.json()
+    # Expect carbs aligned to target value when deviation exceeds threshold
+    assert data["macros"]["carbs_g"] == 186

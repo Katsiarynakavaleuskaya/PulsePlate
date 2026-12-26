@@ -92,8 +92,8 @@ class TestCoverage97UltimateFinal:
             "activity": "light",
             "lang": "en",
         }
-        response = client.post("/api/v1/premium/bmr", json=payload, headers=pro_headers)
-        assert response.status_code in [200, 422, 403]
+        response = client.post("/api/v1/pro/nutrition/bmr", json=payload, headers=pro_headers)
+        assert response.status_code == 200
 
     def test_app_premium_tdee_with_lang(self, pro_headers: dict[str, str]) -> None:
         """Test premium TDEE endpoint with language parameter (PRO tier)."""
@@ -121,8 +121,8 @@ class TestCoverage97UltimateFinal:
             "goal": "maintain",
             "lang": "en",
         }
-        response = client.post("/api/v1/premium/plate", json=payload, headers=pro_headers)
-        assert response.status_code in [200, 422, 403]
+        response = client.post("/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers)
+        assert response.status_code == 200
 
     def test_app_premium_gaps_with_lang(self, pro_headers: dict[str, str]) -> None:
         """Test premium gaps endpoint with language parameter (PRO tier)."""
@@ -139,8 +139,8 @@ class TestCoverage97UltimateFinal:
                 "lang": "en",
             },
         }
-        response = client.post("/api/v1/premium/gaps", json=payload, headers=pro_headers)
-        assert response.status_code in [200, 422, 403, 500, 503]
+        response = client.post("/api/v1/pro/nutrition/gaps", json=payload, headers=pro_headers)
+        assert response.status_code == 200
 
     def test_app_vip_echo_with_lang(self, vip_headers: dict[str, str]) -> None:
         """Test VIP echo endpoint with language parameter (VIP tier)."""

@@ -590,15 +590,60 @@ Keep every original `HOLD` and document its cause and resolution. A positive
 current count blocks removal even with zero increase. Never run the production
 final verifier against staging or reinterpret staging as a production result.
 
-Before removal, demonstrate that ingress can distinguish each exact POST path
-and status, including 404, without collecting query strings, credentials,
-request bodies or client identifiers. Keep this coverage continuous through
-removal and rollback. Seeded zeros and the shared `unknown` route label cannot
-identify a retired path (`app/middleware/metrics.py:418`). Test each path with
-isolated probes. On unexpected traffic or lost visibility, halt the rollout
-and investigate. Rehearse restoring the prior application revision, verifying
-all four aliases and their original guards, and preserving monitoring history.
-Live deployment or rollback requires separate authorization.
+The application selects one counter by exact decoded ASGI path and POST
+method before routing. The only application label is `status`. Each counter
+starts with a zero 404 series (`app/middleware/metrics.py:45`,
+`app/middleware/metrics.py:235`, `app/middleware/metrics.py:504`).
+
+| POST path | Counter |
+| --- | --- |
+| `/api/v1/premium/bmr` | `premium_alias_post_bmr_total` |
+| `/api/v1/premium/targets` | `premium_alias_post_targets_total` |
+| `/api/v1/premium/plate` | `premium_alias_post_plate_total` |
+| `/api/v1/premium/gaps` | `premium_alias_post_gaps_total` |
+
+These counters cover requests reaching the application middleware. They
+exclude proxy-only traffic, other methods and trailing-slash variants.
+Do not collect raw path labels, query strings, credentials, request bodies
+or client identifiers. Keep the original `http_requests_total` 200 seeds.
+Those zeros and the shared `unknown` label cannot identify a retired path.
+The existing verifier and alert rules continue to read the original series.
+Operators must inspect the new counters separately.
+
+At each cutoff, read the current values for all statuses and inspect each
+counter's recent history. For example, the first query selects all four
+counters. Repeat the second query for each name in the table.
+
+```promql
+{__name__=~"premium_alias_post_(bmr|targets|plate|gaps)_total",job="pulseplate-api",instance="app:8000"}
+```
+
+```promql
+increase(premium_alias_post_bmr_total{job="pulseplate-api",instance="app:8000"}[15m])
+```
+
+Check all four 404 series, target health, scrape continuity, resets and
+release identity. A new positive series may precede a measurable increase.
+Preserve the raw samples and UTC bounds across process restarts. Halt on
+unexpected traffic, missing visibility or an unexplained gap. A short
+diagnostic query cannot establish the historical evidence window.
+
+Before removal and again before merge, verify the ledger conditions and
+the isolated rehearsal against the selected material. For any separately
+authorized rollout, repeat the [production checks](#production-authorization-and-baseline)
+immediately before cutover and keep monitoring through rollback.
+
+1. In isolation, start the prior application with these counters enabled.
+   For each path verify 200 with a valid legacy key and 403 with a rejected
+   key. Compare counter deltas by status after each probe.
+2. Run the removal candidate and verify ordinary 404 responses and matching
+   increments on each path. Confirm canonical PRO access still works.
+3. Restore the monitored prior application and repeat the 200 and 403 checks.
+   Preserve the earlier observations and verify all four counters again.
+   An uninstrumented rollback loses this visibility.
+
+Keep probes isolated. Live deployment and rollback require separate
+authorization. The rehearsal changes no infrastructure or alert rules.
 
 ## Final 30-day evidence
 
@@ -629,8 +674,8 @@ Empty vectors, gaps, `up=0`, insufficient samples, drift, `NaN`, infinity,
 negative values, or any positive alias hit produce `HOLD`. A positive hit does
 not automatically restart the clock; a human must first classify the consumer.
 
-Only a separate future PR may remove all and only the four versioned aliases.
-Root aliases remain a separate auth and consumer lane.
+LEGACY-FINAL-2B covers only the four versioned POST aliases. Both root
+aliases retain their existing access rules.
 
 ## Rollback
 

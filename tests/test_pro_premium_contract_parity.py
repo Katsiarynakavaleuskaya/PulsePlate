@@ -1,99 +1,180 @@
-"""PR-519 parity tests: deprecated premium aliases match canonical PRO contracts.
-
-These tests intentionally avoid asserting business correctness; they assert that
-deprecated `/api/v1/premium/*` endpoints are thin proxies to canonical `/api/v1/pro/*`
-contracts (same request → same response).
-"""
+"""PRO nutrition, retired versioned routes and retained weekly compatibility contracts."""
 
 from __future__ import annotations
-
-from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.middleware.api_tiers import TEST_KEY_PRO
-
-
-def _normalize_422_detail(detail: Any) -> Any:
-    if not isinstance(detail, list):
-        return detail
-
-    normalized: list[dict[str, Any]] = []
-    for entry in detail:
-        if not isinstance(entry, dict):
-            continue
-        normalized_entry: dict[str, Any] = dict(entry)
-        normalized_entry.pop("url", None)
-
-        loc = normalized_entry.get("loc")
-        if isinstance(loc, (list, tuple)) and list(loc)[:1] == ["body"]:
-            normalized_entry["loc"] = list(loc)[1:]
-
-        normalized.append(normalized_entry)
-
-    normalized.sort(key=lambda e: (tuple(e.get("loc") or ()), e.get("type", "")))
-    return normalized
-
-
-def _normalized_422_json(response: Any) -> dict[str, Any]:
-    payload = response.json()
-    if not isinstance(payload, dict):
-        return {"detail": payload}
-
-    if "detail" not in payload:
-        return payload
-
-    normalized = dict(payload)
-    normalized["detail"] = _normalize_422_detail(normalized["detail"])
-    return normalized
-
-
-def _premium_headers() -> dict[str, str]:
-    return {"X-API-Key": "test_key"}  # pragma: allowlist secret
+from app.routers import legacy_premium_nutrition, pro_nutrition_contracts
+from app.security.web_session import WEB_SESSION_COOKIE_NAME
 
 
 def _pro_headers() -> dict[str, str]:
     return {"X-API-Key": TEST_KEY_PRO}
 
 
-def test_premium_targets_matches_pro_targets(client: TestClient) -> None:
-    payload = {
-        "sex": "female",
-        "age": 25,
-        "height_cm": 165.0,
-        "weight_kg": 60.0,
-        "activity": "light",
-        "goal": "maintain",
-        "life_stage": "adult",
-        "lang": "en",
-    }
-
-    r_premium = client.post("/api/v1/premium/targets", json=payload, headers=_premium_headers())
-    assert r_premium.status_code == 200, r_premium.text
-
-    r_pro = client.post("/api/v1/pro/nutrition/targets", json=payload, headers=_pro_headers())
-    assert r_pro.status_code == 200, r_pro.text
-
-    assert r_premium.headers["Content-Type"].lower().startswith("application/json")
-    assert r_pro.headers["Content-Type"].lower().startswith("application/json")
-    premium_payload = r_premium.json()
-    pro_payload = r_pro.json()
-    assert premium_payload["next_best_action"]["type"] == "open_daily_plate"
-    assert premium_payload["next_best_action"]["recommended_surface"] == "pro_daily_plate"
-    assert premium_payload["next_best_action"]["trigger_reason"] == "targets_ready"
-    assert premium_payload["next_best_action"]["why_now"] == "targets_ready_apply_meal_by_meal"
-    assert premium_payload == pro_payload
-
-
-def test_premium_plate_matches_pro_plate(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("endpoint", "response_field"),
+    [("bmr", "bmr"), ("targets", "kcal_daily"), ("plate", "kcal"), ("gaps", "gaps")],
+)
+def test_pro_nutrition_configured_header_and_web_session(
     client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    endpoint: str,
+    response_field: str,
 ) -> None:
-    monkeypatch.setenv("FEATURE_PREMIUM_NUTRITION", "1")
+    """Web exchanges a configured PRO key once, then sends only its session cookie."""
+    configured = "configured-nutrition-pro"
+    monkeypatch.setenv("APP_ENV", "local")
+    monkeypatch.delenv("ENVIRONMENT", raising=False)
+    monkeypatch.setenv("ALLOW_DEV_API_KEY", "false")
+    monkeypatch.setenv("ALLOW_ANONYMOUS_API_KEYS", "false")
+    monkeypatch.setenv("SUBSCRIPTION_DB_ENABLED", "false")
+    monkeypatch.setenv("API_KEY", "test_key")
+    monkeypatch.setenv("PRO_API_KEYS", configured)
+    monkeypatch.delenv("VIP_API_KEYS", raising=False)
+    monkeypatch.setenv("SERVER_SALT", "StrongServerSaltForTests123456789!")
+    monkeypatch.setenv("WEB_SESSION_TTL_SECONDS", "3600")
+    monkeypatch.setenv("FEATURE_PREMIUM_NUTRITION", "true")
+    path = f"/api/v1/pro/nutrition/{endpoint}"
+    profile: dict[str, object] = {
+        "sex": "female",
+        "age": 25,
+        "height_cm": 165.0,
+        "weight_kg": 60.0,
+        "activity": "light",
+        "lang": "en",
+    }
+    if endpoint != "bmr":
+        profile.update(goal="maintain", life_stage="adult")
+    payload = (
+        {
+            "user_profile": profile,
+            "consumed_nutrients": {"protein_g": 10.0, "iron_mg": 1.0, "calcium_mg": 100.0},
+        }
+        if endpoint == "gaps"
+        else profile
+    )
+    missing = client.post(path, json={})
+    assert missing.status_code == 401
+    assert missing.headers["www-authenticate"] == "ApiKey"
+    assert missing.headers["content-type"].startswith("application/json")
+    assert missing.json() == {"detail": "API key required for PRO tier access"}
 
-    # Exercise both retained and canonical routes through their shared production service.
+    legacy = client.post(path, json=payload, headers={"X-API-Key": "test_key"})
+    assert legacy.status_code == 403
+    assert legacy.headers["content-type"].startswith("application/json")
+    assert legacy.json() == {"detail": "API key does not have PRO tier access"}
 
+    headers = {"X-API-Key": configured}
+    direct = client.post(path, json=payload, headers=headers)
+    assert direct.status_code == 200
+    assert direct.headers["content-type"].startswith("application/json")
+    assert direct.json()[response_field]
+
+    exchange = client.post("/api/v1/pro/session/exchange", headers=headers)
+    assert exchange.status_code == 200
+    assert exchange.headers["content-type"].startswith("application/json")
+    assert exchange.json()["auth_source"] == "header"
+    assert WEB_SESSION_COOKIE_NAME in client.cookies
+    session = client.get("/api/v1/pro/session")
+    assert session.status_code == 200
+    assert session.headers["content-type"].startswith("application/json")
+    assert session.json()["auth_source"] == "cookie"
+    assert session.json()["tier"] == "PRO"
+
+    browser = client.post(path, json=payload)
+    assert "X-API-Key" not in browser.request.headers
+    assert "cookie" in browser.request.headers
+    assert browser.status_code == 200
+    assert browser.headers["content-type"].startswith("application/json")
+    assert browser.json() == direct.json()
+
+    invalid = client.post(path, json={})
+    assert invalid.status_code == 422
+    assert invalid.headers["content-type"].startswith("application/json")
+    assert invalid.json()["detail"]
+    rejected = client.post(path, json={}, headers={"X-API-Key": "wrong-key"})
+    assert rejected.status_code == 403
+    assert rejected.headers["content-type"].startswith("application/json")
+    assert rejected.json() == legacy.json()
+
+
+@pytest.mark.parametrize("endpoint", ["bmr", "targets", "plate", "gaps"])
+def test_retired_nutrition_post_is_ordinary_404(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    pro_headers: dict[str, str],
+    vip_headers: dict[str, str],
+    endpoint: str,
+) -> None:
+    monkeypatch.setenv("APP_ENV", "local")
+    monkeypatch.delenv("ENVIRONMENT", raising=False)
+    monkeypatch.setenv("API_KEY", "test_key")
+    monkeypatch.setenv("SUBSCRIPTION_DB_ENABLED", "false")
+    monkeypatch.setenv("SERVER_SALT", "StrongServerSaltForTests123456789!")
+    monkeypatch.setenv("WEB_SESSION_TTL_SECONDS", "3600")
+    calls: list[object] = []
+
+    def unexpected(request: object, **kwargs: object) -> None:
+        calls.append(request)
+        raise AssertionError("Retired paths cannot enter nutrition services")
+
+    for name in (
+        "generate_who_targets_response",
+        "calculate_bmr_response",
+        "generate_plate_response",
+        "analyze_nutrient_gaps_response",
+    ):
+        monkeypatch.setattr(pro_nutrition_contracts, name, unexpected)
+    monkeypatch.setattr(legacy_premium_nutrition, "calculate_bmr_response", unexpected)
+    monkeypatch.setattr(legacy_premium_nutrition, "generate_who_targets_response", unexpected)
+
+    profile: dict[str, object] = {
+        "sex": "female",
+        "age": 25,
+        "height_cm": 165.0,
+        "weight_kg": 60.0,
+        "activity": "light",
+    }
+    if endpoint != "bmr":
+        profile["goal"] = "maintain"
+    payload = (
+        {"user_profile": profile, "consumed_nutrients": {"iron_mg": 1.0}}
+        if endpoint == "gaps"
+        else profile
+    )
+
+    def assert_missing(headers: dict[str, str]) -> None:
+        response = client.post(
+            f"/api/v1/premium/{endpoint}", headers=headers, json=payload, follow_redirects=False
+        )
+        assert response.status_code == 404
+        assert "location" not in response.headers
+        assert "www-authenticate" not in response.headers
+        assert response.headers["content-type"].startswith("application/json")
+        assert response.json() == {"detail": "Not Found"}
+        assert calls == []
+
+    for headers in (
+        {},
+        {"X-API-Key": "test_key"},
+        {"X-API-Key": "wrong"},
+        pro_headers,
+        vip_headers,
+    ):
+        assert_missing(headers)
+    for paid in (pro_headers, vip_headers):
+        exchange = client.post("/api/v1/pro/session/exchange", headers=paid)
+        assert exchange.status_code == 200
+        assert WEB_SESSION_COOKIE_NAME in client.cookies
+        assert_missing({})
+        assert_missing({"X-API-Key": "wrong"})
+        client.cookies.clear()
+
+
+def test_pro_targets_next_best_action(client: TestClient, pro_headers: dict[str, str]) -> None:
     payload = {
         "sex": "female",
         "age": 25,
@@ -104,16 +185,14 @@ def test_premium_plate_matches_pro_plate(
         "life_stage": "adult",
         "lang": "en",
     }
-
-    r_premium = client.post("/api/v1/premium/plate", json=payload, headers=_premium_headers())
-    assert r_premium.status_code == 200, r_premium.text
-
-    r_pro = client.post("/api/v1/pro/nutrition/plate", json=payload, headers=_pro_headers())
-    assert r_pro.status_code == 200, r_pro.text
-
-    assert r_premium.headers.get("content-type", "").startswith("application/json")
-    assert r_pro.headers.get("content-type", "").startswith("application/json")
-    assert r_premium.json() == r_pro.json()
+    response = client.post("/api/v1/pro/nutrition/targets", json=payload, headers=pro_headers)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/json")
+    action = response.json()["next_best_action"]
+    assert action["type"] == "open_daily_plate"
+    assert action["recommended_surface"] == "pro_daily_plate"
+    assert action["trigger_reason"] == "targets_ready"
+    assert action["why_now"] == "targets_ready_apply_meal_by_meal"
 
 
 def test_premium_weekly_matches_pro_weekly(client: TestClient) -> None:
@@ -193,122 +272,46 @@ def test_premium_weekly_profile_derived_matches_pro_weekly(client: TestClient) -
     assert premium_payload["next_best_action"] == pro_payload["next_best_action"]
 
 
-def test_guard_divergence_targets_premium_is_legacy_guarded_pro_is_pro_tier_guarded(
-    client: TestClient,
-) -> None:
-    payload = {
-        "sex": "female",
-        "age": 25,
-        "height_cm": 165.0,
-        "weight_kg": 60.0,
-        "activity": "light",
-        "goal": "maintain",
-        "life_stage": "adult",
-        "lang": "en",
-    }
-
-    r_premium = client.post("/api/v1/premium/targets", json=payload, headers=_premium_headers())
-    assert r_premium.status_code == 200, r_premium.text
-
-    # Canonical PRO endpoint: PRO tier guard rejects non-PRO tier headers.
-    r_pro_wrong_key = client.post(
-        "/api/v1/pro/nutrition/targets", json=payload, headers=_premium_headers()
-    )
-    assert r_pro_wrong_key.status_code == 403, r_pro_wrong_key.text
-
-    r_pro = client.post("/api/v1/pro/nutrition/targets", json=payload, headers=_pro_headers())
-    assert r_pro.status_code == 200, r_pro.text
-
-
-def test_guard_divergence_plate_premium_is_legacy_guarded_pro_is_pro_tier_guarded(
-    monkeypatch: pytest.MonkeyPatch,
-    client: TestClient,
-) -> None:
-    monkeypatch.setenv("FEATURE_PREMIUM_NUTRITION", "1")
-
-    # Exercise guard divergence without replacing the shared production service.
-
-    payload = {
-        "sex": "female",
-        "age": 25,
-        "height_cm": 165.0,
-        "weight_kg": 60.0,
-        "activity": "light",
-        "goal": "maintain",
-        "life_stage": "adult",
-        "lang": "en",
-    }
-
-    r_premium = client.post("/api/v1/premium/plate", json=payload, headers=_premium_headers())
-    assert r_premium.status_code == 200, r_premium.text
-
-    # Canonical PRO endpoint: PRO tier guard rejects non-PRO tier headers.
-    r_pro_wrong_key = client.post(
-        "/api/v1/pro/nutrition/plate", json=payload, headers=_premium_headers()
-    )
-    assert r_pro_wrong_key.status_code == 403, r_pro_wrong_key.text
-
-    r_pro = client.post("/api/v1/pro/nutrition/plate", json=payload, headers=_pro_headers())
-    assert r_pro.status_code == 200, r_pro.text
-
-
 @pytest.mark.parametrize(
-    "invalid_payload",
+    ("field", "value", "error_type"),
     [
-        {
-            "age": 0,
-            "sex": "female",
-            "height_cm": 165.0,
-            "weight_kg": 60.0,
-            "activity": "light",
-            "goal": "maintain",
-            "life_stage": "adult",
-            "lang": "en",
-        },
-        {
-            "age": 25,
-            "sex": "female",
-            "height_cm": 165.0,
-            "weight_kg": 60.0,
-            "activity": "light",
-            "goal": "invalid_goal",
-            "life_stage": "adult",
-            "lang": "en",
-        },
-        {
-            "age": 25,
-            "sex": "female",
-            "height_cm": 165.0,
-            "weight_kg": 60.0,
-            "activity": "light",
-            "goal": "maintain",
-            "life_stage": "adult",
-            "lang": "en",
-            "unexpected_field": "value",
-        },
+        ("age", 0, "greater_than_equal"),
+        ("goal", "invalid_goal", "literal_error"),
+        ("unexpected_field", "value", "extra_forbidden"),
     ],
 )
-def test_premium_targets_422_parity_pro_targets(
-    client: TestClient, invalid_payload: dict[str, object]
+def test_pro_targets_validation_envelope(
+    client: TestClient,
+    pro_headers: dict[str, str],
+    field: str,
+    value: object,
+    error_type: str,
 ) -> None:
-    """Parity test: premium and PRO targets return same 422 errors for invalid payloads."""
-    r_premium = client.post(
-        "/api/v1/premium/targets", json=invalid_payload, headers=_premium_headers()
-    )
-    assert r_premium.status_code == 422, r_premium.text
-
-    r_pro = client.post(
-        "/api/v1/pro/nutrition/targets", json=invalid_payload, headers=_pro_headers()
-    )
-    assert r_pro.status_code == 422, r_pro.text
-
-    # Thin proxy invariant: same semantic validation errors (normalized for FastAPI/Pydantic v2 shape).
-    assert _normalized_422_json(r_premium) == _normalized_422_json(r_pro)
+    payload: dict[str, object] = {
+        "age": 25,
+        "sex": "female",
+        "height_cm": 165.0,
+        "weight_kg": 60.0,
+        "activity": "light",
+        "goal": "maintain",
+        "life_stage": "adult",
+        "lang": "en",
+    }
+    payload[field] = value
+    response = client.post("/api/v1/pro/nutrition/targets", json=payload, headers=pro_headers)
+    assert response.status_code == 422
+    assert response.headers["content-type"].startswith("application/json")
+    errors = response.json()["detail"]
+    assert len(errors) == 1
+    assert errors[0]["loc"] == ["body", field]
+    assert errors[0]["type"] == error_type
 
 
 @pytest.mark.parametrize(
     "endpoint_path",
     [
+        "/api/v1/premium/bmr",
+        "/api/v1/premium/gaps",
         "/api/v1/premium/targets",
         "/api/v1/premium/plate",
         "/api/v1/premium/plan/week",
