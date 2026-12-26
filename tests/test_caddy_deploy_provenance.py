@@ -540,26 +540,26 @@ def test_frontend_workflow_routes_quick_fix_through_caddy_contract() -> None:
 
 
 @pytest.mark.parametrize(
-    "fault",
+    "fault,diagnostic",
     [
-        None,
-        "source_pr",
-        "source_branch",
-        "repository_id",
-        "material",
-        "base",
-        "inputs",
-        "pr_head",
-        "mode",
-        "current_run_id",
-        "current_run_attempt",
-        "decision",
-        "expired",
-        "duplicate",
+        (None, None),
+        ("source_pr", "caddy_frontend_admission_source_pr"),
+        ("source_branch", "caddy_frontend_admission_source_branch"),
+        ("repository_id", "caddy_frontend_admission_repository_id"),
+        ("material", "caddy_frontend_admission_frontend_source"),
+        ("base", "caddy_frontend_admission_frontend_source"),
+        ("inputs", "caddy_frontend_admission_inputs"),
+        ("pr_head", "caddy_frontend_admission_pr_head"),
+        ("mode", "caddy_frontend_admission_mode"),
+        ("current_run_id", "caddy_frontend_admission_current_run_id"),
+        ("current_run_attempt", "caddy_frontend_admission_current_run_attempt"),
+        ("decision", "caddy_frontend_decision_digest"),
+        ("expired", "caddy_frontend_artifact_expired"),
+        ("duplicate", "duplicate_JSON_key"),
     ],
 )
 def test_caddy_frontend_import_before_load(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None
 ) -> None:
     from unittest.mock import Mock
     from scripts.ci.prometheus_source_image import QualificationError
@@ -654,8 +654,8 @@ def test_caddy_frontend_import_before_load(
     code = compile(
         _caddy_inline("Import and bind exact retained Caddy candidate"), "<Caddy import>", "exec"
     )
-    if fault:
-        with pytest.raises(QualificationError):
+    if diagnostic:
+        with pytest.raises(QualificationError, match=f"^{diagnostic}$"):
             exec(code, {})
         run.assert_not_called()
     else:
@@ -681,7 +681,33 @@ def test_caddy_frontend_import_before_load(
         owner = {"id": 169792616, "type": "User", "login": "Katsiarynakavaleuskaya"}
         workflow = {"id": 196310935, "path": ".github/workflows/frontend-ci.yml"}
         current["/actions/workflows/frontend-ci.yml"] = workflow
-        job = {
+        native_steps = [
+            {
+                "number": number,
+                "name": name,
+                "status": "completed",
+                "conclusion": "success",
+                "started_at": f"2026-01-01T00:0{number}:00Z",
+                "completed_at": f"2026-01-01T00:0{number}:10Z",
+            }
+            for number, name in enumerate(
+                (
+                    "Prepare the retained Caddy compiler",
+                    "Install pinned compiler metadata scanner and DB",
+                    "Qualify Caddy compiler and two independent root derivations",
+                    "Build source-patched Caddy candidate",
+                    "Decide source-qualified Caddy inventory and current native controls",
+                    "Retain qualified Caddy compiler",
+                    "Upload Caddy contract evidence",
+                ),
+                start=1,
+            )
+        ]
+        state["producer"]["native_steps"] = native_steps
+        job: dict[str, Any] = {
+            "started_at": "2026-01-01T00:00:00Z",
+            "completed_at": "2026-01-01T00:08:00Z",
+            "steps": deepcopy(native_steps),
             "id": 22,
             "run_id": 12,
             "run_attempt": 1,
@@ -707,6 +733,27 @@ def test_caddy_frontend_import_before_load(
             "jobs": [job],
         }
         caddy_surface.caddy_frontend_artifacts(state["producer"], current.__getitem__)
+        for index in range(len(native_steps)):
+            for fault_kind in ("missing", "duplicate", "skipped"):
+                steps = job["steps"] = deepcopy(native_steps)
+                if fault_kind == "missing":
+                    steps.pop(index)
+                elif fault_kind == "duplicate":
+                    steps.append({**steps[index], "number": 10})
+                else:
+                    steps[index]["conclusion"] = "skipped"
+                with pytest.raises(ValueError, match="qualification step did not succeed"):
+                    caddy_surface.caddy_frontend_artifacts(state["producer"], current.__getitem__)
+        for field, value in (
+            ("number", 10),
+            ("started_at", "2026-01-01T00:07:01Z"),
+            ("completed_at", "2026-01-01T00:07:11Z"),
+        ):
+            job["steps"] = deepcopy(native_steps)
+            job["steps"][-1][field] = value
+            with pytest.raises(QualificationError, match="declared_data_value"):
+                caddy_surface.caddy_frontend_artifacts(state["producer"], current.__getitem__)
+        job["steps"] = deepcopy(native_steps)
         job["conclusion"] = "failure"
         with pytest.raises(QualificationError, match="caddy_frontend_original_job"):
             caddy_surface.caddy_frontend_artifacts(state["producer"], current.__getitem__)
@@ -9226,6 +9273,16 @@ def test_caddy_checkout_inventory_rejects_unbound_native_input(
         "frontend-active-history-job",
         "frontend-step-outside-job",
         "frontend-skipped-history",
+        "frontend-skipped-job",
+        "frontend-skip-retention",
+        "frontend-skip-budget",
+        "frontend-skip-decision",
+        "frontend-skip-job-evidence",
+        "frontend-skip-import",
+        "frontend-skip-import-without-decision",
+        "frontend-null-event",
+        "frontend-unknown-event",
+        "frontend-missing-event",
         "frontend-absent-later",
         "frontend-duplicate-attempt",
         "frontend-duplicate-start",
@@ -9652,13 +9709,29 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
     if lane == "frontend":
         candidate_created = "2026-10-31T00:29:55Z"
     incomplete = {"gap-history", "absent-later", "duplicate-attempt"}
-    prior_states = {
-        "pending-completed",
-        "dispatch-active",
-        "active-history-job",
-        "step-outside-job",
-        "skipped-history",
-    }
+    valid_skips = {"skipped-history", "skipped-job"}
+    import_cases = {"skip-import", "skip-import-without-decision"}
+    skip_cases = (
+        valid_skips
+        | import_cases
+        | {
+            "skip-retention",
+            "skip-budget",
+            "skip-decision",
+            "skip-job-evidence",
+        }
+    )
+    invalid_events = {"null-event", "unknown-event", "missing-event"}
+    prior_states = (
+        skip_cases
+        | invalid_events
+        | {
+            "pending-completed",
+            "dispatch-active",
+            "active-history-job",
+            "step-outside-job",
+        }
+    )
     if (
         reuse
         or case in incomplete | prior_states
@@ -9774,9 +9847,44 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                 prior_job.update(status="queued", conclusion=None)
             if case == "step-outside-job":
                 prior_build.update(completed_at="2026-10-31T00:31:00Z")
-            if case == "skipped-history":
+            if case in skip_cases:
                 prior["conclusion"] = prior_job["conclusion"] = "failure"
-                prior_build.update(conclusion="skipped", completed_at=prior_build["started_at"])
+                for step in prior_job["steps"]:
+                    if (
+                        step["name"] == "Retain qualified Caddy compiler"
+                        and case == "skip-retention"
+                    ):
+                        continue
+                    if step["name"] == decision_name and case in {"skip-decision", "skip-import"}:
+                        continue
+                    if step["number"] >= prior_build["number"] or case in import_cases:
+                        step.update(conclusion="skipped", completed_at=step["started_at"])
+                if case in {"skipped-history", "skip-budget"} | import_cases:
+                    title, number_id, outcome = {
+                        "skipped-history": (
+                            "Charge Build source-patched Caddy candidate budget",
+                            10,
+                            "failure",
+                        ),
+                        "skip-budget": (
+                            "Charge retained Caddy compiler upload budget",
+                            23,
+                            "success",
+                        ),
+                        "skip-import": (
+                            "Import and bind exact retained Caddy candidate",
+                            6,
+                            "success",
+                        ),
+                    }["skip-import" if case in import_cases else case]
+                    prior_job["steps"].append(
+                        {
+                            **prior_build,
+                            "name": title,
+                            "number": number_id,
+                            "conclusion": outcome,
+                        }
+                    )
             prior_job["steps"].append(
                 {
                     "number": 25,
@@ -9787,6 +9895,21 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                     "completed_at": "2026-10-31T00:29:59Z",
                 }
             )
+            if case in {"skipped-job", "skip-job-evidence"}:
+                prior_job.update(conclusion="skipped", steps=[])
+                if case == "skip-job-evidence":
+                    prior_job["steps"].append(
+                        {
+                            **prior_build,
+                            "name": "Retain qualified Caddy compiler",
+                            "conclusion": "success",
+                        }
+                    )
+            if case in invalid_events:
+                if case == "missing-event":
+                    del prior["event"]
+                else:
+                    prior["event"] = None if case == "null-event" else "other"
         if case == "reuse" and lane != "frontend":
             prior_job["steps"].append(
                 {
@@ -9830,7 +9953,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             jobs[12].append({**prior_job, "id": 23, "run_attempt": 3})
         if case == "duplicate-attempt":
             jobs[12].append({**prior_job, "id": 24, "run_attempt": 3})
-    if case == "missing-history":
+    if case == "missing-history" or case in invalid_events:
         jobs[12] = []
     if case == "duplicate-start":
         runs.append({**prior, "id": 13})
@@ -10150,14 +10273,14 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             "stale-and-current",
             "superseded-unfetchable",
             "expired-and-current",
-            "skipped-history",
         }
+        or case in valid_skips
         or (case == "metadata" and number == 2494)
     ) or refresh in {"both", "mixed", "second"}:
         exec(compile(code, "<actual-Caddy-current-admission>", "exec"), {})
         result = json.loads((runner / "caddy-admission/admission.json").read_text())
-        mode = "build" if refresh or case == "skipped-history" else "reuse" if reuse else case
-        if case == "skipped-history":
+        mode = "build" if refresh or case in valid_skips else "reuse" if reuse else case
+        if case in valid_skips:
             assert result["observed_build_history"] == []
         assert result["mode"] == mode
         if lane == "frontend":
@@ -10170,6 +10293,10 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         if mode == "reuse":
             if case == "reuse":
                 assert [h["step"]["name"] for h in result["observed_build_history"]] == [build_name]
+            if lane == "frontend":
+                assert result["producer"]["native_steps"] == sorted(
+                    prior_job["steps"], key=lambda row: row["number"]
+                )
             assert result["producer"]["git_inputs"] == result["inputs"]
             assert result["producer"]["artifact"]["id"] == 31
             assert result["producer"]["compiler_artifact"]["id"] == 32
@@ -10219,7 +10346,13 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             "missing-history": "source build history ambiguous",
             **{name: "source build history ambiguous" for name in incomplete},
             "cross-branch": "one original build across branches",
-            "wrong-upload": "Caddy original frontend upload differs",
+            "wrong-upload": "qualification step did not succeed: Upload Caddy contract evidence",
+            **{name: "source run event missing or unknown" for name in invalid_events},
+            "skip-retention": "skipped build contradicts native steps",
+            "skip-budget": "skipped build contradicts native steps",
+            "skip-job-evidence": "skipped build contradicts native steps",
+            "skip-decision": "skipped build contradicts native steps",
+            **{name: "skipped build contradicts native steps" for name in import_cases},
             "duplicate": "qualifying same-PR source already exists",
             "metadata": "standalone metadata is outside",
             "moved-base": "corrective PR base or event differs",

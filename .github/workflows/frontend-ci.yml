@@ -982,6 +982,8 @@ jobs:
                   runs = pages(CADDY_RUN_HISTORY_PATH, "workflow_runs")
               spent, current_runs, current_jobs, candidates = [], [], [], []
               for run in runs:
+                  if frontend and run.get("event") not in ("workflow_dispatch", "pull_request", "push"):
+                      raise ValueError("Caddy source run event missing or unknown")
                   if (run["repository"]["full_name"] != repo or positive_id(run["repository"]["id"]) != 1043311030
                           or positive_id(run["workflow_id"]) != workflow_id or run["path"] != ".github/workflows/frontend-ci.yml"
                           or re.fullmatch(r"[0-9a-f]{40}", run["head_sha"]) is None):
@@ -1020,6 +1022,9 @@ jobs:
                           if (job["status"] != "completed" or job["conclusion"] not in terminal
                                   or len(starts) > 1 or (not starts and job["conclusion"] != "skipped")):
                               raise ValueError("Caddy source build history ambiguous")
+                          if not starts or starts[0]["conclusion"] == "skipped":
+                              from scripts.ci.check_docker_runtime_dependency_surface import caddy_frontend_skipped_build
+                              caddy_frontend_skipped_build(job)
                       for step in starts:
                           if not {"status", "conclusion", "started_at", "completed_at"} <= set(step):
                               raise ValueError("Caddy native build history incomplete")
@@ -1234,27 +1239,11 @@ jobs:
                           continue
                       if len(compiler_artifacts) != 1:
                           raise ValueError("Caddy compiler producer upload is ambiguous")
-                      compiler_steps = [
-                          "Prepare the retained Caddy compiler",
-                          "Install pinned compiler metadata scanner and DB",
-                          "Qualify Caddy compiler and two independent root derivations",
-                          build_name,
-                          decision_name,
-                          "Retain qualified Caddy compiler",
-                      ]
-                      prior_number = 0
-                      prior_end = _publisher_time(job["started_at"])
-                      for name in compiler_steps:
-                          matches = [row for row in job["steps"] if row["name"] == name]
-                          if len(matches) != 1 or matches[0]["status"] != "completed" or matches[0]["conclusion"] != "success":
-                              raise ValueError("Caddy original compiler qualification step did not succeed: " + name)
-                          compiler_step = matches[0]
-                          step_number = positive_id(compiler_step["number"])
-                          started = _publisher_time(compiler_step["started_at"])
-                          completed = _publisher_time(compiler_step["completed_at"])
-                          if step_number <= prior_number or not prior_end <= started <= completed <= _publisher_time(job["completed_at"]):
-                              raise ValueError("Caddy original compiler qualification step order differs: " + name)
-                          prior_number, prior_end = step_number, completed
+                      from scripts.ci.check_docker_runtime_dependency_surface import caddy_producer_steps
+                      native_steps = caddy_producer_steps(job, frontend=bool(frontend))
+                      retention = native_steps[-2 if frontend else -1]
+                      started = _publisher_time(retention["started_at"])
+                      prior_end = _publisher_time(retention["completed_at"])
                       compiler_artifact = compiler_artifacts[0]
                       compiler_created = _publisher_time(compiler_artifact["created_at"])
                       compiler_expires = _publisher_time(compiler_artifact["expires_at"])
@@ -1289,13 +1278,9 @@ jobs:
                       if re.fullmatch(r"sha256:[0-9a-f]{64}", artifacts[0].get("digest", "")) is None:
                           raise ValueError("Caddy native artifact digest unavailable")
                       if frontend:
-                          transfers = [s for s in job["steps"] if s["name"] == "Upload Caddy contract evidence"]
-                          if (len(transfers) != 1 or transfers[0]["status"] != "completed"
-                                  or transfers[0]["conclusion"] != "success"
-                                  or positive_id(transfers[0]["number"]) <= prior_number
-                                  or not prior_end <= _publisher_time(transfers[0]["started_at"])
-                                  <= _publisher_time(artifacts[0]["created_at"])
-                                  <= _publisher_time(transfers[0]["completed_at"]) <= _publisher_time(job["completed_at"])):
+                          transfer = native_steps[-1]
+                          if not (_publisher_time(transfer["started_at"]) <= _publisher_time(artifacts[0]["created_at"])
+                                  <= _publisher_time(transfer["completed_at"])):
                               raise ValueError("Caddy original frontend upload differs")
                       if compiler_id == positive_id(artifacts[0]["id"]):
                           raise ValueError("Caddy compiler and candidate transports share an artifact")
@@ -1304,7 +1289,8 @@ jobs:
                           raise ValueError("Caddy original artifact differs from trusted main import")
                       qualified.append({"run_id": run["id"], "run_attempt": 1,
                           "head": run["head_sha"], "job_id": job["id"], "artifact": artifacts[0],
-                          "compiler_artifact": compiler_artifact, "git_inputs": original_inputs})
+                          "compiler_artifact": compiler_artifact, "git_inputs": original_inputs,
+                          **({"native_steps": native_steps} if frontend else {})})
                   if fresh_build:
                       if qualified:
                           raise ValueError("Caddy qualifying same-PR source already exists; use contract")

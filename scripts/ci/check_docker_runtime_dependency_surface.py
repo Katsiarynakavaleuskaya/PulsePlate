@@ -4898,6 +4898,11 @@ def caddy_stable_pages(
     from scripts.ci.prometheus_source_image import QualificationError, exact_data
 
     history = path == CADDY_RUN_HISTORY_PATH and key == "workflow_runs"
+    source_history = (
+        key == "workflow_runs"
+        and re.fullmatch(r"/actions/workflows/frontend-ci\.yml/runs\?head_sha=[0-9a-f]{40}", path)
+        is not None
+    )
     previous: list[dict[str, Any]] | None = None
     # One concurrent insertion may interrupt either of the first two traversals.
     # Retain both observed fragments for verification. Neither counts as a complete read.
@@ -4975,10 +4980,13 @@ def caddy_stable_pages(
                 if (
                     observation != 1
                     or moved
-                    or not history
+                    or not (history or source_history)
                     or not (
                         caddy_forward_run_lifecycle(previous, rows)
-                        or _caddy_history_prepend(previous, rows, len(rows) - len(previous))
+                        or (
+                            history
+                            and _caddy_history_prepend(previous, rows, len(rows) - len(previous))
+                        )
                     )
                 ):
                     raise ValueError("Caddy API same-count inventory replacement") from None
@@ -7244,14 +7252,16 @@ def _caddy_frontend_pr(
     # Candidate path hints never authorize a change. Independently walk both Git trees below.
     rows = read(f"/pulls/{number}/files?per_page=100&page=1")
     require(type(rows) is list and len(rows) <= 100, "caddy_frontend_files")
+
+    def authored(path: str) -> bool:
+        return (
+            path.startswith("frontend/src/")
+            and path.endswith((".ts", ".tsx"))
+            and path != "frontend/src/api/schema.ts"
+        )
+
     paths = {row["filename"] for row in rows}
-    sources = {
-        path
-        for path in paths
-        if path.startswith("frontend/src/")
-        and path.endswith((".ts", ".tsx"))
-        and path != "frontend/src/api/schema.ts"
-    }
+    sources = {path for path in paths if authored(path)}
     lint = {_FRONTEND_WORKFLOW, _FRONTEND_PACKAGE}
     mapping = f"docs/review/PR_{number}_FIXED_MAPPING.md"
     if not sources and (_FRONTEND_WORKFLOW not in paths or paths & _PUBLISHER_REPAIR_CONTROLS):
@@ -7261,9 +7271,27 @@ def _caddy_frontend_pr(
         and pr["changed_files"] == len(paths) == len(rows)
         and paths <= sources | _FRONTEND_COMPANIONS | lint | {mapping}
         and (_FRONTEND_PACKAGE not in paths or _FRONTEND_WORKFLOW in paths)
-        and all(row["status"] in {"modified", "added", "removed"} for row in rows),
+        and all(row["status"] in {"modified", "added", "removed", "renamed"} for row in rows),
         "caddy_frontend_files",
     )
+    # Native counts are by PR row. Git trees prove each distinct endpoint independently.
+    statuses = {row["filename"]: row["status"] for row in rows}
+    for row in rows:
+        if row["status"] != "renamed":
+            require("previous_filename" not in row, "caddy_frontend_files")
+            continue
+        previous = row.get("previous_filename")
+        require(
+            type(previous) is str
+            and authored(previous)
+            and previous not in paths
+            and row["filename"] in sources,
+            "caddy_frontend_rename",
+        )
+        statuses[previous] = "removed"
+        statuses[row["filename"]] = "added"
+        paths.add(previous)
+        sources.add(previous)
     branch, head = pr["head"]["ref"], pr["head"]["sha"]
     base = event["before"] if kind == "push" else pr["base"]["sha"]
     require(
@@ -7284,7 +7312,6 @@ def _caddy_frontend_pr(
     git = cache(read)
     delta = _publisher_tree_delta(git, base, head, paths)
     require(set(delta) == paths, "caddy_frontend_files")
-    statuses = {row["filename"]: row["status"] for row in rows}
     for path, (old, new) in delta.items():
         status = "added" if old is None else "removed" if new is None else "modified"
         require(statuses[path] == status, "caddy_frontend_files")
@@ -7353,12 +7380,12 @@ def _caddy_frontend_pr(
             caddy_owner_dispatch(material, frontend_branch=branch)
         else:
             exact_data([event["number"], event["pull_request"]["base"]["sha"]], [number, base])
-            if workflow_sha != head:
-                merged = git("/git/commits/" + workflow_sha)
-                exact_data(
-                    [merged["sha"], [p["sha"] for p in merged["parents"]], merged["tree"]],
-                    [workflow_sha, [base, head], git("/git/commits/" + head)["tree"]],
-                )
+            require(workflow_sha not in (base, head), "caddy_frontend_merge")
+            merged = git("/git/commits/" + workflow_sha)
+            exact_data(
+                [merged["sha"], [p["sha"] for p in merged["parents"]], merged["tree"]],
+                [workflow_sha, [base, head], git("/git/commits/" + head)["tree"]],
+            )
         from urllib.parse import quote
 
         live = read("/git/ref/heads/" + quote(branch, safe="/"))
@@ -7372,7 +7399,12 @@ def _caddy_frontend_pr(
 
 def caddy_frontend_import(state: dict[str, Any], retained: Path, candidate: dict[str, Any]) -> None:
     """Check the original owner build's existing evidence before loading any image."""
-    from scripts.ci.prometheus_source_image import exact_data, one_object, require
+    from scripts.ci.prometheus_source_image import (
+        QualificationError,
+        exact_data,
+        one_object,
+        require,
+    )
 
     def member(name: str) -> bytes:
         path = retained / name
@@ -7398,7 +7430,15 @@ def caddy_frontend_import(state: dict[str, Any], retained: Path, candidate: dict
         "pr_head": material,
         "producer": None,
     }
-    exact_data({key: admission[key] for key in expected}, expected)
+    for key, value in expected.items():
+        try:
+            exact_data(admission[key], value)
+        except (KeyError, QualificationError) as error:
+            raise QualificationError("caddy_frontend_admission_" + key) from error
+    require(
+        candidate["source_decision_sha256"] == hashlib.sha256(decision).hexdigest(),
+        "caddy_frontend_decision_digest",
+    )
     exact_data(
         [
             candidate["repository"],
@@ -7407,7 +7447,6 @@ def caddy_frontend_import(state: dict[str, Any], retained: Path, candidate: dict
             candidate["producer_run_attempt"],
             candidate["producer_head"],
             candidate["inputs"],
-            candidate["source_decision_sha256"],
             one_object(decision)["current_head"],
         ],
         [
@@ -7417,7 +7456,6 @@ def caddy_frontend_import(state: dict[str, Any], retained: Path, candidate: dict
             1,
             material,
             state["inputs"],
-            hashlib.sha256(decision).hexdigest(),
             material,
         ],
     )
@@ -7428,6 +7466,89 @@ def caddy_frontend_import(state: dict[str, Any], retained: Path, candidate: dict
         "caddy_frontend_original_build",
     )
     caddy_frontend_artifacts(origin)
+
+
+_CADDY_COMPILER_RETENTION = "Retain qualified Caddy compiler"
+
+
+def caddy_frontend_skipped_build(job: dict[str, Any]) -> None:
+    """Reject contradictory native results before treating a build as unspent."""
+    steps = job["steps"]
+    # A frontend candidate-D dispatch cannot import. The always() diagnostic
+    # upload can still succeed after a failed prebuild check.
+    must_skip = {
+        _REPAIR_IMPORT_STEP,
+        _REPAIR_DECISION_STEP,
+        "Charge retained Caddy compiler upload budget",
+        _CADDY_COMPILER_RETENTION,
+    }
+    seen: set[str] = set()
+    for step in steps:
+        name = step["name"]
+        if job["conclusion"] == "skipped" or name in must_skip:
+            if name in seen:
+                raise ValueError("Caddy source build history ambiguous")
+            seen.add(name)
+            start, end = step["started_at"], step["completed_at"]
+            if (
+                step["status"] != "completed"
+                or step["conclusion"] != "skipped"
+                or not (
+                    (start is None and end is None)
+                    or (
+                        start is not None
+                        and end is not None
+                        and _publisher_time(start) == _publisher_time(end)
+                    )
+                )
+            ):
+                raise ValueError("Caddy skipped build contradicts native steps")
+
+
+def caddy_producer_steps(job: dict[str, Any], *, frontend: bool) -> list[dict[str, Any]]:
+    """Bind the ordered successful native steps to their exact attempt evidence."""
+    steps = job.get("steps")
+    if (
+        type(steps) is not list
+        or any(
+            type(row) is not dict or type(row.get("number")) is not int or row["number"] <= 0
+            for row in steps
+        )
+        or len({row["number"] for row in steps}) != len(steps)
+    ):
+        raise ValueError("Caddy original producer step inventory differs")
+    required = [
+        "Prepare the retained Caddy compiler",
+        "Install pinned compiler metadata scanner and DB",
+        "Qualify Caddy compiler and two independent root derivations",
+        _REPAIR_BUILD_STEP,
+        _REPAIR_DECISION_STEP,
+        _CADDY_COMPILER_RETENTION,
+    ]
+    if frontend:
+        required.append(_REPAIR_UPLOAD_STEP)
+    fields = ("number", "name", "status", "conclusion", "started_at", "completed_at")
+    prior_number = 0
+    prior_end = _publisher_time(job["started_at"])
+    observed = []
+    for name in required:
+        matches = [s for s in steps if s["name"] == name]
+        if (
+            len(matches) != 1
+            or matches[0]["status"] != "completed"
+            or matches[0]["conclusion"] != "success"
+        ):
+            raise ValueError("Caddy original compiler qualification step did not succeed: " + name)
+        step = matches[0]
+        started = _publisher_time(step["started_at"])
+        completed = _publisher_time(step["completed_at"])
+        if step["number"] <= prior_number or not (
+            prior_end <= started <= completed <= _publisher_time(job["completed_at"])
+        ):
+            raise ValueError("Caddy original compiler qualification step order differs: " + name)
+        prior_number, prior_end = step["number"], completed
+        observed.append({key: step[key] for key in fields})
+    return observed
 
 
 def caddy_frontend_artifacts(
@@ -7446,9 +7567,10 @@ def caddy_frontend_artifacts(
             "caddy-contract",
             "workflow_dispatch",
         )
+        if job is None:
+            raise ValueError("Caddy original frontend job missing")
         require(
-            job is not None
-            and job["id"] == producer["job_id"]
+            job["id"] == producer["job_id"]
             and run["workflow_id"] == _REPAIR_CADDY_WORKFLOW
             and run["head_branch"]
             == job["head_branch"]
@@ -7458,6 +7580,7 @@ def caddy_frontend_artifacts(
             and all(_publisher_account(run[key]) for key in ("actor", "triggering_actor")),
             "caddy_frontend_original_job",
         )
+        exact_data(caddy_producer_steps(job, frontend=True), producer["native_steps"])
     for key in ("artifact", "compiler_artifact"):
         artifact = producer[key]
         if read is not None:

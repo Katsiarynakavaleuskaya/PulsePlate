@@ -5898,6 +5898,12 @@ def test_repair_native_wire_precision_and_fixed_dispatch_vector() -> None:
     [
         (None, 4),
         ("forward", 6),
+        ("source-forward", 6),
+        ("source-repeated", 6),
+        ("source-changed-field", 4),
+        ("source-reordered", 4),
+        ("source-backward", 4),
+        ("source-extra-filter", 4),
         ("time-only", 6),
         ("repeated", 6),
         ("backward", 4),
@@ -5918,6 +5924,11 @@ def test_caddy_complete_two_page_workflow_lifecycle_evidence(
         if fault != "jobs"
         else "/actions/runs/1/jobs?filter=all"
     )
+    if fault and fault.startswith("source-"):
+        path = "/actions/workflows/frontend-ci.yml/runs?head_sha=" + "1" * 40
+        fault = fault.removeprefix("source-")
+        if fault == "extra-filter":
+            path += "&branch=other"
     key = "jobs" if fault == "jobs" else "workflow_runs"
     initial = [
         {
@@ -5984,6 +5995,7 @@ def test_caddy_complete_two_page_workflow_lifecycle_evidence(
         "fragment-drift",
         "unstable-recheck",
         "second-growth",
+        "source-growth",
         "jobs",
     ],
 )
@@ -6020,6 +6032,8 @@ def test_caddy_history_restart_requires_two_complete_unchanged_reads(
         current[1]["id"] = current[0]["id"]
     history = runtime_surface.CADDY_RUN_HISTORY_PATH
     path = "/actions/runs/81/jobs?filter=all" if fault == "jobs" else history
+    if fault == "source-growth":
+        path = "/actions/workflows/frontend-ci.yml/runs?head_sha=" + "c" * 40
     key = "jobs" if fault == "jobs" else "workflow_runs"
     reads: list[str] = []
     budget: list[float] = []
@@ -6646,6 +6660,19 @@ def _publisher_git_fixture_objects(
     "event_kind,variant,diagnostic",
     [
         ("workflow_dispatch", "source", None),
+        ("workflow_dispatch", "rename", None),
+        ("pull_request", "rename", None),
+        ("push", "rename", None),
+        ("workflow_dispatch", "rename-same", "caddy_frontend_rename"),
+        ("workflow_dispatch", "rename-missing", "caddy_frontend_rename"),
+        ("workflow_dispatch", "rename-collision", "caddy_frontend_rename"),
+        ("workflow_dispatch", "rename-duplicate", "caddy_frontend_rename"),
+        ("workflow_dispatch", "rename-generated", "caddy_frontend_rename"),
+        ("workflow_dispatch", "rename-target", "caddy_frontend_rename"),
+        ("workflow_dispatch", "rename-count", "caddy_frontend_files"),
+        ("workflow_dispatch", "rename-kept", "caddy_frontend_files"),
+        ("workflow_dispatch", "rename-executable", "caddy_frontend_regular_delta"),
+        ("workflow_dispatch", "rename-symlink", "publisher_repair_complete_maintenance_delta"),
         ("workflow_dispatch", "lint", None),
         ("workflow_dispatch", "lint-followup", None),
         ("pull_request", "lint-followup", None),
@@ -6682,6 +6709,8 @@ def _publisher_git_fixture_objects(
         ("push", "association", "declared_data"),
         ("push", "fork", "caddy_frontend_repository"),
         ("pull_request", "workflow-sha", "declared_data"),
+        ("pull_request", "raw-head", "caddy_frontend_merge"),
+        ("pull_request", "wrong-merge-parent", "declared_data"),
         ("pull_request", "head-drift", "declared_data"),
         ("pull_request", "stale-event", "declared_data"),
         ("pull_request", "stale-main", "publisher_repair_live_base"),
@@ -6781,6 +6810,16 @@ def test_caddy_frontend_source_binding(
         }[variant]
         changed[path] = ("120000" if variant == "symlink" else "100644", b"other")
     tree = {**existing, **changed}
+    previous = "frontend/src/App.tsx"
+    if variant.startswith("rename"):
+        target = "frontend/src/View.tsx" if variant != "rename-target" else ".secrets.baseline"
+        del changed[previous]
+        mode = {"rename-executable": "100755", "rename-symlink": "120000"}.get(variant, "100644")
+        changed[target] = tree[target] = (mode, existing[previous][1])
+        if variant == "rename-kept":
+            tree[previous] = existing[previous]
+        else:
+            del tree[previous]
     if variant == "unlisted":
         tree[".github/workflows/cd.yml"] = ("100644", b"unlisted")
     material = head = node(base, tree, "authored source")
@@ -6858,6 +6897,19 @@ def test_caddy_frontend_source_binding(
         {"filename": path, "status": "modified" if path in existing else "added"}
         for path in changed
     ]
+    if variant.startswith("rename"):
+        renamed = next(row for row in rows if row["filename"] == target)
+        renamed.update(status="renamed", previous_filename=previous)
+        if variant == "rename-missing":
+            del renamed["previous_filename"]
+        elif variant == "rename-duplicate":
+            rows.append({**renamed, "filename": "frontend/src/Other.ts"})
+        elif variant in {"rename-generated", "rename-same", "rename-collision"}:
+            renamed["previous_filename"] = {
+                "rename-generated": "frontend/src/api/schema.ts",
+                "rename-same": target,
+                "rename-collision": "frontend/src/api/fixture.test.ts",
+            }[variant]
     api[f"/pulls/{number}/files?per_page=100&page=1"] = rows
     pushed = event_kind == "push"
     squash = node(
@@ -6878,7 +6930,7 @@ def test_caddy_frontend_source_binding(
             "repo": {**repo, "id": 42} if variant == "fork" else repo,
         },
         "base": {"sha": base, "ref": "main", "repo": repo},
-        "changed_files": len(rows) + int(variant == "missing"),
+        "changed_files": len(rows) + int(variant in {"missing", "rename-count"}),
     }
     api[f"/pulls/{number}"] = pr
     api[f"/compare/{base}...{material}"] = {
@@ -6912,6 +6964,10 @@ def test_caddy_frontend_source_binding(
     elif event_kind == "pull_request":
         ref = f"refs/pull/{number}/merge"
         workflow_sha = node(base, existing if variant == "workflow-sha" else tree, "merge", head)
+        if variant == "raw-head":
+            workflow_sha = head
+        elif variant == "wrong-merge-parent":
+            workflow_sha = node(head, tree, "wrong order", base)
         event = {"pull_request": pr, "number": number}
         if variant == "stale-event":
             event["pull_request"] = {**pr, "base": {**pr["base"], "sha": material}}
