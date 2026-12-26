@@ -1266,7 +1266,10 @@ admitted Frontend CI edits are the existing ESLint control script body and the
 exact full-source lint step before Vitest with its matching package command.
 Subsequent edits to that body preserve the command and all other workflow bytes.
 The Git tree verifier checks the complete delta, including companion paths.
-Review the executable changes independently before dispatch.
+Review the executable changes independently before dispatch. Count a native
+rename once and verify its two distinct regular authored endpoints as a
+removal and an addition. For PR events verify the merge commit's ordered
+main and topic parents and the topic tree.
 
 After publication and authorization, the repository owner dispatches Frontend
 CI on the PR branch with `candidate-D` and the exact material head as
@@ -1281,8 +1284,15 @@ update. For successive advances, verify each prior sync and direct update
 back to the original mapping-only addition within the complete comparison
 inventory. Require complete native build history across all manual run
 attempts. Missing, duplicate or contradictory attempts block qualification.
-Only a confirmed skip proves a prior build never started. Recreate affected
-publisher controllers and caller pins under their existing procedure.
+For source-filtered runs, allow one forward lifecycle change on the same
+identities and require two matching complete reads. Reject unknown events.
+Only a confirmed skip proves a prior build never started. A skipped build
+permits a failed prebuild check and diagnostic upload.
+A manual frontend candidate-D with a skipped build must also skip import,
+decision, compiler retention and its upload budget. Reject duplicate or
+contradictory steps. At final reuse, compare every required native
+step with the admitted attempt, including its number, result and interval.
+Recreate affected publisher controllers and caller pins under their existing procedure.
 For a landed PR verify the
 actual squash parent against the push event. PR qualification grants no
 publication, deployment or merge authority.
