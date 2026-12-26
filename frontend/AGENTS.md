@@ -8,6 +8,19 @@
 - Runtime requirement: Node `24.x` (repo-canonical range: `>=24.0.0 <25.0.0`; CI pin lives in repo-root `.nvmrc`)
 - Install: `npm install`
 - Dev: `npm run dev`
+- Private remote development: inside the selected Linux devcontainer, from its repo root use
+  `VITE_API_BASE=/api/v1 ./scripts/frontend_npm.sh --prefix frontend run dev -- --mode remote --host 0.0.0.0 --port 5173 --strictPort`.
+  The opt-in development proxy targets only the backend on container loopback
+  `127.0.0.1:8001`; build and preview do not enable it. Use this bind only inside
+  the private devcontainer with no published Docker ports and loopback-only
+  SSH forwarding through the inspected current container bridge address. LOCAL
+  PulsePlate ports are backend `18001` and web `15173`, mapped to container
+  `8001`/`5173`; preserve existing Surreal services on local `8000`/`8001`.
+  Codex sends commands through explicit SSH to the selected container, binding
+  current I/W material and persisted run/result; SSH/sync failure stops without
+  silent heavy Mac fallback. Optional remote CLI is separate; no editor
+  is required. Setup and acceptance live in
+  [`docs/dev/REMOTE_DEVELOPMENT.md`](../docs/dev/REMOTE_DEVELOPMENT.md).
 - Typecheck: `npm run typecheck`
 - Production API/foundation lint: `npm run lint:foundation` (explicit existing config,
   authored top-level API/premium TypeScript and analytics, zero warnings). Generated
@@ -22,6 +35,18 @@
   regular UI membership, rejects ignored/omitted members and checks exact native
   lint/startup outcomes with owned fixture cleanup. Python `node24` workflow
   contracts bind reviewed wiring only; actual ESLint execution is separate evidence.
+- Authored pages/features lint: `npm run lint:pages-features` (explicit existing
+  config, recursive `src/pages/**/*.{ts,tsx}` and `src/features/**/*.{ts,tsx}`,
+  including nested sources, stories and tests, zero warnings). Regular `.d.ts`
+  exclusion and test-specific rule exceptions remain unchanged. The existing
+  native-control step independently requires each root to be nonempty, rejects
+  symlinks/nonregular entries before suffix filtering, and checks native ignore
+  and exact unique result membership. Real CLI outcomes and synthetic result
+  assertion controls are distinct evidence. Owned fixture cleanup and original
+  inventory/content readback run in `finally`, including deliberate failure;
+  before/after observations do not prove continuous filesystem exclusivity.
+  Python contracts bind the reviewed command, carrier and required order before
+  tests/build; their digest does not prove native execution or whole-frontend health.
 - Tailwind uses the existing PostCSS configuration and explicit `@config`/`@source`
   declarations in `src/index.css`; keep source discovery limited to `index.html`
   and `src/**/*.{ts,tsx}`. When changing discovery, verify that adding an in-scope
@@ -86,6 +111,11 @@
   purchase/restore flows must stay out of shared release-path handlers and runtime-facing tests
 
 ### Canonical local checks
+
+- For DOM clipboard fallback edits, preserve boolean results and error mapping;
+  remove the owned temporary textarea in `finally`, including throwing or unavailable
+  browser copy APIs. Retain targeted failure-case evidence: compiler-output parity
+  alone does not establish correctness of existing error paths.
 
 ```bash
 # Run guard tests (thin-client policy enforcement)
@@ -152,7 +182,7 @@ omissions must remain truthful. Its six candidate/official/secret full+HC scans
 share a frozen scanner/DB epoch, and complete native finding/fingerprint relations
 plus owned cleanup must pass before candidate artifact release. No D policy
 filter or calendar renewal substitutes for this proof. Preserve all lower findings
-and v3 UNKNOWN. The owning job declares a 225-minute fallback. Its shared
+and v3 UNKNOWN. The owning job declares a 265-minute fallback. Its shared
 ledger derives the metadata step's 22-minute limit from 1,200 seconds of work
 and 120 seconds of cleanup. The configured limit must cover every phase.
 Each 330-second scan includes 300 seconds of work and bounded

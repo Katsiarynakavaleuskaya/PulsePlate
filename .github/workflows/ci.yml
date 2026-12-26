@@ -6,9 +6,10 @@ name: CI
 
 env:
   # ROOT creates C, independently reviews/designates it, then pins C before one normal C,H push.
-  ALERTMANAGER_CONTROLLER_SOURCE: 'b6dfc3f14a8ac67e7ccd9959a7dff467c1d49382' # pragma: allowlist secret - public immutable controller commit
-  ALERTMANAGER_PREPARATION_MINUTES: '14'
+  ALERTMANAGER_CONTROLLER_SOURCE: 'fb0f91e90d9a75861b0b0c3f0a38e4f696fe39d5' # pragma: allowlist secret - public immutable controller commit
   ALERTMANAGER_PREP_SECONDS: '600'
+  ALERTMANAGER_HISTORY_SECONDS: '1800'
+  ALERTMANAGER_HISTORY_MINUTES: '34'
   ALERTMANAGER_PAIR_SECONDS: '1800'
   ALERTMANAGER_SECURITY_SECONDS: '1800'
   ALERTMANAGER_NATIVE_SECONDS: '2400'
@@ -731,7 +732,7 @@ jobs:
     needs: [private_python_proxy_health]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: &am-ci-lint-timeout ${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '190') }}
+    timeout-minutes: &am-ci-lint-timeout ${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '305') }}
     permissions:
       contents: read
       actions: read
@@ -741,7 +742,7 @@ jobs:
       ALERTMANAGER_JOB_TIMEOUT_MINUTES: *am-ci-lint-timeout
       ALERTMANAGER_CALLER_KIND: ci-lint
       ALERTMANAGER_GENERIC_NATIVE_MINUTES: ${{ vars.OBS2A_NATIVE_JOB_TIMEOUT_MINUTES || '40' }}
-      ALERTMANAGER_LINT_CHECK_MINUTES: ${{ vars.CI_LINT_CHECKS_TIMEOUT_MINUTES || '60' }}
+      ALERTMANAGER_LINT_CHECK_MINUTES: ${{ vars.CI_LINT_CHECKS_TIMEOUT_MINUTES || '150' }}
       PROMETHEUS_CONSUME_SECONDS: '900'
       PROMETHEUS_CLEANUP_SECONDS: '120'
     steps:
@@ -752,6 +753,16 @@ jobs:
         run: |
           if [[ "$PRIVATE_PYTHON_PROXY_HEALTH_RESULT" != "success" ]]; then
             echo "::error::private_python_proxy_health did not succeed ($PRIVATE_PYTHON_PROXY_HEALTH_RESULT)"
+            exit 1
+          fi
+          lint_minutes="${ALERTMANAGER_LINT_CHECK_MINUTES:-}"
+          job_minutes="${ALERTMANAGER_JOB_TIMEOUT_MINUTES:-}"
+          if [[ ! "$lint_minutes" =~ ^[1-9][0-9]{0,2}$ ||
+                ! "$job_minutes" =~ ^[1-9][0-9]{0,2}$ ||
+                "${ALERTMANAGER_GENERIC_NATIVE_MINUTES:-}" != "40" ]] ||
+             (( lint_minutes < 60 || lint_minutes > 205 ||
+                job_minutes < 155 + lint_minutes || job_minutes > 360 )); then
+            echo "::error::Invalid CI lint timeout budget"
             exit 1
           fi
 
@@ -792,6 +803,7 @@ jobs:
             scripts/verify_premium_alias_telemetry.py tests/test_notify_premium_alias_checkpoint_failure.py \
             scripts/ci/fetch_docker_source_artifacts.py deploy/alertmanager/alertmanager.yml deploy/alertmanager/trivy-ignore.yaml \
             deploy/docker-compose.staging.yaml deploy/docker-compose.production.yaml deploy/docker-compose.production.selfhosted.yaml \
+            scripts/ci/check_docker_runtime_dependency_surface.py scripts/ci/docker_source_artifacts.json deploy/alertmanager/Containerfile tests/__init__.py \
             .github/workflows/ci.yml .github/workflows/cd.yml scripts/deploy.sh scripts/deploy_production.sh; then
             diff_status=0
           else
@@ -842,7 +854,7 @@ jobs:
       - name: Prepare exact AM subject before material execution
         id: alertmanager-image
         if: github.event_name == 'pull_request' && steps.checkpoint-selection.outputs.selected == 'true'
-        timeout-minutes: ${{ fromJSON(env.ALERTMANAGER_PREPARATION_MINUTES) }}
+        timeout-minutes: ${{ fromJSON(env.ALERTMANAGER_HISTORY_MINUTES) }}
         env:
           AM_PR_BASE: ${{ github.event.pull_request.base.sha }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -870,12 +882,12 @@ jobs:
             --artifact alertmanager --alertmanager-stage candidate-check --alertmanager-prepare-only \
             --source-sha "$SOURCE_SHA" --material-root "$material" \
             --alertmanager-controller-source "$ALERTMANAGER_CONTROLLER_SOURCE" \
-            --alertmanager-qualification-run 43808505545 --alertmanager-qualification-artifact 14199242996 \
-            --alertmanager-qualification-source e91033b4528a83782de3e7dc1e73e6def398348a \
-            --alertmanager-support-run 43810186398 --alertmanager-support-artifact 14200227448 \
-            --alertmanager-support-source e91033b4528a83782de3e7dc1e73e6def398348a \
-            --alertmanager-candidate-run 43811981051 --alertmanager-candidate-artifact 14202207192 \
-            --alertmanager-candidate-source e91033b4528a83782de3e7dc1e73e6def398348a \
+            --alertmanager-qualification-run 50590705506 --alertmanager-qualification-artifact 17351717916 \
+            --alertmanager-qualification-source 3b9d5c698e2da9394d2b419909b6a3235dfdc472 \
+            --alertmanager-support-run 50591193160 --alertmanager-support-artifact 17351677286 \
+            --alertmanager-support-source 3b9d5c698e2da9394d2b419909b6a3235dfdc472 \
+            --alertmanager-candidate-run 50591545606 --alertmanager-candidate-artifact 17352573065 \
+            --alertmanager-candidate-source 3b9d5c698e2da9394d2b419909b6a3235dfdc472 \
             --output-dir "$RUNNER_TEMP/alertmanager-consumer-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - name: Remove designated AM controller after credential cleanup
@@ -905,7 +917,7 @@ jobs:
         if: github.event_name == 'pull_request' && steps.checkpoint-selection.outputs.selected == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: &prometheus_test_revision 2ebe53024febe8e026c4a1f1e056f19482f0fca9 # pragma: allowlist secret - public trusted control commit
+          ref: &prometheus_test_revision 10da2721c1cb92ce9becfb9a6842c8d172ab568a # pragma: allowlist secret - public trusted control commit
           persist-credentials: false
           path: artifacts/orchestration/prometheus-control
           sparse-checkout: scripts/ci/prometheus_source_image.py
@@ -986,18 +998,18 @@ jobs:
               if not helper.is_file() or helper.stat().st_nlink != 1 or stat.S_IMODE(helper.stat().st_mode) != 0o644:
                   raise SystemExit("Prometheus_control_mode_HOLD")
               raw = helper.read_bytes()
-              if len(raw) != 501077 or hashlib.sha256(raw).hexdigest() != "caeef6254bb44aa0a1ac54c069e0f88c095d91bd17da1adc568c0d57d400e858":  # pragma: allowlist secret - public trusted control digest
+              if len(raw) != 679829 or hashlib.sha256(raw).hexdigest() != "dff38ae4f75d22fc800d6bc46434ec0b448cb7c35646d30a719a95102ab6181f":  # pragma: allowlist secret - public trusted control digest
                   raise SystemExit("Prometheus_control_bytes_HOLD")
               environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "GIT_NO_REPLACE_OBJECTS": "1",
                              "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_COUNT": "0"}
               revision = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                          "rev-parse", "HEAD"], env=environment, capture_output=True, check=True)
-              if revision.stderr or revision.stdout != b"2ebe53024febe8e026c4a1f1e056f19482f0fca9" + b"\n":  # pragma: allowlist secret - public trusted control commit
+              if revision.stderr or revision.stdout != b"10da2721c1cb92ce9becfb9a6842c8d172ab568a" + b"\n":  # pragma: allowlist secret - public trusted control commit
                   raise SystemExit("Prometheus_control_revision_HOLD")
               object_row = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                           "ls-tree", "-z", "HEAD", "--", "scripts/ci/prometheus_source_image.py"],
                                          env=environment, capture_output=True, check=True)
-              if object_row.stderr or object_row.stdout != b"100644 blob 0db1e4cbb72cd85da8f684a5c57615092105ab6f\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
+              if object_row.stderr or object_row.stdout != b"100644 blob 7dbcfe54e965a9d6a75cf56c82809beb7f3f13a1\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
                   raise SystemExit("Prometheus_control_object_HOLD")
               trusted = runpy.run_path(str(helper))
               if not all(callable(trusted.get(name)) for name in
@@ -1027,7 +1039,7 @@ jobs:
           PROMETHEUS_ROUTE_HEAD: ${{ steps.checkpoint-route.outputs.head }}
           PROMETHEUS_ROUTE_BASE: ${{ steps.checkpoint-route.outputs.base }}
           PROMETHEUS_CLASSIFIED_MODE: ${{ steps.checkpoint-route.outputs.mode }}
-          PROMETHEUS_SELECT_SECONDS: "60"
+          PROMETHEUS_SELECT_SECONDS: "100"
         run: |
           set -euo pipefail
           python3 -I -S - <<'PY'
@@ -1052,18 +1064,18 @@ jobs:
           if not helper.is_file() or helper.stat().st_nlink != 1 or stat.S_IMODE(helper.stat().st_mode) != 0o644:
               raise SystemExit("Prometheus_control_mode_HOLD")
           raw = helper.read_bytes()
-          if len(raw) != 501077 or hashlib.sha256(raw).hexdigest() != "caeef6254bb44aa0a1ac54c069e0f88c095d91bd17da1adc568c0d57d400e858":  # pragma: allowlist secret - public trusted control digest
+          if len(raw) != 679829 or hashlib.sha256(raw).hexdigest() != "dff38ae4f75d22fc800d6bc46434ec0b448cb7c35646d30a719a95102ab6181f":  # pragma: allowlist secret - public trusted control digest
               raise SystemExit("Prometheus_control_bytes_HOLD")
           environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "GIT_NO_REPLACE_OBJECTS": "1",
                          "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_COUNT": "0"}
           revision = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                      "rev-parse", "HEAD"], env=environment, capture_output=True, check=True)
-          if revision.stderr or revision.stdout != b"2ebe53024febe8e026c4a1f1e056f19482f0fca9" + b"\n":  # pragma: allowlist secret - public trusted control commit
+          if revision.stderr or revision.stdout != b"10da2721c1cb92ce9becfb9a6842c8d172ab568a" + b"\n":  # pragma: allowlist secret - public trusted control commit
               raise SystemExit("Prometheus_control_revision_HOLD")
           object_row = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                       "ls-tree", "-z", "HEAD", "--", "scripts/ci/prometheus_source_image.py"],
                                      env=environment, capture_output=True, check=True)
-          if object_row.stderr or object_row.stdout != b"100644 blob 0db1e4cbb72cd85da8f684a5c57615092105ab6f\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
+          if object_row.stderr or object_row.stdout != b"100644 blob 7dbcfe54e965a9d6a75cf56c82809beb7f3f13a1\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
               raise SystemExit("Prometheus_control_object_HOLD")
           trusted = runpy.run_path(str(helper))
           if not all(callable(trusted.get(name)) for name in
@@ -1088,10 +1100,10 @@ jobs:
               raise SystemExit("Prometheus_material_revision_HOLD")
           seconds, cleanup = int(os.environ["PROMETHEUS_SELECT_SECONDS"]), int(os.environ["PROMETHEUS_CLEANUP_SECONDS"])
           # The fixed caps include two minutes to prepare the pinned controller object.
-          reserved_minutes = 90 + int(os.environ["ALERTMANAGER_GENERIC_NATIVE_MINUTES"]) + int(os.environ["ALERTMANAGER_LINT_CHECK_MINUTES"])
+          reserved_minutes = 110 + int(os.environ["ALERTMANAGER_GENERIC_NATIVE_MINUTES"]) + int(os.environ["ALERTMANAGER_LINT_CHECK_MINUTES"]) + 5
           if int(os.environ["ALERTMANAGER_JOB_TIMEOUT_MINUTES"]) < reserved_minutes:
               raise SystemExit("Prometheus_selection_enclosing_budget_HOLD")
-          if seconds != 60 or cleanup != 120:
+          if seconds != 100 or cleanup != 120:
               raise SystemExit("Prometheus_selection_budget_HOLD")
           deadline = time.monotonic() + seconds
           work = Path(os.environ["RUNNER_TEMP"]) / ("prometheus-pr-selection-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"])
@@ -1160,18 +1172,18 @@ jobs:
           if not helper.is_file() or helper.stat().st_nlink != 1 or stat.S_IMODE(helper.stat().st_mode) != 0o644:
               raise SystemExit("Prometheus_control_mode_HOLD")
           raw = helper.read_bytes()
-          if len(raw) != 501077 or hashlib.sha256(raw).hexdigest() != "caeef6254bb44aa0a1ac54c069e0f88c095d91bd17da1adc568c0d57d400e858":  # pragma: allowlist secret - public trusted control digest
+          if len(raw) != 679829 or hashlib.sha256(raw).hexdigest() != "dff38ae4f75d22fc800d6bc46434ec0b448cb7c35646d30a719a95102ab6181f":  # pragma: allowlist secret - public trusted control digest
               raise SystemExit("Prometheus_control_bytes_HOLD")
           environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "GIT_NO_REPLACE_OBJECTS": "1",
                          "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_COUNT": "0"}
           revision = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                      "rev-parse", "HEAD"], env=environment, capture_output=True, check=True)
-          if revision.stderr or revision.stdout != b"2ebe53024febe8e026c4a1f1e056f19482f0fca9" + b"\n":  # pragma: allowlist secret - public trusted control commit
+          if revision.stderr or revision.stdout != b"10da2721c1cb92ce9becfb9a6842c8d172ab568a" + b"\n":  # pragma: allowlist secret - public trusted control commit
               raise SystemExit("Prometheus_control_revision_HOLD")
           object_row = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
                                       "ls-tree", "-z", "HEAD", "--", "scripts/ci/prometheus_source_image.py"],
                                      env=environment, capture_output=True, check=True)
-          if object_row.stderr or object_row.stdout != b"100644 blob 0db1e4cbb72cd85da8f684a5c57615092105ab6f\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
+          if object_row.stderr or object_row.stdout != b"100644 blob 7dbcfe54e965a9d6a75cf56c82809beb7f3f13a1\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
               raise SystemExit("Prometheus_control_object_HOLD")
           trusted = runpy.run_path(str(helper))
           if not all(callable(trusted.get(name)) for name in
@@ -1220,8 +1232,10 @@ jobs:
           if type(admission) is not dict or admission != result["admission"]:
               raise SystemExit("Prometheus_unchanged_admission_HOLD" if route == "unchanged_pr_published" else "Prometheus_candidate_admission_HOLD")
           selection = result["selection"]
+          expected_ref = selection["runtime_ref"] if route == "unchanged_pr_published" else selection["config_digest"]
+          trusted["require"](result.get("runtime_ref") == expected_ref, "Prometheus_route_runtime_ref_HOLD")
           outputs = {"manifest_digest": selection["manifest_digest"], "config_digest": selection["config_digest"],
-                     "source_revision": selection["source_revision"], "runtime_ref": result.get("runtime_ref", selection["runtime_ref"])}
+                     "source_revision": selection["source_revision"], "runtime_ref": result["runtime_ref"]}
           with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
               for key, value in outputs.items():
                   trusted["require"](type(value) is str and "\n" not in value and "\r" not in value, "native_output_single_line")
@@ -1261,7 +1275,7 @@ jobs:
         timeout-minutes: 2
         shell: bash
         env:
-          CONTROLLER_SHA: *prometheus_test_revision
+          CONTROLLER_SHA: *prometheus_test_revision  # pragma: allowlist secret - public trusted control commit
           GIT_TERMINAL_PROMPT: "0"
           GIT_NO_REPLACE_OBJECTS: "1"
         run: |
@@ -1388,15 +1402,19 @@ jobs:
           AM_IMAGE_ID: ${{ steps.alertmanager-image.outputs.image_id }}
           AM_CONFIG_SHA256: ${{ steps.alertmanager-image.outputs.config_sha256 }}
           PROMETHEUS_RUNTIME_REF: ${{ steps.checkpoint-image.outputs.runtime_ref }}
+          PROMETHEUS_ROUTE: ${{ steps.checkpoint-evidence.outputs.mode }}
         run: |
           set -euo pipefail
           native_python="$(command -v python)"
+          evidence="$RUNNER_TEMP/prometheus-obs2a-consumer-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/evidence"
+          raw_input="$("$native_python" -c 'import sys; from tests.test_notify_premium_alias_checkpoint_failure import checkpoint_prometheus_raw_input; print(checkpoint_prometheus_raw_input(*sys.argv[1:]))' "$evidence" "$PROMETHEUS_ROUTE" "$PROMETHEUS_RUNTIME_REF")"
           mkdir -p artifacts/orchestration/obs2a_pr3
           if {
             sudo /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C HOME=/tmp PYTHONDONTWRITEBYTECODE=1 \
             "$native_python" -m tests.test_notify_premium_alias_checkpoint_failure --native \
+              --prometheus-route "$PROMETHEUS_ROUTE" --prometheus-runtime-ref "$PROMETHEUS_RUNTIME_REF" \
               --alertmanager-image-id "$AM_IMAGE_ID" --alertmanager-config-sha256 "$AM_CONFIG_SHA256"
-          } 2>&1 | tee artifacts/orchestration/obs2a_pr3/native-result.log; then
+          } 2>&1 < "$raw_input" | tee artifacts/orchestration/obs2a_pr3/native-result.log; then
             pipeline_status=("${PIPESTATUS[@]}")
           else
             pipeline_status=("${PIPESTATUS[@]}")
@@ -1800,7 +1818,8 @@ jobs:
                   tests/test_judgment_eval_contract.py \
                   tests/test_legacy_bmi_shims.py \
                   tests/test_legacy_app_diff_coverage.py \
-                  tests/test_legacy_growth_guard.py \
+                  tests/test_application_ownership.py \
+                  tests/test_python_import_semantics.py \
                   tests/test_legacy_premium_weekly_plan_registration_bootstrap.py \
                   tests/test_legacy_weekly_menu_builder_access.py \
                   tests/test_legacy_weekly_plan_alias_api.py \
@@ -2623,7 +2642,8 @@ jobs:
                   tests/test_judgment_eval_contract.py \
                   tests/test_legacy_bmi_shims.py \
                   tests/test_legacy_app_diff_coverage.py \
-                  tests/test_legacy_growth_guard.py \
+                  tests/test_application_ownership.py \
+                  tests/test_python_import_semantics.py \
                   tests/test_legacy_premium_weekly_plan_registration_bootstrap.py \
                   tests/test_legacy_weekly_menu_builder_access.py \
                   tests/test_legacy_weekly_plan_alias_api.py \
@@ -3680,7 +3700,7 @@ jobs:
           fi
 
           # Anti-nondeterminism guard: OS=latest is forbidden in CI
-          if echo "$DESTINATION" | grep -E -q 'OS=latest|(^|,)latest($|,)'; then
+          if grep -E -q 'OS=latest|(^|,)latest($|,)' <<< "$DESTINATION"; then
             echo "::error::CI destination must not contain 'latest'. Use UDID-based destination only."
             echo "::error::Got destination: $DESTINATION"
             exit 1
@@ -3713,8 +3733,9 @@ jobs:
 
           # Diagnostic: verify simulator exists and is accessible
           echo "=== Simulator availability check ==="
-          xcrun simctl list devices | head -n 50
-          if xcrun simctl list devices | grep -q "$UDID"; then
+          simulator_devices="$(xcrun simctl list devices)"
+          head -n 50 <<< "$simulator_devices"
+          if grep -q "$UDID" <<< "$simulator_devices"; then
             echo "✓ Simulator UDID found in simctl list"
           else
             echo "::warning::Simulator UDID not found in simctl list"
@@ -4088,7 +4109,7 @@ jobs:
           fi
 
           # Anti-nondeterminism guard: OS=latest is forbidden in CI
-          if echo "$DESTINATION" | grep -E -q 'OS=latest|(^|,)latest($|,)'; then
+          if grep -E -q 'OS=latest|(^|,)latest($|,)' <<< "$DESTINATION"; then
             echo "::error::CI destination must not contain 'latest'. Use UDID-based destination only."
             echo "::error::Got destination: $DESTINATION"
             exit 1

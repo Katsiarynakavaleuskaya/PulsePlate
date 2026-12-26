@@ -146,26 +146,16 @@
   for both retained routes.
 - For extracted legacy AI routes (e.g. `/insight`, `/api/v1/insight`), prefer
   client/route behavior tests against `app.main` or the canonical router.
-  The focused ownership oracle must prove exact absence of the retired Insight
-  facade bindings and canonical-owner presence. Only that bounded adversarial
-  oracle may temporarily inject an absent `legacy_app` attribute with
-  `monkeypatch.setattr(..., raising=False)` to prove the canonical router ignores
-  facade state; monkeypatch cleanup must restore absence. Patch transparency,
+  Exercise canonical response models and verify module absence before and
+  after bootstrap in a fresh interpreter. Patch transparency,
   quota, provider, and execution dependencies on
   their request-time consumer, `app.services.insight_compat`, and patch the
   route input guard on `app.security.agent_input_guard`; do not patch facade
   bindings, package dictionaries, `sys.modules`, or private per-carrier
-  resolvers outside that exact independence oracle. Keep the ownership oracle
-  finite over canonical modules, the exact retired-name set, the two route
-  models, and the sibling runtime-test family; do not grow a partial Python
-  interpreter to chase assignment or spelling variants.
+  resolvers.
 - BMI retirement tests reuse `_run_legacy_retirement_probe` with its finite
   environment, network denial and genuinely different import sequences.
-  Only `test_bmi_route_uses_service_visualization_bindings_not_facades` may
-  temporarily inject the absent `legacy_app.MATPLOTLIB_AVAILABLE` and
-  `legacy_app.generate_bmi_visualization` attributes with `raising=False`.
-  Use one child `monkeypatch.context()`; assert both absent before and after,
-  controlled identities inside, exact JSON service result and zero facade calls.
+  Verify service-owned visualization and zero calls to package projections.
   Patch existing package attributes with ordinary raising behavior and assert
   restored identity/value after the context. Patch the canonical service at its
   actual consumer; do not restore model/tuple bindings, mutate dictionaries or
@@ -185,6 +175,11 @@
   approval boolean. Nested bundles, shrinkwrap, links and unsupported metadata
   fail closed. Synthetic controls start from a complete native positive graph,
   use no real network, and mutate independent inventory/provenance boundaries.
+  For DEPSEC-2, keep historical lock locations and counts in the remediation
+  evidence. Test current absence with paired fixtures. Removing the last
+  required edge and its node must pass the native npm graph check. Removing
+  just the node must fail. Retain advisory checks on surviving copies and
+  explicit floors on declarations, including unused overrides.
 - `ui_labels` is a required part of `WHOTargetsResponse` contract (SoT: `app/schemas/premium_contracts.py`); assert ES anchor string (`"Calorías diarias"`) in snapshot tests and do not feature-gate this contract after implementation.
 - Any new authenticated, paid-tier, hidden mutating, or object-identifier API route must be registered in `tests/security/_api_authz_contracts.py` with method, path, authentication class, minimum tier, principal source, ownership policy, OpenAPI exposure, and a cross-principal negative test where applicable.
 
@@ -216,7 +211,7 @@ module references and CI-only flakes if a test patches a module object captured 
 
 - If a test (directly or indirectly) purges/reloads modules (including `module_purge.purge_modules(...)`
   or `importlib.reload(...)`), it **MUST** resolve modules at runtime before patching/using them
-  (preferred: `importlib.import_module("legacy_app")`).
+  (preferred: `resolve_module("app.main")`).
 - Avoid `from pkg.mod import name` in purge/reload-sensitive code paths: imported symbols can become
   stale after module re-import, breaking `monkeypatch.setattr()` and causing order-dependent flakes.
   This usually manifests as “patch applied but request path still uses real code”.

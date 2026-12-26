@@ -134,7 +134,7 @@ help:
 ## Create & install venv deps + setup automation
 venv: ensure-native-sdk ## Create venv, install requirements & setup git hooks
 	@test -x $(VENV_PYTHON) || python3 -m venv .venv
-	PIP_REQUIRE_VIRTUALENV=1 $(VENV_PYTHON) scripts/ci/install_locked_python_requirements.py --python-executable $(VENV_PYTHON) --constraints-file constraints.txt --install-dev --consume-only --wheelhouse-dir "$$PULSEPLATE_BOOTSTRAP_WHEELHOUSE" --psycopg-sdk "$$PULSEPLATE_PSYCOPG_C_SDK" --require-virtualenv
+	PIP_REQUIRE_VIRTUALENV=1 $(VENV_PYTHON) scripts/ci/install_locked_python_requirements.py --python-executable $(VENV_PYTHON) --constraints-file constraints.txt --install-test --install-dev --consume-only --wheelhouse-dir "$$PULSEPLATE_BOOTSTRAP_WHEELHOUSE" --psycopg-sdk "$$PULSEPLATE_PSYCOPG_C_SDK" --require-virtualenv
 	@echo "$(YELLOW)🔧 Настройка автоматизации...$(NC)"
 	$(VENV_PYTHON) -m pre_commit install
 	$(VENV_PYTHON) -m pre_commit install --hook-type pre-push
@@ -145,7 +145,7 @@ venv: ensure-native-sdk ## Create venv, install requirements & setup git hooks
 ## Refresh locked dependencies inside the existing .venv
 venv-sync: ensure-native-sdk-inputs ensure-python-proxy ## Refresh .venv from locked requirements without recreating it
 	@test -x "$(VENV_PYTHON)" || (echo "$(RED)❌ .venv missing. Run 'make venv' first.$(NC)" && exit 1)
-	PIP_REQUIRE_VIRTUALENV=1 "$(VENV_PYTHON)" scripts/ci/install_locked_python_requirements.py --python-executable "$(VENV_PYTHON)" --constraints-file constraints.txt --install-dev --psycopg-sdk "$$PULSEPLATE_PSYCOPG_C_SDK" --require-virtualenv
+	PIP_REQUIRE_VIRTUALENV=1 "$(VENV_PYTHON)" scripts/ci/install_locked_python_requirements.py --python-executable "$(VENV_PYTHON)" --constraints-file constraints.txt --install-test --install-dev --psycopg-sdk "$$PULSEPLATE_PSYCOPG_C_SDK" --require-virtualenv
 	@echo "$(GREEN)✅ .venv refreshed from locked requirements$(NC)"
 
 ## Setup automation only (git hooks & aliases)
@@ -178,6 +178,10 @@ validate-min: ## Run the cheap deterministic local validation bundle
 	$(DEV_PYTHON) -m pytest -q tests/test_repo_policy_guards.py
 	$(MAKE) --no-print-directory test-fast
 	@echo "$(GREEN)✅ Cheap local validation bundle passed$(NC)"
+
+.PHONY: prepare-prometheus-control
+prepare-prometheus-control: ## Verify the pinned Prometheus commit before offline workflow tests
+	"$(DEV_PYTHON)" -m scripts.ci.prepare_prometheus_control
 
 ## Diff-based validation for changed Python files
 validate-changed: ## Run tests inferred from changed Python files
@@ -715,9 +719,11 @@ ios-appstore-verify: ## Verify repo-local App Store release gates (no upload)
 devcontainer-bootstrap: venv ## Canonical venv install + hooks inside dev container
 	@echo "$(GREEN)Devcontainer bootstrap complete$(NC)"
 
+# Older Compose does not build the SDK service when up selects only devcontainer.
 dc-up: ensure-python-proxy docker-source-artifacts ## Start dev container (build + detach)
-	@netrc_file="$${PULSEPLATE_NATIVE_SDK_NETRC_FILE:-/dev/null}"; \
-	PULSEPLATE_NATIVE_SDK_NETRC_FILE="$$netrc_file" docker compose -f "$(DEVCONTAINER_COMPOSE)" up -d --build devcontainer
+	@export PULSEPLATE_NATIVE_SDK_NETRC_FILE="$${PULSEPLATE_NATIVE_SDK_NETRC_FILE:-/dev/null}" && \
+	docker compose -f "$(DEVCONTAINER_COMPOSE)" build native-sdk-artifacts && \
+	docker compose -f "$(DEVCONTAINER_COMPOSE)" up -d --build devcontainer
 
 dc-shell: ## Open shell inside dev container
 	docker compose -f "$(DEVCONTAINER_COMPOSE)" exec devcontainer bash

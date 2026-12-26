@@ -609,6 +609,64 @@ if [ ${#TEST_FILES[@]} -gt 0 ]; then
     TEST_FILES=("${DEDUPED_TEST_FILES[@]}")
     log_debug "Test files to run: ${TEST_FILES[*]}"
 
+    # Only full selected modules need these prerequisites. In particular, the
+    # two CD-only pytest nodes do not use the optional Python pgvector binding.
+    check_mode=0
+    check_binding=0
+    check_index=0
+    check_control=0
+    for target in "${TEST_FILES[@]}"; do
+        case "$target" in
+            tests/test_pr_review_material_seal.py | tests/test_pr_review_closeout.py)
+                check_mode=1 ;;
+            tests/test_pgvector_compat.py)
+                if [[ "${PRE_COMMIT:-}" != 1 ]]; then check_binding=1; fi ;;
+            tests/test_python_dependency_surfaces.py | tests/test_install_locked_python_requirements.py)
+                check_index=1 ;;
+            tests/test_cd_workflow_production_deploy_gate.py | tests/test_deploy_contract_scripts.py)
+                check_control=1 ;;
+        esac
+    done
+    if (( check_mode || check_binding || check_index )); then
+        "$REPO_PYTHON_BIN" -I - "$check_mode" "$check_binding" "$check_index" <<'PY'
+from importlib.metadata import version
+from pathlib import Path
+import runpy
+import stat
+import sys
+import tempfile
+
+mode, binding, index = map(int, sys.argv[1:])
+if mode:
+    with tempfile.TemporaryDirectory() as private:
+        probe = Path(private) / "candidate"
+        probe.write_bytes(b"")
+        if stat.S_IMODE(probe.stat().st_mode) != 0o644:
+            sys.exit("Review tests require files created as 0644. Check the test process umask and private TMPDIR.")
+if binding or index:
+    installer = runpy.run_path("scripts/ci/install_locked_python_requirements.py")
+    if index:
+        try:
+            installer["reject_ambient_index_overrides"]()
+        except RuntimeError as error:
+            sys.exit(str(error))
+    if binding:
+        pins = installer["_exact_locked_artifacts"]([installer["DEFAULT_TEST_REQUIREMENTS_FILE"]])
+        try:
+            from pgvector.sqlalchemy import VECTOR
+            if not callable(VECTOR) or ("pgvector", version("pgvector")) not in pins:
+                raise ImportError
+        except ImportError:
+            sys.exit("Selected tests need callable pgvector.sqlalchemy.VECTOR at the test lock version. Check the repo environment.")
+PY
+    fi
+    if (( check_control )); then
+        if ! "$REPO_PYTHON_BIN" -E -s -m scripts.ci.prepare_prometheus_control --offline; then
+            echo "Verify the checkout and run make prepare-prometheus-control before retrying." >&2
+            exit 1
+        fi
+    fi
+
     # Pre-commit: fast feedback is preferred; pre-push: report all failures.
     if [ -n "${PRE_COMMIT:-}" ]; then
         PYTEST_ARGS+=("-x")

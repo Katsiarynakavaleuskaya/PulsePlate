@@ -8,7 +8,7 @@ from copy import deepcopy
 from datetime import date
 from dataclasses import replace
 from email.message import Message
-from hashlib import sha256, sha3_256
+from hashlib import md5, sha256, sha3_256
 from io import BytesIO
 import json
 import os
@@ -18,6 +18,7 @@ import stat
 from ssl import SSLCertVerificationError
 import subprocess
 import sys
+import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlparse
@@ -26,6 +27,8 @@ from urllib.request import HTTPHandler, HTTPSHandler, Request
 from urllib.response import addinfourl
 
 from fastapi.testclient import TestClient
+from tests.helpers.prometheus_control import ORDINARY_BUILD_IF, OWNER_OR_LEGACY
+
 import pytest
 import yaml
 
@@ -42,7 +45,6 @@ EXPECTED_BACKEND_PYTHON_FROM_LINES = (
     f"FROM {BACKEND_PYTHON_BASE_IMAGE} AS builder",
     f"FROM {BACKEND_PYTHON_BASE_IMAGE} AS sqlite-builder",
     f"FROM {BACKEND_PYTHON_BASE_IMAGE} AS runtime-base",
-    f"FROM {BACKEND_PYTHON_BASE_IMAGE} AS libzstd-bookworm-build",
 )
 EXPECTED_DOCKER_SOURCE_PREP_BUILD_STEPS = {
     ("build.yml", "build", "Build Docker image (local, for tests)"),
@@ -80,18 +82,33 @@ def test_current_selected_images_match_live_identity_consumers(
     with monkeypatch.context() as current:
         current.setattr(docker_sources, "_ALERT_ACCEPTED_CANDIDATE", selected)
         current.setattr(docker_sources, "_ALERT_CURRENT_SCAN_ORACLE", oracle)
-        if selected is None:
-            from scripts.ci.prometheus_source_image import QualificationError, read_image_manifest
-
-            with pytest.raises(QualificationError, match="UNCONFIGURED_HOLD"):
-                docker_sources._alertmanager_accepted_producer()
-            manifest_path = REPO_ROOT / "deploy/prometheus/image-manifest.json"
-            manifest = read_image_manifest(manifest_path)
-            assert manifest["selection"] is not None
-            assert manifest["phase"] != "source_prepared"
-            return
+        assert selected is not None
+        assert selected["source"] == (
+            "3b9d5c698e2da9394d2b419909b6a3235dfdc472"  # pragma: allowlist secret - public Git SHA
+        )
+        assert (selected["run"], selected["attempt"], selected["job"], selected["artifact"]) == (
+            50591545606,
+            1,
+            156106366563,
+            17352573065,
+        )
+        assert selected["zip_sha256"] == (
+            "461893089f5055df3dec626710843a57e064ea4f400636ab72374578d3025217"  # pragma: allowlist secret - public archive digest
+        )
         assert docker_sources._alertmanager_accepted_producer() == selected
         assert docker_sources._alertmanager_accepted_live_profile() == (selected, "0.34.2")
+        assert docker_sources._alertmanager_otel_selected()
+        assert docker_sources._alertmanager_repair_owner(selected) == (
+            2507,
+            "codex/obs2a-rolling-staging-30d",
+        )
+        assert selected["source"] == docker_sources._ALERT_OTEL_SOURCE
+        previous = docker_sources._alertmanager_prior_2508()
+        assert docker_sources._alertmanager_repair_owner(previous) == (
+            2508,
+            "codex/caddy-retained-ordinary-consumer",
+        )
+        assert selected["source"] != previous["source"]
         runtime_ref, config_id = docker_sources._alertmanager_contract_subject()
         assert native.ALERTMANAGER_IMAGE == runtime_ref
         assert native._ACCEPTED_AM_BINARIES == oracle["subject"]["binary_sha256"]
@@ -121,9 +138,10 @@ def test_current_selected_images_match_live_identity_consumers(
             raw = (WORKFLOWS_DIR / workflow).read_text()
             assert raw.count(tuple_text) == raw.count(source_text) == expected_count
             for kind, run_id, artifact_id in (
-                ("qualification", 43808505545, 14199242996),
-                ("support", 43810186398, 14200227448),
+                ("qualification", 50590705506, 17351717916),
+                ("support", 50591193160, 17351677286),
             ):
+                assert docker_sources._ALERT_OTEL_INPUTS[kind][:2] == (run_id, artifact_id)
                 selector = (
                     f"--alertmanager-{kind}-run {run_id} "
                     f"--alertmanager-{kind}-artifact {artifact_id}"
@@ -134,7 +152,14 @@ def test_current_selected_images_match_live_identity_consumers(
                     == expected_count
                 )
         for name in ("alertmanager", "amtool"):
-            assert oracle["expected_modules"][name]["stdlib"] == "v1.27.4"
+            assert oracle["expected_modules"][name]["stdlib"] == "v1.27.5"
+            assert oracle["expected_modules"][name]["golang.org/x/net"] == "v0.64.0"
+            assert oracle["expected_modules"][name]["github.com/klauspost/compress"] == "v1.20.2"
+            modules = oracle["expected_modules"][name]
+            for suffix in ("", "/log", "/metric", "/sdk", "/trace"):
+                assert modules["go.opentelemetry.io/otel" + suffix] == "v1.47.0"
+            assert "go.opentelemetry.io/otel/sdk/log" not in modules
+            assert "go.opentelemetry.io/otel/sdk/trace" not in modules
 
 
 @pytest.mark.parametrize("tool_selected", [False, True], ids=["without-tool", "with-tool"])
@@ -156,6 +181,19 @@ def test_source_prepared_tool_selection_preserves_image_holds(
         "binary_bytes": 1,
         "input_digest": "sha256:" + "4" * 64,
     }
+    assert manifest["inputs"]["source"]["derived_locks"] == source.OTEL147_LOCKS
+    coordinates["owner_execution"] = {
+        "executor_head": "1" * 40,
+        "executor_ref": "refs/heads/codex/obs2a-rolling-staging-30d",
+        "nomination": {
+            "pr": "2507",
+            "base": "8573a3f022db1b3599721a2cf26e9d6002ec76e3",  # pragma: allowlist secret - #2508 squash
+            "control": "5" * 40,
+            "p0": "1" * 40,
+            "source": "1" * 40,
+            "source_digest": "6" * 64,
+        },
+    }
     manifest["inputs"]["oras"]["retained"] = coordinates if tool_selected else None
     path = tmp_path / "image-manifest.json"
     path.write_text(json.dumps(manifest))
@@ -168,6 +206,21 @@ def test_source_prepared_tool_selection_preserves_image_holds(
         docker_sources._alertmanager_accepted_producer()
 
     if tool_selected:
+        historical = deepcopy(manifest)
+        execution = historical["inputs"]["oras"]["retained"]["owner_execution"]
+        execution["executor_ref"] = source.OWNER_2508_REF
+        execution["nomination"].update(pr="2508", base=source.OWNER_2508_BASE)
+        path.write_text(json.dumps(historical))
+        with pytest.raises(source.QualificationError, match="^owner_2507_prepared_tool$"):
+            source.read_image_manifest(path, preparation=True)
+        historical["inputs"]["source"]["derived_locks"] = source.XNET064_LOCKS
+        path.write_text(json.dumps(historical))
+        assert source.read_image_manifest(path, preparation=True) == historical
+        unbound = deepcopy(manifest)
+        del unbound["inputs"]["oras"]["retained"]["owner_execution"]
+        path.write_text(json.dumps(unbound))
+        with pytest.raises(source.QualificationError, match="^owner_2507_prepared_tool$"):
+            source.read_image_manifest(path, preparation=True)
         malformed = deepcopy(manifest)
         malformed["inputs"]["oras"]["retained"]["run_id"] = True
         path.write_text(json.dumps(malformed))
@@ -225,7 +278,8 @@ def test_historical_AM_fixture_copy_does_not_change_current_selection(
             assert (
                 oracle["expected_modules"][name]["github.com/prometheus/alertmanager"] == "0.34.2"
             )
-            assert oracle["expected_modules"][name]["stdlib"] == "v1.27.4"
+            assert oracle["expected_modules"][name]["stdlib"] == "v1.27.5"
+            assert oracle["expected_modules"][name]["golang.org/x/net"] == "v0.64.0"
             assert historical["expected_modules"][name] != oracle["expected_modules"][name]
         old_ref = (
             "ghcr.io/katsiarynakavaleuskaya/pulseplate@"
@@ -399,10 +453,10 @@ def test_current_alertmanager_manual_admission_preserves_history_and_owner(
 
 
 @pytest.mark.parametrize(
-    "mode,fault",
+    "owner,mode,fault",
     [
-        (mode, fault)
-        for mode in ("C", "H")
+        (owner, mode, fault)
+        for owner, mode in ((2508, "C"), (2508, "H"), (2507, "H"))
         for fault in (
             None,
             "credentials",
@@ -414,13 +468,14 @@ def test_current_alertmanager_manual_admission_preserves_history_and_owner(
             "budget-after-pair",
         )
     ]
-    + [("H", "subject")],
+    + [(2508, "H", "subject"), (2507, "H", "subject")],
 )
 def test_current_alertmanager_build_orders_real_input_seams_and_retains_spent_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     alertmanager_proposal_environment: None,
     fault: str | None,
+    owner: int,
     mode: str,
 ) -> None:
     """Synthetic adapters exercise order/retention only; no compiler or native acceptance claim."""
@@ -433,7 +488,28 @@ def test_current_alertmanager_build_orders_real_input_seams_and_retains_spent_fa
     monkeypatch.setattr(signal, "signal", lambda *_: signal.SIG_DFL)
     monkeypatch.setattr(signal, "setitimer", lambda *_: (0.0, 0.0))
     head = "a" * 40
-    branch = "main" if mode == "H" else docker_sources._ALERT_Q_BRANCH
+    branch = "main" if mode == "H" else docker_sources._ALERT_XNET064_BRANCH
+    compiler = transport.CURRENT_GO
+    if owner == 2507:
+        from tests.test_alertmanager_compress_admission import (
+            _otel_main_environment,
+            _select_synthetic_otel,
+        )
+
+        assert mode == "H" and branch == "main"
+        _select_synthetic_otel(monkeypatch)
+        _otel_main_environment(monkeypatch, head, "alertmanager-candidate-build")
+        assert docker_sources._alertmanager_otel_live_context()
+        epoch = docker_sources._ALERT_OTEL_EPOCH
+    else:
+        if mode == "H":
+            monkeypatch.setattr(
+                docker_sources, "_ALERT_ACCEPTED_CANDIDATE", docker_sources._ALERT_HISTORICAL_2508
+            )
+        epoch = docker_sources._ALERT_XNET064_EPOCH
+        monkeypatch.setenv("ALERTMANAGER_PRODUCER_PR", "2508")
+        monkeypatch.setenv("GITHUB_REF", "refs/heads/" + branch)
+        monkeypatch.setenv("GITHUB_REF_PROTECTED", "true" if mode == "H" else "false")
     clock_offset = [0.0]
     original_clock = time.monotonic
     monkeypatch.setattr(time, "monotonic", lambda: original_clock() + clock_offset[0])
@@ -470,7 +546,7 @@ def test_current_alertmanager_build_orders_real_input_seams_and_retains_spent_fa
                 "mode": mode,
                 "source": head,
                 "branch": branch,
-                "merge_commit": None,
+                "merge_commit": head if mode == "H" else None,
                 "run": 1,
                 "job": 2,
                 "prior_builds": [],
@@ -518,8 +594,9 @@ def test_current_alertmanager_build_orders_real_input_seams_and_retains_spent_fa
         target.write_bytes(b"synthetic archive")
         return {
             "source": source,
-            "run": 1,
-            "artifact": 2,
+            "run": 11 if kind == "qualification" else 21,
+            "artifact": 12 if kind == "qualification" else 22,
+            "attempt": 1,
             "zip_sha256": "b" * 64,
             "source_files": source_files,
         }
@@ -529,15 +606,18 @@ def test_current_alertmanager_build_orders_real_input_seams_and_retains_spent_fa
 
     def qualification(*args: Any, **kwargs: Any) -> dict[str, Any]:
         assert events[-1] == "credentials-closed" and kwargs["current"] is True
+        assert kwargs["xnet062_qualification"]["run"] == 11
         if fault == "qualification":
             raise RuntimeError("synthetic-qualified-input-rejection")
         return {
+            "derivation_epoch": epoch,
             "root_inputs": {
                 "source.tar.gz": "81e69f87954aedb557ed67d9ef0218a1c0c9b9e0c3184c9ddffe07bd247239fc",
                 "ui.tar.gz": "3d6b13c5af094724e0bed8f757399e08af44d40d6c6cd87392a1f8ee6ed1e457",
-                "go-toolchain.tar.gz": transport.CURRENT_GO.digest,
+                "go-toolchain.tar.gz": compiler.digest,
             },
             "plan": {
+                "derivation_epoch": epoch,
                 "compiler_argv": [
                     [
                         "/toolchain/bin/go",
@@ -575,7 +655,7 @@ def test_current_alertmanager_build_orders_real_input_seams_and_retains_spent_fa
         compiler_artifact: transport.Artifact,
     ) -> None:
         assert isinstance(compiler_artifact, transport.Artifact)
-        assert transport.Artifact.canonical(compiler_artifact) is transport.CURRENT_GO
+        assert transport.Artifact.canonical(compiler_artifact) is compiler
         assert archive.is_file() and destination == tmp_path / "current-build/inputs"
         events.append("materialized")
 
@@ -593,8 +673,10 @@ def test_current_alertmanager_build_orders_real_input_seams_and_retains_spent_fa
         **kwargs: Any,
     ) -> None:
         assert isinstance(compiler_artifact, transport.Artifact)
-        assert transport.Artifact.canonical(compiler_artifact) is transport.CURRENT_GO
+        assert transport.Artifact.canonical(compiler_artifact) is compiler
         assert plan is result["plan"]
+        assert plan["derivation_epoch"] == epoch
+        assert result["upstream"]["support"]["run"] == 21
         assert result["root_inputs"]["go-toolchain.tar.gz"] == compiler_artifact.digest
         forwarded_plans.append(plan)
         kwargs["preparation_finished"].append(time.monotonic())
@@ -626,7 +708,7 @@ def test_current_alertmanager_build_orders_real_input_seams_and_retains_spent_fa
         **kwargs: Any,
     ) -> dict[str, Any]:
         assert isinstance(compiler_artifact, transport.Artifact)
-        assert transport.Artifact.canonical(compiler_artifact) is transport.CURRENT_GO
+        assert transport.Artifact.canonical(compiler_artifact) is compiler
         assert qualification_plan is forwarded_plans[0]
         assert kwargs["support_report"] is support
         events.append("security")
@@ -668,6 +750,18 @@ def test_current_alertmanager_build_orders_real_input_seams_and_retains_spent_fa
             "build",
             "--source-sha",
             head,
+            "--alertmanager-qualification-run",
+            "11",
+            "--alertmanager-qualification-artifact",
+            "12",
+            "--alertmanager-qualification-source",
+            head,
+            "--alertmanager-support-run",
+            "21",
+            "--alertmanager-support-artifact",
+            "22",
+            "--alertmanager-support-source",
+            head,
             "--output-dir",
             str(output),
         ]
@@ -678,16 +772,19 @@ def test_current_alertmanager_build_orders_real_input_seams_and_retains_spent_fa
         else:
             with pytest.raises(RuntimeError) as rejected:
                 docker_sources._alertmanager_current_build(args)
-            if fault in {"subject", "material-drift", "host-drift", "budget-after-pair"}:
-                assert (
-                    str(rejected.value)
-                    == {
-                        "subject": "AM_H_rebuild_expected_C_subject_mismatch",
-                        "material-drift": "AM_producer_final_material_drift",
-                        "host-drift": "AM_producer_final_host_input_drift",
-                        "budget-after-pair": "AM_producer_remaining_reservation",
-                    }[fault]
-                )
+            assert (
+                str(rejected.value)
+                == {
+                    "credentials": "AM_credentials_removed_before_native",
+                    "qualification": "synthetic-qualified-input-rejection",
+                    "pair": "synthetic-partial-compiler-failure",
+                    "security": "synthetic-security-failure",
+                    "subject": "AM_H_rebuild_expected_C_subject_mismatch",
+                    "material-drift": "AM_producer_final_material_drift",
+                    "host-drift": "AM_producer_final_host_input_drift",
+                    "budget-after-pair": "AM_producer_remaining_reservation",
+                }[fault]
+            )
     finally:
         clock_offset[0] = 0.0
     observed = json.loads((output / "retained/candidate-observation.json").read_text())
@@ -702,7 +799,7 @@ def test_current_alertmanager_build_orders_real_input_seams_and_retains_spent_fa
         assert observed["status"] == (
             "OBSERVED_MERGED_H_REBUILD_SECURITY_NATIVE"
             if mode == "H"
-            else "OBSERVED_PR2494_C_SECURITY_NATIVE"
+            else "OBSERVED_PR2508_C_SECURITY_NATIVE"
         )
     if fault == "budget-after-pair":
         assert "security" not in events and "native" not in events
@@ -841,6 +938,7 @@ def test_finite_arm_sdk_origin_is_manual_canonical_static_and_not_tool_trust() -
     assert job["permissions"] == {"contents": "read", "actions": "read"}
     assert job["if"] == (
         "github.event_name == 'workflow_dispatch' && inputs.mode == 'backend-sdk-qualify' && "
+        "inputs.prometheus_pr == '' && inputs.prometheus_binding == '' && inputs.prometheus_source == '' && inputs.prometheus_control == '' && "
         "github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'"
     )
     targets = [
@@ -1212,7 +1310,7 @@ def test_production_dockerfile_prunes_package_manager_surface() -> None:
     assert "gzip.compress(payload, mtime=0)" in pruning_block
     assert "import ssl" in pruning_block
     assert "import sqlite3" in pruning_block
-    assert "expected >= 3.53.2" in pruning_block
+    assert "expected >= 3.54.1" in pruning_block
 
 
 def test_build_workflow_blocks_removed_acl_attr_runtime_packages() -> None:
@@ -1229,6 +1327,66 @@ def test_build_workflow_blocks_removed_acl_attr_runtime_packages() -> None:
 
     for package in ("gzip", "libacl1", "libattr1"):
         assert f"--blocked-debian-package {package}" in run_script
+
+
+def test_development_wheelhouse_prefetch_and_offline_install_use_the_same_three_locks() -> None:
+    """Read actual argv on each side of the SDK handoff, including the test lock."""
+    from scripts.ci import install_locked_python_requirements as installer
+
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    context = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    files = ("requirements.txt", "requirements-test.txt", "requirements-dev.txt", "constraints.txt")
+    for filename in files:
+        assert context.count("!" + filename) == 1
+    helper = "/tooling/scripts/ci/install_locked_python_requirements.py"
+    for stage, target, launcher in (
+        ("dev-bootstrap-inputs", "/input/", "python"),
+        ("development", "./", "RUN --network=none /opt/venv/bin/python"),
+    ):
+        body = dockerfile.split(f" AS {stage}\n", 1)[1].split("\nFROM ", 1)[0]
+        copy = "COPY " + " ".join((*files, target))
+        assert body.splitlines().count(copy) == 1
+        command = launcher + " " + helper + " "
+        lines = body.replace("\\\n", "").splitlines()
+        calls = [line for line in lines if line.startswith(command)]
+        assert len(calls) == 1 and lines.index(copy) < lines.index(calls[0])
+        flags = shlex.split(calls[0].removeprefix(command))
+        args = installer.parse_args(flags)
+        assert args.requirements_profile is None
+        assert args.install_test and args.install_dev
+        assert (
+            args.requirements_file,
+            args.test_requirements_file,
+            args.dev_requirements_file,
+            args.constraints_file,
+        ) == tuple(Path(target) / filename for filename in files)
+        assert args.psycopg_sdk == Path("/opt/psycopg-sdk")
+        prefetch = stage == "dev-bootstrap-inputs"
+        assert args.prefetch_only is prefetch
+        assert args.consume_only is (not prefetch)
+        assert args.wheelhouse_dir == Path(
+            "/output/dev-wheelhouse" if prefetch else "/opt/dev-wheelhouse"
+        )
+    assert dockerfile.count("--test-requirements-file") == dockerfile.count("--install-test") == 2
+    makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+    make_helper = "scripts/ci/install_locked_python_requirements.py"
+    for target_name in ("venv", "venv-sync"):
+        body = makefile.split("\n" + target_name + ":", 1)[1].split("\n\n", 1)[0]
+        lines = body.replace("\\\n", "").splitlines()
+        calls = [line for line in lines if make_helper in line]
+        assert len(calls) == 1 and "--install-test --install-dev" in calls[0]
+        argv = shlex.split(calls[0])
+        args = installer.parse_args(argv[argv.index(make_helper) + 1 :])
+        assert args.requirements_profile is None
+        assert args.install_test and args.install_dev
+        assert (
+            REPO_ROOT / args.requirements_file,
+            REPO_ROOT / args.test_requirements_file,
+            REPO_ROOT / args.dev_requirements_file,
+            REPO_ROOT / args.constraints_file,
+        ) == tuple(REPO_ROOT / filename for filename in files)
+        assert not args.prefetch_only
+        assert args.consume_only is (target_name == "venv")
 
 
 def test_dockerfile_pins_all_backend_python_stages_to_one_oci_index() -> None:
@@ -1357,7 +1515,7 @@ def test_native_helper_stage_layout_executes_real_cli(
 def test_ncurses_replacement_preserves_debian_versioned_consumers() -> None:
     """ABI6 keeps its symbol namespaces and checks actual consumers after pruning."""
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
-    commit = "dc909d77781ef5c2a0684e9ad9eb9f0c0baf5ecc"
+    commit = "9880187faeae0ce1fbcac694f744a2959b1a9af4"
     source_root = f"ncurses-snapshots-{commit}"
     cached = f"build/docker-sources/{source_root}.tar.gz"
     artifact = next(
@@ -1367,18 +1525,18 @@ def test_ncurses_replacement_preserves_debian_versioned_consumers() -> None:
         )
         if row.name == "ncurses"
     )
-    assert artifact.version == "6.6-20261024"
+    assert artifact.version == "6.6-20261121"
     assert (
         artifact.url
         == f"https://codeload.github.com/ThomasDickey/ncurses-snapshots/tar.gz/{commit}"
     )
     assert artifact.filename == f"{source_root}.tar.gz"
-    assert artifact.sha256 == "4c1a95b8f05f0f8665988fa407693d33224776f46e4728c15db910a2f653fe29"
-    assert artifact.sha3_256 == "3c75e58a86e20f380f2e245e75c8ac48b2b0fa61881f0a81394f565682c9532e"
+    assert artifact.sha256 == "2efd3a803d796757146220baaeddb73e38a32d497797795c1f4f7b8dc762e6b4"
+    assert artifact.sha3_256 == "38ae3191666e4988335186a292edbbb52d212f9d34a9203f801f603d9b3e6645"
     assert docker_sources._NATIVE_ARCHIVE_INVENTORIES["ncurses"] == (
         source_root,
         1299,
-        18736809,
+        18739262,
         "COPYING",
     )
     copy = next(line for line in dockerfile.splitlines() if line.endswith(" /input/native/"))
@@ -1641,12 +1799,12 @@ def test_libpq_lineage_guard_requires_exact_source_topology_and_bytes(
 @pytest.mark.parametrize(
     "version_info,expected_exit",
     (
-        ((3, 5, 0, 9, 0), 0),
-        ((3, 5, 0, 8, 0), 1),
+        ((3, 5, 0, 10, 0), 0),
+        ((3, 5, 0, 9, 0), 1),
         ((3, 6, 0, 9, 0), 1),
         ((4, 0, 0, 9, 0), 1),
         ((3, 5, 9, 0, 0), 1),
-        ((3, 5, 0, 9, 15), 1),
+        ((3, 5, 0, 10, 15), 1),
     ),
 )
 def test_runtime_openssl_guard_uses_openssl3_patch_field_and_release_status(
@@ -1675,7 +1833,7 @@ def test_runtime_openssl_guard_uses_openssl3_patch_field_and_release_status(
     program = (
         "import types\n"
         f"ssl = types.SimpleNamespace(OPENSSL_VERSION_INFO={version_info!r}, "
-        "OPENSSL_VERSION='synthetic OpenSSL observation', OPENSSL_VERSION_NUMBER=0x30500090)\n"
+        "OPENSSL_VERSION='synthetic OpenSSL observation', OPENSSL_VERSION_NUMBER=0x305000a0)\n"
         + "\n".join(ast.unparse(node) for node in statements)
     )
     result = subprocess.run(
@@ -1689,7 +1847,7 @@ def test_runtime_openssl_guard_uses_openssl3_patch_field_and_release_status(
     )
     assert result.returncode == expected_exit, result.stdout + result.stderr
     assert repr(version_info) in result.stdout
-    assert "synthetic OpenSSL observation" in result.stdout and "0x30500090" in result.stdout
+    assert "synthetic OpenSSL observation" in result.stdout and "0x305000a0" in result.stdout
     if expected_exit:
         assert "Psycopg runtime shared OpenSSL mismatch" in result.stderr
     else:
@@ -1697,7 +1855,7 @@ def test_runtime_openssl_guard_uses_openssl3_patch_field_and_release_status(
 
 
 def test_dockerfile_builds_verified_sqlite_runtime_library() -> None:
-    """Dockerfile builds pre-fetched SQLite 3.53.2 before removing Debian SQLite."""
+    """Dockerfile builds pre-fetched SQLite 3.54.1 before removing Debian SQLite."""
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
     dockerignore = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8")
     sqlite_builder_section = dockerfile.split("AS sqlite-builder", 1)[1]
@@ -1708,18 +1866,18 @@ def test_dockerfile_builds_verified_sqlite_runtime_library() -> None:
     )[1]
     runtime_base_section = runtime_base_section.split("COPY --from=builder", 1)[0]
 
-    assert 'ARG SQLITE_AUTOCONF_VERSION="3530200"' in dockerfile
+    assert 'ARG SQLITE_AUTOCONF_VERSION="3540100"' in dockerfile
     assert "SQLite source pins are intentionally mirrored" in dockerfile
     assert "Docker COPY source paths are literal" in dockerfile
     checksum_parts = (
-        "025328da",
-        "165109f4",
-        "8abccc6e",
-        "74785080",
-        "60804412",
-        "bed2bd81",
-        "d47e98ba",
-        "1b72983b",
+        "b6ced585",
+        "c750916b",
+        "10526672",
+        "39a12c25",
+        "a7ff34e7",
+        "f06e1e6e",
+        "01ecb042",
+        "7657d9c4",
     )
     for index, checksum_part in enumerate(checksum_parts, start=1):
         assert f'ARG SQLITE_AUTOCONF_SHA3_256_PART_{index}="{checksum_part}"' in dockerfile
@@ -1728,7 +1886,7 @@ def test_dockerfile_builds_verified_sqlite_runtime_library() -> None:
     assert "urlopen" not in sqlite_builder_section
     assert "urllib" not in sqlite_builder_section
     assert "https://sqlite.org" not in sqlite_builder_section
-    assert "COPY build/docker-sources/sqlite-autoconf-3530200.tar.gz" in sqlite_builder_section
+    assert "COPY build/docker-sources/sqlite-autoconf-3540100.tar.gz" in sqlite_builder_section
     assert "!build/docker-sources/sqlite-autoconf-*.tar.gz" in dockerignore
     assert "sha3_256(payload).hexdigest()" in sqlite_builder_section
     assert "SQLite source SHA3 mismatch" in sqlite_builder_section
@@ -1737,7 +1895,7 @@ def test_dockerfile_builds_verified_sqlite_runtime_library() -> None:
     assert "/etc/ld.so.conf.d/00-pulseplate-local-sqlite.conf" in runtime_base_section
     assert "ldconfig" in runtime_base_section
     assert "import sqlite3" in runtime_base_section
-    assert "expected >= 3.53.2" in runtime_base_section
+    assert "expected >= 3.54.1" in runtime_base_section
 
 
 def test_docker_source_artifact_manifest_pins_sqlite_source() -> None:
@@ -1748,7 +1906,7 @@ def test_docker_source_artifact_manifest_pins_sqlite_source() -> None:
     artifacts = manifest["artifacts"]
     assert manifest["schema_version"] == 1
     assert manifest["generated_at"] == "2026-10-04"
-    assert manifest["review_by"] == "2026-11-30"
+    assert manifest["review_by"] == "2026-12-31"
     assert len(artifacts) == 10
     assert [row["name"] for row in artifacts[-2:]] == ["alertmanager-source", "alertmanager-ui"]
     assert [row["name"] for row in artifacts[:4]] == [
@@ -1763,20 +1921,20 @@ def test_docker_source_artifact_manifest_pins_sqlite_source() -> None:
     artifact = artifacts[0]
     parsed_url = urlparse(artifact["url"])
     assert artifact["name"] == "sqlite-autoconf"
-    assert artifact["version"] == "3530200"
-    assert artifact["filename"] == "sqlite-autoconf-3530200.tar.gz"
+    assert artifact["version"] == "3540100"
+    assert artifact["filename"] == "sqlite-autoconf-3540100.tar.gz"
     assert parsed_url.scheme == "https"
     assert parsed_url.hostname == "sqlite.org"
-    assert parsed_url.path == "/2026/sqlite-autoconf-3530200.tar.gz"
+    assert parsed_url.path == "/2026/sqlite-autoconf-3540100.tar.gz"
     assert artifact["sha3_256_parts"] == [
-        "025328da",
-        "165109f4",
-        "8abccc6e",
-        "74785080",
-        "60804412",
-        "bed2bd81",
-        "d47e98ba",
-        "1b72983b",
+        "b6ced585",
+        "c750916b",
+        "10526672",
+        "39a12c25",
+        "a7ff34e7",
+        "f06e1e6e",
+        "01ecb042",
+        "7657d9c4",
     ]
     assert len("".join(artifact["sha3_256_parts"])) == 64
 
@@ -1797,15 +1955,31 @@ def test_docker_source_artifact_manifest_review_window_is_inclusive(tmp_path: Pa
     assert len(docker_sources.load_manifest(previous_path, today=date(2026, 10, 21))) == 8
     with pytest.raises(RuntimeError, match="review_by is stale: 2026-10-21"):
         docker_sources.load_manifest(previous_path, today=date(2026, 10, 22))
-    for day in (1, 15, 30):
-        assert len(docker_sources.load_manifest(manifest_path, today=date(2026, 11, day))) == 8
-    alertmanager = docker_sources.load_manifest(
-        manifest_path, today=date(2026, 10, 30), artifact="alertmanager"
-    )
-    assert len(alertmanager) == 2
-    for artifact in (None, "alertmanager"):
+    prior = json.loads(manifest_path.read_text())
+    prior["review_by"] = "2026-11-30"
+    prior_path = _write_docker_source_manifest(tmp_path, prior)
+    for selector, count in ((None, 8), ("alertmanager", 2)):
+        assert (
+            len(
+                docker_sources.load_manifest(
+                    prior_path, today=date(2026, 11, 30), artifact=selector
+                )
+            )
+            == count
+        )
         with pytest.raises(RuntimeError, match="review_by is stale: 2026-11-30"):
-            docker_sources.load_manifest(manifest_path, today=date(2026, 12, 1), artifact=artifact)
+            docker_sources.load_manifest(prior_path, today=date(2026, 12, 1), artifact=selector)
+        for day in (2, 6, 31):
+            assert (
+                len(
+                    docker_sources.load_manifest(
+                        manifest_path, today=date(2026, 12, day), artifact=selector
+                    )
+                )
+                == count
+            )
+        with pytest.raises(RuntimeError, match="review_by is stale: 2026-12-31"):
+            docker_sources.load_manifest(manifest_path, today=date(2027, 1, 1), artifact=selector)
 
 
 def _forecast_workflow_step() -> tuple[dict[str, object], str]:
@@ -1821,15 +1995,19 @@ def _forecast_workflow_step() -> tuple[dict[str, object], str]:
 
 
 def _run_forecast_workflow(
-    tmp_path: Path, *, today: date, review_by: str = "2026-10-05", policy: str | None = None
+    tmp_path: Path, *, today: date, review_by: str | None = "2026-10-05", policy: str | None = None
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     manifest_dir = tmp_path / "scripts" / "ci"
     policy_dir = tmp_path / "trivy"
     manifest_dir.mkdir(parents=True)
     policy_dir.mkdir()
-    (manifest_dir / "docker_source_artifacts.json").write_text(
-        json.dumps(_docker_source_manifest(review_by=review_by)), encoding="utf-8"
-    )
+    manifest = manifest_dir / "docker_source_artifacts.json"
+    if review_by is None:
+        manifest.write_bytes(docker_sources.DEFAULT_MANIFEST.read_bytes())
+    else:
+        manifest.write_text(
+            json.dumps(_docker_source_manifest(review_by=review_by)), encoding="utf-8"
+        )
     (policy_dir / "ignore-policy.rego").write_text(
         (
             policy
@@ -2860,7 +3038,7 @@ def test_makefile_docker_build_targets_prefetch_source_artifacts() -> None:
 
 
 def test_runtime_base_requires_fixed_bookworm_glibc_line() -> None:
-    """Runtime base fails closed if libc stays below the CVE-2025-8058 fix."""
+    """Runtime base fails closed if libc stays below the CVE-2026-136270 fix."""
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
     runtime_base_section = dockerfile.split(
         f"FROM {BACKEND_PYTHON_BASE_IMAGE} AS runtime-base",
@@ -2870,8 +3048,8 @@ def test_runtime_base_requires_fixed_bookworm_glibc_line() -> None:
 
     assert "libc-bin" in runtime_base_section
     assert "libc6" in runtime_base_section
-    assert 'dpkg --compare-versions "${version}" ge "2.36-9+deb12u13"' in runtime_base_section
-    assert "below fixed glibc line 2.36-9+deb12u13" in runtime_base_section
+    assert 'dpkg --compare-versions "${version}" ge "2.36-9+deb12u15"' in runtime_base_section
+    assert "below fixed glibc line 2.36-9+deb12u15" in runtime_base_section
 
 
 def test_runtime_base_requires_fixed_bookworm_pcre2_line() -> None:
@@ -3292,82 +3470,276 @@ def test_pcre2_source_download_rejects_wrong_actual_bytes(
     assert list(output.iterdir()) == []
 
 
-def test_libzstd_backport_uses_donor_source_and_installs_the_genuine_package_offline() -> None:
+def test_backend_runtime_installs_official_bookworm_shadow_packages_at_fixed_floor() -> None:
     dockerfile = (REPO_ROOT / "Dockerfile").read_text()
-    dockerignore = (REPO_ROOT / ".dockerignore").read_text()
-    helper = "scripts/ci/build_bookworm_libzstd.sh"
-    backport = dockerfile.split(" AS libzstd-bookworm-build\n", 1)[1].split("\nFROM ", 1)[0]
-    assert f"COPY --chmod=0644 {helper} /tmp/build_bookworm_libzstd.sh" in backport
-    assert f"!{helper}" in dockerignore.splitlines()
-    assert (
-        backport.index("build_bookworm_libzstd.sh prepare")
-        < backport.index("USER pulseplate-zstd-build")
-        < backport.index("RUN --network=none /bin/bash /tmp/build_bookworm_libzstd.sh build")
-    )
-    assert "ENV HOME=/home/pulseplate-zstd-build" in backport
-    recipe = (REPO_ROOT / helper).read_text()
-    assert (
-        "Types: deb-src\nURIs: https://security.debian.org/debian-security\nSuites: trixie-security"
-        in recipe
-    )
-    assert "Acquire::Check-Valid-Until=true" in recipe
-    assert 'source --download-only --only-source "libzstd=$donor"' in recipe
-    assert recipe.index("dpkg-source -x") < recipe.index("dpkg-buildpackage -b -uc -us")
-    production = dockerfile.split("FROM runtime-base AS production\n", 1)[1].split("\nFROM ", 1)[0]
-    package_mount = "RUN --network=none --mount=type=bind,from=libzstd-bookworm-package,"
-    assert production.index(package_mount) < production.index(
-        "# SECURITY: production-package-pruning-start"
-    )
-    assert production.index("sha256sum -c SHA256SUMS") < production.index(
-        "dpkg -i /opt/pulseplate-libzstd/libzstd1.deb"
-    )
-    assert "${Status} ${source:Package} ${Version}" in production
-    assert "ldd /usr/bin/dpkg-deb" in production
-    assert "dpkg-deb --build --root-owner-group -Zzstd" in production
-    assert 'dpkg-deb --extract "$scratch/check.deb"' in production
-    assert 'cmp "$scratch/packaged$library_file" "$library_file"' in production
-    resolved = 'test "$(readlink -f "$library")" = "$library_file"'
-    digest = (
-        "a0a281900c6fd880b754ff0fb453c8914927aff6aab2862b2925a89507510f72"
-        ' "$library_file" | sha256sum -c -'
-    )
-    assert (
-        production.index(resolved)
-        < production.index(digest)
-        < production.index("# SECURITY: production-package-pruning-start")
-    )
+    runtime = dockerfile.split(" AS runtime-base\n", 1)[1].split("\nFROM ", 1)[0]
+    install_run = runtime.split("\nRUN apt-get update \\\n", 1)[1].split("\n\n", 1)[0]
+    install = install_run.split("    && apt-get install -y --no-install-recommends \\\n", 1)[1]
+    packages, version_guard = install.split("\n    && ", 1)
+    installed_packages = packages.replace("\\", "").split()
+    assert {"login", "passwd"} <= set(installed_packages)
+    # Require the complete fail-closed loop immediately after the apt install.
+    assert version_guard.startswith(r"""for package in login passwd; do \
+        test "$(dpkg-query -W -f='${Status} ${source:Package}' "${package}")" = "install ok installed shadow" || exit 1; \
+        version="$(dpkg-query -W -f='${Version}' "${package}")" || exit 1; \
+        if ! dpkg --compare-versions "${version}" ge "1:4.13.1+dfsg1-0+deb12u1"; then \
+            echo "${package} ${version} is below the fixed Bookworm shadow version" >&2; \
+            exit 1; \
+        fi; \
+    done \
+    && """)
 
 
-@pytest.mark.parametrize("command", ("prepare", "build"))
-@pytest.mark.parametrize("architecture", ("amd64", "arm64"))
-def test_libzstd_rejects_unsupported_architecture_before_distro_or_source_access(
-    tmp_path: Path, command: str, architecture: str
-) -> None:
-    dpkg = tmp_path / "dpkg"
-    dpkg.write_text('#!/bin/sh\ntest "$*" = --print-architecture && printf "%s\\n" "$TEST_ARCH"\n')
-    dpkg.chmod(0o700)
-    identity = tmp_path / "id"
-    identity.write_text("#!/bin/sh\nprintf 'next identity check reached\\n' >&2\nexit 19\n")
-    identity.chmod(0o700)
-    bash = shutil.which("bash")
-    assert bash is not None
+@pytest.mark.parametrize(
+    "case",
+    [
+        "fixed",
+        "later",
+        "old",
+        "missing",
+        "source",
+        "status",
+        "architecture",
+        "runtime-architecture",
+        "source-version",
+        "binary-version",
+        "stale-libpam0g",
+        "stale-libpam-modules",
+        "stale-libpam-modules-bin",
+        "stale-libpam-runtime",
+    ],
+)
+def test_runtime_base_requires_consistent_fixed_bookworm_pam(tmp_path: Path, case: str) -> None:
+    """Exercise the Dockerfile guard with native dpkg or a closed three-version fixture."""
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    runtime = dockerfile.split(f"FROM {BACKEND_PYTHON_BASE_IMAGE} AS runtime-base\n", 1)[1]
+    install = runtime.split("\nRUN apt-get update \\\n", 1)[1].split("\n\n", 1)[0]
+    packages, guards = install.split("    && for package in login passwd;", 1)
+    names = ("libpam0g", "libpam-modules", "libpam-modules-bin", "libpam-runtime")
+    assert all(packages.split().count(name) == 1 for name in names)
+    assert "CVE-2025-6020" not in (REPO_ROOT / ".trivyignore").read_text(encoding="utf-8")
+    guard = guards[guards.index("native_arch=") : guards.index("    && for package in libc6")]
+    assert 'dpkg --compare-versions "${pam_version}" ge "1.5.2-6+deb12u3"' in guard
+    assert "dpkg --print-architecture" in guard
+    shell = shutil.which("sh")
+    assert shell
+    dpkg = shutil.which("dpkg")
+    if dpkg is not None:
+        (tmp_path / "dpkg").symlink_to(Path(dpkg).resolve(strict=True))
+        native = subprocess.run(
+            [dpkg, "--print-architecture"], capture_output=True, text=True, check=True, timeout=10
+        ).stdout.strip()
+    else:
+        import platform
+
+        assert not Path("/etc/debian_version").exists(), "Debian requires native dpkg"
+        if sys.platform == "linux":
+            assert platform.freedesktop_os_release()["ID"] not in {"debian", "ubuntu"}
+        # UBI exercises only these three fixed command responses and the real shell guard.
+        native = "amd64"
+        protocol = tmp_path / "dpkg"
+        protocol.write_text(
+            r"""#!/bin/sh
+set -eu
+printf '%s\n' "$@" >> dpkg-args
+case "$VERSION" in
+    1.5.2-6+deb12u2|1.5.2-6+deb12u3|1.5.2-6+deb12u4) ;;
+    *) exit 93 ;;
+esac
+case "$#:$1" in
+    1:--print-architecture) echo amd64 ;;
+    2:--validate-version) test "$2" = "$VERSION" || exit 94 ;;
+    4:--compare-versions)
+        test "$2" = "$VERSION" && test "$3" = ge && test "$4" = 1.5.2-6+deb12u3 || exit 95
+        test "$VERSION" != 1.5.2-6+deb12u2 ;;
+    *) exit 96 ;;
+esac
+""",
+            encoding="utf-8",
+        )
+        protocol.chmod(0o700)
+    version = {"old": "1.5.2-6+deb12u2", "later": "1.5.2-6+deb12u4"}.get(case, "1.5.2-6+deb12u3")
+    query = tmp_path / "dpkg-query"
+    query.write_text(
+        r"""#!/bin/sh
+set -eu
+test "$#" = 3 && test "$1" = -W || exit 90
+if [ "$2" = '-f=${source:Version}' ]; then
+    test "$3" = libpam0g || exit 91
+    echo "$VERSION"
+    exit 0
+fi
+format='-f=${Package} ${Status} ${Architecture} ${source:Package} ${source:Version} ${Version}'
+test "$2" = "$format" || exit 92
+echo "$3" >> queries
+if [ "$CASE:$3" = missing:libpam-modules-bin ]; then exit 1; fi
+IFS= read -r row < "$3"
+printf '%s\n' "$row"
+""",
+        encoding="utf-8",
+    )
+    query.chmod(0o700)
+    for name in names:
+        arch = "all" if name == "libpam-runtime" else native
+        fields = [name, "install ok installed", arch, "pam", version, version]
+        if name == "libpam-modules":
+            for fault, index, replacement in (
+                ("source", 3, "another"),
+                ("status", 1, "deinstall ok config-files"),
+                ("architecture", 2, "all"),
+                ("source-version", 4, "1.5.2-6+deb12u4"),
+                ("binary-version", 5, "1.5.2-6+deb12u4"),
+            ):
+                if case == fault:
+                    fields[index] = replacement
+        if name == "libpam-runtime" and case == "runtime-architecture":
+            fields[2] = native
+        if case == f"stale-{name}":
+            fields[5] = "1.5.2-6+deb12u2"
+        (tmp_path / name).write_text(" ".join(fields) + "\n", encoding="utf-8")
     result = subprocess.run(
-        [bash, str(REPO_ROOT / "scripts/ci/build_bookworm_libzstd.sh"), command],
+        [shell, "-c", guard + "    && echo verified"],
         cwd=tmp_path,
-        env={"PATH": str(tmp_path), "TEST_ARCH": architecture},
+        env={"PATH": str(tmp_path), "CASE": case, "VERSION": version},
         capture_output=True,
         text=True,
-        timeout=5,
+        timeout=10,
         check=False,
     )
-    assert result.returncode != 0
-    if architecture == "amd64":
-        assert result.stderr == "next identity check reached\n"
+    if dpkg is None:
+        assert (tmp_path / "dpkg-args").read_text().splitlines() == [
+            "--print-architecture",
+            "--validate-version",
+            version,
+            "--compare-versions",
+            version,
+            "ge",
+            "1.5.2-6+deb12u3",
+        ]
+    if case in {"fixed", "later"}:
+        assert result.returncode == 0 and result.stdout == "verified\n", result.stderr
+        assert (tmp_path / "queries").read_text().splitlines() == list(names)
     else:
-        assert result.stderr == (
-            "Bookworm libzstd backport requires linux/amd64 (found arm64). "
-            "Use docker build --platform=linux/amd64.\n"
-        )
+        assert result.returncode == 1 and not result.stdout
+        if case == "old":
+            assert not (tmp_path / "queries").exists()
+        elif case == "missing":
+            assert (tmp_path / "queries").read_text().splitlines() == list(names[:3])
+        elif case.startswith("stale-"):
+            stale = case.removeprefix("stale-")
+            queries = (tmp_path / "queries").read_text().splitlines()
+            assert queries == list(names[: names.index(stale) + 1])
+            assert result.stderr.strip() == (
+                f"{stale} does not match the installed Bookworm PAM release"
+            )
+        else:
+            assert "does not match the installed Bookworm PAM release" in result.stderr
+
+
+def test_backend_production_checks_absence_of_dpkg_source_packages_and_files() -> None:
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text()
+    production = dockerfile.split("FROM runtime-base AS production\n", 1)[1].split("\nFROM ", 1)[0]
+    pruned = production.split("\n# SECURITY: production-package-pruning-start\n", 1)[1]
+    package_guard = pruned.split(
+        "\n# CVE-2026-91094: retain the binary package manager only without source extraction.\n", 1
+    )[1].split("\n# SECURITY: production-package-pruning-end\n", 1)[0]
+    # A dangling link fails -e, so -L must independently trigger the same failure.
+    assert package_guard == r"""RUN set -eu; \
+    for package in dpkg-dev libdpkg-perl; do \
+        inventory="$(dpkg-query -W -f=':${Package}:')" || exit 1; \
+        case "$inventory" in \
+            *":${package}:"*) echo "${package} is present in production" >&2; exit 1 ;; \
+            *:dpkg:*) ;; \
+            *) echo "Missing dpkg package inventory" >&2; exit 1 ;; \
+        esac; \
+    done; \
+    if command -v dpkg-source >/dev/null 2>&1; then exit 1; fi; \
+    for path in /usr/bin/dpkg-source /usr/local/bin/dpkg-source \
+        /usr/share/perl5/Dpkg/Source /usr/share/perl5/Dpkg/Source/Package/V3/Quilt.pm; do \
+        if [ -e "$path" ] || [ -L "$path" ]; then \
+            echo "Unexpected source extraction path: $path" >&2; \
+            exit 1; \
+        fi; \
+    done"""
+
+
+def test_runtime_and_production_require_the_official_fixed_bookworm_libzstd() -> None:
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text()
+    runtime = dockerfile.split(" AS runtime-base\n", 1)[1].split("\nFROM ", 1)[0]
+    floor = "1.5.4+dfsg2-5+deb12u1"
+    assert "        libzstd1 " in runtime
+    apt_install = runtime.index("apt-get install -y --no-install-recommends")
+    assert apt_install < runtime.index("        libzstd1 ")
+    assert runtime.index("        libzstd1 ") < runtime.index(
+        'dpkg --compare-versions "${zstd_version}" ge "' + floor + '"'
+    )
+    production = dockerfile.split("FROM runtime-base AS production\n", 1)[1].split("\nFROM ", 1)[0]
+    assertions = (
+        f"""dpkg --compare-versions "$version" ge '{floor}'""",
+        "ldd /usr/bin/dpkg-deb",
+        'resolved="$(readlink -f "$library")"',
+        'test "$(dpkg-query -S "$resolved")" = "libzstd1:$architecture: $resolved"',
+        'dpkg-query --control-show "libzstd1:$architecture" md5sums',
+        "md5sum --check -",
+        "dpkg-deb --build --root-owner-group -Zzstd",
+        'dpkg-deb --extract "$scratch/check.deb"',
+        'cmp "$scratch/input/usr/share/pulseplate-check/payload" '
+        '"$scratch/output/usr/share/pulseplate-check/payload"',
+    )
+    positions = [production.index(check) for check in assertions]
+    assert positions == sorted(positions)
+    assert positions[-1] < production.index("# SECURITY: production-package-pruning-start")
+    assert "libzstd-bookworm-package" not in dockerfile
+    assert "libzstd-bookworm-build" not in dockerfile
+    assert not (REPO_ROOT / "scripts/ci/build_bookworm_libzstd.sh").exists()
+
+
+@pytest.mark.parametrize(
+    ("verifier_output", "verifier_status", "expected_status"),
+    (
+        (md5(b"", usedforsecurity=False).hexdigest(), 0, 0),
+        ("00000000000000000000000000000000", 0, 1),
+        ("", 2, 2),
+    ),
+    ids=("good-loaded-file", "changed-loaded-file", "silent-verifier-error"),
+)
+def test_official_bookworm_libzstd_loaded_file_verification(
+    tmp_path: Path, verifier_output: str, verifier_status: int, expected_status: int
+) -> None:
+    shell = shutil.which("sh")
+    assert shell is not None
+    md5sum = shutil.which("md5sum")
+    if md5sum is None:
+        pytest.fail("The Bookworm package integrity contract requires md5sum")
+    (tmp_path / "md5sum").symlink_to(Path(md5sum).resolve(strict=True))
+    library = tmp_path / "libzstd.so.1.5.4"
+    library.touch()
+    query = tmp_path / "dpkg-query"
+    archive_path = str(library).removeprefix("/")
+    output = f"{verifier_output}  {archive_path}\n" if verifier_output else ""
+    query.write_text(
+        "#!/bin/sh\n"
+        'test "$*" = "--control-show libzstd1:amd64 md5sums" || exit 99\n'
+        f"printf '%s' {shlex.quote(output)}\n"
+        f"exit {verifier_status}\n",
+        encoding="utf-8",
+    )
+    query.chmod(0o700)
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    production = dockerfile.split("FROM runtime-base AS production\n", 1)[1]
+    guard = production[production.index("checksums=") : production.index("\nscratch=")]
+    result = subprocess.run(
+        [shell, "-ec", "resolved=$1\narchitecture=amd64\n" + guard, "sh", str(library)],
+        env={"PATH": f"{tmp_path}{os.pathsep}{os.defpath}"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == expected_status
+    if verifier_status == 0:
+        assert ("OK" if expected_status == 0 else "FAILED") in result.stdout
+    else:
+        assert result.stdout == result.stderr == ""
 
 
 def test_pcre2_production_build_preserves_native_features_and_consumers() -> None:
@@ -3458,6 +3830,30 @@ def test_candidate_nightly_forecast_preserves_current_and_plus_four(
     assert "Trivy policy:" not in summary
 
 
+@pytest.mark.parametrize(
+    ("today", "current_finding", "forecast_finding"),
+    [
+        (date(2026, 12, 2), False, False),
+        (date(2026, 12, 27), False, False),
+        (date(2026, 12, 28), False, True),
+        (date(2026, 12, 31), False, True),
+        (date(2027, 1, 1), True, True),
+    ],
+)
+def test_reviewed_catalog_nightly_forecast(
+    tmp_path: Path, today: date, current_finding: bool, forecast_finding: bool
+) -> None:
+    # Keep the independent suppression calendar out of this catalog boundary test.
+    policy = "package trivy\n\nimport rego.v1\n\ndefault ignore := false\n"
+    result, summary = _run_forecast_workflow(tmp_path, today=today, review_by=None, policy=policy)
+    assert result.returncode == int(current_finding or forecast_finding), result.stderr
+    assert f"### CURRENT: {'attention required' if current_finding else 'no finding'}" in summary
+    assert f"### FORECAST: {'attention required' if forecast_finding else 'no finding'}" in summary
+    assert summary.count("Docker source artifact manifest review_by is stale: 2026-12-31") == (
+        int(current_finding) + int(forecast_finding)
+    )
+
+
 def test_native_client_omits_unused_gss_closure_and_separates_pg_build() -> None:
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
     native = dockerfile.split(" AS native-builder\n", 1)[1].split("\nFROM ", 1)[0]
@@ -3466,7 +3862,7 @@ def test_native_client_omits_unused_gss_closure_and_separates_pg_build() -> None
     split = "ldconfig\nSH\n\n# PostgreSQL client flags have a separate cache boundary from Z/N/OpenSSL.\nRUN --network=none <<'SH'\nset -eu\ncd /build/source/postgresql-18.6"
     assert split in native
     prefix, client = native.split(split, 1)
-    assert "cd /build/source/zlib-71747d1d39168833e0cae8ed84b8ce77cb049699" in prefix
+    assert "cd /build/source/zlib-99623ef7097352da7993ba614161fd6a311e046e" in prefix
     assert "--with-versioned-syms" in prefix and "make -j2 build_sw" in prefix
     assert "make -j2 -C src/interfaces/libpq all" in client
     for package in ("libgssapi-krb5-2", "libk5crypto3", "libkrb5-3", "libkrb5support0"):
@@ -3778,7 +4174,7 @@ def test_maintained_zlib_recipe_uses_validated_whole_source_without_patch_chain(
     native = dockerfile.split(" AS native-builder\n", 1)[1].split("\nFROM ", 1)[0]
     assert "validate_source_payload(record, payload)" in native
     assert 'archive.extractall("/build/source", filter="data")' in native
-    assert "cd /build/source/zlib-71747d1d39168833e0cae8ed84b8ce77cb049699" in native
+    assert "cd /build/source/zlib-99623ef7097352da7993ba614161fd6a311e046e" in native
     assert not any(line.startswith("patch ") for line in native.splitlines())
     assert ".patch" not in native
     assert ".patch" not in "\n".join(
@@ -3805,28 +4201,32 @@ def test_prometheus_metadata_mode_is_explicit_and_independent() -> None:
         "type": "choice",
         "required": True,
         "default": "unchanged",
-        "options": ["unchanged", "xnet060-replay", "xnet062-replay"],
+        "options": [
+            "unchanged",
+            "xnet060-replay",
+            "xnet062-replay",
+            "xnet064-replay",
+            "otel147-replay",
+        ],
     }
     jobs = workflow["jobs"]
     qualification = jobs["prometheus-source-qualification"]
-    assert "needs" not in qualification
+    assert qualification["needs"] == "prometheus-owner-admission"
     assert qualification["permissions"] == {"contents": "read", "actions": "read"}
     assert qualification["timeout-minutes"] == (
-        "${{ fromJSON(vars.PROMETHEUS_SOURCE_QUALIFICATION_TIMEOUT_MINUTES || "
+        "${{ fromJSON(inputs.prometheus_pr && '60' || vars.PROMETHEUS_SOURCE_QUALIFICATION_TIMEOUT_MINUTES || "
         "(inputs.prometheus_module_action == 'xnet062-replay' && '35' || '20')) }}"
     )
     assert qualification["env"] == {
-        "PROMETHEUS_QUALIFICATION_SECONDS": "${{ inputs.prometheus_module_action == 'xnet062-replay' && '1800' || '900' }}",
+        "PROMETHEUS_QUALIFICATION_SECONDS": "${{ (inputs.prometheus_module_action == 'xnet062-replay' || inputs.prometheus_module_action == 'xnet064-replay' || inputs.prometheus_module_action == 'otel147-replay') && '1800' || '900' }}",
         "PROMETHEUS_CLEANUP_SECONDS": "120",
     }
-    assert qualification["if"] == (
+    assert " ".join(qualification["if"].split()) == OWNER_OR_LEGACY + " " + (
         "github.event_name == 'workflow_dispatch' && "
         "inputs.mode == 'prometheus-source-qualify' && "
         "github.repository == 'Katsiarynakavaleuskaya/PulsePlate'"
     )
-    assert jobs["build"]["if"] == (
-        "github.event_name != 'workflow_dispatch' || inputs.mode == 'normal'"
-    )
+    assert " ".join(jobs["build"]["if"].split()) == ORDINARY_BUILD_IF
     assert jobs["publish"]["needs"] == ["build", "security-scan"]
     command = _step_by_name(qualification, "Qualify Prometheus package metadata only")["run"]
     assert "-m scripts.ci.prometheus_source_image" in command
@@ -3835,20 +4235,33 @@ def test_prometheus_metadata_mode_is_explicit_and_independent() -> None:
     step = _step_by_name(qualification, "Qualify Prometheus package metadata only")
     assert step["env"] == {
         "PROMETHEUS_MODULE_ACTION": "${{ inputs.prometheus_module_action }}",
-        "GH_TOKEN": "${{ inputs.prometheus_module_action == 'xnet062-replay' && secrets.GITHUB_TOKEN || '' }}",
+        "GH_TOKEN": "${{ (inputs.prometheus_module_action == 'xnet062-replay' || inputs.prometheus_module_action == 'xnet064-replay' || inputs.prometheus_module_action == 'otel147-replay') && secrets.GITHUB_TOKEN || '' }}",
     }
     assert 'case "$PROMETHEUS_MODULE_ACTION" in' in command
     assert "xnet060-replay) module_args+=(--derive-xnet060)" in command
     assert "xnet062-replay) module_args+=(--derive-xnet062)" in command
+    assert "xnet064-replay) module_args+=(--derive-xnet064)" in command
+    assert "otel147-replay) module_args+=(--derive-otel147)" in command
     assert '"${module_args[@]}"' in command
     assert "${{ inputs.prometheus_module_action }}" not in command
     assert "buildx" not in command and "secrets." not in command
     assert (
         step["env"]["GH_TOKEN"]
-        == "${{ inputs.prometheus_module_action == 'xnet062-replay' && secrets.GITHUB_TOKEN || '' }}"
+        == "${{ (inputs.prometheus_module_action == 'xnet062-replay' || inputs.prometheus_module_action == 'xnet064-replay' || inputs.prometheus_module_action == 'otel147-replay') && secrets.GITHUB_TOKEN || '' }}"
     )
+    admission = _step_by_name(
+        qualification, "Bind the nominated producer data without executing it"
+    )
+    assert admission["if"] == "inputs.prometheus_pr != ''"
+    assert admission["env"] == {
+        "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+        "GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+    }
+    assert qualification["steps"].index(admission) < qualification["steps"].index(step)
     assert not any(
-        "secrets." in str(other) for other in qualification["steps"] if other is not step
+        "secrets." in str(other)
+        for other in qualification["steps"]
+        if other is not step and other is not admission
     )
     checkout = _step_by_name(qualification, "Checkout qualification source")
     assert checkout["with"]["persist-credentials"] is False
@@ -3866,6 +4279,10 @@ def test_prometheus_publisher_verifies_retained_original_signed_bundles() -> Non
         assert step["with"]["push-to-registry"] is False
         assert step["with"]["create-storage-record"] is False
     publisher = jobs["prometheus-publish"]
+    assert " ".join(publisher["if"].split()) == (
+        "github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+        "github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'"
+    )
     assert [step["name"] for step in publisher["steps"]] == [
         "Checkout exact main producer",
         "Promote precise retained bytes and pull them back",
@@ -4302,23 +4719,30 @@ def test_alertmanager_bootstrap_has_one_aggregate_setup_budget() -> None:
     assert (
         sum(int(env[key]) for key in parts.values()) == int(env["ALERTMANAGER_SETUP_MINUTES"]) == 10
     )
-    for restored in ("alertmanager-candidate-build", "alertmanager-input-inspection"):
-        job = workflow["jobs"][restored]
+    for name in (
+        "alertmanager-module-qualification",
+        "alertmanager-input-inspection",
+        "alertmanager-candidate-build",
+        "alertmanager-main-publication",
+    ):
+        job = workflow["jobs"][name]
         assert "github.event_name == 'workflow_dispatch'" in job["if"]
         assert "github.run_attempt == 1" in job["if"]
-        assert "refs/heads/codex/dependency-alertmanager-remediation" in job["if"]
-        assert "refs/heads/main" in job["if"]
-        assert job["permissions"] == {
-            "contents": "read",
-            "actions": "read",
-            "packages": "read",
-            "pull-requests": "read",
-        }
+        assert "github.ref == 'refs/heads/main' && github.ref_protected == true" in job["if"]
+        assert "refs/heads/codex/" not in job["if"]
+        assert job["env"]["ALERTMANAGER_PRODUCER_PR"] == "2507"
+        if name == "alertmanager-main-publication":
+            assert "inputs.alertmanager_pr == '2507'" in job["if"]
+            continue
+        permissions = {"contents": "read", "actions": "read", "pull-requests": "read"}
+        if name != "alertmanager-module-qualification":
+            permissions["packages"] = "read"
+        assert job["permissions"] == permissions
     for name, cap in (
         ("alertmanager-retained-candidate", 80),
         (
             "alertmanager-main-publication",
-            "${{ fromJSON(vars.ALERTMANAGER_PUBLISHER_JOB_MINUTES || '240') }}",
+            "${{ fromJSON(vars.ALERTMANAGER_PUBLISHER_JOB_MINUTES || '340') }}",
         ),
     ):
         job = workflow["jobs"][name]
@@ -4343,7 +4767,7 @@ def test_alertmanager_module_mode_is_manual_first_attempt_and_build_is_held() ->
     assert "github.repository == 'Katsiarynakavaleuskaya/PulsePlate'" in admission
     assert "inputs.alertmanager_mode == 'module-qualify'" in admission
     assert "inputs.alertmanager_mode == 'build'" not in admission
-    assert job["permissions"] == {"contents": "read", "actions": "read"}
+    assert job["permissions"] == {"contents": "read", "actions": "read", "pull-requests": "read"}
     assert job["env"]["ALERTMANAGER_QUALIFY_SECONDS"] == "825"
     first = job["steps"][0]["run"]
     assert 'test "$ALERTMANAGER_MODE" = module-qualify' in first
@@ -5806,6 +6230,11 @@ def _alertmanager_payload_zip(
         "retained-terminal-null-cleanup-false",
         "cleanup-duplicate-mount",
         "start-wrong-id",
+        "compress-valid",
+        "compress-old-report",
+        "compress-wrong-get",
+        "compress-immediate-lock",
+        "compress-intermediate-edge",
     ],
 )
 def test_alertmanager_062_authenticated_qualification_reader(
@@ -5822,22 +6251,30 @@ def test_alertmanager_062_authenticated_qualification_reader(
     grpc = "google.golang.org/grpc"
     cmds = ("alertmanager", "amtool")
     owner = "a" * 32
-    epoch = "alertmanager-0.34.2-xnet062"
+    compress = bool(fault and fault.startswith("compress-"))
+    module = "github.com/klauspost/compress"
+    epoch = (
+        "alertmanager-0.34.2-xnet062-compress1202" if compress else "alertmanager-0.34.2-xnet062"
+    )
     work = Path("/home/runner/work/_temp/alertmanager-module-79-1")
     toolchain = work / "alertmanager-go"
     config = work / "alertmanager-empty-docker-config"
     cli = ["/usr/bin/docker", "--config", str(config)]
-    target_sha = "3" * 40
+    target_sha = "3" * 40 if compress else docker_sources._ALERT_XNET062_SOURCE
 
     def data(o: object) -> bytes:
         return json.dumps(o).encode() + b"\n"
 
     def graph(
-        version: str, trans: str
+        version: str, trans: str, compression: str = "v1.19.1"
     ) -> tuple[list[dict[str, Any]], str, dict[str, list[dict[str, Any]]], dict[str, bytes]]:
         modules: list[dict[str, Any]] = [{"Path": root, "Main": True}]
         sums = []
-        for path, v in sorted(((net, version), (grpc, "v1.83.2"), (transitive, trans))):
+        owners = [(net, version), (grpc, "v1.83.2"), (transitive, trans)]
+        if compress:
+            owners.append((module, compression))
+            owners.extend((f"example.org/other{i}", "v1.0.0") for i in range(311))
+        for path, v in sorted(owners):
             h = "h1:" + base64.b64encode(sha256((path + v).encode()).digest()).decode()
             mod_sum = (
                 "h1:" + base64.b64encode(sha256((path + v + "/go.mod").encode()).digest()).decode()
@@ -5865,6 +6302,13 @@ def test_alertmanager_062_authenticated_qualification_reader(
                     "Deps": [leaf, "unsafe"],
                 },
             ]
+            if compress:
+                external = next(m for m in modules if m["Path"] == module)
+                packages[cmd][-1]["Imports"].append(module)
+                packages[cmd][-1]["Deps"].append(module)
+                packages[cmd].insert(
+                    -1, {"ImportPath": module, "Name": "compress", "Module": external}
+                )
         leaf_owner = next(m for m in modules if m["Path"] == transitive)
         packages["amtool"][-1]["Imports"].append(transitive)
         packages["amtool"][-1]["Deps"].append(transitive)
@@ -5883,7 +6327,8 @@ def test_alertmanager_062_authenticated_qualification_reader(
         )
 
     before, bg, bp, original = graph("v0.60.0", "v1.0.0")
-    after, ag, ap, derived = graph("v0.62.0", "v1.0.1")
+    middle, mg, mp, post_get = graph("v0.62.0", "v1.0.1")
+    after, ag, ap, derived = graph("v0.62.0", "v1.0.1", "v1.20.2")
     files = _alertmanager_retained_fixture(tmp_path, monkeypatch, original, derived)
     report = json.loads(files["module-qualification.json"])
     # The historical scaffold supplied frozen source/cache/base bytes. The new
@@ -5901,6 +6346,24 @@ def test_alertmanager_062_authenticated_qualification_reader(
         },
         {"path": net, "before": "v0.60.0", "after": "v0.62.0", "class": "authored"},
     ]
+    if compress:
+        report["delta"].append(
+            {"path": module, "before": "v1.19.1", "after": "v1.20.2", "class": "authored"}
+        )
+        for pin, locks in (
+            ("_ALERT_XNET062_LOCK_HASHES", post_get),
+            ("_ALERT_COMPRESS_LOCK_HASHES", derived),
+        ):
+            monkeypatch.setattr(
+                docker_sources, pin, {k: sha256(v).hexdigest() for k, v in locks.items()}
+            )
+        inventories = []
+        for rows in (before, middle, after):
+            entries = sorted((r["Path"], r.get("Version")) for r in rows)
+            raw = "".join((f"{p} {v}" if v else p) + "\n" for p, v in entries)
+            inventories.append(sha256(raw.encode()).hexdigest())
+        monkeypatch.setattr(docker_sources, "_ALERT_COMPRESS_MODULE_HASHES", tuple(inventories))
+        monkeypatch.setenv("GITHUB_REF", "refs/heads/" + docker_sources._ALERT_COMPRESS_BRANCH)
     monkeypatch.setattr(
         docker_sources,
         "_ALERT_0342_ORIGINAL_LOCK_HASHES",
@@ -5925,9 +6388,9 @@ def test_alertmanager_062_authenticated_qualification_reader(
     )
     monkeypatch.setattr(
         transport,
-        "RETAINED_GO",
+        "PREVIOUS_GO" if compress else "RETAINED_GO",
         replace(
-            transport.RETAINED_GO,
+            transport.PREVIOUS_GO if compress else transport.RETAINED_GO,
             size=len(b"synthetic qualified Go archive"),
             digest=sha256(b"synthetic qualified Go archive").hexdigest(),
         ),
@@ -6002,6 +6465,8 @@ def test_alertmanager_062_authenticated_qualification_reader(
             "online": (after, ag, ap),
             "offline": (after, ag, ap),
         }
+        if compress:
+            phases["xnet062"] = (middle, mg, mp)
         streams = {}
         for phase, (mods, edges, pkgs) in phases.items():
             streams[phase + "-modules"] = b"".join(map(data, mods))
@@ -6020,7 +6485,9 @@ def test_alertmanager_062_authenticated_qualification_reader(
                 streams[phase + "-" + cmd] = b"".join(map(data, ps))
         if fault == "edge" and n == 2:
             streams["baseline-graph"] += f"{net}@v0.60.0 {transitive}@v1.0.0\n".encode()
-        version = b"go version go1.27.3 linux/amd64\n"
+        if fault == "compress-intermediate-edge" and n == 2:
+            streams["xnet062-graph"] += f"{net}@v0.62.0 {module}@v1.19.1\n".encode()
+        version = (transport.PREVIOUS_GO if compress else transport.RETAINED_GO).go_version.encode()
         verified = b"all modules verified\n"
         streams.update(
             {
@@ -6037,6 +6504,17 @@ def test_alertmanager_062_authenticated_qualification_reader(
         mod_args = ["list", "-mod=readonly", "-m", "-json", "all"]
         gargs = ["mod", "graph"]
         down = ["mod", "download", "-json"]
+        intermediate_commands = {}
+        if compress:
+            streams["xnet062-download"] = b"".join(data(m) for m in middle if "Version" in m)
+            selected = "v1.19.1" if fault == "compress-wrong-get" else "v1.20.2"
+            intermediate_commands = {
+                "xnet062-download": down,
+                "xnet062-modules": mod_args,
+                "xnet062-graph": gargs,
+                **{"xnet062-" + c: a for c, a in pkg_args.items()},
+                "compress-authored-get": ["get", module + "@" + selected],
+            }
         for label, args in {
             "version": ["version"],
             "baseline-download": down,
@@ -6044,6 +6522,7 @@ def test_alertmanager_062_authenticated_qualification_reader(
             "baseline-graph": gargs,
             **{"baseline-" + c: a for c, a in pkg_args.items()},
             "xnet062-authored-get": ["get", "golang.org/x/net@v0.62.0"],
+            **intermediate_commands,
             "derived-download": down,
             "online-verify": ["mod", "verify"],
             "online-modules": mod_args,
@@ -6058,7 +6537,7 @@ def test_alertmanager_062_authenticated_qualification_reader(
                 prefix + label,
                 [str(toolchain / "bin/go"), *args],
                 source,
-                dict(env, GOFLAGS="" if label == "xnet062-authored-get" else "-mod=readonly"),
+                dict(env, GOFLAGS="" if args[0] == "get" else "-mod=readonly"),
                 streams.get(label, b""),
             )
             if fault == "extra-get" and label == "xnet062-authored-get":
@@ -6068,8 +6547,12 @@ def test_alertmanager_062_authenticated_qualification_reader(
                     source,
                     env,
                 )
-        for lock, raw in derived.items():
+        for lock, raw in post_get.items():
             files[prefix + "post-get-" + lock] = original[lock] if fault == "post-get-lock" else raw
+            if compress:
+                files[prefix + "compress-post-get-" + lock] = (
+                    raw if fault == "compress-immediate-lock" else derived[lock]
+                )
         delta = report["delta"] if fault != "transitive" else report["delta"][1:]
         files[prefix + "projections.json"] = data(
             {
@@ -6267,6 +6750,8 @@ def test_alertmanager_062_authenticated_qualification_reader(
     report["owned_container_names"] = sorted(names)
     if fault == "old-as-new":
         report.pop("derivation_epoch")
+    if fault == "compress-old-report":
+        report["derivation_epoch"] = docker_sources._ALERT_XNET062_METADATA_EPOCH
     # tree_inventory() sorts Path components; extract() sorts path strings.
     # These two real Go member names occur in opposite orders under those keys.
     go_binding = json.loads(files["go-readonly-input-binding.json"])
@@ -6337,13 +6822,38 @@ def test_alertmanager_062_authenticated_qualification_reader(
     if fault == "source":
         q["source"] = "e" * 40
 
+    snapshot = {
+        name: (Path(docker_sources.REPO_ROOT) / name).read_bytes() for name in q["source_files"]
+    }
+
     def inspect() -> dict[str, Any]:
+        historical = not compress and fault != "new-as-old"
         return docker_sources._alertmanager_qualified_payload(
-            archive, current=True, xnet062_qualification=None if fault == "new-as-old" else q
+            archive,
+            current=True,
+            xnet062_qualification=None if fault == "new-as-old" else q,
+            original_producer=(target_sha, snapshot) if historical else None,
+            producer_recipe=snapshot["deploy/alertmanager/Containerfile"] if historical else None,
         )
 
+    if fault == "compress-valid":
+        payload = inspect()
+        assert payload["derivation_epoch"] == payload["plan"]["derivation_epoch"] == epoch
+        assert payload["delta"] == report["delta"]
+        for cmd in cmds:
+            inputs = payload["plan"]["command_module_inputs"][cmd]
+            assert inputs[module] == [
+                "v1.20.2",
+                next(m["Sum"] for m in after if m["Path"] == module),
+            ]
+            assert inputs[net][0] == "v0.62.0"
+        return
     if fault:
         diagnostics = {
+            "compress-old-report": "AM_062_report_epoch",
+            "compress-wrong-get": "declared_data_value",
+            "compress-immediate-lock": r"^Alertmanager compress replay lock identity differs\.$",
+            "compress-intermediate-edge": "declared_data_length",
             "source": "AM_062_current_qualification_source",
             "raw-F": "AM_062_current_qualification_source",
             "old-as-new": "AM_062_report_epoch",
@@ -6687,7 +7197,7 @@ def test_alertmanager_historical_0342_noop_remains_distinct_from_062(
     archive = _alertmanager_payload_zip(tmp_path, files)
     result = docker_sources._alertmanager_qualified_payload(archive, current=True)
     assert result["delta"] == [] and "derivation_epoch" not in result
-    old_head = "b" * 40
+    old_head = docker_sources._ALERT_0342_NOOP_SOURCE
     monkeypatch.setenv("GITHUB_SHA", "c" * 40)
     original_files = {n: (REPO_ROOT / n).read_bytes() for n in docker_sources._ALERT_Q_SOURCE_FILES}
     original_files["scripts/ci/fetch_docker_source_artifacts.py"] = b"previous no-op producer"
@@ -7240,8 +7750,9 @@ def test_alertmanager_current_go_archive_guard_uses_acquired_owner_before_extrac
     """Exercise the real guard with synthetic artifact bytes; never qualify or execute Go."""
     from scripts.ci import prometheus_source_image as source
 
-    # Historical AM producer path; CURRENT_GO still exercises its current-tool guard.
-    # This local fixture does not admit the current0.34.2 producer.
+    # Reach the current compiler guard with the historical source isolated below.
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/" + docker_sources._ALERT_XNET064_BRANCH)
+    monkeypatch.setenv("ALERTMANAGER_PRODUCER_PR", "2508")
     monkeypatch.setitem(
         docker_sources._PINNED_ALERT_SOURCES,
         "alertmanager-source",
@@ -7255,7 +7766,7 @@ def test_alertmanager_current_go_archive_guard_uses_acquired_owner_before_extrac
 
     current = replace(source.CURRENT_GO, size=len(payload), digest=sha256(payload).hexdigest())
     legacy = source.GO
-    archive = tmp_path / "go1.27.4.linux-amd64.tar.gz"
+    archive = tmp_path / "go1.27.5.linux-amd64.tar.gz"
     acquisitions: list[Path] = []
     extractions: list[Path] = []
     if case == "symlink":
@@ -8039,12 +8550,12 @@ def test_zlib_maintained_snapshot_keeps_exact_reviewed_identity(
         if item.name == "zlib"
     )
     assert (artifact.version, artifact.filename, artifact.url) == (
-        "1.3.2.1-motley",
-        "zlib-71747d1d39168833e0cae8ed84b8ce77cb049699.tar.gz",
-        "https://codeload.github.com/madler/zlib/tar.gz/71747d1d39168833e0cae8ed84b8ce77cb049699",
+        "1.4",
+        "zlib-99623ef7097352da7993ba614161fd6a311e046e.tar.gz",
+        "https://codeload.github.com/madler/zlib/tar.gz/99623ef7097352da7993ba614161fd6a311e046e",
     )
-    assert artifact.sha3_256 == "d03279035bd9536a0d4e0396a593acd330c7ed51fc42f7d8aa83450957f30a16"
-    assert artifact.sha256 == "c9db0fa65f2ab5432d7d97097c058c81e0cfff250f9e900ac3dc1d70989d4dd5"
+    assert artifact.sha3_256 == "3ab2c274052a332479ca4fa085d71a846c956606abc93bf2238b9203fc01c152"
+    assert artifact.sha256 == "f0d590dd90243a12f551ee13359bf6c634249c55b316fa2b7dbecabe7ae9a904"
     if fault == "valid":
         return
     url = {
@@ -8164,33 +8675,65 @@ def _alertmanager_proposal_arguments(output: Path) -> list[str]:
     ]
 
 
-def _alertmanager_062_binary_fixture() -> tuple[dict[str, Any], dict[str, bytes]]:
+def _use_historical_2508_scan(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, str]]:
+    """Keep the x/net 0.64 scan and its accepted candidate on the same generation."""
+    previous = docker_sources._alertmanager_prior_2508()
+    oracle = docker_sources._ALERT_HISTORICAL_2508_SCAN_ORACLE
+    monkeypatch.setattr(docker_sources, "_ALERT_ACCEPTED_CANDIDATE", previous)
+    monkeypatch.setattr(docker_sources, "_ALERT_CURRENT_SCAN_ORACLE", oracle)
+    assert docker_sources._alertmanager_accepted_live_profile() == (previous, "0.34.2")
+    return oracle["expected_modules"]
+
+
+def _alertmanager_062_binary_fixture(
+    *, selected_modules: dict[str, dict[str, str]] | None = None
+) -> tuple[dict[str, Any], dict[str, bytes]]:
     """Two command closures share x/net but link different additional modules."""
     import base64
 
     versions = {"golang.org/x/net": "v0.62.0", "example.org/a": "v1.2.0", "example.org/b": "v2.0.0"}
+    if selected_modules is not None:
+        versions = {}
+        for command_modules in selected_modules.values():
+            assert command_modules["github.com/klauspost/compress"] == "v1.20.2"
+            for path, version in command_modules.items():
+                if path not in {"stdlib", "github.com/prometheus/alertmanager"}:
+                    assert versions.setdefault(path, version) == version
     rows = [
         {
             "Path": p,
             "Version": v,
-            "Sum": "h1:" + base64.b64encode(sha256(p.encode()).digest()).decode(),
+            "Sum": (
+                docker_sources._ALERT_XNET064_SUM
+                if selected_modules is not None and p == "golang.org/x/net"
+                else "h1:" + base64.b64encode(sha256(p.encode()).digest()).decode()
+            ),
         }
         for p, v in versions.items()
     ]
     lock = "".join(f'{r["Path"]} {r["Version"]} {r["Sum"]}\n' for r in rows).encode()
     packages, streams = {}, {}
     for i, binary in enumerate(("alertmanager", "amtool")):
-        modules = [rows[0], rows[i + 1]]
+        modules = (
+            [rows[0], rows[i + 1]]
+            if selected_modules is None
+            else [row for row in rows if row["Path"] in selected_modules[binary]]
+        )
         packages[binary] = [{"Module": m} for m in modules]
         prefix = _alertmanager_buildinfo(binary).replace(b"go1.27.2", b"go1.27.3")
         streams[binary] = b"".join(
             line for line in prefix.splitlines(keepends=True) if not line.startswith(b"\tdep\t")
         ) + b"".join(f'\tdep\t{m["Path"]}\t{m["Version"]}\t{m["Sum"]}\n'.encode() for m in modules)
     inputs = docker_sources._alertmanager_062_link_inputs(
-        {"modules": rows, "packages": packages, "derived": {"go.sum": lock}}
+        {"modules": rows, "packages": packages, "derived": {"go.sum": lock}},
+        xnet064=selected_modules is not None,
     )
     return {
-        "derivation_epoch": docker_sources._ALERT_XNET062_METADATA_EPOCH,
+        "derivation_epoch": (
+            docker_sources._ALERT_XNET064_EPOCH
+            if selected_modules is not None
+            else docker_sources._ALERT_XNET062_METADATA_EPOCH
+        ),
         "command_module_inputs": inputs,
     }, streams
 
@@ -8897,9 +9440,11 @@ def test_alertmanager_both_security_callers_use_actual_authenticated_support_ref
         upstream_version: str,
         compiler_artifact: object | None = None,
         current: bool = False,
+        qualification_plan: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         assert proof_mode == "dynamic"
         assert actual_base == base
+        assert qualification_plan == plan
         bound.append(actual_base)
         assert actual_information == build_information
         assert current is current_epoch
@@ -8913,6 +9458,7 @@ def test_alertmanager_both_security_callers_use_actual_authenticated_support_ref
             current=current,
             upstream_version=upstream_version,
             compiler_artifact=compiler_artifact,
+            qualification_plan=qualification_plan,
         )
         raise RuntimeError("synthetic-stop-after-actual-OS-reconciliation")
 
@@ -10012,7 +10558,7 @@ def test_alertmanager_complete_preparation_preempts_blocking_pure_work_and_resto
 
     monkeypatch.setattr(docker_sources, "_alertmanager_prepare_candidate_body", blocked)
     started = time.monotonic()
-    with pytest.raises(TimeoutError, match="complete preparation600"):
+    with pytest.raises(TimeoutError, match="complete preparation deadline"):
         docker_sources._alertmanager_prepare_candidate(Namespace(), {"PREP_SECONDS": 1})
     assert time.monotonic() - started < 2
     assert signal.getsignal(signal.SIGALRM) is previous
@@ -10243,7 +10789,7 @@ def alertmanager_published_reader_io(
             "output": tmp_path,
             "deadline": time.monotonic() + 60,
             "args": Namespace(material_root=tmp_path),
-            "route": {"base": "b" * 40},
+            "route": {"base": "b" * 40, "mode": "ordinary_published_main"},
         }
     )
     return data
@@ -10363,6 +10909,99 @@ def test_alertmanager_published_route_requires_native_predecessor_before_login(
     assert data["calls"][:2] == ["read separate C templates", "validated BASE first"]
 
 
+@pytest.mark.parametrize(
+    "fault,reason",
+    [
+        (None, None),
+        ("selector", "AM_selector_group_header"),
+        ("controller", "AM_ordinary_protected_change"),
+        ("mode", "AM_ordinary_regular_input"),
+        ("removed", "AM_ordinary_input_inventory"),
+        ("duplicate", "AM_ordinary_input_inventory"),
+        ("truncated", "AM_ordinary_input_inventory"),
+        ("nonbytes", "AM_ordinary_native_bytes"),
+        ("wrong-head", "AM_ordinary_PR_head"),
+    ],
+)
+def test_ordinary_am_reader_rejects_protected_changes_before_login(
+    alertmanager_published_reader_io: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str | None,
+    reason: str | None,
+) -> None:
+    import re
+
+    data = alertmanager_published_reader_io
+    head = "d" * 40
+    data["args"].source_sha = "e" * 40 if fault == "wrong-head" else head
+    data["route"].update(mode="ordinary_published_PR", head=head, pr=2600)
+    capture = data["api"]._capture
+    inspected = []
+
+    def observe(argv: list[str], maximum: int, **kwargs: Any) -> object:
+        if fault == "selector" and "cat-file" in argv:
+            revision, path = argv[-1].split(":", 1)
+            assert path in docker_sources._ALERT_CALLERS
+            pin = f"  ALERTMANAGER_CONTROLLER_SOURCE: '{'c' * 40}'".encode()
+            if revision == head:
+                assert path == ".github/workflows/ci.yml"
+                return pin + b"\n"
+            assert revision == data["route"]["base"]
+            raw, count = re.subn(
+                rb"(?m)^  ALERTMANAGER_CONTROLLER_SOURCE: '[a-f0-9]{40}'",
+                pin,
+                (REPO_ROOT / path).read_bytes(),
+            )
+            assert count == 1
+            return raw
+        if "ls-tree" not in argv:
+            return capture(argv, maximum, **kwargs)
+        assert "--no-replace-objects" in argv and kwargs["environment"]["GIT_ALLOW_PROTOCOL"] == ""
+        assert not {"GH_TOKEN", "GITHUB_TOKEN"} & kwargs["environment"].keys()
+        paths = sorted(docker_sources._ALERT_PROTECTED_INPUT_PATHS)
+        revision = argv[argv.index("--") - 1]
+        assert argv[argv.index("--") + 1 :] == paths
+        inspected.append(revision)
+        rows = {path: f"100644 blob {'1' * 40}\t{path}\0".encode() for path in paths}
+        if revision == head:
+            ci = ".github/workflows/ci.yml"
+            checker = "scripts/ci/check_docker_runtime_dependency_surface.py"
+            if fault in {"selector", "controller"}:
+                path = ci if fault == "selector" else checker
+                rows[path] = rows[path].replace(b"1" * 40, b"2" * 40)
+            elif fault == "mode":
+                rows[ci] = rows[ci].replace(b"100644", b"120000")
+            elif fault == "removed":
+                del rows[ci]
+            elif fault == "duplicate":
+                rows[ci] = rows[checker]
+            elif fault == "truncated":
+                return b"".join(rows.values())[:-1]
+            elif fault == "nonbytes":
+                return bytearray(b"".join(rows.values()))
+        return b"".join(rows.values())
+
+    monkeypatch.setattr(data["api"], "_capture", observe)
+
+    def invoke() -> dict[str, Any]:
+        return docker_sources._alertmanager_pull_published(
+            data["api"],
+            data["args"],
+            data["route"],
+            data["sources"],
+            data["output"],
+            data["deadline"],
+        )
+
+    if reason is None:
+        assert invoke()["registry_login"] is True
+    else:
+        with pytest.raises(source_image.QualificationError, match=f"^{reason}$"):
+            invoke()
+        assert data["calls"] == []
+    assert inspected == ([] if fault == "wrong-head" else [data["route"]["base"], head])
+
+
 def test_alertmanager_preparation_shorter_parent_preempts_before_own_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -10383,7 +11022,7 @@ def test_alertmanager_preparation_shorter_parent_preempts_before_own_budget(
     started = time.monotonic()
     signal.setitimer(signal.ITIMER_REAL, 0.2)
     try:
-        with pytest.raises(TimeoutError, match="complete preparation600"):
+        with pytest.raises(TimeoutError, match="complete preparation deadline"):
             docker_sources._alertmanager_prepare_candidate(Namespace(), {"PREP_SECONDS": 600})
         assert time.monotonic() - started < 1
         assert signal.getsignal(signal.SIGALRM) is previous
@@ -10515,18 +11154,13 @@ def test_alertmanager_target_CVE_postcondition_is_severity_independent_in_curren
     severity: str,
     target: int,
     identifier: str,
-    historical_alertmanager_selection: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The finite target-ID predicate is independent of the existing generic severity gate."""
+    plan = None
     if current_epoch:
-        monkeypatch.setattr(
-            docker_sources,
-            "_ALERT_ACCEPTED_CANDIDATE",
-            historical_alertmanager_selection["accepted"],
-        )
-        monkeypatch.setattr(
-            docker_sources, "_ALERT_CURRENT_SCAN_ORACLE", historical_alertmanager_selection["scan"]
+        plan, _ = _alertmanager_062_binary_fixture(
+            selected_modules=_use_historical_2508_scan(monkeypatch)
         )
     compiler = source_image.CURRENT_GO if current_epoch else source_image.GO
     upstream_version = "0.34.2" if current_epoch else "0.34.1"
@@ -10538,6 +11172,7 @@ def test_alertmanager_target_CVE_postcondition_is_severity_independent_in_curren
             current=current_epoch,
             proof_mode="accepted-live",
             upstream_version=upstream_version,
+            qualification_plan=plan,
             compiler_artifact=compiler,
         )["findings"]
         == []
@@ -10556,6 +11191,7 @@ def test_alertmanager_target_CVE_postcondition_is_severity_independent_in_curren
                 current=current_epoch,
                 proof_mode="accepted-live",
                 upstream_version=upstream_version,
+                qualification_plan=plan,
                 compiler_artifact=compiler,
             )
     elif current_epoch and identifier == "CVE-2026-111943":
@@ -10565,6 +11201,7 @@ def test_alertmanager_target_CVE_postcondition_is_severity_independent_in_curren
                 current=True,
                 proof_mode="accepted-live",
                 upstream_version=upstream_version,
+                qualification_plan=plan,
                 compiler_artifact=compiler,
             )
     else:
@@ -10573,19 +11210,35 @@ def test_alertmanager_target_CVE_postcondition_is_severity_independent_in_curren
             current=current_epoch,
             proof_mode="accepted-live",
             upstream_version=upstream_version,
+            qualification_plan=plan,
             compiler_artifact=compiler,
         )
         assert observed["findings"] == [finding]
 
 
+@pytest.mark.parametrize("value", [None, "", " 1800", "01800", "599", "1801"])
+def test_alertmanager_history_budget_is_required_only_for_readers(
+    monkeypatch: pytest.MonkeyPatch, alertmanager_proposal_environment: None, value: str | None
+) -> None:
+    monkeypatch.setenv("ALERTMANAGER_CALLER_KIND", "shared-pr")
+    monkeypatch.setenv("ALERTMANAGER_JOB_TIMEOUT_MINUTES", "190")
+    if value is None:
+        monkeypatch.delenv("ALERTMANAGER_HISTORY_SECONDS")
+    else:
+        monkeypatch.setenv("ALERTMANAGER_HISTORY_SECONDS", value)
+    with pytest.raises(source_image.QualificationError, match="AM_reader_history_budget"):
+        docker_sources._alertmanager_limits(caller=True, prepare=True)
+    assert docker_sources._alertmanager_limits()["PREP_SECONDS"] == 600
+
+
 @pytest.mark.parametrize(
     "kind,job",
     [
-        ("ci-lint", 190),
-        ("shared-pr", 170),
-        ("shared-main", 290),
+        ("ci-lint", 215),
+        ("shared-pr", 190),
+        ("shared-main", 310),
         ("standalone", 80),
-        ("third-main", 110),
+        ("third-main", 130),
     ],
 )
 @pytest.mark.parametrize(
@@ -10637,9 +11290,11 @@ def test_alertmanager_caller_budgets_reject_unadmitted_effective_overrides(
     )
     if rejects:
         with pytest.raises(RuntimeError, match="AM_"):
-            docker_sources._alertmanager_limits(caller=True)
+            docker_sources._alertmanager_limits(caller=True, prepare=True)
     else:
-        assert docker_sources._alertmanager_limits(caller=True)["PREP_SECONDS"] == 600
+        assert docker_sources._alertmanager_limits(caller=True, prepare=True)["PREP_SECONDS"] == (
+            600 if kind == "standalone" else 1800
+        )
 
 
 @pytest.mark.parametrize(
@@ -13282,7 +13937,7 @@ def test_alertmanager_offline_pair_real_owner_orders_two_launches_and_owned_clea
     )
     # This pair executes the current compiler; the shared historical fixture keeps Go1.27.3.
     linked_bytes = {
-        name: raw.replace(b"go1.27.3", b"go1.27.4") for name, raw in linked_bytes.items()
+        name: raw.replace(b"go1.27.3", b"go1.27.5") for name, raw in linked_bytes.items()
     }
     buildkit_failure = fault is not None and fault.startswith("buildkit-")
     successful_faults = (
@@ -13630,7 +14285,7 @@ def test_alertmanager_offline_pair_real_owner_orders_two_launches_and_owned_clea
                     raw = (
                         linked_bytes[name]
                         if linked_bytes
-                        else _alertmanager_buildinfo(name).replace(b"go1.27.2", b"go1.27.4")
+                        else _alertmanager_buildinfo(name).replace(b"go1.27.2", b"go1.27.5")
                     )
             elif "wait" in argv:
                 raw = (str(containers[argv[-1]]["State"]["ExitCode"]) + "\n").encode()
@@ -14653,27 +15308,46 @@ def test_unbound_current_producer_stops_before_files_or_native_work(
 
 def test_native_candidate_checks_exact_source_derived_versions() -> None:
     source = (REPO_ROOT / "Dockerfile").read_text()
-    assert 'zlib.ZLIB_RUNTIME_VERSION != "1.3.2.1-motley"' in source
-    assert 'actual_ncurses != "ncurses 6.6.20261024"' in source
+    assert 'zlib.ZLIB_RUNTIME_VERSION != "1.4"' in source
+    assert 'actual_ncurses != "ncurses 6.6.20261121"' in source
     assert source.index('print("Ncurses runtime", actual_ncurses)') < source.index(
-        'if actual_ncurses != "ncurses 6.6.20261024"'
+        'if actual_ncurses != "ncurses 6.6.20261121"'
     )
 
 
-@pytest.mark.parametrize("name", ["alertmanager-source", "alertmanager-ui", "zlib", "ncurses"])
+@pytest.mark.parametrize(
+    "name", ["alertmanager-source", "alertmanager-ui", "zlib", "ncurses", "openssl"]
+)
 @pytest.mark.parametrize("field", ["version", "filename", "url", "sha3_256_parts", "sha256_parts"])
 def test_current_source_tuple_rejects_crossed_metadata(
     tmp_path: Path, name: str, field: str
 ) -> None:
     manifest = json.loads((REPO_ROOT / "scripts/ci/docker_source_artifacts.json").read_text())
+    selector = "alertmanager" if name.startswith("alertmanager") else None
+    clock = date(2026, 12, 4)
+    path = _write_docker_source_manifest(tmp_path, manifest)
+    assert name in {
+        item.name for item in docker_sources.load_manifest(path, today=clock, artifact=selector)
+    }
     row = next(row for row in manifest["artifacts"] if row["name"] == name)
-    row[field] = ["0" * 64] if field.endswith("_parts") else row[field] + "other"
-    with pytest.raises(RuntimeError):
-        docker_sources.load_manifest(
-            _write_docker_source_manifest(tmp_path, manifest),
-            today=date(2026, 10, 31),
-            artifact="alertmanager" if name.startswith("alertmanager") else None,
+    if field.endswith("_parts"):
+        row[field] = ["0" * len(part) for part in row[field]]
+    else:
+        row[field] += "other"
+    diagnostic = f"{name} source does not match its exact reviewed identity."
+    if field == "url":
+        diagnostic = f"{name} source URL does not match its exact reviewed identity."
+    elif field == "sha256_parts":
+        diagnostic = (
+            "Alertmanager SHA256 identity differs."
+            if selector
+            else f"{name} SHA256 metadata differs from its reviewed identity."
         )
+    with pytest.raises(RuntimeError) as caught:
+        docker_sources.load_manifest(
+            _write_docker_source_manifest(tmp_path, manifest), today=clock, artifact=selector
+        )
+    assert str(caught.value) == diagnostic
 
 
 def test_current_upstream_module_phase_enters_metadata_acquisition_without_build(
@@ -14703,6 +15377,8 @@ def test_current_upstream_module_phase_enters_metadata_acquisition_without_build
 
     monkeypatch.setattr(transport, "Native", Native)
     monkeypatch.setattr(docker_sources, "_fetch_alertmanager_pair", fetch)
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/" + docker_sources._ALERT_XNET064_BRANCH)
+    monkeypatch.setenv("ALERTMANAGER_PRODUCER_PR", "2508")
     with pytest.raises(RuntimeError) as caught:
         docker_sources._alertmanager_module_phase(tmp_path / "metadata", 100.0, 825)
     assert caught.value is sentinel and observed == ["source"]
@@ -15303,7 +15979,9 @@ def test_frontend_docker_installs_exact_redocly_inputs_before_checked_ci() -> No
         "parent-short",
     ],
 )
+@pytest.mark.parametrize("owner", [2494, 2507])
 def test_alertmanager_publisher_orders_fresh_controls_and_reserves_one_clock(
+    owner: int,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fault: str | None,
@@ -15322,6 +16000,10 @@ def test_alertmanager_publisher_orders_fresh_controls_and_reserves_one_clock(
             assert matched is not None
             value = matched[1]
         monkeypatch.setenv(key, str(value))
+    assert job["env"]["ALERTMANAGER_PUBLISHER_STEP_MINUTES"] == "276"
+    assert os.environ["ALERTMANAGER_PUBLISHER_JOB_MINUTES"] == "340"
+    assert job["env"]["ALERTMANAGER_PUBLISHER_SECONDS"] == "16440"
+    assert job["env"]["ALERTMANAGER_PUBLISHER_INPUT_SECONDS"] == "1800"
     source = "a" * 40
     for key, value in {
         "GITHUB_EVENT_NAME": "workflow_dispatch",
@@ -15338,6 +16020,10 @@ def test_alertmanager_publisher_orders_fresh_controls_and_reserves_one_clock(
         monkeypatch.setenv(key, value)
     events: list[str] = []
     clock = [1000.0]
+    # Leave time for diagnostics, but less than the reserved native and copy work.
+    exhausted_reserve = int(job["env"]["ALERTMANAGER_PUBLISHER_SECONDS"]) - int(
+        workflow["env"]["ALERTMANAGER_NATIVE_SECONDS"]
+    )
     timers: list[float] = []
     handlers: list[Any] = []
     monkeypatch.setattr(docker_sources.time, "monotonic", lambda: clock[0])
@@ -15347,9 +16033,23 @@ def test_alertmanager_publisher_orders_fresh_controls_and_reserves_one_clock(
     monkeypatch.setattr(signal, "getsignal", lambda _: signal.SIG_DFL)
     monkeypatch.setattr(signal, "signal", lambda _number, handler: handlers.append(handler))
     monkeypatch.setattr(signal, "setitimer", lambda _kind, seconds, *_: timers.append(seconds))
-    monkeypatch.setattr(
-        docker_sources, "_alertmanager_accepted_producer", lambda: {"source": "c" * 40}
-    )
+    if owner == 2507:
+        from tests.test_alertmanager_compress_admission import (
+            _otel_main_environment,
+            _select_synthetic_otel,
+        )
+
+        assert job["env"]["ALERTMANAGER_PRODUCER_PR"] == "2507"
+        _select_synthetic_otel(monkeypatch)
+        _otel_main_environment(monkeypatch, source, "alertmanager-main-publication")
+        assert docker_sources._alertmanager_otel_live_context()
+        compiler = transport.CURRENT_GO
+    else:
+        monkeypatch.setenv("ALERTMANAGER_PRODUCER_PR", "2494")
+        monkeypatch.setattr(
+            docker_sources, "_alertmanager_accepted_producer", lambda: {"source": "c" * 40}
+        )
+        compiler = transport.PREVIOUS_GO
     sessions: list[Any] = []
 
     class API:
@@ -15371,7 +16071,7 @@ def test_alertmanager_publisher_orders_fresh_controls_and_reserves_one_clock(
     candidate_roots = {
         "source.tar.gz": "81e69f87954aedb557ed67d9ef0218a1c0c9b9e0c3184c9ddffe07bd247239fc",
         "ui.tar.gz": "3d6b13c5af094724e0bed8f757399e08af44d40d6c6cd87392a1f8ee6ed1e457",
-        "go-toolchain.tar.gz": transport.CURRENT_GO.digest,
+        "go-toolchain.tar.gz": compiler.digest,
     }
     candidate_plan = {
         "UI_file_hashes": {},
@@ -15381,6 +16081,9 @@ def test_alertmanager_publisher_orders_fresh_controls_and_reserves_one_clock(
         ],
         "probe": {},
     }
+
+    if owner == 2507:
+        candidate_plan["derivation_epoch"] = docker_sources._ALERT_OTEL_EPOCH
 
     def publish(
         args: Any,
@@ -15412,7 +16115,7 @@ def test_alertmanager_publisher_orders_fresh_controls_and_reserves_one_clock(
             }
         if phase == "rebind":
             if fault == "budget-before-login":
-                clock[0] += 7000
+                clock[0] += exhausted_reserve
             return kwargs["prepared"]
         assert result["preparation_credentials_removed"] is True
         assert result["pre_copy_native"]["validation_scope"] == "merged_H_selected_image"
@@ -15432,7 +16135,7 @@ def test_alertmanager_publisher_orders_fresh_controls_and_reserves_one_clock(
         **kwargs: Any,
     ) -> dict[str, Any]:
         assert isinstance(compiler_artifact, transport.Artifact)
-        assert transport.Artifact.canonical(compiler_artifact) is transport.CURRENT_GO
+        assert transport.Artifact.canonical(compiler_artifact) is compiler
         assert qualification_plan == candidate_plan
         assert kwargs["upstream_version"] == "0.34.2"
         events.append("security")
@@ -15463,7 +16166,7 @@ def test_alertmanager_publisher_orders_fresh_controls_and_reserves_one_clock(
         if fault == name:
             raise RuntimeError("controlled-" + name)
         if name == "pre-native" and fault == "budget-before-rebind":
-            clock[0] += 6000
+            clock[0] += exhausted_reserve
         return {"validation_scope": "merged_H_selected_image", "native_records": [{"exit": 0}]}
 
     def retain(*args: Any) -> None:
@@ -15493,12 +16196,25 @@ def test_alertmanager_publisher_orders_fresh_controls_and_reserves_one_clock(
         artifact="alertmanager",
         alertmanager_module_qualify=False,
         manifest=docker_sources.DEFAULT_MANIFEST,
-        alertmanager_pr=2494,
+        alertmanager_pr=owner,
         source_sha=source,
         output_dir=tmp_path / "publication",
     )
     if fault is None:
         docker_sources._alertmanager_execution(args)
+        # One read in preparation and three within the second credential session.
+        # The publication phase includes its entry read and immediate pre-copy recheck.
+        assert seen["result"]["budget"]["maximum_seconds"] == 16440
+        assert [session.initial_deadline - 1000 for session in sessions] == [1800, 7200]
+        phases = seen["result"]["phases"]
+        assert [(row["phase"], row["deadline"] - row["started"]) for row in phases] == [
+            ("preparation", 1800),
+            ("fresh-security", 1845),
+            ("pre-copy-full-native", 2520),
+            ("final-authenticated-rebind", 1800),
+            ("publication", 5400),
+            ("post-copy-full-native", 2520),
+        ]
         assert events == [
             "prep-credentials",
             "prepare",
@@ -15862,7 +16578,20 @@ def test_alertmanager_H_artifact_transport_keeps_C_acceptance_independent(
     assert docker_sources._ALERT_ACCEPTED_CANDIDATE == independent
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "diagnostic"),
+    [
+        ("JOB_MINUTES", "339", "AM_publisher_workflow_budget"),
+        ("JOB_MINUTES", "361", "AM_publisher_workflow_budget"),
+        ("STEP_MINUTES", "275", "AM_publisher_workflow_budget"),
+        ("SECONDS", "10440", "AM_publisher_explicit_budget_PUBLISHER_SECONDS"),
+        ("INPUT_SECONDS", "600", "AM_publisher_explicit_budget_PUBLISHER_INPUT_SECONDS"),
+    ],
+)
 def test_alertmanager_publisher_rejects_short_workflow_before_credentials(
+    field: str,
+    value: str,
+    diagnostic: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import re
@@ -15871,17 +16600,18 @@ def test_alertmanager_publisher_rejects_short_workflow_before_credentials(
 
     workflow = _load_workflow(WORKFLOWS_DIR / "cd.yml")
     job = workflow["jobs"]["alertmanager-main-publication"]
-    for key, value in {**workflow["env"], **job["env"]}.items():
+    for key, current in {**workflow["env"], **job["env"]}.items():
         if key == "ALERTMANAGER_PUBLISHER_JOB_MINUTES":
-            matched = re.search(r"'([0-9]+)'", value)
+            matched = re.search(r"'([0-9]+)'", current)
             assert matched is not None
-            value = str(int(matched[1]) - 1)
-        monkeypatch.setenv(key, str(value))
+            current = matched[1]
+        monkeypatch.setenv(key, str(current))
+    monkeypatch.setenv("ALERTMANAGER_PUBLISHER_" + field, value)
     monkeypatch.setattr(docker_sources, "_alertmanager_accepted_producer", lambda: {})
     monkeypatch.setattr(
         transport, "GitHubRead", lambda *_: pytest.fail("short budget acquired credentials")
     )
-    with pytest.raises(RuntimeError, match="AM_publisher_workflow_budget"):
+    with pytest.raises(RuntimeError, match=f"^{diagnostic}$"):
         docker_sources._alertmanager_execution(Namespace(alertmanager_stage="publish"))
 
 
@@ -15909,9 +16639,19 @@ def test_alertmanager_real_publisher_body_holds_effects_and_retains_observed_wri
     fault: str | None,
 ) -> None:
     """Use the actual phase/copy owner with controlled authenticated/native seams."""
+    import signal
     from argparse import Namespace
     from scripts.ci import prometheus_source_image as transport
 
+    workflow: dict[str, Any] = _load_workflow(WORKFLOWS_DIR / "cd.yml")
+    publisher_env = workflow["jobs"]["alertmanager-main-publication"]["env"]
+    read_seconds = int(publisher_env["ALERTMANAGER_PUBLISHER_INPUT_SECONDS"])
+    registry_seconds = int(workflow["env"]["ALERTMANAGER_PUBLICATION_SECONDS"])
+    publication_seconds = 2 * read_seconds + registry_seconds
+    # This direct body fixture has no enclosing execution owner to clear real alarms.
+    monkeypatch.setattr(signal, "setitimer", lambda *_: None)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GHCR_READ_TOKEN", raising=False)
     h, c, merge = "a" * 40, "c" * 40, "d" * 40
     _am_fixture_transition_git(monkeypatch, h)
     graph = {
@@ -15944,7 +16684,7 @@ def test_alertmanager_real_publisher_body_holds_effects_and_retains_observed_wri
         phase = "prepare"
         logged_in = False
         copied = False
-        deadline = docker_sources.time.monotonic() + 600
+        deadline = docker_sources.time.monotonic() + read_seconds + publication_seconds
         private = tmp_path / "private"
 
         def json(self, endpoint: str) -> dict[str, Any]:
@@ -16092,7 +16832,7 @@ def test_alertmanager_real_publisher_body_holds_effects_and_retains_observed_wri
             "root_inputs": {
                 "source.tar.gz": "81e69f87954aedb557ed67d9ef0218a1c0c9b9e0c3184c9ddffe07bd247239fc",
                 "ui.tar.gz": "3d6b13c5af094724e0bed8f757399e08af44d40d6c6cd87392a1f8ee6ed1e457",
-                "go-toolchain.tar.gz": transport.CURRENT_GO.digest,
+                "go-toolchain.tar.gz": transport.PREVIOUS_GO.digest,
             },
             "plan": {
                 "assembly_argv": [
@@ -16132,7 +16872,7 @@ def test_alertmanager_real_publisher_body_holds_effects_and_retains_observed_wri
         **kwargs: Any,
     ) -> dict[str, Any]:
         assert source_files == source and supported.is_dir()
-        assert inspected["root_inputs"]["go-toolchain.tar.gz"] == transport.CURRENT_GO.digest
+        assert inspected["root_inputs"]["go-toolchain.tar.gz"] == transport.PREVIOUS_GO.digest
         assert inspected["plan"] == bound_plan
         assert kwargs["merged_producer"]["source"] == h
         assert kwargs["merged_material"]["source"] == h
@@ -16255,9 +16995,14 @@ def test_alertmanager_real_publisher_body_holds_effects_and_retains_observed_wri
             output,
             retained,
             result,
-            {"CLEANUP_SECONDS": 45},
+            {
+                "CLEANUP_SECONDS": 45,
+                "PUBLISHER_INPUT_SECONDS": read_seconds,
+                "PUBLICATION_SECONDS": registry_seconds,
+            },
             prepared=prepared,
             phase="publish",
+            publication_deadline=docker_sources.time.monotonic() + publication_seconds,
         )
 
     if fault in (None, "existing-tag"):
@@ -17006,6 +17751,7 @@ def test_alertmanager_current_durable_predecessor_requires_complete_H_publicatio
         assert args[1] == built["graph"]["config"]["digest"] and args[2] is None
         assert args[3] == built["build_information"]
         assert kwargs["proof_mode"] == "accepted-live"
+        assert kwargs["qualification_plan"] == built["plan"]
         return inventory
 
     monkeypatch.setattr(docker_sources, "_alertmanager_candidate_inventory", candidate_inventory)
@@ -17061,19 +17807,146 @@ def test_alertmanager_current_durable_predecessor_requires_complete_H_publicatio
     )
 
 
-@pytest.mark.parametrize("fault", [None, "old-tag", "unbound-epoch"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "classic",
+        "local",
+        "unbound",
+        "wrong-digest",
+        "wrong-route",
+        "wrong-id",
+        "changed-id",
+        "changed-descriptor",
+    ],
+)
+def test_alertmanager_published_native_keeps_original_execution_id(
+    historical_alertmanager_selection: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fault: str | None,
+) -> None:
+    from tests.test_notify_premium_alias_checkpoint_failure import (
+        _ACCEPTED_AM_UI,
+        _checkpoint_am_fixture,
+        _checkpoint_am_roots,
+    )
+
+    selected = historical_alertmanager_selection["accepted"]
+    monkeypatch.setattr(docker_sources, "_ALERT_ACCEPTED_CANDIDATE", selected)
+    image = _checkpoint_am_fixture(manifest_id=fault != "classic")
+    image_id = image["Id"]
+    graph = selected["graph"]
+    mode = "ordinary_published_main"
+    manifest_hash = sha256(docker_sources._DEPLOY_ALERTMANAGER_OCI_ROOT).hexdigest()
+    candidate = {
+        "source": selected["source"],
+        "graph": graph,
+        "root_inputs": _checkpoint_am_roots(),
+        "UI_file_hashes": _ACCEPTED_AM_UI,
+        "published_image": {"mode": mode, "image_id": image_id, "manifest_sha256": manifest_hash},
+    }
+    prepared = {
+        "image_id": image_id,
+        "registry_login": True,
+        "docker_load_transport": None,
+        "manifest_sha256": manifest_hash,
+        "admission": {"mode": mode, "upstream_version": "0.34.2"},
+        "publication_predecessor": {"upstream_version": "0.34.2"},
+    }
+    if fault == "unbound":
+        candidate.pop("published_image")
+    elif fault == "wrong-digest":
+        prepared["manifest_sha256"] = "b" * 64
+    elif fault == "wrong-route":
+        prepared["admission"] = {"mode": "repair_PR_retained", "upstream_version": "0.34.2"}
+    elif fault == "wrong-id":
+        prepared["image_id"] = graph["config"]["digest"]
+    elif fault == "changed-id":
+        image["Id"] = graph["config"]["digest"]
+    elif fault == "changed-descriptor":
+        image["Descriptor"] = graph["config"]
+    calls: list[str] = []
+
+    class Native:
+        def __init__(self, *args: object) -> None:
+            self.records: list[dict[str, Any]] = []
+
+        def run(self, argv: list[str], label: str, *args: Any, **kwargs: Any) -> bytes:
+            calls.append(label)
+            if label == "native-retained-image":
+                assert argv[-1] == image_id
+                return json.dumps(image).encode()
+            assert label == "full-AM-native"
+            assert argv[argv.index("--alertmanager-image-id") + 1] == image_id
+            assert "--alertmanager-producer-image" not in argv
+            return b"native_AM_full_candidate_controls=pass"
+
+    monkeypatch.setattr(source_image, "Native", Native)
+    monkeypatch.setattr(shutil, "which", lambda name: "/absolute/" + name)
+    observation = tmp_path / "candidate-observation.json"
+    observation.write_text(json.dumps(candidate))
+
+    def invoke() -> dict[str, Any]:
+        return docker_sources._alertmanager_native_candidate(
+            candidate,
+            observation,
+            tmp_path / "native",
+            {"NATIVE_SECONDS": 2400, "NATIVE_CLEANUP_SECONDS": 60},
+            prepared=None if fault == "local" else prepared,
+        )
+
+    if fault in (None, "classic"):
+        assert invoke()["validation_scope"] == "selected_consumer"
+        assert calls == ["native-retained-image", "full-AM-native"]
+    else:
+        diagnostic = {
+            "local": "AM_native_published_scope",
+            "unbound": "AM_prepared_native_publication_required",
+            "wrong-digest": "AM_prepared_publication",
+            "wrong-route": "AM_native_published_selection",
+            "wrong-id": "AM_native_published_binding",
+            "changed-id": "AM_native_same_retained_graph",
+            "changed-descriptor": "AM_contract_image_descriptor",
+        }[fault]
+        with pytest.raises((ValueError, RuntimeError), match=diagnostic):
+            invoke()
+        assert calls == (["native-retained-image"] if fault.startswith("changed-") else [])
+
+
+@pytest.mark.parametrize(
+    "fault", [None, "classic", "old-tag", "unbound-epoch", "wrong-root", "descriptor", "layers"]
+)
 def test_alertmanager_ordinary_current_tag_comes_from_authenticated_predecessor(
     alertmanager_published_reader_io: dict[str, Any],
+    historical_alertmanager_selection: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
     fault: str | None,
 ) -> None:
+    from tests.test_notify_premium_alias_checkpoint_failure import _checkpoint_am_fixture
+
     data = alertmanager_published_reader_io
-    selected = deepcopy(docker_sources._ALERT_ACCEPTED_CANDIDATE)
-    selected["source"] = "d" * 40
-    selected["source_files"][
-        "deploy/alertmanager/Containerfile"
-    ] = docker_sources._ALERT_CURRENT_ASSEMBLY_RECIPE_SHA256
+    selected = historical_alertmanager_selection["accepted"]
     monkeypatch.setattr(docker_sources, "_ALERT_ACCEPTED_CANDIDATE", selected)
+    data["manifest"] = docker_sources._DEPLOY_ALERTMANAGER_OCI_ROOT
+    data["versions"][0]["name"] = selected["graph"]["manifest"]["digest"]
+    image = _checkpoint_am_fixture(manifest_id=fault != "classic")
+    if fault == "wrong-root":
+        monkeypatch.setattr(docker_sources, "_DEPLOY_ALERTMANAGER_OCI_ROOT", b"other")
+    elif fault == "descriptor":
+        image.pop("Descriptor")
+    elif fault == "layers":
+        image["RootFS"] = {"Type": "layers", "Layers": selected["graph"]["diff_ids"][::-1]}
+    original = data["api"]._capture
+
+    def capture(argv: list[str], maximum: int, **kwargs: Any) -> bytes:
+        if "image" in argv and "inspect" in argv:
+            assert image["RepoDigests"] == [argv[-1]]
+            return json.dumps(image).encode()
+        return original(argv, maximum, **kwargs)
+
+    monkeypatch.setattr(data["api"], "_capture", capture)
     predecessor = {
         "upstream_version": None if fault == "unbound-epoch" else "0.34.2",
         "controlled_authenticated_owner": True,
@@ -17096,10 +17969,22 @@ def test_alertmanager_ordinary_current_tag_comes_from_authenticated_predecessor(
             data["deadline"],
         )
 
-    if fault is None:
+    if fault in (None, "classic"):
         observed = invoke()
         assert observed["publication_predecessor"] == predecessor
-        assert observed["image_id"] == selected["graph"]["config"]["digest"]
+        assert observed["image_id"] == image["Id"]
+        assert observed["manifest_sha256"] == sha256(data["manifest"]).hexdigest()
+    elif fault in ("wrong-root", "descriptor", "layers"):
+        diagnostic = {
+            "wrong-root": "AM_published_selected_OCI_root",
+            "descriptor": "AM_contract_image_descriptor",
+            "layers": "AM_contract_runtime_layers",
+        }[fault]
+        with pytest.raises((ValueError, RuntimeError), match=diagnostic):
+            invoke()
+        assert any(isinstance(call, list) and "pull" in call for call in data["calls"]) is (
+            fault != "wrong-root"
+        )
     else:
         with pytest.raises(
             RuntimeError,
@@ -17961,7 +18846,10 @@ def test_p062_early_tool_caller_executes_shared_admission_and_closes_before_scan
     assert _step_index(job, "Install pinned tool scanner and acquire DB") < _step_index(
         job, "Compile one ORAS tool and qualify native format"
     )
-    assert job["timeout-minutes"] == 35 and early["timeout-minutes"] == 2
+    assert (
+        job["timeout-minutes"] == "${{ fromJSON(inputs.prometheus_pr && '65' || '35') }}"
+        and early["timeout-minutes"] == 2
+    )
     assert (
         early["if"] == "${{ github.ref == 'refs/heads/codex/dependency-alertmanager-remediation' }}"
     )
@@ -18039,7 +18927,7 @@ def test_prometheus_pair_upload_separates_only_two_native_save_diagnostics() -> 
     )
     assert not any("continue-on-error" in step for step in (check, diagnostic, required, candidate))
     assert "secrets." not in str((check, diagnostic, required, candidate))
-    assert job["timeout-minutes"] == 180
+    assert job["timeout-minutes"] == "${{ fromJSON(inputs.prometheus_pr && '220' || '180') }}"
 
 
 @pytest.mark.parametrize(
@@ -18249,17 +19137,13 @@ def test_alertmanager_062_compiler_tuple_is_independent_of_current_boolean(binar
 def test_alertmanager_062_maintained_compiler_does_not_waive_surviving_stdlib_finding(
     severity: str,
     target: int,
-    historical_alertmanager_selection: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Synthetic paired build-info and report fixtures; no native build or scanner claim."""
-    monkeypatch.setattr(
-        docker_sources, "_ALERT_ACCEPTED_CANDIDATE", historical_alertmanager_selection["accepted"]
+    modules_2508 = _use_historical_2508_scan(monkeypatch)
+    qualification_plan, synthetic_streams = _alertmanager_062_binary_fixture(
+        selected_modules=modules_2508
     )
-    monkeypatch.setattr(
-        docker_sources, "_ALERT_CURRENT_SCAN_ORACLE", historical_alertmanager_selection["scan"]
-    )
-    qualification_plan, synthetic_streams = _alertmanager_062_binary_fixture()
     compiler_version = source_image.CURRENT_GO.go_version.split()[2]
     build_information: dict[str, Any] = {
         binary: docker_sources._alertmanager_build_information(
@@ -18289,6 +19173,7 @@ def test_alertmanager_062_maintained_compiler_does_not_waive_surviving_stdlib_fi
             current=True,
             proof_mode="accepted-live",
             upstream_version="0.34.2",
+            qualification_plan=qualification_plan,
             compiler_artifact=source_image.CURRENT_GO,
         )["findings"]
         == []
@@ -18297,7 +19182,7 @@ def test_alertmanager_062_maintained_compiler_does_not_waive_surviving_stdlib_fi
         {
             "VulnerabilityID": "CVE-2026-97054",
             "PkgName": "stdlib",
-            "InstalledVersion": "v1.27.4",
+            "InstalledVersion": "v1.27.5",
             "Severity": severity,
         }
     ]
@@ -18312,20 +19197,17 @@ def test_alertmanager_062_maintained_compiler_does_not_waive_surviving_stdlib_fi
             current=True,
             proof_mode="accepted-live",
             upstream_version="0.34.2",
+            qualification_plan=qualification_plan,
             compiler_artifact=source_image.CURRENT_GO,
         )
 
 
 def test_alertmanager_062_accepted_live_scan_rejects_crossed_compiler_context(
-    historical_alertmanager_selection: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        docker_sources, "_ALERT_ACCEPTED_CANDIDATE", historical_alertmanager_selection["accepted"]
-    )
-    monkeypatch.setattr(
-        docker_sources, "_ALERT_CURRENT_SCAN_ORACLE", historical_alertmanager_selection["scan"]
-    )
+    modules_2508 = _use_historical_2508_scan(monkeypatch)
     report = _alertmanager_current_scan_report()
+    plan, _ = _alertmanager_062_binary_fixture(selected_modules=modules_2508)
     assert (
         docker_sources._alertmanager_candidate_inventory(
             report,
@@ -18335,11 +19217,12 @@ def test_alertmanager_062_accepted_live_scan_rejects_crossed_compiler_context(
             current=True,
             proof_mode="accepted-live",
             upstream_version="0.34.2",
+            qualification_plan=plan,
             compiler_artifact=source_image.CURRENT_GO,
         )["findings"]
         == []
     )
-    with pytest.raises(source_image.QualificationError, match="AM_accepted_scan_compiler_tuple"):
+    with pytest.raises(source_image.QualificationError, match="^AM_live_compress_source_epoch$"):
         docker_sources._alertmanager_candidate_inventory(
             report,
             report["Metadata"]["ImageID"],
@@ -18348,7 +19231,19 @@ def test_alertmanager_062_accepted_live_scan_rejects_crossed_compiler_context(
             current=True,
             proof_mode="accepted-live",
             upstream_version="0.34.2",
-            compiler_artifact=source_image.RETAINED_GO,
+            compiler_artifact=source_image.CURRENT_GO,
+        )
+    with pytest.raises(source_image.QualificationError, match="AM_compress_candidate_context"):
+        docker_sources._alertmanager_candidate_inventory(
+            report,
+            report["Metadata"]["ImageID"],
+            None,
+            None,
+            current=True,
+            proof_mode="accepted-live",
+            upstream_version="0.34.2",
+            qualification_plan=plan,
+            compiler_artifact=source_image.PREVIOUS_GO,
         )
 
 
@@ -18451,6 +19346,130 @@ def test_alertmanager_corrective_retained_route_requires_exact_open_subject(
         assert calls == []
 
 
+@pytest.mark.parametrize("entries, size", [(1536, 128), (128, 1024**2)])
+def test_alertmanager_repair_reader_bounds_immutable_git_reuse(
+    monkeypatch: pytest.MonkeyPatch, entries: int, size: int
+) -> None:
+    """An exact fit is reusable. The next object must be read live every time."""
+    monkeypatch.setattr(source_image.time, "monotonic", lambda: 10)
+    calls: list[str] = []
+
+    class API:
+        deadline = 20
+
+        def raw(self, path: str) -> bytes:
+            sha = path.rsplit("/", 1)[1]
+            calls.append(sha)
+            payload = json.dumps({"sha": sha, "truncated": False}).encode()
+            return payload.ljust(size if len(calls) <= entries else len(payload))
+
+    read = docker_sources._alertmanager_repair_reader(API(), reuse_git_objects=True)
+    for index in range(entries):
+        sha = f"{index:040x}"
+        assert read(f"/git/trees/{sha}")["sha"] == sha
+    for index in (0, entries - 1, entries, entries, entries - 1):
+        sha = f"{index:040x}"
+        assert read(f"/git/trees/{sha}")["sha"] == sha
+    assert calls == [f"{i:040x}" for i in range(entries)] + [f"{entries:040x}"] * 2
+
+
+def test_alertmanager_repair_reader_reuses_only_exact_git_objects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 10
+    monkeypatch.setattr(source_image.time, "monotonic", lambda: now)
+    sha = "a" * 40
+    prefix = "/repos/" + source_image.GHCR_REPOSITORY
+    commits = f"/git/commits/{sha}"
+    trees = f"/git/trees/{sha}"
+    blobs = f"/git/blobs/{sha}"
+
+    class API:
+        deadline = 20
+
+        def __init__(self) -> None:
+            self.requests: list[str] = []
+
+        def raw(self, path: str, *, maximum: int = 16 * 1024**2) -> bytes:
+            assert path.startswith(prefix)
+            endpoint = path.removeprefix(prefix)
+            self.requests.append(endpoint)
+            if endpoint.endswith("/zip"):
+                return str(len(self.requests)).encode()
+            return json.dumps(
+                {"sha": sha, "truncated": False, "items": [{"kind": endpoint}]}
+            ).encode()
+
+        def json(self, path: str) -> int:
+            assert path.startswith(prefix)
+            self.requests.append(path.removeprefix(prefix))
+            return len(self.requests)
+
+    api = API()
+    read = docker_sources._alertmanager_repair_reader(api, reuse_git_objects=True)
+    for endpoint in (commits, trees, blobs):
+        for _ in range(4):
+            value = read(endpoint)
+            assert value["items"] == [{"kind": endpoint}]
+            value["items"][0]["kind"] = "changed by caller"
+        assert api.requests.count(endpoint) == 1
+
+    for endpoint in (
+        "/git/ref/heads/main",
+        "/pulls/2513",
+        "/actions/runs/42",
+        "/actions/jobs/42",
+        "/actions/artifacts/42",
+        "/actions/artifacts/42/zip",
+        f"/compare/{sha}...{sha}",
+        f"/commits/{sha}?per_page=100&page=1",
+        f"{trees}?recursive=1",
+        commits.upper(),
+    ):
+        assert read(endpoint) != read(endpoint)
+        assert api.requests.count(endpoint) == 2
+
+    next_read = docker_sources._alertmanager_repair_reader(api, reuse_git_objects=True)
+    assert next_read(commits) == read(commits)
+    assert api.requests.count(commits) == 2
+    now = 20
+    with pytest.raises(source_image.QualificationError, match="qualification_deadline"):
+        read(commits)
+    assert api.requests.count(commits) == 2
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        [],
+        {"truncated": False},
+        {"sha": "b" * 40, "truncated": False},
+        {"sha": "a" * 40},
+        {"sha": "a" * 40, "truncated": True},
+        {"sha": "a" * 40, "truncated": 0},
+    ],
+)
+def test_alertmanager_repair_reader_does_not_retain_invalid_objects(
+    monkeypatch: pytest.MonkeyPatch, invalid: Any
+) -> None:
+    monkeypatch.setattr(source_image.time, "monotonic", lambda: 10)
+    sha = "a" * 40
+    valid = {"sha": sha, "truncated": False}
+    responses = iter((invalid, valid))
+
+    class API:
+        deadline = 20
+
+        def raw(self, path: str) -> bytes:
+            return json.dumps(next(responses)).encode()
+
+    read = docker_sources._alertmanager_repair_reader(API(), reuse_git_objects=True)
+    endpoint = f"/git/trees/{sha}"
+    with pytest.raises(source_image.QualificationError, match="AM_repair_immutable_git_object"):
+        read(endpoint)
+    assert read(endpoint) == read(endpoint) == valid
+
+
 @pytest.mark.parametrize(
     "caller,job", [("ci-lint", "lint"), ("shared-pr", "prometheus-image-security-pr")]
 )
@@ -18510,7 +19529,10 @@ def test_publisher_repair_routes_only_the_designated_read(
     events = []
 
     def native(api: Any, *a: Any, **kw: Any) -> None:
-        assert a == (tmp_path, head, controller, number) and kw == {"grant": grant}
+        assert a == (tmp_path, head, controller, number) and kw == {
+            "grant": grant,
+            "repair_read": None,
+        }
         events.append("topology")
 
     def run(
@@ -18592,3 +19614,936 @@ def test_publisher_repair_routes_only_the_designated_read(
     if fault == "ordinary":
         monkeypatch.delenv("ALERTMANAGER_REPAIR_PIN_CHANGED")
         assert route()["mode"] == "ordinary_published_PR"
+
+
+@pytest.mark.parametrize(
+    "historical,fault",
+    [
+        (False, None),
+        (True, None),
+        (True, "corrected-pre-W"),
+        (True, "corrected-post-W"),
+        (True, "corrected-AM-helper"),
+        (False, "corrected-post-W"),
+        (True, "prior-W-only"),
+        (False, "prior-W-only"),
+        (False, "no-grant"),
+        (True, "missing-CI"),
+        (True, "altered-squash"),
+        (False, "material-checkout-drift"),
+        (True, "stale-W-slot"),
+    ],
+)
+def test_prometheus_transition_binds_caddy_grant_to_am_native_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, historical: bool, fault: str | None
+) -> None:
+    from scripts.ci import check_docker_runtime_dependency_surface as authority
+    from scripts.ci import prometheus_source_image as prom
+    from tests.test_docker_runtime_dependency_surface import _prometheus_repair_git_fixture
+
+    root = tmp_path / "repository"
+    read, pr, material = _prometheus_repair_git_fixture(
+        monkeypatch, fault, historical=historical, repository=root, dispatched=fault != "no-grant"
+    )
+    prefix = "/repos/" + authority.CADDY_REPOSITORY
+
+    class API:
+        private = tmp_path
+        deadline = time.monotonic() + 60
+
+        def json(self, path: str) -> Any:
+            assert path.startswith(prefix)
+            return read(path.removeprefix(prefix))
+
+        def raw(self, path: str, *, maximum: int = 16 * 1024**2) -> bytes:
+            assert path.startswith(prefix)
+            data = read(path.removeprefix(prefix))
+            if path.startswith(prefix + "/git/"):
+                data = json.dumps(data).encode()
+            assert type(data) is bytes and len(data) <= maximum
+            return data
+
+        def _capture(self, argv: list[str], maximum: int, *, environment: dict[str, str]) -> bytes:
+            assert argv[0] == shutil.which("git")
+            data = subprocess.run(argv, env=environment, capture_output=True, check=True).stdout
+            assert len(data) <= maximum
+            return data
+
+    api = API()
+    if historical:
+
+        def run() -> str:
+            return docker_sources._alertmanager_publisher_history(
+                api, root, material["base"], pr["merge_commit_sha"], "a" * 40
+            )
+
+        if fault not in (None, "corrected-pre-W", "corrected-post-W", "corrected-AM-helper"):
+            diagnostic = {
+                "prior-W-only": "AM_history_protected_repair_dispatch",
+                "missing-CI": "publisher_repair_missing_authorized_native_lint",
+                "altered-squash": "publisher_repair_exact_squash",
+                "stale-W-slot": "publisher_repair_exact_caller_pin_bytes",
+            }[fault]
+            with pytest.raises(prom.QualificationError, match="^" + diagnostic + "$"):
+                run()
+        else:
+            assert run() == material["controller"]
+        return
+    grant = authority.publisher_repair_dispatch(read, pr)
+    if fault in ("no-grant", "prior-W-only"):
+        assert grant is None
+        return
+    assert grant is not None
+    monkeypatch.setenv(
+        "GITHUB_WORKFLOW_REF",
+        authority.CADDY_REPOSITORY + "/.github/workflows/ci.yml@refs/pull/81/merge",
+    )
+    monkeypatch.setenv("GITHUB_WORKFLOW_SHA", pr["head"]["sha"])
+    if fault == "material-checkout-drift":
+        (root / "tests/test_notify_premium_alias_checkpoint_failure.py").write_bytes(
+            b"replaced local checkout"
+        )
+        with pytest.raises(
+            prom.QualificationError, match="^AM_transition_actual_native_fixture_closure$"
+        ):
+            docker_sources._alertmanager_transition_successor(
+                api, root, material["callers"], material["controller"], 81, grant=grant
+            )
+    else:
+        docker_sources._alertmanager_transition_successor(
+            api, root, material["callers"], material["controller"], 81, grant=grant
+        )
+
+
+@pytest.mark.parametrize("history", ["corrected-pre-W", "corrected-post-W"])
+def test_prometheus_same_pr_corrected_controller_uses_new_grant(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, history: str
+) -> None:
+    from scripts.ci import check_docker_runtime_dependency_surface as authority
+    from tests.test_docker_runtime_dependency_surface import _prometheus_repair_git_fixture
+
+    read, pr, material = _prometheus_repair_git_fixture(
+        monkeypatch, history, repository=tmp_path / "isolated-git", dispatched=True
+    )
+    grant = authority.publisher_repair_dispatch(read, pr)
+    assert grant is not None
+    assert (grant["controller"], grant["callers"]) == (material["controller"], material["callers"])
+
+
+@pytest.mark.parametrize(
+    "fault,reason",
+    [
+        (None, None),
+        ("mixed", "AM_postgres_ordinary_PR"),
+        ("historical", "AM_postgres_ordinary_PR"),
+        ("incomplete", "native_ancestor_inventory"),
+        ("cd", "postgres_receiver_exact_bytes"),
+        ("extra", "publisher_repair_complete_maintenance_delta"),
+    ],
+)
+def test_alertmanager_postgres_receiver_before_login(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    historical_alertmanager_selection: dict[str, Any],
+    fault: str | None,
+    reason: str | None,
+) -> None:
+    from argparse import Namespace
+    from tests.test_docker_runtime_dependency_surface import _postgres_receiver_fixture
+
+    if fault != "historical":
+        monkeypatch.setattr(
+            docker_sources,
+            "_ALERT_ACCEPTED_CANDIDATE",
+            historical_alertmanager_selection["accepted"],
+        )
+        monkeypatch.setattr(
+            docker_sources, "_ALERT_CURRENT_SCAN_ORACLE", historical_alertmanager_selection["scan"]
+        )
+    rows, pr = _postgres_receiver_fixture(monkeypatch, fault)
+    if fault == "incomplete":
+        rows[f"/compare/{pr['base']['sha']}...{pr['head']['sha']}"]["commits"] = []
+    prefix = "/repos/" + source_image.GHCR_REPOSITORY
+
+    class API:
+        def json(self, path: str) -> Any:
+            assert path.startswith(prefix)
+            return rows[path.removeprefix(prefix)]
+
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_REF", "refs/pull/999/merge")
+    monkeypatch.delenv("ALERTMANAGER_REPAIR_PIN_CHANGED", raising=False)
+    if fault == "mixed":
+        monkeypatch.setenv("ALERTMANAGER_REPAIR_PIN_CHANGED", "true")
+    monkeypatch.setattr(docker_sources, "_alertmanager_upstream_identity", lambda **kw: "0.34.2")
+    args = Namespace(source_sha=pr["head"]["sha"])
+    event = {"repository": pr["base"]["repo"], "number": 999, "pull_request": pr}
+
+    def route() -> dict[str, Any]:
+        return docker_sources._alertmanager_reader_route(API(), args, event, tmp_path, 100)
+
+    if reason:
+        with pytest.raises(source_image.QualificationError, match=f"^{reason}$"):
+            route()
+    else:
+        assert route() == {
+            "mode": "ordinary_published_PR",
+            "consumer_postgres": True,
+            "upstream_version": "0.34.2",
+            "pr": 999,
+            "head": args.source_sha,
+            "base": pr["base"]["sha"],
+        }
+
+
+@pytest.mark.parametrize(
+    "fault,reason",
+    [
+        (None, None),
+        ("extra", "publisher_repair_complete_maintenance_delta"),
+        ("wrong-squash", "AM_history_postgres_squash"),
+        ("missing-history", "AM_postgres_history_missing"),
+    ],
+)
+def test_alertmanager_postgres_receiver_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None, reason: str | None
+) -> None:
+    from tests.test_docker_runtime_dependency_surface import _postgres_receiver_fixture
+
+    root = tmp_path / "native"
+    rows, pr = _postgres_receiver_fixture(monkeypatch, fault, root)
+    prefix = "/repos/" + source_image.GHCR_REPOSITORY
+
+    class API:
+        deadline = time.monotonic() + 60
+
+        def raw(self, path: str) -> bytes:
+            assert path.startswith(prefix + "/git/")
+            return json.dumps(self.json(path)).encode()
+
+        def json(self, path: str) -> Any:
+            assert path.startswith(prefix)
+            return rows[path.removeprefix(prefix)]
+
+        def _capture(self, argv: list[str], maximum: int, *, environment: dict[str, str]) -> bytes:
+            assert argv[0] == shutil.which("git")
+            data = subprocess.run(
+                argv, env=environment, capture_output=True, check=True, timeout=10
+            ).stdout
+            assert len(data) <= maximum
+            return data
+
+    base = pr["base"]["sha"]
+    end = base if fault == "missing-history" else pr["merge_commit_sha"]
+
+    def history() -> str:
+        return docker_sources._alertmanager_publisher_history(
+            API(), root, base, end, "c" * 40, require_postgres=True
+        )
+
+    if reason:
+        with pytest.raises(source_image.QualificationError, match=f"^{reason}$"):
+            history()
+    else:
+        assert history() == "c" * 40
+
+
+@pytest.mark.parametrize(
+    "case", ["pr", "subsequent", "missing-side", "wrong-helper", "extra-byte", "stale-pr"]
+)
+def test_alertmanager_postgres_template_join(
+    alertmanager_published_reader_io: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    from scripts.ci import check_docker_runtime_dependency_surface as authority
+
+    data = alertmanager_published_reader_io
+    paths = (
+        "deploy/docker-compose.staging.yaml",
+        "deploy/docker-compose.production.selfhosted.yaml",
+    )
+    base = data["sources"]
+    for path in paths:
+        base[path] += b"\n" + authority._POSTGRES_OLD
+    templates = {path: base[path] for path in docker_sources._ALERT_SELECTION_FILES[:5]}
+    target = base.copy()
+    for path in paths:
+        target[path] = base[path].replace(authority._POSTGRES_OLD, authority._POSTGRES_NEW)
+    if case == "missing-side":
+        target[paths[1]] = base[paths[1]]
+    if case == "wrong-helper":
+        target["scripts/ci/fetch_docker_source_artifacts.py"] += b" "
+    if case == "extra-byte":
+        target[paths[0]] += b" "
+    route = data["route"]
+    if case == "subsequent":
+        base.update(target)
+    else:
+        data["args"].source_sha = "d" * 40
+        route.update(consumer_postgres=True, head="d" * 40, mode="ordinary_published_PR")
+    monkeypatch.setattr(docker_sources, "_alertmanager_source_snapshot", lambda *a, **kw: templates)
+    observed = []
+
+    def render(*args: Any, **kwargs: Any) -> None:
+        assert kwargs["controller_templates"] == {path: base[path] for path in templates}
+        observed.append("BASE")
+
+    def predecessor(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        assert kwargs == (
+            {"require_postgres": True} if case == "subsequent" else {"postgres_head": "d" * 40}
+        )
+        observed.append("predecessor")
+        if case == "stale-pr":
+            return {"upstream_version": "0.34.1"}
+        raise RuntimeError("stop before registry")
+
+    def changed(*args: Any) -> None:
+        observed.append("fresh PR")
+        raise RuntimeError("AM_postgres_live_PR")
+
+    monkeypatch.setattr(docker_sources, "_alertmanager_render_source_contract", render)
+    monkeypatch.setattr(docker_sources, "_alertmanager_publication_predecessor", predecessor)
+    monkeypatch.setattr(docker_sources, "_alertmanager_postgres_recheck", changed)
+    valid = case in ("pr", "subsequent")
+    reason = "stop before registry" if valid else "AM_published_complete_BASE_HEAD_selection"
+    if case == "stale-pr":
+        reason = "AM_postgres_live_PR"
+    with pytest.raises(RuntimeError, match=f"^{reason}$"):
+        docker_sources._alertmanager_pull_published(
+            data["api"], data["args"], route, target, data["output"], data["deadline"]
+        )
+    if case == "stale-pr":
+        assert observed == ["BASE", "predecessor", "fresh PR"]
+    else:
+        assert observed == (["BASE", "predecessor"] if valid else ["BASE"])
+    assert not any(isinstance(call, list) and "login" in call for call in data["calls"])
+
+
+@pytest.mark.parametrize(
+    "fault,reason",
+    [
+        (None, None),
+        ("head", "AM_postgres_live_PR"),
+        ("base", "publisher_repair_live_base"),
+        ("ci", "AM_postgres_current_callers"),
+        ("cd", "AM_postgres_current_callers"),
+        ("controller", "AM_postgres_executing_controller"),
+    ],
+)
+def test_alertmanager_postgres_receiver_last_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None, reason: str | None
+) -> None:
+    from argparse import Namespace
+    from tests.test_docker_runtime_dependency_surface import _publisher_git_fixture_objects
+
+    rows, _, node = _publisher_git_fixture_objects(None)
+    pin = "c" * 40
+    files = {}
+    for name in ("ci", "cd"):
+        path = f".github/workflows/{name}.yml"
+        raw = f"  ALERTMANAGER_CONTROLLER_SOURCE: '{pin}'\n{name}\n".encode()
+        files[path] = ("100644", raw)
+        leaf = tmp_path / path
+        leaf.parent.mkdir(parents=True, exist_ok=True)
+        leaf.write_bytes(raw + (b"drift" if name == fault else b""))
+    base = "b" * 40
+    head = node(base, files, "PG caller")
+    repo = {"full_name": source_image.GHCR_REPOSITORY, "id": 1043311030}
+    rows["/pulls/999"] = {
+        "number": 999,
+        "state": "open",
+        "merged": False,
+        "base": {"ref": "main", "repo": repo, "sha": base},
+        "head": {
+            "ref": "codex/pg-main-openssl-20261215",
+            "repo": repo,
+            "sha": head if fault != "head" else "a" * 40,
+        },
+    }
+    rows["/git/ref/heads/main"] = {
+        "ref": "refs/heads/main",
+        "object": {"type": "commit", "sha": base if fault != "base" else "a" * 40},
+    }
+
+    class API:
+        def json(self, endpoint: str) -> Any:
+            return rows[endpoint.removeprefix("/repos/" + source_image.GHCR_REPOSITORY)]
+
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_REF", "refs/pull/999/merge")
+    monkeypatch.setenv("ALERTMANAGER_CONTROLLER_SOURCE", pin if fault != "controller" else "d" * 40)
+    args = Namespace(material_root=tmp_path, alertmanager_controller_source=pin, source_sha=head)
+    route = {"base": base, "head": head, "pr": 999}
+    if reason:
+        with pytest.raises(source_image.QualificationError, match=f"^{reason}$"):
+            docker_sources._alertmanager_postgres_recheck(API(), args, route)
+    else:
+        docker_sources._alertmanager_postgres_recheck(API(), args, route)
+
+
+@pytest.mark.parametrize(
+    "scenario,diagnostic",
+    [
+        ("mixed", "original H proof"),
+        ("no-writer", "AM_positive_publication_predecessor_missing"),
+        ("empty", "AM_positive_publication_predecessor_missing"),
+        ("duplicate-run", "GitHub_complete_distinct_pages"),
+        ("duplicate-writer", "AM_publication_unique_job"),
+        ("wrong-run", "AM_publication_job_binding"),
+        ("wrong-squash", "AM_positive_publication_predecessor_missing"),
+        ("rerun", "AM_positive_publication_predecessor_missing"),
+    ],
+)
+@pytest.mark.parametrize("owner", [2513, 2508, 2507])
+def test_alertmanager_2513_squash_publication_inventory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    owner: int,
+    scenario: str,
+    diagnostic: str,
+) -> None:
+    """Only an original successful publication job may reach retained H validation."""
+    import time
+    from unittest.mock import Mock
+    from tests.test_alertmanager_compress_publication import _H, _REPO, _merged_pr, _run
+
+    pr = _merged_pr()
+    pr["number"] = owner
+    if owner == 2507:
+        from tests.test_alertmanager_compress_admission import _select_synthetic_otel
+
+        selected = _select_synthetic_otel(monkeypatch)
+        pr["head"].update(ref=docker_sources._ALERT_OTEL_BRANCH, sha="f" * 40)
+        pr["base"]["sha"] = docker_sources._ALERT_OTEL_BASE
+    elif owner == 2508:
+        selected = docker_sources._ALERT_HISTORICAL_2508
+        pr["head"].update(ref=docker_sources._ALERT_XNET064_BRANCH, sha=selected["source"])
+        pr["base"]["sha"] = docker_sources._ALERT_XNET064_BASE
+    else:
+        selected = docker_sources._ALERT_HISTORICAL_2513
+        pr["head"]["ref"] = docker_sources._ALERT_COMPRESS_BRANCH
+        pr["base"]["sha"] = docker_sources._ALERT_COMPRESS_BASE
+    monkeypatch.setattr(docker_sources, "_ALERT_ACCEPTED_CANDIDATE", selected)
+    assert docker_sources._alertmanager_repair_owner(selected) == (owner, pr["head"]["ref"])
+    monkeypatch.setattr(docker_sources, "_alertmanager_upstream_identity", lambda **kw: "0.34.2")
+    monkeypatch.setattr(docker_sources, "_alertmanager_original_lineage", lambda *_: "0.34.2")
+    native = Mock(records=[])
+    native.run.return_value = b"false\n"
+    monkeypatch.setattr(source_image, "Native", Mock(return_value=native))
+    snapshot = Mock(side_effect=RuntimeError("original H proof"))
+    monkeypatch.setattr(docker_sources, "_alertmanager_source_snapshot", snapshot)
+
+    workflow = _REPO + "/actions/workflows/cd.yml"
+    listing = workflow + "/runs?branch=main&event=workflow_dispatch&head_sha=" + _H
+    current = _run(31, _H)
+    runs = [
+        dict(_run(28, _H), conclusion="failure"),
+        _run(29, _H),
+        _run(30, _H),
+        current,
+    ]
+    if scenario == "empty":
+        runs.clear()
+    elif scenario == "duplicate-run":
+        runs.append(current.copy())
+    elif scenario == "wrong-squash":
+        current["head_sha"] = "e" * 40
+    elif scenario == "rerun":
+        current["run_attempt"] = 2
+    responses = {
+        _REPO + f"/pulls/{owner}": pr,
+        workflow: {"id": 30, "path": ".github/workflows/cd.yml"},
+        listing + "&per_page=100&page=1": {"total_count": len(runs), "workflow_runs": runs},
+    }
+    if owner == 2507:
+        responses[_REPO + "/git/commits/" + _H] = {
+            "sha": _H,
+            "parents": [{"sha": docker_sources._ALERT_OTEL_BASE}],
+            "tree": {"sha": "d" * 40},
+        }
+        final = pr["head"]["sha"]
+        responses[_REPO + "/git/commits/" + final] = {
+            "sha": final,
+            "tree": {"sha": "d" * 40},
+        }
+    for run_id, outcome in ((29, "skipped"), (30, "failure"), (31, "success")):
+        job = dict(
+            _run(run_id + 100, _H),
+            run_id=run_id,
+            name="alertmanager-main-publication",
+            conclusion=outcome,
+        )
+        jobs = [job]
+        if run_id == 31:
+            if scenario == "no-writer":
+                jobs.clear()
+            elif scenario == "duplicate-writer":
+                jobs.append(dict(job, id=201))
+            elif scenario == "wrong-run":
+                job["run_id"] = 30
+        endpoint = _REPO + f"/actions/runs/{run_id}/attempts/1/jobs?per_page=100&page=1"
+        responses[endpoint] = {"total_count": len(jobs), "jobs": jobs}
+
+    class API:
+        def json(self, endpoint: str) -> Any:
+            return responses[endpoint]
+
+        def pages(self, endpoint: str, key: str, count: int) -> list[dict[str, Any]]:
+            return source_image.GitHubRead.pages(self, endpoint, key, count)
+
+    api = API()
+    with pytest.raises(RuntimeError, match=f"^{diagnostic}$"):
+        docker_sources._alertmanager_publication_predecessor(
+            api, tmp_path, "d" * 40, tmp_path / "proof", time.monotonic() + 60
+        )
+    if scenario == "mixed":
+        snapshot.assert_called_once_with(api, _H)
+    else:
+        snapshot.assert_not_called()
+
+
+def _docker29_old_alertmanager_control() -> tuple[dict[str, Any], dict[str, Any]]:
+    """Retain only public native identity fields and the independently controlled findings."""
+    from tests.test_alertmanager_compress_controls import (
+        _add_xnet064_control_findings,
+        _live_control,
+    )
+
+    report = _live_control()
+    _add_xnet064_control_findings(report)
+    digest = "sha256:84967b9b7ba45e38a9278d3e594305f43d4993c310df3905b51138b816c365f3"
+    config = {
+        "User": "nobody",
+        "ExposedPorts": {"9093/tcp": {}},
+        "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],
+        "Entrypoint": ["/bin/alertmanager"],
+        "Cmd": ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager"],
+        "Volumes": {"/alertmanager": {}},
+        "WorkingDir": "/alertmanager",
+        "Labels": {
+            "maintainer": "The Prometheus Authors <prometheus-developers@googlegroups.com>",
+            "org.opencontainers.image.source": "https://github.com/prometheus/alertmanager",
+        },
+        "ArgsEscaped": True,
+    }
+    diff_ids = [
+        "sha256:53cd0c2915c2f208cd5e51dc3e268522034b42e563c6b8367be4d367a52497ce",
+        "sha256:b37ce78e1aeb4668656fcf772400e53947f882a8faa1b138a3e20ccd4d75e33d",
+        "sha256:12f16de9a6c6dc89ddd4b27a6fddfdc5b9b769b92a6bcb2c92189b28f7c2faff",
+        "sha256:0b17f1fba0bfa4efc0182fdd5da6a3704c54acff14efe1c69216e2b0a4589f80",
+        "sha256:44125c0b25e48aa30ab8060aa8f7e29a1acb4bf248d3d790f92834fe217800fe",
+        "sha256:d76045d717764d5bb579cfda18af0ae6b6e49c55eb3c63ced918039c7ee3cf4f",
+        "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+    ]
+    compressed = [
+        "sha256:487858d29734ed603b5bd86f96a8d2e3bee39a06736bad6a93493b3a8ad0500f",
+        "sha256:6bddf0169a34a405e5ae6b655e5522aaa215579fb95501802a6c71a2463f00d7",
+        "sha256:7b1bfd4c953e9e7c03723b3841ba1b96301e9f5f067a233ab8b9aa49f491db92",
+        "sha256:3a165cecbd31d518841fd5ac79181338a21ba790e43b175627a1091b21dbf652",
+        "sha256:7e8e6b8e8f5b6ad76653b84a339e171e98798367ae00ddb31ed4e10998d3586f",
+        "sha256:1c9a55af589b85356d8b0a1fa57a07e8b8fa52a24fa7ce5f4f34289d7f4b54b8",
+        "sha256:4f4fb700ef54461cfa02571ae0db9a0dc1e0cdb5577484a6d75e68dc38e8acc1",
+    ]
+    image = {
+        "Id": digest,
+        "Os": "linux",
+        "Architecture": "amd64",
+        "Config": config,
+        "RootFS": {"Type": "layers", "Layers": diff_ids},
+        "RepoDigests": ["prom/alertmanager@" + digest],
+        "Descriptor": {
+            "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+            "size": 1781,
+            "digest": digest,
+        },
+    }
+    report["ArtifactName"] = digest
+    report["ArtifactID"] = "sha256:bfb22da74d4bffd1210b8ceb96c94f7f2104632b695899e0dcd5dd44fdf7a04a"
+    report["Metadata"].update(
+        ImageID=digest,
+        DiffIDs=list(diff_ids),
+        ImageConfig={
+            "os": "linux",
+            "architecture": "amd64",
+            "config": deepcopy(config),
+            "rootfs": {"type": "layers", "diff_ids": list(diff_ids)},
+        },
+        Layers=[
+            {"Digest": blob, "DiffID": diff, "Size": size}
+            for blob, diff, size in zip(
+                compressed,
+                diff_ids,
+                (1484800, 1262080, 29906432, 50049536, 3584, 5120, 1024),
+                strict=True,
+            )
+        ],
+    )
+    uids = {
+        "stdlib": ("eda239548d01c374", "e44a061b8bbb332b"),
+        "github.com/klauspost/compress": ("20e73a62c48df888", "f59ac866c443ca33"),
+        "go.opentelemetry.io/otel/sdk": ("68b396620dee8af4", "d4d25fac9d10a6ef"),
+        "go.opentelemetry.io/otel/trace": ("fda225a29ef2dfb0", "abd762966c04e387"),
+        "golang.org/x/net": ("5a5f235a573e2ce7", "a37d9f3689e01ec"),
+        "google.golang.org/grpc": ("f1c7f4c5125f656c", "d511a870f7e0d89f"),
+    }
+    for index, row in enumerate(report["Results"]):
+        layer = {"Digest": compressed[3 - index], "DiffID": diff_ids[3 - index]}
+        for suffix in ("sdk", "trace"):
+            name = "go.opentelemetry.io/otel/" + suffix
+            row["Packages"].append({"Name": name, "Version": "v1.44.0"})
+            row["Vulnerabilities"].append(
+                {
+                    "VulnerabilityID": "CVE-2026-128085",
+                    "PkgName": name,
+                    "InstalledVersion": "v1.44.0",
+                    "PkgIdentifier": {"PURL": f"pkg:golang/{name}@v1.44.0"},
+                    "Severity": "MEDIUM",
+                }
+            )
+        for package in row["Packages"]:
+            key = package["Name"] + "@" + package["Version"]
+            package.update(
+                ID=key,
+                Layer=dict(layer),
+                Identifier={"PURL": "pkg:golang/" + key, "UID": uids[package["Name"]][index]},
+            )
+        for finding in row["Vulnerabilities"]:
+            finding["PkgID"] = finding["PkgName"] + "@" + finding["InstalledVersion"]
+            finding["Layer"] = dict(layer)
+            finding["PkgIdentifier"]["UID"] = uids[finding["PkgName"]][index]
+    return image, report
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "unselected",
+        "archive",
+        "prior-plan",
+        "stale",
+        "no-inspect",
+        "raw",
+        "descriptor",
+        "config-id",
+        "platform",
+        "config",
+        "order",
+        "repo",
+        "report-id",
+        "artifact-name",
+        "artifact-id",
+        "scanner",
+        "report-config",
+        "report-layers",
+        "report-diff-ids",
+        "report-ref",
+        "package",
+        "finding-layer",
+        "target",
+        "severity",
+        "secrets",
+    ],
+)
+def test_alertmanager_docker29_old_manifest_only_for_live_otel_negative_control(
+    monkeypatch: pytest.MonkeyPatch, fault: str | None
+) -> None:
+    from tests.test_alertmanager_compress_admission import _select_synthetic_otel
+    from tests.test_alertmanager_compress_controls import _otel_plan, _xnet064_plan
+
+    image, report = _docker29_old_alertmanager_control()
+    original = deepcopy(report)
+    old = docker_sources._ALERT_OLD_RUNTIME_CONFIG
+    native = image["Id"]
+    metadata = report["Metadata"]
+    row = report["Results"][0]
+    if fault != "unselected":
+        _select_synthetic_otel(monkeypatch)
+    if fault == "raw":
+        monkeypatch.setattr(
+            docker_sources, "_ALERT_OLD_CONTROL_ROOT", docker_sources._ALERT_OLD_CONTROL_ROOT + b" "
+        )
+    elif fault == "descriptor":
+        image["Descriptor"]["size"] = 1781.0
+    elif fault == "config-id":
+        image["Id"] = old
+    elif fault == "platform":
+        image["Architecture"] = "arm64"
+    elif fault == "config":
+        image["Config"]["ArgsEscaped"] = 1
+    elif fault == "order":
+        image["RootFS"]["Layers"].reverse()
+    elif fault == "repo":
+        image["RepoDigests"].append("other")
+    elif fault == "report-id":
+        metadata["ImageID"] = old
+    elif fault == "artifact-name":
+        report["ArtifactName"] = old
+    elif fault == "artifact-id":
+        report["ArtifactID"] = native
+    elif fault == "scanner":
+        report["Trivy"]["Version"] = "other"
+    elif fault == "report-config":
+        metadata["ImageConfig"]["config"]["User"] = "root"
+    elif fault == "report-layers":
+        metadata["Layers"].reverse()
+    elif fault == "report-diff-ids":
+        metadata["DiffIDs"].pop()
+    elif fault == "report-ref":
+        metadata["Reference"] = "prom/alertmanager:latest"
+    elif fault == "package":
+        row["Packages"][-1]["Identifier"]["UID"] = "other"
+    elif fault == "finding-layer":
+        row["Vulnerabilities"][0]["Layer"]["Digest"] = native
+    elif fault == "target":
+        row["Target"] = "usr/bin/alertmanager"
+    elif fault == "severity":
+        row["Vulnerabilities"][-1]["Severity"] = "LOW"
+    elif fault == "secrets":
+        row["Secrets"] = [{"RuleID": "synthetic"}]
+
+    def check() -> dict[str, Any]:
+        return docker_sources._alertmanager_vulnerability_control(
+            report,
+            native,
+            current=True,
+            fresh_scan=fault != "stale",
+            live_docker=fault != "archive",
+            qualification_plan=_xnet064_plan() if fault == "prior-plan" else _otel_plan(),
+            live_manifest=None if fault == "no-inspect" else image,
+        )
+
+    if fault is None:
+        assert docker_sources._alertmanager_old_manifest_control(image) == native
+        result = check()
+        assert result["scope"] == "KNOWN_VULNERABLE_CONTROL_ONLY_NEVER_CANDIDATE"
+        assert result["known_HIGH_occurrences"] == 30
+        assert result["image_config"] == old
+        assert result["native_image_id"] == native
+        assert report == original
+    else:
+        with pytest.raises(source_image.QualificationError):
+            check()
+
+
+@pytest.mark.parametrize("caller", ["ci-lint", "shared-pr"])
+@pytest.mark.parametrize("drift", [False, True])
+def test_ordinary_successor_replays_each_protected_change_with_one_git_reader(
+    alertmanager_temporary_history: dict[str, Any],
+    historical_alertmanager_selection: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caller: str,
+    drift: bool,
+) -> None:
+    """Replay three real first-parent changes. A third GET of the same commit failed on #2514."""
+    import base64
+    from scripts.ci import check_docker_runtime_dependency_surface as authority
+
+    monkeypatch.setattr(
+        docker_sources, "_ALERT_ACCEPTED_CANDIDATE", historical_alertmanager_selection["accepted"]
+    )
+    monkeypatch.setattr(
+        docker_sources, "_ALERT_CURRENT_SCAN_ORACLE", historical_alertmanager_selection["scan"]
+    )
+    monkeypatch.setenv("ALERTMANAGER_CALLER_KIND", caller)
+    command = alertmanager_temporary_history["command"]
+    root = alertmanager_temporary_history["root"]
+    prefix = "/repos/" + source_image.GHCR_REPOSITORY
+    repo = {"id": 1043311030, "full_name": source_image.GHCR_REPOSITORY}
+    paths = docker_sources._ALERT_CALLERS
+    live: dict[str, Any] = {}
+    grants: dict[int, dict[str, str]] = {}
+    commits: dict[str, Any] = {}
+    shared = alertmanager_temporary_history["P"]
+    commits[shared] = {"sha": shared, "tree": {"sha": command("rev-parse", "HEAD^{tree}")}}
+    initial = "a" * 40
+
+    def pin(sha: str) -> str:
+        return f"  ALERTMANAGER_CONTROLLER_SOURCE: '{sha}'\n"
+
+    def commit(label: str) -> str:
+        command("add", ".")
+        command("commit", "-m", label)
+        return str(command("rev-parse", "HEAD"))
+
+    for path in paths:
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(pin(initial))
+    start = previous = commit("initial callers")
+    controller = initial
+    for number, branch, inputs in (
+        (2508, docker_sources._ALERT_XNET064_BRANCH, docker_sources._ALERT_XNET064_INPUTS),
+        (2507, docker_sources._ALERT_OTEL_BRANCH, docker_sources._ALERT_OTEL_INPUTS),
+        (2701, authority._OPS_REPAIR_BRANCH, docker_sources._ALERT_OTEL_INPUTS),
+    ):
+        if number != 2701:
+            key = "_ALERT_XNET064_BASE" if number == 2508 else "_ALERT_OTEL_BASE"
+            monkeypatch.setattr(docker_sources, key, previous)
+            for path in docker_sources._ALERT_SELECTION_FILES[:3]:
+                (root / path).write_text(f"reviewed compose {number}\n")
+        data = pin(controller) + f"# reviewed {number}\n"
+        for kind in ("qualification", "support"):
+            run, artifact, *_ = inputs[kind]
+            data += f"--alertmanager-{kind}-run {run} --alertmanager-{kind}-artifact {artifact}\n"
+        for path in paths:
+            (root / path).write_text(data)
+        tree = []
+        command("add", ".")
+        tree_id = command("write-tree")
+        controller = command("commit-tree", tree_id, "-p", previous, "-m", f"K {number}")
+        commits[controller] = {"sha": controller, "tree": {"sha": tree_id}}
+        for path in paths:
+            blob = command("rev-parse", f"{controller}:{path}")
+            tree.append({"path": path, "mode": "100644", "type": "blob", "sha": blob})
+            live[f"/contents/{path}?ref={controller}"] = {
+                "path": path,
+                "sha": blob,
+                "type": "file",
+                "encoding": "base64",
+                "size": len(data),
+                "content": base64.b64encode(data.encode()).decode(),
+            }
+            (root / path).write_text(pin(controller) + data.split("\n", 1)[1])
+        live[f"/git/trees/{tree_id}?recursive=1"] = {
+            "sha": tree_id,
+            "tree": tree,
+            "truncated": False,
+        }
+        merged = commit(f"squash {number}")
+        live[f"/commits/{merged}/pulls?per_page=2"] = [{"number": number}]
+        live[f"/pulls/{number}"] = {
+            "number": number,
+            "merge_commit_sha": merged,
+            "state": "closed",
+            "merged": True,
+            "head": {"ref": branch, "repo": repo, "sha": merged},
+            "base": {"ref": "main", "repo": repo, "sha": previous},
+        }
+        grants[number] = {"base": previous, "controller": controller, "callers": merged}
+        previous = merged
+
+    (root / "ordinary").write_text("unrelated change")
+    end = commit("ordinary successor")
+    immutable: list[str] = []
+    observations: list[int] = []
+    verified: list[int] = []
+
+    class API:
+        deadline = time.monotonic() + 90
+
+        def _capture(self, argv: list[str], maximum: int, *, environment: dict[str, str]) -> bytes:
+            assert argv[0] == shutil.which("git")
+            raw = subprocess.run(
+                argv, env=environment, check=True, timeout=10, capture_output=True
+            ).stdout
+            assert len(raw) <= maximum
+            return raw
+
+        def raw(self, path: str) -> bytes:
+            assert path.startswith(prefix + "/git/commits/")
+            sha = path.rsplit("/", 1)[1]
+            immutable.append(sha)
+            if immutable.count(sha) == 3:
+                raise source_image.QualificationError("GitHub_native_failed")
+            return json.dumps(commits[sha]).encode()
+
+        def json(self, path: str) -> Any:
+            assert path.startswith(prefix)
+            if path == prefix + "/actions/jobs/10":
+                observations.append(len(observations) + 1)
+                return {"conclusion": "failure" if drift and len(observations) == 3 else "success"}
+            return deepcopy(live[path.removeprefix(prefix)])
+
+    def dispatch(
+        read: Callable[[str], Any], pr: dict[str, Any], *, historical: bool, subject: dict[str, str]
+    ) -> dict[str, str] | None:
+        assert historical and subject["source"] in (
+            docker_sources._ALERT_XNET064_SOURCE,
+            docker_sources._ALERT_OTEL_SOURCE,
+        )
+        assert read("/git/commits/" + shared)["sha"] == shared
+        if read("/actions/jobs/10")["conclusion"] != "success":
+            return None
+        return grants[pr["number"]]
+
+    def verify_paths(
+        read: Callable[[str], Any],
+        number: int,
+        grant: dict[str, str],
+        changed: set[str],
+        *,
+        historical: bool,
+    ) -> None:
+        assert historical and grant == grants[number]
+        assert set(paths) <= changed
+        assert read("/git/commits/" + shared)["sha"] == shared
+        verified.append(number)
+
+    monkeypatch.setattr(authority, "publisher_repair_dispatch", dispatch)
+    monkeypatch.setattr(authority, "require_dispatched_publisher_repair_paths", verify_paths)
+
+    def traverse() -> str:
+        return docker_sources._alertmanager_publisher_history(API(), root, start, end, initial)
+
+    if drift:
+        with pytest.raises(
+            source_image.QualificationError, match="AM_history_protected_repair_dispatch"
+        ):
+            traverse()
+    else:
+        assert traverse() == controller
+    assert verified == ([2508, 2507] if drift else [2508, 2507, 2701])
+    assert observations == [1, 2, 3]
+    assert immutable.count(shared) == 1
+
+
+@pytest.mark.parametrize(
+    "kind,job,parent,expected",
+    [("ci-lint", 215, 0, 1800), ("shared-pr", 190, 840, 840), ("standalone", 80, 0, 600)],
+)
+def test_alertmanager_history_budget_at_authenticated_reader_entry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    alertmanager_proposal_environment: None,
+    kind: str,
+    job: int,
+    parent: int,
+    expected: int,
+) -> None:
+    import signal
+    from argparse import Namespace
+
+    event = tmp_path / "event.json"
+    event.write_text('{"number":2701}')
+    selected = docker_sources._alertmanager_accepted_producer()
+    args = Namespace(
+        alertmanager_candidate_run=selected["run"],
+        alertmanager_candidate_artifact=selected["artifact"],
+        alertmanager_candidate_source=selected["source"],
+        output_dir=tmp_path / "reader",
+    )
+    for key, value in {
+        "GITHUB_REPOSITORY": source_image.GHCR_REPOSITORY,
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_EVENT_PATH": str(event),
+        "ALERTMANAGER_CALLER_KIND": kind,
+        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": str(job),
+        "ALERTMANAGER_GENERIC_NATIVE_MINUTES": "40",
+        "ALERTMANAGER_LINT_CHECK_MINUTES": "60",
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(docker_sources, "_alertmanager_controller_binding", lambda _: None)
+    timers: list[float] = []
+    monkeypatch.setattr(signal, "getitimer", lambda _: (parent, 0))
+    monkeypatch.setattr(signal, "setitimer", lambda _, n, *args: timers.append(n))
+    monkeypatch.setattr(docker_sources.time, "monotonic", lambda: 100.0)
+
+    def reader(private: Path, evidence: Path, deadline: float, cleanup: int) -> None:
+        assert deadline == 100 + expected and cleanup == 45
+        raise RuntimeError("observed reader entry")
+
+    monkeypatch.setattr(source_image, "GitHubRead", reader)
+    with pytest.raises(RuntimeError, match="observed reader entry"):
+        docker_sources._alertmanager_consume(args)
+    assert timers == ([expected, 0, parent] if parent else [expected, 0])

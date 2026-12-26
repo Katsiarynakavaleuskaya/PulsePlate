@@ -4,23 +4,44 @@ import rego.v1
 
 default ignore := false
 
-# Suppression expires: 2026-12-26
-# Review-by: 2026-12-26
-# Trivy's Debian 12 advisory lacks the fix carried by this qualified backport.
-# https://security-tracker.debian.org/tracker/CVE-2026-124851
-# See docs/security/CVE-2026-124851-libzstd.md. Retire on a supported official
-# Bookworm fix or scanner recognition of the qualified backport.
+# Only the verified final backend image can receive a scoped scan copy.
+backend_scope := "disabled"  # backend-image: disabled
+
+# CVE-2026-91094, Debian tracker: https://security-tracker.debian.org/tracker/CVE-2026-91094
+# See docs/security/CVE-2026-91094-dpkg.md. Remove when a fix is available.
+# Review-by: 2027-01-15
+# Suppression expires: 2027-01-15
 ignore if {
-	input.VulnerabilityID == "CVE-2026-124851"
-	input.PkgName == "libzstd1"
-	input.PkgID == "libzstd1@1.5.7+dfsg-1+deb13u1~pulseplate12+1"
-	input.InstalledVersion == "1.5.7+dfsg-1+deb13u1~pulseplate12+1"
-	input.PkgIdentifier.PURL == "pkg:deb/debian/libzstd1@1.5.7%2Bdfsg-1%2Bdeb13u1~pulseplate12%2B1?arch=amd64&distro=debian-12.15"
-	input.DataSource.ID == "debian"
-	input.DataSource.Name == "Debian Security Tracker"
-	input.DataSource.URL == "https://salsa.debian.org/security-tracker-team/security-tracker"
-	input.Severity == "HIGH"
-	input.Status == "affected"
-	object.get(input, "FixedVersion", "") == ""
-	time.now_ns() < time.parse_rfc3339_ns("2026-12-27T00:00:00Z")
+    backend_scope in {"dpkg", "dpkg-glibc"}
+    input.VulnerabilityID == "CVE-2026-91094"
+    input.PkgName == "dpkg"
+    input.PkgID == "dpkg@1.21.23"
+    input.InstalledVersion == "1.21.23"
+    input.PkgIdentifier.PURL == "pkg:deb/debian/dpkg@1.21.23?arch=amd64&distro=debian-12.15"
+    input.Layer.DiffID == "sha256:81f823b9617547261c907396f63f770deaa554748ff739bedfa650e3bb74595a"
+    input.DataSource.ID == "debian"
+    input.DataSource.Name == "Debian Security Tracker"
+    input.DataSource.URL == "https://salsa.debian.org/security-tracker-team/security-tracker"
+    input.Severity == "HIGH"
+    input.Status == "fix_deferred"
+    object.get(input, "FixedVersion", "") == ""
+    time.now_ns() < time.parse_rfc3339_ns("2027-01-16T00:00:00Z")
+}
+
+# https://security-tracker.debian.org/tracker/CVE-2026-146838
+# See docs/security/CVE-2026-146838-glibc.md. Remove on the first applicable fix.
+ignore if {
+    backend_scope == "dpkg-glibc"
+    input.VulnerabilityID == "CVE-2026-146838"
+    input.PkgName in {"libc-bin", "libc6"}
+    input.InstalledVersion == "2.36-9+deb12u15"
+    input.PkgID == concat("", [input.PkgName, "@2.36-9+deb12u15"])
+    input.PkgIdentifier.PURL == concat("", ["pkg:deb/debian/", input.PkgName, "@2.36-9%2Bdeb12u15?arch=amd64&distro=debian-12.15"])
+    input.DataSource.ID == "debian"
+    input.DataSource.Name == "Debian Security Tracker"
+    input.DataSource.URL == "https://salsa.debian.org/security-tracker-team/security-tracker"
+    input.Severity == "HIGH"
+    input.Status == "affected"
+    object.get(input, "FixedVersion", "") == ""
+    time.now_ns() < time.parse_rfc3339_ns("2027-01-22T00:00:00Z")
 }

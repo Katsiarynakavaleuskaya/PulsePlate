@@ -16,6 +16,13 @@ import shutil
 import subprocess
 from typing import cast
 
+from tests.helpers.prometheus_control import (
+    BOOTSTRAP_REF,
+    HISTORICAL_BOOTSTRAP_REF,
+    ORDINARY_BUILD_IF,
+    OTEL_BOOTSTRAP_REF,
+)
+
 import pytest
 import yaml
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
@@ -1267,10 +1274,10 @@ def test_all_active_checkout_uses_have_one_exact_v7_pin() -> None:
         ".github/workflows/release-control-plane-evidence.yml",
         ".github/workflows/release-manifest-evidence.yml",
         ".github/workflows/security.yml",
+        ".github/workflows/staging-manual.yml",
         ".github/workflows/trivy.yml",
     }
-    # Incoming 91 sites, six retained consumers and two restored manual producer/support sites.
-    assert len(observed_checkout_uses) == 99
+    assert len(observed_checkout_uses) == 102
     assert {path for path, _ in observed_checkout_uses} == expected_checkout_workflows
 
 
@@ -1291,6 +1298,44 @@ def _job_step_by_name(
         if step.get("name") == step_name:
             return step
     raise AssertionError(f"missing step {step_name!r} in {job_id!r}")
+
+
+def test_caddy_retention_uses_the_recipe_selected_by_the_metadata_step() -> None:
+    """The existing dispatch keeps the new and historical Caddy evidence distinct."""
+    workflow = _load_workflow(FRONTEND_CI_WORKFLOW_PATH)
+    qualify = _job_step_by_name(
+        workflow,
+        job_id="caddy-contract",
+        step_name="Qualify Caddy compiler and two independent root derivations",
+    )
+    retain = _job_step_by_name(
+        workflow,
+        job_id="caddy-contract",
+        step_name="Retain original Caddy candidate or current import binding",
+    )
+    assert qualify["id"] == "caddy-metadata"
+    env = retain["env"]
+    assert isinstance(env, dict)
+    assert env["CADDY_METADATA_OUTCOME"] == "${{ steps.caddy-metadata.outcome }}"
+    metadata, retention = qualify["run"], retain["run"]
+    assert isinstance(metadata, str) and isinstance(retention, str)
+    assert "otel = recipe_digest == CADDY_OTEL_RECIPE_SHA256" in metadata
+    assert "xnet064 = otel or recipe_digest == CADDY_XNET064_RECIPE_SHA256" in metadata
+    branch = retention.split("if recipe_digest == CADDY_OTEL_RECIPE_SHA256:", 1)[1]
+    actual = branch.split('if (os.environ.get("CADDY_METADATA_OUTCOME")', 1)[0]
+    assert [line.strip() for line in actual.splitlines() if line.strip()] == [
+        "status = CADDY_OTEL_METADATA_SUCCESS",
+        "epoch = CADDY_OTEL_METADATA_EPOCH",
+        'selected_phase = "otel"',
+        "elif recipe_digest == CADDY_XNET064_RECIPE_SHA256:",
+        "status = CADDY_XNET064_METADATA_SUCCESS",
+        "epoch = CADDY_XNET064_METADATA_EPOCH",
+        'selected_phase = "xnet064"',
+    ]
+    assert 'qualification["recipe_sha256"] != recipe_digest' in retention
+    assert 'value.get("epoch") != epoch' in retention
+    assert "phases.get(selected_phase)" in retention
+    assert 'selected_phase + "-packages.json"' in retention
 
 
 def test_backend_test_jobs_run_permanent_npm_dependency_guards() -> None:
@@ -1640,8 +1685,8 @@ def test_node24_runtime_baseline_surfaces_stay_coherent() -> None:
     assert "24.16.0" not in public_readme
     assert frontend_package["engines"]["node"] == ">=24.0.0 <25.0.0"
     assert frontend_lock["packages"][""]["engines"]["node"] == ">=24.0.0 <25.0.0"
-    assert frontend_package["overrides"]["ws"] == "8.21.0"
-    assert frontend_lock["packages"]["node_modules/ws"]["version"] == "8.21.0"
+    assert frontend_package["overrides"]["ws"] == "8.23.0"
+    assert frontend_lock["packages"]["node_modules/ws"]["version"] == "8.23.0"
     assert devcontainer["features"]["ghcr.io/devcontainers/features/node:1"]["version"] == "24"
     contract_errors = _node24_frontend_builder_contract_errors(dockerfile)
     assert contract_errors == [], "\n".join(contract_errors)
@@ -1746,10 +1791,10 @@ def test_node24_frontend_builder_guard_rejects_continued_canonical_owner() -> No
 
 
 @pytest.mark.parametrize("escape_character", ("\\", "`"))
-@pytest.mark.parametrize("stage_prefix", ("FROM golang:", "FROM node:", "FROM caddy:"))
+@pytest.mark.parametrize("stage_index", range(3), ids=("caddy-build", "frontend-build", "runtime"))
 def test_node24_frontend_builder_guard_rejects_absorbed_from_stage(
     escape_character: str,
-    stage_prefix: str,
+    stage_index: int,
 ) -> None:
     """A preceding continuation cannot absorb any physical FROM line."""
 
@@ -1760,7 +1805,7 @@ def test_node24_frontend_builder_guard_rejects_absorbed_from_stage(
             "# syntax=docker/dockerfile:1\n# escape=`",
             1,
         )
-    stage = next(line for line in dockerfile.splitlines() if line.startswith(stage_prefix))
+    stage = [line for line in dockerfile.splitlines() if line.startswith("FROM ")][stage_index]
     absorbed = dockerfile.replace(
         stage,
         "\n".join((f"RUN : {escape_character}", stage)),
@@ -2522,9 +2567,17 @@ def test_nightly_full_tests_uses_process_shards_without_xdist() -> None:
     """Nightly full coverage keeps slow tests but avoids xdist worker shutdown hangs."""
 
     workflow = _load_workflow(NIGHTLY_FULL_TESTS_WORKFLOW_PATH)
+    triggers = workflow.get("on", cast(dict[object, object], workflow).get(True))
+    assert triggers == {"schedule": [{"cron": "0 2 * * *"}], "workflow_dispatch": None}
     assert workflow["permissions"] == {"contents": "read"}
     job = workflow["jobs"]["tests"]
     assert "continue-on-error" not in job
+    assert "permissions" not in job
+    assert job["timeout-minutes"] == (
+        "${{ fromJSON(vars.NIGHTLY_FULL_TESTS_TIMEOUT_MINUTES || '180') }}"
+    )
+    matrix = _load_ci_workflow()["jobs"]["test-main"]["strategy"]["matrix"]["include"]
+    assert [row["timeout-minutes"] for row in matrix if row["python-version"] == "3.13"] == [180]
 
     checkout_step = _job_step_by_name(workflow, job_id="tests", step_name="Checkout")
     assert checkout_step["uses"] == f"actions/checkout@{CHECKOUT_V7_SHA}"
@@ -2541,7 +2594,9 @@ def test_nightly_full_tests_uses_process_shards_without_xdist() -> None:
     env = test_step["env"]
     assert isinstance(env, dict)
     assert "continue-on-error" not in test_step
+    assert "timeout-minutes" not in test_step
 
+    assert env["PYTEST_TIMEOUT"] == "300"
     assert env["BAYESIAN_PERSIST"] == "1"
     assert env["BAYESIAN_HISTORY_PATH"] == "/tmp/test_execution_history.json"
     assert env["MC_SEED"] == "2025"
@@ -2563,11 +2618,14 @@ def test_nightly_full_tests_uses_process_shards_without_xdist() -> None:
     assert "--htmlcov" in run_script
     assert "TEST_STEP_STARTED_AT=" in run_script
     assert "MAIN_TEST_COVERAGE_TIMEOUT_SECONDS=" in run_script
-    assert "TEST_STEP_FINISHED_AT=" in run_script
     assert "set +e" in run_script
-    assert "test_exit_code=$?" in run_script
-    assert "set -e" in run_script
-    assert 'exit "$test_exit_code"' in run_script
+    assert run_script.splitlines()[-5:] == [
+        "  --htmlcov",
+        "test_exit_code=$?",
+        "set -e",
+        'echo "TEST_STEP_FINISHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
+        'exit "$test_exit_code"',
+    ]
 
     assert "pytest -c pyproject.toml" not in run_script
     assert "-n auto" not in run_script
@@ -2584,6 +2642,10 @@ def test_nightly_full_tests_uses_process_shards_without_xdist() -> None:
         job_id="tests",
         step_name="Upload HTML coverage artifact",
     )
+    for upload in (coverage_upload, html_upload):
+        assert upload["if"] == "always()"
+        assert upload["uses"] == f"actions/upload-artifact@{UPLOAD_ARTIFACT_NODE24_SHA}"
+        assert "continue-on-error" not in upload
     assert coverage_upload["with"] == {"name": "coverage-xml", "path": "coverage.xml"}
     assert html_upload["with"] == {"name": "htmlcov", "path": "htmlcov"}
 
@@ -4024,9 +4086,7 @@ def test_active_sbom_action_refs_use_verified_v0_24_0_sha_and_preserve_contracts
                 "format": "spdx-json",
                 "output-file": "sbom.spdx.json",
             },
-            "github.event_name != 'pull_request' && "
-            "(github.event_name != 'workflow_dispatch' || "
-            "inputs.mode == 'normal')",
+            "github.event_name != 'pull_request' && (" + ORDINARY_BUILD_IF + ")",
             None,
             None,
             None,
@@ -4106,6 +4166,13 @@ def test_active_sbom_action_refs_use_verified_v0_24_0_sha_and_preserve_contracts
                 "format": "spdx-json",
                 "output-file": "${{ runner.temp }}/prometheus-pair-${{ github.run_id }}-1/evidence/sbom.spdx.json",
             },
+            "!cancelled() && (needs.prometheus-owner-admission.result == 'success' ||\n"
+            " (needs.prometheus-owner-admission.result == 'skipped' && inputs.prometheus_pr == '' && inputs.prometheus_binding == '' &&\n"
+            "  inputs.prometheus_source == '' && inputs.prometheus_control == '' &&\n"
+            "  inputs.prometheus_module_action != 'xnet064-replay' && inputs.prometheus_module_action != 'otel147-replay' &&\n"
+            f"  github.ref != '{HISTORICAL_BOOTSTRAP_REF}' &&\n"
+            f"  github.ref != '{BOOTSTRAP_REF}' &&\n"
+            f"  github.ref != '{OTEL_BOOTSTRAP_REF}')) &&\n"
             "github.event_name == 'workflow_dispatch' && inputs.mode == 'prometheus-source-pair' && github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'",
             None,
             None,
@@ -4914,6 +4981,8 @@ def test_contract_risk_suite_blocks_stay_in_sync_and_cover_required_targets() ->
     assert test_pr_groups["merge_governance"] == MERGE_GOVERNANCE_OWNER_TARGETS
     for groups in (test_pr_groups, test_feature_groups):
         route_targets = groups["route_contract_safety"]
+        assert "tests/test_application_ownership.py" in route_targets
+        assert "tests/test_legacy_growth_guard.py" not in route_targets
         db_targets = tuple(
             target
             for target in route_targets
@@ -5193,6 +5262,14 @@ if args[:5] == ["-W", "error", "-m", "coverage", "combine"]:
 assert args[:3] == ["-m", "coverage", "run"]
 junit = next(a for a in args if a.startswith("--junitxml="))
 index = int(Path(junit.split("=", 1)[1]).stem.rsplit("-", 1)[1])
+if terminate_run is True and index == 2:
+    deadline = time.monotonic() + 10
+    while not (events / "partial-start-ready").exists():
+        assert time.monotonic() < deadline, "partial start publication probe never started"
+        time.sleep(0.01)
+    assert (events / ".start-1.json.tmp").read_text() == "{"
+    assert not (events / "start-1.json").exists(), "partial start event became visible"
+    (events / "partial-start-observed").touch()
 if index % 2 == 1 and index > 1:
     assert all((events / f"done-{i}.json").exists() for i in (index - 2, index - 1))
     if residual_child:
@@ -5249,7 +5326,20 @@ start = {
 }
 # Publish complete start metadata before the partner can trigger termination.
 pending_start = events / f".start-{index}.json.tmp"
-pending_start.write_text(json.dumps(start))
+payload = json.dumps(start)
+if terminate_run is True and index == 1:
+    with pending_start.open("w") as stream:
+        # Force the peer to observe the publication boundary while JSON is incomplete.
+        stream.write(payload[:1])
+        stream.flush()
+        (events / "partial-start-ready").touch()
+        deadline = time.monotonic() + 10
+        while not (events / "partial-start-observed").exists():
+            assert time.monotonic() < deadline, "peer never checked partial publication"
+            time.sleep(0.01)
+        stream.write(payload[1:])
+else:
+    pending_start.write_text(payload)
 pending_start.replace(events / f"start-{index}.json")
 assert len(list(events.glob("running-*"))) <= 2
 partner = index + 1 if index % 2 else index - 1
@@ -5466,6 +5556,10 @@ raise SystemExit(status)
         else (1 if failed_batch or missing_data or stale_data or cleanup_failure else 0)
     )
     assert result.returncode == expected_exit, result.stderr
+    assert not list(events.glob(".start-*.json.tmp"))
+    if terminate_run is True:
+        assert (events / "partial-start-ready").exists()
+        assert (events / "partial-start-observed").exists()
     if cleanup_failure:
         assert "Contract/risk batch 1 exited " + str(7 if failed_batch else 0) in result.stdout
         assert result.stdout.count("Contract/risk cleanup exited 1") == 1
@@ -5748,6 +5842,52 @@ exec(compile(sys.stdin.read(), "<workflow-postwait-observation>", "exec"))
         assert "zombie-only inactivity; not physical absence" in result.stdout
     else:
         assert "::error::Contract/risk post-wait observation failed" in result.stderr
+
+
+@pytest.mark.parametrize("shared_alias", [False, True], ids=["distinct", "same-identity"])
+def test_limiter_discovery_preserves_bound_apps_and_identity_deduplication(
+    monkeypatch: pytest.MonkeyPatch, shared_alias: bool
+) -> None:
+    """Observe concrete aliases across the actual loaded-module snapshot."""
+    import sys
+
+    from fastapi import FastAPI
+
+    from tests import conftest as suite_conftest
+
+    current = vars(sys.modules[__name__])
+    support = vars(sys.modules["tests._client"])
+    lazy = vars(sys.modules["tests"])
+    assert current is not support and lazy is not current and lazy is not support
+    for namespace in (current, support, lazy):
+        assert "app" not in namespace and "main_app" not in namespace
+
+    first = FastAPI()
+    second = first if shared_alias else FastAPI()
+    non_app = object()
+    observed: list[object] = []
+    lazy_lookups: list[str] = []
+
+    def lazy_attribute(name: str) -> object:
+        lazy_lookups.append(name)
+        raise AttributeError(name)
+
+    with monkeypatch.context() as scoped:
+        scoped.setitem(current, "app", first)
+        scoped.setitem(current, "main_app", second)
+        scoped.setitem(support, "app", non_app)
+        scoped.setitem(support, "main_app", first)
+        scoped.setitem(lazy, "__getattr__", lazy_attribute)
+        scoped.setattr(suite_conftest, "disable_rate_limiting_for_test_app", observed.append)
+        suite_conftest._disable_singleton_rate_limiters.__wrapped__()
+
+    assert lazy_lookups == []
+    assert sum(instance is first for instance in observed) == 1
+    if not shared_alias:
+        assert sum(instance is second for instance in observed) == 1
+    assert all(instance is not non_app for instance in observed)
+    for namespace in (current, support, lazy):
+        assert "app" not in namespace and "main_app" not in namespace
 
 
 def test_test_pr_contract_capture_supports_real_ci_root_conftest(tmp_path: Path) -> None:
@@ -6167,7 +6307,7 @@ def _assert_frontend_node24_build_and_precommit_contract(
     ]
     assert len(matching_hooks) == 1
     hook = matching_hooks[0]
-    assert hook["entry"] == 'bash -c "cd frontend && npm run test:precommit"'
+    assert hook["entry"] == "bash scripts/hooks/frontend_tests.sh"
     assert hook["language"] == "system"
     assert hook["pass_filenames"] is False
     assert hook["stages"] == ["pre-commit"]
@@ -6234,7 +6374,7 @@ IOS_TESTS_JOB_IF = (
 )
 # SHA-256 of the exact yaml.safe_load() complete-unit run scalar; no normalization is permitted.
 IOS_UNIT_RUN_SHA256 = (
-    "db7b3a74ea8066fd3094627b8458c4c02c34178ffd212a35b9d3f32af771fbdb"  # pragma: allowlist secret
+    "63d001b51b0206b30847f59fbca2af404de37bd96e81f4ba9b742f79d8284d7c"  # pragma: allowlist secret
 )
 # SHA-256 of the exact yaml.safe_load() Release run scalar; no normalization is permitted.
 IOS_RELEASE_BUILD_RUN_SHA256 = (
@@ -6242,7 +6382,7 @@ IOS_RELEASE_BUILD_RUN_SHA256 = (
 )
 # Non-secret SHA-256 of the exact yaml.safe_load() UI smoke run scalar; no normalization.
 IOS_UI_SMOKE_RUN_SHA256 = (
-    "5f1d716454b29853b7b5e5356cfde3fd664110eb7620262f38a54a4f37c14e22"  # pragma: allowlist secret
+    "62583b464621aa55974ca97c5fc236ba78e56289a73336d09d17da3ee21a3030"  # pragma: allowlist secret
 )
 
 
@@ -7081,11 +7221,12 @@ def _assert_ci_lint_node24_frontend_hook_dependency_contract(
     assert lint_job["env"] == {
         "PROMETHEUS_CONSUME_SECONDS": "900",
         "PROMETHEUS_CLEANUP_SECONDS": "120",
-        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '190') }}",
+        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '305') }}",
         "ALERTMANAGER_CALLER_KIND": "ci-lint",
         "ALERTMANAGER_GENERIC_NATIVE_MINUTES": "${{ vars.OBS2A_NATIVE_JOB_TIMEOUT_MINUTES || '40' }}",
-        "ALERTMANAGER_LINT_CHECK_MINUTES": "${{ vars.CI_LINT_CHECKS_TIMEOUT_MINUTES || '60' }}",
+        "ALERTMANAGER_LINT_CHECK_MINUTES": "${{ vars.CI_LINT_CHECKS_TIMEOUT_MINUTES || '150' }}",
     }
+    assert lint_job["timeout-minutes"] == lint_job["env"]["ALERTMANAGER_JOB_TIMEOUT_MINUTES"]
     assert "environment" not in lint_job, "ci_lint_reader_environment"
     for forbidden_key in (
         "continue-on-error",
@@ -7097,6 +7238,8 @@ def _assert_ci_lint_node24_frontend_hook_dependency_contract(
     assert all(isinstance(step, dict) for step in lint_steps)
     health_gate = lint_steps[0]
     assert health_gate["name"] == "Enforce prerequisite results"
+    assert health_gate["timeout-minutes"] == 1
+    assert "if" not in health_gate and "continue-on-error" not in health_gate
     assert health_gate["env"] == {
         "PRIVATE_PYTHON_PROXY_HEALTH_RESULT": ("${{ needs.private_python_proxy_health.result }}")
     }
@@ -8664,13 +8807,18 @@ UI_LINT_COMMAND = (
     'eslint --config eslint.config.js "src/components/ui/**/*.{ts,tsx}" --max-warnings=0'
 )
 UI_LINT_STEP = "Lint UI primitives"
+PAGES_FEATURES_LINT_COMMAND = (
+    'eslint --config eslint.config.js "src/pages/**/*.{ts,tsx}" '
+    '"src/features/**/*.{ts,tsx}" --max-warnings=0'
+)
+PAGES_FEATURES_LINT_STEP = "Lint pages and features"
 # Public SHA256 integrity digests bind the tracked config/workflow, not credentials.
 # Native ESLint/npm execution supplies tool semantics; Python does not interpret JS or shell.
 FOUNDATION_CONFIG_SHA256 = (
     "33c678e5f8a86963dae24419a2d2e4f798d300c477ff7756046539edbe3c1214"  # pragma: allowlist secret
 )
 FOUNDATION_NATIVE_RUN_SHA256 = (
-    "540e1b891e7980920587e5d47806ddc1e8c8b45e7ffb0b3e7ec85729b7768739"  # pragma: allowlist secret
+    "307ed3bc8f867e79a6f8b4090dd517072096291c807da42b54717401e3743605"  # pragma: allowlist secret
 )
 
 
@@ -8684,6 +8832,7 @@ def _assert_frontend_node24_foundation_contract(
     assert isinstance(dependencies, dict)
     assert scripts["lint:foundation"] == FOUNDATION_LINT_COMMAND
     assert scripts["lint:ui"] == UI_LINT_COMMAND
+    assert scripts["lint:pages-features"] == PAGES_FEATURES_LINT_COMMAND
     assert dependencies["@eslint/js"] == "9.39.3"
     assert dependencies["typescript-eslint"] == "8.71.0"
     assert "type" not in package
@@ -8765,7 +8914,28 @@ def _assert_frontend_node24_foundation_contract(
     assert len(ui_steps) == 1
     ui = ui_steps[0]
     assert ui == {"name": UI_LINT_STEP, "run": "npm run lint:ui"}
-    assert steps.index(install) < steps.index(native) < steps.index(lint) < steps.index(ui)
+    page_feature_steps = [
+        step
+        for step in steps
+        if isinstance(step, dict)
+        and (
+            step.get("name") == PAGES_FEATURES_LINT_STEP
+            or step.get("run") == "npm run lint:pages-features"
+        )
+    ]
+    assert len(page_feature_steps) == 1
+    pages_features = page_feature_steps[0]
+    assert pages_features == {
+        "name": PAGES_FEATURES_LINT_STEP,
+        "run": "npm run lint:pages-features",
+    }
+    assert (
+        steps.index(install)
+        < steps.index(native)
+        < steps.index(lint)
+        < steps.index(ui)
+        < steps.index(pages_features)
+    )
     for name, command in (
         ("Run vitest suite", "npm run test -- --coverage"),
         ("Build frontend", "npm run build"),
@@ -8782,7 +8952,7 @@ def _assert_frontend_node24_foundation_contract(
         consumer_env = consumer.get("env", {})
         assert isinstance(consumer_env, dict)
         assert not {"NODE_OPTIONS", "NODE_PATH"}.intersection(consumer_env)
-        assert steps.index(ui) < steps.index(consumer)
+        assert steps.index(pages_features) < steps.index(consumer)
 
 
 def test_frontend_node24_foundation_command_and_native_controls_are_blocking() -> None:
@@ -9056,6 +9226,211 @@ def test_frontend_node24_ui_command_and_native_controls_are_blocking() -> None:
     _assert_frontend_node24_foundation_contract(package, workflow, config_source)
 
 
+def test_frontend_node24_pages_features_command_and_native_controls_are_blocking() -> None:
+    """Bind both recursive roots to the reviewed carrier, separately from native execution."""
+    package = json.loads(FRONTEND_PACKAGE_JSON_PATH.read_text(encoding="utf-8"))
+    workflow = _load_workflow(FRONTEND_CI_WORKFLOW_PATH)
+    config_source = (REPO_ROOT / "frontend/eslint.config.js").read_text(encoding="utf-8")
+    _assert_frontend_node24_foundation_contract(package, workflow, config_source)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    (
+        "missing_script",
+        "missing_pages",
+        "missing_features",
+        "shallow_pages",
+        "shallow_features",
+        "implicit_config",
+        "warnings_allowed",
+        "quiet",
+        "ignored_warnings_hidden",
+        "unmatched_allowed",
+        "empty_allowed",
+        "optional_script",
+        "masked_script",
+        "missing_step",
+        "duplicate_step",
+        "renamed_duplicate_step",
+        "step_if",
+        "step_optional",
+        "step_shell",
+        "step_cwd",
+        "step_env",
+        "optional_command",
+        "masked_command",
+        "before_foundation",
+        "before_ui",
+        "after_vitest",
+        "after_build",
+        "missing_root_nonempty",
+        "missing_recursion",
+        "unsupported_entry_accepted",
+        "declarations_counted",
+        "missing_ignore_check",
+        "collapsed_results",
+        "missing_membership",
+        "missing_fatal",
+        "missing_foreign",
+        "missing_root_omission",
+        "missing_nested",
+        "missing_root_negatives",
+        "missing_fifo",
+        "relative_fifo",
+        "shell_fifo",
+        "missing_warning_control",
+        "missing_script_control",
+        "missing_byte_readback",
+        "missing_changed_bytes",
+        "missing_failure_cleanup",
+        "swallowed_cleanup_error",
+        "sentinel_not_identity",
+    ),
+)
+def test_frontend_node24_pages_features_guard_rejects_weakened_wiring(mutation: str) -> None:
+    """Reject finite selector, ordering and native-carrier drift without interpreting JS."""
+    package = json.loads(FRONTEND_PACKAGE_JSON_PATH.read_text(encoding="utf-8"))
+    workflow = _load_workflow(FRONTEND_CI_WORKFLOW_PATH)
+    config_source = (REPO_ROOT / "frontend/eslint.config.js").read_text(encoding="utf-8")
+    scripts = package["scripts"]
+    job = cast(dict[str, object], cast(dict[str, object], workflow["jobs"])["build-and-test"])
+    steps = cast(list[dict[str, object]], job["steps"])
+    native = next(step for step in steps if step.get("name") == FOUNDATION_NATIVE_STEP)
+    lint = next(step for step in steps if step.get("name") == PAGES_FEATURES_LINT_STEP)
+    script_changes = {
+        "missing_pages": ('"src/pages/**/*.{ts,tsx}" ', ""),
+        "missing_features": (' "src/features/**/*.{ts,tsx}"', ""),
+        "shallow_pages": ("pages/**/*", "pages/*"),
+        "shallow_features": ("features/**/*", "features/*"),
+        "implicit_config": ("--config eslint.config.js ", ""),
+        "warnings_allowed": ("--max-warnings=0", "--max-warnings=1"),
+        "quiet": ("--max-warnings=0", "--max-warnings=0 --quiet"),
+        "ignored_warnings_hidden": ("--max-warnings=0", "--max-warnings=0 --no-warn-ignored"),
+        "unmatched_allowed": (
+            "--max-warnings=0",
+            "--max-warnings=0 --no-error-on-unmatched-pattern",
+        ),
+        "empty_allowed": ("--max-warnings=0", "--max-warnings=0 --pass-on-no-patterns"),
+        "optional_script": ("--max-warnings=0", "--max-warnings=0 --if-present"),
+        "masked_script": ("--max-warnings=0", "--max-warnings=0 || true"),
+    }
+    if mutation == "missing_script":
+        scripts.pop("lint:pages-features")
+    elif mutation in script_changes:
+        old, new = script_changes[mutation]
+        assert old in scripts["lint:pages-features"]
+        scripts["lint:pages-features"] = scripts["lint:pages-features"].replace(old, new)
+    elif mutation == "missing_step":
+        steps.remove(lint)
+    elif mutation in {"duplicate_step", "renamed_duplicate_step"}:
+        duplicate = dict(lint)
+        if mutation == "renamed_duplicate_step":
+            duplicate["name"] = "Renamed pages/features carrier"
+        steps.append(duplicate)
+    elif mutation.startswith("step_"):
+        settings: dict[str, tuple[str, object]] = {
+            "step_if": ("if", "${{ false }}"),
+            "step_optional": ("continue-on-error", True),
+            "step_shell": ("shell", "bash -c '{0} || true'"),
+            "step_cwd": ("working-directory", "."),
+            "step_env": ("env", {"NODE_OPTIONS": "--require untrusted.cjs"}),
+        }
+        key, value = settings[mutation]
+        lint[key] = value
+    elif mutation in {"optional_command", "masked_command"}:
+        lint["run"] = "npm run lint:pages-features" + (
+            " --if-present" if mutation == "optional_command" else " || true"
+        )
+    elif mutation in {"before_foundation", "before_ui", "after_vitest", "after_build"}:
+        target_name = {
+            "before_foundation": FOUNDATION_LINT_STEP,
+            "before_ui": UI_LINT_STEP,
+            "after_vitest": "Run vitest suite",
+            "after_build": "Build frontend",
+        }[mutation]
+        target = next(step for step in steps if step.get("name") == target_name)
+        steps.remove(lint)
+        steps.insert(steps.index(target) + (1 if mutation.startswith("after_") else 0), lint)
+    else:
+        changes = {
+            "missing_root_nonempty": (
+                "assert.ok(files.length > 0, `Authored ${root.name} selection must be nonempty`)",
+                "assert.ok(true)",
+            ),
+            "missing_recursion": ("files.push(...enumeratePageFeature(file))", "files.push(file)"),
+            "unsupported_entry_accepted": (
+                "assert.ok(stat.isDirectory() || stat.isFile(),",
+                "assert.ok(true,",
+            ),
+            "declarations_counted": ("!name.endsWith('.d.ts')", "true"),
+            "missing_ignore_check": (
+                "assert.ok((await engine.isPathIgnored(file)) === false, "
+                "`Ignored pages/features member:",
+                "assert.ok(true, `Ignored pages/features member:",
+            ),
+            "collapsed_results": (
+                "report.map(result => result.filePath).sort()",
+                "[...new Set(report.map(result => result.filePath))].sort()",
+            ),
+            "missing_membership": (
+                "assert.deepEqual(actual, inventory, 'Pages/features membership mismatch')",
+                "assert.ok(true)",
+            ),
+            "missing_fatal": (
+                "assert.equal(result.fatalErrorCount, 0, 'Pages/features fatal result')",
+                "assert.ok(true)",
+            ),
+            "missing_foreign": (
+                "filePath: path.join(cwd, 'foreign.ts')",
+                "filePath: pageFeatureReport[0].filePath",
+            ),
+            "missing_root_omission": (
+                "assertPageFeatureResults(otherResults, originalPageFeaturePaths)",
+                "assertPageFeatureResults(pageFeatureReport, originalPageFeaturePaths)",
+            ),
+            "missing_nested": (
+                "await assertPageFeatureMembership(eslint, pageFeaturePatterns, nestedInventory)",
+                "await eslint.lintFiles(originalPageFeaturePaths)",
+            ),
+            "missing_root_negatives": ("['missing', 'empty', 'declaration-only']", "[]"),
+            "missing_fifo": ("['.d.ts', '.txt']", "[]"),
+            "relative_fifo": (
+                "spawnSync(mkfifo, [special], options)",
+                "spawnSync('mkfifo', [special], options)",
+            ),
+            "shell_fifo": (
+                "spawnSync(mkfifo, [special], options)",
+                "spawnSync(mkfifo, [special], { ...options, shell: true })",
+            ),
+            "missing_warning_control": ("...tsxCases, ...pageFeatureCases", "...tsxCases"),
+            "missing_script_control": ("['run', 'lint:pages-features']", "['--version']"),
+            "missing_byte_readback": (
+                "assertSourceHashes(new Map([[file, originalSources.get(file)]]))",
+                "assert.ok(true)",
+            ),
+            "missing_changed_bytes": (
+                "assertSourceHashes(specimenSnapshot)",
+                "assertSourceHashes(sourceHashes([specimen]))",
+            ),
+            "missing_failure_cleanup": ("throw sentinel;", "return;"),
+            "swallowed_cleanup_error": (
+                "if (cleanupErrors.length) throw new AggregateError",
+                "if (false) throw new AggregateError",
+            ),
+            "sentinel_not_identity": (
+                "error => error === sentinel",
+                "error => error instanceof Error",
+            ),
+        }
+        old, new = changes[mutation]
+        source = cast(str, native["run"])
+        assert old in source, mutation
+        native["run"] = source.replace(old, new)
+    with pytest.raises((AssertionError, KeyError)):
+        _assert_frontend_node24_foundation_contract(package, workflow, config_source)
+
+
 @pytest.mark.parametrize(
     "mutation",
     (
@@ -9277,11 +9652,11 @@ def test_frontend_node24_ui_guard_rejects_weakened_wiring(mutation: str) -> None
                 "assert.ok(true)",
             ),
             "missing_cleanup": (
-                "if (uiFixtures) fs.rmSync(uiFixtures, { recursive: true, force: true })",
-                "if (uiFixtures) console.log('left fixture')",
+                "fs.rmSync(directory, { recursive: true, force: true })",
+                "console.log('left fixture', directory)",
             ),
             "missing_restored_inventory": (
-                "assert.deepEqual(restoredUI, originalUI)",
+                "assert.deepEqual(restored, inventory)",
                 "assert.ok(true)",
             ),
             "ambient_ui_child_env": ("const env = {", "const env = { ...process.env,"),
@@ -9773,3 +10148,10 @@ def test_ios_ui_boot_rejects_empty_udid_before_any_child(monkeypatch: pytest.Mon
     with pytest.raises(SystemExit) as caught:
         exec(compile(_ios_ui_boot_python(), "<workflow-ios-ui-boot>", "exec"), {})
     assert caught.value.code == 1
+
+
+def test_route_contract_groups_run_import_semantics() -> None:
+    workflow = _load_ci_workflow()
+    for job in ("test-pr", "test-feature"):
+        targets = _contract_suite_targets_by_group(workflow, job_id=job)
+        assert "tests/test_python_import_semantics.py" in targets["route_contract_safety"]

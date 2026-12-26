@@ -1,10 +1,8 @@
 """Guard test: keep the finite app facade distinct from retired legacy bindings.
 
 The package-level ``app`` facade retains its reviewed compatibility exports even
-when the transitional ``legacy_app`` module intentionally shrinks.
+after retirement of the transitional module.
 """
-
-import pytest
 
 
 def test_app_public_surface_smoke() -> None:
@@ -45,39 +43,30 @@ def test_app_public_surface_smoke() -> None:
 def test_canonical_lifespan_preserves_application_owned_app_identity() -> None:
     import app
     import app.main as app_main
-    import legacy_app
     from app.bootstrap.lifespan import application_lifespan
 
     assert app.lifespan is application_lifespan
-    assert "lifespan" not in vars(legacy_app)
     assert app.app is app_main.app
-    assert app_main.app is legacy_app.app
-    assert legacy_app.app.router.lifespan_context is application_lifespan
+    assert app_main.app.router.lifespan_context is application_lifespan
 
 
 def test_scheduler_access_is_an_exact_compatibility_export() -> None:
     import app
-    import legacy_app
     from app.services import scheduler_access
 
     assert app.get_update_scheduler is scheduler_access.get_update_scheduler
-    assert "get_update_scheduler" not in vars(legacy_app)
 
 
 def test_planning_exports_remain_canonical_only_on_the_app_package_facade() -> None:
     import app
-    import legacy_app
     from core.menu_engine import make_weekly_menu
     from core.recommendations import build_nutrition_targets
 
     assert app.make_weekly_menu is make_weekly_menu
     assert app.build_nutrition_targets is build_nutrition_targets
-    assert not hasattr(legacy_app, "make_weekly_menu")
-    assert not hasattr(legacy_app, "build_nutrition_targets")
 
 
 def test_legacy_openapi_symbols_are_retired_with_canonical_owners_present() -> None:
-    import legacy_app
     from app.bootstrap import openapi as canonical_openapi
 
     symbol_names = (
@@ -91,9 +80,6 @@ def test_legacy_openapi_symbols_are_retired_with_canonical_owners_present() -> N
     )
 
     for symbol_name in symbol_names:
-        assert symbol_name not in vars(legacy_app)
-        with pytest.raises(AttributeError):
-            getattr(legacy_app, symbol_name)
         assert getattr(canonical_openapi, symbol_name) is not None
     assert isinstance(canonical_openapi._OPENAPI_ALLOWED_PREFIXES, tuple)
     assert isinstance(canonical_openapi._OPENAPI_ALLOWED_EXACT, frozenset)
@@ -131,16 +117,37 @@ def test_no_dynamic_exec_module_in_app_package() -> None:
     # __getattr__ is allowed for finite lazy exports and canonical app access.
 
 
-def test_dockerfile_uses_legacy_app_not_app_py() -> None:
-    """Verify Dockerfile copies legacy_app.py (not app.py which was renamed)."""
+def test_dockerfile_copies_only_canonical_entrypoints() -> None:
+    """Verify Dockerfile retains the canonical ASGI entrypoint."""
     import pathlib
 
     dockerfile = pathlib.Path("Dockerfile").read_text(encoding="utf-8")
 
-    # Should copy legacy_app.py
-    assert "legacy_app.py" in dockerfile, "Dockerfile must COPY legacy_app.py"
+    assert "legacy_app.py" not in dockerfile
+    assert "COPY --chown=pulseplate:pulseplate main.py settings.py ./" in dockerfile
+    # Production inherits the default CMD. A development override must never
+    # hide a changed target in runtime-base or either of its release stages.
+    # Match named stages, keeping Python imports in RUN heredocs out of the list.
+    instructions = []
+    for line in dockerfile.replace("\\\n", " ").splitlines():
+        words = line.upper().split()
+        if words[:1] == ["FROM"] and words[-2:-1] == ["AS"]:
+            instructions.append(line.strip())
+        elif words and words[0] in {"CMD", "ENTRYPOINT"}:
+            instructions.append(line.strip())
+    runtime = [line for line in instructions if line.endswith(" AS runtime-base")]
+    assert len(runtime) == 1
+    uvicorn = '"python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"'
+    assert instructions[instructions.index(runtime[0]) :] == [
+        runtime[0],
+        f"CMD [{uvicorn}]",
+        "FROM runtime-base AS production",
+        "FROM production AS staging",
+        "FROM runtime-base AS development",
+        f'CMD [{uvicorn}, "--reload"]',
+    ]
 
     # Should NOT copy app.py (renamed file)
     assert (
         "COPY --chown=pulseplate:pulseplate app.py" not in dockerfile
-    ), "Dockerfile must not COPY app.py (file renamed to legacy_app.py)"
+    ), "Dockerfile must not COPY app.py"

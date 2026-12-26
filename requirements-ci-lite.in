@@ -20,8 +20,8 @@ opentelemetry-sdk>=1.38.0,<2.0.0
 opentelemetry-exporter-otlp-proto-http>=1.38.0,<2.0.0
 httpx>=0.28.1,<1.0.0
 requests>=2.33.0,<3.0.0
-# Security floor: October 23 cutoff in docs/security/PYTHON_STABILIZATION_2026_10.md.
-pillow>=13.0.0,<14.0.0
+# Temporary backport for CVE-2026-137940. See docs/security/CVE-2026-137940-pillow-backport.md.
+pillow==13.0.0+pulseplate.1
 python-dotenv>=1.2.1,<2.0.0
 prometheus-client>=0.23.1,<1.0.0
 # Security floor: GHSA-mj87-hwqh-73pj / CVE-2026-40347
@@ -44,8 +44,8 @@ setuptools>=84.1.0,<85.0.0
 
 # Control-plane CI tooling only.
 pre-commit~=4.6.1
-# virtualenv: security floor for the reconciled October 24 advisory cutoff.
-virtualenv>=21.14.10
+# virtualenv: activation-script fix for GHSA-cx6f-vjhg-g3cc.
+virtualenv>=21.14.13
 bandit>=1.9.4
 pip-audit>=2.10.1
 # Security floor: CVE-2026-114613 / GHSA-j586-36cw-2gc2.
@@ -55,5 +55,5 @@ pytest~=9.1.1
 # Required by the focused Coverage HTML security canary selected by pre-commit.
 coverage>=7.15.4,<7.15.5
 
-# Security: the October 24 filelock advisory cohort is fixed in 4.2.1.
-filelock>=4.2.1,<5.0.0
+# Security: retain the filelock floor for the December advisory cohort.
+filelock>=4.3.0,<5.0.0
