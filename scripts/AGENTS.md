@@ -1276,7 +1276,11 @@ CI on the PR branch with `candidate-D` and the exact material head as
 `caddy_source_sha`. A build start spends that source across branches. Use the
 original successful first attempt for the PR, its direct mapping-only child
 and the matching single-parent squash. Recheck the live main tip at admission,
-prebuild, final decision and before merge. If main advances, stop, synchronize
+prebuild, final decision and before merge. For open frontend PR reuse,
+repeat the authenticated PR, branch, main and artifact checks after both
+downloads and immediately before import. Share the admission budget and
+keep GitHub credentials out of the image load step.
+If main advances, stop, synchronize
 and qualify the updated material. After a prior closeout, preserve its regular
 mapping unchanged in the two-parent sync with the advancing main tip as
 second parent. Qualify that sync as new material before its sole mapping-only
