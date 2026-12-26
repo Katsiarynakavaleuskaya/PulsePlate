@@ -179,6 +179,14 @@ phase budget, and its failure still blocks a successful cleanup result.
   before relocating native checks, and bound lint/pre-commit/native phases through
   their named timeout sources; selected execution or expiry is not native PASS.
 
+## Apple locale coverage
+
+Keep the offline target inventory separate from default v1 reviewer hashes.
+See the [runbook](../docs/runbooks/IOS_APPSTORE_ASSETS_ROLLOUT.md#offline-apple-locale-inventory).
+For mapping changes, verify both platforms against an independently authored
+fixture and retain the historical hash contract tests. Keep draft translations
+outside upload directories.
+
 ## Native RubyZip/Fastlane guard
 
 - `ruby scripts/ci/check_rubyzip_fastlane.rb` is the read-only source, lock and
