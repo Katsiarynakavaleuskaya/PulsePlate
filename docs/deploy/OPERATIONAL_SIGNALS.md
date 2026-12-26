@@ -559,13 +559,32 @@ Rollback only the new timer/notifier after separately authorized activation;
 restore admitted monitoring configuration while preserving TSDB, baseline
 history, receipts, app and DB. Keep production T₀, 30-day evidence and alias retirement open.
 
-A missing daily receipt requires investigation. Its absence alone neither
-authors T₀ nor determines the final 30-day disposition or alias retirement;
-that decision still requires the complete TSDB range proof.
+A missing daily receipt requires investigation. Preserve the original evidence
+and reconcile the gap against the complete TSDB range before any decision.
+
+## Versioned alias monitoring
+
+The [LEGACY-FINAL-2A decision](../roadmap/BACKLOG_LEDGER.md#ledger-p2-premium-nutrition-alias-retirement)
+defines the sole exception to the production window. For LEGACY-FINAL-2B,
+retain the full staging interval and subsequent checkpoints through each
+review cutoff. A shorter rolling checkpoint cannot replace the full interval.
+Keep every original `HOLD` and document its cause and resolution. A positive
+current count blocks removal even with zero increase. Never run the production
+final verifier against staging or reinterpret staging as a production result.
+
+Before removal, demonstrate that ingress can distinguish each exact POST path
+and status, including 404, without collecting query strings, credentials,
+request bodies or client identifiers. Keep this coverage continuous through
+removal and rollback. Seeded zeros and the shared `unknown` route label cannot
+identify a retired path (`app/middleware/metrics.py:418`). Test each path with
+isolated probes. On unexpected traffic or lost visibility, halt the rollout
+and investigate. Rehearse restoring the prior application revision, verifying
+all four aliases and their original guards, and preserving monitoring history.
+Live deployment or rollback requires separate authorization.
 
 ## Final 30-day evidence
 
-Evaluate only at `T₁ >= T₀ + 30 x 24h`:
+The default production rule applies only at `T₁ >= T₀ + 30 x 24h`.
 
 ```bash
 REPO_PYTHON="${REPO_PYTHON:?set REPO_PYTHON to the absolute repository interpreter}"
