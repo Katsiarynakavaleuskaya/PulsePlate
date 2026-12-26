@@ -1392,6 +1392,12 @@ lanes behind their own evidence
 `app/bootstrap/pro_contracts.py:246`; Web consumer evidence:
 `frontend/src/api/premium/bmr.ts:4`).
 
+The [LEGACY-FINAL-2A decision](../roadmap/BACKLOG_LEDGER.md#ledger-p2-premium-nutrition-alias-retirement)
+allows a one-time exception to the production window for LEGACY-FINAL-2B.
+Only the four versioned nutrition POST aliases in
+`app/routers/legacy_premium_nutrition.py:33` qualify. Both root aliases,
+canonical PRO authorization and public OpenAPI must remain unchanged.
+
 The retired Python module must stay absent. The HTTP aliases retain their
 own retirement decisions. This change authorizes no new `@app.*` routes,
 new OpenAPI-visible public surface, semantic-cache serving or FoodDB cutover.

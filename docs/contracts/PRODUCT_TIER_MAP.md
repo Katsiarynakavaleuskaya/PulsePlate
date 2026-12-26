@@ -135,8 +135,11 @@ boundary.
 > All three canonical/retained BMR routes share the same request-time feature gate and canonical service;
 > the public exception does not bypass feature availability.
 > The Web Nutrition Setup now consumes canonical `/api/v1/pro/nutrition/bmr`.
-> The four versioned aliases remain live until the separately tracked 30-day
-> exact-zero traffic gate passes; the two root aliases have a separate sunset decision.
+> The four versioned aliases remain live under the [retirement rule and one-time
+> LEGACY-FINAL-2A exception](../roadmap/BACKLOG_LEDGER.md#ledger-p2-premium-nutrition-alias-retirement).
+> A legacy key that returns `200` can receive `403` on the canonical PRO route.
+> Verify each supported client's access before retirement. Keep `require_pro_tier()`
+> and both root aliases' distinct access rules unchanged.
 
 ### Что НЕ входит
 
