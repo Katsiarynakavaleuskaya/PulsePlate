@@ -346,10 +346,15 @@ a version label cannot replace source/native proof or published-image repeat.
 Use the existing `Dockerfile` target `psycopg-sdk` for the exact supported
 Linux amd64 CPython family. Local backend bootstrap uses `make dc-up`, then
 `make dc-shell`, then `make devcontainer-bootstrap` inside the container.
-`make venv`, `make venv-sync` and `source scripts/dev_shell.sh` consume its exact
-SDK and verified runtime/dev wheelhouse offline. Native macOS fresh bootstrap
-is unsupported and fails before host venv changes; existing host venvs are
-preserved. Both the tooling and root development images supply readable
+`make venv` and `source scripts/dev_shell.sh` use the matching SDK and the
+verified runtime, test and development wheels offline. Rebuild the development
+SDK and image when these locks change. The shell checks the test lock's
+`pgvector` pin before activating an existing environment. `make venv-sync`
+uses the matching SDK and fetches fresh locked artifacts from the configured
+private proxy. Before long checks in a new or synchronized VPS clone,
+[prepare the pinned Prometheus commit](docs/dev/REMOTE_DEVELOPMENT.md#agentoperator-quick-path)
+with `make prepare-prometheus-control`. Native macOS fresh bootstrap is
+unsupported and fails before changing the host environment. Both the tooling and root development images supply readable
 artifacts, and named volumes isolate their venvs from the host checkout.
 The shared Python setup action chooses its matching
 immutable guest, exports the genuine wheel/native SDK and passes
@@ -1361,7 +1366,7 @@ sed -n '1,200p' app/models/__init__.py 2>/dev/null || true
 **D. Who imports models at startup:**
 
 ```bash
-rg -n "import app\.models|from app\.models import|import models" app legacy_app.py app/main.py core -S
+rg -n "import app\.models|from app\.models import|import models" app app/main.py core -S
 ```
 
 **Fix pattern:**
@@ -1450,8 +1455,8 @@ configuration, while the canonical signed plan-export security gate has a separa
 and still-active meaning.
 
 ```bash
-git grep -nE "PRIVATE_EXPORTS_ENABLED|VIP_ENABLED|TESTING|DEBUG" -- app legacy_app.py core tests
-git grep -nE -w "FEATURE_EXPORTS|EXPORTS_ENABLED" -- app legacy_app.py core
+git grep -nE "PRIVATE_EXPORTS_ENABLED|VIP_ENABLED|TESTING|DEBUG" -- app core tests
+git grep -nE -w "FEATURE_EXPORTS|EXPORTS_ENABLED" -- app core
 ```
 
 - For the retired whole-symbol audit, no output with exit status 1 is expected
@@ -1506,7 +1511,7 @@ python -c "import app.services.recipe_store as rs; print(hasattr(rs,'_con'), rs.
 
 ```bash
 git grep -nE "include_router\(.*vip|VIP|vip_router" app
-git grep -nE "VIP_ENABLED|VIP_MODULE_ENABLED|FEATURE_VIP" app core legacy_app.py
+git grep -nE "VIP_ENABLED|VIP_MODULE_ENABLED|FEATURE_VIP" app core
 ```
 
 ### 2.8 Docker build (COPY app.py not found / entrypoint drift)
@@ -1514,7 +1519,7 @@ git grep -nE "VIP_ENABLED|VIP_MODULE_ENABLED|FEATURE_VIP" app core legacy_app.py
 **Problem:** Dockerfile copies `app.py` but file was renamed/moved.
 
 ```bash
-rg -n "COPY .*app\.py|COPY .*legacy_app\.py" Dockerfile
+rg -n "COPY .*main\.py|COPY .*legacy_app\.py" Dockerfile
 rg -n "uvicorn\s+app(:|\.main:app)|legacy_app" Dockerfile Makefile docker-compose.yaml -S
 ```
 
@@ -1581,7 +1586,7 @@ See section 2 (PR #403 Specific Checks) above for detailed grep commands.
 git grep -nE "PRIVATE_EXPORTS_ENABLED|VIP_ENABLED|TESTING|DEBUG"
 ```
 
-Set test environment values before importing `legacy_app`. Confirm that the
+Set test environment values before importing `app.main`. Confirm that the
 canonical API-key dependency protects both registered export families: plan
 signing/weekly CSV/PDF and shoplist JSON/CSV/PDF. Use
 `PRIVATE_EXPORTS_ENABLED` only to diagnose the additional signed-token check on
@@ -1733,9 +1738,11 @@ H native controls. A separately bounded final session rebinds source/material/
 inputs and reserves copy, post-native and cleanup before registry login; it
 rereads again before the single copy. Immutable pullback and credential cleanup
 precede full post-copy native. Existing-tag reuse still runs the fresh pre-copy
-proof. Preserve any actual copy and later failure; do not roll back a tag or
-renew a deadline to hide it. The workflow owns the 240-minute job and 10440-second
-helper ledger; see the Alertmanager security owner for non-overlapping phases.
+proof. Preserve any actual copy and later failure. Never roll back a tag or
+renew a deadline to hide it. The workflow reserves a full input read at
+preparation, at rebind, on entry to publication and immediately before copying.
+Use the [publisher budget](docs/security/CVE-2026-84445-alertmanager.md)
+to reconcile phase times against the original monotonic deadline.
 
 Current source implementation is not current qualification. Keep historical
 accepted bytes and failed runs separate. The initial/first-main candidate uses

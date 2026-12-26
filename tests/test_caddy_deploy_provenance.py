@@ -94,7 +94,7 @@ PROMETHEUS_RULES_HASH_CHECK = (
 
 GO_BUILDER = (
     "ghcr.io/katsiarynakavaleuskaya/pulseplate@"
-    "sha256:b07c4ffeb19edb75ab2d5e367aaa288abae4d7735cfe6f171d2f06166bee6bb3"
+    "sha256:0a48824ab1969e2aa9fe82800d3961847b8795220ed8ca0bf1c25fcbc3c9fa89"
 )
 NODE_BUILDER = (
     "node:24.22.1-bookworm-slim@"
@@ -104,7 +104,7 @@ CADDY_BASE = (
     "caddy:2.11.9-alpine@" "sha256:0bbb055bda6793c999bde78b1b5ce3e89f829fb031af2cf50056ea1246559fee"
 )
 EXPECTED_CADDY_BUILDER_STAGE = (
-    "FROM ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:b07c4ffeb19edb75ab2d5e367aaa288abae4d7735cfe6f171d2f06166bee6bb3 AS caddy-build\n"
+    f"FROM {GO_BUILDER} AS caddy-build\n"
     "\n"
     "ENV CGO_ENABLED=0 \\\n"
     "    GOTOOLCHAIN=local \\\n"
@@ -128,25 +128,25 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     "    set -o pipefail; \\\n"
     "    evidence=/caddy-build-evidence; \\\n"
     '    mkdir "$evidence"; \\\n'
-    "    test \"$(sha256sum /usr/local/go/bin/go | cut -d' ' -f1)\" = 95499375c24b610cdc9e3684cec920174ec4c4f3f66d35b4332107f0f7d3d27d; \\\n"
+    "    test \"$(sha256sum /usr/local/go/bin/go | cut -d' ' -f1)\" = 1ab3b2ed59d179838467f14adbbbb9d0a852b203653aead268356465c3d4039f; \\\n"
     "    echo '9beb880c561244794fda6176ac17f3f9c1690ae31fc26ac069afbf452e1c3f22  /opt/go1.26.10-http-connection-nominations.patch' | sha256sum -c -; \\\n"
     "    echo '2dc6f44b2e7a95a1b970cdbbcf70ddc532c35921c4b83ff80ca6e48b20a1c32e  /opt/go_http_connection_nominations_test.go' | sha256sum -c -; \\\n"
     '    verify_stdlib() { ( test ! -L "$1"; test -d "$1"; cd "$1"; test -z "$(find . -mindepth 1 ! -type d ! -type f -print)"; find . -type f -exec sha256sum {} + | LC_ALL=C sort > "$evidence/$2"; test "$(sha256sum "$evidence/$2" | cut -d\' \' -f1)" = "$3"; ); }; \\\n'
-    "    verify_stdlib /usr/local/go stdlib-original-tree.sha256 cd0e29a237713551aba930d7f3976b03b361fb7b1e885ad308266d3b19c63ea4; \\\n"
-    "    test ! -e /opt/go1.26.11-http-baseline; \\\n"
-    "    test ! -L /opt/go1.26.11-http-baseline; \\\n"
-    "    cp -R /usr/local/go /opt/go1.26.11-http-baseline; \\\n"
-    "    cp /opt/go_http_connection_nominations_test.go /opt/go1.26.11-http-baseline/src/net/http/go_http_connection_nominations_test.go; \\\n"
-    "    test ! -e /opt/go1.26.11-http-patched; \\\n"
-    "    test ! -L /opt/go1.26.11-http-patched; \\\n"
-    "    cp -R /usr/local/go /opt/go1.26.11-http-patched; \\\n"
-    "    cp /opt/go_http_connection_nominations_test.go /opt/go1.26.11-http-patched/src/net/http/go_http_connection_nominations_test.go; \\\n"
-    "    verify_stdlib /opt/go1.26.11-http-baseline stdlib-baseline-tree.sha256 81610504883937e37f0d618a8e0e8f88de644a86d9522dc8c5f20a8900b86bc2; \\\n"
-    "    echo '51b8bad342f6c505b1be224bf7074f293fb2b2a36f4a0bacc28ad27329a585f4  /opt/go1.26.11-http-patched/src/net/http/transfer.go' | sha256sum -c -; \\\n"
-    "    (cd /opt/go1.26.11-http-patched; env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CEILING_DIRECTORIES=/opt /usr/bin/git apply --no-index --check --whitespace=error-all /opt/go1.26.10-http-connection-nominations.patch; env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CEILING_DIRECTORIES=/opt /usr/bin/git apply --no-index --whitespace=error-all /opt/go1.26.10-http-connection-nominations.patch); \\\n"
-    "    echo '2e8683b4bbfda8eef2517ad67566d766b93beffc7516f290dd12efa062a72823  /opt/go1.26.11-http-patched/src/net/http/transfer.go' | sha256sum -c -; \\\n"
-    "    verify_stdlib /opt/go1.26.11-http-patched stdlib-patched-tree.sha256 ce66b041c82c993b0a8ecff307fff975dab42b50e6f25c296c55f1bec550224c; \\\n"
-    '    sha256sum /opt/go1.26.10-http-connection-nominations.patch /opt/go_http_connection_nominations_test.go /usr/local/go/bin/go /usr/local/go/src/net/http/transfer.go /opt/go1.26.11-http-patched/src/net/http/transfer.go /usr/local/go/src/net/http/internal/ascii/print.go /usr/local/go/src/net/http/server.go /usr/local/go/src/net/textproto/reader.go /usr/local/go/src/net/textproto/textproto.go /usr/local/go/src/vendor/golang.org/x/net/http/httpguts/httplex.go | LC_ALL=C sort > "$evidence/stdlib-inputs.sha256"; \\\n'
+    "    verify_stdlib /usr/local/go stdlib-original-tree.sha256 8e2c8b62260d331663e556555c58e065b516114e283e1dd21a244f5e14ba9222; \\\n"
+    "    test ! -e /opt/go1.26.12-http-baseline; \\\n"
+    "    test ! -L /opt/go1.26.12-http-baseline; \\\n"
+    "    cp -R /usr/local/go /opt/go1.26.12-http-baseline; \\\n"
+    "    cp /opt/go_http_connection_nominations_test.go /opt/go1.26.12-http-baseline/src/net/http/go_http_connection_nominations_test.go; \\\n"
+    "    test ! -e /opt/go1.26.12-http-patched; \\\n"
+    "    test ! -L /opt/go1.26.12-http-patched; \\\n"
+    "    cp -R /usr/local/go /opt/go1.26.12-http-patched; \\\n"
+    "    cp /opt/go_http_connection_nominations_test.go /opt/go1.26.12-http-patched/src/net/http/go_http_connection_nominations_test.go; \\\n"
+    "    verify_stdlib /opt/go1.26.12-http-baseline stdlib-baseline-tree.sha256 c0c302993cf428af95981aa52080846bfe1f5e21968be9b6e83ec3c5b1c0a978; \\\n"
+    "    echo '51b8bad342f6c505b1be224bf7074f293fb2b2a36f4a0bacc28ad27329a585f4  /opt/go1.26.12-http-patched/src/net/http/transfer.go' | sha256sum -c -; \\\n"
+    "    (cd /opt/go1.26.12-http-patched; env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CEILING_DIRECTORIES=/opt /usr/bin/git apply --no-index --check --whitespace=error-all /opt/go1.26.10-http-connection-nominations.patch; env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CEILING_DIRECTORIES=/opt /usr/bin/git apply --no-index --whitespace=error-all /opt/go1.26.10-http-connection-nominations.patch); \\\n"
+    "    echo '2e8683b4bbfda8eef2517ad67566d766b93beffc7516f290dd12efa062a72823  /opt/go1.26.12-http-patched/src/net/http/transfer.go' | sha256sum -c -; \\\n"
+    "    verify_stdlib /opt/go1.26.12-http-patched stdlib-patched-tree.sha256 b54452b42c5eb16148285741b76674e00b7c7d90e2cd4bbcb813720a51d8e447; \\\n"
+    '    sha256sum /opt/go1.26.10-http-connection-nominations.patch /opt/go_http_connection_nominations_test.go /usr/local/go/bin/go /usr/local/go/src/net/http/transfer.go /opt/go1.26.12-http-patched/src/net/http/transfer.go /usr/local/go/src/net/http/internal/ascii/print.go /usr/local/go/src/net/http/server.go /usr/local/go/src/net/textproto/reader.go /usr/local/go/src/net/textproto/textproto.go /usr/local/go/src/vendor/golang.org/x/net/http/httpguts/httplex.go | LC_ALL=C sort > "$evidence/stdlib-inputs.sha256"; \\\n'
     '    : > "$evidence/stdlib-test-commands.txt"; \\\n'
     '    : > "$evidence/stdlib-test-inventory.txt"; \\\n'
     "    test ! -e /opt/caddy-stdlib-baseline-cache; \\\n"
@@ -154,19 +154,19 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     "    test ! -e /opt/caddy-stdlib-patched-cache; \\\n"
     "    mkdir -m 700 /opt/caddy-stdlib-patched-cache; \\\n"
     "    printf 'BASELINE_NATIVE_LIST\\n' >> \"$evidence/stdlib-test-inventory.txt\"; \\\n"
-    '    ( export GOROOT=/opt/go1.26.11-http-baseline GOCACHE=/opt/caddy-stdlib-baseline-cache GOPROXY=off GOSUMDB=off; test "$(go env GOROOT)" = "$GOROOT"; test "$(go env GOCACHE)" = "$GOCACHE"; if /usr/local/go/bin/go test -count=1 -p=2 -list \'^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$\' net/http net/http/httputil >> "$evidence/stdlib-test-inventory.txt" 2>&1; then native_status=0; else native_status=$?; fi; printf \'%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\' baseline-list "$native_status" "$GOROOT" "$GOCACHE" "$GOPROXY" "$GOSUMDB" \'["/usr/local/go/bin/go","test","-count=1","-p=2","-list","^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$","net/http","net/http/httputil"]\' >> "$evidence/stdlib-test-commands.txt"; if test "$native_status" != 0; then cat "$evidence/stdlib-test-inventory.txt"; exit 1; fi; ); \\\n'
-    '    ( export GOROOT=/opt/go1.26.11-http-baseline GOCACHE=/opt/caddy-stdlib-baseline-cache GOPROXY=off GOSUMDB=off; test "$(go env GOROOT)" = "$GOROOT"; test "$(go env GOCACHE)" = "$GOCACHE"; if /usr/local/go/bin/go test -count=1 -p=2 -parallel=2 -timeout=90s -json -run \'^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPBoundaryControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPMalformedReaderControls|TestPPHTTPPersistenceBoundaryControls|TestReverseProxyStripHeadersPresentInConnection)$\' net/http net/http/httputil > "$evidence/stdlib-baseline-controls.jsonl" 2>&1; then native_status=0; else native_status=$?; fi; printf \'%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\' baseline-controls "$native_status" "$GOROOT" "$GOCACHE" "$GOPROXY" "$GOSUMDB" \'["/usr/local/go/bin/go","test","-count=1","-p=2","-parallel=2","-timeout=90s","-json","-run","^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPBoundaryControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPMalformedReaderControls|TestPPHTTPPersistenceBoundaryControls|TestReverseProxyStripHeadersPresentInConnection)$","net/http","net/http/httputil"]\' >> "$evidence/stdlib-test-commands.txt"; if test "$native_status" != 0; then cat "$evidence/stdlib-baseline-controls.jsonl"; exit 1; fi; ); \\\n'
-    '    ( export GOROOT=/opt/go1.26.11-http-baseline GOCACHE=/opt/caddy-stdlib-baseline-cache GOPROXY=off GOSUMDB=off; test "$(go env GOROOT)" = "$GOROOT"; test "$(go env GOCACHE)" = "$GOCACHE"; if /usr/local/go/bin/go test -count=1 -p=2 -parallel=2 -timeout=90s -json -run \'^(TestPPHTTPConnectionBaseline)$\' net/http > "$evidence/stdlib-baseline-red.jsonl" 2>&1; then native_status=0; else native_status=$?; fi; printf \'%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\' baseline-red "$native_status" "$GOROOT" "$GOCACHE" "$GOPROXY" "$GOSUMDB" \'["/usr/local/go/bin/go","test","-count=1","-p=2","-parallel=2","-timeout=90s","-json","-run","^(TestPPHTTPConnectionBaseline)$","net/http"]\' >> "$evidence/stdlib-test-commands.txt"; if test "$native_status" != 1; then cat "$evidence/stdlib-baseline-red.jsonl"; exit 1; fi; ); \\\n'
+    '    ( export GOROOT=/opt/go1.26.12-http-baseline GOCACHE=/opt/caddy-stdlib-baseline-cache GOPROXY=off GOSUMDB=off; test "$(go env GOROOT)" = "$GOROOT"; test "$(go env GOCACHE)" = "$GOCACHE"; if /usr/local/go/bin/go test -count=1 -p=2 -list \'^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$\' net/http net/http/httputil >> "$evidence/stdlib-test-inventory.txt" 2>&1; then native_status=0; else native_status=$?; fi; printf \'%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\' baseline-list "$native_status" "$GOROOT" "$GOCACHE" "$GOPROXY" "$GOSUMDB" \'["/usr/local/go/bin/go","test","-count=1","-p=2","-list","^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$","net/http","net/http/httputil"]\' >> "$evidence/stdlib-test-commands.txt"; if test "$native_status" != 0; then cat "$evidence/stdlib-test-inventory.txt"; exit 1; fi; ); \\\n'
+    '    ( export GOROOT=/opt/go1.26.12-http-baseline GOCACHE=/opt/caddy-stdlib-baseline-cache GOPROXY=off GOSUMDB=off; test "$(go env GOROOT)" = "$GOROOT"; test "$(go env GOCACHE)" = "$GOCACHE"; if /usr/local/go/bin/go test -count=1 -p=2 -parallel=2 -timeout=90s -json -run \'^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPBoundaryControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPMalformedReaderControls|TestPPHTTPPersistenceBoundaryControls|TestReverseProxyStripHeadersPresentInConnection)$\' net/http net/http/httputil > "$evidence/stdlib-baseline-controls.jsonl" 2>&1; then native_status=0; else native_status=$?; fi; printf \'%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\' baseline-controls "$native_status" "$GOROOT" "$GOCACHE" "$GOPROXY" "$GOSUMDB" \'["/usr/local/go/bin/go","test","-count=1","-p=2","-parallel=2","-timeout=90s","-json","-run","^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPBoundaryControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPMalformedReaderControls|TestPPHTTPPersistenceBoundaryControls|TestReverseProxyStripHeadersPresentInConnection)$","net/http","net/http/httputil"]\' >> "$evidence/stdlib-test-commands.txt"; if test "$native_status" != 0; then cat "$evidence/stdlib-baseline-controls.jsonl"; exit 1; fi; ); \\\n'
+    '    ( export GOROOT=/opt/go1.26.12-http-baseline GOCACHE=/opt/caddy-stdlib-baseline-cache GOPROXY=off GOSUMDB=off; test "$(go env GOROOT)" = "$GOROOT"; test "$(go env GOCACHE)" = "$GOCACHE"; if /usr/local/go/bin/go test -count=1 -p=2 -parallel=2 -timeout=90s -json -run \'^(TestPPHTTPConnectionBaseline)$\' net/http > "$evidence/stdlib-baseline-red.jsonl" 2>&1; then native_status=0; else native_status=$?; fi; printf \'%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\' baseline-red "$native_status" "$GOROOT" "$GOCACHE" "$GOPROXY" "$GOSUMDB" \'["/usr/local/go/bin/go","test","-count=1","-p=2","-parallel=2","-timeout=90s","-json","-run","^(TestPPHTTPConnectionBaseline)$","net/http"]\' >> "$evidence/stdlib-test-commands.txt"; if test "$native_status" != 1; then cat "$evidence/stdlib-baseline-red.jsonl"; exit 1; fi; ); \\\n'
     "    grep -F 'PP_BASELINE_SETUP_BODY_CLOSE_OK' \"$evidence/stdlib-baseline-red.jsonl\"; \\\n"
     "    grep -F 'PP_EXPECTED_NOMINATION_MISMATCH' \"$evidence/stdlib-baseline-red.jsonl\"; \\\n"
     "    printf 'PATCHED_NATIVE_LIST\\n' >> \"$evidence/stdlib-test-inventory.txt\"; \\\n"
-    '    ( export GOROOT=/opt/go1.26.11-http-patched GOCACHE=/opt/caddy-stdlib-patched-cache GOPROXY=off GOSUMDB=off; test "$(go env GOROOT)" = "$GOROOT"; test "$(go env GOCACHE)" = "$GOCACHE"; if /usr/local/go/bin/go test -count=1 -p=2 -list \'^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$\' net/http net/http/httputil >> "$evidence/stdlib-test-inventory.txt" 2>&1; then native_status=0; else native_status=$?; fi; printf \'%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\' patched-list "$native_status" "$GOROOT" "$GOCACHE" "$GOPROXY" "$GOSUMDB" \'["/usr/local/go/bin/go","test","-count=1","-p=2","-list","^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$","net/http","net/http/httputil"]\' >> "$evidence/stdlib-test-commands.txt"; if test "$native_status" != 0; then cat "$evidence/stdlib-test-inventory.txt"; exit 1; fi; ); \\\n'
-    '    ( export GOROOT=/opt/go1.26.11-http-patched GOCACHE=/opt/caddy-stdlib-patched-cache GOPROXY=off GOSUMDB=off; test "$(go env GOROOT)" = "$GOROOT"; test "$(go env GOCACHE)" = "$GOCACHE"; if /usr/local/go/bin/go test -count=1 -p=2 -parallel=2 -timeout=90s -json -run \'^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$\' net/http net/http/httputil > "$evidence/stdlib-patched-tests.jsonl" 2>&1; then native_status=0; else native_status=$?; fi; printf \'%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\' patched-tests "$native_status" "$GOROOT" "$GOCACHE" "$GOPROXY" "$GOSUMDB" \'["/usr/local/go/bin/go","test","-count=1","-p=2","-parallel=2","-timeout=90s","-json","-run","^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$","net/http","net/http/httputil"]\' >> "$evidence/stdlib-test-commands.txt"; if test "$native_status" != 0; then cat "$evidence/stdlib-patched-tests.jsonl"; exit 1; fi; ); \\\n'
-    "    verify_stdlib /opt/go1.26.11-http-baseline stdlib-baseline-tree.sha256 81610504883937e37f0d618a8e0e8f88de644a86d9522dc8c5f20a8900b86bc2; \\\n"
-    "    verify_stdlib /opt/go1.26.11-http-patched stdlib-post-tests-tree.sha256 ce66b041c82c993b0a8ecff307fff975dab42b50e6f25c296c55f1bec550224c; \\\n"
-    "    rm -rf /opt/go1.26.11-http-baseline /opt/caddy-stdlib-baseline-cache\n"
+    '    ( export GOROOT=/opt/go1.26.12-http-patched GOCACHE=/opt/caddy-stdlib-patched-cache GOPROXY=off GOSUMDB=off; test "$(go env GOROOT)" = "$GOROOT"; test "$(go env GOCACHE)" = "$GOCACHE"; if /usr/local/go/bin/go test -count=1 -p=2 -list \'^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$\' net/http net/http/httputil >> "$evidence/stdlib-test-inventory.txt" 2>&1; then native_status=0; else native_status=$?; fi; printf \'%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\' patched-list "$native_status" "$GOROOT" "$GOCACHE" "$GOPROXY" "$GOSUMDB" \'["/usr/local/go/bin/go","test","-count=1","-p=2","-list","^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$","net/http","net/http/httputil"]\' >> "$evidence/stdlib-test-commands.txt"; if test "$native_status" != 0; then cat "$evidence/stdlib-test-inventory.txt"; exit 1; fi; ); \\\n'
+    '    ( export GOROOT=/opt/go1.26.12-http-patched GOCACHE=/opt/caddy-stdlib-patched-cache GOPROXY=off GOSUMDB=off; test "$(go env GOROOT)" = "$GOROOT"; test "$(go env GOCACHE)" = "$GOCACHE"; if /usr/local/go/bin/go test -count=1 -p=2 -parallel=2 -timeout=90s -json -run \'^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$\' net/http net/http/httputil > "$evidence/stdlib-patched-tests.jsonl" 2>&1; then native_status=0; else native_status=$?; fi; printf \'%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\' patched-tests "$native_status" "$GOROOT" "$GOCACHE" "$GOPROXY" "$GOSUMDB" \'["/usr/local/go/bin/go","test","-count=1","-p=2","-parallel=2","-timeout=90s","-json","-run","^(TestReadResponse|TestWriteResponse|TestReadResponseErrors|TestResponseWritesOnlySingleConnectionClose|TestReadResponseCloseInMiddle|TestResponseContentLengthShortBody|TestTransportConnectionCloseOnResponse|TestTransportConnectionCloseOnRequest|TestTransportRespectRequestWantsClose|TestTransportReadToEndReusesConn|TestIssue3644|TestTransportResponseBodyWritableOnProtocolSwitch|TestPPHTTPConnectionBaseline|TestPPHTTPConnectionSurvivors|TestPPHTTPConnectionFieldNameCase|TestPPHTTPBoundaryControls|TestPPHTTPFramingControls|TestPPHTTPMalformedReaderControls|TestPPHTTPMalformedAcceptedParity|TestPPHTTPResponseWriteRoundTrip|TestPPHTTPTransportCloseNominees|TestPPHTTPTransportPersistenceOptions|TestPPHTTPPersistenceOptions|TestPPHTTPPersistenceBoundaryControls|TestPPHTTPPersistenceWriteRoundTrip|TestReverseProxyStripHeadersPresentInConnection)$","net/http","net/http/httputil"]\' >> "$evidence/stdlib-test-commands.txt"; if test "$native_status" != 0; then cat "$evidence/stdlib-patched-tests.jsonl"; exit 1; fi; ); \\\n'
+    "    verify_stdlib /opt/go1.26.12-http-baseline stdlib-baseline-tree.sha256 c0c302993cf428af95981aa52080846bfe1f5e21968be9b6e83ec3c5b1c0a978; \\\n"
+    "    verify_stdlib /opt/go1.26.12-http-patched stdlib-post-tests-tree.sha256 b54452b42c5eb16148285741b76674e00b7c7d90e2cd4bbcb813720a51d8e447; \\\n"
+    "    rm -rf /opt/go1.26.12-http-baseline /opt/caddy-stdlib-baseline-cache\n"
     "\n"
-    "ENV GOROOT=/opt/go1.26.11-http-patched \\\n"
+    "ENV GOROOT=/opt/go1.26.12-http-patched \\\n"
     "    GOCACHE=/opt/caddy-stdlib-patched-cache\n"
     "\n"
     "RUN set -eux; \\\n"
@@ -185,7 +185,7 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     "    go get github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.9; \\\n"
     "    go mod download all; \\\n"
     "    go mod verify; \\\n"
-    "    echo '4a11def21d6670163e30e911b160c48f1ad5af8eb946a4388b86d60c473f7bda  go.mod' | sha256sum -c -; \\\n"
+    "    echo 'e01c2f452e3f7ac531c6aa4b53319fa3355292c78019c2cdc54bcad274f88c4c  go.mod' | sha256sum -c -; \\\n"
     "    echo 'bc1def232f1f0a8d205b39c38fa9b0159d481c05f90933bc975659ec0c0317c8  go.sum' | sha256sum -c -; \\\n"
     "    go get golang.org/x/net@v0.62.0; \\\n"
     "    cp go.mod /tmp/caddy-xnet062-postget.mod; \\\n"
@@ -194,7 +194,7 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     "    go mod verify; \\\n"
     "    cmp go.mod /tmp/caddy-xnet062-postget.mod; \\\n"
     "    echo 'f5d9289fa0e27604a936ed5e35368db876398dac62154b9a6af9d0d2a891f7d9  /tmp/caddy-xnet062-postget.sum' | sha256sum -c -; \\\n"
-    "    echo '2fe5b4ec98da3f364435b074d4a031c14848fa49e688b726ecc6a9fd1b09f70d  go.mod' | sha256sum -c -; \\\n"
+    "    echo '3372f7c85eeed1d9c373085f3591fac26eebaab3697a7bdcef0efe5138842e12  go.mod' | sha256sum -c -; \\\n"
     "    echo 'be8f44f7e591bcaa54412fe5f3061235596be2faf9bd3f5fdece0106fea45338  go.sum' | sha256sum -c -; \\\n"
     "    go get github.com/klauspost/compress@v1.20.2; \\\n"
     "    cp go.mod /tmp/caddy-compress1202-postget.mod; \\\n"
@@ -203,8 +203,26 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     "    go mod verify; \\\n"
     "    cmp go.mod /tmp/caddy-compress1202-postget.mod; \\\n"
     "    cmp go.sum /tmp/caddy-compress1202-postget.sum; \\\n"
-    "    echo 'af366d9945fc033d0db042786a43cb41d264f766f169730faf088bcbb10b1cb2  go.mod' | sha256sum -c -; \\\n"
+    "    echo 'e6bb5736796fee9db72cf1306e990744ea77ffad67e94d88b92a4333eeb8c071  go.mod' | sha256sum -c -; \\\n"
     "    echo '5ae27e6dd16a06f51f10b330e05ac06cd1aff0dc2541c36427403ec6eea2bf0f  go.sum' | sha256sum -c -; \\\n"
+    "    go get golang.org/x/net@v0.64.0; \\\n"
+    "    cp go.mod /tmp/caddy-xnet064-postget.mod; \\\n"
+    "    cp go.sum /tmp/caddy-xnet064-postget.sum; \\\n"
+    "    go mod download all; \\\n"
+    "    go mod verify; \\\n"
+    "    cmp go.mod /tmp/caddy-xnet064-postget.mod; \\\n"
+    "    echo 'a879b6cb7b7953edd90c4a5de07019899be23a9a540121997e0d68ed5de8f172  /tmp/caddy-xnet064-postget.sum' | sha256sum -c -; \\\n"
+    "    echo '1221f1483e28f8c70fe669641fe85187e610fa98b8254b7097d6a47e555366f7  go.mod' | sha256sum -c -; \\\n"
+    "    echo '620c6071eb02ecd06b76314e608a46bf216b09f05c7ee5cef4b9527181e0708e  go.sum' | sha256sum -c -; \\\n"
+    "    go get go.opentelemetry.io/otel/sdk@v1.47.0 go.opentelemetry.io/otel/trace@v1.47.0 go.opentelemetry.io/otel/sdk/log@v1.47.0; \\\n"
+    "    cp go.mod /tmp/caddy-otel-postget.mod; \\\n"
+    "    cp go.sum /tmp/caddy-otel-postget.sum; \\\n"
+    "    go mod download all; \\\n"
+    "    go mod verify; \\\n"
+    "    cmp go.mod /tmp/caddy-otel-postget.mod; \\\n"
+    "    echo 'bd086257a22d59454c82205069fb743f1713ba4b0c455c7e46e3894448342155  /tmp/caddy-otel-postget.sum' | sha256sum -c -; \\\n"
+    "    echo '0aff67de9b1165fbdc332aaa15ccd8776fee83b34b1c926a8eddb4a4feb550d4  go.mod' | sha256sum -c -; \\\n"
+    "    echo '454e0275f0a0b1dd6e84ed95fffb1a698cb8bdc7f45e2589995422663a41e4e3  go.sum' | sha256sum -c -; \\\n"
     "    test -z \"$(go list -m -f '{{if .Replace}}{{.Path}} => {{.Replace.Path}}{{end}}' all)\"; \\\n"
     "    evidence=/caddy-build-evidence; \\\n"
     '    test -d "$evidence"; \\\n'
@@ -257,7 +275,7 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     '    go list -mod=readonly -deps -json github.com/caddyserver/caddy/v2/cmd/caddy > "$evidence/packages.json"; \\\n'
     '    go list -mod=readonly -deps -f \'{{.ImportPath}}|{{.Dir}}|{{join .Imports " "}}\' github.com/caddyserver/caddy/v2/cmd/caddy > "$evidence/import-graph.txt"; \\\n'
     "    test \"$(go list -mod=readonly -deps -f '{{if eq .ImportPath \"github.com/go-jose/go-jose/v3\"}}{{.Dir}}{{end}}' github.com/caddyserver/caddy/v2/cmd/caddy | awk 'NF')\" = /opt/go-jose-v3.0.5-patched; \\\n"
-    '    go list -m -f \'{{if or (eq .Path "github.com/caddyserver/caddy/v2") (eq .Path "github.com/go-jose/go-jose/v3") (eq .Path "github.com/go-jose/go-jose/v4") (eq .Path "github.com/klauspost/compress") (eq .Path "google.golang.org/grpc") (eq .Path "golang.org/x/crypto") (eq .Path "golang.org/x/mod") (eq .Path "golang.org/x/net") (eq .Path "golang.org/x/sync") (eq .Path "golang.org/x/sys") (eq .Path "golang.org/x/telemetry") (eq .Path "golang.org/x/term") (eq .Path "golang.org/x/text") (eq .Path "golang.org/x/tools")}}{{.Path}} {{.Version}}{{end}}\' all \\\n'
+    '    go list -m -f \'{{if or (eq .Path "github.com/caddyserver/caddy/v2") (eq .Path "github.com/go-jose/go-jose/v3") (eq .Path "github.com/go-jose/go-jose/v4") (eq .Path "github.com/klauspost/compress") (eq .Path "go.opentelemetry.io/otel") (eq .Path "go.opentelemetry.io/otel/log") (eq .Path "go.opentelemetry.io/otel/metric") (eq .Path "go.opentelemetry.io/otel/metric/x") (eq .Path "go.opentelemetry.io/otel/sdk") (eq .Path "go.opentelemetry.io/otel/sdk/log") (eq .Path "go.opentelemetry.io/otel/sdk/metric") (eq .Path "go.opentelemetry.io/otel/trace") (eq .Path "google.golang.org/grpc") (eq .Path "golang.org/x/crypto") (eq .Path "golang.org/x/mod") (eq .Path "golang.org/x/net") (eq .Path "golang.org/x/sync") (eq .Path "golang.org/x/sys") (eq .Path "golang.org/x/telemetry") (eq .Path "golang.org/x/term") (eq .Path "golang.org/x/text") (eq .Path "golang.org/x/tools")}}{{.Path}} {{.Version}}{{end}}\' all \\\n'
     "      | awk 'NF' \\\n"
     "      | LC_ALL=C sort > /tmp/caddy-governed-graph; \\\n"
     "    printf '%s\\n' \\\n"
@@ -265,18 +283,26 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     "      'github.com/go-jose/go-jose/v3 v3.0.5' \\\n"
     "      'github.com/go-jose/go-jose/v4 v4.1.6' \\\n"
     "      'github.com/klauspost/compress v1.20.2' \\\n"
-    "      'golang.org/x/crypto v0.58.0' \\\n"
-    "      'golang.org/x/mod v0.41.0' \\\n"
-    "      'golang.org/x/net v0.62.0' \\\n"
-    "      'golang.org/x/sync v0.24.0' \\\n"
-    "      'golang.org/x/sys v0.49.0' \\\n"
-    "      'golang.org/x/telemetry v0.0.0-20260924152758-ed294f943157' \\\n"
-    "      'golang.org/x/term v0.47.0' \\\n"
-    "      'golang.org/x/text v0.43.0' \\\n"
-    "      'golang.org/x/tools v0.51.0' \\\n"
+    "      'go.opentelemetry.io/otel v1.47.0' \\\n"
+    "      'go.opentelemetry.io/otel/log v1.47.0' \\\n"
+    "      'go.opentelemetry.io/otel/metric v1.47.0' \\\n"
+    "      'go.opentelemetry.io/otel/metric/x v0.69.0' \\\n"
+    "      'go.opentelemetry.io/otel/sdk v1.47.0' \\\n"
+    "      'go.opentelemetry.io/otel/sdk/log v1.47.0' \\\n"
+    "      'go.opentelemetry.io/otel/sdk/metric v1.47.0' \\\n"
+    "      'go.opentelemetry.io/otel/trace v1.47.0' \\\n"
+    "      'golang.org/x/crypto v0.60.0' \\\n"
+    "      'golang.org/x/mod v0.42.0' \\\n"
+    "      'golang.org/x/net v0.64.0' \\\n"
+    "      'golang.org/x/sync v0.25.0' \\\n"
+    "      'golang.org/x/sys v0.50.0' \\\n"
+    "      'golang.org/x/telemetry v0.0.0-20261009151841-97e8ea77aa2a' \\\n"
+    "      'golang.org/x/term v0.48.0' \\\n"
+    "      'golang.org/x/text v0.44.0' \\\n"
+    "      'golang.org/x/tools v0.52.0' \\\n"
     "      'google.golang.org/grpc v1.83.2' \\\n"
     "      | LC_ALL=C sort > /tmp/caddy-expected-graph; \\\n"
-    "    test \"$(wc -l < /tmp/caddy-governed-graph | tr -d '[:space:]')\" = '14'; \\\n"
+    "    test \"$(wc -l < /tmp/caddy-governed-graph | tr -d '[:space:]')\" = '22'; \\\n"
     "    cmp /tmp/caddy-expected-graph /tmp/caddy-governed-graph; \\\n"
     "    go build -mod=readonly -trimpath \\\n"
     "      -ldflags '-X github.com/caddyserver/caddy/v2.CustomVersion=v2.11.9' \\\n"
@@ -286,29 +312,36 @@ EXPECTED_CADDY_BUILDER_STAGE = (
     "    go version -m /go/bin/caddy > /tmp/caddy-binary-metadata; \\\n"
     "    cat /tmp/caddy-binary-metadata; \\\n"
     '    test "$(awk \'$1 == "dep" { dependency=$2 "@" $3 } $1 == "=>" { print dependency "=>" $2 "@" $3 }\' /tmp/caddy-binary-metadata)" = \'github.com/go-jose/go-jose/v3@v3.0.5=>/opt/go-jose-v3.0.5-patched@(devel)\'; \\\n'
-    '    awk \'$1 == "mod" && $2 == "github.com/caddyserver/caddy/v2" { print $1, $2, $3 } $1 == "dep" && ($2 == "github.com/go-jose/go-jose/v3" || $2 == "github.com/go-jose/go-jose/v4" || $2 == "github.com/klauspost/compress" || $2 == "google.golang.org/grpc" || $2 == "golang.org/x/crypto" || $2 == "golang.org/x/net" || $2 == "golang.org/x/sync" || $2 == "golang.org/x/sys" || $2 == "golang.org/x/term" || $2 == "golang.org/x/text") { print $1, $2, $3 }\' /tmp/caddy-binary-metadata \\\n'
+    '    awk \'$1 == "mod" && $2 == "github.com/caddyserver/caddy/v2" { print $1, $2, $3 } $1 == "dep" && ($2 == "github.com/go-jose/go-jose/v3" || $2 == "github.com/go-jose/go-jose/v4" || $2 == "github.com/klauspost/compress" || $2 == "go.opentelemetry.io/otel" || $2 == "go.opentelemetry.io/otel/log" || $2 == "go.opentelemetry.io/otel/metric" || $2 == "go.opentelemetry.io/otel/metric/x" || $2 == "go.opentelemetry.io/otel/sdk" || $2 == "go.opentelemetry.io/otel/sdk/log" || $2 == "go.opentelemetry.io/otel/sdk/metric" || $2 == "go.opentelemetry.io/otel/trace" || $2 == "google.golang.org/grpc" || $2 == "golang.org/x/crypto" || $2 == "golang.org/x/net" || $2 == "golang.org/x/sync" || $2 == "golang.org/x/sys" || $2 == "golang.org/x/term" || $2 == "golang.org/x/text") { print $1, $2, $3 }\' /tmp/caddy-binary-metadata \\\n'
     "      | LC_ALL=C sort > /tmp/caddy-governed-binary; \\\n"
     "    printf '%s\\n' \\\n"
     "      'mod github.com/caddyserver/caddy/v2 v2.11.9' \\\n"
     "      'dep github.com/go-jose/go-jose/v3 v3.0.5' \\\n"
     "      'dep github.com/go-jose/go-jose/v4 v4.1.6' \\\n"
     "      'dep github.com/klauspost/compress v1.20.2' \\\n"
-    "      'dep golang.org/x/crypto v0.58.0' \\\n"
-    "      'dep golang.org/x/net v0.62.0' \\\n"
-    "      'dep golang.org/x/sync v0.24.0' \\\n"
-    "      'dep golang.org/x/sys v0.49.0' \\\n"
-    "      'dep golang.org/x/term v0.47.0' \\\n"
-    "      'dep golang.org/x/text v0.43.0' \\\n"
+    "      'dep go.opentelemetry.io/otel v1.47.0' \\\n"
+    "      'dep go.opentelemetry.io/otel/log v1.47.0' \\\n"
+    "      'dep go.opentelemetry.io/otel/metric v1.47.0' \\\n"
+    "      'dep go.opentelemetry.io/otel/sdk v1.47.0' \\\n"
+    "      'dep go.opentelemetry.io/otel/sdk/log v1.47.0' \\\n"
+    "      'dep go.opentelemetry.io/otel/sdk/metric v1.47.0' \\\n"
+    "      'dep go.opentelemetry.io/otel/trace v1.47.0' \\\n"
+    "      'dep golang.org/x/crypto v0.60.0' \\\n"
+    "      'dep golang.org/x/net v0.64.0' \\\n"
+    "      'dep golang.org/x/sync v0.25.0' \\\n"
+    "      'dep golang.org/x/sys v0.50.0' \\\n"
+    "      'dep golang.org/x/term v0.48.0' \\\n"
+    "      'dep golang.org/x/text v0.44.0' \\\n"
     "      'dep google.golang.org/grpc v1.83.2' \\\n"
     "      | LC_ALL=C sort > /tmp/caddy-expected-binary; \\\n"
-    "    test \"$(wc -l < /tmp/caddy-governed-binary | tr -d '[:space:]')\" = '11'; \\\n"
+    "    test \"$(wc -l < /tmp/caddy-governed-binary | tr -d '[:space:]')\" = '18'; \\\n"
     "    cmp /tmp/caddy-expected-binary /tmp/caddy-governed-binary; \\\n"
     '    sha256sum -c "$evidence/build-module.sha256"; \\\n'
     '    verify_jose_source /opt/go-jose-v3.0.5-patched 72 "$patched_tree" post-build; \\\n'
     '    verify_jose_source "$original_dir" 71 "$original_tree" original-post-build; \\\n'
     '    verify_stdlib() { ( test ! -L "$1"; test -d "$1"; cd "$1"; test -z "$(find . -mindepth 1 ! -type d ! -type f -print)"; find . -type f -exec sha256sum {} + | LC_ALL=C sort > "$evidence/$2"; test "$(sha256sum "$evidence/$2" | cut -d\' \' -f1)" = "$3"; ); }; \\\n'
-    '    verify_stdlib "$GOROOT" stdlib-post-build-tree.sha256 ce66b041c82c993b0a8ecff307fff975dab42b50e6f25c296c55f1bec550224c; \\\n'
-    "    verify_stdlib /usr/local/go stdlib-original-post-build-tree.sha256 cd0e29a237713551aba930d7f3976b03b361fb7b1e885ad308266d3b19c63ea4; \\\n"
+    '    verify_stdlib "$GOROOT" stdlib-post-build-tree.sha256 b54452b42c5eb16148285741b76674e00b7c7d90e2cd4bbcb813720a51d8e447; \\\n'
+    "    verify_stdlib /usr/local/go stdlib-original-post-build-tree.sha256 8e2c8b62260d331663e556555c58e065b516114e283e1dd21a244f5e14ba9222; \\\n"
     '    cp /tmp/caddy-binary-metadata "$evidence/build-info.txt"; \\\n'
     '    sha256sum /go/bin/caddy > "$evidence/binary.sha256"; \\\n'
     '    rm "$evidence/packages.json"; \\\n'
@@ -346,7 +379,7 @@ EXPECTED_CADDY_FINAL_STAGE = (
             'LABEL org.opencontainers.image.title="PulsePlate Caddy SPA shell" \\',
             (
                 '      org.opencontainers.image.description="Caddy 2.11.9 rebuilt with '
-                'Go 1.26.11 and PulsePlate frontend assets"'
+                'Go 1.26.12 and PulsePlate frontend assets"'
             ),
             "",
             "# Compare the standard module surface before replacing the upstream binary.",
@@ -375,9 +408,9 @@ EXPECTED_CADDY_FINAL_STAGE = (
             '      "c-ares>=1.34.8-r0" \\',
             '      "curl>=8.20.0-r0" \\',
             '      "libcurl>=8.20.0-r0" \\',
-            '      "busybox>=1.37.0-r32" \\',
-            '      "busybox-binsh>=1.37.0-r32" \\',
-            '      "ssl_client>=1.37.0-r32" \\',
+            '      "busybox>=1.37.0-r35" \\',
+            '      "busybox-binsh>=1.37.0-r35" \\',
+            '      "ssl_client>=1.37.0-r35" \\',
             '      "libcrypto3>=3.5.10-r0" \\',
             '      "libssl3>=3.5.10-r0" \\',
             '      "zlib>=1.4-r0"; \\',
@@ -390,7 +423,7 @@ EXPECTED_CADDY_FINAL_STAGE = (
             ),
             (
                 "    caddy build-info | awk -F '\\t' '$1 == \"go\" && $2 == "
-                '"go1.26.11" { found=1 } END { exit found ? 0 : 1 }\'; \\'
+                '"go1.26.12" { found=1 } END { exit found ? 0 : 1 }\'; \\'
             ),
             "    rm -f /tmp/caddy-official-modules /tmp/caddy-rebuilt-modules",
             "",
@@ -544,6 +577,29 @@ def test_caddy_dockerfile_owns_exact_hardened_build_recipe() -> None:
         < text.index(compress_upgrade)
         < text.index("go mod verify", text.index(compress_upgrade))
     )
+    fixed_xnet_get = "go get golang.org/x/net@v0.64.0"
+    assert text.count(fixed_xnet_get) == 1
+    fixed_xnet_start = text.index(fixed_xnet_get)
+    assert (
+        text.index("go mod verify", text.index(compress_upgrade))
+        < fixed_xnet_start
+        < text.index("go mod download all", fixed_xnet_start)
+        < text.index("go mod verify", fixed_xnet_start)
+    )
+    otel_get = (
+        "go get go.opentelemetry.io/otel/sdk@v1.47.0 go.opentelemetry.io/otel/trace@v1.47.0 "
+        "go.opentelemetry.io/otel/sdk/log@v1.47.0"
+    )
+    assert text.count(otel_get) == 1
+    otel_start = text.index(otel_get)
+    assert (
+        text.index("go mod verify", fixed_xnet_start)
+        < otel_start
+        < text.index("go mod download all", otel_start)
+        < text.index("go mod verify", otel_start)
+        < text.index("go mod edit -replace=")
+    )
+    assert "dep go.opentelemetry.io/otel/metric/x " not in text
     assert '"musl>=1.2.6-r3"' in text and '"musl-utils>=1.2.6-r3"' in text
     assert '"GOPROXY=https://proxy.golang.org,direct"' not in text
     for exact_graph_identity in (
@@ -551,16 +607,24 @@ def test_caddy_dockerfile_owns_exact_hardened_build_recipe() -> None:
         "github.com/go-jose/go-jose/v3 v3.0.5",
         "github.com/go-jose/go-jose/v4 v4.1.6",
         "github.com/klauspost/compress v1.20.2",
+        "go.opentelemetry.io/otel v1.47.0",
+        "go.opentelemetry.io/otel/log v1.47.0",
+        "go.opentelemetry.io/otel/metric v1.47.0",
+        "go.opentelemetry.io/otel/metric/x v0.69.0",
+        "go.opentelemetry.io/otel/sdk v1.47.0",
+        "go.opentelemetry.io/otel/sdk/log v1.47.0",
+        "go.opentelemetry.io/otel/sdk/metric v1.47.0",
+        "go.opentelemetry.io/otel/trace v1.47.0",
         "google.golang.org/grpc v1.83.2",
-        "golang.org/x/crypto v0.58.0",
-        "golang.org/x/mod v0.41.0",
-        "golang.org/x/net v0.62.0",
-        "golang.org/x/sync v0.24.0",
-        "golang.org/x/sys v0.49.0",
-        "golang.org/x/telemetry v0.0.0-20260924152758-ed294f943157",
-        "golang.org/x/term v0.47.0",
-        "golang.org/x/text v0.43.0",
-        "golang.org/x/tools v0.51.0",
+        "golang.org/x/crypto v0.60.0",
+        "golang.org/x/mod v0.42.0",
+        "golang.org/x/net v0.64.0",
+        "golang.org/x/sync v0.25.0",
+        "golang.org/x/sys v0.50.0",
+        "golang.org/x/telemetry v0.0.0-20261009151841-97e8ea77aa2a",
+        "golang.org/x/term v0.48.0",
+        "golang.org/x/text v0.44.0",
+        "golang.org/x/tools v0.52.0",
     ):
         assert f"'{exact_graph_identity}'" in text
     assert "test -z \"$(go list -m -f '{{if .Replace}}" in text
@@ -574,13 +638,20 @@ def test_caddy_dockerfile_owns_exact_hardened_build_recipe() -> None:
         "dep github.com/go-jose/go-jose/v3 v3.0.5",
         "dep github.com/go-jose/go-jose/v4 v4.1.6",
         "dep github.com/klauspost/compress v1.20.2",
+        "dep go.opentelemetry.io/otel v1.47.0",
+        "dep go.opentelemetry.io/otel/log v1.47.0",
+        "dep go.opentelemetry.io/otel/metric v1.47.0",
+        "dep go.opentelemetry.io/otel/sdk v1.47.0",
+        "dep go.opentelemetry.io/otel/sdk/log v1.47.0",
+        "dep go.opentelemetry.io/otel/sdk/metric v1.47.0",
+        "dep go.opentelemetry.io/otel/trace v1.47.0",
         "dep google.golang.org/grpc v1.83.2",
-        "dep golang.org/x/crypto v0.58.0",
-        "dep golang.org/x/net v0.62.0",
-        "dep golang.org/x/sync v0.24.0",
-        "dep golang.org/x/sys v0.49.0",
-        "dep golang.org/x/term v0.47.0",
-        "dep golang.org/x/text v0.43.0",
+        "dep golang.org/x/crypto v0.60.0",
+        "dep golang.org/x/net v0.64.0",
+        "dep golang.org/x/sync v0.25.0",
+        "dep golang.org/x/sys v0.50.0",
+        "dep golang.org/x/term v0.48.0",
+        "dep golang.org/x/text v0.44.0",
     ):
         assert f"'{exact_binary_identity}'" in text
     assert '"c-ares>=1.34.8-r0"' in text
@@ -703,6 +774,22 @@ def test_caddy_cve_owner_and_ledger_remain_one_bounded_contract() -> None:
         "final-sum-unbound",
         "xnet062-floating",
         "xnet062-reordered",
+        "xnet064-omitted",
+        "xnet064-duplicate",
+        "xnet064-downgraded",
+        "xnet064-floating",
+        "xnet064-post-get-sum-unbound",
+        "xnet064-final-sum-unbound",
+        "xnet064-final-go-mod-unbound",
+        "otel-sdk-omitted",
+        "otel-trace-substituted",
+        "otel-log-stale",
+        "otel-extra-closure-action",
+        "otel-go-mod-unbound",
+        "otel-post-get-sum-unbound",
+        "otel-final-sum-unbound",
+        "otel-linked-stale",
+        "otel-metric-x-stale",
         "post-get-sum-omitted",
         "final-sum-omitted",
         "final-go-mod-unbound",
@@ -753,7 +840,7 @@ def test_caddy_builder_stage_snapshot_rejects_dependency_contract_drift(case: st
         )
     elif case == "graph-fixed-binary-stale":
         candidate = source.replace(
-            "      'dep golang.org/x/crypto v0.58.0' \\\n",
+            "      'dep golang.org/x/crypto v0.60.0' \\\n",
             "      'dep golang.org/x/crypto v0.54.0' \\\n",
             1,
         )
@@ -778,6 +865,15 @@ def test_caddy_builder_stage_snapshot_rejects_dependency_contract_drift(case: st
         action = "    go get golang.org/x/net@v0.62.0; \\\n"
         incumbent = "    go get github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.9; \\\n"
         candidate = source.replace(action, "", 1).replace(incumbent, action + incumbent, 1)
+    elif case in ("xnet064-omitted", "xnet064-duplicate", "xnet064-downgraded", "xnet064-floating"):
+        action = "    go get golang.org/x/net@v0.64.0; \\\n"
+        replacement = {
+            "xnet064-omitted": "",
+            "xnet064-duplicate": action * 2,
+            "xnet064-downgraded": action.replace("v0.64.0", "v0.62.0"),
+            "xnet064-floating": action.replace("v0.64.0", "latest"),
+        }[case]
+        candidate = source.replace(action, replacement, 1)
     elif case in ("post-get-sum-omitted", "final-sum-omitted"):
         expected_check = {
             "post-get-sum-omitted": "    echo 'f5d9289fa0e27604a936ed5e35368db876398dac62154b9a6af9d0d2a891f7d9  /tmp/caddy-xnet062-postget.sum' | sha256sum -c -; \\\n",
@@ -786,7 +882,7 @@ def test_caddy_builder_stage_snapshot_rejects_dependency_contract_drift(case: st
         candidate = source.replace(expected_check, "", 1)
     elif case == "final-go-mod-unbound":
         candidate = source.replace(
-            "2fe5b4ec98da3f364435b074d4a031c14848fa49e688b726ecc6a9fd1b09f70d", "0" * 64, 1
+            "3372f7c85eeed1d9c373085f3591fac26eebaab3697a7bdcef0efe5138842e12", "0" * 64, 1
         )
     elif case == "go-mod-comparison-omitted":
         candidate = source.replace("    cmp go.mod /tmp/caddy-xnet062-postget.mod; \\\n", "", 1)
@@ -796,10 +892,43 @@ def test_caddy_builder_stage_snapshot_rejects_dependency_contract_drift(case: st
             "final-sum-unbound": "be8f44f7e591bcaa54412fe5f3061235596be2faf9bd3f5fdece0106fea45338",
         }[case]
         candidate = source.replace(digest, "0" * 64, 1)
+    elif case.startswith("otel-"):
+        before, after = {
+            "otel-sdk-omitted": ("go.opentelemetry.io/otel/sdk@v1.47.0 ", ""),
+            "otel-trace-substituted": ("/otel/trace@v1.47.0", "/otel/sdk/trace@v1.47.0"),
+            "otel-log-stale": ("/otel/sdk/log@v1.47.0", "/otel/sdk/log@v0.22.0"),
+            "otel-extra-closure-action": (
+                "/otel/sdk/log@v1.47.0",
+                "/otel/sdk/log@v1.47.0 go.opentelemetry.io/otel@v1.47.0",
+            ),
+            "otel-go-mod-unbound": (
+                "0aff67de9b1165fbdc332aaa15ccd8776fee83b34b1c926a8eddb4a4feb550d4",
+                "0" * 64,
+            ),
+            "otel-post-get-sum-unbound": (
+                "bd086257a22d59454c82205069fb743f1713ba4b0c455c7e46e3894448342155",
+                "0" * 64,
+            ),
+            "otel-final-sum-unbound": (
+                "454e0275f0a0b1dd6e84ed95fffb1a698cb8bdc7f45e2589995422663a41e4e3",
+                "0" * 64,
+            ),
+            "otel-linked-stale": ("dep go.opentelemetry.io/otel/sdk v1.47.0", "dep stale"),
+            "otel-metric-x-stale": ("/otel/metric/x v0.69.0", "/otel/metric/x v0.68.0"),
+        }[case]
+        assert source.count(before) == 1
+        candidate = source.replace(before, after, 1)
+    elif case.startswith("xnet064-"):
+        digest = {
+            "xnet064-post-get-sum-unbound": "a879b6cb7b7953edd90c4a5de07019899be23a9a540121997e0d68ed5de8f172",
+            "xnet064-final-sum-unbound": "620c6071eb02ecd06b76314e608a46bf216b09f05c7ee5cef4b9527181e0708e",
+            "xnet064-final-go-mod-unbound": "1221f1483e28f8c70fe669641fe85187e610fa98b8254b7097d6a47e555366f7",
+        }[case]
+        candidate = source.replace(digest, "0" * 64, 1)
     else:
         assert case == "binary-fixed-graph-stale"
         candidate = source.replace(
-            "      'golang.org/x/crypto v0.58.0' \\\n",
+            "      'golang.org/x/crypto v0.60.0' \\\n",
             "      'golang.org/x/crypto v0.54.0' \\\n",
             1,
         )
@@ -823,6 +952,8 @@ def test_caddy_dockerfile_keeps_closed_fixed_openssl_final_stage_recipe() -> Non
         "insert-after-transaction",
         "lower-zlib-floor",
         "lower-busybox-floor",
+        "lower-busybox-binsh-floor",
+        "lower-ssl-client-floor",
     ),
 )
 def test_caddy_openssl_final_stage_snapshot_rejects_representative_byte_drift(
@@ -832,8 +963,13 @@ def test_caddy_openssl_final_stage_snapshot_rejects_representative_byte_drift(
     _assert_caddy_openssl_runtime_floor_contract(source)
     if case == "lower-floor":
         candidate = source.replace("3.5.10-r0", "3.5.9-r0")
-    elif case == "lower-busybox-floor":
-        candidate = source.replace("busybox>=1.37.0-r32", "busybox>=1.37.0-r31", 1)
+    elif case in {"lower-busybox-floor", "lower-busybox-binsh-floor", "lower-ssl-client-floor"}:
+        package = {
+            "lower-busybox-floor": "busybox",
+            "lower-busybox-binsh-floor": "busybox-binsh",
+            "lower-ssl-client-floor": "ssl_client",
+        }[case]
+        candidate = source.replace(f"{package}>=1.37.0-r35", f"{package}>=1.37.0-r34", 1)
     elif case == "lower-zlib-floor":
         candidate = source.replace("zlib>=1.4-r0", "zlib>=1.3.2-r1", 1)
     elif case == "partial-floor":
@@ -943,7 +1079,14 @@ def test_cd_builds_attests_scans_and_deploys_both_same_job_digests() -> None:
     assert "staging-caddy-${{ github.sha }}" in caddy_with["tags"]
 
     prepare_policy = _named_step(steps, "Prepare Trivy ignore policy")
-    assert prepare_policy.get("continue-on-error") is not True
+    assert prepare_policy.get("continue-on-error") is None
+    assert "if" not in prepare_policy
+    prepare_policy_env = prepare_policy.get("env")
+    assert isinstance(prepare_policy_env, dict)
+    assert prepare_policy_env == {
+        "BACKEND_REF": "${{ steps.staging-image-refs.outputs.backend_ref }}",
+        "BACKEND_DIGEST": "${{ steps.build.outputs.digest }}",
+    }
     assert prepare_policy["run"].splitlines() == [
         "set -euo pipefail",
         "test -f .trivyignore",
@@ -956,6 +1099,8 @@ def test_cd_builds_attests_scans_and_deploys_both_same_job_digests() -> None:
         "test -f .trivyignore-caddy",
         "test ! -L .trivyignore-caddy",
         "test ! -s .trivyignore-caddy",
+        "python3 scripts/ci/check_docker_runtime_dependency_surface.py "
+        '--prepare-staging-policy "$BACKEND_REF"',
     ]
     assert _step_index(steps, "Prepare Trivy ignore policy") + 1 == _step_index(
         steps, "Scan staged backend image"
@@ -987,7 +1132,7 @@ def test_cd_builds_attests_scans_and_deploys_both_same_job_digests() -> None:
     for name, digest_ref, cache_dir, policy_contract in (
         (
             "Scan staged backend image",
-            "steps.staging-image-refs.outputs.backend_ref",
+            prepare_policy_env["BACKEND_REF"],
             "/tmp/trivy-cache-staging-backend",
             {
                 "trivyignores": ".trivyignore",
@@ -996,12 +1141,13 @@ def test_cd_builds_attests_scans_and_deploys_both_same_job_digests() -> None:
         ),
         (
             "Scan staged Caddy image",
-            "steps.staging-image-refs.outputs.caddy_ref",
+            "${{ steps.staging-image-refs.outputs.caddy_ref }}",
             "/tmp/trivy-cache-staging-caddy",
             {"trivyignores": ".trivyignore-caddy"},
         ),
     ):
         step = _named_step(steps, name)
+        assert "if" not in step
         assert step.get("continue-on-error") is None
         assert step["uses"] == TRIVY_ACTION
         assert step["env"] == {
@@ -1011,16 +1157,21 @@ def test_cd_builds_attests_scans_and_deploys_both_same_job_digests() -> None:
         assert isinstance(with_block, dict)
         assert with_block == {
             **common_scan_contract,
-            "image-ref": "${{ " + digest_ref + " }}",
+            "image-ref": digest_ref,
             **policy_contract,
             "cache-dir": cache_dir,
         }
 
     image_refs = _named_step(steps, "Validate immutable staging image references")
+    assert image_refs["id"] == "staging-image-refs"
     image_refs_env = image_refs.get("env")
     assert isinstance(image_refs_env, dict)
-    assert image_refs_env["BACKEND_DIGEST"] == "${{ steps.build.outputs.digest }}"
+    assert image_refs_env["BACKEND_DIGEST"] == prepare_policy_env["BACKEND_DIGEST"]
     assert image_refs_env["CADDY_DIGEST"] == "${{ steps.build-caddy.outputs.digest }}"
+    assert (
+        'echo "backend_ref=${IMAGE_REPOSITORY}@${BACKEND_DIGEST}" >> "$GITHUB_OUTPUT"'
+        in image_refs["run"].splitlines()
+    )
 
     preflight = _named_step(steps, "Verify remote staging deploy contract")
     preflight_env = preflight.get("env")
@@ -1381,16 +1532,17 @@ def test_production_quick_fix_rebuilds_and_verifies_hardened_caddy() -> None:
     assert pull_index < build_index < up_index < version_index < build_info_index < success_index
     assert "dc pull ||" not in text
     assert 'CADDY_VERSION_TOKEN" != "v2.11.9"' in text
-    assert 'CADDY_GO_VERSION" != "go1.26.11"' in text
+    assert 'CADDY_GO_VERSION" != "go1.26.12"' in text
     assert "*v2.11.9*" not in text
-    assert "*go1.26.11*" not in text
+    assert "*go1.26.12*" not in text
 
 
 @pytest.mark.parametrize(
     ("caddy_version", "build_info", "expected_error"),
     (
-        ("v2.11.90 h1:test", "go\tgo1.26.11\n", "Expected Caddy v2.11.9"),
-        ("v2.11.9 h1:test", "go\tgo1.26.110\n", "Expected Caddy built with Go 1.26.11"),
+        ("v2.11.90 h1:test", "go\tgo1.26.12\n", "Expected Caddy v2.11.9"),
+        ("v2.11.9 h1:test", "go\tgo1.26.11\n", "Expected Caddy built with Go 1.26.12"),
+        ("v2.11.9 h1:test", "go\tgo1.26.120\n", "Expected Caddy built with Go 1.26.12"),
     ),
 )
 def test_production_quick_fix_rejects_inexact_caddy_identity(
@@ -1414,7 +1566,7 @@ def test_production_quick_fix_fails_closed_when_readiness_fails(tmp_path: Path) 
     completed = _run_production_quick_fix(
         tmp_path,
         caddy_version="v2.11.9 h1:test",
-        go_version="go1.26.11",
+        go_version="go1.26.12",
         curl_exit=22,
     )
 
@@ -1429,7 +1581,7 @@ def test_production_quick_fix_redacts_duplicate_secret_values(tmp_path: Path) ->
     completed = _run_production_quick_fix(
         tmp_path,
         caddy_version="v2.11.9 h1:test",
-        go_version="go1.26.11",
+        go_version="go1.26.12",
         extra_env=(
             f"POSTGRES_PASSWORD={password_sentinel}\n"
             f"DATABASE_URL=postgresql+psycopg://pulseplate:{dsn_sentinel}@db/pulseplate\n"
@@ -1460,7 +1612,7 @@ def test_production_quick_fix_rejects_compose_normalized_duplicate_keys(
     completed = _run_production_quick_fix(
         tmp_path,
         caddy_version="v2.11.9 h1:test",
-        go_version="go1.26.11",
+        go_version="go1.26.12",
         extra_env=f"{duplicate_line}\n",
     )
 
@@ -1481,7 +1633,7 @@ def test_production_quick_fix_fails_closed_when_env_file_is_missing(tmp_path: Pa
     completed = _run_production_quick_fix(
         tmp_path,
         caddy_version="v2.11.9 h1:test",
-        go_version="go1.26.11",
+        go_version="go1.26.12",
         create_env=False,
     )
 
@@ -1495,7 +1647,7 @@ def test_production_quick_fix_replaces_env_atomically_with_preserved_mode(tmp_pa
     completed = _run_production_quick_fix(
         tmp_path,
         caddy_version="v2.11.9 h1:test",
-        go_version="go1.26.11",
+        go_version="go1.26.12",
     )
 
     env_path = tmp_path / "production" / ".env"
@@ -1533,7 +1685,7 @@ def test_production_quick_fix_normalizes_managed_flag_cleanup(
     completed = _run_production_quick_fix(
         tmp_path,
         caddy_version="v2.11.9 h1:test",
-        go_version="go1.26.11",
+        go_version="go1.26.12",
         extra_env=f"{legacy_line}\n",
     )
 
@@ -1751,7 +1903,7 @@ def _assert_checkpoint_native_job(workflow: dict[str, object]) -> None:
     scan = _job(workflow, "prometheus-image-security-pr")
     assert (
         scan["timeout-minutes"]
-        == "${{ fromJSON(vars.ALERTMANAGER_CD_PR_JOB_TIMEOUT_MINUTES || '170') }}"
+        == "${{ fromJSON(vars.ALERTMANAGER_CD_PR_JOB_TIMEOUT_MINUTES || '190') }}"
     )
     assert not any(step.get("id") == "checkpoint-native" for step in _steps(scan))
     job = _job(workflow, "obs2a-checkpoint-native")
@@ -1762,7 +1914,7 @@ def _assert_checkpoint_native_job(workflow: dict[str, object]) -> None:
     ), "checkpoint_native_scan_result"
     assert (
         job["timeout-minutes"]
-        == "${{ fromJSON(vars.ALERTMANAGER_NATIVE_JOB_TIMEOUT_MINUTES || '110') }}"
+        == "${{ fromJSON(vars.ALERTMANAGER_NATIVE_JOB_TIMEOUT_MINUTES || '130') }}"
     )
     assert job.get("permissions") == {
         "contents": "read",
@@ -2327,14 +2479,14 @@ def _assert_checkpoint_pr_native_job(workflow: dict[str, object]) -> None:
     assert lint["env"] == {
         "PROMETHEUS_CONSUME_SECONDS": "900",
         "PROMETHEUS_CLEANUP_SECONDS": "120",
-        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '190') }}",
+        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '305') }}",
         "ALERTMANAGER_CALLER_KIND": "ci-lint",
         "ALERTMANAGER_GENERIC_NATIVE_MINUTES": "${{ vars.OBS2A_NATIVE_JOB_TIMEOUT_MINUTES || '40' }}",
-        "ALERTMANAGER_LINT_CHECK_MINUTES": "${{ vars.CI_LINT_CHECKS_TIMEOUT_MINUTES || '60' }}",
+        "ALERTMANAGER_LINT_CHECK_MINUTES": "${{ vars.CI_LINT_CHECKS_TIMEOUT_MINUTES || '150' }}",
     }
     assert "environment" not in lint
     assert lint["if"] == "${{ !cancelled() }}"
-    assert lint["timeout-minutes"] == "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '190') }}"
+    assert lint["timeout-minutes"] == "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '305') }}"
     steps = _steps(lint)
     prerequisite = _named_step(steps, "Enforce prerequisite results")
     assert (
@@ -2390,7 +2542,7 @@ def _assert_checkpoint_pr_native_job(workflow: dict[str, object]) -> None:
         "PROMETHEUS_ROUTE_HEAD": "${{ steps.checkpoint-route.outputs.head }}",
         "PROMETHEUS_ROUTE_BASE": "${{ steps.checkpoint-route.outputs.base }}",
         "PROMETHEUS_CLASSIFIED_MODE": "${{ steps.checkpoint-route.outputs.mode }}",
-        "PROMETHEUS_SELECT_SECONDS": "60",
+        "PROMETHEUS_SELECT_SECONDS": "100",
     }
     for variable, field in (
         ("PROMETHEUS_ROUTE_HEAD", "head"),
@@ -2548,13 +2700,71 @@ def test_checkpoint_pr_native_proxy_prerequisite_fails_closed(proxy_result: str)
     assert bash is not None
     result = subprocess.run(
         [bash, "-c", prerequisite["run"]],
-        env={"PATH": os.defpath, "PRIVATE_PYTHON_PROXY_HEALTH_RESULT": proxy_result},
+        env={
+            "PATH": os.defpath,
+            "PRIVATE_PYTHON_PROXY_HEALTH_RESULT": proxy_result,
+            "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "305",
+            "ALERTMANAGER_LINT_CHECK_MINUTES": "150",
+            "ALERTMANAGER_GENERIC_NATIVE_MINUTES": "40",
+        },
         capture_output=True,
         text=True,
         timeout=10,
         check=False,
     )
     assert (result.returncode == 0) is (proxy_result == "success")
+
+
+@pytest.mark.parametrize(
+    ("lint_minutes", "job_minutes", "native_minutes", "accepted"),
+    [
+        ("60", "215", "40", True),
+        ("150", "305", "40", True),
+        ("150", "306", "40", True),
+        ("205", "360", "40", True),
+        ("59", "360", "40", False),
+        ("206", "360", "40", False),
+        ("60", "214", "40", False),
+        ("150", "304", "40", False),
+        ("205", "359", "40", False),
+        ("205", "361", "40", False),
+        ("", "305", "40", False),
+        ("0150", "305", "40", False),
+        ("150.0", "305", "40", False),
+        ("150", " 305", "40", False),
+        ("150", "3e2", "40", False),
+        ("150", "305", "41", False),
+    ],
+)
+@pytest.mark.parametrize("event", ["pull_request", "push"])
+def test_ci_lint_always_checks_timeout_budget_before_checkout(
+    lint_minutes: str, job_minutes: str, native_minutes: str, accepted: bool, event: str
+) -> None:
+    steps = _steps(_job(_workflow(REPO_ROOT / ".github/workflows/ci.yml"), "lint"))
+    prerequisite = steps[0]
+    assert prerequisite["name"] == "Enforce prerequisite results"
+    assert "if" not in prerequisite and "continue-on-error" not in prerequisite
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(
+        [bash, "-e", "-o", "pipefail", "-c", prerequisite["run"]],
+        env={
+            "PATH": os.defpath,
+            "GITHUB_EVENT_NAME": event,
+            "PRIVATE_PYTHON_PROXY_HEALTH_RESULT": "success",
+            "ALERTMANAGER_JOB_TIMEOUT_MINUTES": job_minutes,
+            "ALERTMANAGER_LINT_CHECK_MINUTES": lint_minutes,
+            "ALERTMANAGER_GENERIC_NATIVE_MINUTES": native_minutes,
+        },
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == (0 if accepted else 1), output
+    if not accepted:
+        assert "::error::Invalid CI lint timeout budget" in output
 
 
 @pytest.mark.parametrize(
@@ -3347,7 +3557,7 @@ def test_caddy_counterfactual_metadata_owns_no_compiler_or_final_recipe_mutation
     assert 'for label in ("a", "b")' in source
     assert '"go_build_invocations": 0' in source
     assert (
-        "validate_caddy_xnet062_metadata(output, deadline=native.deadline, compress=compress)"
+        "validate_caddy_xnet062_metadata(output, deadline=native.deadline, compress=compress, xnet064=xnet064, otel=otel)"
         in source
     )
     checker = inspect.getsource(caddy_surface.validate_caddy_xnet062_metadata)
@@ -3357,6 +3567,8 @@ def test_caddy_counterfactual_metadata_owns_no_compiler_or_final_recipe_mutation
     assert '"/output/$phase-packages.json"' in source
     assert "post-get-go.mod" in source and "module-derivation.patch" in source
     assert 'result["complete_delta"]' in source and 'result["historical_caddy_delta"]' in source
+    assert 'result["xnet064_delta"]' in source
+    assert 'result["otel_delta"]' in source
     assert '"v2.11.4"' in checker and '"v2.11.9"' in checker
     assert "vendor_script" not in source and "secdb_url" not in source
     assert (
@@ -3366,6 +3578,11 @@ def test_caddy_counterfactual_metadata_owns_no_compiler_or_final_recipe_mutation
         < source.index("capture incumbent")
         < source.index("go get golang.org/x/net@v0.62.0")
         < source.index("capture final")
+        < source.index("capture terminal")
+        < source.index("go get golang.org/x/net@v0.64.0")
+        < source.index("capture xnet064")
+        < source.index("go get go.opentelemetry.io/otel/sdk@v1.47.0")
+        < source.index("capture otel")
     )
     build = _named_step(steps, "Build source-patched Caddy candidate")
     assert (
@@ -3426,148 +3643,525 @@ def test_caddy_counterfactual_metadata_owns_no_compiler_or_final_recipe_mutation
     assert retention["with"]["name"] == "caddy-compiler-${{ github.run_id }}-1"
     assert retention["with"]["path"] == "${{ steps.caddy-compiler.outputs.archive }}"
     metadata_upload = _named_step(steps, "Upload counterfactual Caddy metadata")
-    assert (
-        "${{ runner.temp }}/caddy-retained-compiler/context/repo/x86_64"
-        in metadata_upload["with"]["path"]
+    metadata_paths = metadata_upload["with"]["path"].splitlines()
+    assert "${{ runner.temp }}/caddy-retained-compiler/context/payload.pinned" in metadata_paths
+    assert all(
+        "context/repo" not in path and "compiler.oci.tar" not in path for path in metadata_paths
     )
-    assert "compiler.oci.tar" not in metadata_upload["with"]["path"]
 
 
 @pytest.mark.parametrize(
-    "case", ["later", "original", "missing", "duplicate", "nonnumeric", "other-change"]
-)
-def test_caddy_compiler_freezes_only_the_generated_klogd_day(tmp_path: Path, case: str) -> None:
-    repair = (REPO_ROOT / "scripts/ci/caddy_compiler/repair.sh").read_text(encoding="utf-8")
-    start = "build_day=$((SOURCE_DATE_EPOCH / 86400))"
-    assert repair.count(start) == 1
-    normalization = start + repair.split(start, 1)[1]
-    # Redirect the real shell operation into the synthetic root and bind its own expected bytes.
-    approved = "2d860daee2b439f4ee3398871721dbb2140846410d0550ae4f7d1ff9b96e5a26"  # pragma: allowlist secret - public compiler image file SHA-256
-    expected = b"other:!:20000::::::\nklogd:!:20789::::::\n"
-    assert normalization.count(approved) == 1
-    assert normalization.count("/etc/shadow") == 2
-    normalization = normalization.replace(approved, hashlib.sha256(expected).hexdigest())
-    normalization = normalization.replace("/etc/shadow", '"$1"')
-    shadow = tmp_path / "synthetic-accounts"
-    later = expected.replace(b"20789", b"20790")
-    material = {
-        "later": later,
-        "original": expected,
-        "missing": b"other:!:20000::::::\n",
-        "duplicate": later + b"klogd:!:20791::::::\n",
-        "nonnumeric": later.replace(b"20790", b"invalid"),
-        "other-change": later.replace(b"20000", b"20222"),
-    }[case]
-    candidates = tmp_path / "candidates"
-    candidates.mkdir()
-    # Give the real mktemp an explicit owned destination on both macOS and Linux.
-    creation = "shadow=$(mktemp)"
-    assert normalization.count(creation) == 1
-    normalization = normalization.replace(creation, 'shadow=$(mktemp "$2/normalized.XXXXXXXX")')
-    checksum = shutil.which("sha256sum")
-    if checksum is None:
-        shasum = shutil.which("shasum")
-        assert shasum is not None
-        normalization = normalization.replace(
-            "sha256sum -c -", shlex.quote(shasum) + " -a 256 -c -"
-        )
-    else:
-        normalization = normalization.replace("sha256sum -c -", shlex.quote(checksum) + " -c -")
-    shell = shutil.which("sh")
-    assert shell is not None
-
-    def run_normalization() -> subprocess.CompletedProcess[bytes]:
-        return subprocess.run(
-            [shell, "-eu", "-c", normalization, "repair", str(shadow), str(candidates)],
-            env={
-                "PATH": "/usr/bin:/bin",
-                "LC_ALL": "C",
-                "SOURCE_DATE_EPOCH": "1796169600",
-                "TMPDIR": str(candidates),
+    ("step", "active_imports"),
+    [
+        (
+            "Admit existing Caddy producer or exact retained subject",
+            {"CADDY_RETAINED_COMPILER_BYTES"},
+        ),
+        (
+            "Prepare the retained Caddy compiler",
+            {
+                "CADDY_COMPILER_SOURCE",
+                "CADDY_RETAINED_COMPILER_TAG",
+                "native_retained_caddy_compiler_identity",
+                "compiler_member",
+                "ZIP_LIMIT",
             },
-            capture_output=True,
-            check=False,
+        ),
+        (
+            "Qualify Caddy compiler and two independent root derivations",
+            {
+                "CADDY_COMPILER_SOURCE",
+                "CADDY_RETAINED_COMPILER_SOURCE",
+                "CADDY_RETAINED_COMPILER_TAG",
+                "native_retained_caddy_compiler_identity",
+                "native_container_image_identity",
+                "caddy_compiler_manifest",
+            },
+        ),
+        (
+            "Observe all-severity Caddy native report",
+            {
+                "CADDY_COMPILER_SOURCE",
+                "CADDY_RETAINED_COMPILER_TAG",
+                "native_retained_caddy_compiler_identity",
+            },
+        ),
+    ],
+)
+def test_caddy_workflow_imports_current_compiler_profile(
+    step: str, active_imports: set[str]
+) -> None:
+    imports = [
+        node
+        for node in ast.walk(ast.parse(_caddy_inline(step)))
+        if isinstance(node, ast.ImportFrom)
+    ]
+    observed = {
+        imported.name
+        for node in imports
+        if node.module == "scripts.ci.caddy_compiler.retained"
+        for imported in node.names
+    }
+    assert observed == active_imports
+    assert not any(
+        imported.name in active_imports
+        for node in imports
+        if node.module == "scripts.ci.prometheus_source_image"
+        for imported in node.names
+    )
+
+
+def test_caddy_compiler_verifies_stock_go_and_alpine_inventory_offline() -> None:
+    directory = REPO_ROOT / "scripts/ci/caddy_compiler"
+    dockerfile = (directory / "Dockerfile").read_text(encoding="utf-8").splitlines()
+    assert dockerfile == [
+        "FROM golang@sha256:22fd5e8c283a9b316d354936249e36b061c10f6861331230732988d7c39ad3af",
+        "ARG SOURCE_DATE_EPOCH",
+        "RUN --network=none --mount=type=tmpfs,target=/root "
+        "--mount=type=bind,target=/inputs,readonly sh /inputs/repair.sh",
+    ]
+    pins = (directory / "payload.pinned").read_text(encoding="utf-8").splitlines()
+    assert pins == [
+        "1ab3b2ed59d179838467f14adbbbb9d0a852b203653aead268356465c3d4039f  /usr/local/go/bin/go",
+        "51b8bad342f6c505b1be224bf7074f293fb2b2a36f4a0bacc28ad27329a585f4  /usr/local/go/src/net/http/transfer.go",
+        "6930ec308b7355a45486f56baa9c39723ce10ce50584aa03667755b074770db4  /usr/local/go/VERSION",
+        "c052b732278c0ddae64ae49c1e1c0c0243a2657402a3dbd2028d6e75f24b1c8b  /inputs/busybox-1.38.0-r13.apk",
+        "dff14c9e59422138bc9317b8a6eedaf23aae8ed05b82b02a7d3a1dbf12cad7a4  /inputs/busybox-binsh-1.38.0-r13.apk",
+        "5933ae84f4ad0d1e60752ff39a8016e4a649f0e6817f3cb712f82234a7e97b0f  /inputs/ssl_client-1.38.0-r13.apk",
+    ]
+    repair = (directory / "repair.sh").read_text(encoding="utf-8").splitlines()
+    assert [line for line in repair if line and not line.startswith("#")] == [
+        "set -eu",
+        "set -o pipefail",
+        'test "$(cat /etc/alpine-release)" = 3.25.1',
+        'test "$(go version)" = "go version go1.26.12 linux/amd64"',
+        "sha256sum -c /inputs/payload.pinned",
+        "set -- /inputs/*.apk",
+        'test "$#" = 3',
+        'apk --no-network verify "$@"',
+        "cp -p /etc/apk/world /tmp/compiler-world",
+        "apk --no-logfile --no-network --no-cache --repositories-file /dev/null add --upgrade \\",
+        "  /inputs/busybox-1.38.0-r13.apk /inputs/busybox-binsh-1.38.0-r13.apk /inputs/ssl_client-1.38.0-r13.apk",
+        "cp -p /tmp/compiler-world /etc/apk/world",
+        "rm /tmp/compiler-world",
+        "shadow=$(mktemp)",
+        """awk -F: -v OFS=: -v day="$((SOURCE_DATE_EPOCH / 86400))" '""",
+        '  $1 == "klogd" {',
+        "    if ($3 !~ /^[0-9]+$/) exit 1",
+        "    $3 = day",
+        "    found++",
+        "  }",
+        "  { print }",
+        "  END { if (found != 1) exit 1 }",
+        '\' /etc/shadow > "$shadow"',
+        'echo "60f2ec72ae6eb1407b8765eb1dc0815b468d8eaf6d5c57da16083548f35a2201  $shadow" | sha256sum -c -',
+        'cat "$shadow" > /etc/shadow',
+        'rm "$shadow"',
+        """test "$(stat -c '%a:%u:%g' /etc/shadow)" = 640:0:42""",
+        'echo "061dc9aee8f82f806558d60fda09690ddc6efd495f24a7b49b2c74cc2f0c486b  /etc/apk/world" | sha256sum -c -',
+        "inventory=$(apk --no-network --no-cache --repositories-file /dev/null info -v "
+        "| LC_ALL=C sort | sha256sum | cut -d' ' -f1)",
+        'test "$inventory" = 82b3c709a21a01b2a14c4b2b04a3de409552b7a70bbbbd21c3c16454893faa9c',
+        "sha256sum -c /inputs/payload.pinned",
+    ]
+
+
+def test_caddy_compiler_producer_pins_reproducible_output_before_materializing() -> None:
+    script = (REPO_ROOT / "scripts/ci/caddy_compiler/produce.sh").read_text(encoding="utf-8")
+    for line in (
+        "archive_sha=8af6aae793495e32931a1f56f23cd7eed9b788953ccb8061436b0a88717791e5",
+        "manifest_sha=0a48824ab1969e2aa9fe82800d3961847b8795220ed8ca0bf1c25fcbc3c9fa89",
+        "config_sha=f45c6eb00abf7d47419eb45dd80f361f5a747780adaabe1816a9f4fef1968b7b",
+        "go_layer=c47c3303b1366b81636a10ea5346d0373fdfc43f512a0221b170c41406674d1c",
+    ):
+        assert script.splitlines().count(line) == 1
+    materialize = script.split("\nmaterialize() {\n", 1)[1].split("\n}\n", 1)[0]
+    assert (
+        materialize.index('verify_file "$archive_sha" compiler.partial.tar')
+        < materialize.index("tar -xf compiler.partial.tar")
+        < materialize.index('verify_file "$manifest_sha"')
+        < materialize.index('verify_file "$config_sha"')
+        < materialize.index("mv compiler.partial.tar compiler.oci.tar")
+    )
+    assert "-eq 72208384" in script
+    assert "--network=none --no-cache --platform linux/amd64" in script
+    assert "--build-arg SOURCE_DATE_EPOCH=1797465600" in script
+    assert "--tag pp2508-caddy-compiler:go1.26.12-alpine3.25 context" in script
+    assert script.endswith(
+        '\njq -e --arg digest "sha256:$manifest_sha" '
+        "'.\"containerimage.digest\" == $digest' build-metadata.json >/dev/null\nmaterialize\n"
+    )
+    assert "context/repo" not in script and "APK_DIR" not in script
+    acquisition = script.split("\nrepo=https://", 1)[1].split("\ndone\n", 1)[0]
+    assert acquisition.splitlines() == [
+        "dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64",
+        "for pkg in busybox busybox-binsh ssl_client; do",
+        '  name="$pkg-1.38.0-r13.apk"',
+        '  target="context/$name"',
+        """  digest=$(awk -v path="/inputs/$name" '$2 == path {print $1}' context/payload.pinned)""",
+        '  [[ "$digest" =~ ^[a-f0-9]{64}$ ]] || { echo "invalid compiler input pin: $name" >&2; exit 1; }',
+        "  /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/curl --disable --fail --silent --show-error \\",
+        "    --proto '=https' --tlsv1.2 --max-time 45 --max-filesize 2097152 "
+        '--output "$target" "$repo/$name"',
+        '  verify_file "$digest" "$target"',
+        '  chmod 0644 "$target"',
+    ]
+    assert (
+        script.index('if [[ "$mode" == materialize ]]')
+        < script.index('if [[ "$mode" == prepare ]]; then exit 0; fi')
+        < script.index("repo=https://")
+        < script.index("private=$(mktemp")
+        < script.index("client 300s buildx build")
+    )
+
+
+@pytest.mark.parametrize(
+    ("operation", "extra_input"), [("prepare", False), ("prepare", True), ("build", True)]
+)
+def test_caddy_compiler_producer_rejects_the_retired_apk_argument(
+    tmp_path: Path, operation: str, extra_input: bool
+) -> None:
+    bash = shutil.which("bash")
+    assert bash is not None
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for name in ("dirname", "mkdir", "install"):
+        executable = shutil.which(name)
+        assert executable is not None
+        (tools / name).symlink_to(executable)
+    source = REPO_ROOT / "scripts/ci/caddy_compiler"
+    dest = tmp_path / "output"
+    arguments = [bash, str(source / "produce.sh"), operation, str(dest)]
+    if extra_input:
+        apk_dir = tmp_path / "retained-apks"
+        apk_dir.mkdir()
+        arguments.append(str(apk_dir))
+    result = subprocess.run(
+        arguments,
+        cwd=tmp_path,
+        env={"PATH": str(tools), "HOME": str(tmp_path), "LC_ALL": "C"},
+        capture_output=True,
+        timeout=5,
+        check=False,
+    )
+    if extra_input:
+        assert result.returncode == 2
+        assert result.stderr.startswith(b"usage: produce.sh prepare|build FRESH_ABSOLUTE_DIR")
+        assert not dest.exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        context = dest / "context"
+        paths = sorted(context.iterdir())
+        assert all(path.is_file() and not path.is_symlink() for path in paths)
+        members = {path.name: path.read_bytes() for path in paths}
+        assert members == {
+            name: (source / name).read_bytes()
+            for name in ("Dockerfile", "repair.sh", "payload.pinned")
+        }
+
+
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "malformed"])
+def test_caddy_compiler_producer_rejects_unusable_apk_pin_before_acquisition(
+    tmp_path: Path, fault: str
+) -> None:
+    bash = shutil.which("bash")
+    assert bash is not None
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for name in ("dirname", "mkdir", "install", "awk"):
+        executable = shutil.which(name)
+        assert executable is not None
+        (tools / name).symlink_to(executable)
+    source = tmp_path / "source"
+    source.mkdir()
+    for name in ("Dockerfile", "repair.sh", "payload.pinned", "produce.sh"):
+        shutil.copyfile(REPO_ROOT / "scripts/ci/caddy_compiler" / name, source / name)
+    # Keep a broken admission path offline too. The sentinel replaces only the external downloader.
+    downloader = tmp_path / "download-sentinel"
+    downloader.write_text("#!/bin/sh\nexit 99\n")
+    downloader.chmod(0o755)
+    producer = source / "produce.sh"
+    script = producer.read_text()
+    assert script.count("/usr/bin/curl") == 1
+    producer.write_text(script.replace("/usr/bin/curl", shlex.quote(str(downloader)), 1))
+    pins = source / "payload.pinned"
+    lines = pins.read_text().splitlines()
+    pin = next(line for line in lines if line.endswith(" /inputs/busybox-1.38.0-r13.apk"))
+    if fault == "missing":
+        lines.remove(pin)
+    elif fault == "duplicate":
+        lines.append(pin)
+    else:
+        lines[lines.index(pin)] = "bad-sha  /inputs/busybox-1.38.0-r13.apk"
+    pins.write_text("\n".join(lines) + "\n")
+    output = tmp_path / "output"
+    result = subprocess.run(
+        [bash, str(source / "produce.sh"), "build", str(output)],
+        cwd=tmp_path,
+        env={"PATH": str(tools), "HOME": str(tmp_path), "LC_ALL": "C"},
+        capture_output=True,
+        timeout=5,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert result.stderr == b"invalid compiler input pin: busybox-1.38.0-r13.apk\n"
+    assert {name.name for name in (output / "context").iterdir()} == {
+        "Dockerfile",
+        "repair.sh",
+        "payload.pinned",
+    }
+    assert not list(output.glob(".compiler-client.*"))
+
+
+def _active_caddy_compiler_manifest() -> bytes:
+    # Actual BuildKit direct manifest; formatting is part of the immutable digest.
+    return b"""{
+  "schemaVersion": 2,
+  "mediaType": "application/vnd.oci.image.manifest.v1+json",
+  "config": {
+    "mediaType": "application/vnd.oci.image.config.v1+json",
+    "digest": "sha256:f45c6eb00abf7d47419eb45dd80f361f5a747780adaabe1816a9f4fef1968b7b",
+    "size": 2560
+  },
+  "layers": [
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:da0a1c98e295b19bf90c5840431e659b00b7b814a34fb0f154b38040131cf2a1",
+      "size": 3873817
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:b4af416520b6a5b613ef975e7395c2a23fc65b68f0181e122b0449f7337534c4",
+      "size": 244469
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:c47c3303b1366b81636a10ea5346d0373fdfc43f512a0221b170c41406674d1c",
+      "size": 67533647
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:bafea23e65354b905b9525c475d3f2bc7b7ca878875cb19f1da66973ead13aee",
+      "size": 126
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:4f4fb700ef54461cfa02571ae0db9a0dc1e0cdb5577484a6d75e68dc38e8acc1",
+      "size": 32
+    },
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:5b4d624638223138512d15b82dcf95b60da051591efe1a51e4c47b2654fa86c7",
+      "size": 541676,
+      "annotations": {
+        "buildkit/rewritten-timestamp": "1797465600"
+      }
+    }
+  ]
+}"""
+
+
+def _active_caddy_compiler_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, bytes, dict[str, Any]]:
+    from scripts.ci.caddy_compiler import retained
+
+    raw = _active_caddy_compiler_manifest()
+    digest = GO_BUILDER.split("@")[1]
+    descriptor = {
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "digest": digest,
+        "size": 1516,
+    }
+    assert "sha256:" + hashlib.sha256(raw).hexdigest() == digest
+    assert retained.caddy_compiler_manifest(raw) == descriptor
+    # Small deterministic transport. No approximation of the real manifest or native projection.
+    archive = tmp_path / "fixture-active-compiler.oci.tar"
+    archive.write_bytes(b"inert current Caddy OCI transport")
+    monkeypatch.setattr(retained, "CADDY_RETAINED_COMPILER_BYTES", archive.stat().st_size)
+    monkeypatch.setattr(
+        retained,
+        "CADDY_RETAINED_COMPILER_SOURCE",
+        "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest(),
+    )
+    image = {
+        "Id": digest,
+        "Os": "linux",
+        "Architecture": "amd64",
+        "RepoTags": ["pp2508-caddy-compiler:go1.26.12-alpine3.25"],
+        "RepoDigests": ["pp2508-caddy-compiler@" + digest],
+        "Config": {
+            "Env": [
+                "PATH=/go/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                "GOLANG_VERSION=1.26.12",
+                "GOTOOLCHAIN=local",
+                "GOPATH=/go",
+            ],
+            "Cmd": ["/bin/sh"],
+            "WorkingDir": "/go",
+        },
+        "RootFS": {
+            "Type": "layers",
+            "Layers": [
+                "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3",
+                "sha256:5ec647e662fa6ce9f30d9bd610efae60f72f703ef71403b5116e9a43169cb0cc",
+                "sha256:18f594b20d4bda479e13770613eabd4404faa771a028980752b1862dbb0e681e",
+                "sha256:57f53a29b6d96081e8e4b7bf710b895eec3748c3535a113aa15ae4ec84d6dce7",
+                "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+                "sha256:ed52831b16a28a2c0397196e2d4c1b0d4584bde6afc0caed57896bf850368665",
+            ],
+        },
+        "Descriptor": {
+            **descriptor,
+            "annotations": {
+                "io.containerd.image.name": "docker.io/library/pp2508-caddy-compiler:go1.26.12-alpine3.25",
+                "org.opencontainers.image.created": "2026-12-17T00:00:00Z",
+                "org.opencontainers.image.ref.name": "go1.26.12-alpine3.25",
+            },
+        },
+    }
+    return archive, raw, image
+
+
+def test_active_caddy_compiler_profile_rejects_historical_source(tmp_path: Path) -> None:
+    from scripts.ci import prometheus_source_image as historical
+    from scripts.ci.caddy_compiler import retained
+    from tests.test_prometheus_source_image import _corrected_caddy_compiler_manifest
+
+    assert retained.CADDY_COMPILER_SOURCE == GO_BUILDER
+    assert retained.CADDY_RETAINED_COMPILER_BYTES == 72208384
+    assert retained.CADDY_RETAINED_COMPILER_SOURCE == (
+        "sha256:8af6aae793495e32931a1f56f23cd7eed9b788953ccb8061436b0a88717791e5"
+    )
+    assert retained.ZIP_LIMIT == 72208384 + 1024**2
+    old_manifest = _corrected_caddy_compiler_manifest()
+    assert historical.caddy_compiler_manifest(old_manifest)["digest"] == (
+        historical.CADDY_COMPILER_SOURCE.split("@")[1]
+    )
+    with pytest.raises(
+        historical.QualificationError, match="^caddy_compiler_direct_manifest_size$"
+    ):
+        retained.caddy_compiler_manifest(old_manifest)
+    archive = tmp_path / "old-archive.oci.tar"
+    with archive.open("wb") as output:
+        output.truncate(historical.CADDY_RETAINED_COMPILER_BYTES)
+    with pytest.raises(historical.QualificationError, match="^caddy_compiler_retained_archive$"):
+        retained.native_retained_caddy_compiler_identity(
+            {}, archive, _active_caddy_compiler_manifest()
         )
 
-    shadow.write_bytes(later)
-    shadow.chmod(0o640)
-    inode = shadow.stat().st_ino
-    baseline = run_normalization()
-    assert baseline.returncode == 0, (baseline.stdout, baseline.stderr)
-    assert shadow.read_bytes() == expected
-    assert shadow.stat().st_ino == inode
-    assert stat.S_IMODE(shadow.stat().st_mode) == 0o640
-    assert not list(candidates.iterdir())
-    if case == "later":
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (None, None),
+        ("archive-size", "caddy_compiler_retained_archive"),
+        ("archive-hash", "caddy_compiler_retained_archive"),
+        ("manifest-hash", "caddy_compiler_manifest_digest"),
+        ("not-image", "caddy_compiler_retained_image"),
+        ("old-diff-id", "declared_data_value"),
+        ("config-id", "declared_data_value"),
+        ("tag", "declared_data_value"),
+        ("repo-digest", "declared_data_value"),
+        ("platform", "declared_data_value"),
+        ("classic-config-missing", "declared_data_keys"),
+        ("config-environment", "declared_data_length"),
+        ("annotations", "declared_data_keys"),
+    ],
+)
+def test_active_caddy_compiler_loaded_image_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None
+) -> None:
+    from scripts.ci import prometheus_source_image as historical
+    from scripts.ci.caddy_compiler import retained
+
+    archive, raw, image = _active_caddy_compiler_fixture(tmp_path, monkeypatch)
+    relation = retained.native_retained_caddy_compiler_identity(image, archive, raw)
+    assert relation["engine_id"] == relation["operand"] == image["Id"]
+    assert relation["config_digest"] == json.loads(raw)["config"]["digest"]
+    assert relation["requested_root"] == retained.CADDY_RETAINED_COMPILER_SOURCE
+    image["Config"].update(historical._CURRENT_NATIVE_GO_CLASSIC_DEFAULTS)
+    assert retained.native_retained_caddy_compiler_identity(image, archive, raw) == relation
+    if fault is None:
         return
+    observed: Any = image
+    if fault == "archive-size":
+        archive.write_bytes(b"")
+    elif fault == "archive-hash":
+        archive.write_bytes(b"X" * archive.stat().st_size)
+    elif fault == "manifest-hash":
+        raw = raw[::-1]
+    elif fault == "not-image":
+        observed = None
+    elif fault == "old-diff-id":
+        image["RootFS"]["Layers"][-1] = historical._CADDY_RETAINED_DIFF_IDS[-1]
+    elif fault == "config-id":
+        image["Id"] = relation["config_digest"]
+    elif fault == "tag":
+        image["RepoTags"] = ["pp2508-caddy-compiler:foreign"]
+    elif fault == "repo-digest":
+        image["RepoDigests"] = [GO_BUILDER]
+    elif fault == "platform":
+        image["Architecture"] = "arm64"
+    elif fault == "classic-config-missing":
+        del image["Config"]["Hostname"]
+    elif fault == "config-environment":
+        image["Config"]["Env"].append("GOTOOLCHAIN=auto")
+    elif fault == "annotations":
+        del image["Descriptor"]["annotations"]
+    with pytest.raises(historical.QualificationError, match=f"^{diagnostic}$"):
+        retained.native_retained_caddy_compiler_identity(observed, archive, raw)
 
-    shadow.write_bytes(material)
-    result = run_normalization()
-    if case == "original":
-        assert result.returncode == 0, result.stderr
-        assert shadow.read_bytes() == expected
-    else:
-        assert result.returncode == 1, (result.stdout, result.stderr)
-        (candidate,) = candidates.iterdir()
-        if case == "other-change":
-            # AWK finished and retained the unrelated change. The real checksum rejected it.
-            assert candidate.read_bytes() == expected.replace(b"20000", b"20222")
-            assert result.stdout == os.fsencode(candidate) + b": FAILED\n"
-        else:
-            # AWK rejected malformed account rows before the checksum could report anything.
-            partial = {
-                "missing": material,
-                "duplicate": expected + b"klogd:!:20789::::::\n",
-                "nonnumeric": b"other:!:20000::::::\n",
-            }
-            assert candidate.read_bytes() == partial[case]
-            assert (result.stdout, result.stderr) == (b"", b"")
-        assert shadow.read_bytes() == material
-    assert shadow.stat().st_ino == inode
-    assert stat.S_IMODE(shadow.stat().st_mode) == 0o640
 
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (None, None),
+        ("old-source", "caddy_compiler_source"),
+        ("old-relation", "declared_data_value"),
+        ("missing-config", "caddy_compiler_retained_container"),
+        ("config-id", "declared_data_value"),
+        ("config-tag", "declared_data_value"),
+        ("descriptor", "declared_data_type"),
+        ("platform", "declared_data_value"),
+    ],
+)
+def test_active_caddy_compiler_container_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None
+) -> None:
+    from scripts.ci import prometheus_source_image as historical
+    from scripts.ci.caddy_compiler import retained
 
-def test_caddy_compiler_installs_only_five_pinned_offline_apks() -> None:
-    directory = REPO_ROOT / "scripts/ci/caddy_compiler"
-    producer = (directory / "produce.sh").read_text(encoding="utf-8")
-    pins = (directory / "payload.pinned").read_text(encoding="utf-8").splitlines()
-    expected = {
-        "busybox-1.37.0-r31.apk",
-        "busybox-binsh-1.37.0-r31.apk",
-        "libcrypto3-3.5.10-r0.apk",
-        "libssl3-3.5.10-r0.apk",
-        "ssl_client-1.37.0-r31.apk",
+    archive, raw, image = _active_caddy_compiler_fixture(tmp_path, monkeypatch)
+    relation = retained.native_retained_caddy_compiler_identity(image, archive, raw)
+    expected_source = retained.CADDY_RETAINED_COMPILER_SOURCE
+    actual = {
+        "Image": image["Id"],
+        "Config": {"Image": image["Id"]},
+        "ImageManifestDescriptor": {
+            **image["Descriptor"],
+            "platform": {"architecture": "amd64", "os": "linux"},
+        },
     }
-    assert len(pins) == len(expected)
-    assert all(re.fullmatch(r"[a-f0-9]{64}  [a-z0-9_.-]+\.apk", pin) for pin in pins)
-    assert {pin.split()[1] for pin in pins} == expected
-    dockerfile = (directory / "Dockerfile").read_text(encoding="utf-8")
-    assert (
-        "RUN --network=none --mount=type=bind,target=/inputs,readonly sh /inputs/repair.sh"
-        in dockerfile
-    )
-    repair = (directory / "repair.sh").read_text(encoding="utf-8").splitlines()
-    assert "sha256sum -c /inputs/payload.pinned" in repair
-    assert "apk verify --verbose ./*.apk" in repair
-    commands = [shlex.split(line) for line in repair if line.startswith("apk --")]
-    assert len(commands) == 1
-    install = commands[0]
-    assert install[:7] == [
-        "apk",
-        "--no-logfile",
-        "--no-network",
-        "--no-cache",
-        "--repositories-file",
-        "/dev/null",
-        "add",
-    ]
-    assert len(install[7:]) == len(expected)
-    assert set(install[7:]) == {"./" + package for package in expected}
-    commands = producer.replace("\\\n", " ").splitlines()
-    fetch_prefixes = [shlex.split(line)[:5] for line in commands if "--max-filesize" in line]
-    assert fetch_prefixes == [
-        ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "/usr/bin/curl", "--disable"]
-    ]
+    retained.native_container_image_identity(actual, relation, expected_source=expected_source)
+    if fault is None:
+        return
+    if fault == "old-source":
+        expected_source = historical.CADDY_RETAINED_COMPILER_SOURCE
+    elif fault == "old-relation":
+        relation = historical._retained_caddy_relation()
+    elif fault == "missing-config":
+        del actual["Config"]
+    elif fault == "config-id":
+        actual["Image"] = relation["config_digest"]
+    elif fault == "config-tag":
+        actual["Config"]["Image"] = retained.CADDY_RETAINED_COMPILER_TAG
+    elif fault == "descriptor":
+        del actual["ImageManifestDescriptor"]
+    elif fault == "platform":
+        actual["ImageManifestDescriptor"]["platform"]["architecture"] = "arm64"
+    with pytest.raises(historical.QualificationError, match=f"^{diagnostic}$"):
+        retained.native_container_image_identity(actual, relation, expected_source=expected_source)
 
 
 @pytest.mark.parametrize(
@@ -3595,7 +4189,7 @@ def test_caddy_compiler_construction_follows_the_admitted_dispatch(
 ) -> None:
     from contextlib import nullcontext
 
-    from scripts.ci import prometheus_source_image as native
+    from scripts.ci.caddy_compiler import retained
 
     head = "a" * 40
     admission = tmp_path / "caddy-admission"
@@ -3662,7 +4256,7 @@ def test_caddy_compiler_construction_follows_the_admitted_dispatch(
 
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(subprocess, "check_output", inspect_image)
-    monkeypatch.setattr(native, "native_retained_caddy_compiler_identity", identify)
+    monkeypatch.setattr(retained, "native_retained_caddy_compiler_identity", identify)
     monkeypatch.chdir(REPO_ROOT)
     script = compile(
         _caddy_inline("Prepare the retained Caddy compiler"), "<Caddy compiler preparation>", "exec"
@@ -3699,9 +4293,8 @@ def test_caddy_retained_compiler_reuse_qualifies_the_original_archive_before_out
 
     from scripts.ci.caddy_compiler import retained
     from scripts.ci import prometheus_source_image as native
-    from tests.test_prometheus_source_image import _retained_compiler_fixture
 
-    fixture_archive, manifest, image = _retained_compiler_fixture(tmp_path, monkeypatch)
+    fixture_archive, manifest, image = _active_caddy_compiler_fixture(tmp_path, monkeypatch)
     content = fixture_archive.read_bytes()
     download = tmp_path / "caddy-original-compiler"
     download.mkdir()
@@ -3778,7 +4371,7 @@ def test_caddy_retained_compiler_reuse_qualifies_the_original_archive_before_out
             if fault == "existing-image":
                 return f"fixture:foreign {image['Id']} <none>\n".encode()
             return b""
-        assert argv[4:] == ["inspect", native.CADDY_RETAINED_COMPILER_TAG]
+        assert argv[4:] == ["inspect", retained.CADDY_RETAINED_COMPILER_TAG]
         operations.append("inspect")
         observed = (
             {**image, "Id": "sha256:" + "f" * 64} if fault == "different-loaded-image" else image
@@ -3796,7 +4389,7 @@ def test_caddy_retained_compiler_reuse_qualifies_the_original_archive_before_out
         assert github_output.read_text().splitlines() == [
             f"layout={layout}",
             f"archive={saved_archive}",
-            f"source={native.CADDY_COMPILER_SOURCE}",
+            f"source={retained.CADDY_COMPILER_SOURCE}",
             f"digest={image['Id']}",
         ]
     else:
@@ -3825,18 +4418,84 @@ def test_caddy_full_observation_keeps_native_diagnostics_without_inventing_secre
     assert 'row["Secrets"] = []' not in publication
 
 
-@pytest.mark.parametrize("mode", ["publish"])
+def _assert_alertmanager_manual_dispatch(job: dict[str, object], mode: str) -> None:
+    """After selection, only the original protected-main stages can run."""
+    ref = "github.ref == 'refs/heads/main' && github.ref_protected == true "
+    selector = " && inputs.alertmanager_pr == '2507'" if mode == "publish" else ""
+    assert job["if"] == (
+        f"github.event_name == 'workflow_dispatch' && inputs.alertmanager_mode == '{mode}' "
+        "&& github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030' "
+        "&& github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616' "
+        "&& github.triggering_actor == github.actor && github.run_attempt == 1 "
+        f"&& {ref}&& inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled' "
+        f"&& inputs.caddy_compiler_recovery == ''{selector}"
+    )
+    env = job["env"]
+    assert isinstance(env, dict)
+    assert env["ALERTMANAGER_PRODUCER_PR"] == "2507"
+
+
+def test_alertmanager_qualification_and_shared_source_admission_bind_distinct_refs() -> None:
+    workflow = _workflow(CD_WORKFLOW)
+    qualification = _job(workflow, "alertmanager-module-qualification")
+    _assert_alertmanager_manual_dispatch(qualification, "module-qualify")
+    assert "needs" not in qualification
+    assert qualification["permissions"] == {
+        "contents": "read",
+        "actions": "read",
+        "pull-requests": "read",
+    }
+    gate = "Require clean AM source before executable imports"
+    admission = _named_step(_steps(qualification), gate)
+    assert "if" not in admission and "continue-on-error" not in admission
+    for name in (
+        "alertmanager-module-qualification",
+        "alertmanager-input-inspection",
+        "alertmanager-candidate-build",
+        "alertmanager-main-publication",
+    ):
+        steps = _steps(_job(workflow, name))
+        assert [step for step in steps if step.get("name") == gate] == [admission]
+        gate_index = _step_index(steps, gate)
+        assert gate_index > 0
+        checkout = steps[gate_index - 1]
+        assert str(checkout.get("uses", "")).startswith("actions/checkout@")
+        assert checkout["with"] == {
+            "ref": "${{ github.sha }}",
+            "fetch-depth": 0,
+            "persist-credentials": False,
+        }
+    script = admission["run"]
+    assert isinstance(script, str)
+    assert "git/ref/heads/$branch" not in script
+    assert 'test "$GITHUB_REF" = refs/heads/main' in script
+    assert 'test "$GITHUB_REF_PROTECTED" = true' in script
+    assert 'test "$ALERTMANAGER_PRODUCER_PR" = 2507' in script
+    assert "branch=codex/obs2a-rolling-staging-30d" in script
+    assert (
+        "base=8573a3f022db1b3599721a2cf26e9d6002ec76e3 " in script
+    )  # pragma: allowlist secret - reviewed main
+    assert (
+        "candidate=3b9d5c698e2da9394d2b419909b6a3235dfdc472 " in script
+    )  # pragma: allowlist secret - accepted C
+    for anchor in (
+        'gh api "repos/$GITHUB_REPOSITORY/pulls/2507"',
+        'gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main"',
+        '.number == 2507 and .head.ref == $branch and .base.ref == "main"',
+        '.state == "closed" and .merged == true and .merge_commit_sha == env.GITHUB_SHA',
+        '.base_commit.sha == $candidate and .merge_base_commit.sha == $candidate and .status == "ahead"',
+        'test "$parents" = "$base"',
+        ".sha == $head and .tree.sha == $tree",
+    ):
+        assert script.count(anchor) == 1
+
+
+@pytest.mark.parametrize("mode", ["build", "publish"])
 def test_alertmanager_executable_stages_have_exact_manual_events_and_no_Q(mode: str) -> None:
     workflow = _workflow(CD_WORKFLOW)
     name = "alertmanager-candidate-build" if mode == "build" else "alertmanager-main-publication"
     job = _job(workflow, name)
-    ref = "codex/dependency-alertmanager-remediation" if mode == "build" else "main"
-    assert job["if"] == (
-        "github.event_name == 'workflow_dispatch' && inputs.alertmanager_mode == '" + mode + "' "
-        "&& github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030' "
-        "&& github.ref == 'refs/heads/" + ref + "' "
-        "&& github.run_attempt == 1 && inputs.postgres_mode == 'disabled'"
-    )
+    _assert_alertmanager_manual_dispatch(job, mode)
     assert "needs" not in job
     assert job["permissions"] == {
         "contents": "read",
@@ -3950,10 +4609,9 @@ def test_alertmanager_independent_phase_ceilings_fit_each_actual_job_with_retent
             publisher = job["env"]
             assert publisher["ALERTMANAGER_PUBLISHER_JOB_MINUTES"] == declared
             assert seconds == (
-                prep
+                4 * int(publisher["ALERTMANAGER_PUBLISHER_INPUT_SECONDS"])
                 + int(env["ALERTMANAGER_SECURITY_SECONDS"])
                 + 2 * (native + native_cleanup)
-                + int(publisher["ALERTMANAGER_PUBLISHER_REBIND_SECONDS"])
                 + int(env["ALERTMANAGER_PUBLICATION_SECONDS"])
                 + int(publisher["ALERTMANAGER_PUBLISHER_OTHER_CLEANUP_SECONDS"])
             )
@@ -3984,9 +4642,9 @@ def test_alertmanager_PR_retained_candidate_has_no_registry_or_compiler_authorit
     assert job["env"] == {
         "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "80",
         "ALERTMANAGER_CALLER_KIND": "standalone",
-        "AM_CANDIDATE_RUN": "49204495209",
-        "AM_CANDIDATE_ARTIFACT": "16714354817",
-        "AM_CANDIDATE_SOURCE": "c701b42a223f118b2eede3ba38e18189bf492dab",  # pragma: allowlist secret - verified public Git SHA
+        "AM_CANDIDATE_RUN": "50591545606",
+        "AM_CANDIDATE_ARTIFACT": "17352573065",
+        "AM_CANDIDATE_SOURCE": "3b9d5c698e2da9394d2b419909b6a3235dfdc472",  # pragma: allowlist secret - verified public Git SHA
     }
     runs = "\n".join(step.get("run", "") for step in _steps(job))
     assert "--alertmanager-stage candidate-check" in runs
@@ -4024,8 +4682,16 @@ def test_alertmanager_PR_retained_candidate_has_no_registry_or_compiler_authorit
         "clock-nextafter-parent",
         "clock-prep-exhausted",
         "clock-prep-advanced",
+        "clock-past-old-prep",
         "clock-later-exact",
         "clock-later-excess",
+        "clock-publish-both",
+        "clock-publish-entry-equality",
+        "clock-publish-precopy-equality",
+        "clock-publish-precopy-error",
+        "clock-publish-short",
+        "clock-publish-empty",
+        "clock-publish-registry-equality",
         "main-after-copy",
         "inventory",
         "conflict",
@@ -4055,25 +4721,38 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
     import signal
     from types import SimpleNamespace
 
+    workflow = _workflow(CD_WORKFLOW)
+    publisher = _job(workflow, "alertmanager-main-publication")
+    publisher_env = publisher["env"]
+    full_time = float(publisher_env["ALERTMANAGER_PUBLISHER_SECONDS"])
+    read_time = float(publisher_env["ALERTMANAGER_PUBLISHER_INPUT_SECONDS"])
+    shared = workflow["env"]
     clock_profile = case if case.startswith("clock-") else None
-    start = 800.125 if clock_profile == "clock-later-exact" else 800.000000027
+    publication_clock = case.startswith("clock-publish-")
+    publication_time = 2 * read_time + int(shared["ALERTMANAGER_PUBLICATION_SECONDS"])
+    start = 800.125 if publication_clock or clock_profile == "clock-later-exact" else 800.000000027
+    if clock_profile == "clock-later-excess":
+        start = math.nextafter(128.0, 0.0)
     if clock_profile == "clock-prep-advanced":
         start = 0.125
     now = start
     timers: list[float] = []
     if clock_profile:
-        case = "main-before-copy"
+        case = "absent" if publication_clock else "main-before-copy"
         parent = {
-            "clock-full-parent": 10440.0,
-            "clock-short-parent": 10440.0 - 0.000001,
-            "clock-nextafter-parent": math.nextafter(10440.0, 0.0),
-        }.get(clock_profile, 0.0)
+            "clock-full-parent": full_time,
+            "clock-short-parent": full_time - 0.000001,
+            "clock-nextafter-parent": math.nextafter(full_time, 0.0),
+        }.get(clock_profile, full_time if publication_clock else 0.0)
         initial_samples = iter([start])
 
         def monotonic() -> float:
             return next(initial_samples, now)
 
         if clock_profile == "clock-prep-exhausted":
+            now = start + read_time + 1
+        if clock_profile == "clock-past-old-prep":
+            # The #2508 publisher stopped at 600s before obtaining the merged PR graph.
             now = start + 601
         if clock_profile == "clock-prep-advanced":
             now = math.nextafter(start, math.inf)
@@ -4084,6 +4763,32 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
         monkeypatch.setattr(
             signal, "setitimer", lambda _timer, seconds, *args: timers.append(seconds)
         )
+
+    if publication_clock:
+        original_inventory = transport.tree_inventory
+
+        def timed_inventory(path: Path, **kwargs: Any) -> list[dict[str, Any]]:
+            nonlocal now
+            rows = original_inventory(path, **kwargs)
+            scratch = path.parent.parent.name
+            entry = scratch.startswith("publish-")
+            if entry or scratch.startswith("immediate-precopy-"):
+                remaining = min(read_time, start + 2 * read_time - now)
+                assert timers[-1] == remaining
+                assert kwargs["deadline"] == now + remaining
+                if clock_profile == "clock-publish-precopy-error" and not entry:
+                    raise RuntimeError("synthetic pre-copy input failure")
+                # Complete a genuine read at equality without delivering SIGALRM.
+                target = "entry" if entry else "precopy"
+                if clock_profile == "clock-publish-" + target + "-equality" or (
+                    clock_profile == "clock-publish-short" and not entry
+                ):
+                    now += remaining
+                else:
+                    now += read_time - 1
+            return rows
+
+        monkeypatch.setattr(transport, "tree_inventory", timed_inventory)
 
     original_which = shutil.which
     synthetic_docker = "/synthetic/alertmanager-publication/docker"
@@ -4119,9 +4824,7 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
         "XDG_CONFIG_HOME",
     ):
         monkeypatch.delenv(key, raising=False)
-    workflow = _workflow(CD_WORKFLOW)
-    publisher = _job(workflow, "alertmanager-main-publication")
-    assert publisher["env"]["ALERTMANAGER_PRODUCER_PR"] == "2513"
+    assert publisher["env"]["ALERTMANAGER_PRODUCER_PR"] == "2507"
     for key, value in {**workflow["env"], **publisher["env"]}.items():
         if key.startswith("ALERTMANAGER_"):
             if key == "ALERTMANAGER_PUBLISHER_JOB_MINUTES":
@@ -4132,7 +4835,7 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
                 assert matched is not None
                 value = matched[1]
             monkeypatch.setenv(key, str(value))
-    # This fixture replays the #2494 publication, before the #2513-only selector existed.
+    # This fixture replays the #2494 publication, before the PR selector existed.
     # Current publication binding is exercised in test_alertmanager_compress_publication.py.
     monkeypatch.delenv("ALERTMANAGER_PRODUCER_PR", raising=False)
     h, c = "a" * 40, "c" * 40
@@ -4284,6 +4987,7 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
             return value
 
         def response(self, endpoint: str) -> Any:
+            nonlocal now
             transition = _am_transition_merge_response(endpoint, h)
             if transition is not None and "/git/commits/" not in endpoint:
                 if case == "missing-transition":
@@ -4293,6 +4997,13 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
                 return transition
             if "/git/ref/" in endpoint:
                 self.main_reads += 1
+                if (
+                    clock_profile == "clock-publish-registry-equality"
+                    and self.name == "final"
+                    and self.main_reads == 4
+                ):
+                    # The last main check, after the two reads and package comparison.
+                    now = start + 2 * read_time
                 drift = (
                     case == "main-before-login"
                     and self.name == "final"
@@ -4341,7 +5052,7 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
             return [{"sha": c}]
 
         def _capture(self, argv: list[str], maximum: int, **kwargs: Any) -> bytes:
-            nonlocal copied, pulled_back, logged_in
+            nonlocal copied, pulled_back, logged_in, now
             assert maximum > 0
             environment = kwargs.get("environment", {})
             assert all(
@@ -4366,6 +5077,9 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
                     )
                 assert "--others" in argv
                 return b""
+            if publication_clock and ("login" in argv or "--from-oci-layout" in argv):
+                assert timers[-1] == start + publication_time - now
+                assert self.deadline == start + read_time + publication_time
             if "login" in argv:
                 assert (
                     events.index("prepare-close")
@@ -4377,6 +5091,10 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
                 assert "tag" in events
                 events.append("login")
                 logged_in = True
+                if clock_profile == "clock-publish-short":
+                    now += 10
+                if clock_profile == "clock-publish-empty":
+                    now = start + 2 * read_time
                 credential = Path(argv[argv.index("--config") + 1]) / "config.json"
                 credential.write_text('{"auths":{"ghcr.io":{"auth":"synthetic-only"}}}')
                 credential.chmod(0o644 if case == "credential-mode" else 0o600)
@@ -4416,6 +5134,8 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
             return b"synthetic success"
 
         def close(self) -> None:
+            if publication_clock and self.name == "final":
+                assert self.deadline == start + read_time + publication_time
             events.append(self.name + "-close")
             if case == "cleanup" and self.name == "final":
                 raise RuntimeError("synthetic private cleanup failed")
@@ -4648,9 +5368,13 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
     ) -> dict[str, Any]:
         nonlocal now
         if clock_profile in ("clock-later-exact", "clock-later-excess"):
-            # The latter pair exceeds 2535s in exact arithmetic, yet float subtraction
-            # rounds the elapsed duration down to exactly 2535s.
-            now = start + 2535
+            # For the excess case subtraction rounds down to the reserve boundary.
+            elapsed = (
+                read_time
+                + int(shared["ALERTMANAGER_SECURITY_SECONDS"])
+                + 3 * int(shared["ALERTMANAGER_CLEANUP_SECONDS"])
+            )
+            now = start + elapsed
         assert sessions[0].closed and not sessions[0].private.exists() and len(sessions) == 1
         assert archive.is_file() and selected_graph == graph and support.is_dir()
         assert isinstance(compiler_artifact, transport.Artifact)
@@ -4757,6 +5481,26 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
             assert len(sessions) == 1 and sessions[0].closed and "security" in events
         return
 
+    publication_failure = {
+        "clock-publish-entry-equality": "AM_publication_input_deadline_publish",
+        "clock-publish-precopy-equality": "AM_publication_input_deadline_immediate-precopy",
+        "clock-publish-precopy-error": "synthetic pre-copy input failure",
+        "clock-publish-short": "AM_publication_input_deadline_immediate-precopy",
+        "clock-publish-empty": "AM_publication_input_reserve_immediate-precopy",
+        "clock-publish-registry-equality": "AM_publication_registry_reserve",
+    }.get(clock_profile or "")
+    if publication_failure:
+        with pytest.raises(RuntimeError, match="^" + publication_failure + "$"):
+            fetcher.main(argv)
+        result = json.loads((output / "retained/candidate-observation.json").read_text())
+        assert result["copy_attempts"] == result["copy_invocations"] == 0
+        assert result["package_WRITE"] == "UNPROVED"
+        assert logged_in is (clock_profile != "clock-publish-entry-equality")
+        assert not copied and not pulled_back and native_calls == ["pre-native"]
+        assert len(sessions) == 2 and all(api.closed for api in sessions)
+        assert timers[-1] == full_time - (now - start)
+        return
+
     expected = {
         "missing-transition": "AM_authenticated_merged_source_PR",
         "wrong-transition": "AM_authenticated_merged_source_PR",
@@ -4790,8 +5534,13 @@ def test_alertmanager_publication_entrypoint_uses_canonical_guards_and_exact_cop
     else:
         assert case in ("absent", "same", "descendant")
         assert fetcher.main(argv) == 0
+    if clock_profile == "clock-publish-both":
+        assert now - start == 2 * (read_time - 1)
+        assert timers[-1] == full_time - (now - start)
     if clock_profile == "clock-prep-advanced":
-        assert timers[0] == math.nextafter(600.0, 0.0)
+        assert timers[0] == math.nextafter(read_time, 0.0)
+    if clock_profile == "clock-past-old-prep":
+        assert 0 < timers[0] <= read_time - 601
     result = json.loads((output / "retained/candidate-observation.json").read_text())
     assert result["compiler_starts"] == result["logical_build_starts"] == 0
     assert "synthetic-publish-credential" not in json.dumps(result)
@@ -4953,7 +5702,7 @@ def test_alertmanager_current_four_controls_retain_native_reports_and_reject_unp
         if key.startswith("ALERTMANAGER_"):
             monkeypatch.setenv(key, value)
     monkeypatch.setenv("ALERTMANAGER_CALLER_KIND", "shared-pr")
-    monkeypatch.setenv("ALERTMANAGER_JOB_TIMEOUT_MINUTES", "170")
+    monkeypatch.setenv("ALERTMANAGER_JOB_TIMEOUT_MINUTES", "190")
     scanner = tmp_path / "trivy"
     scanner.write_bytes(b"synthetic native tool")
     original_hash = transport.file_hash
@@ -4988,6 +5737,7 @@ def test_alertmanager_current_four_controls_retain_native_reports_and_reject_unp
 
     class Reader:
         def __init__(self, private: Path, evidence: Path, deadline: float, cleanup: int) -> None:
+            assert 0 < deadline - fetcher.time.monotonic() <= 600
             self.private = private
             private.mkdir()
             acquisition_order.append("open")
@@ -5092,11 +5842,17 @@ def test_alertmanager_current_four_controls_retain_native_reports_and_reject_unp
         current: bool = False,
         qualification_plan: dict[str, Any] | None = None,
         fresh_scan: bool = False,
+        live_manifest: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         forwarded.append(("old_control", current))
         assert fresh_scan == fresh
+        assert live_manifest is None  # This fixture exercises a config-ID Docker control.
         return control_owner(
-            *args, current=current, qualification_plan=qualification_plan, fresh_scan=fresh_scan
+            *args,
+            current=current,
+            qualification_plan=qualification_plan,
+            fresh_scan=fresh_scan,
+            live_manifest=live_manifest,
         )
 
     monkeypatch.setattr(fetcher, "_alertmanager_candidate_inventory", inventory)
@@ -5378,7 +6134,7 @@ def test_alertmanager_actual_caller_steps_fit_distinct_enclosing_budgets_and_ret
     }
     assert pr_only <= {step["name"] for step in shared}
     main_steps = [step for step in shared if step["name"] not in pr_only]
-    assert sum(map(minutes, main_steps)) <= 285
+    assert sum(map(minutes, main_steps)) <= 305
     # Changed, historical and ordinary PRs all execute the fixed-control steps.
     excluded = {
         "Checkout immutable published Prometheus contracts",
@@ -5386,17 +6142,24 @@ def test_alertmanager_actual_caller_steps_fit_distinct_enclosing_budgets_and_ret
     }
     pr = _job(workflow, "prometheus-image-security-pr")
     pr_total = sum(minutes(step) for step in shared if step["name"] not in excluded)
-    assert pr_total == 168 and "|| '170'" in pr["timeout-minutes"]
+    assert pr_total == 188 and "|| '190'" in pr["timeout-minutes"]
     selector = _named_step(shared, "Select authenticated Prometheus PR evidence")
-    assert selector["timeout-minutes"] == 4 and "reserved_minutes = 168" in selector["run"]
+    assert selector["timeout-minutes"] == 4 and "reserved_minutes = 188" in selector["run"]
     ci = _workflow(REPO_ROOT / ".github/workflows/ci.yml")
+    for reader in (ci["env"], env):
+        history_seconds = int(reader["ALERTMANAGER_HISTORY_SECONDS"])
+        step_seconds = int(reader["ALERTMANAGER_HISTORY_MINUTES"]) * 60
+        assert history_seconds == 1800
+        assert step_seconds >= history_seconds + int(reader["ALERTMANAGER_CLEANUP_SECONDS"]) + 120
+        assert int(reader["ALERTMANAGER_PREP_SECONDS"]) == 600
+    assert int(env["ALERTMANAGER_PREPARATION_MINUTES"]) == 14
     lint = _job(ci, "lint")
     all_lint = _steps(lint)
     dynamic = {
-        "${{ fromJSON(env.ALERTMANAGER_LINT_CHECK_MINUTES) }}": 60,
+        "${{ fromJSON(env.ALERTMANAGER_LINT_CHECK_MINUTES) }}": 150,
         "${{ fromJSON(env.ALERTMANAGER_GENERIC_NATIVE_MINUTES) }}": 40,
-        "${{ fromJSON(env.ALERTMANAGER_PREPARATION_MINUTES) }}": int(
-            ci["env"]["ALERTMANAGER_PREPARATION_MINUTES"]
+        "${{ fromJSON(env.ALERTMANAGER_HISTORY_MINUTES) }}": int(
+            ci["env"]["ALERTMANAGER_HISTORY_MINUTES"]
         ),
     }
     lint_total = sum(
@@ -5404,19 +6167,31 @@ def test_alertmanager_actual_caller_steps_fit_distinct_enclosing_budgets_and_ret
         for step in all_lint
         for value in (step["timeout-minutes"],)
     )
-    assert lint_total == 190 and "|| '190'" in lint["timeout-minutes"]
+    assert lint_total == 300 and "|| '305'" in lint["timeout-minutes"]
     lint_selector = _named_step(all_lint, "Select authenticated Prometheus PR evidence")
+    assert lint_selector["timeout-minutes"] == 4
     assert (
-        lint_selector["timeout-minutes"] == 4 and "reserved_minutes = 90 +" in lint_selector["run"]
-    )
+        'reserved_minutes = 110 + int(os.environ["ALERTMANAGER_GENERIC_NATIVE_MINUTES"]) '
+        '+ int(os.environ["ALERTMANAGER_LINT_CHECK_MINUTES"]) + 5'
+    ) in " ".join(lint_selector["run"].split())
+    for selector_step, job in (
+        (selector, _job(workflow, "prometheus-image-security-pr")),
+        (lint_selector, lint),
+    ):
+        work = int(selector_step["env"]["PROMETHEUS_SELECT_SECONDS"])
+        cleanup = int(job["env"]["PROMETHEUS_CLEANUP_SECONDS"])
+        assert (work, cleanup) == (100, 120)
+        assert selector_step["timeout-minutes"] * 60 - work - cleanup >= 20
     assert sum(map(minutes, _steps(_job(workflow, "alertmanager-retained-candidate")))) == 79
-    assert sum(map(minutes, _steps(_job(workflow, "obs2a-checkpoint-native")))) <= 102
+    assert sum(map(minutes, _steps(_job(workflow, "obs2a-checkpoint-native")))) <= 122
     assert (
         "ALERTMANAGER_CD_PR_JOB_TIMEOUT_MINUTES"
         in _job(workflow, "prometheus-image-security-pr")["timeout-minutes"]
     )
     trusted = _job(workflow, "prometheus-image-security-trusted")
-    assert "ALERTMANAGER_CD_TRUSTED_JOB_TIMEOUT_MINUTES" in trusted["timeout-minutes"]
+    assert trusted["timeout-minutes"] == (
+        "${{ fromJSON(vars.ALERTMANAGER_CD_TRUSTED_JOB_TIMEOUT_MINUTES || '310') }}"
+    )
     assert trusted["env"]["PROMETHEUS_JOB_TIMEOUT_MINUTES"] == trusted["timeout-minutes"]
     for step in shared:
         if step["name"] in {
@@ -5632,7 +6407,7 @@ def test_caddy_unit_download_preserves_original_module_inputs() -> None:
     assert "go mod download all" not in unit
     assert unit.index("go mod download;") < unit.index("go mod verify;")
     assert unit.index("go mod verify;") < unit.index("go test -mod=readonly")
-    assert recipe.count("go mod download all;") == 4
+    assert recipe.count("go mod download all;") == 6
     assert recipe.index("go mod download all;") < start
     assert '72 "$patched_tree" post-build;' in recipe
     # Returning to the scratch acquisition command must fail the current recipe
@@ -5708,8 +6483,8 @@ def test_caddy_published_bb5_jose_carryover_rejects_incomplete_projections(fault
         "wrong-binary-v4": (binary_v4, binary_v4.replace("v4.1.6", "v4.1.4")),
         "missing-graph-v3": (graph_v3, ""),
         "missing-binary-v3": (binary_v3, ""),
-        "wrong-graph-count": ("= '14';", "= '12';"),
-        "wrong-binary-count": ("= '11';", "= '9';"),
+        "wrong-graph-count": ("= '22';", "= '14';"),
+        "wrong-binary-count": ("= '18';", "= '11';"),
     }
     before, after = mutations[fault]
     assert text.count(before) == 1
@@ -5809,15 +6584,7 @@ def test_alertmanager_input_support_job_is_independent_manual_read_permissions_w
         "packages": "read",
         "pull-requests": "read",
     }
-    assert job["if"] == (
-        "github.event_name == 'workflow_dispatch' && inputs.alertmanager_mode == 'support-inspect' "
-        "&& github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030' "
-        "&& github.actor == 'Katsiarynakavaleuskaya' && github.actor_id == '169792616' "
-        "&& github.triggering_actor == github.actor && github.run_attempt == 1 "
-        "&& (github.ref == 'refs/heads/codex/stabilize-main-docker-proxy-20261204' || github.ref == 'refs/heads/main') "  # pragma: allowlist secret - public Git ref
-        "&& inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled' "
-        "&& inputs.caddy_compiler_recovery == ''"
-    )
+    _assert_alertmanager_manual_dispatch(job, "support-inspect")
     step = _named_step(
         _steps(job),
         "Inspect authenticated retained Alertmanager inputs and read existing package metadata",
@@ -6766,7 +7533,7 @@ def test_caddy_official_controls_use_one_bound_acquisition(
             else:
                 stdout = {
                     "version": "v2.11.9",
-                    "build-info": "go go1.26.11",
+                    "build-info": "go go1.26.12",
                     "/usr/bin/caddy": "cap_net_bind_service=ep",
                 }[argv[-1]]
             return subprocess.CompletedProcess(argv, 0, stdout)
@@ -6861,25 +7628,54 @@ def _caddy_budget_fixture(
     return json.loads((runner / "caddy-admission/admission.json").read_text())
 
 
+@pytest.mark.parametrize("epoch", ["xnet062", "xnet064", "otel"])
 @pytest.mark.parametrize("fault", [None, "post-get", "post-download", "go.mod", "swapped"])
 def test_caddy_metadata_advance_checks_each_raw_sum_before_capture(
-    tmp_path: Path, fault: str | None
+    tmp_path: Path, epoch: str, fault: str | None
 ) -> None:
     source = _caddy_inline("Qualify Caddy compiler and two independent root derivations")
-    advance = source.split("advance = '''", 1)[1].split("'''", 1)[0]
     original, final = "post get witness\n", "post download witness\n"
-    pinned = (
-        "f5d9289fa0e27604a936ed5e35368db876398dac62154b9a6af9d0d2a891f7d9",
-        "be8f44f7e591bcaa54412fe5f3061235596be2faf9bd3f5fdece0106fea45338",
-    )
-    for digest, value in zip(pinned, (original, final), strict=True):
-        assert advance.count(digest) == 1
-        advance = advance.replace(digest, hashlib.sha256(value.encode()).hexdigest())
     output = tmp_path / "output"
     output.mkdir()
+    if epoch in ("xnet064", "otel"):
+        advance = source.split(f"{epoch}_advance = f'''", 1)[1].split("'''", 1)[0]
+        if epoch == "otel":
+            assert (
+                "if go get go.opentelemetry.io/otel/sdk@v1.47.0 "
+                "go.opentelemetry.io/otel/trace@v1.47.0 "
+                "go.opentelemetry.io/otel/sdk/log@v1.47.0; then"
+            ) in advance
+            preceding, selected = "xnet064", "CADDY_OTEL_LOCKS"
+        else:
+            assert "if go get golang.org/x/net@v0.64.0; then" in advance
+            preceding, selected = "terminal", "locks"
+        terminal_mod = b"terminal module witness\n"
+        terminal_sum = b"terminal sum witness\n"
+        for filename, value in (("go.mod", terminal_mod), ("go.sum", terminal_sum)):
+            (tmp_path / filename).write_bytes(value)
+            (output / f"{preceding}-{filename}").write_bytes(value)
+        pins = {
+            f'{{locks["{preceding}-go.mod"]}}': terminal_mod,
+            f'{{locks["{preceding}-go.sum"]}}': terminal_sum,
+            f'{{{selected}["{epoch}-postget-go.sum"]}}': original.encode(),
+            f'{{{selected}["{epoch}-go.mod"]}}': b"original",
+            f'{{{selected}["{epoch}-go.sum"]}}': final.encode(),
+        }
+        phase, post_get = epoch, f"{epoch}-postget-go.sum"
+    else:
+        advance = source.split("advance = '''", 1)[1].split("'''", 1)[0]
+        pins = {
+            "f5d9289fa0e27604a936ed5e35368db876398dac62154b9a6af9d0d2a891f7d9": original.encode(),
+            "be8f44f7e591bcaa54412fe5f3061235596be2faf9bd3f5fdece0106fea45338": final.encode(),
+        }
+        phase, post_get = "final", "post-get-go.sum"
+    for pin, value in pins.items():
+        assert advance.count(pin) == 1
+        advance = advance.replace(pin, hashlib.sha256(value).hexdigest())
     env = {
         "PATH": os.defpath + ":/sbin",
         "OUTPUT": str(output),
+        "CAPTURE_PHASE": phase,
         "POST_GET_SUM": (
             final if fault == "swapped" else original + ("drift" if fault == "post-get" else "")
         ),
@@ -6901,7 +7697,7 @@ def test_caddy_metadata_advance_checks_each_raw_sum_before_capture(
             return 88
         fi
     }
-    capture() { [ "$1" = final ] && : > "$OUTPUT/captured-final"; }
+    capture() { [ "$1" = "$CAPTURE_PHASE" ] && : > "$OUTPUT/captured-final"; }
     """
     result = subprocess.run(
         ["/bin/bash", "-euc", stubs + advance.replace("/output", "output")],
@@ -6911,7 +7707,7 @@ def test_caddy_metadata_advance_checks_each_raw_sum_before_capture(
         timeout=5,
         check=False,
     )
-    assert (output / "post-get-go.sum").read_text() == env["POST_GET_SUM"]
+    assert (output / post_get).read_text() == env["POST_GET_SUM"]
     if fault is None:
         assert result.returncode == 0, result.stderr
         assert (output / "captured-final").exists()
@@ -6921,7 +7717,7 @@ def test_caddy_metadata_advance_checks_each_raw_sum_before_capture(
         if fault == "go.mod":
             assert b"go.mod" in result.stdout + result.stderr
         else:
-            name = b"go.sum" if fault == "post-download" else b"post-get-go.sum"
+            name = b"go.sum" if fault == "post-download" else post_get.encode()
             assert name + b": FAILED" in result.stdout
 
 
@@ -6929,7 +7725,7 @@ def test_caddy_metadata_advance_checks_each_raw_sum_before_capture(
     ("fault", "diagnostic"),
     [
         (None, None),
-        ("identity-rejected", "synthetic compiler identity rejected"),
+        ("config-id", "^declared_data_value$"),
         ("version-inspect-transient", "synthetic compiler version inspection failed"),
         ("version-inspect-malformed", "native_image_exact_one"),
         ("version-inspect-mismatch", "synthetic compiler version inspection failed"),
@@ -6954,13 +7750,11 @@ def test_caddy_metadata_advance_checks_each_raw_sum_before_capture(
         ("timeout-without-start", "resolver test timeout"),
     ],
 )
-@pytest.mark.parametrize("native_form", ["config", "manifest"])
 def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fault: str | None,
     diagnostic: str | None,
-    native_form: str,
 ) -> None:
     import platform
     import time
@@ -6968,6 +7762,7 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
     from types import SimpleNamespace
 
     from scripts.ci import prometheus_source_image as native_owner
+    from scripts.ci.caddy_compiler import retained
 
     step_name = "Qualify Caddy compiler and two independent root derivations"
     _caddy_budget_fixture(tmp_path, monkeypatch)
@@ -6985,6 +7780,7 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
     assert workflow_step["timeout-minutes"] == "${{ fromJSON(env.CADDY_ACTION_METADATA_MINUTES) }}"
     for key, value in {
         **aliases,
+        "CADDY_CAPTURE_MODE": "metadata",
         "GITHUB_ACTIONS": "true",
         "GITHUB_REPOSITORY": "Katsiarynakavaleuskaya/PulsePlate",
         "GITHUB_RUN_ATTEMPT": "1",
@@ -7007,60 +7803,39 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
         return real_read_bytes(path)
 
     monkeypatch.setattr(Path, "read_bytes", read_bytes)
-    manifest_raw = b'{"fixture":"direct compiler manifest"}'
-    image = (
-        "sha256:34870505a15069ffdbff5ec7e2a4c68bf2af439dd99265d00dc27e48d35d7e59"
-        if native_form == "config"
-        else GO_BUILDER.split("@")[1]
-    )
-    current_compiler = GO_BUILDER
+    archive, manifest_raw, observed = _active_caddy_compiler_fixture(tmp_path, monkeypatch)
     retained_dir = tmp_path / "caddy-retained-compiler"
     blob_dir = retained_dir / "layout/blobs/sha256"
     blob_dir.mkdir(parents=True)
-    (blob_dir / current_compiler.partition("@sha256:")[2]).write_bytes(manifest_raw)
+    (blob_dir / GO_BUILDER.partition("@sha256:")[2]).write_bytes(manifest_raw)
+    archive = archive.rename(retained_dir / "compiler.oci.tar")
+    relation = retained.native_retained_caddy_compiler_identity(observed, archive, manifest_raw)
+    image = GO_BUILDER.split("@")[1]
+    assert relation["operand"] == observed["Id"] == image
+    assert relation["representation"] == "manifest"
+    if fault == "config-id":
+        observed["Id"] = json.loads(manifest_raw)["config"]["digest"]
+        assert observed["Id"] != image
     real_sha256 = hashlib.sha256
 
-    def compiler_manifest(raw: bytes) -> dict[str, object]:
-        assert raw == manifest_raw
-        return {
-            "mediaType": "application/vnd.oci.image.manifest.v1+json",
-            "digest": current_compiler.split("@")[1],
-            "size": 1517,
-        }
+    def inspect_image(args: list[str]) -> subprocess.CompletedProcess[str]:
+        assert args == ["image", "inspect", "--format", "{{.Id}}", image]
+        return subprocess.CompletedProcess(args, 0, stdout=image + "\n")
 
-    monkeypatch.setattr(native_owner, "caddy_compiler_manifest", compiler_manifest)
-
-    def retained_identity(
-        observed: dict[str, Any], archive: Path, raw: bytes, *, deadline: float
-    ) -> dict[str, str]:
-        assert archive == retained_dir / "compiler.oci.tar"
-        assert deadline > 0 and raw == manifest_raw and observed["Id"] == image
-        if fault == "identity-rejected":
-            raise RuntimeError("synthetic compiler identity rejected")
-        return {"operand": image, "representation": native_form}
-
-    monkeypatch.setattr(native_owner, "native_retained_caddy_compiler_identity", retained_identity)
-    monkeypatch.setattr(caddy_surface, "validate_trivy_image_report", lambda *_: None)
+    monkeypatch.setattr(caddy_surface, "_run_docker", inspect_image)
     monkeypatch.setattr(caddy_surface, "CADDY_XNET062_INCUMBENT_FILES", {})
+    monkeypatch.setattr(caddy_surface, "CADDY_XNET064_INCUMBENT_FILES", {})
     monkeypatch.setattr(
         caddy_surface,
         "validate_caddy_xnet062_metadata",
-        lambda _, *, deadline, compress: {
+        lambda _, *, deadline, compress, xnet064, otel: {
             "complete_delta": [],
             "historical_caddy_delta": [],
             "terminal_delta": [],
+            "xnet064_delta": [],
+            "otel_delta": [],
         },
     )
-
-    def native_image_identity(
-        actual: dict[str, Any], relation: dict[str, str], *, expected_source: str
-    ) -> None:
-        assert expected_source == native_owner.CADDY_RETAINED_COMPILER_SOURCE
-        assert relation["operand"] == image
-        assert relation["representation"] == native_form
-        assert actual["Image"] == actual["Config"]["Image"] == relation["operand"]
-
-    monkeypatch.setattr(native_owner, "native_container_image_identity", native_image_identity)
 
     @contextmanager
     def phase(name: str) -> Any:
@@ -7123,16 +7898,22 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
             self.records.append({"channel": channel, "argv": argv})
             if argv[0] == "/synthetic/trivy":
                 if "--output" in argv:
-                    Path(argv[argv.index("--output") + 1]).write_text('{"Results":[{}]}')
+                    assert argv[-1] == image
+                    scan = {
+                        "SchemaVersion": 2,
+                        "ArtifactType": "container_image",
+                        "ArtifactName": image,
+                        "Metadata": {"ImageID": image},
+                        "Results": [{"Target": image, "Class": "os-pkgs", "Type": "alpine"}],
+                    }
+                    Path(argv[argv.index("--output") + 1]).write_text(json.dumps(scan))
                     return b""
                 return b"Version: 0.74.0\n"
             assert argv[0] == "/synthetic/docker"
             command = argv[3]
             if command == "image":
-                assert argv[-1] == native_owner.CADDY_RETAINED_COMPILER_TAG
-                return json.dumps(
-                    [{"Id": image, "Os": "linux", "Architecture": "amd64", "Config": {"Env": []}}]
-                ).encode()
+                assert argv[-1] == retained.CADDY_RETAINED_COMPILER_TAG
+                return json.dumps([observed]).encode()
             if command == "create":
                 assert argv[argv.index("--entrypoint") + 2] == image
                 entry = argv.index("--entrypoint")
@@ -7150,10 +7931,19 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
                                 "RW": not flags,
                             }
                         )
+                env_values = dict(value.split("=", 1) for value in observed["Config"]["Env"])
+                for index_arg, arg in enumerate(argv):
+                    if arg == "--env":
+                        key, value = argv[index_arg + 1].split("=", 1)
+                        env_values[key] = value
                 active[cid] = {
                     "Id": cid,
                     "Name": "/" + name,
                     "Image": argv[entry + 2],
+                    "ImageManifestDescriptor": {
+                        **observed["Descriptor"],
+                        "platform": {"architecture": "amd64", "os": "linux"},
+                    },
                     "Mounts": mounts,
                     "Config": {
                         "Image": argv[entry + 2],
@@ -7161,7 +7951,7 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
                         "Entrypoint": [argv[entry + 1]],
                         "User": argv[argv.index("--user") + 1],
                         "Labels": {"pulseplate.caddy-metadata": "9"},
-                        "Env": [argv[i + 1] for i, arg in enumerate(argv) if arg == "--env"],
+                        "Env": [f"{key}={value}" for key, value in env_values.items()],
                     },
                     "HostConfig": {
                         "NetworkMode": "none" if "--network" in argv else "default",
@@ -7236,7 +8026,7 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
                     assert "watched_output" not in kwargs
                     if fault == "version-profile":
                         container["HostConfig"]["PidsLimit"] = 129
-                    return b"go version go1.26.11 linux/amd64\n"
+                    return b"go version go1.26.12 linux/amd64\n"
                 paths = {m["Destination"]: Path(m["Source"]) for m in container["Mounts"]}
                 watch.append((channel, kwargs["watched_output"]))
                 assert kwargs["watched_output"] == paths["/work"].parent
@@ -7288,9 +8078,11 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
     root = tmp_path / "caddy-xnet062-metadata"
     report = json.loads((root / "evidence/qualification.json").read_text())
     channels = [channel for channel, _ in commands]
-    if fault == "identity-rejected":
+    if fault == "config-id":
+        assert "compiler-config" in channels
         assert not any(argv[3] in ("create", "start") for _, argv in commands)
-        assert report["failure"] == "RuntimeError" and not active
+        assert report["failure"] == "QualificationError"
+        assert "status" not in report and not active
         return
     if fault is not None and fault.startswith(("version-inspect-", "version-create-")):
         assert "status" not in report
@@ -7310,8 +8102,14 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
             assert channels[-1] == "cleanup-absence"
         return
     if fault is None:
-        assert len(watch) == 12 and set(path.name for _, path in watch) == {"a", "b"}
-        assert snapshots.count(("modules", 4 * 1024**3)) == snapshots.count(("work", None)) == 12
+        assert len(watch) == 20 and set(path.name for _, path in watch) == {"a", "b"}
+        assert {name for name, _ in watch} == {
+            f"{lane}-{phase_name}-{network}-native"
+            for lane in ("a", "b")
+            for phase_name in ("incumbent", "final", "terminal", "xnet064", "otel")
+            for network in ("online", "offline")
+        }
+        assert snapshots.count(("modules", 4 * 1024**3)) == snapshots.count(("work", None)) == 20
         assert not list(root.glob("*/cache-*")) and not active
         assert all(
             (root / lane / directory).is_dir()
@@ -7319,7 +8117,11 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
             for directory in ("work", "modules", "output")
         )
         assert channels[-1] == "cleanup-absence"
-        assert report["status"] == caddy_surface.CADDY_COMPRESS_METADATA_SUCCESS
+        assert report["status"] == "observed_otel147_metadata_only"
+        assert report["authored_action"] == (
+            "go.opentelemetry.io/otel/sdk@v1.47.0 go.opentelemetry.io/otel/trace@v1.47.0 "
+            "go.opentelemetry.io/otel/sdk/log@v1.47.0"
+        )
     else:
         assert "status" not in report
         cleanup_faults = {"cleanup-rename", "cleanup-replacement", "cleanup-truncated"}
@@ -7341,6 +8143,7 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
     ("fault", "diagnostic"),
     [
         (None, None),
+        ("xnet064-build", None),
         ("reuse", None),
         ("historical-status", "metadata predecessor"),
         ("cleanup-failed", "metadata predecessor"),
@@ -7353,6 +8156,9 @@ def test_caddy_metadata_step_owns_full_id_watcher_and_terminal_cleanup(
         ("float-zero", "metadata predecessor"),
         ("wrong-b-epoch", "metadata epoch"),
         ("flat-phase", "final modules missing"),
+        ("stale-xnet", "ordinary modules differ"),
+        ("stale-otel", "ordinary modules differ"),
+        ("xnet064-only", "metadata predecessor"),
         ("wrong-sum", "ordinary modules differ"),
         ("duplicate-binary-module", "ordinary modules differ"),
         ("missing-binary-module", "ordinary modules differ"),
@@ -7364,6 +8170,22 @@ def test_caddy_retention_requires_current_completed_metadata_before_candidate_sa
     from contextlib import nullcontext
 
     mode = "reuse" if fault == "reuse" else "build"
+    recipe_bytes = DOCKERFILE.read_bytes()
+    phase, status, epoch = "otel", "observed_otel147_metadata_only", "caddy2.11.9-otel147-metadata"
+    if fault == "xnet064-build":
+        phase = "xnet064"
+        status = "observed_xnet064_metadata_only"
+        epoch = "caddy2.11.9-xnet064-metadata"
+        # Admit a synthetic recipe through the historical digest branch without building an image.
+        recipe_bytes = b"# Synthetic historical xnet064 recipe\n"
+        recipe_path = tmp_path / "frontend/Dockerfile.caddy-spa"
+        recipe_path.parent.mkdir()
+        recipe_path.write_bytes(recipe_bytes)
+        monkeypatch.setattr(
+            caddy_surface, "CADDY_XNET064_RECIPE_SHA256", hashlib.sha256(recipe_bytes).hexdigest()
+        )
+        monkeypatch.chdir(tmp_path)
+    recipe_digest = hashlib.sha256(recipe_bytes).hexdigest()
     admission: dict[str, Any] = {
         "mode": mode,
         "current_head": "9" * 40,
@@ -7400,30 +8222,36 @@ def test_caddy_retention_requires_current_completed_metadata_before_candidate_sa
     )
     modules = {
         root: {"Version": "v2.11.9", "Sum": "h1:caddy"},
-        net: {"Version": "v0.62.0", "Sum": "h1:net"},
+        net: {"Version": "v0.64.0", "Sum": "h1:net"},
         original_v3: {"Version": "v3.0.5", "Sum": "h1:v3"},
     }
+    if phase == "otel":
+        modules.update(
+            {
+                "go.opentelemetry.io/otel/sdk": {"Version": "v1.47.0", "Sum": "h1:sdk"},
+                "go.opentelemetry.io/otel/trace": {"Version": "v1.47.0", "Sum": "h1:trace"},
+                "go.opentelemetry.io/otel/sdk/log": {"Version": "v1.47.0", "Sum": "h1:log"},
+            }
+        )
     packages = "".join(json.dumps({"Module": {"Path": name}}) + "\n" for name in modules)
+    package_filename = f"{phase}-packages.json"
     for lane in ("a", "b"):
-        (metadata / lane / "output/terminal-packages.json").write_text(packages)
+        (metadata / lane / "output" / package_filename).write_text(packages)
     qualification: dict[str, Any] = {
-        "status": caddy_surface.CADDY_COMPRESS_METADATA_SUCCESS,
+        "status": status,
         "failure": None,
         "source_head": "9" * 40,
         "run_id": 9,
         "run_attempt": 1,
-        "recipe_sha256": hashlib.sha256(DOCKERFILE.read_bytes()).hexdigest(),
+        "recipe_sha256": recipe_digest,
         "go_build_invocations": 0,
         "derivations": {
-            lane: {
-                "epoch": caddy_surface.CADDY_COMPRESS_METADATA_EPOCH,
-                "phases": {"terminal": {"modules": modules}},
-            }
-            for lane in ("a", "b")
+            lane: {"epoch": epoch, "phases": {phase: {"modules": modules}}} for lane in ("a", "b")
         },
     }
     mutations = {
         "historical-status": ("status", "observed_counterfactual_metadata_only"),
+        "xnet064-only": ("status", "observed_xnet064_metadata_only"),
         "cleanup-failed": ("cleanup_failure", "QualificationError"),
         "wrong-source": ("source_head", "8" * 40),
         "wrong-run": ("run_id", 8),
@@ -7441,13 +8269,22 @@ def test_caddy_retention_requires_current_completed_metadata_before_candidate_sa
         qualification["derivations"]["a"].pop("phases")
         qualification["derivations"]["a"]["final"] = {"modules": modules}
     (metadata / "evidence/qualification.json").write_text(json.dumps(qualification))
-    rows = [
-        f"mod {root} v2.11.9 h1:caddy",
-        f"dep {original_v3} v3.0.5",
-        f"dep {net} v0.62.0 h1:net",
-    ]
-    if fault == "wrong-sum":
-        rows[-1] = f"dep {net} v0.62.0 h1:other"
+    rows = [f"mod {root} v2.11.9 h1:caddy", f"dep {original_v3} v3.0.5"]
+    if phase == "otel":
+        rows.extend(
+            [
+                "dep go.opentelemetry.io/otel/sdk v1.47.0 h1:sdk",
+                "dep go.opentelemetry.io/otel/trace v1.47.0 h1:trace",
+                "dep go.opentelemetry.io/otel/sdk/log v1.47.0 h1:log",
+            ]
+        )
+    rows.append(f"dep {net} v0.64.0 h1:net")
+    if fault == "stale-otel":
+        rows[-2] = "dep go.opentelemetry.io/otel/sdk/log v0.22.0 h1:log"
+    elif fault == "stale-xnet":
+        rows[-1] = f"dep {net} v0.62.0 h1:net"
+    elif fault == "wrong-sum":
+        rows[-1] = f"dep {net} v0.64.0 h1:other"
     elif fault == "duplicate-binary-module":
         rows.append(rows[-1])
     elif fault == "missing-binary-module":
@@ -7466,13 +8303,22 @@ def test_caddy_retention_requires_current_completed_metadata_before_candidate_sa
         caddy_surface, "caddy_ci_phase", lambda _: nullcontext(lambda seconds: seconds)
     )
     source_checks: list[bytes] = []
+    package_reads: list[Path] = []
+    read_bytes = Path.read_bytes
+
+    def observe_package_read(path: Path) -> bytes:
+        if path.parent == metadata / "a/output" and path.name.endswith("-packages.json"):
+            package_reads.append(path)
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", observe_package_read)
 
     def source_evidence(
         path: Path, *, binary_metadata: bytes, binary_sha256: str, recipe: bytes
     ) -> None:
         assert path == observation / "build-evidence"
         assert binary_metadata == binary.read_bytes() and binary_sha256 == "binary"
-        assert recipe == DOCKERFILE.read_bytes()
+        assert recipe == recipe_bytes
         source_checks.append(recipe)
 
     monkeypatch.setattr(caddy_surface, "validate_caddy_source_evidence", source_evidence)
@@ -7481,6 +8327,7 @@ def test_caddy_retention_requires_current_completed_metadata_before_candidate_sa
     def save(argv: list[str], *, check: bool, timeout: int) -> None:
         assert argv[:3] == ["/synthetic/docker", "save", "--output"]
         assert argv[-1] == "pulseplate-caddy:contract" and check and timeout == 300
+        assert package_reads == [metadata / "a/output" / package_filename]
         saves.append(argv)
         Path(argv[3]).write_bytes(b"synthetic Docker save")
 
@@ -7496,8 +8343,11 @@ def test_caddy_retention_requires_current_completed_metadata_before_candidate_sa
             "run_id": 7
         }
         assert source_checks == [] and saves == []
-    elif fault is None:
-        assert len(saves) == len(source_checks) == 1
+    elif diagnostic is None:
+        assert len(saves) == 1 and source_checks == [recipe_bytes]
+        for lane in ("a", "b"):
+            retained = tmp_path / "caddy-contract/metadata" / lane / "output" / package_filename
+            assert retained.read_bytes() == packages.encode()
         candidate = json.loads((observation / "candidate/candidate.json").read_text())
         assert candidate["producer_head"] == "9" * 40
         assert (
@@ -7591,7 +8441,10 @@ def test_caddy_job_budget_is_complete_and_owned_only_by_existing_job() -> None:
     assert "caddy_bound_pr(api, selected)" in admission
     assert 'state["observed_build_history"] = spent' in admission
     assert "len(spent) > 4" not in admission and "no fifth" not in admission
-    assert "if not caddy_producer_in_pr(api, number, original_head," in admission
+    assert (
+        "if not caddy_producer_in_pr(api, issuer_pr, original_head, issuer_head, issuer_branch)"
+        in admission
+    )
     assert '"Caddy requires one successful same-source producer; no automatic build"' in admission
     decision = _named_step(
         steps, "Decide source-qualified Caddy inventory and current native controls"
@@ -7779,6 +8632,7 @@ def test_caddy_actual_scan_runner_contains_work_term_kill_in_one_envelope(
     [
         None,
         "source",
+        "stale-compiler",
         "HC",
         "secret",
         "fingerprint",
@@ -7790,6 +8644,7 @@ def test_caddy_actual_scan_runner_contains_work_term_kill_in_one_envelope(
         "main",
         "extra-tracked",
         "merged-drift",
+        "issuer-drift",
         "float-pr-number",
         "float-repo-id",
         "policy",
@@ -7823,7 +8678,7 @@ def test_caddy_candidate_release_requires_current_source_control_and_cleanup_con
         2501: "codex/alertmanager-controller-transition",
     }
     repo = {"id": 1043311030, "full_name": "Katsiarynakavaleuskaya/PulsePlate"}
-    main = fault in ("main", "merged-drift")
+    main = fault in ("main", "merged-drift", "issuer-drift")
     pr_head = "3" * 40 if main else head
     monkeypatch.setenv("GITHUB_EVENT_NAME", "push" if main else "workflow_dispatch")
     monkeypatch.setenv(
@@ -7888,6 +8743,9 @@ def test_caddy_candidate_release_requires_current_source_control_and_cleanup_con
     evidence = runner / "caddy-contract"
     full = evidence / "full-observation"
     (full / "native-projections").mkdir(parents=True)
+    if fault == "stale-compiler":
+        assert binary.count(b"go1.26.12") == 1
+        binary = binary.replace(b"go1.26.12", b"go1.26.11", 1)
     (full / "native-projections/build-info.txt").write_bytes(binary)
     raw = full / "full.raw.json"
     raw.write_text(json.dumps(report))
@@ -7930,6 +8788,17 @@ def test_caddy_candidate_release_requires_current_source_control_and_cleanup_con
         "current_run_attempt": 1,
         "budget": initial["budget"],
     }
+    if fault == "issuer-drift":
+        admission["ordinary_reader"] = {"producer_run": "31"}
+        monkeypatch.setattr(
+            owner,
+            "caddy_bound_pr",
+            lambda *_a, **_kw: {
+                "number": number,
+                "head": {"sha": pr_head},
+                "ordinary_reader": {"producer_run": "32"},
+            },
+        )
     (runner / "caddy-admission/admission.json").write_text(json.dumps(admission))
     subject = {
         "controls": controls,
@@ -7972,7 +8841,7 @@ def test_caddy_candidate_release_requires_current_source_control_and_cleanup_con
         return subprocess.CompletedProcess(args, 0, args[-1] + "\n", "")
 
     def runtime(decision: dict, directory: Path, **kwargs: Any) -> dict:
-        assert fault not in ("source", "HC", "secret", "policy")
+        assert fault not in ("source", "stale-compiler", "HC", "secret", "policy")
         assert decision["image"] == decision["controls"]["subjects"]["candidate"]["image"]
         assert (
             decision["source"]["binary_sha256"]
@@ -8094,7 +8963,7 @@ def test_caddy_candidate_release_requires_current_source_control_and_cleanup_con
     else:
         identity_error = (
             "Caddy current authenticated PR source changed"
-            if fault == "API"
+            if fault in ("API", "issuer-drift")
             else (
                 "original PR identity differs"
                 if fault in {"branch", "float-pr-number", "float-repo-id"}
@@ -8105,6 +8974,8 @@ def test_caddy_candidate_release_requires_current_source_control_and_cleanup_con
             identity_error = "Caddy complete source changed before release"
         elif fault == "merged-drift":
             identity_error = "Caddy observation requires one exact accepted PR or main merge"
+        elif fault == "stale-compiler":
+            identity_error = "Caddy source: Go compiler"
         with pytest.raises(ValueError, match=identity_error):
             exec(compile(script, "<actual-current-Caddy-release>", "exec"), {})
         assert not (evidence / "candidate.docker.tar").exists()
@@ -8170,6 +9041,15 @@ def test_caddy_checkout_inventory_rejects_unbound_native_input(
         "2495-metadata",
         "2495-build",
         "2495-reuse",
+        "receiver-reuse",
+        "receiver-wrong-ancestor",
+        "receiver-wrong-artifact",
+        "receiver-wrong-digest",
+        "receiver-directory",
+        "receiver-compiler-missing-step",
+        "receiver-compiler-failed-step",
+        "receiver-compiler-early-upload",
+        "receiver-compiler-expired",
         "2495-main",
         "2495-wrong-merge",
         "2495-ambiguous-merge",
@@ -8196,6 +9076,7 @@ def test_caddy_checkout_inventory_rejects_unbound_native_input(
         "2495-frontend-change",
         "2495-fixed-change",
         "2495-mode-change",
+        "2495-checkout-mode-change",
         "2495-path-change",
         "2495-wrong-ancestor",
         "build",
@@ -8254,6 +9135,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     from scripts.ci import prometheus_source_image as transport
+    from scripts.ci.caddy_compiler import retained
 
     for key in tuple(os.environ):
         if any(
@@ -8267,12 +9149,20 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
     monkeypatch.chdir(root)
     head, old_head = "1" * 40, "2" * 40
     lane, separator, variant = case.partition("-")
-    lanes = {"delegated": 9981, "historical": 2501, "transition": 9999, "2495": 2495, "2484": 2484}
+    lanes = {
+        "receiver": 9982,
+        "delegated": 9981,
+        "historical": 2501,
+        "transition": 9999,
+        "2495": 2495,
+        "2484": 2484,
+    }
     number = lanes.get(lane, 2494)
     if separator and lane in lanes:
         case = variant
     branches = {
         9981: "fixture/delegated-maintenance",
+        9982: "fixture/ordinary-verifier",
         2484: "codex/cab07c-eslint-pages-features",
         2494: "codex/dependency-alertmanager-remediation",
         2495: "codex/npm-braces-build-prerequisite",
@@ -8319,10 +9209,14 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(source_bytes)
+        # Match the fixture's Git 100644 blobs even under a private runner umask.
+        path.chmod(0o644)
+    if case == "checkout-mode-change":
+        (root / "frontend/src/App.tsx").chmod(0o600)
     if case == "source-alias":
         tracked.append("frontend/../trivy/ignore-policy.rego")
     repository = {"id": 1043311030, "full_name": repo}
-    pr = {
+    pr: dict[str, Any] = {
         "number": 2497 if case == "wrong-PR" else number,
         "state": "closed" if main else "open",
         "commits": 2,
@@ -8345,6 +9239,9 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         "compiler-expired",
         "bad-event",
         "reuse",
+        "wrong-artifact",
+        "wrong-digest",
+        "directory",
         "expired-artifact",
         "failed-producer",
         "ambiguous-producer",
@@ -8356,6 +9253,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         "frontend-change",
         "fixed-change",
         "mode-change",
+        "checkout-mode-change",
         "path-change",
         "wrong-ancestor",
     }
@@ -8378,7 +9276,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         event_name = "workflow_dispatch"
         action = "contract" if case == "reuse" else "candidate-D"
     event = runner / "event.json"
-    payload = (
+    payload: dict[str, Any] = (
         {"number": True if case == "bad-event" else number, "pull_request": pr}
         if event_name == "pull_request"
         else {
@@ -8401,6 +9299,29 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                 **pr,
                 "publisher_repair": {"input": binding, "callers": selected},
             },
+        )
+    if lane == "receiver":
+        issuer_head = "6" * 40  # The issuer's mapping-only successor to the original producer.
+        issuer = {
+            **pr,
+            "number": 1001,
+            "commits": 2,
+            "head": {**pr["head"], "sha": issuer_head, "ref": "actual-issuer"},
+        }
+        ordinary = {
+            "issuer_branch": "actual-issuer",
+            "issuer_pr": 1001,
+            "issuer_head": issuer_head,
+            "producer_run": "12",
+            "producer_job": "22",
+            "producer_head": old_head,
+            "producer_artifact": "32" if case == "wrong-artifact" else "31",
+            "producer_digest": "sha256:" + ("b" if case == "wrong-digest" else "a") * 64,
+        }
+        monkeypatch.setattr(
+            caddy_surface,
+            "caddy_bound_pr",
+            lambda _read, selected: {**pr, "ordinary_reader": ordinary},
         )
     if number == 2494 and event_name == "workflow_dispatch":
         del payload["inputs"]["caddy_source_sha"]
@@ -8429,7 +9350,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         "GITHUB_EVENT_PATH": str(event),
         "GITHUB_EVENT_NAME": event_name,
         "GITHUB_REF": "refs/heads/other" if case == "wrong-ref" else ref,
-        "GITHUB_ACTOR": sender["login"],
+        "GITHUB_ACTOR": str(sender["login"]),
         "GITHUB_ACTOR_ID": str(sender["id"]),
         "GITHUB_RUN_ID": "11",
         "GITHUB_RUN_ATTEMPT": str(attempt),
@@ -8454,7 +9375,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         "conclusion": None,
         "created_at": "2026-10-31T01:00:00Z",
     }
-    current_job = {
+    current_job: dict[str, Any] = {
         "id": 21,
         "run_id": 11,
         "run_attempt": attempt,
@@ -8497,13 +9418,14 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             path.write_text(json.dumps(ledger))
     runs = [current_run]
     jobs = {11: [] if case == "missing-job" else [current_job]}
+    candidate_created = "2026-10-31T00:29:55Z" if lane == "receiver" else "2026-10-31T00:29:00Z"
     if reuse or case in {"active-producer", "spent"}:
         prior_sha = "5" * 40 if case == "superseded-unfetchable" else old_head
         prior = {
             **current_run,
             "id": 12,
             "head_sha": head if case == "spent" else prior_sha,
-            "head_branch": branch,
+            "head_branch": "actual-issuer" if lane == "receiver" else branch,
             "event": "workflow_dispatch",
             "created_at": "2026-10-31T00:00:00Z",
             "updated_at": "2026-10-31T00:30:01Z",
@@ -8514,12 +9436,12 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                 else "failure" if case == "failed-producer" else "success"
             ),
         }
-        prior_job = {
+        prior_job: dict[str, Any] = {
             **current_job,
             "id": 22,
             "run_id": 12,
             "head_sha": head if case == "spent" else prior_sha,
-            "head_branch": branch,
+            "head_branch": "actual-issuer" if lane == "receiver" else branch,
             "status": prior["status"],
             "conclusion": prior["conclusion"],
             "started_at": "2026-10-31T00:00:01Z",
@@ -8575,6 +9497,24 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             prior_job["steps"][2]["conclusion"] = "failure"
         elif case == "compiler-early-upload":
             prior_job["steps"][3]["number"] = 21
+        if lane == "receiver":
+            upload_completed = "00:29:57"
+            repair_steps = [
+                (1, "Verify delegated publisher repair input", "00:00:02", "00:00:10"),
+                (25, "Upload Caddy contract evidence", "00:29:51", upload_completed),
+                (26, "Verify published repair evidence transport", "00:29:58", "00:29:59"),
+            ]
+            for n, step_name, started, completed in repair_steps:
+                prior_job["steps"].append(
+                    {
+                        "number": n,
+                        "name": step_name,
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started_at": f"2026-10-31T{started}Z",
+                        "completed_at": f"2026-10-31T{completed}Z",
+                    }
+                )
         if case == "reuse":
             prior_job["steps"].append(
                 {
@@ -8586,6 +9526,16 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                     "completed_at": "2026-10-30T17:29:01.123000-07:00",
                 }
             )
+        if lane == "receiver":
+            prior_job["steps"].sort(key=lambda step: step["number"])
+            upload_start, verification_end = caddy_surface._publisher_checked_upload_window(
+                prior_job
+            )
+            created = caddy_surface._publisher_time(candidate_created)
+            upload_end = caddy_surface._publisher_time(f"2026-10-31T{upload_completed}Z")
+            assert upload_start < created < upload_end < verification_end
+            if case == "directory":
+                prior_job["steps"].pop()  # The directory upload has no raw transport verification.
         runs.append(prior)
         jobs[12] = [prior_job]
         if case in {
@@ -8604,7 +9554,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
     blob_requests: list[list[str]] = []
 
     class Response:
-        def __init__(self, url: str, value: dict) -> None:
+        def __init__(self, url: str, value: dict[str, Any] | list[Any]) -> None:
             self.url, self.value = url, value
 
         def __enter__(self) -> "Response":
@@ -8626,7 +9576,20 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             assert 0 < timeout <= 30
             url = request.full_url
             calls.append(url)
-            if url.endswith(f"/pulls/{number}"):
+            value: dict[str, Any] | list[Any]
+            if lane == "receiver" and url.endswith("/pulls/1001"):
+                value = issuer
+            elif lane == "receiver" and "/pulls/1001/commits?" in url:
+                value = [
+                    {"sha": old_head, "parents": []},
+                    {
+                        "sha": issuer_head,
+                        "parents": [] if case == "wrong-ancestor" else [{"sha": old_head}],
+                    },
+                ]
+            elif lane == "receiver" and url.endswith(("/actions/runs/11", "/actions/runs/12")):
+                value = next(run for run in runs if str(run["id"]) == url.rsplit("/", 1)[1])
+            elif url.endswith(f"/pulls/{number}"):
                 value = pr
             elif main and any(url.endswith(f"/pulls/{n}") for n in (2484, 2494, 2495, 2501)):
                 foreign_number = int(url.rsplit("/", 1)[1])
@@ -8733,7 +9696,12 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                     "artifacts": [
                         {
                             "id": 31,
-                            "name": "caddy-contract-evidence",
+                            "name": (
+                                "caddy-contract-evidence.zip"
+                                if lane == "receiver" and case != "directory"
+                                else "caddy-contract-evidence"
+                            ),
+                            "created_at": candidate_created,
                             "expired": case == "expired-artifact"
                             or (case == "expired-and-current" and artifact_run == 13),
                             "digest": "sha256:" + "a" * 64,
@@ -8742,7 +9710,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                                 "head_sha": old_head,
                                 "repository_id": 1043311030,
                                 "head_repository_id": 1043311030,
-                                "head_branch": branch,
+                                "head_branch": "actual-issuer" if lane == "receiver" else branch,
                             },
                         }
                     ],
@@ -8751,7 +9719,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                 compiler.update(
                     id=32,
                     name=f"caddy-compiler-{artifact_run}-1",
-                    size_in_bytes=transport.CADDY_RETAINED_COMPILER_BYTES + 128,
+                    size_in_bytes=retained.CADDY_RETAINED_COMPILER_BYTES + 128,
                     created_at="2026-10-31T00:29:30Z",
                     expires_at="9999-12-31T00:00:00Z",
                 )
@@ -8906,7 +9874,12 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             assert result["producer"]["artifact"]["id"] == 31
             assert result["producer"]["compiler_artifact"]["id"] == 32
             assert "compiler_artifact_id=32" in output.read_text().splitlines()
-            assert any(f"/pulls/{number}/commits?" in url for url in calls)
+            if lane == "receiver":
+                assert result["ordinary_reader"] == ordinary
+                assert result["producer"]["head"] == old_head and fetched == [old_head]
+                assert not any("/actions/workflows/frontend-ci.yml/runs?" in url for url in calls)
+            issuer_number = 1001 if lane == "receiver" else number
+            assert any(f"/pulls/{issuer_number}/commits?" in url for url in calls)
             assert result["pr_head"] == pr_head and result["source_pr"] == number
             if case == "superseded-unfetchable":
                 assert result["producer"]["run_id"] == 13
@@ -8926,6 +9899,9 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             "compiler-failed-step": "Caddy original compiler qualification step did not succeed",
             "compiler-early-upload": "Caddy original compiler qualification step order differs",
             "compiler-expired": "Caddy original producer artifact unavailable",
+            "directory": "ordinary receiver requires original repair transport",
+            "wrong-artifact": "^Caddy original artifact differs from trusted main import$",
+            "wrong-digest": "^Caddy original artifact differs from trusted main import$",
             "wrong-merge": "one exact accepted PR or main merge",
             "ambiguous-merge": "one exact accepted PR or main merge",
             "dispatch-sha": "exact frozen source dispatch",
@@ -8953,6 +9929,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                     "frontend-change",
                     "fixed-change",
                     "mode-change",
+                    "checkout-mode-change",
                     "path-change",
                 )
             },
@@ -8980,6 +9957,12 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         with pytest.raises((ValueError, transport.QualificationError), match=expected_error):
             exec(compile(code, "<actual-Caddy-current-admission>", "exec"), {})
         assert output.read_text() == ""
+        if lane == "receiver" and case == "wrong-ancestor":
+            assert any("/pulls/1001/commits?" in url for url in calls)
+            assert not fetched and not any("/artifacts?" in url for url in calls)
+        if case in {"mode-change", "checkout-mode-change"}:
+            assert fetched == [old_head] and not blob_requests
+            assert not any("/artifacts?" in url for url in calls)
         if case == "frontend-change":
             assert fetched == [old_head] and len(blob_requests) == 1
             assert len(blob_requests[0]) == 2 and blob in blob_requests[0]
@@ -9870,24 +10853,87 @@ def test_am062_metadata_fixed_get_and_immediate_lock_capture_contract() -> None:
     from scripts.ci import fetch_docker_source_artifacts as fetcher
 
     phase = inspect.getsource(fetcher._alertmanager_module_phase)
-    get = phase.index('["get", "golang.org/x/net@v0.62.0"]')
-    freeze = phase.index("post_get_locks = {name: (source / name).read_bytes()", get)
-    retain = phase.index('"-post-get-" + lock', freeze)
-    bind = phase.index("expected_locks = post_get_locks", retain)
-    verify = phase.index('command(["mod", "download", "-json"], "xnet062-download")', bind)
-    second = phase.index('["get", _ALERT_COMPRESS_MODULE + "@" + _ALERT_COMPRESS_VERSION]', verify)
-    capture = phase.index("final_locks = {name: (source / name).read_bytes()", second)
-    persist = phase.index('f"replay{number}-compress-post-get-{lock}"', capture)
-    final_bind = phase.index("expected_locks = final_locks", persist)
-    download = phase.index('command(["mod", "download", "-json"], "derived-download")', final_bind)
-    final = phase.index("derived_locks = {name: (source / name).read_bytes()", download)
-    assert phase.index('"baseline-" + cmd') < get < freeze < retain < bind < verify
-    assert verify < phase.index('"xnet062-" + cmd') < second < capture < persist < final_bind
-    assert final_bind < download < final
-    assert phase.index('"-derived-" + lock', final) > final
-    assert phase.count('["get",') == 2
-    assert '"xnet062-authored-get",\n                    solver=True,' in phase
-    assert '"compress-authored-get",\n                    solver=True,' in phase
+    tree = ast.parse(phase)
+    stages = (
+        (
+            '["get", "golang.org/x/net@v0.62.0"]',
+            "xnet062-authored-get",
+            "post_get_locks",
+            '"-post-get-" + lock',
+            "_ALERT_XNET062_LOCK_HASHES",
+            "xnet062-download",
+            '"xnet062-" + cmd',
+        ),
+        (
+            '["get", _ALERT_COMPRESS_MODULE + "@" + _ALERT_COMPRESS_VERSION]',
+            "compress-authored-get",
+            "incumbent_locks",
+            'f"replay{number}-compress-post-get-{lock}"',
+            "_ALERT_COMPRESS_LOCK_HASHES",
+            "compress-download",
+            '"compress-" + cmd',
+        ),
+        (
+            '["get", "golang.org/x/net@v0.64.0"]',
+            "xnet064-authored-get",
+            "final_locks",
+            'f"replay{number}-xnet064-post-get-{lock}"',
+            "_ALERT_XNET064_LOCK_HASHES",
+            "xnet064-download",
+            '"xnet064-" + cmd',
+        ),
+        (
+            "list(_ALERT_OTEL_GET)",
+            "otel-authored-get",
+            "final_locks",
+            'f"replay{number}-otel-post-get-{lock}"',
+            "_ALERT_OTEL_LOCK_HASHES",
+            "derived-download",
+            '"online-" + cmd',
+        ),
+    )
+    get_calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "command"
+        and node.args
+        and (
+            any(keyword.arg == "solver" for keyword in node.keywords)
+            or (
+                isinstance(node.args[0], ast.List)
+                and node.args[0].elts
+                and isinstance(node.args[0].elts[0], ast.Constant)
+                and node.args[0].elts[0].value == "get"
+            )
+        )
+    ]
+    assert fetcher._ALERT_OTEL_GET == (
+        "get",
+        "go.opentelemetry.io/otel@v1.47.0",
+        "go.opentelemetry.io/otel/sdk@v1.47.0",
+        "go.opentelemetry.io/otel/trace@v1.47.0",
+    )
+    assert len(get_calls) == len(stages)
+    cursor = phase.index('"baseline-" + cmd')
+    for get, label, locks, retain, hashes, download, packages in stages:
+        expected_get = ast.parse(f'command({get}, "{label}", solver=True)', mode="eval").body
+        assert any(ast.dump(node) == ast.dump(expected_get) for node in get_calls)
+        anchors = (
+            get,
+            f"{locks} = {{name: (source / name).read_bytes()",
+            retain,
+            f"_alertmanager_compress_locks({locks}, {hashes})",
+            f"expected_locks = {locks}",
+            f'command(["mod", "download", "-json"], "{download}")',
+            packages,
+        )
+        for anchor in anchors:
+            cursor = phase.index(anchor, cursor) + len(anchor)
+    derived = phase.index("derived_locks = {name: (source / name).read_bytes()", cursor)
+    assert derived < phase.index("if derived_locks != final_locks:", derived)
+    assert phase.index('"-derived-" + lock', derived) > derived
     assert 'dict(env, GOFLAGS="") if solver else env' in phase
     assert "or before_locks != expected_locks" in phase
     assert '"GOFLAGS": "-mod=readonly"' in phase
@@ -9898,10 +10944,37 @@ def test_am062_metadata_fixed_get_and_immediate_lock_capture_contract() -> None:
     ).body
     assert any(
         ast.dump(node) == ast.dump(retained_error_note)
-        for node in ast.walk(ast.parse(phase))
+        for node in ast.walk(tree)
         if isinstance(node, ast.Call)
     )
-    assert '"derivation_epoch": _ALERT_COMPRESS_EPOCH' in phase
+    assert "epoch = _ALERT_OTEL_EPOCH if otel else _ALERT_XNET064_EPOCH" in phase
+    assert phase.count('"derivation_epoch": epoch') == 2
+    assert 'retain_failed_get(error, "-otel")' in phase
+    # Both paths converge on the same readonly checks. Only #2507 performs the fourth get.
+    replay_loops = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.For)
+        and isinstance(node.target, ast.Name)
+        and node.target.id == "number"
+    ]
+    (loop,) = replay_loops
+    branches = [
+        (index, node)
+        for index, node in enumerate(loop.body)
+        if isinstance(node, ast.If)
+        and isinstance(node.test, ast.Name)
+        and node.test.id == "otel"
+        and any(call in get_calls for call in ast.walk(node) if isinstance(call, ast.Call))
+    ]
+    ((index, branch),) = branches
+    assert not branch.orelse
+    (otel_get,) = [call for call in get_calls if call in ast.walk(branch)]
+    assert isinstance(otel_get.args[1], ast.Constant)
+    assert otel_get.args[1].value == "otel-authored-get"
+    assert ast.dump(loop.body[index + 1]) == ast.dump(
+        ast.parse('command(["mod", "download", "-json"], "derived-download")').body[0]
+    )
     assert 'for cmd in ("alertmanager", "amtool")' in phase
     assert '["list", "-mod=readonly", "-tags=netgo", "-deps", "-json", "./cmd/" + cmd]' in phase
 
@@ -9994,3 +11067,431 @@ esac
         ]
     else:
         assert not (tmp_path / "privileged-calls").exists()
+
+
+def _published_scan_fixture(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, bytes]]:
+    """Two synthetic layers exercise the uncompressed and gzip transport together."""
+    import gzip
+    from scripts.ci import fetch_docker_source_artifacts as am
+    from scripts.ci.prometheus_source_image import canonical_data
+    from tests.test_alertmanager_compress_admission import _select_synthetic_otel
+
+    selected = _select_synthetic_otel(monkeypatch)
+    graph = selected["graph"]
+    payload: dict[str, bytes] = {}
+    media = "application/vnd.oci.image."
+
+    def desc(role: str, raw: bytes) -> dict[str, Any]:
+        digest = hashlib.sha256(raw).hexdigest()
+        payload["blobs/sha256/" + digest] = raw
+        return {"mediaType": media + role, "digest": "sha256:" + digest, "size": len(raw)}
+
+    content = [f"example layer {n}".encode() for n in range(22)]
+    layers = [
+        (
+            desc("layer.v1.tar", data)
+            if i < 13
+            else desc("layer.v1.tar+gzip", gzip.compress(data, mtime=0))
+        )
+        for i, data in enumerate(content)
+    ]
+    diffs = ["sha256:" + hashlib.sha256(b).hexdigest() for b in content]
+    graph["configuration"]["rootfs"]["diff_ids"] = diffs
+    config = desc("config.v1+json", canonical_data(graph["configuration"]))
+    root = canonical_data(
+        {
+            "mediaType": media + "manifest.v1+json",
+            "schemaVersion": 2,
+            "config": config,
+            "layers": layers,
+        }
+    )
+    manifest = desc("manifest.v1+json", root)
+    graph.update(manifest=manifest, config=config, layers=layers, diff_ids=diffs)
+    monkeypatch.setattr(
+        am, "_ALERT_OTEL_C_SHA256", hashlib.sha256(canonical_data(selected)).hexdigest()
+    )
+    monkeypatch.setattr(am, "_DEPLOY_ALERTMANAGER_OCI_ROOT", root)
+    ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@" + manifest["digest"]
+    image = {
+        "Id": manifest["digest"],
+        "Descriptor": manifest,
+        "Os": "linux",
+        "Architecture": "amd64",
+        "RepoDigests": [ref],
+        "RootFS": {"Type": "layers", "Layers": diffs},
+        "Config": graph["configuration"]["config"],
+    }
+    payload["index.json"] = canonical_data(
+        {
+            "schemaVersion": 2,
+            "mediaType": media + "index.v1+json",
+            "manifests": [
+                {
+                    **manifest,
+                    "annotations": {
+                        "containerd.io/distribution.source.ghcr.io": "katsiarynakavaleuskaya/pulseplate"
+                    },
+                }
+            ],
+        }
+    )
+    payload["oci-layout"] = canonical_data({"imageLayoutVersion": "1.0.0"})
+    payload["manifest.json"] = canonical_data(
+        [
+            {
+                "Config": "blobs/sha256/" + config["digest"][7:],
+                "RepoTags": None,
+                "Layers": ["blobs/sha256/" + layer["digest"][7:] for layer in layers],
+            }
+        ]
+    )
+    return selected, image, payload
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "pull_request",
+        "push",
+        "schedule",
+        "config",
+        "missing",
+        "wrong-path",
+        "source",
+        "id",
+        "mode",
+        "root",
+        "missing-binding",
+        "run",
+        "event",
+    ],
+)
+def test_alertmanager_live_scan_requires_the_prepared_operand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    from scripts.ci import fetch_docker_source_artifacts as am
+    from scripts.ci.prometheus_source_image import QualificationError
+    from tests.test_notify_premium_alias_checkpoint_failure import _checkpoint_am_roots
+
+    selected, image, _ = _published_scan_fixture(monkeypatch)
+    root = tmp_path.resolve()
+    work = root / "alertmanager-live-security-78-1"
+    observation = root / "alertmanager-consumer-78-1/candidate/candidate-observation.json"
+    observation.parent.mkdir(parents=True)
+    event = fault if fault in ("push", "schedule") else "pull_request"
+    for key, val in {
+        "GITHUB_EVENT_NAME": "other" if fault == "event" else event,
+        "GITHUB_RUN_ID": "079" if fault == "run" else "78",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "RUNNER_TEMP": str(root),
+        "AM_OBSERVATION": str(observation),
+        "AM_IMAGE_ID": image["Id"],
+    }.items():
+        monkeypatch.setenv(key, val)
+    record = {
+        "source": selected["source"],
+        "graph": selected["graph"],
+        "root_inputs": _checkpoint_am_roots(),
+    }
+    publication = {
+        "mode": "ordinary_published_PR" if event == "pull_request" else "ordinary_published_main",
+        "image_id": image["Id"],
+        "manifest_sha256": image["Id"][7:],
+    }
+    if fault == "config":
+        monkeypatch.setenv("AM_IMAGE_ID", selected["graph"]["config"]["digest"])
+        assert (
+            am._alertmanager_live_scan_id(selected, work) == selected["graph"]["config"]["digest"]
+        )
+        return
+    if fault == "missing":
+        monkeypatch.delenv("AM_IMAGE_ID")
+    if fault == "wrong-path":
+        monkeypatch.setenv("AM_OBSERVATION", str(root / "outside.json"))
+    if fault == "source":
+        record["source"] = "b" * 40
+    if fault == "id":
+        publication["image_id"] = selected["graph"]["config"]["digest"]
+    if fault == "mode":
+        publication["mode"] = "genuine_first_main_retained"
+    if fault == "root":
+        monkeypatch.setattr(
+            am, "_DEPLOY_ALERTMANAGER_OCI_ROOT", am._DEPLOY_ALERTMANAGER_OCI_ROOT + b"\n"
+        )
+    if fault != "missing-binding":
+        record["published_image"] = publication
+    observation.write_text(json.dumps(record))
+    if fault in ("pull_request", "push", "schedule"):
+        assert am._alertmanager_live_scan_id(selected, work) == image["Id"]
+    else:
+        with pytest.raises((ValueError, QualificationError)):
+            am._alertmanager_live_scan_id(selected, work)
+
+
+def _native_scan_export(members: dict[str, bytes], fault: str = "") -> bytes:
+    import tarfile
+    from io import BytesIO
+
+    stream = BytesIO()
+    names = ["blobs", "blobs/sha256", *members]
+    if fault == "duplicate":
+        names[1] = names[0]
+    if fault == "escape":
+        names[-1] = "../escape"
+    for i, name in enumerate(names):
+        info = tarfile.TarInfo(name)
+        if name in ("blobs", "blobs/sha256"):
+            info.type = tarfile.DIRTYPE
+            info.mode = 0o755
+        else:
+            info.mode = 0o644 if name in ("index.json", "manifest.json") else 0o444
+        raw = members.get(name, b"")
+        if fault == "blob" and i == 2:
+            raw = raw[:-1] + bytes([raw[-1] ^ 1])
+        if fault == "layer-list" and name == "manifest.json":
+            header = json.loads(raw)
+            header[0]["Layers"].reverse()
+            raw = json.dumps(header).encode()
+        if fault == "index" and name == "index.json":
+            index = json.loads(raw)
+            index["manifests"][0]["annotations"] = {}
+            raw = json.dumps(index).encode()
+        if fault == "symlink" and i == 2:
+            info.type = tarfile.SYMTYPE
+            info.linkname = "index.json"
+        if fault == "mode" and i == 2:
+            info.mode = 0o666
+        if fault == "directory" and i == 0:
+            info.mode = 0o777
+        if fault == "extension" and i == 2:
+            info.type = tarfile.XHDTYPE
+        info.size = len(raw)
+        stream.write(info.tobuf(format=tarfile.USTAR_FORMAT))
+        stream.write(raw)
+        padding = bytes(-len(raw) % 512)
+        if fault == "padding" and i == 2:
+            padding = b"x" + padding[1:]
+        stream.write(padding)
+    return stream.getvalue() + bytes(1024)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "duplicate",
+        "escape",
+        "blob",
+        "layer-list",
+        "index",
+        "symlink",
+        "mode",
+        "directory",
+        "extension",
+        "padding",
+        "tail",
+        "short",
+        "header",
+        "malformed",
+        "root",
+    ],
+)
+def test_alertmanager_export_admission_rejects_ambiguous_native_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    import time
+    from scripts.ci import fetch_docker_source_artifacts as am
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    selected, _, members = _published_scan_fixture(monkeypatch)
+    blob = _native_scan_export(members, fault)
+    if fault == "tail":
+        blob += b"x"
+    if fault == "short":
+        blob = blob[:-1]
+    if fault == "header":
+        blob = b"x" + blob[1:]
+    if fault == "malformed":
+        blob = b"no"
+    if fault == "root":
+        monkeypatch.setattr(am, "_DEPLOY_ALERTMANAGER_OCI_ROOT", b"")
+    with pytest.raises((ValueError, QualificationError)):
+        am._alertmanager_scan_layout(
+            blob, tmp_path / "layout", selected["graph"], time.monotonic() + 10
+        )
+    assert not (tmp_path / "escape").exists()
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "scanner-failed",
+        "drift",
+        "extra",
+        "remove",
+        "artifact",
+        "config",
+        "layers",
+        "metadata",
+        "reinspect",
+        "replacement",
+        "no-version",
+        "wrong-version",
+        "missing-layers",
+        "layer-order",
+        "layer-size",
+        "layer-digest",
+        "bad-diff",
+        "package",
+        "crossed-issue",
+        "bad-issue-version",
+        "missing-target",
+        "wrong-target",
+    ],
+)
+def test_alertmanager_published_oci_keeps_native_bytes_and_scan_identity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str | None,
+) -> None:
+    import time
+    from unittest.mock import Mock
+    from scripts.ci import fetch_docker_source_artifacts as am
+    from scripts.ci.prometheus_source_image import Native, QualificationError
+
+    selected, image, files = _published_scan_fixture(monkeypatch)
+    graph = selected["graph"]
+    config = graph["config"]["digest"]
+    root = tmp_path.resolve()
+    calls: list[str] = []
+    archive: Path | None = None
+
+    def run(argv: list[str], name: str, env: dict[str, str], **kwargs: Any) -> bytes:
+        nonlocal archive
+        assert not env
+        calls.append(name)
+        if name == "live-published-export":
+            assert argv[:4] == ["/usr/bin/docker", "image", "save", "--output"]
+            assert argv[-1] == image["RepoDigests"][0]
+            archive = Path(argv[-2])
+            archive.write_bytes(_native_scan_export(files))
+            return b""
+        assert name == "live-published-reinspect" and argv[-1] == image["Id"]
+        return json.dumps({**image, "Id": config} if fault == "reinspect" else image).encode()
+
+    def scan(kind: str, subject: str, label: str, *, archive_input: bool) -> dict[str, Any]:
+        calls.append(label)
+        assert (kind, label, archive_input) == ("image", "current-candidate-full-supported", True)
+        assert archive is not None
+        layout = Path(subject)
+        assert {
+            f.relative_to(layout).as_posix(): f.read_bytes()
+            for f in layout.rglob("*")
+            if f.is_file()
+        } == files
+        if fault == "scanner-failed":
+            raise OSError("synthetic scanner exit")
+        if fault == "drift":
+            (layout / "index.json").write_bytes(b"{}")
+        if fault == "extra":
+            (layout / "other").touch()
+        if fault == "remove":
+            (layout / "index.json").unlink()
+        if fault == "replacement":
+            archive.write_bytes(b"changed")
+        reported: list[dict[str, Any]] = [
+            {"Digest": v["digest"], "DiffID": diff, "Size": len(f"example layer {i}")}
+            for i, (v, diff) in enumerate(zip(graph["layers"], graph["diff_ids"], strict=True))
+        ]
+
+        def layer(index: int) -> dict[str, str]:
+            return {k: reported[index][k] for k in ("Digest", "DiffID")}
+
+        rows: list[dict[str, Any]] = []
+        for role, target, idx in (
+            ("os-pkgs", "synthetic (debian 13.7)", 0),
+            ("lang-pkgs", "usr/bin/alertmanager", 13),
+            ("lang-pkgs", "usr/bin/amtool", 14),
+        ):
+            name = "base-files" if idx == 0 else "provider"
+            package = {"ID": name + "@1", "Name": name, "Version": "1", "Layer": layer(idx)}
+            finding = {
+                "PkgID": name + "@1",
+                "PkgName": name,
+                "InstalledVersion": "1",
+                "Layer": layer(idx),
+            }
+            rows.append(
+                {
+                    "Class": role,
+                    "Target": target,
+                    "Type": "debian" if idx == 0 else "gobinary",
+                    "Packages": [package],
+                    "Vulnerabilities": [finding],
+                }
+            )
+        metadata = {
+            "ImageID": image["Id"] if fault == "config" else config,
+            "DiffIDs": [] if fault == "layers" else graph["diff_ids"],
+            "ImageConfig": {} if fault == "metadata" else graph["configuration"],
+            "Layers": reported,
+        }
+        answer: dict[str, Any] = {
+            "ArtifactName": subject if fault != "artifact" else "other",
+            "ArtifactID": config,
+            "Metadata": metadata,
+            "Results": rows,
+            "Trivy": {"Version": "0.74.0"},
+        }
+        if fault == "missing-layers":
+            del metadata["Layers"]
+        if fault == "layer-order":
+            reported[1], reported[2] = reported[2], reported[1]
+        if fault == "layer-size":
+            reported[-1]["Size"] += 1
+        if fault == "layer-digest":
+            reported[0]["Digest"] = reported[1]["Digest"]
+        if fault == "bad-diff":
+            reported[-1]["DiffID"] = reported[1]["DiffID"]
+        if fault == "wrong-version":
+            answer["Trivy"] = {"Version": "0.73.0"}
+        if fault == "no-version":
+            del answer["Trivy"]
+        if fault == "package":
+            rows[1]["Packages"][0]["Layer"] = layer(14)
+        if fault == "crossed-issue":
+            rows[0]["Vulnerabilities"][0]["Layer"] = layer(3)
+        if fault == "bad-issue-version":
+            rows[0]["Vulnerabilities"][0]["InstalledVersion"] = "2"
+        if fault == "missing-target":
+            rows.pop()
+        if fault == "wrong-target":
+            rows[1]["Target"] = "usr/bin/other"
+        return answer
+
+    native = Mock(spec=Native)
+    native.run.side_effect = run
+
+    def exercise() -> dict[str, Any]:
+        return am._alertmanager_scan_published_oci(
+            native, ["/usr/bin/docker"], {}, root, time.monotonic() + 10, selected, image, scan
+        )
+
+    if fault is None:
+        assert exercise()["ArtifactID"] == config
+        assert calls == [
+            "live-published-export",
+            "current-candidate-full-supported",
+            "live-published-reinspect",
+        ]
+    elif fault == "scanner-failed":
+        with pytest.raises(OSError, match="synthetic scanner exit"):
+            exercise()
+    else:
+        with pytest.raises((ValueError, QualificationError)):
+            exercise()
+    assert calls.count("current-candidate-full-supported") == 1
+    assert not list(root.glob("published-*"))

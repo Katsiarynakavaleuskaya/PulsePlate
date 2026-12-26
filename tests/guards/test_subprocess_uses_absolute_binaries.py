@@ -1264,10 +1264,23 @@ def test_guard_parent_maps_are_local_across_alternating_sources(
         )
 
 
-def test_subprocess_requires_absolute_or_which_resolved_binary() -> None:
+_SCAN_PARTS = 4
+
+
+@pytest.fixture(scope="module")
+def subprocess_scan_files() -> tuple[Path, ...]:
+    """Share one sorted inventory across all parts of the repository scan."""
+    return tuple(_iter_files())
+
+
+@pytest.mark.parametrize("part", range(_SCAN_PARTS))
+def test_subprocess_requires_absolute_or_which_resolved_binary(
+    subprocess_scan_files: tuple[Path, ...],
+    part: int,
+) -> None:
     """subprocess.run/Popen must not use short-name binaries; use shutil.which or abs path."""
     violations: list[SubprocessViolation] = []
-    for path in _iter_files():
+    for path in subprocess_scan_files[part::_SCAN_PARTS]:
         try:
             rel = path.relative_to(REPO_ROOT).as_posix()
         except ValueError:

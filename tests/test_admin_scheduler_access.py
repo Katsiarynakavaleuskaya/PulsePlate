@@ -310,17 +310,15 @@ def test_scheduler_access_delegates_to_core_at_call_time(
     assert asyncio.run(scheduler_access.get_update_scheduler()) is sentinel
 
 
-@pytest.mark.parametrize("first_module", ["app", "legacy_app"])
+@pytest.mark.parametrize("first_module", ["app", "app.services.scheduler_access"])
 def test_scheduler_access_identity_is_import_order_independent(first_module: str) -> None:
     source = textwrap.dedent(f"""
         import importlib
 
         importlib.import_module({first_module!r})
         import app
-        import legacy_app
         from app.services import scheduler_access
 
-        assert "get_update_scheduler" not in vars(legacy_app)
         assert app.get_update_scheduler is scheduler_access.get_update_scheduler
         """)
 
@@ -347,10 +345,8 @@ def test_optional_scheduler_is_not_an_import_time_dependency() -> None:
         getter = app.get_update_scheduler
         assert "core.food_apis.scheduler" not in sys.modules
 
-        import legacy_app
         from app.services import scheduler_access
 
-        assert "get_update_scheduler" not in vars(legacy_app)
         assert getter is scheduler_access.get_update_scheduler
         assert "core.food_apis.scheduler" not in sys.modules
 
@@ -411,16 +407,15 @@ def test_scheduler_access_sources_keep_ownership_narrow() -> None:
         assert forbidden_name not in admin_source
 
 
-def test_legacy_scheduler_access_has_no_mutable_override_state() -> None:
-    legacy_app = importlib.import_module("legacy_app")
+def test_scheduler_access_has_no_mutable_override_state() -> None:
+    from app.services import scheduler_access
 
-    assert "get_update_scheduler" not in vars(legacy_app)
     for forbidden_name in (
         "_scheduler_getter",
         "_test_scheduler_override",
         "_DEFAULT_GET_UPDATE_SCHEDULER",
     ):
-        assert not hasattr(legacy_app, forbidden_name)
+        assert not hasattr(scheduler_access, forbidden_name)
 
 
 @pytest.mark.parametrize(

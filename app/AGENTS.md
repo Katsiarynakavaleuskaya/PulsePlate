@@ -407,8 +407,8 @@ Avoid `# type: ignore[no-any-return]` and prefer typed locals over `cast()`.
   facade, or legacy monkeypatch precedence.
 - `app/bootstrap/application.py` owns construction, runtime-env setup, metadata,
   and the singleton only. `app/main.py` composes a supplied app without rebinding
-  its canonical `app`; `legacy_app.py` remains a compatibility re-export.
-- `tests/test_application_instance_ownership.py` scans `legacy_app.py` and
+  its canonical `app`.
+- `tests/test_application_instance_ownership.py` scans
   `app/**/*.py` for only the three declared direct `FastAPI` call shapes. It is
   not a Python interpreter; any novel semantic carrier requires rescope.
 - A lifespan-only PR must not also change FastAPI instance identity, OpenAPI
@@ -456,14 +456,9 @@ Avoid `# type: ignore[no-any-return]` and prefer typed locals over `cast()`.
 - Routers and services must not re-implement domain logic.
 - If logic is needed in multiple endpoints, put it into `core/` and call it.
 - BMI math (formulas/thresholds/grouping/interpretation) MUST live only in `core/bmi/*`; `app/*` is adapters/rendering only.
-- `legacy_app.py` is compatibility-only: do not add new behavior there unless it is purely shim/bridge.
-  - Observability and operational endpoints are infrastructure concerns, but their route
-    ownership belongs in canonical routers/bootstrap such as `app/routers/health.py`
-    and `app/main.py`, not new `legacy_app.py` decorators.
-- After a legacy route owner moves into `app/routers/*`, request/response schemas
-  belong in `app/schemas/*` and reusable behavior helpers belong in
-  `app/services/*`; `legacy_app.py` may only re-export or delegate unless a PR
-  documents a narrower exception.
+- Preserve compatibility routes in their canonical routers. Keep schemas in
+  `app/schemas/`, reusable helpers in `app/services/` and infrastructure in
+  the relevant bootstrap modules.
 - Premium BMR orchestration belongs to `app/services/pro_nutrition_bmr.py`,
   while formulas remain in `core/bmr.py`. Both retained BMR routes call that
   service directly and share the request-time premium-nutrition feature gate;
@@ -677,10 +672,8 @@ Avoid `# type: ignore[no-any-return]` and prefer typed locals over `cast()`.
 - Import Hygiene: do NOT reintroduce dynamic module loading in `app/__init__.py`
   (no `spec_from_file_location`, no `exec_module`, no sys.path hacks).
 - `import app` is a finite PEP 562 facade: in normal runtime `app.app`,
-  `legacy_app.app`, `app.main.app`, and the bootstrap singleton are identical.
-  The package facade always resolves `app.app` from `app.main.app`; a test-only
-  reassignment of `legacy_app.app` cannot rebind package, bootstrap, or
-  `app.main` authority. Plain `import app`, `dir(app)`, and unknown-name lookup
+  `app.main.app`, and the bootstrap singleton are identical.
+  The package facade resolves `app.app` from `app.main.app`. Plain `import app`, `dir(app)`, and unknown-name lookup
   must not import `legacy_app`, and the retired `app_module` alias must never be
   installed in `sys.modules`. Only the explicit compatibility exports below may
   resolve via `__getattr__`. Ordinary package globals and Python-created submodule
@@ -689,7 +682,7 @@ Avoid `# type: ignore[no-any-return]` and prefer typed locals over `cast()`.
   facade-owned `AttributeError`; unknown-name lookup and `dir(app)` must not
   import or enumerate `legacy_app`.
 - Feature flags (e.g. exports) may be evaluated at import time; tests must set
-  `TESTING=true` before importing `app`/`legacy_app` (handled in `tests/conftest.py`).
+  `TESTING=true` before importing `app` (handled in `tests/conftest.py`).
 - AgentGuard runtime/test bypasses must not key off `TESTING=true` alone:
   live bridge suppression is allowed only for pytest-scoped execution
   (`PYTEST_CURRENT_TEST` present), while targeted bridge coverage must opt in
@@ -781,10 +774,10 @@ git grep -nE "spec_from_file_location|module_from_spec|exec_module\(" -- app || 
 python - <<'PY'
 import os
 os.environ["TESTING"] = "true"
-import app, legacy_app
+import app
 from app.bootstrap.application import app as canonical_app
 from app.main import app as main_app
-assert canonical_app is main_app is app.app is legacy_app.app
+assert canonical_app is main_app is app.app
 print("OK: one canonical app across normal runtime facades")
 PY
 ```

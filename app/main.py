@@ -22,7 +22,6 @@ from settings import get_runtime_env_name
 from app.bootstrap.application import app
 
 # Register observability infrastructure (middleware + /metrics endpoint)
-# This must be done here, not in legacy_app.py, to keep legacy as a thin proxy
 from app.bootstrap.direct_api_root import (
     LEGACY_BMI_WEB_ROUTE,
     serve_direct_api_root_probe,
@@ -825,7 +824,7 @@ def _assert_no_duplicate_ws_route(target_app: FastAPI | None = None) -> None:
         if path in existing_paths:
             raise RuntimeError(
                 f"Duplicate {path} route detected. "
-                "Check legacy_app.py or other router registration points."
+                "Check WebSocket router registration in app.main."
             )
 
 

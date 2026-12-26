@@ -236,9 +236,19 @@ async def _check_backport_mixed_report(
 
 async def _run_backport_contract(binary: str, scan_copy: Path, private: Path) -> int:
     policy = report_helpers._policy_bytes(scan_copy)
-    if policy == _RETIRED_POLICY:
+    if (
+        policy == _RETIRED_POLICY
+        or hashlib.sha256(policy).hexdigest() == report_helpers.SHARED_POLICY_SHA256
+    ):
         await _check_case(binary, scan_copy, private, "retired", _backport_finding(), 1)
-        return 1
+        if policy == _RETIRED_POLICY:
+            return 1
+        # _main has already authenticated this workflow's exact Trivy 0.76.2 binary.
+        control = report_helpers._active_control_policy(scan_copy, private)
+        retired = report_helpers._run_contract(binary, control, private)
+        dpkg = report_helpers._run_dpkg_contract(binary, control, private)
+        glibc = report_helpers._run_glibc_contract(binary, control, private)
+        return 1 + retired + dpkg + glibc
     clock = b"time.now_ns()"
     bound = f'time.now_ns() < time.parse_rfc3339_ns("{BACKPORT_CUTOFF}")'.encode()
     if policy.count(clock) != 1 or policy.count(bound) != 1:

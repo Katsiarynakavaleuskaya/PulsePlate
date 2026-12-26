@@ -730,7 +730,7 @@ def _registration_authority_violations(source: str) -> list[str]:
 
 
 def test_paid_bmi_registration_mirrors_remain_retired() -> None:
-    """Canonical bootstrap and legacy facade must not restore retired mirror bindings."""
+    """Canonical bootstrap must not restore retired mirror bindings."""
     assert (
         _canonical_json_digest(_REGISTRATION_AUTHORITY_MANIFEST)
         == _REGISTRATION_AUTHORITY_MANIFEST_SHA256
@@ -746,28 +746,25 @@ def test_paid_bmi_registration_mirrors_remain_retired() -> None:
         "bmi_pro_legacy_alias_router",
     }
 
-    for relative_path in ("app/main.py", "legacy_app.py"):
-        content = _read(REPO_ROOT / relative_path)
-        assert content is not None, f"{relative_path} unexpectedly missing during read"
-        tree = ast.parse(content, filename=relative_path)
-        bindings = {
-            target.id
-            for node in tree.body
-            for target in (
-                [node.target]
-                if isinstance(node, ast.AnnAssign)
-                else node.targets if isinstance(node, ast.Assign) else []
-            )
-            if isinstance(target, ast.Name)
-        }
-        assert retired.isdisjoint(bindings), (
-            f"Retired registration mirrors restored in {relative_path}: "
-            f"{sorted(retired & bindings)}"
+    relative_path = "app/main.py"
+    main_content = _read(REPO_ROOT / relative_path)
+    assert main_content is not None, f"{relative_path} unexpectedly missing during read"
+    main_tree = ast.parse(main_content, filename=relative_path)
+    bindings = {
+        target.id
+        for node in main_tree.body
+        for target in (
+            [node.target]
+            if isinstance(node, ast.AnnAssign)
+            else node.targets if isinstance(node, ast.Assign) else []
         )
+        if isinstance(target, ast.Name)
+    }
+    assert retired.isdisjoint(bindings), (
+        f"Retired registration mirrors restored in {relative_path}: "
+        f"{sorted(retired & bindings)}"
+    )
 
-    main_content = _read(REPO_ROOT / "app" / "main.py")
-    assert main_content is not None, "app/main.py unexpectedly missing during read"
-    main_tree = ast.parse(main_content, filename="app/main.py")
     assert not any(
         isinstance(node, ast.Import)
         and any(alias.name == "legacy_app" for alias in node.names)
@@ -1575,7 +1572,7 @@ class _RepoPolicyAstVisitor(ast.NodeVisitor):
             )
             return
 
-        # Allow reload of non-core modules (legacy_app, app, llm, test_router, etc.)
+        # Allow reload of non-core modules (app, llm, test_router, etc.)
         # These are test-only patterns and don't affect core.db Base identity.
         # Policy: Reload is allowed for non-core modules only; core.* reload breaks
         # single-Base + DB init invariants (see PR #410).

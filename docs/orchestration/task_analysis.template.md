@@ -75,6 +75,25 @@ its user-path rubric, grouping and untrusted-evidence procedure.
 - [Constraint 1]
 - [Constraint 2]
 
+## Hermes Research & Independent Oracle Review
+
+For [applicable PRs](AGENT_CONTEXT_MAP.md#hermes-research-and-independent-oracle),
+record the review status and evidence for each stage in the Drive plan.
+Match each recipient to the source revision or date, accepted criterion IDs,
+version and actual delivery or gap. Separate proposed criteria from those
+accepted by the owner and reference the decision.
+
+- Applicability:
+- Research documents reviewed:
+- Source revision / date:
+- Independent Oracle available:
+- Findings reproduced:
+- Findings accepted:
+- Findings rejected with evidence:
+- Additional acceptance criteria:
+- Unresolved input gaps:
+- Independent post-implementation verification:
+
 ---
 
 **Analysis by:** agent-coordinator

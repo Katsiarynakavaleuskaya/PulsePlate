@@ -1,5 +1,7 @@
 /* @vitest-environment jsdom */
-import { describe, it, expect } from 'vitest';
+import { createInstance } from 'i18next';
+import { describe, it, expect, vi } from 'vitest';
+import appI18n from '../../i18n';
 import en from '../en.json';
 import ru from '../ru.json';
 import es from '../es.json';
@@ -43,6 +45,37 @@ const VIP_TERMINOLOGY = {
     gatedAria: 'Contenido con acceso VIP'
   }
 } as const;
+
+it('switches app locales and falls back to English before handling missing keys', async () => {
+  await vi.waitFor(() => expect(appI18n.isInitialized).toBe(true));
+  const originalLanguage = appI18n.language;
+  const isolated = createInstance();
+  await isolated.init({
+    lng: originalLanguage,
+    fallbackLng: appI18n.options.fallbackLng,
+    resources: structuredClone(appI18n.store.data),
+    interpolation: { escapeValue: appI18n.options.interpolation?.escapeValue },
+  });
+
+  const englishOnly = 'localeEnglishOnlyProbe';
+  const missing = 'localeMissingProbe';
+  isolated.addResource('en', 'translation', englishOnly, 'English fallback');
+
+  for (const language of ['en', 'ru', 'es', 'en'] as const) {
+    await isolated.changeLanguage(language);
+    expect(isolated.resolvedLanguage).toBe(language);
+    expect(isolated.t('vip.title')).toBe(VIP_TERMINOLOGY[language].title);
+    expect(appI18n.t('vip.title', { lng: language })).toBe(VIP_TERMINOLOGY[language].title);
+    if (language !== 'en') {
+      expect(isolated.getResource(language, 'translation', englishOnly)).toBeUndefined();
+      expect(isolated.t(englishOnly, { defaultValue: 'Default' })).toBe('English fallback');
+    }
+    expect(isolated.t(missing)).toBe(missing);
+    expect(isolated.t(missing, { defaultValue: 'Default' })).toBe('Default');
+    expect(appI18n.language).toBe(originalLanguage);
+  }
+  expect(appI18n.getResource('en', 'translation', englishOnly)).toBeUndefined();
+});
 
 describe('Locale JSON Structure and Content', () => {
   const locales = { en, ru, es } as const;

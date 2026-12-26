@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 import app
-import legacy_app
+import app.main as app_main
 from core import db as db_module
 from tests._client import open_test_client
 
@@ -132,7 +132,7 @@ def test_readiness_failure(monkeypatch: pytest.MonkeyPatch, path: str) -> None:
 
 
 def test_lifespan_success_clears_fallback_flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Cover legacy_app lifespan success path (line 458): init_db() succeeds, clear _db_fallback_active."""
+    """Cover application lifespan success path: init_db() succeeds, clear _db_fallback_active."""
     import os
 
     import core.db_fallback as fallback_mod
@@ -140,7 +140,7 @@ def test_lifespan_success_clears_fallback_flag(monkeypatch: pytest.MonkeyPatch) 
     fallback_mod.set_fallback_active()
     monkeypatch.setenv("DB_HEALTH_DEGRADED", "1")
 
-    with open_test_client(legacy_app.app) as client:
+    with open_test_client(app_main.app) as client:
         response = client.get("/health")
 
     assert response.status_code == 200
@@ -168,7 +168,7 @@ def test_lifespan_init_db_failure_triggers_fallback(
     monkeypatch.setattr(core_db, "init_db", _raise_init_db)
     monkeypatch.setattr(fallback_mod, "_attempt_db_fallback", _fake_attempt)
 
-    with open_test_client(legacy_app.app) as client:
+    with open_test_client(app_main.app) as client:
         response = client.get("/health")
 
     assert response.status_code == 200

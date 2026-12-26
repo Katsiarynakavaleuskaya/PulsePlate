@@ -10,7 +10,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.services import admin_operations
-import legacy_app
 
 
 class TestTargetedCoverageBoost:
