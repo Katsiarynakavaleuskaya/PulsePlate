@@ -7605,6 +7605,23 @@ def caddy_frontend_artifacts(
         )
 
 
+def caddy_recheck_admission(
+    read: Callable[[str], Any], admission: dict[str, Any], pr: dict[str, Any]
+) -> None:
+    """Rebind the admitted source and retained frontend transports to fresh GitHub reads."""
+    from scripts.ci.prometheus_source_image import QualificationError, exact_data
+
+    try:
+        exact_data(pr["number"], admission["source_pr"])
+        exact_data(pr["head"]["sha"], admission["pr_head"])
+        for key in ("publisher_repair", "ordinary_reader", "frontend_source"):
+            exact_data(pr.get(key), admission.get(key))
+    except QualificationError as error:
+        raise ValueError("Caddy current authenticated PR source changed") from error
+    if admission.get("frontend_source") and admission["mode"] == "reuse":
+        caddy_frontend_artifacts(admission["producer"], read)
+
+
 def _caddy_repair_pr(
     read: Callable[[str], Any],
     pr: dict[str, Any],

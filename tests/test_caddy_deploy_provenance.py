@@ -556,6 +556,9 @@ def test_frontend_workflow_routes_quick_fix_through_caddy_contract() -> None:
         ("decision", "caddy_frontend_decision_digest"),
         ("expired", "caddy_frontend_artifact_expired"),
         ("duplicate", "duplicate_JSON_key"),
+        ("skipped", "Caddy frontend PR recheck required before import"),
+        ("failure", "Caddy frontend PR recheck required before import"),
+        ("push", None),
     ],
 )
 def test_caddy_frontend_import_before_load(
@@ -564,7 +567,15 @@ def test_caddy_frontend_import_before_load(
     from unittest.mock import Mock
     from scripts.ci.prometheus_source_image import QualificationError
 
+    for key in tuple(os.environ):
+        if any(
+            word in key.upper() for word in ("TOKEN", "PASSWORD", "SECRET", "CREDENTIAL", "AUTH")
+        ):
+            monkeypatch.delenv(key, raising=False)
     state = _caddy_budget_fixture(tmp_path, monkeypatch)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push" if fault == "push" else "pull_request")
+    outcome = fault if fault in {"skipped", "failure"} else "success"
+    monkeypatch.setenv("CADDY_PR_RECHECK", "skipped" if fault == "push" else str(outcome))
     retained = tmp_path / "caddy-original-producer"
     retained.mkdir()
     repo = caddy_surface.CADDY_REPOSITORY
@@ -638,27 +649,31 @@ def test_caddy_frontend_import_before_load(
         "binary_sha256": "f" * 64,
     }
     (retained / "candidate.json").write_text(json.dumps(candidate))
-    run = Mock()
-    monkeypatch.setattr(shutil, "which", lambda executable: "/synthetic/" + executable)
-    monkeypatch.setattr(subprocess, "run", run)
-    monkeypatch.setattr(
-        subprocess,
-        "check_output",
-        Mock(
-            side_effect=[
-                b'[{"Id":"fixture","Os":"linux","Architecture":"amd64"}]',
-                b"f" * 64 + b"  /usr/bin/caddy\n",
-            ]
-        ),
-    )
-    code = compile(
-        _caddy_inline("Import and bind exact retained Caddy candidate"), "<Caddy import>", "exec"
-    )
-    if diagnostic:
-        with pytest.raises(QualificationError, match=f"^{diagnostic}$"):
-            exec(code, {})
-        run.assert_not_called()
-    else:
+    with monkeypatch.context() as load_patch:
+        run = Mock()
+        load_patch.setattr(shutil, "which", lambda executable: "/synthetic/" + executable)
+        load_patch.setattr(subprocess, "run", run)
+        load_patch.setattr(
+            subprocess,
+            "check_output",
+            Mock(
+                side_effect=[
+                    b'[{"Id":"fixture","Os":"linux","Architecture":"amd64"}]',
+                    b"f" * 64 + b"  /usr/bin/caddy\n",
+                ]
+            ),
+        )
+        code = compile(
+            _caddy_inline("Import and bind exact retained Caddy candidate"),
+            "<Caddy import>",
+            "exec",
+        )
+        if diagnostic:
+            error = ValueError if fault in {"skipped", "failure"} else QualificationError
+            with pytest.raises(error, match=f"^{diagnostic}$"):
+                exec(code, {})
+            run.assert_not_called()
+            return
         exec(code, {})
         run.assert_called_once()
         assert run.call_args.args[0] == [
@@ -667,6 +682,7 @@ def test_caddy_frontend_import_before_load(
             "--input",
             str(retained / "candidate.docker.tar"),
         ]
+    if fault is None:
         current = {
             f"/actions/artifacts/{row['id']}": row
             for row in (state["producer"]["artifact"], state["producer"]["compiler_artifact"])
@@ -733,6 +749,7 @@ def test_caddy_frontend_import_before_load(
             "jobs": [job],
         }
         caddy_surface.caddy_frontend_artifacts(state["producer"], current.__getitem__)
+        _exercise_frontend_recheck(tmp_path, monkeypatch, state, current)
         for index in range(len(native_steps)):
             for fault_kind in ("missing", "duplicate", "skipped"):
                 steps = job["steps"] = deepcopy(native_steps)
@@ -761,6 +778,174 @@ def test_caddy_frontend_import_before_load(
         current["/actions/artifacts/31"] = {**current["/actions/artifacts/31"], "expired": True}
         with pytest.raises(QualificationError, match="caddy_frontend_artifact_expired"):
             caddy_surface.caddy_frontend_artifacts(state["producer"], current.__getitem__)
+
+
+def test_caddy_frontend_preimport_step_contract() -> None:
+    job = _job(_workflow(FRONTEND_WORKFLOW), "caddy-contract")
+    steps = _steps(job)
+    check = _named_step(steps, "Recheck frontend PR after Caddy downloads")
+    load = _named_step(steps, "Import and bind exact retained Caddy candidate")
+    compiler = _named_step(steps, "Download retained Caddy compiler from original producer")
+    candidate = _named_step(steps, "Download original retained Caddy candidate")
+    assert steps.index(candidate) < steps.index(compiler)
+    assert steps[steps.index(load) - 2 : steps.index(load)] == [compiler, check]
+    assert check["if"] == (
+        "${{ github.event_name == 'pull_request' && steps.caddy-admission.outputs.mode == 'reuse' "
+        "&& steps.caddy-admission.outputs.frontend_pr_reuse == 'true' }}"
+    )
+    assert check["id"] == "caddy-pr-recheck" and "continue-on-error" not in check
+    assert check["timeout-minutes"] == "${{ fromJSON(env.CADDY_ACTION_ADMISSION_MINUTES) }}"
+    assert check["env"] == {"GH_TOKEN": "${{ github.token }}"}
+    assert load["env"] == {"CADDY_PR_RECHECK": "${{ steps.caddy-pr-recheck.outcome }}"}
+    assert "GH_TOKEN" not in job["env"] and "GH_TOKEN" not in load["run"]
+    assert job["permissions"] == {"contents": "read", "actions": "read", "pull-requests": "read"}
+    for download, field in ((candidate, "artifact_id"), (compiler, "compiler_artifact_id")):
+        assert download["with"]["digest-mismatch"] == "error"
+        assert (
+            download["with"]["artifact-ids"] == "${{ steps.caddy-admission.outputs." + field + " }}"
+        )
+        assert download["with"]["run-id"] == "${{ steps.caddy-admission.outputs.producer_run }}"
+    decision = "Decide source-qualified Caddy inventory and current native controls"
+    for step in (check["name"], decision):
+        script = _caddy_inline(step)
+        binding = f'pr = caddy_bound_pr(api, admission["current_head"], current_step="{step}")'
+        assert script.index(binding) < script.index("caddy_recheck_admission(api, admission, pr)")
+
+
+def _exercise_frontend_recheck(
+    runner: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    admitted: dict[str, Any],
+    artifacts: dict[str, Any],
+) -> None:
+    """Run the actual post-download program with synthetic Git and Actions responses."""
+    from collections.abc import Iterator
+    from contextlib import contextmanager
+    from unittest.mock import Mock
+
+    from scripts.ci.prometheus_source_image import QualificationError
+    from tests.test_docker_runtime_dependency_surface import _publisher_git_fixture_objects
+
+    api, _, node = _publisher_git_fixture_objects(None)
+    state = deepcopy(admitted)
+    branch, number = state["source_branch"], state["source_pr"]
+    files = {"scripts/verify_premium_alias_telemetry.py": ("100644", b"checkpoint")}
+    base = node(None, files, "main")
+    files["frontend/src/App.tsx"] = ("100644", b"test")
+    head = node(base, files, "frontend")
+    merge = node(base, files, "PR merge", head)
+    api.update(deepcopy(artifacts))
+    api["/actions/runs/12/attempts/1"]["head_sha"] = head
+    api["/actions/runs/12/attempts/1/jobs?per_page=100&page=1"]["jobs"][0]["head_sha"] = head
+    state.update(current_head=head, pr_head=head)
+    state["producer"]["head"] = head
+    state["frontend_source"].update(base=base, material=head)
+    source = "scripts/ci/prometheus_source_image.py"
+    digest = hashlib.sha256((REPO_ROOT / source).read_bytes()).hexdigest()
+    state["inputs"][source] = {"sha256": digest}
+    repo = {"id": 1043311030, "full_name": caddy_surface.CADDY_REPOSITORY}
+    pr = {
+        "number": number,
+        "state": "open",
+        "merged": False,
+        "changed_files": 1,
+        "base": {"repo": repo, "sha": base, "ref": "main"},
+        "head": {"repo": repo, "sha": head, "ref": branch},
+    }
+    api[f"/pulls/{number}"] = pr
+    api[f"/pulls/{number}/files?per_page=100&page=1"] = [
+        {"filename": "frontend/src/App.tsx", "status": "added"}
+    ]
+    api[f"/compare/{base}...{head}"] = {
+        "base_commit": {"sha": base},
+        "merge_base_commit": {"sha": base},
+        "status": "ahead",
+        "behind_by": 0,
+        "ahead_by": 1,
+        "total_commits": 1,
+        "commits": [{"sha": head, "parents": [{"sha": base}]}],
+    }
+    for name, revision in (("main", base), (branch, head)):
+        api["/git/ref/heads/" + name] = {
+            "ref": "refs/heads/" + name,
+            "object": {"type": "commit", "sha": revision},
+        }
+    ref = f"refs/pull/{number}/merge"
+    event = runner / "pr-event.json"
+    event.write_text(json.dumps({"number": number, "pull_request": pr}))
+    for key, value in {
+        "GH_TOKEN": "synthetic-only-token",
+        "GITHUB_EVENT_PATH": str(event),
+        "GITHUB_JOB": "caddy-contract",
+        "GITHUB_REF": ref,
+        "GITHUB_WORKFLOW_SHA": merge,
+        "GITHUB_WORKFLOW_REF": f"{repo['full_name']}/.github/workflows/frontend-ci.yml@{ref}",
+        "GITHUB_SHA": merge,
+    }.items():
+        monkeypatch.setenv(key, value)
+    directory = runner / "caddy-admission"
+    script = compile(
+        _caddy_inline("Recheck frontend PR after Caddy downloads"), "<preimport>", "exec"
+    )
+    docker = Mock()
+    monkeypatch.setattr(subprocess, "run", docker)
+    calls: list[str] = []
+
+    @contextmanager
+    def reader(
+        root: Path, path: Path, remaining: Callable[[float], float], expected: str
+    ) -> Iterator[Callable[[str], Any]]:
+        assert root == Path.cwd() and path == directory / "preimport-api"
+        assert expected == digest and 0 < remaining(30) <= 30
+
+        def read(endpoint: str) -> Any:
+            calls.append(endpoint)
+            if endpoint.startswith("/pulls?"):
+                return [live[f"/pulls/{number}"]]
+            return live[endpoint]
+
+        yield read
+
+    monkeypatch.setattr(caddy_surface, "caddy_ci_reader", reader)
+    for fault, diagnostic in (
+        (None, None),
+        ("main", "publisher_repair_live_base"),
+        ("branch", "declared_data_value"),
+        ("head", "Caddy current authenticated PR source changed"),
+        ("fork", "original PR identity differs"),
+        ("binding", "Caddy current authenticated PR source changed"),
+        ("candidate", "declared_data_value"),
+        ("compiler", "caddy_frontend_artifact_expired"),
+        ("scope", "Caddy frontend PR recheck scope differs"),
+    ):
+        live = deepcopy(api)
+        snapshot = deepcopy(state)
+        if fault == "main":
+            live["/git/ref/heads/main"]["object"]["sha"] = head
+        elif fault == "branch":
+            live["/git/ref/heads/" + branch]["object"]["sha"] = base
+        elif fault == "head":
+            live[f"/pulls/{number}"]["head"]["sha"] = base
+        elif fault == "fork":
+            live[f"/pulls/{number}"]["head"]["repo"] = {**repo, "id": 42}
+        elif fault == "binding":
+            snapshot["frontend_source"]["material"] = base
+        elif fault == "candidate":
+            live["/actions/artifacts/31"]["digest"] = "sha256:" + "a" * 64
+        elif fault == "compiler":
+            live["/actions/artifacts/32"]["expired"] = True
+        elif fault == "scope":
+            snapshot["mode"] = "build"
+        calls.clear()
+        (directory / "admission.json").write_text(json.dumps(snapshot))
+        if diagnostic:
+            with pytest.raises((QualificationError, ValueError), match=diagnostic):
+                exec(script, {})
+        else:
+            exec(script, {})
+            assert calls[-2:] == ["/actions/artifacts/31", "/actions/artifacts/32"]
+            assert "/git/ref/heads/main" in calls and "/git/ref/heads/" + branch in calls
+        docker.assert_not_called()
 
 
 def test_caddy_dockerfile_owns_exact_hardened_build_recipe() -> None:
@@ -10290,6 +10475,9 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             assert not any("/actions/runs/23/jobs" in url for url in calls)
         assert reader_events == ["open", "closed"]
         assert output.read_text().startswith("mode=" + mode)
+        assert ("frontend_pr_reuse=true" in output.read_text().splitlines()) == (
+            lane == "frontend" and event_name == "pull_request" and mode == "reuse"
+        )
         if mode == "reuse":
             if case == "reuse":
                 assert [h["step"]["name"] for h in result["observed_build_history"]] == [build_name]

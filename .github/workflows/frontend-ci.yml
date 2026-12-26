@@ -1315,6 +1315,8 @@ jobs:
               if state["mode"] == "reuse":
                   output.write("producer_run=" + str(state["producer"]["run_id"]) + "\nartifact_id=" + str(state["producer"]["artifact"]["id"]) + "\n")
                   output.write("compiler_artifact_id=" + str(state["producer"]["compiler_artifact"]["id"]) + "\n")
+                  if state.get("frontend_source") and event_name == "pull_request":
+                      output.write("frontend_pr_reuse=true\n")
           PY
 
       - name: Verify delegated publisher repair input
@@ -1373,9 +1375,38 @@ jobs:
           skip-decompress: true
           digest-mismatch: error
 
+      - name: Recheck frontend PR after Caddy downloads
+        id: caddy-pr-recheck
+        if: ${{ github.event_name == 'pull_request' && steps.caddy-admission.outputs.mode == 'reuse' && steps.caddy-admission.outputs.frontend_pr_reuse == 'true' }}
+        timeout-minutes: ${{ fromJSON(env.CADDY_ACTION_ADMISSION_MINUTES) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          from scripts.ci.check_docker_runtime_dependency_surface import (
+              caddy_ci_phase, caddy_ci_reader, caddy_bound_pr, caddy_recheck_admission,
+          )
+          directory = Path(os.environ["RUNNER_TEMP"]) / "caddy-admission"
+          with caddy_ci_phase("ADMISSION") as remaining:
+              admission = json.loads((directory / "admission.json").read_bytes())
+              if (os.environ["GITHUB_EVENT_NAME"] != "pull_request" or admission["mode"] != "reuse"
+                      or not admission.get("frontend_source")):
+                  raise ValueError("Caddy frontend PR recheck scope differs")
+              with caddy_ci_reader(
+                  Path.cwd(), directory / "preimport-api", remaining,
+                  admission["inputs"]["scripts/ci/prometheus_source_image.py"]["sha256"],
+              ) as api:
+                  pr = caddy_bound_pr(api, admission["current_head"], current_step="Recheck frontend PR after Caddy downloads")
+                  caddy_recheck_admission(api, admission, pr)
+          PY
+
       - name: Import and bind exact retained Caddy candidate
         if: ${{ steps.caddy-admission.outputs.mode == 'reuse' }}
         id: caddy-import
+        env:
+          CADDY_PR_RECHECK: ${{ steps.caddy-pr-recheck.outcome }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -1401,6 +1432,8 @@ jobs:
               from scripts.ci.check_docker_runtime_dependency_surface import caddy_frontend_import
               original = one_object(manifest.read_bytes())
               if state.get("frontend_source"):
+                  if os.environ["GITHUB_EVENT_NAME"] == "pull_request" and os.environ.get("CADDY_PR_RECHECK") != "success":
+                      raise ValueError("Caddy frontend PR recheck required before import")
                   caddy_frontend_import(state, retained, original)
               if original.get("source_correction") != "CVE-2026-116587" or original.get("v3_scanner_comparability") != "UNKNOWN":
                   raise ValueError("Caddy historical D artifact is not a source-qualified candidate")
@@ -3208,6 +3241,7 @@ jobs:
           import time
           from scripts.ci.check_docker_runtime_dependency_surface import (
               observe_caddy_ci_runtime, caddy_ci_phase, caddy_ci_checkout_inventory, caddy_bound_pr, caddy_ci_reader,
+              caddy_recheck_admission,
           )
 
           work = Path(os.environ["RUNNER_TEMP"])
@@ -3257,14 +3291,7 @@ jobs:
               Path.cwd(), private / "final-api", remaining, admission["inputs"]["scripts/ci/prometheus_source_image.py"]["sha256"]
           ) as api:
               pr = caddy_bound_pr(api, admission["current_head"], current_step="Decide source-qualified Caddy inventory and current native controls")
-              if (pr["number"] != admission["source_pr"] or pr["head"]["sha"] != admission["pr_head"]
-                      or pr.get("publisher_repair") != admission.get("publisher_repair")
-                      or pr.get("ordinary_reader") != admission.get("ordinary_reader")
-                      or pr.get("frontend_source") != admission.get("frontend_source")):
-                  raise ValueError("Caddy current authenticated PR source changed")
-              if admission.get("frontend_source") and admission["mode"] == "reuse":
-                  from scripts.ci.check_docker_runtime_dependency_surface import caddy_frontend_artifacts
-                  caddy_frontend_artifacts(admission["producer"], api)
+              caddy_recheck_admission(api, admission, pr)
           # Only positively owned control image is removed; candidate and official survive.
           with caddy_ci_phase("CONTROL_CLEANUP") as remaining:
               tag = controls["child_tag"]
