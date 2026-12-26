@@ -1260,6 +1260,43 @@ squash, including digest-bound reads and required native controls. If a
 prerequisite failed, identify its owner and the specific recovery operation
 before retrying.
 
+For authored TypeScript under `frontend/src/` (except generated `api/schema.ts`)
+on a same-repository PR to main, preserve the protected Caddy job. The only
+admitted Frontend CI edits are the existing ESLint control script body and the
+exact full-source lint step before Vitest with its matching package command.
+Subsequent edits to that body preserve the command and all other workflow bytes.
+The Git tree verifier checks the complete delta, including companion paths.
+Review the executable changes independently before dispatch. Count a native
+rename once and verify its two distinct regular authored endpoints as a
+removal and an addition. For PR events verify the merge commit's ordered
+main and topic parents and the topic tree.
+
+After publication and authorization, the repository owner dispatches Frontend
+CI on the PR branch with `candidate-D` and the exact material head as
+`caddy_source_sha`. A build start spends that source across branches. Use the
+original successful first attempt for the PR, its direct mapping-only child
+and the matching single-parent squash. Recheck the live main tip at admission,
+prebuild, final decision and before merge. If main advances, stop, synchronize
+and qualify the updated material. After a prior closeout, preserve its regular
+mapping unchanged in the two-parent sync with the advancing main tip as
+second parent. Qualify that sync as new material before its sole mapping-only
+update. For successive advances, verify each prior sync and direct update
+back to the original mapping-only addition within the complete comparison
+inventory. Require complete native build history across all manual run
+attempts. Missing, duplicate or contradictory attempts block qualification.
+For source-filtered runs, allow one forward lifecycle change on the same
+identities and require two matching complete reads. Reject unknown events.
+Only a confirmed skip proves a prior build never started. A skipped build
+permits a failed prebuild check and diagnostic upload.
+A manual frontend candidate-D with a skipped build must also skip import,
+decision, compiler retention and its upload budget. Reject duplicate or
+contradictory steps. At final reuse, compare every required native
+step with the admitted attempt, including its number, result and interval.
+Recreate affected publisher controllers and caller pins under their existing procedure.
+For a landed PR verify the
+actual squash parent against the push event. PR qualification grants no
+publication, deployment or merge authority.
+
 Before pushing Caddy source changes, compare the complete canonical Caddy input
 inventory (paths, modes, byte counts and SHA-256) with the authenticated original
 producer. On a mismatch, record the stale producer head, exact input delta, and
@@ -1310,8 +1347,9 @@ selected original D job and its raw ZIP to its successful upload and transport
 verification, including when a later contract import renewed the read window. Check the earliest observed expiry of the retained main witness,
 the original D and the live Q/S/C sources after acquisition and again after the
 final receiver/base read. Equality at either check blocks admission. The original
-24-hour window governs the historical CI/CD reads. Both PR and squash run the current native checks. A change to
-the Caddy checker or workflow uses the designated publisher-repair procedure. At prebuild, confirm the admitted PR number and exact source head. Stage the
+24-hour window governs the historical CI/CD reads. Both PR and squash run the current native checks. Changes to
+the Caddy checker or protected workflow controls use the designated
+publisher-repair procedure. At prebuild, confirm the admitted PR number and exact source head. Stage the
 verified tracked frontend files in a fresh private Docker build context so ignored
 checkout files cannot enter the image. The historical #2494 designated branch
 retains its manual route.
