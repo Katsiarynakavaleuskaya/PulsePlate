@@ -197,15 +197,29 @@ class TestCoverage97UltimateBoost:
             )
             assert response.status_code in [404, 503, 422]
 
-        response = client.post(
-            "/api/v1/pro/nutrition/targets", json={"test": "data"}, headers=pro_headers
-        )
+        targets_path = "/api/v1/pro/nutrition/targets"
+        profile = {
+            "sex": "female",
+            "age": 30,
+            "height_cm": 168,
+            "weight_kg": 60,
+            "activity": "moderate",
+            "goal": "maintain",
+            "life_stage": "adult",
+            "lang": "en",
+        }
+        accepted = client.post(targets_path, json=profile, headers=pro_headers)
+        assert accepted.status_code == 200
+        assert accepted.headers["content-type"].startswith("application/json")
+        assert accepted.json()["kcal_daily"] > 0
+
+        response = client.post(targets_path, json={**profile, "test": "data"}, headers=pro_headers)
         assert response.status_code == 422
         assert response.headers["content-type"].startswith("application/json")
-        assert any(
-            error["loc"] == ["body", "test"] and error["type"] == "extra_forbidden"
-            for error in response.json()["detail"]
-        )
+        errors = response.json()["detail"]
+        assert len(errors) == 1
+        assert errors[0]["loc"] == ["body", "test"]
+        assert errors[0]["type"] == "extra_forbidden"
 
     def test_app_coverage_ultimate_boost_missing_lines_252_256(self, test_environment):
         """Тест покрытия app.py строк 252-256 - статус коды с различными сценариями"""

@@ -628,6 +628,14 @@ Preserve the raw samples and UTC bounds across process restarts. Halt on
 unexpected traffic, missing visibility or an unexplained gap. A short
 diagnostic query cannot establish the historical evidence window.
 
+For each observed UTC interval with these counters enabled, inspect the
+warning history of every serving application process, including processes
+replaced during the interval. Record `HOLD` and investigate if any history
+is unavailable or contains `Premium alias ingress counter update failed`
+(`app/middleware/metrics.py:522`). A failed update can leave a counter at
+zero even when the application handled a request. Scrape health alone
+cannot establish that every update succeeded.
+
 Before removal and again before merge, verify the ledger conditions and
 the isolated rehearsal against the selected material. For any separately
 authorized rollout, repeat the [production checks](#production-authorization-and-baseline)

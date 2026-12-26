@@ -1324,6 +1324,7 @@ def test_retired_post_metrics_preserve_ingress_and_unknown_route(
 )
 def test_premium_alias_metrics_preserve_error_statuses(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
     status_code: int,
     failed_counter: str | None,
 ) -> None:
@@ -1357,7 +1358,7 @@ def test_premium_alias_metrics_preserve_error_statuses(
     class _IngressCounter:
         def labels(self, *, status: str) -> _Child:
             if failed_counter == "ingress":
-                raise RuntimeError("Ingress counter offline")
+                raise RuntimeError("private-counter-error")
             ingress.append(status)
             return _Child()
 
@@ -1382,9 +1383,9 @@ def test_premium_alias_metrics_preserve_error_statuses(
             "method": "POST",
             "path": "/api/v1/premium/bmr",
             "raw_path": b"/api/v1/premium/bmr",
-            "query_string": b"",
-            "headers": [],
-            "client": ("testclient", 123),
+            "query_string": b"q=private-query",
+            "headers": [(b"x-api-key", b"private-header")],
+            "client": ("private-client", 123),
             "server": ("testserver", 80),
             "scheme": "http",
             "http_version": "1.1",
@@ -1392,12 +1393,26 @@ def test_premium_alias_metrics_preserve_error_statuses(
         }
     )
 
-    response = asyncio.run(metrics_mod.metrics_middleware(request, _call_next))
+    with caplog.at_level("WARNING", logger=metrics_mod.logger.name):
+        response = asyncio.run(metrics_mod.metrics_middleware(request, _call_next))
 
     assert response.status_code == status_code
     expected = [("POST", "/api/v1/premium/bmr", str(status_code))]
     assert recorded == ([] if failed_counter == "http" else expected)
     assert ingress == ([] if failed_counter == "ingress" else [str(status_code)])
+    warnings = [record for record in caplog.records if record.name == metrics_mod.logger.name]
+    if failed_counter == "ingress":
+        (warning,) = warnings
+        assert warning.levelname == "WARNING"
+        assert warning.getMessage() == "Premium alias ingress counter update failed"
+        assert not warning.args
+        assert warning.exc_info is None
+        assert warning.stack_info is None
+        assert "private-" not in caplog.text
+        assert "/api/v1/premium/bmr" not in caplog.text
+        assert "/rewritten" not in caplog.text
+    else:
+        assert warnings == []
 
 
 def _write_scrape_key(file_name: Path, token: str) -> None:
