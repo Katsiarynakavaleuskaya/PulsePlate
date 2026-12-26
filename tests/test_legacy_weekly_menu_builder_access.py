@@ -115,9 +115,13 @@ def test_weekly_menu_builder_access_is_lazy_stateless_and_facade_independent() -
     (
         ("app.services.legacy_premium_weekly_plan", "core.menu_engine"),
         ("core.menu_engine", "app.services.legacy_premium_weekly_plan"),
-        ("legacy_app", "app.services.legacy_premium_weekly_plan", "core.menu_engine"),
+        (
+            "app.bootstrap.application",
+            "app.services.legacy_premium_weekly_plan",
+            "core.menu_engine",
+        ),
     ),
-    ids=("service-first", "core-first", "legacy-first"),
+    ids=("service-first", "core-first", "bootstrap-first"),
 )
 def test_weekly_menu_builder_access_is_import_order_independent(
     imports: tuple[str, ...],

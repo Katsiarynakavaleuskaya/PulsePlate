@@ -33,6 +33,36 @@ PROMETHEUS_READER_ARGV = [
 IMAGE_REPOSITORY = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:"
 REVIEWED_BACKEND_REF = IMAGE_REPOSITORY + "".join(
     (
+        "3e94abf0",
+        "f8e50e1d",
+        "40b5152d",
+        "cef81c42",
+        "d3fa6a84",
+        "a6dad1ad",
+        "e95ac3c0",
+        "ec916569",
+    )
+)
+REVIEWED_CADDY_REF = IMAGE_REPOSITORY + "".join(
+    (
+        "133ff518",
+        "c7b3d3a6",
+        "539e8d81",
+        "d4fd66e1",
+        "51af1a87",
+        "a8edde52",
+        "6aee815e",
+        "52b6dde0",
+    )
+)
+REVIEWED_COMPOSE_SHA = "".join(
+    [
+        "2e39516d94a867c914a6eab8cf31d2f5",
+        "af9c32f2b704d3c6c3505ac4479c6f66",
+    ]
+)
+CD_36628510436_BACKEND_REF = IMAGE_REPOSITORY + "".join(
+    (
         "a78a9d92",
         "0bb917c3",
         "95dff08c",
@@ -43,7 +73,7 @@ REVIEWED_BACKEND_REF = IMAGE_REPOSITORY + "".join(
         "0fdeff26",
     )
 )
-REVIEWED_CADDY_REF = IMAGE_REPOSITORY + "".join(
+CD_36628510436_CADDY_REF = IMAGE_REPOSITORY + "".join(
     (
         "5b99acd0",
         "ffaf7a93",
@@ -54,12 +84,6 @@ REVIEWED_CADDY_REF = IMAGE_REPOSITORY + "".join(
         "e31e870c",
         "5f49584c",
     )
-)
-REVIEWED_COMPOSE_SHA = "".join(
-    [
-        "6df99042e7f8e123d750c9a46445b42e",
-        "0154bd3e0e1b3cefef9028283ccc0e59",
-    ]
 )
 PREVIOUS_BACKEND_REF = IMAGE_REPOSITORY + "".join(
     (
@@ -120,7 +144,7 @@ def host_functions() -> dict[str, Any]:
     return namespace
 
 
-def test_exact_deployed_image_epoch_pins_are_independent_literals() -> None:
+def test_reviewed_target_image_pins_are_independent_literals() -> None:
     namespace = host_functions()
     assert diagnostic.BACKEND_REF == REVIEWED_BACKEND_REF
     assert diagnostic.CADDY_REF == REVIEWED_CADDY_REF
@@ -960,8 +984,31 @@ def test_host_rejects_unproven_hash_or_model_relation(kwargs: dict[str, Any], er
 
 
 @pytest.mark.parametrize(
+    "app_ref,caddy_ref",
+    [
+        (CD_36628510436_BACKEND_REF, CD_36628510436_CADDY_REF),
+        (REVIEWED_CADDY_REF, REVIEWED_BACKEND_REF),
+    ],
+    ids=["previous-deployment", "swapped-targets"],
+)
+def test_host_rejects_wrong_pair_before_app_probe(app_ref: str, caddy_ref: str) -> None:
+    result, calls = _run_hash_host_case(
+        app_model_ref=app_ref, caddy_model_ref=caddy_ref, app_config_ref=app_ref
+    )
+    assert result == {
+        "schema": "pulseplate.staging-runtime-host.v1",
+        "trust": "rejected",
+        "error": "COMPOSE_IDENTITY_UNTRUSTED",
+    }
+    assert all("exec" not in argv for argv, _ in calls)
+
+
+@pytest.mark.parametrize(
     "surface,ref,error",
     [
+        ("app_model_ref", CD_36628510436_BACKEND_REF, "COMPOSE_IDENTITY_UNTRUSTED"),
+        ("caddy_model_ref", CD_36628510436_CADDY_REF, "COMPOSE_IDENTITY_UNTRUSTED"),
+        ("app_config_ref", CD_36628510436_BACKEND_REF, "CONTAINER_IDENTITY_UNTRUSTED"),
         (
             "app_model_ref",
             PREVIOUS_BACKEND_REF,

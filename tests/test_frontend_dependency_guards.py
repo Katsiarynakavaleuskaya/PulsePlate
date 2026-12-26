@@ -28,6 +28,11 @@ from tests.test_root_npm_dependency_guards import (
     _synthetic_npm_bundle_archive,
     _synthetic_npm_bundle_sri,
     _NpmLockMaterial,
+    _assert_manifest_occurrences_outside_ranges,
+    _assert_occurrences_outside_ranges,
+    _classify_current_npm_registry_specs,
+    _load_tracked_npm_surfaces,
+    _normalized_npm_registry_spec,
     _assert_parent_owned_occurrence,
     _assert_manifest_dependency_container_shapes,
     _assert_sha512_integrity,
@@ -57,12 +62,12 @@ EXACT_NPM_SEMVER_RE = re.compile(
     r"(?P<prerelease>-(?:[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
     r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
 )
-MIN_DOMPURIFY_VERSION = Version("3.4.17")
+MIN_DOMPURIFY_VERSION = Version("3.5.0")
 MIN_ZOD_VERSION = Version("4.6.6")
 MIN_JS_YAML_VERSION = Version("4.3.2")
 MIN_POSTCSS_VERSION = Version("8.5.23")
 MIN_UNDICI_VERSION = Version("7.30.1")
-MIN_WS_VERSION = Version("8.21.0")
+MIN_WS_VERSION = Version("8.23.0")
 BRACE_EXPANSION_APPROVED_OUTPUTS = {2: "2.1.4", 5: "5.0.9"}
 BRACE_EXPANSION_OVERRIDE_CARRIERS = {
     2: "minimatch@3",
@@ -354,12 +359,15 @@ FRONTEND_BRACE_EXPANSION_SURFACES = frozenset(
 NPM_READINESS_ADVISORY_RANGES = {
     "dompurify": {
         "GHSA-39q2-94rc-95cp": ("<=3.3.3",),
+        "GHSA-4w3q-35jp-p934": ("<=3.3.3",),
         "GHSA-55q2-fjhq-7xh7": ("<=3.4.12",),
         "GHSA-63q7-h895-m982": ("<2.0.17",),
         "GHSA-6688-9rhm-gjv2": ("<=3.4.15",),
         "GHSA-76mc-f452-cxcm": ("<3.4.7",),
         "GHSA-87xg-pxx2-7hvx": ("==3.4.4",),
         "GHSA-8hgg-xxm5-3873": ("<1.0.11",),
+        "GHSA-94h2-9755-qfgp": ("<3.4.18",),
+        "GHSA-9p3w-6h5p-cv75": ("<=3.3.3",),
         "GHSA-c2j3-45gr-mqc4": ("<=3.4.11",),
         "GHSA-c6gr-qvv4-5v3f": ("<=3.4.16",),
         "GHSA-cg2g-xh64-v4q7": (">=3.4.4,<=3.4.16",),
@@ -373,12 +381,14 @@ NPM_READINESS_ADVISORY_RANGES = {
         "GHSA-h7mw-gpvr-xq4m": ("<3.4.0",),
         "GHSA-h8r8-wccr-v5f2": ("<3.3.2",),
         "GHSA-hpcv-96wg-7vj8": ("<=3.4.5",),
+        "GHSA-hrxw-jjj6-2g2j": ("<3.5.0",),
         "GHSA-jxrp-r7gx-q4j8": ("<=3.4.11",),
         "GHSA-mjjq-c88q-qhr6": ("<2.0.7",),
         "GHSA-mmhx-hmjr-r674": ("<2.5.4", ">=3.0.0,<3.1.3"),
         "GHSA-mrv2-3pqr-j5jr": ("<=3.4.16",),
         "GHSA-p3vf-v8qc-cwcr": ("<2.4.2",),
         "GHSA-p98j-92pf-mc4p": (">=3.4.13,<=3.4.15",),
+        "GHSA-qm7q-q8h9-jg8q": ("<3.4.18",),
         "GHSA-r47g-fvhr-h676": ("<=3.4.5",),
         "GHSA-rp9w-3fw7-7cwq": ("<=3.4.6",),
         "GHSA-v2wj-7wpq-c8vv": (">=3.1.3,<=3.3.1", ">=2.5.3,<=2.5.8"),
@@ -392,6 +402,11 @@ NPM_READINESS_ADVISORY_RANGES = {
 }
 
 NPM_READINESS_ADVISORY_CONTROLS = (
+    ("dompurify", "GHSA-9p3w-6h5p-cv75", "<=3.3.3", ("3.3.2", "3.3.3"), ("3.3.4", "3.5.0")),
+    ("dompurify", "GHSA-4w3q-35jp-p934", "<=3.3.3", ("3.3.2", "3.3.3"), ("3.3.4", "3.5.0")),
+    ("dompurify", "GHSA-hrxw-jjj6-2g2j", "<3.5.0", ("3.4.17", "3.4.18"), ("3.5.0", "3.5.1")),
+    ("dompurify", "GHSA-qm7q-q8h9-jg8q", "<3.4.18", ("3.4.16", "3.4.17"), ("3.4.18", "3.5.0")),
+    ("dompurify", "GHSA-94h2-9755-qfgp", "<3.4.18", ("3.4.16", "3.4.17"), ("3.4.18", "3.5.0")),
     (
         "dompurify",
         "GHSA-cg2g-xh64-v4q7",
@@ -504,8 +519,8 @@ FRONTEND_SECURITY_TARGETS = {
     "dompurify": {
         "manifest_path": ("overrides", "dompurify"),
         "owner_kind": "exact",
-        "fixture_manifest": "3.4.17",
-        "fixture_version": "3.4.17",
+        "fixture_manifest": "3.5.0",
+        "fixture_version": "3.5.0",
         "floor": str(MIN_DOMPURIFY_VERSION),
         "advisories": NPM_READINESS_ADVISORY_RANGES["dompurify"],
     },
@@ -562,9 +577,9 @@ FRONTEND_SECURITY_TARGETS = {
     },
 }
 FRONTEND_SECURITY_BOUNDARY_CASES = (
-    ("dompurify-below", "dompurify", "3.4.16", False),
-    ("dompurify-floor", "dompurify", "3.4.17", True),
-    ("dompurify-later", "dompurify", "3.4.18", True),
+    ("dompurify-below", "dompurify", "3.4.18", False),
+    ("dompurify-floor", "dompurify", "3.5.0", True),
+    ("dompurify-later", "dompurify", "3.5.1", True),
     ("zod-below", "zod", "4.6.5", False),
     ("zod-floor", "zod", "4.6.6", True),
     ("zod-selected", "zod", "4.6.7", True),
@@ -2033,10 +2048,10 @@ def _assert_npm_readiness_advisory_inventory() -> None:
         assert affected and unaffected
         expected[target].setdefault(advisory, set()).add(interval)
     assert {target: len(rows) for target, rows in expected.items()} == {
-        "dompurify": 34,
+        "dompurify": 39,
         "zod": 2,
     }, "NPM readiness advisory inventory drift"
-    assert len(NPM_READINESS_ADVISORY_CONTROLS) == 40
+    assert len(NPM_READINESS_ADVISORY_CONTROLS) == 45
     for target, rows in expected.items():
         actual = FRONTEND_SECURITY_TARGETS[target]["advisories"]
         assert {
@@ -4769,9 +4784,9 @@ def test_npm_readiness_allows_later_live_dompurify_owner(frontend_security_repo:
     manifest_path = root / "frontend/package.json"
     lock_path = root / "frontend/package-lock.json"
     manifest, lock = _load_json(manifest_path), _load_json(lock_path)
-    manifest["overrides"]["dompurify"] = "3.4.18"
+    manifest["overrides"]["dompurify"] = "3.5.1"
     lock["packages"]["node_modules/dompurify"] = _transitive_npm_entry(
-        target="dompurify", version="3.4.18"
+        target="dompurify", version="3.5.1"
     )
     manifest_path.write_text(json.dumps(manifest))
     lock_path.write_text(json.dumps(lock))
@@ -4796,7 +4811,7 @@ def test_npm_readiness_allows_safe_nested_zod_outside_root_caret(
     _assert_frontend_security_targets(root=root)
 
 
-@pytest.mark.parametrize(("version", "allowed"), (("3.4.18", True), ("3.4.16", False)))
+@pytest.mark.parametrize(("version", "allowed"), (("3.5.1", True), ("3.4.18", False)))
 def test_npm_readiness_discovers_transitive_cross_lock_occurrences(
     frontend_security_repo: Path, version: str, allowed: bool
 ) -> None:
@@ -4855,7 +4870,7 @@ def test_npm_readiness_rejects_invalid_owner_and_occurrence(
         lock["packages"][""]["dependencies"]["zod"] = "^4.7.0"
     elif case == "exact-owner-mismatch":
         lock["packages"]["node_modules/dompurify"] = _transitive_npm_entry(
-            target="dompurify", version="3.4.18"
+            target="dompurify", version="3.5.1"
         )
     elif case == "extra-direct-owner":
         manifest["optionalDependencies"] = {"zod": "^4.6.7"}
@@ -5243,6 +5258,721 @@ def test_js_yaml_guard_rejects_unreadable_tracked_surface(
         path.symlink_to("package.json")
     with pytest.raises(AssertionError, match="tracked npm surface"):
         _assert_frontend_security_targets(root=root)
+
+
+# DEPSEC-2 2026-12-24. Keep the complete cutoff, including non-base and disjoint ranges.
+# GitHub comparisons use the existing stable SemVer projection (single = becomes ==).
+DEPSEC_2_RANGES: dict[str, dict[str, tuple[str, ...]]] = {
+    "cross-spawn": {
+        "GHSA-w3gc-668g-rf8f": (">=7.0.0,<7.1.1", "<6.0.8"),
+        "GHSA-m6qr-m48x-3xhh": (">=7.0.4,<7.1.0", "==6.0.6"),
+        "GHSA-ghv9-86vm-4v8m": (">=7.0.0,<7.1.0", "<6.0.7"),
+        "GHSA-3xgq-45jj-v275": (">=7.0.0,<7.0.5", "<6.0.6"),
+    },
+    "glob": {
+        "GHSA-c6wh-w8c3-cv3g": (">=14.0.0,<14.0.6",),
+        "GHSA-qxr8-q827-836c": (">=13.0.5,<=14.0.5",),
+        "GHSA-3g3m-2fjr-6pw4": (">=14.0.0,<=14.0.1", ">=9.0.0,<13.0.7"),
+        "GHSA-5j98-mcp5-4vw2": (">=11.0.0,<11.1.0", ">=10.2.0,<10.5.0"),
+    },
+    "i18next": {
+        "GHSA-6jcc-5g8w-32mx": ("<26.3.4",),
+        "GHSA-f89g-whpf-6q9m": ("<=1.10.2",),
+        "GHSA-cmh5-qc8w-xvcq": (">=2.0.0,<3.4.4",),
+    },
+    "minimatch": {
+        "GHSA-3924-r96c-gp9w": (">=11.0.6,<=11.0.9",),
+        "GHSA-c859-jr93-m5j4": (">=7.4.0,<=11.0.7",),
+        "GHSA-hqmv-qgp3-jx75": (">=11.0.3,<=11.0.7",),
+        "GHSA-cf2h-pxjq-68xw": (">=11.0.0,<=11.0.6",),
+        "GHSA-g3hv-75wg-m249": (">=7.0.0,<11.0.1",),
+        "GHSA-7r86-cg39-jmmj": (
+            ">=10.0.0,<10.2.3",
+            ">=9.0.0,<9.0.7",
+            ">=8.0.0,<8.0.6",
+            ">=7.0.0,<7.4.8",
+            ">=6.0.0,<6.2.2",
+            ">=5.0.0,<5.1.8",
+            ">=4.0.0,<4.2.5",
+            "<3.1.3",
+        ),
+        "GHSA-23c5-xmqv-rm74": (
+            ">=10.0.0,<10.2.3",
+            ">=9.0.0,<9.0.7",
+            ">=8.0.0,<8.0.6",
+            ">=7.0.0,<7.4.8",
+            ">=6.0.0,<6.2.2",
+            ">=5.0.0,<5.1.8",
+            ">=4.0.0,<4.2.5",
+            "<3.1.4",
+        ),
+        "GHSA-3ppc-4f35-3m26": (
+            ">=10.0.0,<10.2.1",
+            ">=9.0.0,<9.0.6",
+            ">=8.0.0,<8.0.5",
+            ">=7.0.0,<7.4.7",
+            ">=6.0.0,<6.2.1",
+            ">=5.0.0,<5.1.7",
+            ">=4.0.0,<4.2.4",
+            "<3.1.3",
+        ),
+        "GHSA-f8q6-p94x-37v3": ("<3.0.5",),
+        "GHSA-hxm2-r34f-qmc5": ("<3.0.2",),
+    },
+    "parse5": {
+        "GHSA-wp8c-jm64-5g84": (">=7.0.0,<8.1.1",),
+    },
+    "semver": {
+        "GHSA-rfgr-cjwv-66j6": ("<5.7.3", ">=6.0.0,<6.3.2", ">=7.0.0,<7.8.6"),
+        "GHSA-c2qf-rxjj-qqgw": (">=7.0.0,<7.5.2", ">=6.0.0,<6.3.1", ">=2.0.0-alpha,<5.7.2"),
+        "GHSA-x6fg-f45m-jf5q": (">=1.0.4,<4.3.2",),
+    },
+    "vite": {
+        "GHSA-p4f5-76q4-ffq7": (
+            ">=8.3.0,<8.3.7",
+            ">=8.2.0,<8.2.5",
+            ">=8.0.0,<8.1.7",
+            ">=7.0.0,<7.3.8",
+            ">=4.0.0,<6.4.6",
+        ),
+        "GHSA-qppr-rxr4-jjq2": ("==8.4.0-beta.1",),
+        "GHSA-8g5g-mxqh-grgj": ("==6.4.4",),
+        "GHSA-9jrq-w75r-8gcw": (
+            ">=8.3.0,<=8.3.2",
+            ">=8.2.0,<=8.2.3",
+            ">=8.0.0,<=8.1.5",
+            ">=7.0.0,<=7.3.6",
+            "<=6.4.3",
+        ),
+        "GHSA-rq7h-c2jc-7f22": (
+            ">=8.3.0,<=8.3.2",
+            ">=8.2.0,<=8.2.3",
+            ">=8.0.0,<=8.1.5",
+            ">=7.0.0,<=7.3.6",
+            "<=6.4.3",
+        ),
+        "GHSA-vfpm-58rq-9qcg": (">=8.3.0,<=8.3.2", ">=8.2.0,<=8.2.3"),
+        "GHSA-r825-w8mm-5pxw": (
+            ">=8.3.0,<=8.3.2",
+            ">=8.2.0,<=8.2.3",
+            ">=8.0.0,<=8.1.5",
+            ">=7.0.0,<=7.3.6",
+            "<=6.4.3",
+        ),
+        "GHSA-587h-7wmj-h5pm": (
+            ">=8.3.0,<=8.3.2",
+            ">=8.2.0,<=8.2.3",
+            ">=8.0.0,<=8.1.5",
+            ">=7.0.0,<=7.3.6",
+            "<=6.4.3",
+        ),
+        "GHSA-698v-4r3x-3vcv": (
+            ">=8.3.0,<=8.3.2",
+            ">=8.2.0,<=8.2.3",
+            ">=8.0.0,<=8.1.5",
+            ">=7.0.0,<=7.3.6",
+            "<=6.4.3",
+        ),
+        "GHSA-v6wh-96g9-6wx3": (">=8.0.0,<=8.0.15", ">=7.0.0,<=7.3.4", "<=6.4.2"),
+        "GHSA-fx2h-pf6j-xcff": (">=8.0.0,<=8.0.15", ">=7.0.0,<=7.3.4", "<=6.4.2"),
+        "GHSA-c27g-q93r-2cwf": ("<=5.4.8",),
+        "GHSA-4w7w-66w2-5vf9": (">=8.0.0,<=8.0.4", ">=7.0.0,<=7.3.1", "<=6.4.1"),
+        "GHSA-v2wj-q39q-566r": (">=8.0.0,<=8.0.4", ">=7.1.0,<=7.3.1"),
+        "GHSA-p9ff-h696-f583": (">=8.0.0,<=8.0.4", ">=7.0.0,<=7.3.1", ">=6.0.0,<=6.4.1"),
+        "GHSA-93m4-6634-74q7": (
+            ">=7.1.0,<=7.1.10",
+            ">=7.0.0,<=7.0.7",
+            ">=6.0.0,<=6.4.0",
+            ">=2.9.18,<3.0.0",
+            ">=3.2.9,<4.0.0",
+            ">=4.5.3,<5.0.0",
+            ">=5.2.6,<=5.4.20",
+        ),
+        "GHSA-g4jq-h2w9-997c": (
+            ">=7.1.0,<=7.1.4",
+            ">=7.0.0,<=7.0.6",
+            ">=6.0.0,<=6.3.5",
+            "<=5.4.19",
+        ),
+        "GHSA-jqfw-vq24-v9c3": (
+            ">=7.1.0,<=7.1.4",
+            ">=7.0.0,<=7.0.6",
+            ">=6.0.0,<=6.3.5",
+            "<=5.4.19",
+        ),
+        "GHSA-859w-5945-r5v3": (
+            ">=6.3.0,<=6.3.3",
+            ">=6.2.0,<=6.2.6",
+            ">=6.0.0,<=6.1.5",
+            ">=5.0.0,<=5.4.18",
+            "<=4.5.13",
+        ),
+        "GHSA-356w-63v5-8wf4": (
+            ">=6.2.0,<6.2.6",
+            ">=6.1.0,<6.1.5",
+            ">=6.0.0,<6.0.15",
+            ">=5.0.0,<5.4.18",
+            "<4.5.13",
+        ),
+        "GHSA-xcj6-pq6g-qj4x": (
+            ">=6.2.0,<6.2.5",
+            ">=6.1.0,<6.1.4",
+            ">=6.0.0,<6.0.14",
+            ">=5.0.0,<5.4.17",
+            "<4.5.12",
+        ),
+        "GHSA-4r4m-qw57-chr8": (
+            ">=6.2.0,<6.2.4",
+            ">=6.1.0,<6.1.3",
+            ">=6.0.0,<6.0.13",
+            ">=5.0.0,<5.4.16",
+            "<4.5.11",
+        ),
+        "GHSA-x574-m823-4x7w": (
+            ">=6.2.0,<6.2.3",
+            ">=6.1.0,<6.1.2",
+            ">=6.0.0,<6.0.12",
+            ">=5.0.0,<5.4.15",
+            "<4.5.10",
+        ),
+        "GHSA-vg6x-rcgg-rjx6": (">=6.0.0,<=6.0.8", ">=5.0.0,<=5.4.11", "<=4.5.5"),
+        "GHSA-64vr-g452-qvp3": (
+            ">=4.0.0,<4.5.4",
+            ">=5.4.0,<5.4.6",
+            ">=5.3.0,<5.3.6",
+            ">=5.2.0,<5.2.14",
+            "<3.2.11",
+            ">=5.0.0,<5.1.8",
+        ),
+        "GHSA-9cwx-2883-4wfx": (
+            ">=5.4.0,<=5.4.5",
+            ">=5.3.0,<=5.3.5",
+            ">=4.0.0,<=4.5.3",
+            "<=3.2.10",
+            ">=5.2.0,<5.2.14",
+            ">=5.0.0,<=5.1.7",
+        ),
+        "GHSA-8jhw-289h-jh2g": (
+            ">=2.7.0,<=2.9.17",
+            ">=3.0.0,<=3.2.8",
+            ">=4.0.0,<=4.5.2",
+            ">=5.0.0,<=5.0.12",
+            ">=5.1.0,<=5.1.6",
+            ">=5.2.0,<=5.2.5",
+        ),
+        "GHSA-c24v-8rfc-w8vw": (
+            ">=2.7.0,<=2.9.16",
+            ">=3.0.0,<=3.2.7",
+            ">=4.0.0,<=4.5.1",
+            ">=5.0.0,<=5.0.11",
+        ),
+        "GHSA-92r3-m2mg-pj97": (">=4.4.0,<4.4.12", "==4.5.0", ">=5.0.0,<5.0.5"),
+        "GHSA-353f-5xf4-qw67": (
+            "<2.9.16",
+            ">=3.0.2,<3.2.7",
+            ">=4.0.0,<4.0.5",
+            ">=4.1.0,<4.1.5",
+            ">=4.2.0,<4.2.3",
+            ">=4.3.0,<4.3.9",
+        ),
+        "GHSA-mv48-hcvh-8jj8": ("<2.9.13", ">=3.0.0-alpha.0,<3.0.0-beta.4"),
+    },
+    "ws": {
+        "GHSA-37g9-w4hg-h9qr": ("<5.2.8", ">=6.0.0,<6.2.7", ">=7.0.0,<7.5.14", ">=8.0.0,<8.23.0"),
+        "GHSA-96hv-2xvq-fx4p": (
+            ">=1.1.0,<5.2.5",
+            ">=6.0.0,<6.2.4",
+            ">=7.0.0,<7.5.11",
+            ">=8.0.0,<8.21.0",
+        ),
+        "GHSA-58qx-3vcg-4xpx": (">=8.0.0,<8.20.1",),
+        "GHSA-3h5v-q93c-6h6q": (
+            ">=2.1.0,<5.2.4",
+            ">=6.0.0,<6.2.3",
+            ">=7.0.0,<7.5.10",
+            ">=8.0.0,<8.17.1",
+        ),
+        "GHSA-6fc8-4gx4-v693": (">=7.0.0,<7.4.6", ">=6.0.0,<6.2.2", ">=5.0.0,<5.2.3"),
+        "GHSA-5v72-xg48-5rpm": (">=2.0.0,<3.3.1", ">=0.6.0,<1.1.5"),
+        "GHSA-6663-c963-2gqg": ("<1.1.1",),
+        "GHSA-2mhh-w6q8-5hxw": ("<1.0.1",),
+    },
+}
+
+
+DEPSEC_2_GLOB_FLOOR = Version("14.0.8")
+DEPSEC_2_FRONTEND_OWNERS = {
+    "glob": "overrides",
+    "i18next": "dependencies",
+    "minimatch": "overrides",
+    "vite": "devDependencies",
+    "ws": "overrides",
+}
+
+
+def _assert_depsec_2_inventory() -> None:
+    """Bind all 64 GHSA records and 201 intervals, independently of current versions."""
+    encoded = json.dumps(DEPSEC_2_RANGES, sort_keys=True, separators=(",", ":")).encode()
+    # SHA-256 of the public, normalized advisory ranges at the reviewed cutoff.
+    assert (
+        hashlib.sha256(encoded).hexdigest()
+        == "151ef6f4e82d0933663b2fb1da45a73eec9480608baf1fb13b26546495636d99"  # pragma: allowlist secret
+    ), "DEPSEC-2 advisory inventory drift"
+
+
+def _depsec_2_version_requests(document: dict, *, target: str) -> dict[tuple[str, ...], object]:
+    """Provenance checks bare bundle members. Keep every actual version declaration."""
+    return {
+        path: value
+        for path, value in _find_manifest_occurrences(document, target=target).items()
+        if path[0] not in {"bundleDependencies", "bundledDependencies"}
+    }
+
+
+def _assert_depsec_2_npm_surfaces(surfaces: dict[str, dict]) -> None:
+    """Check current owners and every installed path, leaving placement to npm."""
+    _assert_depsec_2_inventory()
+    materials: dict[str, _NpmLockMaterial] = {}
+    manifests: dict[str, dict] = {}
+    for relative, document in surfaces.items():
+        if PurePosixPath(relative).name == "package.json":
+            _assert_manifest_dependency_container_shapes(document=document, surface=relative)
+            manifests[relative] = document
+        else:
+            assert PurePosixPath(relative).name in NPM_LOCK_SURFACE_BASENAMES
+            materials[relative] = _assert_lock_surface_canonical_provenance(
+                surface=relative, document=document
+            )
+
+    assert manifests and materials, "DEPSEC-2 requires nonempty manifest and lock inventories"
+    selectors: set[str] = set()
+    for target, advisories in DEPSEC_2_RANGES.items():
+        ranges = tuple(SpecifierSet(raw) for values in advisories.values() for raw in values)
+        owners = {
+            (relative, *path): value
+            for relative, document in manifests.items()
+            for path, value in _find_manifest_target_paths(
+                document, target=target, surface=relative, surfaces=surfaces
+            ).items()
+        }
+        field = DEPSEC_2_FRONTEND_OWNERS.get(target)
+        declared: object = None
+        if owners:
+            assert field is not None and set(owners) == {
+                ("frontend/package.json", field, target)
+            }, f"{target}: unexpected manifest owner"
+            declared = owners[("frontend/package.json", field, target)]
+            version = _parse_version(value=declared, source=f"frontend/package.json:{target}")
+            if target == "glob":
+                assert version >= DEPSEC_2_GLOB_FLOOR, "frontend/package.json: below glob floor"
+            _assert_manifest_occurrences_outside_ranges(
+                surface="frontend/package.json",
+                target=target,
+                occurrences=owners,
+                affected_ranges=ranges,
+            )
+
+        for relative, material in materials.items():
+            for published_path, published in material.published_manifests.items():
+                _assert_manifest_occurrences_outside_ranges(
+                    surface=f"{relative}:{published_path}",
+                    target=target,
+                    occurrences=_depsec_2_version_requests(published, target=target),
+                    affected_ranges=ranges,
+                )
+            # Parent ranges may be superseded by overrides. npm verifies their graph,
+            # while aliases and opaque selectors cannot supply the target identity.
+            for path, package in material.packages.items():
+                for request, value in _depsec_2_version_requests(package, target=target).items():
+                    assert request[-1] == target and isinstance(
+                        value, str
+                    ), f"{relative}:{path}: malformed or aliased {target} request"
+                    selector = _normalized_npm_registry_spec(value)
+                    assert selector is not None, f"{relative}:{path}: invalid {target} selector"
+                    selectors.add(selector)
+            entries = _discover_frontend_target_lock_entries(material.packages, target=target)
+            _assert_occurrences_outside_ranges(
+                surface=relative,
+                target=target,
+                occurrences=entries,
+                affected_ranges=ranges,
+                material=material,
+            )
+            for path, entry in entries.items():
+                source = f"{relative}:{path}"
+                if path not in material.parent_owned:
+                    _assert_sha512_integrity(value=entry.get("integrity"), source=source)
+                if target == "glob":
+                    # The operator's glob floor also excludes 14.0.6 and 14.0.7.
+                    version = _parse_version(value=entry["version"], source=source)
+                    assert version >= DEPSEC_2_GLOB_FLOOR, f"{source}: below glob floor"
+                if relative == "frontend/package-lock.json" and owners:
+                    if field == "overrides" or path == f"node_modules/{target}":
+                        assert entry["version"] == declared, f"{source}: {target} owner drift"
+
+    # A missing target is safe only after npm validates every current graph.
+    classified = _classify_current_npm_registry_specs(selectors)
+    assert all(classified.get(key) is True for key in selectors), "opaque DEPSEC-2 lock selector"
+    for relative, document in manifests.items():
+        assert not _find_opaque_npm_dependency_source_occurrences(
+            document
+        ), f"{relative}: opaque dependency source"
+    _assert_npm_virtual_lock_graphs(surfaces=surfaces)
+
+
+def test_depsec_2_all_tracked_npm_occurrences() -> None:
+    _assert_depsec_2_npm_surfaces(_load_tracked_npm_surfaces())
+
+
+@pytest.fixture(scope="module")
+def depsec_2_native_graph() -> dict[str, dict]:
+    """A complete offline graph with a hoisted glob and two distinct semver majors."""
+    frontend: dict = {
+        "name": "frontend-fixture",
+        "version": "1.0.0",
+        "dependencies": {"fixture": "1.0.0", "i18next": "26.3.4"},
+        "devDependencies": {"vite": "8.1.7"},
+        "overrides": {"glob": "14.0.8", "minimatch": "11.0.10", "ws": "8.23.0"},
+    }
+    root = {"name": "root-fixture", "version": "1.0.0", "dependencies": {"fixture": "1.0.0"}}
+    parent = _transitive_npm_entry(target="fixture", version="1.0.0")
+    packages: dict = {
+        "": deepcopy({k: v for k, v in frontend.items() if k != "overrides"}),
+        "node_modules/fixture": {
+            **parent,
+            "dependencies": {
+                "semver": "^6.3.1",
+                "cross-spawn": "^7.0.6",
+                "parse5": "^8.0.1",
+                **frontend["overrides"],
+            },
+        },
+        "node_modules/fixture/node_modules/semver": _transitive_npm_entry(
+            target="semver", version="6.3.2"
+        ),
+    }
+    for target, version in {
+        "cross-spawn": "7.1.2",
+        "i18next": "26.3.4",
+        "parse5": "8.1.1",
+        "vite": "8.1.7",
+        **frontend["overrides"],
+    }.items():
+        packages[f"node_modules/{target}"] = _transitive_npm_entry(target=target, version=version)
+    surfaces: dict[str, dict] = {
+        "package.json": root,
+        "package-lock.json": {
+            "lockfileVersion": 3,
+            "packages": {
+                "": deepcopy(root),
+                "node_modules/fixture": {**parent, "dependencies": {"semver": "^7.7.2"}},
+                "node_modules/semver": _transitive_npm_entry(target="semver", version="7.8.6"),
+            },
+        },
+        "frontend/package.json": frontend,
+        "frontend/package-lock.json": {"lockfileVersion": 3, "packages": packages},
+    }
+    _assert_depsec_2_npm_surfaces(surfaces)
+    return surfaces
+
+
+@pytest.mark.parametrize("selector", ("^7.0.6", " ^7.0.6 "), ids=("plain", "padded"))
+def test_depsec_2_normalizes_selector_without_changing_graph(
+    depsec_2_native_graph: dict[str, dict], selector: str
+) -> None:
+    surfaces = deepcopy(depsec_2_native_graph)
+    packages = surfaces["frontend/package-lock.json"]["packages"]
+    packages["node_modules/fixture"]["dependencies"]["cross-spawn"] = selector
+    original = deepcopy(surfaces)
+    _assert_depsec_2_npm_surfaces(surfaces)
+    assert surfaces == original
+
+
+@pytest.mark.parametrize(
+    ("selector", "message"),
+    (
+        ("", "invalid cross-spawn selector"),
+        ("  ", "invalid cross-spawn selector"),
+        ("\u00a0^7.0.6", "invalid cross-spawn selector"),
+        (None, "malformed or aliased cross-spawn request"),
+        ("npm:cross-spawn@7.1.2", "opaque DEPSEC-2 lock selector"),
+        (" latest ", "opaque DEPSEC-2 lock selector"),
+    ),
+)
+def test_depsec_2_rejects_invalid_selector_alongside_valid_request(
+    depsec_2_native_graph: dict[str, dict], selector: object, message: str
+) -> None:
+    surfaces = deepcopy(depsec_2_native_graph)
+    packages = surfaces["frontend/package-lock.json"]["packages"]
+    # Retain the fixture's valid cross-spawn request alongside this second edge.
+    nested = packages["node_modules/fixture/node_modules/semver"]
+    nested["optionalDependencies"] = {"cross-spawn": selector}
+    with pytest.raises(AssertionError, match=message):
+        _assert_depsec_2_npm_surfaces(surfaces)
+
+
+@pytest.mark.parametrize(
+    ("target", "version"),
+    (
+        ("cross-spawn", "7.0.6"),
+        ("glob", "14.0.2"),
+        ("i18next", "25.10.10"),
+        ("minimatch", "11.0.8"),
+        ("parse5", "7.0.0"),
+        ("parse5", "8.0.1"),
+        ("parse5", "8.1.0"),
+        ("semver", "6.3.1"),
+        ("semver", "7.8.5"),
+        ("vite", "8.1.6"),
+        ("vite", "8.3.6"),
+        ("ws", "8.21.0"),
+    ),
+)
+def test_depsec_2_rejects_affected_occurrence(
+    depsec_2_native_graph: dict[str, dict], target: str, version: str
+) -> None:
+    surfaces = deepcopy(depsec_2_native_graph)
+    root = target == "semver" and version.startswith("7.")
+    lock = "package-lock.json" if root else "frontend/package-lock.json"
+    entries = surfaces[lock]["packages"]
+    path = next(key for key in entries if key.endswith(f"/{target}"))
+    entries[path] = _transitive_npm_entry(target=target, version=version)
+    with pytest.raises(AssertionError, match="remains inside a reconciled affected range"):
+        _assert_depsec_2_npm_surfaces(surfaces)
+
+
+@pytest.mark.parametrize(
+    ("case", "message"),
+    (
+        ("missing", r"^package-lock\.json: npm virtual graph rejected"),
+        ("missing-target", r"^frontend/package-lock\.json: npm virtual graph rejected"),
+        ("alias", "alias/noncanonical"),
+        ("alias-owner", "semver: unexpected manifest owner"),
+        ("wrong-owner", "glob: unexpected manifest owner"),
+        ("null-owner", "frontend/package.json:glob: version missing"),
+        ("alias-request", "malformed or aliased"),
+        ("malformed", "version must be text"),
+        ("source", "canonical npm registry tarball"),
+        ("integrity", "integrity must use sha512"),
+        ("override", "owner drift"),
+        ("glob-floor", "below glob floor"),
+    ),
+)
+def test_depsec_2_rejects_missing_or_untrusted_material(
+    depsec_2_native_graph: dict[str, dict], case: str, message: str
+) -> None:
+    surfaces = deepcopy(depsec_2_native_graph)
+    entries = surfaces["frontend/package-lock.json"]["packages"]
+    nested = entries["node_modules/fixture/node_modules/semver"]
+    if case == "missing":
+        del surfaces["package-lock.json"]["packages"]["node_modules/semver"]
+    elif case == "missing-target":
+        del entries["node_modules/cross-spawn"]
+    elif case == "alias":
+        nested["name"] = "semver"
+        entries["node_modules/alias"] = entries.pop("node_modules/fixture/node_modules/semver")
+    elif case == "alias-owner":
+        surfaces["package.json"]["dependencies"]["extra"] = "npm:semver@7.8.6"
+    elif case == "wrong-owner":
+        frontend = surfaces["frontend/package.json"]
+        frontend["dependencies"]["glob"] = frontend["overrides"].pop("glob")
+    elif case == "null-owner":
+        surfaces["frontend/package.json"]["overrides"]["glob"] = None
+    elif case == "alias-request":
+        entries["node_modules/fixture"]["optionalDependencies"] = {"extra": "npm:semver@7.8.6"}
+    elif case == "malformed":
+        nested["version"] = None
+    elif case == "source":
+        nested["resolved"] = "https://example.invalid/semver/-/semver-6.3.2.tgz"
+    elif case == "integrity":
+        nested["integrity"] = "sha256-abc"
+    elif case == "override":
+        surfaces["frontend/package.json"]["overrides"]["glob"] = "14.0.9"
+    else:
+        entries["node_modules/glob"] = _transitive_npm_entry(target="glob", version="14.0.7")
+    with pytest.raises(AssertionError, match=message):
+        _assert_depsec_2_npm_surfaces(surfaces)
+
+
+@pytest.mark.parametrize("keep", ("none", "manifests", "locks"))
+def test_depsec_2_rejects_empty_inventory(
+    depsec_2_native_graph: dict[str, dict], keep: str
+) -> None:
+    surfaces = {
+        path: doc
+        for path, doc in depsec_2_native_graph.items()
+        if (keep == "manifests" and path.endswith("package.json"))
+        or (keep == "locks" and path.endswith("package-lock.json"))
+    }
+    with pytest.raises(AssertionError, match="nonempty manifest and lock inventories"):
+        _assert_depsec_2_npm_surfaces(surfaces)
+
+
+def test_depsec_2_checks_semver_survivors_after_root_removal(
+    depsec_2_native_graph: dict[str, dict],
+) -> None:
+    surfaces = deepcopy(depsec_2_native_graph)
+    root = surfaces["package-lock.json"]["packages"]
+    del root["node_modules/fixture"]["dependencies"]["semver"]
+    del root["node_modules/semver"]
+    _assert_depsec_2_npm_surfaces(surfaces)
+
+    frontend = surfaces["frontend/package-lock.json"]["packages"]
+    nested = "node_modules/fixture/node_modules/semver"
+    frontend[nested] = _transitive_npm_entry(target="semver", version="6.3.1")
+    with pytest.raises(AssertionError, match=r"6\.3\.1 remains inside a reconciled affected range"):
+        _assert_depsec_2_npm_surfaces(surfaces)
+
+    del frontend["node_modules/fixture"]["dependencies"]["semver"]
+    del frontend[nested]
+    _assert_depsec_2_npm_surfaces(surfaces)
+
+    surfaces["package-lock.json"] = deepcopy(depsec_2_native_graph["package-lock.json"])
+    _assert_depsec_2_npm_surfaces(surfaces)
+
+
+@pytest.mark.parametrize(
+    ("field", "target"),
+    (("dependencies", "i18next"), ("devDependencies", "vite")),
+)
+def test_depsec_2_accepts_direct_removal(
+    depsec_2_native_graph: dict[str, dict], field: str, target: str
+) -> None:
+    surfaces = deepcopy(depsec_2_native_graph)
+    entries = surfaces["frontend/package-lock.json"]["packages"]
+    del surfaces["frontend/package.json"][field][target]
+    del entries[""][field][target]
+    del entries[f"node_modules/{target}"]
+    _assert_depsec_2_npm_surfaces(surfaces)
+
+
+@pytest.mark.parametrize("target", ("cross-spawn", "parse5"))
+def test_depsec_2_accepts_removal_but_rejects_dangling_peer(
+    depsec_2_native_graph: dict[str, dict], target: str
+) -> None:
+    surfaces = deepcopy(depsec_2_native_graph)
+    entries = surfaces["frontend/package-lock.json"]["packages"]
+    parent = entries["node_modules/fixture"]
+    selector = parent["dependencies"].pop(target)
+    del entries[f"node_modules/{target}"]
+    _assert_depsec_2_npm_surfaces(surfaces)
+
+    parent["peerDependencies"] = {target: selector}
+    parent["peerDependenciesMeta"] = {target: {"optional": True}}
+    _assert_depsec_2_npm_surfaces(surfaces)
+    parent["peerDependenciesMeta"][target]["optional"] = False
+    with pytest.raises(
+        AssertionError, match=r"^frontend/package-lock\.json: npm virtual graph rejected"
+    ):
+        _assert_depsec_2_npm_surfaces(surfaces)
+
+
+def test_depsec_2_checks_dormant_glob_override_and_allows_removal(
+    depsec_2_native_graph: dict[str, dict],
+) -> None:
+    surfaces = deepcopy(depsec_2_native_graph)
+    entries = surfaces["frontend/package-lock.json"]["packages"]
+    del entries["node_modules/fixture"]["dependencies"]["glob"]
+    del entries["node_modules/glob"]
+    _assert_depsec_2_npm_surfaces(surfaces)
+
+    overrides = surfaces["frontend/package.json"]["overrides"]
+    overrides["glob"] = "14.0.7"
+    with pytest.raises(AssertionError, match="frontend/package.json: below glob floor"):
+        _assert_depsec_2_npm_surfaces(surfaces)
+    del overrides["glob"]
+    _assert_depsec_2_npm_surfaces(surfaces)
+
+    entries["node_modules/fixture"]["dependencies"]["glob"] = "^14.0.0"
+    entries["node_modules/glob"] = _transitive_npm_entry(target="glob", version="14.0.8")
+    _assert_depsec_2_npm_surfaces(surfaces)
+
+
+def test_depsec_2_accepts_safe_updates_and_nested_placement(
+    depsec_2_native_graph: dict[str, dict],
+) -> None:
+    surfaces = deepcopy(depsec_2_native_graph)
+    packages = surfaces["frontend/package-lock.json"]["packages"]
+    packages["node_modules/fixture/node_modules/glob"] = packages.pop("node_modules/glob")
+    packages["node_modules/cross-spawn"] = _transitive_npm_entry(
+        target="cross-spawn", version="7.1.3"
+    )
+    _assert_depsec_2_npm_surfaces(surfaces)
+
+
+@pytest.mark.parametrize("field", ("bundleDependencies", "bundledDependencies"))
+def test_depsec_2_verifies_parent_owned_semver(
+    depsec_2_native_graph: dict[str, dict],
+    npm_flat_bundle_material: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+) -> None:
+    """Re-read each changed archive with native Arborist and the offline fixture reader."""
+    state = npm_flat_bundle_material
+    monkeypatch.setattr(
+        "tests.test_root_npm_dependency_guards._native_npm_bundle_graph", state["native"]
+    )
+    surfaces = deepcopy(depsec_2_native_graph)
+    packages = surfaces["package-lock.json"]["packages"]
+    del packages["node_modules/semver"]
+    leaf_path = "node_modules/fixture/node_modules/semver"
+
+    def install_bundle(version: str) -> None:
+        parent = {
+            "name": "fixture",
+            "version": "1.0.0",
+            "dependencies": {"semver": version},
+            field: ["semver"],
+        }
+        leaf = {"name": "semver", "version": version}
+        state["raw"] = _synthetic_npm_bundle_archive(
+            [
+                ("package/package.json", json.dumps(parent).encode()),
+                ("package/node_modules/semver/package.json", json.dumps(leaf).encode()),
+            ]
+        )
+        packages["node_modules/fixture"] = {
+            **parent,
+            "resolved": "https://registry.npmjs.org/fixture/-/fixture-1.0.0.tgz",
+            "integrity": _synthetic_npm_bundle_sri(state["raw"]),
+        }
+        packages[leaf_path] = {**leaf, "inBundle": True}
+
+    install_bundle("7.8.6")
+    _assert_depsec_2_npm_surfaces(surfaces)
+    del packages[leaf_path]
+    with pytest.raises(AssertionError, match="complete flat lock inventory"):
+        _assert_depsec_2_npm_surfaces(surfaces)
+    install_bundle("7.8.5")
+    with pytest.raises(AssertionError, match="fixture:dependencies/semver: 7.8.5"):
+        _assert_depsec_2_npm_surfaces(surfaces)
+
+
+def test_depsec_2_rejects_published_dev_only_occurrence(
+    depsec_2_native_graph: dict[str, dict], npm_flat_bundle_material: dict
+) -> None:
+    surfaces = deepcopy(depsec_2_native_graph)
+    state = npm_flat_bundle_material
+    name = "package/package.json"
+    published = deepcopy(state["documents"][name])
+    published["devDependencies"]["semver"] = "7.8.5"
+    files = [
+        (key, json.dumps(published).encode() if key == name else raw) for key, raw in state["files"]
+    ]
+    state["raw"] = _synthetic_npm_bundle_archive(files)
+    parent = state["lock"]["packages"]["node_modules/fixture-parent"]
+    parent["integrity"] = _synthetic_npm_bundle_sri(state["raw"])
+    surfaces["package-lock.json"]["packages"].update(
+        {path: entry for path, entry in state["lock"]["packages"].items() if path}
+    )
+    with pytest.raises(AssertionError, match="fixture-parent:devDependencies/semver: 7.8.5"):
+        _assert_depsec_2_npm_surfaces(surfaces)
+
+
+def test_depsec_2_rejects_missing_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(DEPSEC_2_RANGES["semver"], "GHSA-rfgr-cjwv-66j6", ("<5.7.3",))
+    with pytest.raises(AssertionError, match="advisory inventory drift"):
+        _assert_depsec_2_inventory()
 
 
 def test_frontend_package_has_ws_override_floor() -> None:
@@ -5863,6 +6593,10 @@ NPM_SNAPSHOT_ADVISORY_RANGES = {
         "GHSA-xp26-3454-mjgp": (">=4.1.11,<4.1.12", ">=5.0.0-rc.2,<5.0.3"),
     },
     "deepmerge": {"GHSA-gcqx-w48m-w2h4": (">=4.2.0,<=4.3.1",)},
+    "es-toolkit": {
+        "GHSA-mc5p-3gj7-h877": (">=1.26.0,<1.53.1",),
+        "GHSA-9v68-h8q2-7w96": (">=1.26.0,<1.53.1",),  # Withdrawn duplicate.
+    },
     "glob": {"GHSA-3g3m-2fjr-6pw4": (">=9.0.0,<=14.0.1",)},
     "minimatch": {"GHSA-g3hv-75wg-m249": ("<11.0.1",)},
     "postcss-selector-parser": {"GHSA-rj75-hqrm-r3gf": (">=7.0.0,<7.1.6", "<6.1.5")},
@@ -5947,22 +6681,133 @@ NPM_SNAPSHOT_ADVISORY_RANGES = {
 }
 
 
+def _assert_npm_snapshot_occurrences(*, target: str, surfaces: dict[str, dict]) -> None:
+    """Apply the current predicates to each occurrence after canonical npm admission."""
+    assert surfaces, "npm snapshot requires a non-empty tracked surface inventory"
+    for relative, document in surfaces.items():
+        if PurePosixPath(relative).name == "package.json":
+            if target == "es-toolkit":
+                _assert_manifest_dependency_container_shapes(document=document, surface=relative)
+                requests = _find_manifest_target_paths(
+                    document, target=target, surface=relative, surfaces=surfaces
+                )
+                assert not requests, f"{relative}: unexpected direct {target} authority"
+                opaque = _find_opaque_npm_dependency_source_occurrences(document)
+                assert not opaque, f"{relative}: opaque npm source blocks {target} inventory"
+            continue
+        assert PurePosixPath(relative).name in NPM_LOCK_SURFACE_BASENAMES
+        material = _assert_lock_surface_canonical_provenance(surface=relative, document=document)
+        for path, package in _find_lock_occurrences(document, target=target).items():
+            version = _parse_version(value=package.get("version"), source=f"{relative}:{path}")
+            if target == "es-toolkit":
+                identity = _lock_path_package_identity(path)
+                assert (
+                    identity == target and package.get("name", target) == target
+                ), f"{relative}:{path}: {target} alias/noncanonical identity"
+                if path in material.parent_owned:
+                    _assert_parent_owned_occurrence(
+                        material=material, path=path, entry=package, target=target
+                    )
+                else:
+                    _assert_sha512_integrity(
+                        value=package.get("integrity"), source=f"{relative}:{path}"
+                    )
+            for advisory, ranges in NPM_SNAPSHOT_ADVISORY_RANGES[target].items():
+                assert all(
+                    version not in SpecifierSet(value) for value in ranges
+                ), f"{relative}:{path}: {target}/{advisory} affected {version}"
+
+
 @pytest.mark.parametrize("target", sorted(NPM_SNAPSHOT_ADVISORY_RANGES))
 def test_npm_snapshot_all_current_occurrences_outside_every_advisory(target: str) -> None:
     surfaces = {
         relative: _load_transitive_npm_surface(REPO_ROOT / relative)
         for relative in _enumerate_repo_npm_surfaces()
     }
-    for relative, document in surfaces.items():
-        if PurePosixPath(relative).name not in NPM_LOCK_SURFACE_BASENAMES:
-            continue
-        _assert_lock_surface_canonical_provenance(surface=relative, document=document)
-        for path, package in _find_lock_occurrences(document, target=target).items():
-            version = _parse_version(value=package.get("version"), source=f"{relative}:{path}")
-            for advisory, ranges in NPM_SNAPSHOT_ADVISORY_RANGES[target].items():
-                assert all(
-                    version not in SpecifierSet(value) for value in ranges
-                ), f"{relative}:{path}: {target}/{advisory} affected {version}"
+    _assert_npm_snapshot_occurrences(target=target, surfaces=surfaces)
+    if target == "es-toolkit":
+        _assert_npm_virtual_lock_graphs(surfaces=surfaces)
+
+
+def test_es_toolkit_snapshot_retains_both_advisory_records() -> None:
+    assert NPM_SNAPSHOT_ADVISORY_RANGES["es-toolkit"] == {
+        "GHSA-mc5p-3gj7-h877": (">=1.26.0,<1.53.1",),
+        "GHSA-9v68-h8q2-7w96": (">=1.26.0,<1.53.1",),
+    }
+
+
+@pytest.mark.parametrize(
+    ("version", "affected"),
+    [
+        ("1.25.9", False),
+        ("1.26.0", True),
+        ("1.47.1", True),
+        ("1.53.0", True),
+        ("1.53.1", False),
+        ("1.54.0", False),
+        ("1.55.0", False),
+    ],
+)
+def test_es_toolkit_snapshot_checks_nested_copy_beside_safe_root(
+    version: str, affected: bool
+) -> None:
+    target = "es-toolkit"
+    nested = "node_modules/carrier/node_modules/es-toolkit"
+    lock = {
+        "lockfileVersion": 3,
+        "packages": {
+            "": {"dependencies": {"carrier": "1.0.0", "other": "1.0.0"}},
+            "node_modules/other": {
+                **_transitive_npm_entry(target="other", version="1.0.0"),
+                "dependencies": {target: "1.54.0"},
+            },
+            "node_modules/es-toolkit": _transitive_npm_entry(target=target, version="1.54.0"),
+            "node_modules/carrier": {
+                **_transitive_npm_entry(target="carrier", version="1.0.0"),
+                "dependencies": {target: version},
+            },
+            nested: _transitive_npm_entry(target=target, version=version),
+        },
+    }
+    surfaces = {"package-lock.json": lock}
+    if affected:
+        diagnostic = f"{nested}: es-toolkit/GHSA-mc5p-3gj7-h877 affected"
+        with pytest.raises(AssertionError, match=diagnostic):
+            _assert_npm_snapshot_occurrences(target=target, surfaces=surfaces)
+    else:
+        _assert_npm_snapshot_occurrences(target=target, surfaces=surfaces)
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        {"dependencies": {"es-toolkit": "1.47.1"}},
+        {"devDependencies": {"renamed": "npm:es-toolkit@1.47.1"}},
+        {"overrides": {"recharts": {"es-toolkit": "1.53.0"}}},
+    ],
+)
+def test_es_toolkit_snapshot_rejects_unreviewed_manifest_authority(manifest: dict) -> None:
+    with pytest.raises(AssertionError, match="unexpected direct es-toolkit authority"):
+        _assert_npm_snapshot_occurrences(
+            target="es-toolkit", surfaces={"future/package.json": manifest}
+        )
+
+
+@pytest.mark.parametrize(
+    ("path", "changes", "diagnostic"),
+    [
+        ("node_modules/renamed", {"name": "es-toolkit"}, "alias/noncanonical identity"),
+        ("node_modules/es-toolkit", {"integrity": "invalid"}, "integrity must use sha512 SRI"),
+        ("node_modules/es-toolkit", {"resolved": "file:local.tgz"}, "canonical npm registry"),
+    ],
+)
+def test_es_toolkit_snapshot_rejects_alias_or_invalid_provenance(
+    path: str, changes: dict, diagnostic: str
+) -> None:
+    entry = _transitive_npm_entry(target="es-toolkit", version="1.54.0")
+    lock = {"lockfileVersion": 3, "packages": {"": {}, path: {**entry, **changes}}}
+    with pytest.raises(AssertionError, match=diagnostic):
+        _assert_npm_snapshot_occurrences(target="es-toolkit", surfaces={"package-lock.json": lock})
 
 
 @pytest.mark.parametrize(
@@ -6197,7 +7042,7 @@ def test_redocly_existing_transition_on_complete_synthetic_payload(
     minimatch = frontend / "node_modules/minimatch"
     minimatch.mkdir()
     (minimatch / "package.json").write_text(
-        '{"name":"minimatch","version":"11.0.1","main":"index.cjs"}'
+        '{"name":"minimatch","version":"11.0.10","main":"index.cjs"}'
     )
     (minimatch / "index.cjs").write_text(
         "require('node:fs').writeFileSync(require('node:path').join(__dirname, 'executed'), 'yes'); exports.minimatch = () => true;\n"
@@ -6214,8 +7059,8 @@ def test_redocly_existing_transition_on_complete_synthetic_payload(
                 "integrity": integrity,
             },
             "node_modules/minimatch": {
-                "version": "11.0.1",
-                "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.1.tgz",
+                "version": "11.0.10",
+                "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.10.tgz",
                 "integrity": integrity,
             },
         },
@@ -6249,7 +7094,7 @@ def test_redocly_existing_transition_on_complete_synthetic_payload(
         }
     elif case == "alias":
         (minimatch / "package.json").write_text(
-            '{"name":"other","version":"11.0.1","main":"index.cjs"}'
+            '{"name":"other","version":"11.0.10","main":"index.cjs"}'
         )
     elif case == "wrong-export":
         (minimatch / "index.cjs").write_text("module.exports = () => true;")

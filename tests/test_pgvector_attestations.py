@@ -1091,6 +1091,12 @@ def test_pg_scan_loop_retains_later_available_subjects_and_rejects_aggregate(
         return subprocess.CompletedProcess(argv, 0, argv[-1] + "\n", "")
 
     monkeypatch.setattr(surface, "_run_docker", inspect_image)
+    manifest = json.loads(Path("deploy/postgres-pgvector/image-manifest.json").read_text())
+    expected_references = {
+        1: "dhi.io/postgres@" + manifest["runtime_base_platform_manifest_digest"],
+        2: "dhi.io/postgres@" + manifest["builder_base_platform_manifest_digest"],
+        3: "synthetic-builder",
+    }
     calls: list[tuple[str, list[str]]] = []
     originals: dict[int, bytes] = {}
     private_marker = b"synthetic-private-native-diagnostic"
@@ -1113,11 +1119,14 @@ def test_pg_scan_loop_retains_later_available_subjects_and_rejects_aggregate(
             return subprocess.CompletedProcess(argv, 0)
         ordinal = int(label.split(".", 1)[0])
         if label.endswith(".pull"):
+            assert ordinal in (1, 2)
+            assert argv[1:] == ["pull", "--platform", "linux/amd64", expected_references[ordinal]]
             assert kwargs["timeout"] == int(step["env"]["PGVECTOR_PULL_PROCESS_SECONDS"])
             return subprocess.CompletedProcess(
                 argv, 7 if fault == "pull-error" and ordinal == 1 else 0
             )
         if label.endswith(".inspect"):
+            assert argv[-1] == expected_references[ordinal]
             assert kwargs["timeout"] == int(step["env"]["PGVECTOR_INSPECT_PROCESS_SECONDS"])
             kwargs["stdout"].write(("sha256:" + str(ordinal) * 64 + "\n").encode())
             return subprocess.CompletedProcess(

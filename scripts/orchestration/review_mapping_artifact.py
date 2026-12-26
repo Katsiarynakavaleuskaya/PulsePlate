@@ -507,6 +507,7 @@ def validate_fixed_mapping_section(section: str, *, require_full_shas: bool = Fa
         for block in blocks
         for line in block
     )
+    proofs: dict[str, tuple[str, str]] = {}
     skip_indexes: set[int] = set()
     for index, block in enumerate(blocks):
         if index in skip_indexes:
@@ -514,22 +515,36 @@ def validate_fixed_mapping_section(section: str, *, require_full_shas: bool = Fa
         next_block = blocks[index + 1] if index + 1 < len(blocks) else None
         if _is_mapping_entries_preamble(block):
             errors.extend(_validate_mapping_entries_preamble(block, next_block))
-            if next_block is not None and _is_mapping_only_block(next_block):
-                skip_indexes.add(index + 1)
-            continue
-        if (
-            _is_mapping_only_block(block)
-            and next_block is not None
-            and _block_has_disposition(next_block)
-        ):
-            errors.extend(
-                _validate_fixed_mapping_block(
-                    [*block, *next_block], require_full_shas=require_full_shas
-                )
-            )
+            if not next_block or not _is_sha_mapping_only_block(next_block):
+                continue
             skip_indexes.add(index + 1)
-            continue
-        errors.extend(_validate_fixed_mapping_block(block, require_full_shas=require_full_shas))
+            lines = next_block
+            disposition = "FIXED"
+        else:
+            lines = block
+            if (
+                _is_mapping_only_block(block)
+                and next_block is not None
+                and _block_has_disposition(next_block)
+            ):
+                lines = [*block, *next_block]
+                skip_indexes.add(index + 1)
+            errors.extend(_validate_fixed_mapping_block(lines, require_full_shas=require_full_shas))
+            disposition = next(
+                (
+                    line.removeprefix("Disposition:").strip()
+                    for line in lines
+                    if line.startswith("Disposition:")
+                ),
+                "",
+            )
+        for line in lines:
+            match = MAPPING_LINE_RE.match(line) or THREAD_LINE_RE.match(line)
+            if match:
+                url, sha = match.group(1), match.group(2) if match.lastindex == 2 else ""
+                proof = (disposition, sha)
+                if proofs.setdefault(url, proof) != proof:
+                    errors.append(f"Competing ordinary dispositions or FIXED SHAs for {url}.")
 
     if not saw_thread_line and not errors:
         errors.append(

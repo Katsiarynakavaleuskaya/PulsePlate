@@ -55,9 +55,10 @@ SMOL_TOML_AFFECTED_RANGES = (
     SpecifierSet("<1.6.1"),  # GHSA-v3rj-xjv7-4jmq
     SpecifierSet("<=1.3.0"),  # GHSA-pqhp-25j4-6hq9
 )
+# Stable range union from the December 2 React Router advisory inventory.
 REACT_ROUTER_AFFECTED_RANGES = (
-    SpecifierSet(">=7.12,<7.18.2"),
-    SpecifierSet(">=8,<8.3.0"),
+    SpecifierSet(">=6.0.0,<7.18.5"),
+    SpecifierSet(">=8.0.0,<8.5.1"),
 )
 _NPM_SEMVER_MAX_LENGTH = 256
 _NPM_SEMVER_MAX_SAFE_INTEGER = 9_007_199_254_740_991
@@ -2503,21 +2504,21 @@ def test_manifest_full_object_override_validates_dot_and_walks_children() -> Non
     document = {
         "overrides": {
             "react-router-dom@<=7.18.1": {
-                ".": "7.18.2",
-                "carrier": {"react-router-dom": "8.3.0"},
+                ".": "7.18.5",
+                "carrier": {"react-router-dom": "8.5.1"},
             }
         }
     }
     occurrences = _find_manifest_occurrences(document, target="react-router-dom")
 
     assert occurrences == {
-        ("overrides", "react-router-dom@<=7.18.1", "."): "7.18.2",
+        ("overrides", "react-router-dom@<=7.18.1", "."): "7.18.5",
         (
             "overrides",
             "react-router-dom@<=7.18.1",
             "carrier",
             "react-router-dom",
-        ): "8.3.0",
+        ): "8.5.1",
     }
     _assert_manifest_occurrences_outside_ranges(
         surface="package.json",
@@ -2527,10 +2528,11 @@ def test_manifest_full_object_override_validates_dot_and_walks_children() -> Non
     )
 
 
-def test_manifest_full_object_override_rejects_affected_dot() -> None:
+@pytest.mark.parametrize("version", ("6.0.0", "7.18.1", "7.18.2", "7.18.4", "8.0.0", "8.5.0"))
+def test_manifest_full_object_override_rejects_affected_dot(version: str) -> None:
     """The `.` replacement remains subject to the target's affected ranges."""
     occurrences = _find_manifest_occurrences(
-        {"overrides": {"react-router-dom@<=7.18.1": {".": "7.18.1"}}},
+        {"overrides": {"react-router-dom@<=7.18.1": {".": version}}},
         target="react-router-dom",
     )
 
@@ -2802,8 +2804,8 @@ def test_retired_graph_lock_discovery_rejects_malformed_scalar_entry() -> None:
         ),
         (
             "react-router",
-            "7.18.2",
-            "https://registry.npmjs.org/react-router/-/react-router-7.18.1.tgz",
+            "7.18.5",
+            "https://registry.npmjs.org/react-router/-/react-router-7.18.2.tgz",
             REACT_ROUTER_AFFECTED_RANGES,
             "resolved tarball version must equal package version",
         ),
@@ -2889,8 +2891,9 @@ def test_target_postcondition_rejects_prerelease_versions(
         ("nanoid", "3.3.18", NANOID_AFFECTED_RANGES),
         ("nanoid", "3.3.18+build.1", NANOID_AFFECTED_RANGES),
         ("nanoid", "5.1.16+build.1", NANOID_AFFECTED_RANGES),
-        ("react-router", "7.18.2+build.1", REACT_ROUTER_AFFECTED_RANGES),
-        ("react-router", "8.3.0", REACT_ROUTER_AFFECTED_RANGES),
+        ("react-router", "7.18.5", REACT_ROUTER_AFFECTED_RANGES),
+        ("react-router", "7.18.5+build.1", REACT_ROUTER_AFFECTED_RANGES),
+        ("react-router", "8.5.1", REACT_ROUTER_AFFECTED_RANGES),
     ),
 )
 def test_target_postcondition_allows_exact_stable_npm_semver(
@@ -3372,7 +3375,7 @@ def test_react_router_guard_allows_safe_exact_direct_manifest_carrier(
         globals(),
         "_load_tracked_npm_surfaces",
         lambda: {
-            "scripts/business_collateral/package.json": {"dependencies": {"react-router": "7.18.2"}}
+            "scripts/business_collateral/package.json": {"dependencies": {"react-router": "7.18.5"}}
         },
     )
 
@@ -3477,8 +3480,8 @@ def test_manifest_foreign_tarball_is_rejected_by_opaque_source_owner(
 @pytest.mark.parametrize(
     ("dom_version", "dom_tarball_version", "message"),
     (
-        ("7.18.2", "7.18.1", "resolved tarball version must equal package version"),
-        ("8.3.0", "8.3.0", "must equal corresponding installed occurrence"),
+        ("7.18.5", "7.18.1", "resolved tarball version must equal package version"),
+        ("8.5.1", "8.5.1", "must equal corresponding installed occurrence"),
     ),
 )
 def test_react_router_guard_validates_dom_lock_artifact_and_alignment(
@@ -3488,13 +3491,13 @@ def test_react_router_guard_validates_dom_lock_artifact_and_alignment(
     message: str,
 ) -> None:
     """Router DOM lock provenance and version must stay aligned with Router."""
-    manifest = {"dependencies": {"react-router-dom": "7.18.2"}}
+    manifest = {"dependencies": {"react-router-dom": "7.18.5"}}
     lock = {
         "lockfileVersion": 3,
         "packages": {
             "node_modules/react-router": {
-                "version": "7.18.2",
-                "resolved": ("https://registry.npmjs.org/react-router/-/react-router-7.18.2.tgz"),
+                "version": "7.18.5",
+                "resolved": ("https://registry.npmjs.org/react-router/-/react-router-7.18.5.tgz"),
                 "integrity": "sha512-router",
             },
             "node_modules/react-router-dom": {
@@ -3522,9 +3525,9 @@ def test_react_router_guard_validates_dom_lock_artifact_and_alignment(
     ("edge", "message"),
     (
         (None, "must declare an exact react-router dependency"),
-        ("^7.18.2", "must declare an exact react-router dependency"),
+        ("^7.18.5", "must declare an exact react-router dependency"),
         ("7.18.1", "remains inside a reconciled affected range"),
-        ("8.3.0", "must equal react-router-dom package version"),
+        ("8.5.1", "must equal react-router-dom package version"),
     ),
 )
 def test_react_router_guard_rejects_invalid_dom_router_dependency_edge(
@@ -3538,14 +3541,14 @@ def test_react_router_guard_rejects_invalid_dom_router_dependency_edge(
         "lockfileVersion": 3,
         "packages": {
             "node_modules/react-router": {
-                "version": "7.18.2",
-                "resolved": ("https://registry.npmjs.org/react-router/-/react-router-7.18.2.tgz"),
+                "version": "7.18.5",
+                "resolved": ("https://registry.npmjs.org/react-router/-/react-router-7.18.5.tgz"),
                 "integrity": "sha512-router",
             },
             "node_modules/react-router-dom": {
-                "version": "7.18.2",
+                "version": "7.18.5",
                 "resolved": (
-                    "https://registry.npmjs.org/react-router-dom/-/" "react-router-dom-7.18.2.tgz"
+                    "https://registry.npmjs.org/react-router-dom/-/" "react-router-dom-7.18.5.tgz"
                 ),
                 "integrity": "sha512-dom",
                 "dependencies": dom_dependencies,
@@ -3575,19 +3578,19 @@ def test_react_router_guard_allows_nested_or_hoisted_future_aligned_dependency_e
     router_path: str,
 ) -> None:
     """Future stable DOM edges may resolve a nested or hoisted aligned Router."""
-    version = "8.3.0"
+    version = "8.5.1"
     lock = {
         "lockfileVersion": 3,
         "packages": {
             router_path: {
                 "version": version,
-                "resolved": ("https://registry.npmjs.org/react-router/-/react-router-8.3.0.tgz"),
+                "resolved": ("https://registry.npmjs.org/react-router/-/react-router-8.5.1.tgz"),
                 "integrity": "sha512-router",
             },
             "node_modules/carrier/node_modules/react-router-dom": {
                 "version": version,
                 "resolved": (
-                    "https://registry.npmjs.org/react-router-dom/-/" "react-router-dom-8.3.0.tgz"
+                    "https://registry.npmjs.org/react-router-dom/-/" "react-router-dom-8.5.1.tgz"
                 ),
                 "integrity": "sha512-dom",
                 "dependencies": {"react-router": version},
@@ -3607,26 +3610,26 @@ def test_react_router_guard_prefers_package_local_dependency_over_hoisted_occurr
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The first reachable Router wins without freezing one lockfile topology."""
-    dom_version = "8.3.0"
+    dom_version = "8.5.1"
     lock = {
         "lockfileVersion": 3,
         "packages": {
             "node_modules/react-router": {
-                "version": "7.18.2",
-                "resolved": ("https://registry.npmjs.org/react-router/-/react-router-7.18.2.tgz"),
+                "version": "7.18.5",
+                "resolved": ("https://registry.npmjs.org/react-router/-/react-router-7.18.5.tgz"),
                 "integrity": "sha512-hoisted-router",
             },
             "node_modules/carrier/node_modules/react-router-dom": {
                 "version": dom_version,
                 "resolved": (
-                    "https://registry.npmjs.org/react-router-dom/-/" "react-router-dom-8.3.0.tgz"
+                    "https://registry.npmjs.org/react-router-dom/-/" "react-router-dom-8.5.1.tgz"
                 ),
                 "integrity": "sha512-dom",
                 "dependencies": {"react-router": dom_version},
             },
             ("node_modules/carrier/node_modules/react-router-dom/" "node_modules/react-router"): {
                 "version": dom_version,
-                "resolved": ("https://registry.npmjs.org/react-router/-/react-router-8.3.0.tgz"),
+                "resolved": ("https://registry.npmjs.org/react-router/-/react-router-8.5.1.tgz"),
                 "integrity": "sha512-package-local-router",
             },
         },
@@ -3644,19 +3647,19 @@ def test_react_router_guard_does_not_skip_divergent_package_local_dependency(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A mismatched nearest artifact cannot fall through to a matching hoisted one."""
-    dom_version = "8.3.0"
+    dom_version = "8.5.1"
     lock = {
         "lockfileVersion": 3,
         "packages": {
             "node_modules/react-router": {
                 "version": dom_version,
-                "resolved": ("https://registry.npmjs.org/react-router/-/react-router-8.3.0.tgz"),
+                "resolved": ("https://registry.npmjs.org/react-router/-/react-router-8.5.1.tgz"),
                 "integrity": "sha512-hoisted-router",
             },
             "node_modules/carrier/node_modules/react-router-dom": {
                 "version": dom_version,
                 "resolved": (
-                    "https://registry.npmjs.org/react-router-dom/-/" "react-router-dom-8.3.0.tgz"
+                    "https://registry.npmjs.org/react-router-dom/-/" "react-router-dom-8.5.1.tgz"
                 ),
                 "integrity": "sha512-dom",
                 "dependencies": {"react-router": dom_version},
@@ -3699,19 +3702,19 @@ def test_react_router_guard_rejects_unreachable_same_version_router_occurrence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A safe Router in a sibling subtree cannot satisfy an unreachable DOM edge."""
-    version = "8.3.0"
+    version = "8.5.1"
     lock = {
         "lockfileVersion": 3,
         "packages": {
             "node_modules/other/node_modules/react-router": {
                 "version": version,
-                "resolved": ("https://registry.npmjs.org/react-router/-/react-router-8.3.0.tgz"),
+                "resolved": ("https://registry.npmjs.org/react-router/-/react-router-8.5.1.tgz"),
                 "integrity": "sha512-router",
             },
             "node_modules/carrier/node_modules/react-router-dom": {
                 "version": version,
                 "resolved": (
-                    "https://registry.npmjs.org/react-router-dom/-/" "react-router-dom-8.3.0.tgz"
+                    "https://registry.npmjs.org/react-router-dom/-/" "react-router-dom-8.5.1.tgz"
                 ),
                 "integrity": "sha512-dom",
                 "dependencies": {"react-router": version},
@@ -3804,7 +3807,7 @@ def test_react_router_guard_rejects_prerelease_or_unversioned_carrier_shape(
 
 @pytest.mark.parametrize(
     "value",
-    ("7.18.3", "npm:react-router-dom@8.3.0", "7.18.2+build.1"),
+    ("7.18.6", "npm:react-router-dom@8.5.1", "7.18.5+build.1"),
 )
 def test_react_router_guard_allows_future_exact_safe_carrier(
     monkeypatch: pytest.MonkeyPatch,

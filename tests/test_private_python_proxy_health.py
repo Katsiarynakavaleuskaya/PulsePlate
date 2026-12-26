@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+from datetime import date
 import html
+from http.client import HTTPResponse
+from io import BytesIO
 from pathlib import Path
 import socket
+from unittest.mock import Mock
 from urllib.error import HTTPError
+from urllib.request import Request
 
 import pytest
 
@@ -635,6 +640,7 @@ def test_main_default_projects_exclude_large_pydantic_core_probe(
     ) -> checker.HealthSummary:
         captured_projects.extend(projects)
         assert target_python_versions == []
+        assert max_bytes == 4 * 1024 * 1024
         return checker.HealthSummary(
             ok=True,
             index_url=APPROVED_INDEX,
@@ -808,10 +814,15 @@ def test_probe_project_requires_compatible_exact_pinned_wheel(
     assert "cp311,cp312,cp313" in result.detail
 
 
-def test_probe_project_accepts_truncated_page_when_exact_pin_is_already_seen(
+@pytest.mark.parametrize(
+    ("project", "version"), [("pydantic-core", "2.41.5"), ("psycopg-c", "3.3.4")]
+)
+def test_probe_project_rejects_truncated_page_when_exact_pin_is_already_seen(
     monkeypatch: pytest.MonkeyPatch,
+    project: str,
+    version: str,
 ) -> None:
-    body = simple_page("pydantic_core", "2.41.5") + b"x" * 10
+    body = simple_page(project.replace("-", "_"), version) + b"x" * 10
 
     def fake_fetch_project_page(
         url: str,
@@ -826,15 +837,159 @@ def test_probe_project_accepts_truncated_page_when_exact_pin_is_already_seen(
 
     result = checker.probe_project(
         index_url=APPROVED_INDEX,
-        project="pydantic-core",
-        expected_version="2.41.5",
+        project=project,
+        expected_version=version,
         timeout_seconds=1,
         max_bytes=len(body) - 1,
         retries=0,
     )
 
-    assert result.ok is True
-    assert result.reason == "ok"
+    assert result.ok is False
+    assert result.reason == "simple_page_truncated"
+    assert result.bytes_read == len(body)
+
+
+@pytest.mark.parametrize(
+    ("status", "framing", "reason"),
+    [
+        (200, "length", "ok"),
+        (200, "chunked", "ok"),
+        (200, "chunk-decoder-inactive", "simple_page_incomplete"),
+        (206, "length", "simple_page_incomplete"),
+        (200, "range", "simple_page_incomplete"),
+        (200, "short", "simple_page_incomplete"),
+        (200, "chunk-cut", "simple_page_incomplete"),
+        (200, "chunk-no-end", "simple_page_incomplete"),
+        (200, "chunk-and-length", "simple_page_incomplete"),
+        (200, "duplicate-length", "simple_page_incomplete"),
+        (200, "bad-length", "simple_page_incomplete"),
+        (200, "no-framing", "simple_page_incomplete"),
+        (200, "other-transfer", "simple_page_incomplete"),
+    ],
+)
+def test_project_page_requires_complete_decoded_http_body(
+    monkeypatch: pytest.MonkeyPatch, status: int, framing: str, reason: str
+) -> None:
+    body = simple_page("aiosqlite", "0.22.1")
+    length = f"Content-Length: {len(body)}\r\n".encode()
+    chunked = b"Transfer-Encoding: chunked\r\n"
+    chunk_head = f"{len(body):x}\r\n".encode()
+    responses = {
+        "length": (length, body),
+        "chunk-decoder-inactive": (b"Transfer-Encoding: chunked \r\n", b""),
+        "chunked": (chunked, chunk_head + body + b"\r\n0\r\n\r\n"),
+        "range": (length + b"Content-Range: bytes 0-99/1000\r\n", body),
+        "short": (f"Content-Length: {len(body) + 1}\r\n".encode(), body),
+        "chunk-cut": (chunked, chunk_head + body[:-1]),
+        "chunk-no-end": (chunked, chunk_head + body + b"\r\n"),
+        "chunk-and-length": (chunked + length, chunk_head + body + b"\r\n0\r\n\r\n"),
+        "duplicate-length": (length + length, body),
+        "bad-length": (b"Content-Length: +999\r\n", body),
+        "no-framing": (b"", body),
+        "other-transfer": (b"Transfer-Encoding: gzip, chunked\r\n", body),
+    }
+    headers, payload = responses[framing]
+    opener = _native_response_opener(
+        f"HTTP/1.1 {status} Test\r\nConnection: close\r\n".encode() + headers + b"\r\n" + payload
+    )
+    build_opener = Mock(return_value=opener)
+    monkeypatch.setattr(checker, "build_opener", build_opener)
+
+    result = checker.probe_project(
+        index_url=APPROVED_INDEX,
+        project="aiosqlite",
+        expected_version="0.22.1",
+        timeout_seconds=1,
+        max_bytes=len(body),
+        retries=0,
+    )
+
+    assert result.ok is (reason == "ok")
+    assert result.reason == reason
+    assert result.status == status
+    build_opener.assert_called_once_with(checker.NoRedirect)
+
+
+def _native_response_opener(wire: bytes) -> Mock:
+    def open_response(request: Request, *, timeout: float) -> HTTPResponse:
+        wire_socket = Mock(spec=socket.socket)
+        wire_socket.makefile.return_value = BytesIO(wire)
+        response = HTTPResponse(wire_socket)
+        response.begin()
+        return response
+
+    opener = Mock()
+    opener.open.side_effect = open_response
+    return opener
+
+
+@pytest.mark.parametrize("partial_status", [False, True])
+def test_incomplete_project_page_preserves_shared_consumer_failure_paths(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, partial_status: bool
+) -> None:
+    from scripts.ci import check_emergency_wheel_mirror_parity as parity
+    from scripts.ci import compile_locked_python_requirements as compiler
+
+    digest = "a" * 64
+    filename = "aiosqlite-0.22.1-py3-none-any.whl"
+    path = f"../../+f/abc/{filename}#sha256={digest}"
+    body = f'<html><body><a href="{path}">{filename}</a></body></html>'.encode()
+    status = 206 if partial_status else 200
+    length = len(body) if partial_status else len(body) + 1
+    opener = _native_response_opener(
+        f"HTTP/1.1 {status} Test\r\nContent-Length: {length}\r\n\r\n".encode() + body
+    )
+    monkeypatch.setattr(checker, "build_opener", Mock(return_value=opener))
+
+    with pytest.raises(
+        RuntimeError,
+        match=(
+            f"^aiosqlite==0.22.1: private proxy artifact-admission request failed after "
+            f"{compiler.ARTIFACT_ADMISSION_ATTEMPTS} attempts: Incomplete private proxy project page$"
+        ),
+    ):
+        compiler._collect_private_proxy_artifact_hashes(
+            expected_artifacts=frozenset({("aiosqlite", "0.22.1")}),
+            child_env={"HOME": str(tmp_path), "PIP_INDEX_URL": APPROVED_INDEX},
+        )
+    assert opener.open.call_count == compiler.ARTIFACT_ADMISSION_ATTEMPTS
+
+    artifact = parity.EmergencyWheelArtifact(
+        package="aiosqlite",
+        normalized_package="aiosqlite",
+        version="0.22.1",
+        filename=filename,
+        url=f"https://files.pythonhosted.org/packages/fixture/{filename}",
+        sha256=digest,
+        expires_at=date(2027, 1, 1),
+    )
+    cache: parity.ProjectPageCache = {}
+    for _ in range(2):
+        result = parity.probe_artifact(
+            artifact=artifact,
+            index_url=APPROVED_INDEX,
+            timeout_seconds=1,
+            max_bytes=4096,
+            authorization_header=None,
+            target_python_versions=["3.13"],
+            page_cache=cache,
+        )
+        assert result.ok is False
+        assert result.reason == "origin_unhealthy"
+        assert result.detail == "Incomplete private proxy project page"
+    assert opener.open.call_count == compiler.ARTIFACT_ADMISSION_ATTEMPTS + 1
+
+
+def test_fetch_project_page_rejects_unbounded_negative_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opener = Mock()
+    monkeypatch.setattr(checker, "build_opener", opener)
+
+    with pytest.raises(ValueError, match="Maximum project page bytes must be positive"):
+        checker.fetch_project_page(APPROVED_INDEX, timeout_seconds=1, max_bytes=-2)
+
+    opener.assert_not_called()
 
 
 @pytest.mark.parametrize(

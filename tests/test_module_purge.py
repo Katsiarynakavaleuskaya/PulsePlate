@@ -14,19 +14,19 @@ def test_purge_modules_respects_exclusions_and_removes_only_targets() -> None:
 
         from module_purge import purge_modules
 
-        import legacy_app
+        import app.effective_routes
         import app.main
         import app.models
         import core.db
 
-        purge_modules(prefixes=("legacy_app", "app.main"))
+        purge_modules(prefixes=("app.effective_routes", "app.main"))
 
-        assert "legacy_app" not in sys.modules
+        assert "app.effective_routes" not in sys.modules
         assert "app.main" not in sys.modules
         assert "app.models" in sys.modules
         assert "core.db" in sys.modules
 
-        import legacy_app
+        import app.effective_routes
         import app.main
         """)
     result = subprocess.run(

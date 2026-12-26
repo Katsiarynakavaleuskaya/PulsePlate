@@ -17,7 +17,6 @@ from app.effective_routes import (
 )
 import app.main as app_main
 from app.routers import api_key as canonical_api_key
-import legacy_app
 
 _DEFAULT_PROTECTED_ROUTES = frozenset(
     {
@@ -74,9 +73,7 @@ def test_api_key_dependencies_have_canonical_package_aliases_without_legacy_bind
     assert canonical_api_key.get_api_key.__module__ == "app.routers.api_key"
     assert canonical_api_key._get_api_key_dynamic.__module__ == "app.routers.api_key"
     assert app_package.get_api_key is canonical_api_key.get_api_key
-    assert "get_api_key" not in vars(legacy_app)
     assert app_package._get_api_key_dynamic is canonical_api_key._get_api_key_dynamic
-    assert "_get_api_key_dynamic" not in vars(legacy_app)
 
 
 @pytest.mark.parametrize(

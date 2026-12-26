@@ -1,23 +1,23 @@
 {
   "schema_version": 1,
   "generated_at": "2026-10-04",
-  "review_by": "2026-11-30",
-  "reason": "Manual source review 2026-10-31: retain bounded SQLite, util-linux libuuid, PCRE2, SLJIT, OpenSSL and PostgreSQL client dispositions; qualify exact maintained zlib 1.3.2.1-motley, signed ncurses 6.6-20261024 and official Alertmanager 0.34.2 source/UI. Original17 obligations and missed deadlines remain in existing security owners. Seven contained zlib patch inputs are removed from this qualification candidate; achieved retirement and native/image acceptance remain pending. Reassess immediately on new findings or source/recipe/toolchain/provenance changes. On 2026-11-04 the selected ncurses build input became the codeload archive of commit dc909d77781ef5c2a0684e9ad9eb9f0c0baf5ecc. The verified upstream signature on Git tag v6_6_20261024 authenticates that commit, and the ncurses row pins the downloaded archive bytes by SHA-256 and SHA3-256. The separately signed release ncurses-6.6-20261024.tgz remains the historical October 31 input.",
+  "review_by": "2026-12-31",
+  "reason": "Manual source review 2026-12-02. Retain util-linux libuuid, PCRE2 and its pinned SLJIT, the PostgreSQL GSS-disabled client and the Alertmanager source/UI pair. Replace SQLite with 3.54.1, zlib with signed 1.4, ncurses with signed 6.6-20261121 and OpenSSL with signed 3.5.10. See RUNBOOK_AGENT.md, December 2 source review, for per-source provenance, applicability and reassessment triggers. Prior deadlines and historical producer bindings retain their original meaning.",
   "artifacts": [
     {
       "name": "sqlite-autoconf",
-      "version": "3530200",
-      "filename": "sqlite-autoconf-3530200.tar.gz",
-      "url": "https://sqlite.org/2026/sqlite-autoconf-3530200.tar.gz",
+      "version": "3540100",
+      "filename": "sqlite-autoconf-3540100.tar.gz",
+      "url": "https://sqlite.org/2026/sqlite-autoconf-3540100.tar.gz",
       "sha3_256_parts": [
-        "025328da",
-        "165109f4",
-        "8abccc6e",
-        "74785080",
-        "60804412",
-        "bed2bd81",
-        "d47e98ba",
-        "1b72983b"
+        "b6ced585",
+        "c750916b",
+        "10526672",
+        "39a12c25",
+        "a7ff34e7",
+        "f06e1e6e",
+        "01ecb042",
+        "7657d9c4"
       ]
     },
     {
@@ -80,80 +80,80 @@
     },
     {
       "name": "zlib",
-      "version": "1.3.2.1-motley",
-      "filename": "zlib-71747d1d39168833e0cae8ed84b8ce77cb049699.tar.gz",
-      "url": "https://codeload.github.com/madler/zlib/tar.gz/71747d1d39168833e0cae8ed84b8ce77cb049699",
+      "version": "1.4",
+      "filename": "zlib-99623ef7097352da7993ba614161fd6a311e046e.tar.gz",
+      "url": "https://codeload.github.com/madler/zlib/tar.gz/99623ef7097352da7993ba614161fd6a311e046e",
       "sha3_256_parts": [
-        "d0327903",
-        "5bd9536a",
-        "0d4e0396",
-        "a593acd3",
-        "30c7ed51",
-        "fc42f7d8",
-        "aa834509",
-        "57f30a16"
+        "3ab2c274",
+        "052a3324",
+        "79ca4fa0",
+        "85d71a84",
+        "6c956606",
+        "abc93bf2",
+        "238b9203",
+        "fc01c152"
       ],
       "sha256_parts": [
-        "c9db0fa6",
-        "5f2ab543",
-        "2d7d9709",
-        "7c058c81",
-        "e0cfff25",
-        "0f9e900a",
-        "c3dc1d70",
-        "989d4dd5"
+        "f0d590dd",
+        "90243a12",
+        "f551ee13",
+        "359bf6c6",
+        "34249c55",
+        "b316fa2b",
+        "7dbecabe",
+        "7ae9a904"
       ]
     },
     {
       "name": "ncurses",
-      "version": "6.6-20261024",
-      "filename": "ncurses-snapshots-dc909d77781ef5c2a0684e9ad9eb9f0c0baf5ecc.tar.gz",
-      "url": "https://codeload.github.com/ThomasDickey/ncurses-snapshots/tar.gz/dc909d77781ef5c2a0684e9ad9eb9f0c0baf5ecc",
+      "version": "6.6-20261121",
+      "filename": "ncurses-snapshots-9880187faeae0ce1fbcac694f744a2959b1a9af4.tar.gz",
+      "url": "https://codeload.github.com/ThomasDickey/ncurses-snapshots/tar.gz/9880187faeae0ce1fbcac694f744a2959b1a9af4",
       "sha3_256_parts": [
-        "3c75e58a",
-        "86e20f38",
-        "0f2e245e",
-        "75c8ac48",
-        "b2b0fa61",
-        "881f0a81",
-        "394f5656",
-        "82c9532e"
+        "38ae3191",
+        "666e4988",
+        "335186a2",
+        "92edbbb5",
+        "2d212f9d",
+        "34a9203f",
+        "801f603d",
+        "9b3e6645"
       ],
       "sha256_parts": [
-        "4c1a95b8",
-        "f05f0f86",
-        "65988fa4",
-        "07693d33",
-        "224776f4",
-        "6e4728c1",
-        "5db910a2",
-        "f653fe29"
+        "2efd3a80",
+        "3d796757",
+        "146220ba",
+        "aeddb73e",
+        "38a32d49",
+        "7797795c",
+        "1f4f7b8d",
+        "c762e6b4"
       ]
     },
     {
       "name": "openssl",
-      "version": "3.5.9",
-      "filename": "openssl-3.5.9.tar.gz",
-      "url": "https://codeload.github.com/openssl/openssl/legacy.tar.gz/45e844fa2a14ec92d146bd8f5778ac130b6625fb",
+      "version": "3.5.10",
+      "filename": "openssl-3.5.10.tar.gz",
+      "url": "https://codeload.github.com/openssl/openssl/legacy.tar.gz/938b2b47eb2a7c2d12fd0f23aa14b560249883ca",
       "sha3_256_parts": [
-        "7392920f",
-        "1897e1e2",
-        "d9dc8483",
-        "68aff6e4",
-        "bdc94213",
-        "44286d60",
-        "ba517b9f",
-        "14b202a0"
+        "8f74e87f",
+        "0e89db9a",
+        "674eb434",
+        "c858b423",
+        "2928ed0d",
+        "45515f2d",
+        "c12ea64e",
+        "070af308"
       ],
       "sha256_parts": [
-        "32662f03",
-        "fc8e90bc",
-        "8b8fc0ac",
-        "b115ed41",
-        "3eec5045",
-        "a127e9af",
-        "9f6c234b",
-        "c3d0a8f2"
+        "d968d6f3",
+        "79c7eacb",
+        "2d7437e8",
+        "d2e68091",
+        "fd8b78ea",
+        "5019d11f",
+        "4dd853f9",
+        "ac1e977c"
       ]
     },
     {

@@ -26,7 +26,7 @@ charset-normalizer==3.4.4
     #   requests
 fastembed==0.8.0+pulseplate.1
     # via -r requirements-rag-vector.in
-filelock==4.2.1
+filelock==4.3.0
     # via
     #   -r requirements-rag-vector.in
     #   huggingface-hub
@@ -80,7 +80,7 @@ packaging==26.3
     #   onnxruntime
 pgvector==0.5.0
     # via -r requirements-rag-vector.in
-pillow==13.0.0
+pillow==13.0.0+pulseplate.1
     # via
     #   -c requirements.txt
     #   fastembed

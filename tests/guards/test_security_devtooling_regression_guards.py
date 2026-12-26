@@ -475,6 +475,32 @@ def test_repo_policy_registration_guard_has_exact_main_ci_diagnostic_routing() -
     assert near_sibling_profile.run_main_ci_diagnostic is False
 
 
+def test_pre_push_keeps_the_pinned_strict_runtime_auditor() -> None:
+    config = yaml.safe_load((REPO_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
+    selected = [
+        (repo["repo"], repo["rev"], hook)
+        for repo in config["repos"]
+        for hook in repo["hooks"]
+        if hook["id"] == "pip-audit"
+    ]
+    assert len(selected) == 1
+    owner, revision, hook = selected[0]
+    assert (owner, revision) == ("https://github.com/pypa/pip-audit", "v2.10.1")
+    assert hook["entry"] == "bash scripts/ci_pip_audit.sh --pre-push"
+    assert hook["stages"] == ["pre-push"]
+    assert hook["pass_filenames"] is False
+    assert hook["args"] == [
+        "--requirement",
+        "requirements.txt",
+        "--no-deps",
+        "--disable-pip",
+        "--strict",
+        "--timeout",
+        "60",
+    ]
+    assert "language" not in hook and "additional_dependencies" not in hook
+
+
 def test_pytorch_jit_cve_pip_audit_waiver_is_retired_by_vector_backend_removal() -> None:
     pip_audit_text = PIP_AUDIT_HELPER.read_text(encoding="utf-8")
 

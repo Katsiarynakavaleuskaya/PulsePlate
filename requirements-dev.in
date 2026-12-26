@@ -25,7 +25,8 @@ marshmallow>=4.1.2  # Explicit floor to keep CVE fix independent of transitive d
 cryptography>=50.0.2,<51.0.0  # Keep explicit dependency floor for dependency-security guard
 requests>=2.33.0  # Security floor for GHSA-gc5v-m9x4-r6x2 across dev tooling surfaces
 click>=8.3.3,<9.0.0  # Security floor for unsafe editor invocation across dev tooling surfaces
-pillow>=13.0.0,<14.0.0  # Security floor for the October 23 Pillow advisory cutoff
+# Temporary backport for CVE-2026-137940. See docs/security/CVE-2026-137940-pillow-backport.md.
+pillow==13.0.0+pulseplate.1
 python-multipart>=0.0.31,<1.0.0  # SFTY-20260615 multipart parser floor across dev tooling surfaces
 starlette>=1.3.1,<2.0.0  # SFTY-20260615 Starlette floor across dev tooling surfaces
 mako>=1.4.2,<2.0.0  # Security floor for GHSA-v92g-xgxw-vvmm / GHSA-2h4p-vjrc-8xpq across dev tooling surfaces
@@ -43,5 +44,5 @@ black~=26.10.1
 ruff~=0.16.4
 nh3>=0.3.2  # HTML sanitization (required for data_sanitizer security tests)
 
-# Security: the October 24 filelock advisory cohort is fixed in 4.2.1.
-filelock>=4.2.1,<5.0.0
+# Security: retain the filelock floor for the December advisory cohort.
+filelock>=4.3.0,<5.0.0

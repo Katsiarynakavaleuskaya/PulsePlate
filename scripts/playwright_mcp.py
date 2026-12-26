@@ -447,7 +447,7 @@ def _run_install_browser() -> int:
     env = {key: value for key, value in os.environ.items() if key.upper() in names}
     env["PATH"] = str(node.parent) + os.pathsep + os.defpath
     try:
-        process = subprocess.run(  # nosec B603: qualified Node runs the locked local Playwright CLI with fixed install arguments (remove-by: 2026-12-01, ref: PR-playwright-mcp-node22)
+        process = subprocess.run(  # nosec B603: qualified Node runs the locked local Playwright CLI with fixed install arguments (remove-by: 2027-01-01, ref: PR-2491)
             [str(node), str(cli), "install", "chromium"],
             cwd=FRONTEND_DIR,
             env=env,

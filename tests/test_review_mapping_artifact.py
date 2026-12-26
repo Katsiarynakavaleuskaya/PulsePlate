@@ -729,3 +729,20 @@ def test_complete_inventory_rejects_full_fingerprint_record_outside_span(placeme
             extract(text)
         assert str(rejected.value) == message
     assert artifact.validate_mapping_artifact_text(text) == [message]
+
+
+def test_conflicting_dispositions_rejected_before_url_projection() -> None:
+    url = "https://github.com/owner/repo/pull/42#discussion_r72"
+    sha = "a" * 40
+    ordinary = f"Disposition: NOT-A-BUG\nReason: contract\nEvidence: README.md:1\n- {url}"
+    deferred = f"Disposition: DEFERRED\nBacklog: docs/roadmap/BACKLOG_LEDGER.md#test\n- {url}"
+    fixed = f"Disposition: FIXED\nCommit: see mapping entries below\nEvidence: README.md:2\n- {url}\n\n- {url} -> {sha}"
+    assert not artifact.validate_fixed_mapping_section(fixed, require_full_shas=True)
+    for conflicting in (
+        ordinary + "\n\n" + deferred,
+        fixed + "\n\n" + fixed.replace(sha, "b" * 40),
+    ):
+        assert any(
+            "Competing ordinary dispositions" in issue
+            for issue in artifact.validate_fixed_mapping_section(conflicting)
+        )

@@ -246,7 +246,8 @@ there is no data migration or provider switch.
 
 ## OCW-1A advisory consumer attachment
 
-`scripts/orchestration/ocw_context.py` delivers the existing complete
+`build_ocw_evidence_attachment` in `scripts/orchestration/qoder_dispatch_bridge.py`
+delivers the existing complete
 `ClaimNeighborhoodV1.to_dict()` projection in an optional outer
 `ocw_evidence` member of the existing exact role-context envelope. It adds no
 graph state, source parser, static context source, cache or role permission.

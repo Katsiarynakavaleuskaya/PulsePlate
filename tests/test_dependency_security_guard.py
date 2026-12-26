@@ -136,7 +136,7 @@ REMEDIATION_FIXED_FLOORS = {
     "black": Version("26.10.1"),
     "certifi": Version("2026.10.19"),
     "dnspython": Version("2.9.2"),
-    "filelock": Version("4.2.1"),
+    "filelock": Version("4.3.0"),
     "setuptools": Version("84.1.0"),
     "httpcore2": Version("2.12.0"),
     "httpx2": Version("2.12.0"),
@@ -248,9 +248,43 @@ LATE_PYTHON_STABILIZATION_F_CUTOFF = {
         "GHSA-j586-36cw-2gc2": "<1.2.3",
     },
 }
+FILELOCK_DECEMBER_F_CUTOFF = {
+    "GHSA-22wc-j8c9-7gxg": "<4.3.0",
+    "GHSA-386w-3w6q-9c53": ">=3.13.2,<=4.2.11",
+    "GHSA-57mc-wxv7-332q": "<4.3.0",
+    "GHSA-5qxg-3g64-7g62": "<4.3.0",
+    "GHSA-69rv-9gxw-r2jh": ">=4.2.1,<=4.2.12",
+    "GHSA-6hxh-7x44-pwfg": "<4.3.0",
+    "GHSA-6w8w-m5rc-xhvp": "<4.3.0",
+    "GHSA-7mx6-8qvh-pvc4": "<4.3.0",
+    "GHSA-8f2v-28m2-26xx": "<4.3.0",
+    "GHSA-8gxc-gmm5-cjc4": "<4.3.0",
+    "GHSA-c7vg-7rqj-fjhq": "<4.3.0",
+    "GHSA-cx2x-xp53-fq3w": "<4.3.0",
+    "GHSA-f37p-fqrx-f498": "<4.3.0",
+    "GHSA-f65c-c2qh-wf3m": "<4.3.0",
+    "GHSA-fff3-xpx8-wvvv": "<4.3.0",
+    "GHSA-fmp2-7mgr-gp5h": "<4.3.0",
+    "GHSA-gqj6-5294-r46r": "<4.3.0",
+    "GHSA-gvhc-qmqx-22pq": ">=4.2.1,<=4.2.12",
+    "GHSA-h4mc-mqxc-5vrm": "<4.3.0",
+    "GHSA-hjx8-83j4-9x3q": "<4.3.0",
+    "GHSA-j77v-qg7h-37qr": "<4.3.0",
+    "GHSA-jcf5-mpj4-xfg8": ">=4.2.1,<=4.2.12",
+    "GHSA-jcqr-c9r9-vgjh": "<4.3.0",
+    "GHSA-jw9g-h6rh-jp8v": "<4.3.0",
+    "GHSA-q5j8-xrw5-8mhf": "<4.3.0",
+    "GHSA-qg3h-xpfc-449f": "<4.3.0",
+    "GHSA-qhq2-c99f-cqjv": "<4.3.0",
+    "GHSA-v72p-9mx4-gh3c": "<4.3.0",
+    "GHSA-vggp-mrgc-7g8j": "<4.3.0",
+    "GHSA-x3f4-g3q6-f985": "<4.3.0",
+}
+
 PYTHON_STABILIZATION_GUARDED_ADVISORIES = {
     **PYTHON_STABILIZATION_F_CUTOFF,
     **LATE_PYTHON_STABILIZATION_F_CUTOFF,
+    "filelock": {**PYTHON_STABILIZATION_F_CUTOFF["filelock"], **FILELOCK_DECEMBER_F_CUTOFF},
     "dnspython": {
         **LATE_PYTHON_STABILIZATION_F_CUTOFF["dnspython"],
         "GHSA-vvf4-9x63-8xvv": "<2.9.2",
@@ -4046,10 +4080,133 @@ def test_virtualenv_consumer_rejects_omitted_advisory_member(
 PILLOW_REQUIRED_RAG_LOCKS = frozenset(
     {"requirements-rag-vector.txt", "requirements-rag-vector-cpu.txt"}
 )
+PILLOW_BACKPORT_CARRIERS = (
+    frozenset(path.name for path in REQUIREMENT_SURFACES) | PILLOW_REQUIRED_RAG_LOCKS
+)
+PILLOW_BACKPORT_PIN = "pillow==13.0.0+pulseplate.1"
+
+
+def _assert_pillow_backport_carriers() -> None:
+    """Require the one temporary coordinate on the complete tracked carrier inventory."""
+    discovered = discover_dependabot_requirement_carriers(REPO_ROOT)
+    registered = registered_dependabot_requirement_carriers()
+    assert discovered == registered, "Pillow carrier inventory differs from registry"
+    required = PILLOW_BACKPORT_CARRIERS
+    assert len(required) == 12 and required <= discovered, "Pillow required carrier missing"
+    locks = {surface.lockfile for surface in compiled_dependency_surfaces()}
+    assert required & locks == {
+        name for name in required if name.startswith("requirements") and name.endswith(".txt")
+    }, "Pillow lock inventory mismatch"
+    for name in sorted(discovered):
+        path = REPO_ROOT / name
+        assert path.is_file() and not path.is_symlink(), f"{name}: regular carrier required"
+        occurrences = []
+        for line in _iter_requirement_lines(path):
+            requirement = _parse_requirement(line, path)
+            if requirement is not None and canonicalize_name(requirement.name) == "pillow":
+                occurrences.append(line)
+        expected = [PILLOW_BACKPORT_PIN] if name in required else []
+        assert occurrences == expected, f"{name}: unexpected Pillow backport declaration"
+
+
+def test_pillow_backport_current_governed_surfaces() -> None:
+    """Enforce the temporary v2 coordinate independently of historical public floors."""
+    _assert_pillow_backport_carriers()
+
+
+def test_pillow_backport_native_bindings() -> None:
+    """Bind the four reviewed binaries without treating a version as patch evidence."""
+    from scripts.ci import audit_fastembed_compat as audit
+    from scripts.ci import build_pillow_backport as builder
+    from scripts.ci import install_locked_python_requirements as installer
+
+    assert (audit.PILLOW_CVE, audit.PILLOW_ALIAS) == ("CVE-2026-137940", "GHSA-rr9w-vmjp-9cg9")
+    assert builder.PRIVATE_VERSION == installer.PILLOW_PRIVATE_VERSION == "13.0.0+pulseplate.1"
+    assert installer.PILLOW_BACKPORT_EXPIRY.isoformat() == "2027-01-22"
+    installer.require_current_pillow_backport()
+    assert installer.PILLOW_BACKPORT_INDEX == (
+        "https://packages.pulseplate.app/root/pulseplate-pillow-137940/"
+    )
+    wheels = installer.PILLOW_BACKPORTS
+    assert len(wheels) == len(builder.PAIRS) == 4
+    assert {pair.output_filename for pair in builder.PAIRS} == set(wheels)
+    records = []
+    for pair in builder.PAIRS:
+        wheel = wheels[pair.output_filename]
+        assert (pair.member, pair.extension_sha256) == (wheel.member, wheel.extension_sha256)
+        records.append(
+            (
+                pair.source_filename,
+                pair.source_sha256,
+                pair.output_filename,
+                wheel.size,
+                wheel.sha256,
+                wheel.member,
+                wheel.extension_sha256,
+            )
+        )
+    # Independent digest from the four qualified source, wheel and native extension
+    # tuples for CVE-2026-137940, sorted by upstream filename.
+    payload = json.dumps(sorted(records), separators=(",", ":")).encode("ascii")
+    assert hashlib.sha256(payload).hexdigest() == (
+        "8b533af247e2da23a76eccdcf8d20f2f47addc832fe51917a7ba5a37138f461f"
+    ), "Pillow backport artifact bindings differ from qualified binaries"
+
+
+@pytest.fixture
+def pillow_backport_repo(blocked_dependency_repo: Path) -> Path:
+    """Supply a complete positive inventory before each independent mutation."""
+    for name in PILLOW_BACKPORT_CARRIERS:
+        (blocked_dependency_repo / name).write_text(PILLOW_BACKPORT_PIN + "\n", encoding="utf-8")
+    _assert_pillow_backport_carriers()
+    return blocked_dependency_repo
+
+
+@pytest.mark.parametrize("name", sorted(PILLOW_BACKPORT_CARRIERS))
+def test_pillow_backport_rejects_public_pin_on_each_carrier(
+    pillow_backport_repo: Path, name: str
+) -> None:
+    (pillow_backport_repo / name).write_text("pillow==13.0.0\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match=f"{re.escape(name)}: unexpected Pillow"):
+        _assert_pillow_backport_carriers()
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "",
+        "Pillow==13.0.0+pulseplate.1",
+        "pillow==13.0.0+pulseplate.2",
+        "pillow==13.0.0+pulseplate-1",
+        "pillow[extra]==13.0.0+pulseplate.1",
+        "pillow>=13.0.0",
+        f'{PILLOW_BACKPORT_PIN}; python_version < "0"',
+        f"{PILLOW_BACKPORT_PIN}\n{PILLOW_BACKPORT_PIN}",
+    ],
+)
+def test_pillow_backport_rejects_noncanonical_carrier(pillow_backport_repo: Path, row: str) -> None:
+    (pillow_backport_repo / "requirements.in").write_text(row + "\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match=r"requirements\.in: unexpected Pillow"):
+        _assert_pillow_backport_carriers()
+
+
+def test_pillow_backport_rejects_extra_and_unregistered_carriers(
+    pillow_backport_repo: Path,
+) -> None:
+    extra = pillow_backport_repo / "requirements-data.txt"
+    extra.write_text(PILLOW_BACKPORT_PIN + "\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match=r"requirements-data\.txt: unexpected Pillow"):
+        _assert_pillow_backport_carriers()
+    extra.rename(pillow_backport_repo / "requirements-shadow.txt")
+    extra.write_text("# empty\n", encoding="utf-8")
+    _git_command(["add", "requirements-shadow.txt"])
+    with pytest.raises(AssertionError, match="Pillow carrier inventory differs"):
+        _assert_pillow_backport_carriers()
 
 
 def test_python_stabilization_current_governed_surfaces_are_safe() -> None:
     """Check every present occurrence against the complete finite advisory inventory."""
+    assert len(FILELOCK_DECEMBER_F_CUTOFF) == 30, "December Filelock advisory inventory differs"
     registered = registered_dependabot_requirement_carriers()
     discovered = discover_dependabot_requirement_carriers(REPO_ROOT)
     assert discovered, "Python stabilization carrier inventory must not be empty"
@@ -4126,6 +4283,8 @@ def test_python_stabilization_enforces_each_primary_advisory_range(
         affected = "2.9.0"
     if advisory == "GHSA-mf5v-w3w3-f6cg":
         affected = "1.45.1"
+    if advisory in FILELOCK_DECEMBER_F_CUTOFF:
+        affected = "4.2.1"
     assert SpecifierSet(affected_range).contains(affected, prereleases=True), advisory
     schema = deepcopy(_load_schema(SCHEMA_PATH))
     schema["blocked_versions"][package] = [affected_range]
