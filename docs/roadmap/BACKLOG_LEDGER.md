@@ -23,6 +23,16 @@ If it is not recorded here — it does not exist.
 
 ## Open Items
 
+<a id="ledger-p1-caddy-frontend-source"></a>
+- [ ] CADDY-01 — Qualify authored frontend source changes before merge
+  - Owner: dev-operator / agent-coordinator
+  - Priority: P1
+  - Target PR: CADDY-01 infrastructure prerequisite for CAB-07D
+  - Status: Implementation under review. Owner dispatch, current-head gates and merged-main evidence remain pending.
+  - Reason: Authored source changes require their own native Caddy candidate. The publisher repair procedure requires a distinct controller and caller transition.
+  - Evidence: [source and publisher procedures](../../scripts/AGENTS.md#publisher-repair-designation), [Frontend CI](../../.github/workflows/frontend-ci.yml), [native admission tests](../../tests/test_caddy_deploy_provenance.py).
+  - DoD: Verify the authenticated material, current main and owner dispatch, reject stale or ambiguous evidence before import, preserve separate protected repairs and confirm the same candidate on the PR and its matching squash. Keep CAB-07D implementation and release approval separate.
+
 <a id="ledger-p1-virtualenv-activation-202611"></a>
 - [ ] Remediate the virtualenv Bash activation advisory in tooling profiles (DEP-SEC-VIRTUALENV-1)
   - Owner: security-auditor / agent-coordinator.

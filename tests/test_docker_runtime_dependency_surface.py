@@ -6642,6 +6642,321 @@ def _publisher_git_fixture_objects(
     return endpoints, blob, node
 
 
+@pytest.mark.parametrize(
+    "event_kind,variant,diagnostic",
+    [
+        ("workflow_dispatch", "source", None),
+        ("workflow_dispatch", "lint", None),
+        ("workflow_dispatch", "lint-followup", None),
+        ("pull_request", "lint-followup", None),
+        ("push", "lint-followup", None),
+        ("workflow_dispatch", "lint-followup-other", "caddy_frontend_workflow_delta"),
+        ("workflow_dispatch", "new-base", None),
+        ("workflow_dispatch", "sync", None),
+        ("pull_request", "sync", None),
+        ("workflow_dispatch", "sync-unmapped", None),
+        ("pull_request", "sync-add", None),
+        ("pull_request", "sync-reseal", None),
+        ("push", "sync-reseal", None),
+        ("workflow_dispatch", "sync-twice", None),
+        ("pull_request", "sync-twice-reseal", None),
+        ("push", "sync-twice-reseal", None),
+        ("workflow_dispatch", "sync-twice-tamper", "caddy_frontend_mapping"),
+        ("workflow_dispatch", "sync-twice-base", "caddy_frontend_mapping"),
+        ("workflow_dispatch", "sync-twice-duplicate", "caddy_frontend_base_advance"),
+        ("workflow_dispatch", "sync-twice-missing", "caddy_frontend_base_advance"),
+        ("workflow_dispatch", "sync-reseal", "caddy_frontend_dispatch"),
+        ("workflow_dispatch", "sync-tamper", "caddy_frontend_mapping"),
+        ("workflow_dispatch", "sync-drop", "caddy_frontend_mapping"),
+        ("workflow_dispatch", "sync-other-parent", "caddy_frontend_mapping"),
+        ("workflow_dispatch", "sync-redundant", "caddy_frontend_base_advance"),
+        ("workflow_dispatch", "sync-old-mixed", "publisher_repair_complete_maintenance_delta"),
+        ("pull_request", "sync-mixed", "publisher_repair_complete_maintenance_delta"),
+        ("pull_request", "sync-extra", "caddy_frontend_mapping"),
+        ("pull_request", "source", None),
+        ("pull_request", "mapping", None),
+        ("push", "mapping", None),
+        ("push", "source", None),
+        ("push", "different-tree", "declared_data"),
+        ("push", "different-parent", "caddy_frontend_squash"),
+        ("push", "association", "declared_data"),
+        ("push", "fork", "caddy_frontend_repository"),
+        ("pull_request", "workflow-sha", "declared_data"),
+        ("pull_request", "head-drift", "declared_data"),
+        ("pull_request", "stale-event", "declared_data"),
+        ("pull_request", "stale-main", "publisher_repair_live_base"),
+        ("workflow_dispatch", "stale-main", "publisher_repair_live_base"),
+        ("workflow_dispatch", "wrong-sender", "owner's exact frozen source"),
+        ("workflow_dispatch", "mapping", "caddy_frontend_dispatch"),
+        ("workflow_dispatch", "bad-mapping", "publisher_repair_complete_maintenance_delta"),
+        ("workflow_dispatch", "symlink", "publisher_repair_complete_maintenance_delta"),
+        ("workflow_dispatch", "generated", "caddy_frontend_files"),
+        ("workflow_dispatch", "protected", "caddy_frontend_files"),
+        ("workflow_dispatch", "missing", "caddy_frontend_files"),
+        ("workflow_dispatch", "unlisted", "publisher_repair_complete_maintenance_delta"),
+        ("workflow_dispatch", "extra-job", "caddy_frontend_workflow_delta"),
+        ("workflow_dispatch", "expression", "caddy_frontend_workflow_delta"),
+        ("workflow_dispatch", "tab", "caddy_frontend_workflow_delta"),
+        ("workflow_dispatch", "caddy-job", "caddy_frontend_workflow_delta"),
+        ("workflow_dispatch", "other-script", "caddy_frontend_lint_script"),
+        ("workflow_dispatch", "missing-step", "caddy_frontend_workflow_delta"),
+    ],
+)
+def test_caddy_frontend_source_binding(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    event_kind: str,
+    variant: str,
+    diagnostic: str | None,
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    api, _, node = _publisher_git_fixture_objects(None)
+    workflow, package = ".github/workflows/frontend-ci.yml", "frontend/package.json"
+    number, branch = 8021, "fixture/frontend"
+    mapping = f"docs/review/PR_{number}_FIXED_MAPPING.md"
+    # An independently frozen control excerpt keeps both sides testable after lint lands.
+    vitest = b"      - name: Run vitest suite\n"
+    lint_step = b"      - name: Lint complete frontend source\n        run: npm run lint\n\n"
+    anchor = b'    "lint:foundation": '
+    lint_command = b'    "lint": "eslint --config eslint.config.js \\"src/**/*.{ts,tsx}\\" --max-warnings=0",\n'
+    first = b'          mkfifo_binary="$(command -v mkfifo)"\n'
+    template = (
+        b"jobs:\n  build-and-test:\n    steps:\n"
+        b"      - name: Verify foundation ESLint native controls\n"
+        b'        env:\n          ESLINT_CONTROL_TIMEOUT_MS: "15000"\n        run: |\n'
+        b"          set -euo pipefail\n" + first + b"          node - <<'NODE'\n          NODE\n\n"
+        b"      - name: Setup environment variables\n        run: echo setup\n"
+        + vitest
+        + b"        run: npm run test\n  caddy-contract:\n    name: caddy-contract\n"
+    )
+    manifest = b'{\n  "scripts": {\n    "lint:foundation": "eslint"\n  }\n}\n'
+    if variant.startswith("lint-followup"):
+        template = template.replace(vitest, lint_step + vitest)
+        manifest = manifest.replace(anchor, lint_command + anchor)
+    existing = {
+        workflow: ("100644", template),
+        package: ("100644", manifest),
+        "frontend/src/App.tsx": ("100644", b"export const x = 0"),
+        "scripts/verify_premium_alias_telemetry.py": ("100644", b"checkpoint"),
+    }
+    base = node(None, existing, "advanced main" if variant == "new-base" else "main")
+    changed = {
+        "frontend/src/App.tsx": ("100644", b"export const x = 1"),
+        "frontend/src/api/fixture.test.ts": ("100644", b"export const y = 2"),
+    }
+    if variant in {
+        "lint",
+        "tab",
+        "expression",
+        "caddy-job",
+        "other-script",
+        "extra-job",
+        "missing-step",
+    }:
+        script = {
+            "extra-job": b"      - run: echo wrong\n",
+            "expression": b"          echo ${{ github.token }}\n",
+            "tab": b"         \tbad indentation\n",
+        }.get(variant, b'          git_binary="$(command -v git)"\n')
+        raw = template.replace(first, first + script)
+        if variant != "missing-step":
+            raw = raw.replace(vitest, lint_step + vitest)
+        if variant == "caddy-job":
+            raw = raw.replace(b"  caddy-contract:\n", b"  caddy-contract:\n    name: altered\n")
+        if variant == "other-script":
+            lint_command += b'    "postlint": "exit 0",\n'
+        changed[workflow] = ("100644", raw)
+        changed[package] = ("100644", existing[package][1].replace(anchor, lint_command + anchor))
+    if variant.startswith("lint-followup"):
+        updated = template.replace(first, first + b"          echo control\n")
+        if variant.endswith("-other"):
+            updated = updated.replace(b"echo setup", b"echo changed")
+        changed = {workflow: ("100644", updated)}
+    if variant in {"generated", "protected", "symlink"}:
+        path = {
+            "generated": "frontend/src/api/schema.ts",
+            "protected": "frontend/Dockerfile.caddy-spa",
+            "symlink": "frontend/src/link.ts",
+        }[variant]
+        changed[path] = ("120000" if variant == "symlink" else "100644", b"other")
+    tree = {**existing, **changed}
+    if variant == "unlisted":
+        tree[".github/workflows/cd.yml"] = ("100644", b"unlisted")
+    material = head = node(base, tree, "authored source")
+    commits = [{"sha": material, "parents": [{"sha": base}]}]
+    if variant.startswith("sync"):
+        predecessor = base
+        original = material
+        if variant != "sync-redundant":
+            existing["main-only.txt"] = ("100644", b"advance")
+            base = node(predecessor, existing, "advanced main")
+        if variant == "sync-old-mixed":
+            changed["frontend/src/App.tsx"] = tree["frontend/src/App.tsx"] = ("100644", b"mixed")
+        previous = original
+        if variant not in {"sync-unmapped", "sync-add"}:
+            changed[mapping] = tree[mapping] = ("100644", b"original mapping")
+            previous = node(original, tree, "original closeout")
+            commits.append({"sha": previous, "parents": [{"sha": original}]})
+        api[f"/compare/{base}...{previous}"] = {
+            "status": "ahead" if variant == "sync-redundant" else "diverged",
+            "merge_base_commit": {"sha": predecessor},
+            "base_commit": {"sha": base},
+            "behind_by": int(predecessor != base),
+            "ahead_by": len(commits),
+            "commits": list(commits),
+            "total_commits": len(commits),
+        }
+        tree = {**existing, **changed}
+        if variant in {"sync-tamper", "sync-twice-tamper"}:
+            changed[mapping] = tree[mapping] = ("100644", b"altered during sync")
+        if variant == "sync-drop":
+            del tree[mapping], changed[mapping]
+        second = predecessor if variant == "sync-other-parent" else base
+        material = head = node(previous, tree, "sync main", second)
+        commits.append({"sha": material, "parents": [{"sha": previous}, {"sha": second}]})
+        if variant.startswith("sync-twice"):
+            changed[mapping] = tree[mapping] = ("100644", b"first refreshed mapping")
+            previous = node(material, tree, "closeout after first advance")
+            commits.append({"sha": previous, "parents": [{"sha": material}]})
+            first_base = base
+            existing["main-only.txt"] = ("100644", b"another advance")
+            base = node(first_base, existing, "second main advance")
+            inventory = list(commits)
+            if variant == "sync-twice-duplicate":
+                inventory[0] = inventory[1]
+            if variant == "sync-twice-missing":
+                inventory.pop(0)
+            api[f"/compare/{base}...{previous}"] = {
+                "status": "diverged",
+                "merge_base_commit": {
+                    "sha": predecessor if variant == "sync-twice-base" else first_base
+                },
+                "base_commit": {"sha": base},
+                "behind_by": 1,
+                "ahead_by": len(commits),
+                "commits": inventory,
+                "total_commits": len(commits),
+            }
+            tree = {**existing, **changed}
+            material = head = node(previous, tree, "second sync", base)
+            commits.append({"sha": material, "parents": [{"sha": previous}, {"sha": base}]})
+        if variant in {"sync-reseal", "sync-add", "sync-mixed", "sync-extra", "sync-twice-reseal"}:
+            changed[mapping] = tree[mapping] = ("100644", b"new mapping")
+            if variant == "sync-mixed":
+                tree["frontend/src/App.tsx"] = ("100644", b"mixed into new closeout")
+            head = node(material, tree, "new closeout")
+            if variant == "sync-extra":
+                tree[mapping] = ("100644", b"third mapping")
+                head = node(head, tree, "extra closeout")
+    if variant in {"mapping", "bad-mapping"}:
+        changed[mapping] = tree[mapping] = ("100644", b"mapping")
+        if variant == "bad-mapping":
+            tree["frontend/src/App.tsx"] = ("100644", b"new source")
+        head = node(material, tree, "mapping")
+    rows = [
+        {"filename": path, "status": "modified" if path in existing else "added"}
+        for path in changed
+    ]
+    api[f"/pulls/{number}/files?per_page=100&page=1"] = rows
+    pushed = event_kind == "push"
+    squash = node(
+        material if variant == "different-parent" else base,
+        existing if variant == "different-tree" else tree,
+        "squash",
+    )
+    selected = squash if pushed else head
+    repo: dict[str, Any] = {"id": 1043311030, "full_name": runtime_surface.CADDY_REPOSITORY}
+    pr: dict[str, Any] = {
+        "number": number,
+        "state": "closed" if pushed else "open",
+        "merged": pushed,
+        "merge_commit_sha": squash,
+        "head": {
+            "sha": head,
+            "ref": branch,
+            "repo": {**repo, "id": 42} if variant == "fork" else repo,
+        },
+        "base": {"sha": base, "ref": "main", "repo": repo},
+        "changed_files": len(rows) + int(variant == "missing"),
+    }
+    api[f"/pulls/{number}"] = pr
+    api[f"/compare/{base}...{material}"] = {
+        "base_commit": {"sha": base},
+        "merge_base_commit": {"sha": base},
+        "status": "ahead",
+        "behind_by": 0,
+        "ahead_by": len(commits),
+        "total_commits": len(commits),
+        "commits": commits,
+    }
+    for name, sha in [
+        ("main", head if variant == "stale-main" else base),
+        (branch, base if variant == "head-drift" else head),
+    ]:
+        api["/git/ref/heads/" + name] = {
+            "ref": "refs/heads/" + name,
+            "object": {"type": "commit", "sha": sha},
+        }
+    event: dict[str, Any]
+    workflow_sha = selected
+    if pushed:
+        ref = "refs/heads/main"
+        event = {"before": base, "after": selected, "ref": ref}
+        for n in runtime_surface.CADDY_PR_NUMBERS.values():
+            if n:
+                api[f"/pulls/{n}"] = {"merged": True, "state": "closed", "merge_commit_sha": base}
+        api[f"/commits/{selected}/pulls?per_page=2"] = [pr]
+        if variant == "association":
+            api[f"/pulls/{number}"] = {**pr, "number": number + 1}
+    elif event_kind == "pull_request":
+        ref = f"refs/pull/{number}/merge"
+        workflow_sha = node(base, existing if variant == "workflow-sha" else tree, "merge", head)
+        event = {"pull_request": pr, "number": number}
+        if variant == "stale-event":
+            event["pull_request"] = {**pr, "base": {**pr["base"], "sha": material}}
+    else:
+        ref = "refs/heads/" + branch
+        event = {
+            "ref": branch,
+            "sender": {
+                "type": "User",
+                "login": repo["full_name"].split("/")[0],
+                "id": 42 if variant == "wrong-sender" else 169792616,
+            },
+            "inputs": {"caddy_action": "candidate-D", "caddy_source_sha": selected},
+        }
+    path = tmp_path / "event.json"
+    path.write_text(json.dumps(event))
+    for key, value in {
+        "GITHUB_EVENT_PATH": str(path),
+        "GITHUB_JOB": "caddy-contract",
+        "GITHUB_REF": ref,
+        "GITHUB_WORKFLOW_SHA": workflow_sha,
+        "GITHUB_EVENT_NAME": event_kind,
+        "GITHUB_WORKFLOW_REF": f"{runtime_surface.CADDY_REPOSITORY}/{workflow}@{ref}",
+        "GITHUB_SHA": workflow_sha,
+        "GITHUB_ACTOR": "Katsiarynakavaleuskaya",
+        "GITHUB_ACTOR_ID": "169792616",
+        "GITHUB_RUN_ATTEMPT": "1",
+    }.items():
+        monkeypatch.setenv(key, value)
+
+    def read(endpoint: str) -> Any:
+        if endpoint.startswith("/pulls?"):
+            return [] if pushed else [pr]
+        return api[endpoint]
+
+    if diagnostic:
+        with pytest.raises((ValueError, QualificationError), match=diagnostic):
+            runtime_surface.caddy_bound_pr(read, selected)
+    else:
+        assert runtime_surface.caddy_bound_pr(read, selected) == {
+            **pr,
+            "frontend_source": {"base": base, "material": material, "branch": branch},
+        }
+
+
 def _repair_fixture_clock(monkeypatch: pytest.MonkeyPatch, *, historical: bool = False) -> None:
     from datetime import datetime, timezone
 
@@ -9668,7 +9983,7 @@ def test_publisher_2507_requires_full_technical_designation_and_reader_paths(
         ("candidate-failure", "publisher_repair_original_native_producer"),
     ],
 )
-@pytest.mark.parametrize("generation", ["otel", "ops", "history"])
+@pytest.mark.parametrize("generation", ["otel", "ops", "history", "later"])
 def test_publisher_2507_binds_otel_original_native_jobs_and_archives(
     monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None, generation: str
 ) -> None:
@@ -9677,10 +9992,11 @@ def test_publisher_2507_binds_otel_original_native_jobs_and_archives(
     api, pr, grant, _ = _publisher_2507_fixture(
         monkeypatch, historical=False, ops=generation != "otel"
     )
-    if generation == "history":
-        # Retain Q/S/C and the accepted producer without depending on the OPS K parent.
+    if generation in {"history", "later"}:
+        # Retain Q/S/C even after an unrelated base advance.
         monkeypatch.setattr(runtime_surface, "_OPS_REPAIR_BASE", "9" * 40)
-        monkeypatch.setattr(runtime_surface, "_AM_HISTORY_BASE", grant["base"])
+        if generation == "history":
+            monkeypatch.setattr(runtime_surface, "_AM_HISTORY_BASE", grant["base"])
     source = runtime_surface._OTEL_REPAIR_AM_SOURCE
     _seed_otel_native_runs(api, fault)
 

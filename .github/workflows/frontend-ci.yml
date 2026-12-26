@@ -131,7 +131,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      caddy: ${{ steps.filter.outputs.caddy }}
+      caddy: ${{ (steps.filter.outputs.caddy == 'true' || steps.authored.outputs.source == 'true') && 'true' || 'false' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -161,6 +161,16 @@ jobs:
               - 'tests/test_cd_attestation_workflow_contract.py'
               - '.github/workflows/cd.yml'
               - '.github/workflows/frontend-ci.yml'
+      - name: Detect authored frontend source for main
+        if: ${{ (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+        id: authored
+        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d
+        with:
+          predicate-quantifier: every
+          filters: |
+            source:
+              - 'frontend/src/**/*.{ts,tsx}'
+              - '!frontend/src/api/schema.ts'
   build-and-test:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.caddy_action != 'xnet062-metadata' }}
     runs-on: ubuntu-latest
@@ -925,17 +935,20 @@ jobs:
               from scripts.ci.check_docker_runtime_dependency_surface import caddy_bound_pr, caddy_owner_dispatch, caddy_repair_d_admitted
               pr = caddy_bound_pr(api, selected)
               number = pr["number"]
+              frontend = pr.get("frontend_source")
               owner_build = action == "candidate-D" and number != 2494
               if owner_build:
                   if pr.get("publisher_repair"):
                       caddy_owner_dispatch(selected, repair_branch=pr["head"]["ref"], repair_input=pr["publisher_repair"]["input"])
                   else:
-                      caddy_owner_dispatch(selected)
+                      caddy_owner_dispatch(selected, frontend_branch=frontend["branch"] if frontend else None)
               state_dir = Path(os.environ["RUNNER_TEMP"]) / "caddy-admission"
               budget = json.loads((state_dir / "admission.json").read_bytes())["budget"]
               state = {"source_branch": pr["head"]["ref"], "source_pr": number, "pr_head": pr["head"]["sha"], "current_head": selected, "current_run_id": positive_id(int(os.environ["GITHUB_RUN_ID"])),
                        "current_run_attempt": positive_id(int(os.environ["GITHUB_RUN_ATTEMPT"])), "inputs": inputs,
                        "repository": repo, "repository_id": 1043311030, "producer": None, "mode": None, "budget": budget}
+              if frontend:
+                  state["frontend_source"] = frontend
               if pr.get("publisher_repair"):
                   state["publisher_repair"] = pr["publisher_repair"]
               workflow_id = positive_id(api("/actions/workflows/frontend-ci.yml")["id"])
@@ -958,6 +971,13 @@ jobs:
                   # Only these two actual runs can participate in this read. Build routes retain full history.
                   runs = [api("/actions/runs/" + str(run_id)) for run_id in
                           (state["current_run_id"], ordinary["producer_run"])]
+              elif frontend:
+                  material = frontend["material"]
+                  runs = pages("/actions/workflows/frontend-ci.yml/runs?head_sha=" + material, "workflow_runs")
+                  if any(run["head_sha"] != material for run in runs):
+                      raise ValueError("Caddy source history returned an unrelated head")
+                  if selected != material:
+                      runs.append(api("/actions/runs/" + str(state["current_run_id"])))
               else:
                   runs = pages(CADDY_RUN_HISTORY_PATH, "workflow_runs")
               spent, current_runs, current_jobs, candidates = [], [], [], []
@@ -969,7 +989,23 @@ jobs:
                   positive_id(run["run_attempt"])
                   if run["id"] == state["current_run_id"]:
                       current_runs.append(run)
-                  for job in pages("/actions/runs/" + str(run["id"]) + "/jobs?filter=all", "jobs"):
+                  elif pr.get("publisher_repair") and run["head_branch"] != issuer_branch:
+                      # Repair starts and original producers belong to this issuer branch only.
+                      if not isinstance(run["head_branch"], str) or not run["head_branch"]:
+                          raise ValueError("Caddy repair history branch missing")
+                      continue
+                  jobs = pages("/actions/runs/" + str(run["id"]) + "/jobs?filter=all", "jobs")
+                  previous_dispatch = frontend and run["event"] == "workflow_dispatch" and run["id"] != state["current_run_id"]
+                  if previous_dispatch:
+                      terminal = {"success", "failure", "cancelled", "timed_out", "skipped", "neutral"}
+                      if run["status"] != "completed" or run["conclusion"] not in terminal:
+                          raise ValueError("Caddy prior dispatch is not terminal")
+                      attempts = [positive_id(job["run_attempt"]) for job in jobs if job["name"] == "caddy-contract"]
+                      # The stable jobs inventory bounds allocation even for an invalid native attempt.
+                      if (len(attempts) != run["run_attempt"]
+                              or sorted(attempts) != list(range(1, len(attempts) + 1))):
+                          raise ValueError("Caddy source build history ambiguous")
+                  for job in jobs:
                       if (positive_id(job["run_id"]) != run["id"] or positive_id(job["run_attempt"]) > run["run_attempt"]
                               or job["head_sha"] != run["head_sha"]):
                           raise ValueError("Caddy native job/run relationship differs")
@@ -980,10 +1016,23 @@ jobs:
                       if len({positive_id(step["number"]) for step in job["steps"]}) != len(job["steps"]):
                           raise ValueError("Caddy duplicate native step")
                       starts = [step for step in job["steps"] if step["name"] in (build_name, "Build accepted D Caddy candidate once")]
+                      if previous_dispatch:
+                          if (job["status"] != "completed" or job["conclusion"] not in terminal
+                                  or len(starts) > 1 or (not starts and job["conclusion"] != "skipped")):
+                              raise ValueError("Caddy source build history ambiguous")
                       for step in starts:
                           if not {"status", "conclusion", "started_at", "completed_at"} <= set(step):
                               raise ValueError("Caddy native build history incomplete")
-                          if step["status"] in ("pending", "queued") and step["started_at"] is None and step["conclusion"] is None:
+                          if previous_dispatch:
+                              if (step["status"] != "completed" or step["conclusion"] not in terminal
+                                      or (job["conclusion"] == "skipped" and step["conclusion"] != "skipped")):
+                                  raise ValueError("Caddy prior build step is not terminal")
+                              if step["started_at"] is not None and not (
+                                      _publisher_time(job["started_at"]) <= _publisher_time(step["started_at"])
+                                      <= _publisher_time(step["completed_at"]) <= _publisher_time(job["completed_at"])):
+                                  raise ValueError("Caddy prior build interval differs")
+                          elif (step["status"] in ("pending", "queued") and step["started_at"] is None
+                                and step["completed_at"] is None and step["conclusion"] is None):
                               continue
                           if step["conclusion"] == "skipped" and step["status"] == "completed":
                               start, end = step["started_at"], step["completed_at"]
@@ -995,7 +1044,7 @@ jobs:
                               raise ValueError("Caddy build start missing")
                           spent.append({"run": run["id"], "attempt": job["run_attempt"], "job": job["id"],
                                         "source": run["head_sha"], "branch": run["head_branch"], "step": step})
-                          if (ordinary or pr.get("publisher_repair")) and job["run_attempt"] != 1:
+                          if (frontend or ordinary or pr.get("publisher_repair")) and job["run_attempt"] != 1:
                               continue
                           if step["name"] != build_name or run["head_branch"] != issuer_branch:
                               continue
@@ -1003,7 +1052,7 @@ jobs:
                               raise ValueError("Caddy another producer still active")
                           accepted = [value for value in job["steps"] if value["name"] == decision_name]
                           producer_run = run
-                          if (ordinary or pr.get("publisher_repair")) and job["run_attempt"] == 1 and run["run_attempt"] != 1:
+                          if (frontend or ordinary or pr.get("publisher_repair")) and job["run_attempt"] == 1 and run["run_attempt"] != 1:
                               producer_run = api(f"/actions/runs/{run['id']}/attempts/1")
                               exact_data([producer_run[k] for k in ("id","head_sha","head_branch","event","path","workflow_id","repository","head_repository")],
                                          [run[k] for k in ("id","head_sha","head_branch","event","path","workflow_id","repository","head_repository")])
@@ -1016,6 +1065,11 @@ jobs:
                                        and producer_run["actor"]["type"] == "User" and positive_id(producer_run["triggering_actor"]["id"]) == positive_id(producer_run["actor"]["id"])
                                        and producer_run["triggering_actor"]["login"] == producer_run["actor"]["login"] and producer_run["triggering_actor"]["type"] == "User"))
                                   and len(accepted) == 1 and accepted[0]["status"] == "completed" and accepted[0]["conclusion"] == "success"):
+                              if frontend:
+                                  from scripts.ci.check_docker_runtime_dependency_surface import _publisher_account
+                                  if (run["head_sha"] != material or
+                                          not all(_publisher_account(producer_run[k]) for k in ("actor", "triggering_actor"))):
+                                      raise ValueError("Caddy original owner or material differs")
                               candidates.append((producer_run, job, step))
               state["observed_build_history"] = spent
               if len(current_runs) != 1 or len(current_jobs) != 1:
@@ -1090,6 +1144,9 @@ jobs:
                   raise ValueError("Caddy build requires actual current PR manual invocation")
               if fresh_build and owner_build and any(row["branch"] == branch and row["source"] == selected for row in spent):
                   raise ValueError("Caddy candidate build already started on this frozen source")
+              if frontend and (len(spent) != (0 if fresh_build else 1)
+                               or any(row["source"] != material or row["attempt"] != 1 for row in spent)):
+                  raise ValueError("Caddy source requires one original build across branches and attempts")
               if action == "xnet062-metadata":
                   if number != 2494:
                       raise ValueError("Caddy standalone metadata is outside this PR qualification")
@@ -1220,6 +1277,8 @@ jobs:
                               raise ValueError("Caddy original repair upload did not succeed")
                           artifacts = [a for a in artifacts if _publisher_time(uploads[0]["started_at"])
                                        <= _publisher_time(a["created_at"]) <= _publisher_time(transport_steps[0]["completed_at"])]
+                      if frontend and (bound_repair or raw_repair):
+                          raise ValueError("Caddy frontend source cannot import a repair")
                       if ordinary and not raw_repair:
                           raise ValueError("Caddy ordinary receiver requires original repair transport")
                       if not artifacts or (len(artifacts) == 1 and artifacts[0]["expired"] is True):
@@ -1229,6 +1288,15 @@ jobs:
                           raise ValueError("Caddy original producer artifact ambiguous or invalid")
                       if re.fullmatch(r"sha256:[0-9a-f]{64}", artifacts[0].get("digest", "")) is None:
                           raise ValueError("Caddy native artifact digest unavailable")
+                      if frontend:
+                          transfers = [s for s in job["steps"] if s["name"] == "Upload Caddy contract evidence"]
+                          if (len(transfers) != 1 or transfers[0]["status"] != "completed"
+                                  or transfers[0]["conclusion"] != "success"
+                                  or positive_id(transfers[0]["number"]) <= prior_number
+                                  or not prior_end <= _publisher_time(transfers[0]["started_at"])
+                                  <= _publisher_time(artifacts[0]["created_at"])
+                                  <= _publisher_time(transfers[0]["completed_at"]) <= _publisher_time(job["completed_at"])):
+                              raise ValueError("Caddy original frontend upload differs")
                       if compiler_id == positive_id(artifacts[0]["id"]):
                           raise ValueError("Caddy compiler and candidate transports share an artifact")
                       if ordinary and (str(artifacts[0]["id"]), artifacts[0]["digest"]) != (
@@ -1246,6 +1314,9 @@ jobs:
                           raise ValueError("Caddy original producer artifact unavailable")
                       if len(qualified) != 1:
                           raise ValueError("Caddy requires one successful same-source producer; no automatic build")
+                      if frontend:
+                          from scripts.ci.check_docker_runtime_dependency_surface import caddy_frontend_artifacts
+                          caddy_frontend_artifacts(qualified[0])
                       state.update(mode="reuse", producer=qualified[0])
           state["budget"] = json.loads((state_dir / "admission.json").read_bytes())["budget"]
           (state_dir / "admission.json").write_text(json.dumps(state, indent=2))
@@ -1290,6 +1361,7 @@ jobs:
         with:
           artifact-ids: ${{ steps.caddy-admission.outputs.artifact_id }}
           merge-multiple: true
+          digest-mismatch: error
           run-id: ${{ steps.caddy-admission.outputs.producer_run }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/caddy-original-producer
@@ -1339,7 +1411,11 @@ jobs:
               for path in (manifest, archive):
                   if path.is_symlink() or not stat.S_ISREG(path.stat().st_mode) or path.stat().st_size == 0:
                       raise ValueError("Caddy retained candidate file unavailable")
-              original = json.loads(manifest.read_bytes())
+              from scripts.ci.prometheus_source_image import one_object
+              from scripts.ci.check_docker_runtime_dependency_surface import caddy_frontend_import
+              original = one_object(manifest.read_bytes())
+              if state.get("frontend_source"):
+                  caddy_frontend_import(state, retained, original)
               if original.get("source_correction") != "CVE-2026-116587" or original.get("v3_scanner_comparability") != "UNKNOWN":
                   raise ValueError("Caddy historical D artifact is not a source-qualified candidate")
               expected = state["producer"]
@@ -2110,7 +2186,9 @@ jobs:
                       root, work / "caddy-admission/prebuild-api", remaining, inputs["scripts/ci/prometheus_source_image.py"]["sha256"]
                   ) as api:
                       pr = caddy_bound_pr(api, checked_head, current_step="Charge Build source-patched Caddy candidate budget")
-                      if pr["number"] != admission["source_pr"] or pr["head"]["sha"] != admission["pr_head"] or pr.get("publisher_repair") != admission.get("publisher_repair"):
+                      if (pr["number"] != admission["source_pr"] or pr["head"]["sha"] != admission["pr_head"]
+                              or pr.get("publisher_repair") != admission.get("publisher_repair")
+                              or pr.get("frontend_source") != admission.get("frontend_source")):
                           raise ValueError("Caddy current authenticated PR source changed")
               caddy_ci_charge_action("BUILD")
               context, (device, inode) = staged
@@ -3195,8 +3273,12 @@ jobs:
               pr = caddy_bound_pr(api, admission["current_head"], current_step="Decide source-qualified Caddy inventory and current native controls")
               if (pr["number"] != admission["source_pr"] or pr["head"]["sha"] != admission["pr_head"]
                       or pr.get("publisher_repair") != admission.get("publisher_repair")
-                      or pr.get("ordinary_reader") != admission.get("ordinary_reader")):
+                      or pr.get("ordinary_reader") != admission.get("ordinary_reader")
+                      or pr.get("frontend_source") != admission.get("frontend_source")):
                   raise ValueError("Caddy current authenticated PR source changed")
+              if admission.get("frontend_source") and admission["mode"] == "reuse":
+                  from scripts.ci.check_docker_runtime_dependency_surface import caddy_frontend_artifacts
+                  caddy_frontend_artifacts(admission["producer"], api)
           # Only positively owned control image is removed; candidate and official survive.
           with caddy_ci_phase("CONTROL_CLEANUP") as remaining:
               tag = controls["child_tag"]

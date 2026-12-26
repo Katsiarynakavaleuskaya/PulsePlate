@@ -517,6 +517,203 @@ def test_frontend_workflow_routes_quick_fix_through_caddy_contract() -> None:
     caddy_paths = filters.get("caddy")
     assert isinstance(caddy_paths, list)
     assert quick_fix in caddy_paths
+    assert "frontend/**" in pull_request_paths and "frontend/**" in push_paths
+    authored = _named_step(_steps(changes), "Detect authored frontend source for main")
+    assert authored["uses"] == filter_step["uses"]
+    assert authored["id"] == "authored"
+    assert authored["with"]["predicate-quantifier"] == "every"
+    assert yaml.safe_load(authored["with"]["filters"]) == {
+        "source": ["frontend/src/**/*.{ts,tsx}", "!frontend/src/api/schema.ts"]
+    }
+    assert authored["if"] == (
+        "${{ (github.event_name == 'pull_request' && github.base_ref == 'main') || "
+        "(github.event_name == 'push' && github.ref == 'refs/heads/main') }}"
+    )
+    assert changes["outputs"]["caddy"] == (
+        "${{ (steps.filter.outputs.caddy == 'true' || steps.authored.outputs.source == 'true') "
+        "&& 'true' || 'false' }}"
+    )
+    candidate = _named_step(
+        _steps(_job(workflow, "caddy-contract")), "Download original retained Caddy candidate"
+    )
+    assert candidate["with"]["digest-mismatch"] == "error"
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "source_pr",
+        "source_branch",
+        "repository_id",
+        "material",
+        "base",
+        "inputs",
+        "pr_head",
+        "mode",
+        "current_run_id",
+        "current_run_attempt",
+        "decision",
+        "expired",
+        "duplicate",
+    ],
+)
+def test_caddy_frontend_import_before_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None
+) -> None:
+    from unittest.mock import Mock
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    state = _caddy_budget_fixture(tmp_path, monkeypatch)
+    retained = tmp_path / "caddy-original-producer"
+    retained.mkdir()
+    repo = caddy_surface.CADDY_REPOSITORY
+    material = "1" * 40
+    source = {"material": material, "base": "2" * 40, "branch": "fixture/source"}
+    shared: dict[str, Any] = {
+        "inputs": {"frontend/src/App.tsx": {"bytes": 4, "mode": 420, "sha256": "d" * 64}},
+        "repository": repo,
+        "repository_id": 1043311030,
+        "source_branch": source["branch"],
+        "frontend_source": source,
+        "source_pr": 9321,
+    }
+    artifact = {
+        "expired": False,
+        "created_at": "2000-01-01T00:00:00Z",
+        "expires_at": "9999-01-01T00:00:00Z",
+    }
+    original = {
+        **deepcopy(shared),
+        "current_run_id": 12,
+        "current_run_attempt": 1,
+        "mode": "build",
+        "current_head": material,
+        "pr_head": material,
+        "producer": None,
+    }
+    state.update(
+        **shared,
+        mode="reuse",
+        producer={
+            "run_id": 12,
+            "run_attempt": 1,
+            "job_id": 22,
+            "head": material,
+            "git_inputs": shared["inputs"],
+            "artifact": {**artifact, "id": 31},
+            "compiler_artifact": {**artifact, "id": 32},
+        },
+    )
+    if fault == "expired":
+        state["producer"]["compiler_artifact"]["expires_at"] = "2001-01-01T00:00:00Z"
+    if fault in {"material", "base"}:
+        original["frontend_source"][fault] = "3" * 40
+    elif fault and fault in original:
+        original[fault] = True if fault == "current_run_attempt" else "other"
+    (tmp_path / "caddy-admission/admission.json").write_text(json.dumps(state))
+    raw = json.dumps(original)
+    if fault == "duplicate":
+        raw = '{"mode":"reuse",' + raw[1:]
+    (retained / "admission.json").write_text(raw)
+    decision = json.dumps({"current_head": material}).encode()
+    (retained / "source-decision.json").write_bytes(
+        decision + (b" " if fault == "decision" else b"")
+    )
+    archive = b"fixture archive"
+    (retained / "candidate.docker.tar").write_bytes(archive)
+    candidate = {
+        "repository": repo,
+        "build_action_invocations": 1,
+        "producer_run_id": 12,
+        "producer_run_attempt": 1,
+        "producer_head": material,
+        "inputs": shared["inputs"],
+        "source_decision_sha256": hashlib.sha256(decision).hexdigest(),
+        "archive_bytes": len(archive),
+        "archive_sha256": hashlib.sha256(archive).hexdigest(),
+        "source_correction": "CVE-2026-116587",
+        "v3_scanner_comparability": "UNKNOWN",
+        "image_config_id": "fixture",
+        "binary_sha256": "f" * 64,
+    }
+    (retained / "candidate.json").write_text(json.dumps(candidate))
+    run = Mock()
+    monkeypatch.setattr(shutil, "which", lambda executable: "/synthetic/" + executable)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(
+        subprocess,
+        "check_output",
+        Mock(
+            side_effect=[
+                b'[{"Id":"fixture","Os":"linux","Architecture":"amd64"}]',
+                b"f" * 64 + b"  /usr/bin/caddy\n",
+            ]
+        ),
+    )
+    code = compile(
+        _caddy_inline("Import and bind exact retained Caddy candidate"), "<Caddy import>", "exec"
+    )
+    if fault:
+        with pytest.raises(QualificationError):
+            exec(code, {})
+        run.assert_not_called()
+    else:
+        exec(code, {})
+        run.assert_called_once()
+        assert run.call_args.args[0] == [
+            "/synthetic/docker",
+            "load",
+            "--input",
+            str(retained / "candidate.docker.tar"),
+        ]
+        current = {
+            f"/actions/artifacts/{row['id']}": row
+            for row in (state["producer"]["artifact"], state["producer"]["compiler_artifact"])
+        }
+        for record in current.values():
+            record.update(
+                name="archive",
+                workflow_run={"id": 12, "head_branch": source["branch"]},
+                digest="sha256:" + "b" * 64,
+                size_in_bytes=12,
+            )
+        owner = {"id": 169792616, "type": "User", "login": "Katsiarynakavaleuskaya"}
+        workflow = {"id": 196310935, "path": ".github/workflows/frontend-ci.yml"}
+        current["/actions/workflows/frontend-ci.yml"] = workflow
+        job = {
+            "id": 22,
+            "run_id": 12,
+            "run_attempt": 1,
+            "head_sha": material,
+            "head_branch": source["branch"],
+            "name": "caddy-contract",
+            "status": "completed",
+            "conclusion": "success",
+        }
+        current["/actions/runs/12/attempts/1"] = {
+            **job,
+            "id": 12,
+            "workflow_id": workflow["id"],
+            "path": workflow["path"],
+            "actor": owner,
+            "triggering_actor": owner,
+            "event": "workflow_dispatch",
+            "repository": {"id": 1043311030},
+            "head_repository": {"id": 1043311030},
+        }
+        current["/actions/runs/12/attempts/1/jobs?per_page=100&page=1"] = {
+            "total_count": 1,
+            "jobs": [job],
+        }
+        caddy_surface.caddy_frontend_artifacts(state["producer"], current.__getitem__)
+        job["conclusion"] = "failure"
+        with pytest.raises(QualificationError, match="caddy_frontend_original_job"):
+            caddy_surface.caddy_frontend_artifacts(state["producer"], current.__getitem__)
+        job["conclusion"] = "success"
+        current["/actions/artifacts/31"] = {**current["/actions/artifacts/31"], "expired": True}
+        with pytest.raises(QualificationError, match="caddy_frontend_artifact_expired"):
+            caddy_surface.caddy_frontend_artifacts(state["producer"], current.__getitem__)
 
 
 def test_caddy_dockerfile_owns_exact_hardened_build_recipe() -> None:
@@ -9016,6 +9213,23 @@ def test_caddy_checkout_inventory_rejects_unbound_native_input(
     [
         "2484-build",
         "delegated-build",
+        "frontend-build",
+        "frontend-reuse",
+        "frontend-main",
+        "frontend-spent",
+        "frontend-cross-branch",
+        "frontend-unknown-start",
+        "frontend-missing-history",
+        "frontend-gap-history",
+        "frontend-pending-completed",
+        "frontend-dispatch-active",
+        "frontend-active-history-job",
+        "frontend-step-outside-job",
+        "frontend-skipped-history",
+        "frontend-absent-later",
+        "frontend-duplicate-attempt",
+        "frontend-duplicate-start",
+        "frontend-wrong-upload",
         "delegated-duplicate",
         "delegated-reuse",
         "2484-reuse",
@@ -9150,6 +9364,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
     head, old_head = "1" * 40, "2" * 40
     lane, separator, variant = case.partition("-")
     lanes = {
+        "frontend": 9983,
         "receiver": 9982,
         "delegated": 9981,
         "historical": 2501,
@@ -9163,6 +9378,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
     branches = {
         9981: "fixture/delegated-maintenance",
         9982: "fixture/ordinary-verifier",
+        9983: "fixture/frontend",
         2484: "codex/cab07c-eslint-pages-features",
         2494: "codex/dependency-alertmanager-remediation",
         2495: "codex/npm-braces-build-prerequisite",
@@ -9173,7 +9389,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
     main = case in {"main", "wrong-merge", "ambiguous-merge", "bad-main-parent"}
     pr_head = "4" * 40 if main else head
     sender = {
-        "id": 169792616 if lane == "delegated" else 321,
+        "id": 169792616 if lane in {"delegated", "frontend"} else 321,
         "login": "Katsiarynakavaleuskaya",
         "type": "User",
     }
@@ -9271,6 +9487,20 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
         if event_name != "workflow_dispatch"
         else "xnet062-metadata" if case == "metadata" else "candidate-D"
     )
+    if lane == "frontend":
+        reuse = case in {"reuse", "main", "duplicate-start", "wrong-upload"}
+        event_name = "push" if main else "pull_request" if reuse else "workflow_dispatch"
+        action = "" if reuse else "candidate-D"
+        frontend_source = {
+            "base": "7" * 40,
+            "branch": branch,
+            "material": old_head if reuse else head,
+        }
+        monkeypatch.setattr(
+            caddy_surface,
+            "caddy_bound_pr",
+            lambda _read, selected: {**pr, "frontend_source": frontend_source},
+        )
     if lane == "delegated":
         reuse = case in ("duplicate", "reuse")
         event_name = "workflow_dispatch"
@@ -9419,7 +9649,21 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
     runs = [current_run]
     jobs = {11: [] if case == "missing-job" else [current_job]}
     candidate_created = "2026-10-31T00:29:55Z" if lane == "receiver" else "2026-10-31T00:29:00Z"
-    if reuse or case in {"active-producer", "spent"}:
+    if lane == "frontend":
+        candidate_created = "2026-10-31T00:29:55Z"
+    incomplete = {"gap-history", "absent-later", "duplicate-attempt"}
+    prior_states = {
+        "pending-completed",
+        "dispatch-active",
+        "active-history-job",
+        "step-outside-job",
+        "skipped-history",
+    }
+    if (
+        reuse
+        or case in incomplete | prior_states
+        or case in {"active-producer", "spent", "cross-branch", "unknown-start", "missing-history"}
+    ):
         prior_sha = "5" * 40 if case == "superseded-unfetchable" else old_head
         prior = {
             **current_run,
@@ -9515,7 +9759,35 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                         "completed_at": f"2026-10-31T{completed}Z",
                     }
                 )
-        if case == "reuse":
+        if lane == "frontend":
+            prior["head_sha"] = prior_job["head_sha"] = frontend_source["material"]
+            if case == "cross-branch":
+                prior["head_branch"] = prior_job["head_branch"] = "fixture/other"
+            prior_build = next(step for step in prior_job["steps"] if step["name"] == build_name)
+            if case == "unknown-start":
+                prior_build["started_at"] = None
+            if case == "pending-completed":
+                prior_build.update(status="pending", conclusion=None, started_at=None)
+            if case == "dispatch-active":
+                prior.update(status="in_progress", conclusion=None)
+            if case == "active-history-job":
+                prior_job.update(status="queued", conclusion=None)
+            if case == "step-outside-job":
+                prior_build.update(completed_at="2026-10-31T00:31:00Z")
+            if case == "skipped-history":
+                prior["conclusion"] = prior_job["conclusion"] = "failure"
+                prior_build.update(conclusion="skipped", completed_at=prior_build["started_at"])
+            prior_job["steps"].append(
+                {
+                    "number": 25,
+                    "name": "Upload Caddy contract evidence",
+                    "status": "completed",
+                    "conclusion": "failure" if case == "wrong-upload" else "success",
+                    "started_at": "2026-10-31T00:29:51Z",
+                    "completed_at": "2026-10-31T00:29:59Z",
+                }
+            )
+        if case == "reuse" and lane != "frontend":
             prior_job["steps"].append(
                 {
                     "number": 23,
@@ -9549,6 +9821,20 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             jobs[13] = [{**prior_job, "id": 23, "run_id": 13, "head_sha": stale_sha}]
     if case == "duplicate-run":
         runs.append(dict(current_run))
+    if lane == "delegated" and case == "build":
+        # The authenticated run must be read, but a foreign branch cannot supply a repair.
+        runs.append({**current_run, "head_branch": "fixture/other", "id": 23})
+    if case in incomplete:
+        prior["run_attempt"] = 3
+        if case != "absent-later":
+            jobs[12].append({**prior_job, "id": 23, "run_attempt": 3})
+        if case == "duplicate-attempt":
+            jobs[12].append({**prior_job, "id": 24, "run_attempt": 3})
+    if case == "missing-history":
+        jobs[12] = []
+    if case == "duplicate-start":
+        runs.append({**prior, "id": 13})
+        jobs[13] = [{**prior_job, "id": 23, "run_id": 13}]
     calls: list[str] = []
     fetched: list[str] = []
     blob_requests: list[list[str]] = []
@@ -9587,7 +9873,9 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                         "parents": [] if case == "wrong-ancestor" else [{"sha": old_head}],
                     },
                 ]
-            elif lane == "receiver" and url.endswith(("/actions/runs/11", "/actions/runs/12")):
+            elif lane in {"receiver", "frontend"} and url.endswith(
+                ("/actions/runs/11", "/actions/runs/12")
+            ):
                 value = next(run for run in runs if str(run["id"]) == url.rsplit("/", 1)[1])
             elif url.endswith(f"/pulls/{number}"):
                 value = pr
@@ -9633,6 +9921,9 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                 value = {"id": 196310935}
             elif "/actions/workflows/frontend-ci.yml/runs?" in url:
                 observed = deepcopy(runs)
+                if lane == "frontend":
+                    assert f"?head_sha={frontend_source['material']}&per_page=100&page=1" in url
+                    observed = [r for r in observed if r["head_sha"] == frontend_source["material"]]
                 if calls.count(url) == 2:
                     if case == "inventory-drift":
                         observed[0]["created_at"] = "2026-10-31T01:00:01Z"
@@ -9702,6 +9993,7 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
                                 else "caddy-contract-evidence"
                             ),
                             "created_at": candidate_created,
+                            "expires_at": "9999-12-31T00:00:00Z",
                             "expired": case == "expired-artifact"
                             or (case == "expired-and-current" and artifact_run == 13),
                             "digest": "sha256:" + "a" * 64,
@@ -9858,13 +10150,21 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             "stale-and-current",
             "superseded-unfetchable",
             "expired-and-current",
+            "skipped-history",
         }
         or (case == "metadata" and number == 2494)
     ) or refresh in {"both", "mixed", "second"}:
         exec(compile(code, "<actual-Caddy-current-admission>", "exec"), {})
         result = json.loads((runner / "caddy-admission/admission.json").read_text())
-        mode = "build" if refresh else "reuse" if reuse else case
+        mode = "build" if refresh or case == "skipped-history" else "reuse" if reuse else case
+        if case == "skipped-history":
+            assert result["observed_build_history"] == []
         assert result["mode"] == mode
+        if lane == "frontend":
+            assert result["frontend_source"] == frontend_source
+            assert sum("/actions/workflows/frontend-ci.yml/runs?" in url for url in calls) == 2
+        if lane == "delegated" and case == "build":
+            assert not any("/actions/runs/23/jobs" in url for url in calls)
         assert reader_events == ["open", "closed"]
         assert output.read_text().startswith("mode=" + mode)
         if mode == "reuse":
@@ -9910,6 +10210,16 @@ def test_caddy_actual_admission_binds_current_PR_and_successful_source_producer(
             "native-actor": "declared_data_value",
             "second-attempt": "exact frozen source dispatch",
             "spent": "already started",
+            "unknown-start": "Caddy build start missing",
+            "pending-completed": "Caddy prior build step is not terminal",
+            "dispatch-active": "Caddy prior dispatch is not terminal",
+            "active-history-job": "source build history ambiguous",
+            "step-outside-job": "Caddy prior build interval differs",
+            "duplicate-start": "one original build across branches",
+            "missing-history": "source build history ambiguous",
+            **{name: "source build history ambiguous" for name in incomplete},
+            "cross-branch": "one original build across branches",
+            "wrong-upload": "Caddy original frontend upload differs",
             "duplicate": "qualifying same-PR source already exists",
             "metadata": "standalone metadata is outside",
             "moved-base": "corrective PR base or event differs",
