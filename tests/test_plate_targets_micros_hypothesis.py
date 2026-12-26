@@ -3,12 +3,48 @@ Hypothesis-based integration tests for Plate → Targets micros coverage.
 Focus on Fe/Ca/Mg/K micronutrient coverage and day_micros collection.
 """
 
+import os
+from collections.abc import Callable
+from importlib.util import find_spec
+
 import pytest
 from fastapi.testclient import TestClient
-from hypothesis import given, settings
-from hypothesis import strategies as st
 
 from tests.test_plate_targets_micro_coverage import install_plate_food_lookups
+
+
+def _plate_profiles(test: Callable[..., None]) -> Callable[..., None]:
+    # Hosted ci-lite pre-commit lacks Hypothesis. Run the same assertions there
+    # without hiding a broken installation or a missing transitive dependency.
+    if (
+        os.getenv("CI") == "true"
+        and os.getenv("GITHUB_ACTIONS") == "true"
+        and os.getenv("PRE_COMMIT") == "1"
+        and find_spec("hypothesis") is None
+    ):
+        return pytest.mark.parametrize(
+            ("sex", "age", "height_cm", "weight_kg", "activity", "goal"),
+            [
+                ("female", 18, 150.0, 45.0, "sedentary", "loss"),
+                ("male", 65, 200.0, 120.0, "very_active", "gain"),
+                ("female", 65, 200.0, 45.0, "light", "maintain"),
+                ("male", 18, 150.0, 120.0, "active", "loss"),
+                ("female", 34, 168.5, 62.5, "moderate", "gain"),
+                ("male", 45, 175.5, 78.5, "moderate", "maintain"),
+            ],
+        )(test)
+
+    from hypothesis import given, settings
+    from hypothesis import strategies as st
+
+    return given(
+        sex=st.sampled_from(["male", "female"]),
+        age=st.integers(min_value=18, max_value=65),
+        height_cm=st.floats(min_value=150.0, max_value=200.0),
+        weight_kg=st.floats(min_value=45.0, max_value=120.0),
+        activity=st.sampled_from(["sedentary", "light", "moderate", "active", "very_active"]),
+        goal=st.sampled_from(["loss", "maintain", "gain"]),
+    )(settings(deadline=None)(test))
 
 
 @pytest.fixture(autouse=True)
@@ -27,15 +63,7 @@ class TestPlateTargetsMicrosHypothesis:
         self.client = client
         self.pro_headers = pro_headers
 
-    @given(
-        sex=st.sampled_from(["male", "female"]),
-        age=st.integers(min_value=18, max_value=65),
-        height_cm=st.floats(min_value=150.0, max_value=200.0),
-        weight_kg=st.floats(min_value=45.0, max_value=120.0),
-        activity=st.sampled_from(["sedentary", "light", "moderate", "active", "very_active"]),
-        goal=st.sampled_from(["loss", "maintain", "gain"]),
-    )
-    @settings(deadline=None)
+    @_plate_profiles
     def test_plate_targets_micros_integration_hypothesis(
         self,
         sex: str,
@@ -93,15 +121,7 @@ class TestPlateTargetsMicrosHypothesis:
         common_micros = set(plate_micros.keys()) & set(target_micros.keys())
         assert len(common_micros) > 0, "No common micronutrients between plate and targets"
 
-    @given(
-        sex=st.sampled_from(["male", "female"]),
-        age=st.integers(min_value=18, max_value=65),
-        height_cm=st.floats(min_value=150.0, max_value=200.0),
-        weight_kg=st.floats(min_value=45.0, max_value=120.0),
-        activity=st.sampled_from(["sedentary", "light", "moderate", "active", "very_active"]),
-        goal=st.sampled_from(["loss", "maintain", "gain"]),
-    )
-    @settings(deadline=None)
+    @_plate_profiles
     def test_fe_ca_mg_k_coverage_hypothesis(
         self,
         sex: str,
@@ -175,15 +195,7 @@ class TestPlateTargetsMicrosHypothesis:
             assert plate_value is not None and plate_value > 0, micro
             assert target_value is not None and target_value > 0, micro
 
-    @given(
-        sex=st.sampled_from(["male", "female"]),
-        age=st.integers(min_value=18, max_value=65),
-        height_cm=st.floats(min_value=150.0, max_value=200.0),
-        weight_kg=st.floats(min_value=45.0, max_value=120.0),
-        activity=st.sampled_from(["sedentary", "light", "moderate", "active", "very_active"]),
-        goal=st.sampled_from(["loss", "maintain", "gain"]),
-    )
-    @settings(deadline=None)
+    @_plate_profiles
     def test_day_micros_structure_hypothesis(
         self,
         sex: str,
@@ -244,15 +256,7 @@ class TestPlateTargetsMicrosHypothesis:
             found_micros
         ), f"Should have at least some common micronutrients, found: {list(day_micros.keys())}"
 
-    @given(
-        sex=st.sampled_from(["male", "female"]),
-        age=st.integers(min_value=18, max_value=65),
-        height_cm=st.floats(min_value=150.0, max_value=200.0),
-        weight_kg=st.floats(min_value=45.0, max_value=120.0),
-        activity=st.sampled_from(["sedentary", "light", "moderate", "active", "very_active"]),
-        goal=st.sampled_from(["loss", "maintain", "gain"]),
-    )
-    @settings(deadline=None)
+    @_plate_profiles
     def test_plate_targets_calorie_alignment_hypothesis(
         self,
         sex: str,
@@ -316,15 +320,7 @@ class TestPlateTargetsMicrosHypothesis:
             f"(plate: {plate_kcal}, target: {target_kcal})"
         )
 
-    @given(
-        sex=st.sampled_from(["male", "female"]),
-        age=st.integers(min_value=18, max_value=65),
-        height_cm=st.floats(min_value=150.0, max_value=200.0),
-        weight_kg=st.floats(min_value=45.0, max_value=120.0),
-        activity=st.sampled_from(["sedentary", "light", "moderate", "active", "very_active"]),
-        goal=st.sampled_from(["loss", "maintain", "gain"]),
-    )
-    @settings(deadline=None)
+    @_plate_profiles
     def test_plate_targets_macro_alignment_hypothesis(
         self,
         sex: str,
