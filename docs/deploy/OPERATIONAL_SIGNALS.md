@@ -402,7 +402,25 @@ release candidate, collect a fresh host census without changing the host:
 - exact application release SHA/tag and intended Caddy and Prometheus images.
 
 Only after the human authorizes that exact release may the tag and production
-deploy occur. The deploy sequence must remain:
+deploy occur.
+
+Immediately before a production deployment that would remove the four
+[versioned nutrition POST aliases](../roadmap/BACKLOG_LEDGER.md#ledger-p2-premium-nutrition-alias-retirement),
+record a fresh UTC cutoff and revalidate the applicable evidence through it.
+
+- For LEGACY-FINAL-2B to use the LEGACY-FINAL-2A exception, verify it is unused,
+  confirm internal-only use through removal and recheck all three ledger
+  conditions. First external access permanently ends the exception. Rollback
+  cannot renew it.
+- Otherwise require the full [720-hour production proof](#final-30-day-evidence).
+  Internal-only use is not a prerequisite for this proof.
+- On either path verify current client access, per-path 404 visibility and
+  tested rollback. Repeat the checks after any delay or change in authorization
+  or cutover facts. Confirm exact human authorization still applies. Any failed,
+  missing, stale, unknown, conflicting or unsupported check means `HOLD`.
+  Do not deploy on `HOLD`.
+
+The deploy sequence must remain:
 
 1. validate incoming archive/contracts and host secret metadata;
 2. normalize Compose and pull exact images; for self-hosted PostgreSQL, inspect
