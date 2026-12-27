@@ -1,0 +1,640 @@
+"""OPS-03 host and independent observation contracts. No real network or daemon."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import signal
+import socket
+import ssl
+import stat
+from email import policy
+from email.message import EmailMessage, Message
+from email.parser import BytesParser
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from scripts.ops import staging_monitor as m
+
+
+def _healthy(now: int) -> m.Json:
+    return {
+        "observed": now,
+        "services": {name: {"id": name, "healthy": True, "restarts": 0} for name in m.SERVICES},
+        "Blocks": 75,
+        "Inodes": 90,
+        "backup": True,
+    }
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "none",
+        "wrong",
+        "future",
+        "partial",
+        "timer",
+        "aged",
+        "failed",
+        "other_run",
+        "active",
+        "missing",
+        "bad_id",
+        "grace",
+    ],
+)
+def test_scheduled_backup_bound_to_service(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fault: str
+) -> None:
+    now = 1_800_000_000 if fault != "grace" else 1_799_978_400
+    start = now - (27 * 3600 if fault == "aged" else 1200)
+    end = start + 10
+    dump = tmp_path / "backups" / "pulseplate_20270115_021500_aBcd1234.dump"
+    properties = {
+        ("timer", "Unit", "UnitFileState", "s"): "enabled",
+        ("timer", "Unit", "ActiveState", "s"): "inactive" if fault == "timer" else "active",
+        ("timer", "Timer", "Unit", "s"): m.BACKUP_UNIT + ".service",
+        ("service", "Unit", "ActiveState", "s"): "activating" if fault == "active" else "inactive",
+        ("service", "Unit", "InvocationID", "ay"): [] if fault == "bad_id" else [170] * 16,
+        ("service", "Service", "Result", "s"): "failed" if fault == "failed" else "success",
+        ("timer", "Timer", "LastTriggerUSec", "t"): 0 if fault == "missing" else start * 1_000_000,
+        ("service", "Service", "ExecMainStartTimestamp", "t"): start * 1_000_000,
+        ("service", "Service", "ExecMainExitTimestamp", "t"): end * 1_000_000,
+    }
+
+    def prop(path: str, iface: str, name: str, signature: str) -> object:
+        assert path.startswith(m.UNIT)
+        return properties[(path.removeprefix(m.UNIT), iface, name, signature)]
+
+    def journal(args: list[str]) -> str:
+        assert args[0] == "journalctl" and args[-1] == "_SYSTEMD_UNIT=" + m.BACKUP_UNIT + ".service"
+        return json.dumps(
+            {
+                "MESSAGE": "Backup created: " + str(dump),
+                "_SYSTEMD_UNIT": (
+                    "deploy.service" if fault == "wrong" else m.BACKUP_UNIT + ".service"
+                ),
+                "_SYSTEMD_INVOCATION_ID": ("b" if fault == "other_run" else "a") * 32,
+                "__REALTIME_TIMESTAMP": str(end * 1_000_000),
+            }
+        )
+
+    original = Path.lstat
+
+    def observe(path: Path) -> Any:
+        if path == dump:
+            return SimpleNamespace(
+                st_uid=0,
+                st_mode=stat.S_IFREG | 0o600,
+                st_nlink=1,
+                st_size=0 if fault == "partial" else 1024,
+                st_dev=tmp_path.stat().st_dev,
+                st_mtime=now + 1 if fault == "future" else end,
+            )
+        return original(path)
+
+    monkeypatch.setattr(m, "VOLUME", tmp_path)
+    monkeypatch.setattr(m.security, "_systemd_property", prop)
+    monkeypatch.setattr(m.security, "_native", journal)
+    monkeypatch.setattr(Path, "lstat", observe)
+    if fault == "active":
+        assert m._backup(now) is None
+    elif fault in ("future", "none", "grace"):
+        assert m._backup(now) is (fault != "future")
+    else:
+        with pytest.raises(ValueError):
+            m._backup(now)
+
+
+@pytest.mark.parametrize("fault", ["none", "storage", "dump", "duplicate", "unhealthy"])
+def test_fixed_host_census_and_storage_binding(monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+    def validate(project: Path) -> None:
+        assert project == m.PROJECT
+        if fault == "storage":
+            raise ValueError("wrong device")
+
+    def filesystem(path: Path) -> SimpleNamespace:
+        assert path == m.VOLUME and fault != "storage"
+        return SimpleNamespace(f_blocks=100, f_bavail=24, f_files=100, f_favail=9)
+
+    def backup(now: int) -> bool:
+        assert now == 400 and fault != "storage"
+        if fault == "dump":
+            raise OSError
+        return True
+
+    def native(args: list[str]) -> str:
+        assert args[0] == "docker"
+        if args[1] == "ps":
+            assert m.PROJECT_FILTER in args
+            idx = m.SERVICES.index(args[-1].removeprefix("label=com.docker.compose.service="))
+            if idx == 0 and fault == "duplicate":
+                return "a" * 64 + "\n" + "b" * 64
+            return str(idx) * 64
+        if args[1] == "exec":
+            assert args[3] in ("/bin/promtool", "/bin/wget")
+            return ""
+        assert args[1] == "inspect"
+        if args[3] == "{{.Config.Image}}":
+            return m.ALERTMANAGER
+        if fault == "unhealthy":
+            return "restarting unhealthy 4 true"
+        service = m.SERVICES[int(args[-1][0])]
+        health = "none" if service in ("worker", "caddy") else "healthy"
+        return f"running {health} 0 false"
+
+    monkeypatch.setattr(m.security, "check_storage", validate)
+    monkeypatch.setattr(m.os, "statvfs", filesystem)
+    monkeypatch.setattr(m.security, "_native", native)
+    monkeypatch.setattr(m, "_backup", backup)
+    monkeypatch.setattr(m, "_api", lambda *a, **kw: "ok")
+    flags = m._local(m._sample(400), {}, 400)
+    assert flags["Mount"] is (fault == "storage")
+    if fault == "storage":
+        assert flags["BlocksWarning"] is flags["InodesCritical"] is flags["Backup"] is None
+    else:
+        assert flags["Backup"] is (fault == "dump")
+        assert flags["BlocksWarning"] and flags["InodesCritical"]
+    assert flags["App"] is (fault in ("duplicate", "unhealthy"))
+    assert flags["Worker"] is (fault == "unhealthy")
+
+
+def test_local_distinguishes_db_and_restart_generation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(m, "_api", lambda path, **kw: "ok" if path == "/health" else "db")
+    state: m.Json = {}
+    for now, cid, restarts, alert in [
+        (100, "first", 4, False),
+        (160, "first", 7, True),
+        (220, "second", 12, False),
+        (900, "second", 16, False),
+    ]:
+        census = _healthy(now)
+        census["services"]["worker"].update(id=cid, restarts=restarts)
+        flags = m._local(census, state, now)
+        assert not flags["Api"] and flags["Ready"] and flags["Database"]
+        assert flags["WorkerRestarts"] is alert
+        assert not flags["BlocksWarning"] and not flags["InodesCritical"]
+    with pytest.raises(ValueError):
+        m._local(census, state, 950)
+
+
+@pytest.mark.parametrize(
+    "fault,expected",
+    [
+        ("ok", "ok"),
+        ("login", "path"),
+        ("redirect", "access"),
+        ("tls", "tls"),
+        ("dns", "dns"),
+        ("missing", "access"),
+        ("db", "db"),
+        ("timeout", "path"),
+    ],
+)
+def test_https_has_no_redirect_or_secret_fallback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fault: str, expected: str
+) -> None:
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(tmp_path))
+    if fault != "missing":
+        for name in ("access-id", "access-secret"):
+            (tmp_path / name).write_text("synthetic")
+
+    class Client:
+        def __init__(self, host: str, timeout: int) -> None:
+            assert host == m.DOMAIN and timeout == 3
+
+        def request(self, method: str, path: str, headers: dict[str, str]) -> None:
+            assert method == "GET" and path == "/health/db"
+            assert len(headers) == 2 and set(headers.values()) == {"synthetic"}
+            if fault == "dns":
+                raise socket.gaierror
+            if fault == "tls":
+                raise ssl.SSLError
+            if fault == "timeout":
+                raise TimeoutError
+
+        def getresponse(self) -> SimpleNamespace:
+            meta = Message()
+            meta["Content-Type"] = "text/html" if fault == "login" else "application/json"
+            return SimpleNamespace(
+                status={"redirect": 302, "db": 503}.get(fault, 200),
+                headers=meta,
+                read=lambda n: b'{"status":"ok"}',
+            )
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(http.client, "HTTPSConnection", Client)
+    assert m._api("/health/db", local=False) == expected
+
+
+@pytest.mark.parametrize("fault", ["none", "stale", "provider", "stalled", "foreign", "access"])
+def test_external_signals_are_independent(monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+    def get(host: str, path: str, headers: dict[str, str], **kw: bool) -> tuple[int, m.Json]:
+        if host == m.DOMAIN:
+            return (403 if fault == "access" else 503), {}
+        assert host == "api.digitalocean.com" and "host_id=594869239" in path
+        assert headers == {"Authorization": "Bearer synthetic"}
+        if fault == "provider":
+            return 403, {}
+        metric = {"host_id": "foreign" if fault == "foreign" else m.DO_ID}
+        values = [[100 if fault == "stale" else 950, "0.02"]]
+        row = {"metric": metric, "values": values}
+        return 200, {"status": "success", "data": {"resultType": "matrix", "result": [row]}}
+
+    monkeypatch.setattr(m, "_credential", lambda name: "synthetic")
+    monkeypatch.setattr(m, "_get", get)
+    heartbeat = {"target": m.DO_ID, "observed": 699 if fault == "stalled" else 700}
+    monkeypatch.setattr(m, "_read", lambda *a, **kw: heartbeat)
+    flags = m._external(1000)
+    assert flags["Access"] is (fault == "access")
+    assert flags["Path"] is (None if fault == "access" else True)
+    assert flags["Heartbeat"] is (fault == "stalled")
+    if fault in ("provider", "foreign"):
+        assert flags["Provider"] and flags["Telemetry"] is None
+    else:
+        assert flags["Telemetry"] is (fault == "stale")
+
+
+def test_alertmanager_only_accepts_finite_labels(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(m, "_service_id", lambda name: "a" * 64)
+    monkeypatch.setattr(m.security, "_native", calls.append)
+    m._forward({"Backup": 123, "Api": -60}, 240)
+    assert len(calls) == 2
+    assert "alertname=PulsePlateStagingBackup" in calls[0]
+    assert "--end=" + m._utc(480) in calls[0]
+    assert "--end=" + m._utc(240) in calls[1]
+    assert "environment=staging" in calls[1] and "alias=all" in calls[1]
+    assert m.RUNBOOK in calls[1][-5]
+    with pytest.raises(ValueError):
+        m._forward({"arbitrary": 100}, 240)
+    assert len(calls) == 2
+
+
+def test_independent_sender_bounded_repeat_and_recovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    messages: list[EmailMessage] = []
+
+    class Mail:
+        def __init__(self, host: str, port: int, **kw: object) -> None:
+            assert host == "smtp.resend.com" and port == 2465
+
+        def __enter__(self) -> Mail:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def login(self, user: str, credential: str) -> None:
+            assert user == "resend" and credential == "synthetic"
+
+        def send_message(self, message: EmailMessage) -> dict[str, object]:
+            messages.append(message)
+            return {}
+
+    monkeypatch.setattr(m, "_credential", lambda name: "synthetic")
+    monkeypatch.setattr(m.smtplib, "SMTP_SSL", Mail)
+    state: m.Json = {}
+    for now, event in ((500, 100), (560, 100), (620, -100), (710, 710)):
+        m._external_notice({"Path": event}, state, now)
+    assert len(messages) == 2
+    captured = BytesParser(policy=policy.default).parsebytes(messages[0].as_bytes())
+    assert isinstance(captured, EmailMessage)
+    assert captured["To"] == m.RECIPIENT
+    assert captured["Subject"] == "PulsePlate staging observation: Path"
+    assert [part.get_content_type() for part in captured.iter_parts()] == [
+        "text/plain",
+        "text/html",
+    ]
+    for subtype in ("html", "plain"):
+        body = captured.get_body((subtype,))
+        assert body is not None and body.get_content().count(m.RUNBOOK) == 1
+        if subtype == "html":
+            assert f'href="{m.RUNBOOK}"' in body.get_content()
+
+
+def test_persisted_state_is_private_and_bounded(tmp_path: Path) -> None:
+    path = tmp_path / "state"
+    m._atomic(path, {"observed": 4})
+    assert m._read(path, owner=os.getuid()) == {"observed": 4}
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    link = tmp_path / "link"
+    link.symlink_to(path)
+    with pytest.raises(OSError):
+        m._read(link, owner=os.getuid())
+    path.write_bytes(b"x" * 32769)
+    with pytest.raises(ValueError):
+        m._read(path, owner=os.getuid())
+
+
+def test_observation_retains_incidents_and_redacts_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    flags: m.Observations = dict.fromkeys(m.EXTERNAL, False)
+    flags["Provider"] = True
+    monkeypatch.setattr(m, "_external", lambda now: flags)
+    for now in (700, 760):
+        m._observe("external", tmp_path, now, False)
+    assert m._read(tmp_path / "state.json", owner=os.getuid())["events"] == {"Provider": 700}
+    monkeypatch.setattr(m.sys, "argv", ["observer", "foreign-secret", "observe"])
+    assert m.main() == 1
+    captured = capsys.readouterr()
+    assert "foreign-secret" not in captured.err + captured.out
+    assert "observe_only" in captured.out
+
+
+def test_origin_tls_retains_host_and_sni(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Socket:
+        def __enter__(self) -> Socket:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+    def dial(address: tuple[str, int], timeout: int) -> Socket:
+        assert address == ("127.0.0.1", 443) and timeout == 3
+        return Socket()
+
+    def wrap(raw: Socket, server_hostname: str) -> str:
+        assert isinstance(raw, Socket) and server_hostname == m.DOMAIN
+        return "loopback"
+
+    class Client:
+        sock: str
+
+        def __init__(self, host: str, timeout: int) -> None:
+            assert host == m.DOMAIN and timeout == 3
+
+        def request(self, method: str, path: str, headers: dict[str, str]) -> None:
+            assert self.sock == "loopback" and method == "GET" and path == "/ready"
+            assert headers == {}
+
+        def getresponse(self) -> SimpleNamespace:
+            return SimpleNamespace(status=503)
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(socket, "create_connection", dial)
+    monkeypatch.setattr(ssl, "create_default_context", lambda: SimpleNamespace(wrap_socket=wrap))
+    monkeypatch.setattr(http.client, "HTTPSConnection", Client)
+    assert m._api("/ready", local=True) == "path"
+    monkeypatch.setattr(m, "_api", lambda path, **kw: "path")
+    assert m._local(_healthy(1000), {}, 1000)["Database"] is None
+
+
+@pytest.mark.parametrize("fault", ["missing", "wrong", "future", "unexpected", "stale"])
+def test_unconfirmed_heartbeat_is_not_zero_usage(
+    monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    def read(path: Path, owner: int) -> m.Json:
+        assert path == m.HEARTBEAT and owner == 0
+        if fault == "missing":
+            raise FileNotFoundError
+        record: m.Json = {"target": m.DO_ID, "observed": 500}
+        if fault == "wrong":
+            record["target"] = "elsewhere"
+        elif fault == "unexpected":
+            record["event"] = 0
+        else:
+            record["observed"] = 501 if fault == "future" else 199
+        return record
+
+    monkeypatch.setattr(m, "_api", lambda path, **kw: "ok")
+    monkeypatch.setattr(m, "_guest", lambda now: True)
+    monkeypatch.setattr(m, "_read", read)
+    flags = m._external(500)
+    assert flags["Heartbeat"] and not flags["Telemetry"] and not flags["Path"]
+
+
+def test_local_completion_only_after_successful_forward(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    directory = tmp_path / "pulseplate-ops03-local"
+    directory.mkdir()
+    monkeypatch.setattr(m, "STATE", tmp_path)
+    monkeypatch.setattr(m, "CONFIG", tmp_path)
+    monkeypatch.setattr(m, "SAMPLE", tmp_path / "sample")
+    monkeypatch.setattr(m, "COMPLETED", tmp_path / "beat")
+    monkeypatch.setattr(m, "_api", lambda *a, **kw: "ok")
+    original_read = m._read
+    original_stat = Path.lstat
+
+    def read(path: Path, owner: int) -> m.Json:
+        if path == m.SAMPLE:
+            assert owner == 0
+        return original_read(path, owner=os.getuid())
+
+    def observe(path: Path) -> Any:
+        if path == directory:
+            return SimpleNamespace(st_uid=1001, st_mode=stat.S_IFDIR | 0o700)
+        return original_stat(path)
+
+    def sample(now: int) -> m.Json:
+        return {**_healthy(now), "backup": False}
+
+    def down(args: list[str]) -> str:
+        if args[1] == "ps":
+            return "a" * 64
+        assert args[1] == "inspect"
+        return "wrong-image"
+
+    monkeypatch.setattr(m, "_read", read)
+    monkeypatch.setattr(Path, "lstat", observe)
+    monkeypatch.setattr(m, "_sample", sample)
+    monkeypatch.setattr(m.security, "_native", down)
+    for phase in ("sample", "observe", "forward"):
+        m._cycle("local", phase, 1000)
+    assert json.loads(m.COMPLETED.read_text()) == {"observed": 1000, "target": m.DO_ID}
+    monkeypatch.setattr(m, "_enabled", lambda profile: True)
+    m._cycle("local", "sample", 1060)
+    m._cycle("local", "observe", 1060)
+    with pytest.raises(ValueError):
+        m._cycle("local", "forward", 1060)
+    with pytest.raises(ValueError):
+        m._cycle("local", "forward", 1100)
+    assert json.loads(m.COMPLETED.read_text())["observed"] == 1000
+    assert json.loads((directory / "state.json").read_text())["events"] == {"Backup": 1000}
+
+
+def test_sender_failure_preserves_state_and_reports_unknown(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    flags: m.Observations = dict.fromkeys(m.EXTERNAL, False)
+    flags.update(Heartbeat=True, Provider=True, Telemetry=None)
+
+    def timeout(*args: object, **kwargs: object) -> None:
+        raise TimeoutError("synthetic-private-detail")
+
+    directory = tmp_path / "pulseplate-ops03-external"
+    directory.mkdir()
+    monkeypatch.setattr(m, "STATE", tmp_path)
+    monkeypatch.setattr(m, "_enabled", lambda profile: True)
+    monkeypatch.setattr(m, "_external", lambda now: flags)
+    monkeypatch.setattr(m.smtplib, "SMTP_SSL", timeout)
+    monkeypatch.setattr(m.sys, "argv", ["observer", "external", "observe"])
+    assert m.main() == 1
+    evidence = json.loads((directory / "state.json").read_text())
+    assert set(evidence["events"]) == {"Heartbeat", "Provider"} and "sent" not in evidence
+    printed = capsys.readouterr()
+    assert "DELIVERY_UNPROVEN" in printed.out
+    assert "synthetic-private-detail" not in printed.err + printed.out
+    monkeypatch.setattr(m.sys, "argv", ["observer", "external", "sample"])
+    assert m.main() == 0
+
+
+def test_notification_marker_rejects_symlinks_and_root_paths_are_fixed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(m, "CONFIG", tmp_path)
+    marker = tmp_path / "local.enabled"
+    assert not m._enabled("local")
+    marker.symlink_to(tmp_path / "missing")
+    with pytest.raises(ValueError):
+        m._enabled("local")
+    calls: list[list[str]] = []
+    monkeypatch.setattr(m.security, "_native", calls.append)
+    m._forward({}, 50)
+    assert calls == []
+    with pytest.raises(ValueError):
+        m._cycle("local", "other", 50)
+
+
+def test_external_cycle_accepts_only_admitted_marker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    directory = tmp_path / "pulseplate-ops03-external"
+    directory.mkdir()
+    marker = tmp_path / "external.enabled"
+    original = Path.lstat
+
+    def observe(path: Path) -> Any:
+        if path == marker:
+            return SimpleNamespace(st_uid=0, st_mode=stat.S_IFREG | 0o600, st_nlink=1)
+        if path == tmp_path:
+            return SimpleNamespace(st_uid=0, st_mode=stat.S_IFDIR | 0o755)
+        return original(path)
+
+    monkeypatch.setattr(m, "STATE", tmp_path)
+    monkeypatch.setattr(m, "CONFIG", tmp_path)
+    monkeypatch.setattr(Path, "lstat", observe)
+    monkeypatch.setattr(m, "_external", lambda now: dict.fromkeys(m.EXTERNAL, False))
+    m._cycle("external", "observe", 100)
+    m._cycle("external", "forward", 101)
+    assert json.loads((directory / "state.json").read_text())["sent"] == {}
+
+
+def test_dns_failure_cannot_prove_access_recovery() -> None:
+    flags: m.Observations = dict.fromkeys(m.EXTERNAL, False)
+    state: m.Json = {}
+    flags.update(Access=True, Path=None)
+    assert m._advance("external", state, flags, 100)["Access"] == 100
+    flags.update(Access=False, Dns=True)
+    for now in (160, 220):
+        assert m._advance("external", state, flags, now)["Access"] == 100
+    flags.update(Dns=False, Path=False)
+    assert m._advance("external", state, flags, 280)["Access"] == 100
+    assert m._advance("external", state, flags, 340)["Access"] == -100
+
+
+@pytest.mark.parametrize("next_status", ["healthy", "unknown", "failed"])
+def test_unconfirmed_local_close_retried_only_with_healthy_evidence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, next_status: str
+) -> None:
+    directory = tmp_path / "pulseplate-ops03-local"
+    directory.mkdir()
+    monkeypatch.setattr(m, "STATE", tmp_path)
+    monkeypatch.setattr(m, "RESOLVED", tmp_path / "ack")
+    monkeypatch.setattr(m, "COMPLETED", tmp_path / "heartbeat")
+    monkeypatch.setattr(m, "_enabled", lambda profile: True)
+    native_read = m._read
+    native_stat = Path.lstat
+    flags: m.Observations = dict.fromkeys(m.LOCAL, False)
+    flags["Backup"] = True
+    forwarded: list[dict[str, int]] = []
+
+    def read(path: Path, owner: int) -> m.Json:
+        if path == m.SAMPLE:
+            return {}
+        if path == m.RESOLVED:
+            assert owner == 0
+        return native_read(path, owner=os.getuid())
+
+    def metadata(path: Path) -> Any:
+        if path == directory:
+            return SimpleNamespace(st_uid=1001, st_mode=stat.S_IFDIR | 0o700)
+        return native_stat(path)
+
+    def forward(events: dict[str, int], now: int) -> None:
+        forwarded.append(events)
+        if now == 1120:
+            raise OSError("offline")
+
+    monkeypatch.setattr(m, "_read", read)
+    monkeypatch.setattr(Path, "lstat", metadata)
+    monkeypatch.setattr(m, "_local", lambda *args: flags)
+    monkeypatch.setattr(m, "_forward", forward)
+
+    def tick(now: int) -> None:
+        m._cycle("local", "observe", now)
+        m._cycle("local", "forward", now)
+
+    tick(1000)
+    flags["Backup"] = False
+    tick(1060)
+    with pytest.raises(OSError):
+        tick(1120)
+    assert forwarded[-1] == {"Backup": -1000}
+    assert not m.RESOLVED.exists()
+    assert json.loads(m.COMPLETED.read_text())["observed"] == 1060
+    if next_status == "healthy":
+        m._atomic(m.RESOLVED, {"observed": 1060, "events": {"Backup": -1000}})
+    flags["Backup"] = {"healthy": False, "unknown": None, "failed": True}[next_status]
+    tick(1180)
+    if next_status != "healthy":
+        assert forwarded[-1] == {"Backup": 1000}
+        assert not m.RESOLVED.exists()
+        flags["Backup"] = False
+        tick(1240)
+        assert forwarded[-1] == {"Backup": 1000}
+        tick(1300)
+    assert forwarded[-1] == {"Backup": -1000}
+    closed_at = 1180 if next_status == "healthy" else 1300
+    assert json.loads(m.RESOLVED.read_text()) == {
+        "observed": closed_at,
+        "events": {"Backup": -1000},
+    }
+    tick(closed_at + 60)
+    assert forwarded[-1] == {}
+
+
+def test_provider_deadline_preserves_independent_notification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[dict[str, int]] = []
+
+    def slow_provider(now: int) -> bool:
+        remaining = signal.getitimer(signal.ITIMER_REAL)[0]
+        assert 0 < remaining <= 3
+        signal.raise_signal(signal.SIGALRM)
+        raise AssertionError("deadline did not interrupt the provider")
+
+    def send(events: dict[str, int], state: m.Json, now: int) -> None:
+        remaining = signal.getitimer(signal.ITIMER_REAL)[0]
+        assert 0 < remaining <= 5
+        sent.append(events)
+
+    monkeypatch.setattr(m, "_guest", slow_provider)
+    monkeypatch.setattr(m, "_api", lambda *a, **kw: "path")
+    monkeypatch.setattr(m, "HEARTBEAT", tmp_path / "absent")
+    monkeypatch.setattr(m, "_external_notice", send)
+    for now in (100, 160, 220):
+        m._observe("external", tmp_path, now, True)
+    assert sent[-1] == {"Path": 100, "Provider": 100, "Heartbeat": 100}
+    assert signal.getitimer(signal.ITIMER_REAL) == (0, 0)
