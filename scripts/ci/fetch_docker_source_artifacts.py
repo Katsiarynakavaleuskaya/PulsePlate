@@ -3062,16 +3062,16 @@ _ALERT_ACCEPTED_CANDIDATE: dict[str, Any] | None = {
 # Only these two reviewed upstream repository/ref records use codeload basenames.
 _PINNED_CODELOAD_SOURCES = {
     "pcre2": (
-        "10.49",
-        "https://codeload.github.com/PCRE2Project/pcre2/legacy.tar.gz/refs/tags/pcre2-10.49",
-        "pcre2-10.49.tar.gz",
-        ("6510970e92ea9410b44f85c606c389c3" "473ba05d2d6338f0ce763cc4ccaa382c"),
+        "10.50",
+        "https://codeload.github.com/PCRE2Project/pcre2/legacy.tar.gz/refs/tags/pcre2-10.50",
+        "pcre2-10.50.tar.gz",
+        ("e6a39c15d93b34de4ad150d84b0d3c83" "4c37abd8db2f0120222edcb08d737773"),
     ),
     "sljit": (
-        "de0259c7aaf36aa40cba8014f3fad3edde9307f9",
-        "https://codeload.github.com/zherczeg/sljit/legacy.tar.gz/de0259c7aaf36aa40cba8014f3fad3edde9307f9",
-        "sljit-de0259c7aaf36aa40cba8014f3fad3edde9307f9.tar.gz",
-        ("7ad006814d4d9c698832b14541634b9c" "c12039bae7b3bb547909fda51ee11a80"),
+        "23d64b71b8f5fa51d774a01459770f7e1b68d371",
+        "https://codeload.github.com/zherczeg/sljit/legacy.tar.gz/23d64b71b8f5fa51d774a01459770f7e1b68d371",
+        "sljit-23d64b71b8f5fa51d774a01459770f7e1b68d371.tar.gz",
+        ("10dfe10af7623dac0f654a342310f3e3" "f2b231e3475b22c4ab0992463dda7541"),
     ),
 }
 
@@ -3179,10 +3179,10 @@ class DockerSourceArtifact:
 
 
 def _parse_iso_date(value: object, *, field_name: str) -> date:
-    if not isinstance(value, str) or not value.strip():
-        raise RuntimeError(f"{field_name} must be a non-empty YYYY-MM-DD string.")
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        raise RuntimeError(f"{field_name} must be a valid YYYY-MM-DD date.")
     try:
-        return date.fromisoformat(value.strip())
+        return date.fromisoformat(value)
     except ValueError as exc:
         raise RuntimeError(f"{field_name} must be a valid YYYY-MM-DD date.") from exc
 
@@ -3259,6 +3259,25 @@ def _validate_source_identity(artifact: DockerSourceArtifact) -> None:
         raise RuntimeError(f"{artifact.name} SHA256 metadata differs from its reviewed identity.")
 
 
+def _manifest_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise RuntimeError("Duplicate Docker source manifest key.")
+    return result
+
+
+def _catalog_digest(row: dict[str, Any], field: str) -> str:
+    # The live catalog has one spelling. Historical publisher snapshots use _sha3_from_parts.
+    parts = row[field]
+    if (
+        not isinstance(parts, list)
+        or len(parts) != 8
+        or not all(isinstance(part, str) and re.fullmatch(r"[0-9a-f]{8}", part) for part in parts)
+    ):
+        raise RuntimeError(f"{row['name']} {field} requires eight lowercase hex groups.")
+    return "".join(parts)
+
+
 def load_manifest(
     path: Path, *, today: date | None = None, artifact: str | None = None
 ) -> tuple[DockerSourceArtifact, ...]:
@@ -3266,17 +3285,24 @@ def load_manifest(
 
     current_date = today or date.today()
     try:
-        raw_manifest = json.loads(path.read_text(encoding="utf-8"))
+        raw_manifest = json.loads(
+            path.read_text(encoding="utf-8"), object_pairs_hook=_manifest_object
+        )
     except OSError as exc:
         raise RuntimeError(f"Unable to read Docker source artifact manifest: {path}") from exc
-    except json.JSONDecodeError as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RuntimeError(f"Docker source artifact manifest is not valid JSON: {path}") from exc
 
     if not isinstance(raw_manifest, dict):
         raise RuntimeError("Docker source artifact manifest must be a JSON object.")
-    if raw_manifest.get("schema_version") != 1:
+    if set(raw_manifest) != {"schema_version", "generated_at", "review_by", "reason", "artifacts"}:
+        raise RuntimeError("Docker source artifact manifest fields differ.")
+    if type(raw_manifest["schema_version"]) is not int or raw_manifest["schema_version"] != 1:
         raise RuntimeError("Docker source artifact manifest schema_version must be 1.")
-    review_by = _parse_iso_date(raw_manifest.get("review_by"), field_name="review_by")
+    if not isinstance(raw_manifest["reason"], str) or not raw_manifest["reason"].strip():
+        raise RuntimeError("Docker source artifact manifest requires a review reason.")
+    _parse_iso_date(raw_manifest["generated_at"], field_name="generated_at")
+    review_by = _parse_iso_date(raw_manifest["review_by"], field_name="review_by")
     if review_by < current_date:
         raise RuntimeError(
             f"Docker source artifact manifest review_by is stale: {review_by.isoformat()}"
@@ -3298,46 +3324,54 @@ def load_manifest(
         filename = raw_artifact.get("filename")
         url = raw_artifact.get("url")
         if not all(
-            isinstance(value, str) and value.strip() for value in (name, version, filename, url)
+            isinstance(value, str) and value and not any(char.isspace() for char in value)
+            for value in (name, version, filename, url)
         ):
             raise RuntimeError(
                 "Docker source artifacts require non-empty name/version/filename/url fields."
             )
-        filename_text = str(filename).strip()
+        filename_text = str(filename)
         if "/" in filename_text or filename_text.startswith("."):
             raise RuntimeError(
                 f"Docker source artifact filename is not a safe basename: {filename_text}"
             )
-        artifact_name = str(name).strip()
+        artifact_name = str(name)
         if artifact_name in seen_names:
             raise RuntimeError(f"Duplicate Docker source artifact: {artifact_name}")
         seen_names.add(artifact_name)
+        fields = {"name", "version", "filename", "url", "sha3_256_parts"}
+        if artifact_name != "sqlite-autoconf" and artifact_name not in _PINNED_CODELOAD_SOURCES:
+            fields.add("sha256_parts")
+        if set(raw_artifact) != fields:
+            raise RuntimeError(f"{artifact_name} source fields differ from the reviewed catalog.")
         if (
             artifact_name not in _PINNED_EXACT_SOURCES
-            and filename_text != f"{artifact_name}-{str(version).strip()}.tar.gz"
+            and filename_text != f"{artifact_name}-{str(version)}.tar.gz"
         ):
             raise RuntimeError(f"{artifact_name} filename does not match source identity/version.")
         if artifact_name not in _PINNED_EXACT_SOURCES and (
-            Path(urlparse(str(url).strip()).path).name != filename_text
+            Path(urlparse(str(url)).path).name != filename_text
         ):
             raise RuntimeError(f"{artifact_name} URL filename does not match the source artifact.")
         artifacts.append(
             DockerSourceArtifact(
                 name=artifact_name,
-                version=str(version).strip(),
+                version=str(version),
                 filename=filename_text,
-                url=_validate_source_url(str(url).strip(), artifact_name=artifact_name),
-                sha3_256=_sha3_from_parts(
-                    raw_artifact.get("sha3_256_parts"),
-                    artifact_name=artifact_name,
-                ),
+                url=_validate_source_url(str(url), artifact_name=artifact_name),
+                sha3_256=_catalog_digest(raw_artifact, "sha3_256_parts"),
                 sha256=(
-                    _sha3_from_parts(raw_artifact["sha256_parts"], artifact_name=artifact_name)
+                    _catalog_digest(raw_artifact, "sha256_parts")
                     if "sha256_parts" in raw_artifact
                     else None
                 ),
             )
         )
+    missing_sdk = _PINNED_NATIVE_SOURCES.keys() - seen_names
+    if missing_sdk:
+        raise RuntimeError("Native SDK manifest is missing: " + ", ".join(sorted(missing_sdk)))
+    if seen_names != {"sqlite-autoconf", "util-linux", *_PINNED_EXACT_SOURCES}:
+        raise RuntimeError("Docker source inventory differs from the reviewed catalog.")
     for loaded_artifact in artifacts:
         _validate_source_identity(loaded_artifact)
     if artifact not in (None, "alertmanager"):
@@ -3899,6 +3933,8 @@ def _write_verified_artifact(
             return output_path
         if artifact.name in _ALERT_NAMES:
             raise RuntimeError("Alertmanager cached digest differs; no repair or replacement.")
+        if artifact.name in _PINNED_CODELOAD_SOURCES:
+            raise RuntimeError(f"{artifact.name} cached digest differs; no repair or replacement.")
         output_path.unlink()
 
     _validate_source_identity(artifact)

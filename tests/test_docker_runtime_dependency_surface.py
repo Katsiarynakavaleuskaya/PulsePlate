@@ -10229,6 +10229,299 @@ def test_history_2514_controller_binds_both_staging_digests(
             )
 
 
+_DEP_SOURCE_TEST_PINS = {
+    "Dockerfile",
+    ".dockerignore",
+    "scripts/ci/docker_source_artifacts.json",
+    "scripts/ci/fetch_docker_source_artifacts.py",
+    "scripts/deploy.sh",
+    "scripts/deploy_production.sh",
+    "scripts/ops/verify_staging_dispatch.py",
+}
+
+
+def _dep_source_fixture(
+    monkeypatch: pytest.MonkeyPatch, fault: str | None
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, str], set[str]]:
+    """Create independent B/K/W objects without requiring donor history in a shallow checkout."""
+    from scripts.ci.prometheus_source_image import canonical_data, native_baseline_projection
+
+    root = Path(__file__).resolve().parents[1]
+    api, blob, node = _publisher_git_fixture_objects(None)
+    ci, cd = ".github/workflows/ci.yml", ".github/workflows/cd.yml"
+    baseline = ".secrets.baseline"
+    paths = _DEP_SOURCE_TEST_PINS | {
+        baseline,
+        "scripts/ci/check_docker_runtime_dependency_surface.py",
+        "scripts/AGENTS.md",
+        "RUNBOOK_AGENT.md",
+        "docs/roadmap/BACKLOG_LEDGER.md",
+        "tests/test_docker_runtime_dependency_surface.py",
+        "tests/test_docker_workflow_build_path_contract.py",
+    }
+    assert paths == runtime_surface._DEP_SOURCE_PATHS
+    assert _DEP_SOURCE_TEST_PINS == runtime_surface._DEP_SOURCE_BLOBS.keys()
+    original: dict[str, tuple[str, bytes]] = {}
+    target: dict[str, tuple[str, bytes]] = {}
+    for path in paths:
+        executable = path in ("scripts/deploy.sh", "scripts/deploy_production.sh")
+        mode = "100755" if executable else "100644"
+        original[path] = (mode, b"previous " + path.encode())
+        target[path] = (mode, b"reviewed " + path.encode())
+    pin = b"  ALERTMANAGER_CONTROLLER_SOURCE: '37ddf402e0c76680462f3d698aa97a215dc10668'"  # pragma: allowlist secret - public controller
+    for path in (ci, cd):
+        raw = pin + b" # immutable controller\n" + path.encode()
+        if fault is None:
+            # Run the complete current caller bytes with the reviewed incumbent,
+            # both before designation and after the two workflow pins have moved.
+            raw, count = re.subn(
+                rb"^  ALERTMANAGER_CONTROLLER_SOURCE: '[0-9a-f]{40}'",
+                pin,
+                (root / path).read_bytes(),
+                flags=re.M,
+            )
+            assert count == 1
+        caller_mode = "100755" if fault == "caller-mode" else "100644"
+        original[path] = target[path] = (caller_mode, raw)
+    if fault is None:
+        for path in _DEP_SOURCE_TEST_PINS:
+            target[path] = (target[path][0], (root / path).read_bytes())
+        helper = "scripts/ci/fetch_docker_source_artifacts.py"
+        original[helper] = ("100644", b"# prior release\n" + target[helper][1])
+        for name in ("staging", "production", "production.selfhosted"):
+            path = f"deploy/docker-compose.{name}.yaml"
+            original[path] = target[path] = ("100644", (root / path).read_bytes())
+
+    def report(fingerprint: str, *, extra: bool = False) -> bytes:
+        row = {
+            "type": "Hex High Entropy String",
+            "filename": "Dockerfile",
+            "hashed_secret": fingerprint * 40,
+            "is_verified": False,
+            "line_number": 43,
+        }
+        return canonical_data(
+            {
+                "generated_at": "2026-12-27T00:00:00Z",
+                "results": {"Dockerfile": [row] * (2 if extra else 1)},
+            }
+        )
+
+    # Rebind only fixture identities before introducing any counterexample.
+    monkeypatch.setattr(
+        runtime_surface,
+        "_DEP_SOURCE_BLOBS",
+        {path: (blob(original[path][1]), blob(target[path][1])) for path in _DEP_SOURCE_TEST_PINS},
+    )
+    monkeypatch.setattr(
+        runtime_surface,
+        "_DEP_SOURCE_BASELINES",
+        tuple(hashlib.sha256(native_baseline_projection(report(c))).hexdigest() for c in "ab"),
+    )
+    original[baseline] = ("100644", report("c" if fault == "original-baseline" else "a"))
+    target[baseline] = ("100644", report("b", extra=fault == "extra-finding"))
+    if fault == "original-blob":
+        original["Dockerfile"] = ("100644", b"wrong base recipe")
+    if fault == "mode":
+        for files in (original, target):
+            files["scripts/deploy.sh"] = ("100644", files["scripts/deploy.sh"][1])
+    base = node(None, original, "B")
+    monkeypatch.setattr(runtime_surface, "_DEP_SOURCE_BASE", "f" * 40 if fault == "base" else base)
+    if fault in _DEP_SOURCE_TEST_PINS:
+        assert fault is not None
+        mode, data = target[fault]
+        target[fault] = (mode, data + b"\n# unreviewed\n")
+    elif fault == "extra":
+        target["deploy/prometheus/prometheus.yml"] = ("100644", b"unrelated")
+    elif fault == "missing":
+        target["RUNBOOK_AGENT.md"] = original["RUNBOOK_AGENT.md"]
+    elif fault == "delete":
+        del target["scripts/AGENTS.md"]
+    elif fault == "premature":
+        target[ci] = ("100644", b"premature pin")
+    elif fault == "symlink":
+        target["Dockerfile"] = ("120000", b"other")
+    controller = node(base, target, "K")
+    wired = dict(target)
+    updated = f"  ALERTMANAGER_CONTROLLER_SOURCE: '{controller}'".encode()
+    for path in (ci, cd):
+        raw = target[path][1].replace(pin, updated, 1)
+        if fault == path:
+            raw += b"\n# undocumented caller command\n"
+        wired[path] = (target[path][0], raw)
+    if fault == "one-pin":
+        wired[cd] = target[cd]
+    if fault == "caller-extra":
+        wired[".dockerignore"] = ("100644", b"too late")
+    callers = node(base if fault == "parent" else controller, wired, "W")
+    api[f"/commits/{callers}?per_page=100&page=1"] = {
+        "sha": callers,
+        "parents": [{"sha": controller}],
+        "files": [{"filename": path, "status": "modified"} for path in (ci, cd)],
+    }
+    api[f"/compare/{base}...{controller}"] = {
+        "status": "ahead",
+        "base_commit": {"sha": base},
+        "merge_base_commit": {"sha": base},
+        "behind_by": 0,
+        "ahead_by": 1,
+        "total_commits": 1,
+        "commits": [api["/git/commits/" + controller]],
+    }
+    api["/git/ref/heads/main"] = {
+        "ref": "refs/heads/main",
+        "object": {"type": "commit", "sha": base},
+    }
+    repo = {"full_name": runtime_surface.CADDY_REPOSITORY, "id": 1043311030}
+    number = 2535 if fault == "old-pr" else 3001
+    branch = "other" if fault == "branch" else "codex/dep-source-01-december-native-review"
+    pr = {
+        "number": number,
+        "head": {"sha": callers, "repo": repo, "ref": branch},
+        "base": {"sha": base, "repo": repo, "ref": "main"},
+        "state": "open",
+        "merged": False,
+        "merge_commit_sha": node(base, wired, "squash"),
+    }
+    api[f"/pulls/{number}"] = pr
+    grant = {"pr": str(number), "base": base, "controller": controller, "callers": callers}
+    return api, pr, grant, paths
+
+
+@pytest.mark.parametrize(
+    "fault,reason",
+    [
+        ("branch", "publisher_repair_complete_maintenance_delta"),
+        ("base", "publisher_dep_source_identity"),
+        ("old-pr", "publisher_dep_source_identity"),
+        ("missing", "publisher_dep_source_inventory"),
+        ("delete", "publisher_dep_source_regular_file"),
+        ("mode", "publisher_dep_source_regular_file"),
+        ("symlink", "publisher_repair_complete_maintenance_delta"),
+        ("extra", "publisher_repair_complete_maintenance_delta"),
+        ("premature", "publisher_repair_complete_maintenance_delta"),
+        ("original-blob", "publisher_dep_source_blob"),
+        ("original-baseline", "publisher_dep_source_baseline"),
+        ("extra-finding", "publisher_dep_source_baseline"),
+        ("one-pin", "publisher_dep_source_caller_delta"),
+        ("parent", "publisher_dep_source_caller_delta"),
+        ("caller-mode", "publisher_dep_source_regular_caller"),
+        ("caller-extra", "publisher_repair_complete_maintenance_delta"),
+        (".github/workflows/ci.yml", "publisher_dep_source_caller_pin"),
+        (".github/workflows/cd.yml", "publisher_dep_source_caller_pin"),
+        *((path, "publisher_dep_source_blob") for path in sorted(_DEP_SOURCE_TEST_PINS)),
+    ],
+)
+def test_dep_source_rejects_scope_and_identity_drift(
+    monkeypatch: pytest.MonkeyPatch, fault: str, reason: str
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    api, pr, grant, _ = _dep_source_fixture(monkeypatch, fault)
+    with pytest.raises((QualificationError, ValueError), match=f"^{reason}$"):
+        runtime_surface._publisher_repair_material(
+            api.__getitem__, grant["base"], grant["controller"], grant["callers"], pr
+        )
+
+
+def test_dep_source_live_and_squash_retain_original_producer_and_callers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    api, pr, grant, paths = _dep_source_fixture(monkeypatch, None)
+    read = api.__getitem__
+    b, k, w = grant["base"], grant["controller"], grant["callers"]
+    with pytest.raises(QualificationError, match="publisher_repair_complete_maintenance_delta"):
+        runtime_surface.require_publisher_repair_paths(paths)
+    runtime_surface._publisher_repair_material(read, b, k, w, pr)
+    accepted, slots = runtime_surface._publisher_git_inputs(read, b, k, w)
+    assert accepted["source"] == runtime_surface._OTEL_REPAIR_AM_SOURCE
+    assert slots == {kind: {row} for kind, row in runtime_surface._OTEL_REPAIR_AM_INPUTS.items()}
+    for historical in (False, True):
+        if historical:
+            pr.update(state="closed", merged=True)
+            paths.update((".github/workflows/ci.yml", ".github/workflows/cd.yml"))
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            read, 3001, grant, paths, historical=historical
+        )
+        for incomplete in (
+            paths - {"Dockerfile"},
+            {"scripts/ci/check_docker_runtime_dependency_surface.py"},
+            set(),
+        ):
+            with pytest.raises(QualificationError, match="publisher_dep_source_reader_delta"):
+                runtime_surface.require_dispatched_publisher_repair_paths(
+                    read, 3001, grant, incomplete, historical=historical
+                )
+        with pytest.raises(QualificationError, match="publisher_dep_source_reader_identity"):
+            runtime_surface.require_dispatched_publisher_repair_paths(
+                read, 3001, {**grant, "controller": b}, paths, historical=historical
+            )
+
+
+@pytest.mark.parametrize("historical", [False, True])
+def test_dep_source_does_not_capture_ordinary_repair_at_same_base(historical: bool) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    calls: list[str] = []
+
+    def read(endpoint: str) -> dict[str, Any]:
+        calls.append(endpoint)
+        return {"number": 3002, "head": {"ref": "codex/ordinary-maintenance"}}
+
+    grant = {"pr": "3002", "base": runtime_surface._DEP_SOURCE_BASE}
+    paths = {"scripts/ci/check_docker_runtime_dependency_surface.py"}
+    runtime_surface.require_dispatched_publisher_repair_paths(
+        read, 3002, grant, paths, historical=historical
+    )
+    assert calls == ["/pulls/3002"]
+    for extra in ("Dockerfile", "scripts/ops/verify_staging_dispatch.py"):
+        calls.clear()
+        with pytest.raises(QualificationError, match="publisher_repair_complete_maintenance_delta"):
+            runtime_surface.require_dispatched_publisher_repair_paths(
+                read, 3002, grant, paths | {extra}, historical=historical
+            )
+        assert calls == ["/pulls/3002"]
+
+
+@pytest.mark.parametrize(
+    "number,grant_pr,observed,calls_expected",
+    [
+        (True, "True", 1, []),
+        (0, "0", 0, []),
+        (3001, None, 3001, []),
+        (3001, "3002", 3001, []),
+        (3001, "3001", None, ["/pulls/3001"]),
+        (3001, "3001", 3001.0, ["/pulls/3001"]),
+        (3001, "3001", 3002, ["/pulls/3001"]),
+    ],
+)
+def test_dep_source_reader_rejects_missing_or_coerced_identity(
+    number: int, grant_pr: str | None, observed: object, calls_expected: list[str]
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    calls: list[str] = []
+
+    def read(endpoint: str) -> dict[str, Any]:
+        calls.append(endpoint)
+        return {"number": observed, "head": {"ref": "codex/ordinary-maintenance"}}
+
+    grant = {"base": runtime_surface._DEP_SOURCE_BASE}
+    if grant_pr is not None:
+        grant["pr"] = grant_pr
+    with pytest.raises(QualificationError, match="publisher_dep_source_reader_identity"):
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            read,
+            number,
+            grant,
+            {"scripts/ci/check_docker_runtime_dependency_surface.py"},
+            historical=False,
+        )
+    assert calls == calls_expected
+
+
 @pytest.mark.parametrize("event", ["pull_request", "push"])
 def test_caddy_2507_routes_checkpoint_and_am_changes_to_existing_repair(
     monkeypatch: pytest.MonkeyPatch, event: str
