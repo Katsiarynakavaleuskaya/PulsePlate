@@ -49,7 +49,20 @@ The production and staging targets produced the same preliminary manifest
 and config `7cbe98b49d898679ead307cb5f1574f0b3b83b7397d031a3a3017b8a345d9c97`.
 Each shared-policy Trivy scan exited 1 with exactly `dpkg`, `libc6` and
 `libc-bin`. Local replay bound to that config confirmed those three findings.
-The existing image-specific policy left zero findings. No suppression changed.
+The existing image-specific policy left zero findings in this preliminary replay.
+
+### December 27 Bookworm review
+
+The later VPS production and staging builds for the UTC correction shared
+manifest `cd3c1f492c7c8e618c2443aefcbb64306a2732cd2c9f945c5e6e619fe7a4cde0`
+and config `5e4f5b0ab85dcf9201683db0c75b68d2384e10ba2c440120eede5a43bf9dfbf4`.
+Both strict shared-policy scans exited 1. Preserve the subsequent
+`utc-scan` assertion failure alongside the reports. The separate
+`utc-policy` check confirmed three HIGH findings on each target, dpkg
+source absence and the glibc package, architecture and locale checks.
+These results predate the extension. Requalify each final image, its
+strict report and its private policy copy. Run the native controls with
+Trivy 0.74.0 and 0.76.2. Keep the shared policy disabled.
 
 Repeat qualification against the renewed catalog before accepting either
 build. Verify the loaded `libpcre2-8.so.0.17.0`, SONAME `libpcre2-8.so.0`,
@@ -60,9 +73,15 @@ immediately. Publication and current-head CI require separate evidence.
 
 The renewed source deadline is **2027-01-31 UTC inclusive**. The four-day
 forecast first warns on January 28 and the current check rejects on
-February 1. The independent [Trivy policy](trivy/ignore-policy.rego)
-retains its January 15 review and dpkg expiry. Unchanged policy requires
-`HOLD` from January 16 at 00:00 UTC.
+February 1. For [#2541](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2541)
+the owner extended only the two existing Bookworm exceptions by one
+calendar month. The [shared Trivy policy](trivy/ignore-policy.rego)
+moves from January 15 to **February 15, 2027 inclusive** for review and
+expiry. The [dpkg rule](docs/security/CVE-2026-91094-dpkg.md) stops
+at 00:00 UTC on February 16, when an unchanged policy requires `HOLD`.
+The [glibc rule](docs/security/CVE-2026-146838-glibc.md) stops at
+00:00 UTC on February 22. Review weekly and retire each rule immediately
+on a supported fix, corrected advisory or changed exposure.
 
 Keep Prometheus and Alertmanager continuous across successive 720-hour
 reporting intervals advancing every 30 days. Preserve the persistent volume,
