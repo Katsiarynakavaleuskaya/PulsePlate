@@ -87,6 +87,7 @@ from scripts.evals.fitchef_claim_assurance_eval import (
 )
 from scripts.orchestration.creative_code_patch_workspace import run_git
 from scripts.evals import fitchef_claim_assurance_eval
+from settings import is_raw_explicit_developer_env
 
 _MANIFEST_KEYS = frozenset(
     (
@@ -1810,6 +1811,7 @@ def validate_ocw_environment(fitchef_key: str, *, output_dir: Path | None = None
     """Require private synthetic VIP state; do not bypass native route admission."""
     if (
         os.getenv("APP_ENV") != "development"
+        or not is_raw_explicit_developer_env()
         or os.getenv("SUBSCRIPTION_DB_ENABLED", "false").lower() not in {"false", "0", "off", "no"}
         or os.getenv("LLM_PROVIDER") != "perplexity"
         or os.getenv("PERPLEXITY_MODEL", "sonar") != "sonar"
@@ -2809,7 +2811,12 @@ def collect_ocw_comparison(
     rows = validate_ocw_manifest(manifest)
     if type(run_id) is not str or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", run_id):
         raise ValueError("ocw_run_id")
-    if not perplexity_key or perplexity_key != os.getenv("PERPLEXITY_API_KEY"):
+    if (
+        type(perplexity_key) is not str
+        or not perplexity_key
+        or perplexity_key.strip() != perplexity_key
+        or perplexity_key != os.getenv("PERPLEXITY_API_KEY")
+    ):
         raise ValueError("ocw_provider_configuration")
     prices = validate_ocw_pricing(pricing)
     pricing = copy.deepcopy(pricing)

@@ -1161,6 +1161,7 @@ def test_postopen_quota_reads_canonical_plus_legacy_without_mutation(
         db = tmp_path / "quota.db"
         for name, value in {
             "APP_ENV": "development",
+            "ENVIRONMENT": "development",
             "SUBSCRIPTION_DB_ENABLED": "false",
             "LLM_PROVIDER": "perplexity",
             "PERPLEXITY_MODEL": "sonar",
@@ -1578,6 +1579,53 @@ def test_ocw_frozen_records_reject_missing_foreign_or_oversized_material(
 ) -> None:
     with pytest.raises(ValueError, match="ocw_"):
         collector.validate_ocw_records(records, expected_run=run)
+
+
+@pytest.mark.parametrize(
+    "provider_key,environment,reason",
+    [
+        (" synthetic-provider", "development", "ocw_provider_configuration"),
+        ("synthetic-provider\t", "development", "ocw_provider_configuration"),
+        ("  ", "development", "ocw_provider_configuration"),
+        ("synthetic-provider", "production", "ocw_environment"),
+        ("synthetic-provider", "staging", "ocw_environment"),
+    ],
+)
+def test_ocw_rejects_ambiguous_credentials_and_environment_before_capture(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    provider_key: str,
+    environment: str,
+    reason: str,
+) -> None:
+    for name, value in {
+        "APP_ENV": "development",
+        "ENVIRONMENT": environment,
+        "SUBSCRIPTION_DB_ENABLED": "false",
+        "LLM_PROVIDER": "perplexity",
+        "PERPLEXITY_MODEL": "sonar",
+        "PERPLEXITY_ENDPOINT": collector._EXPECTED_ENDPOINT,
+        "PERPLEXITY_API_KEY": provider_key,
+        "AGENT_CONTROL_AUDIT_LOG_PATH": str(tmp_path / "audit.jsonl"),
+    }.items():
+        monkeypatch.setenv(name, value)
+
+    def unexpected(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("invalid configuration reached quota, publication or transport")
+
+    for name in ("session_scope", "ocw_request_preflight", "write_report", "_ocw_http_client"):
+        monkeypatch.setattr(collector, name, unexpected)
+    with pytest.raises(ValueError, match=f"^{reason}$"):
+        collector.collect_ocw_comparison(
+            _ocw_rows(),
+            output_dir=tmp_path,
+            rubric=RUBRIC,
+            pricing=_ocw_prices(),
+            fitchef_key="ocw-eval-synthetic",
+            perplexity_key=provider_key,
+            run_id="invalid-configuration",
+        )
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("failure", ["run_id", "provider_identity", "nonempty_output", "rubric"])
@@ -6659,6 +6707,7 @@ def test_ocw_database_sidecars_admit_before_quota_or_capture(
     provider_label = "synthetic-provider"
     for name, value in {
         "APP_ENV": "development",
+        "ENVIRONMENT": "development",
         "SUBSCRIPTION_DB_ENABLED": "false",
         "LLM_PROVIDER": "perplexity",
         "PERPLEXITY_MODEL": "sonar",
