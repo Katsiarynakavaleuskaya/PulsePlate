@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+from functools import partial
 import importlib
 import os
 from pathlib import Path
@@ -1079,12 +1080,17 @@ def test_version_refresh_parse_failure_blocks_leased_mutation(
     from core.food_apis import scheduler as scheduler_module
     from core.food_apis.update_manager import DatabaseUpdateManager
 
-    manager = DatabaseUpdateManager(cache_dir=tmp_path)
+    with monkeypatch.context() as context:
+        context.setattr(
+            scheduler_module,
+            "DatabaseUpdateManager",
+            partial(DatabaseUpdateManager, cache_dir=tmp_path),
+        )
+        scheduler = scheduler_module.DatabaseUpdateScheduler(install_signal_handlers=False)
+    manager = scheduler.update_manager
     manager.versions_file.write_text("{invalid-json", encoding="utf-8")
     update_database = AsyncMock()
     monkeypatch.setattr(manager, "update_database", update_database)
-    scheduler = object.__new__(scheduler_module.DatabaseUpdateScheduler)
-    scheduler.update_manager = manager
 
     async def run_lease(operation: Any) -> Any:
         return await operation()
@@ -1231,16 +1237,16 @@ def test_lease_refresh_preserves_sequential_manager_version_metadata(
         UpdateResult,
     )
 
-    first_manager = DatabaseUpdateManager(cache_dir=tmp_path)
-    second_manager = DatabaseUpdateManager(cache_dir=tmp_path)
-    first_scheduler = object.__new__(
-        scheduler_module.DatabaseUpdateScheduler,
-    )
-    second_scheduler = object.__new__(
-        scheduler_module.DatabaseUpdateScheduler,
-    )
-    first_scheduler.update_manager = first_manager
-    second_scheduler.update_manager = second_manager
+    with monkeypatch.context() as context:
+        context.setattr(
+            scheduler_module,
+            "DatabaseUpdateManager",
+            partial(DatabaseUpdateManager, cache_dir=tmp_path),
+        )
+        first_scheduler = scheduler_module.DatabaseUpdateScheduler(install_signal_handlers=False)
+        second_scheduler = scheduler_module.DatabaseUpdateScheduler(install_signal_handlers=False)
+    first_manager = first_scheduler.update_manager
+    second_manager = second_scheduler.update_manager
 
     def version_for(source: str, version: str) -> DatabaseVersion:
         return DatabaseVersion(
