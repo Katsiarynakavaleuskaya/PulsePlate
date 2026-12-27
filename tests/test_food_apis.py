@@ -161,15 +161,16 @@ class TestUSDAClient:
         await client.close()
 
     @pytest.mark.asyncio
-    async def test_search_foods_error_handling(self):
+    async def test_search_foods_error_handling(self) -> None:
         """Test search_foods error handling."""
         client = USDAClient()
 
         # Mock HTTP error
-        with patch.object(client.client, "get") as mock_get:
-            mock_get.side_effect = Exception("HTTP Error")
+        with patch.object(client.client, "post") as mock_post:
+            mock_post.side_effect = Exception("HTTP Error")
 
             results = await client.search_foods("test")
+            mock_post.assert_awaited_once()
             assert results == []
 
         await client.close()
@@ -507,7 +508,7 @@ class TestUSDAClient:
         assert "GF" not in tags  # Contains wheat
 
     @pytest.mark.asyncio
-    async def test_search_foods_success_with_results(self):
+    async def test_search_foods_success_with_results(self) -> None:
         """Test search_foods success path with actual results."""
         client = USDAClient()
 
@@ -529,14 +530,15 @@ class TestUSDAClient:
             ]
         }
 
-        with patch.object(client.client, "get") as mock_get:
+        with patch.object(client.client, "post") as mock_post:
             mock_response = MagicMock()
             mock_response.json.return_value = mock_response_data
             mock_response.raise_for_status.return_value = None
-            mock_get.return_value = mock_response
+            mock_post.return_value = mock_response
 
             results = await client.search_foods("chicken breast")
 
+            mock_post.assert_awaited_once()
             assert len(results) == 1
             assert results[0].fdc_id == 168149
             assert "Chicken" in results[0].description
@@ -544,20 +546,21 @@ class TestUSDAClient:
         await client.close()
 
     @pytest.mark.asyncio
-    async def test_search_foods_with_empty_results(self):
+    async def test_search_foods_with_empty_results(self) -> None:
         """Test search_foods with empty API response."""
         client = USDAClient()
 
-        mock_response_data = {"foods": []}
+        mock_response_data: dict[str, list[dict[str, object]]] = {"foods": []}
 
-        with patch.object(client.client, "get") as mock_get:
+        with patch.object(client.client, "post") as mock_post:
             mock_response = MagicMock()
             mock_response.json.return_value = mock_response_data
             mock_response.raise_for_status.return_value = None
-            mock_get.return_value = mock_response
+            mock_post.return_value = mock_response
 
             results = await client.search_foods("nonexistent food")
 
+            mock_post.assert_awaited_once()
             assert results == []
 
         await client.close()
