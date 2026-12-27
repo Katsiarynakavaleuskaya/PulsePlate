@@ -20,7 +20,7 @@ from core.food_sources.catalog_batch import Batch, candidate, controls, digest
 from core.food_sources.catalog_postgres import RehearsalError, Store
 from core.food_sources.catalog_refresh import Approved, Refresh
 
-DATA = Path(__file__).parents[1] / "data"
+DATA = Path(__file__).parents[2] / "data"
 
 
 def _drop(tmp_path: Path, batch: Batch) -> Refresh:

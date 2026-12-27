@@ -20,7 +20,7 @@ from core.food_sources.catalog_batch import (
 )
 from core.food_sources.catalog_snapshot import Pin
 
-DATA = Path(__file__).parents[1] / "data"
+DATA = Path(__file__).parents[2] / "data"
 DAY = ("oatmeal_breakfast", "chicken_rice_lunch", "tofu_bowl_dinner", "yogurt_snack")
 # Frozen before implementation, independently checked against both pinned CSVs.
 FIELDS = (

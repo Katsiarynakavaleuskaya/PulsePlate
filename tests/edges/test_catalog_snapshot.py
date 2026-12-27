@@ -19,7 +19,7 @@ from core.food_sources.snapshot_manager import SnapshotIntegrityError
 from core.recipe_db_new import RecipeDB
 from core.weekly_plan_new import build_week
 
-DATA = Path(__file__).parents[1] / "data"
+DATA = Path(__file__).parents[2] / "data"
 
 
 def _store(*catalogs: Catalog) -> Store:

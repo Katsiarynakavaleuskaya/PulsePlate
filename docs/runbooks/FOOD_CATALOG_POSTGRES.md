@@ -53,8 +53,12 @@ They cannot validate the PostgreSQL roles, locks or restore.
 
 ```bash
 . .venv/bin/activate
-python -m pytest -q -m 'not integration' tests/test_catalog_batch.py tests/test_catalog_snapshot.py tests/test_catalog_refresh.py tests/test_catalog_postgres.py tests/test_promote_foods_snapshot_to_postgres.py
+python -m pytest -q -m 'not integration' tests/edges/test_catalog_batch.py tests/edges/test_catalog_snapshot.py tests/edges/test_catalog_refresh.py tests/edges/test_catalog_postgres.py tests/test_promote_foods_snapshot_to_postgres.py
 ```
+
+The four catalog suites live in `tests/edges/` so the CI critical smoke
+job collects their offline checks for the application coverage report.
+The native PostgreSQL checks still require the separate socket run.
 
 For the native run use only the dedicated, disposable, socket-only
 PostgreSQL 18 instance. The fixed socket directory is `/foodpg01`, port
@@ -71,7 +75,7 @@ unknown host, existing `foodpg01_catalog` or nonempty override for
 `PGHOSTADDR`, `PGSERVICE` or `PGOPTIONS`. Never alter `DATABASE_URL`.
 
 ```bash
-FOODPG01_TEST=1 python -m pytest -q -rs tests/test_catalog_postgres.py tests/test_promote_foods_snapshot_to_postgres.py tests/test_catalog_batch.py tests/test_catalog_snapshot.py tests/test_catalog_refresh.py
+FOODPG01_TEST=1 python -m pytest -q -rs tests/edges/test_catalog_postgres.py tests/test_promote_foods_snapshot_to_postgres.py tests/edges/test_catalog_batch.py tests/edges/test_catalog_snapshot.py tests/edges/test_catalog_refresh.py
 ```
 
 Run this command serially. Inspect the collected IDs, native cases and all

@@ -33,7 +33,7 @@ from core.food_sources.catalog_batch import (
 from core.food_sources.catalog_refresh import Approved, Refresh
 from core.food_sources.catalog_snapshot import Snapshots, Unavailable
 
-DATA = Path(__file__).parents[1] / "data"
+DATA = Path(__file__).parents[2] / "data"
 OFFLINE = pg.Installation(7, 8, 9, 10, 11)
 
 
