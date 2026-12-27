@@ -53,7 +53,7 @@ export const checkLengths = (obj: unknown, path = ''): string[] => {
 export class TestLogger {
   private logs: string[] = [];
 
-  warn(message: string, ...args: any[]) {
+  warn(message: string, ...args: unknown[]): void {
     const serializedArgs = args.length > 0
       ? args.map(arg => typeof arg === 'string' ? arg : JSON.stringify(arg)).join(' ')
       : '';
