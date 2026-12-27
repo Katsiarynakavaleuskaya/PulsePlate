@@ -87,7 +87,7 @@ def _positive_id(raw: object) -> int | None:
     return raw if type(raw) is int and raw > 0 else None
 
 
-def _nutrient_id(row: Mapping[str, Any]) -> int | None:
+def _nutrient_id(row: Mapping[str, object]) -> int | None:
     """Require agreement of all supplied identifiers, numbers and units."""
     nested = row.get("nutrient", {})
     if not isinstance(nested, Mapping):
