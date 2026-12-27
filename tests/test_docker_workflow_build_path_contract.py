@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Callable
 from copy import deepcopy
-from datetime import date
+from datetime import UTC, date, datetime
 from dataclasses import replace
 from email.message import Message
 from hashlib import md5, sha256, sha3_256
@@ -1974,6 +1974,36 @@ def test_docker_source_artifact_manifest_review_window_is_inclusive(tmp_path: Pa
                 docker_sources.load_manifest(path, today=stale, artifact=selector)
 
 
+@pytest.mark.parametrize(("selector", "count"), [(None, 8), ("alertmanager", 2)])
+@pytest.mark.parametrize(("zone", "local_day"), [("UTC-14", 1), ("UTC+12", 31)])
+def test_manifest_default_deadline_uses_utc_midnight(
+    monkeypatch: pytest.MonkeyPatch, selector: str | None, count: int, zone: str, local_day: int
+) -> None:
+    from types import SimpleNamespace
+
+    midnight = datetime(2027, 2, 1, tzinfo=UTC).timestamp()
+    path = docker_sources.DEFAULT_MANIFEST
+    try:
+        with monkeypatch.context() as patch:
+            patch.setenv("TZ", zone)
+            time.tzset()
+            # Local midnight occurs either before or after the UTC deadline.
+            assert time.localtime(midnight - 1).tm_mday == local_day
+            assert time.localtime(midnight).tm_mday == local_day
+            clock = SimpleNamespace(time=lambda: midnight - 1)
+            patch.setattr(docker_sources, "time", clock)
+            assert len(docker_sources.load_manifest(path, artifact=selector)) == count
+            clock.time = lambda: midnight
+            with pytest.raises(RuntimeError, match="review_by is stale: 2027-01-31"):
+                docker_sources.load_manifest(path, artifact=selector)
+            explicit = docker_sources.load_manifest(
+                path, today=date(2027, 1, 31), artifact=selector
+            )
+            assert len(explicit) == count
+    finally:
+        time.tzset()
+
+
 def _forecast_workflow_step() -> tuple[dict[str, object], str]:
     workflow = _load_workflow(WORKFLOWS_DIR / "nightly.yml")
     jobs = workflow["jobs"]
@@ -3365,30 +3395,34 @@ def test_pcre2_source_rejects_previous_release_or_gitlink(
 
 @pytest.mark.parametrize("selector", [None, "alertmanager"])
 @pytest.mark.parametrize(
-    "fault",
+    ("fault", "diagnostic"),
     [
-        "missing-pcre2",
-        "missing-sljit",
-        "missing-openssl",
-        "missing-alertmanager-ui",
-        "extra-row",
-        "duplicate-header",
-        "duplicate-field",
-        "boolean-schema",
-        "float-schema",
-        "header-alias",
-        "blank-reason",
-        "row-alias",
-        "extra-sha256",
-        "missing-sha256",
-        "uppercase-sha256",
-        "date-alias",
+        ("missing-pcre2", "Docker source inventory differs from the reviewed catalog."),
+        ("missing-sljit", "Docker source inventory differs from the reviewed catalog."),
+        ("missing-openssl", "Native SDK manifest is missing: openssl"),
+        ("missing-alertmanager-ui", "Docker source inventory differs from the reviewed catalog."),
+        ("extra-row", "other source fields differ from the reviewed catalog."),
+        ("duplicate-header", "Duplicate Docker source manifest key."),
+        ("duplicate-field", "Duplicate Docker source manifest key."),
+        ("boolean-schema", "Docker source artifact manifest schema_version must be 1."),
+        ("float-schema", "Docker source artifact manifest schema_version must be 1."),
+        ("header-alias", "Docker source artifact manifest fields differ."),
+        ("blank-reason", "Docker source artifact manifest requires a review reason."),
+        ("row-alias", "sljit source fields differ from the reviewed catalog."),
+        ("extra-sha256", "sljit source fields differ from the reviewed catalog."),
+        ("missing-sha256", "zlib source fields differ from the reviewed catalog."),
+        ("uppercase-sha256", "zlib sha256_parts requires eight lowercase hex groups."),
+        ("date-alias", "review_by must be a valid YYYY-MM-DD date."),
     ],
 )
 def test_pcre2_catalog_rejects_ambiguous_inputs_before_selection(
-    tmp_path: Path, selector: str | None, fault: str
+    tmp_path: Path, selector: str | None, fault: str, diagnostic: str
 ) -> None:
+    today = date(2026, 12, 27)
     manifest = json.loads(docker_sources.DEFAULT_MANIFEST.read_text())
+    path = _write_docker_source_manifest(tmp_path, manifest)
+    selected = docker_sources.load_manifest(path, today=today, artifact=selector)
+    assert len(selected) == (8 if selector is None else 2)
     rows = manifest["artifacts"]
     pair = next(row for row in rows if row["name"] == "sljit")
     native = next(row for row in rows if row["name"] == "zlib")
@@ -3419,10 +3453,10 @@ def test_pcre2_catalog_rejects_ambiguous_inputs_before_selection(
         field = '"schema_version": 1' if fault == "duplicate-header" else '"name": "sljit"'
         assert raw.count(field) == 1
         raw = raw.replace(field, f"{field}, {field}")
-    path = tmp_path / "catalog.json"
     path.write_text(raw, encoding="utf-8")
-    with pytest.raises(RuntimeError):
-        docker_sources.load_manifest(path, today=date(2026, 12, 27), artifact=selector)
+    with pytest.raises(RuntimeError) as error:
+        docker_sources.load_manifest(path, today=today, artifact=selector)
+    assert str(error.value) == diagnostic
 
 
 @pytest.mark.parametrize("name", ["pcre2", "sljit"])
@@ -3444,38 +3478,48 @@ def test_pcre2_source_preserves_mismatched_cache_without_transport(
     assert stat.S_IMODE(cached.stat().st_mode) == 0o600
 
 
+_PAIR_URL_ERROR = "{name} source URL does not match its exact reviewed identity."
+_PAIR_IDENTITY_ERROR = "{name} source does not match its exact reviewed identity."
+_PAIR_FIELD_ERROR = "Docker source artifacts require non-empty name/version/filename/url fields."
+_PAIR_DIGEST_ERROR = "{name} sha3_256_parts requires eight lowercase hex groups."
+
+
 @pytest.mark.parametrize("name", ["pcre2", "sljit"])
 @pytest.mark.parametrize(
-    "mutation",
+    ("mutation", "diagnostic"),
     [
-        "repo",
-        "ref",
-        "path",
-        "version",
-        "filename",
-        "digest",
-        "cross_pair",
-        "http",
-        "credentials",
-        "empty_userinfo",
-        "port",
-        "query",
-        "fragment",
-        "unknown_name",
-        "malformed_version",
-        "whitespace-name",
-        "whitespace-version",
-        "whitespace-filename",
-        "whitespace-url",
-        "uppercase-digest",
-        "repartitioned-digest",
-        "malformed_digest",
+        ("repo", _PAIR_URL_ERROR),
+        ("ref", _PAIR_URL_ERROR),
+        ("path", _PAIR_URL_ERROR),
+        ("version", _PAIR_IDENTITY_ERROR),
+        ("filename", _PAIR_IDENTITY_ERROR),
+        ("digest", _PAIR_IDENTITY_ERROR),
+        ("cross_pair", _PAIR_IDENTITY_ERROR),
+        ("http", _PAIR_URL_ERROR),
+        ("credentials", _PAIR_URL_ERROR),
+        ("empty_userinfo", _PAIR_URL_ERROR),
+        ("port", _PAIR_URL_ERROR),
+        ("query", _PAIR_URL_ERROR),
+        ("fragment", _PAIR_URL_ERROR),
+        ("unknown_name", "other source fields differ from the reviewed catalog."),
+        ("malformed_version", _PAIR_FIELD_ERROR),
+        ("whitespace-name", _PAIR_FIELD_ERROR),
+        ("whitespace-version", _PAIR_FIELD_ERROR),
+        ("whitespace-filename", _PAIR_FIELD_ERROR),
+        ("whitespace-url", _PAIR_FIELD_ERROR),
+        ("uppercase-digest", _PAIR_DIGEST_ERROR),
+        ("repartitioned-digest", _PAIR_DIGEST_ERROR),
+        ("malformed_digest", _PAIR_DIGEST_ERROR),
     ],
 )
 def test_pcre2_source_manifest_rejects_identity_and_metadata_cross_pairs(
-    tmp_path: Path, name: str, mutation: str
+    tmp_path: Path, name: str, mutation: str, diagnostic: str
 ) -> None:
-    manifest = json.loads((REPO_ROOT / "scripts/ci/docker_source_artifacts.json").read_text())
+    today = date(2026, 12, 27)
+    manifest = json.loads(docker_sources.DEFAULT_MANIFEST.read_text())
+    path = _write_docker_source_manifest(tmp_path, manifest)
+    selected = docker_sources.load_manifest(path, today=today)
+    assert name in {item.name for item in selected}
     row = next(record for record in manifest["artifacts"] if record["name"] == name)
     if mutation.startswith("whitespace-"):
         row[mutation.removeprefix("whitespace-")] += " "
@@ -3495,14 +3539,13 @@ def test_pcre2_source_manifest_rejects_identity_and_metadata_cross_pairs(
     elif mutation == "filename":
         row["filename"] = "different.tar.gz"
     elif mutation == "digest":
-        row["sha3_256_parts"] = ["0" * 64]
+        row["sha3_256_parts"] = ["0" * 8] * 8
     elif mutation == "cross_pair":
         other = next(
             record
             for record in manifest["artifacts"]
             if record["name"] != name and record["name"] in ("pcre2", "sljit")
         )
-        row["url"] = other["url"]
         row["sha3_256_parts"] = other["sha3_256_parts"]
     elif mutation == "http":
         row["url"] = row["url"].replace("https:", "http:")
@@ -3524,8 +3567,9 @@ def test_pcre2_source_manifest_rejects_identity_and_metadata_cross_pairs(
     else:
         row["sha3_256_parts"] = [None]
     path = _write_docker_source_manifest(tmp_path, manifest)
-    with pytest.raises(RuntimeError):
-        docker_sources.load_manifest(path, today=date(2026, 10, 2))
+    with pytest.raises(RuntimeError) as error:
+        docker_sources.load_manifest(path, today=today)
+    assert str(error.value) == diagnostic.format(name=name)
 
 
 @pytest.mark.parametrize("name", ["pcre2", "sljit"])

@@ -11,7 +11,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 from email.message import Message
 from fractions import Fraction
 from hashlib import sha1, sha256, sha3_256
@@ -3283,7 +3283,7 @@ def load_manifest(
 ) -> tuple[DockerSourceArtifact, ...]:
     """Load and validate Docker source artifact metadata."""
 
-    current_date = today or date.today()
+    current_date = today if today is not None else datetime.fromtimestamp(time.time(), UTC).date()
     try:
         raw_manifest = json.loads(
             path.read_text(encoding="utf-8"), object_pairs_hook=_manifest_object

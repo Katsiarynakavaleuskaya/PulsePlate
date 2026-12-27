@@ -3609,19 +3609,19 @@ _DEP_SOURCE_BLOBS = {
     ),
     "scripts/ci/fetch_docker_source_artifacts.py": (
         "7e0211c06db96d040a02d754de6f5a9546270b9b",  # pragma: allowlist secret - public Git blob
-        "bffea57abcd0168ea9e5bf508b6885a9018c3eb6",  # pragma: allowlist secret - public Git blob
+        "8ae3080c69b669fe91fc3c823419b757239299b1",  # pragma: allowlist secret - public Git blob
     ),
     "scripts/deploy.sh": (
         "8599626f8f3474bb912b4783e1085e5e504cb2d6",  # pragma: allowlist secret - public Git blob
-        "af5412e8dea8299d94227e98b5c76ffccdf53d52",  # pragma: allowlist secret - public Git blob
+        "a7795ff6f502b51b3e335de40c364e5ad7e46df3",  # pragma: allowlist secret - public Git blob
     ),
     "scripts/deploy_production.sh": (
         "f97675bbf771d41d255997e4ec9e2f4a0df5a264",  # pragma: allowlist secret - public Git blob
-        "b7b66430461a9690ce39b9bb1fa0fcd3715656d4",  # pragma: allowlist secret - public Git blob
+        "99883dbad27f589b15aa113c6fcfa6025a2d8fa3",  # pragma: allowlist secret - public Git blob
     ),
     _AM_HISTORY_VERIFIER: (
         "27a5dd60d78b281b991027f7850fc5de1eae8d20",  # pragma: allowlist secret - public Git blob
-        "3184e1122a1c2058c53fc15cce98ffcd22d00bfc",  # pragma: allowlist secret - public Git blob
+        "71fa693bc0e98140f44e0cb5beaf422b2e45c9c8",  # pragma: allowlist secret - public Git blob
     ),
 }
 _DEP_SOURCE_BASELINES = (
