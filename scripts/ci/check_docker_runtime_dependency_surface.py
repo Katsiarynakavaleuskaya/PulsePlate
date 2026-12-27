@@ -3623,6 +3623,14 @@ _DEP_SOURCE_BLOBS = {
         "27a5dd60d78b281b991027f7850fc5de1eae8d20",  # pragma: allowlist secret - public Git blob
         "71fa693bc0e98140f44e0cb5beaf422b2e45c9c8",  # pragma: allowlist secret - public Git blob
     ),
+    "scripts/ci/check_trivy_ignore_policy_native.py": (
+        "8a1dcd63abbf7ad98ec7e423e130a5421b18832b",  # pragma: allowlist secret - public Git blob
+        "4234124480348a52cb55561dd01df087c9c43816",  # pragma: allowlist secret - public Git blob
+    ),
+    "trivy/ignore-policy.rego": (
+        "e69f7694971b883f1c29ab99b45aa130dea733d6",  # pragma: allowlist secret - public Git blob
+        "412872d2abef76793de8a621548c6bf64c3f0ded",  # pragma: allowlist secret - public Git blob
+    ),
 }
 _DEP_SOURCE_BASELINES = (
     "c112f0c9e6d39d4293194b5770707b76f57129910367d179284b7c75c24362d8",  # pragma: allowlist secret - public scanner projection
@@ -3631,6 +3639,9 @@ _DEP_SOURCE_BASELINES = (
 _DEP_SOURCE_PATHS = frozenset(
     {
         *_DEP_SOURCE_BLOBS,
+        "docs/security/CVE-2026-146838-glibc.md",
+        "docs/security/CVE-2026-91094-dpkg.md",
+        "tests/test_trivy_ignore_policy_expiry.py",
         ".secrets.baseline",
         "RUNBOOK_AGENT.md",
         "docs/roadmap/BACKLOG_LEDGER.md",

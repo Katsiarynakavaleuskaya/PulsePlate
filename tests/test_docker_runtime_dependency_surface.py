@@ -10230,6 +10230,8 @@ def test_history_2514_controller_binds_both_staging_digests(
 
 
 _DEP_SOURCE_TEST_PINS = {
+    "scripts/ci/check_trivy_ignore_policy_native.py",
+    "trivy/ignore-policy.rego",
     "Dockerfile",
     ".dockerignore",
     "scripts/ci/docker_source_artifacts.json",
@@ -10251,6 +10253,9 @@ def _dep_source_fixture(
     ci, cd = ".github/workflows/ci.yml", ".github/workflows/cd.yml"
     baseline = ".secrets.baseline"
     paths = _DEP_SOURCE_TEST_PINS | {
+        "docs/security/CVE-2026-146838-glibc.md",
+        "docs/security/CVE-2026-91094-dpkg.md",
+        "tests/test_trivy_ignore_policy_expiry.py",
         baseline,
         "scripts/ci/check_docker_runtime_dependency_surface.py",
         "scripts/AGENTS.md",
@@ -10259,6 +10264,8 @@ def _dep_source_fixture(
         "tests/test_docker_runtime_dependency_surface.py",
         "tests/test_docker_workflow_build_path_contract.py",
     }
+    assert len(_DEP_SOURCE_TEST_PINS) == 9
+    assert len(paths) == 19
     assert paths == runtime_surface._DEP_SOURCE_PATHS
     assert _DEP_SOURCE_TEST_PINS == runtime_surface._DEP_SOURCE_BLOBS.keys()
     original: dict[str, tuple[str, bytes]] = {}
@@ -10442,6 +10449,7 @@ def test_dep_source_live_and_squash_retain_original_producer_and_callers(
         if historical:
             pr.update(state="closed", merged=True)
             paths.update((".github/workflows/ci.yml", ".github/workflows/cd.yml"))
+            assert len(paths) == 21
         runtime_surface.require_dispatched_publisher_repair_paths(
             read, 3001, grant, paths, historical=historical
         )
