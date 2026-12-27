@@ -237,6 +237,11 @@ def test_usda_batch_sends_unique_numbers_and_retains_valid_neighbors() -> None:
     ("rows", "expected"),
     [
         ([(1110, 400)], 400.0),
+        ([(1114, 1.13)], 45.2),
+        ([(1110, 45.2)], 45.2),
+        ([(1114, 1.13), (1110, 45.2)], 45.2),
+        ([(1114, "1.13000000000000001"), (1110, "45.2")], None),
+        ([(1114, "0e-999999999"), (1110, "0e+999999999")], 0.0),
         ([(1114, 10), (1110, 400)], 400.0),
         ([(1114, 10), (1110, 390)], None),
         ([(1114, 10), (1110, 200)], None),
@@ -247,7 +252,7 @@ def test_usda_batch_sends_unique_numbers_and_retains_valid_neighbors() -> None:
     ],
 )
 def test_usda_vitamin_d_order_independence(
-    rows: list[tuple[int, int | None]], expected: float | None
+    rows: list[tuple[int, float | str | None]], expected: float | None
 ) -> None:
     """N05–10, N18: no precision inferred from JSON or repeated observations."""
     nutrients: list[dict[str, object]] = [
@@ -396,6 +401,11 @@ def test_usda_never_guesses_conflicting_or_unknown_identities(row: dict[str, obj
         "1_000",
         "-1e-999",
         "1e-999",
+        "1e-999999999",
+        "1e+999999999",
+        "1e-324",
+        "1.9e308",
+        "1" * 129,
         {},
         [],
     ],
@@ -544,3 +554,32 @@ def test_usda_json_underflow_cannot_become_a_measured_zero(exponent: str) -> Non
     assert valid is not None and valid.fdc_id == 2
     assert valid.nutrients_per_100g["b6_mg"] == 0.0
     assert search == batch == [valid]
+
+
+@pytest.mark.parametrize("quoted", [True, False])
+def test_usda_decimal_duplicates_resolve_before_float_projection(quoted: bool) -> None:
+    """Only equal source decimals count once, even at the three-field threshold."""
+    first: dict[str, object] = {"nutrientId": 1175, "value": "0.1"}
+    distinct: dict[str, object] = {"nutrientId": 1175, "value": "0.10000000000000001"}
+    equal: dict[str, object] = {"nutrientId": 1175, "value": "0.10"}
+    pair = _macros()[:2]
+    foods = [
+        _food([*pair, first, distinct], 1),
+        _food([*_macros(), distinct, first], 2),
+        _food([*pair, first, equal], 3),
+        _food([*pair, first, distinct, first], 4),
+    ]
+    raw = json.dumps(foods)
+    if not quoted:
+        for amount in ("0.1", "0.10", "0.10000000000000001"):
+            raw = raw.replace(json.dumps(amount), amount)
+    with _offline_client(lambda _: httpx.Response(200, content=raw)) as client:
+        items = asyncio.run(client.get_multiple_foods([1, 2, 3, 4]))
+    assert [item.fdc_id for item in items] == [2, 3]
+    assert items[0].nutrients_per_100g == {
+        "protein_g": 20,
+        "fat_g": 5,
+        "carbs_g": 0,
+        "kcal": 125,
+    }
+    assert items[1].nutrients_per_100g == {"protein_g": 20, "fat_g": 5, "b6_mg": 0.1}

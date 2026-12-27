@@ -123,32 +123,42 @@ def _nutrient_id(row: Mapping[str, Any]) -> int | None:
     return nutrient_id
 
 
-def _amount(raw: object) -> float:
+def _amount(raw: object) -> Decimal:
+    """Keep the source decimal exact until duplicates and units have been reconciled."""
     if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
         raise ValueError("Invalid nutrient amount")
-    if isinstance(raw, str) and ("_" in raw or not raw.isascii()):
+    text = str(raw)
+    # Bound both coefficient length and magnitude before constructing any Fraction.
+    if len(text) > 128 or "_" in text or not text.isascii():
         raise ValueError("Invalid nutrient amount")
-    value = float(raw)
-    if not math.isfinite(value) or value < 0:
+    value = Decimal(text)
+    if not value.is_finite() or value < 0:
         raise ValueError("Invalid nutrient amount")
-    # parse_float=str preserves JSON exponents through this underflow check.
-    if value == 0 and isinstance(raw, str) and not Decimal(raw).is_zero():
-        raise ValueError("Nutrient amount underflow")
+    if value.is_zero():
+        return Decimal(0)  # Drop even a very large exponent on a genuine zero.
+    # Decimal orders of magnitude at the binary64 subnormal and overflow limits.
+    if not -324 <= value.adjusted() <= 308:
+        raise ValueError("Nutrient amount outside float range")
+    projected = float(value)
+    if not math.isfinite(projected) or projected == 0:
+        raise ValueError("Nutrient amount outside float range")
     return value
 
 
-def _vitamin_d_iu(ug: float | None, iu: float | None, *, whole_ug: bool) -> float | None:
+def _vitamin_d_iu(ug: Decimal | None, iu: Decimal | None, *, whole_ug: bool) -> float | None:
     if ug is None:
-        return iu
+        return float(iu) if iu is not None else None
+    # Use the canonical factor and round just once at the final float boundary.
+    scale = Fraction(iu_vitd_from_ug(1))
+    reported_ug = Fraction(ug)
+    converted = reported_ug * scale
     if iu is None:
-        return _amount(iu_vitd_from_ug(ug))
-    # Compare the published decimals, not the binary float product (e.g. 1.13 µg).
-    exact_ug = Fraction(str(iu)) / Fraction(iu_vitd_from_ug(1))
-    reported_ug = Fraction(str(ug))
-    if exact_ug == reported_ug:
-        return iu
-    if whole_ug and ug.is_integer() and abs(exact_ug - reported_ug) < Fraction(1, 2):
-        return iu
+        return float(converted)
+    direct = Fraction(iu)
+    if converted == direct:
+        return float(iu)
+    if whole_ug and reported_ug.denominator == 1 and abs(converted - direct) < scale / 2:
+        return float(iu)
     logger.warning("USDA vitamin D representations disagree")
     return None
 
@@ -361,7 +371,7 @@ class USDAClient:
         """Group by measurement identity before reconciling and counting output fields."""
         if not isinstance(rows, list):
             return {}
-        values: dict[int, float] = {}
+        values: dict[int, Decimal] = {}
         conflicts: set[str] = set()
         for row in rows:
             if not isinstance(row, Mapping):
@@ -379,7 +389,7 @@ class USDAClient:
         ug = values.pop(1114, None)
         iu = values.pop(1110, None)
         result = {
-            self.nutrient_mapping[key]: value
+            self.nutrient_mapping[key]: float(value)
             for key, value in values.items()
             if self.nutrient_mapping[key] not in conflicts
         }
