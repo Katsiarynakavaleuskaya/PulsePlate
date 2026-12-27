@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Connection
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.pool import NullPool
 from unittest.mock import MagicMock
 
@@ -213,9 +213,73 @@ def test_noncanonical_storage_is_rejected(
             else "UPDATE foodpg01_catalog.entries SET payload=:raw WHERE position=0"
         )
         connection.execute(text(sql), {"raw": changed})
-    reason = "extra_forbidden" if mutation == "extra" else f"{column}_mismatch"
-    with pytest.raises((pg.RehearsalError, ValueError), match=reason):
+    reason = "storage_invalid" if mutation == "extra" else f"{column}_mismatch"
+    with pytest.raises(pg.RehearsalError, match=reason):
         offline_store.read(1)
+
+
+@pytest.mark.parametrize("fault", ["json", "graph"])
+def test_stored_corruption_is_a_target_failure(
+    offline_store: pg.Store, tmp_path: Path, fault: str
+) -> None:
+    batch = Batch(source="synthetic", version=1, rows=controls(DATA).rows)
+    catalog = offline_store.apply(batch)
+    broken = catalog.model_copy(update={"entries": (), "revisions": ()})
+    with pg._transaction("foodpg01_owner", OFFLINE) as conn:
+        conn.execute(
+            text("UPDATE foodpg01_catalog.generations SET receipt=:bad"),
+            {"bad": "secret_data" if fault == "json" else broken.model_dump_json()},
+        )
+    refresh = Refresh(tmp_path / "inbox", tmp_path / "approval", offline_store)
+    assert not refresh()
+    assert refresh.notice is not None
+    assert (refresh.notice.reason, refresh.notice.action) == ("catalog_rejected", "review_target")
+    assert refresh.notice.received is None
+    assert "secret_data" not in repr(refresh.notice)
+
+
+@pytest.mark.parametrize("invalid", [0, -1])
+def test_nonpositive_counters_fail_closed(
+    offline_store: pg.Store, invalid: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    batch = Batch(source="synthetic", version=1, rows=controls(DATA).rows)
+    with pytest.raises(IntegrityError):
+        with pg._transaction("foodpg01_writer", OFFLINE) as conn:
+            conn.execute(
+                text("INSERT INTO foodpg01_catalog.generations VALUES (:bad,'synthetic',1,'','')"),
+                {"bad": invalid},
+            )
+    with pytest.raises(IntegrityError):
+        with pg._transaction("foodpg01_writer", OFFLINE) as conn:
+            conn.execute(
+                text("INSERT INTO foodpg01_catalog.generations VALUES (1,'synthetic',:bad,'','')"),
+                {"bad": invalid},
+            )
+    # Model corrupt counters from a prior schema independently of the new CHECKs.
+    connection = MagicMock()
+
+    @contextmanager
+    def corrupted(role: str, schema: pg.Installation | None) -> Iterator[Connection]:
+        yield connection
+
+    monkeypatch.setattr(pg, "_transaction", corrupted)
+    connection.scalar.side_effect = [invalid, None, invalid, None, None, invalid]
+    with pytest.raises(pg.RehearsalError, match="invalid_generation"):
+        offline_store.latest_synthetic()
+    with pytest.raises(pg.RehearsalError, match="invalid_version"):
+        offline_store.apply(batch)
+    with pytest.raises(pg.RehearsalError, match="invalid_generation"):
+        offline_store.apply(batch)
+    connection.execute.assert_not_called()
+
+
+def test_control_compares_canonical_precision(offline_store: pg.Store) -> None:
+    fixed = controls(DATA)
+    altered = fixed.rows[0].model_copy(update={"price": Decimal("8.50")})
+    batch = Batch(source="pro_control", version=1, rows=(altered, *fixed.rows[1:]))
+    assert batch == fixed and digest(batch) != digest(fixed)
+    with pytest.raises(pg.RehearsalError, match="control_drift"):
+        offline_store.apply(batch)
 
 
 def test_receipt_cannot_supply_entry_data(offline_store: pg.Store) -> None:
@@ -256,8 +320,12 @@ def test_interrupted_sql_and_lost_ack(
 
 
 @pytest.mark.parametrize("after_commit", [False, True])
+@pytest.mark.parametrize("precision_only", [False, True])
 def test_same_size_mismatch_at_each_boundary(
-    offline_store: pg.Store, monkeypatch: pytest.MonkeyPatch, after_commit: bool
+    offline_store: pg.Store,
+    monkeypatch: pytest.MonkeyPatch,
+    after_commit: bool,
+    precision_only: bool,
 ) -> None:
     fixed = controls(DATA)
     load = pg._load
@@ -268,6 +336,12 @@ def test_same_size_mismatch_at_each_boundary(
         observed = load(conn, generation)
         observations += 1
         if observations == (2 if after_commit else 1):
+            if precision_only:
+                first = observed.entries[0]
+                altered = first.row.model_copy(update={"price": Decimal("8.50")})
+                changed = first.model_copy(update={"row": altered})
+                assert first == changed and digest(first) != digest(changed)
+                return observed.model_copy(update={"entries": (changed, *observed.entries[1:])})
             return observed.model_copy(update={"entries": tuple(reversed(observed.entries))})
         return observed
 
@@ -429,6 +503,22 @@ def test_pg18_catalog_roundtrip_and_recovery(
         with pytest.raises(pg.RehearsalError, match="version_absent"):
             store.read(6)
         assert store.latest_synthetic() == fifth
+        for g, v in ((0, 6), (6, 0)):
+            with pytest.raises(IntegrityError) as rejected:
+                with transaction("foodpg01_writer", schema) as conn:
+                    conn.execute(
+                        text(
+                            "INSERT INTO foodpg01_catalog.generations VALUES (:g,'synthetic',:v,'','')"
+                        ),
+                        {"g": g, "v": v},
+                    )
+            assert getattr(rejected.value.orig, "sqlstate", None) == "23514"
+        with transaction("foodpg01_owner", schema) as conn:
+            conn.execute(
+                text("UPDATE foodpg01_catalog.links SET grams=grams*1.00 WHERE generation=1")
+            )
+        with pytest.raises(pg.RehearsalError, match="link_mismatch"):
+            store.read(1)
         with transaction("foodpg01_owner", schema) as conn:
             conn.execute(text("UPDATE foodpg01_catalog.links SET grams=grams+1 WHERE generation=5"))
         with pytest.raises(pg.RehearsalError, match="link_mismatch"):

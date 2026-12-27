@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import stat
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,17 +29,45 @@ class Approved(Frozen):
 @dataclass(frozen=True)
 class Notice:
     version: int
-    affected: int
+    received: int | None
     last_verified: int | None
     reason: str
     action: str
+    rejected_occurrences: int | None = None
+    held_identities: int | None = None
     source: str = "synthetic"
 
 
-def _read(path: Path) -> bytes:
-    if path.is_symlink() or not path.is_file():
+def _directory(path: Path) -> Path:
+    """Check the configured path before resolution under cooperative provisioning."""
+    if ".." in path.parts:
         raise OSError("source_unavailable")
-    with path.open("rb") as stream:
+    absolute = path.absolute()
+    for component in (*reversed(absolute.parents), absolute):
+        if not stat.S_ISDIR(component.lstat().st_mode):
+            raise OSError("source_unavailable")
+    if absolute.resolve(strict=True) != absolute:
+        raise OSError("source_unavailable")
+    return absolute
+
+
+def _present(path: Path) -> bool:
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(mode):
+        raise OSError("source_unavailable")
+    return True
+
+
+def _read(path: Path) -> bytes:
+    def regular_file(name: str, flags: int) -> int:
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    with open(path, "rb", opener=regular_file) as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise OSError("source_unavailable")
         raw = stream.read(MAX_BYTES + 1)
     if len(raw) > MAX_BYTES:
         raise ValueError("input_limit")
@@ -54,17 +84,27 @@ class Refresh:
     attempts: int = 0
 
     def _receive(self, version: int) -> Batch | None:
-        approved = self.approvals.resolve(strict=True)
-        inbox = self.directory.resolve(strict=True)
-        if approved.is_relative_to(inbox) or inbox.is_relative_to(approved):
+        approved = _directory(self.approvals)
+        inbox = _directory(self.directory)
+        if (
+            approved.is_relative_to(inbox)
+            or inbox.is_relative_to(approved)
+            or approved.samefile(inbox)
+        ):
             raise ValueError("shared_input_authority")
         name = f"synthetic-{version}.json"
         path = approved / name
-        if not path.exists() and not path.is_symlink():
-            if (inbox / name).exists():
+        delivered = _present(inbox / name)
+        if not _present(path):
+            if delivered:
                 raise ValueError("unapproved_delivery")
             return None
-        approval = Approved.model_validate_json(_read(path))
+        approval_bytes = _read(path)
+        approval = Approved.model_validate_json(approval_bytes)
+        if approval_bytes != approval.model_dump_json().encode():
+            raise ValueError("approval_drift")
+        if not delivered:
+            raise OSError("source_unavailable")
         raw = _read(inbox / name)
         if hashlib.sha256(raw).hexdigest() != approval.fingerprint:
             raise ValueError("source_drift")
@@ -89,10 +129,12 @@ class Refresh:
                 rejected = sum(r.result == "rejected" for r in catalog.outcomes)
                 self.notice = Notice(
                     catalog.version,
-                    max(held, rejected),
+                    len(catalog.outcomes),
                     self.last_verified,
                     "records_rejected",
                     "correct_records",
+                    rejected_occurrences=rejected,
+                    held_identities=held,
                 )
         return self.notice is None
 
@@ -100,7 +142,7 @@ class Refresh:
         """One check per interval. A restart first observes the durable import receipt."""
         if self.notice and self.notice.action not in ("retry", "correct_records"):
             return False
-        count = 0
+        count: int | None = None
         version = (self.last_verified or 0) + 1
         try:
             latest = self.store.latest_synthetic()

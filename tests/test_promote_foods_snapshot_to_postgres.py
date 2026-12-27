@@ -443,13 +443,8 @@ def _query_target_rows(base_url: str, schema_name: str) -> list[dict[str, object
     engine = create_engine(base_url, pool_pre_ping=True, future=True)
     try:
         with engine.connect() as connection:
-            rows = connection.execute(
-                text(
-                    "SELECT id, flags, nutrition_inputs_json, "
-                    "nutrition_provenance_json, nutrition_nutrient_confidence_json "
-                    f"FROM {schema_name}.foods ORDER BY id"
-                ),
-            ).mappings()
+            foods = _foods_table_metadata(schema_name).tables[f"{schema_name}.foods"]
+            rows = connection.execute(foods.select().order_by(foods.c.id)).mappings()
             return [dict(row) for row in rows]
     finally:
         engine.dispose()
@@ -697,6 +692,38 @@ def test_promotion_supports_legacy_snapshot_without_optional_json_columns(
         assert rows[0]["nutrition_inputs_json"] == []
         assert rows[0]["nutrition_provenance_json"] == {}
         assert rows[0]["nutrition_nutrient_confidence_json"] == {}
+    finally:
+        _drop_target_schema(base_url, schema_name)
+
+
+@pytest.mark.integration
+def test_empty_snapshot_preserves_seeded_target_and_publishes_no_report(tmp_path: Path) -> None:
+    module = _load_script_module()
+    base_url = _postgres_url_or_skip()
+    seed = _create_source_sqlite(
+        tmp_path / "seed.sqlite", _sample_source_rows(), include_foods_table=True
+    )
+    empty = _create_source_sqlite(tmp_path / "empty.sqlite", [], include_foods_table=True)
+    schema_name = f"test_promote_foods_{uuid.uuid4().hex[:12]}"
+    _, schema_url = _create_target_schema(base_url, schema_name, create_foods_table=True)
+    try:
+        _run_promotion(
+            module,
+            sqlite_path=seed,
+            pg_url=schema_url,
+            batch_size=1,
+            report_path=tmp_path / "seed.json",
+        )
+        before = _query_target_rows(base_url, schema_name)
+        assert len(before) == 2
+        report = tmp_path / REPORT_PATH_RELATIVE
+        config = module.PromotionConfig(
+            sqlite_path=empty, pg_url=schema_url, batch_size=1, report_path=report
+        )
+        with pytest.raises(module.PromotionError, match="^Empty foods snapshot$"):
+            module.run_promotion(config)
+        assert _query_target_rows(base_url, schema_name) == before
+        assert not report.exists()
     finally:
         _drop_target_schema(base_url, schema_name)
 

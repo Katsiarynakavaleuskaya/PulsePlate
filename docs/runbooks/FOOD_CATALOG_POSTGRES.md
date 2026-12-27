@@ -75,7 +75,7 @@ FOODPG01_TEST=1 python -m pytest -q -rs tests/test_catalog_postgres.py tests/tes
 ```
 
 Run this command serially. Inspect the collected IDs, native cases and all
-six legacy PostgreSQL results. Any skipped native case leaves native proof
+seven legacy PostgreSQL results. Any skipped native case leaves native proof
 incomplete. Confirm the sentinel is still 17 after teardown. The native
 round trip tests exercise contention, rejected links, reconciliation after
 a lost commit acknowledgement, an interrupted write and a changed link at
@@ -145,24 +145,38 @@ verified synthetic version, then looks for its immediate successor. Each
 batch has 1–256 records and at most 1 MiB. A materialized generation has
 at most 4,096 records plus holds combined, 16,384 links and 16 MiB. Plan
 storage for retained complete generations. Unknown fields, units, hash,
-format, source or count changes stop the batch. A source-level rejection
-does not delete a previous record. A rejected record blocks its dependent
-graph even if an old key exists. Correct the affected keys and resubmit
-their rejected dependents in a new version. Manual `Store.apply` is a
-trusted synthetic sandbox harness. It accepts the fixed controls or trusted
+format, source or count changes stop the batch.
+
+- A source-level `review_batch` rejection leaves version N uncommitted.
+  Stop the worker, verify the last committed version, correct the rejected
+  delivery and obtain its independent approval for the same expected N.
+  Restart with a fresh `Refresh` instance to clear the terminal notice.
+- A `correct_records` notice means version N committed with outstanding holds.
+  Earlier holds can persist even when N has no new rejections.
+  Dependents stay held even if an older key exists. Submit the
+  corrected keys and held dependents in the next approved version N+1.
+  The running worker can process that version without a restart.
+
+Manual `Store.apply` is a trusted synthetic sandbox harness.
+It accepts the fixed controls or trusted
 synthetic batches directly and does not authorize external inputs. It and the
 timer use the same database, advisory key and transaction. A different
 database cannot share that exclusion.
 
-Inspect the sanitized `notice` on failure. A transient failure is bounded
-to three attempts per worker. An uncertain commit requires reconciliation
+Inspect the sanitized `notice` on failure. An unknown received count is
+`None`. Rejected occurrences belong to the observed batch. Held identities
+also include dependent records from earlier batches. A failed check retains
+the shorter retry interval and only success advances the regular schedule.
+A transient failure is bounded to three attempts per worker. An uncertain commit requires reconciliation
 through a new connection before retry. Stop the worker, inspect the
 persisted generation and current pointer, and isolate any suspect version.
 Use `versions.activate(store, previous_generation, "pro_control")` to
 return to a previously exported verified snapshot. With no previous
-version, leave the reader disabled. Restore a schema-only scoped backup
-including the data into a second authorized, isolated instance of the
-same version and schema. Compare generation fingerprints, identities,
+version, leave the reader disabled. Use a backup scoped to
+`--schema=foodpg01_catalog` that contains both schema definitions and data.
+Omit `--schema-only` and `--data-only`. Restore that backup into a second
+authorized, isolated instance of the same version and schema.
+Compare generation fingerprints, identities,
 payloads, source versions, link targets, grams and receipts. Never restore
 the whole shared cluster. After evidence retention and verification, use
 `uninstall(receipt)` only for the exact disposable schema created by that run.

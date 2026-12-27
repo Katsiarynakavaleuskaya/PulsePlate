@@ -166,6 +166,17 @@ def test_partial_update_keeps_unrelated_rows_and_blocks_stale_dependencies() -> 
     assert {o.kind for o in fifth.outcomes} == {"recipe", "portion", "menu"}
 
 
+def test_precision_change_is_an_update_even_when_numbers_compare_equal() -> None:
+    food = controls(DATA).rows[0]
+    assert isinstance(food, Food) and str(food.price) == "8.5"
+    precise = food.model_copy(update={"price": Decimal("8.50")})
+    assert precise == food and precise.model_dump_json() != food.model_dump_json()
+    first = candidate(Batch(source="synthetic", version=1, rows=(food,)), None)
+    changed = candidate(Batch(source="synthetic", version=2, rows=(precise,)), first)
+    assert changed.outcomes[0].result == "updated"
+    assert changed.entries[0].row.model_dump_json() == precise.model_dump_json()
+
+
 def test_identity_units_and_statuses() -> None:
     base = controls(DATA)
     oats = base.rows[6]

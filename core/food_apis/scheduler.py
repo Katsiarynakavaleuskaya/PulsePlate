@@ -216,7 +216,8 @@ class DatabaseUpdateScheduler:
             except Exception:
                 logger.error("Catalog rehearsal failed")
                 completed_refresh = False
-            self.last_update_check = attempted
+            if completed_refresh:
+                self.last_update_check = attempted
             return completed_refresh
 
         async def _run_due_check() -> bool:

@@ -7,6 +7,7 @@ from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 
 from sqlalchemy import create_engine, text
@@ -59,15 +60,17 @@ _LOCK = (
 _DDL = (
     "CREATE SCHEMA foodpg01_catalog",
     """CREATE TABLE foodpg01_catalog.generations (
-        generation integer PRIMARY KEY, source text NOT NULL, version integer NOT NULL,
+        generation integer PRIMARY KEY CHECK(generation>0), source text NOT NULL,
+        version integer NOT NULL CHECK(version>0),
         receipt text NOT NULL, fingerprint text NOT NULL, UNIQUE(source,version))""",
     """CREATE TABLE foodpg01_catalog.entries (
-        generation integer REFERENCES foodpg01_catalog.generations,
+        generation integer NOT NULL CHECK(generation>0) REFERENCES foodpg01_catalog.generations,
         position integer NOT NULL, source text, kind text, key text,
-        version integer NOT NULL, payload text NOT NULL,
+        version integer NOT NULL CHECK(version>0), payload text NOT NULL,
         PRIMARY KEY(generation,source,kind,key), UNIQUE(generation,position))""",
     """CREATE TABLE foodpg01_catalog.links (
-        generation integer, source text, kind text, key text, position integer,
+        generation integer NOT NULL CHECK(generation>0), source text, kind text, key text,
+        position integer,
         target_kind text NOT NULL, target_key text NOT NULL, grams numeric NOT NULL CHECK(grams>0),
         PRIMARY KEY(generation,source,kind,key,position),
         FOREIGN KEY(generation,source,kind,key)
@@ -240,7 +243,23 @@ def _save(conn: Connection, catalog: Catalog) -> None:
         )
 
 
+def _link_identity(values: tuple[object, ...]) -> tuple[object, ...]:
+    # NUMERIC preserves fractional scale. Decimal equality alone loses this distinction.
+    grams = values[-1]
+    return (*values[:-1], format(grams, "f") if isinstance(grams, Decimal) else str(grams))
+
+
 def _load(conn: Connection, generation: int) -> Catalog:
+    if type(generation) is not int or generation <= 0:
+        raise RehearsalError("invalid_generation")
+    try:
+        return _load_stored(conn, generation)
+    except ValueError:
+        # Persisted JSON and graph failures concern the target, not the new delivery.
+        raise RehearsalError("storage_invalid") from None
+
+
+def _load_stored(conn: Connection, generation: int) -> Catalog:
     row = conn.execute(
         text(
             "SELECT source,version,receipt,fingerprint FROM foodpg01_catalog.generations "
@@ -285,8 +304,8 @@ def _load(conn: Connection, generation: int) -> Catalog:
         ),
         {"g": generation},
     )
-    if Counter(tuple(r) for r in links) != Counter(
-        tuple(link.values()) for link in _links(catalog)
+    if Counter(_link_identity(tuple(r)) for r in links) != Counter(
+        _link_identity(tuple(link.values())) for link in _links(catalog)
     ):
         raise RehearsalError("link_mismatch")
     return catalog
@@ -312,13 +331,15 @@ class Store:
                     "WHERE source='synthetic'"
                 )
             )
-            return _load(conn, generation) if generation else None
+            return _load(conn, generation) if generation is not None else None
 
     def apply(self, batch: Batch) -> Catalog:
         """Trusted sandbox harness for controls and synthetic data. No external admission."""
         batch = Batch.model_validate_json(batch.model_dump_json())
-        if batch.source == "pro_control" and batch != controls(Path(__file__).parents[2] / "data"):
-            raise RehearsalError("control_drift")
+        if batch.source == "pro_control":
+            fixed = controls(Path(__file__).parents[2] / "data")
+            if batch.model_dump_json() != fixed.model_dump_json():
+                raise RehearsalError("control_drift")
         staged: Catalog | None = None
         try:
             with _transaction(_WRITER, self.schema) as conn:
@@ -340,14 +361,19 @@ class Store:
                         ),
                         {"s": batch.source},
                     )
-                    if batch.version != (previous_version or 0) + 1:
+                    if previous_version is not None and (
+                        type(previous_version) is not int or previous_version <= 0
+                    ):
+                        raise RehearsalError("invalid_version")
+                    if batch.version != (1 if previous_version is None else previous_version + 1):
                         raise RehearsalError("version_gap")
                     latest = conn.scalar(
                         text("SELECT max(generation) FROM foodpg01_catalog.generations")
                     )
-                    expected = candidate(batch, _load(conn, latest) if latest else None)
+                    expected = candidate(batch, _load(conn, latest) if latest is not None else None)
                     _save(conn, expected)
-                    if _load(conn, expected.generation) != expected:
+                    stored = _load(conn, expected.generation)
+                    if stored.model_dump_json() != expected.model_dump_json():
                         raise RehearsalError("staging_mismatch")
                 staged = expected
         except SQLAlchemyError:
@@ -358,6 +384,6 @@ class Store:
             confirmed = self.read(expected.generation)
         except (SQLAlchemyError, RehearsalError, ValueError):
             raise RehearsalError("commit_unknown") from None
-        if confirmed != expected:
+        if confirmed.model_dump_json() != expected.model_dump_json():
             raise RehearsalError("readback_mismatch")
         return confirmed

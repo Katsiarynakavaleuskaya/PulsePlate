@@ -220,11 +220,12 @@ def candidate(batch: Batch, previous: Catalog | None) -> Catalog:
                 holds.add(identity)
                 result = "rejected"
             else:
-                result = (
-                    "added"
-                    if prior is None
-                    else "unchanged" if prior.row == item.row else "updated"
-                )
+                if prior is None:
+                    result = "added"
+                elif prior.row.model_dump_json() == item.row.model_dump_json():
+                    result = "unchanged"
+                else:
+                    result = "updated"
                 entries[identity] = item
                 holds.discard(identity)
             outcomes.append(
