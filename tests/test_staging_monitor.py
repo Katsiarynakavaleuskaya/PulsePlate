@@ -50,19 +50,50 @@ def _healthy(now: int) -> m.Json:
         "missing",
         "bad_id",
         "grace",
+        "yesterday_due",
+        "yesterday_late",
+        "early_trigger",
+        "late_trigger",
+        "before_cutoff",
+        "at_cutoff",
+        "after_cutoff",
+        "poll_gap",
+        "same_second_active",
+        "same_second_done",
+        "next_second_active",
+        "next_second_done",
     ],
 )
 def test_scheduled_backup_bound_to_service(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fault: str
 ) -> None:
-    now = 1_800_000_000 if fault != "grace" else 1_799_978_400
-    active = fault in ("active", "deadline", "late")
-    if active:
-        deadline = int(datetime(2027, 1, 15, 3, 15, tzinfo=timezone.utc).timestamp())
-        now = deadline + {"active": -1, "deadline": 0, "late": 1}[fault]
-    start = now - (27 * 3600 if fault == "aged" else 1200)
-    end = start + 10
-    dump = tmp_path / "backups" / "pulseplate_20270115_021500_aBcd1234.dump"
+    deadline = int(datetime(2027, 1, 15, 3, 15, tzinfo=timezone.utc).timestamp())
+    active = fault in ("active", "deadline", "late", "same_second_active", "next_second_active")
+    now = deadline + {"active": -1, "deadline": 0, "late": 1, "at_cutoff": 0}.get(fault, 60)
+    if fault in ("grace", "yesterday_late", "yesterday_due", "aged"):
+        now = deadline + 86400 + {"aged": 7200, "yesterday_due": 0}.get(fault, -1)
+    cutoff = deadline * 1_000_000
+    start = cutoff - 3600 * 1_000_000
+    if fault == "early_trigger":
+        start -= 1
+    elif fault == "late_trigger":
+        start = cutoff + 1
+    elif fault in ("poll_gap", "active", "deadline", "late"):
+        start = cutoff - 20 * 1_000_000
+    offsets = {
+        "before_cutoff": -1,
+        "at_cutoff": 0,
+        "after_cutoff": 1,
+        "yesterday_late": 1,
+        "poll_gap": 10 * 1_000_000,
+    }
+    end = cutoff + offsets[fault] if fault in offsets else start + 10 * 1_000_000
+    if fault.startswith(("same_second_", "next_second_")):
+        now = deadline - 3600 + 51
+        start = now * 1_000_000 + (1_000_000 if fault == "next_second_active" else 592_000)
+        end = now * 1_000_000 + (1_000_000 if fault == "next_second_done" else 845_000)
+    stamp = datetime.fromtimestamp(start // 1_000_000, timezone.utc).strftime("%Y%m%d_%H%M%S")
+    dump = tmp_path / "backups" / f"pulseplate_{stamp}_aBcd1234.dump"
     properties = {
         ("timer", "Unit", "UnitFileState", "s"): "enabled",
         ("timer", "Unit", "ActiveState", "s"): "inactive" if fault == "timer" else "active",
@@ -70,9 +101,9 @@ def test_scheduled_backup_bound_to_service(
         ("service", "Unit", "ActiveState", "s"): "activating" if active else "inactive",
         ("service", "Unit", "InvocationID", "ay"): [] if fault == "bad_id" else [170] * 16,
         ("service", "Service", "Result", "s"): "failed" if fault == "failed" else "success",
-        ("timer", "Timer", "LastTriggerUSec", "t"): 0 if fault == "missing" else start * 1_000_000,
-        ("service", "Service", "ExecMainStartTimestamp", "t"): start * 1_000_000,
-        ("service", "Service", "ExecMainExitTimestamp", "t"): end * 1_000_000,
+        ("timer", "Timer", "LastTriggerUSec", "t"): 0 if fault == "missing" else start,
+        ("service", "Service", "ExecMainStartTimestamp", "t"): start,
+        ("service", "Service", "ExecMainExitTimestamp", "t"): end,
     }
 
     def prop(path: str, iface: str, name: str, signature: str) -> object:
@@ -88,7 +119,7 @@ def test_scheduled_backup_bound_to_service(
                     "deploy.service" if fault == "wrong" else m.BACKUP_UNIT + ".service"
                 ),
                 "_SYSTEMD_INVOCATION_ID": ("b" if fault == "other_run" else "a") * 32,
-                "__REALTIME_TIMESTAMP": str(end * 1_000_000),
+                "__REALTIME_TIMESTAMP": str(end),
             }
         )
 
@@ -102,7 +133,7 @@ def test_scheduled_backup_bound_to_service(
                 st_nlink=1,
                 st_size=0 if fault == "partial" else 1024,
                 st_dev=tmp_path.stat().st_dev,
-                st_mtime=now + 1 if fault == "future" else end,
+                st_mtime_ns=(now + 1) * 1_000_000_000 if fault == "future" else end * 1000,
             )
         return original(path)
 
@@ -110,9 +141,9 @@ def test_scheduled_backup_bound_to_service(
     monkeypatch.setattr(m.security, "_systemd_property", prop)
     monkeypatch.setattr(m.security, "_native", journal)
     monkeypatch.setattr(Path, "lstat", observe)
-    if fault == "active":
+    if fault in ("active", "same_second_active"):
         assert m._backup(now) is None
-    elif fault in ("future", "none", "grace"):
+    elif fault in ("future", "none", "grace", "before_cutoff", "at_cutoff", "same_second_done"):
         assert m._backup(now) is (fault != "future")
     else:
         with pytest.raises(ValueError):

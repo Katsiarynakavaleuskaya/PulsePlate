@@ -23,7 +23,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
@@ -49,6 +49,7 @@ PROJECT_FILTER = "label=com.docker.compose.project=pulseplate-staging"
 SERVICES = ("app", "worker", "caddy", "postgres", "prometheus", "alertmanager")
 DO_ID = "594869239"
 BACKUP_UNIT = "pulseplate-postgres-backup"
+USEC_PER_SECOND = 1_000_000
 UNIT = "/org/freedesktop/systemd1/unit/pulseplate_2dpostgres_2dbackup_2e"
 RUNBOOK = (
     "https://github.com/Katsiarynakavaleuskaya/PulsePlate/blob/main/"
@@ -117,11 +118,11 @@ def _property(kind: str, interface: str, name: str, signature: str) -> object:
     return security._systemd_property(UNIT + kind, interface, name, signature)
 
 
-def _seconds(kind: str, iface: str, name: str) -> int:
+def _microseconds(kind: str, iface: str, name: str) -> int:
     stamp = _property(kind, iface, name, "t")
     if type(stamp) is not int or stamp <= 0:
         raise ValueError("missing systemd timestamp")
-    return stamp // 1_000_000
+    return stamp
 
 
 def _backup(now: int) -> bool | None:
@@ -129,12 +130,19 @@ def _backup(now: int) -> bool | None:
     _check(_property("timer", "Unit", "ActiveState", "s") == "active")
     _check(_property("timer", "Unit", "UnitFileState", "s") == "enabled")
     _check(_property("timer", "Timer", "Unit", "s") == BACKUP_UNIT + ".service")
-    trigger = _seconds("timer", "Timer", "LastTriggerUSec")
+    trigger = _microseconds("timer", "Timer", "LastTriggerUSec")
+    observed = now * USEC_PER_SECOND
+    # The observer reports whole seconds. Only its comparison admits the full second.
+    next_second = observed + USEC_PER_SECOND
+    _check(trigger < next_second)
+    # A late trigger never moves the UTC completion window, even between polls.
+    day = datetime.fromtimestamp(trigger // USEC_PER_SECOND, timezone.utc)
+    due = int(day.replace(hour=2, minute=15, second=0).timestamp()) * USEC_PER_SECOND
+    deadline = due + 3600 * USEC_PER_SECOND
+    _check(due <= trigger < deadline)
     current = _property("service", "Unit", "ActiveState", "s")
-    due = datetime.fromtimestamp(now, timezone.utc).replace(hour=2, minute=15, second=0)
-    deadline = due.timestamp() + 3600
     if current in ("activating", "active"):
-        _check(due.timestamp() <= trigger <= now < deadline)
+        _check(observed < deadline)
         return None
     _check(current == "inactive" and _property("service", "Service", "Result", "s") == "success")
     invocation = _property("service", "Unit", "InvocationID", "ay")
@@ -142,12 +150,13 @@ def _backup(now: int) -> bool | None:
         raise ValueError("unavailable invocation")
     _check(all(type(byte) is int and 0 <= byte <= 255 for byte in invocation) and any(invocation))
     identity = bytes(invocation).hex()
-    start = _seconds("service", "Service", "ExecMainStartTimestamp")
-    end = _seconds("service", "Service", "ExecMainExitTimestamp")
-    _check(trigger <= start <= trigger + 120 and start <= end <= now)
-    if now < deadline:
-        due -= timedelta(days=1)
-    _check(trigger >= due.timestamp() and now - end <= 26 * 3600)
+    start = _microseconds("service", "Service", "ExecMainStartTimestamp")
+    end = _microseconds("service", "Service", "ExecMainExitTimestamp")
+    _check(trigger <= start <= trigger + 120 * USEC_PER_SECOND)
+    _check(start <= end <= deadline and end < next_second)
+    # Yesterday's on-time dump expires exactly at today's 03:15 UTC deadline.
+    _check(observed < deadline + 24 * 3600 * USEC_PER_SECOND)
+    _check(observed - end <= 26 * 3600 * USEC_PER_SECOND)
     unit = BACKUP_UNIT + ".service"
     log = security._native(
         [
@@ -155,8 +164,8 @@ def _backup(now: int) -> bool | None:
             "--no-pager",
             "--output=json",
             "--lines=8",
-            "--since=@" + str(start),
-            "--until=@" + str(end + 1),
+            "--since=@" + str(start // USEC_PER_SECOND),
+            "--until=@" + str(end // USEC_PER_SECOND + 1),
             "_SYSTEMD_INVOCATION_ID=" + identity,
             "_SYSTEMD_UNIT=" + unit,
         ]
@@ -167,7 +176,7 @@ def _backup(now: int) -> bool | None:
     row = receipts[0]
     _check(row["_SYSTEMD_UNIT"] == unit)
     _check(row["_SYSTEMD_INVOCATION_ID"] == identity)
-    _check(start <= int(row["__REALTIME_TIMESTAMP"]) // 1_000_000 <= end)
+    _check(start <= int(row["__REALTIME_TIMESTAMP"]) <= end)
     dump = Path(row["MESSAGE"].removeprefix("Backup created: "))
     _check(dump.parent == VOLUME / "backups")
     _check(
@@ -176,7 +185,7 @@ def _backup(now: int) -> bool | None:
     st = dump.lstat()
     _check(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == 0)
     _check(st.st_dev == VOLUME.stat().st_dev and st.st_size > 0 and not st.st_mode & 0o077)
-    return start <= int(st.st_mtime) <= end
+    return start <= st.st_mtime_ns // 1000 <= end
 
 
 def _service_id(name: str) -> str:
