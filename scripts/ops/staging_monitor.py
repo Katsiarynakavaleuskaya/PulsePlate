@@ -7,6 +7,7 @@ credentials, request bodies, or dynamically selected targets enter the journal.
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import http.client
 import json
 import math
@@ -20,7 +21,7 @@ import stat
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -42,6 +43,8 @@ ALERTMANAGER = (
     "ghcr.io/katsiarynakavaleuskaya/pulseplate@"
     "sha256:d0b41c49b0aae987524941941ae154e99505baf94a75ff842e479dde2b321d96"
 )
+# The running Alertmanager normalizes and redacts its loaded configuration.
+ALERTMANAGER_CONFIG = "sha256:5ea684f79fd0ea139d17653ab6ecc4994e1922b21417515a58e27014160e1e2b"
 PROJECT_FILTER = "label=com.docker.compose.project=pulseplate-staging"
 SERVICES = ("app", "worker", "caddy", "postgres", "prometheus", "alertmanager")
 DO_ID = "594869239"
@@ -128,7 +131,10 @@ def _backup(now: int) -> bool | None:
     _check(_property("timer", "Timer", "Unit", "s") == BACKUP_UNIT + ".service")
     trigger = _seconds("timer", "Timer", "LastTriggerUSec")
     current = _property("service", "Unit", "ActiveState", "s")
-    if current in ("activating", "active") and 0 <= now - trigger < 3600:
+    due = datetime.fromtimestamp(now, timezone.utc).replace(hour=2, minute=15, second=0)
+    deadline = due.timestamp() + 3600
+    if current in ("activating", "active"):
+        _check(due.timestamp() <= trigger <= now < deadline)
         return None
     _check(current == "inactive" and _property("service", "Service", "Result", "s") == "success")
     invocation = _property("service", "Unit", "InvocationID", "ay")
@@ -139,8 +145,7 @@ def _backup(now: int) -> bool | None:
     start = _seconds("service", "Service", "ExecMainStartTimestamp")
     end = _seconds("service", "Service", "ExecMainExitTimestamp")
     _check(trigger <= start <= trigger + 120 and start <= end <= now)
-    due = datetime.fromtimestamp(now, timezone.utc).replace(hour=2, minute=15, second=0)
-    if now < due.timestamp() + 3600:
+    if now < deadline:
         due -= timedelta(days=1)
     _check(trigger >= due.timestamp() and now - end <= 26 * 3600)
     unit = BACKUP_UNIT + ".service"
@@ -189,6 +194,8 @@ def _service_id(name: str) -> str:
         ]
     ).strip()
     _check(re.fullmatch("[a-f0-9]{64}", cid) is not None)
+    label = '{{index .Config.Labels "com.docker.compose.oneoff"}}'
+    _check(security._native(["docker", "inspect", "-f", label, cid]).strip() == "False")
     if name == "alertmanager":
         image = security._native(["docker", "inspect", "-f", "{{.Config.Image}}", cid])
         _check(image.strip() == ALERTMANAGER)
@@ -340,7 +347,7 @@ def _api(path: str, *, local: bool) -> str:
         return "tls"
     except (KeyError, FileNotFoundError, PermissionError):
         return "access"
-    except (OSError, http.client.HTTPException, ValueError):
+    except (OSError, http.client.HTTPException, ValueError, RecursionError, OverflowError):
         return "path"
 
 
@@ -381,7 +388,7 @@ def _deadline(seconds: int) -> Iterator[None]:
         signal.signal(signal.SIGALRM, previous)
 
 
-def _external(now: int) -> Observations:
+def _external(now: int, *, clock: Callable[[], float] = time.time) -> Observations:
     try:
         with _deadline(3):
             outcome = _api("/health", local=False)
@@ -398,14 +405,24 @@ def _external(now: int) -> Observations:
     try:
         with _deadline(3):
             result["Telemetry"] = not _guest(now)
-    except (OSError, ValueError, http.client.HTTPException, TypeError, KeyError):
+    except (
+        OSError,
+        ValueError,
+        http.client.HTTPException,
+        TypeError,
+        KeyError,
+        OverflowError,
+        RecursionError,
+    ):
         result.update(Provider=True, Telemetry=None)
     try:
         heartbeat = _read(HEARTBEAT, owner=0)
         _check(set(heartbeat) == {"target", "observed"})
         _check(heartbeat["target"] == DO_ID and type(heartbeat["observed"]) is int)
-        result["Heartbeat"] = not 0 <= now - heartbeat["observed"] <= 300
-    except (OSError, KeyError, ValueError):
+        # The relay may have completed during either of the two network probes.
+        read_at = int(clock())
+        result["Heartbeat"] = read_at < now or not 0 <= read_at - heartbeat["observed"] <= 300
+    except (OSError, KeyError, ValueError, RecursionError, OverflowError):
         result["Heartbeat"] = True
     return result
 
@@ -456,6 +473,28 @@ def _forward(events: dict[str, int], now: int) -> None:
     if not events:
         return
     cid = _service_id("alertmanager")
+    status = security._read_json(
+        security._native(
+            [
+                "docker",
+                "exec",
+                cid,
+                "/bin/wget",
+                "-q",
+                "-T",
+                "3",
+                "-O",
+                "-",
+                "http://127.0.0.1:9093/api/v2/status",
+            ]
+        )
+    )
+    if not isinstance(status, dict):
+        raise ValueError("invalid Alertmanager status")
+    _check(status["versionInfo"]["version"] == "0.34.2")
+    original = status["config"]["original"]
+    _check(isinstance(original, str))
+    _check("sha256:" + hashlib.sha256(original.encode("utf-8")).hexdigest() == ALERTMANAGER_CONFIG)
     for name, start in events.items():
         _check(type(start) is int and 0 < abs(start) <= now)
         security._native(
@@ -480,32 +519,59 @@ def _forward(events: dict[str, int], now: int) -> None:
         )
 
 
-def _external_notice(events: dict[str, int], state: Json, now: int) -> None:
+def _queue_external(events: dict[str, int], state: Json, now: int, notify: bool) -> None:
+    """Persist cooldown transitions and at most one unsent summary per fixed signal."""
     last = state.setdefault("sent", {})
-    due = []
+    pending = state.setdefault("outbox", {})
     for name, start in events.items():
         _check(name in EXTERNAL)
         if start < 0:
             last.pop(name, None)
-        elif now - last.get(name, -86400) >= 86400:
-            due.append(name)
+            if name in pending and pending[name]["latest"] == -start:
+                pending[name]["recovered"] = now
+        elif notify and now - last.get(name, -86400) >= 86400:
+            entry = pending.setdefault(name, {"first": start})
+            entry.update(latest=start, recovered=None)
+
+
+def _external_notice(events: dict[str, int], state: Json, now: int) -> None:
+    due = state["outbox"]
+    _check(set(due) <= set(EXTERNAL))
     if not due:
         return
+    lines = []
+    for name, entry in sorted(due.items()):
+        first, latest, recovered = entry["first"], entry["latest"], entry["recovered"]
+        _check(type(first) is int and type(latest) is int and 0 < first <= latest <= now)
+        line = f"{name}: started {_utc(first)}"
+        if latest != first:
+            line += f", latest recurrence {_utc(latest)}"
+        if recovered is None:
+            _check(events.get(name) == latest)
+            line += ", recovery unconfirmed"
+        else:
+            _check(type(recovered) is int and latest <= recovered <= now)
+            line += f", recovered {_utc(recovered)}"
+        lines.append(line)
     message = EmailMessage()
     message["From"] = "alerts@alerts.pulseplate.app"
     message["To"] = RECIPIENT
     message["Subject"] = "PulsePlate staging observation: " + ", ".join(sorted(due))
-    message.set_content(f"Observed at {_utc(now)}. Inspect {RUNBOOK}")
+    message.set_content("\n".join([*lines, f"Observed at {_utc(now)}. Inspect {RUNBOOK}"]))
     message.add_alternative(
-        f'<p>Observed at {_utc(now)}. <a href="{RUNBOOK}">Staging runbook</a></p>', subtype="html"
+        "".join(f"<p>{line}</p>" for line in lines)
+        + f'<p>Observed at {_utc(now)}. <a href="{RUNBOOK}">Staging runbook</a></p>',
+        subtype="html",
     )
     with smtplib.SMTP_SSL(
         "smtp.resend.com", 2465, timeout=5, context=ssl.create_default_context()
     ) as sender:
         sender.login("resend", _credential("external-smtp"))
         _check(not sender.send_message(message))
-    for name in due:
-        last[name] = now
+    for name, entry in due.items():
+        if entry["recovered"] is None:
+            state["sent"][name] = now
+    due.clear()
 
 
 def _closures(events: dict[str, int]) -> dict[str, int]:
@@ -540,8 +606,11 @@ def _observe(profile: str, directory: Path, now: int, notify: bool) -> None:
         _local(_read(SAMPLE, owner=0), state, now) if profile == "local" else _external(now)
     )
     events = _advance(profile, state, observations, now)
+    state["notify"] = notify
     if profile == "local" and notify:
         state["pending"] = _closures(events)
+    if profile == "external":
+        _queue_external(events, state, now, notify)
     unknown = [name for name, failed in observations.items() if failed is None]
     print(
         json.dumps(
@@ -595,6 +664,7 @@ def _cycle(profile: str, phase: str, now: int) -> None:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             state = _read(directory / "state.json", owner=uid)
             _check(type(state["observed"]) is int and 0 <= now - state["observed"] < 40)
+            _check(state.get("notify") is notify)
             if notify:
                 _forward(state["events"], now)
                 closed = _closures(state["events"])

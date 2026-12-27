@@ -890,6 +890,9 @@ OPS-03A selection. A different release epoch requires separate review.
    systemd phase, 39 seconds total across the cycle. Check actual timer
    behavior and load first, external then local. Use a separate host
    approval to create the corresponding enabled marker for delivery.
+   The local sender requires the same enabled state at observation and
+   forwarding. A mode change between phases holds that cycle. Check
+   the next complete cycle instead of replaying a dry run.
    Compare the rendered units and installed timers before enabling
    `pulseplate-ops03@external.timer` or `pulseplate-ops03@local.timer`.
    Do not install duplicates. Follow the
@@ -900,6 +903,21 @@ OPS-03A selection. A different release epoch requires separate review.
    the daily checkpoint independently. Preserve all failure evidence.
    Do not restore application data or alter a release receipt as part
    of this rollback.
+
+#### Verify the active delivery route
+
+Before enabling local delivery, verify the trusted service labels and
+the pinned Alertmanager image. A Compose one-off container cannot act
+as a service, including the worker and sender. For Alertmanager 0.34.2
+the reviewed source `deploy/alertmanager/alertmanager.yml` has SHA-256
+`5dc1025c293763618febeb74c17edcb126ad943f9b20c2296c67847e9f977549`.
+The separate SHA-256 for the loaded, normalized and redacted UTF-8
+`config.original` returned by the private `/api/v2/status` is
+`5ea684f79fd0ea139d17653ab6ecc4994e1922b21417515a58e27014160e1e2b`.
+The sender checks this second value before forwarding. Preserve the
+reviewed receiver and both runbook links. If either identity changes,
+hold delivery for review. Never print raw status or repin from an
+untrusted live response.
 
 ### Operator shell test on the staging host
 

@@ -453,7 +453,8 @@ record_backup() {
         assert (tmp_path / "invoked").read_text() == "invoked\n"
 
 
-def test_ops03_manifest_reader_from_another_directory(tmp_path: Path) -> None:
+@pytest.mark.parametrize("link", ["none", "parent", "leaf", "hardlink"])
+def test_ops03_manifest_reader_from_another_directory(tmp_path: Path, link: str) -> None:
     """Use the real reader and the exact controller argument, without SSH."""
     script = DRIVER.read_text()
     start = script.index("PROMETHEUS_RUNTIME_REF=$(")
@@ -462,19 +463,31 @@ def test_ops03_manifest_reader_from_another_directory(tmp_path: Path) -> None:
     reader = reader.replace("scripts/ci/prometheus_source_image.py", '"$READER"')
     reader = reader.replace("/srv/pulseplate-staging/", "$DEPLOY_ROOT/")
     manifest = ROOT / "deploy/prometheus/image-manifest.json"
-    assert (
-        _shell(
-            'set -eu\ncd "$CASE_DIR"\n' + reader + '[[ $PROMETHEUS_RUNTIME_REF == "$EXPECTED" ]]',
-            {
-                "CASE_DIR": str(tmp_path),
-                "FIXTURE_PYTHON": sys.executable,
-                "DEPLOY_ROOT": str(ROOT / "deploy"),
-                "READER": str(ROOT / "scripts/ci/prometheus_source_image.py"),
-                "EXPECTED": json.loads(manifest.read_text())["selection"]["runtime_ref"],
-            },
-        )
-        == 0
+    deploy = tmp_path / "deploy"
+    folder = deploy / "prometheus"
+    folder.mkdir(parents=True)
+    leaf = folder / manifest.name
+    if link == "parent":
+        folder.rmdir()
+        folder.symlink_to(manifest.parent, target_is_directory=True)
+    elif link == "leaf":
+        leaf.symlink_to(manifest)
+    else:
+        shutil.copyfile(manifest, leaf)
+        if link == "hardlink":
+            (tmp_path / "extra").hardlink_to(leaf)
+    code = 'set -eu\ncd "$CASE_DIR"\n' + reader + '[[ $PROMETHEUS_RUNTIME_REF == "$EXPECTED" ]]'
+    result = _shell(
+        code,
+        {
+            "CASE_DIR": str(tmp_path),
+            "FIXTURE_PYTHON": sys.executable,
+            "DEPLOY_ROOT": str(deploy),
+            "READER": str(ROOT / "scripts/ci/prometheus_source_image.py"),
+            "EXPECTED": json.loads(manifest.read_text())["selection"]["runtime_ref"],
+        },
     )
+    assert (result == 0) is (link == "none")
 
 
 def test_ops03_tag_and_digest_require_independent_registry_reads(tmp_path: Path) -> None:
@@ -586,7 +599,11 @@ def test_ops03_raw_postgres_registry(tmp_path: Path, fault: str) -> None:
     (tmp_path / "postgres-pgvector/image-manifest.json").write_text(json.dumps(pin))
     (tmp_path / "config.json").write_text(json.dumps({"auths": {"ghcr.io": {"auth": "YWJj"}}}))
     (tmp_path / "index").write_text(json.dumps(index))
-    (tmp_path / "child").write_bytes(raw + (b"\n" if fault == "raw" else b""))
+    wire = raw.replace(b"\n", b" ", 1) if fault == "raw" else raw
+    if fault == "raw":
+        assert wire != raw and len(wire) == len(raw)
+        assert json.loads(wire) == child
+    (tmp_path / "child").write_bytes(wire)
     script = DRIVER.read_text().split("verify_postgres_registry() {\n", 1)[1]
     script = script.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
     transport = """
@@ -755,3 +772,20 @@ def test_registry_selection_pins_exact_roles(tmp_path: Path, fault: str) -> None
         },
     )
     assert (rc == 0) is (fault == "none")
+
+
+def test_lost_host_receipt_blocks_replay(tmp_path: Path) -> None:
+    script = DRIVER.read_text()
+    guard = next(line for line in script.splitlines() if line.startswith("[[ ! -e $receipt"))
+    claim = script[script.index('mkdir -m 700 -- "$receipt"') : script.index("phase=driver")]
+    receipt = tmp_path / "receipt"
+    env = {"CASE": str(receipt)}
+    code = 'set -eu\nreceipt="$CASE"\nset -- apply b c d 71\n' + guard + "\n" + claim
+    assert _shell(code + "exit 75", env) == 75
+    assert (receipt / "run-id").read_text() == "71\n"
+    assert not (receipt / "host-status").exists()
+    assert _shell(code, env) == 1
+    dangling = tmp_path / "dangling"
+    dangling.symlink_to(tmp_path / "absent")
+    assert _shell(code, {"CASE": str(dangling)}) == 1
+    assert not (tmp_path / "absent").exists()

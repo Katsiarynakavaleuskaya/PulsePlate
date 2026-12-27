@@ -356,7 +356,10 @@ for image in images:
         sys.exit(1)
     print(image)
 ')
-mapfile -t selected_refs <<<"$registry_images"
+selected_refs=()
+while IFS= read -r ref; do
+    selected_refs+=("$ref")
+done <<<"$registry_images"
 [[ ${#selected_refs[@]} == 5 ]]
 } 8<&-
 if [[ $1 == preflight ]]; then exit 0; fi

@@ -872,7 +872,9 @@ The backup checker binds the active timer's last trigger to the service
 start, finish, result and invocation ID. It selects that invocation's
 single publication line and verifies its private regular dump on the
 admitted device. Preserve the 02:15 UTC backup and 04:15 UTC checkpoint
-windows. A new pre-deploy dump cannot replace scheduled evidence.
+windows. The completion deadline is 03:15 UTC, even for a late start.
+A job still running at that instant is overdue. A new pre-deploy dump
+cannot replace scheduled evidence.
 A successful timer check does not establish recoverability. Restore a
 copy only in an approved isolated environment and record what was compared.
 
@@ -884,6 +886,19 @@ cycle. Keep the existing 30-second group wait, five-minute group interval,
 24-hour repeat and disabled resolved email. Expiry alone cannot prove
 recovery. The independent sender must function without the staging host,
 its Alertmanager or a successful DigitalOcean API call.
+
+The external observer measures heartbeat age when it reads the relay
+after probing the network. A provider decoding failure leaves guest
+telemetry unknown. It does not stop independent notification.
+The sender saves one bounded unsent summary per signal before attempting
+SMTP. It retains the first opening, latest recurrence and observed recovery
+across restarts. Retries continue while enabled, including incidents that
+recovered before delivery. The next incident starts without the previous
+cooldown, even when a different notice failed in the same cycle.
+An observation-only incident that already recovered is never backfilled.
+A disconnect after SMTP acceptance and before recording success can
+produce a duplicate. Reconcile the recorded opening times with the inbox
+before treating that duplicate as a distinct outage.
 
 Use a separate authorized synthetic target for outage exercises. Keep
 the live host and its thresholds intact. For each approved channel, the
