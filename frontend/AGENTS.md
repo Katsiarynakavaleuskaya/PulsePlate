@@ -47,6 +47,17 @@
   before/after observations do not prove continuous filesystem exclusivity.
   Python contracts bind the reviewed command, carrier and required order before
   tests/build; their digest does not prove native execution or whole-frontend health.
+- Run `npm run lint` from `frontend/` for all `src/**/*.{ts,tsx}` with zero
+  warnings. Only `**/*.d.ts` and the exact `src/api/schema.ts` are excluded.
+  Tests, stories and `src/styles/tokens.ts` stay in scope. Keep the three
+  narrower commands above. Frontend CI runs the full command after them and
+  before Vitest and the production build.
+  The CLI reports ESLint's selection. The earlier native control independently
+  compares all regular `src` paths in the stage-zero Git index and checkout
+  before filtering, rejects ignored members, and requires exactly one clean
+  result per selected path with no suppressed diagnostics. Fixture cleanup
+  compares the original paths and file hashes on both success and failure.
+  These checks describe the observed snapshot and do not cover files outside `src`.
 - Tailwind uses the existing PostCSS configuration and explicit `@config`/`@source`
   declarations in `src/index.css`; keep source discovery limited to `index.html`
   and `src/**/*.{ts,tsx}`. When changing discovery, verify that adding an in-scope
