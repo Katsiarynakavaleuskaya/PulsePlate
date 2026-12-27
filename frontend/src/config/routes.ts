@@ -1,15 +1,16 @@
-import { ComponentType } from 'react';
-import Home from '../pages/Home';
-import Plate from '../pages/Plate';
-import Progress from '../pages/Progress';
-import Profile from '../pages/Profile';
+import { lazy, type ComponentType } from 'react';
 import EnterKey from '../pages/Onboarding/EnterKey';
 import WelcomeGateV1 from '../pages/Onboarding/WelcomeGateV1';
-import NutritionSetup from '../pages/NutritionSetup';
 import BMICalculatePage from '../pages/BMI/BMICalculatePage';
 import ProPaywallPage from '../pages/Pro/ProPaywallPage';
-import DesignSystemPage from '../pages/DesignSystemPage';
 import PulsePlateMarketingPage from '../pages/Marketing/PulsePlateMarketingPage';
+
+const Home = lazy(() => import('../pages/Home'));
+const Plate = lazy(() => import('../pages/Plate'));
+const Progress = lazy(() => import('../pages/Progress'));
+const Profile = lazy(() => import('../pages/Profile'));
+const NutritionSetup = lazy(() => import('../pages/NutritionSetup'));
+const DesignSystemPage = lazy(() => import('../pages/DesignSystemPage'));
 
 export interface RouteConfig {
   path: string;
