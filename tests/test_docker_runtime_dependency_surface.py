@@ -10253,6 +10253,7 @@ def _dep_source_fixture(
     ci, cd = ".github/workflows/ci.yml", ".github/workflows/cd.yml"
     baseline = ".secrets.baseline"
     paths = _DEP_SOURCE_TEST_PINS | {
+        "tests/test_alertmanager_compress_admission.py",
         "docs/security/CVE-2026-146838-glibc.md",
         "docs/security/CVE-2026-91094-dpkg.md",
         "tests/test_trivy_ignore_policy_expiry.py",
@@ -10265,7 +10266,7 @@ def _dep_source_fixture(
         "tests/test_docker_workflow_build_path_contract.py",
     }
     assert len(_DEP_SOURCE_TEST_PINS) == 9
-    assert len(paths) == 19
+    assert len(paths) == 20
     assert paths == runtime_surface._DEP_SOURCE_PATHS
     assert _DEP_SOURCE_TEST_PINS == runtime_surface._DEP_SOURCE_BLOBS.keys()
     original: dict[str, tuple[str, bytes]] = {}
@@ -10342,6 +10343,9 @@ def _dep_source_fixture(
         target["deploy/prometheus/prometheus.yml"] = ("100644", b"unrelated")
     elif fault == "missing":
         target["RUNBOOK_AGENT.md"] = original["RUNBOOK_AGENT.md"]
+    elif fault == "missing-history-test":
+        history_test = "tests/test_alertmanager_compress_admission.py"
+        target[history_test] = original[history_test]
     elif fault == "delete":
         del target["scripts/AGENTS.md"]
     elif fault == "premature":
@@ -10402,6 +10406,7 @@ def _dep_source_fixture(
         ("base", "publisher_dep_source_identity"),
         ("old-pr", "publisher_dep_source_identity"),
         ("missing", "publisher_dep_source_inventory"),
+        ("missing-history-test", "publisher_dep_source_inventory"),
         ("delete", "publisher_dep_source_regular_file"),
         ("mode", "publisher_dep_source_regular_file"),
         ("symlink", "publisher_repair_complete_maintenance_delta"),
@@ -10449,12 +10454,13 @@ def test_dep_source_live_and_squash_retain_original_producer_and_callers(
         if historical:
             pr.update(state="closed", merged=True)
             paths.update((".github/workflows/ci.yml", ".github/workflows/cd.yml"))
-            assert len(paths) == 21
+            assert len(paths) == 22
         runtime_surface.require_dispatched_publisher_repair_paths(
             read, 3001, grant, paths, historical=historical
         )
         for incomplete in (
             paths - {"Dockerfile"},
+            paths - {"tests/test_alertmanager_compress_admission.py"},
             {"scripts/ci/check_docker_runtime_dependency_surface.py"},
             set(),
         ):

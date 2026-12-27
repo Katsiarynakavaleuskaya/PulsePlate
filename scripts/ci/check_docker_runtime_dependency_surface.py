@@ -3634,11 +3634,12 @@ _DEP_SOURCE_BLOBS = {
 }
 _DEP_SOURCE_BASELINES = (
     "c112f0c9e6d39d4293194b5770707b76f57129910367d179284b7c75c24362d8",  # pragma: allowlist secret - public scanner projection
-    "c21b9ca095fa56d9a83ee6e23b4583835d99d71d61af28e15861bc7767a35999",  # pragma: allowlist secret - public scanner projection
+    "af8810cf5f215e155c506a05bcab443f0be1fb602562f3d466aef73aad03b0f8",  # pragma: allowlist secret - public scanner projection
 )
 _DEP_SOURCE_PATHS = frozenset(
     {
         *_DEP_SOURCE_BLOBS,
+        "tests/test_alertmanager_compress_admission.py",
         "docs/security/CVE-2026-146838-glibc.md",
         "docs/security/CVE-2026-91094-dpkg.md",
         "tests/test_trivy_ignore_policy_expiry.py",
