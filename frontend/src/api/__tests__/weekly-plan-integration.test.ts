@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { getWeeklyPlan } from '../premium/weekly-plan';
-import type { WeeklyMealPlanResponse, ProWeekPlanRequest } from '../premium/weekly-plan';
+import {
+  getWeeklyPlan,
+  type WeeklyMealPlanResponse,
+  type ProWeekPlanRequest,
+} from '../premium/weekly-plan';
 
 vi.mock('../client', () => ({
   api: vi.fn(),
