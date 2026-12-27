@@ -27,9 +27,36 @@ if (!i18n.isInitialized) {
     .use(initReactI18next)
     .init({
       resources: {
-        en: { translation: en as Record<string, unknown> },
-        ru: { translation: ru as Record<string, unknown> },
-        es: { translation: es as Record<string, unknown> },
+        en: {
+          translation: {
+            ...en,
+            route: {
+              loading: "Loading page…",
+              error: "We couldn’t load this page. Check your connection or refresh the page.",
+              reload: "Refresh page",
+            },
+          },
+        },
+        ru: {
+          translation: {
+            ...ru,
+            route: {
+              loading: "Загрузка страницы…",
+              error: "Не удалось загрузить страницу. Проверьте подключение к интернету или обновите страницу.",
+              reload: "Обновить страницу",
+            },
+          },
+        },
+        es: {
+          translation: {
+            ...es,
+            route: {
+              loading: "Cargando página…",
+              error: "No se pudo cargar esta página. Comprueba tu conexión o actualiza la página.",
+              reload: "Actualizar página",
+            },
+          },
+        },
       },
       lng: detectLanguage(),
       fallbackLng: "en",
