@@ -1,10 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { getTargets } from '../premium/targets';
-import { getPlate } from '../premium/plate';
-import type { TargetsRequest, TargetsApiResponse } from '../premium/types';
-import type { PlateRequest } from '../premium/types';
-import type { PlateResponse } from '../premium/plate';
-import { PRO_NUTRITION_TARGETS_PATH, PRO_NUTRITION_PLATE_PATH } from '../client';
+import { getPlate, type PlateResponse } from '../premium/plate';
+import type { TargetsRequest, TargetsApiResponse, PlateRequest } from '../premium/types';
+import { api, PRO_NUTRITION_TARGETS_PATH, PRO_NUTRITION_PLATE_PATH } from '../client';
 
 // Mock the API client
 vi.mock('../client', async () => {
@@ -14,8 +12,6 @@ vi.mock('../client', async () => {
     api: vi.fn(),
   };
 });
-
-import { api } from '../client';
 
 describe('WHO Targets API Integration', () => {
   const mockApi = vi.mocked(api);

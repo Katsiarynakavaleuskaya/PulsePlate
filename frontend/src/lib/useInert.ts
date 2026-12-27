@@ -1,5 +1,4 @@
-import type { MutableRefObject } from "react";
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, type MutableRefObject } from "react";
 
 /** Matches interactive descendants we neutralize when `inert` is unsupported. */
 const FOCUSABLE_SELECTOR =
