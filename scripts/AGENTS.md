@@ -306,7 +306,7 @@ installed release checksums separately with
 remain bound to the release source. W changes only the two caller pins.
 
 For DEP-SOURCE-01 on `codex/dep-source-01-december-native-review`, bind the
-authenticated PR to base B `0153b2be7dbb7a7216dedcfa1583283b8aba7142`.
+authenticated PR to base B `e48e8dfd9a0a0505c9f0c2654e5157c0e1694008`.
 Select this rule by PR identity even when the local file list is incomplete.
 Verify the exact 14 regular changes from B to K in
 `_dep_source_controller_delta`, including both Git blobs for each of the seven

@@ -3592,7 +3592,7 @@ def _am_history_controller_delta(
 # independently designated K can supply the checker and its supporting docs/tests.
 _DEP_SOURCE_BRANCH = "codex/dep-source-01-december-native-review"
 _DEP_SOURCE_BASE = (
-    "0153b2be7dbb7a7216dedcfa1583283b8aba7142"  # pragma: allowlist secret - #2535 squash
+    "e48e8dfd9a0a0505c9f0c2654e5157c0e1694008"  # pragma: allowlist secret - #2487 squash
 )
 _DEP_SOURCE_BLOBS = {
     ".dockerignore": (

@@ -16,6 +16,7 @@ isolated and network-free under their original qualification handoff.
 ## December 27 source review
 
 DEP-SOURCE-01 reviewed the ten inputs from `0153b2be7` on 2026-12-27.
+The new base `e48e8dfd9` after #2487 has the same ten catalog inputs.
 Retain eight inputs and replace the two linked archives below. Keep
 `generated_at` at 2026-10-04. The [catalog](scripts/ci/docker_source_artifacts.json)
 owns the archive names, exact URLs, SHA3-256 values and effective deadline.
