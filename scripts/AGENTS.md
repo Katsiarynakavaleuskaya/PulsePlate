@@ -492,6 +492,16 @@ artifacts identify the preceding selection through `5fd5c2cf`.
 
 ### Monitoring image and checkpoint verification
 
+For the protected staging controller, run the installed Prometheus reader
+with the absolute manifest under the verified deploy root. Bind all six
+service names to their exact five references. Before recording an attempt,
+check the PostgreSQL tag's single supported platform descriptor and hash
+the raw selected child bytes against its size and digest. Verify the
+config descriptor separately. Keep registry authentication in the apply
+phase only and repeat the timer-window check after the network reads.
+Exercise this path with isolated fixtures in
+`tests/test_staging_manual_workflow.py`. A consumed receipt stays consumed.
+
 Before a long check on a fresh VPS receiver, follow the
 [remote preparation procedure](../docs/dev/REMOTE_DEVELOPMENT.md#agentoperator-quick-path).
 Check the selected controller in that receiver and use the development
