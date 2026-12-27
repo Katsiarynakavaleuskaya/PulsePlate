@@ -15,7 +15,7 @@ import asyncio
 import logging
 import signal
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from types import FrameType
 from typing import Any
@@ -57,12 +57,16 @@ class DatabaseUpdateScheduler:
         max_retries: int = 3,
         *,
         install_signal_handlers: bool = True,
+        catalog_refresh: Callable[[], bool] | None = None,
     ) -> None:
         self.update_interval = timedelta(hours=update_interval_hours)
         self.retry_interval = timedelta(minutes=retry_interval_minutes)
         self.max_retries = max_retries
+        self._catalog_refresh = catalog_refresh
 
-        self.update_manager = DatabaseUpdateManager(update_interval_hours=update_interval_hours)
+        if catalog_refresh is None:
+            self.update_manager = DatabaseUpdateManager(update_interval_hours=update_interval_hours)
+            self.update_manager.add_update_callback(self._on_update_complete)
 
         # State tracking
         self.is_running = False
@@ -73,9 +77,6 @@ class DatabaseUpdateScheduler:
         self._update_task: asyncio.Task[None] | None = None
         self._shutdown_task: asyncio.Task[None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
-
-        # Setup update callbacks
-        self.update_manager.add_update_callback(self._on_update_complete)
 
         # Preserve direct-constructor compatibility while allowing the API
         # singleton to leave process signal ownership to FastAPI lifespan.
@@ -153,8 +154,8 @@ class DatabaseUpdateScheduler:
             except asyncio.CancelledError:
                 pass
 
-        # Close update manager
-        await self.update_manager.close()
+        if self._catalog_refresh is None:
+            await self.update_manager.close()
 
         logger.info("Database update scheduler stopped")
 
@@ -196,6 +197,27 @@ class DatabaseUpdateScheduler:
         propagate_lease_errors: bool = False,
     ) -> bool:
         """Check for updates through the canonical attempt-scoped lease."""
+
+        # Explicit, catalog-only rehearsal. Do not initialize the app database or
+        # schedule provider downloads. The writer owns the target transaction lease.
+        if self._catalog_refresh is not None:
+            attempted = now_utc()
+            if not self._should_check_for_updates(attempted):
+                return True
+            task = asyncio.create_task(asyncio.to_thread(self._catalog_refresh))
+            try:
+                completed_refresh = await asyncio.shield(task)
+            except asyncio.CancelledError:
+                try:
+                    await task
+                except Exception:
+                    logger.error("Catalog rehearsal failed during shutdown")
+                raise
+            except Exception:
+                logger.error("Catalog rehearsal failed")
+                completed_refresh = False
+            self.last_update_check = attempted
+            return completed_refresh
 
         async def _run_due_check() -> bool:
             # The authoritative due check must happen after lease acquisition.
@@ -304,6 +326,9 @@ class DatabaseUpdateScheduler:
             dict of update results by source
         """
 
+        if self._catalog_refresh is not None:
+            raise SchedulerConfigurationError("Rehearsal worker has no provider updates")
+
         async def _run_forced_update() -> dict[str, UpdateResult]:
             await refresh_update_version_state(self.update_manager)
             results: dict[str, UpdateResult] = {}
@@ -349,7 +374,9 @@ class DatabaseUpdateScheduler:
                 "update_interval_hours": self.update_interval.total_seconds() / 3600,
                 "retry_counts": self.retry_counts.copy(),
             },
-            "databases": self.update_manager.get_database_status(),
+            "databases": (
+                self.update_manager.get_database_status() if self._catalog_refresh is None else {}
+            ),
         }
 
         return status

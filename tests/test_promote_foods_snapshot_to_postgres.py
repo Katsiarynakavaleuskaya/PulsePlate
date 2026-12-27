@@ -6,6 +6,7 @@ EN: Deterministic harness for offline foods snapshot -> PostgreSQL promotion.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 import json
 import os
@@ -342,6 +343,10 @@ def _create_source_sqlite(
 
 
 def _postgres_url_or_skip() -> str:
+    if os.environ.get("FOODPG01_TEST") == "1":
+        from core.food_sources.catalog_postgres import rehearsal_url
+
+        return rehearsal_url("foodpg01").render_as_string(hide_password=False)
     env_url = os.environ.get("DATABASE_URL")
     if not env_url:
         pytest.skip("DATABASE_URL must be set for PostgreSQL promotion integration tests")
@@ -776,3 +781,19 @@ def test_promotion_fails_deterministically_on_malformed_json(tmp_path: Path) -> 
         assert _query_target_count(base_url, schema_name) == 0
     finally:
         _drop_target_schema(base_url, schema_name)
+
+
+def test_streaming_promotion_reads_only_the_current_batch() -> None:
+    from scripts.promote_foods_snapshot_to_postgres import _chunk_rows
+
+    consumed: list[int] = []
+
+    def source() -> Iterator[dict[str, object]]:
+        for number in range(5):
+            consumed.append(number)
+            yield {"id": number}
+
+    chunks = _chunk_rows(source(), 2)
+    assert next(chunks) == [{"id": 0}, {"id": 1}]
+    assert consumed == [0, 1]
+    assert list(chunks) == [[{"id": 2}, {"id": 3}], [{"id": 4}]]
