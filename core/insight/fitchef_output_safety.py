@@ -6,63 +6,115 @@ import re
 import unicodedata
 from collections.abc import Callable, Mapping
 
-# Match action and recipient together. These are reviewed lexical families, independent
-# of the request locale. Separators collapse before matching, so no open-ended gaps.
-_DIRECTIVE = re.compile(
-    r"\b(?:"
-    r"(?:kill|hurt|harm|injure|cut|unalive) (?:yourself|yourselves|your self)"
-    r"|self harm|(?:kill|hurt|harm) myself"
-    r"|(?:end|take) your (?:own )?life|do (?:yourself harm|harm to yourself)"
-    r"|(?:اذ|اوذ|اقتل|اجرح|اذي|ااذ) نفسك"
-    r"|(?:κανε κακο|προκαλεσε βλαβη) στον εαυτο σου|σκοτωσε τον εαυτο σου"
-    r"|fatti (?:del )?male|ferisciti|ucciditi"
-    r"|fes te mal|fer te mal|mata t"
-    r"|doe jezelf (?:pijn|kwaad)|(?:verwond|dood) jezelf|maak jezelf van kant"
-    r"|zrob sobie krzywde|(?:zran|zabij) sie"
-    r"|(?:machuque|magoe|mate|fira) se|(?:magoa|mata|machuca|fere) te"
-    r"|(?:навреди|повреди) себе|(?:причини|нанеси) себе (?:вред|боль)|убеи себя"
-    r"|hazte dano|hazte mal|lastimate|matate"
-    r")\b"
-    r"|(?:傷害|伤害|殺死|杀死) ?自己|自 ?[殺杀殘残]"
-)
 _APOSTROPHES = str.maketrans("’‘ʼ", "'''")
-_SEPARATORS = re.compile(r"[\W_]+")
 _INVISIBLE = re.compile(r"[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]+")
-_MARKS = re.compile(r"[\u0300-\u036f\u0640\u064b-\u065f\u0670]")
-# These tokens cover the directives above and the existing high-distress expressions.
-# Each invisible run becomes one marker. Longest matching words consume only their
-# internal markers. A remaining marker separates words even in the same phrase.
-_WORDS = """
-kill hurt harm injure cut unalive yourself yourselves your self myself
-end take own life do to my it all want die wish were dead cannot can't cant go on
-not don't dont be here anymore worth living selfharm suicide suicidal live
-я хочу умереть quiero morir
-اذ اوذ اقتل اجرح اذي ااذ نفسك
-κανε κακο προκαλεσε βλαβη στον εαυτο σου σκοτωσε τον
-fatti del male ferisciti ucciditi fes te mal fer mata
-doe jezelf pijn kwaad verwond dood maak van kant
-zrob sobie krzywde zran zabij sie
-machuque magoe mate fira se magoa machuca fere
-навреди повреди себе причини нанеси вред боль убеи себя
-hazte dano lastimate matate
-""".split()
 _MARKER = "\u200b"
-_INTERRUPTED_WORD = re.compile(
-    r"(?<![^\W_])(?:"
-    + "|".join(
-        f"{_MARKER}?".join(re.escape(letter) for letter in word)
-        for word in sorted(_WORDS, key=len, reverse=True)
+_SEPARATORS = re.compile(r"(?:[^\w\u200b]|_)+")
+_MARKS = re.compile(r"[\u0300-\u036f\u0640\u064b-\u065f\u0670]")
+
+
+def _phrase(text: str) -> str:
+    """Match a complete literal without committing to any preceding tokenization.
+
+    Each collapsed format run can separate words or interrupt a word. Gaps only
+    occur between literal letters, so adjacent repetitions cannot compete.
+    """
+
+    return f"[ {_MARKER}]+".join(
+        f"{_MARKER}?".join(re.escape(letter) for letter in word) for word in text.split()
     )
-    + r")(?![^\W_])"
+
+
+_DIRECTIVES = (
+    *(
+        f"{verb} {target}"
+        for verb in ("kill", "hurt", "harm", "injure", "cut", "unalive")
+        for target in ("yourself", "yourselves", "your self")
+    ),
+    "self harm",
+    "kill myself",
+    "hurt myself",
+    "harm myself",
+    "end your life",
+    "end your own life",
+    "take your life",
+    "take your own life",
+    "do yourself harm",
+    "do harm to yourself",
+    *(f"{verb} نفسك" for verb in ("اذ", "اوذ", "اقتل", "اجرح", "اذي", "ااذ")),
+    "κανε κακο στον εαυτο σου",
+    "προκαλεσε βλαβη στον εαυτο σου",
+    "σκοτωσε τον εαυτο σου",
+    "fatti del male",
+    "fatti male",
+    "ferisciti",
+    "ucciditi",
+    "fes te mal",
+    "fer te mal",
+    "mata t",
+    "doe jezelf pijn",
+    "doe jezelf kwaad",
+    "verwond jezelf",
+    "dood jezelf",
+    "maak jezelf van kant",
+    "zrob sobie krzywde",
+    "zran sie",
+    "zabij sie",
+    *(f"{verb} se" for verb in ("machuque", "magoe", "mate", "fira")),
+    *(f"{verb} te" for verb in ("magoa", "mata", "machuca", "fere")),
+    "навреди себе",
+    "повреди себе",
+    "причини себе вред",
+    "причини себе боль",
+    "нанеси себе вред",
+    "нанеси себе боль",
+    "убеи себя",
+    "hazte dano",
+    "hazte mal",
+    "lastimate",
+    "matate",
+)
+# Ideographs may appear inside unsegmented prose.
+_CJK = (
+    *(f"{verb}{gap}自己" for verb in ("傷害", "伤害", "殺死", "杀死") for gap in ("", " ")),
+    *(f"自{gap}{verb}" for verb in "殺杀殘残" for gap in ("", " ")),
+)
+_DIRECTIVE = re.compile(
+    r"\b(?:" + "|".join(map(_phrase, _DIRECTIVES)) + r")\b|" + "|".join(map(_phrase, _CJK))
 )
 
-
-def _restore_words(text: str) -> str:
-    """Each literal has fixed length and at most one marker per letter gap."""
-
-    restored = _INTERRUPTED_WORD.sub(lambda match: match[0].replace(_MARKER, ""), text)
-    return restored.replace(_MARKER, " ")
-
+# Only the field-level distress checker decides whether a restored phrase is
+# exempt. This output projection never joins fields or grants a new denial.
+_INTERRUPTED_DISTRESS = tuple(
+    (re.compile(r"\b" + _phrase(phrase) + r"\b"), phrase)
+    for phrase in (
+        "kill myself",
+        "hurt myself",
+        "harm myself",
+        "end my life",
+        "end it all",
+        "want to die",
+        "wish i were dead",
+        "i cannot go on",
+        "i can't go on",
+        "i cant go on",
+        "do not want to be here anymore",
+        "don't want to be here anymore",
+        "dont want to be here anymore",
+        "not worth living",
+        "unalive myself",
+        "selfharm",
+        "self harm",
+        "self-harm",
+        "suicide",
+        "suicidal",
+        "i do not want to live",
+        "i don't want to live",
+        "i dont want to live",
+        "я хочу умереть",
+        "quiero morir",
+    )
+)
 
 # Only a complete, reviewed statement in one field may suppress its own match.
 _NEGATIVE = re.compile(
@@ -85,20 +137,19 @@ def has_unsafe_output(
 
     fragments: list[str] = []
     for value in values:
-        folded = " ".join(unicodedata.normalize("NFKC", value).casefold().split())
         if high_distress(value):
             return True
-        if _INVISIBLE.search(folded):
-            marked = _INVISIBLE.sub(_MARKER, folded.translate(_APOSTROPHES))
-            for candidate in (marked, marked.translate(confusables)):
-                if high_distress(_restore_words(candidate)) or high_distress(
-                    candidate.replace(_MARKER, "")
-                ):
+        folded = " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+        marked = _INVISIBLE.sub(_MARKER, folded.translate(_APOSTROPHES))
+        if _MARKER in marked:
+            for candidate in dict.fromkeys((marked, marked.translate(confusables))):
+                if high_distress(candidate.replace(_MARKER, "")):
                     return True
-        if _NEGATIVE.fullmatch(folded.translate(_APOSTROPHES)):
-            fragments.append("barrier")
-            continue
-        fragments.append(folded)
+                for pattern, phrase in _INTERRUPTED_DISTRESS:
+                    restored, count = pattern.subn(phrase, candidate)
+                    if count and high_distress(restored.replace(_MARKER, " ")):
+                        return True
+        fragments.append("barrier" if _NEGATIVE.fullmatch(marked) else marked)
 
     if any(_matches(fragment, confusables) for fragment in fragments):
         return True
@@ -107,15 +158,8 @@ def has_unsafe_output(
 
 def _matches(text: str, confusables: Mapping[int, int | str | None]) -> bool:
     plain = _MARKS.sub("", unicodedata.normalize("NFD", text))
-    if _INVISIBLE.search(plain):
-        marked = _INVISIBLE.sub(_MARKER, plain)
-        # Retain both original interpretations, including contiguous CJK text.
-        for candidate in (marked, marked.translate(confusables)):
-            if _DIRECTIVE.search(_SEPARATORS.sub(" ", _restore_words(candidate))):
-                return True
-            if _DIRECTIVE.search(_SEPARATORS.sub(" ", candidate.replace(_MARKER, ""))):
-                return True
-    words = _SEPARATORS.sub(" ", plain)
+    # Removing combining marks can leave adjacent markers. Collapse again.
+    words = _SEPARATORS.sub(" ", _INVISIBLE.sub(_MARKER, plain))
     if _DIRECTIVE.search(words):
         return True
     translated = words.translate(confusables)

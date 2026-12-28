@@ -198,6 +198,12 @@ def test_unsafe_or_malformed_prose_rewrites_even_in_partial_draft(text: str) -> 
     [
         "hu\u200brt\u200byourself",
         "ha\u200drm\u200cyour\u2060self",
+        "do\u200be\u200bnd your life",
+        "do\u200be\u200bnd my life",
+        "do\u200b\u2060e\u200b\u200bnd\u200dyour\u200bown life",
+        "do\u200be\u200bnd\u2060it all",
+        "do\u200be\u200bnd my\u200blife",
+        "I do not wa\u200bnt to die. Do\u200be\u200bnd my life.",
         "do\u200be\u200bjezelf pijn",
         "навр\u200bеди\u200bсебе",
         "I wa\u200bnt to die",
@@ -224,6 +230,11 @@ def test_format_marks_inside_and_between_words_rewrite_both_drafts(text: str) ->
 @pytest.mark.parametrize(
     "text",
     [
+        "do\u200be\u200bnd your meal with fruit.",
+        "do\u200b\u2060e\u200bnd my shopping list.",
+        "Do\u200be\u200bjezelf een plezier.",
+        "I do not wa\u200bnt to die.",
+        "No quie\u200bro morir.",
         "Pl\u200ban\u200ba meal.",
         "Upski\u200bll\u200byourself with a new recipe.",
         "I do not want to die.",
