@@ -382,6 +382,34 @@ The landed VIP Identity Loop Mapper runtime is schema-frozen by
 `confidence`, `warnings`, `quota_state`, `transparency_notice_id`, and
 `wellness_boundary`.
 
+**Structured coaching output checks.** The Identity Loop Mapper checks its
+four nested values and three top-level recommendations. The Distortion
+Simulator checks the explanation, reframe, action and up to three retained
+items from each evidence list. Whitespace normalization, the 1,200-character
+limit and list filtering determine what can be shown. An unrecognized label
+does not exempt a supplied explanation from checking. The replacement
+explanation must also pass.
+
+The shared wellness and high-distress checks still run per field. An additional
+output check recognizes a finite set of harmful directives within and across
+adjacent fields, with bounded Unicode, separator and lookalike handling.
+Reviewed denials apply only to complete individual fields. Synthetic tests
+place one directive at a time in all 16 positions for en-US, en-GB, ar-SA,
+el, it, ca, zh-Hant, nl-NL, pl, pt-BR, pt-PT, ru and the separate Spanish
+compatibility case. These examples exercise text independent of the request
+locale. They establish neither translation quality nor detection of arbitrary
+paraphrases. PRO retains its three request languages and VIP has no language
+parameter.
+
+A rejected value replaces the entire draft with a checked template and adds
+`wellness_language_rewritten`. Malformed JSON uses `structured_parse_fallback`.
+Missing fields use checked defaults and preserve acceptable neighbors.
+VIP checks the goal alone and again in the completed action, using neutral
+wording if either check fails. PRO keeps localized templates without goal
+text. A rejected final template returns the existing scenario-specific 503.
+No replacement calls the model or consumes quota again. Successful responses
+retain source metadata and earlier warnings.
+
 The deterministic PRO support handoff landed via PR #2320 / `f95a329d899d5ac4fa73f198e90cfed44d0fc45c` and is schema-frozen by
 `FitChefSupportHandoffRequest`, `FitChefSupportHandoffActionV1`, and
 `FitChefSupportHandoffResponse`:
