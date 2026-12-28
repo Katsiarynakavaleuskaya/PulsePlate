@@ -207,6 +207,25 @@ def _assert_invalid_payload(response: Response, calls: _MenuCalls) -> None:
     calls.builder.assert_not_called()
 
 
+def _assert_invalid_profile_field(
+    payload: Mapping[str, object],
+    loc: tuple[str] | tuple[str, int],
+    invalid_value: str,
+    replacement: str | list[str],
+) -> None:
+    from app.schemas.legacy_premium_weekly_plan import LegacyWeekPlanRequest
+    from app.schemas.vip import WeeklyPlanRequest
+
+    with pytest.raises(ValidationError) as exc:
+        LegacyWeekPlanRequest.model_validate(payload)
+    (error,) = exc.value.errors()
+    assert error["loc"] == loc
+    assert error["input"] == invalid_value
+
+    repaired = LegacyWeekPlanRequest.model_validate({**payload, loc[0]: replacement})
+    WeeklyPlanRequest.model_validate(repaired.model_dump(exclude_none=True))
+
+
 def _assert_invalid_target(targets: object, field: str, key: str) -> None:
     from app.schemas.nutrition_targets import TargetsIn
 
@@ -291,6 +310,7 @@ class TestPremiumWeekCoverageCombined:
 
         response = client.post(_PATH, json=payload, headers={"X-API-Key": "test_key"})
         _assert_invalid_payload(response, menu_calls)
+        _assert_invalid_profile_field(payload, ("diet_flags", 0), "pregnant", [])
 
     def test_premium_week_plan_creation_russian(
         self, client: TestClient, menu_calls: _MenuCalls
@@ -519,6 +539,7 @@ class TestPremiumWeekCoverageCombined:
 
         response = client.post(_PATH, json=payload, headers={"X-API-Key": "test_key"})
         _assert_invalid_payload(response, menu_calls)
+        _assert_invalid_profile_field(payload, ("activity",), "low", "light")
 
     def test_premium_week_plan_creation_high_activity(
         self, client: TestClient, menu_calls: _MenuCalls
@@ -555,6 +576,7 @@ class TestPremiumWeekCoverageCombined:
 
         response = client.post(_PATH, json=payload, headers={"X-API-Key": "test_key"})
         _assert_invalid_payload(response, menu_calls)
+        _assert_invalid_profile_field(payload, ("activity",), "low", "light")
 
     def test_premium_week_plan_creation_weight_loss_goal(
         self, client: TestClient, menu_calls: _MenuCalls
