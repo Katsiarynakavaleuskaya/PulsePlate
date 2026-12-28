@@ -22,6 +22,266 @@ _JOB = "alertmanager-candidate-build"
 _ARCHIVE = b"authenticated synthetic candidate"
 
 
+# Exact December 2 catalog from e48e8dfd9, retained for offline #2508 and #2507 replay.
+_HISTORICAL_CATALOG = b"""{
+  "schema_version": 1,
+  "generated_at": "2026-10-04",
+  "review_by": "2026-12-31",
+  "reason": "Manual source review 2026-12-02. Retain util-linux libuuid, PCRE2 and its pinned SLJIT, the PostgreSQL GSS-disabled client and the Alertmanager source/UI pair. Replace SQLite with 3.54.1, zlib with signed 1.4, ncurses with signed 6.6-20261121 and OpenSSL with signed 3.5.10. See RUNBOOK_AGENT.md, December 2 source review, for per-source provenance, applicability and reassessment triggers. Prior deadlines and historical producer bindings retain their original meaning.",
+  "artifacts": [
+    {
+      "name": "sqlite-autoconf",
+      "version": "3540100",
+      "filename": "sqlite-autoconf-3540100.tar.gz",
+      "url": "https://sqlite.org/2026/sqlite-autoconf-3540100.tar.gz",
+      "sha3_256_parts": [
+        "b6ced585",
+        "c750916b",
+        "10526672",
+        "39a12c25",
+        "a7ff34e7",
+        "f06e1e6e",
+        "01ecb042",
+        "7657d9c4"
+      ]
+    },
+    {
+      "name": "util-linux",
+      "version": "2.42.3",
+      "filename": "util-linux-2.42.3.tar.gz",
+      "url": "https://www.kernel.org/pub/linux/utils/util-linux/v2.42/util-linux-2.42.3.tar.gz",
+      "sha3_256_parts": [
+        "3edc35e7",
+        "d261478b",
+        "f9910ec8",
+        "7b70ae0c",
+        "2be133e8",
+        "ab523e26",
+        "83ccfc07",
+        "04d51652"
+      ],
+      "sha256_parts": [
+        "2f4c3484",
+        "f67c7968",
+        "8a50974b",
+        "9e0ae52d",
+        "089fe07a",
+        "63d2dbb5",
+        "9b20e50e",
+        "d26fe89f"
+      ]
+    },
+    {
+      "name": "pcre2",
+      "version": "10.49",
+      "filename": "pcre2-10.49.tar.gz",
+      "url": "https://codeload.github.com/PCRE2Project/pcre2/legacy.tar.gz/refs/tags/pcre2-10.49",
+      "sha3_256_parts": [
+        "6510970e",
+        "92ea9410",
+        "b44f85c6",
+        "06c389c3",
+        "473ba05d",
+        "2d6338f0",
+        "ce763cc4",
+        "ccaa382c"
+      ]
+    },
+    {
+      "name": "sljit",
+      "version": "de0259c7aaf36aa40cba8014f3fad3edde9307f9",
+      "filename": "sljit-de0259c7aaf36aa40cba8014f3fad3edde9307f9.tar.gz",
+      "url": "https://codeload.github.com/zherczeg/sljit/legacy.tar.gz/de0259c7aaf36aa40cba8014f3fad3edde9307f9",
+      "sha3_256_parts": [
+        "7ad00681",
+        "4d4d9c69",
+        "8832b145",
+        "41634b9c",
+        "c12039ba",
+        "e7b3bb54",
+        "7909fda5",
+        "1ee11a80"
+      ]
+    },
+    {
+      "name": "zlib",
+      "version": "1.4",
+      "filename": "zlib-99623ef7097352da7993ba614161fd6a311e046e.tar.gz",
+      "url": "https://codeload.github.com/madler/zlib/tar.gz/99623ef7097352da7993ba614161fd6a311e046e",
+      "sha3_256_parts": [
+        "3ab2c274",
+        "052a3324",
+        "79ca4fa0",
+        "85d71a84",
+        "6c956606",
+        "abc93bf2",
+        "238b9203",
+        "fc01c152"
+      ],
+      "sha256_parts": [
+        "f0d590dd",
+        "90243a12",
+        "f551ee13",
+        "359bf6c6",
+        "34249c55",
+        "b316fa2b",
+        "7dbecabe",
+        "7ae9a904"
+      ]
+    },
+    {
+      "name": "ncurses",
+      "version": "6.6-20261121",
+      "filename": "ncurses-snapshots-9880187faeae0ce1fbcac694f744a2959b1a9af4.tar.gz",
+      "url": "https://codeload.github.com/ThomasDickey/ncurses-snapshots/tar.gz/9880187faeae0ce1fbcac694f744a2959b1a9af4",
+      "sha3_256_parts": [
+        "38ae3191",
+        "666e4988",
+        "335186a2",
+        "92edbbb5",
+        "2d212f9d",
+        "34a9203f",
+        "801f603d",
+        "9b3e6645"
+      ],
+      "sha256_parts": [
+        "2efd3a80",
+        "3d796757",
+        "146220ba",
+        "aeddb73e",
+        "38a32d49",
+        "7797795c",
+        "1f4f7b8d",
+        "c762e6b4"
+      ]
+    },
+    {
+      "name": "openssl",
+      "version": "3.5.10",
+      "filename": "openssl-3.5.10.tar.gz",
+      "url": "https://codeload.github.com/openssl/openssl/legacy.tar.gz/938b2b47eb2a7c2d12fd0f23aa14b560249883ca",
+      "sha3_256_parts": [
+        "8f74e87f",
+        "0e89db9a",
+        "674eb434",
+        "c858b423",
+        "2928ed0d",
+        "45515f2d",
+        "c12ea64e",
+        "070af308"
+      ],
+      "sha256_parts": [
+        "d968d6f3",
+        "79c7eacb",
+        "2d7437e8",
+        "d2e68091",
+        "fd8b78ea",
+        "5019d11f",
+        "4dd853f9",
+        "ac1e977c"
+      ]
+    },
+    {
+      "name": "postgresql",
+      "version": "18.6",
+      "filename": "postgresql-18.6.tar.gz",
+      "url": "https://ftp.postgresql.org/pub/source/v18.6/postgresql-18.6.tar.gz",
+      "sha3_256_parts": [
+        "672dab27",
+        "4f12efd4",
+        "9d7d431e",
+        "77b42d23",
+        "5d9583f1",
+        "91608821",
+        "b0e48dc1",
+        "d09fb4c0"
+      ],
+      "sha256_parts": [
+        "983ee554",
+        "ec53dbeb",
+        "9b70797b",
+        "ef9fcf4e",
+        "67e117e7",
+        "e48ca146",
+        "3cc80b3f",
+        "f8e8ff3f"
+      ]
+    },
+    {
+      "name": "alertmanager-source",
+      "version": "e8349048265ccc0871c3d0d668b05eacc68baf50",
+      "filename": "alertmanager-e8349048265ccc0871c3d0d668b05eacc68baf50.tar.gz",
+      "url": "https://codeload.github.com/prometheus/alertmanager/tar.gz/e8349048265ccc0871c3d0d668b05eacc68baf50",
+      "sha3_256_parts": [
+        "06d88cbe",
+        "f612a0d4",
+        "ddb99117",
+        "7e5628a3",
+        "519a192b",
+        "16505581",
+        "b4e0c098",
+        "5797fac7"
+      ],
+      "sha256_parts": [
+        "81e69f87",
+        "954aedb5",
+        "57ed67d9",
+        "ef0218a1",
+        "c0c9b9e0",
+        "c3184c9d",
+        "dffe07bd",
+        "247239fc"
+      ]
+    },
+    {
+      "name": "alertmanager-ui",
+      "version": "0.34.2",
+      "filename": "alertmanager-web-ui-0.34.2.tar.gz",
+      "url": "https://github.com/prometheus/alertmanager/releases/download/v0.34.2/alertmanager-web-ui-0.34.2.tar.gz",
+      "sha3_256_parts": [
+        "94cca0b0",
+        "c04577a8",
+        "6deea79a",
+        "58e337ef",
+        "8a5854ea",
+        "026df8f9",
+        "92eb4040",
+        "c813f743"
+      ],
+      "sha256_parts": [
+        "3d6b13c5",
+        "af094724",
+        "e0bed8f7",
+        "57399e08",
+        "af44d40d",
+        "6c6cd873",
+        "92a1f8ee",
+        "6ed1e457"
+      ]
+    }
+  ]
+}
+"""
+
+
+def _use_historical_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, candidate: dict[str, Any], *, drift: bool
+) -> None:
+    digest = sha256(_HISTORICAL_CATALOG).hexdigest()
+    assert digest == (
+        "98aaebd50f7285bb1708a3ab24b7af2b14074c166c4f34a60552e0e8d8c3bb3f"  # pragma: allowlist secret - public catalog digest
+    )
+    assert digest == candidate["source_files"]["scripts/ci/docker_source_artifacts.json"]
+    catalog = _HISTORICAL_CATALOG
+    if drift:
+        # Change only the final newline. Decoded JSON stays identical.
+        assert catalog.endswith(b"\n")
+        catalog = catalog[:-1] + b" "
+    path = tmp_path / "docker_source_artifacts.json"
+    path.write_bytes(catalog)
+    monkeypatch.setattr(am, "DEFAULT_MANIFEST", path)
+
+
 def _file_hashes() -> dict[str, str]:
     return {
         name: sha256((am.REPO_ROOT / name).read_bytes()).hexdigest()
@@ -565,6 +825,7 @@ def test_xnet064_admission_requires_actual_branch_and_all_spent_starts(
     "fault,diagnostic",
     [
         ("", ""),
+        ("catalog-drift", "AM_expected_C_current_source_catalog"),
         ("wrong-pr", "AM_xnet064_designated_producer"),
         ("unprotected", "AM_xnet064_designated_producer"),
         ("wrong-parent", "AM_xnet064_actual_PR2508_squash"),
@@ -577,6 +838,7 @@ def test_xnet064_first_main_requires_its_own_c_and_history(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
 ) -> None:
     selected = am._alertmanager_accepted_producer()
+    _use_historical_catalog(tmp_path, monkeypatch, selected, drift=fault == "catalog-drift")
 
     class Squash(_API):
         def json(self, endpoint: str) -> dict[str, Any]:
@@ -630,6 +892,8 @@ def test_xnet064_first_main_requires_its_own_c_and_history(
     def retained(
         reader: GitHubRead, run: int, artifact: int, source: str, path: Path, **kwargs: Any
     ) -> dict[str, Any]:
+        if fault == "catalog-drift":
+            pytest.fail("Candidate acquisition must not start after catalog drift")
         assert (run, artifact, source) == (50038304182, 17110447930, selected["source"])
         assert kwargs["kind"] == "candidate"
         assert kwargs["source_branch"] == "codex/caddy-retained-ordinary-consumer"
@@ -641,8 +905,9 @@ def test_xnet064_first_main_requires_its_own_c_and_history(
         return am._alertmanager_new_source_admission(cast(GitHubRead, api), _H, support_only=False)
 
     if diagnostic:
-        with pytest.raises(RuntimeError, match="^" + diagnostic + "$"):
+        with pytest.raises(RuntimeError) as error:
             admit()
+        assert str(error.value) == diagnostic
         return
     result = admit()
     assert result["mode"] == "H"
@@ -979,6 +1244,7 @@ def _otel_main_environment(monkeypatch: pytest.MonkeyPatch, sha: str, job: str) 
     "fault,diagnostic",
     [
         ("", ""),
+        ("catalog-drift", "AM_expected_C_current_source_catalog"),
         ("support", ""),
         ("branch", "AM_otel_designated_producer"),
         ("unprotected", "AM_otel_designated_producer"),
@@ -999,6 +1265,7 @@ def test_selected_otel_main_rebuild_joins_original_c_and_all_spent_starts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, diagnostic: str
 ) -> None:
     selected = _select_synthetic_otel(monkeypatch)
+    _use_historical_catalog(tmp_path, monkeypatch, selected, drift=fault == "catalog-drift")
     final = "f" * 40
     support = fault == "support"
     job = "alertmanager-input-inspection" if support else _JOB
@@ -1058,6 +1325,8 @@ def test_selected_otel_main_rebuild_joins_original_c_and_all_spent_starts(
     def retained(
         reader: GitHubRead, run: int, artifact: int, source: str, path: Path, **kwargs: Any
     ) -> dict[str, Any]:
+        if fault == "catalog-drift":
+            pytest.fail("Candidate acquisition must not start after catalog drift")
         assert (run, artifact, source) == (121, 122, _C)
         assert kwargs["kind"] == "candidate" and kwargs["source_branch"] == _OTEL_BRANCH
         return selected
@@ -1070,8 +1339,9 @@ def test_selected_otel_main_rebuild_joins_original_c_and_all_spent_starts(
         )
 
     if diagnostic:
-        with pytest.raises(RuntimeError, match="^" + diagnostic + "$"):
+        with pytest.raises(RuntimeError) as error:
             admit()
+        assert str(error.value) == diagnostic
         return
     result = admit()
     assert edges == [(_H, _H)]

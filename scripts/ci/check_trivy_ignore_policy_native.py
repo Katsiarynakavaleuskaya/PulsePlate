@@ -370,7 +370,7 @@ def _run_contract(binary: str, scan_copy: Path, private: Path) -> int:
 
 
 RETIRED_POLICY = b"package trivy\n\nimport rego.v1\n\ndefault ignore := false\n"
-SHARED_POLICY_SHA256 = "0dca415c00e84c6797c51122b5a01ed0e6f61f19bc2beca3dd95abda0aa37533"  # pragma: allowlist secret - reviewed shared Rego
+SHARED_POLICY_SHA256 = "dd524abec94d8898c40a55e5cffd2e534712e264e77d688108135c2a573995a8"  # pragma: allowlist secret - reviewed shared Rego
 _DISABLED = b'backend_scope := "disabled"  # backend-image: disabled\n'
 _DPKG = b'backend_scope := "dpkg"  # backend-image: '
 _GLIBC = b'backend_scope := "dpkg-glibc"  # backend-image: '
@@ -468,8 +468,8 @@ def _active_control_policy(scan_copy: Path, private: Path) -> Path:
     return policy
 
 
-DPKG_CUTOFF = "2027-01-16T00:00:00Z"
-GLIBC_CUTOFF = "2027-01-22T00:00:00Z"
+DPKG_CUTOFF = "2027-02-16T00:00:00Z"
+GLIBC_CUTOFF = "2027-02-22T00:00:00Z"
 
 
 def _fixed_clock(raw: bytes, now_ns: int) -> bytes:
@@ -690,18 +690,18 @@ def _run_glibc_contract(binary: str, scan_copy: Path, private: Path) -> int:
     image_id = backend_policy_image_id(shared, _policy_bytes(scan_copy))
     dpkg = backend_policy_bytes(shared, image_id)
     qualified = backend_policy_bytes(shared, image_id, glibc=True)
-    jan16 = int(datetime.fromisoformat(DPKG_CUTOFF).timestamp()) * 1_000_000_000
-    jan22 = int(datetime.fromisoformat(GLIBC_CUTOFF).timestamp()) * 1_000_000_000
+    feb16 = int(datetime.fromisoformat(DPKG_CUTOFF).timestamp()) * 1_000_000_000
+    feb22 = int(datetime.fromisoformat(GLIBC_CUTOFF).timestamp()) * 1_000_000_000
     count = 0
     for label, policy, tick, dpkg_visible, glibc_visible in (
-        ("shared", shared, jan16 - 1, True, True),
-        ("dpkg", dpkg, jan16 - 1, False, True),
-        ("before-dpkg", qualified, jan16 - 1, False, False),
-        ("at-dpkg", qualified, jan16, True, False),
-        ("after-dpkg", qualified, jan16 + 1, True, False),
-        ("before-glibc", qualified, jan22 - 1, True, False),
-        ("at-glibc", qualified, jan22, True, True),
-        ("after-glibc", qualified, jan22 + 1, True, True),
+        ("shared", shared, feb16 - 1, True, True),
+        ("dpkg", dpkg, feb16 - 1, False, True),
+        ("before-dpkg", qualified, feb16 - 1, False, False),
+        ("at-dpkg", qualified, feb16, True, False),
+        ("after-dpkg", qualified, feb16 + 1, True, False),
+        ("before-glibc", qualified, feb22 - 1, True, False),
+        ("at-glibc", qualified, feb22, True, True),
+        ("after-glibc", qualified, feb22 + 1, True, True),
     ):
         fixed = private / f"glibc-{label}.rego"
         with fixed.open("xb") as stream:

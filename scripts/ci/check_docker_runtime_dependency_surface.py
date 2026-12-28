@@ -3588,6 +3588,121 @@ def _am_history_controller_delta(
     return delta
 
 
+# DEP-SOURCE-01 retains the #2507 image and acquisition receipts. Only the
+# independently designated K can supply the checker and its supporting docs/tests.
+_DEP_SOURCE_BRANCH = "codex/dep-source-01-december-native-review"
+_DEP_SOURCE_BASE = (
+    "e48e8dfd9a0a0505c9f0c2654e5157c0e1694008"  # pragma: allowlist secret - #2487 squash
+)
+_DEP_SOURCE_BLOBS = {
+    ".dockerignore": (
+        "ea62834c0ae7ffe89e9352ac8e42b9e7e381f971",  # pragma: allowlist secret - public Git blob
+        "28f6fccff06467e2693f49d9df25e08c545a940a",  # pragma: allowlist secret - public Git blob
+    ),
+    "Dockerfile": (
+        "18887388a2836d0b33567c10012cea9539a622b6",  # pragma: allowlist secret - public Git blob
+        "e8784d4fc4e49dfd7071c307e88c0201812d837c",  # pragma: allowlist secret - public Git blob
+    ),
+    "scripts/ci/docker_source_artifacts.json": (
+        "a7432a7e17a5c56a0101f025285bed156e7a4d0b",  # pragma: allowlist secret - public Git blob
+        "9d72be3b2c34ea8ac9174e54caba6f3379e9b854",  # pragma: allowlist secret - public Git blob
+    ),
+    "scripts/ci/fetch_docker_source_artifacts.py": (
+        "7e0211c06db96d040a02d754de6f5a9546270b9b",  # pragma: allowlist secret - public Git blob
+        "8ae3080c69b669fe91fc3c823419b757239299b1",  # pragma: allowlist secret - public Git blob
+    ),
+    "scripts/deploy.sh": (
+        "8599626f8f3474bb912b4783e1085e5e504cb2d6",  # pragma: allowlist secret - public Git blob
+        "a7795ff6f502b51b3e335de40c364e5ad7e46df3",  # pragma: allowlist secret - public Git blob
+    ),
+    "scripts/deploy_production.sh": (
+        "f97675bbf771d41d255997e4ec9e2f4a0df5a264",  # pragma: allowlist secret - public Git blob
+        "99883dbad27f589b15aa113c6fcfa6025a2d8fa3",  # pragma: allowlist secret - public Git blob
+    ),
+    _AM_HISTORY_VERIFIER: (
+        "27a5dd60d78b281b991027f7850fc5de1eae8d20",  # pragma: allowlist secret - public Git blob
+        "71fa693bc0e98140f44e0cb5beaf422b2e45c9c8",  # pragma: allowlist secret - public Git blob
+    ),
+    "scripts/ci/check_trivy_ignore_policy_native.py": (
+        "8a1dcd63abbf7ad98ec7e423e130a5421b18832b",  # pragma: allowlist secret - public Git blob
+        "4234124480348a52cb55561dd01df087c9c43816",  # pragma: allowlist secret - public Git blob
+    ),
+    "trivy/ignore-policy.rego": (
+        "e69f7694971b883f1c29ab99b45aa130dea733d6",  # pragma: allowlist secret - public Git blob
+        "412872d2abef76793de8a621548c6bf64c3f0ded",  # pragma: allowlist secret - public Git blob
+    ),
+}
+_DEP_SOURCE_BASELINES = (
+    "c112f0c9e6d39d4293194b5770707b76f57129910367d179284b7c75c24362d8",  # pragma: allowlist secret - public scanner projection
+    "af8810cf5f215e155c506a05bcab443f0be1fb602562f3d466aef73aad03b0f8",  # pragma: allowlist secret - public scanner projection
+)
+_DEP_SOURCE_PATHS = frozenset(
+    {
+        *_DEP_SOURCE_BLOBS,
+        "tests/test_alertmanager_compress_admission.py",
+        "docs/security/CVE-2026-146838-glibc.md",
+        "docs/security/CVE-2026-91094-dpkg.md",
+        "tests/test_trivy_ignore_policy_expiry.py",
+        ".secrets.baseline",
+        "RUNBOOK_AGENT.md",
+        "docs/roadmap/BACKLOG_LEDGER.md",
+        "scripts/AGENTS.md",
+        "scripts/ci/check_docker_runtime_dependency_surface.py",
+        "tests/test_docker_runtime_dependency_surface.py",
+        "tests/test_docker_workflow_build_path_contract.py",
+    }
+)
+_DEP_SOURCE_CALLERS = frozenset({".github/workflows/ci.yml", ".github/workflows/cd.yml"})
+
+
+def _dep_source_controller_delta(
+    read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
+) -> None:
+    """Bind the reviewed source pair to its exact deployment consumers before dispatch."""
+    from scripts.ci.prometheus_source_image import require
+
+    require(
+        base == _DEP_SOURCE_BASE
+        and pr["head"]["ref"] == _DEP_SOURCE_BRANCH
+        and type(pr["number"]) is int
+        and pr["number"] > 2535,
+        "publisher_dep_source_identity",
+    )
+    delta = _publisher_tree_delta(read, base, controller, _DEP_SOURCE_PATHS)
+    require(set(delta) == _DEP_SOURCE_PATHS, "publisher_dep_source_inventory")
+    for path, (old, new) in delta.items():
+        mode = (
+            "100755" if path in ("scripts/deploy.sh", "scripts/deploy_production.sh") else "100644"
+        )
+        if old is None or new is None or old[0] != mode or new[0] != mode:
+            raise ValueError("publisher_dep_source_regular_file")
+        if path in _DEP_SOURCE_BLOBS:
+            require((old[1], new[1]) == _DEP_SOURCE_BLOBS[path], "publisher_dep_source_blob")
+        elif path == ".secrets.baseline":
+            projections = tuple(
+                hashlib.sha256(_publisher_baseline_projection(read, entry[1])).hexdigest()
+                for entry in (old, new)
+            )
+            require(projections == _DEP_SOURCE_BASELINES, "publisher_dep_source_baseline")
+    wired = _publisher_tree_delta(read, controller, callers, _DEP_SOURCE_CALLERS)
+    require(
+        _prometheus_repair_parent(read, callers) == controller
+        and set(wired) == _DEP_SOURCE_CALLERS,
+        "publisher_dep_source_caller_delta",
+    )
+    incumbent = b"  ALERTMANAGER_CONTROLLER_SOURCE: '37ddf402e0c76680462f3d698aa97a215dc10668'"  # pragma: allowlist secret - public controller
+    replacement = b"  ALERTMANAGER_CONTROLLER_SOURCE: '" + controller.encode("ascii") + b"'"
+    for old, new in wired.values():
+        if old is None or new is None or old[0] != "100644" or new[0] != "100644":
+            raise ValueError("publisher_dep_source_regular_caller")
+        before = _publisher_git_blob(read, old[1])
+        require(
+            before.count(incumbent) == 1
+            and before.replace(incumbent, replacement, 1) == _publisher_git_blob(read, new[1]),
+            "publisher_dep_source_caller_pin",
+        )
+
+
 def _publisher_maintenance_delta(
     read: Callable[[str], Any],
     base: str,
@@ -3653,6 +3768,9 @@ def _publisher_repair_material(
     prefix = "/repos/" + CADDY_REPOSITORY
     proof = SimpleNamespace(json=lambda path: read(path.removeprefix(prefix)))
     require_native_ancestor(cast(GitHubRead, proof), base, controller)
+    if pr["head"]["ref"] == _DEP_SOURCE_BRANCH:
+        _dep_source_controller_delta(read, base, controller, callers, pr)
+        return
     if base == _AM_HISTORY_BASE or pr["head"]["ref"] == _AM_HISTORY_BRANCH:
         _am_history_controller_delta(read, base, controller, callers, pr)
         return
@@ -3725,7 +3843,33 @@ def require_dispatched_publisher_repair_paths(
     """Cross-check AM's local full path set against the same authenticated B/K/W coordinates."""
     from scripts.ci.prometheus_source_image import require
 
-    if grant.get("base") == _AM_HISTORY_BASE or (
+    # The local path inventory is evidence to check, never the selector of its own rule.
+    if grant.get("base") == _DEP_SOURCE_BASE:
+        require(
+            type(number) is int and number > 0 and grant.get("pr") == str(number),
+            "publisher_dep_source_reader_identity",
+        )
+        pr = read(f"/pulls/{number}")
+        require(
+            type(pr) is dict
+            and type(pr.get("number")) is int
+            and pr["number"] == number
+            and type(pr.get("head")) is dict
+            and type(pr["head"].get("ref")) is str
+            and bool(pr["head"]["ref"]),
+            "publisher_dep_source_reader_identity",
+        )
+        if pr["head"]["ref"] == _DEP_SOURCE_BRANCH:
+            b, k, w = grant["base"], grant["controller"], grant["callers"]
+            require(
+                publisher_repair_head(read, pr, historical=historical) == (b, k, w),
+                "publisher_dep_source_reader_identity",
+            )
+            _dep_source_controller_delta(read, b, k, w, pr)
+            paths = _DEP_SOURCE_PATHS | _DEP_SOURCE_CALLERS if historical else _DEP_SOURCE_PATHS
+            require(changed == paths, "publisher_dep_source_reader_delta")
+            return
+    elif grant.get("base") == _AM_HISTORY_BASE or (
         _AM_HISTORY_VERIFIER in changed and grant.get("base") != _OPS_REPAIR_BASE
     ):
         require(
@@ -7246,6 +7390,7 @@ def _caddy_frontend_pr(
         _PROM_REPAIR_BRANCH,
         _OPS_REPAIR_BRANCH,
         _AM_HISTORY_BRANCH,
+        _DEP_SOURCE_BRANCH,
         _POSTGRES_RECEIVER_BRANCH,
     }:
         return None

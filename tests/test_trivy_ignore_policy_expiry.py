@@ -1730,10 +1730,10 @@ def test_shared_policy_keeps_the_time_bound_w8_dpkg_rule_disabled() -> None:
     assert policy.startswith(terminal)
     remaining = policy.removeprefix(terminal).splitlines()
     assert [line for line in remaining if line.startswith("# Suppression expires:")] == [
-        "# Suppression expires: 2027-01-15"
+        "# Suppression expires: 2027-02-15"
     ]
     assert [line for line in remaining if line.startswith("# Review-by:")] == [
-        "# Review-by: 2027-01-15"
+        "# Review-by: 2027-02-15"
     ]
     rule = [
         line.strip() for line in remaining if line.strip() and not line.lstrip().startswith("#")
@@ -1757,7 +1757,7 @@ def test_shared_policy_keeps_the_time_bound_w8_dpkg_rule_disabled() -> None:
         'input.Severity == "HIGH"',
         'input.Status == "fix_deferred"',
         'object.get(input, "FixedVersion", "") == ""',
-        'time.now_ns() < time.parse_rfc3339_ns("2027-01-16T00:00:00Z")',
+        'time.now_ns() < time.parse_rfc3339_ns("2027-02-16T00:00:00Z")',
     }
     assert set(rule[1:-1]) == expected_predicates
     assert len(rule[1:-1]) == len(expected_predicates)
@@ -1776,11 +1776,11 @@ def test_shared_policy_keeps_the_time_bound_w8_dpkg_rule_disabled() -> None:
         'input.Severity == "HIGH"',
         'input.Status == "affected"',
         'object.get(input, "FixedVersion", "") == ""',
-        'time.now_ns() < time.parse_rfc3339_ns("2027-01-22T00:00:00Z")',
+        'time.now_ns() < time.parse_rfc3339_ns("2027-02-22T00:00:00Z")',
         "}",
     ]
-    assert evaluate_policy_file(POLICY_PATH, today=date(2027, 1, 15)) == []
-    expired = evaluate_policy_file(POLICY_PATH, today=date(2027, 1, 16))
+    assert evaluate_policy_file(POLICY_PATH, today=date(2027, 2, 15)) == []
+    expired = evaluate_policy_file(POLICY_PATH, today=date(2027, 2, 16))
     assert len(expired) == 2
     assert expired[0].startswith("Expired Trivy ignore policy:")
     assert expired[1].startswith("Stale Trivy suppression review date:")
@@ -1812,7 +1812,7 @@ def test_backend_policy_binds_only_the_reviewed_copy_to_one_config(tmp_path: Pat
     for wrong in (
         shared.replace(disabled, b""),
         shared + disabled,
-        shared.replace(b"2027-01-16", b"2027-01-17"),
+        shared.replace(b"2027-02-16", b"2027-02-17"),
         active,
     ):
         with pytest.raises(ValueError, match="differs from reviewed source"):
@@ -2022,7 +2022,7 @@ def test_dpkg_native_control_policy_selection(
         assert native_policy._run_dpkg_contract("trivy", control, tmp_path) == 28
         assert len(observed) == 28
     exact = observed["dpkg/missing-fix"][1]
-    before = b"1800057599999999999"
+    before = b"1802735999999999999"
     clock = b"time.now_ns()"
     assert observed["dpkg/shared-visible"] == (shared.replace(clock, before), exact, 1)
     for label, (policy_bytes, _, _) in observed.items():
@@ -2035,7 +2035,7 @@ def test_dpkg_native_control_policy_selection(
     for offset, expected in ((-1, 0), (0, 1), (1, 1)):
         clock_policy, finding, count = observed[f"dpkg/clock-{offset}"]
         assert (finding, count) == (exact, expected)
-        assert clock_policy == active.replace(clock, str(1800057600000000000 + offset).encode())
+        assert clock_policy == active.replace(clock, str(1802736000000000000 + offset).encode())
     assert scan.read_bytes() == (shared if standalone else active)
 
 
@@ -2382,16 +2382,16 @@ def test_glibc_controls_preserve_both_cutoffs_and_other_rows(
     (tmp_path / "shared-control.rego").write_bytes(shared)
     scan = tmp_path / "backend-control.rego"
     scan.write_bytes(qualified)
-    jan16, jan22 = 1800057600000000000, 1800576000000000000
+    feb16, feb22 = 1802736000000000000, 1803254400000000000
     expected = [
-        (shared, jan16 - 1, True, True),
-        (dpkg, jan16 - 1, False, True),
-        (qualified, jan16 - 1, False, False),
-        (qualified, jan16, True, False),
-        (qualified, jan16 + 1, True, False),
-        (qualified, jan22 - 1, True, False),
-        (qualified, jan22, True, True),
-        (qualified, jan22 + 1, True, True),
+        (shared, feb16 - 1, True, True),
+        (dpkg, feb16 - 1, False, True),
+        (qualified, feb16 - 1, False, False),
+        (qualified, feb16, True, False),
+        (qualified, feb16 + 1, True, False),
+        (qualified, feb22 - 1, True, False),
+        (qualified, feb22, True, True),
+        (qualified, feb22 + 1, True, True),
     ]
     observed: list[tuple[str, dict[str, object], int | None]] = []
 
@@ -2401,7 +2401,7 @@ def test_glibc_controls_preserve_both_cutoffs_and_other_rows(
         _private: Path,
         cases: list[tuple[str, dict[str, object], int | None]],
     ) -> int:
-        assert fixed.read_bytes() == qualified.replace(b"time.now_ns()", str(jan22 - 1).encode())
+        assert fixed.read_bytes() == qualified.replace(b"time.now_ns()", str(feb22 - 1).encode())
         observed.extend(cases)
         return len(cases)
 

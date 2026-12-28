@@ -208,9 +208,10 @@ phase budget, and its failure still blocks a successful cleanup result.
 ## Alertmanager source preparation
 
 - The existing Docker source catalog/fetch owner admits only the exact acquired
-  Alertmanager source and matching UI through `--artifact alertmanager`. Default
-  callers retain their incumbent fifteen inputs; this pair has one aggregate
-  300-second acquisition/member bound and zero retries. Private HTTP captures
+  Alertmanager source and matching UI through `--artifact alertmanager`.
+  Validate all ten records before selecting the eight default inputs or the
+  separate pair. The pair shares one 300-second acquisition and member
+  validation budget with zero retries. Private HTTP captures
   stay outside build contexts and uploaded source/evidence bundles.
 - Existing CD `alertmanager_mode` defaults to `disabled`. Only authenticated
   same-repository, exact-full-SHA, first-attempt manual `module-qualify` can run
@@ -303,6 +304,27 @@ helper digests in `scripts/ops/verify_staging_dispatch.py`. Verify the
 installed release checksums separately with
 `tests/test_manual_staging_dispatch.py`. The original installed files
 remain bound to the release source. W changes only the two caller pins.
+
+For DEP-SOURCE-01 on `codex/dep-source-01-december-native-review`, bind the
+authenticated PR to base B `e48e8dfd9a0a0505c9f0c2654e5157c0e1694008`.
+Select this rule by PR identity even when the local file list is incomplete.
+Verify the exact 20 regular changes from B to K in
+`_dep_source_controller_delta`, including both Git blobs for each of the nine
+pinned files and the two reviewed native scanner projections. The pins
+include the shared Trivy policy and its native checker. Keep both
+workflow files byte-identical to B in K. Limit the deployment changes to
+the helper digest in both wrappers and the two controller-only staging
+digests. Preserve the installed release, original #2507 Alertmanager image,
+Q/S/C grants, Prometheus inputs and positive publication predecessor.
+
+Independently inspect and designate K before preparing its direct child W.
+Replace only the incumbent Alertmanager controller pin in each caller.
+Compare the complete live B-to-K inventory and the 22-file B-to-W inventory
+for the authenticated squash, excluding only a verified mapping successor.
+Exercise both readers and the manual staging contract. An updated base,
+changed scanner findings or different source bytes require renewed review.
+The normal maintenance allowlist stays unchanged. No source review or
+passing check authorizes a protected dispatch, publication or deployment.
 
 When a repair changes `deploy/docker-compose.staging.yaml`, review its
 complete diff and run `python -m pytest -q tests/test_staging_runtime_diagnostics.py`
