@@ -5,8 +5,22 @@ name: CI
 # Periodically update these SHAs to newer versions for security updates and bug fixes.
 
 env:
+  # ROOT creates C, independently reviews/designates it, then pins C before one normal C,H push.
+  ALERTMANAGER_CONTROLLER_SOURCE: 'afec09cf3c6d7e2afc4cddba5faffdda120a6a5d' # pragma: allowlist secret - public immutable controller commit
+  ALERTMANAGER_PREP_SECONDS: '600'
+  ALERTMANAGER_HISTORY_SECONDS: '1800'
+  ALERTMANAGER_HISTORY_MINUTES: '34'
+  ALERTMANAGER_PAIR_SECONDS: '1800'
+  ALERTMANAGER_SECURITY_SECONDS: '1800'
+  ALERTMANAGER_NATIVE_SECONDS: '2400'
+  ALERTMANAGER_PUBLICATION_SECONDS: '1800'
+  ALERTMANAGER_CLEANUP_SECONDS: '45'
+  ALERTMANAGER_NATIVE_CLEANUP_SECONDS: '120'
+  ALERTMANAGER_SCAN_TIMEOUT_SECONDS: '300'
+  ALERTMANAGER_SCAN_PROCESS_SECONDS: '330'
   PYTHON_VERSION: "3.13.14"
   FRONTEND_NODE_VERSION_FILE: ".nvmrc"
+  CONTRACT_RISK_CLEANUP_SECONDS: "5"
   PULSEPLATE_PYTHON_INDEX_URL: ${{ vars.PULSEPLATE_PYTHON_INDEX_URL }}
   PULSEPLATE_PYTHON_TRUSTED_HOST: ${{ vars.PULSEPLATE_PYTHON_TRUSTED_HOST }}
 
@@ -21,7 +35,7 @@ on:
     branches: [ main, feat/**, fix/** ]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && (github.event.action == 'edited' || github.event.action == 'labeled' || github.event.action == 'unlabeled') && 'metadata' || 'material' }}
   cancel-in-progress: true
 
 defaults:
@@ -59,7 +73,7 @@ jobs:
       changed_file_count: ${{ steps.risk_profile.outputs.changed_file_count }}
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -73,8 +87,9 @@ jobs:
             ios: [
               'ios/**', '.github/workflows/**', '.github/actions/**',
               'scripts/ios_test_targets.sh',
+              'scripts/ci/select_ios_simulator.py',
               'scripts/ci/check_ios_swift_syntax.sh', 'scripts/release/check_ios_appstore_verify.py']
-            pgvector_compat: ['.github/workflows/ci.yml', 'constraints.txt', 'requirements-ci-lite.txt', 'requirements-rag-vector.in', 'requirements-rag-vector.txt', 'requirements-rag-vector-cpu.in', 'requirements-rag-vector-cpu.txt', 'requirements-test.in', 'requirements-test.txt', 'scripts/ci/emergency_python_wheels.json', 'scripts/ci/install_locked_python_requirements.py', 'scripts/deploy.sh', 'scripts/deploy_production.sh', 'deploy/docker-compose.staging.yaml', 'deploy/systemd/pulseplate-postgres-backup.timer.example', 'deploy/docker-compose.production.selfhosted.yaml', 'deploy/postgres-pgvector/**', 'scripts/ci/check_alembic_autogenerate_completeness.py', 'core/db.py', 'core/db_alembic_comparison.py', 'core/db_rls.py', 'core/models.py', 'core/rag/vector_rag.py', 'app/models/**', 'alembic.ini', 'alembic/env.py', 'alembic/versions/**', 'alembic/versions/202602280001_add_rag_feedback_tables.py', 'alembic/versions/202602280002_enable_pgvector_extension.py', 'alembic/versions/202602280003_convert_embedding_to_vector768.py', 'alembic/versions/202603100101_enable_rag_user_rls.py', 'alembic/versions/202603110001_harden_rag_subject_principal_bigint.py', 'tests/test_deploy_contract_scripts.py', 'tests/test_alembic_autogenerate_completeness.py', 'tests/test_pgvector_compat.py', 'tests/test_pgvector_embedding_migration.py', 'tests/test_vector_rag.py', 'tests/test_db_rls.py']
+            pgvector_compat: ['.github/workflows/ci.yml', '.github/actions/python-setup/action.yml', 'Dockerfile', '.dockerignore', 'scripts/ci/docker_source_artifacts.json', 'scripts/ci/fetch_docker_source_artifacts.py', 'scripts/ci/check_private_python_proxy_health.py', 'scripts/ci/check_python_startup_hooks.py', 'constraints.txt', 'requirements-ci-lite.txt', 'requirements-rag-vector.in', 'requirements-rag-vector.txt', 'requirements-rag-vector-cpu.in', 'requirements-rag-vector-cpu.txt', 'requirements-test.in', 'requirements-test.txt', 'scripts/ci/emergency_python_wheels.json', 'scripts/ci/install_locked_python_requirements.py', 'scripts/deploy.sh', 'scripts/deploy_production.sh', 'deploy/docker-compose.staging.yaml', 'deploy/systemd/pulseplate-postgres-backup.timer.example', 'deploy/docker-compose.production.selfhosted.yaml', 'deploy/postgres-pgvector/**', 'scripts/ci/check_alembic_autogenerate_completeness.py', 'core/db.py', 'core/db_alembic_comparison.py', 'core/db_rls.py', 'core/models.py', 'core/rag/vector_rag.py', 'app/models/**', 'alembic.ini', 'alembic/env.py', 'alembic/versions/**', 'alembic/versions/202602280001_add_rag_feedback_tables.py', 'alembic/versions/202602280002_enable_pgvector_extension.py', 'alembic/versions/202602280003_convert_embedding_to_vector768.py', 'alembic/versions/202603100101_enable_rag_user_rls.py', 'alembic/versions/202603110001_harden_rag_subject_principal_bigint.py', 'tests/test_deploy_contract_scripts.py', 'tests/test_alembic_autogenerate_completeness.py', 'tests/test_pgvector_compat.py', 'tests/test_pgvector_embedding_migration.py', 'tests/test_vector_rag.py', 'tests/test_db_rls.py']
       - name: Build CI risk profile
         id: risk_profile
         if: github.event_name == 'pull_request' || (github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/feat/') || startsWith(github.ref, 'refs/heads/fix/') || startsWith(github.ref, 'refs/heads/feature/')))
@@ -97,13 +112,13 @@ jobs:
   pr_scope_guard:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -161,7 +176,7 @@ jobs:
     timeout-minutes: 2
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Check Trivy ignore-policy expiry dates
         run: python3 scripts/ci/check_trivy_ignore_policy_expiry.py
@@ -175,7 +190,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -205,7 +220,7 @@ jobs:
       security-events: read
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
@@ -232,7 +247,7 @@ jobs:
       pull-requests: read
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -303,14 +318,16 @@ jobs:
               case "$path" in
                 docs/orchestration/contracts/PHILOSOPHY_SOURCE_CORPUS_INDEX.json|\
                 docs/orchestration/contracts/PHILOSOPHY_SOURCE_CORPUS_INDEX.schema.json|\
+                docs/orchestration/contracts/PHILOSOPHY_GATE_OPEN_PRECONDITIONS_REPORT.json|\
                 docs/orchestration/PHILOSOPHY_EPIC_V2_PR5_SOURCE_CORPUS_INDEX_PACKET_2026-05-24.md|\
+                docs/roadmap/PulsePlate_Semantic_Cache_Gate_and_Plan.md|\
                 scripts/ci/check_philosophy_source_corpus_index.py|\
                 tests/test_philosophy_source_corpus_index.py)
                   PR5_SOURCE_CORPUS_CHANGED=1
                   ;;
               esac
             done
-          done < <(git diff --name-status -z --diff-filter=ACDMRT "$BASE_REF"...HEAD)
+          done < <(git diff --name-status -z --find-renames --find-copies-harder --diff-filter=ACDMRT "$BASE_REF"...HEAD)
           while IFS= read -r -d '' path; do
             CHANGED_MD+=("$path")
             if [[ "$path" == docs/* ]]; then
@@ -370,8 +387,9 @@ jobs:
           fi
 
           if [ "${PR5_SOURCE_CORPUS_CHANGED}" -eq 1 ]; then
-            echo "PR-5 source corpus guard changed; checking source index and all touched paths."
-            python scripts/ci/check_philosophy_source_corpus_index.py --check --files "${ALL_CHANGED_FILES[@]}"
+            echo "Checking canonical corpus integrity and applicable scope/credentials for all touched paths."
+            python scripts/ci/check_philosophy_source_corpus_index.py --check \
+              --base-ref "$BASE_REF" --files "${ALL_CHANGED_FILES[@]}"
           fi
 
           if [ "${#LINT_MD[@]}" -eq 0 ]; then
@@ -404,7 +422,7 @@ jobs:
       pull-requests: read
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
@@ -420,8 +438,8 @@ jobs:
     name: Merge readiness gate
     # Security is the stable blocking dependency and transitively requires the
     # specialized compatibility proof when the changes output selects it.
-    needs: [changes, pr_body_phase2_gates, private_python_proxy_health, security, trivy_ignore_policy_expiry]
-    if: ${{ always() && github.event_name == 'pull_request' }}
+    needs: [changes, pr_body_phase2_gates, private_python_proxy_health, security, trivy_ignore_policy_expiry, ios-tests, ios-ui-smoke]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -431,10 +449,70 @@ jobs:
       pull-requests: read
       statuses: read
     steps:
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - name: Enforce prerequisite results
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          PR_BODY_PHASE2_GATES_RESULT: ${{ needs.pr_body_phase2_gates.result }}
+          PRIVATE_PYTHON_PROXY_HEALTH_RESULT: ${{ needs.private_python_proxy_health.result }}
+          TRIVY_IGNORE_POLICY_EXPIRY_RESULT: ${{ needs.trivy_ignore_policy_expiry.result }}
+          SECURITY_RESULT: ${{ needs.security.result }}
+          SECURITY_REQUIRED: ${{ needs.changes.outputs.run_security }}
+          PGVECTOR_REQUIRED: ${{ needs.changes.outputs.pgvector_compat }}
+          IOS_REQUIRED: ${{ needs.changes.outputs.ios }}
+          IOS_TESTS_RESULT: ${{ needs.ios-tests.result }}
+          IOS_UI_SMOKE_RESULT: ${{ needs.ios-ui-smoke.result }}
+        run: |
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "::error::changes did not succeed ($CHANGES_RESULT)"
+            exit 1
+          fi
+          if [[ "$PR_BODY_PHASE2_GATES_RESULT" != "success" ]]; then
+            echo "::error::pr_body_phase2_gates did not succeed ($PR_BODY_PHASE2_GATES_RESULT)"
+            exit 1
+          fi
+          if [[ "$PRIVATE_PYTHON_PROXY_HEALTH_RESULT" != "success" ]]; then
+            echo "::error::private_python_proxy_health did not succeed ($PRIVATE_PYTHON_PROXY_HEALTH_RESULT)"
+            exit 1
+          fi
+          if [[ "$TRIVY_IGNORE_POLICY_EXPIRY_RESULT" != "success" ]]; then
+            echo "::error::trivy_ignore_policy_expiry did not succeed ($TRIVY_IGNORE_POLICY_EXPIRY_RESULT)"
+            exit 1
+          fi
+          if [[ "$SECURITY_REQUIRED" == "true" || "$PGVECTOR_REQUIRED" == "true" ]]; then
+            expected_security_result="success"
+          else
+            expected_security_result="skipped"
+          fi
+          if [[ "$SECURITY_RESULT" != "$expected_security_result" ]]; then
+            echo "::error::security has an invalid selection/result pair ($SECURITY_REQUIRED/$PGVECTOR_REQUIRED:$SECURITY_RESULT)"
+            exit 1
+          fi
+          if [[ "$IOS_REQUIRED" == "true" ]]; then
+            expected_ios_result="success"
+          elif [[ "$IOS_REQUIRED" == "false" ]]; then
+            expected_ios_result="skipped"
+          else
+            echo "::error::iOS selection result is invalid ($IOS_REQUIRED)"
+            exit 1
+          fi
+          if [[ "$IOS_TESTS_RESULT" != "$expected_ios_result" || "$IOS_UI_SMOKE_RESULT" != "$expected_ios_result" ]]; then
+            echo "::error::iOS family matrix has an invalid selection/result pair ($IOS_REQUIRED:$IOS_TESTS_RESULT/$IOS_UI_SMOKE_RESULT)"
+            exit 1
+          fi
+
+      - name: Checkout policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: policy
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout material
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          path: material
           fetch-depth: 0
           persist-credentials: false
 
@@ -450,7 +528,9 @@ jobs:
         run: |
           set -euo pipefail
           # Outage receipts fail closed until exact-current-head security jobs settle.
-          python scripts/ci/check_pr_merge_readiness.py \
+          cd "$GITHUB_WORKSPACE/policy"
+          python "$GITHUB_WORKSPACE/policy/scripts/ci/check_pr_merge_readiness.py" \
+            --material-repo-root "$GITHUB_WORKSPACE/material" \
             --event-path "$GITHUB_EVENT_PATH" \
             --outage-security-wait-seconds 300
 
@@ -468,7 +548,7 @@ jobs:
       PULSEPLATE_PYTHON_TRUSTED_HOST: ""
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -570,8 +650,8 @@ jobs:
       - name: Configure protected main package proxy authentication
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
-          DEVPI_CI_USER: ${{ secrets.DEVPI_CI_USER }}
-          DEVPI_CI_PASSWORD: ${{ secrets.DEVPI_CI_PASSWORD }}
+          DEVPI_CI_USER: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.DEVPI_CI_USER || '' }}
+          DEVPI_CI_PASSWORD: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.DEVPI_CI_PASSWORD || '' }}
         run: |
           set -euo pipefail
           if [[ -z "${DEVPI_CI_USER:-}" && -z "${DEVPI_CI_PASSWORD:-}" ]]; then
@@ -620,6 +700,7 @@ jobs:
             --python-version 3.13 \
             --project aiosqlite \
             --project cryptography \
+            --project psycopg-c \
             --project requests \
             --project pytest-xdist \
             --project hypothesis \
@@ -649,40 +730,739 @@ jobs:
           fi
   lint:
     needs: [private_python_proxy_health]
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: &am-ci-lint-timeout ${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '305') }}
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      packages: read
+    env:
+      ALERTMANAGER_JOB_TIMEOUT_MINUTES: *am-ci-lint-timeout
+      ALERTMANAGER_CALLER_KIND: ci-lint
+      ALERTMANAGER_GENERIC_NATIVE_MINUTES: ${{ vars.OBS2A_NATIVE_JOB_TIMEOUT_MINUTES || '40' }}
+      ALERTMANAGER_LINT_CHECK_MINUTES: ${{ vars.CI_LINT_CHECKS_TIMEOUT_MINUTES || '150' }}
+      PROMETHEUS_CONSUME_SECONDS: '900'
+      PROMETHEUS_CLEANUP_SECONDS: '120'
     steps:
+      - name: Enforce prerequisite results
+        timeout-minutes: 1
+        env:
+          PRIVATE_PYTHON_PROXY_HEALTH_RESULT: ${{ needs.private_python_proxy_health.result }}
+        run: |
+          if [[ "$PRIVATE_PYTHON_PROXY_HEALTH_RESULT" != "success" ]]; then
+            echo "::error::private_python_proxy_health did not succeed ($PRIVATE_PYTHON_PROXY_HEALTH_RESULT)"
+            exit 1
+          fi
+          lint_minutes="${ALERTMANAGER_LINT_CHECK_MINUTES:-}"
+          job_minutes="${ALERTMANAGER_JOB_TIMEOUT_MINUTES:-}"
+          if [[ ! "$lint_minutes" =~ ^[1-9][0-9]{0,2}$ ||
+                ! "$job_minutes" =~ ^[1-9][0-9]{0,2}$ ||
+                "${ALERTMANAGER_GENERIC_NATIVE_MINUTES:-}" != "40" ]] ||
+             (( lint_minutes < 60 || lint_minutes > 205 ||
+                job_minutes < 155 + lint_minutes || job_minutes > 360 )); then
+            echo "::error::Invalid CI lint timeout budget"
+            exit 1
+          fi
+
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with: {fetch-depth: 0, persist-credentials: false}
+        timeout-minutes: 1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Select native OBS2A material before PR startup
+        timeout-minutes: 1
+        id: checkpoint-selection
+        if: github.event_name == 'pull_request'
+        env:
+          OBS2A_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          OBS2A_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/orchestration/obs2a_pr3
+          exec 3>&1 4>&2
+          exec > artifacts/orchestration/obs2a_pr3/selection.log 2>&1
+          trap 'selection_status=$?; exec 1>&3 2>&4 3>&- 4>&-; if cat artifacts/orchestration/obs2a_pr3/selection.log; then exit "$selection_status"; else capture_status=$?; if [ "$selection_status" -ne 0 ]; then exit "$selection_status"; fi; exit "$capture_status"; fi' EXIT
+          git_safe=(git --no-replace-objects -c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.pager=cat)
+          selected_head="$("${git_safe[@]}" rev-parse HEAD)"
+          test "$selected_head" = "$OBS2A_HEAD_SHA"
+          "${git_safe[@]}" rev-parse --verify "$OBS2A_BASE_SHA^{commit}" >/dev/null
+          "${git_safe[@]}" rev-parse --verify "$OBS2A_HEAD_SHA^{commit}" >/dev/null
+          merge_base="$("${git_safe[@]}" merge-base --all "$OBS2A_BASE_SHA" "$OBS2A_HEAD_SHA")"
+          case "$merge_base" in
+            '' | *$'\n'*) echo "Native PR ancestry is missing or ambiguous" >&2; exit 1 ;;
+          esac
+          diff_status=0
+          if "${git_safe[@]}" diff --quiet --no-ext-diff --no-textconv "$merge_base" "$OBS2A_HEAD_SHA" -- \
+            deploy/systemd scripts/ops/notify_premium_alias_checkpoint_failure.py deploy/prometheus/image-manifest.json \
+            scripts/ci/prometheus_source_image.py .github/workflows/build.yml deploy/prometheus/Containerfile \
+            scripts/verify_premium_alias_telemetry.py tests/test_notify_premium_alias_checkpoint_failure.py \
+            scripts/ci/fetch_docker_source_artifacts.py deploy/alertmanager/alertmanager.yml deploy/alertmanager/trivy-ignore.yaml \
+            deploy/docker-compose.staging.yaml deploy/docker-compose.production.yaml deploy/docker-compose.production.selfhosted.yaml \
+            scripts/ci/check_docker_runtime_dependency_surface.py scripts/ci/docker_source_artifacts.json deploy/alertmanager/Containerfile tests/__init__.py \
+            .github/workflows/ci.yml .github/workflows/cd.yml scripts/deploy.sh scripts/deploy_production.sh; then
+            diff_status=0
+          else
+            diff_status=$?
+          fi
+          case "$diff_status" in
+            0) echo "selected=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            1) echo "selected=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Native surface discovery failed" >&2; exit "$diff_status" ;;
+          esac
+
+      - name: Require separately designated AM controller
+        if: github.event_name == 'pull_request' && steps.checkpoint-selection.outputs.selected == 'true'
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          [[ "$ALERTMANAGER_CONTROLLER_SOURCE" =~ ^[0-9a-f]{40}$ ]]
+          test ! -e artifacts/orchestration/alertmanager-control
+          test ! -L artifacts/orchestration/alertmanager-control
+
+      - name: Checkout separately designated AM controller
+        id: alertmanager-control
+        if: github.event_name == 'pull_request' && steps.checkpoint-selection.outputs.selected == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3
+        with:
+          ref: ${{ env.ALERTMANAGER_CONTROLLER_SOURCE }}
+          persist-credentials: false
+          fetch-depth: 0
+          path: artifacts/orchestration/alertmanager-control
+
+      - name: Verify designated AM controller checkout before credential use
+        if: steps.alertmanager-control.outcome == 'success'
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1
+          controller="$GITHUB_WORKSPACE/artifacts/orchestration/alertmanager-control"
+          test ! -L "$controller"
+          control_git=(git -C "$controller" -c core.fsmonitor=false -c core.hooksPath=/dev/null)
+          test "$("${control_git[@]}" rev-parse HEAD)" = "$ALERTMANAGER_CONTROLLER_SOURCE"
+          "${control_git[@]}" diff --quiet --no-ext-diff HEAD --
+          "${control_git[@]}" diff --cached --quiet --no-ext-diff HEAD --
+          untracked_bytes="$("${control_git[@]}" ls-files --others --exclude-standard -z | wc -c)"
+          ignored_bytes="$("${control_git[@]}" ls-files --others --ignored --exclude-standard -z | wc -c)"
+          test "$untracked_bytes" -eq 0 && test "$ignored_bytes" -eq 0
+
+      - name: Prepare exact AM subject before material execution
+        id: alertmanager-image
+        if: github.event_name == 'pull_request' && steps.checkpoint-selection.outputs.selected == 'true'
+        timeout-minutes: ${{ fromJSON(env.ALERTMANAGER_HISTORY_MINUTES) }}
+        env:
+          AM_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_READ_TOKEN: ${{ github.event_name != 'pull_request' && secrets.GHCR_READ_TOKEN || '' }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          material="$GITHUB_WORKSPACE"
+          controller="$material/artifacts/orchestration/alertmanager-control"
+          test ! -L "$controller"
+          test "$(git -C "$controller" rev-parse HEAD)" = "$ALERTMANAGER_CONTROLLER_SOURCE"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            old_pin="$(git --no-replace-objects -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$material" cat-file blob "$AM_PR_BASE:.github/workflows/ci.yml" | sed -nE "s/^  ALERTMANAGER_CONTROLLER_SOURCE: '([0-9a-f]{40})'.*$/\1/p")"
+            [[ "$old_pin" =~ ^[0-9a-f]{40}$ ]]
+            if [ "$old_pin" != "$ALERTMANAGER_CONTROLLER_SOURCE" ]; then
+              export ALERTMANAGER_REPAIR_PIN_CHANGED=true
+            fi
+          fi
+          docker version --format 'client={{json .Client.Version}} server={{json .Server.Version}}'
+          docker info --format 'driver={{json .Driver}} driver_status={{json .DriverStatus}} os={{json .OSType}} arch={{json .Architecture}}'
+          cd "$controller"
+          python3 -B -E -s -S -m scripts.ci.fetch_docker_source_artifacts \
+            --artifact alertmanager --alertmanager-stage candidate-check --alertmanager-prepare-only \
+            --source-sha "$SOURCE_SHA" --material-root "$material" \
+            --alertmanager-controller-source "$ALERTMANAGER_CONTROLLER_SOURCE" \
+            --alertmanager-qualification-run 50590705506 --alertmanager-qualification-artifact 17351717916 \
+            --alertmanager-qualification-source 3b9d5c698e2da9394d2b419909b6a3235dfdc472 \
+            --alertmanager-support-run 50591193160 --alertmanager-support-artifact 17351677286 \
+            --alertmanager-support-source 3b9d5c698e2da9394d2b419909b6a3235dfdc472 \
+            --alertmanager-candidate-run 50591545606 --alertmanager-candidate-artifact 17352573065 \
+            --alertmanager-candidate-source 3b9d5c698e2da9394d2b419909b6a3235dfdc472 \
+            --output-dir "$RUNNER_TEMP/alertmanager-consumer-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - name: Remove designated AM controller after credential cleanup
+        if: always() && (steps.alertmanager-control.outcome == 'success' || steps.alertmanager-control.outcome == 'failure')
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          controller="$GITHUB_WORKSPACE/artifacts/orchestration/alertmanager-control"
+          test ! -L "$controller"
+          rm -rf -- "$controller"
+          test ! -e "$controller" && test ! -L "$controller"
+
+      - name: Require fresh fixed Prometheus control checkout
+        timeout-minutes: 1
+        if: github.event_name == 'pull_request' && steps.checkpoint-selection.outputs.selected == 'true'
+        run: |
+          set -euo pipefail
+          test ! -e artifacts/orchestration/prometheus-control
+          test ! -L artifacts/orchestration/prometheus-control
+          for parent in artifacts artifacts/orchestration; do
+            test -d "$parent" && test ! -L "$parent"
+          done
+
+      - name: Checkout fixed trusted Prometheus control
+        timeout-minutes: 3
+        id: prometheus-control-checkout
+        if: github.event_name == 'pull_request' && steps.checkpoint-selection.outputs.selected == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: &prometheus_test_revision 10da2721c1cb92ce9becfb9a6842c8d172ab568a # pragma: allowlist secret - public trusted control commit
+          persist-credentials: false
+          path: artifacts/orchestration/prometheus-control
+          sparse-checkout: scripts/ci/prometheus_source_image.py
+          sparse-checkout-cone-mode: false
+
+      - name: Classify the fixed regular Prometheus source blobs
+        timeout-minutes: 1
+        id: checkpoint-route
+        if: github.event_name == 'pull_request' && steps.checkpoint-selection.outputs.selected == 'true'
+        env:
+          PROMETHEUS_EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
+          PROMETHEUS_EVENT_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          python3 -I -S - <<'PY'
+          import hashlib, json, os, re, runpy, stat, subprocess
+          from pathlib import Path
+
+          material = Path(os.environ["GITHUB_WORKSPACE"])
+          def require(condition: bool, diagnostic: str) -> None:
+              if not condition:
+                  raise SystemExit(diagnostic)
+
+          environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "GIT_NO_REPLACE_OBJECTS": "1",
+                         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_COUNT": "0"}
+          def git(*arguments: str) -> bytes:
+              result = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-c", "core.fsmonitor=false",
+                                       "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", *arguments],
+                                      env=environment, capture_output=True)
+              require(result.returncode == 0, "Prometheus_git_object_HOLD")
+              return result.stdout
+
+          def regular_blob(revision: str, path: str) -> str:
+              rows = git("ls-tree", "-z", revision, "--", path).split(b"\0")
+              require(len(rows) == 2 and rows[-1] == b"", "Prometheus_regular_blob_HOLD")
+              metadata, found = rows[0].split(b"\t", 1)
+              fields = metadata.split()
+              require(len(fields) == 3 and fields[:2] == [b"100644", b"blob"]
+                      and found == path.encode() and re.fullmatch(rb"[0-9a-f]{40}", fields[2]) is not None,
+                      "Prometheus_regular_blob_HOLD")
+              return fields[2].decode()
+
+          def source_blob(revision: str, path: str) -> bytes:
+              oid = regular_blob(revision, path)
+              size = git("cat-file", "-s", oid).strip()
+              manifest = path == "deploy/prometheus/image-manifest.json"
+              require(size.isdigit() and 0 < int(size) <= 1024**2,
+                      "Prometheus_manifest_size_HOLD" if manifest else "Prometheus_source_size_HOLD")
+              raw = git("cat-file", "blob", oid)
+              require(len(raw) == int(size)
+                      and hashlib.sha1(b"blob " + size + b"\0" + raw, usedforsecurity=False).hexdigest() == oid,
+                      "Prometheus_manifest_object_HOLD" if manifest else "Prometheus_source_object_HOLD")
+              return raw
+
+          head, base = os.environ["PROMETHEUS_EVENT_HEAD"], os.environ["PROMETHEUS_EVENT_BASE"]
+          require(all(re.fullmatch(r"[0-9a-f]{40}", value) is not None for value in (head, base)),
+                  "Prometheus_event_SHA_HOLD")
+          for revision in set((head, base)):
+              require(git("cat-file", "-t", revision).strip() == b"commit", "Prometheus_commit_object_HOLD")
+          require(git("rev-parse", "HEAD").strip().decode() == head, "Prometheus_checkout_binding_HOLD")
+          if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
+              require(not any(os.environ.get(key) for key in
+                              ("GH_TOKEN", "GITHUB_TOKEN", "GHCR_READ_TOKEN", "GHCR_TOKEN",
+                               "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "DOCKER_CONFIG", "DOCKER_AUTH_CONFIG")),
+                      "Prometheus_classification_credential_HOLD")
+              event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+              require(event["pull_request"]["head"]["sha"] == head
+                      and event["pull_request"]["base"]["sha"] == base, "Prometheus_event_identity_HOLD")
+              control = material / "artifacts/orchestration/prometheus-control"
+              helper = control / "scripts/ci/prometheus_source_image.py"
+              for path in (material / "artifacts", material / "artifacts/orchestration", control,
+                           control / "scripts", control / "scripts/ci", helper):
+                  info = path.lstat()
+                  if info.st_uid != os.getuid() or stat.S_ISLNK(info.st_mode):
+                      raise SystemExit("Prometheus_control_path_HOLD")
+                  if path != helper and not stat.S_ISDIR(info.st_mode):
+                      raise SystemExit("Prometheus_control_path_HOLD")
+              if not helper.is_file() or helper.stat().st_nlink != 1 or stat.S_IMODE(helper.stat().st_mode) != 0o644:
+                  raise SystemExit("Prometheus_control_mode_HOLD")
+              raw = helper.read_bytes()
+              if len(raw) != 679829 or hashlib.sha256(raw).hexdigest() != "dff38ae4f75d22fc800d6bc46434ec0b448cb7c35646d30a719a95102ab6181f":  # pragma: allowlist secret - public trusted control digest
+                  raise SystemExit("Prometheus_control_bytes_HOLD")
+              environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "GIT_NO_REPLACE_OBJECTS": "1",
+                             "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_COUNT": "0"}
+              revision = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
+                                         "rev-parse", "HEAD"], env=environment, capture_output=True, check=True)
+              if revision.stderr or revision.stdout != b"10da2721c1cb92ce9becfb9a6842c8d172ab568a" + b"\n":  # pragma: allowlist secret - public trusted control commit
+                  raise SystemExit("Prometheus_control_revision_HOLD")
+              object_row = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
+                                          "ls-tree", "-z", "HEAD", "--", "scripts/ci/prometheus_source_image.py"],
+                                         env=environment, capture_output=True, check=True)
+              if object_row.stderr or object_row.stdout != b"100644 blob 7dbcfe54e965a9d6a75cf56c82809beb7f3f13a1\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
+                  raise SystemExit("Prometheus_control_object_HOLD")
+              trusted = runpy.run_path(str(helper))
+              if not all(callable(trusted.get(name)) for name in
+                         ("classify_source_change", "consume_image", "one_object", "interrupt", "diagnostic_code", "require")):
+                  raise SystemExit("Prometheus_control_interface_HOLD")
+              paths = (*trusted["PRODUCER_FILES"], trusted["MANIFEST_PATH"])
+              previous = {path: source_blob(base, path) for path in paths}
+              current = {path: source_blob(head, path) for path in paths}
+              change = trusted["classify_source_change"](previous, current)
+              routes = {"manifest_changed": "changed_pr_candidate", "historical_helper_change": "historical_pr_candidate",
+                        "unchanged_published": "unchanged_pr_published"}
+              require(change in routes, "Prometheus_source_change_HOLD")
+              mode = routes[change]
+          else:
+              raise SystemExit("Prometheus_event_identity_HOLD")
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+              output.write("mode=" + mode + "\nhead=" + head + "\nbase=" + base + "\n")
+          PY
+
+      - name: Select authenticated Prometheus PR evidence
+        timeout-minutes: 4
+        id: checkpoint-evidence
+        if: github.event_name == 'pull_request' && steps.checkpoint-selection.outputs.selected == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROMETHEUS_ROUTE_HEAD: ${{ steps.checkpoint-route.outputs.head }}
+          PROMETHEUS_ROUTE_BASE: ${{ steps.checkpoint-route.outputs.base }}
+          PROMETHEUS_CLASSIFIED_MODE: ${{ steps.checkpoint-route.outputs.mode }}
+          PROMETHEUS_SELECT_SECONDS: "100"
+        run: |
+          set -euo pipefail
+          python3 -I -S - <<'PY'
+          import hashlib, os, re, runpy, signal, stat, subprocess, time
+          from pathlib import Path
+
+          if not os.environ.get("GH_TOKEN") or not os.environ.get("GITHUB_TOKEN"):
+              raise SystemExit("Prometheus_selection_API_credential_HOLD")
+          if any(os.environ.get(key) for key in ("GHCR_READ_TOKEN", "GHCR_TOKEN", "DOCKER_CONFIG", "DOCKER_AUTH_CONFIG",
+                                                 "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")):
+              raise SystemExit("Prometheus_selection_credentials_HOLD")
+          material = Path(os.environ["GITHUB_WORKSPACE"])
+          control = material / "artifacts/orchestration/prometheus-control"
+          helper = control / "scripts/ci/prometheus_source_image.py"
+          for path in (material / "artifacts", material / "artifacts/orchestration", control,
+                       control / "scripts", control / "scripts/ci", helper):
+              info = path.lstat()
+              if info.st_uid != os.getuid() or stat.S_ISLNK(info.st_mode):
+                  raise SystemExit("Prometheus_control_path_HOLD")
+              if path != helper and not stat.S_ISDIR(info.st_mode):
+                  raise SystemExit("Prometheus_control_path_HOLD")
+          if not helper.is_file() or helper.stat().st_nlink != 1 or stat.S_IMODE(helper.stat().st_mode) != 0o644:
+              raise SystemExit("Prometheus_control_mode_HOLD")
+          raw = helper.read_bytes()
+          if len(raw) != 679829 or hashlib.sha256(raw).hexdigest() != "dff38ae4f75d22fc800d6bc46434ec0b448cb7c35646d30a719a95102ab6181f":  # pragma: allowlist secret - public trusted control digest
+              raise SystemExit("Prometheus_control_bytes_HOLD")
+          environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "GIT_NO_REPLACE_OBJECTS": "1",
+                         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_COUNT": "0"}
+          revision = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
+                                     "rev-parse", "HEAD"], env=environment, capture_output=True, check=True)
+          if revision.stderr or revision.stdout != b"10da2721c1cb92ce9becfb9a6842c8d172ab568a" + b"\n":  # pragma: allowlist secret - public trusted control commit
+              raise SystemExit("Prometheus_control_revision_HOLD")
+          object_row = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
+                                      "ls-tree", "-z", "HEAD", "--", "scripts/ci/prometheus_source_image.py"],
+                                     env=environment, capture_output=True, check=True)
+          if object_row.stderr or object_row.stdout != b"100644 blob 7dbcfe54e965a9d6a75cf56c82809beb7f3f13a1\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
+              raise SystemExit("Prometheus_control_object_HOLD")
+          trusted = runpy.run_path(str(helper))
+          if not all(callable(trusted.get(name)) for name in
+                     ("select_pr_evidence_route", "GitHubRead", "fresh_directory", "one_object", "interrupt", "diagnostic_code", "require", "check_deadline")):
+              raise SystemExit("Prometheus_control_interface_HOLD")
+          event_head = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(material),
+                                      "rev-parse", "HEAD"], env=environment, capture_output=True, check=True)
+          event = trusted["one_object"](Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          head, base = os.environ["PROMETHEUS_ROUTE_HEAD"], os.environ["PROMETHEUS_ROUTE_BASE"]
+          pr = event.get("pull_request", {})
+          if not (os.environ["GITHUB_EVENT_NAME"] == "pull_request"
+                  and os.environ["GITHUB_REPOSITORY"].lower() == "katsiarynakavaleuskaya/pulseplate"
+                  and type(event.get("number")) is int and event["number"] > 0
+                  and os.environ["GITHUB_REF"] == "refs/pull/" + str(event["number"]) + "/merge"
+                  and event.get("repository", {}).get("id") == 1043311030
+                  and pr.get("head", {}).get("repo", {}).get("id") == 1043311030
+                  and pr.get("base", {}).get("repo", {}).get("id") == 1043311030
+                  and pr.get("base", {}).get("ref") == "main"
+                  and re.fullmatch("[0-9a-f]{40}", head) and re.fullmatch("[0-9a-f]{40}", base)
+                  and not event_head.stderr and event_head.stdout == (head + "\n").encode("ascii")
+                  and pr["head"].get("sha") == head and pr["base"].get("sha") == base):
+              raise SystemExit("Prometheus_material_revision_HOLD")
+          seconds, cleanup = int(os.environ["PROMETHEUS_SELECT_SECONDS"]), int(os.environ["PROMETHEUS_CLEANUP_SECONDS"])
+          # The fixed caps include two minutes to prepare the pinned controller object.
+          reserved_minutes = 110 + int(os.environ["ALERTMANAGER_GENERIC_NATIVE_MINUTES"]) + int(os.environ["ALERTMANAGER_LINT_CHECK_MINUTES"]) + 5
+          if int(os.environ["ALERTMANAGER_JOB_TIMEOUT_MINUTES"]) < reserved_minutes:
+              raise SystemExit("Prometheus_selection_enclosing_budget_HOLD")
+          if seconds != 100 or cleanup != 120:
+              raise SystemExit("Prometheus_selection_budget_HOLD")
+          deadline = time.monotonic() + seconds
+          work = Path(os.environ["RUNNER_TEMP"]) / ("prometheus-pr-selection-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"])
+          trusted["fresh_directory"](work)
+          evidence = work / "evidence"
+          trusted["fresh_directory"](evidence)
+          private = work / "GitHub-private"
+          signal.signal(signal.SIGTERM, trusted["interrupt"])
+          signal.signal(signal.SIGINT, trusted["interrupt"])
+          primary = cleanup_error = None
+          api = None
+          try:
+              api = trusted["GitHubRead"](private, evidence, deadline, cleanup)
+              mode = trusted["select_pr_evidence_route"](api, material, event, head)
+              classified = os.environ["PROMETHEUS_CLASSIFIED_MODE"]
+              compatible = {"changed_pr_candidate": ("changed_pr_candidate",),
+                            "historical_pr_candidate": ("historical_pr_candidate",),
+                            "unchanged_pr_published": ("unchanged_pr_published", "historical_pr_candidate")}
+              trusted["require"](mode in compatible.get(classified, ()), "consumer_route_binding")
+              trusted["check_deadline"](deadline)
+          except (Exception, KeyboardInterrupt) as error:
+              primary = trusted["diagnostic_code"](error) or type(error).__name__
+          finally:
+              if api is not None:
+                  try:
+                      api.close()
+                  except (Exception, KeyboardInterrupt) as error:
+                      cleanup_error = trusted["diagnostic_code"](error) or type(error).__name__
+          if private.exists() or private.is_symlink():
+              cleanup_error = cleanup_error or "Prometheus_selection_cleanup_HOLD"
+          if primary or cleanup_error:
+              raise SystemExit("Prometheus_selection_HOLD:" + ",".join(filter(None, (primary, cleanup_error))))
+          trusted["require"](not trusted["INTERRUPTIONS"], "selection_interrupted")
+          trusted["check_deadline"](deadline + cleanup)
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+              output.write("mode=" + mode + "\nhead=" + head + "\nbase=" + base + "\n")
+          PY
+
+      - name: Consume exact Prometheus subject before PR startup
+        timeout-minutes: 18
+        id: checkpoint-image
+        if: github.event_name == 'pull_request' && steps.checkpoint-selection.outputs.selected == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_READ_TOKEN: ${{ steps.checkpoint-evidence.outcome == 'success' && steps.checkpoint-evidence.outputs.mode == 'unchanged_pr_published' && secrets.GITHUB_TOKEN || '' }}
+          PROMETHEUS_CREDENTIAL_ROUTE: ${{ steps.checkpoint-evidence.outputs.mode }}
+          PROMETHEUS_ROUTE_HEAD: ${{ steps.checkpoint-evidence.outputs.head }}
+          PROMETHEUS_ROUTE_BASE: ${{ steps.checkpoint-evidence.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 -I -S - <<'PY'
+          import hashlib, os, re, runpy, signal, stat, subprocess
+          from pathlib import Path
+
+          material = Path(os.environ["GITHUB_WORKSPACE"])
+          control = material / "artifacts/orchestration/prometheus-control"
+          helper = control / "scripts/ci/prometheus_source_image.py"
+          for path in (material / "artifacts", material / "artifacts/orchestration", control,
+                       control / "scripts", control / "scripts/ci", helper):
+              info = path.lstat()
+              if info.st_uid != os.getuid() or stat.S_ISLNK(info.st_mode):
+                  raise SystemExit("Prometheus_control_path_HOLD")
+              if path != helper and not stat.S_ISDIR(info.st_mode):
+                  raise SystemExit("Prometheus_control_path_HOLD")
+          if not helper.is_file() or helper.stat().st_nlink != 1 or stat.S_IMODE(helper.stat().st_mode) != 0o644:
+              raise SystemExit("Prometheus_control_mode_HOLD")
+          raw = helper.read_bytes()
+          if len(raw) != 679829 or hashlib.sha256(raw).hexdigest() != "dff38ae4f75d22fc800d6bc46434ec0b448cb7c35646d30a719a95102ab6181f":  # pragma: allowlist secret - public trusted control digest
+              raise SystemExit("Prometheus_control_bytes_HOLD")
+          environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "GIT_NO_REPLACE_OBJECTS": "1",
+                         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_COUNT": "0"}
+          revision = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
+                                     "rev-parse", "HEAD"], env=environment, capture_output=True, check=True)
+          if revision.stderr or revision.stdout != b"10da2721c1cb92ce9becfb9a6842c8d172ab568a" + b"\n":  # pragma: allowlist secret - public trusted control commit
+              raise SystemExit("Prometheus_control_revision_HOLD")
+          object_row = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(control),
+                                      "ls-tree", "-z", "HEAD", "--", "scripts/ci/prometheus_source_image.py"],
+                                     env=environment, capture_output=True, check=True)
+          if object_row.stderr or object_row.stdout != b"100644 blob 7dbcfe54e965a9d6a75cf56c82809beb7f3f13a1\tscripts/ci/prometheus_source_image.py\0":  # pragma: allowlist secret - public trusted control blob
+              raise SystemExit("Prometheus_control_object_HOLD")
+          trusted = runpy.run_path(str(helper))
+          if not all(callable(trusted.get(name)) for name in
+                     ("classify_source_change", "consume_image", "one_object", "interrupt", "diagnostic_code", "require")):
+              raise SystemExit("Prometheus_control_interface_HOLD")
+          event_head = subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", str(material),
+                                      "rev-parse", "HEAD"], env=environment, capture_output=True, check=True)
+          event = trusted["one_object"](Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          head, base = os.environ["PROMETHEUS_ROUTE_HEAD"], os.environ["PROMETHEUS_ROUTE_BASE"]
+          pr = event.get("pull_request", {})
+          if not (os.environ["GITHUB_EVENT_NAME"] == "pull_request"
+                  and os.environ["GITHUB_REPOSITORY"].lower() == "katsiarynakavaleuskaya/pulseplate"
+                  and type(event.get("number")) is int and event["number"] > 0
+                  and os.environ["GITHUB_REF"] == "refs/pull/" + str(event["number"]) + "/merge"
+                  and event.get("repository", {}).get("id") == 1043311030
+                  and pr.get("head", {}).get("repo", {}).get("id") == 1043311030
+                  and pr.get("base", {}).get("repo", {}).get("id") == 1043311030
+                  and pr.get("base", {}).get("ref") == "main"
+                  and re.fullmatch("[0-9a-f]{40}", head) and re.fullmatch("[0-9a-f]{40}", base)
+                  and not event_head.stderr and event_head.stdout == (head + "\n").encode("ascii")
+                  and pr["head"].get("sha") == head and pr["base"].get("sha") == base):
+              raise SystemExit("Prometheus_material_revision_HOLD")
+          route = os.environ["PROMETHEUS_CREDENTIAL_ROUTE"]
+          if route not in ("changed_pr_candidate", "historical_pr_candidate", "unchanged_pr_published"):
+              raise SystemExit("Prometheus_credential_route_HOLD")
+          if route in ("changed_pr_candidate", "historical_pr_candidate") and os.environ.get("GHCR_READ_TOKEN"):
+              raise SystemExit("Prometheus_candidate_registry_HOLD")
+          work = Path(os.environ["RUNNER_TEMP"]) / ("prometheus-obs2a-consumer-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"])
+          signal.signal(signal.SIGTERM, trusted["interrupt"])
+          signal.signal(signal.SIGINT, trusted["interrupt"])
+          try:
+              result = trusted["consume_image"](work, material, int(os.environ["PROMETHEUS_CONSUME_SECONDS"]), int(os.environ["PROMETHEUS_CLEANUP_SECONDS"]))
+          except (Exception, KeyboardInterrupt) as error:
+              diagnostic = trusted["diagnostic_code"](error) or type(error).__name__
+              raise SystemExit("Prometheus_consume_HOLD:" + diagnostic) from None
+          # Consume returns only after canonical admission and owned credential cleanup.
+          path = work / "evidence/consumer.json"
+          result_diagnostic = "Prometheus_unchanged_result_HOLD" if route == "unchanged_pr_published" else "Prometheus_candidate_result_HOLD"
+          if path.is_symlink() or not path.is_file():
+              raise SystemExit(result_diagnostic)
+          with path.open("rb") as stream:
+              raw = stream.read(1024**2 + 1)
+          if not 0 < len(raw) <= 1024**2:
+              raise SystemExit(result_diagnostic)
+          admission = trusted["one_object"](raw).get("admission")
+          if type(admission) is not dict or admission != result["admission"]:
+              raise SystemExit("Prometheus_unchanged_admission_HOLD" if route == "unchanged_pr_published" else "Prometheus_candidate_admission_HOLD")
+          selection = result["selection"]
+          expected_ref = selection["runtime_ref"] if route == "unchanged_pr_published" else selection["config_digest"]
+          trusted["require"](result.get("runtime_ref") == expected_ref, "Prometheus_route_runtime_ref_HOLD")
+          outputs = {"manifest_digest": selection["manifest_digest"], "config_digest": selection["config_digest"],
+                     "source_revision": selection["source_revision"], "runtime_ref": result["runtime_ref"]}
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+              for key, value in outputs.items():
+                  trusted["require"](type(value) is str and "\n" not in value and "\r" not in value, "native_output_single_line")
+                  output.write(key + "=" + value + "\n")
+          PY
+
+      - name: Remove fixed trusted Prometheus control checkout
+        timeout-minutes: 1
+        if: always() && github.event_name == 'pull_request' && (steps.prometheus-control-checkout.outcome == 'success' || steps.prometheus-control-checkout.outcome == 'failure')
+        run: |
+          set -euo pipefail
+          control="$GITHUB_WORKSPACE/artifacts/orchestration/prometheus-control"
+          test ! -L "$control"
+          rm -rf -- "$control"
+          test ! -e "$control" && test ! -L "$control"
+
+      - name: Restore lint workflow revision
+        timeout-minutes: 2
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          clean: false
+
+      - name: Verify lint workflow revision
+        timeout-minutes: 1
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          restored_sha="$(git rev-parse HEAD)"
+          test "$restored_sha" = "$GITHUB_SHA"
+
+      - &prepare_prometheus_test_control
+        name: Prepare pinned Prometheus Git object for tests
+        timeout-minutes: 2
+        shell: bash
+        env:
+          CONTROLLER_SHA: *prometheus_test_revision  # pragma: allowlist secret - public trusted control commit
+          GIT_TERMINAL_PROMPT: "0"
+          GIT_NO_REPLACE_OBJECTS: "1"
+        run: |
+          set -euo pipefail
+          [[ "$CONTROLLER_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if ! git cat-file -e "$CONTROLLER_SHA^{commit}" 2>/dev/null; then
+            git -c credential.helper= -c http.extraHeader= -c http.https://github.com/.extraHeader= \
+              -c http.followRedirects=false fetch --no-tags --no-recurse-submodules \
+              --no-write-fetch-head --no-auto-maintenance \
+              https://github.com/Katsiarynakavaleuskaya/PulsePlate.git "$CONTROLLER_SHA"
+          fi
+          resolved="$(git rev-parse --verify --end-of-options "$CONTROLLER_SHA^{commit}")"
+          test "$resolved" = "$CONTROLLER_SHA"
 
       - name: Setup Python environment
+        timeout-minutes: 20
         uses: ./.github/actions/python-setup
         env:
-          DEVPI_CI_USER: ${{ github.event_name != 'pull_request' && secrets.DEVPI_CI_USER || '' }}
-          DEVPI_CI_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.DEVPI_CI_PASSWORD || '' }}
+          DEVPI_CI_USER: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.DEVPI_CI_USER || '' }}
+          DEVPI_CI_PASSWORD: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.DEVPI_CI_PASSWORD || '' }}
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           requirements-profile: ci-lite
           install-mode: direct-proxy
 
       - name: Setup Node.js
+        timeout-minutes: 3
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with: {node-version-file: "${{ env.FRONTEND_NODE_VERSION_FILE }}",
                cache: npm, cache-dependency-path: frontend/package-lock.json}
 
-      - {uses: ./.github/actions/npm-ci-with-retry, with: {working-directory: frontend}}
+      - {uses: ./.github/actions/npm-ci-with-retry, timeout-minutes: 6, with: {working-directory: frontend}}
       - name: Pre-commit (lint/format/security quick checks)
-        run: pre-commit run --all-files --show-diff-on-failure
+        timeout-minutes: ${{ fromJSON(env.ALERTMANAGER_LINT_CHECK_MINUTES) }}
+        run: |
+          set -euo pipefail
+          : "${RUNNER_TEMP:?RUNNER_TEMP is required for the owned pip seed.}"
+          pip_seed_root="$(mktemp -d "$RUNNER_TEMP/pulseplate-hook-seed.XXXXXXXX")"
+          trap 'rm -rf -- "$pip_seed_root"' EXIT
+          env -u PULSEPLATE_PSYCOPG_C_SDK python - "$pip_seed_root" <<'PY'
+          import json
+          from pathlib import Path
+          import sys
+          from scripts.ci.install_locked_python_requirements import (
+              acquire_locked_wheelhouse,
+              _validate_exact_wheelhouse,
+              resolve_private_proxy_settings,
+          )
+
+          root = Path(sys.argv[1])
+          requirement = root / "pip-seed.txt"
+          requirement.write_text("pip==26.2.2\n", encoding="utf-8")
+          index, trusted_host = resolve_private_proxy_settings(index_url=None, trusted_host=None)
+          acquire_locked_wheelhouse(
+              python_executable=sys.executable, requirement_files=[requirement],
+              constraints_file=None, wheelhouse=root / "wheels",
+              index_url=index, trusted_host=trusted_host, sdk=None,
+          )
+          artifacts = _validate_exact_wheelhouse(
+              wheelhouse=root / "wheels", expected=frozenset({("pip", "26.2.2")}),
+          )
+          seed = artifacts[0]
+          if (seed.path.name != "pip-26.2.2-py3-none-any.whl"
+              or seed.snapshot.size != 1819850
+              or seed.snapshot.digest != "fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70"):
+              raise SystemExit("Missing or incorrect reviewed pip seed")
+          print(json.dumps({"pip_seed": seed.path.name, "bytes": seed.snapshot.size,
+                            "sha256": seed.snapshot.digest}))
+          PY
+          export VIRTUALENV_PIP=26.2.2
+          export VIRTUALENV_EXTRA_SEARCH_DIR="$pip_seed_root/wheels"
+          export VIRTUALENV_NO_PERIODIC_UPDATE=true
+          export VIRTUALENV_DOWNLOAD=false
+          export VIRTUALENV_APP_DATA="$pip_seed_root/app-data"
+          export PRE_COMMIT_HOME="$pip_seed_root/pre-commit"
+          mkdir -m 700 "$PRE_COMMIT_HOME"
+          pip_observation='import hashlib, importlib.metadata, json, sys
+          from pathlib import Path
+          import pip._vendor.certifi as certifi
+          version = importlib.metadata.version("pip")
+          trust = hashlib.sha256(Path(certifi.where()).read_bytes()).hexdigest()
+          print(json.dumps({"python": sys.executable, "prefix": sys.prefix,
+                            "base_prefix": sys.base_prefix, "pip": version,
+                            "embedded_trust_store_sha256": trust}))
+          assert sys.prefix != sys.base_prefix
+          assert version == "26.2.2"
+          assert trust == "50f79f98dac192b20dbf73f35c56f0b0c557ab267ff5199d1117cc1180b70785"
+          '
+          python -m virtualenv --no-download --no-periodic-update \
+            --app-data "$VIRTUALENV_APP_DATA" "$pip_seed_root/probe"
+          "$pip_seed_root/probe/bin/python" -I -c "$pip_observation"
+          if pre-commit run --all-files --show-diff-on-failure; then
+            pre_commit_status=0
+          else
+            pre_commit_status=$?
+          fi
+          shopt -s nullglob
+          hook_pythons=("$PRE_COMMIT_HOME"/repo*/py_env-*/bin/python)
+          observation_status=0
+          if [[ "${#hook_pythons[@]}" -eq 0 ]]; then
+            echo "::error::No fresh Python hook interpreter was observed."
+            observation_status=1
+          fi
+          for hook_python in "${hook_pythons[@]}"; do
+            if ! "$hook_python" -I -c "$pip_observation"; then
+              observation_status=1
+            fi
+          done
+          if [[ "$pre_commit_status" -ne 0 ]]; then
+            exit "$pre_commit_status"
+          fi
+          exit "$observation_status"
         env:
           SKIP: no-commit-to-branch
+          BACKEND_HOOK_CI_EVENT: ${{ github.event_name }}
+          BACKEND_HOOK_CI_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BACKEND_HOOK_CI_HEAD: ${{ github.sha }}
+
+      - name: Native OBS2A checkpoint lifecycle and owned-task challenge
+        id: checkpoint-native
+        if: github.event_name == 'pull_request' && steps.checkpoint-selection.outputs.selected == 'true'
+        timeout-minutes: ${{ fromJSON(env.ALERTMANAGER_GENERIC_NATIVE_MINUTES) }}
+        env:
+          AM_IMAGE_ID: ${{ steps.alertmanager-image.outputs.image_id }}
+          AM_CONFIG_SHA256: ${{ steps.alertmanager-image.outputs.config_sha256 }}
+          PROMETHEUS_RUNTIME_REF: ${{ steps.checkpoint-image.outputs.runtime_ref }}
+          PROMETHEUS_ROUTE: ${{ steps.checkpoint-evidence.outputs.mode }}
+        run: |
+          set -euo pipefail
+          native_python="$(command -v python)"
+          evidence="$RUNNER_TEMP/prometheus-obs2a-consumer-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/evidence"
+          raw_input="$("$native_python" -c 'import sys; from tests.test_notify_premium_alias_checkpoint_failure import checkpoint_prometheus_raw_input; print(checkpoint_prometheus_raw_input(*sys.argv[1:]))' "$evidence" "$PROMETHEUS_ROUTE" "$PROMETHEUS_RUNTIME_REF")"
+          mkdir -p artifacts/orchestration/obs2a_pr3
+          if {
+            sudo /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C HOME=/tmp PYTHONDONTWRITEBYTECODE=1 \
+            "$native_python" -m tests.test_notify_premium_alias_checkpoint_failure --native \
+              --prometheus-route "$PROMETHEUS_ROUTE" --prometheus-runtime-ref "$PROMETHEUS_RUNTIME_REF" \
+              --alertmanager-image-id "$AM_IMAGE_ID" --alertmanager-config-sha256 "$AM_CONFIG_SHA256"
+          } 2>&1 < "$raw_input" | tee artifacts/orchestration/obs2a_pr3/native-result.log; then
+            pipeline_status=("${PIPESTATUS[@]}")
+          else
+            pipeline_status=("${PIPESTATUS[@]}")
+          fi
+          native_status="${pipeline_status[0]}"
+          capture_status="${pipeline_status[1]}"
+          if [ "$native_status" -ne 0 ]; then
+            exit "$native_status"
+          fi
+          exit "$capture_status"
+
+      - name: Retain selected PR OBS2A native observations
+        timeout-minutes: 5
+        if: always() && github.event_name == 'pull_request' && (steps.checkpoint-selection.outputs.selected == 'true' || steps.checkpoint-selection.outcome == 'failure')
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1 / Node 24
+        with:
+          name: obs2a-native-pr-${{ github.event.pull_request.number }}-${{ github.run_attempt }}
+          path: |
+            artifacts/orchestration/obs2a_pr3/selection.log
+            artifacts/orchestration/obs2a_pr3/native-result.log
+            ${{ runner.temp }}/prometheus-obs2a-consumer-${{ github.run_id }}-${{ github.run_attempt }}/evidence/
+            ${{ runner.temp }}/alertmanager-consumer-${{ github.run_id }}-${{ github.run_attempt }}/consumer-observation.json
+            ${{ runner.temp }}/alertmanager-consumer-${{ github.run_id }}-${{ github.run_attempt }}/github-read-evidence/
+            ${{ runner.temp }}/alertmanager-consumer-${{ github.run_id }}-${{ github.run_attempt }}/preparation/evidence/
+          if-no-files-found: error
+          retention-days: 7
+
 
   security:
     needs: [changes, private_python_proxy_health, pgvector_compat]
-    if: ${{ always() && (github.event_name != 'pull_request' || needs.changes.outputs.run_security == 'true' || needs.changes.outputs.pgvector_compat == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.run_security == 'true' || needs.changes.outputs.pgvector_compat == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Enforce prerequisite results
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          PRIVATE_PYTHON_PROXY_HEALTH_RESULT: ${{ needs.private_python_proxy_health.result }}
+        run: |
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "::error::changes did not succeed ($CHANGES_RESULT)"
+            exit 1
+          fi
+          if [[ "$PRIVATE_PYTHON_PROXY_HEALTH_RESULT" != "success" ]]; then
+            echo "::error::private_python_proxy_health did not succeed ($PRIVATE_PYTHON_PROXY_HEALTH_RESULT)"
+            exit 1
+          fi
+
       - name: Enforce pgvector compatibility proof result
         if: github.event_name == 'pull_request'
         env:
@@ -694,15 +1474,15 @@ jobs:
             *) echo "::error::pgvector-compat has an invalid selection/result pair"; exit 1 ;;
           esac
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Setup Python environment
         uses: ./.github/actions/python-setup
         env:
-          DEVPI_CI_USER: ${{ github.event_name != 'pull_request' && secrets.DEVPI_CI_USER || '' }}
-          DEVPI_CI_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.DEVPI_CI_PASSWORD || '' }}
+          DEVPI_CI_USER: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.DEVPI_CI_USER || '' }}
+          DEVPI_CI_PASSWORD: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.DEVPI_CI_PASSWORD || '' }}
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           requirements-profile: ci-lite
@@ -751,21 +1531,35 @@ jobs:
   openapi-sync:
     name: OpenAPI sync (backend -> frontend artifacts)
     needs: [changes, private_python_proxy_health]
-    if: github.event_name != 'pull_request' || needs.changes.outputs.run_openapi_sync == 'true'
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.run_openapi_sync == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       APP_ENV: test
       ENVIRONMENT: test
     steps:
+      - name: Enforce prerequisite results
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          PRIVATE_PYTHON_PROXY_HEALTH_RESULT: ${{ needs.private_python_proxy_health.result }}
+        run: |
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "::error::changes did not succeed ($CHANGES_RESULT)"
+            exit 1
+          fi
+          if [[ "$PRIVATE_PYTHON_PROXY_HEALTH_RESULT" != "success" ]]; then
+            echo "::error::private_python_proxy_health did not succeed ($PRIVATE_PYTHON_PROXY_HEALTH_RESULT)"
+            exit 1
+          fi
+
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Python environment
         uses: ./.github/actions/python-setup
         env:
-          DEVPI_CI_USER: ${{ github.event_name != 'pull_request' && secrets.DEVPI_CI_USER || '' }}
-          DEVPI_CI_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.DEVPI_CI_PASSWORD || '' }}
+          DEVPI_CI_USER: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.DEVPI_CI_USER || '' }}
+          DEVPI_CI_PASSWORD: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.DEVPI_CI_PASSWORD || '' }}
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           requirements-profile: ci-lite
@@ -794,10 +1588,10 @@ jobs:
 
   # Tier 1 PR testing: critical smoke + contract/risk suites
   test-pr:
-    if: github.event_name == 'pull_request' && needs.changes.outputs.run_backend_blocking == 'true'
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.run_backend_blocking == 'true') }}
     needs: [changes, pr_scope_guard, private_python_proxy_health]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       contents: read
       actions: write
@@ -807,14 +1601,35 @@ jobs:
         python-version: ['3.13']
 
     steps:
+      - name: Enforce prerequisite results
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          PR_SCOPE_GUARD_RESULT: ${{ needs.pr_scope_guard.result }}
+          PRIVATE_PYTHON_PROXY_HEALTH_RESULT: ${{ needs.private_python_proxy_health.result }}
+        run: |
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "::error::changes did not succeed ($CHANGES_RESULT)"
+            exit 1
+          fi
+          if [[ "$PR_SCOPE_GUARD_RESULT" != "success" ]]; then
+            echo "::error::pr_scope_guard did not succeed ($PR_SCOPE_GUARD_RESULT)"
+            exit 1
+          fi
+          if [[ "$PRIVATE_PYTHON_PROXY_HEALTH_RESULT" != "success" ]]; then
+            echo "::error::private_python_proxy_health did not succeed ($PRIVATE_PYTHON_PROXY_HEALTH_RESULT)"
+            exit 1
+          fi
+
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {fetch-depth: 0, persist-credentials: false}
 
       - name: Setup Python environment
         uses: ./.github/actions/python-setup
         env:
-          DEVPI_CI_USER: ${{ github.event_name != 'pull_request' && secrets.DEVPI_CI_USER || '' }}
-          DEVPI_CI_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.DEVPI_CI_PASSWORD || '' }}
+          DEVPI_CI_USER: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.DEVPI_CI_USER || '' }}
+          DEVPI_CI_PASSWORD: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.DEVPI_CI_PASSWORD || '' }}
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           requirements-profile: ci-test
@@ -873,7 +1688,7 @@ jobs:
           set -euo pipefail
           python -m coverage erase
           python -m coverage run -m pytest -q \
-            tests/edges tests/test_remaining_modules.py tests/test_web_session_security.py \
+            tests/edges tests/test_remaining_modules.py tests/test_web_session_security.py tests/test_execution_sandbox.py \
             tests/core/evidence \
             tests/test_frontend_dependency_guards.py \
             tests/test_root_npm_dependency_guards.py \
@@ -1003,7 +1818,8 @@ jobs:
                   tests/test_judgment_eval_contract.py \
                   tests/test_legacy_bmi_shims.py \
                   tests/test_legacy_app_diff_coverage.py \
-                  tests/test_legacy_growth_guard.py \
+                  tests/test_application_ownership.py \
+                  tests/test_python_import_semantics.py \
                   tests/test_legacy_premium_weekly_plan_registration_bootstrap.py \
                   tests/test_legacy_weekly_menu_builder_access.py \
                   tests/test_legacy_weekly_plan_alias_api.py \
@@ -1030,6 +1846,7 @@ jobs:
                   tests/test_orchestration_merge_ready.py \
                   tests/test_pr_body_phase2_gates.py \
                   tests/test_pr_merge_readiness_gate.py \
+                  tests/test_pr_review_closeout.py \
                   tests/test_review_threads_disposition_strict.py
                 ;;
               operator_plane_slack)
@@ -1057,43 +1874,401 @@ jobs:
           printf 'Selected contract/risk suites:\n'
           printf '  - %s\n' "${SELECTED_TARGETS[@]}"
 
+          : "${RUNNER_TEMP:?RUNNER_TEMP is required for isolated contract batches.}"
+          set -m
+          shopt -s nullglob
           contract_batch_size=24
+          contract_max_parallel=2
+          contract_cleanup_seconds="${CONTRACT_RISK_CLEANUP_SECONDS:?Set CONTRACT_RISK_CLEANUP_SECONDS.}"
           contract_batch_index=0
+          contract_failures=0
+          contract_launching=0
+          contract_signal_status=0
+          contract_cleaning=0
+          contract_cleanup_attempted=0
+          contract_cleanup_result=0
+          contract_pids=()
+          contract_batch_statuses=()
+          contract_batch_ids=()
+          contract_coverage_files=()
+          contract_temp_root="$RUNNER_TEMP/contract-risk"
+          mkdir -p "$contract_temp_root" tests
+
+          wait_contract_batches() {
+            for index in "${!contract_pids[@]}"; do
+              if wait "${contract_pids[$index]}"; then
+                batch_status=0
+              else
+                batch_status=$?
+                contract_failures=$((contract_failures + 1))
+              fi
+              contract_batch_statuses+=("$batch_status")
+              printf 'Contract/risk batch %s exited %s\n' \
+                "${contract_batch_ids[$index]}" "${contract_batch_statuses[$index]}"
+            done
+            if cleanup_contract_batches; then
+              :
+            else
+              if [ "$contract_signal_status" -ne 0 ]; then
+                exit "$contract_signal_status"
+              fi
+              exit 1
+            fi
+            if [ "$contract_signal_status" -ne 0 ]; then
+              exit "$contract_signal_status"
+            fi
+            contract_pids=()
+            contract_batch_ids=()
+            contract_batch_statuses=()
+            contract_cleanup_attempted=0
+          }
+
+          cleanup_contract_batches() {
+            if [ "${#contract_pids[@]}" -eq 0 ]; then
+              return 0
+            fi
+            if [ "$contract_cleanup_attempted" -ne 0 ]; then
+              return "$contract_cleanup_result"
+            fi
+            contract_cleanup_attempted=1
+            contract_cleanup_result=1
+            contract_cleaning=1
+            cleanup_failures=0
+            cleanup_deadline=$((SECONDS + contract_cleanup_seconds))
+            term_deadline=$((SECONDS + contract_cleanup_seconds / 2))
+            for pid in "${contract_pids[@]}"; do
+              if kill -0 -- "-$pid" 2>/dev/null; then
+                if kill -TERM -- "-$pid"; then
+                  :
+                else
+                  cleanup_failures=$((cleanup_failures + 1))
+                  echo "::error::Failed to stop owned contract/risk group $pid"
+                fi
+              fi
+            done
+            while [ "$SECONDS" -lt "$term_deadline" ]; do
+              groups_alive=0
+              for pid in "${contract_pids[@]}"; do
+                if kill -0 -- "-$pid" 2>/dev/null; then
+                  groups_alive=1
+                fi
+              done
+              if [ "$groups_alive" -eq 0 ]; then
+                break
+              fi
+              sleep 0.1
+            done
+            for pid in "${contract_pids[@]}"; do
+              if kill -0 -- "-$pid" 2>/dev/null; then
+                if kill -KILL -- "-$pid"; then
+                  :
+                else
+                  cleanup_failures=$((cleanup_failures + 1))
+                  echo "::error::Failed to kill owned contract/risk group $pid"
+                fi
+              fi
+            done
+            while [ "$SECONDS" -lt "$cleanup_deadline" ]; do
+              groups_alive=0
+              for pid in "${contract_pids[@]}"; do
+                if kill -0 -- "-$pid" 2>/dev/null; then
+                  groups_alive=1
+                fi
+              done
+              if [ "$groups_alive" -eq 0 ]; then
+                break
+              fi
+              sleep 0.1
+            done
+            running_jobs="$(jobs -pr)"
+            for pid in "${contract_pids[@]}"; do
+              leader_running=0
+              for running_pid in $running_jobs; do
+                if [ "$running_pid" = "$pid" ]; then
+                  leader_running=1
+                fi
+              done
+              if [ "$leader_running" -ne 0 ] && kill -0 -- "-$pid" 2>/dev/null; then
+                cleanup_failures=$((cleanup_failures + 1))
+                echo "::error::Owned contract/risk leader $pid survived cleanup."
+              else
+                if wait "$pid"; then
+                  cleanup_status=0
+                else
+                  cleanup_status=$?
+                fi
+                printf 'Reaped owned contract/risk batch pid %s (status %s)\n' \
+                  "$pid" "$cleanup_status"
+              fi
+            done
+            # Separate post-reap observation budget; TERM/KILL retains its own limit.
+            if [ "$cleanup_failures" -eq 0 ]; then
+              if python - "$contract_cleanup_seconds" "${contract_pids[@]}" <<'CONTRACT_GROUP_OBSERVATION_PY'
+          import signal
+          import sys
+          import time
+
+          started = time.monotonic()
+          if not sys.argv[1].isascii() or not sys.argv[1].isdecimal():
+              raise SystemExit(1)
+          seconds = int(sys.argv[1])
+          if not 0 < seconds <= 5:
+              raise SystemExit(1)
+          deadline = started + seconds
+
+          def observation_expired(signum: int, frame: object) -> None:
+              raise TimeoutError("contract group observation deadline")
+
+          signal.signal(signal.SIGALRM, observation_expired)
+          signal.setitimer(signal.ITIMER_REAL, seconds)
+          try:
+              import os
+              import re
+              from scripts.ci.prometheus_source_image import process_census
+
+              operands = sys.argv[2:]
+              if not operands or any(not re.fullmatch(r"[1-9][0-9]*", value) for value in operands):
+                  raise ValueError("registered process group operands")
+              groups = [int(value) for value in operands]
+              if len(set(groups)) != len(groups):
+                  raise ValueError("duplicate registered process group")
+              rows = process_census(deadline, ())
+              observer = rows.get(os.getpid())
+              native_states = frozenset("RSDTtWXIUZ")
+              if (
+                  observer is None
+                  or observer["pid"] != os.getpid()
+                  or observer["ppid"] != os.getppid()
+                  or observer["pgid"] != os.getpgid(0)
+                  or observer["uid"] != os.getuid()
+                  or observer["state"] not in native_states
+                  or observer["state"].startswith("Z")
+              ):
+                  raise RuntimeError("native observer witness unavailable")
+              if any(group in rows for group in groups):
+                  raise RuntimeError("registered leader remains or identity was reused")
+              for group in groups:
+                  members = [row for row in rows.values() if row["pgid"] == group]
+                  if not members:
+                      print(f"Contract/risk group {group}: observed empty.")
+                      continue
+                  if any(
+                      row["uid"] != os.getuid()
+                      or row["pid"] <= 0
+                      or row["ppid"] < 0
+                      or row["state"] not in native_states
+                      or not row["state"].startswith("Z")
+                      for row in members
+                  ):
+                      raise RuntimeError("active or uncertain registered group members")
+                  print(f"Contract/risk group {group}: observed zombie-only inactivity; not physical absence.")
+          except Exception as error:
+              print(f"::error::Contract/risk post-wait observation failed: {type(error).__name__}", file=sys.stderr)
+              raise SystemExit(1) from None
+          finally:
+              signal.setitimer(signal.ITIMER_REAL, 0)
+          CONTRACT_GROUP_OBSERVATION_PY
+              then
+                :
+              else
+                cleanup_failures=$((cleanup_failures + 1))
+                echo "::error::Owned contract/risk groups remain active or unverified."
+              fi
+            fi
+            contract_cleanup_result=0
+            if [ "$cleanup_failures" -ne 0 ]; then
+              contract_cleanup_result=1
+            fi
+            contract_cleaning=0
+            printf 'Contract/risk cleanup exited %s\n' "$contract_cleanup_result"
+            return "$contract_cleanup_result"
+          }
+          trap 'original_status=$?; if cleanup_contract_batches; then cleanup_status=0; else cleanup_status=$?; fi; if [ "$original_status" -ne 0 ]; then exit "$original_status"; fi; exit "$cleanup_status"' EXIT
+          trap 'contract_signal_status=130; if [ "$contract_launching" -eq 0 ] && [ "$contract_cleaning" -eq 0 ]; then exit 130; fi' INT
+          trap 'contract_signal_status=143; if [ "$contract_launching" -eq 0 ] && [ "$contract_cleaning" -eq 0 ]; then exit 143; fi' TERM
+
           for ((batch_start=0; batch_start<${#SELECTED_TARGETS[@]}; batch_start+=contract_batch_size)); do
             contract_batch_index=$((contract_batch_index + 1))
             batch_targets=("${SELECTED_TARGETS[@]:batch_start:contract_batch_size}")
             junit_path="tests/contract-results-${contract_batch_index}.xml"
+            stdout_path="${junit_path%.xml}.stdout.log"
+            stderr_path="${junit_path%.xml}.stderr.log"
+            coverage_path=".coverage.contract-risk-${contract_batch_index}"
+            existing_batch_data=("$coverage_path" "$coverage_path".*)
+            for data_path in "${existing_batch_data[@]}"; do
+              if [ -e "$data_path" ] || [ -L "$data_path" ]; then
+                echo "::error::Contract/risk coverage data already exists: $data_path"
+                exit 1
+              fi
+            done
+            database_path="$contract_temp_root/batch-${contract_batch_index}.sqlite"
+            contract_coverage_files+=("$coverage_path")
             printf 'Running contract/risk suite batch %s (%s target(s)):\n' \
               "$contract_batch_index" "${#batch_targets[@]}"
             printf '  - %s\n' "${batch_targets[@]}"
-            python -m coverage run --append -m pytest -q \
+            contract_launching=1
+            COVERAGE_FILE="$coverage_path" COV_CORE_DATAFILE="$coverage_path" \
+              TEST_DB_PATH="$database_path" DATABASE_URL="sqlite:///$database_path" \
+              DB_FALLBACK_URL="sqlite:///$database_path" \
+              python -m coverage run --append -m pytest -q --capture=no --verbosity=1 \
               -p no:xdist \
               "${batch_targets[@]}" \
               --junitxml="${junit_path}" \
-              -o junit_family=legacy
+              --basetemp="$contract_temp_root/batch-${contract_batch_index}" \
+              -o junit_family=legacy >"$stdout_path" 2>"$stderr_path" &
+            contract_pids+=("$!")
+            contract_batch_ids+=("$contract_batch_index")
+            contract_launching=0
+            if [ "$contract_signal_status" -ne 0 ]; then
+              exit "$contract_signal_status"
+            fi
+            if [ "${#contract_pids[@]}" -eq "$contract_max_parallel" ]; then
+              wait_contract_batches
+            fi
           done
+          wait_contract_batches
+          if [ "$contract_failures" -ne 0 ]; then
+            echo "::error::$contract_failures contract/risk batch(es) failed."
+            exit 1
+          fi
+          contract_combine_files=()
+          for coverage_path in "${contract_coverage_files[@]}"; do
+            if [ ! -s "$coverage_path" ]; then
+              echo "::error::Missing contract/risk coverage data: $coverage_path"
+              exit 1
+            fi
+            contract_combine_files+=("$coverage_path" "$coverage_path".*)
+          done
+          python -W error -m coverage combine --append --keep "${contract_combine_files[@]}"
 
-      - name: Measure OPS context CLI coverage
+      - name: Measure OPS CLI coverage
         env:
           PYTHONPATH: "${{ github.workspace }}:${{ github.workspace }}/tests"
         run: |
           set -euo pipefail
           python -m coverage run --rcfile=/dev/null --branch \
-            --include='scripts/ops/ops_context_report.py' \
+            --include='scripts/ops/ops_context_report.py,scripts/ops/staging_runtime_diagnostics.py,scripts/ops/resource_cost_report.py,scripts/ops/resource_evidence_report.py' \
             --data-file=.coverage.ops-context -m pytest -q -p no:xdist \
-            tests/test_ops_context_report.py
+            tests/test_ops_context_report.py tests/test_staging_runtime_diagnostics.py tests/test_resource_cost_report.py tests/test_resource_evidence_report.py
           python -m coverage xml --rcfile=/dev/null \
             --data-file=.coverage.ops-context -o coverage-ops-context.xml
           python - <<'PY'
           from xml.etree import ElementTree
 
           classes = ElementTree.parse("coverage-ops-context.xml").findall(".//class")
-          if (
-              len(classes) != 1
-              or classes[0].get("filename") != "scripts/ops/ops_context_report.py"
-              or not classes[0].findall("./lines/line")
-          ):
-              raise SystemExit("OPS context coverage must contain its nonempty source line inventory")
+          expected = {
+              "scripts/ops/ops_context_report.py",
+              "scripts/ops/staging_runtime_diagnostics.py",
+              "scripts/ops/resource_cost_report.py",
+              "scripts/ops/resource_evidence_report.py",
+          }
+          if len(classes) != len(expected) or {c.get("filename") for c in classes} != expected:
+              raise SystemExit("OPS coverage has missing or unexpected source files")
+          if any(not c.findall("./lines/line") for c in classes):
+              raise SystemExit("OPS coverage must contain nonempty source line inventories")
+          PY
+
+      - name: Measure FitChef eval CLI coverage
+        env:
+          BLOCK_TEST_NETWORK: "true"
+          PYTHONPATH: "${{ github.workspace }}:${{ github.workspace }}/tests"
+        run: |
+          set -euo pipefail
+          python -m coverage run --rcfile=/dev/null --branch \
+            --include='scripts/evals/collect_fitchef_answers.py,scripts/evals/fitchef_claim_assurance_eval.py' \
+            --data-file=.coverage.fitchef-eval -m pytest -q -p no:xdist \
+            tests/test_fitchef_claim_assurance_eval.py
+          python -m coverage xml --rcfile=/dev/null \
+            --data-file=.coverage.fitchef-eval -o coverage-fitchef-eval.xml
+          python - <<'PY'
+          from xml.etree import ElementTree
+
+          classes = ElementTree.parse("coverage-fitchef-eval.xml").findall(".//class")
+          expected = {
+              "scripts/evals/collect_fitchef_answers.py",
+              "scripts/evals/fitchef_claim_assurance_eval.py",
+          }
+          if len(classes) != len(expected) or {c.get("filename") for c in classes} != expected:
+              raise SystemExit("FitChef eval coverage has missing or unexpected source files")
+          if any(not c.findall("./lines/line") for c in classes):
+              raise SystemExit("FitChef eval coverage must contain nonempty source line inventories")
+          for cls in classes:
+              lines = cls.findall("./lines/line")
+              numbers = [int(line.get("number", "")) for line in lines]
+              hits = [int(line.get("hits", "")) for line in lines]
+              if any(number < 1 for number in numbers) or len(set(numbers)) != len(numbers):
+                  raise SystemExit("FitChef eval coverage has invalid source line numbers")
+              if any(hit < 0 for hit in hits):
+                  raise SystemExit("FitChef eval coverage has invalid source line hits")
+          PY
+
+      - name: Measure orchestration CLI coverage
+        env:
+          BLOCK_TEST_NETWORK: "true"
+          PYTHONPATH: "${{ github.workspace }}:${{ github.workspace }}/tests"
+        run: |
+          set -euo pipefail
+          python -m coverage run --rcfile=/dev/null --branch \
+            --include='scripts/orchestration/pr_oracle_attachment.py,scripts/orchestration/experiment_runner_dispatch.py,scripts/orchestration/qoder_dispatch_bridge.py,scripts/orchestration/task_bootstrap.py,scripts/orchestration/render_codex_start_prompt.py,scripts/orchestration/experiment_runner.py,scripts/orchestration/experiment_runner_pr_creative_context.py,scripts/orchestration/pr_review_evidence.py,scripts/orchestration/pr_review_closeout.py,scripts/orchestration/experiment_runner_pr_creative_context_contract.py' \
+            --data-file=.coverage.orchestration -m pytest -q -p no:xdist \
+            tests/test_pr_oracle_attachment.py tests/test_experiment_runner_dispatch.py \
+            tests/test_qoder_dispatch_bridge.py tests/test_task_bootstrap.py \
+            tests/test_render_codex_start_prompt.py tests/test_experiment_runner.py \
+            tests/test_experiment_runner_pr_creative_context.py \
+            tests/test_pr_merge_readiness_gate.py tests/test_pr_review_closeout.py
+          python -m coverage xml --rcfile=/dev/null \
+            --data-file=.coverage.orchestration -o coverage-orchestration.xml
+          python - <<'PY'
+          import re
+          from xml.etree import ElementTree
+
+          classes = ElementTree.parse("coverage-orchestration.xml").findall(".//class")
+          expected = {
+              "scripts/orchestration/pr_oracle_attachment.py",
+              "scripts/orchestration/experiment_runner_dispatch.py",
+              "scripts/orchestration/qoder_dispatch_bridge.py",
+              "scripts/orchestration/task_bootstrap.py",
+              "scripts/orchestration/render_codex_start_prompt.py",
+              "scripts/orchestration/experiment_runner.py",
+              "scripts/orchestration/experiment_runner_pr_creative_context.py",
+              "scripts/orchestration/pr_review_evidence.py",
+              "scripts/orchestration/pr_review_closeout.py",
+              "scripts/orchestration/experiment_runner_pr_creative_context_contract.py",
+          }
+          if len(classes) != len(expected) or {c.get("filename") for c in classes} != expected:
+              raise SystemExit("Orchestration coverage has missing or unexpected source files")
+          for cls in classes:
+              lines = cls.findall("./lines/line")
+              if not lines:
+                  raise SystemExit("Orchestration coverage must contain nonempty source line inventories")
+              numbers = [line.get("number", "") for line in lines]
+              hits = [line.get("hits", "") for line in lines]
+              if any(re.fullmatch(r"[0-9]+", value) is None for value in numbers + hits):
+                  raise SystemExit("Orchestration coverage has malformed line numbers or hits")
+              if any(int(number) < 1 for number in numbers) or len(set(map(int, numbers))) != len(numbers):
+                  raise SystemExit("Orchestration coverage has invalid or duplicate source line numbers")
+          PY
+
+      - name: Measure FitChef Agent provider coverage
+        env:
+          PYTHONPATH: "${{ github.workspace }}:${{ github.workspace }}/tests"
+          BLOCK_TEST_NETWORK: "true"
+        run: |
+          set -euo pipefail
+          python -m coverage run --rcfile=/dev/null --branch \
+            --include='providers/perplexity_agent.py' \
+            --data-file=.coverage.fitchef-agent -m pytest -q -p no:xdist \
+            tests/test_perplexity_agent_provider.py
+          python -m coverage xml --rcfile=/dev/null \
+            --data-file=.coverage.fitchef-agent -o coverage-fitchef-agent.xml
+          python - <<'PY'
+          from xml.etree import ElementTree
+
+          classes = ElementTree.parse("coverage-fitchef-agent.xml").findall(".//class")
+          if len(classes) != 1 or classes[0].get("filename") != "providers/perplexity_agent.py":
+              raise SystemExit("FitChef Agent coverage has missing or unexpected source files")
+          if not classes[0].findall("./lines/line"):
+              raise SystemExit("FitChef Agent coverage must contain a nonempty source line inventory")
           PY
 
       - name: Finalize coverage artifacts
@@ -1105,7 +2280,7 @@ jobs:
           python -m coverage xml
 
       - name: Clean Python cache (post-test)
-        if: always()
+        if: always() && steps.checkout.outcome == 'success'
         uses: ./.github/actions/clean-python-cache
 
       - name: Upload coverage artifact (single coverage runtime)
@@ -1125,6 +2300,30 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Upload FitChef eval coverage artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1 / Node 24
+        with:
+          name: coverage-fitchef-eval-${{ env.PYTHON_VERSION }}
+          path: coverage-fitchef-eval.xml
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload orchestration coverage artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1 / Node 24
+        with:
+          name: coverage-orchestration-${{ env.PYTHON_VERSION }}
+          path: coverage-orchestration.xml
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload FitChef Agent coverage artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1 / Node 24
+        with:
+          name: coverage-fitchef-agent-${{ env.PYTHON_VERSION }}
+          path: coverage-fitchef-agent.xml
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Upload JUnit test report
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1 / Node 24
@@ -1133,13 +2332,15 @@ jobs:
           path: |
             tests/smoke-results.xml
             tests/contract-results*.xml
+            tests/contract-results-*.stdout.log
+            tests/contract-results-*.stderr.log
           if-no-files-found: ignore
           retention-days: 7
 
   pgvector_compat:
     name: pgvector-compat
     needs: [changes, private_python_proxy_health]
-    if: github.event_name == 'pull_request' && needs.changes.outputs.pgvector_compat == 'true'
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.pgvector_compat == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1166,53 +2367,34 @@ jobs:
       PGVECTOR_COMPAT_DATABASE_URL: postgresql+psycopg://pgvector_compat:pgvector_compat_test_password@127.0.0.1:5432/pgvector_compat  # pragma: allowlist secret
       PGVECTOR_COMPAT_REQUIRED: "1"
     steps:
+      - name: Enforce prerequisite results
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          PRIVATE_PYTHON_PROXY_HEALTH_RESULT: ${{ needs.private_python_proxy_health.result }}
+        run: |
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "::error::changes did not succeed ($CHANGES_RESULT)"
+            exit 1
+          fi
+          if [[ "$PRIVATE_PYTHON_PROXY_HEALTH_RESULT" != "success" ]]; then
+            echo "::error::private_python_proxy_health did not succeed ($PRIVATE_PYTHON_PROXY_HEALTH_RESULT)"
+            exit 1
+          fi
+
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Setup Python
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      - name: Setup Python environment
+        uses: ./.github/actions/python-setup
+        env:
+          DEVPI_CI_USER: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.DEVPI_CI_USER || '' }}
+          DEVPI_CI_PASSWORD: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.DEVPI_CI_PASSWORD || '' }}
         with:
           python-version: "3.13.14"
-          cache: "pip"
-          cache-dependency-path: |
-            requirements-ci-lite.txt
-            requirements-test.txt
-
-      - name: Install locked ci-test dependencies
-        run: |
-          set -euo pipefail
-          index_url="${PULSEPLATE_PYTHON_INDEX_URL:-}"
-          trusted_host="${PULSEPLATE_PYTHON_TRUSTED_HOST:-}"
-          if [[ -z "$index_url" ]]; then
-            echo "::error::Set credential-free PULSEPLATE_PYTHON_INDEX_URL for pgvector compatibility."
-            exit 1
-          fi
-          case "$index_url" in
-            *://*@*)
-              echo "::error::PULSEPLATE_PYTHON_INDEX_URL must be credential-free."
-              exit 1
-              ;;
-          esac
-          case "$index_url$trusted_host" in
-            *$'\n'*|*$'\r'*)
-              echo "::error::Python package proxy settings must be single-line values."
-              exit 1
-              ;;
-          esac
-          install_args=()
-          if [[ -n "$trusted_host" ]]; then
-            install_args+=(--trusted-host "$trusted_host")
-          fi
-          python scripts/ci/install_locked_python_requirements.py \
-            --python-executable python \
-            --constraints-file constraints.txt \
-            --emergency-wheel-manifest scripts/ci/emergency_python_wheels.json \
-            --requirements-profile ci-test \
-            --install-mode direct-proxy \
-            --index-url "$index_url" \
-            "${install_args[@]}"
+          requirements-profile: ci-test
+          install-mode: direct-proxy
 
       - name: Prove pgvector binding, extension, and RLS compatibility
         run: |
@@ -1226,7 +2408,7 @@ jobs:
 
   # Fast testing for feature branches (single Python version)
   test-feature:
-    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/feat/') || startsWith(github.ref, 'refs/heads/fix/') || startsWith(github.ref, 'refs/heads/feature/')) && needs.changes.outputs.run_backend_blocking == 'true'
+    if: ${{ !cancelled() && github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/feat/') || startsWith(github.ref, 'refs/heads/fix/') || startsWith(github.ref, 'refs/heads/feature/')) && (needs.changes.result != 'success' || needs.changes.outputs.run_backend_blocking == 'true') }}
     needs: [changes, private_python_proxy_health]
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -1241,8 +2423,24 @@ jobs:
         python-version: ['3.13']
 
     steps:
+      - name: Enforce prerequisite results
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          PRIVATE_PYTHON_PROXY_HEALTH_RESULT: ${{ needs.private_python_proxy_health.result }}
+        run: |
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "::error::changes did not succeed ($CHANGES_RESULT)"
+            exit 1
+          fi
+          if [[ "$PRIVATE_PYTHON_PROXY_HEALTH_RESULT" != "success" ]]; then
+            echo "::error::private_python_proxy_health did not succeed ($PRIVATE_PYTHON_PROXY_HEALTH_RESULT)"
+            exit 1
+          fi
+
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {fetch-depth: 0, persist-credentials: false}
 
       - name: Start fast-feedback timing
         shell: bash
@@ -1253,8 +2451,8 @@ jobs:
       - name: Setup Python environment
         uses: ./.github/actions/python-setup
         env:
-          DEVPI_CI_USER: ${{ github.event_name != 'pull_request' && secrets.DEVPI_CI_USER || '' }}
-          DEVPI_CI_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.DEVPI_CI_PASSWORD || '' }}
+          DEVPI_CI_USER: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.DEVPI_CI_USER || '' }}
+          DEVPI_CI_PASSWORD: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.DEVPI_CI_PASSWORD || '' }}
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           requirements-profile: ci-test
@@ -1444,7 +2642,8 @@ jobs:
                   tests/test_judgment_eval_contract.py \
                   tests/test_legacy_bmi_shims.py \
                   tests/test_legacy_app_diff_coverage.py \
-                  tests/test_legacy_growth_guard.py \
+                  tests/test_application_ownership.py \
+                  tests/test_python_import_semantics.py \
                   tests/test_legacy_premium_weekly_plan_registration_bootstrap.py \
                   tests/test_legacy_weekly_menu_builder_access.py \
                   tests/test_legacy_weekly_plan_alias_api.py \
@@ -1471,6 +2670,7 @@ jobs:
                   tests/test_orchestration_merge_ready.py \
                   tests/test_pr_body_phase2_gates.py \
                   tests/test_pr_merge_readiness_gate.py \
+                  tests/test_pr_review_closeout.py \
                   tests/test_review_threads_disposition_strict.py
                 ;;
               operator_plane_slack)
@@ -1498,21 +2698,270 @@ jobs:
           printf 'Selected contract/risk suites:\n'
           printf '  - %s\n' "${SELECTED_TARGETS[@]}"
 
+          : "${RUNNER_TEMP:?RUNNER_TEMP is required for isolated contract batches.}"
+          set -m
+          shopt -s nullglob
           contract_batch_size=24
+          contract_max_parallel=2
+          contract_cleanup_seconds="${CONTRACT_RISK_CLEANUP_SECONDS:?Set CONTRACT_RISK_CLEANUP_SECONDS.}"
           contract_batch_index=0
+          contract_failures=0
+          contract_launching=0
+          contract_signal_status=0
+          contract_cleaning=0
+          contract_cleanup_attempted=0
+          contract_cleanup_result=0
+          contract_pids=()
+          contract_batch_statuses=()
+          contract_batch_ids=()
+          contract_coverage_files=()
+          contract_temp_root="$RUNNER_TEMP/contract-risk"
+          mkdir -p "$contract_temp_root" tests
+
+          wait_contract_batches() {
+            for index in "${!contract_pids[@]}"; do
+              if wait "${contract_pids[$index]}"; then
+                batch_status=0
+              else
+                batch_status=$?
+                contract_failures=$((contract_failures + 1))
+              fi
+              contract_batch_statuses+=("$batch_status")
+              printf 'Contract/risk batch %s exited %s\n' \
+                "${contract_batch_ids[$index]}" "${contract_batch_statuses[$index]}"
+            done
+            if cleanup_contract_batches; then
+              :
+            else
+              if [ "$contract_signal_status" -ne 0 ]; then
+                exit "$contract_signal_status"
+              fi
+              exit 1
+            fi
+            if [ "$contract_signal_status" -ne 0 ]; then
+              exit "$contract_signal_status"
+            fi
+            contract_pids=()
+            contract_batch_ids=()
+            contract_batch_statuses=()
+            contract_cleanup_attempted=0
+          }
+
+          cleanup_contract_batches() {
+            if [ "${#contract_pids[@]}" -eq 0 ]; then
+              return 0
+            fi
+            if [ "$contract_cleanup_attempted" -ne 0 ]; then
+              return "$contract_cleanup_result"
+            fi
+            contract_cleanup_attempted=1
+            contract_cleanup_result=1
+            contract_cleaning=1
+            cleanup_failures=0
+            cleanup_deadline=$((SECONDS + contract_cleanup_seconds))
+            term_deadline=$((SECONDS + contract_cleanup_seconds / 2))
+            for pid in "${contract_pids[@]}"; do
+              if kill -0 -- "-$pid" 2>/dev/null; then
+                if kill -TERM -- "-$pid"; then
+                  :
+                else
+                  cleanup_failures=$((cleanup_failures + 1))
+                  echo "::error::Failed to stop owned contract/risk group $pid"
+                fi
+              fi
+            done
+            while [ "$SECONDS" -lt "$term_deadline" ]; do
+              groups_alive=0
+              for pid in "${contract_pids[@]}"; do
+                if kill -0 -- "-$pid" 2>/dev/null; then
+                  groups_alive=1
+                fi
+              done
+              if [ "$groups_alive" -eq 0 ]; then
+                break
+              fi
+              sleep 0.1
+            done
+            for pid in "${contract_pids[@]}"; do
+              if kill -0 -- "-$pid" 2>/dev/null; then
+                if kill -KILL -- "-$pid"; then
+                  :
+                else
+                  cleanup_failures=$((cleanup_failures + 1))
+                  echo "::error::Failed to kill owned contract/risk group $pid"
+                fi
+              fi
+            done
+            while [ "$SECONDS" -lt "$cleanup_deadline" ]; do
+              groups_alive=0
+              for pid in "${contract_pids[@]}"; do
+                if kill -0 -- "-$pid" 2>/dev/null; then
+                  groups_alive=1
+                fi
+              done
+              if [ "$groups_alive" -eq 0 ]; then
+                break
+              fi
+              sleep 0.1
+            done
+            running_jobs="$(jobs -pr)"
+            for pid in "${contract_pids[@]}"; do
+              leader_running=0
+              for running_pid in $running_jobs; do
+                if [ "$running_pid" = "$pid" ]; then
+                  leader_running=1
+                fi
+              done
+              if [ "$leader_running" -ne 0 ] && kill -0 -- "-$pid" 2>/dev/null; then
+                cleanup_failures=$((cleanup_failures + 1))
+                echo "::error::Owned contract/risk leader $pid survived cleanup."
+              else
+                if wait "$pid"; then
+                  cleanup_status=0
+                else
+                  cleanup_status=$?
+                fi
+                printf 'Reaped owned contract/risk batch pid %s (status %s)\n' \
+                  "$pid" "$cleanup_status"
+              fi
+            done
+            # Separate post-reap observation budget; TERM/KILL retains its own limit.
+            if [ "$cleanup_failures" -eq 0 ]; then
+              if python - "$contract_cleanup_seconds" "${contract_pids[@]}" <<'CONTRACT_GROUP_OBSERVATION_PY'
+          import signal
+          import sys
+          import time
+
+          started = time.monotonic()
+          if not sys.argv[1].isascii() or not sys.argv[1].isdecimal():
+              raise SystemExit(1)
+          seconds = int(sys.argv[1])
+          if not 0 < seconds <= 5:
+              raise SystemExit(1)
+          deadline = started + seconds
+
+          def observation_expired(signum: int, frame: object) -> None:
+              raise TimeoutError("contract group observation deadline")
+
+          signal.signal(signal.SIGALRM, observation_expired)
+          signal.setitimer(signal.ITIMER_REAL, seconds)
+          try:
+              import os
+              import re
+              from scripts.ci.prometheus_source_image import process_census
+
+              operands = sys.argv[2:]
+              if not operands or any(not re.fullmatch(r"[1-9][0-9]*", value) for value in operands):
+                  raise ValueError("registered process group operands")
+              groups = [int(value) for value in operands]
+              if len(set(groups)) != len(groups):
+                  raise ValueError("duplicate registered process group")
+              rows = process_census(deadline, ())
+              observer = rows.get(os.getpid())
+              native_states = frozenset("RSDTtWXIUZ")
+              if (
+                  observer is None
+                  or observer["pid"] != os.getpid()
+                  or observer["ppid"] != os.getppid()
+                  or observer["pgid"] != os.getpgid(0)
+                  or observer["uid"] != os.getuid()
+                  or observer["state"] not in native_states
+                  or observer["state"].startswith("Z")
+              ):
+                  raise RuntimeError("native observer witness unavailable")
+              if any(group in rows for group in groups):
+                  raise RuntimeError("registered leader remains or identity was reused")
+              for group in groups:
+                  members = [row for row in rows.values() if row["pgid"] == group]
+                  if not members:
+                      print(f"Contract/risk group {group}: observed empty.")
+                      continue
+                  if any(
+                      row["uid"] != os.getuid()
+                      or row["pid"] <= 0
+                      or row["ppid"] < 0
+                      or row["state"] not in native_states
+                      or not row["state"].startswith("Z")
+                      for row in members
+                  ):
+                      raise RuntimeError("active or uncertain registered group members")
+                  print(f"Contract/risk group {group}: observed zombie-only inactivity; not physical absence.")
+          except Exception as error:
+              print(f"::error::Contract/risk post-wait observation failed: {type(error).__name__}", file=sys.stderr)
+              raise SystemExit(1) from None
+          finally:
+              signal.setitimer(signal.ITIMER_REAL, 0)
+          CONTRACT_GROUP_OBSERVATION_PY
+              then
+                :
+              else
+                cleanup_failures=$((cleanup_failures + 1))
+                echo "::error::Owned contract/risk groups remain active or unverified."
+              fi
+            fi
+            contract_cleanup_result=0
+            if [ "$cleanup_failures" -ne 0 ]; then
+              contract_cleanup_result=1
+            fi
+            contract_cleaning=0
+            printf 'Contract/risk cleanup exited %s\n' "$contract_cleanup_result"
+            return "$contract_cleanup_result"
+          }
+          trap 'original_status=$?; if cleanup_contract_batches; then cleanup_status=0; else cleanup_status=$?; fi; if [ "$original_status" -ne 0 ]; then exit "$original_status"; fi; exit "$cleanup_status"' EXIT
+          trap 'contract_signal_status=130; if [ "$contract_launching" -eq 0 ] && [ "$contract_cleaning" -eq 0 ]; then exit 130; fi' INT
+          trap 'contract_signal_status=143; if [ "$contract_launching" -eq 0 ] && [ "$contract_cleaning" -eq 0 ]; then exit 143; fi' TERM
+
           for ((batch_start=0; batch_start<${#SELECTED_TARGETS[@]}; batch_start+=contract_batch_size)); do
             contract_batch_index=$((contract_batch_index + 1))
             batch_targets=("${SELECTED_TARGETS[@]:batch_start:contract_batch_size}")
             junit_path="tests/contract-results-${contract_batch_index}.xml"
+            coverage_path=".coverage.contract-risk-${contract_batch_index}"
+            existing_batch_data=("$coverage_path" "$coverage_path".*)
+            for data_path in "${existing_batch_data[@]}"; do
+              if [ -e "$data_path" ] || [ -L "$data_path" ]; then
+                echo "::error::Contract/risk coverage data already exists: $data_path"
+                exit 1
+              fi
+            done
+            database_path="$contract_temp_root/batch-${contract_batch_index}.sqlite"
+            contract_coverage_files+=("$coverage_path")
             printf 'Running contract/risk suite batch %s (%s target(s)):\n' \
               "$contract_batch_index" "${#batch_targets[@]}"
             printf '  - %s\n' "${batch_targets[@]}"
-            python -m coverage run --append -m pytest -q \
+            contract_launching=1
+            COVERAGE_FILE="$coverage_path" COV_CORE_DATAFILE="$coverage_path" \
+              TEST_DB_PATH="$database_path" DATABASE_URL="sqlite:///$database_path" \
+              DB_FALLBACK_URL="sqlite:///$database_path" \
+              python -m coverage run --append -m pytest -q \
               -p no:xdist \
               "${batch_targets[@]}" \
               --junitxml="${junit_path}" \
-              -o junit_family=legacy
+              --basetemp="$contract_temp_root/batch-${contract_batch_index}" \
+              -o junit_family=legacy &
+            contract_pids+=("$!")
+            contract_batch_ids+=("$contract_batch_index")
+            contract_launching=0
+            if [ "$contract_signal_status" -ne 0 ]; then
+              exit "$contract_signal_status"
+            fi
+            if [ "${#contract_pids[@]}" -eq "$contract_max_parallel" ]; then
+              wait_contract_batches
+            fi
           done
+          wait_contract_batches
+          if [ "$contract_failures" -ne 0 ]; then
+            echo "::error::$contract_failures contract/risk batch(es) failed."
+            exit 1
+          fi
+          contract_combine_files=()
+          for coverage_path in "${contract_coverage_files[@]}"; do
+            if [ ! -s "$coverage_path" ]; then
+              echo "::error::Missing contract/risk coverage data: $coverage_path"
+              exit 1
+            fi
+            contract_combine_files+=("$coverage_path" "$coverage_path".*)
+          done
+          python -W error -m coverage combine --append --keep "${contract_combine_files[@]}"
 
       - name: Finalize coverage artifacts
         env:
@@ -1523,7 +2972,7 @@ jobs:
           python -m coverage xml
 
       - name: Clean Python cache (post-test)
-        if: always()
+        if: always() && steps.checkout.outcome == 'success'
         uses: ./.github/actions/clean-python-cache
 
       - name: Upload coverage artifact (single coverage runtime)
@@ -1597,7 +3046,7 @@ jobs:
   # Comprehensive testing for main branch
   test-main:
     needs: [changes, private_python_proxy_health]
-    if: github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && needs.changes.outputs.run_main_ci_diagnostic == 'true')
+    if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.run_main_ci_diagnostic == 'true'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.timeout-minutes }}
     permissions:
@@ -1612,19 +3061,38 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Overall allowances include setup, queued shard waves and coverage/upload.
+        # Per-shard watchdog remains 4800s; test work is unchanged.
         include:
           - python-version: '3.11'
-            timeout-minutes: 60
+            timeout-minutes: 180
           - python-version: '3.12'
-            timeout-minutes: 90
+            timeout-minutes: 180
           - python-version: '3.13'
-            timeout-minutes: 90
+            timeout-minutes: 180
 
     steps:
+      - name: Enforce prerequisite results
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          PRIVATE_PYTHON_PROXY_HEALTH_RESULT: ${{ needs.private_python_proxy_health.result }}
+        run: |
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "::error::changes did not succeed ($CHANGES_RESULT)"
+            exit 1
+          fi
+          if [[ "$PRIVATE_PYTHON_PROXY_HEALTH_RESULT" != "success" ]]; then
+            echo "::error::private_python_proxy_health did not succeed ($PRIVATE_PYTHON_PROXY_HEALTH_RESULT)"
+            exit 1
+          fi
+
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+
+      - *prepare_prometheus_test_control
 
       - name: Resolve PR diagnostic package proxy
         if: github.event_name == 'pull_request'
@@ -1689,8 +3157,8 @@ jobs:
       - name: Setup Python environment
         uses: ./.github/actions/python-setup
         env:
-          DEVPI_CI_USER: ${{ github.event_name != 'pull_request' && secrets.DEVPI_CI_USER || '' }}
-          DEVPI_CI_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.DEVPI_CI_PASSWORD || '' }}
+          DEVPI_CI_USER: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.DEVPI_CI_USER || '' }}
+          DEVPI_CI_PASSWORD: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.DEVPI_CI_PASSWORD || '' }}
         with:
           python-version: ${{ matrix.python-version == '3.13' && env.PYTHON_VERSION || matrix.python-version }}
           requirements-profile: ci-test
@@ -1771,14 +3239,48 @@ jobs:
           if [[ "$PYVER" == 3.11* ]]; then
             MAIN_TEST_SHARDS=4
             MAIN_TEST_MAX_PARALLEL=4
+            # The expanded suite exceeded the 40-minute per-shard watchdog
+            # while still progressing; retain the matrix's bounded 80-minute limit.
+            export MAIN_TEST_SHARD_TIMEOUT_SECONDS=4800
           elif [[ "$PYVER" == 3.12* ]]; then
             MAIN_TEST_SHARDS=16
             MAIN_TEST_MAX_PARALLEL=4
             export MAIN_TEST_SHARD_TIMEOUT_SECONDS=4800
+            # Preserve the normal matrix run and expose its actual diagnostic inputs.
+            export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} -vv --trace-config"
+            python - <<'PY_DIAG'
+          import hashlib
+          import importlib.metadata as metadata
+          import json
+          from pathlib import Path
+          import platform
+          import sys
+          import tomllib
+          import _pytest.faulthandler as handler
+
+          packages = {}
+          for name in ("pytest", "pytest-cov", "coverage"):
+              dist = metadata.distribution(name)
+              packages[name] = {"version": dist.version, "metadata_text_sha256": {
+                  member: hashlib.sha256(raw.encode()).hexdigest() if raw is not None else None
+                  for member in ("METADATA", "RECORD")
+                  for raw in (dist.read_text(member),)}}
+          config = tomllib.loads(Path("pyproject.toml").read_text())["tool"]["pytest"]["ini_options"]
+          files = ("pyproject.toml", ".coveragerc", "conftest.py", "tests/conftest.py",
+                   "scripts/ci/run_main_test_shards.py")
+          print("PY312_DIAGNOSTIC_IDENTITY " + json.dumps({
+              "python": sys.version, "executable": sys.executable, "platform": platform.platform(),
+              "packages": packages, "faulthandler_source_sha256": hashlib.sha256(Path(handler.__file__).read_bytes()).hexdigest(),
+              "source_sha256": {name: hashlib.sha256(Path(name).read_bytes()).hexdigest() for name in files},
+              "configured_ini": {name: config.get(name) for name in ("faulthandler_timeout", "faulthandler_exit_on_timeout")},
+              "effective_getini": "Not observed from a live per-shard pytest.Config; source/config identity only.",
+              "plugins": "Built-in --trace-config in the same normal pytest invocations records actual registration."
+          }, sort_keys=True), flush=True)
+          PY_DIAG
           elif [[ "$PYVER" == 3.13* ]]; then
-            MAIN_TEST_SHARDS=8
+            MAIN_TEST_SHARDS=32
             MAIN_TEST_MAX_PARALLEL=4
-            export MAIN_TEST_SHARD_TIMEOUT_SECONDS=4800
+            export MAIN_TEST_SHARD_TIMEOUT_SECONDS=5400
           else
             PYTEST_XDIST_ARGS=(-n 4 --dist=loadscope)
           fi
@@ -1811,7 +3313,7 @@ jobs:
           exit "$test_exit_code"
 
       - name: Clean Python cache (post-test)
-        if: always()
+        if: always() && steps.checkout.outcome == 'success'
         uses: ./.github/actions/clean-python-cache
 
       - name: Upload coverage artifact (all Python versions)
@@ -1850,7 +3352,7 @@ jobs:
       id-token: write
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download coverage artifact (Python ${{ env.PYTHON_VERSION }})
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1 / Node 24
@@ -1870,7 +3372,7 @@ jobs:
 
   diff-coverage:
     name: diff-coverage
-    if: github.event_name == 'pull_request' && needs.changes.outputs.run_backend_blocking == 'true'
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.run_backend_blocking == 'true') }}
     needs: [changes, pr_scope_guard, private_python_proxy_health, test-pr]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1878,16 +3380,40 @@ jobs:
       contents: read
       actions: read
     steps:
+      - name: Enforce prerequisite results
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          PR_SCOPE_GUARD_RESULT: ${{ needs.pr_scope_guard.result }}
+          PRIVATE_PYTHON_PROXY_HEALTH_RESULT: ${{ needs.private_python_proxy_health.result }}
+          TEST_PR_RESULT: ${{ needs.test-pr.result }}
+        run: |
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "::error::changes did not succeed ($CHANGES_RESULT)"
+            exit 1
+          fi
+          if [[ "$PR_SCOPE_GUARD_RESULT" != "success" ]]; then
+            echo "::error::pr_scope_guard did not succeed ($PR_SCOPE_GUARD_RESULT)"
+            exit 1
+          fi
+          if [[ "$PRIVATE_PYTHON_PROXY_HEALTH_RESULT" != "success" ]]; then
+            echo "::error::private_python_proxy_health did not succeed ($PRIVATE_PYTHON_PROXY_HEALTH_RESULT)"
+            exit 1
+          fi
+          if [[ "$TEST_PR_RESULT" != "success" ]]; then
+            echo "::error::test-pr did not succeed ($TEST_PR_RESULT)"
+            exit 1
+          fi
+
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Setup Python environment
         uses: ./.github/actions/python-setup
         env:
-          DEVPI_CI_USER: ${{ github.event_name != 'pull_request' && secrets.DEVPI_CI_USER || '' }}
-          DEVPI_CI_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.DEVPI_CI_PASSWORD || '' }}
+          DEVPI_CI_USER: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.DEVPI_CI_USER || '' }}
+          DEVPI_CI_PASSWORD: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.DEVPI_CI_PASSWORD || '' }}
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           requirements-profile: ci-lite
@@ -1905,6 +3431,24 @@ jobs:
           name: coverage-ops-context-${{ env.PYTHON_VERSION }}
           path: ./ops-context-coverage
 
+      - name: Download FitChef eval coverage artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1 / Node 24
+        with:
+          name: coverage-fitchef-eval-${{ env.PYTHON_VERSION }}
+          path: ./fitchef-eval-coverage
+
+      - name: Download orchestration coverage artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1 / Node 24
+        with:
+          name: coverage-orchestration-${{ env.PYTHON_VERSION }}
+          path: ./orchestration-coverage
+
+      - name: Download FitChef Agent coverage artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1 / Node 24
+        with:
+          name: coverage-fitchef-agent-${{ env.PYTHON_VERSION }}
+          path: ./fitchef-agent-coverage
+
       - name: Fetch base branch
         run: |
           git fetch --no-tags --prune origin "${{ github.base_ref }}":"${{ github.base_ref }}"
@@ -1914,27 +3458,34 @@ jobs:
         env:
           COVERAGE_THRESHOLD: 97
         run: |
+          coverage_root="$(pwd -P)"
+          coverage_excludes=(
+            "${coverage_root}/frontend/**"
+            "${coverage_root}/alembic/**"
+            "${coverage_root}/releases/**"
+            "${coverage_root}/cache/**"
+            "${coverage_root}/data/**"
+            "${coverage_root}/external/**"
+            "${coverage_root}/htmlcov/**"
+            "${coverage_root}/coverage/**"
+            'conftest.py'
+            "${coverage_root}/tests/**"
+            '*.json'
+            '*.lock'
+            '*.md'
+            '*.yml'
+            '*.yaml'
+            '*.toml'
+            '*.txt'
+          )
           diff-cover ./coverage-artifacts/coverage.xml \
             ./ops-context-coverage/coverage-ops-context.xml \
+            ./fitchef-eval-coverage/coverage-fitchef-eval.xml \
+            ./orchestration-coverage/coverage-orchestration.xml \
+            ./fitchef-agent-coverage/coverage-fitchef-agent.xml \
             --compare-branch "${{ github.base_ref }}" \
             --fail-under "${{ env.COVERAGE_THRESHOLD }}" \
-            --exclude 'frontend/**' \
-            --exclude 'alembic/**' \
-            --exclude 'releases/**' \
-            --exclude 'cache/**' \
-            --exclude 'data/**' \
-            --exclude 'external/**' \
-            --exclude 'htmlcov/**' \
-            --exclude 'coverage/**' \
-            --exclude 'conftest.py' \
-            --exclude 'tests/**' \
-            --exclude '*.json' \
-            --exclude '*.lock' \
-            --exclude '*.md' \
-            --exclude '*.yml' \
-            --exclude '*.yaml' \
-            --exclude '*.toml' \
-            --exclude '*.txt'
+            --exclude "${coverage_excludes[@]}"
 
   # Coverage reporting for feature branches
   coverage-feature:
@@ -1948,7 +3499,7 @@ jobs:
       id-token: write
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download coverage artifact (Python ${{ env.PYTHON_VERSION }})
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1 / Node 24
@@ -1978,7 +3529,7 @@ jobs:
       id-token: write
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download coverage artifact (Python 3.11)
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1 / Node 24
@@ -2012,8 +3563,12 @@ jobs:
 
   # iOS unit tests (enforces guard tests and thin client invariants)
   ios-tests:
-    name: iOS unit tests (xcodebuild)
-    runs-on: macos-15
+    name: iOS unit tests (${{ matrix.family }}, xcodebuild)
+    runs-on: xcode-27
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [iphone, ipad]
     # Explicit caps total 40m (boot 5m + Debug 10m + unit 15m + Release 10m).
     # The 60m fallback leaves nominal 20m setup/diagnostic headroom, not a guarantee or SLA;
     # IOS_TESTS_JOB_TIMEOUT_MINUTES may override it.
@@ -2026,24 +3581,18 @@ jobs:
     needs: [changes]
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Select Xcode (require 26.x for iOS 26 SDK readiness)
+      - name: Select Xcode (require exact 27.2 and iOS 27.2 SDK)
         id: select-xcode
         shell: bash
         run: |
           set -euo pipefail
 
-          # Prefer explicit Xcode 26.x installs first.
-          # Keep /Applications/Xcode.app as a final fallback, but verify the major version.
+          # Prefer exact Xcode 27.2 aliases; verify the fallback version.
           CANDIDATES=(
-            "/Applications/Xcode_26.2.app/Contents/Developer"
-            "/Applications/Xcode_26.2.0.app/Contents/Developer"
-            "/Applications/Xcode_26.1.app/Contents/Developer"
-            "/Applications/Xcode_26.1.0.app/Contents/Developer"
-            "/Applications/Xcode_26.0.app/Contents/Developer"
-            "/Applications/Xcode_26.app/Contents/Developer"
-            "/Applications/Xcode_26.0.0.app/Contents/Developer"
+            "/Applications/Xcode_27.2.0.app/Contents/Developer"
+            "/Applications/Xcode_27.2.app/Contents/Developer"
             "/Applications/Xcode.app/Contents/Developer"
           )
 
@@ -2056,7 +3605,7 @@ jobs:
           done
 
           if [ -z "$SELECTED" ]; then
-            echo "::error::No suitable Xcode 26.x found in /Applications."
+            echo "::error::No Xcode 27.2 installation found in /Applications."
             echo "::error::Available Xcode apps:"
             for app in /Applications/Xcode*.app; do
               [ -e "$app" ] && echo " - $app"
@@ -2077,19 +3626,34 @@ jobs:
 
           # Extract Xcode version for cache key (avoid broken pipe from pipe consumers like head/sed)
           XCODEBUILD_VERSION="$(xcodebuild -version)"
-          # First line is like: "Xcode 26.1"
+          # First line must be "Xcode 27.2".
           XCODE_VERSION="${XCODEBUILD_VERSION#Xcode }"
           XCODE_VERSION="${XCODE_VERSION%%$'\n'*}"
-          XCODE_MAJOR="${XCODE_VERSION%%.*}"
-          if [ "$XCODE_MAJOR" != "26" ]; then
-            echo "::error::Selected Xcode must be 26.x for iOS 26 SDK readiness. Got $XCODE_VERSION"
+          if [ "$XCODE_VERSION" != "27.2" ]; then
+            echo "::error::Selected Xcode must be exactly 27.2. Got $XCODE_VERSION"
             exit 1
           fi
           echo "xcode_version=$XCODE_VERSION" >> "$GITHUB_OUTPUT"
           echo "XCODE_VERSION=$XCODE_VERSION" >> "$GITHUB_ENV"
 
+          : "${ImageOS:?Runner ImageOS identity unavailable}"
+          : "${ImageVersion:?Runner ImageVersion identity unavailable}"
+          echo "Runner image: $ImageOS $ImageVersion"
           xcodebuild -version
-          swift --version
+          SWIFT_VERSION_OUTPUT="$(swift --version)"
+          echo "$SWIFT_VERSION_OUTPUT"
+          if [[ "$SWIFT_VERSION_OUTPUT" != *"Apple Swift version 6.4"* ]]; then
+            echo "::error::Expected Apple Swift 6.4 under Xcode 27.2"
+            exit 1
+          fi
+          for sdk in iphoneos iphonesimulator; do
+            sdk_version="$(xcrun --sdk "$sdk" --show-sdk-version)"
+            echo "$sdk SDK: $sdk_version"
+            if [ "$sdk_version" != "27.2" ]; then
+              echo "::error::Expected $sdk SDK 27.2, got $sdk_version"
+              exit 1
+            fi
+          done
 
       - name: Cache SwiftPM packages (SourcePackages only, not Build)
         uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
@@ -2108,129 +3672,14 @@ jobs:
         id: select-destination
         env:
           DEVELOPER_DIR: ${{ steps.select-xcode.outputs.developer_dir }}
-          # Allow override for testing fallback logic (e.g., PREFERRED_DEVICES="iPhone 99,iPhone 98")
-          PREFERRED_DEVICES: ${{ env.PREFERRED_DEVICES || 'iPhone 16e,iPhone 16,iPhone 16 Pro,iPhone 15,iPhone 14' }}
         run: |
           set -euo pipefail
-
-          # Ensure simctl uses the pinned Xcode
           echo "=== Xcode pinning verification (select-destination) ==="
           echo "DEVELOPER_DIR: ${DEVELOPER_DIR:-<empty>}"
           xcode-select -p
           xcodebuild -version
           swift --version
-
-          echo "Preferred devices: ${PREFERRED_DEVICES}"
-
-          python3 - << 'PY'
-          import json, os, re, subprocess, sys
-
-          # Prefer stable iOS 26.x to match Xcode 26 / iOS 26 SDK readiness.
-          # Fall back to the highest available iOS runtime instead of using OS=latest.
-          out = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
-          data = json.loads(out)
-          devices = data.get("devices", {})
-
-          def parse_ios_ver(runtime_id: str) -> tuple[int, int]:
-              m = re.search(r"iOS-(\d+)-(\d+)", runtime_id)
-              return (int(m.group(1)), int(m.group(2))) if m else (-1, -1)
-
-          ios_runtimes = [r for r in devices.keys() if re.search(r"SimRuntime\.iOS-\d+-\d+\b", r)]
-          if not ios_runtimes:
-              print("::error::No iOS Simulator runtimes found", file=sys.stderr)
-              sys.exit(1)
-
-          ios26 = [r for r in ios_runtimes if re.search(r"SimRuntime\.iOS-26-\d+\b", r)]
-          runtime_pool = ios26 if ios26 else ios_runtimes
-          runtime = sorted(runtime_pool, key=parse_ios_ver, reverse=True)[0]
-
-          major, minor = parse_ios_ver(runtime)
-          if major < 0 or minor < 0:
-              print(f"::error::Cannot parse iOS runtime version from: {runtime}", file=sys.stderr)
-              sys.exit(1)
-
-          os_ver = f"{major}.{minor}"
-          available_devices = [d for d in devices.get(runtime, []) if d.get("isAvailable", True)]
-
-          if not available_devices:
-              print(f"::error::No available devices found for runtime: {runtime}", file=sys.stderr)
-              sys.exit(1)
-
-          # Device selection with fallback:
-          # 1) Try preferred devices (from env or default)
-          # 2) Fallback: any iPhone
-          # 3) Fallback: any iOS simulator (iPad if no iPhone)
-          # Source of truth: PREFERRED_DEVICES must be provided via workflow env.
-          # This avoids duplicated defaults between YAML and Python.
-          pref_devices_str = os.environ.get("PREFERRED_DEVICES", "")
-          if not pref_devices_str:
-              print("::error::PREFERRED_DEVICES is empty", file=sys.stderr)
-              sys.exit(1)
-
-          pref_devices = [name.strip() for name in pref_devices_str.split(",") if name.strip()]
-          available_names = [d["name"] for d in available_devices]
-
-          device = None
-          device_udid = None
-
-          # Step 1: Try preferred devices
-          preferred_found = False
-          for pref_name in pref_devices:
-              if pref_name in available_names:
-                  device_obj = next((d for d in available_devices if d["name"] == pref_name), None)
-                  if device_obj:
-                      device = pref_name
-                      device_udid = device_obj["udid"]
-                      preferred_found = True
-                      break
-
-          # Step 2: Fallback to any iPhone (deterministic: sort by name, then UDID)
-          if not device_udid:
-              iphones = [d for d in available_devices if d["name"].startswith("iPhone")]
-              if iphones:
-                  iphones.sort(key=lambda d: (d["name"], d["udid"]))
-                  device_obj = iphones[0]
-                  device = device_obj["name"]
-                  device_udid = device_obj["udid"]
-                  if not preferred_found:
-                      print(f"Preferred devices not found, falling back to any iPhone: {device}", file=sys.stderr)
-
-          # Step 3: Fallback to any iOS simulator (if no iPhone available)
-          if not device_udid:
-              available_devices.sort(key=lambda d: (d["name"], d["udid"]))
-              device_obj = available_devices[0]
-              device = device_obj["name"]
-              device_udid = device_obj["udid"]
-              print(f"No iPhone available, falling back to any iOS simulator: {device}", file=sys.stderr)
-
-          # Canonical: use UDID-only destination for determinism (kills latest ambiguity, name mismatch, OS version format issues)
-          if not device_udid:
-              print("::error::No UDID found for selected device (fallback logic failed)", file=sys.stderr)
-              sys.exit(1)
-
-          dest = f"platform=iOS Simulator,id={device_udid}"
-
-          print(f"Selected runtime: {runtime} (iOS {os_ver})")
-          print(f"Selected device: {device} (UDID: {device_udid})")
-          print(f"Selected destination: {dest}")
-
-          # Export runtime ID for potential future use
-          with open(os.environ.get("GITHUB_OUTPUT", "/dev/stdout"), "a", encoding="utf-8") as f:
-              print(f"destination={dest}", file=f)
-              print(f"udid={device_udid}", file=f)
-              print(f"device_name={device}", file=f)
-              print(f"ios_runtime_id={runtime}", file=f)
-
-          # Write step summary for easy debugging
-          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-          if summary_path:
-              with open(summary_path, "a", encoding="utf-8") as f:
-                  f.write("### iOS Destination Selection\n\n")
-                  f.write(f"- **Runtime:** `{runtime}` (iOS {os_ver})\n")
-                  f.write(f"- **Device:** `{device}`\n")
-                  f.write(f"- **UDID:** `{device_udid}`\n")
-                  f.write(f"- **Destination:** `{dest}`\n")
-          PY
+          python3 ../scripts/ci/select_ios_simulator.py --family "${{ matrix.family }}"
 
       - name: iOS App Store repo-local verification
         run: python3 scripts/release/check_ios_appstore_verify.py
@@ -2251,7 +3700,7 @@ jobs:
           fi
 
           # Anti-nondeterminism guard: OS=latest is forbidden in CI
-          if echo "$DESTINATION" | grep -E -q 'OS=latest|(^|,)latest($|,)'; then
+          if grep -E -q 'OS=latest|(^|,)latest($|,)' <<< "$DESTINATION"; then
             echo "::error::CI destination must not contain 'latest'. Use UDID-based destination only."
             echo "::error::Got destination: $DESTINATION"
             exit 1
@@ -2284,8 +3733,9 @@ jobs:
 
           # Diagnostic: verify simulator exists and is accessible
           echo "=== Simulator availability check ==="
-          xcrun simctl list devices | head -n 50
-          if xcrun simctl list devices | grep -q "$UDID"; then
+          simulator_devices="$(xcrun simctl list devices)"
+          head -n 50 <<< "$simulator_devices"
+          if grep -q "$UDID" <<< "$simulator_devices"; then
             echo "✓ Simulator UDID found in simctl list"
           else
             echo "::warning::Simulator UDID not found in simctl list"
@@ -2519,16 +3969,21 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1 / Node 24
         with:
-          name: ios-unit-xcresult-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ios-unit-xcresult-${{ matrix.family }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ios/.derivedData/Logs/Test/*.xcresult
           retention-days: 7
           if-no-files-found: warn
 
   # iOS UI smoke (minimal, separate signal from unit tests)
   ios-ui-smoke:
-    name: iOS UI smoke (xcodebuild)
-    runs-on: macos-15
-    timeout-minutes: 25
+    name: iOS UI smoke (${{ matrix.family }}, xcodebuild)
+    runs-on: xcode-27
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [iphone, ipad]
+    # iPad sequential caps total 37m; iPhone remains 35m within the same 45m job.
+    timeout-minutes: 45
     if: |
       needs.changes.outputs.ios == 'true' && (
         github.event_name == 'pull_request' ||
@@ -2537,22 +3992,17 @@ jobs:
     needs: [changes]
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Select Xcode (require 26.x for iOS 26 SDK readiness)
+      - name: Select Xcode (require exact 27.2 and iOS 27.2 SDK)
         id: select-xcode
         shell: bash
         run: |
           set -euo pipefail
 
           CANDIDATES=(
-            "/Applications/Xcode_26.2.app/Contents/Developer"
-            "/Applications/Xcode_26.2.0.app/Contents/Developer"
-            "/Applications/Xcode_26.1.app/Contents/Developer"
-            "/Applications/Xcode_26.1.0.app/Contents/Developer"
-            "/Applications/Xcode_26.0.app/Contents/Developer"
-            "/Applications/Xcode_26.app/Contents/Developer"
-            "/Applications/Xcode_26.0.0.app/Contents/Developer"
+            "/Applications/Xcode_27.2.0.app/Contents/Developer"
+            "/Applications/Xcode_27.2.app/Contents/Developer"
             "/Applications/Xcode.app/Contents/Developer"
           )
 
@@ -2565,7 +4015,7 @@ jobs:
           done
 
           if [ -z "$SELECTED" ]; then
-            echo "::error::No suitable Xcode 26.x found in /Applications."
+            echo "::error::No Xcode 27.2 installation found in /Applications."
             echo "::error::Available Xcode apps:"
             for app in /Applications/Xcode*.app; do
               [ -e "$app" ] && echo " - $app"
@@ -2579,19 +4029,34 @@ jobs:
 
           # Extract Xcode version for cache key (avoid broken pipe from pipe consumers like head/sed)
           XCODEBUILD_VERSION="$(xcodebuild -version)"
-          # First line is like: "Xcode 26.1"
+          # First line must be "Xcode 27.2".
           XCODE_VERSION="${XCODEBUILD_VERSION#Xcode }"
           XCODE_VERSION="${XCODE_VERSION%%$'\n'*}"
-          XCODE_MAJOR="${XCODE_VERSION%%.*}"
-          if [ "$XCODE_MAJOR" != "26" ]; then
-            echo "::error::Selected Xcode must be 26.x for iOS 26 SDK readiness. Got $XCODE_VERSION"
+          if [ "$XCODE_VERSION" != "27.2" ]; then
+            echo "::error::Selected Xcode must be exactly 27.2. Got $XCODE_VERSION"
             exit 1
           fi
           echo "xcode_version=$XCODE_VERSION" >> "$GITHUB_OUTPUT"
           echo "XCODE_VERSION=$XCODE_VERSION" >> "$GITHUB_ENV"
 
+          : "${ImageOS:?Runner ImageOS identity unavailable}"
+          : "${ImageVersion:?Runner ImageVersion identity unavailable}"
+          echo "Runner image: $ImageOS $ImageVersion"
           xcodebuild -version
-          swift --version
+          SWIFT_VERSION_OUTPUT="$(swift --version)"
+          echo "$SWIFT_VERSION_OUTPUT"
+          if [[ "$SWIFT_VERSION_OUTPUT" != *"Apple Swift version 6.4"* ]]; then
+            echo "::error::Expected Apple Swift 6.4 under Xcode 27.2"
+            exit 1
+          fi
+          for sdk in iphoneos iphonesimulator; do
+            sdk_version="$(xcrun --sdk "$sdk" --show-sdk-version)"
+            echo "$sdk SDK: $sdk_version"
+            if [ "$sdk_version" != "27.2" ]; then
+              echo "::error::Expected $sdk SDK 27.2, got $sdk_version"
+              exit 1
+            fi
+          done
 
       - name: Cache SwiftPM packages (SourcePackages only, not Build)
         uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
@@ -2610,109 +4075,23 @@ jobs:
         id: select-destination
         env:
           DEVELOPER_DIR: ${{ steps.select-xcode.outputs.developer_dir }}
-          PREFERRED_DEVICES: ${{ env.PREFERRED_DEVICES || 'iPhone 16e,iPhone 16,iPhone 16 Pro,iPhone 15,iPhone 14' }}
         run: |
           set -euo pipefail
-
-          # Ensure simctl uses the pinned Xcode
           echo "=== Xcode pinning verification (select-destination) ==="
           echo "DEVELOPER_DIR: ${DEVELOPER_DIR:-<empty>}"
           xcode-select -p
           xcodebuild -version
           swift --version
-
-          echo "Preferred devices: ${PREFERRED_DEVICES}"
-
-          python3 - << 'PY'
-          import json, os, re, subprocess, sys
-
-          # Prefer stable iOS 26.x to match Xcode 26 / iOS 26 SDK readiness.
-          # Fall back to the highest available iOS runtime instead of using OS=latest.
-          out = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
-          data = json.loads(out)
-          devices = data.get("devices", {})
-
-          def parse_ios_ver(runtime_id: str) -> tuple[int, int]:
-              m = re.search(r"iOS-(\d+)-(\d+)", runtime_id)
-              return (int(m.group(1)), int(m.group(2))) if m else (-1, -1)
-
-          ios_runtimes = [r for r in devices.keys() if re.search(r"SimRuntime\.iOS-\d+-\d+\b", r)]
-          if not ios_runtimes:
-              print("::error::No iOS Simulator runtimes found", file=sys.stderr)
-              sys.exit(1)
-
-          ios26 = [r for r in ios_runtimes if re.search(r"SimRuntime\.iOS-26-\d+\b", r)]
-          runtime_pool = ios26 if ios26 else ios_runtimes
-          runtime = sorted(runtime_pool, key=parse_ios_ver, reverse=True)[0]
-
-          major, minor = parse_ios_ver(runtime)
-          if major < 0 or minor < 0:
-              print(f"::error::Cannot parse iOS runtime version from: {runtime}", file=sys.stderr)
-              sys.exit(1)
-
-          os_ver = f"{major}.{minor}"
-          available_devices = [d for d in devices.get(runtime, []) if d.get("isAvailable", True)]
-
-          if not available_devices:
-              print(f"::error::No available devices found for runtime: {runtime}", file=sys.stderr)
-              sys.exit(1)
-
-          pref_devices_str = os.environ.get("PREFERRED_DEVICES", "iPhone 16e,iPhone 16,iPhone 16 Pro,iPhone 15,iPhone 14")
-          pref_devices = [name.strip() for name in pref_devices_str.split(",") if name.strip()]
-          available_names = [d["name"] for d in available_devices]
-
-          device = None
-          device_udid = None
-
-          preferred_found = False
-          for pref_name in pref_devices:
-              if pref_name in available_names:
-                  device_obj = next((d for d in available_devices if d["name"] == pref_name), None)
-                  if device_obj:
-                      device = pref_name
-                      device_udid = device_obj["udid"]
-                      preferred_found = True
-                      break
-
-          if not device_udid:
-              iphones = [d for d in available_devices if d["name"].startswith("iPhone")]
-              if iphones:
-                  iphones.sort(key=lambda d: (d["name"], d["udid"]))
-                  device_obj = iphones[0]
-                  device = device_obj["name"]
-                  device_udid = device_obj["udid"]
-                  if not preferred_found:
-                      print(f"Preferred devices not found, falling back to any iPhone: {device}", file=sys.stderr)
-
-          if not device_udid:
-              available_devices.sort(key=lambda d: (d["name"], d["udid"]))
-              device_obj = available_devices[0]
-              device = device_obj["name"]
-              device_udid = device_obj["udid"]
-              print(f"No iPhone available, falling back to any iOS simulator: {device}", file=sys.stderr)
-
-          if not device_udid:
-              print("::error::No UDID found for selected device (fallback logic failed)", file=sys.stderr)
-              sys.exit(1)
-
-          dest = f"platform=iOS Simulator,id={device_udid}"
-
-          print(f"Selected runtime: {runtime} (iOS {os_ver})")
-          print(f"Selected device: {device} (UDID: {device_udid})")
-          print(f"Selected destination: {dest}")
-
-          with open(os.environ.get("GITHUB_OUTPUT", "/dev/stdout"), "a", encoding="utf-8") as f:
-              print(f"destination={dest}", file=f)
-              print(f"udid={device_udid}", file=f)
-              print(f"device_name={device}", file=f)
-              print(f"ios_runtime_id={runtime}", file=f)
-          PY
+          python3 ../scripts/ci/select_ios_simulator.py --family "${{ matrix.family }}"
 
       - name: iOS UI smoke (build-for-testing + test-without-building)
         working-directory: ios
         env:
           DEVELOPER_DIR: ${{ steps.select-xcode.outputs.developer_dir }}
           UI_SMOKE_FOREGROUND_TIMEOUT_SECONDS: "90"
+          IOS_UI_SMOKE_BUILD_TIMEOUT_SECONDS: 900
+          SIM_BOOT_TIMEOUT_SECONDS: ${{ matrix.family == 'ipad' && '420' || '300' }}
+          SIM_BOOT_DIAGNOSTIC_TIMEOUT_SECONDS: "30"
         run: |
           set -euo pipefail
 
@@ -2724,8 +4103,13 @@ jobs:
             exit 1
           fi
 
+          if [ -z "$UDID" ]; then
+            echo "::error::UDID is empty"
+            exit 1
+          fi
+
           # Anti-nondeterminism guard: OS=latest is forbidden in CI
-          if echo "$DESTINATION" | grep -E -q 'OS=latest|(^|,)latest($|,)'; then
+          if grep -E -q 'OS=latest|(^|,)latest($|,)' <<< "$DESTINATION"; then
             echo "::error::CI destination must not contain 'latest'. Use UDID-based destination only."
             echo "::error::Got destination: $DESTINATION"
             exit 1
@@ -2739,7 +4123,6 @@ jobs:
             echo "=== Booting simulator ==="
             echo "Booting simulator: $UDID"
             xcrun simctl boot "$UDID" || true
-            export SIM_BOOT_TIMEOUT_SECONDS="${SIM_BOOT_TIMEOUT_SECONDS:-300}"
             echo "Waiting for simulator to be ready (timeout: ${SIM_BOOT_TIMEOUT_SECONDS}s)..."
             python3 - << 'PY'
           import os
@@ -2749,27 +4132,39 @@ jobs:
           udid = os.environ.get("UDID", "")
           try:
               timeout_s = int(os.environ["SIM_BOOT_TIMEOUT_SECONDS"])
-          except KeyError:
-              print(
-                  "::error::SIM_BOOT_TIMEOUT_SECONDS is not set (single-source timeout policy).",
-                  file=sys.stderr,
-              )
+              diagnostic_timeout_s = int(os.environ["SIM_BOOT_DIAGNOSTIC_TIMEOUT_SECONDS"])
+              if timeout_s <= 0 or diagnostic_timeout_s <= 0:
+                  raise ValueError("nonpositive timeout")
+          except (KeyError, ValueError):
+              print("::error::Simulator timeout inputs must be positive integers", file=sys.stderr)
               sys.exit(2)
 
           if not udid:
               print("::error::UDID is empty", file=sys.stderr)
               sys.exit(1)
 
+          failure = None
           try:
               subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], timeout=timeout_s, check=True)
           except subprocess.TimeoutExpired:
               print(f"::error::Simulator not ready after {timeout_s}s (bootstatus timeout)", file=sys.stderr)
-              subprocess.run(["xcrun", "simctl", "list", "devices"], check=False)
-              sys.exit(1)
+              failure = 1
           except subprocess.CalledProcessError as e:
               print("::error::Simulator bootstatus failed", file=sys.stderr)
-              subprocess.run(["xcrun", "simctl", "list", "devices"], check=False)
-              sys.exit(e.returncode)
+              failure = e.returncode
+
+          if failure is not None:
+              try:
+                  subprocess.run(
+                      ["xcrun", "simctl", "list", "devices"],
+                      timeout=diagnostic_timeout_s, check=False,
+                  )
+              except (subprocess.TimeoutExpired, OSError) as diagnostic_error:
+                  print(
+                      f"::warning::Simulator diagnostics unavailable: {type(diagnostic_error).__name__}",
+                      file=sys.stderr,
+                  )
+              sys.exit(failure)
           PY
 
             echo "✓ Simulator booted and ready"
@@ -2784,7 +4179,6 @@ jobs:
             echo "✓ System services ready"
           fi
 
-          echo "=== Building for testing (timeout: 10 minutes) ==="
           python3 - << 'PY'
           import subprocess
           import sys
@@ -2794,6 +4188,21 @@ jobs:
           if not destination:
               print("::error::DESTINATION is empty", file=sys.stderr)
               sys.exit(1)
+
+          try:
+              timeout_s = int(os.environ["IOS_UI_SMOKE_BUILD_TIMEOUT_SECONDS"])
+          except (KeyError, ValueError):
+              print(
+                  "::error::IOS_UI_SMOKE_BUILD_TIMEOUT_SECONDS must be a positive integer",
+                  file=sys.stderr,
+              )
+              sys.exit(2)
+          if timeout_s <= 0:
+              print(
+                  "::error::IOS_UI_SMOKE_BUILD_TIMEOUT_SECONDS must be a positive integer",
+                  file=sys.stderr,
+              )
+              sys.exit(2)
 
           cmd = [
               "xcodebuild", "build-for-testing",
@@ -2806,10 +4215,11 @@ jobs:
               "-enableCodeCoverage", "NO",
           ]
 
+          print(f"=== Building for testing (timeout: {timeout_s}s) ===", flush=True)
           try:
-              subprocess.run(cmd, timeout=600, check=True)
+              subprocess.run(cmd, timeout=timeout_s, check=True)
           except subprocess.TimeoutExpired:
-              print("::error::xcodebuild build-for-testing timed out after 10 minutes", file=sys.stderr)
+              print(f"::error::xcodebuild build-for-testing timed out after {timeout_s}s", file=sys.stderr)
               sys.exit(1)
           except subprocess.CalledProcessError as e:
               sys.exit(e.returncode)
@@ -2851,6 +4261,6 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1 / Node 24
         with:
-          name: ios-ui-smoke-xcresult-${{ github.run_id }}
+          name: ios-ui-smoke-xcresult-${{ matrix.family }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ios/.derivedData/Logs/Test/
           retention-days: 7

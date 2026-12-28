@@ -15,7 +15,32 @@
 
 ## Conventions
 
+- Give distinct test scenarios unique function names within each module or class namespace; a later definition with the same name silently replaces the earlier test. Use parametrization with distinct case IDs when scenarios share one test body. After adding or changing regression scenarios, confirm that pytest collects each intended case ID.
 - Use pytest fixtures from `conftest.py`; keep tests isolated.
+- For a negative test targeting a specific guard, start from a valid complete
+  baseline, change the intended input, and assert the guard's stable diagnostic
+  or an equivalent branch-specific observable; an arbitrary exception or failure
+  at an earlier prerequisite is insufficient. When a prerequisite or admission
+  boundary changes, recheck every case whose intended branch evidence was
+  previously masked.
+  A non-autouse fixture with module scope, defined in the owning test module,
+  may share a real complete baseline through explicit dependencies before
+  mutation only within an unchanged input/rule lifetime. Baseline errors must
+  fail setup; every mutant still runs the real complete guard and proves its
+  independent cause. Changed inputs or rules require a fresh baseline, never
+  a cached validator verdict.
+- Temporary Git repositories must use `git_env_without_parent_state()` and
+  `safe_git_config_args()` from `scripts/orchestration/creative_code_patch_workspace.py`
+  for Git subprocesses. Pass the sanitized environment to tools such as
+  `diff-cover` that invoke Git internally. A temporary `cwd` alone does not
+  isolate inherited commit-hook Git state. Regressions must point inherited
+  Git variables at a separate synthetic parent and preserve its config, HEAD
+  and existing index bytes; never use the real checkout as the negative fixture.
+- Before copying an isolated fixture's `.git` directory, disable automatic
+  housekeeping locally with `maintenance.auto=false` and `gc.auto=0` before
+  its first object-writing Git command. Preserve the existing sanitized
+  environment, config clamps and complete copy/admission assertions; do not
+  repair copy races by ignoring disappearing Git lock files.
 - The [docs path-leakage guard](guards/test_security_devtooling_regression_guards.py)
   checks the proposed Git index only for local `PRE_COMMIT=1` with empty
   `CI` and `GITHUB_ACTIONS`; it requires a real `origin/main` merge-base and
@@ -29,6 +54,10 @@
   asserting real owned-resource cleanup and attempt counts. Keep actual process
   execution and timeout enforcement in their owning sandbox/integration tests;
   do not make cleanup correctness depend on host process-start latency.
+  For positive real-process exit fixtures, coordinate release after a stable owned
+  identity witness; require a fresh genuine inactive census within the original cap.
+  Keep unknown/exec identity negatives independent and retain private state when
+  ownership or cleanup absence is uncertain.
 - Main-test shard processes share one checkout and Git common directory. A
   helper that needs PR ancestry must use the already available full local graph
   before any depth-limited fetch; canonical full-history CI must never add a
@@ -36,6 +65,13 @@
   shallow fallback must run in parallel, isolate it in a temporary repository
   or assign it to a serialized owner instead of mutating shared refs,
   replacement objects, grafts, or `.git/shallow`.
+- The Prometheus workflow contracts read the designated controller commit from
+  local Git. After a donor branch is squash-merged and deleted, a normal fetch
+  of main can omit that commit. Before running the contracts in a fresh clone,
+  fetch the exact public controller revision named by the workflow into the
+  material repository without a depth limit. CI prepares the object before lint
+  and parallel main tests. The Nightly Full Tests workflow prepares it before
+  starting its shards. The tests themselves remain offline.
 - Workflow tests for pinned external verifier output must exercise the successful
   consumer path using an observed native output shape, as well as rejection
   paths. Keep statement-schema and predicate-schema versions independent;
@@ -61,6 +97,10 @@
   `tests/conftest.py` and must enter `tests._client.open_test_client(...)`.
   The managed wrapper owns one lifespan, exact `dependency_overrides`
   restoration, and temporary finite SlowAPI limiter isolation.
+- Singleton-reset discovery reads only concrete `app` / `main_app` bindings
+  observed during the finite loaded-module traversal; do not invoke arbitrary
+  lazy module exports. Later client lifecycle and limiter ownership remain with
+  `tests._client.open_test_client(...)`, respecting explicit rate-limit opt-in.
 - The root `MetricsAwareTestClient` assignment is a temporary PR-TC2
   compatibility bridge. Do not add another patch owner or new callers of raw
   `make_test_client()`, `get_client()`, or `TestClient(...)` in shared provider
@@ -74,9 +114,18 @@
   access through `app`, `legacy_app`, core singleton state, private override
   names, or `sys.modules`.
 - Scheduler-access ownership tests must assert lazy core delegation, exact
-  `app`/`legacy_app`/service callable identity, import-order safety, and
-  fail-closed calls when the optional core module is unavailable. Use sync tests
-  with `asyncio.run(...)` for directly exercised coroutines.
+  package/service callable identity, retired legacy alias absence, import-order
+  safety, and fail-closed calls when the optional core module is unavailable.
+  Use sync tests with `asyncio.run(...)` for directly exercised coroutines.
+  The admin import probe passes only its six declared operational environment
+  keys plus explicit synthetic settings, installs its three named Python
+  connection controls before product imports, and preserves socket construction,
+  local socketpair and asyncio. Nonzero/timeout diagnostics stay fixed and must
+  not render captured streams. These bounded test controls do not establish
+  OS isolation or universal credential/network exclusion. New retirement
+  import-order controls reuse the protected fresh-process retirement harness;
+  preserve exact lifespan wiring before main and after canonical main bootstrap
+  plus actual managed lifecycle/cleanup evidence.
 - Admin route tests must assert deterministic success, exact sanitized failure
   details, and exact missing/invalid API-key `403` responses. Broad multi-status
   assertions are not evidence for this route family.
@@ -97,28 +146,40 @@
   for both retained routes.
 - For extracted legacy AI routes (e.g. `/insight`, `/api/v1/insight`), prefer
   client/route behavior tests against `app.main` or the canonical router.
-  The focused ownership oracle must prove exact absence of the retired Insight
-  facade bindings and canonical-owner presence. Only that bounded adversarial
-  oracle may temporarily inject an absent `legacy_app` attribute with
-  `monkeypatch.setattr(..., raising=False)` to prove the canonical router ignores
-  facade state; monkeypatch cleanup must restore absence. Patch transparency,
+  Exercise canonical response models and verify module absence before and
+  after bootstrap in a fresh interpreter. Patch transparency,
   quota, provider, and execution dependencies on
   their request-time consumer, `app.services.insight_compat`, and patch the
   route input guard on `app.security.agent_input_guard`; do not patch facade
   bindings, package dictionaries, `sys.modules`, or private per-carrier
-  resolvers outside that exact independence oracle. Keep the ownership oracle
-  finite over canonical modules, the exact retired-name set, the two route
-  models, and the sibling runtime-test family; do not grow a partial Python
-  interpreter to chase assignment or spelling variants.
+  resolvers.
+- BMI retirement tests reuse `_run_legacy_retirement_probe` with its finite
+  environment, network denial and genuinely different import sequences.
+  Verify service-owned visualization and zero calls to package projections.
+  Patch existing package attributes with ordinary raising behavior and assert
+  restored identity/value after the context. Patch the canonical service at its
+  actual consumer; do not restore model/tuple bindings, mutate dictionaries or
+  `sys.modules`, or extend this exception to ordinary consumers/fixtures.
 - **When fixing `@patch` tests, scan ALL sibling files** for the same pattern
   (e.g., `_boost.py`, `_v2.py` variants). Fixing one file and missing its twin is a recurring incident.
 - Repo policy guards must not reference temporary/untracked files; AST scan path lists must filter by `.exists()`.
 - Npm dependency guards that claim safety for every tracked lock occurrence must
-  inspect opaque inner-graph metadata on **every** lock package record before
-  checking target versions. Reuse the existing shared lock-v3 admission for
-  `hasShrinkwrap`, both bundled-dependency fields, and `inBundle`; test a
-  non-target carrier, malformed values, and valid empty controls. A safe
-  target pin or outer `packages` map alone does not prove the installed graph.
+  consume the canonical provenance producer in `test_root_npm_dependency_guards.py`
+  before checking targets. Its bounded flat-bundle class binds current parent
+  registry URL/SHA-512 archive bytes, every exact-basename `package.json`
+  strictly decoded, complete archive/lock inventory and physically npm-bound
+  Arborist `loadActual` metadata. All other payload files remain bounded,
+  retained bytes and confer no npm graph or provenance authority.
+  Consumers inspect the returned publisher declarations (including dev fields)
+  and parent-owned leaf data, never fabricated leaf registry provenance or an
+  approval boolean. Nested bundles, shrinkwrap, links and unsupported metadata
+  fail closed. Synthetic controls start from a complete native positive graph,
+  use no real network, and mutate independent inventory/provenance boundaries.
+  For DEPSEC-2, keep historical lock locations and counts in the remediation
+  evidence. Test current absence with paired fixtures. Removing the last
+  required edge and its node must pass the native npm graph check. Removing
+  just the node must fail. Retain advisory checks on surviving copies and
+  explicit floors on declarations, including unused overrides.
 - `ui_labels` is a required part of `WHOTargetsResponse` contract (SoT: `app/schemas/premium_contracts.py`); assert ES anchor string (`"Calorías diarias"`) in snapshot tests and do not feature-gate this contract after implementation.
 - Any new authenticated, paid-tier, hidden mutating, or object-identifier API route must be registered in `tests/security/_api_authz_contracts.py` with method, path, authentication class, minimum tier, principal source, ownership policy, OpenAPI exposure, and a cross-principal negative test where applicable.
 
@@ -150,7 +211,7 @@ module references and CI-only flakes if a test patches a module object captured 
 
 - If a test (directly or indirectly) purges/reloads modules (including `module_purge.purge_modules(...)`
   or `importlib.reload(...)`), it **MUST** resolve modules at runtime before patching/using them
-  (preferred: `importlib.import_module("legacy_app")`).
+  (preferred: `resolve_module("app.main")`).
 - Avoid `from pkg.mod import name` in purge/reload-sensitive code paths: imported symbols can become
   stale after module re-import, breaking `monkeypatch.setattr()` and causing order-dependent flakes.
   This usually manifests as “patch applied but request path still uses real code”.
@@ -488,9 +549,9 @@ The repo uses deterministic, repo-local “guard tests” to prevent instruction
       - `docs/orchestration/workflow.md`
   - **How to run**:
 
-```bash
-pytest -q tests/test_agent_docs_registry_guard.py
-```
+    ```bash
+    pytest -q tests/test_agent_docs_registry_guard.py
+    ```
 
   - **How to fix failures**:
     - If an agent spec is added/renamed in `.cursor/agents/`, update the index and context map in the same PR.
@@ -537,8 +598,9 @@ pytest -q tests/test_repo_policy_guards.py
     at the canonical owner: optional absence must not exempt present optional
     carriers from the retained validation rules.
   - **What it enforces**:
-    - `cryptography` must stay at or above the current floor (`50.0.0`) across
-      the canonical closed inventory declared by
+    - `cryptography` must stay at or above the current floor declared in
+      `tests/fixtures/dependency_security_schema.json` across the canonical
+      closed inventory declared by
       `tests/test_dependency_security_guard.py::REQUIREMENT_SURFACES`, currently
       ten shared requirement surfaces.
     - Optional dependency profiles are outside the `min_versions` all-surfaces
@@ -595,10 +657,10 @@ pytest -q tests/test_repo_policy_guards.py
     ```bash
     pytest -q tests/test_pr_body_phase2_gates.py
     python scripts/ci/check_pr_body_phase2_gates.py --pr-number 999 --body "## Discussion Thread Pass
-- [x] Discussion-thread pass completed
-- [x] Fixed in commit mapping completed
-### Fixed in Commit Mapping
-- canonical artifact: docs/review/PR_999_FIXED_MAPPING.md"
+    - [x] Discussion-thread pass completed
+    - [x] Fixed in commit mapping completed
+    ### Fixed in Commit Mapping
+    - canonical artifact: docs/review/PR_999_FIXED_MAPPING.md"
     ```
   - **How to fix failures**:
     - Update PR body using template sections exactly (headings + checkbox labels).
@@ -758,3 +820,25 @@ git grep -n "sys\.path\.insert" tests \
 # Recipe store anti-pattern
 rg -n "sys\.modules\.get\(\"recipe_store\"\)|recipe_store.*spec_from_file_location" tests
 ```
+
+## Finite source-image producer tests
+
+- Native execution validators must derive expected compiler identity from the selected
+  canonical source context before native setup. Keep synthetic profiles complete and
+  expected stdout and wrong-version test literals independently authored; deriving
+  both the implementation and its test oracle from one selector masks identity drift.
+- For already-approved public-checksum annotations in source-image fixtures,
+  inspect the actual literal line after formatting and rerun the real detector.
+  Keep strict checksum assertions; formatting or AST equivalence alone does not
+  prove the annotation still applies.
+- Keep metadata, synthetic format observations and actual native candidate
+  evidence distinct. Synthetic selected-manifest fixtures exercise only parser
+  and caller rejection; they are not authenticated artifacts or build receipts.
+- Extend the existing Prometheus, Caddy, workflow and deploy suites with typed
+  counterexamples: missing/expired artifacts, changed raw producer bytes,
+  squash versus PR ancestry, unknown predecessor states, immutable tag collisions,
+  payload aliases/modes/diffIDs, and incoming material trying to replace trusted
+  helper code. Never weaken strict equality, scanners or coverage for preparation.
+- Source authoring uses affected focused tests. Native compiler/copy/import/SDK
+  observations require separate admitted hosted execution; mocks cannot supply
+  those outcomes. The local full-verify prohibition remains in root AGENTS.md.

@@ -2,11 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import ast
-import os
 from pathlib import Path
-import subprocess
-import sys
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 from fastapi.testclient import TestClient
 import pytest
@@ -25,62 +23,6 @@ from app.effective_routes import (
 from app.routers.bmi_compat import BMI_COMPAT_ROUTE_SPECS, router
 from app.schemas.bmi_compat import BMIRequest, BMIRequestV1
 import app.services.bmi_compat as bmi_compat_service
-import legacy_app
-
-
-@pytest.mark.parametrize(
-    "imports",
-    [
-        """
-import bmi_visualization
-import app.services.bmi_compat as bmi_compat_service
-import app as app_package
-import legacy_app
-""",
-        """
-import bmi_visualization
-import app as app_package
-import legacy_app
-import app.services.bmi_compat as bmi_compat_service
-""",
-    ],
-    ids=["service-first", "facades-first"],
-)
-def test_bmi_visualization_compat_exports_survive_clean_import_orders(
-    imports: str,
-) -> None:
-    script = imports + """
-assert (
-    bmi_compat_service.generate_bmi_visualization
-    is bmi_visualization.generate_bmi_visualization
-)
-assert app_package.generate_bmi_visualization is bmi_visualization.generate_bmi_visualization
-assert legacy_app.generate_bmi_visualization is bmi_visualization.generate_bmi_visualization
-assert (
-    bmi_compat_service.MATPLOTLIB_AVAILABLE
-    == app_package.MATPLOTLIB_AVAILABLE
-    == legacy_app.MATPLOTLIB_AVAILABLE
-    == bmi_visualization.MATPLOTLIB_AVAILABLE
-)
-print("ok")
-"""
-    env = os.environ.copy()
-    env["TESTING"] = "true"
-
-    completed = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=Path(__file__).resolve().parents[1],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-
-    assert completed.returncode == 0, (
-        f"stdout:\n{completed.stdout[-4000:]}\n" f"stderr:\n{completed.stderr[-4000:]}"
-    )
-    assert completed.stdout.strip() == "ok"
 
 
 def _post_routes_for(path: str) -> list[Any]:
@@ -294,6 +236,119 @@ def test_bmi_request_alias_conversion_failures_fall_through_to_validation(
         BMIRequest.model_validate(payload)
 
 
+@pytest.mark.parametrize(
+    ("alias", "missing_field"),
+    [("weight", "weight_kg"), ("height", "height_m"), ("height_cm", "height_m")],
+)
+def test_bmi_request_overflowing_alias_falls_through_to_missing_validation(
+    alias: str,
+    missing_field: str,
+) -> None:
+    from app.schemas.bmi_compat import BMIRequest as CurrentBMIRequest
+
+    payload = {"height_m": 1.75} if alias == "weight" else {"weight_kg": 70.0}
+    payload[alias] = 10**400
+
+    with pytest.raises(ValidationError) as caught:
+        CurrentBMIRequest.model_validate(dict(payload))
+
+    errors = caught.value.errors()
+    assert len(errors) == 1
+    assert errors[0]["type"] == "missing"
+    assert errors[0]["msg"] == "Field required"
+    assert errors[0]["loc"] == (missing_field,)
+
+
+@pytest.mark.parametrize("path", ["/bmi", "/plan"])
+@pytest.mark.parametrize(
+    ("alias", "missing_field"),
+    [("weight", "weight_kg"), ("height", "height_m"), ("height_cm", "height_m")],
+)
+def test_bmi_compat_routes_reject_overflowing_alias_before_service_execution(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    alias: str,
+    missing_field: str,
+) -> None:
+    import app.services.bmi_compat as current_service
+
+    matching_routes = [
+        route
+        for route in iter_effective_route_candidates(client.app.routes)
+        if is_api_route_candidate(route)
+        and route_path(route) == path
+        and "POST" in route_methods(route)
+    ]
+    assert len(matching_routes) == 1
+    endpoint = route_endpoint(matching_routes[0])
+    assert endpoint.__module__ == "app.routers.bmi_compat"
+    assert endpoint.__globals__["bmi_compat_service"] is current_service
+
+    bmi_spy = AsyncMock(side_effect=AssertionError("BMI service must not run"))
+    plan_spy = AsyncMock(side_effect=AssertionError("plan service must not run"))
+    calculation_spy = AsyncMock(side_effect=AssertionError("calculation consumer must not run"))
+    visualization_spy = Mock(side_effect=AssertionError("visualization must not run"))
+    monkeypatch.setattr(current_service, "bmi_endpoint", bmi_spy)
+    monkeypatch.setattr(current_service, "plan_endpoint", plan_spy)
+    monkeypatch.setattr(current_service, "bmi_calculate_handler", calculation_spy)
+    monkeypatch.setattr(current_service, "generate_bmi_visualization", visualization_spy)
+
+    payload = {"height_m": 1.75} if alias == "weight" else {"weight_kg": 70.0}
+    payload[alias] = 10**400
+    payload["include_chart"] = True
+    response = client.post(path, json=dict(payload))
+
+    assert response.status_code == 422
+    assert response.headers["content-type"].startswith("application/json")
+    detail = response.json()["detail"]
+    assert len(detail) == 1
+    assert detail[0]["type"] == "missing"
+    assert detail[0]["msg"] == "Field required"
+    assert detail[0]["loc"] == ["body", missing_field]
+    for spy in (bmi_spy, plan_spy, calculation_spy):
+        assert spy.call_count == 0
+        assert spy.await_count == 0
+    assert visualization_spy.call_count == 0
+
+
+@pytest.mark.parametrize("alias", ["weight", "height", "height_cm"])
+def test_bmi_request_canonical_fields_take_precedence_over_overflowing_alias(
+    alias: str,
+) -> None:
+    from app.schemas.bmi_compat import BMIRequest as CurrentBMIRequest
+
+    payload = {"weight_kg": 70.0, "height_m": 1.75}
+    canonical = CurrentBMIRequest.model_validate(dict(payload))
+    payload[alias] = 10**400
+    request = CurrentBMIRequest.model_validate(dict(payload))
+
+    assert request.weight_kg == 70.0
+    assert request.height_m == 1.75
+    assert request.model_dump() == canonical.model_dump()
+
+
+@pytest.mark.parametrize("path", ["/bmi", "/plan"])
+@pytest.mark.parametrize("alias", ["weight", "height", "height_cm"])
+def test_bmi_compat_routes_ignore_overflowing_alias_when_canonical_fields_are_valid(
+    client: TestClient,
+    path: str,
+    alias: str,
+) -> None:
+    payload = {"weight_kg": 70.0, "height_m": 1.75}
+    canonical_response = client.post(path, json=dict(payload))
+    assert canonical_response.status_code == 200
+    assert canonical_response.headers["content-type"].startswith("application/json")
+    canonical_result = canonical_response.json()
+
+    payload[alias] = 10**400
+    response = client.post(path, json=dict(payload))
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json() == canonical_result
+
+
 def test_bmi_request_accepts_existing_model_instance() -> None:
     req = BMIRequest(weight_kg=70.0, height_m=1.75)
 
@@ -442,51 +497,55 @@ def test_bmi_route_uses_service_visualization_bindings_not_facades(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Prove the live BMI route ignores temporary facade state and restores it afterward."""
     facade_calls: list[str] = []
 
     def _facade_visualization(**_: Any) -> dict[str, Any]:
+        """Record unexpected facade calls and return the facade sentinel."""
         facade_calls.append("called")
         return {"available": True, "source": "facade"}
 
     def _service_visualization(**_: Any) -> dict[str, Any]:
+        """Return the service sentinel so the route can distinguish it from facade output."""
         return {"available": True, "source": "service"}
 
-    monkeypatch.setattr(app_package, "MATPLOTLIB_AVAILABLE", False, raising=False)
-    monkeypatch.setattr(
-        app_package,
-        "generate_bmi_visualization",
-        _facade_visualization,
-        raising=False,
-    )
-    monkeypatch.setattr(legacy_app, "MATPLOTLIB_AVAILABLE", False, raising=False)
-    monkeypatch.setattr(
-        legacy_app,
-        "generate_bmi_visualization",
-        _facade_visualization,
-        raising=False,
-    )
-    monkeypatch.setattr(bmi_compat_service, "MATPLOTLIB_AVAILABLE", True)
-    monkeypatch.setattr(
-        bmi_compat_service,
-        "generate_bmi_visualization",
-        _service_visualization,
-    )
+    package_flag = app_package.MATPLOTLIB_AVAILABLE
+    package_generator = app_package.generate_bmi_visualization
+    with monkeypatch.context() as patch:
+        patch.setattr(app_package, "MATPLOTLIB_AVAILABLE", False)
+        patch.setattr(
+            app_package,
+            "generate_bmi_visualization",
+            _facade_visualization,
+        )
+        patch.setattr(bmi_compat_service, "MATPLOTLIB_AVAILABLE", True)
+        patch.setattr(
+            bmi_compat_service,
+            "generate_bmi_visualization",
+            _service_visualization,
+        )
 
-    response = client.post(
-        "/bmi",
-        json={
-            "weight_kg": 70.0,
-            "height_m": 1.75,
-            "age": 30,
-            "gender": "male",
-            "include_chart": True,
-        },
-    )
+        assert app_package.generate_bmi_visualization is _facade_visualization
+        assert bmi_compat_service.generate_bmi_visualization is _service_visualization
 
-    assert response.status_code == 200
-    assert response.headers["content-type"].startswith("application/json")
-    assert response.json()["visualization"] == {"available": True, "source": "service"}
-    assert facade_calls == []
+        response = client.post(
+            "/bmi",
+            json={
+                "weight_kg": 70.0,
+                "height_m": 1.75,
+                "age": 30,
+                "gender": "male",
+                "include_chart": True,
+            },
+        )
+
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/json")
+        assert response.json()["visualization"] == {"available": True, "source": "service"}
+        assert facade_calls == []
+
+    assert app_package.MATPLOTLIB_AVAILABLE is package_flag
+    assert app_package.generate_bmi_visualization is package_generator
 
 
 def test_api_v1_bmi_does_not_call_legacy_visualization(

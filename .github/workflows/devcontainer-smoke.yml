@@ -1,7 +1,8 @@
 # ---------------------------------------------------------------------------
 # PulsePlate Devcontainer Smoke — lightweight tooling-layer CI guard
 # ---------------------------------------------------------------------------
-# Builds the devcontainer image and verifies core developer tools exist.
+# Builds the named tooling foundation and verifies core developer tools exist.
+# The default full SDK consumer is validated separately by genuine SDK/native checks.
 # Does NOT install application dependencies, does NOT require secrets,
 # and does NOT run backend/frontend tests.
 # ---------------------------------------------------------------------------
@@ -32,14 +33,14 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Build devcontainer tooling image
         run: |
           set -euo pipefail
-          docker build \
+          docker build --platform linux/amd64 --target tooling \
             -f .devcontainer/Dockerfile \
             -t pulseplate-devcontainer-smoke:ci \
             .
@@ -47,10 +48,11 @@ jobs:
       - name: Run devcontainer tooling smoke
         run: |
           set -euo pipefail
-          docker run --rm \
+          docker run --rm --network none --read-only \
+            --cap-drop ALL --security-opt no-new-privileges \
             -e PULSEPLATE_IN_CONTAINER=1 \
             -e PYTHONPATH=/workspaces/PulsePlate \
-            -v "$PWD:/workspaces/PulsePlate" \
+            -v "$PWD:/workspaces/PulsePlate:ro" \
             -w /workspaces/PulsePlate \
             pulseplate-devcontainer-smoke:ci \
             bash scripts/devcontainer/smoke.sh

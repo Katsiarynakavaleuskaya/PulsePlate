@@ -30,11 +30,11 @@ def _review_dir() -> Path:
     return base
 
 
-DISCUSSION_THREAD_PASS_HEADING = "## Discussion Thread Pass"  # nosec B105: doc heading (remove-by: 2026-09-30, ref: PR-main-nightly-nosec-ttl)
+DISCUSSION_THREAD_HEADING = "## Discussion Thread Pass"
 # Canonical artifact uses ##; PR-body mirror/fallback may use ### (AGENTS.md)
 FIXED_MAPPING_HEADINGS = ("## Fixed in Commit Mapping", "### Fixed in Commit Mapping")
 
-CHECKBOX_DISCUSSION_PASS = "- [x] Discussion-thread pass completed"  # nosec B105: checkbox label (remove-by: 2026-09-30, ref: PR-main-nightly-nosec-ttl)
+CHECKBOX_DISCUSSION_COMPLETED = "- [x] Discussion-thread pass completed"
 CHECKBOX_FIXED_MAPPING = "- [x] Fixed in commit mapping completed"
 
 MAPPING_LINE_RE = re.compile(r"^\s*-\s+(https://github\.com/\S+)\s+->\s+([0-9a-f]{7,40})\s*$")
@@ -307,7 +307,7 @@ def _is_mapping_entries_preamble(lines: list[str]) -> bool:
     return (
         not _block_has_sha_mapping(lines)
         and any(line == "Commit: see mapping entries below" for line in lines)
-        and any(line.startswith("Disposition: FIXED") for line in lines)
+        and any(line == "Disposition: FIXED" for line in lines)
         and any(line.startswith("Evidence:") for line in lines)
     )
 
@@ -373,11 +373,62 @@ def read_mapping_artifact(pr_number: int) -> str:
     return path.read_text(encoding="utf-8")
 
 
+@dataclass(frozen=True)
+class _FixedMappingInventory:
+    """Keep the sole lexical section after complete proof-location admission."""
+
+    section: str
+
+
+def _fixed_mapping_inventory(markdown_text: str) -> _FixedMappingInventory:
+    """Account for all supported headings and reserved proof lines before selecting a span."""
+    lines = markdown_text.splitlines()
+    headings = [
+        index
+        for index, line in enumerate(lines)
+        if re.sub(r"\s+", " ", line.strip()) in FIXED_MAPPING_HEADINGS
+    ]
+    if not headings:
+        raise ReviewEvidenceError("Missing '## Fixed in Commit Mapping' section.")
+    if len(headings) != 1:
+        raise ReviewEvidenceError(
+            f"Expected exactly one Fixed in Commit Mapping section; found {len(headings)}."
+        )
+    start = headings[0]
+    heading = lines[start].lstrip()
+    level = len(heading) - len(heading.lstrip("#"))
+    end = len(lines)
+    for index in range(start + 1, len(lines)):
+        stripped = lines[index].lstrip()
+        if stripped.startswith("#") and len(stripped) - len(stripped.lstrip("#")) <= level:
+            end = index
+            break
+    section = "\n".join(lines[start + 1 : end]).strip()
+    if not section:
+        raise ReviewEvidenceError("'## Fixed in Commit Mapping' section is empty.")
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        is_proof = bool(
+            MAPPING_LINE_RE.match(stripped)
+            or THREAD_LINE_RE.match(stripped)
+            or stripped.startswith(DETAIL_PREFIXES)
+        )
+        if is_proof or stripped == NO_ACTIONABLE_LINE:
+            if not start < index < end:
+                raise ReviewEvidenceError(
+                    "Recognized proof or No-actionables marker outside Fixed in Commit Mapping "
+                    f"section at line {index + 1}."
+                )
+    return _FixedMappingInventory(section)
+
+
 def extract_section(markdown_text: str, heading: str) -> str:
     """
     Extract section body for a markdown heading (## or ###).
     Returns content after heading until next heading at same or higher level.
     """
+    if re.sub(r"\s+", " ", heading.strip()) in FIXED_MAPPING_HEADINGS:
+        return _fixed_mapping_inventory(markdown_text).section
     lines = markdown_text.splitlines()
     inside = False
     collected: list[str] = []
@@ -402,16 +453,12 @@ def extract_section(markdown_text: str, heading: str) -> str:
 
 def extract_discussion_thread_pass_section(markdown_text: str) -> str:
     """Extract ## Discussion Thread Pass section."""
-    return extract_section(markdown_text, DISCUSSION_THREAD_PASS_HEADING)
+    return extract_section(markdown_text, DISCUSSION_THREAD_HEADING)
 
 
 def extract_fixed_mapping_section(markdown_text: str) -> str:
-    """Extract Fixed in Commit Mapping section (## or ###)."""
-    for heading in FIXED_MAPPING_HEADINGS:
-        section = extract_section(markdown_text, heading)
-        if section:
-            return section
-    return ""
+    """Return the sole supported nonempty section after complete lexical admission."""
+    return _fixed_mapping_inventory(markdown_text).section
 
 
 def validate_discussion_thread_pass_section(section: str) -> list[str]:
@@ -422,7 +469,7 @@ def validate_discussion_thread_pass_section(section: str) -> list[str]:
         errors.append("Missing '## Discussion Thread Pass' section.")
         return errors
 
-    if CHECKBOX_DISCUSSION_PASS not in section:
+    if CHECKBOX_DISCUSSION_COMPLETED not in section:
         errors.append("Missing checkbox: '- [x] Discussion-thread pass completed'.")
 
     if CHECKBOX_FIXED_MAPPING not in section:
@@ -460,6 +507,7 @@ def validate_fixed_mapping_section(section: str, *, require_full_shas: bool = Fa
         for block in blocks
         for line in block
     )
+    proofs: dict[str, tuple[str, str]] = {}
     skip_indexes: set[int] = set()
     for index, block in enumerate(blocks):
         if index in skip_indexes:
@@ -467,22 +515,36 @@ def validate_fixed_mapping_section(section: str, *, require_full_shas: bool = Fa
         next_block = blocks[index + 1] if index + 1 < len(blocks) else None
         if _is_mapping_entries_preamble(block):
             errors.extend(_validate_mapping_entries_preamble(block, next_block))
-            if next_block is not None and _is_mapping_only_block(next_block):
-                skip_indexes.add(index + 1)
-            continue
-        if (
-            _is_mapping_only_block(block)
-            and next_block is not None
-            and _block_has_disposition(next_block)
-        ):
-            errors.extend(
-                _validate_fixed_mapping_block(
-                    [*block, *next_block], require_full_shas=require_full_shas
-                )
-            )
+            if not next_block or not _is_sha_mapping_only_block(next_block):
+                continue
             skip_indexes.add(index + 1)
-            continue
-        errors.extend(_validate_fixed_mapping_block(block, require_full_shas=require_full_shas))
+            lines = next_block
+            disposition = "FIXED"
+        else:
+            lines = block
+            if (
+                _is_mapping_only_block(block)
+                and next_block is not None
+                and _block_has_disposition(next_block)
+            ):
+                lines = [*block, *next_block]
+                skip_indexes.add(index + 1)
+            errors.extend(_validate_fixed_mapping_block(lines, require_full_shas=require_full_shas))
+            disposition = next(
+                (
+                    line.removeprefix("Disposition:").strip()
+                    for line in lines
+                    if line.startswith("Disposition:")
+                ),
+                "",
+            )
+        for line in lines:
+            match = MAPPING_LINE_RE.match(line) or THREAD_LINE_RE.match(line)
+            if match:
+                url, sha = match.group(1), match.group(2) if match.lastindex == 2 else ""
+                proof = (disposition, sha)
+                if proofs.setdefault(url, proof) != proof:
+                    errors.append(f"Competing ordinary dispositions or FIXED SHAs for {url}.")
 
     if not saw_thread_line and not errors:
         errors.append(
@@ -498,7 +560,10 @@ def validate_mapping_artifact_text(markdown_text: str) -> list[str]:
     errors: list[str] = []
 
     discussion_section = extract_discussion_thread_pass_section(markdown_text)
-    fixed_mapping_section = extract_fixed_mapping_section(markdown_text)
+    try:
+        fixed_mapping_section = extract_fixed_mapping_section(markdown_text)
+    except ReviewEvidenceError as exc:
+        return [str(exc)]
 
     version_matches = REVIEW_SEAL_VERSION_RE.findall(markdown_text)
     if len(version_matches) > 1:
@@ -649,8 +714,8 @@ def render_phase2_body_mirror(pr_number: int, *, repository: str, ref: str) -> s
     artifact_url = f"https://github.com/{normalized_repository}/blob/{encoded_ref}/{artifact_path}"
     return "\n".join(
         [
-            DISCUSSION_THREAD_PASS_HEADING,
-            CHECKBOX_DISCUSSION_PASS,
+            DISCUSSION_THREAD_HEADING,
+            CHECKBOX_DISCUSSION_COMPLETED,
             CHECKBOX_FIXED_MAPPING,
             "",
             "### Fixed in Commit Mapping",

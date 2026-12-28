@@ -12,7 +12,7 @@ import fnmatch
 import json
 import os
 from pathlib import Path, PurePosixPath
-import subprocess  # nosec B404: subprocess is required for bounded local git diff execution (remove-by: 2026-09-30, ref: PR3-risk-topology)
+import subprocess  # nosec B404 # B404: subprocess is required for bounded local git diff execution; owned call sites individually reviewed (remove-by: 2027-01-31, ref: PR3-risk-topology)
 import sys
 import shutil
 
@@ -114,6 +114,9 @@ BACKEND_SHARED_EXACT: tuple[str, ...] = (
     "requirements-test.txt",
     "scripts/ci_pip_audit.sh",
     "scripts/ops/ops_context_report.py",
+    "scripts/ops/staging_runtime_diagnostics.py",
+    "scripts/ops/resource_cost_report.py",
+    "scripts/ops/resource_evidence_report.py",
     "requirements.txt",
 )
 # Provider implementations can change auth, network, or model routing behavior,
@@ -274,11 +277,14 @@ RISK_GROUP_PATTERNS: dict[str, tuple[str, ...]] = {
         "scripts/orchestration/check_agent_consistency.py",
         "scripts/orchestration/check_merge_ready.py",
         "scripts/orchestration/check_review_threads_disposition.py",
+        "scripts/orchestration/pr_review_evidence.py",
+        "scripts/orchestration/pr_review_closeout.py",
         "tests/test_check_pr_size_governance.py",
         "tests/test_ci_risk_profile.py",
         "tests/test_orchestration_merge_ready.py",
         "tests/test_pr_body_phase2_gates.py",
         "tests/test_pr_merge_readiness_gate.py",
+        "tests/test_pr_review_closeout.py",
         "tests/test_review_threads_disposition_strict.py",
     ),
     "operator_plane_slack": (
@@ -510,7 +516,7 @@ def collect_changed_files(*, base_sha: str, head_sha: str) -> tuple[str, ...]:
     if GIT_BINARY is None:
         raise RuntimeError("git executable not found in PATH")
     try:
-        result = subprocess.run(  # nosec B603: fixed git argv without shell for local CI routing only (remove-by: 2026-09-30, ref: PR3-risk-topology)
+        result = subprocess.run(  # nosec B603 # B603: fixed git argv without shell for local CI routing only; timeout and failure controls reviewed (remove-by: 2027-01-31, ref: PR3-risk-topology)
             [
                 GIT_BINARY,
                 "diff",

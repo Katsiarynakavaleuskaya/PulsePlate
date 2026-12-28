@@ -17,7 +17,7 @@ import os
 from pathlib import Path, PurePosixPath
 import shlex
 import shutil
-import subprocess  # nosec B404: git subprocesses are required for isolated temp checkouts (remove-by: 2026-10-31, ref: PR-1082)
+import subprocess  # nosec B404: git subprocesses are required for isolated temp checkouts (remove-by: 2027-02-01, ref: PR-1082)
 import sys
 import tempfile
 import time
@@ -96,6 +96,9 @@ class PolicyViolationError(ExperimentRunnerError):
 
 class InfraFlakeError(ExperimentRunnerError):
     """Patch/apply/oracle execution failed for runner reasons, not code signal."""
+
+    _checkout_uncertain = False
+    _retained_checkout: str | None = None
 
 
 class CapabilityMismatchError(ExperimentRunnerError):
@@ -289,22 +292,33 @@ def _run_git(
 ) -> subprocess.CompletedProcess[str]:
     """Run git with an absolute binary and stable text capture."""
 
-    process = subprocess.run(  # nosec B603: absolute git binary with bounded argv is required for isolated checkouts (remove-by: 2026-10-31, ref: PR-1082)
-        [
-            _resolve_git_binary(),
-            *_safe_git_config_args_for(cwd, bind_work_tree=bind_work_tree),
-            *args,
-        ],
-        cwd=str(cwd),
-        env=_sanitized_git_env_without_parent_state(),
-        capture_output=True,
-        text=True,
-        check=False,
-        input=input_text,
-    )
+    argv = [
+        _resolve_git_binary(),
+        *_safe_git_config_args_for(cwd, bind_work_tree=bind_work_tree),
+        *args,
+    ]
+    environment = _sanitized_git_env_without_parent_state()
+    mutates_checkout = args[:1] in (["clone"], ["checkout"], ["apply"]) and "--check" not in args
+    try:
+        process = subprocess.run(  # nosec B603: absolute git binary with bounded argv is required for isolated checkouts (remove-by: 2027-01-01, ref: PR-1082)
+            argv,
+            cwd=str(cwd),
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+            input=input_text,
+        )
+    except (KeyboardInterrupt, SystemExit) as interruption:
+        if mutates_checkout:
+            setattr(interruption, "_checkout_uncertain", True)
+        raise
+    if mutates_checkout and process.returncode < 0:
+        failure = InfraFlakeError("Isolated checkout writer terminated by signal.")
+        failure._checkout_uncertain = True
+        raise failure
     if check and process.returncode != 0:
-        stderr = process.stderr.strip() or process.stdout.strip() or "unknown git failure"
-        raise InfraFlakeError(f"git {' '.join(args)} failed: {stderr}")
+        raise InfraFlakeError(f"Git operation failed (exit {process.returncode}).")
     return process
 
 
@@ -509,40 +523,159 @@ def _temporary_sandbox_env(
                 os.environ[key] = original
 
 
-def _create_temp_checkout(root: Path) -> tuple[tempfile.TemporaryDirectory[str], Path]:
-    """Clone the current repo into a detached temporary checkout."""
+class _CheckoutReservation:
+    """Explicit ownership of one temporary checkout, without GC-triggered removal."""
 
-    temp_dir = tempfile.TemporaryDirectory(prefix="experiment-runner-")
+    def __init__(self, root: Path) -> None:
+        parent = Path(tempfile.gettempdir()).resolve(strict=True)
+        if parent.is_relative_to(root.resolve(strict=True)):
+            raise InfraFlakeError("Temporary checkout parent overlaps the source.")
+        self.name = tempfile.mkdtemp(prefix="experiment-runner-", dir=parent)
+        try:
+            self._fd = os.open(self.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            failure = InfraFlakeError("Temporary checkout reservation could not be identified.")
+            failure._checkout_uncertain = True
+            failure._retained_checkout = self.name
+            raise failure from None
+        self.removal_completed = False
+        try:
+            self.identity = os.fstat(self._fd)
+        except BaseException as primary:
+            failure = InfraFlakeError("Temporary checkout reservation could not be identified.")
+            failure._checkout_uncertain = True
+            failure._retained_checkout = self.name
+            try:
+                os.close(self._fd)
+            except OSError as secondary:
+                failure.add_note("Checkout descriptor cleanup failed: " + type(secondary).__name__)
+            if not isinstance(primary, Exception):
+                setattr(primary, "_checkout_uncertain", True)
+                setattr(primary, "_retained_checkout", self.name)
+                for note in getattr(failure, "__notes__", ()):
+                    primary.add_note(note)
+                raise
+            raise failure from None
+
+    def retain(self) -> None:
+        os.close(self._fd)
+
+    def cleanup(self) -> None:
+        reservation = Path(self.name)
+        try:
+            if not os.path.samestat(reservation.lstat(), self.identity):
+                raise InfraFlakeError("Temporary checkout reservation identity changed.")
+            children = os.listdir(self._fd)
+            if children:
+                if children != ["checkout"]:
+                    raise InfraFlakeError("Unexpected member in temporary checkout reservation.")
+                shutil.rmtree("checkout", dir_fd=self._fd)
+            if not os.path.samestat(reservation.lstat(), self.identity):
+                raise InfraFlakeError("Temporary checkout reservation identity changed.")
+            reservation.rmdir()
+            self.removal_completed = True
+        finally:
+            os.close(self._fd)
+
+
+def _finish_checkout(owner: _CheckoutReservation, primary: BaseException | None) -> None:
+    if primary is not None and getattr(primary, "_checkout_uncertain", False):
+        setattr(primary, "_retained_checkout", owner.name)
+        try:
+            owner.retain()
+        except OSError as secondary:
+            primary.add_note("Checkout descriptor cleanup failed: " + type(secondary).__name__)
+        primary.add_note("Isolated checkout retained after writer interruption.")
+        return
+    try:
+        owner.cleanup()
+        try:
+            Path(owner.name).lstat()
+        except FileNotFoundError:
+            if owner.removal_completed:
+                return
+        raise InfraFlakeError("Temporary checkout removal was not observed.")
+    except BaseException as cleanup:
+        # Only an observed absent entry permits the incumbent infrastructure retry.
+        try:
+            Path(owner.name).lstat()
+        except FileNotFoundError:
+            uncertain = not owner.removal_completed
+        except OSError:
+            uncertain = True
+        else:
+            uncertain = True
+        if primary is not None:
+            setattr(primary, "_checkout_cleanup_failed", True)
+            primary.add_note("Isolated checkout cleanup failed: " + type(cleanup).__name__)
+            if uncertain:
+                setattr(primary, "_checkout_uncertain", True)
+                setattr(primary, "_retained_checkout", owner.name)
+            return
+        if not isinstance(cleanup, Exception):
+            raise
+        failure = InfraFlakeError("Unable to clean temp checkout.")
+        if uncertain:
+            failure._checkout_uncertain = True
+            failure._retained_checkout = owner.name
+        raise failure from None
+
+
+def _checkout_failure_message(error: ExperimentRunnerError) -> str:
+    """Project cleanup state without exposing private paths or subprocess details."""
+    if getattr(error, "_checkout_uncertain", False):
+        if getattr(error, "_checkout_cleanup_failed", False):
+            return (
+                "Experiment failed; secondary checkout cleanup failed and removal is unconfirmed."
+            )
+        return "Isolated checkout state is uncertain; retry is blocked."
+    if getattr(error, "_checkout_cleanup_failed", False):
+        return "Experiment failed; secondary checkout cleanup also failed."
+    return str(error)
+
+
+def _create_temp_checkout(root: Path) -> tuple[_CheckoutReservation, Path]:
+    """Transfer the explicit reservation only after checkout succeeds."""
+    temp_dir = _CheckoutReservation(root)
     checkout_root = Path(temp_dir.name) / "checkout"
-    _run_git(
-        [
-            "clone",
-            "--quiet",
-            "--no-checkout",
-            "--no-hardlinks",
-            str(root),
-            str(checkout_root),
-        ],
-        cwd=root,
-        bind_work_tree=False,
-    )
-    head_sha = _run_git(["rev-parse", "HEAD"], cwd=root).stdout.strip()
-    _run_git(["checkout", "--quiet", "--detach", head_sha], cwd=checkout_root)
+    try:
+        _run_git(
+            [
+                "clone",
+                "--quiet",
+                "--no-checkout",
+                "--no-hardlinks",
+                str(root),
+                str(checkout_root),
+            ],
+            cwd=root,
+            bind_work_tree=False,
+        )
+        head_sha = _run_git(["rev-parse", "HEAD"], cwd=root).stdout.strip()
+        _run_git(["checkout", "--quiet", "--detach", head_sha], cwd=checkout_root)
+    except BaseException as primary:
+        _finish_checkout(temp_dir, primary)
+        raise
     return temp_dir, checkout_root
 
 
-def _require_candidate_base_commit(packet: dict[str, Any]) -> None:
+def _require_candidate_base_commit(
+    packet: dict[str, Any], *, execution_root: Path | None = None
+) -> None:
     """Bind a fingerprinted direct runner invocation to its packet base."""
 
+    material_root = REPO_ROOT if execution_root is None else execution_root
     expected_base = packet.get("base_commit_sha")
     if expected_base is None:
         return
-    current_head = _run_git(["rev-parse", "HEAD"], cwd=REPO_ROOT).stdout.strip()
+    current_head = _run_git(["rev-parse", "HEAD"], cwd=material_root).stdout.strip()
     if current_head != expected_base:
         raise PolicyViolationError(
             "Experiment packet base_commit_sha does not match current repository HEAD."
         )
-    tracked_status = _run_git(["status", "--short", "--untracked-files=no"], cwd=REPO_ROOT).stdout
+    tracked_status = _run_git(
+        ["status", "--short", "--untracked-files=no"], cwd=material_root
+    ).stdout
     if tracked_status:
         raise PolicyViolationError(
             "Fingerprinted candidate packets require a clean tracked repository checkout."
@@ -561,8 +694,7 @@ def _has_effective_diff(checkout_root: Path) -> bool:
 
     process = _run_git(["status", "--short"], cwd=checkout_root, check=False)
     if process.returncode != 0:
-        stderr = process.stderr.strip() or process.stdout.strip() or "unknown git failure"
-        raise InfraFlakeError(f"git status failed after patch apply: {stderr}")
+        raise InfraFlakeError(f"Git status after patch failed (exit {process.returncode}).")
     return bool(process.stdout.strip())
 
 
@@ -654,6 +786,16 @@ def _run_oracles(
                     request,
                     allowlist={("sandbox.exec", "local://sandbox")},
                 )
+            except (KeyboardInterrupt, SystemExit) as interruption:
+                # The call was entered and did not return its terminal result.
+                setattr(interruption, "_checkout_uncertain", True)
+                raise
+            except subprocess.TimeoutExpired:
+                failure = InfraFlakeError(
+                    "Sandbox command interrupted before terminal observation."
+                )
+                failure._checkout_uncertain = True
+                raise failure from None
             except Exception as exc:
                 message = str(exc).lower()
                 if disable_network and (
@@ -712,10 +854,14 @@ def _evaluate_attempt(
     mutated_paths: list[str],
     budget_observations: dict[str, Any],
     candidate_patch_ref: str,
+    execution_root: Path | None = None,
 ) -> dict[str, Any]:
     """Run one isolated evaluation attempt and fail closed on cleanup errors."""
 
-    temp_dir, checkout_root = _create_temp_checkout(REPO_ROOT)
+    temp_dir, checkout_root = _create_temp_checkout(
+        REPO_ROOT if execution_root is None else execution_root
+    )
+    primary: BaseException | None = None
     try:
         _apply_candidate_patch(checkout_root, patch_text)
         if not _has_effective_diff(checkout_root):
@@ -745,16 +891,19 @@ def _evaluate_attempt(
             budget_observations=budget_observations,
             shared_tree_untouched=True,
         )
+    except BaseException as error:
+        primary = error
+        raise
     finally:
-        try:
-            temp_dir.cleanup()
-        except Exception as exc:
-            raise InfraFlakeError(f"Unable to clean temp checkout: {exc}") from exc
+        _finish_checkout(temp_dir, primary)
 
 
-def evaluate_candidate(packet: dict[str, Any], candidate_patch_path: Path) -> dict[str, Any]:
+def evaluate_candidate(
+    packet: dict[str, Any], candidate_patch_path: Path, *, execution_root: Path | None = None
+) -> dict[str, Any]:
     """Evaluate a candidate patch against a validated experiment packet."""
 
+    material_root = REPO_ROOT if execution_root is None else execution_root
     candidate_patch_ref = str(candidate_patch_path)
     try:
         packet = validate_experiment_packet(packet)
@@ -779,7 +928,7 @@ def evaluate_candidate(packet: dict[str, Any], candidate_patch_path: Path) -> di
 
     try:
         candidate_patch_ref = normalize_repo_path(candidate_patch_path)
-        shared_status_before = _shared_tree_status(REPO_ROOT)
+        shared_status_before = _shared_tree_status(material_root)
         if packet.get("runner_mode") == ORACLE_ONLY_GOVERNANCE_REVIEWER_MODE:
             raise PolicyViolationError(
                 "oracle_only_governance_reviewer mode must not evaluate candidate patches"
@@ -799,7 +948,9 @@ def evaluate_candidate(packet: dict[str, Any], candidate_patch_path: Path) -> di
                     "Candidate patch fingerprint does not match the experiment packet."
                 )
             candidate_patch_fingerprint = actual_patch_fingerprint
-            _require_candidate_base_commit(packet)
+            _require_candidate_base_commit(
+                packet, **({"execution_root": material_root} if execution_root is not None else {})
+            )
         mutated_paths = _extract_mutated_paths(patch_text)
         budget_observations["candidate_changed_files"] = len(mutated_paths)
         if not mutated_paths:
@@ -829,6 +980,7 @@ def evaluate_candidate(packet: dict[str, Any], candidate_patch_path: Path) -> di
 
             try:
                 result = _evaluate_attempt(
+                    **({"execution_root": material_root} if execution_root is not None else {}),
                     packet=packet,
                     patch_text=patch_text,
                     mutated_paths=mutated_paths,
@@ -841,7 +993,7 @@ def evaluate_candidate(packet: dict[str, Any], candidate_patch_path: Path) -> di
                 raise
             except InfraFlakeError as exc:
                 last_infra_error = str(exc)
-                if attempt_number == max_attempts:
+                if exc._checkout_uncertain or attempt_number == max_attempts:
                     raise
                 continue
             if (
@@ -867,7 +1019,7 @@ def evaluate_candidate(packet: dict[str, Any], candidate_patch_path: Path) -> di
         else:
             raise InfraFlakeError(last_infra_error or "Unknown infra_flake during experiment run.")
     except PolicyViolationError as exc:
-        budget_observations["runner_error"] = str(exc)
+        budget_observations["runner_error"] = _checkout_failure_message(exc)
         result = _result_payload(
             experiment_id=packet["experiment_id"],
             runner_mode=packet.get("runner_mode", DEFAULT_RUNNER_MODE),
@@ -898,7 +1050,7 @@ def evaluate_candidate(packet: dict[str, Any], candidate_patch_path: Path) -> di
         )
     except InfraFlakeError as exc:
         capability_signal = False
-        budget_observations["runner_error"] = str(exc)
+        budget_observations["runner_error"] = _checkout_failure_message(exc)
         result = _result_payload(
             experiment_id=packet["experiment_id"],
             runner_mode=packet.get("runner_mode", DEFAULT_RUNNER_MODE),
@@ -924,7 +1076,7 @@ def evaluate_candidate(packet: dict[str, Any], candidate_patch_path: Path) -> di
         return result
 
     try:
-        shared_status_after = _shared_tree_status(REPO_ROOT)
+        shared_status_after = _shared_tree_status(material_root)
     except InfraFlakeError as exc:
         result["shared_tree_untouched"] = False
         result["status"] = "rejected"
@@ -948,9 +1100,11 @@ def evaluate_oracle_only_governance_reviewer(
     contribution_kind: str = "none",
     coauthor_required: bool = False,
     coauthor_reason: str = "",
+    execution_root: Path | None = None,
 ) -> dict[str, Any]:
     """Run immutable governance oracles without applying any candidate patch."""
 
+    material_root = REPO_ROOT if execution_root is None else execution_root
     try:
         contribution_kind, coauthor_required, coauthor_reason = validate_contribution_attribution(
             contribution_kind=contribution_kind,
@@ -989,8 +1143,8 @@ def evaluate_oracle_only_governance_reviewer(
     capability_signal = False
 
     try:
-        shared_status_before = _shared_tree_status(REPO_ROOT)
-        source_diff = _working_tree_diff_against_head(REPO_ROOT)
+        shared_status_before = _shared_tree_status(material_root)
+        source_diff = _working_tree_diff_against_head(material_root)
         source_diff_paths = _extract_mutated_paths(source_diff) if source_diff else []
         budget_observations["source_diff_paths"] = source_diff_paths
         context_surface = packet["mutable_candidate_surface"]
@@ -1004,7 +1158,8 @@ def evaluate_oracle_only_governance_reviewer(
             raise PolicyViolationError(
                 "Oracle-only source diff must stay within packet context surface: " f"{joined}"
             )
-        temp_dir, checkout_root = _create_temp_checkout(REPO_ROOT)
+        temp_dir, checkout_root = _create_temp_checkout(material_root)
+        primary: BaseException | None = None
         try:
             if source_diff:
                 _apply_candidate_patch(checkout_root, source_diff)
@@ -1040,13 +1195,13 @@ def evaluate_oracle_only_governance_reviewer(
                     budget_observations=budget_observations,
                     shared_tree_untouched=True,
                 )
+        except BaseException as error:
+            primary = error
+            raise
         finally:
-            try:
-                temp_dir.cleanup()
-            except Exception as exc:
-                raise InfraFlakeError(f"Unable to clean temp checkout: {exc}") from exc
+            _finish_checkout(temp_dir, primary)
     except PolicyViolationError as exc:
-        budget_observations["runner_error"] = str(exc)
+        budget_observations["runner_error"] = _checkout_failure_message(exc)
         result = _result_payload(
             experiment_id=packet["experiment_id"],
             runner_mode=ORACLE_ONLY_GOVERNANCE_REVIEWER_MODE,
@@ -1074,7 +1229,7 @@ def evaluate_oracle_only_governance_reviewer(
         )
     except InfraFlakeError as exc:
         capability_signal = False
-        budget_observations["runner_error"] = str(exc)
+        budget_observations["runner_error"] = _checkout_failure_message(exc)
         result = _result_payload(
             experiment_id=packet["experiment_id"],
             runner_mode=ORACLE_ONLY_GOVERNANCE_REVIEWER_MODE,
@@ -1098,7 +1253,7 @@ def evaluate_oracle_only_governance_reviewer(
         return result
 
     try:
-        shared_status_after = _shared_tree_status(REPO_ROOT)
+        shared_status_after = _shared_tree_status(material_root)
     except InfraFlakeError as exc:
         result["shared_tree_untouched"] = False
         result["status"] = "rejected"
@@ -1122,6 +1277,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="Evaluate a governed candidate patch or oracle-only reviewer packet.",
     )
     parser.add_argument("--packet", required=True, help="Experiment packet JSON path.")
+    parser.add_argument(
+        "--execution-root",
+        default=None,
+        help="Explicit absolute material checkout; controls and output stay with this Runner.",
+    )
     parser.add_argument("--candidate-patch", default=None, help="Unified diff patch path.")
     parser.add_argument(
         "--output",
@@ -1156,6 +1316,14 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     packet_path = Path(args.packet).expanduser().resolve()
+    execution_root = None if args.execution_root is None else Path(args.execution_root)
+    if execution_root is not None and (
+        not execution_root.is_absolute()
+        or execution_root.resolve() != execution_root
+        or not execution_root.is_dir()
+    ):
+        print("FAIL: execution root must be an explicit canonical absolute checkout")
+        return 1
 
     try:
         packet = validate_experiment_packet(_read_json_object(packet_path))
@@ -1178,6 +1346,7 @@ def main(argv: list[str] | None = None) -> int:
                     contribution_kind=args.contribution_kind,
                     coauthor_required=bool(args.coauthor_required),
                     coauthor_reason=args.coauthor_reason,
+                    **({"execution_root": execution_root} if execution_root is not None else {}),
                 )
             except PolicyViolationError as exc:
                 print(f"FAIL: {exc}")
@@ -1190,7 +1359,11 @@ def main(argv: list[str] | None = None) -> int:
                 print("FAIL: --candidate-patch is required for candidate_patch runner mode")
                 return 1
             candidate_patch_path = Path(args.candidate_patch).expanduser().resolve()
-            result = evaluate_candidate(packet, candidate_patch_path)
+            result = evaluate_candidate(
+                packet,
+                candidate_patch_path,
+                **({"execution_root": execution_root} if execution_root is not None else {}),
+            )
     except RunnerCapabilitySignal:
         print(RUNNER_CAPABILITY_DIAGNOSTIC)
         return RUNNER_CAPABILITY_EXIT_CODE

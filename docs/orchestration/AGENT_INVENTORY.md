@@ -18,7 +18,7 @@
 | Agent | Function |
 |-------|----------|
 | **backend-engineer** | FastAPI/core implementation, API contracts, policy-safe endpoints |
-| **frontend-engineer** | Web UI, frontend contract-safe updates, thin-client rules |
+| **frontend-engineer** | Web and Apple/iOS UI, contract-safe API integration and thin-client rules |
 | **bug-hunter** | Bug detection, CI failures, guard violations, coverage gaps |
 | **dev-operator** | Terminal-first: `make lint`, `make test-fast`, failure triage, evidence capture |
 | **qa-engineer-agent** | Acceptance criteria, regression packs, release-readiness verification, independent review |

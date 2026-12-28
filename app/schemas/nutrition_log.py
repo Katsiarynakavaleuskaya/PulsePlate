@@ -30,7 +30,7 @@ class MealLogRequest(BaseModel):
     occurred_at: Optional[datetime] = None
     meal_type: Optional[MealType] = None
     log_type: MealLogType = "meal_logged"
-    adherence_score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    adherence_score: Optional[float] = Field(default=None, strict=True, ge=0.0, le=1.0)
     client_event_id: Optional[str] = Field(
         default=None,
         max_length=64,
@@ -57,4 +57,4 @@ class DayCloseRequest(BaseModel):
     """
 
     day: date
-    adherence_score: float = Field(..., ge=0.0, le=1.0)
+    adherence_score: float = Field(..., strict=True, ge=0.0, le=1.0)

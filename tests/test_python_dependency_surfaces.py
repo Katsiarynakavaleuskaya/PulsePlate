@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import hashlib
 import json
 import netrc
@@ -17,6 +18,7 @@ import pytest
 from scripts.ci import check_python_dependency_surfaces as surfaces
 from scripts.ci import compile_locked_python_requirements as compiler
 from scripts.ci import dependabot_requirement_carriers as carriers
+from scripts.ci import install_locked_python_requirements as installer
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 APPROVED_INDEX = "https://packages.pulseplate.app/root/pulseplate/+simple/"
@@ -35,9 +37,24 @@ OBSERVABILITY_REMOVALS = frozenset({"importlib-metadata", "zipp"})
 def _run_fixture_git(repo: Path, *args: str) -> None:
     git_binary = shutil.which("git")
     assert git_binary is not None
-    fixture_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    subprocess.run(  # nosec B603: resolved Git binary with test-owned argv (remove-by: 2026-10-31, ref: PR-2181)
-        [git_binary, "-C", str(repo), *args],
+    fixture_env = {
+        "PATH": os.defpath,
+        "LC_ALL": "C",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+    subprocess.run(
+        [
+            git_binary,
+            "-c",
+            f"core.hooksPath={os.devnull}",
+            "-c",
+            "init.templateDir=",
+            "-C",
+            str(repo),
+            *args,
+        ],
         check=True,
         capture_output=True,
         env=fixture_env,
@@ -1402,6 +1419,123 @@ def test_download_phase_batches_exact_profile_pins_without_dependencies(
     }
 
 
+@pytest.mark.parametrize("phase", ["download", "compile"])
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "expected_stdout", "expected_stderr"),
+    [
+        (None, None, "", ""),
+        ("", b"", "", ""),
+        (
+            "Fetching https://test-user:test-password@packages.example.test/file.whl\n",
+            "Authorization: Bearer test-bearer\npassword=test-password token=test-token\n",
+            "Fetching https://packages.example.test/file.whl",
+            "Authorization=<redacted>\npassword=<redacted> token=<redacted>",
+        ),
+        (
+            b"\xffFetching https://test-user:test-password@packages.example.test/file.whl\n",
+            b"Authorization: Basic test-basic\nsecret=test-secret\n",
+            "\ufffdFetching https://packages.example.test/file.whl",
+            "Authorization=<redacted>\nsecret=<redacted>",
+        ),
+        (None, b"stderr-only\n", "", "stderr-only"),
+        ("stdout-only\n", None, "stdout-only", ""),
+        (
+            "x" * 2100 + " token=" + "s" * 4000 + "\nstdout-tail",
+            b"y" * 2100 + b"\nstderr-tail",
+            ("x" * 2100 + " token=<redacted>\nstdout-tail")[-2000:],
+            ("y" * 2100 + "\nstderr-tail")[-2000:],
+        ),
+    ],
+)
+def test_timeout_reports_bounded_redacted_streams_and_cleans_owned_outputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    phase: str,
+    stdout: str | bytes | None,
+    stderr: str | bytes | None,
+    expected_stdout: str,
+    expected_stderr: str,
+) -> None:
+    surface = _write_test_profile(tmp_path)
+    original_files = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    timeout = subprocess.TimeoutExpired("fixed synthetic argv", 300, output=stdout, stderr=stderr)
+    temporary_paths: list[Path] = []
+
+    def timed_out(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert kwargs["timeout"] == 300
+        assert kwargs["text"] is True
+        assert kwargs["capture_output"] is True
+        assert kwargs["check"] is False
+        cwd = kwargs["cwd"]
+        assert isinstance(cwd, Path)
+        temporary_paths.append(cwd)
+        if phase == "download":
+            assert command[1:4] == ["-m", "pip", "download"]
+            (cwd / "partial.whl").write_bytes(b"partial download")
+        else:
+            assert command[1:4] == ["-m", "piptools", "compile"]
+            candidate = Path(
+                next(arg.split("=", 1)[1] for arg in command if arg.startswith("--output-file="))
+            )
+            temporary_paths.append(candidate)
+            candidate.write_bytes(b"partial resolver output")
+        raise timeout
+
+    monkeypatch.setattr(compiler.subprocess, "run", timed_out)
+    upgrades = {"coverage": "7.15.1", "faker": "40.31.0"}
+    if phase == "download":
+        monkeypatch.setattr(compiler, "_profile_registry", lambda: {"test": surface})
+        monkeypatch.setattr(compiler, "_resolver_bootstrap_artifacts", frozenset)
+        monkeypatch.setattr(
+            compiler, "_collect_private_proxy_artifact_hashes", lambda **_kwargs: {}
+        )
+
+        def credentialed_env(
+            _environment: dict[str, str], *, resolver_home: Path
+        ) -> dict[str, str]:
+            temporary_paths.append(resolver_home)
+            (resolver_home / ".netrc").write_text("environment-only-canary", encoding="utf-8")
+            return {"HOME": str(resolver_home), "PIP_INDEX_URL": APPROVED_INDEX}
+
+        monkeypatch.setattr(compiler, "_private_proxy_child_env", credentialed_env)
+        with pytest.raises(subprocess.TimeoutExpired) as caught:
+            compiler._compile_selected_profiles_locked(
+                repo_root=tmp_path,
+                profiles=("test",),
+                upgrades=upgrades,
+                graph_changes=frozenset(),
+                environment={"TOKEN": "environment-only-canary"},
+            )
+        label = f"{surface.lockfile}: exact artifact download"
+    else:
+        with pytest.raises(subprocess.TimeoutExpired) as caught:
+            compiler._prepare_lock(
+                repo_root=tmp_path,
+                surface=surface,
+                upgrades=upgrades,
+                graph_changes=frozenset(),
+                child_env={"TOKEN": "environment-only-canary"},
+            )
+        label = f"{surface.lockfile}: governed resolver"
+
+    assert caught.value is timeout
+    assert caught.value.output == stdout
+    assert caught.value.stderr == stderr
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "".join(
+        f"{label}: timed out; partial {stream}:\n{detail}\n"
+        for stream, detail in (("stdout", expected_stdout), ("stderr", expected_stderr))
+        if detail
+    )
+    assert "environment-only-canary" not in captured.err
+    assert all(not path.exists() for path in temporary_paths)
+    assert {
+        path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()
+    } == original_files
+
+
 def test_artifact_admission_collects_only_proxy_hash_bound_wheels(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1678,13 +1812,13 @@ def test_wheelhouse_rejects_duplicate_members_and_member_count_overflow(
 
     wheel_path.unlink()
     _write_test_wheel(wheelhouse, name="one", version="1.0.0")
-    monkeypatch.setattr(compiler, "MAX_WHEEL_MEMBERS", 0)
+    monkeypatch.setattr(installer, "MAX_WHEEL_MEMBERS", 0)
 
     class UnexpectedZipFile:
         def __init__(self, *_args: object, **_kwargs: object) -> None:
             raise AssertionError("ZipFile must not run before the member bound is enforced")
 
-    monkeypatch.setattr(compiler.zipfile, "ZipFile", UnexpectedZipFile)
+    monkeypatch.setattr(installer.zipfile, "ZipFile", UnexpectedZipFile)
     with pytest.raises(RuntimeError, match="too many archive members"):
         compiler._validate_wheelhouse(
             wheelhouse=wheelhouse,
@@ -1699,13 +1833,13 @@ def test_wheel_central_directory_size_is_bounded_before_zipfile_parsing(
     wheelhouse = tmp_path / "wheelhouse"
     wheelhouse.mkdir(mode=0o700)
     _write_test_wheel(wheelhouse, name="one", version="1.0.0")
-    monkeypatch.setattr(compiler, "MAX_WHEEL_CENTRAL_DIRECTORY_BYTES", 1)
+    monkeypatch.setattr(installer, "MAX_WHEEL_CENTRAL_DIRECTORY_BYTES", 1)
 
     class UnexpectedZipFile:
         def __init__(self, *_args: object, **_kwargs: object) -> None:
             raise AssertionError("ZipFile must not run before the size bound is enforced")
 
-    monkeypatch.setattr(compiler.zipfile, "ZipFile", UnexpectedZipFile)
+    monkeypatch.setattr(installer.zipfile, "ZipFile", UnexpectedZipFile)
     with pytest.raises(RuntimeError, match="central directory exceeds the size limit"):
         compiler._validate_wheelhouse(
             wheelhouse=wheelhouse,
@@ -2187,6 +2321,7 @@ def test_resolver_candidate_symlink_swap_cannot_overwrite_target(
         upgrades: dict[str, str],
         graph_changes: frozenset[str],
         repo_root: Path,
+        graph_admission: compiler.GraphChangeAdmission | None = None,
     ) -> None:
         real_validate(
             surface=surface,
@@ -2195,6 +2330,7 @@ def test_resolver_candidate_symlink_swap_cannot_overwrite_target(
             upgrades=upgrades,
             graph_changes=graph_changes,
             repo_root=repo_root,
+            graph_admission=graph_admission,
         )
         resolver_candidate = next(tmp_path.glob(f".{surface.lockfile}.*.resolver"))
         resolver_candidate.unlink()
@@ -2478,7 +2614,7 @@ def _copy_graph_change_admission_repo(destination: Path) -> None:
     payload["record"]["runtime_target_observation"]["sha256_bytes"] = list(
         hashlib.sha256(_synthetic_runtime_target(destination)).digest()
     )
-    admission_path.write_text(json.dumps(payload), encoding="utf-8")
+    admission_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
 
 
 def _synthetic_runtime_surface() -> surfaces.DependencySurface:
@@ -2787,7 +2923,7 @@ def test_closed_graph_change_admission_rejects_malformed_schema(
         else:
             payload["record"]["profile_universe"] = "runtime"
             expected = "array of strings"
-        path.write_text(json.dumps(payload), encoding="utf-8")
+        path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
 
     with pytest.raises(RuntimeError, match=expected):
         compiler._authorize_graph_changes(
@@ -3247,3 +3383,1481 @@ def test_direct_helper_invocation_requires_make_authority(
 
     with pytest.raises(RuntimeError, match="make requirements-locks"):
         compiler.main()
+
+
+# These fixtures exercise the fixed transaction with synthetic, independently
+# authored before/after data. They do not establish native resolver C_R.
+VIRTUALENV_PROFILES = ("ci-lite", "dev", "aggregate")
+VIRTUALENV_UPGRADE = {"virtualenv": "21.14.5"}
+VIRTUALENV_GRAPH = frozenset({"python-discovery"})
+
+
+PSYCOPG_GRAPH = frozenset({"psycopg-binary", "psycopg-c"})
+
+
+def _write_psycopg_admission_repo(root: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """Rebind synthetic fixture bytes only; no fixture is native resolver proof."""
+    _copy_graph_change_admission_repo(root)
+    path = root / compiler.GRAPH_CHANGE_ADMISSION_PATH
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    record = payload["psycopg_c_oct2"]
+    baselines: dict[str, str] = {}
+    for profile, value in record["baselines"].items():
+        body = "cryptography==50.0.0\nexample==1.0.0\n"
+        if profile != "dev":
+            body += "psycopg[binary]==3.3.4\npsycopg-binary==3.3.4\n"
+        data = body.encode()
+        baselines[profile] = body
+        (root / value["lockfile"]).write_bytes(data)
+        value["bytes"] = len(data)
+        value["sha256_bytes"] = list(hashlib.sha256(data).digest())
+    record["runtime_baseline_utf8"] = baselines["runtime"]
+    for name in record["source_variants"]["combined"]:
+        body = "cryptography>=50.0.2,<51.0.0\nexample>=1.0.0\n"
+        if name != "requirements-dev.in":
+            body += "psycopg[c]>=3.2.3,<4.0.0\n"
+        (root / name).write_text(body, encoding="utf-8")
+        for variant in ("combined", "psycopg_only"):
+            data = (body if variant == "combined" else body.replace("50.0.2", "50.0.0")).encode()
+            record["source_variants"][variant][name] = {
+                "bytes": len(data),
+                "sha256_bytes": list(hashlib.sha256(data).digest()),
+            }
+    digest = hashlib.sha256(
+        json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    monkeypatch.setattr(compiler, "PSYCOPG_C_RECORD_SHA256", digest)
+    path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    return baselines
+
+
+def _select_psycopg_runtime(root: Path) -> compiler.GraphChangeAdmission:
+    result = compiler._authorize_graph_changes(
+        repo_root=root,
+        profiles=("runtime",),
+        upgrades={"cryptography": "50.0.2"},
+        graph_changes=PSYCOPG_GRAPH,
+        admission_id=compiler.PSYCOPG_C_ADMISSION_ID,
+    )
+    assert result is not None
+    return result
+
+
+def test_psycopg_migration_keeps_parent_version_and_excludes_dev_leaf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    baselines = _write_psycopg_admission_repo(tmp_path, monkeypatch)
+    admission = _select_psycopg_runtime(tmp_path)
+    projected = admission.project_profile_pins(
+        "runtime", compiler._exact_pin_map(baselines["runtime"], label="fixture")
+    )
+    assert projected["psycopg"] == compiler.ExactPin("3.3.4", ("c",), None, None)
+    assert projected["psycopg-c"] == compiler.ExactPin("3.3.4", (), None, None)
+    assert "psycopg-binary" not in projected
+    admission = replace(admission, profiles=("dev",))
+    projected = admission.project_profile_pins(
+        "dev", compiler._exact_pin_map(baselines["dev"], label="fixture")
+    )
+    assert all(not name.startswith("psycopg") for name in projected)
+
+
+@pytest.mark.parametrize("drift", ("other_pin", "binary_extra", "leaf_version", "retained_binary"))
+def test_psycopg_migration_rejects_other_transitions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, drift: str
+) -> None:
+    baselines = _write_psycopg_admission_repo(tmp_path, monkeypatch)
+    admission = _select_psycopg_runtime(tmp_path)
+    candidate = "cryptography==50.0.2\nexample==1.0.0\npsycopg[c]==3.3.4\npsycopg-c==3.3.4\n"
+    if drift == "other_pin":
+        candidate = candidate.replace("example==1.0.0", "example==2.0.0")
+    elif drift == "binary_extra":
+        candidate = candidate.replace("psycopg[c]", "psycopg[binary]")
+    elif drift == "leaf_version":
+        candidate = candidate.replace("psycopg-c==3.3.4", "psycopg-c==3.3.5")
+    else:
+        candidate += "psycopg-binary==3.3.4\n"
+    with pytest.raises(RuntimeError, match="unrelated package/version/metadata transition"):
+        compiler._validate_candidate_delta(
+            surface=_surface("runtime"),
+            baseline_text=baselines["runtime"],
+            candidate_text=candidate,
+            upgrades={"cryptography": "50.0.2"},
+            graph_changes=PSYCOPG_GRAPH,
+            repo_root=tmp_path,
+            graph_admission=admission,
+        )
+
+
+def test_psycopg_dependent_transaction_requires_the_complete_runtime_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_psycopg_admission_repo(tmp_path, monkeypatch)
+
+    def admit() -> compiler.GraphChangeAdmission | None:
+        return compiler._authorize_graph_changes(
+            repo_root=tmp_path,
+            profiles=("docker-runtime", "ci-lite", "dev", "aggregate"),
+            upgrades={"cryptography": "50.0.2"},
+            graph_changes=PSYCOPG_GRAPH,
+            admission_id=compiler.PSYCOPG_C_ADMISSION_ID,
+        )
+
+    with pytest.raises(RuntimeError, match="complete exact runtime result"):
+        admit()
+    (tmp_path / "requirements.txt").write_text(
+        "cryptography==50.0.2\nexample==1.0.0\npsycopg[c]==3.3.4\npsycopg-c==3.3.4\n",
+        encoding="utf-8",
+    )
+    assert admit() is not None
+    (tmp_path / "requirements.txt").write_text("cryptography==50.0.2\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="complete exact runtime result"):
+        admit()
+
+
+def test_psycopg_admission_rejects_source_and_record_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_psycopg_admission_repo(tmp_path, monkeypatch)
+    source = tmp_path / "requirements.in"
+    original = source.read_bytes()
+    source.write_bytes(original + b"other>=1\n")
+    with pytest.raises(RuntimeError, match="exact selected intent"):
+        _select_psycopg_runtime(tmp_path)
+    source.write_bytes(original)
+    path = tmp_path / compiler.GRAPH_CHANGE_ADMISSION_PATH
+    payload = json.loads(path.read_text())
+    payload["psycopg_c_oct2"]["graph_change"]["additions"].append("other")
+    path.write_text(json.dumps(payload, separators=(",", ":")))
+    with pytest.raises(RuntimeError, match="exact fixed v1 migration alternative"):
+        _select_psycopg_runtime(tmp_path)
+
+
+def _write_virtualenv_admission_repo(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[dict[str, surfaces.DependencySurface], dict[str, bytes], dict[str, str]]:
+    _copy_graph_change_admission_repo(root)
+    registry = {profile: _surface(profile) for profile in VIRTUALENV_PROFILES}
+    before = {
+        "ci-lite": ("21.2.0", "1.2.1", "3.24.3"),
+        "dev": ("20.36.1", None, "3.24.3"),
+        "aggregate": ("21.4.2", "1.4.0", "3.29.1"),
+    }
+    (root / "requirements.txt").write_text("example==1.0.0\n", encoding="utf-8")
+    (root / "requirements.in").write_text("example>=1.0.0\n", encoding="utf-8")
+    for source in ("requirements-ci-lite.in", "requirements-dev.in"):
+        (root / source).write_text(
+            "-c requirements.txt\nvirtualenv>=21.14.5\nfilelock>=3.15.4\n", encoding="utf-8"
+        )
+    baselines: dict[str, bytes] = {}
+    candidates: dict[str, str] = {}
+    for profile, (virtualenv, discovery, filelock) in before.items():
+        body = f"example==1.0.0\nfilelock=={filelock}\nvirtualenv=={virtualenv}\n"
+        if discovery is not None:
+            body += f"python-discovery=={discovery}\n"
+        baselines[profile] = body.encode("utf-8")
+        (root / registry[profile].lockfile).write_bytes(baselines[profile])
+        candidates[profile] = (
+            f"example==1.0.0\nfilelock=={filelock}\n"
+            "python-discovery==1.6.1\nvirtualenv==21.14.5\n"
+        )
+    admission_path = root / compiler.GRAPH_CHANGE_ADMISSION_PATH
+    payload = json.loads(admission_path.read_text(encoding="utf-8"))
+    record = payload["virtualenv_2455"]
+    for profile in VIRTUALENV_PROFILES:
+        record["baselines"][profile]["sha256_bytes"] = list(
+            hashlib.sha256(baselines[profile]).digest()
+        )
+        record["baselines"][profile]["bytes"] = len(baselines[profile])
+    for name, source_record in record["source_inputs"].items():
+        source_bytes = (root / name).read_bytes()
+        source_record["sha256_bytes"] = list(hashlib.sha256(source_bytes).digest())
+        source_record["bytes"] = len(source_bytes)
+    proposal_dir = root / "proposal-wheels"
+    proposal_dir.mkdir(mode=0o700)
+    for package, version, requirements in (
+        ("virtualenv", "21.14.5", ("python-discovery>=1.6",)),
+        ("python-discovery", "1.6.1", ("filelock>=3.15.4",)),
+    ):
+        wheel = _write_test_wheel(
+            proposal_dir, name=package, version=version, requires_dist=requirements
+        )
+        with zipfile.ZipFile(wheel) as archive:
+            member = next(
+                name for name in archive.namelist() if name.endswith(".dist-info/METADATA")
+            )
+            metadata = archive.read(member)
+        record["artifacts"][package] = {
+            "filename": wheel.name,
+            "bytes": wheel.stat().st_size,
+            "sha256_bytes": list(hashlib.sha256(wheel.read_bytes()).digest()),
+            "metadata_sha256_bytes": list(hashlib.sha256(metadata).digest()),
+        }
+    # Rebind only the fixture's material fingerprint, never the transaction's
+    # selector, profiles, intent or before/after relation.
+    fingerprint = hashlib.sha256(
+        json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    monkeypatch.setattr(compiler, "VIRTUALENV_2455_RECORD_SHA256", fingerprint)
+    admission_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    return registry, baselines, candidates
+
+
+def _select_virtualenv_admission(root: Path) -> compiler.GraphChangeAdmission:
+    admission = compiler._authorize_graph_changes(
+        repo_root=root,
+        profiles=VIRTUALENV_PROFILES,
+        upgrades=VIRTUALENV_UPGRADE,
+        graph_changes=VIRTUALENV_GRAPH,
+        admission_id=compiler.VIRTUALENV_2455_ADMISSION_ID,
+    )
+    assert admission is not None
+    return admission
+
+
+def test_virtualenv_whole_transaction_captures_three_distinct_relations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry, baselines, candidates = _write_virtualenv_admission_repo(tmp_path, monkeypatch)
+    admission = _select_virtualenv_admission(tmp_path)
+    assert admission.removals == frozenset()
+    assert admission.upgrades == VIRTUALENV_UPGRADE
+    for profile in VIRTUALENV_PROFILES:
+        plan = compiler._capture_lock_input_plan(
+            repo_root=tmp_path,
+            surface=registry[profile],
+            upgrades=VIRTUALENV_UPGRADE,
+            graph_admission=admission,
+        )
+        assert plan.output_capture.content == baselines[profile]
+        assert ("virtualenv", "21.14.5") in plan.expected_artifacts
+        assert ("python-discovery", "1.6.1") in plan.expected_artifacts
+        assert not plan.expected_artifacts & {
+            ("virtualenv", "21.2.0"),
+            ("virtualenv", "20.36.1"),
+            ("virtualenv", "21.4.2"),
+            ("python-discovery", "1.2.1"),
+            ("python-discovery", "1.4.0"),
+        }
+        compiler._validate_candidate_delta(
+            surface=registry[profile],
+            baseline_text=baselines[profile].decode("utf-8"),
+            candidate_text=candidates[profile],
+            upgrades=VIRTUALENV_UPGRADE,
+            graph_changes=VIRTUALENV_GRAPH,
+            graph_admission=admission,
+            repo_root=tmp_path,
+        )
+    path = tmp_path / compiler.GRAPH_CHANGE_ADMISSION_PATH
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    del payload["virtualenv_2455"]
+    path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="fixed virtualenv_2455 slot"):
+        _select_virtualenv_admission(tmp_path)
+
+
+def test_virtualenv_fixed_record_preserves_legacy_root_and_unselected_bindings(
+    tmp_path: Path,
+) -> None:
+    _copy_graph_change_admission_repo(tmp_path)
+    path = tmp_path / compiler.GRAPH_CHANGE_ADMISSION_PATH
+    extended = json.loads(path.read_text(encoding="utf-8"))
+    for payload in (extended, {"schema": extended["schema"], "record": extended["record"]}):
+        path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+        admission = compiler._authorize_graph_changes(
+            repo_root=tmp_path,
+            profiles=("runtime",),
+            upgrades=OBSERVABILITY_UPGRADES,
+            graph_changes=OBSERVABILITY_REMOVALS,
+            admission_id=compiler.GRAPH_CHANGE_ADMISSION_ID,
+        )
+        assert admission is not None
+        assert admission.graph_changes == OBSERVABILITY_REMOVALS
+        assert admission.source_digests == {}
+    assert (
+        compiler._authorize_graph_changes(
+            repo_root=tmp_path,
+            profiles=("runtime",),
+            upgrades={},
+            graph_changes=frozenset(),
+            admission_id=None,
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "profiles,upgrades,graph,selector",
+    (
+        (("dev", "ci-lite", "aggregate"), VIRTUALENV_UPGRADE, VIRTUALENV_GRAPH, "new"),
+        (("ci-lite", "dev"), VIRTUALENV_UPGRADE, VIRTUALENV_GRAPH, "new"),
+        (("ci-lite", "dev", "aggregate", "dev"), VIRTUALENV_UPGRADE, VIRTUALENV_GRAPH, "new"),
+        (("ci-lite", "dev", "aggregate", "runtime"), VIRTUALENV_UPGRADE, VIRTUALENV_GRAPH, "new"),
+        (VIRTUALENV_PROFILES, {"virtualenv": "21.14.4"}, VIRTUALENV_GRAPH, "new"),
+        (
+            VIRTUALENV_PROFILES,
+            {"virtualenv": "21.14.5", "python-discovery": "1.6.1"},
+            VIRTUALENV_GRAPH,
+            "new",
+        ),
+        (VIRTUALENV_PROFILES, VIRTUALENV_UPGRADE, OBSERVABILITY_REMOVALS, "new"),
+        (("runtime",), OBSERVABILITY_UPGRADES, OBSERVABILITY_REMOVALS, "new"),
+        (VIRTUALENV_PROFILES, VIRTUALENV_UPGRADE, VIRTUALENV_GRAPH, "legacy"),
+        (VIRTUALENV_PROFILES, VIRTUALENV_UPGRADE, VIRTUALENV_GRAPH, "absent"),
+        (VIRTUALENV_PROFILES, VIRTUALENV_UPGRADE, VIRTUALENV_GRAPH, "foreign"),
+    ),
+)
+def test_virtualenv_wrong_or_cross_selected_request_stops_before_acquisition(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    profiles: tuple[str, ...],
+    upgrades: dict[str, str],
+    graph: frozenset[str],
+    selector: str,
+) -> None:
+    _, baselines, _ = _write_virtualenv_admission_repo(tmp_path, monkeypatch)
+
+    def acquisition_must_not_run(*_: object, **__: object) -> dict[str, str]:
+        raise AssertionError("rejected transaction reached credentialed acquisition")
+
+    monkeypatch.setattr(compiler, "_private_proxy_child_env", acquisition_must_not_run)
+    selected = {
+        "new": compiler.VIRTUALENV_2455_ADMISSION_ID,
+        "legacy": compiler.GRAPH_CHANGE_ADMISSION_ID,
+        "absent": "",
+        "foreign": "future-transaction",
+    }[selector]
+    with pytest.raises(RuntimeError):
+        compiler._compile_selected_profiles_locked(
+            repo_root=tmp_path,
+            profiles=profiles,
+            upgrades=upgrades,
+            graph_changes=graph,
+            environment={compiler.GRAPH_CHANGE_ADMISSION_ENV: selected},
+        )
+    for profile, baseline in baselines.items():
+        assert (tmp_path / _surface(profile).lockfile).read_bytes() == baseline
+
+
+@pytest.mark.parametrize(
+    "malformation",
+    (
+        "duplicate",
+        "nonfinite",
+        "unknown",
+        "list",
+        "boolean-byte",
+        "short-digest",
+        "wrong-source",
+        "wrong-artifact",
+        "wrong-metadata",
+        "wrong-relation",
+        "second-intent",
+    ),
+)
+def test_virtualenv_changed_or_malformed_record_rejects_before_acquisition(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    malformation: str,
+) -> None:
+    _write_virtualenv_admission_repo(tmp_path, monkeypatch)
+    path = tmp_path / compiler.GRAPH_CHANGE_ADMISSION_PATH
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    record = payload["virtualenv_2455"]
+    if malformation == "duplicate":
+        path.write_text(
+            path.read_text().replace(
+                '"virtualenv_2455":{', '"virtualenv_2455":{"admission_id":"duplicate",', 1
+            ),
+            encoding="utf-8",
+        )
+    else:
+        if malformation == "nonfinite":
+            record["baselines"]["dev"]["bytes"] = float("nan")
+        elif malformation == "unknown":
+            payload["arbitrary_registry"] = []
+        elif malformation == "list":
+            payload["virtualenv_2455"] = [record]
+        elif malformation == "boolean-byte":
+            record["source_inputs"]["requirements.txt"]["sha256_bytes"][0] = True
+        elif malformation == "short-digest":
+            record["baselines"]["dev"]["sha256_bytes"].pop()
+        elif malformation == "wrong-source":
+            record["source_inputs"]["requirements.in"]["sha256_bytes"][0] ^= 1
+        elif malformation == "wrong-artifact":
+            record["artifacts"]["virtualenv"]["bytes"] += 1
+        elif malformation == "wrong-metadata":
+            record["artifacts"]["python-discovery"]["metadata_sha256_bytes"][0] ^= 1
+        elif malformation == "wrong-relation":
+            record["profile_deltas"]["dev"]["python-discovery"]["before"] = "1.2.1"
+        elif malformation == "second-intent":
+            record["upgrades"]["python-discovery"] = "1.6.1"
+        path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+
+    def acquisition_must_not_run(*_: object, **__: object) -> dict[str, str]:
+        raise AssertionError("malformed transaction reached credentialed acquisition")
+
+    monkeypatch.setattr(compiler, "_private_proxy_child_env", acquisition_must_not_run)
+    with pytest.raises(RuntimeError):
+        compiler._compile_selected_profiles_locked(
+            repo_root=tmp_path,
+            profiles=VIRTUALENV_PROFILES,
+            upgrades=VIRTUALENV_UPGRADE,
+            graph_changes=VIRTUALENV_GRAPH,
+            environment={
+                compiler.GRAPH_CHANGE_ADMISSION_ENV: compiler.VIRTUALENV_2455_ADMISSION_ID
+            },
+        )
+
+
+@pytest.mark.parametrize(
+    "name",
+    (
+        "requirements-ci-lite.txt",
+        "requirements-dev.txt",
+        "requirements-lock.txt",
+        "requirements-ci-lite.in",
+        "requirements-dev.in",
+        "requirements.in",
+        "requirements.txt",
+    ),
+)
+def test_virtualenv_semantic_equal_material_drift_stops_before_acquisition(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    _write_virtualenv_admission_repo(tmp_path, monkeypatch)
+    changed = tmp_path / name
+    changed.write_bytes(changed.read_bytes() + b"# semantic-equal byte drift\n")
+
+    def acquisition_must_not_run(*_: object, **__: object) -> dict[str, str]:
+        raise AssertionError("stale source or seed reached credentialed acquisition")
+
+    monkeypatch.setattr(compiler, "_private_proxy_child_env", acquisition_must_not_run)
+    with pytest.raises(RuntimeError, match="stale or has unexpected bytes"):
+        compiler._compile_selected_profiles_locked(
+            repo_root=tmp_path,
+            profiles=VIRTUALENV_PROFILES,
+            upgrades=VIRTUALENV_UPGRADE,
+            graph_changes=VIRTUALENV_GRAPH,
+            environment={
+                compiler.GRAPH_CHANGE_ADMISSION_ENV: compiler.VIRTUALENV_2455_ADMISSION_ID
+            },
+        )
+
+
+@pytest.mark.parametrize("profile", VIRTUALENV_PROFILES)
+@pytest.mark.parametrize(
+    "mutation",
+    (
+        "missing",
+        "unchanged",
+        "wrong-version",
+        "extra",
+        "remove",
+        "metadata",
+        "unrelated-version",
+    ),
+)
+def test_virtualenv_profile_delta_rejects_unclassified_or_incomplete_candidate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    profile: str,
+    mutation: str,
+) -> None:
+    registry, baselines, candidates = _write_virtualenv_admission_repo(tmp_path, monkeypatch)
+    admission = _select_virtualenv_admission(tmp_path)
+    candidate = candidates[profile]
+    if mutation == "missing":
+        candidate = candidate.replace("python-discovery==1.6.1\n", "")
+    elif mutation == "unchanged":
+        old_discovery = {"ci-lite": "1.2.1", "dev": None, "aggregate": "1.4.0"}[profile]
+        candidate = candidate.replace(
+            "python-discovery==1.6.1\n",
+            ("" if old_discovery is None else f"python-discovery=={old_discovery}\n"),
+        )
+    elif mutation == "wrong-version":
+        candidate = candidate.replace("python-discovery==1.6.1", "python-discovery==1.6.0")
+    elif mutation == "extra":
+        candidate += "unclassified==1.0\n"
+    elif mutation == "remove":
+        candidate = candidate.replace("example==1.0.0\n", "")
+    elif mutation == "metadata":
+        candidate = candidate.replace(
+            "virtualenv==21.14.5", 'virtualenv==21.14.5; python_version >= "3.11"'
+        )
+    elif mutation == "unrelated-version":
+        candidate = candidate.replace("example==1.0.0", "example==2.0.0")
+    with pytest.raises(RuntimeError, match="exact virtualenv profile delta"):
+        compiler._validate_candidate_delta(
+            surface=registry[profile],
+            baseline_text=baselines[profile].decode("utf-8"),
+            candidate_text=candidate,
+            upgrades=VIRTUALENV_UPGRADE,
+            graph_changes=VIRTUALENV_GRAPH,
+            graph_admission=admission,
+            repo_root=tmp_path,
+        )
+
+
+@pytest.mark.parametrize("field", ("filename", "size", "wheel-hash", "metadata-hash"))
+def test_virtualenv_artifact_consumer_binds_every_frozen_field(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+) -> None:
+    _write_virtualenv_admission_repo(tmp_path, monkeypatch)
+    admission = _select_virtualenv_admission(tmp_path)
+    wheelhouse = tmp_path / "proposal-wheels"
+    expected = frozenset({("virtualenv", "21.14.5"), ("python-discovery", "1.6.1")})
+    assert set(
+        compiler._validate_wheelhouse(
+            wheelhouse=wheelhouse,
+            expected_artifacts=expected,
+            graph_admission=admission,
+        )
+    ) == set(expected)
+    changed = dict(admission.artifacts)
+    name, size, wheel_hash, metadata_hash = changed[("python-discovery", "1.6.1")]
+    changed[("python-discovery", "1.6.1")] = (
+        "foreign.whl" if field == "filename" else name,
+        size + 1 if field == "size" else size,
+        "0" * 64 if field == "wheel-hash" else wheel_hash,
+        "0" * 64 if field == "metadata-hash" else metadata_hash,
+    )
+    with pytest.raises(RuntimeError, match="exact virtualenv proposal"):
+        compiler._validate_wheelhouse(
+            wheelhouse=wheelhouse,
+            expected_artifacts=expected,
+            graph_admission=replace(admission, artifacts=changed),
+        )
+
+
+def _stub_virtualenv_artifact_transport(
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    registry: dict[str, surfaces.DependencySurface],
+    baselines: dict[str, bytes],
+    candidates: dict[str, str],
+    *,
+    fail_profile: str | None = None,
+) -> list[str]:
+    events: list[str] = []
+    credentialed_homes: list[Path] = []
+    admissions: dict[str, str] = {}
+    monkeypatch.setattr(compiler, "_profile_registry", lambda: registry)
+    monkeypatch.setattr(
+        compiler, "_resolver_bootstrap_artifacts", lambda: frozenset({("pip", "26.1.2")})
+    )
+
+    def credentialed_env(_environment: dict[str, str], *, resolver_home: Path) -> dict[str, str]:
+        events.append("acquire")
+        credentialed_homes.append(resolver_home)
+        (resolver_home / ".netrc").write_text("synthetic credential material\n", encoding="utf-8")
+        return {"HOME": str(resolver_home), "PIP_INDEX_URL": APPROVED_INDEX}
+
+    monkeypatch.setattr(compiler, "_private_proxy_child_env", credentialed_env)
+    monkeypatch.setattr(compiler, "_collect_private_proxy_artifact_hashes", lambda **_: admissions)
+
+    def download(
+        *,
+        wheelhouse: Path,
+        plans: tuple[compiler.LockInputPlan, ...],
+        bootstrap_artifacts: frozenset[tuple[str, str]],
+        **_: object,
+    ) -> None:
+        for plan in plans:
+            command = compiler._build_download_command(
+                wheelhouse=wheelhouse,
+                expected_artifacts=plan.expected_artifacts | bootstrap_artifacts,
+            )
+            assert command[0] == sys.executable
+            assert "--no-deps" in command
+        required = set(bootstrap_artifacts).union(*(plan.expected_artifacts for plan in plans))
+        for package, version in sorted(required):
+            proposal = (
+                root / "proposal-wheels" / f"{package.replace('-', '_')}-{version}-py3-none-any.whl"
+            )
+            if proposal.exists():
+                wheel = wheelhouse / proposal.name
+                wheel.write_bytes(proposal.read_bytes())
+            else:
+                wheel = _write_test_wheel(wheelhouse, name=package, version=version)
+            _admit_test_wheel(admissions, wheel)
+
+    monkeypatch.setattr(compiler, "_download_profile_wheels", download)
+    real_validate = compiler._validate_wheelhouse
+
+    def validate_after_teardown(**kwargs: object) -> object:
+        assert credentialed_homes and not credentialed_homes[0].exists()
+        events.append("static-admit")
+        return real_validate(**kwargs)
+
+    monkeypatch.setattr(compiler, "_validate_wheelhouse", validate_after_teardown)
+
+    def resolve(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        output = _candidate_output_path(command)
+        profile = next(
+            profile
+            for profile, surface in registry.items()
+            if output.name.startswith(f".{surface.lockfile}.")
+        )
+        child_env = kwargs["env"]
+        assert isinstance(child_env, dict)
+        assert child_env["PIP_NO_INDEX"] == "1"
+        assert child_env["PIP_CONFIG_FILE"] == os.devnull
+        assert "PIP_INDEX_URL" not in child_env
+        assert not (Path(child_env["HOME"]) / ".netrc").exists()
+        assert credentialed_homes and not credentialed_homes[0].exists()
+        view = Path(child_env["PIP_FIND_LINKS"])
+        assert view.name == profile
+        assert {wheel.name for wheel in view.iterdir()} == {
+            "example-1.0.0-py3-none-any.whl",
+            "pip-26.1.2-py3-none-any.whl",
+            "virtualenv-21.14.5-py3-none-any.whl",
+            "python_discovery-1.6.1-py3-none-any.whl",
+            f"filelock-{'3.29.1' if profile == 'aggregate' else '3.24.3'}-py3-none-any.whl",
+        }
+        assert command.count("--upgrade-package") == 1
+        assert command[command.index("--upgrade-package") + 1] == "virtualenv==21.14.5"
+        assert output.read_bytes() == baselines[profile]
+        events.append(f"resolve:{profile}")
+        if profile == fail_profile:
+            return subprocess.CompletedProcess(command, 1, "", "synthetic resolver failure")
+        output.write_text(candidates[profile], encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(compiler.subprocess, "run", resolve)
+    return events
+
+
+@pytest.mark.parametrize("fail_profile", (None, "dev", "aggregate"))
+def test_virtualenv_pipeline_prepares_all_candidates_with_credential_free_profile_views(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fail_profile: str | None,
+) -> None:
+    registry, baselines, candidates = _write_virtualenv_admission_repo(tmp_path, monkeypatch)
+    events = _stub_virtualenv_artifact_transport(
+        tmp_path, monkeypatch, registry, baselines, candidates, fail_profile=fail_profile
+    )
+
+    def compile_transaction() -> None:
+        compiler._compile_selected_profiles_locked(
+            repo_root=tmp_path,
+            profiles=VIRTUALENV_PROFILES,
+            upgrades=VIRTUALENV_UPGRADE,
+            graph_changes=VIRTUALENV_GRAPH,
+            environment={
+                compiler.GRAPH_CHANGE_ADMISSION_ENV: compiler.VIRTUALENV_2455_ADMISSION_ID
+            },
+        )
+
+    if fail_profile is None:
+        compile_transaction()
+        for profile, surface in registry.items():
+            assert (tmp_path / surface.lockfile).read_text(encoding="utf-8") == (
+                surfaces.render_governed_lock_header(surface) + candidates[profile]
+            )
+    else:
+        with pytest.raises(RuntimeError, match="synthetic resolver failure"):
+            compile_transaction()
+        for profile, surface in registry.items():
+            assert (tmp_path / surface.lockfile).read_bytes() == baselines[profile]
+        assert not tuple(tmp_path.glob(".*.candidate"))
+    assert events[0] == "acquire"
+    assert events.index("static-admit") < events.index("resolve:ci-lite")
+
+
+@pytest.mark.parametrize("interrupt", (False, True))
+def test_virtualenv_pipeline_rolls_back_attempted_replacements(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    interrupt: bool,
+) -> None:
+    registry, baselines, candidates = _write_virtualenv_admission_repo(tmp_path, monkeypatch)
+    _stub_virtualenv_artifact_transport(tmp_path, monkeypatch, registry, baselines, candidates)
+    real_replace = compiler.os.replace
+    original_modes = {
+        profile: (tmp_path / surface.lockfile).stat().st_mode
+        for profile, surface in registry.items()
+    }
+
+    def fail_after_second_rename(source: Path, destination: Path) -> None:
+        real_replace(source, destination)
+        if source.suffix == ".candidate" and destination.name == "requirements-dev.txt":
+            if interrupt:
+                raise KeyboardInterrupt("synthetic post-rename interruption")
+            raise OSError("synthetic post-rename failure")
+
+    monkeypatch.setattr(compiler.os, "replace", fail_after_second_rename)
+    expected_error = KeyboardInterrupt if interrupt else RuntimeError
+    with pytest.raises(expected_error):
+        compiler._compile_selected_profiles_locked(
+            repo_root=tmp_path,
+            profiles=VIRTUALENV_PROFILES,
+            upgrades=VIRTUALENV_UPGRADE,
+            graph_changes=VIRTUALENV_GRAPH,
+            environment={
+                compiler.GRAPH_CHANGE_ADMISSION_ENV: compiler.VIRTUALENV_2455_ADMISSION_ID
+            },
+        )
+    for profile, surface in registry.items():
+        output = tmp_path / surface.lockfile
+        assert output.read_bytes() == baselines[profile]
+        assert output.stat().st_mode == original_modes[profile]
+    assert not tuple(tmp_path.glob(".*.candidate"))
+
+
+@pytest.mark.parametrize(
+    "mutation", ("missing-source", "extra-source", "wrong-source", "wrong-output")
+)
+def test_virtualenv_captured_plan_cannot_borrow_another_input_tuple(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mutation: str,
+) -> None:
+    registry, _, _ = _write_virtualenv_admission_repo(tmp_path, monkeypatch)
+    admission = _select_virtualenv_admission(tmp_path)
+    plan = compiler._capture_lock_input_plan(
+        repo_root=tmp_path,
+        surface=registry["dev"],
+        upgrades=VIRTUALENV_UPGRADE,
+        graph_admission=admission,
+    )
+    if mutation == "missing-source":
+        changed = replace(plan, source_captures=plan.source_captures[:-1])
+    elif mutation == "extra-source":
+        extra = tmp_path / "extra.in"
+        extra.write_text("example>=1.0.0\n", encoding="utf-8")
+        changed = replace(
+            plan, source_captures=plan.source_captures + ((extra, compiler._capture_file(extra)),)
+        )
+    elif mutation == "wrong-source":
+        source = tmp_path / "requirements-dev.in"
+        source.write_bytes(source.read_bytes() + b"# captured drift\n")
+        changed = replace(
+            plan,
+            source_captures=tuple(
+                (path, compiler._capture_file(path)) for path, _ in plan.source_captures
+            ),
+        )
+    else:
+        changed = replace(plan, output_path=tmp_path / "requirements-ci-lite.txt")
+    with pytest.raises(RuntimeError, match="Captured virtualenv"):
+        compiler._assert_plans_match_graph_change_admission((changed,), admission)
+
+
+# The fourth fixed alternative is synthetic here; these tests are not native C_R.
+def _write_stabilization_repo(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[dict[str, surfaces.DependencySurface], dict[str, bytes], dict[str, str], dict[str, str]]:
+    _copy_graph_change_admission_repo(root)
+    path = root / compiler.GRAPH_CHANGE_ADMISSION_PATH
+    document = json.loads(path.read_text())
+    record = document["python_stabilization_oct23"]
+    registry = {profile: _surface(profile) for profile in compiler.STABILIZATION_PROFILES}
+    baselines: dict[str, bytes] = {}
+    candidates: dict[str, str] = {}
+    for profile, surface in registry.items():
+        relations = [record["changes"][name] for name in record["profile_changes"][profile]]
+        before_values = [
+            row["before"][profile] if isinstance(row["before"], dict) else row["before"]
+            for row in relations
+        ]
+        before = "example==1.0.0\n" + "".join(
+            value + "\n" for value in before_values if value is not None
+        )
+        after = "example==1.0.0\n" + "".join(row["after"] + "\n" for row in relations)
+        baselines[profile] = before.encode()
+        candidates[profile] = after
+        (root / surface.lockfile).write_bytes(baselines[profile])
+        record["baselines"][profile]["bytes"] = len(baselines[profile])
+        record["baselines"][profile]["sha256_bytes"] = list(
+            hashlib.sha256(baselines[profile]).digest()
+        )
+    record["runtime_baseline_utf8"] = baselines["runtime"].decode()
+    for name, binding in record["source_inputs"].items():
+        content = b"example>=1.0.0\n"
+        if name.endswith(".in") and name != "requirements.in":
+            content = b"-c requirements.txt\n" + content
+        (root / name).write_bytes(content)
+        binding["bytes"] = len(content)
+        binding["sha256_bytes"] = list(hashlib.sha256(content).digest())
+    wheelhouse = root / "proposal-wheels"
+    wheelhouse.mkdir(mode=0o700)
+    for name, binding in record["artifacts"].items():
+        pin = compiler._exact_pin_map(record["changes"][name]["after"], label="fixture")[name]
+        wheel = _write_test_wheel(wheelhouse, name=name, version=pin.version)
+        with zipfile.ZipFile(wheel) as archive:
+            metadata = archive.read(next(n for n in archive.namelist() if n.endswith("/METADATA")))
+        binding.update(
+            filename=wheel.name,
+            bytes=wheel.stat().st_size,
+            sha256_bytes=list(hashlib.sha256(wheel.read_bytes()).digest()),
+            metadata_sha256_bytes=list(hashlib.sha256(metadata).digest()),
+        )
+    fingerprint = hashlib.sha256(
+        json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    monkeypatch.setattr(compiler, "STABILIZATION_RECORD_SHA256", fingerprint)
+    monkeypatch.setattr(
+        compiler, "_stabilization_runtime", lambda: ("linux", "x86_64", "cpython", "3.13")
+    )
+    path.write_text(json.dumps(document, separators=(",", ":")), encoding="utf-8")
+    return registry, baselines, candidates, record["upgrades"]
+
+
+def _select_stabilization(
+    root: Path, upgrades: dict[str, str], *, dependent: bool = False
+) -> compiler.GraphChangeAdmission:
+    admission = compiler._authorize_graph_changes(
+        repo_root=root,
+        profiles=compiler.STABILIZATION_PROFILES[1:] if dependent else ("runtime",),
+        upgrades=upgrades,
+        graph_changes=compiler.STABILIZATION_GRAPH,
+        admission_id=compiler.STABILIZATION_ADMISSION_ID,
+    )
+    assert admission is not None
+    return admission
+
+
+def test_stabilization_frozen_record_and_legacy_fingerprints() -> None:
+    data = (REPO_ROOT / compiler.GRAPH_CHANGE_ADMISSION_PATH).read_bytes()
+    assert len(data) <= compiler.GRAPH_CHANGE_ADMISSION_MAX_BYTES == 32768
+    document = json.loads(data)
+    for key, expected in (
+        ("virtualenv_2455", compiler.VIRTUALENV_2455_RECORD_SHA256),
+        ("psycopg_c_oct2", compiler.PSYCOPG_C_RECORD_SHA256),
+        ("python_stabilization_oct23", compiler.STABILIZATION_RECORD_SHA256),
+    ):
+        assert (
+            hashlib.sha256(
+                json.dumps(document[key], sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
+            == expected
+        )
+    assert document["record"]["upgrades"] == OBSERVABILITY_UPGRADES
+    assert document["record"]["graph_change"] == {
+        "removals": ["importlib-metadata", "zipp"],
+        "additions": [],
+    }
+
+
+def test_stabilization_runtime_then_all_dependent_profiles_keep_exact_extras(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry, baselines, candidates, upgrades = _write_stabilization_repo(tmp_path, monkeypatch)
+    runtime = _select_stabilization(tmp_path, upgrades)
+    with pytest.raises(RuntimeError, match="complete exact runtime result"):
+        _select_stabilization(tmp_path, upgrades, dependent=True)
+    runtime_plan = compiler._capture_lock_input_plan(
+        repo_root=tmp_path, surface=registry["runtime"], upgrades=upgrades, graph_admission=runtime
+    )
+    assert runtime_plan.output_capture.content == baselines["runtime"]
+    assert "black" not in runtime.effective_upgrades("runtime", upgrades)
+    assert "pip-tools" not in runtime.effective_upgrades("runtime", upgrades)
+    assert runtime.effective_upgrades("runtime", upgrades)["packaging"] == "26.3"
+    compiler._validate_candidate_delta(
+        surface=registry["runtime"],
+        baseline_text=baselines["runtime"].decode(),
+        candidate_text=candidates["runtime"],
+        upgrades=upgrades,
+        graph_changes=compiler.STABILIZATION_GRAPH,
+        repo_root=tmp_path,
+        graph_admission=runtime,
+    )
+    expected = runtime.project_profile_pins(
+        "runtime", compiler._exact_pin_map(baselines["runtime"].decode(), label="fixture")
+    )
+    assert expected["opentelemetry-exporter-http-transport"] == compiler.ExactPin(
+        "0.66b1", ("requests",), None, None
+    )
+    (tmp_path / "requirements.txt").write_text(candidates["runtime"])
+    dependent = _select_stabilization(tmp_path, upgrades, dependent=True)
+    for profile in compiler.STABILIZATION_PROFILES[1:]:
+        plan = compiler._capture_lock_input_plan(
+            repo_root=tmp_path,
+            surface=registry[profile],
+            upgrades=upgrades,
+            graph_admission=dependent,
+        )
+        if profile in {"dev", "aggregate"}:
+            with pytest.raises(RuntimeError, match="complete exact profile relation"):
+                compiler._validate_candidate_delta(
+                    surface=registry[profile],
+                    baseline_text=baselines[profile].decode(),
+                    candidate_text=candidates[profile].replace(
+                        "pip-tools==7.6.1", "pip-tools==7.6.0"
+                    ),
+                    upgrades=upgrades,
+                    graph_changes=compiler.STABILIZATION_GRAPH,
+                    repo_root=tmp_path,
+                    graph_admission=dependent,
+                )
+        assert plan.output_capture.content == baselines[profile]
+        effective = dependent.effective_upgrades(profile, upgrades)
+        if profile in {"dev", "aggregate"}:
+            assert effective["pip-tools"] == "7.6.1"
+            assert ("pip-tools", "7.6.1") in plan.expected_artifacts
+        else:
+            assert "pip-tools" not in effective
+            assert not any(package == "pip-tools" for package, _ in plan.expected_artifacts)
+        compiler._validate_candidate_delta(
+            surface=registry[profile],
+            baseline_text=baselines[profile].decode(),
+            candidate_text=candidates[profile],
+            upgrades=upgrades,
+            graph_changes=compiler.STABILIZATION_GRAPH,
+            repo_root=tmp_path,
+            graph_admission=dependent,
+        )
+    assert set(dependent.effective_upgrades("rag-vector", upgrades)) == {
+        "certifi",
+        "fastembed",
+        "filelock",
+        "packaging",
+        "pillow",
+    }
+    with pytest.raises(RuntimeError, match="absent from the seeded lock"):
+        compiler._capture_lock_input_plan(
+            repo_root=tmp_path, surface=registry["dev"], upgrades=upgrades
+        )
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "missing",
+        "extra",
+        "remove",
+        "lost-extra",
+        "extra-extra",
+        "unrelated",
+        "marker",
+        "wrong-target",
+        "toolchain-outside-profile",
+    ],
+)
+def test_stabilization_candidate_rejects_each_unclassified_transition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str
+) -> None:
+    registry, baselines, candidates, upgrades = _write_stabilization_repo(tmp_path, monkeypatch)
+    admission = _select_stabilization(tmp_path, upgrades)
+    candidate = candidates["runtime"]
+
+    def validate(text: str) -> None:
+        compiler._validate_candidate_delta(
+            surface=registry["runtime"],
+            baseline_text=baselines["runtime"].decode(),
+            candidate_text=text,
+            upgrades=upgrades,
+            graph_changes=compiler.STABILIZATION_GRAPH,
+            repo_root=tmp_path,
+            graph_admission=admission,
+        )
+
+    validate(candidate)
+    if mutation == "missing":
+        candidate = candidate.replace("opentelemetry-exporter-otlp-common==0.66b1\n", "")
+    elif mutation == "extra":
+        candidate += "third-addition==1.0.0\n"
+    elif mutation == "remove":
+        candidate = candidate.replace("example==1.0.0\n", "")
+    elif mutation == "lost-extra":
+        candidate = candidate.replace("[requests]", "")
+    elif mutation == "extra-extra":
+        candidate = candidate.replace("[requests]", "[requests,urllib3]")
+    elif mutation == "unrelated":
+        candidate = candidate.replace("example==1.0.0", "example==2.0.0")
+    elif mutation == "marker":
+        candidate = candidate.replace("pillow==13.0.0", 'pillow==13.0.0; python_version >= "3.13"')
+    elif mutation == "toolchain-outside-profile":
+        candidate += "pip-tools==7.6.1\n"
+    else:
+        candidate = candidate.replace("packaging==26.3", "packaging==25.0")
+    with pytest.raises(RuntimeError, match="complete exact profile relation"):
+        validate(candidate)
+    assert (tmp_path / "requirements.txt").read_bytes() == baselines["runtime"]
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "profiles",
+        "reordered",
+        "missing-test-profile",
+        "missing-target",
+        "missing-filelock",
+        "missing-setuptools",
+        "old-virtualenv",
+        "extra-target",
+        "missing-toolchain",
+        "wrong-toolchain",
+        "graph",
+        "record",
+        "platform",
+    ],
+)
+def test_stabilization_request_rejects_before_acquisition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str
+) -> None:
+    _, baselines, _, upgrades = _write_stabilization_repo(tmp_path, monkeypatch)
+    _select_stabilization(tmp_path, upgrades)
+    profiles = ("runtime",)
+    graph = compiler.STABILIZATION_GRAPH
+    expected = "exact ordered transaction"
+    if mutation == "profiles":
+        profiles = ("dev",)
+    elif mutation == "reordered":
+        profiles = tuple(reversed(compiler.STABILIZATION_PROFILES[1:]))
+    elif mutation == "missing-test-profile":
+        profiles = tuple(
+            profile for profile in compiler.STABILIZATION_PROFILES[1:] if profile != "test"
+        )
+    elif mutation == "missing-target":
+        upgrades.pop("fastembed")
+        expected = "nine-target request"
+    elif mutation in {"missing-filelock", "missing-setuptools"}:
+        upgrades.pop(mutation.removeprefix("missing-"))
+        expected = "nine-target request"
+    elif mutation == "old-virtualenv":
+        upgrades["virtualenv"] = "21.14.9"
+        expected = "nine-target request"
+    elif mutation == "extra-target":
+        upgrades["other"] = "1.0"
+        expected = "nine-target request"
+    elif mutation == "missing-toolchain":
+        upgrades.pop("pip-tools")
+        expected = "nine-target request"
+    elif mutation == "wrong-toolchain":
+        upgrades["pip-tools"] = "7.6.0"
+        expected = "nine-target request"
+    elif mutation == "graph":
+        graph = frozenset({"unexpected"})
+    elif mutation == "record":
+        path = tmp_path / compiler.GRAPH_CHANGE_ADMISSION_PATH
+        doc = json.loads(path.read_text())
+        doc["python_stabilization_oct23"]["upgrades"]["black"] = "26.5.1"
+        path.write_text(json.dumps(doc, separators=(",", ":")))
+        expected = "exact frozen v1 alternative"
+    else:
+        monkeypatch.setattr(
+            compiler, "_stabilization_runtime", lambda: ("linux", "aarch64", "cpython", "3.13")
+        )
+        expected = "Linux x86_64 CPython 3.13"
+
+    def forbidden(**_: object) -> None:
+        pytest.fail("invalid request reached acquisition")
+
+    monkeypatch.setattr(compiler, "_private_proxy_child_env", forbidden)
+    with pytest.raises(RuntimeError, match=expected):
+        compiler._compile_selected_profiles_locked(
+            repo_root=tmp_path,
+            profiles=profiles,
+            upgrades=upgrades,
+            graph_changes=graph,
+            environment={compiler.GRAPH_CHANGE_ADMISSION_ENV: compiler.STABILIZATION_ADMISSION_ID},
+        )
+    assert (tmp_path / "requirements.txt").read_bytes() == baselines["runtime"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "requirements.in",
+        "requirements-dev.in",
+        "requirements-test.in",
+        "requirements-rag-vector.in",
+        "constraints.txt",
+        "requirements-all.txt",
+        ".pre-commit-config.yaml",
+        "requirements.txt",
+        "requirements-dev.txt",
+        "requirements-test.txt",
+    ],
+)
+def test_stabilization_rejects_semantic_equal_frozen_input_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    _, _, _, upgrades = _write_stabilization_repo(tmp_path, monkeypatch)
+    admission = _select_stabilization(tmp_path, upgrades)
+    path = tmp_path / name
+    path.write_bytes(path.read_bytes() + b"# byte drift\n")
+    with pytest.raises(RuntimeError, match="Dependency file changed"):
+        compiler._assert_graph_change_admission(admission)
+    with pytest.raises(RuntimeError, match="source bytes differ|seed bytes differ"):
+        _select_stabilization(tmp_path, upgrades)
+
+
+@pytest.mark.parametrize("field", ["filename", "size", "hash", "metadata"])
+@pytest.mark.parametrize(
+    "key", [("opentelemetry-exporter-http-transport", "0.66b1"), ("pip-tools", "7.6.1")]
+)
+def test_stabilization_artifact_fields_are_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, key: tuple[str, str]
+) -> None:
+    _, _, _, upgrades = _write_stabilization_repo(tmp_path, monkeypatch)
+    admission = _select_stabilization(tmp_path, upgrades)
+    expected = frozenset(admission.artifacts)
+    compiler._validate_wheelhouse(
+        wheelhouse=tmp_path / "proposal-wheels",
+        expected_artifacts=expected,
+        graph_admission=admission,
+    )
+    artifacts = dict(admission.artifacts)
+    filename, size, digest, metadata = artifacts[key]
+    artifacts[key] = (
+        "other.whl" if field == "filename" else filename,
+        size + 1 if field == "size" else size,
+        "0" * 64 if field == "hash" else digest,
+        "0" * 64 if field == "metadata" else metadata,
+    )
+    with pytest.raises(RuntimeError, match="exact stabilization proposal"):
+        compiler._validate_wheelhouse(
+            wheelhouse=tmp_path / "proposal-wheels",
+            expected_artifacts=expected,
+            graph_admission=replace(admission, artifacts=artifacts),
+        )
+
+
+@pytest.mark.parametrize("dependent", [False, True])
+def test_stabilization_prepare_uses_profile_upgrades_and_original_seed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dependent: bool
+) -> None:
+    registry, baselines, candidates, upgrades = _write_stabilization_repo(tmp_path, monkeypatch)
+    if dependent:
+        (tmp_path / "requirements.txt").write_text(candidates["runtime"])
+    admission = _select_stabilization(tmp_path, upgrades, dependent=dependent)
+    for profile in admission.profiles:
+        observed: list[list[str]] = []
+
+        def resolve(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            observed.append(command)
+            output = _candidate_output_path(command)
+            assert output.read_bytes() == baselines[profile]
+            assert "--no-strip-extras" in command
+            actual = {
+                command[i + 1] for i, token in enumerate(command) if token == "--upgrade-package"
+            }
+            assert actual == {
+                f"{name}=={version}"
+                for name, version in admission.effective_upgrades(profile, upgrades).items()
+            }
+            output.write_text(candidates[profile])
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        monkeypatch.setattr(compiler.subprocess, "run", resolve)
+        prepared = compiler._prepare_lock(
+            repo_root=tmp_path,
+            surface=registry[profile],
+            upgrades=upgrades,
+            graph_changes=compiler.STABILIZATION_GRAPH,
+            graph_admission=admission,
+            child_env={"PIP_NO_INDEX": "1"},
+        )
+        assert len(observed) == 1
+        assert prepared.baseline_bytes == baselines[profile]
+        assert (tmp_path / registry[profile].lockfile).read_bytes() == baselines[profile]
+        prepared.candidate_path.unlink()
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "missing-slot",
+        "unknown-field",
+        "boolean-size",
+        "extra-relation",
+        "nonfinite",
+        "duplicate-key",
+    ],
+)
+def test_stabilization_record_shape_never_reaches_acquisition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str
+) -> None:
+    _, _, _, upgrades = _write_stabilization_repo(tmp_path, monkeypatch)
+    _select_stabilization(tmp_path, upgrades)
+    path = tmp_path / compiler.GRAPH_CHANGE_ADMISSION_PATH
+    payload = json.loads(path.read_text())
+    if mutation == "missing-slot":
+        del payload["python_stabilization_oct23"]
+        expected = "requires its fixed v1 slot"
+    else:
+        expected = "exact frozen v1 alternative"
+        record = payload["python_stabilization_oct23"]
+        if mutation == "unknown-field":
+            record["new-authority"] = True
+        elif mutation == "boolean-size":
+            record["source_inputs"]["requirements.in"]["bytes"] = True
+        elif mutation == "extra-relation":
+            record["profile_changes"]["runtime"].append("unexpected")
+        elif mutation == "nonfinite":
+            record["artifacts"]["black"]["bytes"] = float("nan")
+            expected = "Invalid graph-change admission constant"
+    text = json.dumps(payload, separators=(",", ":"))
+    if mutation == "duplicate-key":
+        text = text.replace(
+            '"python_stabilization_oct23":',
+            '"python_stabilization_oct23":{},"python_stabilization_oct23":',
+            1,
+        )
+        expected = "duplicate|Duplicate"
+    path.write_text(text)
+    with pytest.raises(RuntimeError, match=expected):
+        _select_stabilization(tmp_path, upgrades)
+
+
+@pytest.mark.parametrize("failure", [None, "resolver", "replacement"])
+def test_stabilization_two_phase_pipeline_preserves_credentials_and_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str | None
+) -> None:
+    registry, baselines, candidates, upgrades = _write_stabilization_repo(tmp_path, monkeypatch)
+    monkeypatch.setattr(compiler, "_resolver_bootstrap_artifacts", lambda: frozenset())
+    homes: list[Path] = []
+    hashes: dict[str, str] = {}
+    observed: list[str] = []
+
+    def acquire_env(_environment: dict[str, str], *, resolver_home: Path) -> dict[str, str]:
+        homes.append(resolver_home)
+        (resolver_home / ".netrc").write_text("synthetic credentials\n")
+        return {"HOME": str(resolver_home), "PIP_INDEX_URL": APPROVED_INDEX}
+
+    monkeypatch.setattr(compiler, "_private_proxy_child_env", acquire_env)
+    monkeypatch.setattr(compiler, "_collect_private_proxy_artifact_hashes", lambda **_: hashes)
+
+    def download(
+        *, wheelhouse: Path, plans: tuple[compiler.LockInputPlan, ...], **_: object
+    ) -> None:
+        for name, version in set().union(*(plan.expected_artifacts for plan in plans)):
+            source = (
+                tmp_path
+                / "proposal-wheels"
+                / f"{name.replace('-', '_')}-{version}-py3-none-any.whl"
+            )
+            if source.exists():
+                wheel = wheelhouse / source.name
+                wheel.write_bytes(source.read_bytes())
+            else:
+                wheel = _write_test_wheel(wheelhouse, name=name, version=version)
+            _admit_test_wheel(hashes, wheel)
+
+    monkeypatch.setattr(compiler, "_download_profile_wheels", download)
+
+    def resolve(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        output = _candidate_output_path(command)
+        profile = next(
+            name
+            for name, surface in registry.items()
+            if output.name.startswith(f".{surface.lockfile}.")
+        )
+        env = kwargs["env"]
+        assert isinstance(env, dict)
+        assert homes and all(not home.exists() for home in homes)
+        assert "PIP_INDEX_URL" not in env and env["PIP_NO_INDEX"] == "1"
+        assert not (Path(env["HOME"]) / ".netrc").exists()
+        assert Path(env["PIP_FIND_LINKS"]).name == profile
+        assert output.read_bytes() == baselines[profile]
+        observed.append(profile)
+        if failure == "resolver" and profile == "dev":
+            return subprocess.CompletedProcess(
+                command, 1, "", "synthetic stabilization resolver failure"
+            )
+        output.write_text(candidates[profile])
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(compiler.subprocess, "run", resolve)
+    real_replace = compiler.os.replace
+
+    def replace_candidate(source: Path, destination: Path) -> None:
+        real_replace(source, destination)
+        if (
+            failure == "replacement"
+            and source.suffix == ".candidate"
+            and destination.name == "requirements-ci-lite.txt"
+        ):
+            raise OSError("synthetic stabilization replacement failure")
+
+    monkeypatch.setattr(compiler.os, "replace", replace_candidate)
+
+    def run(profiles: tuple[str, ...]) -> None:
+        compiler._compile_selected_profiles_locked(
+            repo_root=tmp_path,
+            profiles=profiles,
+            upgrades=upgrades,
+            graph_changes=compiler.STABILIZATION_GRAPH,
+            environment={compiler.GRAPH_CHANGE_ADMISSION_ENV: compiler.STABILIZATION_ADMISSION_ID},
+        )
+
+    run(("runtime",))
+    runtime_result = (tmp_path / "requirements.txt").read_bytes()
+    if failure is None:
+        run(compiler.STABILIZATION_PROFILES[1:])
+        assert observed == list(compiler.STABILIZATION_PROFILES)
+        for profile, surface in registry.items():
+            assert (
+                tmp_path / surface.lockfile
+            ).read_text() == surfaces.render_governed_lock_header(surface) + candidates[profile]
+    else:
+        with pytest.raises(
+            RuntimeError,
+            match="synthetic stabilization resolver failure|all previously replaced locks were rolled back",
+        ):
+            run(compiler.STABILIZATION_PROFILES[1:])
+        for profile in compiler.STABILIZATION_PROFILES[1:]:
+            assert (tmp_path / registry[profile].lockfile).read_bytes() == baselines[profile]
+    assert (tmp_path / "requirements.txt").read_bytes() == runtime_result
+    assert not tuple(tmp_path.glob(".*.candidate"))
+
+
+@pytest.mark.parametrize(
+    "installation,consumer", [("runtime-test", "runtime"), ("ci-test", "ci-lite")]
+)
+def test_stabilization_test_closure_preserves_exact_installation_compositions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    installation: str,
+    consumer: str,
+) -> None:
+    """A constrained test lock must agree with both canonical installation compositions."""
+    registry, baselines, candidates, upgrades = _write_stabilization_repo(tmp_path, monkeypatch)
+    (tmp_path / "requirements.txt").write_text(candidates["runtime"])
+    admission = _select_stabilization(tmp_path, upgrades, dependent=True)
+    assert admission.effective_upgrades("test", upgrades) == {"packaging": "26.3"}
+    source = tmp_path / "requirements-test.in"
+    source_bytes = source.read_bytes()
+
+    def resolve(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert command[command.index("--upgrade-package") + 1] == "packaging==26.3"
+        _candidate_output_path(command).write_text(candidates["test"])
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(compiler.subprocess, "run", resolve)
+    prepared = compiler._prepare_lock(
+        repo_root=tmp_path,
+        surface=registry["test"],
+        upgrades=upgrades,
+        graph_changes=compiler.STABILIZATION_GRAPH,
+        graph_admission=admission,
+        child_env={"PIP_NO_INDEX": "1"},
+    )
+    assert prepared.baseline_bytes == baselines["test"]
+    assert (tmp_path / "requirements-test.txt").read_bytes() == baselines["test"]
+    if consumer == "ci-lite":
+        (tmp_path / "requirements-ci-lite.txt").write_text(candidates["ci-lite"])
+    selection = installer.resolve_requirement_files(
+        requirements_file=tmp_path / "requirements.txt",
+        dev_requirements_file=tmp_path / "requirements-dev.txt",
+        test_requirements_file=tmp_path / "requirements-test.txt",
+        ci_lite_requirements_file=tmp_path / "requirements-ci-lite.txt",
+        rag_vector_requirements_file=tmp_path / "requirements-rag-vector.txt",
+        install_dev=False,
+        install_test=False,
+        requirements_profile=installation,
+    )
+    with pytest.raises(RuntimeError, match="conflicting exact pins"):
+        installer._exact_locked_artifacts(selection)
+    prepared.candidate_path.replace(tmp_path / "requirements-test.txt")
+    expected = frozenset(
+        (name, pin.version)
+        for profile in (consumer, "test")
+        for name, pin in replace(admission, profiles=(profile,))
+        .project_profile_pins(
+            profile, compiler._exact_pin_map(baselines[profile].decode(), label="fixture")
+        )
+        .items()
+    )
+    assert installer._exact_locked_artifacts(selection) == expected
+    assert dict(expected)["packaging"] == "26.3"
+    assert source.read_bytes() == source_bytes
+    assert not tuple(tmp_path.glob(".*.candidate"))
+
+
+@pytest.mark.parametrize(
+    "profile,wrong_before",
+    (
+        ("ci-lite", "3.29.1"),
+        ("dev", "3.29.4"),
+        ("aggregate", "3.24.3"),
+        ("rag-vector", "3.29.1"),
+        ("rag-vector-cpu", "3.24.3"),
+    ),
+)
+def test_stabilization_rejects_filelock_before_borrowed_from_another_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: str, wrong_before: str
+) -> None:
+    """A valid version from a different profile cannot rewrite hash-bound base history."""
+    _, _, _, upgrades = _write_stabilization_repo(tmp_path, monkeypatch)
+    path = tmp_path / compiler.GRAPH_CHANGE_ADMISSION_PATH
+    document = json.loads(path.read_text())
+    record = document["python_stabilization_oct23"]
+    record["changes"]["filelock"]["before"][profile] = f"filelock=={wrong_before}"
+    monkeypatch.setattr(
+        compiler,
+        "STABILIZATION_RECORD_SHA256",
+        hashlib.sha256(
+            json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest(),
+    )
+    path.write_text(json.dumps(document, separators=(",", ":")))
+    with pytest.raises(RuntimeError, match=f"{profile}: filelock before pin differs"):
+        _select_stabilization(tmp_path, upgrades)
+
+
+@pytest.mark.parametrize(
+    "mutation,expected",
+    (
+        ("missing-before", "filelock before"),
+        ("extra-before", "filelock before"),
+        ("flat-before", "filelock before"),
+        ("missing-profile", "filelock profile membership"),
+        ("extra-profile", "filelock profile membership"),
+        ("wrong-identity", "identity/metadata differs"),
+        ("marker-before", "identity/metadata differs"),
+        ("null-before", "one exact requirement"),
+        ("multiline-before", "one exact requirement"),
+        ("null-after", "one exact requirement"),
+        ("unowned-relation", "unowned packages"),
+    ),
+)
+def test_stabilization_filelock_relation_rejects_incomplete_or_malformed_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str, expected: str
+) -> None:
+    """Exercise semantic relation rejection after independently accepting its synthetic hash."""
+    _, _, _, upgrades = _write_stabilization_repo(tmp_path, monkeypatch)
+    path = tmp_path / compiler.GRAPH_CHANGE_ADMISSION_PATH
+    document = json.loads(path.read_text())
+    record = document["python_stabilization_oct23"]
+    relation = record["changes"]["filelock"]
+    if mutation == "missing-before":
+        relation["before"].pop("dev")
+    elif mutation == "extra-before":
+        relation["before"]["runtime"] = "filelock==3.24.3"
+    elif mutation == "flat-before":
+        relation["before"] = "filelock==3.24.3"
+    elif mutation == "missing-profile":
+        record["profile_changes"]["dev"].remove("filelock")
+    elif mutation == "extra-profile":
+        record["profile_changes"]["runtime"].append("filelock")
+    elif mutation == "wrong-identity":
+        relation["before"]["dev"] = "setuptools==3.24.3"
+    elif mutation == "marker-before":
+        relation["before"]["dev"] = 'filelock==3.24.3; python_version >= "3.13"'
+    elif mutation == "null-before":
+        relation["before"]["dev"] = None
+    elif mutation == "multiline-before":
+        relation["before"]["dev"] = "filelock==3.24.3\nexample==1.0.0"
+    elif mutation == "null-after":
+        relation["after"] = None
+    else:
+        record["changes"]["unused"] = {"before": "unused==1.0.0", "after": "unused==2.0.0"}
+    monkeypatch.setattr(
+        compiler,
+        "STABILIZATION_RECORD_SHA256",
+        hashlib.sha256(
+            json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest(),
+    )
+    path.write_text(json.dumps(document, separators=(",", ":")))
+    with pytest.raises(RuntimeError, match=expected):
+        _select_stabilization(tmp_path, upgrades)

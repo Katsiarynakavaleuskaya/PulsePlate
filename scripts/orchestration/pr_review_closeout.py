@@ -13,7 +13,7 @@ import json
 import os
 import re
 import shutil
-import subprocess  # nosec B404: bounded absolute git commands are required (remove-by: 2026-09-30, ref: PR-governance-material-seal)
+import subprocess  # nosec B404 # B404: bounded absolute git commands are required; owned call sites individually reviewed (remove-by: 2027-01-31, ref: PR-governance-material-seal)
 import sys
 import tempfile
 from pathlib import Path
@@ -43,6 +43,7 @@ from scripts.orchestration.pr_review_evidence import (  # noqa: E402
     SEAL_SCHEMA_VERSION,
     UNAVAILABLE_REVIEW_REF_CAUSE,
     ReviewEvidenceError,
+    _load_json_bytes,
     build_provider_no_claim_pair,
     build_review_credit_outage_receipt,
     build_review_source_positive_response_receipt,
@@ -98,7 +99,8 @@ def _token() -> str:
 
 
 def _state_dir(pr_number: int) -> Path:
-    if pr_number <= 0:
+    """Return the private draft directory for a positive integer PR number."""
+    if not isinstance(pr_number, int) or isinstance(pr_number, bool) or pr_number <= 0:
         raise CloseoutError("pr_number must be positive")
     return STATE_ROOT / f"PR_{pr_number}"
 
@@ -111,7 +113,7 @@ def _canonical_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
-def _atomic_write(path: Path, text: str) -> None:
+def _atomic_write(path: Path, text: str, *, mode: int = 0o600) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_name: str | None = None
     try:
@@ -126,6 +128,7 @@ def _atomic_write(path: Path, text: str) -> None:
             temporary_name = handle.name
             handle.write(text)
             handle.flush()
+            os.fchmod(handle.fileno(), mode)
             os.fsync(handle.fileno())
         os.replace(temporary_name, path)
     finally:
@@ -141,13 +144,13 @@ def _write_state(state: Mapping[str, Any]) -> None:
 
 
 def _load_state(pr_number: int) -> dict[str, Any]:
+    """Decode strict JSON and require the requested draft identity and disposition shape."""
     path = _state_path(pr_number)
     try:
-        raw = path.read_text(encoding="utf-8")
-        state = json.loads(raw)
+        state = _load_json_bytes(path.read_bytes(), label="local draft")
     except FileNotFoundError as exc:
         raise CloseoutError(f"missing local draft; run init first: {path}") from exc
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except ReviewEvidenceError as exc:
         raise CloseoutError(f"local draft is malformed: {path}") from exc
     if not isinstance(state, dict):
         raise CloseoutError("local draft must be a JSON object")
@@ -162,7 +165,10 @@ def _load_state(pr_number: int) -> dict[str, Any]:
     }
     if set(state) != expected:
         raise CloseoutError("local draft has unknown or missing fields")
-    if state["schema_version"] != DRAFT_SCHEMA_VERSION or state["pr_number"] != pr_number:
+    stored_pr_number = state["pr_number"]
+    if type(stored_pr_number) is not int or stored_pr_number <= 0:
+        raise CloseoutError("local draft pr_number must be a positive integer")
+    if state["schema_version"] != DRAFT_SCHEMA_VERSION or stored_pr_number != pr_number:
         raise CloseoutError("local draft identity does not match the requested PR")
     if not _REPOSITORY_RE.fullmatch(str(state["repository"])):
         raise CloseoutError("local draft repository is malformed")
@@ -200,7 +206,7 @@ def _git(*args: str) -> str:
     git = _git_path()
     env = _git_environment()
     try:
-        graft_lookup = subprocess.run(  # nosec B603: argv starts with resolved git and fixed subcommands (remove-by: 2026-09-30, ref: PR-governance-material-seal)
+        graft_lookup = subprocess.run(  # nosec B603 # B603: resolved Git with fixed graft-path lookup, sanitized environment and 30-second timeout; timeout and failure controls reviewed (remove-by: 2027-01-31, ref: PR-governance-material-seal)
             [git, "rev-parse", "--git-path", "info/grafts"],
             cwd=REPO_ROOT,
             env=env,
@@ -226,7 +232,7 @@ def _git(*args: str) -> str:
     if active_graft:
         raise CloseoutError("legacy Git grafts are forbidden for closeout evidence")
     try:
-        result = subprocess.run(  # nosec B603: argv starts with resolved git and fixed subcommands (remove-by: 2026-09-30, ref: PR-governance-material-seal)
+        result = subprocess.run(  # nosec B603 # B603: resolved Git, fixed local object/status/hash callers, sanitized environment and 30-second timeout; timeout and failure controls reviewed (remove-by: 2027-01-31, ref: PR-governance-material-seal)
             [git, *args],
             cwd=REPO_ROOT,
             env=env,
@@ -712,7 +718,7 @@ def _cmd_seal(args: argparse.Namespace) -> None:
             raise CloseoutError(
                 "existing canonical mapping material head is not reachable from live PR head"
             )
-    _atomic_write(target, markdown)
+    _atomic_write(target, markdown, mode=0o644)
     assert_snapshot_unchanged(snapshot, token=token)
     print(f"CONTENT_BOUND_RECEIPT_VALID {manifest.digest}")
     print(f"closeout-seal: wrote {target}")
@@ -993,6 +999,7 @@ def _cmd_validate(args: argparse.Namespace) -> None:
 
 
 def _parser() -> argparse.ArgumentParser:
+    """Build the canonical closeout CLI with its bounded current subcommand inventory."""
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
 

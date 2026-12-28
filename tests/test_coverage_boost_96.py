@@ -71,7 +71,11 @@ class TestCoverageBoost96:
         assert "bmi" in result
         assert "category" in result
 
-    def test_premium_bmr_endpoint_coverage(self, client: TestClient) -> None:
+    def test_premium_bmr_endpoint_coverage(
+        self,
+        client: TestClient,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Test premium BMR endpoint coverage."""
         data = {
             "weight_kg": 70.0,
@@ -83,12 +87,17 @@ class TestCoverageBoost96:
             "lang": "en",
         }
 
-        response = client.post("/api/v1/premium/bmr", json=data, headers={"X-API-Key": "test_key"})
-        assert response.status_code in [200, 500, 503]
+        response = client.post("/api/v1/pro/nutrition/bmr", json=data, headers=pro_headers)
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/json")
         result = response.json()
         assert "bmr" in result
 
-    def test_premium_plate_endpoint_coverage(self, client: TestClient) -> None:
+    def test_premium_plate_endpoint_coverage(
+        self,
+        client: TestClient,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Test premium plate endpoint coverage."""
         data = {
             "weight_kg": 70.0,
@@ -99,16 +108,18 @@ class TestCoverageBoost96:
             "lang": "en",
         }
 
+        response = client.post("/api/v1/pro/nutrition/plate", json=data, headers=pro_headers)
+        assert response.status_code == 422
+        assert response.headers["content-type"].startswith("application/json")
+        assert response.json()["detail"][0]["loc"] == ["body", "goal"]
+        assert response.json()["detail"][0]["type"] == "missing"
+
         response = client.post(
-            "/api/v1/premium/plate", json=data, headers={"X-API-Key": "test_key"}
+            "/api/v1/pro/nutrition/plate", json={**data, "goal": "maintain"}, headers=pro_headers
         )
-        assert response.status_code in [
-            200,
-            422,
-        ]  # Accept both success and validation error
-        if response.status_code == 200:
-            result = response.json()
-            assert "plate" in result
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/json")
+        assert response.json()["kcal"] > 0
 
     def test_export_endpoints_coverage(self, client: TestClient) -> None:
         """Test export endpoints coverage."""
@@ -205,7 +216,11 @@ class TestCoverageBoost96:
                 result = response.json()
                 assert "bmi" in result
 
-    def test_activity_levels_coverage(self, client: TestClient) -> None:
+    def test_activity_levels_coverage(
+        self,
+        client: TestClient,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Test activity levels coverage."""
         # Test all activity levels
         activities = ["sedentary", "light", "moderate", "active", "very_active"]
@@ -220,9 +235,8 @@ class TestCoverageBoost96:
                 "lang": "en",
             }
 
-            response = client.post(
-                "/api/v1/premium/bmr", json=data, headers={"X-API-Key": "test_key"}
-            )
-            assert response.status_code in [200, 500, 503]
+            response = client.post("/api/v1/pro/nutrition/bmr", json=data, headers=pro_headers)
+            assert response.status_code == 200
+            assert response.headers["content-type"].startswith("application/json")
             result = response.json()
             assert "bmr" in result

@@ -4,27 +4,59 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
+from email import policy
+from email.parser import BytesParser
+import io
+import errno
+import fcntl
+import stat
+import struct
+import tarfile
+import tomllib
+import zipfile
 import base64
 import http.client
 import hashlib
 import netrc
 import platform
-from contextlib import contextmanager
-from datetime import date
+from contextlib import closing, contextmanager
+from datetime import date, datetime, timezone
 import json
 import os
 import re
 import shutil
 import ssl
-import subprocess  # nosec B404: subprocess is required for bounded pip/python invocations during locked installation (remove-by: 2026-10-31, ref: PR-litellm-hardening)
+import socket
+import subprocess  # nosec B404 # B404: subprocess is required for selected pip/Python calls and typed failures (remove-by: 2027-02-01, ref: PR-litellm-hardening)
 import sys
 import sysconfig
 import tempfile
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Iterator, Sequence, cast
-from urllib.parse import ParseResult, quote, urlparse
-from urllib.request import urlopen
+from urllib.parse import ParseResult, quote, unquote, urljoin, urlparse
+import signal
+import threading
+from types import FrameType
+from uuid import uuid4
+
+
+@contextmanager
+def _proxy_sibling_path() -> Iterator[None]:
+    """Expose only the staged script directory during isolated sibling imports."""
+    if not sys.flags.isolated:
+        yield
+        return
+    sibling = Path(__file__).resolve(strict=True).with_name("check_private_python_proxy_health.py")
+    if sibling.is_symlink() or not sibling.is_file():
+        raise RuntimeError("Missing regular private proxy health helper beside the installer.")
+    sys.path.insert(0, str(sibling.parent))
+    try:
+        yield
+    finally:
+        sys.path.pop(0)
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_REQUIREMENTS_FILE = REPO_ROOT / "requirements.txt"
@@ -55,6 +87,8 @@ BLOCKED_INDEX_HOSTS: tuple[str, ...] = (
     "test.pypi.org",
 )
 REQUIRED_HTTPS_INDEX_HOSTS: tuple[str, ...] = ("packages.pulseplate.app",)
+EMERGENCY_WHEEL_OPERATION_SECONDS = 60
+MAX_EMERGENCY_WHEEL_BYTES = 16 * 1024 * 1024
 ALLOWED_EMERGENCY_WHEEL_HOSTS: tuple[str, ...] = ("files.pythonhosted.org",)
 INSTALL_MODES: tuple[str, ...] = ("wheelhouse", "direct-proxy")
 REQUIREMENTS_PROFILES: tuple[str, ...] = (
@@ -70,8 +104,1344 @@ PIP_NETWORK_TIMEOUT_SECONDS = 60
 PRIVATE_INDEX_PROJECT_PAGE_BYTES = 100_000
 PRIVATE_INDEX_HEALTH_TIMEOUT_SECONDS = 15
 PRIVATE_INDEX_HEALTH_RETRY_BACKOFF_SECONDS: tuple[float, ...] = (1.0, 2.0, 4.0, 8.0)
-DOCKER_SINGLE_PASS_LOCKED_INSTALL_ENV = "PULSEPLATE_DOCKER_SINGLE_PASS_LOCKED_INSTALL"  # nosec B105: public env key contract, not a password (remove-by: 2026-12-31, ref: PR-docker-gha-buildx-pip-cache)
+DOCKER_SINGLE_PASS_LOCKED_INSTALL_ENV = "PULSEPLATE_DOCKER_SINGLE_PASS_LOCKED_INSTALL"  # nosec B105 # B105: public env key contract, not a password (remove-by: 2026-12-31, ref: PR-docker-gha-buildx-pip-cache)
 DOCKER_PIP_LAYER_CACHE_ENV = "PULSEPLATE_DOCKER_PIP_LAYER_CACHE"
+PSYCOPG_SDK_ENV = "PULSEPLATE_PSYCOPG_C_SDK"
+PSYCOPG_C_VERSION = "3.3.4"
+PSYCOPG_C_SOURCE_NAME = "psycopg_c-3.3.4.tar.gz"
+PSYCOPG_C_SOURCE_SHA256 = (
+    "ed810612" "8b2d0435" "9c185fc9" "641b4409" "abfce4d0" "b6fb1d1f" "f6800646" "e27f1a22"
+)
+PSYCOPG_C_PYPROJECT_SHA256 = (
+    "6183883f" "8db769e5" "db8f4549" "668c6488" "1add1ea8" "a5eb858c" "1db7a98e" "c075499b"
+)
+PSYCOPG_C_DERIVED_PYPROJECT_SHA256 = (
+    "85acd573" "97b94b3e" "7135d898" "cdae2cf3" "59fe199d" "a492cd8d" "c05ed42a" "b92698d7"
+)
+PSYCOPG_C_MEMBER_SHA256 = (
+    "5275940e" "632aa2d0" "56835aa3" "70e7cb8e" "8bf0f6af" "3b029abc" "33fd973c" "bb2a2338"
+)
+PSYCOPG_C_DERIVED_MEMBER_SHA256 = (
+    "9f095e64" "2bf11f1e" "46dfbdde" "24302ac3" "5dabcd6e" "90fa9fdd" "69a8a172" "917e8515"
+)
+PSYCOPG_C_BUILD_PINS = frozenset(
+    {("setuptools", "84.1.0"), ("wheel", "0.47.0"), ("packaging", "25.0")}
+)
+PSYCOPG_C_SOURCE_MAX_BYTES = 8 * 1024 * 1024
+
+PSYCOPG_C_BUILD_ARTIFACTS = {
+    "packaging-25.0-py3-none-any.whl": (
+        66469,
+        ("29572ef2" "b1f17581" "046b3a22" "27d5c611" "fb25ec70" "ca1ba855" "4b24b0e6" "9331a484"),
+        ("5b611a60" "9c38fefc" "3d616bf4" "5d20aec9" "8fb7d53f" "245daca9" "e2c30fc8" "5c7ac282"),
+    ),
+    "setuptools-84.1.0-py3-none-any.whl": (
+        819380,
+        ("5231689c" "6ac8156c" "d155cfb9" "8c3fd6fb" "252c3e7e" "9bd3d78b" "64d3c55f" "132624c9"),
+        ("adc9c90a" "8475c9ef" "ce59d6db" "e2bfdfc3" "a68a9806" "a83b7771" "245ac6e9" "bb0e8649"),
+    ),
+    "wheel-0.47.0-py3-none-any.whl": (
+        32218,
+        ("212281ca" "b4dff978" "f6cedd49" "9cd893e1" "f620791c" "a6ff7107" "cf270781" "e587eced"),
+        ("d6e8cbbf" "a21513ed" "46be4027" "e61784b1" "31b12c5c" "afacbde6" "913ce5ad" "01767643"),
+    ),
+}
+
+
+def admitted_psycopg_source_url(*, body: bytes, project_url: str) -> str:
+    """Select one exact reviewed source from the existing Simple-page decoder."""
+    if __package__:
+        from scripts.ci.check_private_python_proxy_health import _parse_simple_page_anchors
+    else:
+        with _proxy_sibling_path():
+            from check_private_python_proxy_health import _parse_simple_page_anchors
+
+    project = urlparse(project_url)
+    if (
+        project.scheme != "https"
+        or not project.hostname
+        or project.username is not None
+        or project.password is not None
+        or project.query
+        or project.fragment
+    ):
+        raise RuntimeError("Psycopg source admission requires a verified HTTPS project origin.")
+    anchors, malformed = _parse_simple_page_anchors(body)
+    if malformed:
+        raise RuntimeError("Psycopg source project page contains an ambiguous anchor.")
+    selected: list[str] = []
+    for anchor in anchors:
+        resolved = urlparse(urljoin(project_url, anchor.href))
+        filename = unquote(resolved.path.rsplit("/", 1)[-1])
+        if filename != PSYCOPG_C_SOURCE_NAME:
+            continue
+        if (
+            resolved.scheme != "https"
+            or resolved.netloc.lower() != project.netloc.lower()
+            or resolved.username is not None
+            or resolved.password is not None
+            or resolved.query
+            or resolved.fragment != f"sha256={PSYCOPG_C_SOURCE_SHA256}"
+        ):
+            raise RuntimeError("Psycopg source URL/hash differs from the exact approved origin.")
+        selected.append(resolved._replace(fragment="").geturl())
+    if len(selected) != 1:
+        raise RuntimeError("The private proxy must advertise exactly one reviewed Psycopg source.")
+    return selected[0]
+
+
+def prefetch_psycopg_source(*, output: Path, index_url: str, trusted_host: str | None) -> None:
+    """Fetch archive bytes directly, without pip metadata or a build-backend invocation."""
+    if trusted_host:
+        raise RuntimeError("Psycopg source acquisition requires verified HTTPS.")
+    project_url, body = _read_private_index_project_page(
+        index_url=index_url, package="psycopg-c", trusted_host=None
+    )
+    source_url = admitted_psycopg_source_url(body=body, project_url=project_url)
+    parsed = urlparse(source_url)
+    if parsed.hostname is None:
+        raise RuntimeError("The admitted Psycopg source has no HTTPS host.")
+    headers: dict[str, str] = {}
+    authorization = _admit_private_proxy_netrc_auth(parsed_url=parsed, trusted_host=None)
+    if authorization is not None:
+        headers["Authorization"] = authorization
+    if output.exists() or output.is_symlink():
+        raise RuntimeError("Psycopg source output directory must be new.")
+    output.mkdir(parents=True, mode=0o700)
+    connection = http.client.HTTPSConnection(
+        parsed.hostname, port=parsed.port, timeout=PRIVATE_INDEX_HEALTH_TIMEOUT_SECONDS
+    )
+    try:
+        connection.request("GET", parsed.path, headers=headers)
+        response = connection.getresponse()
+        if response.status != 200:
+            raise RuntimeError(f"Psycopg source acquisition rejected HTTP {response.status}.")
+        payload = response.read(PSYCOPG_C_SOURCE_MAX_BYTES + 1)
+    finally:
+        connection.close()
+    if (
+        len(payload) > PSYCOPG_C_SOURCE_MAX_BYTES
+        or hashlib.sha256(payload).hexdigest() != PSYCOPG_C_SOURCE_SHA256
+    ):
+        raise RuntimeError("Psycopg source bytes do not match the reviewed archive.")
+    destination = output / PSYCOPG_C_SOURCE_NAME
+    with destination.open("xb") as stream:
+        stream.write(payload)
+    inspect_psycopg_source(destination)
+
+
+def _read_regular_input(path: Path, *, maximum: int) -> bytes:
+    """Read bounded cooperative inputs without following a leaf or ancestor link."""
+    absolute = path.absolute()
+    if ".." in absolute.parts or any(parent.is_symlink() for parent in absolute.parents):
+        raise RuntimeError("Input path must contain only real directories.")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    if not hasattr(os, "O_NOFOLLOW"):
+        raise RuntimeError("Exact source admission requires no-follow filesystem reads.")
+
+    def identity(value: os.stat_result) -> tuple[int, ...]:
+        return (
+            value.st_dev,
+            value.st_ino,
+            value.st_mode,
+            value.st_nlink,
+            value.st_uid,
+            value.st_gid,
+            value.st_size,
+            value.st_mtime_ns,
+            value.st_ctime_ns,
+        )
+
+    with os.fdopen(os.open(absolute, flags), "rb") as stream:
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > maximum:
+            raise RuntimeError("Input must be a bounded regular single-link file.")
+        content = stream.read(maximum + 1)
+        after = os.fstat(stream.fileno())
+    current = absolute.lstat()
+    if (
+        len(content) > maximum
+        or identity(before) != identity(after)
+        or identity(after) != identity(current)
+    ):
+        raise RuntimeError("Input identity changed during acquisition.")
+    return content
+
+
+def inspect_psycopg_source(path: Path) -> dict[str, bytes]:
+    """Recognize only the reviewed release, without importing its build backend."""
+    if path.name != PSYCOPG_C_SOURCE_NAME:
+        raise RuntimeError("Only the exact reviewed Psycopg C source name is supported.")
+    payload = _read_regular_input(path, maximum=PSYCOPG_C_SOURCE_MAX_BYTES)
+    if hashlib.sha256(payload).hexdigest() != PSYCOPG_C_SOURCE_SHA256:
+        raise RuntimeError("Psycopg C original source SHA-256 mismatch.")
+    files: dict[str, bytes] = {}
+    seen: set[str] = set()
+    expanded = 0
+    with tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz") as archive:
+        for member in archive:
+            name = PurePosixPath(member.name)
+            if (
+                member.name in seen
+                or "\\" in member.name
+                or name.is_absolute()
+                or ".." in name.parts
+                or not name.parts
+                or name.parts[0] != "psycopg_c-3.3.4"
+                or not (member.isfile() or member.isdir())
+                or len(seen) >= 34
+            ):
+                raise RuntimeError("Psycopg source member layout is not the exact release.")
+            seen.add(member.name)
+            expanded += member.size
+            if expanded > 6_665_795:
+                raise RuntimeError("Psycopg source exceeds its reviewed expanded size.")
+            if member.isfile():
+                stream = archive.extractfile(member)
+                if stream is None:
+                    raise RuntimeError("Psycopg source member cannot be read.")
+                files[member.name] = stream.read(member.size + 1)
+                if len(files[member.name]) != member.size:
+                    raise RuntimeError("Psycopg source member is truncated.")
+    if len(seen) != 34 or expanded != 6_665_795:
+        raise RuntimeError("Psycopg source inventory differs from the reviewed release.")
+    if _psycopg_member_digest(files) != PSYCOPG_C_MEMBER_SHA256:
+        raise RuntimeError("Psycopg source member identity mismatch.")
+    pyproject = files["psycopg_c-3.3.4/pyproject.toml"]
+    if hashlib.sha256(pyproject).hexdigest() != PSYCOPG_C_PYPROJECT_SHA256:
+        raise RuntimeError("Psycopg build metadata differs from the reviewed original.")
+    expected = {
+        "requires": [
+            "setuptools == 80.3.1",
+            "wheel >= 0.37",
+            "tomli >= 2.0.1; python_version < '3.11'",
+        ],
+        "build-backend": "cython_backend",
+        "backend-path": ["build_backend"],
+    }
+    if tomllib.loads(pyproject.decode("utf-8"))["build-system"] != expected:
+        raise RuntimeError("Psycopg build backend or requirements are not supported.")
+    return files
+
+
+def _psycopg_member_digest(files: dict[str, bytes]) -> str:
+    inventory = [
+        {"name": name, "bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()}
+        for name, content in files.items()
+    ]
+    return hashlib.sha256(
+        json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def derive_psycopg_source(path: Path, destination: Path) -> dict[str, str]:
+    """Change one exact build pin; all runtime, backend and license bytes stay bound."""
+    original = inspect_psycopg_source(path)
+    derived = dict(original)
+    member = "psycopg_c-3.3.4/pyproject.toml"
+    derived[member] = original[member].replace(b"setuptools == 80.3.1", b"setuptools == 84.1.0")
+    if (
+        hashlib.sha256(derived[member]).hexdigest() != PSYCOPG_C_DERIVED_PYPROJECT_SHA256
+        or _psycopg_member_digest(derived) != PSYCOPG_C_DERIVED_MEMBER_SHA256
+        or [name for name in original if original[name] != derived[name]] != [member]
+    ):
+        raise RuntimeError("Psycopg source transform is not the sole admitted metadata change.")
+    if destination.exists() or destination.is_symlink():
+        raise RuntimeError("Derived Psycopg source destination must be new.")
+    destination.mkdir(parents=True, mode=0o700)
+    for name, content in derived.items():
+        target = destination.joinpath(*PurePosixPath(name).parts[1:])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as stream:
+            stream.write(content)
+    return {
+        "original_source_sha256": PSYCOPG_C_SOURCE_SHA256,
+        "original_members_sha256": PSYCOPG_C_MEMBER_SHA256,
+        "derived_members_sha256": PSYCOPG_C_DERIVED_MEMBER_SHA256,
+        "derived_pyproject_sha256": PSYCOPG_C_DERIVED_PYPROJECT_SHA256,
+    }
+
+
+def prefetch_psycopg_build_wheels(
+    *, output: Path, python_executable: str, index_url: str, trusted_host: str | None
+) -> None:
+    """Acquire the reviewed binary tools and Wheel's existing Packaging closure."""
+    if __package__:
+        from scripts.ci.check_private_python_proxy_health import trusted_exact_pin_wheel_hashes
+    else:
+        with _proxy_sibling_path():
+            from check_private_python_proxy_health import trusted_exact_pin_wheel_hashes
+
+    if output.exists():
+        raise RuntimeError("Psycopg build input destination must be new.")
+    output.mkdir(parents=True, mode=0o700)
+    admitted: dict[str, str] = {}
+    for package, version in sorted(PSYCOPG_C_BUILD_PINS):
+        project_url, body = _read_private_index_project_page(
+            index_url=index_url, package=package, trusted_host=trusted_host
+        )
+        admitted.update(
+            trusted_exact_pin_wheel_hashes(
+                body=body,
+                normalized_project=package,
+                expected_version=version,
+                project_url=project_url,
+            )
+        )
+    command = [
+        python_executable,
+        "-m",
+        "pip",
+        "download",
+        "--no-deps",
+        "--only-binary=:all:",
+        "--index-url",
+        index_url,
+        "--dest",
+        str(output),
+        "setuptools==84.1.0",
+        "wheel==0.47.0",
+        "packaging==25.0",
+    ]
+    if trusted_host:
+        command.extend(["--trusted-host", trusted_host])
+    run_command(command, timeout=300)
+    artifacts = [
+        inspect_locked_wheel(wheel_path=p, expected_artifacts=PSYCOPG_C_BUILD_PINS)
+        for p in output.iterdir()
+    ]
+    if {a.artifact_key for a in artifacts} != PSYCOPG_C_BUILD_PINS or len(artifacts) != 3:
+        raise RuntimeError("Psycopg build input inventory is incomplete or duplicated.")
+    for artifact in artifacts:
+        if admitted.get(artifact.path.name.lower()) != artifact.snapshot.digest:
+            raise RuntimeError("Psycopg binary build tool lacks private-proxy hash admission.")
+    _validate_psycopg_build_closure(artifacts)
+
+
+def _validate_psycopg_build_closure(artifacts: Sequence[ValidatedWheel]) -> None:
+    """Reject missing or additional active build requirements on each admitted ABI."""
+    from pip._vendor.packaging.markers import default_environment
+    from pip._vendor.packaging.requirements import Requirement
+
+    if len(artifacts) != 3 or {a.artifact_key for a in artifacts} != PSYCOPG_C_BUILD_PINS:
+        raise RuntimeError("Psycopg binary build input inventory is incomplete.")
+    for artifact in artifacts:
+        if PSYCOPG_C_BUILD_ARTIFACTS.get(artifact.path.name) != (
+            artifact.snapshot.size,
+            artifact.snapshot.digest,
+            artifact.metadata_digest,
+        ):
+            raise RuntimeError(
+                "Psycopg binary build input fingerprint differs from the reviewed wheel."
+            )
+    pins = dict(PSYCOPG_C_BUILD_PINS)
+    for minor in (11, 12, 13):
+        environment = {
+            **default_environment(),
+            "extra": "",
+            "python_version": f"3.{minor}",
+            "python_full_version": f"3.{minor}.0",
+            "sys_platform": "linux",
+        }
+        for artifact in artifacts:
+            for raw in artifact.requires_dist:
+                requirement = Requirement(raw)
+                if requirement.marker is not None and not requirement.marker.evaluate(environment):
+                    continue
+                name = _normalized_package_name(requirement.name)
+                if (
+                    requirement.url
+                    or requirement.extras
+                    or name not in pins
+                    or pins[name] not in requirement.specifier
+                ):
+                    raise RuntimeError(
+                        "Psycopg binary build-tool closure differs from the admitted pins."
+                    )
+
+
+def _process_network_inventory() -> dict[str, tuple[int, bytes | None]]:
+    """Read interface flags and IPv4 addresses from this process's native namespace."""
+    inventory: dict[str, tuple[int, bytes | None]] = {}
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as descriptor:
+        for _, name in socket.if_nameindex():
+            encoded = name.encode("utf-8")
+            if len(encoded) > 15:
+                raise RuntimeError("Backend network interface identity cannot be represented.")
+            request = struct.pack("16sH14x", encoded, 0)
+            flags_reply = fcntl.ioctl(descriptor.fileno(), 0x8913, request)
+            flags = struct.unpack_from("H", flags_reply, 16)[0]
+            try:
+                address_reply = fcntl.ioctl(descriptor.fileno(), 0x8915, request)
+            except OSError as exc:
+                if exc.errno != errno.EADDRNOTAVAIL:
+                    raise RuntimeError("Backend IPv4 interface state is unavailable.") from exc
+                address = None
+            else:
+                address = address_reply[20:24]
+                if len(address) != 4:
+                    raise RuntimeError("Backend IPv4 interface result is malformed.")
+            inventory[name] = (flags, address)
+    return inventory
+
+
+def _network_table_lines(path: str) -> list[list[str]]:
+    with Path(path).open("rb") as stream:
+        payload = stream.read(64 * 1024 + 1)
+    if len(payload) > 64 * 1024:
+        raise RuntimeError("Backend network table exceeds the bounded inspection size.")
+    return [line.split() for line in payload.decode("ascii").splitlines() if line.strip()]
+
+
+def _assert_backend_network_isolated() -> None:
+    """Require no usable external interface, address or route; names grant no exemption."""
+    interfaces = _process_network_inventory()
+    if "lo" not in interfaces or any(
+        name != "lo" and (flags & 1 or address is not None)
+        for name, (flags, address) in interfaces.items()
+    ):
+        raise RuntimeError("Psycopg backend requires kernel network isolation.")
+    ipv4 = _network_table_lines("/proc/net/route")
+    if ipv4 and ipv4[0] != [
+        "Iface",
+        "Destination",
+        "Gateway",
+        "Flags",
+        "RefCnt",
+        "Use",
+        "Metric",
+        "Mask",
+        "MTU",
+        "Window",
+        "IRTT",
+    ]:
+        raise RuntimeError("Backend IPv4 route table is unavailable or malformed.")
+    if any(len(row) != 11 or row[0] != "lo" for row in ipv4[1:]):
+        raise RuntimeError("Psycopg backend has an external or malformed IPv4 route.")
+    if any(len(row) != 6 or row[-1] != "lo" for row in _network_table_lines("/proc/net/if_inet6")):
+        raise RuntimeError("Psycopg backend has an external or malformed IPv6 address.")
+    if any(
+        len(row) != 10 or row[-1] != "lo" for row in _network_table_lines("/proc/net/ipv6_route")
+    ):
+        raise RuntimeError("Psycopg backend has an external or malformed IPv6 route.")
+
+
+@dataclass(frozen=True)
+class PsycopgSdkTarget:
+    """One finite SDK target descriptor; native origin and ABI proof stay separate."""
+
+    machine: str
+    minor: int
+    elf_machine: int
+    openssl_target: str
+    source_image: str
+
+    @property
+    def python_tag(self) -> str:
+        return f"cp3{self.minor}"
+
+    @property
+    def wheel_platform(self) -> str:
+        return "linux_" + self.machine
+
+    @property
+    def soabi(self) -> str:
+        return f"cpython-3{self.minor}-{self.machine}-linux-gnu"
+
+
+PSYCOPG_SDK_TARGETS = (
+    PsycopgSdkTarget(
+        "x86_64",
+        11,
+        62,
+        "linux-x86_64",
+        "python@sha256:9fd630803ec3446920ed6b64d20150bd724c1751e71817293a4230522c1a384a",
+    ),
+    PsycopgSdkTarget(
+        "x86_64",
+        12,
+        62,
+        "linux-x86_64",
+        "python@sha256:a594f7e9df8a4c431265125b5f5d90cd1b81c8a8797fefee69d5b3544be11111",
+    ),
+    PsycopgSdkTarget(
+        "x86_64",
+        13,
+        62,
+        "linux-x86_64",
+        "python@sha256:7a6b87c02e1f4d6bb572e379235cbbdd7892add0572442c9b0b860a3f5aa9857",
+    ),
+    PsycopgSdkTarget(
+        "aarch64",
+        13,
+        183,
+        "linux-aarch64",
+        "python@sha256:f0320b9bf735a4c4db05e7578e487cbed66c097e36b59a3864ca6d3e7c7dcea9",
+    ),
+)
+
+
+def _psycopg_sdk_target(source_image: str | None = None) -> PsycopgSdkTarget:
+    """Recognize actual loader ABI before SDK effects; never normalize aliases."""
+    candidates = [
+        target
+        for target in PSYCOPG_SDK_TARGETS
+        if sys.platform == "linux"
+        and platform.machine() == target.machine
+        and sys.version_info[:2] == (3, target.minor)
+    ]
+    if len(candidates) != 1:
+        raise RuntimeError(
+            "Unsupported Psycopg C SDK target; only the four admitted Linux tuples are supported."
+        )
+    target = candidates[0]
+    gil_disabled = sysconfig.get_config_var("Py_GIL_DISABLED")
+    if (
+        sys.implementation.name != "cpython"
+        or sys.implementation.cache_tag != f"cpython-3{target.minor}"
+        or struct.calcsize("P") != 8
+        or type(gil_disabled) not in (int, type(None))
+        or gil_disabled not in (0, None)
+        or sys.abiflags != ""
+        or sysconfig.get_config_var("SOABI") != target.soabi
+        or sysconfig.get_config_var("EXT_SUFFIX") != "." + target.soabi + ".so"
+        or (source_image is not None and source_image != target.source_image)
+    ):
+        raise RuntimeError("Psycopg C SDK actual CPython ABI/source-image binding mismatch.")
+    return target
+
+
+def _psycopg_build_environment(native_root: Path, work: Path) -> dict[str, str]:
+    """Require the admitted Linux guest's actual isolated backend execution boundary."""
+    _psycopg_sdk_target()
+    _assert_backend_network_isolated()
+    if any((Path.home() / name).exists() for name in (".netrc", "_netrc", ".docker")):
+        raise RuntimeError("Psycopg backend cannot inherit credential material.")
+    forbidden = {
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "NETRC",
+        "PULSEPLATE_PYTHON_INDEX_URL",
+        "DEVPI_CI_PASSWORD",
+        "DEVPI_CI_USER",
+    }
+    if any(os.environ.get(name) for name in forbidden):
+        raise RuntimeError("Psycopg backend environment contains acquisition credentials/settings.")
+    local = native_root / "usr/local"
+    for relative in (
+        "bin/pg_config",
+        "include/libpq-fe.h",
+        "lib/libpq.so.5",
+        "lib/libssl.so.3",
+        "lib/libcrypto.so.3",
+    ):
+        if not (local / relative).is_file():
+            raise RuntimeError("Psycopg backend requires the complete admitted native client SDK.")
+    home = work / "home"
+    home.mkdir(mode=0o700)
+    return {
+        "HOME": str(home),
+        "PATH": f"{local}/bin:/usr/local/bin:/usr/bin:/bin",
+        "LANG": "C.UTF-8",
+        "TMPDIR": str(work),
+        "PIP_NO_INDEX": "1",
+        "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+        "PIP_CONFIG_FILE": os.devnull,
+        "CPPFLAGS": f"-I{local}/include",
+        "LDFLAGS": f"-L{local}/lib -Wl,-rpath,/usr/local/lib",
+        "LD_LIBRARY_PATH": str(local / "lib"),
+        "PKG_CONFIG_PATH": str(local / "lib/pkgconfig"),
+    }
+
+
+def build_psycopg_c_sdk(
+    *, source: Path, build_wheels: Path, native_root: Path, output: Path
+) -> None:
+    """Produce a genuine wheel in the admitted secret-free network-disabled guest."""
+    target = _psycopg_sdk_target()
+    if output.exists() or output.is_symlink():
+        raise RuntimeError("Psycopg wheel output must be new.")
+    build_artifacts = [
+        inspect_locked_wheel(wheel_path=p, expected_artifacts=PSYCOPG_C_BUILD_PINS)
+        for p in build_wheels.iterdir()
+    ]
+    if (
+        len(build_artifacts) != 3
+        or {a.artifact_key for a in build_artifacts} != PSYCOPG_C_BUILD_PINS
+    ):
+        raise RuntimeError("Psycopg source build requires exactly the verified binary build tools.")
+    _validate_psycopg_build_closure(build_artifacts)
+    output.mkdir(parents=True, mode=0o700)
+    with tempfile.TemporaryDirectory(prefix="psycopg-c-build-") as temporary:
+        work = Path(temporary)
+        environment = _psycopg_build_environment(native_root, work)
+        derived = work / "psycopg_c-3.3.4"
+        fingerprints = derive_psycopg_source(source, derived)
+        venv = work / "build-venv"
+        run_command(
+            [sys.executable, "-I", "-m", "venv", str(venv)],
+            environment=environment,
+            cwd=work,
+            timeout=120,
+        )
+        build_python = str(venv / "bin/python")
+        run_command(
+            [
+                build_python,
+                "-I",
+                "-m",
+                "pip",
+                "install",
+                "--no-index",
+                "--no-deps",
+                "--only-binary=:all:",
+                "--find-links",
+                str(build_wheels),
+                "setuptools==84.1.0",
+                "wheel==0.47.0",
+                "packaging==25.0",
+            ],
+            environment=environment,
+            cwd=work,
+            timeout=120,
+        )
+        run_command(
+            [
+                build_python,
+                "-I",
+                "-m",
+                "pip",
+                "wheel",
+                "--no-index",
+                "--no-deps",
+                "--no-build-isolation",
+                "--wheel-dir",
+                str(output),
+                str(derived),
+            ],
+            environment=environment,
+            cwd=work,
+            timeout=1800,
+        )
+    wheels = list(output.glob("*.whl"))
+    if len(wheels) != 1:
+        raise RuntimeError("Psycopg source build did not produce exactly one wheel.")
+    wheel = inspect_locked_wheel(
+        wheel_path=wheels[0], expected_artifacts=frozenset({("psycopg-c", "3.3.4")})
+    )
+    native = _inspect_psycopg_c_extensions(wheel.path)
+    receipt = {
+        **fingerprints,
+        "python_tag": target.python_tag,
+        "platform": target.wheel_platform,
+        "filename": wheel.path.name,
+        "wheel_sha256": wheel.snapshot.digest,
+        "metadata_sha256": wheel.metadata_digest,
+        "extensions": native,
+        "build_wheels": {a.path.name: a.snapshot.digest for a in build_artifacts},
+        "native_libraries": {
+            name: hashlib.sha256((native_root / "usr/local/lib" / name).read_bytes()).hexdigest()
+            for name in ("libpq.so.5", "libssl.so.3", "libcrypto.so.3")
+        },
+    }
+    (output / "psycopg-c-sdk.json").write_text(
+        json.dumps(receipt, sort_keys=True, indent=2) + "\n", encoding="utf-8"
+    )
+    read_psycopg_c_sdk(output)
+
+
+def _inspect_psycopg_c_extensions(wheel: Path) -> dict[str, str]:
+    """Check the bounded SDK headers/tags; native readelf/loaded calls prove linkage."""
+    target = _psycopg_sdk_target()
+    with zipfile.ZipFile(wheel) as archive:
+        try:
+            info = archive.getinfo("psycopg_c-3.3.4.dist-info/WHEEL")
+            if info.file_size > 16 * 1024:
+                raise RuntimeError("Psycopg SDK WHEEL metadata exceeds its bound.")
+            metadata = BytesParser(policy=policy.default).parsebytes(archive.read(info))
+        except (KeyError, zipfile.BadZipFile) as error:
+            raise RuntimeError("Psycopg SDK WHEEL metadata is missing or malformed.") from error
+        if (
+            metadata.defects
+            or metadata.get_all("Wheel-Version", []) != ["1.0"]
+            or metadata.get_all("Root-Is-Purelib", []) != ["false"]
+            or metadata.get_all("Tag", [])
+            != [f"{target.python_tag}-{target.python_tag}-{target.wheel_platform}"]
+        ):
+            raise RuntimeError("Psycopg SDK WHEEL tag is not the selected native ABI.")
+        members = [info for info in archive.infolist() if info.filename.endswith(".so")]
+        expected = {f"psycopg_c/{name}.{target.soabi}.so" for name in ("_psycopg", "pq")}
+        if len(members) != 2 or {info.filename for info in members} != expected:
+            raise RuntimeError("Psycopg C wheel requires both exact native extension members.")
+        if any(info.file_size > 16 * 1024 * 1024 for info in members):
+            raise RuntimeError("Psycopg C extension exceeds the bounded SDK member size.")
+        extensions = {info.filename: archive.read(info) for info in members}
+    for payload in extensions.values():
+        if (
+            len(payload) < 64
+            or payload[:7] != b"\x7fELF\x02\x01\x01"
+            or struct.unpack_from("<HHI", payload, 16) != (3, target.elf_machine, 1)
+            or struct.unpack_from("<H", payload, 52)[0] != 64
+            or b"libpq.so.5\x00" not in payload
+        ):
+            raise RuntimeError("Psycopg C extension lacks the selected ELF64 header/libpq marker.")
+    return {name: hashlib.sha256(payload).hexdigest() for name, payload in extensions.items()}
+
+
+def read_psycopg_c_sdk(directory: Path, *, native_root: Path | None = None) -> ValidatedWheel:
+    """Cross-bind the one exact generated wheel, original/derived source and SDK inputs."""
+    target = _psycopg_sdk_target()
+    raw = _read_regular_input(directory / "psycopg-c-sdk.json", maximum=64 * 1024)
+
+    def unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise RuntimeError("Psycopg SDK contains duplicate fields.")
+            result[key] = value
+        return result
+
+    receipt = json.loads(raw, object_pairs_hook=unique)
+    expected_fields = {
+        "original_source_sha256",
+        "original_members_sha256",
+        "derived_members_sha256",
+        "derived_pyproject_sha256",
+        "python_tag",
+        "platform",
+        "filename",
+        "wheel_sha256",
+        "metadata_sha256",
+        "extensions",
+        "build_wheels",
+        "native_libraries",
+    }
+    if type(receipt) is not dict or set(receipt) != expected_fields:
+        raise RuntimeError("Psycopg SDK fields differ from the exact supported operation.")
+    bindings = {
+        "original_source_sha256": PSYCOPG_C_SOURCE_SHA256,
+        "original_members_sha256": PSYCOPG_C_MEMBER_SHA256,
+        "derived_members_sha256": PSYCOPG_C_DERIVED_MEMBER_SHA256,
+        "derived_pyproject_sha256": PSYCOPG_C_DERIVED_PYPROJECT_SHA256,
+        "python_tag": target.python_tag,
+        "platform": target.wheel_platform,
+    }
+    if any(receipt.get(k) != v for k, v in bindings.items()):
+        raise RuntimeError("Psycopg SDK source, platform or interpreter binding mismatch.")
+    filename = receipt["filename"]
+    tag = bindings["python_tag"]
+    if filename != f"psycopg_c-3.3.4-{tag}-{tag}-{target.wheel_platform}.whl":
+        raise RuntimeError("Psycopg SDK wheel filename is not the exact native ABI.")
+    wheel = inspect_locked_wheel(
+        wheel_path=directory / filename, expected_artifacts=frozenset({("psycopg-c", "3.3.4")})
+    )
+    if (
+        wheel.snapshot.digest != receipt["wheel_sha256"]
+        or wheel.metadata_digest != receipt["metadata_sha256"]
+        or _inspect_psycopg_c_extensions(wheel.path) != receipt["extensions"]
+    ):
+        raise RuntimeError("Psycopg SDK wheel/member/METADATA identity mismatch.")
+    build = receipt["build_wheels"]
+    if type(build) is not dict or set(build) != {
+        "setuptools-84.1.0-py3-none-any.whl",
+        "wheel-0.47.0-py3-none-any.whl",
+        "packaging-25.0-py3-none-any.whl",
+    }:
+        raise RuntimeError("Psycopg SDK binary build input binding mismatch.")
+    if build != {name: value[1] for name, value in PSYCOPG_C_BUILD_ARTIFACTS.items()}:
+        raise RuntimeError("Psycopg SDK build-wheel fingerprints differ from the reviewed inputs.")
+    libraries = receipt["native_libraries"]
+    if type(libraries) is not dict or set(libraries) != {
+        "libpq.so.5",
+        "libssl.so.3",
+        "libcrypto.so.3",
+    }:
+        raise RuntimeError("Psycopg SDK native library binding mismatch.")
+    if any(
+        type(value) is not str or re.fullmatch(r"[0-9a-f]{64}", value) is None
+        for value in [*build.values(), *libraries.values()]
+    ):
+        raise RuntimeError("Psycopg SDK hashes must be complete SHA-256 values.")
+    if native_root is not None:
+        _check_psycopg_native_libraries(native_root, libraries)
+    return wheel
+
+
+def _check_psycopg_native_libraries(native_root: Path, libraries: dict[str, str]) -> None:
+    """Static three-DSO consistency only; independent qualified export owns origin."""
+    directory = native_root / "usr/local/lib"
+    alias = directory / "libpq.so.5"
+    absolute = directory.absolute()
+    if ".." in absolute.parts or any(part.is_symlink() for part in (absolute, *absolute.parents)):
+        raise RuntimeError("Psycopg native root must contain only real directories.")
+    before = alias.lstat()
+    if not stat.S_ISLNK(before.st_mode) or os.readlink(alias) != "libpq.so.5.18":
+        raise RuntimeError("Psycopg SDK requires the exact internal libpq SONAME alias.")
+    targets = {
+        "libpq.so.5": "libpq.so.5.18",
+        "libssl.so.3": "libssl.so.3",
+        "libcrypto.so.3": "libcrypto.so.3",
+    }
+    for name, target in targets.items():
+        payload = _read_regular_input(directory / target, maximum=16 * 1024**2)
+        if hashlib.sha256(payload).hexdigest() != libraries[name]:
+            raise RuntimeError("Psycopg SDK actual native library bytes differ from receipt.")
+    after = alias.lstat()
+    fields = (
+        "st_dev",
+        "st_ino",
+        "st_mode",
+        "st_nlink",
+        "st_uid",
+        "st_gid",
+        "st_size",
+        "st_mtime_ns",
+        "st_ctime_ns",
+    )
+    if os.readlink(alias) != "libpq.so.5.18" or any(
+        getattr(before, k) != getattr(after, k) for k in fields
+    ):
+        raise RuntimeError("Psycopg SDK SONAME alias changed during static validation.")
+
+
+MAX_WHEEL_METADATA_BYTES = 2 * 1024 * 1024
+MAX_WHEEL_MEMBERS = 100_000
+MAX_WHEEL_CENTRAL_DIRECTORY_BYTES = 32 * 1024 * 1024
+ZIP_END_OF_CENTRAL_DIRECTORY_SIZE = 22
+ZIP_MAX_COMMENT_BYTES = 65_535
+ZIP_END_OF_CENTRAL_DIRECTORY_SIGNATURE = b"PK\x05\x06"
+
+
+@dataclass(frozen=True)
+class FileSnapshot:
+    """Content and filesystem identity captured before resolver work."""
+
+    digest: str
+    mode: int
+    device: int
+    inode: int
+    owner_uid: int
+    size: int
+
+
+@dataclass(frozen=True)
+class ValidatedWheel:
+    """One statically validated wheel bound to immutable filesystem identity."""
+
+    path: Path
+    artifact_key: tuple[str, str]
+    snapshot: FileSnapshot
+    metadata_digest: str = ""
+    requires_dist: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class PillowBackport:
+    """One reviewed Pillow distribution and the extension installed from it."""
+
+    size: int
+    sha256: str
+    member: str
+    extension_sha256: str
+
+
+# Keep the admission data in this standalone installer, also imported by the
+# lock compiler and advisory comparison. The private version alone is insufficient.
+PILLOW_PRIVATE_VERSION = "13.0.0+pulseplate.1"
+PILLOW_BACKPORT_INDEX = "https://packages.pulseplate.app/root/pulseplate-pillow-137940/"
+PILLOW_BACKPORT_PAGE = PILLOW_BACKPORT_INDEX + "+simple/pillow/"
+PILLOW_BACKPORT_EXPIRY = date(2027, 1, 22)
+PILLOW_BACKPORTS = {
+    f"pillow-{PILLOW_PRIVATE_VERSION}-cp311-cp311-manylinux_2_36_x86_64.whl": PillowBackport(
+        20296429,
+        "b53c8f6e37cabea74084ecf19bcbff6ffd553d48a4b1e3c7c9707f3debdd27da",
+        "PIL/_imagingmath.cpython-311-x86_64-linux-gnu.so",
+        "274d4acbbee4f58a68ee81c362f15c959336fa38f490a6ba640b54b68b8f802e",
+    ),
+    f"pillow-{PILLOW_PRIVATE_VERSION}-cp312-cp312-manylinux_2_36_x86_64.whl": PillowBackport(
+        20311117,
+        "6b3aba29d88eeb2210eebde62b94ea098a9a8439359f172b262164740a0986b4",
+        "PIL/_imagingmath.cpython-312-x86_64-linux-gnu.so",
+        "239c30874a44da1a8c341beb3a25b3be5e2a66b06d353ee896814fcab0c58004",
+    ),
+    f"pillow-{PILLOW_PRIVATE_VERSION}-cp313-cp313-manylinux_2_36_x86_64.whl": PillowBackport(
+        20311093,
+        "96c3d197256bcd006e84961e3fa57b72bd9ef2d11b4bfe46ca7aa4cc25bcdd81",
+        "PIL/_imagingmath.cpython-313-x86_64-linux-gnu.so",
+        "61892b5ee86ca245dfcf81e131336ea32bf6da62d0c98355aa661884bdd63791",
+    ),
+    f"pillow-{PILLOW_PRIVATE_VERSION}-cp313-cp313-manylinux_2_36_aarch64.whl": PillowBackport(
+        21348222,
+        "7b7cdc284ded390d3845e0b3fa9083b8db80092e3043460070050f2a850c8e70",
+        "PIL/_imagingmath.cpython-313-aarch64-linux-gnu.so",
+        "9aa616042ede30feaa57c1e7c23597341b142604f41634ba5396f83a65eb7c44",
+    ),
+}
+
+
+def require_current_pillow_backport() -> None:
+    """Reject this temporary backport from the start of its UTC expiry date."""
+    if datetime.now(timezone.utc).date() >= PILLOW_BACKPORT_EXPIRY:
+        raise RuntimeError("Private Pillow backport expired.")
+
+
+def _pillow_backport_read(url: str, limit: int, credentialed_home: Path | None) -> bytes:
+    """One HTTPS request, no redirects or retries, bounded by caller plus one byte."""
+    if __package__:
+        from scripts.ci.check_private_python_proxy_health import (
+            basic_auth_from_netrc,
+            fetch_project_page,
+        )
+    else:
+        with _proxy_sibling_path():
+            from check_private_python_proxy_health import basic_auth_from_netrc, fetch_project_page
+
+    if not url.startswith(PILLOW_BACKPORT_INDEX):
+        raise RuntimeError("Unexpected Pillow backport index.")
+    try:
+        parsed = urlparse(url)
+        if credentialed_home is None:
+            authorization = _admit_private_proxy_netrc_auth(parsed_url=parsed, trusted_host=None)
+        else:
+            # The lock compiler has a separately captured, restricted credential HOME.
+            authorization = basic_auth_from_netrc(
+                parsed.netloc, netrc_file=credentialed_home / ".netrc"
+            )
+        status, body = fetch_project_page(
+            url,
+            timeout_seconds=60,
+            max_bytes=limit,
+            authorization_header=authorization,
+        )
+    except (OSError, http.client.HTTPException, RuntimeError, ValueError, TypeError):
+        raise RuntimeError("Pillow backport read failed.") from None
+    if status != 200 or not isinstance(body, bytes) or len(body) > limit:
+        raise RuntimeError("Pillow backport read failed.")
+    return body
+
+
+def _pillow_backport_url(filename: str, link: str) -> str:
+    """Admit only this index's digest-addressed devpi +f path before credentials."""
+    approved = PILLOW_BACKPORTS.get(filename)
+    if approved is None:
+        raise RuntimeError("Unexpected Pillow backport wheel.")
+    digest = approved.sha256
+    root = f"{PILLOW_BACKPORT_INDEX}+f/{digest[:3]}/{digest[3:16]}/"
+    raw_name = link.rsplit("/", 1)[-1]
+    if (
+        unquote(raw_name) != filename
+        or raw_name not in {filename, filename.replace("+", "%2B"), filename.replace("+", "%2b")}
+        or link != root + raw_name
+    ):
+        raise RuntimeError("Unexpected Pillow backport artifact URL.")
+    return link
+
+
+def admitted_pillow_links(body: bytes) -> dict[str, str]:
+    """Check the complete, digest-pinned inventory from the isolated Simple page."""
+    if __package__:
+        from scripts.ci.check_private_python_proxy_health import (
+            _parse_simple_page_anchors,
+            trusted_exact_pin_wheel_hashes,
+        )
+    else:
+        with _proxy_sibling_path():
+            from check_private_python_proxy_health import (
+                _parse_simple_page_anchors,
+                trusted_exact_pin_wheel_hashes,
+            )
+
+    require_current_pillow_backport()
+    page = PILLOW_BACKPORT_PAGE
+    body.decode("utf-8", errors="strict")
+    hashes = trusted_exact_pin_wheel_hashes(
+        body=body,
+        project_url=page,
+        normalized_project="pillow",
+        expected_version=PILLOW_PRIVATE_VERSION,
+    )
+    if hashes != {name: wheel.sha256 for name, wheel in PILLOW_BACKPORTS.items()}:
+        raise RuntimeError("Pillow backport advertised inventory mismatch.")
+    anchors, malformed = _parse_simple_page_anchors(body)
+    links: dict[str, str] = {}
+    for anchor in anchors:
+        url = urljoin(page, anchor.href)
+        filename = unquote(urlparse(url).path.rsplit("/", 1)[-1])
+        if filename in PILLOW_BACKPORTS:
+            links[filename] = _pillow_backport_url(filename, url.split("#", 1)[0])
+    if malformed or set(links) != set(PILLOW_BACKPORTS):
+        raise RuntimeError("Pillow backport link inventory mismatch.")
+    return links
+
+
+def pillow_backport_links(*, credentialed_home: Path | None = None) -> dict[str, str]:
+    """Read one 100 kB Simple page and bind all four immutable wheel links."""
+    require_current_pillow_backport()
+    body = _pillow_backport_read(
+        PILLOW_BACKPORT_PAGE, PRIVATE_INDEX_PROJECT_PAGE_BYTES, credentialed_home
+    )
+    return admitted_pillow_links(body)
+
+
+def fetch_pillow_backport_wheel(
+    filename: str, link: str, *, credentialed_home: Path | None = None
+) -> bytes:
+    """Fetch one exact wheel, at most 82,266,861 payload bytes for all four."""
+    require_current_pillow_backport()
+    url = _pillow_backport_url(filename, link)
+    approved = PILLOW_BACKPORTS[filename]
+    payload = _pillow_backport_read(url, approved.size, credentialed_home)
+    if len(payload) != approved.size or hashlib.sha256(payload).hexdigest() != approved.sha256:
+        raise RuntimeError("Pillow backport wheel content mismatch.")
+    return payload
+
+
+def _pillow_target_filename(python_executable: str) -> str:
+    """Use the target pip's own ABI and glibc checks. Never synthesize manylinux tags."""
+    target = resolve_python_executable(python_executable)
+    if target == resolve_python_executable(sys.executable):
+        from pip._vendor.packaging.tags import sys_tags
+
+        supported = {str(tag) for tag in sys_tags()}
+    else:
+        # The target pip is the installer for this profile. Suppress site startup,
+        # .pth processing and ambient imports, including in a different venv.
+        probe = _PREFIX_ONLY_PROBE + """
+sys.path.extend(site.getsitepackages())
+from pip._vendor.packaging.tags import sys_tags
+matches = {str(tag) for tag in sys_tags()}.intersection(sys.argv[2:])
+with open(sys.argv[1], 'x', encoding='ascii') as stream:
+    stream.write('\\n'.join(sorted(matches)))
+"""
+        tags = sorted(
+            tag for name in PILLOW_BACKPORTS for tag in (_wheel_filename_tags(name) or ())
+        )
+        with tempfile.TemporaryDirectory(prefix="pulseplate-pillow-tags-") as directory:
+            result = Path(directory) / "tags"
+            run_command(
+                [target, "-I", "-S", "-c", probe, str(result), *tags],
+                environment={},
+                timeout=30,
+            )
+            try:
+                observed = _read_regular_input(result, maximum=1024).decode("ascii").splitlines()
+            except (OSError, UnicodeError):
+                raise RuntimeError("Unable to read private Pillow target tags.") from None
+        supported = set(observed)
+        if not supported.issubset(tags) or len(observed) != len(supported):
+            raise RuntimeError("Invalid private Pillow target tags.")
+    selected = [
+        name for name in PILLOW_BACKPORTS if (_wheel_filename_tags(name) or set()) & supported
+    ]
+    if len(selected) != 1:
+        raise RuntimeError("Expected one compatible private Pillow target.")
+    return selected[0]
+
+
+def stage_pillow_backport(
+    *, wheelhouse: Path, python_executable: str, credentialed_home: Path | None = None
+) -> None:
+    """Acquire only the target-compatible pinned binary into a new wheelhouse."""
+    require_current_pillow_backport()
+    filename = _pillow_target_filename(python_executable)
+    links = pillow_backport_links(credentialed_home=credentialed_home)
+    payload = fetch_pillow_backport_wheel(
+        filename, links[filename], credentialed_home=credentialed_home
+    )
+    with (wheelhouse / filename).open("xb") as stream:
+        stream.write(payload)
+
+
+def _canonical_wheel_version(raw_version: str, *, label: str) -> str:
+    from pip._vendor.packaging.version import InvalidVersion, Version
+
+    try:
+        return str(Version(raw_version))
+    except InvalidVersion as exc:
+        raise RuntimeError(f"{label}: invalid package version") from exc
+
+
+def _validate_wheel_member_name(wheel_path: Path, member_name: str) -> PurePosixPath:
+    if "\\" in member_name:
+        raise RuntimeError(f"{wheel_path.name}: wheel member contains a backslash")
+    member_path = PurePosixPath(member_name)
+    if member_path.is_absolute() or ".." in member_path.parts:
+        raise RuntimeError(f"{wheel_path.name}: wheel member escapes the archive root")
+    return member_path
+
+
+def _validate_zip_central_directory_bounds(
+    *,
+    descriptor: int,
+    wheel_path: Path,
+    file_size: int,
+) -> None:
+    """Bound parser work before ``ZipFile`` materializes the central directory."""
+
+    if file_size < ZIP_END_OF_CENTRAL_DIRECTORY_SIZE:
+        raise RuntimeError(f"{wheel_path.name}: malformed wheel archive")
+    tail_size = min(
+        file_size,
+        ZIP_END_OF_CENTRAL_DIRECTORY_SIZE + ZIP_MAX_COMMENT_BYTES,
+    )
+    pread = getattr(os, "pread", None)
+    if not callable(pread):
+        raise RuntimeError("Wheel validation requires POSIX descriptor-bound reads.")
+    tail = pread(descriptor, tail_size, file_size - tail_size)
+    search_end = len(tail)
+    while True:
+        offset = tail.rfind(
+            ZIP_END_OF_CENTRAL_DIRECTORY_SIGNATURE,
+            0,
+            search_end,
+        )
+        if offset < 0:
+            raise RuntimeError(f"{wheel_path.name}: malformed wheel archive")
+        if offset + ZIP_END_OF_CENTRAL_DIRECTORY_SIZE <= len(tail):
+            (
+                signature,
+                disk_number,
+                central_directory_disk,
+                entries_on_disk,
+                total_entries,
+                central_directory_size,
+                central_directory_offset,
+                comment_size,
+            ) = struct.unpack_from("<4s4H2LH", tail, offset)
+            if (
+                signature == ZIP_END_OF_CENTRAL_DIRECTORY_SIGNATURE
+                and offset + ZIP_END_OF_CENTRAL_DIRECTORY_SIZE + comment_size == len(tail)
+            ):
+                break
+        search_end = offset
+
+    if disk_number or central_directory_disk or entries_on_disk != total_entries:
+        raise RuntimeError(f"{wheel_path.name}: multi-disk wheel archives are forbidden")
+    if (
+        total_entries == 0xFFFF
+        or central_directory_size == 0xFFFFFFFF
+        or central_directory_offset == 0xFFFFFFFF
+    ):
+        raise RuntimeError(f"{wheel_path.name}: ZIP64 wheel archives are forbidden")
+    if total_entries > MAX_WHEEL_MEMBERS:
+        raise RuntimeError(f"{wheel_path.name}: wheel contains too many archive members")
+    if central_directory_size > MAX_WHEEL_CENTRAL_DIRECTORY_BYTES:
+        raise RuntimeError(f"{wheel_path.name}: wheel central directory exceeds the size limit")
+    end_of_central_directory = file_size - tail_size + offset
+    if central_directory_offset + central_directory_size != end_of_central_directory:
+        raise RuntimeError(f"{wheel_path.name}: malformed wheel central directory bounds")
+
+
+def _single_metadata_header(
+    *,
+    wheel_path: Path,
+    metadata: object,
+    header_name: str,
+) -> str:
+    get_all = getattr(metadata, "get_all", None)
+    values = get_all(header_name, []) if callable(get_all) else []
+    if len(values) != 1 or not isinstance(values[0], str) or not values[0].strip():
+        raise RuntimeError(
+            f"{wheel_path.name}: METADATA must contain exactly one {header_name} header"
+        )
+    return values[0].strip()
+
+
+def inspect_locked_wheel(
+    *,
+    wheel_path: Path,
+    expected_artifacts: frozenset[tuple[str, str]],
+) -> ValidatedWheel:
+    from pip._vendor.packaging.requirements import InvalidRequirement, Requirement
+    from pip._vendor.packaging.utils import (
+        InvalidWheelFilename,
+        canonicalize_name,
+        parse_wheel_filename,
+    )
+
+    try:
+        filename_name, filename_version, _, _ = parse_wheel_filename(wheel_path.name)
+    except (InvalidWheelFilename, ValueError) as exc:
+        raise RuntimeError(f"{wheel_path.name}: malformed wheel filename") from exc
+    filename_key = (
+        str(canonicalize_name(filename_name)),
+        str(filename_version),
+    )
+    if filename_key not in expected_artifacts:
+        raise RuntimeError(
+            f"{wheel_path.name}: unexpected wheel artifact " f"{filename_key[0]}=={filename_key[1]}"
+        )
+
+    no_follow = getattr(os, "O_NOFOLLOW", None)
+    nonblocking = getattr(os, "O_NONBLOCK", None)
+    if no_follow is None or nonblocking is None:
+        raise RuntimeError("Wheel validation requires POSIX no-follow nonblocking reads.")
+    try:
+        descriptor = os.open(wheel_path, os.O_RDONLY | no_follow | nonblocking)
+    except OSError as exc:
+        raise RuntimeError(
+            f"{wheel_path.name}: wheel must remain a regular non-symlink file"
+        ) from exc
+    try:
+        wheel_stat = os.fstat(descriptor)
+        if not stat.S_ISREG(wheel_stat.st_mode):
+            raise RuntimeError(f"{wheel_path.name}: wheel artifact is not a regular file")
+        digest = hashlib.sha256()
+        while chunk := os.read(descriptor, 1024 * 1024):
+            digest.update(chunk)
+        if filename_key[0] == "pillow" and "+" in filename_key[1]:
+            require_current_pillow_backport()
+            approved = PILLOW_BACKPORTS.get(wheel_path.name)
+            if (
+                approved is None
+                or wheel_stat.st_size != approved.size
+                or digest.hexdigest() != approved.sha256
+            ):
+                raise RuntimeError("Private Pillow wheel identity mismatch.")
+        _validate_zip_central_directory_bounds(
+            descriptor=descriptor,
+            wheel_path=wheel_path,
+            file_size=wheel_stat.st_size,
+        )
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        with os.fdopen(descriptor, "rb") as wheel_stream:
+            descriptor = -1
+            try:
+                with zipfile.ZipFile(wheel_stream, "r") as wheel:
+                    metadata_members: list[zipfile.ZipInfo] = []
+                    members = wheel.infolist()
+                    if len(members) > MAX_WHEEL_MEMBERS:
+                        raise RuntimeError(
+                            f"{wheel_path.name}: wheel member count changed during parsing"
+                        )
+                    member_names: set[str] = set()
+                    for member in members:
+                        if member.filename in member_names:
+                            raise RuntimeError(
+                                f"{wheel_path.name}: wheel contains duplicate archive members"
+                            )
+                        member_names.add(member.filename)
+                        member_path = _validate_wheel_member_name(wheel_path, member.filename)
+                        member_mode = member.external_attr >> 16
+                        if member_mode and stat.S_ISLNK(member_mode):
+                            raise RuntimeError(
+                                f"{wheel_path.name}: wheel contains a symlink member"
+                            )
+                        if (
+                            len(member_path.parts) == 2
+                            and member_path.parts[0].endswith(".dist-info")
+                            and member_path.parts[1] == "METADATA"
+                        ):
+                            metadata_members.append(member)
+                    if len(metadata_members) != 1:
+                        raise RuntimeError(
+                            f"{wheel_path.name}: wheel must contain exactly one "
+                            "*.dist-info/METADATA"
+                        )
+                    metadata_member = metadata_members[0]
+                    if metadata_member.file_size > MAX_WHEEL_METADATA_BYTES:
+                        raise RuntimeError(
+                            f"{wheel_path.name}: METADATA exceeds the static size limit"
+                        )
+                    metadata_bytes = wheel.read(metadata_member)
+                final_metadata = os.fstat(wheel_stream.fileno())
+            except zipfile.BadZipFile as exc:
+                raise RuntimeError(f"{wheel_path.name}: malformed wheel archive") from exc
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+    path_metadata = wheel_path.lstat()
+    identity = (
+        wheel_stat.st_dev,
+        wheel_stat.st_ino,
+        wheel_stat.st_size,
+        wheel_stat.st_mode,
+        wheel_stat.st_uid,
+    )
+    if (
+        stat.S_ISLNK(path_metadata.st_mode)
+        or identity
+        != (
+            final_metadata.st_dev,
+            final_metadata.st_ino,
+            final_metadata.st_size,
+            final_metadata.st_mode,
+            final_metadata.st_uid,
+        )
+        or identity
+        != (
+            path_metadata.st_dev,
+            path_metadata.st_ino,
+            path_metadata.st_size,
+            path_metadata.st_mode,
+            path_metadata.st_uid,
+        )
+    ):
+        raise RuntimeError(f"{wheel_path.name}: wheel identity changed during validation")
+    artifact_snapshot = FileSnapshot(
+        digest=digest.hexdigest(),
+        mode=stat.S_IMODE(wheel_stat.st_mode),
+        device=wheel_stat.st_dev,
+        inode=wheel_stat.st_ino,
+        owner_uid=wheel_stat.st_uid,
+        size=wheel_stat.st_size,
+    )
+
+    metadata_message = BytesParser(policy=policy.default).parsebytes(metadata_bytes)
+    if metadata_message.defects:
+        raise RuntimeError(f"{wheel_path.name}: malformed wheel METADATA headers")
+    metadata_name = _single_metadata_header(
+        wheel_path=wheel_path,
+        metadata=metadata_message,
+        header_name="Name",
+    )
+    metadata_version = _single_metadata_header(
+        wheel_path=wheel_path,
+        metadata=metadata_message,
+        header_name="Version",
+    )
+    metadata_key = (
+        str(canonicalize_name(metadata_name)),
+        _canonical_wheel_version(metadata_version, label=f"{wheel_path.name} METADATA"),
+    )
+    if metadata_key != filename_key:
+        raise RuntimeError(f"{wheel_path.name}: filename and METADATA Name/Version do not match")
+
+    metadata_path = PurePosixPath(metadata_member.filename)
+    dist_info_stem = metadata_path.parts[0][: -len(".dist-info")]
+    if "-" not in dist_info_stem:
+        raise RuntimeError(f"{wheel_path.name}: malformed dist-info directory")
+    dist_info_name, dist_info_version = dist_info_stem.rsplit("-", 1)
+    dist_info_key = (
+        str(canonicalize_name(dist_info_name)),
+        _canonical_wheel_version(dist_info_version, label=f"{wheel_path.name} dist-info"),
+    )
+    if dist_info_key != filename_key:
+        raise RuntimeError(f"{wheel_path.name}: dist-info and filename Name/Version do not match")
+
+    dependency_links = metadata_message.get_all("Dependency-Link", [])
+    if dependency_links:
+        raise RuntimeError(f"{wheel_path.name}: Dependency-Link metadata is forbidden")
+    for raw_requirement in metadata_message.get_all("Requires-Dist", []):
+        if not isinstance(raw_requirement, str):
+            raise RuntimeError(f"{wheel_path.name}: malformed Requires-Dist metadata")
+        try:
+            requirement = Requirement(raw_requirement)
+        except InvalidRequirement as exc:
+            raise RuntimeError(
+                f"{wheel_path.name}: malformed Requires-Dist metadata: {raw_requirement!r}"
+            ) from exc
+        if requirement.url is not None:
+            raise RuntimeError(
+                f"{wheel_path.name}: direct-reference Requires-Dist metadata is forbidden"
+            )
+    return ValidatedWheel(
+        path=wheel_path,
+        artifact_key=filename_key,
+        snapshot=artifact_snapshot,
+        metadata_digest=hashlib.sha256(metadata_bytes).hexdigest(),
+        requires_dist=tuple(metadata_message.get_all("Requires-Dist", [])),
+    )
 
 
 def _env_truthy(name: str) -> bool:
@@ -91,7 +1461,7 @@ def docker_pip_layer_cache_enabled() -> bool:
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
         "--python-executable",
         default=sys.executable,
@@ -168,7 +1538,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--upgrade-pip-spec",
-        default="pip",
+        default="pip>=26.2.2,<27.0",
         help=(
             "Simple numeric pip requirement spec (no extras/markers/wildcards), e.g. "
             "'pip', 'pip==24.0', or 'pip>=23,<24', used with --upgrade-pip or "
@@ -223,6 +1593,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "without installing any requirements."
         ),
     )
+    parser.add_argument("--prefetch-psycopg-build-wheels", type=Path)
+    parser.add_argument("--prefetch-psycopg-source", type=Path)
+    parser.add_argument("--build-psycopg-c", action="store_true")
+    parser.add_argument("--validate-psycopg-sdk", action="store_true")
+    parser.add_argument("--psycopg-source-archive", type=Path)
+    parser.add_argument("--psycopg-build-wheels", type=Path)
+    parser.add_argument("--psycopg-native-root", type=Path)
+    parser.add_argument("--psycopg-wheel-output", type=Path)
+    parser.add_argument("--psycopg-sdk", type=Path)
+    parser.add_argument("--prefetch-only", action="store_true")
+    parser.add_argument("--consume-only", action="store_true")
     return parser.parse_args(argv)
 
 
@@ -312,7 +1693,7 @@ def _parse_iso_date(value: str, *, field_name: str) -> date:
 def _validate_sha256(value: str, *, filename: str) -> str:
     """Return a normalized sha256 digest or fail closed."""
     digest = value.strip().lower()
-    if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
+    if len(digest) != 64 or any(ch not in "01234567" "89abcdef" for ch in digest):
         raise RuntimeError(
             f"Emergency wheel manifest sha256 is invalid for {filename!r}: {value!r}"
         )
@@ -424,9 +1805,7 @@ def load_emergency_wheel_manifest(manifest_path: Path | None) -> list[dict[str, 
         parsed_url = urlparse(url_text)
         hostname = (parsed_url.hostname or "").rstrip(".").lower()
         if parsed_url.scheme != "https" or hostname not in ALLOWED_EMERGENCY_WHEEL_HOSTS:
-            raise RuntimeError(
-                "Emergency wheel artifacts must use approved https hosts only: " f"{url_text!r}"
-            )
+            raise RuntimeError("Emergency wheel artifacts must use approved https hosts only.")
         normalized_artifacts.append(
             {
                 "package": package_text,
@@ -722,47 +2101,126 @@ def _path_qualified_python_executable_for_probe(python_executable: str) -> str:
     return resolve_python_executable(python_executable)
 
 
+def _require_psycopg_sdk_interpreter(python_executable: str) -> None:
+    """Allow this loader interpreter, including its venv symlinks, for the exact SDK."""
+    _psycopg_sdk_target()
+    target = Path(_path_qualified_python_executable_for_probe(python_executable))
+    try:
+        matches_loader = target.samefile(sys.executable)
+    except OSError as exc:
+        raise RuntimeError("Unable to compare the Psycopg SDK target interpreter.") from exc
+    if not matches_loader:
+        raise RuntimeError(
+            "Psycopg C SDK operations require the installer interpreter or its venv symlink."
+        )
+
+
+# CPython 3.11–3.13 delegates venv site-directory activation to
+# addsitepackages. The selected interpreter still owns pyvenv.cfg parsing.
+_PREFIX_ONLY_PROBE = """import site, sys
+if sys.implementation.name != "cpython" or sys.version_info[:2] not in ((3, 11), (3, 12), (3, 13)):
+    raise SystemExit(2)
+site.addsitepackages = lambda known_paths, prefixes=None: known_paths
+site.venv(set())
+"""
+
+
+def _isolated_probe_environment() -> dict[str, str]:
+    keys: tuple[str, ...] = ("HOME", "PYTHONUSERBASE", "PYTHONNOUSERSITE")
+    if os.name == "nt":
+        keys += ("SYSTEMROOT", "USERPROFILE", "APPDATA", "HOMEDRIVE", "HOMEPATH")
+    return {key: os.environ[key] for key in keys if key in os.environ}
+
+
 def _target_python_wheel_tag_payload(python_executable: str) -> dict[str, object]:
     """Probe wheel-tag data from the requested target interpreter."""
     probe_python = _path_qualified_python_executable_for_probe(python_executable)
-    probe = "\n".join(
-        (
-            "import json",
-            "import platform",
-            "import sys",
-            "import sysconfig",
-            "try:",
-            "    from packaging import tags as packaging_tags",
-            "except Exception:",
-            "    wheel_tags = []",
-            "else:",
-            "    wheel_tags = [str(tag) for tag in packaging_tags.sys_tags()]",
-            "print(json.dumps({",
-            "    'tags': wheel_tags,",
-            "    'major': sys.version_info.major,",
-            "    'minor': sys.version_info.minor,",
-            "    'implementation_name': sys.implementation.name,",
-            "    'platform_name': sys.platform,",
-            "    'sysconfig_platform': sysconfig.get_platform(),",
-            "    'machine_name': platform.machine(),",
-            "}))",
+    metadata = """
+import json, platform, sys, sysconfig
+print(json.dumps(dict(tags=wheel_tags, major=sys.version_info.major, minor=sys.version_info.minor,
+                      implementation_name=sys.implementation.name, platform_name=sys.platform,
+                      sysconfig_platform=sysconfig.get_platform(), machine_name=platform.machine())))
+"""
+    # Only ordinary site roots with no .pth or customization can establish
+    # absence here. Include the user site when normal startup would enable it.
+    # An installed provider or startup override is a separate unqualified
+    # execution surface. Reject it before importing external package code.
+    discovery = _PREFIX_ONLY_PROBE + """
+import os
+from importlib.machinery import PathFinder
+roots = site.getsitepackages()
+user_allowed = (site.ENABLE_USER_SITE is not False and not os.environ.get("PYTHONNOUSERSITE")
+                and (not hasattr(os, "geteuid") or os.getuid() == os.geteuid())
+                and (not hasattr(os, "getegid") or os.getgid() == os.getegid()))
+if user_allowed:
+    roots.append(site.getusersitepackages())
+search = [os.getcwd(), *sys.path, *roots]
+eligible = True
+for root in roots:
+    try:
+        entries = os.listdir(root)
+    except FileNotFoundError:
+        continue
+    if any(name.endswith(".pth") for name in entries):
+        eligible = False
+for name in ("packaging", "sitecustomize", "usercustomize"):
+    if PathFinder.find_spec(name, search) is not None:
+        eligible = False
+if not eligible:
+    raise SystemExit(3)
+wheel_tags = None
+""" + metadata
+    if any(
+        value
+        for key, value in os.environ.items()
+        if (
+            key.startswith("PYTHON")
+            and key
+            not in {
+                "PYTHONUSERBASE",
+                "PYTHONNOUSERSITE",
+                "PYTHONDONTWRITEBYTECODE",
+                "PYTHONUNBUFFERED",
+                "PYTHONHASHSEED",
+            }
         )
-    )
-    result = subprocess.run(  # nosec B603: argv starts with the selected target Python interpreter and a fixed metadata probe (remove-by: 2026-10-31, ref: PR-2017)
-        [probe_python, "-c", probe],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+        or key == "__PYVENV_LAUNCHER__"
+    ):
+        raise RuntimeError("External wheel-tag target requires a qualified import environment")
+    try:
+        invocation = Path(probe_python)
+        identity = invocation.stat()
+        result = subprocess.run(  # nosec B603 # B603: fixed isolated target metadata probe, no external package import (remove-by: 2027-01-01, ref: PR-2017)
+            [probe_python, "-I", "-S", "-c", discovery],
+            check=False,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            env=_isolated_probe_environment(),
+            timeout=30,
+        )
+        if not os.path.samestat(identity, invocation.stat()):
+            raise OSError
+    except subprocess.TimeoutExpired:
+        error: RuntimeError | None = _InstallProcessTimeout("Installer interpreter check timed out")
+    except (OSError, UnicodeError):
+        error = RuntimeError("Unable to probe supported wheel tags")
+    else:
+        error = None
+    if error is not None:
+        raise error
+    if result.returncode in (2, 3) and not result.stdout:
+        raise RuntimeError("External wheel-tag target requires independent provider qualification")
     if result.returncode != 0:
-        detail = _redact_url_credentials_in_text((result.stderr or result.stdout).strip())
-        raise RuntimeError(f"Unable to probe supported wheel tags for {probe_python}: {detail}")
+        raise RuntimeError("Unable to probe supported wheel tags")
     try:
         payload = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"Invalid wheel-tag probe output from {probe_python}") from exc
-    if not isinstance(payload, dict):
-        raise RuntimeError(f"Invalid wheel-tag probe payload from {probe_python}")
+    except (ValueError, RecursionError):
+        payload = None
+    if not isinstance(payload, dict) or payload.get("tags", False) is not None:
+        raise RuntimeError("Invalid wheel-tag probe payload")
     return payload
 
 
@@ -773,7 +2231,7 @@ def _target_wheel_tag_payload_int(
     python_executable: str,
 ) -> int:
     value = payload.get(key)
-    if not isinstance(value, int):
+    if type(value) is not int or value < 1:
         raise RuntimeError(f"Invalid wheel-tag probe payload from {python_executable}")
     return value
 
@@ -783,10 +2241,38 @@ def _supported_wheel_tags_for_python(python_executable: str | None) -> set[str]:
     if python_executable is None or python_executable == sys.executable:
         return _current_supported_wheel_tags()
 
-    payload = _target_python_wheel_tag_payload(python_executable)
+    target = resolve_python_executable(python_executable)
+    current = resolve_python_executable(sys.executable)
+    if target == current:
+        return _current_supported_wheel_tags()
+    # Sibling aliases may share current-runtime tags. A shared binary in a
+    # different invocation directory still needs independent qualification.
+    if os.path.dirname(target) == os.path.dirname(current):
+        try:
+            same_executable = os.path.samefile(target, current)
+        except OSError as exc:
+            raise RuntimeError(
+                "Unable to compare wheel-tag target to the current interpreter"
+            ) from exc
+        if same_executable:
+            return _current_supported_wheel_tags()
+
+    payload = _target_python_wheel_tag_payload(target)
     tags = payload.get("tags")
-    if isinstance(tags, list) and all(isinstance(tag, str) for tag in tags) and tags:
+    if (
+        isinstance(tags, list)
+        and tags
+        and all(
+            isinstance(tag, str) and re.fullmatch(r"[A-Za-z0-9_]+-[A-Za-z0-9_]+-[A-Za-z0-9_]+", tag)
+            for tag in tags
+        )
+    ):
         return set(tags)
+    if tags is not None or any(
+        not isinstance(payload.get(key), str) or not payload[key]
+        for key in ("implementation_name", "platform_name", "sysconfig_platform", "machine_name")
+    ):
+        raise RuntimeError("Invalid wheel-tag probe payload")
     try:
         return _fallback_supported_wheel_tags_for_runtime(
             major=_target_wheel_tag_payload_int(
@@ -826,6 +2312,10 @@ def _filter_runtime_compatible_artifacts(
     python_executable: str | None = None,
 ) -> list[dict[str, str]]:
     """Drop incompatible wheels and collapse duplicate exact emergency artifacts."""
+    if not artifacts:
+        if python_executable is not None:
+            resolve_python_executable(python_executable)
+        return []
     compatible_artifacts: list[dict[str, str]] = []
     seen_artifact_digests_by_filename: dict[str, str] = {}
     supported_tags = _supported_wheel_tags_for_python(python_executable)
@@ -878,38 +2368,269 @@ def emergency_artifacts_requested_by_surfaces(
     )
 
 
-def _download_with_sha256(*, url: str, destination: Path, expected_sha256: str) -> None:
-    """Download an artifact and verify its sha256 before trusting it."""
-    digest = hashlib.sha256()
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    temp_file_descriptor, temp_file_name = tempfile.mkstemp(
-        dir=destination.parent,
-        prefix=f".{destination.name}.",
-        suffix=".tmp",
-    )
-    temp_path = Path(temp_file_name)
+def _emergency_artifact_path(url: str, filename: str) -> str:
+    """Bind the final transport to one literal public artifact and local leaf."""
+    if (
+        not filename.endswith(".whl")
+        or not re.fullmatch(r"[A-Za-z0-9_.+-]+", filename)
+        or not url.startswith("https://files.pythonhosted.org/packages/")
+        or any(ch in url for ch in "?#;\\")
+        or any(ord(ch) <= 32 or ord(ch) >= 127 for ch in url)
+    ):
+        raise RuntimeError("Invalid emergency wheel origin, path or filename")
+    path = urlparse(url).path
+    parts = path.split("/")[1:]
+    for part in parts:
+        if (
+            not re.fullmatch(r"(?:[a-zA-Z0-9_.+-]|%[0-9A-Fa-f]{2})+", part)
+            or not re.fullmatch(r"[a-zA-Z0-9_.+-]+", unquote(part))
+            or unquote(part) in (".", "..")
+        ):
+            raise RuntimeError("Invalid emergency wheel URL path component")
+    if unquote(parts[-1]) != filename:
+        raise RuntimeError("Emergency wheel URL does not match admitted filename")
+    return path
+
+
+def _wheel_remaining(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise RuntimeError("Emergency wheel operation timed out")
+    return remaining
+
+
+@contextmanager
+def _wheel_deadline() -> Iterator[float]:
+    """Interrupt blocking DNS, TLS, header and file operations on the POSIX CLI."""
+    deadline = time.monotonic() + EMERGENCY_WHEEL_OPERATION_SECONDS
+    if (
+        not hasattr(signal, "setitimer")
+        or threading.current_thread() is not threading.main_thread()
+        or signal.getitimer(signal.ITIMER_REAL)[0] != 0
+    ):
+        # Keep any enclosing timer intact. Cooperative checks bound acceptance.
+        yield deadline
+        return
+
+    def expired(_signum: int, _frame: FrameType | None) -> None:
+        raise RuntimeError("Emergency wheel operation timed out")
+
+    previous = signal.signal(signal.SIGALRM, expired)
     try:
-        with os.fdopen(temp_file_descriptor, "wb") as file_handle:
-            with urlopen(  # nosec B310: url host is allowlisted via load_emergency_wheel_manifest and payload is sha256-verified before use (remove-by: 2026-10-31, ref: PR-1378)
-                url,
-                timeout=60,
-            ) as response:
+        signal.setitimer(signal.ITIMER_REAL, _wheel_remaining(deadline))
+        yield deadline
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def _open_emergency_directory(directory: Path, *, create: bool = False) -> int:
+    """Hold each real directory while walking the supplied wheelhouse path."""
+    parts = directory.absolute().parts
+    if ".." in parts:
+        raise RuntimeError("Unsafe emergency wheel directory")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(parts[0], flags)
+    try:
+        # Darwin exposes these two root-owned aliases even for tempfile's own
+        # /var/folders paths. Walk their literal targets with no-follow FDs.
+        relative = parts[1:]
+        if sys.platform == "darwin" and relative and relative[0] in ("tmp", "var"):
+            alias = relative[0]
+            metadata = os.stat(alias, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISLNK(metadata.st_mode):
+                private = os.stat("private", dir_fd=fd, follow_symlinks=False)
+                root = os.fstat(fd)
+                if (
+                    metadata.st_uid != 0
+                    or root.st_uid != 0
+                    or root.st_mode & 0o022
+                    or private.st_uid != 0
+                    or not stat.S_ISDIR(private.st_mode)
+                    or private.st_mode & 0o022
+                    or os.readlink(alias, dir_fd=fd) != "private/" + alias
+                ):
+                    raise RuntimeError("Untrusted Darwin temporary-directory alias")
+                relative = ("private", *relative)
+        for part in relative:
+            if create:
+                try:
+                    os.mkdir(part, 0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _cached_emergency_sha256(destination: Path) -> str | None:
+    """Hash one held regular file, rejecting aliases, swaps and partial reads."""
+    with _wheel_deadline() as deadline:
+        directory = _open_emergency_directory(destination.parent, create=True)
+        try:
+            try:
+                fd = os.open(
+                    destination.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory
+                )
+            except FileNotFoundError:
+                return None
+            try:
+                before = os.fstat(fd)
+                if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+                    raise RuntimeError("Unsafe cached emergency wheel")
+                if before.st_size > MAX_EMERGENCY_WHEEL_BYTES:
+                    raise RuntimeError("Cached emergency wheel exceeds byte limit")
+            except BaseException:
+                os.close(fd)
+                raise
+            with os.fdopen(fd, "rb") as stream:
+                digest = hashlib.sha256()
+                length = 0
                 while True:
-                    chunk = response.read(1024 * 1024)
+                    _wheel_remaining(deadline)
+                    remaining = MAX_EMERGENCY_WHEEL_BYTES - length
+                    chunk = stream.read(min(1024**2, remaining + 1))
                     if not chunk:
                         break
+                    if len(chunk) > remaining:
+                        raise RuntimeError("Cached emergency wheel exceeds byte limit")
                     digest.update(chunk)
-                    file_handle.write(chunk)
-        actual_sha256 = digest.hexdigest()
-        if actual_sha256 != expected_sha256:
-            raise RuntimeError(
-                f"Emergency wheel sha256 mismatch for {destination.name}: "
-                f"expected {expected_sha256}, got {actual_sha256}"
+                    length += len(chunk)
+                after = os.fstat(fd)
+                if after.st_size > MAX_EMERGENCY_WHEEL_BYTES:
+                    raise RuntimeError("Cached emergency wheel exceeds byte limit")
+                named = destination.lstat()
+                fields = (
+                    "st_dev",
+                    "st_ino",
+                    "st_mode",
+                    "st_nlink",
+                    "st_size",
+                    "st_mtime_ns",
+                    "st_ctime_ns",
+                )
+                if length != before.st_size or any(
+                    getattr(before, field) != getattr(current, field)
+                    for current in (after, named)
+                    for field in fields
+                ):
+                    raise RuntimeError("Cached emergency wheel changed during read")
+                _wheel_remaining(deadline)
+                return digest.hexdigest()
+        finally:
+            os.close(directory)
+
+
+def _download_with_sha256(*, url: str, destination: Path, expected_sha256: str) -> None:
+    """Publish one complete verified wheel without replacing an existing leaf."""
+    path = _emergency_artifact_path(url, destination.name)
+    with _wheel_deadline() as deadline:
+        directory = _open_emergency_directory(destination.parent, create=True)
+        temp = f".{destination.name}.{uuid4().hex}.tmp"
+        try:
+            fd = os.open(
+                temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory
             )
-        temp_path.replace(destination)
-    except Exception:
-        temp_path.unlink(missing_ok=True)
-        raise
+            with os.fdopen(fd, "wb", buffering=0) as stream:
+                created = os.fstat(fd)
+                linked = False
+
+                def remove_owned(name: str) -> None:
+                    named = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                    if not os.path.samestat(created, named):
+                        raise RuntimeError("Emergency wheel cleanup entry was replaced")
+                    os.unlink(name, dir_fd=directory)
+
+                try:
+                    digest = hashlib.sha256()
+                    with closing(
+                        http.client.HTTPSConnection(
+                            "files.pythonhosted.org", timeout=_wheel_remaining(deadline)
+                        )
+                    ) as connection:
+                        connection.request("GET", path)
+                        wire = connection.sock
+                        if wire is None:
+                            raise RuntimeError("Emergency wheel TLS socket unavailable")
+                        wire.settimeout(_wheel_remaining(deadline))
+                        with connection.getresponse() as response:
+                            if response.status != 200:
+                                raise RuntimeError(f"Emergency wheel HTTP status {response.status}")
+                            declared = response.getheader("Content-Length")
+                            if declared is not None:
+                                if not re.fullmatch(r"[0-9]+", declared):
+                                    raise RuntimeError("Invalid emergency wheel response length")
+                                digits = declared.lstrip("0") or "0"
+                                if (
+                                    len(digits) > len(str(MAX_EMERGENCY_WHEEL_BYTES))
+                                    or int(digits) > MAX_EMERGENCY_WHEEL_BYTES
+                                ):
+                                    raise RuntimeError("Emergency wheel exceeds byte limit")
+                                if response.chunked:
+                                    raise RuntimeError("Ambiguous emergency wheel response length")
+                            count = 0
+                            while not response.isclosed():
+                                wire.settimeout(_wheel_remaining(deadline))
+                                remaining = MAX_EMERGENCY_WHEEL_BYTES - count
+                                chunk = response.read1(min(1024**2, remaining + 1))
+                                if not chunk:
+                                    break
+                                if len(chunk) > remaining:
+                                    raise RuntimeError("Emergency wheel exceeds byte limit")
+                                digest.update(chunk)
+                                stream.write(chunk)
+                                count += len(chunk)
+                            if declared is not None and str(count) != (declared.lstrip("0") or "0"):
+                                raise RuntimeError("Incomplete emergency wheel response")
+                        stream.flush()
+                        written = os.fstat(fd)
+                    if digest.hexdigest() != expected_sha256:
+                        raise RuntimeError(
+                            f"Emergency wheel sha256 mismatch for {destination.name}"
+                        )
+                    _wheel_remaining(deadline)
+                    checked_dir = _open_emergency_directory(destination.parent)
+                    try:
+                        if not os.path.samestat(os.fstat(directory), os.fstat(checked_dir)):
+                            raise RuntimeError("Emergency wheel directory changed")
+                    finally:
+                        os.close(checked_dir)
+                    current = os.stat(temp, dir_fd=directory, follow_symlinks=False)
+                    if (
+                        not os.path.samestat(written, current)
+                        or current.st_nlink != 1
+                        or current.st_ctime_ns != written.st_ctime_ns
+                        or current.st_size != count
+                    ):
+                        raise RuntimeError("Emergency wheel temporary file changed")
+                    os.link(
+                        temp,
+                        destination.name,
+                        src_dir_fd=directory,
+                        dst_dir_fd=directory,
+                        follow_symlinks=False,
+                    )
+                    linked = True
+                    published = destination.lstat()
+                    if not os.path.samestat(written, published) or published.st_size != count:
+                        raise RuntimeError("Emergency wheel publication changed")
+                    _wheel_remaining(deadline)
+                    remove_owned(temp)
+                except BaseException as primary:
+                    for name in ([destination.name, temp] if linked else [temp]):
+                        try:
+                            remove_owned(name)
+                        except FileNotFoundError:
+                            pass
+                        except (OSError, RuntimeError) as secondary:
+                            primary.add_note("Emergency wheel cleanup: " + type(secondary).__name__)
+                    raise
+        finally:
+            os.close(directory)
 
 
 def _emergency_artifact_sha256(artifact: dict[str, str]) -> str:
@@ -960,10 +2681,10 @@ def _stage_emergency_artifacts(
         artifacts,
         python_executable=python_executable,
     ):
-        wheelhouse_dir.mkdir(parents=True, exist_ok=True)
         destination = wheelhouse_dir / artifact["filename"]
-        if destination.exists():
-            existing_sha256 = hashlib.sha256(destination.read_bytes()).hexdigest()
+        _emergency_artifact_path(artifact["url"], artifact["filename"])
+        existing_sha256 = _cached_emergency_sha256(destination)
+        if existing_sha256 is not None:
             if existing_sha256 != _emergency_artifact_sha256(artifact):
                 raise RuntimeError(f"Existing emergency wheel has unexpected sha256: {destination}")
         else:
@@ -984,6 +2705,7 @@ def build_pip_download_command(
     constraints_file: Path | None,
     index_url: str,
     trusted_host: str | None,
+    no_dependencies: bool = False,
 ) -> list[str]:
     constraints_file = validate_constraints_file(constraints_file)
     command = [
@@ -1005,6 +2727,8 @@ def build_pip_download_command(
         str(requirement_file),
     ]
     command.extend(["--index-url", index_url])
+    if no_dependencies:
+        command.append("--no-deps")
     if trusted_host:
         command.extend(["--trusted-host", trusted_host])
     if constraints_file is not None:
@@ -1215,10 +2939,14 @@ def resolve_private_proxy_settings(
             f"Set {APPROVED_INDEX_ENV_VAR} or pass --index-url."
         )
     reject_ambient_index_overrides()
-    return (
-        validate_private_proxy_url(resolved_index_url),
-        normalize_trusted_host(trusted_host or os.environ.get(TRUSTED_HOST_ENV_VAR)),
+    validated_index_url = validate_private_proxy_url(resolved_index_url)
+    resolved_trusted_host = normalize_trusted_host(
+        trusted_host or os.environ.get(TRUSTED_HOST_ENV_VAR)
     )
+    _admit_private_proxy_netrc_auth(
+        parsed_url=urlparse(validated_index_url), trusted_host=resolved_trusted_host
+    )
+    return validated_index_url, resolved_trusted_host
 
 
 def load_dependency_security_floors(
@@ -1259,7 +2987,9 @@ def _resolver_miss_error(
     ignored_transport_packages: Sequence[str] = (),
 ) -> bool:
     """Return True when pip failed because package floor is unavailable on index."""
-    message = str(runtime_error)
+    if not isinstance(runtime_error, _CompletedPipFailure):
+        return False
+    message = runtime_error._resolver_output
     normalized_message = message.lower()
     requirement_text = f"{package}=={version}"
     package_name = _normalized_package_name(package)
@@ -1337,27 +3067,20 @@ def _line_has_transport_failure_excluding_package_name(line: str, *, package: st
 
 def _package_scoped_proxy_retry_failure(runtime_error: RuntimeError, *, package: str) -> bool:
     """Return True when pip's own retry log proves a package-scoped proxy timeout."""
+    if not isinstance(runtime_error, _CompletedPipFailure):
+        return False
     return any(
         _line_mentions_requested_project(line, package=package)
         and _line_has_transport_failure_excluding_package_name(line, package=package)
-        for line in str(runtime_error).splitlines()
-    )
-
-
-def _package_scoped_health_probe_failure(runtime_error: RuntimeError, *, package: str) -> bool:
-    """Return True when the approved-proxy health probe failed only on this package path."""
-    return any(
-        "approved python package proxy health check failed before emergency fallback"
-        in line.lower()
-        and _line_mentions_requested_project(line, package=package)
-        and _line_has_transport_failure_excluding_package_name(line, package=package)
-        for line in str(runtime_error).splitlines()
+        for line in runtime_error._resolver_output.splitlines()
     )
 
 
 def _pip_upgrade_resolver_miss(runtime_error: RuntimeError) -> bool:
     """Return True when pip failed because the pip spec is absent from the proxy."""
-    message = str(runtime_error).lower()
+    if not isinstance(runtime_error, _CompletedPipFailure):
+        return False
+    message = runtime_error._resolver_output.lower()
     resolver_markers = (
         "no matching distribution found for pip",
         "could not find a version that satisfies the requirement pip",
@@ -1439,37 +3162,109 @@ def _redact_url_credentials_in_text(value: str) -> str:
     )
 
 
-def _netrc_basic_auth_header(hostname: str | None) -> str | None:
-    """Return a Basic Auth header from the user's netrc for the package host."""
+def _netrc_credentials(hostname: str | None) -> tuple[str, str] | None:
+    """Resolve Requests' first existing default candidate; absence alone is anonymous."""
     if not hostname:
         return None
     try:
-        credentials = netrc.netrc().authenticators(hostname)
-    except FileNotFoundError:
-        return None
-    except (netrc.NetrcParseError, OSError) as exc:
-        raise RuntimeError(f"Unable to read .netrc credentials for {hostname}: {exc}") from exc
+        # Native pip-vendored Requests NETRC_FILES order; stdlib owns parsing.
+        # Retain filename-less parsing for .netrc's existing owner/mode checks.
+        for filename in (".netrc", "_netrc"):
+            candidate = Path(os.path.expanduser(f"~/{filename}"))
+            try:
+                candidate.stat()
+            except FileNotFoundError:
+                continue
+            parsed_credentials = netrc.netrc() if filename == ".netrc" else netrc.netrc(candidate)
+            credentials = parsed_credentials.authenticators(hostname)
+            break
+        else:
+            return None
+    except (netrc.NetrcParseError, OSError, UnicodeError) as exc:
+        raise RuntimeError(
+            f"Unable to read default netrc credentials ({type(exc).__name__})."
+        ) from None
     if credentials is None:
         return None
-    login, _account, password = credentials
-    if not login:
-        return None
-    if login.strip().lower() == "root":
-        raise RuntimeError("Root devpi credentials are forbidden in .netrc.")
-    encoded = f"{login}:{password or ''}".encode("utf-8")
-    return "Basic " + base64.b64encode(encoded).decode("ascii")
+    if (
+        not isinstance(credentials, tuple)
+        or len(credentials) != 3
+        or not all(isinstance(value, str) for value in credentials)
+    ):
+        raise RuntimeError("Indeterminate default netrc credentials are forbidden.")
+    login, account, password = credentials
+    # Native pip's requests selects account when login is empty. stdlib owns
+    # named-machine/default-stanza selection; do not parse another auth source.
+    principal = login or account
+    if not principal.strip() or not password:
+        raise RuntimeError("Indeterminate default netrc credentials are forbidden.")
+    if principal.strip().lower() == "root":
+        raise RuntimeError("Root devpi credentials are forbidden in default netrc.")
+    return principal, password
 
 
 def _trusted_host_matches_url(*, trusted_host: str | None, parsed_url: ParseResult) -> bool:
     """Return True when the operator trusted-host applies to the project URL host."""
     if not trusted_host:
         return False
-    hostname = str(parsed_url.hostname or "").rstrip(".").lower()
+    hostname = str(parsed_url.hostname or "").lower()
     if not hostname:
         return False
-    trusted = trusted_host.strip().rstrip(".").lower()
-    host_with_port = hostname if parsed_url.port is None else f"{hostname}:{parsed_url.port}"
-    return trusted in {hostname, host_with_port}
+    trusted = trusted_host.strip()
+    try:
+        authority = urlparse(f"//{trusted}")
+        trusted_hostname = (authority.hostname or "").lower()
+        trusted_port = authority.port
+        url_port = parsed_url.port
+        suffix = trusted.split("]", 1)[1] if trusted.startswith("[") else trusted.partition(":")[2]
+        malformed = (
+            not trusted_hostname
+            or authority.netloc != trusted
+            or any(
+                character.isspace() or ord(character) < 32 or ord(character) == 127
+                for character in trusted
+            )
+            or authority.username is not None
+            or authority.password is not None
+            or bool(authority.path or authority.query or authority.fragment)
+            or (
+                trusted.startswith("[")
+                and suffix != ""
+                and (not suffix.startswith(":") or not suffix[1:].isdecimal())
+            )
+            or (not trusted.startswith("[") and ":" in trusted and not suffix.isdecimal())
+        )
+    except ValueError:
+        raise RuntimeError("Invalid private proxy trusted-host authority.") from None
+    if malformed:
+        raise RuntimeError("Invalid private proxy trusted-host authority.")
+    # Native pip adapter mounts retain trailing dots and explicit port spelling.
+    return trusted_hostname == hostname and (
+        trusted_port is None
+        or (url_port is not None and authority.netloc.rpartition(":")[2] == str(url_port))
+    )
+
+
+def _admit_private_proxy_netrc_auth(
+    *, parsed_url: ParseResult, trusted_host: str | None
+) -> str | None:
+    """Admit default-netrc credentials only on verified HTTPS and reuse the result."""
+    trusted_transport = _trusted_host_matches_url(trusted_host=trusted_host, parsed_url=parsed_url)
+    credentials = _netrc_credentials(parsed_url.hostname)
+    if credentials is None:
+        return None
+    if parsed_url.scheme != "https" or trusted_transport:
+        raise RuntimeError(
+            "Default netrc credentials require verified HTTPS. Use the existing HTTPS "
+            "private proxy and remove its matching trusted-host override."
+        )
+    principal, password = credentials
+    encoded = f"{principal}:{password}".encode("utf-8")
+    return "Basic " + base64.b64encode(encoded).decode("ascii")
+
+
+class _PrivateIndexTLSRejected(RuntimeError):
+    """Terminal verified-TLS failure cannot authorize an emergency fallback."""
 
 
 def _read_private_index_project_page(
@@ -1496,53 +3291,62 @@ def _read_private_index_project_page(
     if parsed.query:
         path = f"{path}?{parsed.query}"
     headers: dict[str, str] = {}
-    if parsed.scheme == "https":
-        netrc_header = _netrc_basic_auth_header(parsed.hostname)
-        if netrc_header:
-            headers["Authorization"] = netrc_header
+    netrc_header = _admit_private_proxy_netrc_auth(parsed_url=parsed, trusted_host=trusted_host)
+    if netrc_header is not None:
+        headers["Authorization"] = netrc_header
     status: int
     body: bytes
+    tls_failure_class: str | None = None
     for attempt in range(1, PIP_NETWORK_RETRIES + 1):
-        if parsed.scheme == "http":
-            conn = http.client.HTTPConnection(
-                parsed.hostname,
-                port=parsed.port,
-                timeout=PRIVATE_INDEX_HEALTH_TIMEOUT_SECONDS,
-            )
-        elif _trusted_host_matches_url(trusted_host=trusted_host, parsed_url=parsed):
-            # fmt: off
-            trusted_context = ssl._create_unverified_context()  # nosec B323: mirrors explicit operator `--trusted-host` semantics for this health probe only (remove-by: 2026-09-30, ref: PR-main-nightly-nosec-ttl)
-            # fmt: on
-            conn = http.client.HTTPSConnection(
-                parsed.hostname,
-                port=parsed.port,
-                timeout=PRIVATE_INDEX_HEALTH_TIMEOUT_SECONDS,
-                context=trusted_context,
-            )
-        else:
-            conn = http.client.HTTPSConnection(
-                parsed.hostname,
-                port=parsed.port,
-                timeout=PRIVATE_INDEX_HEALTH_TIMEOUT_SECONDS,
-            )
+        conn: http.client.HTTPConnection | None = None
+        failure_class: str | None = None
         try:
+            if parsed.scheme == "http":
+                conn = http.client.HTTPConnection(
+                    parsed.hostname,
+                    port=parsed.port,
+                    timeout=PRIVATE_INDEX_HEALTH_TIMEOUT_SECONDS,
+                )
+            else:
+                conn = http.client.HTTPSConnection(
+                    parsed.hostname,
+                    port=parsed.port,
+                    timeout=PRIVATE_INDEX_HEALTH_TIMEOUT_SECONDS,
+                )
             conn.request("GET", path, headers=headers)
             response = conn.getresponse()
             status = response.status
             body = response.read(PRIVATE_INDEX_PROJECT_PAGE_BYTES)
-            if status >= 500 and attempt < PIP_NETWORK_RETRIES:
-                _sleep_before_private_index_retry(attempt)
-                continue
-            break
         except Exception as exc:  # noqa: BLE001 - any probe failure must keep fallback fail-closed.
+            failure_class = type(exc).__name__
+            if isinstance(exc, ssl.SSLError):
+                tls_failure_class = tls_failure_class or type(exc).__name__
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception as exc:  # noqa: BLE001 - cleanup failures cannot admit fallback.
+                    failure_class = failure_class or type(exc).__name__
+                    if isinstance(exc, ssl.SSLError):
+                        tls_failure_class = tls_failure_class or type(exc).__name__
+        if failure_class is not None:
             if attempt == PIP_NETWORK_RETRIES:
+                if tls_failure_class is not None:
+                    raise _PrivateIndexTLSRejected(
+                        "Approved Python package proxy TLS verification failed before "
+                        f"emergency fallback: {tls_failure_class}"
+                    ) from None
                 raise RuntimeError(
                     "Approved Python package proxy health check failed before emergency fallback: "
-                    f"{package}: {safe_url}: {exc}"
-                ) from exc
+                    f"{package}: {safe_url}: {failure_class}"
+                ) from None
             _sleep_before_private_index_retry(attempt)
-        finally:
-            conn.close()
+            continue
+        tls_failure_class = None
+        if status >= 500 and attempt < PIP_NETWORK_RETRIES:
+            _sleep_before_private_index_retry(attempt)
+            continue
+        break
     else:  # pragma: no cover - range is non-empty while PIP_NETWORK_RETRIES is positive.
         raise RuntimeError(
             "Approved Python package proxy health check failed before emergency fallback: "
@@ -1599,6 +3403,9 @@ def _private_index_project_has_version(
             "Approved Python package proxy health check failed before dependency floor preflight: "
             f"{package}: {safe_url}: invalid simple-index project page"
         )
+    if package == "psycopg-c" and version == PSYCOPG_C_VERSION:
+        admitted_psycopg_source_url(body=body, project_url=safe_url)
+        return True
     return _simple_project_page_has_version(package=package, version=version, body=body)
 
 
@@ -1690,8 +3497,9 @@ def _stage_pip_upgrade_emergency_wheel(
         python_executable=python_executable,
     )
     destination = wheelhouse_dir / artifact["filename"]
-    if destination.exists():
-        existing_sha256 = hashlib.sha256(destination.read_bytes()).hexdigest()
+    _emergency_artifact_path(artifact["url"], artifact["filename"])
+    existing_sha256 = _cached_emergency_sha256(destination)
+    if existing_sha256 is not None:
         if existing_sha256 != _emergency_artifact_sha256(artifact):
             raise RuntimeError(f"Existing emergency pip wheel has unexpected sha256: {destination}")
     else:
@@ -1724,6 +3532,7 @@ def verify_emergency_artifact_for_floor(
         return False
     with tempfile.TemporaryDirectory(prefix="pulseplate-floor-emergency-") as temp_dir:
         for artifact in artifacts:
+            _emergency_artifact_path(artifact["url"], artifact["filename"])
             destination = Path(temp_dir) / artifact["filename"]
             _download_with_sha256(
                 url=artifact["url"],
@@ -1743,6 +3552,9 @@ def run_dependency_floor_preflight(
     """Fail fast when dependency floors are unavailable through the approved proxy."""
     floors = load_dependency_security_floors()
     for package, version in sorted(floors.items()):
+        if (package, version) == ("pillow", PILLOW_PRIVATE_VERSION):
+            pillow_backport_links()
+            continue
         proxy_error: RuntimeError | None = None
         try:
             if _private_index_project_has_version(
@@ -1752,6 +3564,8 @@ def run_dependency_floor_preflight(
                 trusted_host=trusted_host,
             ):
                 continue
+        except _PrivateIndexTLSRejected:
+            raise
         except RuntimeError as exc:
             proxy_error = exc
         if verify_emergency_artifact_for_floor(
@@ -1785,58 +3599,211 @@ def run_dependency_floor_preflight(
 def is_virtualenv_python(python_executable: str) -> bool:
     """Return True when the target interpreter runs inside a virtualenv."""
     resolved_python = resolve_python_executable(python_executable)
-    probe = (
-        "import json, sys\n"
-        "print(json.dumps({'prefix': sys.prefix, 'base_prefix': getattr(sys, 'base_prefix', sys.prefix)}))\n"
+    probe = _PREFIX_ONLY_PROBE + (
+        "import json\n"
+        "print(json.dumps(dict(executable=sys.executable, prefix=sys.prefix, base_prefix=sys.base_prefix)))"
     )
     try:
-        result = subprocess.run(  # nosec B603: argv uses an explicit Python executable and fixed venv probe code only (remove-by: 2026-10-31, ref: PR-litellm-hardening)
-            [resolved_python, "-c", probe],
+        invocation = Path(resolved_python)
+        initial = invocation.stat()
+        result = subprocess.run(  # nosec B603 # B603: argv uses an explicit Python executable and fixed venv probe code only (remove-by: 2027-01-01, ref: PR-litellm-hardening)
+            [resolved_python, "-I", "-S", "-c", probe],
             check=True,
-            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=_isolated_probe_environment(),
+            timeout=30,
             text=True,
+            encoding="utf-8",
         )
-        payload = json.loads(result.stdout)
-    except (FileNotFoundError, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
-        raise RuntimeError(
-            f"Unable to probe virtualenv state for {python_executable}: {exc}"
-        ) from exc
+        if not os.path.samestat(initial, invocation.stat()) or not os.access(invocation, os.X_OK):
+            raise OSError
+    except subprocess.TimeoutExpired:
+        failure: RuntimeError | None = _InstallProcessTimeout(
+            "Installer interpreter check timed out"
+        )
+    except (OSError, subprocess.CalledProcessError, UnicodeError):
+        failure = RuntimeError("Unable to probe virtualenv state")
+    else:
+        failure = None
+    if failure is not None:
+        raise failure
+    try:
+
+        def unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+            fields = dict(pairs)
+            if len(fields) != len(pairs):
+                raise ValueError
+            return fields
+
+        payload = json.loads(result.stdout, object_pairs_hook=unique_fields)
+    except (ValueError, RecursionError):
+        payload = None
+    if (
+        not isinstance(payload, dict)
+        or set(payload) != {"executable", "prefix", "base_prefix"}
+        or payload["executable"] != resolved_python
+        or any(
+            not isinstance(payload.get(key), str)
+            or not payload[key]
+            or "\x00" in payload[key]
+            or not Path(payload[key]).is_absolute()
+            for key in ("prefix", "base_prefix")
+        )
+    ):
+        raise RuntimeError("Unable to probe virtualenv state: invalid prefix metadata")
     return bool(payload["prefix"] != payload["base_prefix"])
 
 
-def run_command(command: Sequence[str]) -> None:
-    """Run a subprocess command; include captured stdout/stderr on failure for pip diagnostics."""
+PIP_CHILD_SELECTOR = "--pulseplate-owned-pip-child"
+PIP_TRANSPORT_ERROR = "ERROR: locked pip transport rejected."
+PIP_CHILD_IMPORT_ERROR = "ERROR: locked pip child import failed."
+PIP_EXECUTION_IMPORT_ERROR = "ERROR: locked pip execution import failed."
+
+
+class _PipTransportRejected(RuntimeError):
+    """Constant, value-free failure at the owned native transport boundary."""
+
+
+def _install_pip_transport_guard() -> object:
+    """Guard the trusted native pip adapter contract until child termination.
+
+    This is a bounded current-client correction, not a recognizer for arbitrary
+    plugins, monkeypatched pip, unknown implementations or future releases.
+    """
+    from pip._internal.exceptions import InstallationError
+    from pip._internal.network import session as native
+    from pip._vendor.requests.adapters import HTTPAdapter
+    from pip._vendor.requests.models import PreparedRequest
+
+    class _NativePipTransportRejected(_PipTransportRejected, InstallationError):
+        """Use native pip's ordinary controlled-error path without a traceback."""
+
+    send = HTTPAdapter.send
+    cert_verify = HTTPAdapter.cert_verify
+    secure = (native.HTTPAdapter, native.CacheControlAdapter)
+
+    def guarded_send(
+        self: HTTPAdapter,
+        request: PreparedRequest,
+        stream: bool = False,
+        timeout: object = None,
+        verify: bool | str = True,
+        cert: object = None,
+        proxies: object = None,
+    ) -> object:
+        # Iterate keys only: Mapping.__contains__ may retrieve a value.
+        if any(key.lower() == "authorization" for key in request.headers):
+            enabled_verify = verify is True or (
+                type(verify) is str
+                and bool(verify)
+                and (os.path.isfile(verify) or os.path.isdir(verify))
+            )
+            if (
+                urlparse(request.url).scheme.lower() != "https"
+                or type(self) not in secure
+                or getattr(self.cert_verify, "__func__", None) is not cert_verify
+                or not enabled_verify
+            ):
+                raise _NativePipTransportRejected(PIP_TRANSPORT_ERROR)
+        return send(self, request, stream, timeout, verify, cert, proxies)
+
+    HTTPAdapter.send = guarded_send
+    return send  # Test restoration is permitted only after complete quiescence.
+
+
+def _run_owned_pip_child(argv: Sequence[str]) -> int:
+    """Run pip lazily with the guard retained after CLI return and exceptions."""
+    try:
+        _install_pip_transport_guard()
+        from pip._internal.cli.main import main as pip_main
+    except _PipTransportRejected:
+        print(PIP_TRANSPORT_ERROR, file=sys.stderr)
+        return 1
+    except ImportError:
+        print(PIP_CHILD_IMPORT_ERROR, file=sys.stderr)
+        return 1
+    try:
+        return cast(int, pip_main(list(argv)))
+    except _PipTransportRejected:
+        print(PIP_TRANSPORT_ERROR, file=sys.stderr)
+        return 1
+    except ImportError:
+        print(PIP_EXECUTION_IMPORT_ERROR, file=sys.stderr)
+        return 1
+
+
+class _CompletedPipFailure(RuntimeError):
+    """Keep completed pip diagnostics private for the existing resolver classifiers."""
+
+    def __init__(self, status: int, stderr: str, stdout: str) -> None:
+        super().__init__(f"Command failed: pip exited with status {status}")
+        self._resolver_output = "\n".join(
+            _redact_url_credentials_in_text(part).strip() for part in (stderr, stdout)
+        )
+
+
+class _InstallProcessTimeout(RuntimeError):
+    """A timed-out command has no completed resolver result."""
+
+
+def run_command(
+    command: Sequence[str],
+    *,
+    environment: dict[str, str] | None = None,
+    cwd: Path | None = None,
+    timeout: int | None = None,
+) -> None:
+    """Expose fixed failure categories; preserve completed pip output for private classification."""
     if not command:
         raise RuntimeError("Command failed: empty command")
 
     original_argv = [str(part) for part in command]
-    command_text = " ".join(_redact_url_credentials_in_text(part) for part in original_argv)
     try:
         resolved_python = resolve_python_executable(original_argv[0])
-    except RuntimeError as exc:
-        detail = _redact_url_credentials_in_text(str(exc))
-        raise RuntimeError(f"Command failed: {command_text}: {detail}") from exc
+    except (OSError, RuntimeError, ValueError):
+        resolved_python = None
+    if resolved_python is None:
+        raise RuntimeError("Command failed: Python executable unavailable")
     argv = [resolved_python, *original_argv[1:]]
+    pip_offset = 2 if original_argv[1:2] == ["-I"] else 1
+    is_pip = original_argv[pip_offset : pip_offset + 2] == ["-m", "pip"]
+    if is_pip:
+        argv = [
+            resolved_python,
+            str(Path(__file__).resolve()),
+            PIP_CHILD_SELECTOR,
+            *original_argv[pip_offset + 2 :],
+        ]
     try:
-        result = subprocess.run(  # nosec B603: commands are built internally from pinned requirement/install helpers only (remove-by: 2026-10-31, ref: PR-litellm-hardening)
+        result = subprocess.run(  # nosec B603 # B603: commands are built internally from pinned requirement/install helpers only (remove-by: 2027-01-01, ref: PR-litellm-hardening)
             argv,
             check=False,
             capture_output=True,
             text=True,
+            env=environment,
+            cwd=cwd,
+            timeout=timeout,
         )
-    except FileNotFoundError as exc:
-        detail = _redact_url_credentials_in_text(str(exc))
-        raise RuntimeError(f"Command failed: {command_text}: {detail}") from exc
-    if result.returncode != 0:
-        parts: list[str] = [f"exit {result.returncode}"]
-        stderr = _redact_url_credentials_in_text(result.stderr or "").strip()
-        stdout = _redact_url_credentials_in_text(result.stdout or "").strip()
-        if stderr:
-            parts.append(stderr)
-        if stdout:
-            parts.append(stdout)
-        detail = "\n".join(parts)
-        raise RuntimeError(f"Command failed: {command_text}: {detail}")
+    except subprocess.TimeoutExpired:
+        failure: RuntimeError = _InstallProcessTimeout("Installer subprocess timed out")
+    except UnicodeError:
+        failure = RuntimeError("Command failed: subprocess output decoding failed")
+    except (OSError, ValueError):
+        failure = RuntimeError("Command failed: subprocess could not launch")
+    else:
+        if result.returncode == 0:
+            return
+        if is_pip and result.returncode > 0:
+            failure = _CompletedPipFailure(
+                result.returncode, result.stderr or "", result.stdout or ""
+            )
+        else:
+            failure = RuntimeError(
+                f"Command failed: subprocess exited with status {result.returncode}"
+            )
+    raise failure
 
 
 def upgrade_pip(
@@ -1869,9 +3836,9 @@ def upgrade_pip(
     if trusted_host:
         command.extend(["--trusted-host", trusted_host])
     try:
-        run_command(command)
+        run_command(command, timeout=300)
         return
-    except RuntimeError as exc:
+    except _CompletedPipFailure as exc:
         if not _pip_upgrade_resolver_miss(exc):
             raise
         _require_private_index_project_health(
@@ -1901,7 +3868,7 @@ def upgrade_pip(
         ]
         if not use_pip_cache:
             fallback_command.insert(fallback_command.index("install") + 1, "--no-cache-dir")
-        run_command(fallback_command)
+        run_command(fallback_command, timeout=120)
 
 
 def collect_startup_hook_failure_lines(
@@ -1909,37 +3876,81 @@ def collect_startup_hook_failure_lines(
     guard_script: Path,
     python_executable: str,
 ) -> list[str]:
-    """Run the startup-hook guard as a subprocess for target site-packages."""
-    resolved_python = resolve_python_executable(python_executable)
-    result = subprocess.run(  # nosec B603: argv uses the selected Python interpreter plus a fixed repo guard script path (remove-by: 2026-10-31, ref: PR-litellm-hardening)
-        [
-            resolved_python,
-            "-S",
-            str(guard_script),
-            "--python-executable",
-            resolved_python,
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    """Run the stock or explicitly selected custom guard without publishing its output."""
+    # Preserve the venv invocation, including its final symlink. The guard can
+    # be selected explicitly even in installer layouts without the stock sibling.
+    try:
+        python = resolve_python_executable(python_executable)
+        invocation = Path(python)
+        target = invocation.stat()
+        selected = guard_script.resolve(strict=True)
+        stock_path = Path(__file__).resolve(strict=True).with_name("check_python_startup_hooks.py")
+        stock = selected == stock_path
+        guard_info = selected.stat()
+        if (
+            not invocation.is_absolute()
+            or not stat.S_ISREG(target.st_mode)
+            or not stat.S_ISREG(guard_info.st_mode)
+            or (Path(os.path.abspath(guard_script)) == stock_path and not stock)
+        ):
+            raise ValueError
+    except (OSError, RuntimeError, ValueError):
+        inputs_valid = False
+    else:
+        inputs_valid = True
+    if not inputs_valid:
+        raise RuntimeError("Startup-hook guard or selected Python executable unavailable")
 
-    stdout_lines = [line for line in result.stdout.splitlines() if line.strip()]
-    stderr_lines = [line for line in result.stderr.splitlines() if line.strip()]
-
+    # The stock script uses only the stdlib. A custom guard may import trusted
+    # siblings from its own directory; -S keeps its selected script directory
+    # but prevents site startup. Neither child inherits import or loader overrides.
+    flags = ["-P", "-S"] if stock else ["-S"]
+    env = {"PATH": os.defpath, "LC_ALL": "C", "LANG": "C"}
+    site_inputs: tuple[str, ...] = ("HOME", "PYTHONUSERBASE", "PYTHONNOUSERSITE")
+    if os.name == "nt":
+        site_inputs += ("SYSTEMROOT", "USERPROFILE", "APPDATA", "HOMEDRIVE", "HOMEPATH")
+        system_root = Path(os.environ.get("SYSTEMROOT", ""))
+        env["PATH"] = str(system_root / "System32") if system_root.is_absolute() else ""
+    env.update({key: os.environ[key] for key in site_inputs if key in os.environ})
+    try:
+        if (
+            guard_script.resolve(strict=True) != selected
+            or not os.path.samestat(selected.stat(), guard_info)
+            or not os.path.samestat(invocation.stat(), target)
+            or not os.access(invocation, os.X_OK)
+        ):
+            raise ValueError
+        result = subprocess.run(  # nosec B603 # B603: argv uses the selected Python interpreter plus a fixed repo guard script path (remove-by: 2027-01-01, ref: PR-litellm-hardening)
+            [python, *flags, str(selected), "--python-executable", python],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE if stock else subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            timeout=60,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        failure: RuntimeError | None = _InstallProcessTimeout(
+            "Installer interpreter check timed out"
+        )
+    except (OSError, ValueError, RuntimeError):
+        failure = RuntimeError("Startup-hook guard failed to launch or inputs changed")
+    else:
+        failure = None
+    if failure is not None:
+        raise failure
     if result.returncode == 0:
+        if (
+            stock
+            and result.stdout
+            != b"startup-hook-guard: no unexpected executable .pth files detected."
+            + os.linesep.encode("ascii")
+        ):
+            raise RuntimeError("Invalid stock startup-hook guard clean response")
         return []
     if result.returncode == 1:
-        if stdout_lines:
-            return stdout_lines
-        if stderr_lines:
-            return stderr_lines
-        return ["ERROR: startup-hook guard reported unexpected executable .pth files."]
-
-    diagnostic_lines = (
-        stderr_lines or stdout_lines or ["startup-hook guard exited without diagnostics."]
-    )
-    raise RuntimeError("Startup-hook guard failed: " + " | ".join(diagnostic_lines))
+        return ["ERROR: startup-hook guard reported findings or an incomplete finding response."]
+    raise RuntimeError("Startup-hook guard failed")
 
 
 def _staging_python_path(staging_dir: Path) -> Path:
@@ -1959,8 +3970,62 @@ def staged_python_environment(target_python: str) -> Iterator[str]:
     """Create a disposable venv used to verify startup hooks before target install."""
     with tempfile.TemporaryDirectory(prefix="pulseplate-staging-venv-") as temp_dir:
         staging_dir = Path(temp_dir)
-        run_command([target_python, "-m", "venv", str(staging_dir)])
+        run_command([target_python, "-m", "venv", str(staging_dir)], timeout=120)
         yield str(_staging_python_path(staging_dir))
+
+
+def _private_pillow_selected(requirement_files: Sequence[Path]) -> bool:
+    """Route local Pillow coordinates in the compiled profiles to exact validation."""
+    for path in requirement_files:
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.partition("#")[0].strip()
+            if "+" in line and re.match(r"pillow(?![a-z0-9._-])", line, re.IGNORECASE):
+                expected = _exact_locked_artifacts(requirement_files)
+                if ("pillow", PILLOW_PRIVATE_VERSION) not in expected:
+                    raise RuntimeError("Unsupported private Pillow coordinate.")
+                require_current_pillow_backport()
+                return True
+    return False
+
+
+def _verify_installed_pillow(python_executable: str, artifact: ValidatedWheel) -> None:
+    """Check the target's actual extension and metadata without importing Pillow."""
+    require_current_pillow_backport()
+    approved = PILLOW_BACKPORTS[artifact.path.name]
+    # The target interpreter owns venv layout and native extension selection.
+    # Disable site startup and avoid executing PIL/__init__.py or any .so.
+    probe = _PREFIX_ONLY_PROBE + """
+from importlib.machinery import ExtensionFileLoader, PathFinder
+package = PathFinder.find_spec('PIL', site.getsitepackages())
+if package is None or package.submodule_search_locations is None:
+    raise SystemExit(1)
+spec = PathFinder.find_spec('PIL._imagingmath', package.submodule_search_locations)
+if spec is None or not isinstance(spec.loader, ExtensionFileLoader) or not spec.origin:
+    raise SystemExit(1)
+with open(sys.argv[1], 'x', encoding='utf-8') as stream:
+    stream.write(spec.origin)
+"""
+    with tempfile.TemporaryDirectory(prefix="pulseplate-pillow-") as directory:
+        result = Path(directory) / "origin"
+        run_command(
+            [python_executable, "-I", "-S", "-c", probe, str(result)],
+            environment=_isolated_probe_environment(),
+            timeout=30,
+        )
+        location = Path(_read_regular_input(result, maximum=4096).decode("utf-8"))
+    root = location.parent.parent
+    if not location.is_absolute() or location != root / approved.member:
+        raise RuntimeError("Installed Pillow extension path mismatch.")
+    extension = _read_regular_input(location, maximum=2 * 1024 * 1024)
+    metadata = _read_regular_input(
+        root / f"pillow-{PILLOW_PRIVATE_VERSION}.dist-info" / "METADATA",
+        maximum=MAX_WHEEL_METADATA_BYTES,
+    )
+    if (
+        hashlib.sha256(extension).hexdigest() != approved.extension_sha256
+        or hashlib.sha256(metadata).hexdigest() != artifact.metadata_digest
+    ):
+        raise RuntimeError("Installed Pillow backport identity mismatch.")
 
 
 def install_from_wheelhouse(
@@ -1970,6 +4035,20 @@ def install_from_wheelhouse(
     constraints_file: Path | None,
     wheelhouse_dir: Path,
 ) -> None:
+    pillow = None
+    if _private_pillow_selected(requirement_files):
+        # Rebind the selected wheel before both the staging and final installs.
+        candidates = [
+            path for path in wheelhouse_dir.iterdir() if path.name.lower().startswith("pillow-")
+        ]
+        if len(candidates) != 1:
+            raise RuntimeError("Expected exactly one private Pillow wheel.")
+        pillow = inspect_locked_wheel(
+            wheel_path=candidates[0],
+            expected_artifacts=frozenset({("pillow", PILLOW_PRIVATE_VERSION)}),
+        )
+        if pillow.path.name != _pillow_target_filename(python_executable):
+            raise RuntimeError("Private Pillow wheel differs from the target interpreter.")
     for requirement_file in requirement_files:
         with effective_constraints_file_for_requirement(
             requirement_file,
@@ -1983,6 +4062,8 @@ def install_from_wheelhouse(
                     constraints_file=effective_constraints_file,
                 )
             )
+    if pillow is not None:
+        _verify_installed_pillow(python_executable, pillow)
 
 
 def install_from_proxy(
@@ -1995,6 +4076,8 @@ def install_from_proxy(
     find_links_dir: Path | None = None,
     allow_pip_download_cache: bool | None = None,
 ) -> None:
+    if _private_pillow_selected(requirement_files):
+        raise RuntimeError("Private Pillow requires a verified wheelhouse.")
     for requirement_file in requirement_files:
         with effective_constraints_file_for_requirement(
             requirement_file,
@@ -2021,6 +4104,7 @@ def build_wheelhouse(
     wheelhouse_dir: Path,
     index_url: str,
     trusted_host: str | None,
+    no_dependencies: bool = False,
 ) -> None:
     wheelhouse_dir.mkdir(parents=True, exist_ok=True)
     for requirement_file in requirement_files:
@@ -2036,6 +4120,7 @@ def build_wheelhouse(
                     constraints_file=effective_constraints_file,
                     index_url=index_url,
                     trusted_host=trusted_host,
+                    **({"no_dependencies": True} if no_dependencies else {}),
                 )
             )
 
@@ -2074,16 +4159,11 @@ def _require_private_index_health_unless_package_scoped_retry(
     """Keep generic fallback health-gated while accepting exact package retry evidence."""
     if _package_scoped_proxy_retry_failure(exc, package=package):
         return
-    try:
-        _require_private_index_project_health(
-            index_url=index_url,
-            package=package,
-            trusted_host=trusted_host,
-        )
-    except RuntimeError as health_exc:
-        if _package_scoped_health_probe_failure(health_exc, package=package):
-            return
-        raise
+    _require_private_index_project_health(
+        index_url=index_url,
+        package=package,
+        trusted_host=trusted_host,
+    )
 
 
 def build_wheelhouse_with_emergency_fallback(
@@ -2110,7 +4190,7 @@ def build_wheelhouse_with_emergency_fallback(
                 trusted_host=trusted_host,
             )
             return
-        except RuntimeError as exc:
+        except _CompletedPipFailure as exc:
             if requested_artifacts is None:
                 requested_artifacts = emergency_artifacts_requested_by_surfaces(
                     requirement_files=requirement_files,
@@ -2175,7 +4255,7 @@ def install_from_proxy_with_emergency_fallback(
                 allow_pip_download_cache=allow_pip_download_cache,
             )
             return
-        except RuntimeError as exc:
+        except _CompletedPipFailure as exc:
             if requested_artifacts is None:
                 requested_artifacts = emergency_artifacts_requested_by_surfaces(
                     requirement_files=requirement_files,
@@ -2224,16 +4304,18 @@ def install_with_guard(
     index_url: str,
     trusted_host: str | None,
     emergency_wheel_manifest: Path | None,
+    consume_only: bool = False,
 ) -> int:
-    build_wheelhouse_with_emergency_fallback(
-        python_executable=python_executable,
-        requirement_files=requirement_files,
-        constraints_file=constraints_file,
-        wheelhouse_dir=wheelhouse_dir,
-        index_url=index_url,
-        trusted_host=trusted_host,
-        emergency_wheel_manifest=emergency_wheel_manifest,
-    )
+    if not consume_only:
+        build_wheelhouse_with_emergency_fallback(
+            python_executable=python_executable,
+            requirement_files=requirement_files,
+            constraints_file=constraints_file,
+            wheelhouse_dir=wheelhouse_dir,
+            index_url=index_url,
+            trusted_host=trusted_host,
+            emergency_wheel_manifest=emergency_wheel_manifest,
+        )
 
     with staged_python_environment(python_executable) as staging_python:
         install_from_wheelhouse(
@@ -2259,6 +4341,148 @@ def install_with_guard(
         wheelhouse_dir=wheelhouse_dir,
     )
     return 0
+
+
+def _exact_locked_artifacts(requirement_files: Sequence[Path]) -> frozenset[tuple[str, str]]:
+    """Use native requirement semantics for the bounded SDK/prefetch/consume operation."""
+    from pip._vendor.packaging.requirements import Requirement
+    from pip._vendor.packaging.utils import canonicalize_name
+    from pip._vendor.packaging.version import Version
+
+    pins: dict[str, str] = {}
+    for path in requirement_files:
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            requirement = Requirement(line)
+            specifiers = tuple(requirement.specifier)
+            name = str(canonicalize_name(requirement.name))
+            if (
+                len(specifiers) != 1
+                or specifiers[0].operator != "=="
+                or "*" in specifiers[0].version
+                or requirement.marker
+                or requirement.url
+                or (name == "psycopg" and requirement.extras != {"c"})
+                or (name == "psycopg-c" and requirement.extras)
+            ):
+                raise RuntimeError(
+                    "Exact SDK installation requires ordinary unmarked compiled pins."
+                )
+            version = str(Version(specifiers[0].version))
+            if name in pins and pins[name] != version:
+                raise RuntimeError("Selected compiled profiles contain conflicting exact pins.")
+            pins[name] = version
+    return frozenset(pins.items())
+
+
+def _validate_exact_wheelhouse(
+    *, wheelhouse: Path, expected: frozenset[tuple[str, str]]
+) -> tuple[ValidatedWheel, ...]:
+    if wheelhouse.is_symlink() or not wheelhouse.is_dir():
+        raise RuntimeError("Consume-only requires an existing regular wheelhouse directory.")
+    artifacts = tuple(
+        inspect_locked_wheel(wheel_path=path, expected_artifacts=expected)
+        for path in sorted(wheelhouse.iterdir())
+    )
+    if len(artifacts) != len(expected) or {a.artifact_key for a in artifacts} != expected:
+        raise RuntimeError("Wheelhouse does not contain exactly the selected compiled artifacts.")
+    return artifacts
+
+
+def _stage_psycopg_sdk_wheel(*, sdk: Path, wheelhouse: Path) -> ValidatedWheel:
+    artifact = read_psycopg_c_sdk(sdk)
+    wheelhouse.mkdir(parents=True, exist_ok=True)
+    destination = wheelhouse / artifact.path.name
+    if destination.exists() or destination.is_symlink():
+        raise RuntimeError("Psycopg SDK wheel cannot replace an existing wheelhouse member.")
+    payload = _read_regular_input(artifact.path, maximum=16 * 1024 * 1024)
+    if hashlib.sha256(payload).hexdigest() != artifact.snapshot.digest:
+        raise RuntimeError("Psycopg SDK wheel changed before acquisition.")
+    with destination.open("xb") as stream:
+        stream.write(payload)
+    return artifact
+
+
+@contextmanager
+def _ordinary_download_inputs(
+    requirement_files: Sequence[Path], *, staged_pillow: bool
+) -> Iterator[Sequence[Path]]:
+    """Omit only the independently staged pin from no-deps proxy acquisition."""
+    if not staged_pillow:
+        yield requirement_files
+        return
+    with tempfile.TemporaryDirectory(prefix="pulseplate-pillow-inputs-") as temporary:
+        projected: list[Path] = []
+        for index, path in enumerate(requirement_files):
+            lines = path.read_bytes().splitlines(keepends=True)
+            selected = [
+                line
+                for line in lines
+                if line.partition(b"#")[0].strip() != f"pillow=={PILLOW_PRIVATE_VERSION}".encode()
+            ]
+            if len(lines) == len(selected):
+                projected.append(path)
+            else:
+                target = Path(temporary) / f"{index}.txt"
+                target.write_bytes(b"".join(selected))
+                projected.append(target)
+        remaining = _exact_locked_artifacts(projected)
+        if remaining != _exact_locked_artifacts(requirement_files) - {
+            ("pillow", PILLOW_PRIVATE_VERSION)
+        }:
+            raise RuntimeError("Invalid private Pillow download projection.")
+        yield projected
+
+
+def acquire_locked_wheelhouse(
+    *,
+    python_executable: str,
+    requirement_files: Sequence[Path],
+    constraints_file: Path | None,
+    wheelhouse: Path,
+    index_url: str,
+    trusted_host: str | None,
+    sdk: Path | None,
+) -> None:
+    """Acquire binary pins and the exact genuine SDK wheel, without source execution."""
+    expected = _exact_locked_artifacts(requirement_files)
+    needs_c = ("psycopg-c", PSYCOPG_C_VERSION) in expected
+    if any(name == "psycopg-c" and version != PSYCOPG_C_VERSION for name, version in expected):
+        raise RuntimeError("Only the admitted Psycopg C version can use source-built admission.")
+    if needs_c and sdk is None:
+        raise RuntimeError("This compiled profile requires its genuine matching Psycopg C SDK.")
+    if needs_c:
+        _require_psycopg_sdk_interpreter(python_executable)
+    if wheelhouse.exists() or wheelhouse.is_symlink():
+        raise RuntimeError("Prefetch wheelhouse destination must be new.")
+    wheelhouse.mkdir(parents=True, mode=0o700)
+    admitted_c = None
+    if needs_c:
+        if sdk is None:
+            raise RuntimeError("The exact C profile has no admitted SDK.")
+        admitted_c = _stage_psycopg_sdk_wheel(sdk=sdk, wheelhouse=wheelhouse)
+    private_pillow = ("pillow", PILLOW_PRIVATE_VERSION) in expected
+    if private_pillow:
+        stage_pillow_backport(wheelhouse=wheelhouse, python_executable=python_executable)
+    with _ordinary_download_inputs(requirement_files, staged_pillow=private_pillow) as ordinary:
+        build_wheelhouse(
+            python_executable=python_executable,
+            requirement_files=ordinary,
+            constraints_file=constraints_file,
+            wheelhouse_dir=wheelhouse,
+            index_url=index_url,
+            trusted_host=trusted_host,
+            no_dependencies=True,
+        )
+    artifacts = _validate_exact_wheelhouse(wheelhouse=wheelhouse, expected=expected)
+    if admitted_c is not None and not any(
+        a.artifact_key == admitted_c.artifact_key
+        and a.snapshot.digest == admitted_c.snapshot.digest
+        for a in artifacts
+    ):
+        raise RuntimeError("The acquired profile lost its admitted Psycopg C wheel.")
 
 
 def install_with_guard_from_proxy(
@@ -2347,9 +4571,134 @@ def install_with_guard_from_proxy(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    child_args = list(sys.argv[1:] if argv is None else argv)
+    if child_args[:1] == [PIP_CHILD_SELECTOR]:
+        return _run_owned_pip_child(child_args[1:])
     try:
         args = parse_args(argv)
+        operation_selectors = (
+            args.build_psycopg_c,
+            args.validate_psycopg_sdk,
+            args.prefetch_psycopg_source is not None,
+            args.prefetch_psycopg_build_wheels is not None,
+            args.preflight_only,
+            args.prefetch_only,
+            args.consume_only,
+            args.upgrade_pip_only,
+        )
+        if sum(operation_selectors) > 1:
+            raise RuntimeError("Locked installer operation selectors are mutually exclusive.")
+        if args.validate_psycopg_sdk:
+            supplied = {value.split("=", 1)[0] for value in child_args if value.startswith("--")}
+            if (
+                supplied != {"--validate-psycopg-sdk", "--psycopg-sdk", "--psycopg-native-root"}
+                or args.psycopg_sdk is None
+                or args.psycopg_native_root is None
+            ):
+                raise RuntimeError(
+                    "Static SDK validation requires only explicit SDK/native-root operands."
+                )
+            forbidden = {
+                "GH_TOKEN",
+                "GITHUB_TOKEN",
+                "NETRC",
+                "PULSEPLATE_PYTHON_NETRC",
+                "PULSEPLATE_PYTHON_INDEX_URL",
+                "PULSEPLATE_PYTHON_TRUSTED_HOST",
+                "DEVPI_CI_USER",
+                "DEVPI_CI_PASSWORD",
+                "PIP_INDEX_URL",
+                "PIP_EXTRA_INDEX_URL",
+                "UV_INDEX_URL",
+                "UV_EXTRA_INDEX_URL",
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "ALL_PROXY",
+                "http_proxy",
+                "https_proxy",
+                "all_proxy",
+                "PIP_PROXY",
+                "LD_LIBRARY_PATH",
+                "LD_PRELOAD",
+                "LD_AUDIT",
+                "OPENSSL_CONF",
+                "OPENSSL_MODULES",
+                PSYCOPG_SDK_ENV,
+            }
+            if any(os.environ.get(name) for name in forbidden) or os.environ.get(
+                "PIP_CONFIG_FILE"
+            ) not in (None, os.devnull):
+                raise RuntimeError(
+                    "Static SDK validation cannot inherit credential or SDK loader state."
+                )
+            if any(
+                (Path.home() / name).exists() or (Path.home() / name).is_symlink()
+                for name in (".netrc", "_netrc", ".docker", ".config/pip/pip.conf", ".pip/pip.conf")
+            ):
+                raise RuntimeError("Static SDK validation HOME contains acquisition carriers.")
+            _psycopg_sdk_target()
+            _assert_backend_network_isolated()
+            read_psycopg_c_sdk(args.psycopg_sdk, native_root=args.psycopg_native_root)
+            print(
+                "Psycopg SDK static bytes checked; independent origin/native proof remains required."
+            )
+            return 0
+        build_inputs = (
+            args.psycopg_source_archive,
+            args.psycopg_build_wheels,
+            args.psycopg_native_root,
+            args.psycopg_wheel_output,
+        )
+        if not args.build_psycopg_c and any(value is not None for value in build_inputs):
+            raise RuntimeError(
+                "Psycopg build inputs require the explicit --build-psycopg-c operation."
+            )
+        explicit_options = {value.split("=", 1)[0] for value in child_args}
+        psycopg_install_options = {
+            "--requirements-file",
+            "--dev-requirements-file",
+            "--test-requirements-file",
+            "--ci-lite-requirements-file",
+            "--rag-vector-requirements-file",
+            "--constraints-file",
+            "--requirements-profile",
+            "--install-dev",
+            "--install-test",
+            "--require-virtualenv",
+            "--upgrade-pip",
+            "--upgrade-pip-spec",
+            "--guard-script",
+            "--emergency-wheel-manifest",
+            "--install-mode",
+            "--psycopg-sdk",
+            "--wheelhouse-dir",
+        }
+        if (
+            args.prefetch_psycopg_source is not None
+            or args.prefetch_psycopg_build_wheels is not None
+        ):
+            forbidden_options = psycopg_install_options
+            if args.prefetch_psycopg_source is not None:
+                forbidden_options = forbidden_options | {"--python-executable"}
+            if explicit_options & forbidden_options:
+                raise RuntimeError(
+                    "Psycopg prefetch operations do not accept install modifiers or unused target Python."
+                )
         args.python_executable = resolve_python_executable(args.python_executable)
+        if args.build_psycopg_c:
+            if any(value is None for value in build_inputs) or explicit_options & (
+                psycopg_install_options | {"--index-url", "--trusted-host", "--python-executable"}
+            ):
+                raise RuntimeError(
+                    "Exact Psycopg build requires all four explicit inputs and no acquisition/install mode."
+                )
+            build_psycopg_c_sdk(
+                source=args.psycopg_source_archive,
+                build_wheels=args.psycopg_build_wheels,
+                native_root=args.psycopg_native_root,
+                output=args.psycopg_wheel_output,
+            )
+            return 0
         if args.requirements_profile and (args.install_dev or args.install_test):
             print(
                 "ERROR: requirements-profile cannot be combined with "
@@ -2357,24 +4706,51 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 1
 
-        index_url, trusted_host = resolve_private_proxy_settings(
-            index_url=args.index_url,
-            trusted_host=args.trusted_host,
-        )
+        if args.consume_only:
+            if (
+                args.index_url
+                or args.trusted_host
+                or args.upgrade_pip
+                or args.wheelhouse_dir is None
+            ):
+                raise RuntimeError(
+                    "Consume-only requires an explicit wheelhouse and no acquisition flags."
+                )
+            index_url, trusted_host = "", None
+        else:
+            index_url, trusted_host = resolve_private_proxy_settings(
+                index_url=args.index_url,
+                trusted_host=args.trusted_host,
+            )
+
+        if args.prefetch_psycopg_build_wheels is not None:
+            prefetch_psycopg_build_wheels(
+                output=args.prefetch_psycopg_build_wheels,
+                python_executable=args.python_executable,
+                index_url=index_url,
+                trusted_host=trusted_host,
+            )
+            return 0
+        if args.prefetch_psycopg_source is not None:
+            prefetch_psycopg_source(
+                output=args.prefetch_psycopg_source, index_url=index_url, trusted_host=trusted_host
+            )
+            return 0
 
         if args.require_virtualenv and not is_virtualenv_python(args.python_executable):
             print("ERROR: refusing to install packages with a non-virtualenv interpreter.")
             print(f"Python executable: {args.python_executable}")
             return 1
 
-        if args.upgrade_pip or args.upgrade_pip_only:
-            upgrade_pip(
-                args.python_executable,
-                pip_spec=args.upgrade_pip_spec,
-                index_url=index_url,
-                trusted_host=trusted_host,
-                emergency_wheel_manifest=args.emergency_wheel_manifest,
-            )
+        if args.preflight_only or args.upgrade_pip_only:
+            if args.upgrade_pip or args.upgrade_pip_only:
+                upgrade_pip(
+                    args.python_executable,
+                    pip_spec=args.upgrade_pip_spec,
+                    index_url=index_url,
+                    trusted_host=trusted_host,
+                    emergency_wheel_manifest=args.emergency_wheel_manifest,
+                )
         if args.upgrade_pip_only:
             return 0
 
@@ -2398,6 +4774,101 @@ def main(argv: Sequence[str] | None = None) -> int:
             install_test=args.install_test,
             requirements_profile=args.requirements_profile,
         )
+
+        sdk = args.psycopg_sdk
+        if sdk is None and os.environ.get(PSYCOPG_SDK_ENV):
+            sdk = Path(os.environ[PSYCOPG_SDK_ENV])
+        contains_c = any(
+            "psycopg-c"
+            in _collect_unmarked_exact_requirement_pin_versions(
+                path.read_text(encoding="utf-8").splitlines()
+            )
+            for path in requirement_files
+        )
+        if sdk is not None and not contains_c:
+            raise RuntimeError("The selected profile has no Psycopg C SDK consumer.")
+        if contains_c:
+            if sdk is None:
+                raise RuntimeError(
+                    "This compiled profile requires its genuine matching Psycopg C SDK."
+                )
+            _require_psycopg_sdk_interpreter(args.python_executable)
+            read_psycopg_c_sdk(sdk)
+        contains_private_pillow = _private_pillow_selected(requirement_files)
+        if args.upgrade_pip:
+            upgrade_pip(
+                args.python_executable,
+                pip_spec=args.upgrade_pip_spec,
+                index_url=index_url,
+                trusted_host=trusted_host,
+                emergency_wheel_manifest=args.emergency_wheel_manifest,
+            )
+        if (
+            args.consume_only
+            or args.prefetch_only
+            or sdk is not None
+            or contains_c
+            or contains_private_pillow
+        ):
+            expected = _exact_locked_artifacts(requirement_files)
+            if args.prefetch_only:
+                if args.wheelhouse_dir is None:
+                    raise RuntimeError(
+                        "Prefetch-only requires its explicit new wheelhouse destination."
+                    )
+                acquire_locked_wheelhouse(
+                    python_executable=args.python_executable,
+                    requirement_files=requirement_files,
+                    constraints_file=validated_constraints_file,
+                    wheelhouse=args.wheelhouse_dir,
+                    index_url=index_url,
+                    trusted_host=trusted_host,
+                    sdk=sdk,
+                )
+                return 0
+            with tempfile.TemporaryDirectory(prefix="pulseplate-sdk-wheelhouse-") as temporary:
+                wheelhouse = args.wheelhouse_dir or (Path(temporary) / "wheels")
+                reuse_pillow_house = (
+                    contains_private_pillow
+                    and not contains_c
+                    and args.wheelhouse_dir is not None
+                    and os.path.lexists(wheelhouse)
+                )
+                if not args.consume_only and not reuse_pillow_house:
+                    acquire_locked_wheelhouse(
+                        python_executable=args.python_executable,
+                        requirement_files=requirement_files,
+                        constraints_file=validated_constraints_file,
+                        wheelhouse=wheelhouse,
+                        index_url=index_url,
+                        trusted_host=trusted_host,
+                        sdk=sdk,
+                    )
+                _validate_exact_wheelhouse(wheelhouse=wheelhouse, expected=expected)
+                if contains_c:
+                    if sdk is None:
+                        raise RuntimeError(
+                            "Consume-only requires the matching genuine Psycopg C SDK."
+                        )
+                    admitted_c = read_psycopg_c_sdk(sdk)
+                    current_c = inspect_locked_wheel(
+                        wheel_path=wheelhouse / admitted_c.path.name, expected_artifacts=expected
+                    )
+                    if current_c.snapshot.digest != admitted_c.snapshot.digest:
+                        raise RuntimeError(
+                            "Consumed Psycopg C differs from the admitted SDK wheel."
+                        )
+                return install_with_guard(
+                    python_executable=args.python_executable,
+                    requirement_files=requirement_files,
+                    constraints_file=validated_constraints_file,
+                    wheelhouse_dir=wheelhouse,
+                    guard_script=args.guard_script,
+                    index_url="",
+                    trusted_host=None,
+                    emergency_wheel_manifest=None,
+                    consume_only=True,
+                )
 
         if args.install_mode == "direct-proxy":
             return install_with_guard_from_proxy(

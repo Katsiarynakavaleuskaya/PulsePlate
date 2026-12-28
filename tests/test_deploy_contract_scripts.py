@@ -4,17 +4,28 @@ import io
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import stat
 import subprocess
 import sys
 import tarfile
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
+
+from scripts.ci import fetch_docker_source_artifacts as alertmanager_source
+from scripts.ci import prometheus_source_image as prometheus_source
+from scripts.orchestration.creative_code_patch_workspace import (
+    git_env_without_parent_state,
+    safe_git_config_args,
+)
+from tests.helpers.prometheus_control import pinned_prometheus_control_bytes
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CD_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "cd.yml"
@@ -25,27 +36,1039 @@ STAGING_COMPOSE_PATH = REPO_ROOT / "deploy" / "docker-compose.staging.yaml"
 PROMETHEUS_CONFIG_PATH = REPO_ROOT / "deploy" / "prometheus" / "prometheus.yml"
 PROMETHEUS_RULES_PATH = REPO_ROOT / "deploy" / "prometheus" / "alias-alerts.yml"
 PROMETHEUS_MANIFEST_PATH = REPO_ROOT / "deploy" / "prometheus" / "image-manifest.json"
+ALERTMANAGER_CONFIG_PATH = REPO_ROOT / "deploy" / "alertmanager" / "alertmanager.yml"
+ALERTMANAGER_IGNORE_PATH = REPO_ROOT / "deploy" / "alertmanager" / "trivy-ignore.yaml"
+ALERTMANAGER_RUNTIME_REF = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:bc6c847d25e48a8bcddfd8fef0aec25b6ac890346b4bfe6dea3d2d82cd0dc3b9"
 POSTGRES_MANIFEST_PATH = REPO_ROOT / "deploy" / "postgres-pgvector" / "image-manifest.json"
-PROMETHEUS_SOURCE_REVISION = "53144df54e01b689bf6c45e811c6230631b132e7"
-PROMETHEUS_INDEX_DIGEST = "sha256:62464aea89547566d3e26b33566a40d8a9d2ddef947fde9d37454040c9c636b1"
-PROMETHEUS_PLATFORM_MANIFEST_DIGEST = (
-    "sha256:76f21be0a8e8c825cccb0e2021699dcbfb02037cc594c1f48d44993f8a415f2d"
+# Parser/caller fixtures only: these coordinates do not claim an artifact or native build.
+PROMETHEUS_SOURCE_REVISION = prometheus_source.REVISION
+PROMETHEUS_INDEX_DIGEST = "sha256:" + "1" * 64  # Synthetic transport identity.
+PROMETHEUS_PLATFORM_MANIFEST_DIGEST = "sha256:" + "2" * 64
+PROMETHEUS_CONFIG_DIGEST = "sha256:" + "3" * 64
+PROMETHEUS_RUNTIME_REF = (
+    prometheus_source.IMAGE_REPOSITORY + "@" + PROMETHEUS_PLATFORM_MANIFEST_DIGEST
 )
-PROMETHEUS_RUNTIME_REF = f"prom/prometheus@{PROMETHEUS_PLATFORM_MANIFEST_DIGEST}"
+
+
+def _synthetic_prometheus_manifest() -> dict[str, object]:
+    """Static manifest/caller data, never a successful native or API receipt."""
+    inputs = prometheus_source.declared_inputs()
+    inputs["oras"]["retained"] = {
+        "source_head": "1" * 40,
+        "run_id": 1,
+        "artifact_id": 1,
+        "artifact_name": "prometheus-oras-1-1",
+        "artifact_digest": "sha256:" + "a" * 64,
+        "binary_sha256": "b" * 64,
+        "binary_bytes": 1,
+        "input_digest": "sha256:" + "c" * 64,
+    }
+    selection = {
+        "repository": prometheus_source.IMAGE_REPOSITORY,
+        "platform": "linux/amd64",
+        "root_media_type": prometheus_source.OCI_MANIFEST,
+        "manifest_digest": PROMETHEUS_PLATFORM_MANIFEST_DIGEST,
+        "config_digest": PROMETHEUS_CONFIG_DIGEST,
+        "layers": [row["descriptor"] for row in prometheus_source.BASE_LAYER_CONTRACTS]
+        + [{"mediaType": prometheus_source.OCI_LAYER, "size": 1, "digest": "sha256:" + "4" * 64}],
+        "diff_ids": [row["diff_id"] for row in prometheus_source.BASE_LAYER_CONTRACTS]
+        + ["sha256:" + "5" * 64],
+        "runtime_ref": PROMETHEUS_RUNTIME_REF,
+        "binaries": {
+            name: {"sha256": "6" * 64, "version": "3.15.0"} for name in ("prometheus", "promtool")
+        },
+        "ui_inventory_sha256": prometheus_source.sha(
+            prometheus_source.canonical_data(prometheus_source.UI_FILES)
+        ),
+        "source_revision": PROMETHEUS_SOURCE_REVISION,
+        "version": "3.15.0",
+    }
+    candidate = {
+        "repository": {"id": 1043311030, "full_name": prometheus_source.GHCR_REPOSITORY},
+        "producer": {
+            "workflow_id": 1,
+            "workflow_path": ".github/workflows/build.yml",
+            "source_head": "1" * 40,
+            "source_ref": "refs/heads/synthetic-parser-fixture",
+            "pr_number": 2477,
+            "run_id": 1,
+            "run_attempt": 1,
+            "job_ids": [1],
+            "raw_producer": {
+                name: {
+                    "bytes": (REPO_ROOT / name).stat().st_size,
+                    "sha256": hashlib.sha256((REPO_ROOT / name).read_bytes()).hexdigest(),
+                }
+                for name in prometheus_source.PRODUCER_FILES
+            },
+            "input_projection_sha256": "7" * 64,
+        },
+        "artifact": {
+            "id": 1,
+            "name": "prometheus-source-candidate-1-1",
+            "digest": "sha256:" + "8" * 64,
+            "size": 1,
+            "expires_at": "2099-01-01T00:00:00Z",
+            "archive_sha256": "8" * 64,
+        },
+        "outputs": {
+            name: "9" * 64
+            for name in (
+                "oci_archive_sha256",
+                "docker_archive_sha256",
+                "native_report_sha256",
+                "pair_report_sha256",
+                "spdx_sha256",
+                "provenance_bundle_sha256",
+                "sbom_bundle_sha256",
+            )
+        },
+    }
+    return {
+        "schema": prometheus_source.IMAGE_SCHEMA,
+        "phase": "candidate_selected",
+        "inputs": inputs,
+        "selection": selection,
+        "candidate": candidate,
+    }
+
+
+PROMETHEUS_MANIFEST_ERRORS = {
+    "malformed": "JSONDecodeError",
+    "duplicate": "QualificationError:duplicate_JSON_key",
+    "missing": "QualificationError:selection_keys",
+    "extra": "QualificationError:image_manifest_keys",
+    "wrong-platform-digest": "QualificationError:selection_distinct_identity",
+    "wrong-source-revision": "QualificationError:selection_fixed_identity",
+    "wrong-runtime-ref": "QualificationError:selection_distinct_identity",
+    "index-digest-runtime-ref": "QualificationError:selection_distinct_identity",
+    "wrong-type": "QualificationError:selection_fixed_identity",
+}
+
+
+def _synthetic_prometheus_manifest_text() -> str:
+    return json.dumps(_synthetic_prometheus_manifest(), indent=2) + "\n"
+
+
+_HISTORICAL_AM_TEST_ROOT: Path | None = None
+
+
+_HISTORICAL_AM_EXPECTED_MODULES = {
+    "alertmanager": {
+        "github.com/KimMachineGun/automemlimit": "v0.7.5",
+        "github.com/alecthomas/kingpin/v2": "v2.4.0",
+        "github.com/alecthomas/units": "v0.0.0-20240927000941-0f3dac36c52b",
+        "github.com/armon/go-metrics": "v0.4.1",
+        "github.com/aws/aws-sdk-go-v2": "v1.43.2",
+        "github.com/aws/aws-sdk-go-v2/config": "v1.32.33",
+        "github.com/aws/aws-sdk-go-v2/credentials": "v1.19.32",
+        "github.com/aws/aws-sdk-go-v2/feature/ec2/imds": "v1.18.33",
+        "github.com/aws/aws-sdk-go-v2/internal/configsources": "v1.4.33",
+        "github.com/aws/aws-sdk-go-v2/internal/endpoints/v2": "v2.7.33",
+        "github.com/aws/aws-sdk-go-v2/internal/v4a": "v1.4.34",
+        "github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding": "v1.13.14",
+        "github.com/aws/aws-sdk-go-v2/service/internal/presigned-url": "v1.13.33",
+        "github.com/aws/aws-sdk-go-v2/service/signin": "v1.5.2",
+        "github.com/aws/aws-sdk-go-v2/service/sns": "v1.42.2",
+        "github.com/aws/aws-sdk-go-v2/service/sso": "v1.33.2",
+        "github.com/aws/aws-sdk-go-v2/service/ssooidc": "v1.38.2",
+        "github.com/aws/aws-sdk-go-v2/service/sts": "v1.45.2",
+        "github.com/aws/smithy-go": "v1.27.5",
+        "github.com/beorn7/perks": "v1.0.1",
+        "github.com/cenkalti/backoff/v5": "v5.0.3",
+        "github.com/cespare/xxhash/v2": "v2.3.0",
+        "github.com/coreos/go-systemd/v22": "v22.7.0",
+        "github.com/docker/go-units": "v0.5.0",
+        "github.com/felixge/httpsnoop": "v1.0.4",
+        "github.com/fsnotify/fsnotify": "v1.10.1",
+        "github.com/go-logr/logr": "v1.4.4",
+        "github.com/go-logr/stdr": "v1.2.2",
+        "github.com/go-openapi/analysis": "v0.25.5",
+        "github.com/go-openapi/errors": "v0.22.8",
+        "github.com/go-openapi/jsonpointer": "v1.0.0",
+        "github.com/go-openapi/jsonreference": "v1.0.0",
+        "github.com/go-openapi/loads": "v0.25.0",
+        "github.com/go-openapi/runtime": "v0.33.0",
+        "github.com/go-openapi/runtime/server-middleware": "v0.33.0",
+        "github.com/go-openapi/spec": "v0.22.9",
+        "github.com/go-openapi/strfmt": "v0.27.0",
+        "github.com/go-openapi/swag": "v0.28.0",
+        "github.com/go-openapi/swag/cmdutils": "v0.28.0",
+        "github.com/go-openapi/swag/conv": "v0.28.0",
+        "github.com/go-openapi/swag/fileutils": "v0.28.0",
+        "github.com/go-openapi/swag/jsonutils": "v0.28.0",
+        "github.com/go-openapi/swag/loading": "v0.28.0",
+        "github.com/go-openapi/swag/mangling": "v0.28.0",
+        "github.com/go-openapi/swag/netutils": "v0.28.0",
+        "github.com/go-openapi/swag/pools": "v0.28.0",
+        "github.com/go-openapi/swag/stringutils": "v0.28.0",
+        "github.com/go-openapi/swag/typeutils": "v0.28.0",
+        "github.com/go-openapi/swag/yamlutils": "v0.28.0",
+        "github.com/go-openapi/validate": "v0.26.1",
+        "github.com/go-viper/mapstructure/v2": "v2.5.0",
+        "github.com/golang-jwt/jwt/v5": "v5.3.1",
+        "github.com/google/btree": "v1.1.3",
+        "github.com/google/uuid": "v1.6.0",
+        "github.com/grpc-ecosystem/grpc-gateway/v2": "v2.29.0",
+        "github.com/hashicorp/errwrap": "v1.1.0",
+        "github.com/hashicorp/go-immutable-radix": "v1.3.1",
+        "github.com/hashicorp/go-metrics": "v0.6.0",
+        "github.com/hashicorp/go-msgpack/v2": "v2.1.5",
+        "github.com/hashicorp/go-multierror": "v1.1.1",
+        "github.com/hashicorp/go-sockaddr": "v1.0.7",
+        "github.com/hashicorp/golang-lru": "v0.5.4",
+        "github.com/hashicorp/golang-lru/v2": "v2.0.7",
+        "github.com/hashicorp/memberlist": "v0.6.0",
+        "github.com/jessevdk/go-flags": "v1.6.1",
+        "github.com/jpillora/backoff": "v1.0.0",
+        "github.com/julienschmidt/httprouter": "v1.3.0",
+        "github.com/klauspost/compress": "v1.19.1",
+        "github.com/mdlayher/socket": "v0.6.0",
+        "github.com/mdlayher/vsock": "v1.3.0",
+        "github.com/miekg/dns": "v1.1.72",
+        "github.com/munnerz/goautoneg": "v0.0.0-20191010083416-a7dc8b61c822",
+        "github.com/mwitkow/go-conntrack": "v0.0.0-20190716064945-2f068394615f",
+        "github.com/oklog/run": "v1.2.0",
+        "github.com/oklog/ulid/v2": "v2.1.2",
+        "github.com/pbnjay/memory": "v0.0.0-20210728143218-7b4eea64cf58",
+        "github.com/pierrec/lz4/v4": "v4.1.26",
+        "github.com/prometheus/alertmanager": "0.34.1",
+        "github.com/prometheus/client_golang": "v1.24.1",
+        "github.com/prometheus/client_model": "v0.6.2",
+        "github.com/prometheus/common": "v0.70.1",
+        "github.com/prometheus/exporter-toolkit": "v0.17.1",
+        "github.com/prometheus/procfs": "v0.21.1",
+        "github.com/prometheus/sigv4": "v0.4.1",
+        "github.com/rs/cors": "v1.11.1",
+        "github.com/sean-/seed": "v0.0.0-20170313163322-e2103e2c3529",
+        "github.com/twmb/franz-go": "v1.21.5",
+        "github.com/twmb/franz-go/pkg/kmsg": "v1.13.1",
+        "github.com/twmb/franz-go/plugin/kslog": "v1.0.0",
+        "github.com/xhit/go-str2duration/v2": "v2.1.0",
+        "go.opentelemetry.io/auto/sdk": "v1.2.1",
+        "go.opentelemetry.io/contrib/instrumentation/net/http/httptrace/otelhttptrace": "v0.69.0",
+        "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp": "v0.69.0",
+        "go.opentelemetry.io/otel": "v1.44.0",
+        "go.opentelemetry.io/otel/exporters/otlp/otlptrace": "v1.44.0",
+        "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc": "v1.44.0",
+        "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp": "v1.44.0",
+        "go.opentelemetry.io/otel/metric": "v1.44.0",
+        "go.opentelemetry.io/otel/sdk": "v1.44.0",
+        "go.opentelemetry.io/otel/trace": "v1.44.0",
+        "go.opentelemetry.io/proto/otlp": "v1.10.0",
+        "go.yaml.in/yaml/v2": "v2.4.4",
+        "go.yaml.in/yaml/v3": "v3.0.4",
+        "golang.org/x/crypto": "v0.57.0",
+        "golang.org/x/net": "v0.60.0",
+        "golang.org/x/oauth2": "v0.36.0",
+        "golang.org/x/sync": "v0.23.0",
+        "golang.org/x/sys": "v0.48.0",
+        "golang.org/x/text": "v0.42.0",
+        "golang.org/x/time": "v0.15.0",
+        "google.golang.org/genproto/googleapis/api": "v0.0.0-20260526163538-3dc84a4a5aaa",
+        "google.golang.org/genproto/googleapis/rpc": "v0.0.0-20260526163538-3dc84a4a5aaa",
+        "google.golang.org/grpc": "v1.83.2",
+        "google.golang.org/protobuf": "v1.36.11",
+        "gopkg.in/telebot.v3": "v3.3.8",
+        "gopkg.in/yaml.v2": "v2.4.0",
+        "stdlib": "v1.27.3",
+    },
+    "amtool": {
+        "github.com/alecthomas/kingpin/v2": "v2.4.0",
+        "github.com/alecthomas/units": "v0.0.0-20240927000941-0f3dac36c52b",
+        "github.com/armon/go-metrics": "v0.4.1",
+        "github.com/aws/aws-sdk-go-v2": "v1.43.2",
+        "github.com/aws/aws-sdk-go-v2/config": "v1.32.33",
+        "github.com/aws/aws-sdk-go-v2/credentials": "v1.19.32",
+        "github.com/aws/aws-sdk-go-v2/feature/ec2/imds": "v1.18.33",
+        "github.com/aws/aws-sdk-go-v2/internal/configsources": "v1.4.33",
+        "github.com/aws/aws-sdk-go-v2/internal/endpoints/v2": "v2.7.33",
+        "github.com/aws/aws-sdk-go-v2/internal/v4a": "v1.4.34",
+        "github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding": "v1.13.14",
+        "github.com/aws/aws-sdk-go-v2/service/internal/presigned-url": "v1.13.33",
+        "github.com/aws/aws-sdk-go-v2/service/signin": "v1.5.2",
+        "github.com/aws/aws-sdk-go-v2/service/sso": "v1.33.2",
+        "github.com/aws/aws-sdk-go-v2/service/ssooidc": "v1.38.2",
+        "github.com/aws/aws-sdk-go-v2/service/sts": "v1.45.2",
+        "github.com/aws/smithy-go": "v1.27.5",
+        "github.com/beorn7/perks": "v1.0.1",
+        "github.com/cenkalti/backoff/v5": "v5.0.3",
+        "github.com/cespare/xxhash/v2": "v2.3.0",
+        "github.com/coreos/go-systemd/v22": "v22.7.0",
+        "github.com/felixge/httpsnoop": "v1.0.4",
+        "github.com/fsnotify/fsnotify": "v1.10.1",
+        "github.com/go-logr/logr": "v1.4.4",
+        "github.com/go-logr/stdr": "v1.2.2",
+        "github.com/go-openapi/analysis": "v0.25.5",
+        "github.com/go-openapi/errors": "v0.22.8",
+        "github.com/go-openapi/jsonpointer": "v1.0.0",
+        "github.com/go-openapi/jsonreference": "v1.0.0",
+        "github.com/go-openapi/loads": "v0.25.0",
+        "github.com/go-openapi/runtime": "v0.33.0",
+        "github.com/go-openapi/runtime/server-middleware": "v0.33.0",
+        "github.com/go-openapi/spec": "v0.22.9",
+        "github.com/go-openapi/strfmt": "v0.27.0",
+        "github.com/go-openapi/swag": "v0.28.0",
+        "github.com/go-openapi/swag/cmdutils": "v0.28.0",
+        "github.com/go-openapi/swag/conv": "v0.28.0",
+        "github.com/go-openapi/swag/fileutils": "v0.28.0",
+        "github.com/go-openapi/swag/jsonutils": "v0.28.0",
+        "github.com/go-openapi/swag/loading": "v0.28.0",
+        "github.com/go-openapi/swag/mangling": "v0.28.0",
+        "github.com/go-openapi/swag/netutils": "v0.28.0",
+        "github.com/go-openapi/swag/pools": "v0.28.0",
+        "github.com/go-openapi/swag/stringutils": "v0.28.0",
+        "github.com/go-openapi/swag/typeutils": "v0.28.0",
+        "github.com/go-openapi/swag/yamlutils": "v0.28.0",
+        "github.com/go-openapi/validate": "v0.26.1",
+        "github.com/go-viper/mapstructure/v2": "v2.5.0",
+        "github.com/golang-jwt/jwt/v5": "v5.3.1",
+        "github.com/google/btree": "v1.1.3",
+        "github.com/google/uuid": "v1.6.0",
+        "github.com/grpc-ecosystem/grpc-gateway/v2": "v2.29.0",
+        "github.com/hashicorp/errwrap": "v1.1.0",
+        "github.com/hashicorp/go-immutable-radix": "v1.3.1",
+        "github.com/hashicorp/go-metrics": "v0.6.0",
+        "github.com/hashicorp/go-msgpack/v2": "v2.1.5",
+        "github.com/hashicorp/go-multierror": "v1.1.1",
+        "github.com/hashicorp/go-sockaddr": "v1.0.7",
+        "github.com/hashicorp/golang-lru": "v0.5.4",
+        "github.com/hashicorp/golang-lru/v2": "v2.0.7",
+        "github.com/hashicorp/memberlist": "v0.6.0",
+        "github.com/jpillora/backoff": "v1.0.0",
+        "github.com/klauspost/compress": "v1.19.1",
+        "github.com/mdlayher/socket": "v0.6.0",
+        "github.com/mdlayher/vsock": "v1.3.0",
+        "github.com/miekg/dns": "v1.1.72",
+        "github.com/munnerz/goautoneg": "v0.0.0-20191010083416-a7dc8b61c822",
+        "github.com/mwitkow/go-conntrack": "v0.0.0-20190716064945-2f068394615f",
+        "github.com/oklog/run": "v1.2.0",
+        "github.com/oklog/ulid/v2": "v2.1.2",
+        "github.com/pierrec/lz4/v4": "v4.1.26",
+        "github.com/prometheus/alertmanager": "0.34.1",
+        "github.com/prometheus/client_golang": "v1.24.1",
+        "github.com/prometheus/client_model": "v0.6.2",
+        "github.com/prometheus/common": "v0.70.1",
+        "github.com/prometheus/exporter-toolkit": "v0.17.1",
+        "github.com/prometheus/procfs": "v0.21.1",
+        "github.com/prometheus/sigv4": "v0.4.1",
+        "github.com/sean-/seed": "v0.0.0-20170313163322-e2103e2c3529",
+        "github.com/twmb/franz-go": "v1.21.5",
+        "github.com/twmb/franz-go/pkg/kmsg": "v1.13.1",
+        "github.com/twmb/franz-go/plugin/kslog": "v1.0.0",
+        "github.com/xhit/go-str2duration/v2": "v2.1.0",
+        "github.com/xlab/treeprint": "v1.2.0",
+        "go.opentelemetry.io/auto/sdk": "v1.2.1",
+        "go.opentelemetry.io/contrib/instrumentation/net/http/httptrace/otelhttptrace": "v0.69.0",
+        "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp": "v0.69.0",
+        "go.opentelemetry.io/otel": "v1.44.0",
+        "go.opentelemetry.io/otel/exporters/otlp/otlptrace": "v1.44.0",
+        "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc": "v1.44.0",
+        "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp": "v1.44.0",
+        "go.opentelemetry.io/otel/metric": "v1.44.0",
+        "go.opentelemetry.io/otel/sdk": "v1.44.0",
+        "go.opentelemetry.io/otel/trace": "v1.44.0",
+        "go.opentelemetry.io/proto/otlp": "v1.10.0",
+        "go.yaml.in/yaml/v2": "v2.4.4",
+        "go.yaml.in/yaml/v3": "v3.0.4",
+        "golang.org/x/crypto": "v0.57.0",
+        "golang.org/x/mod": "v0.41.0",
+        "golang.org/x/net": "v0.60.0",
+        "golang.org/x/oauth2": "v0.36.0",
+        "golang.org/x/sync": "v0.23.0",
+        "golang.org/x/sys": "v0.48.0",
+        "golang.org/x/text": "v0.42.0",
+        "golang.org/x/time": "v0.15.0",
+        "google.golang.org/genproto/googleapis/api": "v0.0.0-20260526163538-3dc84a4a5aaa",
+        "google.golang.org/genproto/googleapis/rpc": "v0.0.0-20260526163538-3dc84a4a5aaa",
+        "google.golang.org/grpc": "v1.83.2",
+        "google.golang.org/protobuf": "v1.36.11",
+        "gopkg.in/telebot.v3": "v3.3.8",
+        "gopkg.in/yaml.v2": "v2.4.0",
+        "stdlib": "v1.27.3",
+    },
+}
+
+
+def _historical_AM_scan_oracle() -> dict[str, Any]:
+    """Build synthetic C10-shaped scan data, not original native evidence."""
+    oracle = {"expected_modules": json.loads(json.dumps(_HISTORICAL_AM_EXPECTED_MODULES))}
+    graph = alertmanager_source._ALERT_HISTORICAL_C10["graph"]
+    oracle["subject"] = {
+        "source": alertmanager_source._ALERT_HISTORICAL_C10["source"],
+        "upstream_version": "0.34.1",
+        "manifest": graph["manifest"]["digest"],
+        "config": graph["config"]["digest"],
+        "binary_sha256": {
+            name: graph["files"]["usr/bin/" + name] for name in ("alertmanager", "amtool")
+        },
+    }
+    # Explicit synthetic C10 OS data; current CA/timezone selection is independent.
+    oracle["expected_OS"] = {
+        "OS": {"Family": "debian", "Name": "13.7"},
+        "packages": [
+            [
+                "os-pkgs",
+                "debian",
+                "base-files@13.8+deb13u7",
+                "base-files",
+                "13.8+deb13u7",
+                "amd64",
+                "base-files",
+                "13.8+deb13u7",
+                "pkg:deb/debian/base-files@13.8%2Bdeb13u7?arch=amd64&distro=debian-13.7",
+            ],
+            [
+                "os-pkgs",
+                "debian",
+                "ca-certificates@20250419",
+                "ca-certificates",
+                "20250419",
+                "all",
+                "ca-certificates",
+                "20250419",
+                "pkg:deb/debian/ca-certificates@20250419?arch=all&distro=debian-13.7",
+            ],
+            [
+                "os-pkgs",
+                "debian",
+                "media-types@13.0.0",
+                "media-types",
+                "13.0.0",
+                "all",
+                "media-types",
+                "13.0.0",
+                "pkg:deb/debian/media-types@13.0.0?arch=all&distro=debian-13.7",
+            ],
+            [
+                "os-pkgs",
+                "debian",
+                "netbase@6.5",
+                "netbase",
+                "6.5",
+                "all",
+                "netbase",
+                "6.5",
+                "pkg:deb/debian/netbase@6.5?arch=all&distro=debian-13.7",
+            ],
+            [
+                "os-pkgs",
+                "debian",
+                "tzdata-legacy@2026c-0+deb13u1",
+                "tzdata-legacy",
+                "2026c",
+                "all",
+                "tzdata",
+                "2026c",
+                "pkg:deb/debian/tzdata-legacy@2026c-0%2Bdeb13u1?arch=all&distro=debian-13.7",
+            ],
+            [
+                "os-pkgs",
+                "debian",
+                "tzdata@2026c-0+deb13u1",
+                "tzdata",
+                "2026c",
+                "all",
+                "tzdata",
+                "2026c",
+                "pkg:deb/debian/tzdata@2026c-0%2Bdeb13u1?arch=all&distro=debian-13.7",
+            ],
+        ],
+    }
+    for modules in oracle["expected_modules"].values():
+        modules["stdlib"] = "v1.27.2"
+    return oracle
+
+
+def _historical_AM_template(path: Path) -> bytes:
+    """Project only the selected image in three known historical fixture templates."""
+    assert path in (STAGING_COMPOSE_PATH, PRODUCTION_COMPOSE_PATH, SELF_HOSTED_COMPOSE_PATH)
+    raw = path.read_bytes()
+    current = yaml.safe_load(raw)["services"]["alertmanager"]["image"].encode()
+    assert raw.count(current) == 1
+    return raw.replace(current, ALERTMANAGER_RUNTIME_REF.encode(), 1)
+
+
+# Host/bundle fixtures deliberately exercise C10. Current source identity is checked separately.
+PRODUCTION_COMPOSE_TEXT = _historical_AM_template(PRODUCTION_COMPOSE_PATH).decode("utf-8")
+
+
+def _historical_AM_source() -> bytes:
+    """Keep historical data in an isolated helper copy without altering production guards."""
+    raw = (REPO_ROOT / "scripts/ci/fetch_docker_source_artifacts.py").read_bytes()
+    main_guard = b'\nif __name__ == "__main__":\n'
+    assert raw.count(main_guard) == 1
+    fixture = (
+        b"\n# Explicit synthetic historical fixture data; not production acceptance.\n"
+        b"_ALERT_ACCEPTED_CANDIDATE = _ALERT_HISTORICAL_C10\n"
+        b"_ALERT_CURRENT_SCAN_ORACLE = "
+        + repr(_historical_AM_scan_oracle()).encode("utf-8")
+        + b"\n"
+    )
+    return raw.replace(main_guard, fixture + main_guard, 1)
+
+
+def _historical_AM_helper() -> Path:
+    assert _HISTORICAL_AM_TEST_ROOT is not None
+    path = _HISTORICAL_AM_TEST_ROOT / "fetch_docker_source_artifacts.py"
+    if not path.exists():
+        path.write_bytes(_historical_AM_source())
+    return path
+
+
+def _historical_deploy_script(relative: str) -> Path:
+    assert _HISTORICAL_AM_TEST_ROOT is not None
+    path = _HISTORICAL_AM_TEST_ROOT / Path(relative).name
+    if not path.exists():
+        raw = (REPO_ROOT / relative).read_text()
+        raw = re.sub(
+            r'ALERTMANAGER_CONTRACT_HELPER_SHA256="[0-9a-f]{64}"',
+            'ALERTMANAGER_CONTRACT_HELPER_SHA256="'
+            + hashlib.sha256(_historical_AM_source()).hexdigest()
+            + '"',
+            raw,
+        )
+        path.write_text(raw)
+        path.chmod(0o755)
+    return path
+
+
+# Capture the integrated selection before the isolated historical fixture below.
+_DEPLOY_SELECTED_AM = alertmanager_source._ALERT_ACCEPTED_CANDIDATE
+
+
+@pytest.fixture(autouse=True)
+def historical_AM_selection_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Existing deployment cases exercise explicit C10 data, never a production fallback."""
+    root = tmp_path / "historical-AM-test-source"
+    root.mkdir()
+    monkeypatch.setattr(sys.modules[__name__], "_HISTORICAL_AM_TEST_ROOT", root)
+    monkeypatch.setattr(
+        alertmanager_source,
+        "_ALERT_ACCEPTED_CANDIDATE",
+        json.loads(json.dumps(alertmanager_source._ALERT_HISTORICAL_C10)),
+    )
+    monkeypatch.setattr(
+        alertmanager_source, "_ALERT_CURRENT_SCAN_ORACLE", _historical_AM_scan_oracle()
+    )
+
+
+def _write_prometheus_helper(root: Path) -> None:
+    for name in ("prometheus_source_image.py", "fetch_docker_source_artifacts.py"):
+        target = root / "scripts/ci" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(
+            _historical_AM_source()
+            if name == "fetch_docker_source_artifacts.py"
+            else (REPO_ROOT / "scripts/ci" / name).read_bytes()
+        )
+        target.chmod(0o644)
+
+
+DEPLOY_PYTHON_CALLERS = (
+    "scripts/deploy_production.sh",
+    "scripts/deploy.sh",
+    "scripts/QUICK_FIX_PRODUCTION.sh",
+)
+DEPLOY_PYTHON_DEFAULTS = (
+    "/usr/bin/python3",
+    "/usr/local/bin/python3",
+    "/opt/homebrew/bin/python3",
+    "/opt/homebrew/opt/python@3.14/libexec/bin/python3",
+)
+
+
+def _deploy_python_program(relative: str, candidates: list[Path]) -> str:
+    """Execute the actual finite caller seam using synthetic candidate paths."""
+    text = (REPO_ROOT / relative).read_text()
+    if relative == "scripts/deploy_production.sh":
+        start = text.index("resolve_absolute_executable() {")
+        end = text.index("\nif ! DOCKER_BIN=", start)
+        body = text[start:end] + '\nPYTHON_BIN_OVERRIDE="${PYTHON_BIN:-}"\n'
+        body += 'PYTHON_BIN="$(resolve_absolute_executable "$PYTHON_BIN_OVERRIDE" PYTHON_BIN '
+        body += " ".join(shlex.quote(str(path)) for path in candidates) + ')"\n'
+    else:
+        start = text.index("# Scoped deploy-tool interpreter input;")
+        end = text.index("\nreadonly PYTHON_BIN", start) + len("\nreadonly PYTHON_BIN")
+        body = text[start:end]
+        array_start = body.index("TRUSTED_PYTHON_CANDIDATES=(")
+        array_end = body.index("\n)", array_start) + len("\n)")
+        body = (
+            body[:array_start]
+            + "TRUSTED_PYTHON_CANDIDATES=("
+            + " ".join(shlex.quote(str(path)) for path in candidates)
+            + ")"
+            + body[array_end:]
+        )
+    touch = shutil.which("touch")
+    assert touch is not None and Path(touch).is_absolute()
+    return (
+        "set -euo pipefail\n"
+        + body
+        + '\nprintf "selected=%s\\n" "$PYTHON_BIN"\n'
+        + shlex.quote(touch)
+        + ' "$MUTATION_MARKER"\n'
+    )
+
+
+def _synthetic_python_probe(path: Path, identity: str, trace: Path, *, status: int = 0) -> None:
+    """Probe test data only; this wrapper has no interpreter-origin authority."""
+    path.write_text(
+        "#!/bin/sh\n"
+        'test "$#" -eq 4 && test "$1" = -I && test "$2" = -S && test "$3" = -c || exit 98\n'
+        "printf '%s\\n' " + shlex.quote(path.name) + " >> " + shlex.quote(str(trace)) + "\n"
+        "printf '%s' " + shlex.quote(identity) + "\n"
+        f"exit {status}\n"
+    )
+    path.chmod(0o755)
+
+
+@pytest.mark.parametrize("relative", DEPLOY_PYTHON_CALLERS)
+@pytest.mark.parametrize("version", ["3.11", "3.12", "3.13", "3.14", "actual-repo"])
+def test_deploy_tool_python_supported_explicit_override(
+    tmp_path: Path, relative: str, version: str
+) -> None:
+    trace = tmp_path / "probes"
+    override = tmp_path / "explicit-python"
+    fallback = tmp_path / "fallback-python"
+    _synthetic_python_probe(fallback, "cpython:3.14\n", trace)
+    if version == "actual-repo":
+        override = Path(sys.executable)
+    else:
+        _synthetic_python_probe(override, "cpython:" + version + "\n", trace)
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(
+        [bash, "-c", _deploy_python_program(relative, [fallback])],
+        env={
+            "PATH": os.defpath,
+            "PYTHON_BIN": str(override),
+            "MUTATION_MARKER": str(tmp_path / "admitted"),
+        },
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"selected={override}\n"
+    assert (tmp_path / "admitted").exists()
+    assert (
+        not trace.exists() if version == "actual-repo" else trace.read_text() == "explicit-python\n"
+    )
+
+
+@pytest.mark.parametrize("relative", DEPLOY_PYTHON_CALLERS)
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "3.9",
+        "3.10",
+        "3.15",
+        "non-CPython",
+        "startup-failure",
+        "empty",
+        "true",
+        "relative",
+        "not-executable",
+    ],
+)
+def test_deploy_tool_python_unsupported_explicit_never_falls_back(
+    tmp_path: Path, relative: str, fault: str
+) -> None:
+    trace = tmp_path / "probes"
+    override = tmp_path / "explicit-python"
+    fallback = tmp_path / "fallback-python"
+    _synthetic_python_probe(fallback, "cpython:3.14\n", trace)
+    identity = "pypy:3.13\n" if fault == "non-CPython" else "cpython:" + fault + "\n"
+    if fault in ("empty", "startup-failure"):
+        identity = "" if fault == "empty" else "cpython:3.14\n"
+    _synthetic_python_probe(
+        override, identity, trace, status=7 if fault == "startup-failure" else 0
+    )
+    if fault == "relative":
+        override = Path("python3")
+    elif fault == "not-executable":
+        override.chmod(0o644)
+    elif fault == "true":
+        binary = shutil.which("true")
+        assert binary is not None and Path(binary).is_absolute()
+        override = Path(binary)
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(
+        [bash, "-c", _deploy_python_program(relative, [fallback])],
+        env={
+            "PATH": os.defpath,
+            "PYTHON_BIN": str(override),
+            "MUTATION_MARKER": str(tmp_path / "admitted"),
+        },
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "PYTHON_BIN" in result.stderr
+    assert (
+        "absolute path" in result.stderr
+        if fault == "relative"
+        else (
+            "not executable" in result.stderr
+            if fault == "not-executable"
+            else "CPython 3.11, 3.12, 3.13 or 3.14" in result.stderr
+        )
+    )
+    assert not (tmp_path / "admitted").exists()
+    assert not trace.exists() or "fallback-python" not in trace.read_text()
+
+
+@pytest.mark.parametrize("relative", DEPLOY_PYTHON_CALLERS)
+@pytest.mark.parametrize("supported_default", [True, False])
+def test_deploy_tool_python_skips_old_default_without_PATH_discovery(
+    tmp_path: Path, relative: str, supported_default: bool
+) -> None:
+    trace = tmp_path / "probes"
+    old, missing, current = (
+        tmp_path / name for name in ("old-python", "missing", "current-python")
+    )
+    _synthetic_python_probe(old, "cpython:3.9\n", trace)
+    _synthetic_python_probe(
+        current, "cpython:3.14\n" if supported_default else "pypy:3.13\n", trace
+    )
+    injection = tmp_path / "path-bin"
+    injection.mkdir()
+    _synthetic_python_probe(injection / "python3", "cpython:3.14\n", trace)
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(
+        [bash, "-c", _deploy_python_program(relative, [old, missing, current])],
+        env={
+            "PATH": str(injection) + os.pathsep + os.defpath,
+            "MUTATION_MARKER": str(tmp_path / "admitted"),
+        },
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert (result.returncode == 0) is supported_default, result.stderr
+    assert (tmp_path / "admitted").exists() is supported_default
+    assert trace.read_text() == "old-python\ncurrent-python\n"
+    assert result.stdout == (f"selected={current}\n" if supported_default else "")
+
+
+def test_deploy_tool_python_default_catalogue_and_early_boundary() -> None:
+    for relative in DEPLOY_PYTHON_CALLERS:
+        text = (REPO_ROOT / relative).read_text()
+        start = text.index("TRUSTED_PYTHON_CANDIDATES=(")
+        end = text.index("\n)", start)
+        assert re.findall(r'"([^"]+)"', text[start:end]) == list(DEPLOY_PYTHON_DEFAULTS)
+        assert "command -v python" not in text
+        assert text.index("sys.implementation.name") < text.index("run_prometheus_contract() {")
+        if relative == "scripts/deploy_production.sh":
+            assert text.index("if ! PYTHON_BIN=") < text.index("run_prometheus_contract() {")
+
+
+def test_prometheus_trusted_helper_callers_bind_current_source_bytes() -> None:
+    """Caller consistency only; a hash is not independent source/trust authority."""
+    expected = hashlib.sha256(
+        (REPO_ROOT / "scripts/ci/prometheus_source_image.py").read_bytes()
+    ).hexdigest()
+    for relative in DEPLOY_PYTHON_CALLERS:
+        text = (REPO_ROOT / relative).read_text()
+        assert re.findall(r'PROMETHEUS_CONTRACT_HELPER_SHA256="([0-9a-f]{64})"', text) == [expected]
+
+
+@pytest.mark.parametrize("relative", DEPLOY_PYTHON_CALLERS)
+def test_deploy_tool_python_callers_reject_before_helper_or_mutation(
+    tmp_path: Path, relative: str
+) -> None:
+    trace = tmp_path / "probes"
+    override = tmp_path / "old-python"
+    _synthetic_python_probe(override, "cpython:3.9\n", trace)
+    if relative == "scripts/deploy.sh":
+        env, log = _staging_deploy_fixture(tmp_path)
+        project = Path(env["PROJECT_DIR"])
+        arguments = [
+            "--preflight-only",
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64,
+        ]
+    elif relative == "scripts/deploy_production.sh":
+        env, project, log, _bundle = _production_preflight_fixture(tmp_path, with_bundle=False)
+        arguments = ["--preflight-only"]
+    else:
+        project = tmp_path / "quick-production"
+        project.mkdir()
+        (project / "docker-compose.production.yaml").write_text("services: {}\n")
+        (project / ".env").write_text("unchanged=synthetic\n")
+        directory = tmp_path / "bin"
+        directory.mkdir()
+        log = tmp_path / "docker.log"
+        docker = directory / "docker"
+        docker.write_text(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + shlex.quote(str(log)) + "\nexit 0\n"
+        )
+        docker.chmod(0o755)
+        env = {"PATH": str(directory) + os.pathsep + os.defpath, "DEPLOY_DIR": str(project)}
+        arguments = []
+    env["PYTHON_BIN"] = str(override)
+    env_file = project / ".env"
+    before = (env_file.read_bytes(), stat.S_IMODE(env_file.stat().st_mode))
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(
+        [bash, str(REPO_ROOT / relative), *arguments],
+        env=env,
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "CPython 3.11, 3.12, 3.13 or 3.14" in result.stderr
+    assert trace.read_text() == "old-python\n"
+    assert (env_file.read_bytes(), stat.S_IMODE(env_file.stat().st_mode)) == before
+    assert not log.exists() or log.read_text() == "compose version\n"
+
+
+@pytest.mark.parametrize("caller", ("scripts/deploy.sh", "scripts/QUICK_FIX_PRODUCTION.sh"))
+@pytest.mark.parametrize("directory", ("dot", "subdirectory", "missing", "failed-pwd"))
+def test_deploy_relative_directory_reaches_verified_helper_without_product_mutation(
+    tmp_path: Path, caller: str, directory: str
+) -> None:
+    if caller == "scripts/deploy.sh":
+        inherited, log_file = _staging_deploy_fixture(tmp_path)
+        allowed = {
+            "PATH",
+            "PROJECT_DIR",
+            "ENV_FILE",
+            "COMPOSE_FILE",
+            "BACKUP_DIR",
+            "BACKUP_HELPER",
+            "STAGING_DEPLOY_MARKER",
+            "DOCKER_BIN",
+            "PYTHON_BIN",
+            "PYTHONPATH",
+            "CURL_BIN",
+            "STAT_BIN",
+            "STAGING_DOMAIN",
+            "GHCR_USER",
+            "GHCR_TOKEN",
+            "HEALTH_MAX_ATTEMPTS",
+            "HEALTH_SLEEP_S",
+        }
+        env = {
+            key: value
+            for key, value in inherited.items()
+            if key in allowed or key.startswith("STUB_")
+        }
+        project = Path(env["PROJECT_DIR"])
+        for key in ("ENV_FILE", "COMPOSE_FILE", "BACKUP_HELPER", "STAGING_DEPLOY_MARKER"):
+            env.pop(key)
+        key = "PROJECT_DIR"
+        arguments = [
+            "--preflight-only",
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64,
+        ]
+    else:
+        project = tmp_path / "quick-production"
+        project.mkdir()
+        _write_prometheus_helper(project)
+        (project / "prometheus").mkdir()
+        (project / "prometheus/image-manifest.json").write_text(
+            _synthetic_prometheus_manifest_text()
+        )
+        (project / "docker-compose.production.yaml").write_text("services: {}\n")
+        (project / ".env").write_text("APP_ENV=production\nAPP_ENV=duplicate\n")
+        (project / ".env").chmod(0o600)
+        directory_bin = tmp_path / "bin"
+        directory_bin.mkdir()
+        log_file = tmp_path / "docker.log"
+        _write_executable(
+            directory_bin / "docker",
+            "#!/bin/sh\nprintf '%s\n' \"$*\" >> " + shlex.quote(str(log_file)) + "\nexit 0\n",
+        )
+        env = {"PATH": str(directory_bin) + os.pathsep + os.defpath, "PYTHON_BIN": sys.executable}
+        key = "DEPLOY_DIR"
+        arguments = []
+    env["HOME"] = str(tmp_path)
+    cwd = project if directory in ("dot", "failed-pwd") else tmp_path
+    env[key] = (
+        "."
+        if directory in ("dot", "failed-pwd")
+        else ("absent-directory" if directory == "missing" else project.name)
+    )
+    if directory == "failed-pwd":
+        startup = tmp_path / "synthetic-shell-startup"
+        startup.write_text(
+            "pwd() { printf '%s\n' " + shlex.quote(str(project)) + "; return 19; }\n"
+        )
+        env["BASH_ENV"] = str(startup)
+    env_file = project / ".env"
+    before = (env_file.read_bytes(), stat.S_IMODE(env_file.stat().st_mode))
+    shell = shutil.which("bash")
+    assert shell is not None
+    result = subprocess.run(
+        [
+            shell,
+            str(
+                _historical_deploy_script(caller)
+                if caller in ("scripts/deploy.sh", "scripts/deploy_production.sh")
+                else REPO_ROOT / caller
+            ),
+            *arguments,
+        ],
+        env=env,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    calls = log_file.read_text().splitlines() if log_file.exists() else []
+    assert (env_file.read_bytes(), stat.S_IMODE(env_file.stat().st_mode)) == before
+    assert not list(project.glob(".env.backup.*"))
+    assert not list(project.glob(".env.clean.*"))
+    if directory in ("missing", "failed-pwd"):
+        assert result.returncode != 0
+        if directory == "failed-pwd":
+            assert result.returncode == 19
+        assert calls == []
+    elif caller == "scripts/deploy.sh":
+        assert result.returncode == 0, result.stderr
+        assert all(
+            " stop " not in call and " up " not in call and not call.startswith("backup ")
+            for call in calls
+        )
+    else:
+        assert result.returncode != 0
+        assert "Duplicate required environment keys found" in result.stdout
+        assert "Invalid trusted contract helper operand" not in result.stderr
+        assert calls == ["compose version"]
+
+
 POSTGRES_RUNTIME_REF = (
-    "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.19-pgvector0.8.6-alpine3.23@"
-    "sha256:06c914735c70f82424a2a9b1e57790590a21d0fbfe250504ff79a1cca2559380"
+    "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@"
+    "sha256:d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78"
 )
 POSTGRES_PLATFORM_MANIFEST_DIGEST = (
+    "sha256:d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78"
+)
+POSTGRES_CONFIG_DIGEST = "sha256:8a8f9cd3d48e605e303827396f885ed2ec31df61c68cceff52adee467a10ebcf"
+POSTGRES_BASE_DIGEST = "sha256:f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74"
+POSTGRES_PRIOR_PLATFORM_DIGEST = (
     "sha256:06c914735c70f82424a2a9b1e57790590a21d0fbfe250504ff79a1cca2559380"
 )
+POSTGRES_PRIOR_CONFIG_DIGEST = (
+    "sha256:c822c68e22d0358e66cee17e06f7b3ece5d1538cb8b607c1376b59620866ceff"
+)
+POSTGRES_PRIOR_BASE_DIGEST = (
+    "sha256:d94fee7e5e98fcb5cd58db6ad96fc6aa844f1af6dd56aba1f87d9f8e57a7a16d"
+)
+POSTGRES_PRIOR_RUNTIME_REF = (
+    "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.19-pgvector0.8.6-alpine3.23@"
+    + POSTGRES_PRIOR_PLATFORM_DIGEST
+)
+POSTGRES_LAST_PLATFORM_DIGEST = (
+    "sha256:d4437ad4970b4099e4cb7d05b7fa625c7e6959949d1374f1f2d4bd4149ae5fa3"
+)
+POSTGRES_LAST_CONFIG_DIGEST = (
+    "sha256:643c5c00d70c37d83a0ab6db8b0996e4c03fb82c4769a45b03eef0cf3ee2abd5"
+)
+POSTGRES_LAST_BASE_DIGEST = (
+    "sha256:3a241134f6d82eb6465622af948258e41806cfb4497e6c8f0f0a64ca6c4d34db"
+)
+POSTGRES_LAST_RUNTIME_REF = (
+    "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.19-pgvector0.8.6-alpine3.23@"
+    + POSTGRES_LAST_PLATFORM_DIGEST
+)
+POSTGRES_PRIOR20_PLATFORM_DIGEST = (
+    "sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc"
+)
+POSTGRES_PRIOR20_CONFIG_DIGEST = (
+    "sha256:65d34d5f6a34bc6c365b3b326bfa593bdd43adbed1ece14c9b63171ba586004b"
+)
+POSTGRES_PRIOR20_BASE_DIGEST = (
+    "sha256:ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325"
+)
+POSTGRES_PRIOR20_RUNTIME_REF = (
+    "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@"
+    + POSTGRES_PRIOR20_PLATFORM_DIGEST
+)
+POSTGRES_DERIVED_IMAGES = {
+    "prior": (
+        POSTGRES_PRIOR_RUNTIME_REF,
+        POSTGRES_PRIOR_PLATFORM_DIGEST,
+        POSTGRES_PRIOR_CONFIG_DIGEST,
+        POSTGRES_PRIOR_BASE_DIGEST,
+    ),
+    "last": (
+        POSTGRES_LAST_RUNTIME_REF,
+        POSTGRES_LAST_PLATFORM_DIGEST,
+        POSTGRES_LAST_CONFIG_DIGEST,
+        POSTGRES_LAST_BASE_DIGEST,
+    ),
+    "prior20": (
+        POSTGRES_PRIOR20_RUNTIME_REF,
+        POSTGRES_PRIOR20_PLATFORM_DIGEST,
+        POSTGRES_PRIOR20_CONFIG_DIGEST,
+        POSTGRES_PRIOR20_BASE_DIGEST,
+    ),
+    "current": (
+        POSTGRES_RUNTIME_REF,
+        POSTGRES_PLATFORM_MANIFEST_DIGEST,
+        POSTGRES_CONFIG_DIGEST,
+        POSTGRES_BASE_DIGEST,
+    ),
+}
 FAKE_PROMETHEUS_COMPOSE_JSON = json.dumps(
     {
         "services": {
             "prometheus": {
                 "image": PROMETHEUS_RUNTIME_REF,
                 "platform": "linux/amd64",
+                "environment": {"PULSEPLATE_ENVIRONMENT": "production"},
+                "networks": {"observability": {}, "alerting": {}},
             },
+            "alertmanager": {
+                "image": ALERTMANAGER_RUNTIME_REF,
+                "platform": "linux/amd64",
+                "profiles": ["alerting"],
+                "networks": {"alerting": {"gw_priority": 1}, "smtp-egress": {"gw_priority": 2}},
+                "command": [
+                    "--config.file=/etc/alertmanager/alertmanager.yml",
+                    "--storage.path=/alertmanager",
+                    "--cluster.listen-address=",
+                ],
+                "read_only": True,
+                "user": "65534:65534",
+                "cap_drop": ["ALL"],
+                "security_opt": ["no-new-privileges:true"],
+                "tmpfs": ["/alertmanager:size=16m,mode=0700,uid=65534,gid=65534,noexec,nosuid"],
+                "healthcheck": {
+                    "test": [
+                        "CMD",
+                        "/bin/wget",
+                        "-q",
+                        "-T",
+                        "5",
+                        "-O",
+                        "/dev/null",
+                        "http://127.0.0.1:9093/-/ready",
+                    ]
+                },
+                "secrets": [
+                    {
+                        "source": "alertmanager_smtp_key",
+                        "target": "/run/secrets/alertmanager_smtp_key",
+                    }
+                ],
+            },
+            "app": {"networks": {"web": {}, "observability": {}}},
             "postgres": {
                 "image": POSTGRES_RUNTIME_REF,
                 "platform": "linux/amd64",
@@ -60,15 +1083,47 @@ FAKE_PROMETHEUS_COMPOSE_JSON = json.dumps(
             },
         },
         "volumes": {"postgres_data": {"name": "pulseplate_postgres_data"}},
+        "networks": {
+            "alerting": {"internal": True},
+            "observability": {"internal": True},
+            "smtp-egress": {"driver": "bridge"},
+        },
+        "secrets": {"alertmanager_smtp_key": {"file": "/tmp/alertmanager_smtp_key"}},
     },
     separators=(",", ":"),
 )
 FAKE_PROMETHEUS_IMAGE_INSPECT_JSON = json.dumps(
     [
         {
+            "Id": PROMETHEUS_CONFIG_DIGEST,
             "Os": "linux",
             "Architecture": "amd64",
-            "RepoDigests": [f"prom/prometheus@{PROMETHEUS_PLATFORM_MANIFEST_DIGEST}"],
+            "RepoDigests": [PROMETHEUS_RUNTIME_REF],
+            "RootFS": {
+                "Type": "layers",
+                "Layers": _synthetic_prometheus_manifest()["selection"]["diff_ids"],
+            },
+            "Config": {
+                "User": "65532:65532",
+                "Entrypoint": ["/bin/prometheus"],
+                "WorkingDir": "/prometheus",
+                "Cmd": [
+                    "--config.file=/etc/prometheus/prometheus.yml",
+                    "--storage.tsdb.path=/prometheus",
+                ],
+            },
+        }
+    ],
+    separators=(",", ":"),
+)
+FAKE_ALERTMANAGER_IMAGE_INSPECT_JSON = json.dumps(
+    [
+        {
+            "Id": alertmanager_source._ALERT_HISTORICAL_C10["graph"]["config"]["digest"],
+            "Os": "linux",
+            "Architecture": "amd64",
+            "RepoDigests": [ALERTMANAGER_RUNTIME_REF],
+            "RootFS": {"Layers": alertmanager_source._ALERT_HISTORICAL_C10["graph"]["diff_ids"]},
         }
     ],
     separators=(",", ":"),
@@ -76,6 +1131,7 @@ FAKE_PROMETHEUS_IMAGE_INSPECT_JSON = json.dumps(
 FAKE_POSTGRES_IMAGE_INSPECT_JSON = json.dumps(
     [
         {
+            "Id": POSTGRES_PLATFORM_MANIFEST_DIGEST,
             "Os": "linux",
             "Architecture": "amd64",
             "RepoDigests": [
@@ -87,20 +1143,22 @@ FAKE_POSTGRES_IMAGE_INSPECT_JSON = json.dumps(
                 "Env": [
                     "PGDATA=/var/lib/postgresql/15/data",
                     "PG_MAJOR=15",
-                    "PG_MINOR=19",
+                    "PG_MINOR=20",
                 ],
                 "Labels": {
                     "com.pulseplate.pgvector.version": "0.8.6",
                     "com.pulseplate.pgvector.source-commit": (
                         "8ee86c96f0fd72390f890aa8a336fda6d3ab4c6c"
                     ),
-                    "com.pulseplate.postgres.base-manifest": (
-                        "sha256:d94fee7e5e98fcb5cd58db6ad96fc6aa844f1af6dd56aba1f87d9f8e57a7a16d"
-                    ),
+                    "com.pulseplate.postgres.base-manifest": POSTGRES_BASE_DIGEST,
                 },
             },
         }
     ],
+    separators=(",", ":"),
+)
+FAKE_POSTGRES_CONFIG_IMAGE_INSPECT_JSON = json.dumps(
+    [{**json.loads(FAKE_POSTGRES_IMAGE_INSPECT_JSON)[0], "Id": POSTGRES_CONFIG_DIGEST}],
     separators=(",", ":"),
 )
 FAKE_POSTGRES_CONTAINER_INSPECT_JSON = json.dumps(
@@ -129,25 +1187,50 @@ CANONICAL_MANAGED_COMPOSE = "deploy/docker-compose.production.yaml"
 CANONICAL_SELF_HOSTED_COMPOSE = "deploy/docker-compose.production.selfhosted.yaml"
 METRICS_SECRET_SENTINEL = "obs1b-test-metrics-token-12345678"  # pragma: allowlist secret
 MOUNTPOINT_LAYER_GZIP = base64.b64decode(
-    "H4sIAAAAAAAA/+zSQQrCMBCF4TmKN/BNMknPM6KIUFCT6PmlYhaCG2unIMy3mV1p+N9dy5aMAcAA"  # pragma: allowlist secret
-    "PC8jv90X4hRiEIksmcCACG2S9Y9NbrVpIeDX7/SH9Psnpv7jaWe6gRn9Mwfvv4be/3Ku7VgO9To"  # pragma: allowlist secret
-    "uP4Xv+0dw8v5r+NB/r00XHcGM/kPI3t855yw9AgAA//+DTG3aAAwAAA=="  # pragma: allowlist secret
+    "H4sIAAAAAAAA/+yTTQrCMBBGcxRv4MtvzxNRRCioSfT80hQXlm7UplCYt/myCsm8b54x7VVjADrv"  # pragma: allowlist secret
+    "awLTrGftjTXOWe2CQoND7Xzrhw08colJwb/3TD+3EQb//eXQtAM/+A8E8b8Gb/+3ay7ndMr3fvkq"  # pragma: allowlist secret
+    "jP7H0WjCR877txgj/tdgxv8xlrhoCap/vvLfGdl/QRCEprwCAAD//8KRjiQADAAA"  # pragma: allowlist secret
 )
+
+
+CHECKPOINT_PATHS = (
+    "scripts/verify_premium_alias_telemetry.py",
+    "scripts/ops/notify_premium_alias_checkpoint_failure.py",
+    "deploy/systemd/pulseplate-premium-alias-checkpoint.service.example",
+    "deploy/systemd/pulseplate-premium-alias-checkpoint.timer.example",
+    "deploy/systemd/pulseplate-premium-alias-checkpoint-failure.service.example",
+)
+
+
+def _write_checkpoint_contract(root: Path, *, staging: bool = False) -> None:
+    for relative in CHECKPOINT_PATHS:
+        destination = root / (
+            relative.replace("deploy/systemd/", "systemd/") if staging else relative
+        )
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes((REPO_ROOT / relative).read_bytes())
+        destination.chmod(0o644)
 
 
 def _write_production_host_contract(
     project_dir: Path,
     *,
-    compose_text: str = "services: {}\n",
+    compose_text: str = PRODUCTION_COMPOSE_TEXT,
     self_hosted: bool = False,
+    include_checkpoint: bool = True,
 ) -> Path:
+    if include_checkpoint:
+        _write_checkpoint_contract(project_dir)
+    _write_prometheus_helper(project_dir)
     deploy_dir = project_dir / "deploy"
     prometheus_dir = deploy_dir / "prometheus"
+    alertmanager_dir = deploy_dir / "alertmanager"
     postgres_manifest_dir = deploy_dir / "postgres-pgvector"
     secret_dir = deploy_dir / "secrets"
     backup_dir = project_dir / "backups"
     backup_helper_dir = project_dir / "scripts" / "ops"
     prometheus_dir.mkdir(parents=True, exist_ok=True)
+    alertmanager_dir.mkdir(parents=True, exist_ok=True)
     postgres_manifest_dir.mkdir(parents=True, exist_ok=True)
     secret_dir.mkdir(parents=True, exist_ok=True)
     if self_hosted:
@@ -164,7 +1247,13 @@ def _write_production_host_contract(
         PROMETHEUS_RULES_PATH.read_text(encoding="utf-8"), encoding="utf-8"
     )
     (prometheus_dir / "image-manifest.json").write_text(
-        PROMETHEUS_MANIFEST_PATH.read_text(encoding="utf-8"), encoding="utf-8"
+        _synthetic_prometheus_manifest_text(), encoding="utf-8"
+    )
+    (alertmanager_dir / "alertmanager.yml").write_text(
+        ALERTMANAGER_CONFIG_PATH.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (alertmanager_dir / "trivy-ignore.yaml").write_text(
+        ALERTMANAGER_IGNORE_PATH.read_text(encoding="utf-8"), encoding="utf-8"
     )
     (postgres_manifest_dir / "image-manifest.json").write_text(
         POSTGRES_MANIFEST_PATH.read_text(encoding="utf-8"), encoding="utf-8"
@@ -201,13 +1290,17 @@ def _write_shell_bundle_contract(
     include_redeploy: bool = True,
     include_backup_helper: bool = True,
 ) -> None:
+    _write_checkpoint_contract(shell_bundle_dir)
+    _write_prometheus_helper(shell_bundle_dir)
     deploy_dir = shell_bundle_dir / "deploy"
     prometheus_dir = deploy_dir / "prometheus"
+    alertmanager_dir = deploy_dir / "alertmanager"
     postgres_manifest_dir = deploy_dir / "postgres-pgvector"
     scripts_dir = shell_bundle_dir / "scripts"
     ops_dir = scripts_dir / "ops"
     deploy_dir.mkdir(parents=True, exist_ok=True)
     prometheus_dir.mkdir(parents=True, exist_ok=True)
+    alertmanager_dir.mkdir(parents=True, exist_ok=True)
     postgres_manifest_dir.mkdir(parents=True, exist_ok=True)
     scripts_dir.mkdir(parents=True, exist_ok=True)
     ops_dir.mkdir(parents=True, exist_ok=True)
@@ -223,7 +1316,7 @@ def _write_shell_bundle_contract(
         else PRODUCTION_COMPOSE_PATH
     )
     (deploy_dir / sibling_compose.name).write_text(
-        sibling_compose.read_text(encoding="utf-8"), encoding="utf-8"
+        _historical_AM_template(sibling_compose).decode("utf-8"), encoding="utf-8"
     )
     (prometheus_dir / "prometheus.yml").write_text(
         PROMETHEUS_CONFIG_PATH.read_text(encoding="utf-8"), encoding="utf-8"
@@ -232,7 +1325,13 @@ def _write_shell_bundle_contract(
         PROMETHEUS_RULES_PATH.read_text(encoding="utf-8"), encoding="utf-8"
     )
     (prometheus_dir / "image-manifest.json").write_text(
-        PROMETHEUS_MANIFEST_PATH.read_text(encoding="utf-8"), encoding="utf-8"
+        _synthetic_prometheus_manifest_text(), encoding="utf-8"
+    )
+    (alertmanager_dir / "alertmanager.yml").write_text(
+        ALERTMANAGER_CONFIG_PATH.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (alertmanager_dir / "trivy-ignore.yaml").write_text(
+        ALERTMANAGER_IGNORE_PATH.read_text(encoding="utf-8"), encoding="utf-8"
     )
     (postgres_manifest_dir / "image-manifest.json").write_text(
         POSTGRES_MANIFEST_PATH.read_text(encoding="utf-8"), encoding="utf-8"
@@ -272,9 +1371,14 @@ def _write_shell_bundle_archive(
         "deploy/prometheus/prometheus.yml",
         "deploy/prometheus/alias-alerts.yml",
         "deploy/prometheus/image-manifest.json",
+        "deploy/alertmanager/alertmanager.yml",
+        "deploy/alertmanager/trivy-ignore.yaml",
+        "scripts/ci/prometheus_source_image.py",
+        "scripts/ci/fetch_docker_source_artifacts.py",
         "scripts/diagnose_web.sh",
         "scripts/ops/postgres_backup.sh",
         "scripts/redeploy_caddy.sh",
+        *CHECKPOINT_PATHS,
     ]
     if archive_path.exists():
         archive_path.unlink()
@@ -289,6 +1393,16 @@ def _write_shell_bundle_archive(
                 continue
             if variant in {"missing_rules", "rules_symlink"} and relative_path == (
                 "deploy/prometheus/alias-alerts.yml"
+            ):
+                continue
+            if (
+                variant == "missing_alert_config"
+                and relative_path == "deploy/alertmanager/alertmanager.yml"
+            ):
+                continue
+            if (
+                variant == "missing_alert_ignore"
+                and relative_path == "deploy/alertmanager/trivy-ignore.yaml"
             ):
                 continue
             if variant.startswith("backup_helper_") and relative_path == (
@@ -375,41 +1489,36 @@ def test_production_compose_source_of_truth_matches_split_contract() -> None:
     assert caddy_build_args["VITE_API_BASE"] == "${VITE_API_BASE:-/api/v1}"
 
 
-def test_prometheus_image_manifest_is_one_closed_exact_record() -> None:
-    manifest_bytes = PROMETHEUS_MANIFEST_PATH.read_bytes()
-    assert hashlib.sha256(manifest_bytes).hexdigest() == (
-        "4ed16abd263dabd23f4df04aa60401324efd34dd5d93a9fdbb58c60e2081dc75"  # pragma: allowlist secret
-    )
-    manifest = json.loads(manifest_bytes)
-    assert manifest == {
-        "schema": "pulseplate.prometheus_image_manifest.v2",
-        "repository": "prom/prometheus",
-        "source_revision": PROMETHEUS_SOURCE_REVISION,
-        "index_digest": PROMETHEUS_INDEX_DIGEST,
-        "platform": "linux/amd64",
-        "platform_manifest_digest": PROMETHEUS_PLATFORM_MANIFEST_DIGEST,
-        "runtime_ref": PROMETHEUS_RUNTIME_REF,
-    }
+def test_prometheus_image_manifest_preparation_cannot_select_a_runtime() -> None:
+    observed = prometheus_source.read_image_manifest(PROMETHEUS_MANIFEST_PATH, preparation=True)
+    assert observed["schema"] == prometheus_source.IMAGE_SCHEMA
+    if observed["phase"] == "source_prepared":
+        assert observed["selection"] is None and observed["candidate"] is None
+        with pytest.raises(
+            prometheus_source.QualificationError, match="source_prepared_not_consumable"
+        ):
+            prometheus_source.read_image_manifest(PROMETHEUS_MANIFEST_PATH)
+    else:
+        prometheus_source.validate_selection(observed["selection"])
+        prometheus_source.validate_candidate_coordinates(observed["candidate"])
 
 
 def test_postgres_pgvector_manifest_binds_reproducible_image_and_scan_contract() -> None:
     """Bind the image recipe and every deployment consumer to the same immutable subject."""
     manifest_bytes = POSTGRES_MANIFEST_PATH.read_bytes()
     assert hashlib.sha256(manifest_bytes).hexdigest() == (
-        "f5695851db7e29f4f3d70f202655ca474eddaabc6aecfb9725a4783ca09e55ce"  # pragma: allowlist secret
+        "95d43f9e5e78c5b98648cc9b9e0ea71a9a21cc3d359dc01312e4877f9c0c502b"  # pragma: allowlist secret
     )
     manifest = json.loads(manifest_bytes)
     assert manifest["schema"] == "pulseplate.postgres_pgvector_image_manifest.v1"
     assert manifest["repository"] == "ghcr.io/katsiarynakavaleuskaya/pulseplate"
-    assert manifest["tag"] == "postgres-15.19-pgvector0.8.6-alpine3.23"
+    assert manifest["tag"] == "postgres-15.20-pgvector0.8.6-alpine3.23"
     assert manifest["platform"] == "linux/amd64"
     assert manifest["platform_manifest_digest"] == POSTGRES_PLATFORM_MANIFEST_DIGEST
-    assert manifest["config_digest"] == (
-        "sha256:c822c68e22d0358e66cee17e06f7b3ece5d1538cb8b607c1376b59620866ceff"
-    )
+    assert manifest["config_digest"] == POSTGRES_CONFIG_DIGEST
     assert manifest["runtime_ref"] == POSTGRES_RUNTIME_REF
     assert manifest["source_date_epoch"] == "1785349734"
-    assert manifest["postgres_version"] == "15.19"
+    assert manifest["postgres_version"] == "15.20"
     assert manifest["pgvector_version"] == "0.8.6"
     assert manifest["runtime_user"] == "70"
     assert manifest["runtime_entrypoint"] == "/usr/local/bin/docker-entrypoint.sh"
@@ -417,27 +1526,30 @@ def test_postgres_pgvector_manifest_binds_reproducible_image_and_scan_contract()
     assert manifest["compose_pgdata"] == "/var/lib/postgresql/data"
     assert manifest["compose_volume_target"] == "/var/lib/postgresql/data"
     assert manifest["runtime_base_platform_manifest_digest"] == (
-        "sha256:d94fee7e5e98fcb5cd58db6ad96fc6aa844f1af6dd56aba1f87d9f8e57a7a16d"
+        "sha256:f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74"
     )
     assert manifest["builder_base_platform_manifest_digest"] == (
-        "sha256:276224f2143616286f74af844e9508db1cd50d6393163cf9ec60940b2b90f134"
+        "sha256:c5dc99036b02cca8551b297f91083d9e02826917ad233200aff1171b310d05a9"
     )
     assert manifest["legacy_platform_manifest_digest"] == (
         "sha256:a2c20749c564b4eb73a77bfda626f8a3cde1bbfae020fb97c616a00cdc1a2181"
     )
-    assert manifest["builder_packages"] == "build-base=0.5-r3,postgresql15-dev=15.19-r0"
+    assert manifest["builder_packages"] == "build-base=0.5-r3,postgresql15-dev=15.20-r0"
     assert manifest["builder_apk_closure_count"] == "94"
+    assert manifest["builder_apk_closure_sha256"] == (
+        "sha256:99fc9b3fa59ec0e462905d10e8b4c55d2a601fdddf43fb89d67c22b4337f4cd1"
+    )
     assert manifest["runtime_artifact_count"] == "64"
     assert manifest["runtime_artifact_inventory_sha256"] == (
-        "sha256:a51a19ba4c626d476611205144c79c89ccdfc136acdddb9e9eb2ef5921e8ea57"
+        "sha256:1bca0c016eec425dd0c6dfd0bf866d9f95a17cc75c88d9c1362976d32aef15a7"
     )
     assert manifest["mountpoint_layer_schema"] == "pulseplate.pgvector_mountpoint_layer.v1"
     assert manifest["mountpoint_layer_digest"] == (
-        "sha256:f5a1938bd1dfbe02232ddc8fad542445d8369541f3ebcacd5892c4e52abab124"
+        "sha256:4c539aa857412d283fe8d55b40227fbd17b9fd6f06834f81fd98ec6796ee7396"
     )
-    assert manifest["mountpoint_layer_size"] == "154"
+    assert manifest["mountpoint_layer_size"] == "162"
     assert manifest["mountpoint_layer_diff_id"] == (
-        "sha256:830c8272961c65f32876a884f52d80ad05cc4534a37bd0ecd4dafcf155f656fc"
+        "sha256:8cb1ace7e0c1f48d719bbdf5b4cfe9705ef407c74a3567ddc4369a6d6f023a23"
     )
     assert manifest["mountpoint_layer_entry_count"] == "4"
     assert manifest["mountpoint_uid"] == "70"
@@ -460,9 +1572,9 @@ def test_postgres_pgvector_manifest_binds_reproducible_image_and_scan_contract()
     assert POSTGRES_RUNTIME_REF == (
         f"{manifest['repository']}:{manifest['tag']}@{manifest['platform_manifest_digest']}"
     )
-    for relative_path in ("scripts/deploy.sh", "scripts/deploy_production.sh"):
-        script = (REPO_ROOT / relative_path).read_text(encoding="utf-8")
-        assert f'if [ "$image_id" != "{manifest["config_digest"]}" ]; then' in script
+    staging_script = (_historical_deploy_script("scripts/deploy.sh")).read_text(encoding="utf-8")
+    assert f'if [ "$image_id" = "{manifest["config_digest"]}" ] || \\' in staging_script
+    assert 'platform_image_id="${POSTGRES_RUNTIME_REF##*@}"' in staging_script
 
 
 @pytest.mark.parametrize("compose_path", (STAGING_COMPOSE_PATH, SELF_HOSTED_COMPOSE_PATH))
@@ -512,6 +1624,15 @@ def test_postgres_builder_uses_only_authenticated_offline_apk_inputs() -> None:
     assert "apk verify /tmp/builder-apks/x86_64/APKINDEX.tar.gz" in builder
     assert "--no-network --no-cache --repositories-file /dev/null" in builder
     assert "--repository /tmp/builder-apks" in builder
+    # Inventory must neither consult distribution mirrors nor mask apk's exit behind sort.
+    inventory = (
+        "apk --no-network --no-cache --repositories-file /dev/null info -v "
+        "> /tmp/builder-apk-installed.txt;"
+    )
+    canonicalize = "sort /tmp/builder-apk-installed.txt > /tmp/builder-apk-closure.txt;"
+    assert builder.count(" info -v ") == builder.count(inventory) == 1
+    assert builder.index("--repository /tmp/builder-apks") < builder.index(inventory)
+    assert builder.index(inventory) < builder.index(canonicalize)
     assert "--allow-untrusted" not in recipe
     manifest = json.loads(POSTGRES_MANIFEST_PATH.read_bytes())
     record = POSTGRES_MANIFEST_PATH.parent / "builder-apk-inputs.tsv"
@@ -522,6 +1643,13 @@ def test_postgres_builder_uses_only_authenticated_offline_apk_inputs() -> None:
     assert "sha256:" + hashlib.sha256(index.read_bytes()).hexdigest() == (
         manifest["builder_apk_index_sha256"]
     )
+    for key, target in (
+        ("builder_apk_inputs_sha256", "builder-apk-inputs.tsv"),
+        ("builder_apk_index_sha256", "builder-apks/x86_64/APKINDEX.tar.gz"),
+        ("builder_apk_closure_sha256", "builder-apk-closure.txt"),
+    ):
+        digest = manifest[key].removeprefix("sha256:")
+        assert f'echo "{digest}  /tmp/{target}" | sha256sum -c -' in builder
 
 
 @pytest.mark.parametrize(
@@ -678,12 +1806,12 @@ def test_postgres_containerfile_is_exact_multistage_source_build() -> None:
     assert containerfile.count("FROM dhi.io/postgres@sha256:") == 2
     assert (
         "FROM dhi.io/postgres@sha256:"
-        "276224f2143616286f74af844e9508db1cd50d6393163cf9ec60940b2b90f134 AS builder"  # pragma: allowlist secret
+        "c5dc99036b02cca8551b297f91083d9e02826917ad233200aff1171b310d05a9 AS builder"  # pragma: allowlist secret
         in containerfile
     )
     assert (
         "FROM dhi.io/postgres@sha256:"
-        "d94fee7e5e98fcb5cd58db6ad96fc6aa844f1af6dd56aba1f87d9f8e57a7a16d"  # pragma: allowlist secret
+        "f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74"  # pragma: allowlist secret
         in containerfile
     )
     assert "--repository /tmp/builder-apks add" in containerfile
@@ -713,7 +1841,7 @@ def test_postgres_containerfile_is_exact_multistage_source_build() -> None:
     )
     final_stage = containerfile.split(
         "FROM dhi.io/postgres@sha256:"
-        "d94fee7e5e98fcb5cd58db6ad96fc6aa844f1af6dd56aba1f87d9f8e57a7a16d",  # pragma: allowlist secret
+        "f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74",  # pragma: allowlist secret
         maxsplit=1,
     )[1]
     for forbidden in ("\nRUN ", "\nUSER ", "\nENV ", "\nVOLUME ", "\nENTRYPOINT ", "\nCMD "):
@@ -750,11 +1878,12 @@ def test_cd_postgres_pgvector_contract_is_pr_secret_free_and_main_publish_only()
     assert "--exit-code 1" in publish
     assert "--ignorefile" in publish
     assert "ignore-policy" not in publish
-    assert "ignore-unfixed" not in publish
+    assert publish.count("ignore-unfixed") == 1
+    assert publish.count('"--ignore-unfixed=false"') == 1
     assert "0.74.0" in workflow
     assert POSTGRES_PLATFORM_MANIFEST_DIGEST in workflow
-    assert "sha256:f5a1938bd1dfbe02232ddc8fad542445d8369541f3ebcacd5892c4e52abab124" in workflow
-    assert "sha256:830c8272961c65f32876a884f52d80ad05cc4534a37bd0ecd4dafcf155f656fc" in workflow
+    assert "sha256:4c539aa857412d283fe8d55b40227fbd17b9fd6f06834f81fd98ec6796ee7396" in workflow
+    assert "sha256:8cb1ace7e0c1f48d719bbdf5b4cfe9705ef407c74a3567ddc4369a6d6f023a23" in workflow
     assert 'stat -c "%u:%g:%a" /var/lib/postgresql/data' in publish
     assert "test -z" in publish
     assert (
@@ -928,12 +2057,15 @@ def test_cd_postgres_pgvector_main_event_state_machine_is_closed_and_terminal() 
         "postgres-pgvector-contract",
         "postgres-pgvector-admission",
         "postgres-pgvector-reuse",
+        "prometheus-image-security-pr",
+        "prometheus-image-security-trusted",
     ]
     assert "needs.postgres-pgvector-contract.result == 'success'" in prometheus_gate["if"]
     assert "needs.postgres-pgvector-admission.result == 'success'" in prometheus_gate["if"]
     assert "needs.postgres-pgvector-reuse.result == 'success'" in prometheus_gate["if"]
     assert jobs["build"]["needs"] == [
         "prometheus-image-security",
+        "obs2a-checkpoint-native",
         "main-push-admission",
         "staging-postgres-native-integration",
     ]
@@ -1624,7 +2756,7 @@ def test_cd_postgres_candidate_is_verified_before_canonical_promotion() -> None:
     normalized_verify_run = " ".join(verify_run.replace("\\\n", " ").split())
     assert (
         "docker run --rm --platform linux/amd64 --entrypoint /usr/bin/postgres "
-        "\"$RUNTIME_REF\" --version | grep -Fx 'postgres (PostgreSQL) 15.19'"
+        "\"$RUNTIME_REF\" --version | grep -Fx 'postgres (PostgreSQL) 15.20'"
         in normalized_verify_run
     )
     assert '"$RUNTIME_REF" postgres --version' not in normalized_verify_run
@@ -1737,7 +2869,7 @@ if a[:2] == ["image", "inspect"]:
     assert a[4] in values; print(values[a[4]]); sys.exit(0)
 if a[:2] == ["run", "--rm"]:
     assert a[-1] == "--version" and "/usr/bin/postgres" in a
-    print("postgres (PostgreSQL) 15.19"); sys.exit(0)
+    print("postgres (PostgreSQL) 15.20"); sys.exit(0)
 if a[:3] == ["buildx", "imagetools", "create"]:
     assert a == ["buildx", "imagetools", "create", "--tag", os.environ["CANONICAL_TAG_REF"], os.environ["CANDIDATE_RUNTIME_REF"]]
     event("canonical-promotion"); sys.exit(0)
@@ -1745,7 +2877,7 @@ raise SystemExit(99)
 """)
     docker.chmod(0o700)
     repository = "ghcr.io/katsiarynakavaleuskaya/pulseplate"
-    tag = "postgres-15.19-pgvector0.8.6-alpine3.23"
+    tag = "postgres-15.20-pgvector0.8.6-alpine3.23"
     sha = "a" * 40
     candidate = f"{repository}:{tag}-candidate-{sha}-1-1@{POSTGRES_PLATFORM_MANIFEST_DIGEST}"
     oracle = """python3() {
@@ -2095,10 +3227,10 @@ def test_cd_postgres_pins_scout_and_binds_exact_dhi_source_subjects() -> None:
     assert '"$SCOUT_BIN" attestation get' in verify_run
     assert "--verify" in verify_run and "--skip-tlog" in verify_run
     for exact_subject in (
-        "pkg:docker/dhi/postgres@15-alpine3.23&platform=linux/amd64",
-        "d94fee7e5e98fcb5cd58db6ad96fc6aa844f1af6dd56aba1f87d9f8e57a7a16d",  # pragma: allowlist secret
-        "pkg:docker/dhi/postgres@15-alpine3.23-dev&platform=linux/amd64",
-        "276224f2143616286f74af844e9508db1cd50d6393163cf9ec60940b2b90f134",  # pragma: allowlist secret
+        "pkg:docker/dhi/postgres@15.20-alpine3.23&platform=linux/amd64",
+        "f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74",  # pragma: allowlist secret
+        "pkg:docker/dhi/postgres@15.20-alpine3.23-dev&platform=linux/amd64",
+        "c5dc99036b02cca8551b297f91083d9e02826917ad233200aff1171b310d05a9",  # pragma: allowlist secret
         "https://slsa.dev/provenance/v1",
     ):
         assert exact_subject in verify_run
@@ -2200,12 +3332,12 @@ def test_postgres_scout_source_statement_consumer(
     """
     identities = {
         "runtime": (
-            "pkg:docker/dhi/postgres@15-alpine3.23&platform=linux/amd64",
-            "d94fee7e5e98fcb5cd58db6ad96fc6aa844f1af6dd56aba1f87d9f8e57a7a16d",  # pragma: allowlist secret
+            "pkg:docker/dhi/postgres@15.20-alpine3.23&platform=linux/amd64",
+            "f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74",  # pragma: allowlist secret
         ),
         "builder": (
-            "pkg:docker/dhi/postgres@15-alpine3.23-dev&platform=linux/amd64",
-            "276224f2143616286f74af844e9508db1cd50d6393163cf9ec60940b2b90f134",  # pragma: allowlist secret
+            "pkg:docker/dhi/postgres@15.20-alpine3.23-dev&platform=linux/amd64",
+            "c5dc99036b02cca8551b297f91083d9e02826917ad233200aff1171b310d05a9",  # pragma: allowlist secret
         ),
     }
     fixtures = tmp_path / "fixtures"
@@ -2668,8 +3800,10 @@ def test_postgres_cleanup_distinguishes_inventory_failure_from_absence(
         '  if [ "$INVENTORY_STATUS" != 0 ]; then exit "$INVENTORY_STATUS"; fi\n'
         '  if [ "$PRESENT" = yes ]; then\n'
         '    case "$1" in\n'
-        '      container) printf "%s\\n" pulseplate-pgvector-1234-2-postgres;;\n'
-        '      volume) printf "%s\\n" pulseplate-pgvector-1234-2-data;;\n'
+        '      container) printf "%s\\n" pulseplate-pgvector-1234-2-postgres '
+        "pulseplate-pgvector-1234-2-prior20-postgres;;\n"
+        '      volume) printf "%s\\n" pulseplate-pgvector-1234-2-data '
+        "pulseplate-pgvector-1234-2-prior20-data;;\n"
         '      image) printf "%s\\n" pulseplate-pgvector-1234-2-final:latest;;\n'
         '      buildx) printf "%s\\n" pulseplate-pgvector-builder-1234-2;;\n'
         "    esac\n  fi\nfi\n",
@@ -2708,6 +3842,9 @@ def test_postgres_cleanup_distinguishes_inventory_failure_from_absence(
     assert not config.exists() and not scout.exists()
     removed = [line for line in commands if " rm " in line or "|rm " in line]
     assert bool(removed) == present
+    if present:
+        assert f"{config}|rm -f pulseplate-pgvector-1234-2-prior20-postgres" in removed
+        assert f"{config}|volume rm pulseplate-pgvector-1234-2-prior20-data" in removed
     if inventory_status:
         assert "inventory query failed" in completed.stderr
         if primary_status == "failure":
@@ -2787,7 +3924,7 @@ def _workflow_trap_prefix(step_name: str, *, suffix: str) -> str:
 
 
 def _staging_cleanup_program() -> str:
-    script = (REPO_ROOT / "scripts/deploy.sh").read_text(encoding="utf-8")
+    script = (_historical_deploy_script("scripts/deploy.sh")).read_text(encoding="utf-8")
     start = script.index("cleanup() {\n")
     end = script.index("\n}\ntrap cleanup EXIT", start) + len("\n}\n")
     return script[start:end] + 'trap cleanup EXIT\nexit "$TEST_PRIMARY_STATUS"\n'
@@ -2799,9 +3936,6 @@ def _staging_cleanup_program() -> str:
         ("prometheus", "0", "0", 0),
         ("prometheus", "0", "72", 1),
         ("prometheus", "33", "72", 33),
-        ("prometheus-oci", "0", "0", 0),
-        ("prometheus-oci", "0", "72", 1),
-        ("prometheus-oci", "33", "72", 33),
         ("reuse", "0", "0", 0),
         ("reuse", "0", "72", 1),
         ("reuse", "33", "72", 33),
@@ -2860,12 +3994,6 @@ def test_other_bounded_cleanup_traps_preserve_primary_and_account_for_rm(
             suffix='exit "$TEST_PRIMARY_STATUS"\n',
         )
         expected_dir_prefix = "pulseplate-obs1b-ci-123-1."
-    elif surface == "prometheus-oci":
-        program = _workflow_trap_prefix(
-            "Cross-bind immutable index, linux amd64 manifest, and local image config",
-            suffix='exit "$TEST_PRIMARY_STATUS"\n',
-        )
-        expected_dir_prefix = "pulseplate-obs1b-oci."
     elif surface == "reuse":
         program = _workflow_trap_prefix(
             "Read-only admit the existing exact PostgreSQL digest",
@@ -2903,7 +4031,7 @@ def test_production_credential_cleanup_rejects_rm_failure_without_false_success(
     tmp_path: Path,
     failure_target: str,
 ) -> None:
-    script = (REPO_ROOT / "scripts/deploy_production.sh").read_text(encoding="utf-8")
+    script = (_historical_deploy_script("scripts/deploy_production.sh")).read_text(encoding="utf-8")
     start = script.index("cleanup_ghcr_credentials() {\n")
     end = script.index("\n}\n\nvalidate_regular_non_symlink_file", start) + len("\n}\n")
     function_source = script[start:end]
@@ -2972,7 +4100,7 @@ def test_production_shell_bundle_validation_cleanup_preserves_primary_status(
     rm_status: str,
     expected_status: int,
 ) -> None:
-    script = (REPO_ROOT / "scripts/deploy_production.sh").read_text(encoding="utf-8")
+    script = (_historical_deploy_script("scripts/deploy_production.sh")).read_text(encoding="utf-8")
     start = script.index("validate_shell_bundle_archive() {\n")
     end = script.index("\n}\n\nextract_shell_bundle_archive", start) + len("\n}\n")
     function_source = script[start:end]
@@ -3034,7 +4162,7 @@ def test_published_backup_helper_binding_rejects_post_publication_drift(
     variant: str,
     expected_returncode: int,
 ) -> None:
-    script = (REPO_ROOT / "scripts/deploy_production.sh").read_text(encoding="utf-8")
+    script = (_historical_deploy_script("scripts/deploy_production.sh")).read_text(encoding="utf-8")
     start = script.index("validate_published_backup_helper_binding() {\n")
     end = script.index("\n}\n\nvalidate_production_database_contract", start) + len("\n}\n")
     function_source = script[start:end]
@@ -3123,10 +4251,10 @@ def test_postgres_final_scanner_consumes_the_verified_oci_layout() -> None:
         if step.get("name")
         == "Scan exact bases, post-APK builder, and final image without suppressions"
     )
-    assert '--input "$PGVECTOR_OCI_OUTPUT_DIR/oci-1"' in scan
-    assert '--input "$PGVECTOR_OCI_OUTPUT_DIR/image-1.oci.tar"' not in scan
-    assert "--exit-code 1" in scan
-    assert "--scanners vuln,secret" in scan
+    assert '["--input", str(Path(os.environ["PGVECTOR_OCI_OUTPUT_DIR"]) / "oci-1")]' in scan
+    assert "image-1.oci.tar" not in scan
+    assert '"--exit-code", "1"' in scan
+    assert '"--scanners", "vuln,secret"' in scan
 
 
 def _postgres_oci_verifier_program() -> str:
@@ -3149,16 +4277,26 @@ def _generated_mountpoint_layer(
     mode: int = 0o700,
     mtime: int = 1_785_349_734,
     extra_file: bool = False,
+    parent_fault: str = "",
 ) -> tuple[bytes, str]:
     payload = io.BytesIO()
     with tarfile.open(fileobj=payload, mode="w", format=tarfile.USTAR_FORMAT) as archive:
-        for path in ("var", "var/lib", "var/lib/postgresql", "var/lib/postgresql/data"):
+        for path, owner, member_mode in (
+            ("var", 0, 0o755),
+            ("var/lib", 0, 0o755),
+            ("var/lib/postgresql", 70, 0o750),
+            ("var/lib/postgresql/data", 70, 0o700),
+        ):
             member = tarfile.TarInfo(path)
             member.type = tarfile.DIRTYPE
-            member.uid = uid
-            member.gid = 70
-            member.mode = mode
+            member.uid = owner if uid == 70 else uid
+            member.gid = owner
+            member.mode = member_mode if mode == 0o700 else mode
             member.mtime = mtime
+            if path == "var" and parent_fault == "owner":
+                member.uid = 70
+            if path == "var/lib/postgresql" and parent_fault == "mode":
+                member.mode = 0o700
             archive.addfile(member)
         if extra_file:
             member = tarfile.TarInfo("var/lib/postgresql/data/unexpected")
@@ -3183,13 +4321,14 @@ def _write_postgres_oci_verifier_fixture(
     blobs.mkdir(parents=True)
     if variant in {"valid", "arm64", "manifest-bytes"}:
         layer_bytes = MOUNTPOINT_LAYER_GZIP
-        layer_diff_id = "sha256:830c8272961c65f32876a884f52d80ad05cc4534a37bd0ecd4dafcf155f656fc"
+        layer_diff_id = "sha256:8cb1ace7e0c1f48d719bbdf5b4cfe9705ef407c74a3567ddc4369a6d6f023a23"
     else:
         layer_bytes, layer_diff_id = _generated_mountpoint_layer(
             uid=0 if variant == "uid" else 70,
             mode=0o755 if variant == "mode" else 0o700,
             mtime=1_785_349_735 if variant == "mtime" else 1_785_349_734,
             extra_file=variant == "extra",
+            parent_fault={"parent-owner": "owner", "parent-mode": "mode"}.get(variant, ""),
         )
     layer_digest = "sha256:" + hashlib.sha256(layer_bytes).hexdigest()
     (blobs / layer_digest.removeprefix("sha256:")).write_bytes(layer_bytes)
@@ -3203,7 +4342,7 @@ def _write_postgres_oci_verifier_fixture(
                 "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                 "PGDATA=/var/lib/postgresql/15/data",
                 "PG_MAJOR=15",
-                "PG_MINOR=19",
+                "PG_MINOR=20",
             ],
         },
         "rootfs": {
@@ -3300,6 +4439,8 @@ def test_cd_postgres_oci_verifier_executes_the_exact_valid_workflow_program(
         ("extra", "path inventory"),
         ("uid", "metadata"),
         ("mode", "metadata"),
+        ("parent-owner", "metadata"),
+        ("parent-mode", "metadata"),
         ("mtime", "metadata"),
         ("diff-id", "diff ID"),
     ),
@@ -3321,46 +4462,115 @@ def test_cd_postgres_oci_verifier_rejects_exact_invalid_fixtures(
     assert message in completed.stderr
 
 
-def test_prometheus_cd_security_job_cross_binds_v2_digest_and_revision() -> None:
+def test_prometheus_cd_uses_authenticated_finite_consumer_and_retains_strict_scan() -> None:
     workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_text(encoding="utf-8"))
-    job = workflow["jobs"]["prometheus-image-security"]
+    job = workflow["jobs"]["prometheus-image-security-pr"]
     steps = {step["name"]: step for step in job["steps"]}
-
-    validate_run = steps["Validate closed Prometheus image record"]["run"]
-    assert '"schema": "pulseplate.prometheus_image_manifest.v2"' in validate_run
-    assert f'"source_revision": "{PROMETHEUS_SOURCE_REVISION}"' in validate_run
-    assert f'"index_digest": "{PROMETHEUS_INDEX_DIGEST}"' in validate_run
-    assert f'"platform_manifest_digest": "{PROMETHEUS_PLATFORM_MANIFEST_DIGEST}"' in validate_run
-    assert f'"runtime_ref": "{PROMETHEUS_RUNTIME_REF}"' in validate_run
-    assert "f\"index_ref={manifest['repository']}@{manifest['index_digest']}\"" in validate_run
-    assert "f\"{manifest['repository']}@{manifest['platform_manifest_digest']}\"" in validate_run
-
-    cross_bind = steps["Cross-bind immutable index, linux amd64 manifest, and local image config"]
-    assert cross_bind["env"] == {
-        "PROMETHEUS_INDEX_REF": "${{ steps.prometheus-image.outputs.index_ref }}",
-        "PROMETHEUS_INDEX_DIGEST": "${{ steps.prometheus-image.outputs.index_digest }}",
-        "PROMETHEUS_PLATFORM_MANIFEST_DIGEST": (
-            "${{ steps.prometheus-image.outputs.platform_manifest_digest }}"
-        ),
-        "PROMETHEUS_RUNTIME_REF": "${{ steps.prometheus-image.outputs.runtime_ref }}",
-        "PROMETHEUS_SOURCE_REVISION": "${{ steps.prometheus-image.outputs.source_revision }}",
+    consumer = steps["Admit retained PR candidate or published immutable subject"]
+    assert "scripts.ci.prometheus_source_image --operation consume" in consumer["run"]
+    assert 'trusted["consume_image"](work, material' in consumer["run"]
+    assert "python3 -I -S" in consumer["run"]
+    fixed = steps["Checkout fixed trusted Prometheus control"]
+    assert re.fullmatch(r"[0-9a-f]{40}", fixed["with"]["ref"])
+    assert fixed["with"] == {
+        "ref": fixed["with"]["ref"],
+        "persist-credentials": False,
+        "path": "artifacts/orchestration/prometheus-control",
+        "sparse-checkout": "scripts/ci/prometheus_source_image.py",
+        "sparse-checkout-cone-mode": False,
     }
-    cross_bind_run = cross_bind["run"]
-    for required in (
-        'docker buildx imagetools inspect --raw "$PROMETHEUS_INDEX_REF"',
-        'docker buildx imagetools inspect --raw "$PROMETHEUS_RUNTIME_REF"',
-        'docker pull --platform linux/amd64 "$PROMETHEUS_RUNTIME_REF"',
-        "--entrypoint /bin/prometheus",
-        '--version > "$evidence_dir/version.txt" 2>&1',
-        r're.findall(r"\brevision: ([0-9a-f]{40})\b", version_text)',
-        "if revisions != [expected_revision]:",
-        'image.get("Id") != config_digest',
+    assert consumer["id"] == "prometheus-image"
+    names = [step["name"] for step in job["steps"]]
+    initial = steps["Checkout immutable PR head Prometheus contracts"]
+    classifier = steps["Classify the fixed regular Prometheus source blobs"]
+    cleanup = steps["Remove fixed trusted Prometheus control checkout"]
+    assert initial["with"] == {
+        "persist-credentials": False,
+        "fetch-depth": 0,
+        "ref": "${{ github.event.pull_request.head.sha }}",
+    }
+    assert fixed["if"] == "${{ success() && github.event_name == 'pull_request' }}"
+    assert classifier["env"] == {
+        "PROMETHEUS_EVENT_HEAD": "${{ steps.prometheus-event.outputs.head }}",
+        "PROMETHEUS_EVENT_BASE": "${{ steps.prometheus-event.outputs.base }}",
+    }
+    assert 'trusted["classify_source_change"](previous, current)' in classifier["run"]
+    selector = steps["Select authenticated Prometheus PR evidence"]
+    assert selector["if"] == fixed["if"]
+    assert selector["id"] == "prometheus-evidence"
+    assert selector["env"] == {
+        "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+        "GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+        "PROMETHEUS_SELECT_SECONDS": "100",
+        "PROMETHEUS_ROUTE_HEAD": "${{ steps.prometheus-route.outputs.head }}",
+        "PROMETHEUS_ROUTE_BASE": "${{ steps.prometheus-route.outputs.base }}",
+        "PROMETHEUS_CLASSIFIED_MODE": "${{ steps.prometheus-route.outputs.mode }}",
+    }
+    assert "secrets." not in str(classifier)
+    assert "Require the trusted base published consumer capability" not in names
+    assert "Bind the unchanged PR admission after trusted cleanup" not in names
+    assert cleanup["if"] == (
+        "${{ always() && github.event_name == 'pull_request' && "
+        "(steps.prometheus-control-checkout.outcome == 'success' || "
+        "steps.prometheus-control-checkout.outcome == 'failure') }}"
+    )
+    ordered_names = [
+        initial["name"],
+        fixed["name"],
+        classifier["name"],
+        "Select authenticated Prometheus PR evidence",
+        consumer["name"],
+        cleanup["name"],
+        "Check canonical Prometheus config with exact-image promtool",
+    ]
+    assert [names.index(name) for name in ordered_names] == sorted(
+        names.index(name) for name in ordered_names
+    )
+    control_bytes = pinned_prometheus_control_bytes(REPO_ROOT, fixed["with"]["ref"])
+    control_blob = hashlib.sha1(
+        b"blob " + str(len(control_bytes)).encode("ascii") + b"\0" + control_bytes,
+        usedforsecurity=False,
+    ).hexdigest()
+    control_object = f"100644 blob {control_blob}\\tscripts/ci/prometheus_source_image.py\\0"
+    for program in (
+        classifier["run"],
+        steps["Select authenticated Prometheus PR evidence"]["run"],
+        consumer["run"],
     ):
-        assert required in cross_bind_run
-    assert "PROMETHEUS_TAG_REF" not in cross_bind_run
-    assert "main-distroless" not in cross_bind_run
-
-    scan_run = steps["Scan exact Prometheus image without suppressions"]["run"]
+        assert str(len(control_bytes)) in program
+        assert control_object in program
+        assert hashlib.sha256(control_bytes).hexdigest() in program
+        assert "Prometheus_control_interface_HOLD" in program
+    assert "historical_pr_candidate" in consumer["run"]
+    assert 'trusted["one_object"](raw).get("admission")' in consumer["run"]
+    assert job["permissions"] == {
+        "contents": "read",
+        "actions": "read",
+        "packages": "read",
+        "pull-requests": "read",
+    }
+    assert "environment" not in job
+    assert job["env"] == {
+        "PROMETHEUS_CONSUME_SECONDS": "900",
+        "PROMETHEUS_CLEANUP_SECONDS": "120",
+        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.ALERTMANAGER_CD_PR_JOB_TIMEOUT_MINUTES || '190') }}",
+        "ALERTMANAGER_CALLER_KIND": "shared-pr",
+    }
+    assert consumer["env"] == {
+        "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+        "GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+        "GHCR_READ_TOKEN": "${{ github.event_name == 'pull_request' && steps.prometheus-evidence.outcome == 'success' && steps.prometheus-evidence.outputs.mode == 'unchanged_pr_published' && secrets.GITHUB_TOKEN || github.event_name != 'pull_request' && steps.prometheus-route.outputs.mode == 'trusted_published' && secrets.GHCR_READ_TOKEN || '' }}",
+        "PROMETHEUS_CREDENTIAL_ROUTE": "${{ github.event_name == 'pull_request' && steps.prometheus-evidence.outputs.mode || github.event_name != 'pull_request' && steps.prometheus-route.outputs.mode || '' }}",
+        "PROMETHEUS_ROUTE_HEAD": "${{ steps.prometheus-evidence.outputs.head }}",
+        "PROMETHEUS_ROUTE_BASE": "${{ steps.prometheus-evidence.outputs.base }}",
+    }
+    assert not any(
+        step.get("uses", "").startswith("docker/login-action@")
+        or "docker login" in step.get("run", "")
+        or "DOCKER_CONFIG" in step.get("env", {})
+        for step in job["steps"]
+    )
+    scan = steps["Scan exact Prometheus image without suppressions"]
     for required in (
         "--scanners vuln,secret",
         "--severity CRITICAL,HIGH",
@@ -3368,9 +4578,1240 @@ def test_prometheus_cd_security_job_cross_binds_v2_digest_and_revision() -> None
         '--ignorefile "$TRIVY_IGNORE_FILE"',
         '"$PROMETHEUS_RUNTIME_REF"',
     ):
-        assert required in scan_run
-    assert "--ignore-unfixed" not in scan_run
-    assert "continue-on-error" not in scan_run
+        assert required in scan["run"]
+    assert "continue-on-error" not in str(job)
+    for step in job["steps"]:
+        if "docker run" in step.get("run", ""):
+            assert "GHCR_READ_TOKEN" not in step.get("env", {})
+            assert "GITHUB_TOKEN" not in step.get("env", {})
+            assert "DOCKER_CONFIG" not in step.get("env", {})
+
+
+def _prometheus_cd_python(step: dict[str, object]) -> str:
+    run = str(step["run"])
+    return run.split("<<'PY'\n", 1)[1].split("\nPY", 1)[0]
+
+
+# Synthetic transport and historical producer inputs for the separately pinned control.
+# The real classification, publication observer, selector and fresh consume binding execute.
+_PROMETHEUS_SELECTOR_API_FIXTURE = """
+def read_image_manifest(path):
+    producer = {"pr_number": 2477, "source_head": "1"*40, "source_ref": "synthetic"}
+    inputs = {"source": {"derived_locks": XNET060_INCUMBENT_LOCKS}}
+    return {"candidate": {"producer": producer}, "inputs": inputs}
+def authenticate_pr_source(*args): return {}
+def authenticate_producer_inputs(*args): pass
+def _historical_selected_files(api, manifest, base, head, current):
+    return "3"*40, current
+class GitHubRead(GitHubRead):
+    def __init__(self, private, evidence, deadline, cleanup):
+        self.private, self.deadline = private, deadline
+        self.selecting = private.name == "GitHub-private"
+        self.outcome = os.environ["SYNTHETIC_OUTCOME"]
+        self.event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+        if self.selecting:
+            assert os.environ["GH_TOKEN"] == os.environ["GITHUB_TOKEN"] == "synthetic.ephemeral.reader"
+            assert not os.environ.get("GHCR_READ_TOKEN")
+            assert cleanup == 120 and 60 < deadline-time.monotonic() <= 100
+            private.mkdir()
+            with Path(os.environ["SYNTHETIC_TRACE"]).open("a") as stream: print(json.dumps("CONTROL-select"), file=stream)
+    def source_files(self, ref, names):
+        env = {"PATH": "/usr/bin:/bin", "GIT_NO_REPLACE_OBJECTS": "1"}
+        return {name: subprocess.check_output(["/usr/bin/git", "show", ref+":"+name], env=env) for name in names}
+    def json(self, endpoint):
+        pr = self.event["pull_request"]
+        if endpoint.endswith("/pulls/2477"):
+            if self.outcome in {"selector-api-error", "selector-api-and-cleanup-error"}: raise QualificationError("synthetic_selector_api")
+            live = {"state": "open", **pr}
+            if self.outcome == "selector-base-retarget": live["base"] = {**pr["base"], "ref": "release"}
+            if self.outcome == "selector-head-drift": live["head"] = {**pr["head"], "sha": "e"*40}
+            return live
+        base = pr["base"]["sha"]
+        state = {"status": "completed", "conclusion": "success"}
+        run = {"id": 12, "run_attempt": 1, "workflow_id": 42, "head_sha": base,
+               "head_branch": "main", "event": "push", "path": ".github/workflows/build.yml",
+               "repository": {"id": 1043311030}, "head_repository": {"id": 1043311030}, **state}
+        empty = self.outcome == "unchanged-candidate" or self.outcome == "selector-consumer-drift" and self.selecting
+        if "/workflows/build.yml/runs?" in endpoint:
+            if self.outcome == "selector-malformed": return {"total_count": "1"}
+            return {"total_count": 0 if empty else 1, "workflow_runs": [] if empty else [run]}
+        if "/jobs?" in endpoint:
+            job = {"id": 121, "run_id": 12, "run_attempt": 1, "head_sha": base,
+                   "name": "prometheus-publish", **state}
+            jobs = [job, {**job, "id": 122}] if self.outcome == "selector-ambiguous" else [job]
+            return {"total_count": len(jobs), "jobs": jobs}
+        assert endpoint.endswith("/runs/12")
+        return run
+    def close(self):
+        if self.selecting:
+            with Path(os.environ["SYNTHETIC_TRACE"]).open("a") as stream: print(json.dumps("CONTROL-selector-close"), file=stream)
+            if self.outcome in {"selector-cleanup-error", "selector-api-and-cleanup-error"}: raise QualificationError("synthetic_selector_cleanup")
+            if self.outcome != "selector-private-remains": self.private.rmdir()
+"""
+
+
+def _synthetic_fixed_prometheus_control(
+    repository: Path, environment: dict[str, str], programs: tuple[str, ...], *, revision: str
+) -> tuple[str, ...]:
+    """Run the real canonical classifier; substitute only image/API work and fixed coordinates.
+
+    Actual workflow Git/control checks still run. This synthetic consumer grants
+    no native image, original-producer, publisher or authenticated API proof.
+    """
+    production_bytes = pinned_prometheus_control_bytes(REPO_ROOT, revision)
+    production_blob = hashlib.sha1(
+        b"blob " + str(len(production_bytes)).encode("ascii") + b"\0" + production_bytes,
+        usedforsecurity=False,
+    ).hexdigest()
+    production_object = f"100644 blob {production_blob}\\tscripts/ci/prometheus_source_image.py\\0"
+    for program in programs:
+        assert program.count(revision) == 1
+        assert program.count(production_object) == 1
+        assert str(len(production_bytes)) in program
+        assert hashlib.sha256(production_bytes).hexdigest() in program
+    object_failure = environment["SYNTHETIC_OUTCOME"] in {
+        "changed-control-object",
+        "changed-consumer-control-object",
+        "changed-selector-control-object",
+    }
+    import_marker = (
+        "with Path(os.environ['SYNTHETIC_TRACE']).with_name('control-imports').open('a') as stream: stream.write('import\\n')\n"
+        if object_failure
+        else ""
+    )
+    control = repository / "artifacts/orchestration/prometheus-control"
+    helper = control / "scripts/ci/prometheus_source_image.py"
+    helper.parent.mkdir(parents=True)
+    helper.write_bytes(
+        production_bytes
+        + b"\n"
+        + _PROMETHEUS_SELECTOR_API_FIXTURE.encode()
+        + (
+            import_marker + "_fixture_real_classifier=classify_source_change\n"
+            "def classify_source_change(base, head):\n"
+            " if os.environ.get('GH_TOKEN'): return _fixture_real_classifier(base, head)\n"
+            " assert not any(os.environ.get(key) for key in ('GH_TOKEN','GITHUB_TOKEN','GHCR_READ_TOKEN','GHCR_TOKEN','GH_ENTERPRISE_TOKEN','GITHUB_ENTERPRISE_TOKEN','DOCKER_CONFIG','DOCKER_AUTH_CONFIG'))\n"
+            " with Path(os.environ['SYNTHETIC_TRACE']).open('a') as stream: stream.write(json.dumps('CONTROL-classify')+'\\n')\n"
+            " return _fixture_real_classifier(base, head)\n"
+            "def consume_image(work, material, seconds, cleanup):\n"
+            " assert material==Path(os.environ['GITHUB_WORKSPACE'])\n"
+            " assert seconds==900 and cleanup==120\n"
+            " assert os.environ['GH_TOKEN']=='synthetic.ephemeral.reader'\n"
+            " route=os.environ['PROMETHEUS_CREDENTIAL_ROUTE']\n"
+            " assert route in ('changed_pr_candidate','historical_pr_candidate','unchanged_pr_published')\n"
+            " assert bool(os.environ.get('GHCR_READ_TOKEN'))==(route=='unchanged_pr_published')\n"
+            " trace=Path(os.environ['SYNTHETIC_TRACE'])\n"
+            " def record(value):\n"
+            "  with trace.open('a') as stream: stream.write(json.dumps(value)+'\\n')\n"
+            " event=json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())\n"
+            " api=GitHubRead(work/'private',work/'evidence',time.monotonic()+60,cleanup)\n"
+            " try:\n"
+            "  fresh=event_admission(api,material,event,'pull_request',event['pull_request']['head']['sha'])\n"
+            "  _bind_consumer_route(event,'pull_request',event['pull_request']['head']['sha'],fresh)\n"
+            "  _require_consumer_current(api,event,'pull_request',event['pull_request']['head']['sha'])\n"
+            " finally: api.close()\n"
+            " record('CONTROL-consume')\n"
+            " outcome=os.environ['SYNTHETIC_OUTCOME']\n"
+            " if outcome in ('changed-api-failure','historical-api-failure'): raise QualificationError('synthetic_API_failed')\n"
+            " if outcome in ('changed-cleanup-failure','historical-cleanup-failure'): raise QualificationError('synthetic_cleanup_failed')\n"
+            " private=Path(os.environ['RUNNER_TEMP'])/'synthetic-registry-state'\n"
+            " if route=='unchanged_pr_published': private.write_text('synthetic config placeholder')\n"
+            " if outcome=='cleanup-failure': raise QualificationError('synthetic_owned_cleanup_failed')\n"
+            " if private.exists(): private.unlink()\n"
+            " record('CONTROL-cleanup')\n"
+            " if outcome=='consume-failure': raise QualificationError('synthetic_original_consumer_failed')\n"
+            " event=json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())\n"
+            " mode='unchanged_published' if route=='unchanged_pr_published' else route\n"
+            " admission={'mode':mode,'head':event['pull_request']['head']['sha'],'publisher_head':event['pull_request']['base']['sha'] if route=='unchanged_pr_published' else None}\n"
+            " selection={'manifest_digest':'sha256:'+ '1'*64,'config_digest':'sha256:'+ '2'*64,'source_revision':'3'*40,'runtime_ref':'synthetic@sha256:'+ '1'*64}\n"
+            " runtime_ref=selection['runtime_ref'] if route=='unchanged_pr_published' else selection['config_digest']\n"
+            " native_id=selection['config_digest']\n"
+            " if route=='unchanged_pr_published' and outcome!='unchanged-published-config':\n"
+            "  native_id=selection['manifest_digest']\n"
+            " result={'admission':dict(admission),'selection':selection,\n"
+            "         'runtime_ref':runtime_ref,'native_image':{'Id':native_id}}\n"
+            " if outcome=='missing-runtime-ref': del result['runtime_ref']\n"
+            " if outcome=='swapped-runtime-ref': result['runtime_ref']=selection['config_digest'] if route=='unchanged_pr_published' else selection['runtime_ref']\n"
+            " if outcome=='head-drift': admission['head']='f'*40\n"
+            " if outcome=='base-drift': admission['publisher_head']='f'*40\n"
+            " if outcome=='mode-drift': admission['mode']='changed_pr_candidate'\n"
+            " (work/'evidence').mkdir(parents=True)\n"
+            " raw=json.dumps({'admission':admission})\n"
+            " if outcome=='malformed-result': raw='{invalid'\n"
+            " if outcome!='missing-result': (work/'evidence/consumer.json').write_text(raw)\n"
+            " return result\n"
+            + (
+                "classify_source_change=None\n"
+                if environment["SYNTHETIC_OUTCOME"] == "unsupported-control"
+                else ""
+            )
+        ).encode()
+    )
+    helper.chmod(0o644)
+
+    def git(*args: str) -> str:
+        """Bind the synthetic fixed checkout through real isolated Git objects."""
+        completed = subprocess.run(
+            ["/usr/bin/git", *safe_git_config_args(), *args],
+            cwd=control,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return completed.stdout.strip()
+
+    git("init", "--template=", "-q")
+    git("config", "--local", "maintenance.auto", "false")
+    git("config", "--local", "gc.auto", "0")
+    git("add", "scripts/ci/prometheus_source_image.py")
+    git("commit", "-qm", "synthetic fixed control")
+    fixture_revision = git("rev-parse", "HEAD")
+    blob = git("rev-parse", "HEAD:scripts/ci/prometheus_source_image.py")
+    raw = helper.read_bytes()
+    rebound = tuple(
+        program.replace(revision, fixture_revision)
+        .replace(production_blob, blob)
+        .replace(str(len(production_bytes)), str(len(raw)))
+        .replace(
+            hashlib.sha256(production_bytes).hexdigest(),
+            hashlib.sha256(raw).hexdigest(),
+        )
+        for program in programs
+    )
+    variant = environment["SYNTHETIC_OUTCOME"]
+    if object_failure:
+        target = {
+            "changed-control-object": 0,
+            "changed-selector-control-object": 1,
+            "changed-consumer-control-object": 2,
+        }[variant]
+        native_object = f"100644 blob {blob}\\tscripts/ci/prometheus_source_image.py\\0"
+        assert rebound[target].count(native_object) == 1
+        rebound = tuple(
+            (
+                program.replace(native_object, native_object.replace(blob, "0" * 40))
+                if index == target
+                else program
+            )
+            for index, program in enumerate(rebound)
+        )
+    if variant.endswith("control-bytes"):
+        helper.write_text("raise SystemExit('malicious control must not execute')\n")
+    elif variant.endswith("control-mode"):
+        helper.chmod(0o755)
+    elif variant.endswith("control-symlink"):
+        original = helper.with_suffix(".saved")
+        helper.rename(original)
+        helper.symlink_to(original)
+    elif variant.endswith("control-ref"):
+        (control / "different.txt").write_text("different revision\n")
+        git("add", "different.txt")
+        git("commit", "-qm", "wrong control revision")
+    return rebound
+
+
+def _prometheus_cd_route_fixture(tmp_path: Path, variant: str) -> tuple[Path, dict[str, str]]:
+    """Real finite B/H Git data, with a separate ordinary PR startup canary."""
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    command_directory = tmp_path / "synthetic-bin"
+    command_directory.mkdir()
+    docker = command_directory / "docker"
+    docker.write_text(
+        f"#!{sys.executable}\n"
+        "import json,os,sys\nfrom pathlib import Path\n"
+        "commands={\n"
+        " ('version','--format','client={{json .Client.Version}} server={{json .Server.Version}}'):'DOCKER-version',\n"
+        " ('info','--format','driver={{json .Driver}} driver_status={{json .DriverStatus}} os={{json .OSType}} arch={{json .Architecture}}'):'DOCKER-info',\n"
+        "}\n"
+        "command=commands.get(tuple(sys.argv[1:]))\n"
+        "if command is None: raise SystemExit('unexpected_synthetic_docker_command')\n"
+        "with Path(os.environ['SYNTHETIC_TRACE']).open('a') as stream: stream.write(json.dumps(command)+'\\n')\n"
+        "if os.environ['SYNTHETIC_OUTCOME']=='metadata-failure': raise SystemExit('synthetic_docker_metadata_failed')\n"
+        "print('synthetic Docker metadata')\n"
+    )
+    docker.chmod(0o755)
+    environment = git_env_without_parent_state()
+    for key in (
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GHCR_READ_TOKEN",
+        "GHCR_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+        "DOCKER_CONFIG",
+        "DOCKER_AUTH_CONFIG",
+    ):
+        environment.pop(key, None)
+    environment.update(
+        {
+            "PATH": os.pathsep.join(
+                (str(command_directory), str(Path(sys.executable).parent), os.defpath)
+            ),
+            "HOME": str(tmp_path),
+            "LANG": "C",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_COUNT": "0",
+            "GIT_AUTHOR_NAME": "Synthetic Fixture",
+            "GIT_COMMITTER_NAME": "Synthetic Fixture",
+            "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+            "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+            "GITHUB_REPOSITORY": "Katsiarynakavaleuskaya/PulsePlate",
+            "GITHUB_EVENT_NAME": "pull_request",
+            "GITHUB_REF": "refs/pull/2477/merge",
+            "GITHUB_RUN_ID": "123",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "RUNNER_TEMP": str(tmp_path),
+            "PROMETHEUS_CONSUME_SECONDS": "900",
+            "PROMETHEUS_CLEANUP_SECONDS": "120",
+            "SYNTHETIC_TRACE": str(tmp_path / "trace.jsonl"),
+            "SYNTHETIC_OUTCOME": variant,
+        }
+    )
+
+    def git(*arguments: str) -> str:
+        """Create only this fixture's bounded native B/H repository history."""
+        result = subprocess.run(
+            ["/usr/bin/git", *safe_git_config_args(), *arguments],
+            cwd=repository,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return result.stdout.strip()
+
+    git("init", "--template=", "-q")
+    git("config", "--local", "maintenance.auto", "false")
+    git("config", "--local", "gc.auto", "0")
+    raw_paths = (*prometheus_source.PRODUCER_FILES, prometheus_source.MANIFEST_PATH)
+    files = {
+        raw_paths[0]: b"# synthetic unchanged material helper; never a credentialed executable\n",
+        raw_paths[1]: b"name: synthetic fixed producer recipe\n",
+        raw_paths[2]: b"# synthetic fixed Containerfile data\n",
+        raw_paths[3]: b'{"synthetic": "published"}',
+    }
+    for relative, raw in files.items():
+        path = repository / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        path.chmod(0o644)
+    (repository / "scripts/__init__.py").write_text("")
+    (repository / "scripts/ci/__init__.py").write_text("")
+    source_fault = re.fullmatch(r"(base|head)-source-([0-3])-(missing|mode|empty)", variant)
+
+    def source_fault_at(side: str) -> None:
+        """Keep each invalid native file attached to its intended B or H seam."""
+        if source_fault is None or source_fault[1] != side:
+            return
+        target = repository / raw_paths[int(source_fault[2])]
+        if source_fault[3] == "missing":
+            target.unlink()
+        elif source_fault[3] == "mode":
+            target.chmod(0o755)
+        else:
+            target.write_bytes(b"")
+
+    helper = repository / raw_paths[0]
+    manifest = repository / raw_paths[3]
+    if variant == "missing-helper":
+        helper.unlink()
+    if variant == "base-wrong-mode":
+        manifest.unlink()
+        manifest.symlink_to("untrusted-manifest")
+    source_fault_at("base")
+    git("add", ".")
+    git("commit", "-qm", "synthetic base")
+    base = git("rev-parse", "HEAD")
+    # Restore valid H prerequisites for every independent B-file negative.
+    for relative, raw in files.items():
+        path = repository / relative
+        if path.is_symlink():
+            path.unlink()
+        path.write_bytes(raw)
+        path.chmod(0o644)
+    changed = variant in {"changed", "wrong-mode", "manifest-and-helper"} or variant.startswith(
+        "changed-"
+    )
+    historical = variant.startswith("historical") or variant == "helper-recipe-drift"
+    if changed:
+        manifest.write_text('{"synthetic": "candidate"}')
+    if historical or variant == "manifest-and-helper":
+        helper.write_text(
+            "import json,os\nfrom pathlib import Path\n"
+            "with Path(os.environ['SYNTHETIC_TRACE']).open('a') as stream: stream.write(json.dumps('PR-helper-import')+'\\n')\n"
+            "if any(os.environ.get(key) for key in ('GH_TOKEN','GITHUB_TOKEN','GHCR_READ_TOKEN')): raise SystemExit('PR_credential_overlap')\n"
+        )
+    if variant in {"helper-recipe-drift", "recipe-only"}:
+        (repository / raw_paths[1]).write_text("name: synthetic changed recipe\n")
+    if variant == "wrong-mode":
+        manifest.unlink()
+        manifest.symlink_to("untrusted-manifest")
+    if variant == "executable-manifest":
+        manifest.chmod(0o755)
+    if variant == "missing-manifest":
+        manifest.unlink()
+    (repository / "scripts/__init__.py").write_text(
+        "import json,os\nfrom pathlib import Path\n"
+        "with Path(os.environ['SYNTHETIC_TRACE']).open('a') as stream: stream.write(json.dumps('PR-import')+'\\n')\n"
+        "if any(os.environ.get(key) for key in ('GH_TOKEN','GITHUB_TOKEN','GHCR_READ_TOKEN')): raise SystemExit('PR_credential_overlap')\n"
+    )
+    if variant != "unselected":
+        selected = repository / "deploy/systemd/synthetic-selected.txt"
+        selected.parent.mkdir(parents=True)
+        selected.write_text("synthetic selected OBS2A surface\n")
+    source_fault_at("head")
+    git("add", ".")
+    if variant == "submodule-manifest":
+        git("update-index", "--cacheinfo", "160000," + base + "," + raw_paths[3])
+    git("commit", "-qm", "synthetic PR")
+    head = git("rev-parse", "HEAD")
+    identity = {"id": 1043311030, "full_name": "Katsiarynakavaleuskaya/PulsePlate"}
+    event = {
+        "repository": identity,
+        "number": 2477,
+        "pull_request": {
+            "head": {"sha": head, "repo": dict(identity)},
+            "base": {"sha": base, "ref": "main", "repo": dict(identity)},
+        },
+    }
+    if variant == "fork":
+        event["pull_request"]["head"]["repo"]["id"] = 999
+    if variant == "bad-sha":
+        event["pull_request"]["base"]["sha"] = ""
+    if variant == "missing-object":
+        event["pull_request"]["head"]["sha"] = "f" * 40
+    event_file = tmp_path / "event.json"
+    event_file.write_text(json.dumps(event))
+    environment.update(
+        GITHUB_EVENT_PATH=str(event_file),
+        GITHUB_SHA="a" * 40,
+        GITHUB_WORKSPACE=str(repository),
+        OBS2A_BASE_SHA=base,
+        OBS2A_HEAD_SHA=head,
+    )
+    git("checkout", "--detach", "-q", base if variant == "wrong-checkout" else head)
+    return repository, environment
+
+
+def _run_prometheus_pr_selector(
+    repository: Path,
+    environment: dict[str, str],
+    step: dict[str, Any],
+    output: Path,
+    *,
+    budget: int,
+) -> subprocess.CompletedProcess[str]:
+    classified = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    environment.update(
+        PROMETHEUS_ROUTE_HEAD=classified["head"],
+        PROMETHEUS_ROUTE_BASE=classified["base"],
+        PROMETHEUS_CLASSIFIED_MODE=classified["mode"],
+        PROMETHEUS_SELECT_SECONDS=step["env"]["PROMETHEUS_SELECT_SECONDS"],
+        ALERTMANAGER_JOB_TIMEOUT_MINUTES=str(budget),
+        ALERTMANAGER_GENERIC_NATIVE_MINUTES="40",
+        ALERTMANAGER_LINT_CHECK_MINUTES="60",
+    )
+    env = {
+        **environment,
+        "GH_TOKEN": "synthetic.ephemeral.reader",
+        "GITHUB_TOKEN": "synthetic.ephemeral.reader",
+    }
+    outcome = env["SYNTHETIC_OUTCOME"]
+    if outcome == "selector-old-budget":
+        env["PROMETHEUS_SELECT_SECONDS"] = "60"
+    elif outcome == "selector-oversized-budget":
+        env["PROMETHEUS_SELECT_SECONDS"] = "101"
+    elif outcome == "selector-registry-env":
+        env["GHCR_READ_TOKEN"] = "synthetic.registry.reader"
+    elif outcome == "selector-missing-api":
+        env.pop("GH_TOKEN")
+    elif outcome == "selector-coordinate-drift":
+        env["PROMETHEUS_ROUTE_BASE"] = "e" * 40
+    output.write_text("")
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", _prometheus_cd_python(step)],
+        cwd=repository,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=20,
+        check=False,
+    )
+    if result.returncode:
+        assert not output.read_bytes()
+    else:
+        admitted = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        assert admitted["head"] == classified["head"] and admitted["base"] == classified["base"]
+        assert not (
+            Path(env["RUNNER_TEMP"]) / "prometheus-pr-selection-123-1/GitHub-private"
+        ).exists()
+        environment.update(
+            PROMETHEUS_ROUTE_HEAD=admitted["head"], PROMETHEUS_ROUTE_BASE=admitted["base"]
+        )
+    return result
+
+
+@pytest.mark.parametrize(
+    "variant,diagnostic",
+    [
+        ("changed", None),
+        ("unchanged", None),
+        ("unchanged-published-config", None),
+        ("historical", None),
+        ("manifest-and-helper", None),
+        ("recipe-only", None),
+        ("unchanged-candidate", None),
+        ("selector-consumer-drift", "consumer_route_binding"),
+        ("selector-base-retarget", "consumer_actual_open_PR"),
+        ("selector-head-drift", "consumer_actual_open_PR"),
+        ("selector-malformed", "GitHub_finite_page_count"),
+        ("selector-ambiguous", "publication_predecessor_publisher_ambiguous"),
+        ("selector-registry-env", "Prometheus_selection_credentials_HOLD"),
+        ("selector-coordinate-drift", "Prometheus_material_revision_HOLD"),
+        ("selector-api-error", "synthetic_selector_api"),
+        ("selector-api-and-cleanup-error", "synthetic_selector_api,synthetic_selector_cleanup"),
+        ("selector-missing-api", "Prometheus_selection_API_credential_HOLD"),
+        ("selector-cleanup-error", "synthetic_selector_cleanup"),
+        ("selector-private-remains", "Prometheus_selection_cleanup_HOLD"),
+        ("selector-small-budget", "Prometheus_selection_enclosing_budget_HOLD"),
+        ("selector-old-budget", "Prometheus_selection_budget_HOLD"),
+        ("selector-oversized-budget", "Prometheus_selection_budget_HOLD"),
+        ("changed-selector-control-object", "Prometheus_control_object_HOLD"),
+        ("metadata-failure", "synthetic_docker_metadata_failed"),
+        ("changed-control-bytes", "Prometheus_control_bytes_HOLD"),
+        ("changed-control-mode", "Prometheus_control_mode_HOLD"),
+        ("changed-control-symlink", "Prometheus_control_path_HOLD"),
+        ("changed-control-ref", "Prometheus_control_revision_HOLD"),
+        ("changed-control-object", "Prometheus_control_object_HOLD"),
+        ("changed-consumer-control-object", "Prometheus_control_object_HOLD"),
+        ("unsupported-control", "Prometheus_control_interface_HOLD"),
+        ("changed-api-failure", "synthetic_API_failed"),
+        ("changed-cleanup-failure", "synthetic_cleanup_failed"),
+        ("historical-api-failure", "synthetic_API_failed"),
+        ("historical-cleanup-failure", "synthetic_cleanup_failed"),
+        ("historical-registry-token", "Prometheus_candidate_registry_HOLD"),
+        ("classification-token", "Prometheus_classification_credential_HOLD"),
+        ("helper-recipe-drift", "source_change_recipe_drift"),
+        ("fork", "Prometheus_event_identity_HOLD"),
+        ("bad-sha", "Prometheus_event_identity_HOLD"),
+        ("missing-object", "Prometheus_git_object_HOLD"),
+        ("wrong-mode", "Prometheus_regular_blob_HOLD"),
+        ("executable-manifest", "Prometheus_regular_blob_HOLD"),
+        ("missing-manifest", "Prometheus_regular_blob_HOLD"),
+        ("submodule-manifest", "Prometheus_regular_blob_HOLD"),
+        ("base-wrong-mode", "Prometheus_regular_blob_HOLD"),
+        ("wrong-checkout", "Prometheus_checkout_binding_HOLD"),
+        ("missing-helper", "Prometheus_regular_blob_HOLD"),
+        ("unknown-mode", "Prometheus credential route HOLD"),
+        ("head-drift", "Prometheus_unchanged_admission_HOLD"),
+        ("base-drift", "Prometheus_unchanged_admission_HOLD"),
+        ("mode-drift", "Prometheus_unchanged_admission_HOLD"),
+        ("missing-result", "Prometheus_unchanged_result_HOLD"),
+        ("malformed-result", "JSONDecodeError"),
+        ("consume-failure", "synthetic_original_consumer_failed"),
+        ("missing-runtime-ref", "Prometheus_route_runtime_ref_HOLD"),
+        ("swapped-runtime-ref", "Prometheus_route_runtime_ref_HOLD"),
+        ("cleanup-failure", "synthetic_owned_cleanup_failed"),
+        *[
+            (f"{side}-source-{index}-{fault}", "Prometheus_regular_blob_HOLD")
+            for side in ("base", "head")
+            for index in range(4)
+            for fault in ("missing", "mode")
+        ],
+        *[
+            (
+                f"{side}-source-{index}-empty",
+                "Prometheus_manifest_size_HOLD" if index == 3 else "Prometheus_source_size_HOLD",
+            )
+            for side in ("base", "head")
+            for index in range(4)
+        ],
+    ],
+)
+def test_prometheus_cd_classifies_before_pr_code_and_binds_trusted_handoff(
+    tmp_path: Path, variant: str, diagnostic: str | None
+) -> None:
+    """Actual isolated workflow/Git checks and canonical classifier; image consumer synthetic."""
+    repository, environment = _prometheus_cd_route_fixture(tmp_path, variant)
+    steps = {
+        step["name"]: step
+        for step in yaml.safe_load(CD_WORKFLOW_PATH.read_text())["jobs"][
+            "prometheus-image-security-pr"
+        ]["steps"]
+    }
+    output_file = tmp_path / "outputs"
+    fixed_control = repository / "artifacts/orchestration/prometheus-control"
+    scan_control = tmp_path / "prometheus-consumer-123-1/scan-control.py"
+    fixed_control_bytes: bytes | None = None
+
+    def python_step(name: str) -> subprocess.CompletedProcess[str]:
+        """Execute the actual isolated workflow adapter with synthetic environment."""
+        output_file.write_text("")
+        environment["GITHUB_OUTPUT"] = str(output_file)
+        return subprocess.run(
+            [sys.executable, "-I", "-S", "-c", _prometheus_cd_python(steps[name])],
+            cwd=repository,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    result = python_step("Validate exact Prometheus checkout revisions")
+    mode: str | None = None
+    control_created = False
+    if result.returncode == 0:
+        event_outputs = dict(line.split("=", 1) for line in output_file.read_text().splitlines())
+        event = json.loads(Path(environment["GITHUB_EVENT_PATH"]).read_bytes())
+        assert event_outputs == {
+            "head": event["pull_request"]["head"]["sha"],
+            "base": event["pull_request"]["base"]["sha"],
+        }
+        environment.update(
+            PROMETHEUS_EVENT_HEAD=event_outputs["head"], PROMETHEUS_EVENT_BASE=event_outputs["base"]
+        )
+        classification = steps["Classify the fixed regular Prometheus source blobs"]
+        consumer = steps["Admit retained PR candidate or published immutable subject"]
+        selector = steps["Select authenticated Prometheus PR evidence"]
+        classification["run"], selector["run"], consumer["run"] = (
+            _synthetic_fixed_prometheus_control(
+                repository,
+                environment,
+                (classification["run"], selector["run"], consumer["run"]),
+                revision=steps["Checkout fixed trusted Prometheus control"]["with"]["ref"],
+            )
+        )
+        control_created = True
+        if variant == "classification-token":
+            environment["GH_TOKEN"] = "synthetic.forbidden.classifier.token"
+        result = python_step("Classify the fixed regular Prometheus source blobs")
+        environment.pop("GH_TOKEN", None)
+    if result.returncode == 0:
+        result = _run_prometheus_pr_selector(
+            repository,
+            environment,
+            selector,
+            output_file,
+            budget=187 if variant == "selector-small-budget" else 190,
+        )
+    if result.returncode == 0:
+        route = dict(line.split("=", 1) for line in output_file.read_text().splitlines())
+        mode = "unknown" if variant == "unknown-mode" else route["mode"]
+        if variant in {"changed", "manifest-and-helper"}:
+            assert mode == "changed_pr_candidate"
+        elif variant in {"historical", "unchanged-candidate", "selector-consumer-drift"}:
+            assert mode == "historical_pr_candidate"
+        elif variant in {"unchanged", "unchanged-published-config", "recipe-only"}:
+            assert mode == "unchanged_pr_published"
+        if diagnostic is None:
+            fixed_helper = fixed_control / "scripts/ci/prometheus_source_image.py"
+            fixed_control_bytes = fixed_helper.read_bytes()
+        consumer_env = dict(
+            environment,
+            GH_TOKEN="synthetic.ephemeral.reader",
+            GITHUB_TOKEN="synthetic.ephemeral.reader",
+            GHCR_READ_TOKEN=(
+                "synthetic.registry.reader"
+                if mode == "unchanged_pr_published" or variant == "historical-registry-token"
+                else ""
+            ),
+            PROMETHEUS_CREDENTIAL_ROUTE=mode,
+        )
+        output_file.write_text("")
+        result = subprocess.run(
+            [
+                "/bin/bash",
+                "-c",
+                steps["Admit retained PR candidate or published immutable subject"]["run"],
+            ],
+            cwd=repository,
+            env=consumer_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    if control_created:
+        cleanup = subprocess.run(
+            ["/bin/bash", "-c", steps["Remove fixed trusted Prometheus control checkout"]["run"]],
+            cwd=repository,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert cleanup.returncode == 0, cleanup.stderr
+        assert not fixed_control.exists()
+    trace = tmp_path / "trace.jsonl"
+    observed = (
+        [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
+    )
+    assert "PR-import" not in observed and "PR-helper-import" not in observed
+    assert "synthetic.registry.reader" not in result.stdout + result.stderr
+    if variant in {
+        "changed-control-object",
+        "changed-selector-control-object",
+        "changed-consumer-control-object",
+    }:
+        marker = tmp_path / "control-imports"
+        imports = marker.read_text() if marker.exists() else ""
+        assert imports == (
+            "import\n"
+            * {
+                "changed-control-object": 0,
+                "changed-selector-control-object": 1,
+                "changed-consumer-control-object": 2,
+            }[variant]
+        )
+    if variant == "metadata-failure":
+        assert observed == [
+            "CONTROL-classify",
+            "CONTROL-select",
+            "CONTROL-selector-close",
+            "DOCKER-version",
+        ]
+        assert not (tmp_path / "synthetic-registry-state").exists()
+    if diagnostic is not None:
+        assert result.returncode != 0 and diagnostic in result.stderr
+        assert not scan_control.exists() and not scan_control.is_symlink()
+        return
+    assert result.returncode == 0, result.stderr
+    assert observed == [
+        "CONTROL-classify",
+        "CONTROL-select",
+        "CONTROL-selector-close",
+        "DOCKER-version",
+        "DOCKER-info",
+        "CONTROL-consume",
+        "CONTROL-cleanup",
+    ]
+    assert fixed_control_bytes is not None
+    assert scan_control.is_file() and not scan_control.is_symlink()
+    assert scan_control.read_bytes() == fixed_control_bytes
+    output_lines = output_file.read_text().splitlines()
+    values = dict(line.split("=", 1) for line in output_lines)
+    assert len(output_lines) == len(values)
+    manifest_digest = "sha256:" + "1" * 64
+    config_digest = "sha256:" + "2" * 64
+    published = variant in {"unchanged", "unchanged-published-config", "recipe-only"}
+    native_id = manifest_digest if variant in {"unchanged", "recipe-only"} else config_digest
+    assert values == {
+        "manifest_digest": manifest_digest,
+        "config_digest": config_digest,
+        "native_image_id": native_id,
+        "scan_control_sha256": hashlib.sha256(fixed_control_bytes).hexdigest(),
+        "source_revision": "3" * 40,
+        "runtime_ref": f"synthetic@{manifest_digest}" if published else config_digest,
+    }
+    assert not (tmp_path / "synthetic-registry-state").exists()
+    startup = subprocess.run(
+        [sys.executable, "-c", "import scripts.ci.prometheus_source_image"],
+        cwd=repository,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert startup.returncode == 0, startup.stderr
+    observed = [json.loads(line) for line in trace.read_text().splitlines()]
+    assert observed.index("CONTROL-cleanup") < observed.index("PR-import")
+
+
+@pytest.mark.parametrize(
+    "variant,diagnostic",
+    [
+        ("changed", None),
+        ("unchanged", None),
+        ("historical", None),
+        ("manifest-and-helper", None),
+        ("recipe-only", None),
+        ("unchanged-candidate", None),
+        ("selector-consumer-drift", "consumer_route_binding"),
+        ("selector-base-retarget", "consumer_actual_open_PR"),
+        ("selector-head-drift", "consumer_actual_open_PR"),
+        ("selector-malformed", "GitHub_finite_page_count"),
+        ("selector-ambiguous", "publication_predecessor_publisher_ambiguous"),
+        ("selector-registry-env", "Prometheus_selection_credentials_HOLD"),
+        ("selector-coordinate-drift", "Prometheus_material_revision_HOLD"),
+        ("selector-api-error", "synthetic_selector_api"),
+        ("selector-api-and-cleanup-error", "synthetic_selector_api,synthetic_selector_cleanup"),
+        ("selector-missing-api", "Prometheus_selection_API_credential_HOLD"),
+        ("selector-cleanup-error", "synthetic_selector_cleanup"),
+        ("selector-private-remains", "Prometheus_selection_cleanup_HOLD"),
+        ("selector-small-budget", "Prometheus_selection_enclosing_budget_HOLD"),
+        ("selector-old-budget", "Prometheus_selection_budget_HOLD"),
+        ("selector-oversized-budget", "Prometheus_selection_budget_HOLD"),
+        ("changed-selector-control-object", "Prometheus_control_object_HOLD"),
+        ("unselected", None),
+        ("changed-control-bytes", "Prometheus_control_bytes_HOLD"),
+        ("changed-control-mode", "Prometheus_control_mode_HOLD"),
+        ("changed-control-symlink", "Prometheus_control_path_HOLD"),
+        ("changed-control-ref", "Prometheus_control_revision_HOLD"),
+        ("changed-control-object", "Prometheus_control_object_HOLD"),
+        ("changed-consumer-control-object", "Prometheus_control_object_HOLD"),
+        ("unsupported-control", "Prometheus_control_interface_HOLD"),
+        ("changed-api-failure", "synthetic_API_failed"),
+        ("changed-cleanup-failure", "synthetic_cleanup_failed"),
+        ("historical-api-failure", "synthetic_API_failed"),
+        ("historical-cleanup-failure", "synthetic_cleanup_failed"),
+        ("historical-registry-token", "Prometheus_candidate_registry_HOLD"),
+        ("classification-token", "Prometheus_classification_credential_HOLD"),
+        ("unknown-mode", "Prometheus_credential_route_HOLD"),
+        ("head-drift", "Prometheus_unchanged_admission_HOLD"),
+        ("base-drift", "Prometheus_unchanged_admission_HOLD"),
+        ("mode-drift", "Prometheus_unchanged_admission_HOLD"),
+        ("missing-runtime-ref", "Prometheus_route_runtime_ref_HOLD"),
+        ("swapped-runtime-ref", "Prometheus_route_runtime_ref_HOLD"),
+        ("missing-result", "Prometheus_unchanged_result_HOLD"),
+        ("malformed-result", "JSONDecodeError"),
+        ("material-head-drift", "Prometheus_material_revision_HOLD"),
+        ("wrong-event", "Prometheus_material_revision_HOLD"),
+        ("classification-wrong-event", "Prometheus_event_identity_HOLD"),
+    ],
+)
+def test_prometheus_ci_trusted_control_precedes_first_pr_import(
+    tmp_path: Path, variant: str, diagnostic: str | None
+) -> None:
+    repository, environment = _prometheus_cd_route_fixture(tmp_path, variant)
+    event = json.loads(Path(environment["GITHUB_EVENT_PATH"]).read_bytes())
+    steps = {
+        step["name"]: step
+        for step in yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text())["jobs"][
+            "lint"
+        ]["steps"]
+        if "name" in step
+    }
+    output = tmp_path / "outputs"
+    environment.update(
+        GITHUB_OUTPUT=str(output),
+        PROMETHEUS_EVENT_HEAD=event["pull_request"]["head"]["sha"],
+        PROMETHEUS_EVENT_BASE=event["pull_request"]["base"]["sha"],
+    )
+    output.write_text("")
+    selected = subprocess.run(
+        ["/bin/bash", "-c", steps["Select native OBS2A material before PR startup"]["run"]],
+        cwd=repository,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert selected.returncode == 0, selected.stderr
+    assert output.read_text() == (
+        "selected=false\n" if variant == "unselected" else "selected=true\n"
+    )
+    if variant == "unselected":
+        assert not (repository / "artifacts/orchestration/prometheus-control").exists()
+        return
+    classification = steps["Classify the fixed regular Prometheus source blobs"]
+    consumer = steps["Consume exact Prometheus subject before PR startup"]
+    selector = steps["Select authenticated Prometheus PR evidence"]
+    classification["run"], selector["run"], consumer["run"] = _synthetic_fixed_prometheus_control(
+        repository,
+        environment,
+        (classification["run"], selector["run"], consumer["run"]),
+        revision=steps["Checkout fixed trusted Prometheus control"]["with"]["ref"],
+    )
+    output.write_text("")
+    if variant == "classification-token":
+        environment["GH_TOKEN"] = "synthetic.forbidden.classifier.token"
+    if variant == "classification-wrong-event":
+        environment["GITHUB_EVENT_NAME"] = "push"
+    result = subprocess.run(
+        ["/bin/bash", "-c", classification["run"]],
+        cwd=repository,
+        env=environment,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    environment.pop("GH_TOKEN", None)
+    if result.returncode == 0:
+        result = _run_prometheus_pr_selector(
+            repository,
+            environment,
+            selector,
+            output,
+            budget=214 if variant == "selector-small-budget" else 215,
+        )
+    if result.returncode == 0:
+        route = dict(line.split("=", 1) for line in output.read_text().splitlines())["mode"]
+        expected = (
+            "historical_pr_candidate"
+            if variant.startswith("historical")
+            or variant in {"unchanged-candidate", "selector-consumer-drift"}
+            else (
+                "changed_pr_candidate"
+                if variant in {"changed", "manifest-and-helper"} or variant.startswith("changed-")
+                else "unchanged_pr_published"
+            )
+        )
+        assert route == expected
+        if variant == "unknown-mode":
+            route = "unknown"
+        if variant == "material-head-drift":
+            subprocess.run(
+                [
+                    "/usr/bin/git",
+                    *safe_git_config_args(),
+                    "checkout",
+                    "--detach",
+                    "-q",
+                    event["pull_request"]["base"]["sha"],
+                ],
+                cwd=repository,
+                env=environment,
+                capture_output=True,
+                check=True,
+            )
+        if variant == "wrong-event":
+            environment["GITHUB_EVENT_NAME"] = "push"
+        credentials = dict(
+            environment,
+            GH_TOKEN="synthetic.ephemeral.reader",
+            GITHUB_TOKEN="synthetic.ephemeral.reader",
+            GHCR_READ_TOKEN=(
+                "synthetic.registry.reader"
+                if route == "unchanged_pr_published" or variant == "historical-registry-token"
+                else ""
+            ),
+            PROMETHEUS_CREDENTIAL_ROUTE=route,
+        )
+        output.write_text("")
+        result = subprocess.run(
+            ["/bin/bash", "-c", consumer["run"]],
+            cwd=repository,
+            env=credentials,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+    cleanup = subprocess.run(
+        ["/bin/bash", "-c", steps["Remove fixed trusted Prometheus control checkout"]["run"]],
+        cwd=repository,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cleanup.returncode == 0, cleanup.stderr
+    assert not (repository / "artifacts/orchestration/prometheus-control").exists()
+    trace = tmp_path / "trace.jsonl"
+    observed = (
+        [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
+    )
+    assert "PR-import" not in observed and "PR-helper-import" not in observed
+    assert "synthetic.ephemeral.reader" not in result.stdout + result.stderr
+    if variant in {
+        "changed-control-object",
+        "changed-selector-control-object",
+        "changed-consumer-control-object",
+    }:
+        marker = tmp_path / "control-imports"
+        imports = marker.read_text() if marker.exists() else ""
+        assert imports == (
+            "import\n"
+            * {
+                "changed-control-object": 0,
+                "changed-selector-control-object": 1,
+                "changed-consumer-control-object": 2,
+            }[variant]
+        )
+    if diagnostic is not None:
+        assert result.returncode != 0 and diagnostic in result.stderr
+        return
+    assert result.returncode == 0, result.stderr
+    assert observed == [
+        "CONTROL-classify",
+        "CONTROL-select",
+        "CONTROL-selector-close",
+        "CONTROL-consume",
+        "CONTROL-cleanup",
+    ]
+    names = list(steps)
+    assert (
+        names.index("Remove fixed trusted Prometheus control checkout")
+        < names.index("Restore lint workflow revision")
+        < names.index("Verify lint workflow revision")
+        < names.index("Setup Python environment")
+    )
+    assert steps["Restore lint workflow revision"]["with"] == {
+        "ref": "${{ github.sha }}",
+        "fetch-depth": 0,
+        "persist-credentials": False,
+        "clean": False,
+    }
+    assert 'test "$restored_sha" = "$GITHUB_SHA"' in steps["Verify lint workflow revision"]["run"]
+    startup = subprocess.run(
+        [sys.executable, "-c", "import scripts.ci.prometheus_source_image"],
+        cwd=repository,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert startup.returncode == 0, startup.stderr
+    observed = [json.loads(line) for line in trace.read_text().splitlines()]
+    assert observed.index("CONTROL-cleanup") < observed.index("PR-import")
+
+
+def test_prometheus_cd_git_fixture_preserves_separate_inherited_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parent = tmp_path / "synthetic-parent"
+    parent.mkdir()
+    environment = git_env_without_parent_state()
+    environment.update(
+        HOME=str(tmp_path),
+        GIT_AUTHOR_NAME="Synthetic Parent",
+        GIT_COMMITTER_NAME="Synthetic Parent",
+        GIT_AUTHOR_EMAIL="parent@example.invalid",
+        GIT_COMMITTER_EMAIL="parent@example.invalid",
+    )
+
+    def git(*arguments: str) -> bytes:
+        return subprocess.run(
+            ["/usr/bin/git", *safe_git_config_args(), *arguments],
+            cwd=parent,
+            env=environment,
+            capture_output=True,
+            check=True,
+        ).stdout
+
+    git("init", "-q")
+    (parent / "kept.txt").write_text("synthetic parent must remain unchanged")
+    git("add", "kept.txt")
+    git("commit", "-qm", "synthetic parent")
+    git("config", "--local", "fixture.sentinel", "keep-parent-config")
+    protected = {
+        name: (parent / ".git" / name).read_bytes() for name in ("HEAD", "config", "index")
+    }
+    head = git("rev-parse", "HEAD")
+    for key, value in {
+        "GIT_DIR": str(parent / ".git"),
+        "GIT_WORK_TREE": str(parent),
+        "GIT_INDEX_FILE": str(parent / ".git" / "index"),
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "core.hooksPath",
+        "GIT_CONFIG_VALUE_0": str(parent / "synthetic-unreachable-hooks"),
+    }.items():
+        monkeypatch.setenv(key, value)
+    child = tmp_path / "synthetic-child"
+    child.mkdir()
+    test_prometheus_cd_classifies_before_pr_code_and_binds_trusted_handoff(child, "unchanged", None)
+    assert git("rev-parse", "HEAD") == head
+    assert {name: (parent / ".git" / name).read_bytes() for name in protected} == protected
+
+
+@pytest.mark.parametrize(
+    "event_name,reference,admitted",
+    [
+        ("push", "refs/heads/main", True),
+        ("push", "refs/tags/v1.2.3", True),
+        ("schedule", "refs/heads/main", True),
+        ("workflow_dispatch", "refs/heads/main", False),
+        ("push", "refs/heads/foreign", False),
+        ("schedule", "refs/tags/v1.2.3", False),
+    ],
+)
+def test_prometheus_cd_preserves_closed_non_pr_checkout_events(
+    tmp_path: Path, event_name: str, reference: str, admitted: bool
+) -> None:
+    """The shared non-PR classifier never dereferences a PR-only fixed checkout."""
+    steps = yaml.safe_load(CD_WORKFLOW_PATH.read_text())["jobs"]["prometheus-image-security-pr"][
+        "steps"
+    ]
+    validator = next(
+        item for item in steps if item["name"] == "Validate exact Prometheus checkout revisions"
+    )
+    classifier = next(
+        item
+        for item in steps
+        if item["name"] == "Classify the fixed regular Prometheus source blobs"
+    )
+    environment = git_env_without_parent_state()
+    for key in (
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GHCR_READ_TOKEN",
+        "GHCR_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+        "DOCKER_CONFIG",
+        "DOCKER_AUTH_CONFIG",
+    ):
+        environment.pop(key, None)
+    environment.update(
+        {
+            "HOME": str(tmp_path),
+            "PATH": os.defpath,
+            "LANG": "C",
+            "GIT_AUTHOR_NAME": "Synthetic Fixture",
+            "GIT_COMMITTER_NAME": "Synthetic Fixture",
+            "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+            "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+        }
+    )
+
+    def git(*arguments: str) -> str:
+        """Supply a real trusted event commit without any PR-only control files."""
+        completed = subprocess.run(
+            ["/usr/bin/git", *safe_git_config_args(), *arguments],
+            cwd=tmp_path,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return completed.stdout.strip()
+
+    git("init", "--template=", "-q")
+    git("config", "--local", "maintenance.auto", "false")
+    git("config", "--local", "gc.auto", "0")
+    (tmp_path / "material.txt").write_text("synthetic trusted published material")
+    git("add", "material.txt")
+    git("commit", "-qm", "synthetic trusted event")
+    head = git("rev-parse", "HEAD")
+    event_file, output = tmp_path / "event.json", tmp_path / "outputs"
+    output.write_text("")
+    event_file.write_text(
+        json.dumps(
+            {
+                "repository": {"id": 1043311030, "full_name": "Katsiarynakavaleuskaya/PulsePlate"},
+                "ref": reference,
+            }
+        )
+    )
+    environment.update(
+        GITHUB_REPOSITORY="Katsiarynakavaleuskaya/PulsePlate",
+        GITHUB_EVENT_PATH=str(event_file),
+        GITHUB_EVENT_NAME=event_name,
+        GITHUB_REF=reference,
+        GITHUB_SHA=head,
+        GITHUB_OUTPUT=str(output),
+        GITHUB_WORKSPACE=str(tmp_path),
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", _prometheus_cd_python(validator)],
+        cwd=tmp_path,
+        env=environment,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if admitted:
+        assert result.returncode == 0, result.stderr
+        assert dict(line.split("=", 1) for line in output.read_text().splitlines()) == {
+            "head": head,
+            "base": head,
+        }
+        environment.update(PROMETHEUS_EVENT_HEAD=head, PROMETHEUS_EVENT_BASE=head)
+        output.write_text("")
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", _prometheus_cd_python(classifier)],
+            cwd=tmp_path,
+            env=environment,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert dict(line.split("=", 1) for line in output.read_text().splitlines()) == {
+            "mode": "trusted_published",
+            "head": head,
+            "base": head,
+        }
+        assert not (tmp_path / "artifacts/orchestration/prometheus-control").exists()
+    else:
+        assert result.returncode != 0 and "Prometheus_event_identity_HOLD" in result.stderr
+        assert output.read_bytes() == b""
+
+
+@pytest.mark.parametrize(
+    "fault",
+    (
+        "none",
+        "extra",
+        "missing",
+        "duplicate",
+        "wrong-purl",
+        "wrong-target",
+        "wrong-severity",
+        "secret",
+    ),
+)
+def test_alertmanager_cd_consumes_unsuppressed_inventory_without_extra_findings(
+    tmp_path: Path, fault: str
+) -> None:
+    admitted = (
+        ("CVE-2026-84445", "pkg:golang/google.golang.org/grpc@v1.83.1"),
+        ("CVE-2026-78669", "pkg:golang/golang.org/x/net@v0.58.0"),
+        ("CVE-2026-78669", "pkg:golang/stdlib@v1.26.8"),
+        ("CVE-2026-78667", "pkg:golang/stdlib@v1.26.8"),
+        ("CVE-2026-97031", "pkg:golang/stdlib@v1.26.8"),
+    )
+    results = [
+        {
+            "Target": target,
+            "Vulnerabilities": [
+                {"VulnerabilityID": cve, "PkgIdentifier": {"PURL": purl}, "Severity": "HIGH"}
+                for cve, purl in admitted
+            ],
+        }
+        for target in ("bin/alertmanager", "bin/amtool")
+    ]
+    if fault == "extra":
+        results[0]["Vulnerabilities"].append(
+            {
+                "VulnerabilityID": "CVE-2026-99999",
+                "PkgIdentifier": {"PURL": "pkg:golang/example@v1"},
+                "Severity": "HIGH",
+            }
+        )
+    elif fault == "missing":
+        results[0]["Vulnerabilities"].pop()
+    elif fault == "duplicate":
+        results[0]["Vulnerabilities"].append(results[0]["Vulnerabilities"][0].copy())
+    elif fault == "wrong-purl":
+        results[0]["Vulnerabilities"][0]["PkgIdentifier"] = {
+            "PURL": "pkg:golang/google.golang.org/grpc@v1.83.0"
+        }
+    elif fault == "wrong-target":
+        results[0]["Target"] = "bin/unadmitted"
+    elif fault == "wrong-severity":
+        results[0]["Vulnerabilities"][0]["Severity"] = "CRITICAL"
+    elif fault == "secret":
+        results[0]["Secrets"] = [{"Match": "synthetic-sensitive-body"}]
+    del tmp_path
+    for row in results:
+        row.update(
+            {
+                "Class": "lang-pkgs",
+                "Type": "gobinary",
+                "Packages": [{"Name": "synthetic", "Version": "1"}],
+            }
+        )
+    report = {
+        "ArtifactType": "container_image",
+        "Metadata": {"ImageID": alertmanager_source._ALERT_OLD_RUNTIME_CONFIG},
+        "Results": results,
+    }
+    if fault == "none":
+        observed = alertmanager_source._alertmanager_vulnerability_control(
+            report, alertmanager_source._ALERT_OLD_RUNTIME_CONFIG
+        )
+        assert observed["known_HIGH_occurrences"] == 10
+    else:
+        with pytest.raises(
+            RuntimeError,
+            match="AM_(vulnerable_control_result|known_vulnerable_control_inventory_changed_HOLD)",
+        ) as observed:
+            alertmanager_source._alertmanager_vulnerability_control(
+                report, alertmanager_source._ALERT_OLD_RUNTIME_CONFIG
+            )
+        assert "synthetic-sensitive-body" not in str(observed.value)
 
 
 def test_prometheus_config_has_one_private_exact_target() -> None:
@@ -3380,7 +5821,9 @@ def test_prometheus_config_has_one_private_exact_target() -> None:
             "scrape_interval": "30s",
             "scrape_timeout": "10s",
             "evaluation_interval": "30s",
+            "external_labels": {"environment": "${PULSEPLATE_ENVIRONMENT}"},
         },
+        "alerting": {"alertmanagers": [{"static_configs": [{"targets": ["alertmanager:9093"]}]}]},
         "rule_files": ["/etc/prometheus/alias-alerts.yml"],
         "scrape_configs": [
             {
@@ -3391,6 +5834,7 @@ def test_prometheus_config_has_one_private_exact_target() -> None:
                     "X-API-Key": {"files": ["/run/secrets/pulseplate_metrics_scrape_key"]}
                 },
                 "static_configs": [{"targets": ["app:8000"]}],
+                "metric_relabel_configs": [{"action": "labeldrop", "regex": "^environment$"}],
             }
         ],
     }
@@ -3398,7 +5842,6 @@ def test_prometheus_config_has_one_private_exact_target() -> None:
     for forbidden in (
         "remote_write",
         "remote_read",
-        "alerting",
         "storage.tsdb.retention",
         "web.enable-lifecycle",
         "web.enable-admin-api",
@@ -3439,7 +5882,7 @@ def test_alias_alert_rules_bind_the_exact_target_and_closed_routes() -> None:
 def test_cd_alias_rules_use_native_promtool_and_both_staging_hash_passes() -> None:
     workflow_text = CD_WORKFLOW_PATH.read_text(encoding="utf-8")
     workflow = yaml.safe_load(workflow_text)
-    security_steps = workflow["jobs"]["prometheus-image-security"]["steps"]
+    security_steps = workflow["jobs"]["prometheus-image-security-pr"]["steps"]
     config_step = next(
         step
         for step in security_steps
@@ -3473,10 +5916,390 @@ def test_cd_alias_rules_use_native_promtool_and_both_staging_hash_passes() -> No
     )
     assert workflow_text.count("[ ! -L ./prometheus/alias-alerts.yml ]") == 2
     assert workflow_text.count('= "$PROMETHEUS_RULES_SHA256" ]') == 2
-    assert (
-        "deploy/postgres-pgvector/image-manifest.json \\\n"
-        "            deploy/prometheus/alias-alerts.yml\n"
-    ) in workflow_text
+    members = (
+        "deploy/postgres-pgvector/image-manifest.json",
+        "deploy/prometheus/alias-alerts.yml",
+        "deploy/alertmanager/alertmanager.yml",
+        "deploy/alertmanager/trivy-ignore.yaml",
+        *CHECKPOINT_PATHS,
+    )
+    expected_archive = "".join("            " + member + " \\\n" for member in members[:-1])
+    expected_archive += "            " + members[-1] + "\n"
+    assert expected_archive in workflow_text
+
+
+@pytest.mark.parametrize(
+    ("variant", "expected"),
+    (
+        ("crossed-environment", "Prometheus environment must be one literal contour value"),
+        ("duplicate-environment", "Prometheus environment must be one literal contour value"),
+        ("missing-labeldrop", "Prometheus configuration differs from the admitted complete file"),
+        ("rule-shadow", "Prometheus rules differ from the admitted complete file"),
+        ("wrong-image", "Raw Alertmanager image must use the admitted platform digest"),
+        (
+            "extra-recipient",
+            "Alertmanager route and sole recipient are not the exact reviewed config",
+        ),
+        (
+            "extra-webhook",
+            "Alertmanager route and sole recipient are not the exact reviewed config",
+        ),
+        (
+            "inline-password",
+            "Alertmanager route and sole recipient are not the exact reviewed config",
+        ),
+        (
+            "config-line-drift",
+            "Alertmanager route and sole recipient are not the exact reviewed config",
+        ),
+    ),
+)
+def test_staging_alertmanager_admission_rejects_forged_contract_before_product_mutation(
+    tmp_path: Path, variant: str, expected: str
+) -> None:
+    env, log_file = _staging_deploy_fixture(tmp_path)
+    project = Path(env["PROJECT_DIR"])
+    compose = project / "docker-compose.staging.yaml"
+    if variant in {"crossed-environment", "duplicate-environment", "wrong-image"}:
+        text = compose.read_text(encoding="utf-8")
+        if variant == "crossed-environment":
+            text = text.replace(
+                "PULSEPLATE_ENVIRONMENT=staging", "PULSEPLATE_ENVIRONMENT=production"
+            )
+        elif variant == "duplicate-environment":
+            text = text.replace(
+                "- PULSEPLATE_ENVIRONMENT=staging",
+                "- PULSEPLATE_ENVIRONMENT=staging\n      - PULSEPLATE_ENVIRONMENT=staging",
+            )
+        else:
+            text = text.replace(ALERTMANAGER_RUNTIME_REF, "prom/alertmanager:latest")
+        compose.write_text(text, encoding="utf-8")
+    elif variant == "missing-labeldrop":
+        config = project / "prometheus/prometheus.yml"
+        config.write_text(
+            config.read_text(encoding="utf-8").replace(
+                "    metric_relabel_configs:\n      - action: labeldrop\n        regex: ^environment$\n",
+                "",
+            ),
+            encoding="utf-8",
+        )
+    elif variant == "rule-shadow":
+        rules = project / "prometheus/alias-alerts.yml"
+        rules.write_text(
+            rules.read_text(encoding="utf-8") + "\n      environment: attacker\n",
+            encoding="utf-8",
+        )
+    else:
+        config = project / "alertmanager/alertmanager.yml"
+        config_text = config.read_text(encoding="utf-8")
+        if variant == "inline-password":
+            config_text = config_text.replace(
+                "  smtp_auth_password_file: /run/secrets/alertmanager_smtp_key\n",
+                "  smtp_auth_password_file: /run/secrets/alertmanager_smtp_key\n"
+                "  smtp_auth_password: synthetic-only\n",
+            )
+        elif variant == "config-line-drift":
+            config_text = config_text.replace(
+                "PulsePlate alert {{ .CommonLabels.alertname }}",
+                "PulsePlate changed alert {{ .CommonLabels.alertname }}",
+            )
+        else:
+            config_text += {
+                "extra-recipient": "\n      - to: attacker@example.invalid\n",
+                "extra-webhook": "\n    webhook_configs:\n      - url: https://attacker.example.invalid/notify\n",
+            }[variant]
+        config.write_text(config_text, encoding="utf-8")
+    result = subprocess.run(
+        [
+            str(_historical_deploy_script("scripts/deploy.sh")),
+            "--preflight-only",
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64,
+        ],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert expected in result.stderr
+    if log_file.exists():
+        assert all(
+            " pull " not in line and " stop " not in line and " up " not in line
+            for line in log_file.read_text(encoding="utf-8").splitlines()
+        )
+
+
+def test_staging_alertmanager_off_profile_needs_no_smtp_file(tmp_path: Path) -> None:
+    env, _log_file = _staging_deploy_fixture(tmp_path)
+    env.pop("COMPOSE_PROFILES", None)
+    assert not (Path(env["PROJECT_DIR"]) / "secrets/alertmanager_smtp_key").exists()
+    result = subprocess.run(
+        [
+            str(_historical_deploy_script("scripts/deploy.sh")),
+            "--preflight-only",
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64,
+        ],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("profiles", ["alerting", "scheduler-external, alerting", " alerting"])
+def test_staging_selected_alertmanager_requires_smtp_metadata(
+    tmp_path: Path, profiles: str
+) -> None:
+    env, log_file = _staging_deploy_fixture(tmp_path)
+    env["COMPOSE_PROFILES"] = profiles
+    result = subprocess.run(
+        [
+            str(_historical_deploy_script("scripts/deploy.sh")),
+            "--preflight-only",
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64,
+        ],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "Selected Alertmanager requires a regular non-symlink SMTP key" in result.stderr
+    if log_file.exists():
+        assert all(
+            " pull " not in line and " stop " not in line
+            for line in log_file.read_text().splitlines()
+        )
+
+
+@pytest.mark.parametrize("profiles", ["alerting", "scheduler-external, alerting", " alerting"])
+def test_staging_selected_alertmanager_accepts_compose_owned_readable_file(
+    tmp_path: Path, profiles: str
+) -> None:
+    env, _log_file = _staging_deploy_fixture(tmp_path)
+    key = Path(env["PROJECT_DIR"]) / "secrets/alertmanager_smtp_key"
+    key.write_text("synthetic-only", encoding="ascii")
+    key.chmod(0o444)
+    env["COMPOSE_PROFILES"] = profiles
+    result = subprocess.run(
+        [
+            str(_historical_deploy_script("scripts/deploy.sh")),
+            "--preflight-only",
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64,
+        ],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("relative_path", "old", "new", "expected"),
+    (
+        (
+            "prometheus/prometheus.yml",
+            "alertmanager:9093",
+            "alertmanager:9094",
+            "Prometheus configuration differs from the admitted complete file",
+        ),
+        (
+            "prometheus/prometheus.yml",
+            "metric_relabel_configs:",
+            "metric_relabel_configs:\n      - action: labeldrop\n        regex: ^other$",
+            "Prometheus configuration differs from the admitted complete file",
+        ),
+        (
+            "prometheus/alias-alerts.yml",
+            "      labels:",
+            "      labels:\n        environment: attacker",
+            "Prometheus rules differ from the admitted complete file",
+        ),
+        (
+            "alertmanager/trivy-ignore.yaml",
+            "vulnerabilities: []",
+            "vulnerabilities: [{id: CVE-2099-00000}]",
+            "Alertmanager Trivy policy differs from the admitted complete file",
+        ),
+        (
+            "alertmanager/trivy-ignore.yaml",
+            "vulnerabilities: []",
+            "vulnerabilities: []\nunknown: true",
+            "Alertmanager Trivy policy differs from the admitted complete file",
+        ),
+    ),
+)
+def test_staging_alertmanager_complete_file_admission_rejects_drift_before_pull(
+    tmp_path: Path, relative_path: str, old: str, new: str, expected: str
+) -> None:
+    env, log_file = _staging_deploy_fixture(tmp_path)
+    path = Path(env["PROJECT_DIR"]) / relative_path
+    original = path.read_text(encoding="utf-8")
+    assert old in original
+    path.write_text(original.replace(old, new, 1), encoding="utf-8")
+    completed = subprocess.run(
+        [
+            str(_historical_deploy_script("scripts/deploy.sh")),
+            "--preflight-only",
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64,
+        ],
+        cwd=REPO_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode != 0
+    assert expected in completed.stderr
+    assert all(
+        " pull " not in line and " up " not in line for line in log_file.read_text().splitlines()
+    )
+
+
+@pytest.mark.parametrize(
+    ("service_name", "fault", "expected"),
+    (
+        ("worker", "egress", "SMTP egress leaked to another service"),
+        ("unreviewed", "egress", "SMTP egress leaked to another service"),
+        ("unreviewed", "secret", "SMTP secret leaked to another service"),
+        ("unreviewed", "alias-secret", "SMTP secret leaked to another service"),
+        ("worker", "network-mode", "Another service may not share Alertmanager network namespace"),
+        ("worker", "bind-source", "SMTP key bind mount leaked to another service"),
+        ("worker", "bind-target", "SMTP key bind mount leaked to another service"),
+        (
+            "alertmanager",
+            "internal-egress",
+            "SMTP egress must be a non-internal, non-external bridge",
+        ),
+        (
+            "alertmanager",
+            "external-egress",
+            "SMTP egress must be a non-internal, non-external bridge",
+        ),
+    ),
+)
+def test_staging_all_profile_alertmanager_security_denies_forged_service_or_network(
+    tmp_path: Path, service_name: str, fault: str, expected: str
+) -> None:
+    env, log_file = _staging_deploy_fixture(tmp_path)
+    payload = json.loads(env["STUB_PROMETHEUS_COMPOSE_JSON"])
+    if fault == "internal-egress":
+        payload["networks"]["smtp-egress"]["internal"] = True
+    elif fault == "external-egress":
+        payload["networks"]["smtp-egress"]["external"] = True
+    else:
+        service = payload["services"].setdefault(service_name, {})
+        if fault == "egress":
+            service["networks"] = {"smtp-egress": {}}
+        elif fault == "network-mode":
+            service.pop("networks", None)
+            service["network_mode"] = "service:alertmanager"
+        elif fault in {"bind-source", "bind-target"}:
+            service["volumes"] = [
+                {
+                    "type": "bind",
+                    "source": (
+                        str(Path(env["PROJECT_DIR"]) / "secrets/alertmanager_smtp_key")
+                        if fault == "bind-source"
+                        else str(tmp_path / "unrelated")
+                    ),
+                    "target": (
+                        "/run/secrets/alertmanager_smtp_key"
+                        if fault == "bind-target"
+                        else "/run/secrets/other"
+                    ),
+                    "read_only": True,
+                }
+            ]
+        elif fault == "alias-secret":
+            payload["secrets"]["alias"] = {
+                "file": str(Path(env["PROJECT_DIR"]) / "secrets/alertmanager_smtp_key")
+            }
+            service["secrets"] = [{"source": "alias", "target": "/run/secrets/alias"}]
+        else:
+            service["secrets"] = [{"source": "alertmanager_smtp_key"}]
+    env["STUB_PROMETHEUS_COMPOSE_JSON"] = json.dumps(payload)
+    completed = subprocess.run(
+        [
+            str(_historical_deploy_script("scripts/deploy.sh")),
+            "--preflight-only",
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64,
+        ],
+        cwd=REPO_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode != 0
+    assert expected in completed.stderr
+    log = log_file.read_text().splitlines()
+    assert any(line.endswith("--profile * config --format json") for line in log)
+    assert all(" pull " not in line and " up " not in line for line in log)
+
+
+@pytest.mark.parametrize("profiles", ["alerting", "scheduler-external, alerting", " alerting"])
+def test_staging_selected_alertmanager_key_must_be_nonempty(tmp_path: Path, profiles: str) -> None:
+    env, log_file = _staging_deploy_fixture(tmp_path)
+    key = Path(env["PROJECT_DIR"]) / "secrets/alertmanager_smtp_key"
+    key.touch()
+    key.chmod(0o444)
+    env["COMPOSE_PROFILES"] = profiles
+    completed = subprocess.run(
+        [
+            str(_historical_deploy_script("scripts/deploy.sh")),
+            "--preflight-only",
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64,
+        ],
+        cwd=REPO_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode != 0
+    assert "nonempty regular SMTP key" in completed.stderr
+    assert all(
+        " pull " not in line and " up " not in line for line in log_file.read_text().splitlines()
+    )
+
+
+@pytest.mark.parametrize("profiles", ["alerting", "scheduler-external, alerting", " alerting"])
+def test_staging_selected_alertmanager_missing_image_fails_before_product_mutation(
+    tmp_path: Path,
+    profiles: str,
+) -> None:
+    env, log_file = _staging_deploy_fixture(tmp_path)
+    key = Path(env["PROJECT_DIR"]) / "secrets/alertmanager_smtp_key"
+    key.write_text("synthetic-only", encoding="ascii")
+    key.chmod(0o444)
+    env["COMPOSE_PROFILES"] = profiles
+    env["STUB_ALERTMANAGER_IMAGE_ABSENT"] = "1"
+    completed = subprocess.run(
+        [
+            str(_historical_deploy_script("scripts/deploy.sh")),
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64,
+        ],
+        cwd=REPO_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode == 91, completed.stderr
+    log = log_file.read_text().splitlines()
+    assert any("pull alertmanager" in line for line in log)
+    assert all(" stop " not in line and " up " not in line for line in log)
 
 
 @pytest.mark.parametrize(
@@ -3515,8 +6338,15 @@ def test_three_compose_contours_normalize_to_one_private_prometheus_contract(
         if compose_path == STAGING_COMPOSE_PATH
         else {"web", "observability"}
     )
-    assert set(prometheus["networks"]) == {"observability"}
-    assert prometheus["image"] == PROMETHEUS_RUNTIME_REF
+    assert set(prometheus["networks"]) == {"observability", "alerting"}
+    assert prometheus["environment"] == [
+        "PULSEPLATE_ENVIRONMENT="
+        + ("staging" if compose_path == STAGING_COMPOSE_PATH else "production")
+    ]
+    assert (
+        prometheus["image"]
+        == "${PROMETHEUS_RUNTIME_REF:?Set the canonical manifest-derived Prometheus immutable subject}"
+    )
     assert prometheus["platform"] == "linux/amd64"
     assert prometheus["user"] == "65532:65532"
     assert prometheus["restart"] == "unless-stopped"
@@ -3559,6 +6389,39 @@ def test_three_compose_contours_normalize_to_one_private_prometheus_contract(
     ]
     assert prometheus["secrets"][0] in services["app"]["secrets"]
     assert "prometheus" not in services["app"].get("depends_on", {})
+    alertmanager = services["alertmanager"]
+    from tests.test_notify_premium_alias_checkpoint_failure import ALERTMANAGER_IMAGE
+
+    # Declared intermediate templates are not admission while current selection is held.
+    assert alertmanager["image"] == ALERTMANAGER_IMAGE
+    assert alertmanager["profiles"] == ["alerting"]
+    assert alertmanager["platform"] == "linux/amd64"
+    assert alertmanager["user"] == "65534:65534"
+    assert alertmanager["read_only"] is True
+    assert alertmanager["cap_drop"] == ["ALL"]
+    assert alertmanager["security_opt"] == ["no-new-privileges:true"]
+    assert alertmanager["networks"] == {
+        "alerting": {"gw_priority": 1},
+        "smtp-egress": {"gw_priority": 2},
+    }
+    assert normalized["networks"]["alerting"]["internal"] is True
+    assert normalized["networks"]["smtp-egress"].get("internal", False) is False
+    assert "ports" not in alertmanager
+    assert "--cluster.listen-address=" in alertmanager["command"]
+    assert alertmanager["healthcheck"]["test"] == [
+        "CMD",
+        "/bin/wget",
+        "-q",
+        "-T",
+        "5",
+        "-O",
+        "/dev/null",
+        "http://127.0.0.1:9093/-/ready",
+    ]
+    assert alertmanager["secrets"] == [
+        {"source": "alertmanager_smtp_key", "target": "/run/secrets/alertmanager_smtp_key"}
+    ]
+    assert "alertmanager" not in services["app"].get("depends_on", {})
     for service_name in ("caddy", "worker", "postgres"):
         service = services.get(service_name)
         if isinstance(service, dict):
@@ -3566,6 +6429,105 @@ def test_three_compose_contours_normalize_to_one_private_prometheus_contract(
             if compose_path != STAGING_COMPOSE_PATH or service_name == "caddy":
                 assert "secrets" not in service
     assert "prometheus_data" in normalized["volumes"]
+
+
+@pytest.mark.parametrize(
+    "compose_path",
+    (STAGING_COMPOSE_PATH, PRODUCTION_COMPOSE_PATH, SELF_HOSTED_COMPOSE_PATH),
+)
+def test_three_compose_contours_preserve_smtp_default_gateway_in_normal_config(
+    compose_path: Path,
+    tmp_path: Path,
+) -> None:
+    docker_bin = shutil.which("docker")
+    assert docker_bin is not None, "native Docker Compose is required for gateway admission"
+    native_env = os.environ.copy()
+    source = compose_path.read_text(encoding="utf-8")
+    native_compose = tmp_path / compose_path.name
+    native_compose.write_bytes(compose_path.read_bytes())
+    assert native_compose.read_bytes() == compose_path.read_bytes()
+    required_names = set(re.findall(r"\$\{([A-Z][A-Z0-9_]*)(?::[^}]*)?\}", source))
+    native_env.update({name: "synthetic" for name in required_names})
+    staging_env_file = tmp_path / ".env"
+    staging_env_file.write_text("", encoding="utf-8")
+    native_env["STAGING_ENV_FILE"] = str(staging_env_file)
+    native_env["COMPOSE_PROFILES"] = ""
+    for image_name in ("IMAGE_REF", "STAGING_IMAGE_REF", "STAGING_CADDY_IMAGE_REF"):
+        native_env[image_name] = "ghcr.io/example/pulseplate@sha256:" + "a" * 64
+    completed = subprocess.run(
+        [
+            docker_bin,
+            "compose",
+            "--project-directory",
+            str(tmp_path),
+            "--env-file",
+            str(staging_env_file),
+            "-f",
+            str(native_compose),
+            "--profile",
+            "*",
+            "config",
+            "--no-env-resolution",
+            "--format",
+            "json",
+        ],
+        cwd=REPO_ROOT,
+        env=native_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert json.loads(completed.stdout)["services"]["alertmanager"]["networks"] == {
+        "alerting": {"gw_priority": 1},
+        "smtp-egress": {"gw_priority": 2},
+    }
+
+
+@pytest.mark.parametrize("contour", ("staging", "production"))
+@pytest.mark.parametrize(
+    "fault",
+    (
+        "missing-alerting",
+        "missing-smtp",
+        "equal",
+        "reversed",
+        "bool",
+        "string",
+        "extra-network",
+    ),
+)
+def test_alertmanager_gateway_priority_admission_fails_closed(
+    tmp_path: Path, contour: str, fault: str
+) -> None:
+    env, argv, log_file, _project = _alertmanager_dependency_fixture(tmp_path, contour)
+    payload = json.loads(env["STUB_PROMETHEUS_COMPOSE_JSON"])
+    attachments = payload["services"]["alertmanager"]["networks"]
+    if fault == "missing-alerting":
+        attachments["alerting"].pop("gw_priority")
+    elif fault == "missing-smtp":
+        attachments["smtp-egress"].pop("gw_priority")
+    elif fault == "equal":
+        attachments["smtp-egress"]["gw_priority"] = 1
+    elif fault == "reversed":
+        attachments["smtp-egress"]["gw_priority"] = 0
+    elif fault == "bool":
+        attachments["smtp-egress"]["gw_priority"] = True
+    elif fault == "string":
+        attachments["smtp-egress"]["gw_priority"] = "2"
+    else:
+        attachments["other"] = {"gw_priority": 3}
+    env["STUB_PROMETHEUS_COMPOSE_JSON"] = json.dumps(payload)
+    completed = subprocess.run(
+        argv, cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False
+    )
+    assert completed.returncode != 0
+    assert (
+        "Alertmanager networks are not canonical"
+        if fault == "extra-network"
+        else "Alertmanager SMTP egress must be the explicit highest-priority gateway"
+    ) in completed.stderr
+    _assert_dependency_admission_has_no_product_effect(log_file)
 
 
 @pytest.mark.parametrize(
@@ -3601,6 +6563,19 @@ def test_manual_shell_sync_docs_are_merged_truth_only(relative_path: str) -> Non
         assert "dirty" in provenance_window or "unmerged" in provenance_window
 
 
+def _install_unused_preflight_curl(bin_dir: Path) -> tuple[Path, Path]:
+    """Prove that the instrumented curl detects a call, then arm it for preflight."""
+    curl = bin_dir / "curl"
+    marker = bin_dir / "curl.called"
+    _write_executable(curl, '#!/bin/sh\nprintf "called\\n" > "$0.called"\nexit 97\n')
+    witness = subprocess.run(
+        [str(curl)], cwd=bin_dir, env={"PATH": os.defpath}, timeout=5, check=False
+    )
+    assert witness.returncode == 97 and marker.read_bytes() == b"called\n"
+    marker.unlink()
+    return curl, marker
+
+
 def test_deploy_production_rejects_shell_bundle_without_redeploy_helper(
     tmp_path: Path,
 ) -> None:
@@ -3611,7 +6586,7 @@ def test_deploy_production_rejects_shell_bundle_without_redeploy_helper(
     project_dir.mkdir()
     shell_bundle_dir.mkdir()
     bin_dir.mkdir()
-    _write_production_host_contract(project_dir)
+    _write_production_host_contract(project_dir, include_checkpoint=False)
     (project_dir / ".env").write_text(
         "DATABASE_URL=postgresql+psycopg://pulseplate:secret@db.example.com:25060/pulseplate\n",  # pragma: allowlist secret
         encoding="utf-8",
@@ -3622,15 +6597,14 @@ def test_deploy_production_rejects_shell_bundle_without_redeploy_helper(
 set -euo pipefail
 printf 'docker %s\\n' "$*" >> "{log_file}"
 """
-    curl_stub = """#!/usr/bin/env bash
-set -euo pipefail
-"""
     _write_executable(bin_dir / "docker", docker_stub)
-    _write_executable(bin_dir / "curl", curl_stub)
 
+    curl, curl_marker = _install_unused_preflight_curl(bin_dir)
     env = os.environ.copy()
+    env["CURL_BIN"] = str(curl)
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["DOCKER_BIN"] = str(bin_dir / "docker")
+    env["PYTHON_BIN"] = sys.executable
     env["DEPLOY_DIR"] = str(project_dir)
     env["ENV_FILE"] = str(project_dir / ".env")
     env["COMPOSE_FILE"] = CANONICAL_MANAGED_COMPOSE
@@ -3640,7 +6614,7 @@ set -euo pipefail
     env["SHELL_BUNDLE_DIR"] = str(shell_bundle_dir)
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh")],
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -3648,6 +6622,7 @@ set -euo pipefail
         check=False,
     )
 
+    assert not curl_marker.exists(), "preflight unexpectedly invoked curl"
     assert completed.returncode == 1
     assert "SHELL_BUNDLE_DIR is missing scripts/redeploy_caddy.sh" in completed.stderr
     assert not log_file.exists()
@@ -3664,7 +6639,7 @@ def test_deploy_production_rejects_shell_bundle_without_reviewed_backup_helper(
     (shell_bundle_dir / "scripts" / "ops" / "postgres_backup.sh").unlink()
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh"), "--preflight-only"],
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -3687,7 +6662,7 @@ def test_deploy_production_preflight_rejects_shell_bundle_without_frontend(
     project_dir.mkdir()
     shell_bundle_dir.mkdir()
     bin_dir.mkdir()
-    _write_production_host_contract(project_dir)
+    _write_production_host_contract(project_dir, include_checkpoint=False)
     (project_dir / ".env").write_text(
         "DATABASE_URL=postgresql+psycopg://pulseplate:secret@db.example.com:25060/pulseplate\n",  # pragma: allowlist secret
         encoding="utf-8",
@@ -3698,15 +6673,14 @@ def test_deploy_production_preflight_rejects_shell_bundle_without_frontend(
 set -euo pipefail
 printf 'docker %s\\n' "$*" >> "{log_file}"
 """
-    curl_stub = """#!/usr/bin/env bash
-set -euo pipefail
-"""
     _write_executable(bin_dir / "docker", docker_stub)
-    _write_executable(bin_dir / "curl", curl_stub)
 
+    curl, curl_marker = _install_unused_preflight_curl(bin_dir)
     env = os.environ.copy()
+    env["CURL_BIN"] = str(curl)
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["DOCKER_BIN"] = str(bin_dir / "docker")
+    env["PYTHON_BIN"] = sys.executable
     env["DEPLOY_DIR"] = str(project_dir)
     env["ENV_FILE"] = str(project_dir / ".env")
     env["COMPOSE_FILE"] = CANONICAL_MANAGED_COMPOSE
@@ -3717,7 +6691,7 @@ set -euo pipefail
     env["SHELL_BUNDLE_DIR"] = str(shell_bundle_dir)
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh"), "--preflight-only"],
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -3725,6 +6699,7 @@ set -euo pipefail
         check=False,
     )
 
+    assert not curl_marker.exists(), "preflight unexpectedly invoked curl"
     assert completed.returncode == 1
     assert "SHELL_BUNDLE_DIR is missing frontend/" in completed.stderr
     assert not log_file.exists()
@@ -3825,6 +6800,8 @@ def _staging_compose_fixture_json(project_dir: Path = Path("/srv/pulseplate-stag
     from scripts.ops.check_staging_security import POSTGRES_COMMAND, STORAGE_ROOT
 
     payload = json.loads(FAKE_PROMETHEUS_COMPOSE_JSON)
+    payload["name"] = project_dir.name
+
     payload["services"]["postgres"]["environment"].update(
         {
             "POSTGRES_DB": "pulseplate",
@@ -3832,6 +6809,15 @@ def _staging_compose_fixture_json(project_dir: Path = Path("/srv/pulseplate-stag
             "POSTGRES_PASSWORD_FILE": "/run/secrets/postgres_password",
         }
     )
+    payload["services"]["prometheus"]["environment"]["PULSEPLATE_ENVIRONMENT"] = "staging"
+    payload["services"]["alertmanager"]["volumes"] = [
+        {
+            "type": "bind",
+            "source": str(project_dir / "alertmanager/alertmanager.yml"),
+            "target": "/etc/alertmanager/alertmanager.yml",
+            "read_only": True,
+        }
+    ]
     local_database_url = "postgresql+psycopg://pulseplate@postgres:5432/pulseplate?sslmode=verify-full&sslrootcert=/run/secrets/postgres_ca&passfile=/run/secrets/postgres_pgpass"
     for name in ("app", "worker"):
         payload["services"][name] = {
@@ -3841,9 +6827,10 @@ def _staging_compose_fixture_json(project_dir: Path = Path("/srv/pulseplate-stag
                 "PGPASSFILE": "/run/secrets/postgres_pgpass",
             }
         }
+    payload["services"]["app"]["networks"] = {"web": {}, "observability": {}, "database": {}}
     payload["services"]["postgres"]["command"] = POSTGRES_COMMAND
     payload["services"]["postgres"]["networks"] = {"database": {}}
-    payload["networks"] = {"database": {"internal": True}}
+    payload["networks"]["database"] = {"internal": True}
     for name, directory in (("postgres_data", "postgres"), ("prometheus_data", "prometheus")):
         payload["volumes"].setdefault(name, {})
         payload["volumes"][name].update(
@@ -3865,6 +6852,7 @@ def _staging_compose_fixture_json(project_dir: Path = Path("/srv/pulseplate-stag
             "postgres_password",
             "postgres_pgpass",
             "pulseplate_metrics_scrape_key",
+            "alertmanager_smtp_key",
         )
     }
     return json.dumps(payload, separators=(",", ":"))
@@ -3875,6 +6863,41 @@ FAKE_STAGING_COMPOSE_JSON = _staging_compose_fixture_json()
 
 def _write_executable(path: Path, content: str) -> None:
     if path.name == "docker":
+        model_code = f"""import json, os, re
+from pathlib import Path
+default = ({FAKE_STAGING_COMPOSE_JSON!r} if "docker-compose.staging.yaml" in os.environ["STUB_COMPOSE_ARGS"]
+           else {FAKE_PROMETHEUS_COMPOSE_JSON!r})
+raw = os.environ.get("STUB_PROMETHEUS_COMPOSE_JSON", default)
+try:
+    payload = json.loads(raw)
+except json.JSONDecodeError:
+    print(raw)
+    raise SystemExit(0)
+if "STUB_PROMETHEUS_COMPOSE_JSON" not in os.environ and isinstance(payload, dict):
+    match = re.search(r"-f\\s+(\\S+)", os.environ["STUB_COMPOSE_ARGS"])
+    if match:
+        compose = Path(match.group(1))
+        project_match = re.search(r"--project-directory\\s+(\\S+)", os.environ["STUB_COMPOSE_ARGS"])
+        project = Path(project_match.group(1)) if project_match else compose.parent
+        payload["name"] = project.name
+        if os.environ.get("STUB_INSTALLED_NO_ALERTMANAGER") == str(compose.resolve()):
+            payload["services"].pop("alertmanager", None)
+            payload["name"] = os.environ.get("STUB_INSTALLED_PROJECT_NAME", payload["name"])
+        else:
+            payload["services"]["alertmanager"]["volumes"] = [{{
+                "type": "bind", "source": str(project / "alertmanager/alertmanager.yml"),
+                "target": "/etc/alertmanager/alertmanager.yml", "read_only": True
+            }}]
+        payload["secrets"]["alertmanager_smtp_key"]["file"] = str(
+            project / "secrets/alertmanager_smtp_key"
+        )
+if "STUB_COMPOSE_PROJECT_NAME" in os.environ and isinstance(payload, dict):
+    payload["name"] = os.environ["STUB_COMPOSE_PROJECT_NAME"]
+if os.environ["STUB_ALL_PROFILES"] != "true" and isinstance(payload, dict):
+    services = payload.get("services")
+    if isinstance(services, dict): services.pop("worker", None)
+print(json.dumps(payload))
+"""
         contract_responses = f"""case \"$*\" in
   *pg_restore\\ --list*)
     if [ "${{STUB_PG_RESTORE_LIST_STATUS:-0}}" -ne 0 ]; then exit "${{STUB_PG_RESTORE_LIST_STATUS}}"; fi
@@ -3896,24 +6919,53 @@ def _write_executable(path: Path, content: str) -> None:
       if [ "$previous" = --profile ] && [ "$argument" = '*' ]; then all_profiles=true; fi
       previous="$argument"
     done
-    STUB_ALL_PROFILES="$all_profiles" {shlex.quote(sys.executable)} - <<'PY_COMPOSE_MODEL'
-import json, os
-raw = os.environ.get("STUB_PROMETHEUS_COMPOSE_JSON", {FAKE_STAGING_COMPOSE_JSON!r})
-try:
-    payload = json.loads(raw)
-except json.JSONDecodeError:
-    print(raw)
-    raise SystemExit(0)
-if os.environ["STUB_ALL_PROFILES"] != "true" and isinstance(payload, dict):
-    services = payload.get("services")
-    if isinstance(services, dict): services.pop("worker", None)
-print(json.dumps(payload))
-PY_COMPOSE_MODEL
+    STUB_ALL_PROFILES="$all_profiles" STUB_COMPOSE_ARGS="$*" {shlex.quote(sys.executable)} -c {shlex.quote(model_code)}
+    ;;
+  *"ps --all --quiet alertmanager"*)
+    printf '%s\\n' 'no such service: alertmanager' >&2
+    exit 97
+    ;;
+  *"ps --all --no-trunc --quiet --filter label=com.docker.compose.project="*"--filter label=com.docker.compose.service=alertmanager"*)
+    if [ -n "${{STUB_CENSUS_LOG:-}}" ]; then
+      printf 'docker %s\\n' "$*" >> "$STUB_CENSUS_LOG"
+    fi
+    if [ "${{STUB_ALERTMANAGER_PS_STATUS:-0}}" -ne 0 ]; then
+      exit "${{STUB_ALERTMANAGER_PS_STATUS}}"
+    fi
+    printf '%s' "${{STUB_ALERTMANAGER_PS_IDS:-}}"
+    exit 0
+    ;;
+  inspect\\ {'e' * 64}*)
+    if [ -n "${{STUB_CENSUS_LOG:-}}" ]; then
+      printf 'docker %s\\n' "$*" >> "$STUB_CENSUS_LOG"
+    fi
+    if [ "${{STUB_ALERTMANAGER_INSPECT_STATUS:-0}}" -ne 0 ]; then
+      exit "${{STUB_ALERTMANAGER_INSPECT_STATUS}}"
+    fi
+    printf '%s\\n' "${{STUB_ALERTMANAGER_INSPECT_JSON:-invalid-inspect-json}}"
+    exit 0
     ;;
   run\\ --rm\\ --platform\\ linux/amd64\\ --user\\ 70:70\\ *)
     if [ "${{STUB_POSTGRES_MOUNTPOINT_STATUS:-0}}" -ne 0 ]; then
       exit "${{STUB_POSTGRES_MOUNTPOINT_STATUS}}"
     fi
+    ;;
+  inspect\\ --format\\ *worker_v1*)
+    printf 'worker-gate-inspect\\n' >> "$STUB_DEPLOY_LOG_FILE"
+    if [ -n "${{STUB_WORKER_INSPECT_DRIFT_FILE:-}}" ]; then
+      drift_count=0
+      if [ -f "$STUB_WORKER_INSPECT_DRIFT_FILE" ]; then
+        drift_count="$(cat "$STUB_WORKER_INSPECT_DRIFT_FILE")"
+      fi
+      drift_count=$((drift_count + 1))
+      printf '%s' "$drift_count" > "$STUB_WORKER_INSPECT_DRIFT_FILE"
+      if [ "$drift_count" -ge 3 ]; then
+        cat "$STUB_WORKER_INSPECT_AFTER_FILE"
+        exit 0
+      fi
+    fi
+    cat "$STUB_WORKER_INSPECT_FILE"
+    exit 0
     ;;
   inspect\\ --format\\ *State.Running*)
     printf '%s\\n' "${{STUB_CONTAINER_RUNNING:-true}}"
@@ -3939,7 +6991,14 @@ PY_COMPOSE_MODEL
     if [ "${{STUB_POSTGRES_RUNTIME_STATUS:-0}}" -ne 0 ]; then
       exit "${{STUB_POSTGRES_RUNTIME_STATUS}}"
     fi
-    printf '70\\t150019\\t/var/lib/postgresql/data\\n'
+    server_version=150019
+    case "${{STUB_POSTGRES_CONTAINER_INSPECT_JSON:-}}" in
+      *'{POSTGRES_RUNTIME_REF}'*) server_version=150020 ;;
+      *'{POSTGRES_PRIOR20_RUNTIME_REF}'*)
+        server_version="${{STUB_PRIOR20_SERVER_VERSION:-150020}}" ;;
+    esac
+    test "$server_version" = "$7" || exit 65
+    printf '70\\t%s\\t/var/lib/postgresql/data\\n' "$server_version"
     exit 0
     ;;
   exec\\ -i\\ aaaaaaaaaaaa*\\ pg_restore\\ --list*)
@@ -3969,7 +7028,57 @@ PY_COMPOSE_MODEL
     fi
     printf '%s' "$volume_list_output"
     ;;
-  image\\ inspect\\ *postgres-15.19-pgvector0.8.6-alpine3.23*)
+  image\\ inspect\\ {POSTGRES_PRIOR20_RUNTIME_REF})
+    printf 'docker %s\\n' "$*" >> "$STUB_DEPLOY_LOG_FILE"
+    printf '%s\\n' "$STUB_POSTGRES_PRIOR20_IMAGE_JSON"
+    exit 0 ;;
+  image\\ inspect\\ {POSTGRES_RUNTIME_REF})
+    if [ -n "${{STUB_POSTGRES_IMAGE_INSPECT_COUNTER_FILE:-}}" ]; then
+      inspect_count=0
+      if [ -f "$STUB_POSTGRES_IMAGE_INSPECT_COUNTER_FILE" ]; then
+        IFS= read -r inspect_count < "$STUB_POSTGRES_IMAGE_INSPECT_COUNTER_FILE"
+      fi
+      inspect_count=$((inspect_count + 1))
+      printf '%s\\n' "$inspect_count" > "$STUB_POSTGRES_IMAGE_INSPECT_COUNTER_FILE"
+      if [ "$inspect_count" -gt 1 ]; then
+        printf 'docker %s\\n' "$*" >> "$STUB_DEPLOY_LOG_FILE"
+        case "${{STUB_POSTGRES_EXISTING_IMAGE_FORM:-config}}" in
+          config)
+            if [ -n "${{STUB_POSTGRES_EXISTING_CONFIG_IMAGE_INSPECT_TRACE:-}}" ]; then
+              printf '%s\\n' "$*" >> "$STUB_POSTGRES_EXISTING_CONFIG_IMAGE_INSPECT_TRACE"
+            fi
+            if [ -n "${{STUB_POSTGRES_EXISTING_CONFIG_IMAGE_INSPECT_STDERR:-}}" ]; then
+              printf '%s\\n' "$STUB_POSTGRES_EXISTING_CONFIG_IMAGE_INSPECT_STDERR" >&2
+            fi
+            if [ "${{STUB_POSTGRES_EXISTING_CONFIG_IMAGE_INSPECT_STATUS:-0}}" -ne 0 ]; then
+              exit "$STUB_POSTGRES_EXISTING_CONFIG_IMAGE_INSPECT_STATUS"
+            fi
+            if [ -n "${{STUB_POSTGRES_EXISTING_CONFIG_IMAGE_INSPECT_JSON+x}}" ]; then
+              printf '%s\\n' "$STUB_POSTGRES_EXISTING_CONFIG_IMAGE_INSPECT_JSON"
+            else
+              printf '%s\\n' '{FAKE_POSTGRES_CONFIG_IMAGE_INSPECT_JSON}'
+            fi
+            ;;
+          platform)
+            if [ -n "${{STUB_POSTGRES_EXISTING_PLATFORM_IMAGE_INSPECT_STDERR:-}}" ]; then
+              printf '%s\\n' "$STUB_POSTGRES_EXISTING_PLATFORM_IMAGE_INSPECT_STDERR" >&2
+            fi
+            if [ "${{STUB_POSTGRES_EXISTING_PLATFORM_IMAGE_INSPECT_STATUS:-0}}" -ne 0 ]; then
+              exit "$STUB_POSTGRES_EXISTING_PLATFORM_IMAGE_INSPECT_STATUS"
+            fi
+            if [ -n "${{STUB_POSTGRES_EXISTING_PLATFORM_IMAGE_INSPECT_FILE:-}}" ]; then
+              cat "$STUB_POSTGRES_EXISTING_PLATFORM_IMAGE_INSPECT_FILE"
+            elif [ -n "${{STUB_POSTGRES_EXISTING_PLATFORM_IMAGE_INSPECT_JSON+x}}" ]; then
+              printf '%s\\n' "$STUB_POSTGRES_EXISTING_PLATFORM_IMAGE_INSPECT_JSON"
+            else
+              printf '%s\\n' '{FAKE_POSTGRES_IMAGE_INSPECT_JSON}'
+            fi
+            ;;
+          *) exit 93 ;;
+        esac
+        exit 0
+      fi
+    fi
     if [ "${{STUB_IMAGE_INSPECT_STATUS:-0}}" -ne 0 ]; then
       exit "${{STUB_IMAGE_INSPECT_STATUS}}"
     fi
@@ -3979,7 +7088,20 @@ PY_COMPOSE_MODEL
       printf '%s\\n' '{FAKE_POSTGRES_IMAGE_INSPECT_JSON}'
     fi
     ;;
-  image\\ inspect\\ *)
+  image\\ inspect\\ {ALERTMANAGER_RUNTIME_REF}|image\\ inspect\\ {alertmanager_source._alertmanager_contract_subject()[1]})
+    if [ "${{STUB_ALERTMANAGER_IMAGE_ABSENT:-0}}" = 1 ]; then exit 91; fi
+    printf '%s\\n' '{FAKE_ALERTMANAGER_IMAGE_INSPECT_JSON}'
+    ;;
+  image\\ inspect\\ {alertmanager_source._ALERT_OLD_RUNTIME_CONFIG})
+    printf '%s\\n' '{json.dumps([{"Id": alertmanager_source._ALERT_OLD_RUNTIME_CONFIG, "Os": "linux", "Architecture": "amd64", "RepoDigests": [alertmanager_source._ALERT_OLD_RUNTIME_REF]}])}'
+    ;;
+  image\\ inspect\\ {POSTGRES_CONFIG_DIGEST})
+    printf '%s\\n' 'unexpected bare-ID image inspect' >&2
+    exit 92 ;;
+  image\\ inspect\\ {POSTGRES_PLATFORM_MANIFEST_DIGEST})
+    printf '%s\\n' 'unexpected bare-ID image inspect' >&2
+    exit 92 ;;
+  image\\ inspect\\ {PROMETHEUS_RUNTIME_REF})
     if [ \"${{STUB_IMAGE_INSPECT_STATUS:-0}}\" -ne 0 ]; then
       exit \"${{STUB_IMAGE_INSPECT_STATUS}}\"
     fi
@@ -3989,6 +7111,24 @@ PY_COMPOSE_MODEL
       printf '%s\\n' '{FAKE_PROMETHEUS_IMAGE_INSPECT_JSON}'
     fi
     ;;
+  image\\ inspect\\ ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:*)
+    if [ "${{STUB_BACKEND_IMAGE_INSPECT_HANG:-0}}" = "1" ]; then
+      printf '%s' "$$" > "$STUB_HUNG_PID_FILE"
+      exec /bin/sleep 60
+    fi
+    if [ "${{STUB_BACKEND_IMAGE_PIPE_CHILD:-0}}" = "1" ]; then
+      /bin/sleep 60 &
+      printf '%s' "$!" > "$STUB_HUNG_PID_FILE"
+      exit 0
+    fi
+    if [ -n "${{STUB_BACKEND_IMAGE_INSPECT_FILE:-}}" ]; then
+      cat "$STUB_BACKEND_IMAGE_INSPECT_FILE"
+      exit 0
+    else
+      exit 94
+    fi
+    ;;
+
 esac
 """
         marker = "set -euo pipefail\n"
@@ -4012,7 +7152,7 @@ def _assert_log_index(
 
 
 def _write_prometheus_manifest_variant(path: Path, variant: str) -> None:
-    canonical = json.loads(PROMETHEUS_MANIFEST_PATH.read_text(encoding="utf-8"))
+    canonical = json.loads(_synthetic_prometheus_manifest_text())
     if variant == "malformed":
         path.write_text("{", encoding="utf-8")
         return
@@ -4024,21 +7164,21 @@ def _write_prometheus_manifest_variant(path: Path, variant: str) -> None:
         )
         return
     if variant == "missing":
-        canonical.pop("index_digest")
+        canonical["selection"].pop("manifest_digest")
     elif variant == "extra":
         canonical["unexpected"] = "forbidden"
     elif variant == "wrong-platform-digest":
-        canonical["platform_manifest_digest"] = "sha256:" + "b" * 64
+        canonical["selection"]["manifest_digest"] = "sha256:" + "b" * 64
     elif variant == "wrong-source-revision":
-        canonical["source_revision"] = "A" * 40
+        canonical["selection"]["source_revision"] = "A" * 40
     elif variant == "wrong-runtime-ref":
-        canonical["runtime_ref"] = (
+        canonical["selection"]["runtime_ref"] = (
             "prom/prometheus:main-distroless@" + PROMETHEUS_PLATFORM_MANIFEST_DIGEST
         )
     elif variant == "index-digest-runtime-ref":
-        canonical["runtime_ref"] = f"prom/prometheus@{PROMETHEUS_INDEX_DIGEST}"
+        canonical["selection"]["runtime_ref"] = f"prom/prometheus@{PROMETHEUS_INDEX_DIGEST}"
     elif variant == "wrong-type":
-        canonical["source_revision"] = 314
+        canonical["selection"]["source_revision"] = 314
     else:
         raise AssertionError(f"unsupported manifest variant: {variant}")
     path.write_text(json.dumps(canonical), encoding="utf-8")
@@ -4082,7 +7222,9 @@ def _production_preflight_fixture(
     log_file = tmp_path / "docker.log"
     project_dir.mkdir()
     bin_dir.mkdir()
-    _write_production_host_contract(project_dir, compose_text=PRODUCTION_COMPOSE_TEXT)
+    _write_production_host_contract(
+        project_dir, compose_text=PRODUCTION_COMPOSE_TEXT, include_checkpoint=not with_bundle
+    )
     (project_dir / ".env").write_text(
         "DATABASE_URL=postgresql+psycopg://pulseplate:secret@db.example.com:25060/pulseplate\n",  # pragma: allowlist secret
         encoding="utf-8",
@@ -4138,7 +7280,7 @@ def test_production_shell_bundle_rejects_invalid_rules_before_docker(
         rules_path.symlink_to(target)
 
     result = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh"), "--preflight-only"],
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -4147,6 +7289,1324 @@ def test_production_shell_bundle_rejects_invalid_rules_before_docker(
     )
     assert result.returncode != 0
     assert "Incoming Prometheus rules" in result.stderr
+    assert not log_file.exists()
+
+
+@pytest.mark.parametrize(
+    ("relative_path", "label", "variant"),
+    (
+        ("alertmanager.yml", "Incoming Alertmanager configuration", "missing"),
+        ("alertmanager.yml", "Incoming Alertmanager configuration", "symlink"),
+        ("trivy-ignore.yaml", "Incoming Alertmanager Trivy exception", "missing"),
+        ("trivy-ignore.yaml", "Incoming Alertmanager Trivy exception", "symlink"),
+    ),
+)
+def test_production_bundle_rejects_invalid_alertmanager_source_before_docker(
+    tmp_path: Path, relative_path: str, label: str, variant: str
+) -> None:
+    env, _project_dir, log_file, shell_bundle_dir = _production_preflight_fixture(
+        tmp_path, with_bundle=True
+    )
+    assert shell_bundle_dir is not None
+    source = shell_bundle_dir / "deploy/alertmanager" / relative_path
+    if variant == "missing":
+        source.unlink()
+    else:
+        target = source.with_suffix(source.suffix + ".real")
+        source.rename(target)
+        source.symlink_to(target)
+    result = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
+        cwd=str(REPO_ROOT),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert label in result.stderr
+    assert not log_file.exists()
+
+
+@pytest.mark.parametrize("profiles", ["alerting", "scheduler-external, alerting", " alerting"])
+def test_production_selected_alertmanager_requires_smtp_key_before_docker(
+    tmp_path: Path, profiles: str
+) -> None:
+    env, _project_dir, log_file, _bundle = _production_preflight_fixture(
+        tmp_path, with_bundle=False
+    )
+    env["COMPOSE_PROFILES"] = profiles
+    result = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
+        cwd=str(REPO_ROOT),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "Selected Alertmanager requires a regular non-symlink SMTP key" in result.stderr
+    assert all(
+        " pull " not in line and " up " not in line and " stop " not in line
+        for line in log_file.read_text().splitlines()
+    )
+
+
+@pytest.mark.parametrize("mode", (0o444, 0o600))
+def test_production_selected_alertmanager_secret_metadata(tmp_path: Path, mode: int) -> None:
+    env, project_dir, _log_file, _bundle = _production_preflight_fixture(
+        tmp_path, with_bundle=False
+    )
+    key = project_dir / "deploy/secrets/alertmanager_smtp_key"
+    key.write_text("synthetic-only", encoding="ascii")
+    key.chmod(mode)
+    env["COMPOSE_PROFILES"] = "alerting"
+    result = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
+        cwd=str(REPO_ROOT),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert (result.returncode == 0) is (mode == 0o444), result.stderr
+    if mode != 0o444:
+        assert "Compose account with mode 0444" in result.stderr
+
+
+@pytest.mark.parametrize("profiles", ["alerting", "scheduler-external, alerting", " alerting"])
+def test_production_selected_alertmanager_key_must_be_nonempty(
+    tmp_path: Path, profiles: str
+) -> None:
+    env, project_dir, log_file, _bundle = _production_preflight_fixture(tmp_path, with_bundle=False)
+    key = project_dir / "deploy/secrets/alertmanager_smtp_key"
+    key.touch()
+    key.chmod(0o444)
+    env["COMPOSE_PROFILES"] = profiles
+    completed = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
+        cwd=REPO_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode != 0
+    assert "nonempty regular SMTP key" in completed.stderr
+    if log_file.exists():
+        assert all(
+            " pull " not in line and " up " not in line
+            for line in log_file.read_text().splitlines()
+        )
+
+
+@pytest.mark.parametrize("with_bundle", [False, True])
+@pytest.mark.parametrize(
+    ("relative_path", "old", "new", "expected"),
+    (
+        (
+            "prometheus/prometheus.yml",
+            "alertmanager:9093",
+            "alertmanager:9094",
+            "Prometheus configuration differs from the admitted complete file",
+        ),
+        (
+            "prometheus/alias-alerts.yml",
+            "      labels:",
+            "      labels:\n        environment: attacker",
+            "Prometheus rules differ from the admitted complete file",
+        ),
+        (
+            "alertmanager/trivy-ignore.yaml",
+            "vulnerabilities: []",
+            "vulnerabilities: [{id: CVE-2099-00000}]",
+            "Alertmanager Trivy policy differs from the admitted complete file",
+        ),
+    ),
+)
+def test_production_alertmanager_complete_file_admission_rejects_drift_before_pull(
+    tmp_path: Path, with_bundle: bool, relative_path: str, old: str, new: str, expected: str
+) -> None:
+    env, project_dir, log_file, bundle = _production_preflight_fixture(
+        tmp_path, with_bundle=with_bundle
+    )
+    source_dir = bundle if bundle is not None else project_dir
+    path = source_dir / "deploy" / relative_path
+    original = path.read_text(encoding="utf-8")
+    assert old in original
+    path.write_text(original.replace(old, new, 1), encoding="utf-8")
+    completed = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
+        cwd=REPO_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode != 0
+    assert expected in completed.stderr
+    if log_file.exists():
+        assert all(
+            " pull " not in line and " up " not in line
+            for line in log_file.read_text().splitlines()
+        )
+
+
+@pytest.mark.parametrize(
+    ("service_name", "fault", "expected"),
+    (
+        ("worker", "egress", "SMTP egress leaked to another service"),
+        ("unreviewed", "secret", "SMTP secret leaked to another service"),
+        ("unreviewed", "alias-secret", "SMTP secret leaked to another service"),
+        ("worker", "network-mode", "Another service may not share Alertmanager network namespace"),
+        ("worker", "bind-source", "SMTP key bind mount leaked to another service"),
+        ("worker", "bind-target", "SMTP key bind mount leaked to another service"),
+        (
+            "alertmanager",
+            "internal-egress",
+            "SMTP egress must be a non-internal, non-external bridge",
+        ),
+    ),
+)
+def test_production_all_profile_alertmanager_security_denies_forged_service_or_network(
+    tmp_path: Path, service_name: str, fault: str, expected: str
+) -> None:
+    env, project_dir, log_file, _bundle = _production_preflight_fixture(tmp_path, with_bundle=False)
+    payload = json.loads(FAKE_PROMETHEUS_COMPOSE_JSON)
+    payload["services"]["alertmanager"]["volumes"] = [
+        {
+            "type": "bind",
+            "source": str(project_dir / "deploy/alertmanager/alertmanager.yml"),
+            "target": "/etc/alertmanager/alertmanager.yml",
+            "read_only": True,
+        }
+    ]
+    payload["secrets"]["alertmanager_smtp_key"]["file"] = str(
+        project_dir / "deploy/secrets/alertmanager_smtp_key"
+    )
+    if fault == "internal-egress":
+        payload["networks"]["smtp-egress"]["internal"] = True
+    else:
+        service = payload["services"].setdefault(service_name, {})
+        if fault == "egress":
+            service["networks"] = {"smtp-egress": {}}
+        elif fault == "network-mode":
+            service.pop("networks", None)
+            service["network_mode"] = "service:alertmanager"
+        elif fault in {"bind-source", "bind-target"}:
+            service["volumes"] = [
+                {
+                    "type": "bind",
+                    "source": (
+                        str(project_dir / "deploy/secrets/alertmanager_smtp_key")
+                        if fault == "bind-source"
+                        else str(tmp_path / "unrelated")
+                    ),
+                    "target": (
+                        "/run/secrets/alertmanager_smtp_key"
+                        if fault == "bind-target"
+                        else "/run/secrets/other"
+                    ),
+                    "read_only": True,
+                }
+            ]
+        elif fault == "alias-secret":
+            payload["secrets"]["alias"] = {
+                "file": str(project_dir / "deploy/secrets/alertmanager_smtp_key")
+            }
+            service["secrets"] = [{"source": "alias", "target": "/run/secrets/alias"}]
+        else:
+            service["secrets"] = [{"source": "alertmanager_smtp_key"}]
+    env["STUB_PROMETHEUS_COMPOSE_JSON"] = json.dumps(payload)
+    completed = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
+        cwd=REPO_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode != 0
+    assert expected in completed.stderr
+    log = log_file.read_text().splitlines()
+    assert any(line.endswith("--profile * config --format json") for line in log)
+    assert all(" pull " not in line and " up " not in line for line in log)
+
+
+@pytest.mark.parametrize("contour", ["staging", "production"])
+@pytest.mark.parametrize(
+    "utc_instant",
+    [
+        "2026-10-20T23:59:59+00:00",
+        "2026-10-21T00:00:00+00:00",
+        "2026-10-21T00:00:01+00:00",
+    ],
+)
+def test_selected_accepted_alertmanager_is_date_independent_and_off_profile_independent(
+    tmp_path: Path, contour: str, utc_instant: str
+) -> None:
+    if contour == "staging":
+        env, log_file = _staging_deploy_fixture(tmp_path)
+        key = Path(env["PROJECT_DIR"]) / "secrets/alertmanager_smtp_key"
+        source = _historical_deploy_script("scripts/deploy.sh")
+        args = [
+            "--preflight-only",
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64,
+        ]
+    else:
+        env, project_dir, log_file, _bundle = _production_preflight_fixture(
+            tmp_path, with_bundle=False
+        )
+        key = project_dir / "deploy/secrets/alertmanager_smtp_key"
+        source = _historical_deploy_script("scripts/deploy_production.sh")
+        args = ["--preflight-only"]
+    observed_date_script = _alertmanager_clock_bound_deploy(tmp_path, env, source, utc_instant)
+    key.write_text("synthetic-only", encoding="ascii")
+    key.chmod(0o444)
+    env["COMPOSE_PROFILES"] = "scheduler-external, alerting"
+    selected = subprocess.run(
+        [str(observed_date_script), *args],
+        cwd=REPO_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert selected.returncode == 0, selected.stderr
+    key.unlink()
+    env.pop("COMPOSE_PROFILES", None)
+    off = subprocess.run(
+        [str(observed_date_script), *args],
+        cwd=REPO_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert off.returncode == 0, off.stderr
+    if log_file.exists():
+        assert all(
+            " pull " not in line and " up " not in line
+            for line in log_file.read_text().splitlines()
+        )
+
+
+def _alertmanager_dependency_fixture(
+    tmp_path: Path, contour: str
+) -> tuple[dict[str, str], list[str], Path, Path]:
+    if contour == "staging":
+        env, log_file = _staging_deploy_fixture(tmp_path)
+        project_dir = Path(env["PROJECT_DIR"])
+        argv = [
+            str(_historical_deploy_script("scripts/deploy.sh")),
+            "--preflight-only",
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64,
+        ]
+    else:
+        env, project_dir, log_file, _bundle = _production_preflight_fixture(
+            tmp_path, with_bundle=False
+        )
+        payload = json.loads(FAKE_PROMETHEUS_COMPOSE_JSON)
+        payload["name"] = "production"
+        payload["services"]["alertmanager"]["volumes"] = [
+            {
+                "type": "bind",
+                "source": str(project_dir / "deploy/alertmanager/alertmanager.yml"),
+                "target": "/etc/alertmanager/alertmanager.yml",
+                "read_only": True,
+            }
+        ]
+        payload["secrets"]["alertmanager_smtp_key"]["file"] = str(
+            project_dir / "deploy/secrets/alertmanager_smtp_key"
+        )
+        env["STUB_PROMETHEUS_COMPOSE_JSON"] = json.dumps(payload)
+        argv = [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"]
+    env["COMPOSE_PROFILES"] = ""
+    return env, argv, log_file, project_dir
+
+
+def _assert_dependency_admission_has_no_product_effect(log_file: Path) -> None:
+    calls = log_file.read_text(encoding="utf-8").splitlines()
+    assert any(call.endswith("--profile * config --format json") for call in calls)
+    assert not any(
+        token in call
+        for call in calls
+        for token in (
+            " login ",
+            " pull ",
+            " run ",
+            " stop ",
+            " start ",
+            " up ",
+            "alembic",
+            "postgres_backup",
+        )
+    )
+
+
+def _alertmanager_email_drift(data: bytes, variant: str) -> bytes:
+    """Change one admitted email contract or byte spelling in a synthetic source."""
+    runbook = (
+        b"https://github.com/Katsiarynakavaleuskaya/PulsePlate/blob/main/"
+        b"docs/deploy/OPERATIONAL_SIGNALS.md#daily-checkpoint"
+    )
+    anchor = b'<a href="' + runbook + b'">'
+    assert data.count(anchor) == 1
+    if variant == "old-text-only":
+        prefix, marker, _tail = data.partition(b"        text: |\n")
+        assert marker
+        return prefix + (
+            b"        text: PulsePlate alert {{ .CommonLabels.alertname }} "
+            b"({{ .CommonLabels.environment }}).\n"
+        )
+    if variant == "missing-html":
+        prefix, marker, _tail = data.partition(b"        html: |\n")
+        assert marker
+        return prefix
+    if variant == "default-html":
+        prefix, marker, _tail = data.partition(b"        html: |\n")
+        assert marker
+        return prefix + b"        html: '{{ template \"email.default.html\" . }}'\n"
+    if variant == "extra-href":
+        return data + b'          <a href="http://private-container:9093">extra</a>\n'
+    if variant == "crlf":
+        return data.replace(b"\n", b"\r\n")
+    if variant == "unicode-separator":
+        return data.replace(b"\n          <p>", b"\xe2\x80\xa8          <p>", 1)
+    if variant == "missing-terminal-lf":
+        assert data.endswith(b"\n")
+        return data[:-1]
+    if variant == "extra-blank-line":
+        return data + b"\n"
+    if variant == "invalid-utf8":
+        return data.replace(b"Open PulsePlate monitoring runbook", b"Open \xff runbook", 1)
+    replacements = {
+        "private-href": (anchor, b'<a href="http://private-container:9093">'),
+        "external-href": (anchor, b'<a href="{{ .ExternalURL }}">'),
+        "generator-href": (anchor, b'<a href="{{ (index .Alerts 0).GeneratorURL }}">'),
+        "label-href": (anchor, b'<a href="{{ .CommonLabels.environment }}">'),
+        "recipient": (b"      - to: pulseplate@pm.me", b"      - to: other@example.invalid"),
+        "smtp": (b"smtp.resend.com:2465", b"other.example.invalid:2465"),
+        "tls": (b"  smtp_require_tls: true", b"  smtp_require_tls: false"),
+        "copy": (b"PulsePlate alert {{", b"Changed alert {{"),
+    }
+    old, new = replacements[variant]
+    assert old in data
+    return data.replace(old, new, 1)
+
+
+ALERTMANAGER_EMAIL_DRIFT = (
+    "old-text-only",
+    "missing-html",
+    "default-html",
+    "extra-href",
+    "private-href",
+    "external-href",
+    "generator-href",
+    "label-href",
+    "recipient",
+    "smtp",
+    "tls",
+    "copy",
+    "crlf",
+    "unicode-separator",
+    "missing-terminal-lf",
+    "extra-blank-line",
+    "invalid-utf8",
+)
+
+
+@pytest.mark.parametrize("contour", ["staging", "production-installed", "production-bundle"])
+def test_alertmanager_email_canonical_bytes_pass_both_deploy_readers(
+    tmp_path: Path, contour: str
+) -> None:
+    """The actual shell admissions accept the complete new source in every source mode."""
+    if contour == "staging":
+        env, argv, _log_file, project = _alertmanager_dependency_fixture(tmp_path, "staging")
+        source = project / "alertmanager/alertmanager.yml"
+    else:
+        env, project, _log_file, bundle = _production_preflight_fixture(
+            tmp_path, with_bundle=contour == "production-bundle"
+        )
+        env["COMPOSE_PROFILES"] = ""
+        source = (bundle or project) / "deploy/alertmanager/alertmanager.yml"
+        argv = [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"]
+    assert source.read_bytes() == ALERTMANAGER_CONFIG_PATH.read_bytes()
+    completed = subprocess.run(
+        argv, cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False
+    )
+    assert completed.returncode == 0, completed.stderr
+
+
+@pytest.mark.parametrize("contour", ["staging", "production-installed", "production-bundle"])
+@pytest.mark.parametrize("variant", ALERTMANAGER_EMAIL_DRIFT)
+def test_alertmanager_email_noncanonical_bytes_reject_before_product_effects(
+    tmp_path: Path, contour: str, variant: str
+) -> None:
+    """Both full deploy paths refuse drift before login, publication or product mutation."""
+    if contour == "staging":
+        env, argv, log_file, project = _alertmanager_dependency_fixture(tmp_path, "staging")
+        source = project / "alertmanager/alertmanager.yml"
+        argv.remove("--preflight-only")
+        installed_paths = (
+            "docker-compose.staging.yaml",
+            "prometheus/prometheus.yml",
+            "alertmanager/alertmanager.yml",
+        )
+    else:
+        env, project, log_file, bundle = _production_preflight_fixture(
+            tmp_path, with_bundle=contour == "production-bundle"
+        )
+        env.update(
+            {
+                "COMPOSE_PROFILES": "",
+                "IMAGE_REF": "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
+                "TAG": "prod-vtest",
+            }
+        )
+        source = (bundle or project) / "deploy/alertmanager/alertmanager.yml"
+        argv = [str(_historical_deploy_script("scripts/deploy_production.sh"))]
+        installed_paths = (
+            "deploy/docker-compose.production.yaml",
+            "deploy/prometheus/prometheus.yml",
+            "deploy/alertmanager/alertmanager.yml",
+        )
+    faulty = _alertmanager_email_drift(source.read_bytes(), variant)
+    source.write_bytes(faulty)
+    installed = {name: (project / name).read_bytes() for name in installed_paths}
+    completed = subprocess.run(
+        argv, cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False
+    )
+    assert completed.returncode != 0
+    assert "Alertmanager" in completed.stderr or (
+        "AM_contract_HOLD:" in completed.stderr and "utf-8" in completed.stderr
+    )
+    _assert_dependency_admission_has_no_product_effect(log_file)
+    assert source.read_bytes() == faulty
+    assert {name: (project / name).read_bytes() for name in installed_paths} == installed
+    assert not list(project.rglob(".pulseplate-*.tmp-*"))
+
+
+@pytest.mark.parametrize("contour", ["staging", "production"])
+@pytest.mark.parametrize(
+    ("service_name", "condition", "required", "restart", "indirect"),
+    [
+        ("app", "service_started", True, False, False),
+        ("app", "service_healthy", True, True, False),
+        ("app", "service_completed_successfully", True, False, False),
+        ("app", "service_started", False, False, False),
+        ("app", "service_healthy", False, True, False),
+        ("app", "service_completed_successfully", False, False, False),
+        ("prometheus", "service_healthy", True, False, False),
+        ("worker", "service_started", False, True, False),
+        ("inactive-helper", "service_started", False, False, False),
+        ("inactive-helper", "service_started", False, False, True),
+    ],
+)
+def test_alertmanager_dependency_admission_rejects_every_incoming_edge(
+    tmp_path: Path,
+    contour: str,
+    service_name: str,
+    condition: str,
+    required: bool,
+    restart: bool,
+    indirect: bool,
+) -> None:
+    env, argv, log_file, _project = _alertmanager_dependency_fixture(tmp_path, contour)
+    payload = json.loads(env["STUB_PROMETHEUS_COMPOSE_JSON"])
+    service = payload["services"].setdefault(service_name, {})
+    if service_name == "inactive-helper":
+        service["profiles"] = ["unselected"]
+    service["depends_on"] = {
+        "alertmanager": {"condition": condition, "required": required, "restart": restart}
+    }
+    if indirect:
+        payload["services"]["app"]["depends_on"] = {
+            service_name: {"condition": "service_started", "required": True}
+        }
+    env["STUB_PROMETHEUS_COMPOSE_JSON"] = json.dumps(payload)
+    completed = subprocess.run(
+        argv, cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False
+    )
+    assert completed.returncode != 0
+    assert "Another service may not depend on Alertmanager" in completed.stderr
+    _assert_dependency_admission_has_no_product_effect(log_file)
+
+
+@pytest.mark.parametrize("contour", ["staging", "production"])
+@pytest.mark.parametrize("bad_value", [None, [], "", 0, False])
+@pytest.mark.parametrize("shape", ["map", "edge"])
+def test_alertmanager_dependency_admission_rejects_malformed_normalized_graph(
+    tmp_path: Path, contour: str, bad_value: object, shape: str
+) -> None:
+    env, argv, log_file, _project = _alertmanager_dependency_fixture(tmp_path, contour)
+    payload = json.loads(env["STUB_PROMETHEUS_COMPOSE_JSON"])
+    payload["services"]["app"]["depends_on"] = (
+        bad_value if shape == "map" else {"postgres": bad_value}
+    )
+    env["STUB_PROMETHEUS_COMPOSE_JSON"] = json.dumps(payload)
+    completed = subprocess.run(
+        argv, cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False
+    )
+    assert completed.returncode != 0
+    assert "Rendered Compose dependency map is malformed" in completed.stderr
+    _assert_dependency_admission_has_no_product_effect(log_file)
+
+
+@pytest.mark.parametrize("contour", ["staging", "production"])
+def test_alertmanager_dependency_admission_rejects_empty_incoming_edge_record(
+    tmp_path: Path, contour: str
+) -> None:
+    env, argv, log_file, _project = _alertmanager_dependency_fixture(tmp_path, contour)
+    payload = json.loads(env["STUB_PROMETHEUS_COMPOSE_JSON"])
+    payload["services"]["app"]["depends_on"] = {"alertmanager": {}}
+    env["STUB_PROMETHEUS_COMPOSE_JSON"] = json.dumps(payload)
+    completed = subprocess.run(
+        argv, cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False
+    )
+    assert completed.returncode != 0
+    assert "Another service may not depend on Alertmanager" in completed.stderr
+    _assert_dependency_admission_has_no_product_effect(log_file)
+
+
+@pytest.mark.parametrize("contour", ["staging", "production"])
+@pytest.mark.parametrize("bad_value", [None, [], "", 0, False])
+def test_alertmanager_dependency_admission_rejects_false_like_outgoing_map(
+    tmp_path: Path, contour: str, bad_value: object
+) -> None:
+    env, argv, log_file, _project = _alertmanager_dependency_fixture(tmp_path, contour)
+    payload = json.loads(env["STUB_PROMETHEUS_COMPOSE_JSON"])
+    payload["services"]["alertmanager"]["depends_on"] = bad_value
+    env["STUB_PROMETHEUS_COMPOSE_JSON"] = json.dumps(payload)
+    completed = subprocess.run(
+        argv, cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False
+    )
+    assert completed.returncode != 0
+    assert "Rendered Compose dependency map is malformed" in completed.stderr
+    _assert_dependency_admission_has_no_product_effect(log_file)
+
+
+@pytest.mark.parametrize("contour", ["staging", "production"])
+@pytest.mark.parametrize("selected", [False, True])
+@pytest.mark.parametrize("dependencies", ["absent", "empty", "product"])
+def test_alertmanager_dependency_admission_preserves_legitimate_product_edges_and_profiles(
+    tmp_path: Path, contour: str, selected: bool, dependencies: str
+) -> None:
+    env, argv, log_file, project = _alertmanager_dependency_fixture(tmp_path, contour)
+    payload = json.loads(env["STUB_PROMETHEUS_COMPOSE_JSON"])
+    for service in payload["services"].values():
+        service.pop("depends_on", None)
+    if dependencies == "empty":
+        for service in payload["services"].values():
+            service["depends_on"] = {}
+    elif dependencies == "product":
+        payload["services"]["app"]["depends_on"] = {
+            "postgres": {"condition": "service_healthy", "required": True}
+        }
+        payload["services"]["prometheus"]["depends_on"] = {
+            "app": {"condition": "service_started", "required": False, "restart": True}
+        }
+    env["STUB_PROMETHEUS_COMPOSE_JSON"] = json.dumps(payload)
+    secret_dir = project / ("secrets" if contour == "staging" else "deploy/secrets")
+    key = secret_dir / "alertmanager_smtp_key"
+    if selected:
+        key.write_text("synthetic-only", encoding="ascii")
+        key.chmod(0o444)
+        env["COMPOSE_PROFILES"] = "alerting"
+    else:
+        assert not key.exists()
+    completed = subprocess.run(
+        argv, cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False
+    )
+    assert completed.returncode == 0, completed.stderr
+    _assert_dependency_admission_has_no_product_effect(log_file)
+
+
+@pytest.mark.parametrize("contour", ("staging", "production"))
+@pytest.mark.parametrize(
+    ("carrier", "field"),
+    (
+        ("ipc", "ipc: service:alertmanager"),
+        ("pid", "pid: service:alertmanager"),
+        ("volumes_from", "volumes_from: [alertmanager]"),
+        ("links", "links: [alertmanager]"),
+        ("network_mode", "network_mode: service:alertmanager"),
+    ),
+)
+def test_native_compose_service_references_reject_via_normalized_dependency(
+    tmp_path: Path, contour: str, carrier: str, field: str
+) -> None:
+    docker_bin = shutil.which("docker")
+    assert docker_bin is not None, "native Docker Compose is required for reference admission"
+    compose_path = tmp_path / "native-reference.yaml"
+    compose_path.write_text(
+        "services:\n"
+        "  alertmanager:\n"
+        "    image: busybox:latest\n"
+        "    profiles: [alerting]\n"
+        "  app:\n"
+        "    image: busybox:latest\n"
+        f"    {field}\n",
+        encoding="utf-8",
+    )
+    native = subprocess.run(
+        [
+            docker_bin,
+            "compose",
+            "-f",
+            str(compose_path),
+            "--profile",
+            "*",
+            "config",
+            "--format",
+            "json",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert native.returncode == 0, native.stderr
+    projected = json.loads(native.stdout)["services"]["app"]
+    assert "alertmanager" in projected["depends_on"], (carrier, projected)
+    assert carrier in projected
+
+    env, argv, log_file, _project = _alertmanager_dependency_fixture(tmp_path, contour)
+    payload = json.loads(env["STUB_PROMETHEUS_COMPOSE_JSON"])
+    payload["services"]["app"]["depends_on"] = projected["depends_on"]
+    payload["services"]["app"][carrier] = projected[carrier]
+    env["STUB_PROMETHEUS_COMPOSE_JSON"] = json.dumps(payload)
+    assert not env.get("COMPOSE_PROFILES")
+    completed = subprocess.run(
+        argv, cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False
+    )
+    assert completed.returncode != 0
+    assert "Another service may not depend on Alertmanager" in completed.stderr
+    _assert_dependency_admission_has_no_product_effect(log_file)
+
+
+@pytest.mark.parametrize("source_kind", ["directory", "archive"])
+def test_production_incoming_alertmanager_dependency_rejects_before_contract_publication(
+    tmp_path: Path, source_kind: str
+) -> None:
+    env, project, log_file, bundle = _production_preflight_fixture(tmp_path, with_bundle=True)
+    assert bundle is not None
+    source_compose = bundle / "deploy/docker-compose.production.yaml"
+    source = yaml.safe_load(source_compose.read_text(encoding="utf-8"))
+    source["services"]["app"]["depends_on"] = {
+        "alertmanager": {"condition": "service_healthy", "required": True}
+    }
+    source_compose.write_text(yaml.safe_dump(source, sort_keys=False), encoding="utf-8")
+    docker_stub = Path(env["DOCKER_BIN"])
+    stub_text = docker_stub.read_text(encoding="utf-8")
+    assert stub_text.count("print(json.dumps(payload))") == 1
+    docker_stub.write_text(
+        stub_text.replace(
+            "print(json.dumps(payload))",
+            "import yaml\n"
+            'source = yaml.safe_load(compose.read_text(encoding="utf-8"))\n'
+            'payload["services"]["app"]["depends_on"] = '
+            'source["services"]["app"].get("depends_on", {})\n'
+            "print(json.dumps(payload))",
+        ),
+        encoding="utf-8",
+    )
+    env.pop("STUB_PROMETHEUS_COMPOSE_JSON", None)
+    env["COMPOSE_PROFILES"] = ""
+    env["IMAGE_REF"] = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64
+    env["TAG"] = "prod-vtest"
+    previous_backup = project / "scripts/ops/postgres_backup.sh"
+    previous_backup.parent.mkdir(parents=True)
+    previous_backup.write_text("#!/usr/bin/env bash\nexit 71\n", encoding="utf-8")
+    previous_backup.chmod(0o755)
+    installed_paths = [
+        "deploy/docker-compose.production.yaml",
+        "deploy/prometheus/prometheus.yml",
+        "deploy/prometheus/alias-alerts.yml",
+        "deploy/prometheus/image-manifest.json",
+        "deploy/alertmanager/alertmanager.yml",
+        "deploy/alertmanager/trivy-ignore.yaml",
+        "deploy/postgres-pgvector/image-manifest.json",
+        "scripts/ops/postgres_backup.sh",
+    ]
+    installed = {relative: (project / relative).read_bytes() for relative in installed_paths}
+    archive = _canonical_test_archive_path(9447)
+    if source_kind == "archive":
+        _write_shell_bundle_archive(archive, bundle)
+        env.pop("SHELL_BUNDLE_DIR", None)
+        env["SHELL_BUNDLE_ARCHIVE"] = str(archive)
+    else:
+        env.pop("SHELL_BUNDLE_ARCHIVE", None)
+    try:
+        completed = subprocess.run(
+            [str(_historical_deploy_script("scripts/deploy_production.sh"))],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert completed.returncode != 0
+        assert "Another service may not depend on Alertmanager" in completed.stderr
+        _assert_dependency_admission_has_no_product_effect(log_file)
+        assert {relative: (project / relative).read_bytes() for relative in installed_paths} == (
+            installed
+        )
+        assert not list(project.rglob(".pulseplate-*.tmp-*"))
+    finally:
+        if source_kind == "archive":
+            archive.unlink(missing_ok=True)
+
+
+def _alertmanager_clock_bound_deploy(
+    tmp_path: Path, env: dict[str, str], source: Path, instant: str
+) -> Path:
+    """Freeze the actual same-owner clock in a separately bound test helper, never a runtime override."""
+    root = Path(env.get("PROJECT_DIR", env.get("DEPLOY_DIR", "")))
+    helper = root / "scripts/ci/fetch_docker_source_artifacts.py"
+    raw = helper.read_text()
+    clock = "datetime.now(timezone.utc) < datetime(2026, 10, 21"
+    assert raw.count(clock) == 1
+    helper.write_text(
+        raw.replace(clock, 'datetime.fromisoformat("' + instant + '") < datetime(2026, 10, 21')
+    )
+    script = tmp_path / (source.stem + "-test-clock.sh")
+    text, replacements = re.subn(
+        r'ALERTMANAGER_CONTRACT_HELPER_SHA256="[0-9a-f]{64}"',
+        'ALERTMANAGER_CONTRACT_HELPER_SHA256="'
+        + hashlib.sha256(helper.read_bytes()).hexdigest()
+        + '"',
+        source.read_text(),
+    )
+    assert replacements == 1
+    script.write_text(text)
+    script.chmod(0o755)
+    return script
+
+
+def _alertmanager_census_inspect_record(
+    *,
+    status: str = "running",
+    project: str = "deploy",
+    service: str = "alertmanager",
+    full_id: str = "e" * 64,
+) -> dict[str, object]:
+    return {
+        "Id": full_id,
+        "Image": alertmanager_source._ALERT_OLD_RUNTIME_CONFIG,
+        "Config": {
+            "Labels": {
+                "com.docker.compose.project": project,
+                "com.docker.compose.service": service,
+            }
+        },
+        "State": {
+            "Status": status,
+            "Running": status == "running",
+            "Restarting": status == "restarting",
+            "Paused": False,
+            "Dead": False,
+        },
+    }
+
+
+@pytest.mark.parametrize("source_kind", ("directory", "archive"))
+def test_production_first_bundle_censuses_old_project_without_installed_alertmanager(
+    tmp_path: Path, source_kind: str
+) -> None:
+    env, project, log_file, bundle = _production_preflight_fixture(tmp_path, with_bundle=True)
+    assert bundle is not None
+    installed_compose = project / "deploy/docker-compose.production.yaml"
+    old_source = yaml.safe_load(installed_compose.read_text(encoding="utf-8"))
+    old_source["services"].pop("alertmanager")
+    old_source["secrets"].pop("alertmanager_smtp_key")
+    old_source["networks"].pop("alerting")
+    old_source["networks"].pop("smtp-egress")
+    old_source["services"]["prometheus"]["networks"] = ["observability"]
+    installed_compose.write_text(yaml.safe_dump(old_source, sort_keys=False), encoding="utf-8")
+    installed_alertmanager = project / "deploy/alertmanager"
+    for leaf in ("alertmanager.yml", "trivy-ignore.yaml"):
+        (installed_alertmanager / leaf).unlink()
+    installed_alertmanager.rmdir()
+    assert (bundle / "deploy/alertmanager/alertmanager.yml").is_file()
+    assert (bundle / "deploy/alertmanager/trivy-ignore.yaml").is_file()
+    assert "alertmanager" not in yaml.safe_load(installed_compose.read_text())["services"]
+    env["STUB_INSTALLED_NO_ALERTMANAGER"] = str(installed_compose)
+    env["STUB_CENSUS_LOG"] = str(log_file)
+    env.pop("COMPOSE_PROFILES", None)
+    archive: Path | None = None
+    if source_kind == "archive":
+        archive = _canonical_test_archive_path(9448)
+        _write_shell_bundle_archive(archive, bundle)
+        env.pop("SHELL_BUNDLE_DIR", None)
+        env["SHELL_BUNDLE_ARCHIVE"] = str(archive)
+    try:
+        completed = subprocess.run(
+            [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert completed.returncode == 0, completed.stderr
+        log = log_file.read_text(encoding="utf-8").splitlines()
+        assert any(
+            "ps --all --no-trunc --quiet" in line
+            and "label=com.docker.compose.project=deploy" in line
+            and "label=com.docker.compose.service=alertmanager" in line
+            for line in log
+        ), log
+        assert all("ps --all --quiet alertmanager" not in line for line in log)
+        assert all(
+            " pull " not in line and " up " not in line and " stop " not in line for line in log
+        )
+        assert not installed_alertmanager.exists()
+    finally:
+        if archive is not None:
+            archive.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize(
+    ("presence", "utc_instant", "allowed"),
+    (
+        ("absent", "2026-10-21T00:00:01+00:00", True),
+        ("stopped", "2026-10-21T00:00:01+00:00", True),
+        ("running", "2026-10-20T23:59:59+00:00", True),
+        ("running", "2026-10-21T00:00:00+00:00", False),
+        ("running", "2026-10-21T00:00:01+00:00", False),
+    ),
+)
+def test_production_off_profile_census_only_running_alertmanager_enforces_expiry(
+    tmp_path: Path, presence: str, utc_instant: str, allowed: bool
+) -> None:
+    env, _project_dir, log_file, _bundle = _production_preflight_fixture(
+        tmp_path, with_bundle=False
+    )
+    env.pop("COMPOSE_PROFILES", None)
+    env["STUB_CENSUS_LOG"] = str(log_file)
+    script = _alertmanager_clock_bound_deploy(
+        tmp_path, env, _historical_deploy_script("scripts/deploy_production.sh"), utc_instant
+    )
+    if presence != "absent":
+        env["STUB_ALERTMANAGER_PS_IDS"] = "e" * 64
+        status = "running" if presence == "running" else "exited"
+        env["STUB_ALERTMANAGER_INSPECT_JSON"] = json.dumps(
+            [_alertmanager_census_inspect_record(status=status)]
+        )
+    completed = subprocess.run(
+        [str(script), "--preflight-only"],
+        cwd=REPO_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert (completed.returncode == 0) is allowed, completed.stderr
+    if not allowed:
+        assert "running Alertmanager Trivy exception has expired" in completed.stderr
+    log = log_file.read_text().splitlines()
+    assert any(
+        "ps --all --no-trunc --quiet --filter label=com.docker.compose.project=" in line
+        and "--filter label=com.docker.compose.service=alertmanager" in line
+        for line in log
+    )
+    assert bool([line for line in log if line.startswith("docker inspect " + "e" * 64)]) is (
+        presence != "absent"
+    )
+    assert all(" pull " not in line and " up " not in line and " stop " not in line for line in log)
+
+
+@pytest.mark.parametrize(
+    ("fault", "expected"),
+    (
+        ("ps-error", "AM_contract_native_exit:census"),
+        ("multiple", "AM_contract_census_full_ID"),
+        ("duplicate", "AM_contract_census_full_ID"),
+        ("short-id", "AM_contract_census_full_ID"),
+        ("malformed-id", "AM_contract_census_full_ID"),
+        ("inspect-error", "AM_contract_native_exit:container"),
+        ("restarting", "AM_contract_runtime_state"),
+        ("unknown-state", "AM_contract_runtime_state"),
+        ("paused", "AM_contract_runtime_state"),
+        ("wrong-project-label", "AM_contract_container_identity"),
+        ("wrong-service-label", "AM_contract_container_identity"),
+        ("wrong-id", "AM_contract_container_identity"),
+        ("wrong-project-name", "AM_contract_installed_project_identity"),
+    ),
+)
+def test_production_off_profile_census_fails_closed_before_product_mutation(
+    tmp_path: Path, fault: str, expected: str
+) -> None:
+    env, _project_dir, log_file, _bundle = _production_preflight_fixture(
+        tmp_path, with_bundle=False
+    )
+    env.pop("COMPOSE_PROFILES", None)
+    env["STUB_CENSUS_LOG"] = str(log_file)
+    env["STUB_ALERTMANAGER_PS_IDS"] = "e" * 64
+    record = _alertmanager_census_inspect_record()
+    if fault == "ps-error":
+        env["STUB_ALERTMANAGER_PS_STATUS"] = "37"
+    elif fault == "multiple":
+        env["STUB_ALERTMANAGER_PS_IDS"] += "\n" + "f" * 64
+    elif fault == "duplicate":
+        env["STUB_ALERTMANAGER_PS_IDS"] += "\n" + "e" * 64
+    elif fault == "short-id":
+        env["STUB_ALERTMANAGER_PS_IDS"] = "e" * 12
+    elif fault == "malformed-id":
+        env["STUB_ALERTMANAGER_PS_IDS"] = "not-a-container-id"
+    elif fault == "inspect-error":
+        env["STUB_ALERTMANAGER_INSPECT_STATUS"] = "47"
+    elif fault == "restarting":
+        record["State"] = {
+            "Status": "restarting",
+            "Running": True,
+            "Restarting": True,
+            "Paused": False,
+            "Dead": False,
+        }
+    elif fault == "unknown-state":
+        record["State"] = {
+            "Status": "removing",
+            "Running": False,
+            "Restarting": False,
+            "Paused": False,
+            "Dead": False,
+        }
+    elif fault == "paused":
+        state = record["State"]
+        assert isinstance(state, dict)
+        state["Paused"] = True
+    elif fault == "wrong-project-label":
+        config = record["Config"]
+        assert isinstance(config, dict)
+        labels = config["Labels"]
+        assert isinstance(labels, dict)
+        labels["com.docker.compose.project"] = "foreign"
+    elif fault == "wrong-service-label":
+        config = record["Config"]
+        assert isinstance(config, dict)
+        labels = config["Labels"]
+        assert isinstance(labels, dict)
+        labels["com.docker.compose.service"] = "worker"
+    elif fault == "wrong-id":
+        record["Id"] = "f" * 64
+    elif fault == "wrong-project-name":
+        env["STUB_COMPOSE_PROJECT_NAME"] = "Bad Name"
+    env["STUB_ALERTMANAGER_INSPECT_JSON"] = json.dumps([record])
+    completed = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
+        cwd=REPO_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode != 0
+    assert expected in completed.stderr
+    log = log_file.read_text().splitlines()
+    assert any(
+        "ps --all --no-trunc --quiet --filter label=com.docker.compose.project=" in line
+        for line in log
+    ) is (fault != "wrong-project-name")
+    assert all(" pull " not in line and " up " not in line and " stop " not in line for line in log)
+
+
+@pytest.mark.parametrize(
+    ("project_name", "allowed"),
+    ((None, True), ("", False), ("Bad Name", False)),
+)
+def test_production_empty_alertmanager_census_requires_canonical_project_identity(
+    tmp_path: Path, project_name: str | None, allowed: bool
+) -> None:
+    env, _project_dir, log_file, _bundle = _production_preflight_fixture(
+        tmp_path, with_bundle=False
+    )
+    env.pop("COMPOSE_PROFILES", None)
+    env["STUB_CENSUS_LOG"] = str(log_file)
+    env["STUB_ALERTMANAGER_PS_IDS"] = ""
+    if project_name is not None:
+        env["STUB_COMPOSE_PROJECT_NAME"] = project_name
+    completed = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
+        cwd=REPO_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert (completed.returncode == 0) is allowed, completed.stderr
+    if not allowed:
+        assert "AM_contract_installed_project_identity" in completed.stderr
+    log = log_file.read_text().splitlines()
+    assert any("--profile * config --format json" in line for line in log)
+    assert (
+        any(
+            "ps --all --no-trunc --quiet --filter label=com.docker.compose.project=" in line
+            for line in log
+        )
+        is allowed
+    )
+    assert all(" pull " not in line and " up " not in line and " stop " not in line for line in log)
+
+
+def _capture_compose_profile_environment(env: dict[str, str], tmp_path: Path) -> Path:
+    original_docker = Path(env["DOCKER_BIN"])
+    observed = tmp_path / "compose-profiles.log"
+    wrapper = tmp_path / "docker-profile-wrapper"
+    _write_executable(
+        wrapper,
+        "#!/usr/bin/env bash\nset -euo pipefail\n"
+        "printf 'present=%s value=%s\\n' "
+        '"${COMPOSE_PROFILES+x}" "${COMPOSE_PROFILES-}" '
+        f">> {shlex.quote(str(observed))}\n"
+        f'exec {shlex.quote(str(original_docker))} "$@"\n',
+    )
+    env["DOCKER_BIN"] = str(wrapper)
+    return observed
+
+
+@pytest.mark.parametrize(
+    ("caller_profile", "env_assignment", "allowed"),
+    (
+        (None, None, True),
+        ("", None, True),
+        ("scheduler-external", None, True),
+        ("alerting", None, True),
+        ("scheduler-external, alerting", None, True),
+        (None, "COMPOSE_PROFILES=alerting", False),
+        (None, "export COMPOSE_PROFILES=alerting", False),
+        ("", "export COMPOSE_PROFILES=alerting", False),
+        ("alerting", "unset COMPOSE_PROFILES", False),
+        (None, "unset COMPOSE_PROFILES", True),
+    ),
+)
+def test_production_compose_profiles_remain_caller_owned_across_sourced_env(
+    tmp_path: Path, caller_profile: str | None, env_assignment: str | None, allowed: bool
+) -> None:
+    env, project_dir, log_file, _bundle = _production_preflight_fixture(tmp_path, with_bundle=False)
+    env.pop("COMPOSE_PROFILES", None)
+    if caller_profile is not None:
+        env["COMPOSE_PROFILES"] = caller_profile
+    if env_assignment is not None:
+        with Path(env["ENV_FILE"]).open("a", encoding="utf-8") as handle:
+            handle.write(env_assignment + "\n")
+    if caller_profile is not None and "alerting" in caller_profile:
+        key = project_dir / "deploy/secrets/alertmanager_smtp_key"
+        key.write_text("synthetic-only", encoding="ascii")
+        key.chmod(0o444)
+    observed = _capture_compose_profile_environment(env, tmp_path)
+    completed = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
+        cwd=REPO_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert (completed.returncode == 0) is allowed, completed.stderr
+    if allowed:
+        profile_lines = observed.read_text().splitlines()
+        assert profile_lines
+        assert all(line == f"present=x value={caller_profile or ''}" for line in profile_lines)
+    else:
+        assert "env file changed caller-owned COMPOSE_PROFILES" in completed.stderr
+        assert not observed.exists()
+        assert not log_file.exists()
+
+
+@pytest.mark.parametrize(
+    ("caller_profile", "env_assignment", "allowed"),
+    (
+        (None, None, True),
+        ("", None, True),
+        ("scheduler-external", None, True),
+        ("alerting", None, True),
+        ("scheduler-external, alerting", None, True),
+        (None, "COMPOSE_PROFILES=alerting", False),
+        (None, "export COMPOSE_PROFILES=alerting", True),
+    ),
+)
+def test_staging_compose_profiles_export_caller_choice_before_compose(
+    tmp_path: Path, caller_profile: str | None, env_assignment: str | None, allowed: bool
+) -> None:
+    env, log_file = _staging_deploy_fixture(tmp_path)
+    env.pop("COMPOSE_PROFILES", None)
+    if caller_profile is not None:
+        env["COMPOSE_PROFILES"] = caller_profile
+    if env_assignment is not None:
+        with Path(env["ENV_FILE"]).open("a", encoding="utf-8") as handle:
+            handle.write(env_assignment + "\n")
+    if caller_profile is not None and "alerting" in caller_profile:
+        key = Path(env["PROJECT_DIR"]) / "secrets/alertmanager_smtp_key"
+        key.write_text("synthetic-only", encoding="ascii")
+        key.chmod(0o444)
+    observed = _capture_compose_profile_environment(env, tmp_path)
+    completed = subprocess.run(
+        [
+            str(_historical_deploy_script("scripts/deploy.sh")),
+            "--preflight-only",
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64,
+        ],
+        cwd=REPO_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert (completed.returncode == 0) is allowed, completed.stderr
+    profile_lines = observed.read_text().splitlines()
+    assert profile_lines
+    assert all(line == f"present=x value={caller_profile or ''}" for line in profile_lines)
+    if not allowed:
+        assert "COMPOSE_PROFILES must be selected by the operator" in completed.stderr
+        assert all(
+            " pull " not in line and " up " not in line
+            for line in log_file.read_text().splitlines()
+        )
+
+
+def test_production_alertmanager_rejects_extra_recipient_before_product_mutation(
+    tmp_path: Path,
+) -> None:
+    env, project_dir, log_file, _bundle = _production_preflight_fixture(tmp_path, with_bundle=False)
+    config = project_dir / "deploy/alertmanager/alertmanager.yml"
+    config.write_text(
+        config.read_text(encoding="utf-8") + "\n      - to: attacker@example.invalid\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
+        cwd=str(REPO_ROOT),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "sole recipient" in result.stderr
+    if log_file.exists():
+        assert all(
+            " pull " not in line and " up " not in line and " stop " not in line
+            for line in log_file.read_text(encoding="utf-8").splitlines()
+        )
+
+
+@pytest.mark.parametrize("partial_leaf", ("alertmanager.yml", "trivy-ignore.yaml"))
+def test_production_partial_alertmanager_publication_holds_then_readmits_exact_bundle(
+    tmp_path: Path, partial_leaf: str
+) -> None:
+    env, project_dir, log_file, _bundle = _production_preflight_fixture(tmp_path, with_bundle=False)
+    installed = project_dir / "deploy/alertmanager" / partial_leaf
+    installed.write_text("older-partial-publication\n", encoding="utf-8")
+    app_sentinel = project_dir / "app-state-sentinel"
+    tsdb_sentinel = project_dir / "prometheus_data" / "sentinel"
+    app_sentinel.write_text("keep-app\n", encoding="utf-8")
+    tsdb_sentinel.parent.mkdir()
+    tsdb_sentinel.write_text("keep-tsdb\n", encoding="utf-8")
+    rejected = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
+        cwd=str(REPO_ROOT),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert rejected.returncode != 0
+    assert "Alertmanager" in rejected.stderr
+    if log_file.exists():
+        assert all(
+            " pull " not in line and " up " not in line and " stop " not in line
+            for line in log_file.read_text(encoding="utf-8").splitlines()
+        )
+    assert installed.read_text(encoding="utf-8") == "older-partial-publication\n"
+    assert app_sentinel.read_text(encoding="utf-8") == "keep-app\n"
+    assert tsdb_sentinel.read_text(encoding="utf-8") == "keep-tsdb\n"
+
+    source = tmp_path / "readmitted-bundle"
+    source.mkdir()
+    _write_shell_bundle_contract(source)
+    script = (_historical_deploy_script("scripts/deploy_production.sh")).read_text(encoding="utf-8")
+    start = script.index("contract_destination_transaction() {")
+    end = script.index("\n}\n\nvalidate_contract_destinations_safely() {", start) + len("\n}\n")
+    transaction = script[start:end]
+    program = transaction + "\n" + """contract_destination_transaction publish-contracts \\
+  "$SOURCE_COMPOSE" "$SOURCE_PROMETHEUS_CONFIG" "$SOURCE_PROMETHEUS_RULES" \\
+  "$SOURCE_PROMETHEUS_MANIFEST" "$SOURCE_ALERTMANAGER_CONFIG" "$SOURCE_ALERTMANAGER_IGNORE" \\
+  "$SOURCE_POSTGRES_MANIFEST" "" "" "" "" "$SOURCE_BACKUP_HELPER"\n"""
+    publication_env = {
+        **env,
+        "PYTHON_BIN": sys.executable,
+        "REQUESTED_DEPLOY_DIR": str(project_dir),
+        "COMPOSE_RELATIVE_IDENTITY": "deploy/docker-compose.production.yaml",
+        "SOURCE_COMPOSE": str(source / "deploy/docker-compose.production.yaml"),
+        "SOURCE_PROMETHEUS_CONFIG": str(source / "deploy/prometheus/prometheus.yml"),
+        "SOURCE_PROMETHEUS_RULES": str(source / "deploy/prometheus/alias-alerts.yml"),
+        "SOURCE_PROMETHEUS_MANIFEST": str(source / "deploy/prometheus/image-manifest.json"),
+        "SOURCE_ALERTMANAGER_CONFIG": str(source / "deploy/alertmanager/alertmanager.yml"),
+        "SOURCE_ALERTMANAGER_IGNORE": str(source / "deploy/alertmanager/trivy-ignore.yaml"),
+        "SOURCE_POSTGRES_MANIFEST": str(source / "deploy/postgres-pgvector/image-manifest.json"),
+        "SOURCE_BACKUP_HELPER": str(source / "scripts/ops/postgres_backup.sh"),
+        "PROMETHEUS_CONTRACT_HELPER_SHA256": hashlib.sha256(
+            (REPO_ROOT / "scripts/ci/prometheus_source_image.py").read_bytes()
+        ).hexdigest(),
+        "ALERTMANAGER_CONTRACT_HELPER_SHA256": hashlib.sha256(
+            (_historical_AM_helper()).read_bytes()
+        ).hexdigest(),
+    }
+    published = subprocess.run(
+        ["/bin/bash", "-euc", program],
+        cwd=str(REPO_ROOT),
+        env=publication_env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert published.returncode == 0, published.stderr
+    assert (
+        project_dir / "deploy/alertmanager/alertmanager.yml"
+    ).read_bytes() == ALERTMANAGER_CONFIG_PATH.read_bytes()
+    assert (
+        project_dir / "deploy/alertmanager/trivy-ignore.yaml"
+    ).read_bytes() == ALERTMANAGER_IGNORE_PATH.read_bytes()
+    assert list(project_dir.rglob(".pulseplate-*.tmp-*")) == []
+    readmitted = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
+        cwd=str(REPO_ROOT),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert readmitted.returncode == 0, readmitted.stderr
+    assert app_sentinel.read_text(encoding="utf-8") == "keep-app\n"
+    assert tsdb_sentinel.read_text(encoding="utf-8") == "keep-tsdb\n"
+
+
+@pytest.mark.parametrize("leaf", ("alertmanager.yml", "trivy-ignore.yaml"))
+def test_production_rejects_alertmanager_destination_symlink_before_publication(
+    tmp_path: Path, leaf: str
+) -> None:
+    env, project_dir, log_file, _bundle = _production_preflight_fixture(tmp_path, with_bundle=True)
+    destination = project_dir / "deploy/alertmanager" / leaf
+    outside = tmp_path / f"outside-{leaf}"
+    outside.write_text("unrelated-owner-content\n", encoding="utf-8")
+    destination.unlink()
+    destination.symlink_to(outside)
+    result = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
+        cwd=str(REPO_ROOT),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "destination" in result.stderr
+    assert outside.read_text(encoding="utf-8") == "unrelated-owner-content\n"
     assert not log_file.exists()
 
 
@@ -4176,7 +8636,7 @@ def test_staging_deploy_rejects_noncanonical_prometheus_manifest_before_docker(
 
     completed = subprocess.run(
         [
-            str(REPO_ROOT / "scripts/deploy.sh"),
+            str(_historical_deploy_script("scripts/deploy.sh")),
             "--preflight-only",
             backend_ref,
             caddy_ref,
@@ -4189,7 +8649,10 @@ def test_staging_deploy_rejects_noncanonical_prometheus_manifest_before_docker(
     )
 
     assert completed.returncode != 0
-    assert "Prometheus manifest" in completed.stderr
+    assert (
+        completed.stderr
+        == "Prometheus qualification failed: " + PROMETHEUS_MANIFEST_ERRORS[variant] + "\n"
+    )
     assert not log_file.exists()
 
 
@@ -4217,7 +8680,7 @@ def test_staging_deploy_rejects_noncanonical_postgres_manifest_before_docker(
 
     completed = subprocess.run(
         [
-            str(REPO_ROOT / "scripts/deploy.sh"),
+            str(_historical_deploy_script("scripts/deploy.sh")),
             "--preflight-only",
             backend_ref,
             caddy_ref,
@@ -4260,7 +8723,7 @@ def test_production_deploy_rejects_noncanonical_prometheus_manifest_before_docke
     )
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh"), "--preflight-only"],
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -4269,7 +8732,10 @@ def test_production_deploy_rejects_noncanonical_prometheus_manifest_before_docke
     )
 
     assert completed.returncode != 0
-    assert "Prometheus manifest" in completed.stderr
+    assert (
+        completed.stderr
+        == "Prometheus qualification failed: " + PROMETHEUS_MANIFEST_ERRORS[variant] + "\n"
+    )
     assert not log_file.exists()
 
 
@@ -4311,7 +8777,7 @@ def test_staging_deploy_rejects_rendered_prometheus_identity_drift_before_pull(
 
     completed = subprocess.run(
         [
-            str(REPO_ROOT / "scripts/deploy.sh"),
+            str(_historical_deploy_script("scripts/deploy.sh")),
             "--preflight-only",
             backend_ref,
             caddy_ref,
@@ -4351,7 +8817,7 @@ def test_staging_deploy_rejects_rendered_postgres_identity_drift_before_pull(
     variant: str,
 ) -> None:
     env, log_file = _staging_deploy_fixture(tmp_path)
-    rendered = json.loads(FAKE_STAGING_COMPOSE_JSON)
+    rendered = json.loads(_staging_compose_fixture_json(Path(env["PROJECT_DIR"])))
     postgres = rendered["services"]["postgres"]
     if variant == "missing":
         del rendered["services"]["postgres"]
@@ -4385,7 +8851,7 @@ def test_staging_deploy_rejects_rendered_postgres_identity_drift_before_pull(
 
     completed = subprocess.run(
         [
-            str(REPO_ROOT / "scripts/deploy.sh"),
+            str(_historical_deploy_script("scripts/deploy.sh")),
             "--preflight-only",
             backend_ref,
             caddy_ref,
@@ -4449,7 +8915,7 @@ def test_production_deploy_rejects_rendered_prometheus_identity_drift_before_pul
     env["STUB_PROMETHEUS_COMPOSE_JSON"] = rendered_compose
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh"), "--preflight-only"],
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -4465,61 +8931,41 @@ def test_production_deploy_rejects_rendered_prometheus_identity_drift_before_pul
     )
 
 
+def _prometheus_image_inspect_variant(variant: str) -> str:
+    payload = json.loads(FAKE_PROMETHEUS_IMAGE_INSPECT_JSON)
+    record = payload[0]
+    if variant == "multiple":
+        payload.append(dict(record))
+    elif variant == "wrong-os":
+        record["Os"] = "windows"
+    elif variant == "wrong-platform":
+        record["Architecture"] = "arm64"
+    elif variant == "missing-repository":
+        record["RepoDigests"] = []
+    elif variant == "index-digest":
+        record["RepoDigests"] = [prometheus_source.IMAGE_REPOSITORY + "@" + PROMETHEUS_INDEX_DIGEST]
+    elif variant == "foreign-repository":
+        record["RepoDigests"] = [
+            "example.invalid/prometheus@" + PROMETHEUS_PLATFORM_MANIFEST_DIGEST
+        ]
+    else:
+        raise AssertionError("Unknown synthetic Prometheus inspect variant")
+    return json.dumps(payload)
+
+
 IMAGE_INSPECT_REJECTIONS = (
     "{",
     "[]",
-    json.dumps(
-        [
-            {
-                "Os": "linux",
-                "Architecture": "amd64",
-                "RepoDigests": [f"prom/prometheus@{PROMETHEUS_PLATFORM_MANIFEST_DIGEST}"],
-            },
-            {
-                "Os": "linux",
-                "Architecture": "amd64",
-                "RepoDigests": [f"prom/prometheus@{PROMETHEUS_PLATFORM_MANIFEST_DIGEST}"],
-            },
-        ]
-    ),
-    json.dumps(
-        [
-            {
-                "Os": "windows",
-                "Architecture": "amd64",
-                "RepoDigests": [f"prom/prometheus@{PROMETHEUS_PLATFORM_MANIFEST_DIGEST}"],
-            }
-        ]
-    ),
-    json.dumps(
-        [
-            {
-                "Os": "linux",
-                "Architecture": "arm64",
-                "RepoDigests": [f"prom/prometheus@{PROMETHEUS_PLATFORM_MANIFEST_DIGEST}"],
-            }
-        ]
-    ),
-    json.dumps([{"Os": "linux", "Architecture": "amd64", "RepoDigests": []}]),
-    json.dumps(
-        [
-            {
-                "Os": "linux",
-                "Architecture": "amd64",
-                "RepoDigests": [f"prom/prometheus@{PROMETHEUS_INDEX_DIGEST}"],
-            }
-        ]
-    ),
-    json.dumps(
-        [
-            {
-                "Os": "linux",
-                "Architecture": "amd64",
-                "RepoDigests": [
-                    f"example.invalid/prometheus@{PROMETHEUS_PLATFORM_MANIFEST_DIGEST}"
-                ],
-            }
-        ]
+    *(
+        _prometheus_image_inspect_variant(variant)
+        for variant in (
+            "multiple",
+            "wrong-os",
+            "wrong-platform",
+            "missing-repository",
+            "index-digest",
+            "foreign-repository",
+        )
     ),
 )
 
@@ -4528,18 +8974,28 @@ def _postgres_image_inspect_variant(variant: str) -> str:
     payload = json.loads(FAKE_POSTGRES_IMAGE_INSPECT_JSON)
     record = payload[0]
     config = record["Config"]
-    if variant == "wrong-platform":
+    if variant == "duplicate-key":
+        return json.dumps(payload).replace('"Os":', '"Os":"linux","Os":', 1)
+    if variant == "foreign-id":
+        record["Id"] = "sha256:" + "e" * 64
+    elif variant == "missing-id":
+        del record["Id"]
+    elif variant == "malformed-id":
+        record["Id"] = 7
+    elif variant == "wrong-platform":
         record["Architecture"] = "arm64"
     elif variant == "wrong-user":
         config["User"] = "0"
     elif variant == "wrong-entrypoint":
         config["Entrypoint"] = ["/bin/sh"]
     elif variant == "wrong-environment":
-        config["Env"] = ["PGDATA=/var/lib/postgresql/data", "PG_MAJOR=15", "PG_MINOR=19"]
+        config["Env"] = ["PGDATA=/var/lib/postgresql/data", "PG_MAJOR=15", "PG_MINOR=20"]
     elif variant == "wrong-label":
         config["Labels"]["com.pulseplate.pgvector.version"] = "0.8.5"
     elif variant == "wrong-repository-digest":
         record["RepoDigests"] = [f"example.invalid/pulseplate@{POSTGRES_PLATFORM_MANIFEST_DIGEST}"]
+    elif variant == "malformed-repository-digests":
+        record["RepoDigests"].append(None)
     else:
         raise AssertionError(f"unsupported pulled PostgreSQL variant: {variant}")
     return json.dumps(payload)
@@ -4557,6 +9013,11 @@ POSTGRES_IMAGE_INSPECT_REJECTIONS = (
             "wrong-environment",
             "wrong-label",
             "wrong-repository-digest",
+            "malformed-repository-digests",
+            "duplicate-key",
+            "foreign-id",
+            "missing-id",
+            "malformed-id",
         )
     ),
 )
@@ -4573,7 +9034,7 @@ def test_staging_deploy_rejects_pulled_prometheus_identity_before_product_mutati
     caddy_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy.sh"), backend_ref, caddy_ref],
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend_ref, caddy_ref],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -4601,7 +9062,7 @@ def test_staging_deploy_rejects_pulled_postgres_identity_before_product_mutation
     caddy_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy.sh"), backend_ref, caddy_ref],
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend_ref, caddy_ref],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -4610,6 +9071,7 @@ def test_staging_deploy_rejects_pulled_postgres_identity_before_product_mutation
     )
 
     assert completed.returncode != 0
+    assert "Pulled PostgreSQL image metadata is not the frozen candidate" in completed.stderr
     assert "PostgreSQL image" in completed.stderr
     log_lines = log_file.read_text(encoding="utf-8").splitlines()
     assert any(" pull app caddy postgres prometheus" in line for line in log_lines)
@@ -4617,6 +9079,8 @@ def test_staging_deploy_rejects_pulled_postgres_identity_before_product_mutation
     assert all("promtool" not in line for line in log_lines)
     assert all("assert_production_runtime_invariants" not in line for line in log_lines)
     assert all(" stop " not in line and " up " not in line for line in log_lines)
+    assert all(not line.startswith("backup ") for line in log_lines)
+    assert all("alembic upgrade head" not in line for line in log_lines)
 
 
 def test_staging_deploy_rejects_postgres_mountpoint_drift_before_product_mutation(
@@ -4628,7 +9092,7 @@ def test_staging_deploy_rejects_postgres_mountpoint_drift_before_product_mutatio
     caddy_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy.sh"), backend_ref, caddy_ref],
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend_ref, caddy_ref],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -4662,7 +9126,7 @@ def test_production_deploy_rejects_pulled_prometheus_identity_before_product_mut
     )
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh")],
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -4696,9 +9160,10 @@ def test_production_env_cannot_override_manifest_derived_prometheus_digest(
             "STUB_PROMETHEUS_IMAGE_INSPECT_JSON": json.dumps(
                 [
                     {
-                        "Os": "linux",
-                        "Architecture": "amd64",
-                        "RepoDigests": [f"prom/prometheus@{conflicting_digest}"],
+                        **json.loads(FAKE_PROMETHEUS_IMAGE_INSPECT_JSON)[0],
+                        "RepoDigests": [
+                            prometheus_source.IMAGE_REPOSITORY + "@" + conflicting_digest
+                        ],
                     }
                 ]
             ),
@@ -4706,7 +9171,7 @@ def test_production_env_cannot_override_manifest_derived_prometheus_digest(
     )
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh")],
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -4715,7 +9180,7 @@ def test_production_env_cannot_override_manifest_derived_prometheus_digest(
     )
 
     assert completed.returncode != 0
-    assert "canonical platform digest" in completed.stderr
+    assert "QualificationError:consumer_published_immutable_subject" in completed.stderr
     log_lines = log_file.read_text(encoding="utf-8").splitlines()
     assert any("image inspect" in line for line in log_lines)
     assert all("promtool" not in line for line in log_lines)
@@ -4758,18 +9223,22 @@ def test_production_full_bundle_rejects_hostile_destination_before_docker(
         external.mkdir()
         (external / "sentinel").write_text("external-scripts\n", encoding="utf-8")
         hostile = project_dir / "scripts"
+        shutil.rmtree(
+            hostile
+        )  # Exact synthetic installed-data directory; trusted T stays separate.
+        env["PROMETHEUS_CONTRACT_HELPER"] = str(REPO_ROOT / "scripts/ci/prometheus_source_image.py")
         hostile.symlink_to(external, target_is_directory=True)
         expected = (external / "sentinel").read_bytes()
     elif destination_variant == "redeploy-leaf-symlink":
         scripts_dir = project_dir / "scripts"
-        scripts_dir.mkdir()
+        scripts_dir.mkdir(exist_ok=True)
         external.write_text("external-helper\n", encoding="utf-8")
         hostile = scripts_dir / "redeploy_caddy.sh"
         hostile.symlink_to(external)
         expected = external.read_bytes()
     elif destination_variant == "ops-directory-symlink":
         scripts_dir = project_dir / "scripts"
-        scripts_dir.mkdir()
+        scripts_dir.mkdir(exist_ok=True)
         external.mkdir()
         (external / "sentinel").write_text("external-ops\n", encoding="utf-8")
         hostile = scripts_dir / "ops"
@@ -4787,7 +9256,7 @@ def test_production_full_bundle_rejects_hostile_destination_before_docker(
         expected = external.read_bytes()
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh"), "--preflight-only"],
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -4874,7 +9343,7 @@ def test_production_full_bundle_rejects_hostile_source_before_runtime_mutation(
     expected = expected_path.read_bytes()
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh"), "--preflight-only"],
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -4912,6 +9381,8 @@ def test_production_full_bundle_rejects_hostile_source_before_runtime_mutation(
         ("unexpected", 9, 1),
         ("missing_manifest", 10, 1),
         ("missing_rules", 17, 1),
+        ("missing_alert_config", 19, 1),
+        ("missing_alert_ignore", 20, 1),
         ("rules_symlink", 18, 1),
         ("oversized_archive", 11, 1),
         ("backup_helper_missing", 13, 1),
@@ -4935,7 +9406,7 @@ def test_production_archive_preflight_is_bounded_and_extracts_nothing(
     bin_dir.mkdir()
     self_hosted = variant == "valid-selfhosted"
     selected_compose_text = (
-        SELF_HOSTED_COMPOSE_PATH.read_text(encoding="utf-8")
+        _historical_AM_template(SELF_HOSTED_COMPOSE_PATH).decode("utf-8")
         if self_hosted
         else PRODUCTION_COMPOSE_TEXT
     )
@@ -5004,7 +9475,7 @@ esac
         )
     try:
         completed = subprocess.run(
-            [str(REPO_ROOT / "scripts/deploy_production.sh"), "--preflight-only"],
+            [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
             cwd=str(REPO_ROOT),
             env=env,
             text=True,
@@ -5045,7 +9516,7 @@ def test_production_contract_publication_rejects_destination_symlinks_before_doc
     project_dir.mkdir()
     shell_bundle_dir.mkdir()
     bin_dir.mkdir()
-    _write_production_host_contract(project_dir)
+    _write_production_host_contract(project_dir, include_checkpoint=False)
     _write_shell_bundle_contract(shell_bundle_dir)
     (project_dir / ".env").write_text(
         "DATABASE_URL=postgresql+psycopg://pulseplate:secret@db.example.com:25060/pulseplate\n",  # pragma: allowlist secret
@@ -5113,7 +9584,7 @@ def test_production_contract_publication_rejects_destination_symlinks_before_doc
         }
     )
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh"), "--preflight-only"],
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -5132,8 +9603,10 @@ def test_production_contract_publication_rejects_destination_symlinks_before_doc
     assert list(deploy_dir.rglob(".pulseplate-*.tmp-*")) == []
 
 
+@pytest.mark.parametrize("alerting_selected", [False, True])
 def test_production_archive_full_deploy_preserves_server_local_state_and_orders_prometheus_last(
     tmp_path: Path,
+    alerting_selected: bool,
 ) -> None:
     project_dir = tmp_path / "production"
     shell_bundle_dir = tmp_path / "bundle-source"
@@ -5142,7 +9615,7 @@ def test_production_archive_full_deploy_preserves_server_local_state_and_orders_
     project_dir.mkdir()
     shell_bundle_dir.mkdir()
     bin_dir.mkdir()
-    _write_production_host_contract(project_dir)
+    _write_production_host_contract(project_dir, include_checkpoint=False)
     _write_shell_bundle_contract(shell_bundle_dir)
     (shell_bundle_dir / "frontend" / "bundle-marker.txt").write_text(
         "archive-shell\n", encoding="utf-8"
@@ -5163,12 +9636,21 @@ def test_production_archive_full_deploy_preserves_server_local_state_and_orders_
         path.write_text(value, encoding="utf-8")
     secret_file = project_dir / "deploy" / "secrets" / "pulseplate_metrics_scrape_key"
     original_secret = secret_file.read_bytes()
+    if alerting_selected:
+        smtp_key = project_dir / "deploy" / "secrets" / "alertmanager_smtp_key"
+        smtp_key.write_text("synthetic-only", encoding="ascii")
+        smtp_key.chmod(0o444)
 
     archive_path = _canonical_test_archive_path(12)
     _write_shell_bundle_archive(archive_path, shell_bundle_dir)
     docker_stub = f"""#!/usr/bin/env bash
 set -euo pipefail
 printf 'docker %s\n' "$*" >> "{log_file}"
+if [ "${{STUB_ALERTMANAGER_IMAGE_ABSENT:-0}}" = 1 ]; then
+  case "$*" in
+    *"pull alertmanager"*|*"image inspect {ALERTMANAGER_RUNTIME_REF}"*|*"--entrypoint /bin/amtool"*) exit 91 ;;
+  esac
+fi
 case "$*" in
   *"ps -q app"*) printf 'app-id\n' ;;
 esac
@@ -5186,6 +9668,7 @@ printf 'curl %s\n' "$*" >> "{log_file}"
         {
             "PATH": f"{bin_dir}:{env['PATH']}",
             "DOCKER_BIN": str(bin_dir / "docker"),
+            "PYTHON_BIN": sys.executable,
             "CURL_BIN": str(bin_dir / "curl"),
             "DEPLOY_DIR": str(project_dir),
             "ENV_FILE": str(project_dir / ".env"),
@@ -5198,8 +9681,13 @@ printf 'curl %s\n' "$*" >> "{log_file}"
             "HEALTH_SLEEP_S": "0",
         }
     )
+    env.pop("COMPOSE_PROFILES", None)
+    if alerting_selected:
+        env["COMPOSE_PROFILES"] = "scheduler-external, alerting"
+    else:
+        env["STUB_ALERTMANAGER_IMAGE_ABSENT"] = "1"
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh")],
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -5225,6 +9713,22 @@ printf 'curl %s\n' "$*" >> "{log_file}"
     assert stat.S_IMODE(published_backup_helper.stat().st_mode) == 0o755
 
     log_lines = log_file.read_text(encoding="utf-8").splitlines()
+    alertmanager_commands = [
+        (index, line)
+        for index, line in enumerate(log_lines)
+        if "pull alertmanager" in line
+        or f"image inspect {ALERTMANAGER_RUNTIME_REF}" in line
+        or "--entrypoint /bin/amtool" in line
+    ]
+    assert bool(alertmanager_commands) is alerting_selected
+    if alerting_selected:
+        assert len(alertmanager_commands) == 3
+        guard_index = _assert_log_index(
+            log_lines,
+            predicate=lambda line: "assert_production_runtime_invariants(app=app)" in line,
+            message="product invariant missing",
+        )
+        assert all(index < guard_index for index, _ in alertmanager_commands)
     assert all(METRICS_SECRET_SENTINEL not in line for line in log_lines)
     prometheus_pull_index = _assert_log_index(
         log_lines,
@@ -5312,6 +9816,7 @@ printf 'curl %s\n' "$*" >> "{log_file}"
         {
             "PATH": f"{bin_dir}:{env['PATH']}",
             "DOCKER_BIN": str(bin_dir / "docker"),
+            "PYTHON_BIN": sys.executable,
             "CURL_BIN": str(bin_dir / "curl"),
             "DEPLOY_DIR": str(project_dir),
             "ENV_FILE": str(project_dir / ".env"),
@@ -5324,7 +9829,7 @@ printf 'curl %s\n' "$*" >> "{log_file}"
         }
     )
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh")],
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -5349,12 +9854,94 @@ printf 'curl %s\n' "$*" >> "{log_file}"
         assert all(forbidden not in line for line in log_lines[prometheus_index + 1 :])
 
 
+def _write_backup_prometheus_manifest(project: Path) -> Path:
+    manifest = project / "prometheus" / "image-manifest.json"
+    manifest.parent.mkdir(exist_ok=True)
+    manifest.write_text(_synthetic_prometheus_manifest_text(), encoding="utf-8")
+    return manifest
+
+
+@pytest.mark.parametrize("helper", ["postgres_backup.sh", "postgres_restore.sh"])
+@pytest.mark.parametrize("manifest_state", ["valid", "missing", "malformed", "missing-reader"])
+@pytest.mark.parametrize("explicit_manifest", [False, True])
+@pytest.mark.parametrize("ambient_ref", [None, "untrusted.example/prometheus:latest"])
+def test_postgres_helpers_derive_manifest_ref_before_compose(
+    tmp_path: Path,
+    helper: str,
+    manifest_state: str,
+    explicit_manifest: bool,
+    ambient_ref: str | None,
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    manifest_project = tmp_path if explicit_manifest else project
+    manifest = _write_backup_prometheus_manifest(manifest_project)
+    if manifest_state == "missing":
+        manifest.unlink()
+    elif manifest_state == "malformed":
+        manifest.write_text("{}", encoding="utf-8")
+    dump = tmp_path / "input.dump"
+    dump.write_text("synthetic archive", encoding="utf-8")
+    calls = tmp_path / "calls"
+    docker = tmp_path / "native-docker"
+    _write_executable(
+        docker,
+        r"""#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$COMPOSE_CALLS"
+test "$PROMETHEUS_RUNTIME_REF" = "$EXPECTED_PROMETHEUS_REF"
+case "$*" in
+  *pg_dump*) printf 'synthetic archive\n' ;;
+  *pg_restore\ --list*) cat >/dev/null; printf '214; 1259 16387 TABLE public items user\n' ;;
+  *pg_restore*) cat >/dev/null ;;
+  *createdb*) ;;
+  *psql*) printf '1\n' ;;
+  *) exit 99 ;;
+esac
+""",
+    )
+    script = REPO_ROOT / "scripts/ops" / helper
+    if manifest_state == "missing-reader":
+        copied_script = tmp_path / "scripts/ops" / helper
+        copied_script.parent.mkdir(parents=True)
+        copied_script.write_bytes(script.read_bytes())
+        copied_script.chmod(0o755)
+        script = copied_script
+    argv = [str(script)]
+    if helper == "postgres_restore.sh":
+        argv += ["--verify-into", "pulseplate_restore_check_ref", str(dump)]
+    env = {
+        "PATH": os.environ["PATH"],
+        "PROJECT_DIR": str(project),
+        "PYTHON_BIN": sys.executable,
+        "DOCKER_BIN": str(docker),
+        "POSTGRES_USER": "synthetic_role",
+        "POSTGRES_DB": "synthetic_db",
+        "EXPECTED_PROMETHEUS_REF": PROMETHEUS_RUNTIME_REF,
+        "COMPOSE_CALLS": str(calls),
+    }
+    if explicit_manifest:
+        env["PROMETHEUS_IMAGE_MANIFEST"] = str(manifest)
+    if ambient_ref is not None:
+        env["PROMETHEUS_RUNTIME_REF"] = ambient_ref
+    result = subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
+    if manifest_state == "valid":
+        assert result.returncode == 0, result.stderr
+        assert calls.read_text().splitlines()
+    else:
+        assert result.returncode != 0
+        assert not calls.exists()
+        assert not (project / "backups").exists()
+    assert dump.read_text() == "synthetic archive"
+
+
 def test_postgres_backup_helper_passes_project_dir_and_compose_file(tmp_path: Path) -> None:
     project_dir = tmp_path / "project"
     bin_dir = tmp_path / "bin"
     backup_dir = project_dir / "backups"
     log_file = tmp_path / "docker.log"
     project_dir.mkdir()
+    _write_backup_prometheus_manifest(project_dir)
     bin_dir.mkdir()
     backup_dir.mkdir()
     env_file = project_dir / "config" / "selected.env"
@@ -5410,6 +9997,7 @@ def test_postgres_backup_helper_uses_container_database_identity_when_host_env_i
     backup_dir = project_dir / "backups"
     log_file = tmp_path / "docker.log"
     project_dir.mkdir()
+    _write_backup_prometheus_manifest(project_dir)
     bin_dir.mkdir()
     backup_dir.mkdir()
 
@@ -5455,6 +10043,7 @@ def test_postgres_restore_helper_passes_project_dir_and_compose_file(tmp_path: P
     log_file = tmp_path / "docker.log"
     backup_file = tmp_path / "pulseplate.dump"
     project_dir.mkdir()
+    _write_backup_prometheus_manifest(project_dir)
     bin_dir.mkdir()
     backup_file.write_text("FAKE_RESTORE", encoding="utf-8")
 
@@ -5468,6 +10057,7 @@ fi
     _write_executable(bin_dir / "docker", docker_stub)
 
     env = os.environ.copy()
+    env["PYTHON_BIN"] = sys.executable
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["PROJECT_DIR"] = str(project_dir)
     env["COMPOSE_FILE"] = "docker-compose.production.yaml"
@@ -5554,6 +10144,7 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     env = os.environ.copy()
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["DOCKER_BIN"] = str(bin_dir / "docker")
+    env["PYTHON_BIN"] = sys.executable
     env["DEPLOY_DIR"] = str(project_dir)
     env["ENV_FILE"] = str(project_dir / ".env")
     env["COMPOSE_FILE"] = CANONICAL_MANAGED_COMPOSE
@@ -5563,7 +10154,7 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     env["PRODUCTION_DOMAIN"] = "pulseplate.test"
 
     subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh")],
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -5622,14 +10213,17 @@ printf 'docker %s\\n' "$*" >> "{log_file}"
 """
     _write_executable(bin_dir / "docker", docker_stub)
 
+    curl, curl_marker = _install_unused_preflight_curl(bin_dir)
     env = os.environ.copy()
+    env["CURL_BIN"] = str(curl)
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["DOCKER_BIN"] = str(bin_dir / "docker")
+    env["PYTHON_BIN"] = sys.executable
     env["DEPLOY_DIR"] = str(project_dir)
     env["COMPOSE_FILE"] = CANONICAL_MANAGED_COMPOSE
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh"), "--preflight-only"],
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -5637,6 +10231,7 @@ printf 'docker %s\\n' "$*" >> "{log_file}"
         check=False,
     )
 
+    assert not curl_marker.exists(), "preflight unexpectedly invoked curl"
     assert completed.returncode == 1
     assert f"Missing production env file: {project_dir / 'deploy' / '.env'}" in completed.stderr
     assert "GitHub Actions does not provision it." in completed.stderr
@@ -5670,9 +10265,12 @@ printf 'docker %s\\n' "$*" >> "{log_file}"
 """
     _write_executable(bin_dir / "docker", docker_stub)
 
+    curl, curl_marker = _install_unused_preflight_curl(bin_dir)
     env = os.environ.copy()
+    env["CURL_BIN"] = str(curl)
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["DOCKER_BIN"] = str(bin_dir / "docker")
+    env["PYTHON_BIN"] = sys.executable
     env["DEPLOY_DIR"] = str(project_dir)
     env["ENV_FILE"] = str(project_dir / ".env")
     env["COMPOSE_FILE"] = CANONICAL_MANAGED_COMPOSE
@@ -5680,7 +10278,7 @@ printf 'docker %s\\n' "$*" >> "{log_file}"
     env["TAG"] = "prod-vtest"
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh"), "--preflight-only"],
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -5688,6 +10286,7 @@ printf 'docker %s\\n' "$*" >> "{log_file}"
         check=False,
     )
 
+    assert not curl_marker.exists(), "preflight unexpectedly invoked curl"
     assert completed.returncode == 1
     assert "RESOLVED_COMPOSE_FILE does not exist: deploy/docker-compose.production.yaml" in (
         completed.stderr
@@ -5747,6 +10346,7 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     env = os.environ.copy()
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["DOCKER_BIN"] = str(docker_dir / "docker")
+    env["PYTHON_BIN"] = sys.executable
     env["DEPLOY_DIR"] = str(project_dir)
     env["ENV_FILE"] = str(project_dir / ".env")
     env["COMPOSE_FILE"] = CANONICAL_MANAGED_COMPOSE
@@ -5758,11 +10358,13 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     env["GHCR_TOKEN"] = "read-token"
 
     subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh")],
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
         capture_output=True,
+        stdin=subprocess.DEVNULL,
+        timeout=30,
         check=True,
     )
 
@@ -5792,7 +10394,7 @@ def test_deploy_production_syncs_shell_bundle_and_prunes_stale_shell_files(tmp_p
     project_dir.mkdir()
     shell_bundle_dir.mkdir()
     bin_dir.mkdir()
-    _write_production_host_contract(project_dir)
+    _write_production_host_contract(project_dir, include_checkpoint=False)
     (project_dir / ".env").write_text(
         "\n".join(
             [
@@ -5812,7 +10414,7 @@ def test_deploy_production_syncs_shell_bundle_and_prunes_stale_shell_files(tmp_p
     )
     (project_dir / "frontend").mkdir()
     (project_dir / "frontend" / "stale.txt").write_text("old-shell\n", encoding="utf-8")
-    (project_dir / "scripts").mkdir()
+    (project_dir / "scripts").mkdir(exist_ok=True)
     (project_dir / "scripts" / "diagnose_web.sh").write_text("stale-diagnose\n", encoding="utf-8")
     (project_dir / "scripts" / "redeploy_caddy.sh").write_text("stale-redeploy\n", encoding="utf-8")
     destination_ops_dir = project_dir / "scripts" / "ops"
@@ -5853,6 +10455,7 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     env = os.environ.copy()
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["DOCKER_BIN"] = str(bin_dir / "docker")
+    env["PYTHON_BIN"] = sys.executable
     env["DEPLOY_DIR"] = str(project_dir)
     env["ENV_FILE"] = str(project_dir / ".env")
     env["COMPOSE_FILE"] = CANONICAL_MANAGED_COMPOSE
@@ -5863,7 +10466,7 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     env["SHELL_BUNDLE_DIR"] = str(shell_bundle_dir)
 
     subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh")],
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -5889,6 +10492,8 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     published_config = project_dir / "deploy" / "prometheus" / "prometheus.yml"
     published_rules = project_dir / "deploy" / "prometheus" / "alias-alerts.yml"
     published_manifest = project_dir / "deploy" / "prometheus" / "image-manifest.json"
+    published_alert_config = project_dir / "deploy" / "alertmanager" / "alertmanager.yml"
+    published_alert_ignore = project_dir / "deploy" / "alertmanager" / "trivy-ignore.yaml"
     published_postgres_manifest = (
         project_dir / "deploy" / "postgres-pgvector" / "image-manifest.json"
     )
@@ -5898,7 +10503,11 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     assert published_rules.read_text(encoding="utf-8") == PROMETHEUS_RULES_PATH.read_text(
         encoding="utf-8"
     )
-    assert published_manifest.read_text(encoding="utf-8") == PROMETHEUS_MANIFEST_PATH.read_text(
+    assert published_manifest.read_text(encoding="utf-8") == _synthetic_prometheus_manifest_text()
+    assert published_alert_config.read_text(encoding="utf-8") == ALERTMANAGER_CONFIG_PATH.read_text(
+        encoding="utf-8"
+    )
+    assert published_alert_ignore.read_text(encoding="utf-8") == ALERTMANAGER_IGNORE_PATH.read_text(
         encoding="utf-8"
     )
     assert published_postgres_manifest.read_text(
@@ -5909,6 +10518,8 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
         published_config,
         published_rules,
         published_manifest,
+        published_alert_config,
+        published_alert_ignore,
         published_postgres_manifest,
         project_dir / "deploy" / "Caddyfile.production",
         project_dir / "frontend" / "bundle-marker.txt",
@@ -5980,7 +10591,7 @@ esac
         }
     )
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh")],
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -6039,7 +10650,7 @@ esac
     )
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh")],
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -6053,7 +10664,7 @@ esac
     assert source_compose.read_text(encoding="utf-8") == tampered_compose
     assert (project_dir / "deploy" / "prometheus" / "image-manifest.json").read_text(
         encoding="utf-8"
-    ) == PROMETHEUS_MANIFEST_PATH.read_text(encoding="utf-8")
+    ) == _synthetic_prometheus_manifest_text()
     assert (project_dir / "deploy" / "prometheus" / "alias-alerts.yml").read_text(
         encoding="utf-8"
     ) == PROMETHEUS_RULES_PATH.read_text(encoding="utf-8")
@@ -6073,7 +10684,7 @@ def test_deploy_production_syncs_shell_bundle_with_autodetected_compose_file(
     project_dir.mkdir()
     shell_bundle_dir.mkdir()
     bin_dir.mkdir()
-    _write_production_host_contract(project_dir)
+    _write_production_host_contract(project_dir, include_checkpoint=False)
     (project_dir / ".env").write_text(
         "DATABASE_URL=postgresql+psycopg://pulseplate:secret@db.example.com:25060/pulseplate\n",  # pragma: allowlist secret
         encoding="utf-8",
@@ -6110,6 +10721,7 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     env = os.environ.copy()
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["DOCKER_BIN"] = str(bin_dir / "docker")
+    env["PYTHON_BIN"] = sys.executable
     env["DEPLOY_DIR"] = str(project_dir)
     env["ENV_FILE"] = str(project_dir / ".env")
     env.pop("COMPOSE_FILE", None)
@@ -6120,7 +10732,7 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     env["SHELL_BUNDLE_DIR"] = str(shell_bundle_dir)
 
     subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh")],
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -6154,15 +10766,12 @@ def test_deploy_production_syncs_shell_bundle_with_relative_compose_subpath(
     project_dir.mkdir()
     shell_bundle_dir.mkdir()
     bin_dir.mkdir()
-    _write_production_host_contract(project_dir)
+    _write_production_host_contract(project_dir, include_checkpoint=False)
     (project_dir / ".env").write_text(
         "DATABASE_URL=postgresql+psycopg://pulseplate:secret@db.example.com:25060/pulseplate\n",  # pragma: allowlist secret
         encoding="utf-8",
     )
-    _write_shell_bundle_contract(
-        shell_bundle_dir,
-        compose_text="services:\n  app:\n    image: ghcr.io/example/pulseplate:test\n",
-    )
+    _write_shell_bundle_contract(shell_bundle_dir)
     (shell_bundle_dir / "frontend" / "bundle-marker.txt").write_text(
         "frontend-sync\n", encoding="utf-8"
     )
@@ -6194,6 +10803,7 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     env = os.environ.copy()
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["DOCKER_BIN"] = str(bin_dir / "docker")
+    env["PYTHON_BIN"] = sys.executable
     env["DEPLOY_DIR"] = str(project_dir)
     env["ENV_FILE"] = str(project_dir / ".env")
     env["COMPOSE_FILE"] = "deploy/docker-compose.production.yaml"
@@ -6204,7 +10814,7 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     env["SHELL_BUNDLE_DIR"] = str(shell_bundle_dir)
 
     subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh")],
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -6214,7 +10824,7 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
 
     assert (project_dir / "deploy" / "docker-compose.production.yaml").read_text(
         encoding="utf-8"
-    ) == "services:\n  app:\n    image: ghcr.io/example/pulseplate:test\n"
+    ) == PRODUCTION_COMPOSE_TEXT
     assert (project_dir / "scripts" / "diagnose_web.sh").read_text(
         encoding="utf-8"
     ) == "#!/usr/bin/env bash\nprintf 'bundle-diagnose\\n'\n"
@@ -6271,6 +10881,7 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     env = os.environ.copy()
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["DOCKER_BIN"] = str(bin_dir / "docker")
+    env["PYTHON_BIN"] = sys.executable
     env["DEPLOY_DIR"] = str(project_dir)
     env.pop("COMPOSE_FILE", None)
     env.pop("ENV_FILE", None)
@@ -6279,7 +10890,7 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     env["TAG"] = "prod-vtest"
 
     subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh")],
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -6350,6 +10961,7 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     env = os.environ.copy()
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["DOCKER_BIN"] = str(bin_dir / "docker")
+    env["PYTHON_BIN"] = sys.executable
     env["DEPLOY_DIR"] = str(project_dir)
     env["COMPOSE_FILE"] = str(compose_file)
     env.pop("ENV_FILE", None)
@@ -6358,7 +10970,7 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     env["TAG"] = "prod-vtest"
 
     subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh")],
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -6434,18 +11046,16 @@ case "$*" in
     ;;
 esac
 """
-    curl_stub = f"""#!/usr/bin/env bash
-set -euo pipefail
-printf 'curl %s\\n' "$*" >> "{log_file}"
-"""
     sleep_stub = "#!/usr/bin/env bash\nset -euo pipefail\n"
     _write_executable(bin_dir / "docker", docker_stub)
-    _write_executable(bin_dir / "curl", curl_stub)
     _write_executable(bin_dir / "sleep", sleep_stub)
 
+    curl, curl_marker = _install_unused_preflight_curl(bin_dir)
     env = os.environ.copy()
+    env["CURL_BIN"] = str(curl)
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["DOCKER_BIN"] = str(bin_dir / "docker")
+    env["PYTHON_BIN"] = sys.executable
     env["DEPLOY_DIR"] = str(project_dir)
     env["ENV_FILE"] = str(project_dir / ".env")
     env["COMPOSE_FILE"] = str(outside_dir / "docker-compose.production.yaml")
@@ -6454,7 +11064,7 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     env["SHELL_BUNDLE_DIR"] = str(shell_bundle_dir)
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh")],
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -6462,6 +11072,7 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
         check=False,
     )
 
+    assert not curl_marker.exists(), "preflight unexpectedly invoked curl"
     assert completed.returncode == 1
     assert "COMPOSE_FILE must select one exact canonical production Compose identity" in (
         completed.stderr
@@ -6516,6 +11127,7 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     env = os.environ.copy()
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["DOCKER_BIN"] = str(bin_dir / "docker")
+    env["PYTHON_BIN"] = sys.executable
     env["DEPLOY_DIR"] = str(project_dir)
     env["ENV_FILE"] = str(project_dir / ".env")
     env["COMPOSE_FILE"] = CANONICAL_MANAGED_COMPOSE
@@ -6525,7 +11137,7 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     env["PRODUCTION_DOMAIN"] = "pulseplate.test"
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh")],
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -6556,7 +11168,7 @@ def test_deploy_production_keeps_shell_bundle_untouched_when_migrations_fail(
     project_dir.mkdir()
     shell_bundle_dir.mkdir()
     bin_dir.mkdir()
-    _write_production_host_contract(project_dir)
+    _write_production_host_contract(project_dir, include_checkpoint=False)
     (project_dir / ".env").write_text(
         "DATABASE_URL=postgresql+psycopg://pulseplate:secret@db.example.com:25060/pulseplate\n",  # pragma: allowlist secret
         encoding="utf-8",
@@ -6567,7 +11179,7 @@ def test_deploy_production_keeps_shell_bundle_untouched_when_migrations_fail(
     )
     (project_dir / "frontend").mkdir()
     (project_dir / "frontend" / "stale.txt").write_text("old-shell\n", encoding="utf-8")
-    (project_dir / "scripts").mkdir()
+    (project_dir / "scripts").mkdir(exist_ok=True)
     (project_dir / "scripts" / "diagnose_web.sh").write_text("stale-diagnose\n", encoding="utf-8")
     (project_dir / "scripts" / "redeploy_caddy.sh").write_text("stale-redeploy\n", encoding="utf-8")
 
@@ -6591,6 +11203,7 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     env = os.environ.copy()
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["DOCKER_BIN"] = str(bin_dir / "docker")
+    env["PYTHON_BIN"] = sys.executable
     env["DEPLOY_DIR"] = str(project_dir)
     env["ENV_FILE"] = str(project_dir / ".env")
     env["COMPOSE_FILE"] = CANONICAL_MANAGED_COMPOSE
@@ -6601,7 +11214,7 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     env["SHELL_BUNDLE_DIR"] = str(shell_bundle_dir)
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh")],
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -6650,6 +11263,7 @@ def test_deploy_production_rejects_compose_local_postgres_dsn(
     env["PYTHON_BIN"] = sys.executable
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["DOCKER_BIN"] = str(bin_dir / "docker")
+    env["PYTHON_BIN"] = sys.executable
     env["CURL_BIN"] = str(bin_dir / "curl")
     env["DEPLOY_DIR"] = str(project_dir)
     env["ENV_FILE"] = str(project_dir / ".env")
@@ -6659,7 +11273,7 @@ def test_deploy_production_rejects_compose_local_postgres_dsn(
     env["PRODUCTION_DOMAIN"] = "pulseplate.test"
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh")],
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -6679,9 +11293,8 @@ def test_deploy_production_rejects_compose_with_local_postgres_reference(tmp_pat
     bin_dir.mkdir()
     _write_production_host_contract(
         project_dir,
-        compose_text=(
-            "services:\n  app:\n    depends_on:\n      postgres:\n"
-            "        condition: service_healthy\n  postgres:\n    image: postgres:16\n"
+        compose_text=PRODUCTION_COMPOSE_TEXT.replace(
+            "services:\n", "services:\n  postgres:\n    image: postgres:16\n", 1
         ),
     )
     (project_dir / ".env").write_text(
@@ -6702,6 +11315,7 @@ esac
     env["PYTHON_BIN"] = sys.executable
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["DOCKER_BIN"] = str(bin_dir / "docker")
+    env["PYTHON_BIN"] = sys.executable
     env["CURL_BIN"] = str(bin_dir / "curl")
     env["DEPLOY_DIR"] = str(project_dir)
     env["ENV_FILE"] = str(project_dir / ".env")
@@ -6711,7 +11325,7 @@ esac
     env["PRODUCTION_DOMAIN"] = "pulseplate.test"
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh")],
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -6745,11 +11359,12 @@ def test_deploy_production_accepts_only_explicit_exact_self_hosted_database_cont
     project_dir.mkdir()
     shell_bundle_dir.mkdir()
     bin_dir.mkdir()
-    self_hosted_compose = SELF_HOSTED_COMPOSE_PATH.read_text(encoding="utf-8")
+    self_hosted_compose = _historical_AM_template(SELF_HOSTED_COMPOSE_PATH).decode("utf-8")
     _write_production_host_contract(
         project_dir,
         compose_text=self_hosted_compose,
         self_hosted=True,
+        include_checkpoint=False,
     )
     _write_shell_bundle_contract(
         shell_bundle_dir,
@@ -6781,7 +11396,7 @@ def test_deploy_production_accepts_only_explicit_exact_self_hosted_database_cont
     if destination_helper_variant == "absent":
         destination_backup_helper.unlink()
         destination_backup_helper.parent.rmdir()
-        destination_backup_helper.parent.parent.rmdir()
+        assert not destination_backup_helper.parent.exists()
     else:
         destination_backup_helper.write_bytes(stale_helper_bytes)
         destination_backup_helper.chmod(
@@ -6849,7 +11464,7 @@ esac
         }
     )
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh"), "--preflight-only"],
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -6873,7 +11488,7 @@ esac
         )
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh")],
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -6915,7 +11530,7 @@ esac
     alternate_backup_helper.chmod(0o755)
     env["BACKUP_HELPER"] = str(alternate_backup_helper)
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh"), "--preflight-only"],
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -6929,7 +11544,7 @@ esac
     env.pop("COMPOSE_FILE")
     env["PROD_DEPLOY_MODE"] = "self-hosted"
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh"), "--preflight-only"],
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -6938,6 +11553,449 @@ esac
     )
     assert completed.returncode == 1
     assert "RESOLVED_COMPOSE_FILE does not exist" in completed.stderr
+
+
+def _production_self_hosted_image_identity_fixture(
+    tmp_path: Path,
+) -> tuple[dict[str, str], Path]:
+    project_dir = tmp_path / "production"
+    shell_bundle_dir = tmp_path / "shell-bundle"
+    bin_dir = tmp_path / "bin"
+    log_file = tmp_path / "deploy.log"
+    project_dir.mkdir()
+    shell_bundle_dir.mkdir()
+    bin_dir.mkdir()
+    compose_text = _historical_AM_template(SELF_HOSTED_COMPOSE_PATH).decode("utf-8")
+    _write_production_host_contract(
+        project_dir, compose_text=compose_text, self_hosted=True, include_checkpoint=False
+    )
+    _write_shell_bundle_contract(
+        shell_bundle_dir,
+        compose_text=compose_text,
+        compose_name="docker-compose.production.selfhosted.yaml",
+    )
+    host_backup_helper = project_dir / "scripts" / "ops" / "postgres_backup.sh"
+    source_backup_helper = shell_bundle_dir / "scripts" / "ops" / "postgres_backup.sh"
+    source_backup_helper.write_bytes(host_backup_helper.read_bytes())
+    source_backup_helper.chmod(0o755)
+    env_file = project_dir / ".env"
+    env_file.write_text(
+        "POSTGRES_DB=pulseplate\nPOSTGRES_USER=pulseplate\nPOSTGRES_PASSWORD=test-only\n",  # pragma: allowlist secret
+        encoding="utf-8",
+    )
+    docker_path = bin_dir / "docker"
+    _write_executable(
+        docker_path,
+        f"""#!/usr/bin/env bash
+set -euo pipefail
+printf 'docker %s\\n' "$*" >> "{log_file}"
+case "$*" in
+  *"config --services"*) printf 'app\\ncaddy\\npostgres\\nprometheus\\nworker\\n' ;;
+  *"ps -q postgres"*) printf 'aaaaaaaaaaaa\\n' ;;
+  *"ps -q app"*) printf 'bbbbbbbbbbbb\\n' ;;
+  *"ps -q caddy"*) printf 'cccccccccccc\\n' ;;
+  *"ps -q worker"*) printf 'dddddddddddd\\n' ;;
+  *"inspect --format"*) printf 'healthy\\n' ;;
+  *"ps --last 20"*) printf 'CONTAINER ID\\n' ;;
+esac
+""",
+    )
+    strict_inspect = f"""if [ "${{1:-}}" = image ] && [ "${{2:-}}" = inspect ]; then
+  printf 'docker %s\\n' "$*" >> "$STUB_DEPLOY_LOG_FILE"
+  case "${{3:-}}" in
+    '{POSTGRES_RUNTIME_REF}')
+      inspect_count=0
+      if [ -f "$STUB_PRODUCTION_POSTGRES_REF_INSPECT_COUNTER_FILE" ]; then
+        IFS= read -r inspect_count < "$STUB_PRODUCTION_POSTGRES_REF_INSPECT_COUNTER_FILE"
+      fi
+      inspect_count=$((inspect_count + 1))
+      printf '%s\\n' "$inspect_count" > "$STUB_PRODUCTION_POSTGRES_REF_INSPECT_COUNTER_FILE"
+      if [ "$inspect_count" -eq 1 ]; then
+        if [ "${{STUB_PRODUCTION_PULLED_INSPECT_STATUS:-0}}" -ne 0 ]; then
+          printf '%s\\n' 'native-secret-value' >&2
+          exit "$STUB_PRODUCTION_PULLED_INSPECT_STATUS"
+        fi
+        if [ -n "${{STUB_PRODUCTION_PULLED_IMAGE_FILE:-}}" ]; then
+          cat "$STUB_PRODUCTION_PULLED_IMAGE_FILE"
+        else
+          printf '%s\\n' "$STUB_PRODUCTION_PULLED_POSTGRES_IMAGE_JSON"
+        fi
+      else
+        if [ "${{STUB_PRODUCTION_EXISTING_INSPECT_STATUS:-0}}" -ne 0 ]; then
+          printf '%s\\n' 'native-secret-value' >&2
+          exit "$STUB_PRODUCTION_EXISTING_INSPECT_STATUS"
+        fi
+        if [ -n "${{STUB_PRODUCTION_EXISTING_IMAGE_FILE:-}}" ]; then
+          cat "$STUB_PRODUCTION_EXISTING_IMAGE_FILE"
+        else
+          printf '%s\\n' "$STUB_PRODUCTION_EXISTING_POSTGRES_IMAGE_JSON"
+        fi
+      fi
+      ;;
+    '{POSTGRES_PRIOR20_RUNTIME_REF}')
+      printf '%s\\n' "$STUB_POSTGRES_PRIOR20_IMAGE_JSON" ;;
+    '{POSTGRES_CONFIG_DIGEST}'|'{POSTGRES_PLATFORM_MANIFEST_DIGEST}')
+      printf '%s\\n' 'unexpected bare-ID image inspect' >&2
+      exit 92 ;;
+    '{PROMETHEUS_RUNTIME_REF}')
+      printf '%s\\n' "$STUB_PRODUCTION_PROMETHEUS_IMAGE_JSON" ;;
+    *)
+      printf '%s\\n' 'unexpected image inspect subject' >&2
+      exit 92 ;;
+  esac
+  exit 0
+fi
+"""
+    docker_script = docker_path.read_text(encoding="utf-8")
+    marker = "set -euo pipefail\n"
+    assert marker in docker_script
+    docker_path.write_text(
+        docker_script.replace(marker, marker + strict_inspect, 1), encoding="utf-8"
+    )
+    _write_executable(bin_dir / "curl", "#!/usr/bin/env bash\nset -euo pipefail\n")
+    env = os.environ.copy()
+    env.pop("GHCR_TOKEN", None)
+    env.pop("GHCR_USER", None)
+    env.update(
+        {
+            "DOCKER_BIN": str(docker_path),
+            "PYTHON_BIN": sys.executable,
+            "CURL_BIN": str(bin_dir / "curl"),
+            "DEPLOY_DIR": str(project_dir),
+            "ENV_FILE": str(env_file),
+            "COMPOSE_FILE": CANONICAL_SELF_HOSTED_COMPOSE,
+            "PRODUCTION_DOMAIN": "pulseplate.test",
+            "HEALTH_MAX_ATTEMPTS": "1",
+            "HEALTH_SLEEP_S": "0",
+            "IMAGE_REF": "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:test",
+            "TAG": "prod-vtest",
+            "STUB_DEPLOY_LOG_FILE": str(log_file),
+            "SHELL_BUNDLE_DIR": str(shell_bundle_dir),
+            "STUB_PRODUCTION_PULLED_POSTGRES_IMAGE_JSON": FAKE_POSTGRES_IMAGE_INSPECT_JSON,
+            "STUB_PRODUCTION_EXISTING_POSTGRES_IMAGE_JSON": FAKE_POSTGRES_IMAGE_INSPECT_JSON,
+            "STUB_PRODUCTION_PROMETHEUS_IMAGE_JSON": FAKE_PROMETHEUS_IMAGE_INSPECT_JSON,
+            "STUB_PRODUCTION_POSTGRES_REF_INSPECT_COUNTER_FILE": str(
+                tmp_path / "postgres-ref-inspect-count"
+            ),
+        }
+    )
+    return env, log_file
+
+
+@pytest.mark.parametrize("image_id", (POSTGRES_CONFIG_DIGEST, POSTGRES_PLATFORM_MANIFEST_DIGEST))
+def test_production_self_hosted_reuses_both_frozen_current_image_id_forms(
+    tmp_path: Path, image_id: str
+) -> None:
+    env, log_file = _production_self_hosted_image_identity_fixture(tmp_path)
+    env["STUB_POSTGRES_CONTAINER_INSPECT_JSON"] = _current_postgres_container_inspect(image_id)
+    env["STUB_PRODUCTION_EXISTING_POSTGRES_IMAGE_JSON"] = (
+        FAKE_POSTGRES_CONFIG_IMAGE_INSPECT_JSON
+        if image_id == POSTGRES_CONFIG_DIGEST
+        else FAKE_POSTGRES_IMAGE_INSPECT_JSON
+    )
+    completed = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
+        cwd=str(REPO_ROOT),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    lines = log_file.read_text(encoding="utf-8").splitlines()
+    inspect_line = f"docker image inspect {POSTGRES_RUNTIME_REF}"
+    assert lines.count(inspect_line) == 2
+    assert f"docker image inspect {image_id}" not in lines
+    second_inspect = [i for i, line in enumerate(lines) if line == inspect_line][1]
+    stop_writers = next(i for i, line in enumerate(lines) if " stop worker caddy app" in line)
+    backup = lines.index("backup")
+    stop_postgres = lines.index(f"docker stop {'a' * 64}")
+    start_candidate = next(
+        i for i, line in enumerate(lines) if " up -d --pull never postgres" in line
+    )
+    migration = next(i for i, line in enumerate(lines) if "alembic upgrade head" in line)
+    assert second_inspect < stop_writers < backup < stop_postgres < start_candidate < migration
+
+
+@pytest.mark.parametrize("surface", ("staging", "production"))
+@pytest.mark.parametrize("image_id", (POSTGRES_CONFIG_DIGEST, POSTGRES_PLATFORM_MANIFEST_DIGEST))
+def test_pulled_postgres_admits_both_frozen_image_id_forms(
+    tmp_path: Path, surface: str, image_id: str
+) -> None:
+    inspected = (
+        FAKE_POSTGRES_CONFIG_IMAGE_INSPECT_JSON
+        if image_id == POSTGRES_CONFIG_DIGEST
+        else FAKE_POSTGRES_IMAGE_INSPECT_JSON
+    )
+    if surface == "staging":
+        env, log_file = _staging_deploy_fixture(tmp_path)
+        env["STUB_POSTGRES_IMAGE_INSPECT_JSON"] = inspected
+        backend_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64
+        caddy_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
+        command = [str(_historical_deploy_script("scripts/deploy.sh")), backend_ref, caddy_ref]
+    else:
+        env, log_file = _production_self_hosted_image_identity_fixture(tmp_path)
+        env["STUB_PRODUCTION_PULLED_POSTGRES_IMAGE_JSON"] = inspected
+        command = [str(_historical_deploy_script("scripts/deploy_production.sh"))]
+    completed = subprocess.run(
+        command,
+        cwd=str(REPO_ROOT),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    lines = log_file.read_text(encoding="utf-8").splitlines()
+    assert lines.count(f"docker image inspect {POSTGRES_RUNTIME_REF}") == 1
+    assert f"docker image inspect {image_id}" not in lines
+
+
+def test_production_self_hosted_keeps_frozen_legacy_image_transition(tmp_path: Path) -> None:
+    env, log_file = _production_self_hosted_image_identity_fixture(tmp_path)
+    completed = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
+        cwd=str(REPO_ROOT),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    lines = log_file.read_text(encoding="utf-8").splitlines()
+    assert any(" stop worker caddy app" in line for line in lines)
+    assert not any("image inspect sha256:aad6289c" in line for line in lines)
+
+
+def test_production_self_hosted_rejects_foreign_legacy_image_before_quiescence(
+    tmp_path: Path,
+) -> None:
+    env, log_file = _production_self_hosted_image_identity_fixture(tmp_path)
+    inspected = json.loads(FAKE_POSTGRES_CONTAINER_INSPECT_JSON)
+    inspected[0]["Image"] = "sha256:" + "e" * 64
+    env["STUB_POSTGRES_CONTAINER_INSPECT_JSON"] = json.dumps(inspected)
+    completed = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
+        cwd=str(REPO_ROOT),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode != 0
+    assert "legacy PostgreSQL image ID does not match" in completed.stderr
+    lines = log_file.read_text(encoding="utf-8").splitlines()
+    assert any(line.startswith("docker inspect aaaaaaaaaaaa") for line in lines)
+    assert all(" stop worker caddy app" not in line for line in lines)
+    assert all(line != "backup" for line in lines)
+    assert all(" up -d --pull never postgres" not in line for line in lines)
+
+
+@pytest.mark.parametrize("image_id", (POSTGRES_CONFIG_DIGEST, POSTGRES_PLATFORM_MANIFEST_DIGEST))
+@pytest.mark.parametrize(
+    "variant",
+    (
+        "foreign-configured-image",
+        "foreign-image-id",
+        "native-failure",
+        "malformed",
+        "oversized",
+        "zero-records",
+        "multiple-records",
+        "duplicate-key",
+        "wrong-id",
+        "wrong-repository-digest",
+        "malformed-repository-digests",
+        "wrong-platform",
+        "wrong-user",
+        "wrong-entrypoint",
+        "wrong-environment",
+        "conflicting-env-first",
+        "conflicting-env-last",
+        "duplicate-env",
+        "wrong-label",
+    ),
+)
+def test_production_self_hosted_rejects_untrusted_existing_image_before_quiescence(
+    tmp_path: Path, image_id: str, variant: str
+) -> None:
+    env, log_file = _production_self_hosted_image_identity_fixture(tmp_path)
+    selected_image_id = "sha256:" + "e" * 64 if variant == "foreign-image-id" else image_id
+    container_inspect = json.loads(_current_postgres_container_inspect(selected_image_id))
+    if variant == "foreign-configured-image":
+        container_inspect[0]["Config"]["Image"] = "other.invalid/postgres:latest"
+    env["STUB_POSTGRES_CONTAINER_INSPECT_JSON"] = json.dumps(container_inspect)
+    if variant == "native-failure":
+        env["STUB_PRODUCTION_EXISTING_INSPECT_STATUS"] = "63"
+    elif variant == "oversized":
+        source = (
+            FAKE_POSTGRES_CONFIG_IMAGE_INSPECT_JSON
+            if image_id == POSTGRES_CONFIG_DIGEST
+            else FAKE_POSTGRES_IMAGE_INSPECT_JSON
+        )
+        oversized = json.loads(source)
+        oversized[0]["Config"]["Env"].append("PAD=" + "x" * 1_048_576)
+        oversized_file = tmp_path / "oversized-existing-image.json"
+        oversized_file.write_text(json.dumps(oversized), encoding="utf-8")
+        assert oversized_file.stat().st_size > 1_048_576
+        env["STUB_PRODUCTION_EXISTING_IMAGE_FILE"] = str(oversized_file)
+    elif variant in ("conflicting-env-first", "conflicting-env-last", "duplicate-env"):
+        source = (
+            FAKE_POSTGRES_CONFIG_IMAGE_INSPECT_JSON
+            if image_id == POSTGRES_CONFIG_DIGEST
+            else FAKE_POSTGRES_IMAGE_INSPECT_JSON
+        )
+        inspected = json.loads(source)
+        image_environment = inspected[0]["Config"]["Env"]
+        duplicate = "PG_MAJOR=15" if variant == "duplicate-env" else "PG_MAJOR=16"
+        if variant == "conflicting-env-first":
+            image_environment.insert(0, duplicate)
+        else:
+            image_environment.append(duplicate)
+        env["STUB_PRODUCTION_EXISTING_POSTGRES_IMAGE_JSON"] = json.dumps(inspected)
+    elif variant not in ("foreign-configured-image", "foreign-image-id"):
+        env["STUB_PRODUCTION_EXISTING_POSTGRES_IMAGE_JSON"] = (
+            _current_postgres_image_inspect_variant(variant, image_id)
+        )
+    completed = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
+        cwd=str(REPO_ROOT),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode != 0
+    assert "native-secret-value" not in completed.stdout + completed.stderr
+    expected_error = {
+        "foreign-configured-image": "Existing PostgreSQL configured image is outside the closed transition set",
+        "foreign-image-id": "Existing current PostgreSQL image ID does not match the frozen candidate",
+    }.get(variant, "Existing current PostgreSQL image metadata is not the frozen candidate")
+    assert expected_error in completed.stderr
+    lines = log_file.read_text(encoding="utf-8").splitlines()
+    assert any(line.startswith("docker inspect aaaaaaaaaaaa") for line in lines)
+    expected_ref_inspects = 1 if variant in ("foreign-configured-image", "foreign-image-id") else 2
+    assert lines.count(f"docker image inspect {POSTGRES_RUNTIME_REF}") == expected_ref_inspects
+    assert f"docker image inspect {image_id}" not in lines
+    assert all(" stop worker caddy app" not in line for line in lines)
+    assert all(line != "backup" for line in lines)
+    assert all(" up -d --pull never postgres" not in line for line in lines)
+    assert all("alembic upgrade head" not in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    "variant",
+    (
+        "native-failure",
+        "malformed",
+        "zero-records",
+        "multiple-records",
+        "duplicate-key",
+        "wrong-repository-digest",
+        "malformed-repository-digests",
+        "foreign-id",
+        "missing-id",
+        "malformed-id",
+        "wrong-environment",
+        "conflicting-env-first",
+        "conflicting-env-last",
+        "duplicate-env",
+        "oversized",
+    ),
+)
+def test_production_self_hosted_rejects_untrusted_pulled_image_before_quiescence(
+    tmp_path: Path, variant: str
+) -> None:
+    env, log_file = _production_self_hosted_image_identity_fixture(tmp_path)
+    if variant == "native-failure":
+        env["STUB_PRODUCTION_PULLED_INSPECT_STATUS"] = "64"
+    elif variant == "oversized":
+        oversized = json.loads(FAKE_POSTGRES_IMAGE_INSPECT_JSON)
+        oversized[0]["Config"]["Env"].append("PAD=" + "x" * 1_048_576)
+        oversized_file = tmp_path / "oversized-pulled-image.json"
+        oversized_file.write_text(json.dumps(oversized), encoding="utf-8")
+        assert oversized_file.stat().st_size > 1_048_576
+        env["STUB_PRODUCTION_PULLED_IMAGE_FILE"] = str(oversized_file)
+    elif variant in ("malformed", "zero-records", "multiple-records"):
+        env["STUB_PRODUCTION_PULLED_POSTGRES_IMAGE_JSON"] = {
+            "malformed": "{",
+            "zero-records": "[]",
+            "multiple-records": json.dumps(
+                [
+                    json.loads(FAKE_POSTGRES_IMAGE_INSPECT_JSON)[0],
+                    json.loads(FAKE_POSTGRES_IMAGE_INSPECT_JSON)[0],
+                ]
+            ),
+        }[variant]
+    elif variant in ("conflicting-env-first", "conflicting-env-last", "duplicate-env"):
+        inspected = json.loads(FAKE_POSTGRES_IMAGE_INSPECT_JSON)
+        image_environment = inspected[0]["Config"]["Env"]
+        duplicate = "PG_MAJOR=15" if variant == "duplicate-env" else "PG_MAJOR=16"
+        if variant == "conflicting-env-first":
+            image_environment.insert(0, duplicate)
+        else:
+            image_environment.append(duplicate)
+        env["STUB_PRODUCTION_PULLED_POSTGRES_IMAGE_JSON"] = json.dumps(inspected)
+    else:
+        env["STUB_PRODUCTION_PULLED_POSTGRES_IMAGE_JSON"] = _postgres_image_inspect_variant(variant)
+    completed = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
+        cwd=str(REPO_ROOT),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode != 0
+    assert "native-secret-value" not in completed.stdout + completed.stderr
+    assert "Pulled PostgreSQL image metadata is not the frozen candidate" in completed.stderr
+    lines = log_file.read_text(encoding="utf-8").splitlines()
+    assert lines.count(f"docker image inspect {POSTGRES_RUNTIME_REF}") == 1
+    assert all(" stop worker caddy app" not in line for line in lines)
+    assert all(line != "backup" for line in lines)
+    assert all(" up -d --pull never postgres" not in line for line in lines)
+    assert all("alembic upgrade head" not in line for line in lines)
+
+
+def _postgres_function_source(script: str, name: str) -> str:
+    marker = f"{name}() {{\n"
+    start = script.index(marker)
+    next_header = re.search(r"(?m)^[A-Za-z_][A-Za-z_0-9]*\(\) \{\n", script[start + len(marker) :])
+    assert next_header is not None
+    next_start = start + len(marker) + next_header.start()
+    closing_brace = script.rfind("\n}\n", start, next_start)
+    assert closing_brace >= 0
+    end = closing_brace + len("\n}\n")
+    assert not script[end:next_start].strip()
+    return script[start:end]
+
+
+def test_staging_and_production_postgres_image_parsers_have_exact_source_parity() -> None:
+    staging = (_historical_deploy_script("scripts/deploy.sh")).read_text(encoding="utf-8")
+    production = (_historical_deploy_script("scripts/deploy_production.sh")).read_text(
+        encoding="utf-8"
+    )
+    metadata_source = _postgres_function_source(staging, "validate_postgres_image_metadata")
+    assert 'repo_digests = record.get("RepoDigests")' in metadata_source
+    assert "Pulled PostgreSQL image is not bound to the canonical GHCR digest" in metadata_source
+    final_condition = "or expected not in repo_digests"
+    assert production.count(final_condition) == 1
+    assert final_condition in _postgres_function_source(
+        production, "validate_postgres_image_metadata"
+    )
+    altered_production = production.replace(final_condition, "or expected in repo_digests", 1)
+    assert _postgres_function_source(
+        staging, "validate_postgres_image_metadata"
+    ) != _postgres_function_source(altered_production, "validate_postgres_image_metadata")
+    for function_name in (
+        "validate_postgres_image_metadata",
+        "validate_pulled_postgres_image",
+        "validate_pulled_postgres_mountpoint",
+        "validate_existing_postgres_image_identity",
+    ):
+        assert _postgres_function_source(staging, function_name) == _postgres_function_source(
+            production, function_name
+        )
 
 
 def test_deploy_production_does_not_require_home_when_docker_bin_is_explicit(
@@ -6981,6 +12039,7 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     env = os.environ.copy()
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["DOCKER_BIN"] = str(bin_dir / "docker")
+    env["PYTHON_BIN"] = sys.executable
     env.pop("HOME", None)
     env["DEPLOY_DIR"] = str(project_dir)
     env["ENV_FILE"] = str(project_dir / ".env")
@@ -6991,7 +12050,7 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
     env["PRODUCTION_DOMAIN"] = "pulseplate.test"
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh")],
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -7001,6 +12060,13 @@ printf 'curl %s\\n' "$*" >> "{log_file}"
 
     assert "Deploy dir:" in completed.stdout
     assert "compose --env-file" in log_file.read_text(encoding="utf-8")
+    lines = log_file.read_text(encoding="utf-8").splitlines()
+    assert all(" pull postgres" not in line for line in lines)
+    assert all(" image inspect sha256:06c914" not in line for line in lines)
+    assert all(" image inspect sha256:c822c68" not in line for line in lines)
+    assert all(POSTGRES_RUNTIME_REF not in line for line in lines)
+    assert f"docker stop {'a' * 64}" not in lines
+    assert all(" up -d --pull never postgres" not in line for line in lines)
 
 
 def test_deploy_production_rejects_relative_docker_bin_override(tmp_path: Path) -> None:
@@ -7022,7 +12088,7 @@ def test_deploy_production_rejects_relative_docker_bin_override(tmp_path: Path) 
     env["PRODUCTION_DOMAIN"] = "pulseplate.test"
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy_production.sh")],
+        [str(_historical_deploy_script("scripts/deploy_production.sh"))],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -7607,6 +12673,112 @@ printf '%s' "$status"
     assert "FAIL: health-json: expected HTTP 200, got 500." in completed.stdout
 
 
+@pytest.mark.parametrize(
+    ("caller", "scenario"),
+    [
+        (caller, scenario)
+        for caller in ["redeploy_caddy.sh", "diagnose_production.sh", "fix_production_env.sh"]
+        for scenario in [
+            "fresh",
+            "hostile",
+            "missing",
+            "malformed",
+            "missing-reader",
+            "relative-python",
+            "missing-python",
+            "secondary-location",
+        ]
+    ]
+    + [("redeploy_caddy.sh", "relative-location")],
+)
+def test_standalone_production_callers_derive_manifest_ref(
+    tmp_path: Path, caller: str, scenario: str
+) -> None:
+    primary = tmp_path / "primary"
+    secondary = tmp_path / "secondary"
+    project = secondary if scenario == "secondary-location" else primary
+    project.mkdir()
+    manifest = _write_backup_prometheus_manifest(project)
+    _write_prometheus_helper(project)
+    (project / "docker-compose.production.yaml").write_text("services: {}\n", encoding="utf-8")
+    env_text = "DATABASE_URL=postgresql+psycopg://role@db.example/pulseplate\n"
+    env_text += "PRODUCTION_DOMAIN=pulseplate.test\n"
+    (project / ".env").write_text(env_text, encoding="utf-8")
+
+    if scenario == "missing":
+        manifest.unlink()
+    elif scenario == "malformed":
+        manifest.write_text("{}", encoding="utf-8")
+    elif scenario == "missing-reader":
+        (project / "scripts/ci/prometheus_source_image.py").unlink()
+
+    script_text = (REPO_ROOT / "scripts" / caller).read_text(encoding="utf-8")
+    if caller != "redeploy_caddy.sh":
+        # Preserve the real /srv -> /opt selection, with only its two fixed roots isolated.
+        script_text = script_text.replace('"/srv/pulseplate-production"', shlex.quote(str(primary)))
+        script_text = script_text.replace('"/opt/pulseplate"', shlex.quote(str(secondary)))
+    script = (
+        project / "scripts" if caller == "redeploy_caddy.sh" else tmp_path / "copied"
+    ) / caller
+    script.parent.mkdir(exist_ok=True)
+    _write_executable(script, script_text)
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "docker-calls"
+    _write_executable(
+        bin_dir / "native-docker",
+        r"""#!/usr/bin/env bash
+set -euo pipefail
+printf '%s|%s\n' "$*" "${PROMETHEUS_RUNTIME_REF:-}" >> "$CALL_LOG"
+if [ "${1:-}" = compose ] && [ "${2:-}" != version ]; then
+    test "${PROMETHEUS_RUNTIME_REF:-}" = "$EXPECTED_PROMETHEUS_REF"
+fi
+""",
+    )
+    (bin_dir / "docker").symlink_to("native-docker")
+    _write_executable(bin_dir / "sudo", "#!/usr/bin/env bash\nexit 0\n")
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "DEPLOY_DIR": str(project),
+        "PYTHON_BIN": sys.executable,
+        "CALL_LOG": str(calls),
+        "EXPECTED_PROMETHEUS_REF": PROMETHEUS_RUNTIME_REF,
+    }
+    if scenario != "fresh":
+        env["PROMETHEUS_RUNTIME_REF"] = "untrusted.example/prometheus:latest"
+    if scenario == "relative-python":
+        env["PYTHON_BIN"] = "python3"
+    elif scenario == "missing-python":
+        env["PYTHON_BIN"] = str(tmp_path / "absent-python")
+    elif scenario == "relative-location":
+        env["DEPLOY_DIR"] = project.name
+    completed = subprocess.run(
+        ["/bin/bash", str(script)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    lines = calls.read_text().splitlines() if calls.exists() else []
+    project_calls = [
+        line
+        for line in lines
+        if line.startswith("compose ") and not line.startswith("compose version|")
+    ]
+    if scenario in {"fresh", "hostile", "secondary-location", "relative-location"}:
+        assert completed.returncode == 0, completed.stderr
+        assert project_calls
+        assert all(line.endswith("|" + PROMETHEUS_RUNTIME_REF) for line in project_calls)
+    else:
+        assert completed.returncode != 0
+        assert not project_calls
+        assert (project / ".env").read_text(encoding="utf-8") == env_text
+        assert not list(project.glob(".env.backup.*"))
+
+
 def test_redeploy_caddy_runs_diagnose_web_when_domain_is_available(tmp_path: Path) -> None:
     temp_repo = tmp_path / "repo"
     deploy_dir = temp_repo / "deploy"
@@ -7617,6 +12789,8 @@ def test_redeploy_caddy_runs_diagnose_web_when_domain_is_available(tmp_path: Pat
     deploy_dir.mkdir()
     scripts_dir.mkdir()
     bin_dir.mkdir()
+    _write_prometheus_helper(temp_repo)
+    _write_backup_prometheus_manifest(deploy_dir)
 
     (deploy_dir / "docker-compose.production.yaml").write_text("services: {}\n", encoding="utf-8")
     (deploy_dir / ".env").write_text('PRODUCTION_DOMAIN="pulseplate.test"\n', encoding="utf-8")
@@ -7644,6 +12818,7 @@ exit 0
     env = os.environ.copy()
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["DEPLOY_DIR"] = str(deploy_dir)
+    env["PYTHON_BIN"] = sys.executable
     env["DIAG_MAX_ATTEMPTS"] = "1"
     env["DIAG_RETRY_DELAY_SECONDS"] = "0"
 
@@ -7679,6 +12854,8 @@ def test_redeploy_caddy_exits_non_zero_when_diagnosis_fails(tmp_path: Path) -> N
     deploy_dir.mkdir()
     scripts_dir.mkdir()
     bin_dir.mkdir()
+    _write_prometheus_helper(temp_repo)
+    _write_backup_prometheus_manifest(deploy_dir)
 
     (deploy_dir / "docker-compose.production.yaml").write_text("services: {}\n", encoding="utf-8")
     (deploy_dir / ".env").write_text('PRODUCTION_DOMAIN="pulseplate.test"\n', encoding="utf-8")
@@ -7707,6 +12884,7 @@ exit 0
     env = os.environ.copy()
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["DEPLOY_DIR"] = str(deploy_dir)
+    env["PYTHON_BIN"] = sys.executable
     env["DIAG_MAX_ATTEMPTS"] = "2"
     env["DIAG_RETRY_DELAY_SECONDS"] = "0"
 
@@ -7810,15 +12988,23 @@ def _staging_deploy_fixture(tmp_path: Path) -> tuple[dict[str, str], Path]:
     bin_dir = tmp_path / "bin"
     log_file = tmp_path / "deploy.log"
     project_dir.mkdir()
+    _write_prometheus_helper(project_dir)
     bin_dir.mkdir()
     (project_dir / "scripts" / "ops").mkdir(parents=True)
     (project_dir / "prometheus").mkdir()
+    (project_dir / "alertmanager").mkdir()
     (project_dir / "postgres-pgvector").mkdir()
     (project_dir / "secrets").mkdir()
     (project_dir / "secrets").chmod(0o700)
     (project_dir / "backups").mkdir()
     (project_dir / "docker-compose.staging.yaml").write_text(
-        "services: {app: {}, caddy: {}}\n", encoding="utf-8"
+        _historical_AM_template(STAGING_COMPOSE_PATH).decode("utf-8"), encoding="utf-8"
+    )
+    (project_dir / "alertmanager" / "alertmanager.yml").write_text(
+        ALERTMANAGER_CONFIG_PATH.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (project_dir / "alertmanager" / "trivy-ignore.yaml").write_text(
+        ALERTMANAGER_IGNORE_PATH.read_text(encoding="utf-8"), encoding="utf-8"
     )
     (project_dir / "Caddyfile").write_text(":80 { respond ok }\n", encoding="utf-8")
     (project_dir / "prometheus" / "prometheus.yml").write_text(
@@ -7828,7 +13014,7 @@ def _staging_deploy_fixture(tmp_path: Path) -> tuple[dict[str, str], Path]:
         PROMETHEUS_RULES_PATH.read_text(encoding="utf-8"), encoding="utf-8"
     )
     (project_dir / "prometheus" / "image-manifest.json").write_text(
-        PROMETHEUS_MANIFEST_PATH.read_text(encoding="utf-8"), encoding="utf-8"
+        _synthetic_prometheus_manifest_text(), encoding="utf-8"
     )
     (project_dir / "postgres-pgvector" / "image-manifest.json").write_text(
         POSTGRES_MANIFEST_PATH.read_text(encoding="utf-8"), encoding="utf-8"
@@ -7874,11 +13060,73 @@ chmod 0600 "$receipt"
 printf 'Backup created: %s\\n' "$receipt"
 """,
     )
+    backend_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64
+    backend_image_id = "sha256:" + "c" * 64
+    worker_hash = "e" * 64
+    app_id = "b" * 64
+    worker_id = "d" * 64
+    backend_image_inspect = tmp_path / "backend-image-inspect.json"
+    backend_image_inspect.write_text(
+        json.dumps(
+            [
+                {
+                    "Id": backend_image_id,
+                    "Os": "linux",
+                    "Architecture": "amd64",
+                    "RepoDigests": [backend_ref],
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    worker_inspect = tmp_path / "worker-gate-inspect.jsonl"
+    records = []
+    for service, container_id in (("app", app_id), ("worker", worker_id)):
+        records.append(
+            {
+                "gate": "worker_v1",
+                "id": container_id,
+                "image": backend_image_id,
+                "config": {
+                    "image": backend_ref,
+                    "healthcheck": {"Test": ["NONE"]} if service == "worker" else None,
+                },
+                "labels": {
+                    "com.docker.compose.project": "pulseplate-staging",
+                    "com.docker.compose.service": service,
+                    "com.docker.compose.oneoff": "False",
+                    "com.docker.compose.config-hash": (
+                        worker_hash if service == "worker" else "f" * 64
+                    ),
+                },
+                "restart_count": 0,
+                "state": {
+                    "running": True,
+                    "status": "running",
+                    "exit_code": 0,
+                    "oom": False,
+                    "dead": False,
+                    "restarting": False,
+                    "paused": False,
+                    "pid": 42,
+                    "started_at": "2026-09-28T17:00:00Z",
+                    "health": None,
+                },
+            }
+        )
+    worker_inspect.write_text(
+        "\n".join(json.dumps(record) for record in records) + "\n", encoding="utf-8"
+    )
     _write_executable(
         bin_dir / "docker",
         f"""#!/usr/bin/env bash
 set -euo pipefail
 printf 'docker %s\n' "$*" >> "{log_file}"
+if [ "${{STUB_ALERTMANAGER_IMAGE_ABSENT:-0}}" = 1 ]; then
+  case "$*" in
+    *"pull alertmanager"*|*"image inspect {ALERTMANAGER_RUNTIME_REF}"*|*"--entrypoint /bin/amtool"*) exit 91 ;;
+  esac
+fi
 printf 'env backend=%s caddy=%s config=%s\n' "${{STAGING_IMAGE_REF:-}}" "${{STAGING_CADDY_IMAGE_REF:-}}" "${{DOCKER_CONFIG:-}}" >> "{log_file}"
 case "$*" in
   start\\ *)
@@ -7895,6 +13143,27 @@ case "$*" in
     ;;
   *"login ghcr.io"*"--password-stdin"*) cat >/dev/null ;;
   *"info --format"*"Architecture"*) printf 'amd64\n' ;;
+  *"config --hash worker"*)
+    if [ "${{STUB_WORKER_HASH_HANG:-0}}" = "1" ]; then
+      printf '%s' "$$" > "$STUB_HUNG_PID_FILE"
+      exec /bin/sleep 60
+    fi
+    if [ "${{STUB_WORKER_HASH_PIPE_CHILD:-0}}" = "1" ]; then
+      /bin/sleep 60 &
+      printf '%s' "$!" > "$STUB_HUNG_PID_FILE"
+      exit 0
+    fi
+    printf 'worker %s\n' "$STUB_WORKER_HASH"
+    ;;
+  *"ps --all --quiet --no-trunc"*"service=app"*) printf '%s\n' "$STUB_APP_FULL_ID" ;;
+  *"ps --all --quiet --no-trunc"*"service=worker"*)
+    if [ "${{STUB_WORKER_WITH_ONEOFF:-0}}" = "1" ] && \
+       [[ "$*" != *"label=com.docker.compose.oneoff=False"* ]]; then
+      printf '%s\n%s\n' "$STUB_WORKER_FULL_ID" "${{STUB_ONEOFF_FULL_ID}}"
+    else
+      printf '%s\n' "$STUB_WORKER_FULL_ID"
+    fi
+    ;;
   *"inspect --format"*"State.Running"*) printf 'true\n' ;;
   *"ps -q postgres"*)
     if [[ "${{STUB_POSTGRES_CONTAINER_ABSENT:-0}}" != "1" ]] || \
@@ -7924,6 +13193,21 @@ esac
 """,
     )
     _write_executable(
+        bin_dir / "timeout",
+        f"""#!/usr/bin/env bash
+set -euo pipefail
+printf 'timeout %s\n' "$*" >> "{log_file}"
+if [ "$1" != "--signal=TERM" ] || [ "$2" != "--kill-after=2s" ] || [ "$3" != "25s" ]; then
+  exit 99
+fi
+if [ "${{STUB_WORKER_UP_TIMEOUT:-0}}" = "1" ]; then
+  exit 124
+fi
+shift 3
+"$@"
+""",
+    )
+    _write_executable(
         bin_dir / "stat",
         """#!/usr/bin/env bash
 set -euo pipefail
@@ -7934,6 +13218,7 @@ case "${*: -1}" in
   *pulseplate_test.dump) printf '600\\n' ;;
   */secrets) printf '%s\\n' "${STUB_SECRET_DIR_METADATA:-$EUID:700}" ;;
   *pulseplate_metrics_scrape_key) printf '%s\\n' "${STUB_SECRET_FILE_METADATA:-$EUID:444}" ;;
+  *alertmanager_smtp_key) printf '%s\\n' "${STUB_ALERTMANAGER_SECRET_FILE_METADATA:-$EUID:444}" ;;
   *) exit 1 ;;
 esac
 """,
@@ -7966,8 +13251,18 @@ esac
             "HEALTH_MAX_ATTEMPTS": "1",
             "HEALTH_SLEEP_S": "0",
             "STUB_POSTGRES_STARTED_FILE": str(tmp_path / "postgres-started"),
+            "STUB_POSTGRES_IMAGE_INSPECT_COUNTER_FILE": str(
+                tmp_path / "postgres-image-inspect-count"
+            ),
+            "STUB_DEPLOY_LOG_FILE": str(log_file),
+            "STUB_BACKEND_IMAGE_INSPECT_FILE": str(backend_image_inspect),
+            "STUB_WORKER_INSPECT_FILE": str(worker_inspect),
+            "STUB_WORKER_HASH": worker_hash,
+            "STUB_APP_FULL_ID": app_id,
+            "STUB_WORKER_FULL_ID": worker_id,
         }
     )
+    _write_checkpoint_contract(project_dir, staging=True)
     return env, log_file
 
 
@@ -8003,7 +13298,7 @@ def test_staging_deploy_rejects_unsafe_image_references_before_side_effects(
     env, log_file = _staging_deploy_fixture(tmp_path)
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts" / "deploy.sh"), *arguments],
+        [str(_historical_deploy_script("scripts/deploy.sh")), *arguments],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -8022,7 +13317,7 @@ def test_staging_deploy_preflight_validates_contract_without_mutation(tmp_path: 
 
     completed = subprocess.run(
         [
-            str(REPO_ROOT / "scripts" / "deploy.sh"),
+            str(_historical_deploy_script("scripts/deploy.sh")),
             "--preflight-only",
             backend_ref,
             caddy_ref,
@@ -8068,7 +13363,7 @@ def test_staging_deploy_matches_bounded_compose_scheduler_mode_syntax(
 
     completed = subprocess.run(
         [
-            str(REPO_ROOT / "scripts" / "deploy.sh"),
+            str(_historical_deploy_script("scripts/deploy.sh")),
             "--preflight-only",
             backend_ref,
             caddy_ref,
@@ -8087,14 +13382,23 @@ def test_staging_deploy_matches_bounded_compose_scheduler_mode_syntax(
         assert "FOOD_UPDATE_SCHEDULER_MODE must be exactly external or disabled" in completed.stderr
 
 
+@pytest.mark.parametrize("alerting_selected", [False, True])
 @pytest.mark.parametrize("scheduler_mode", ["external", "disabled"])
 def test_staging_deploy_preserves_backup_migration_caddy_order_and_cli_identity(
     tmp_path: Path,
     scheduler_mode: str,
+    alerting_selected: bool,
 ) -> None:
     env, log_file = _staging_deploy_fixture(tmp_path)
     env["FOOD_UPDATE_SCHEDULER_MODE"] = scheduler_mode
     env.pop("COMPOSE_PROFILES", None)
+    if alerting_selected:
+        key = Path(env["PROJECT_DIR"]) / "secrets/alertmanager_smtp_key"
+        key.write_text("synthetic-only", encoding="ascii")
+        key.chmod(0o444)
+        env["COMPOSE_PROFILES"] = "scheduler-external, alerting"
+    else:
+        env["STUB_ALERTMANAGER_IMAGE_ABSENT"] = "1"
     project_dir = Path(env["PROJECT_DIR"])
     selected_env_file = project_dir / "config" / "selected.env"
     selected_env_file.parent.mkdir()
@@ -8105,7 +13409,7 @@ def test_staging_deploy_preserves_backup_migration_caddy_order_and_cli_identity(
     caddy_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts" / "deploy.sh"), backend_ref, caddy_ref],
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend_ref, caddy_ref],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -8115,6 +13419,22 @@ def test_staging_deploy_preserves_backup_migration_caddy_order_and_cli_identity(
 
     assert completed.returncode == 0, completed.stderr
     log_lines = log_file.read_text(encoding="utf-8").splitlines()
+    alertmanager_commands = [
+        (index, line)
+        for index, line in enumerate(log_lines)
+        if "pull alertmanager" in line
+        or f"image inspect {ALERTMANAGER_RUNTIME_REF}" in line
+        or "--entrypoint /bin/amtool" in line
+    ]
+    assert bool(alertmanager_commands) is alerting_selected
+    if alerting_selected:
+        assert len(alertmanager_commands) == 3
+        quiesce_index = _assert_log_index(
+            log_lines,
+            predicate=lambda line: " stop worker caddy app" in line,
+            message="product quiesce missing",
+        )
+        assert all(index < quiesce_index for index, _ in alertmanager_commands)
     login_index = _assert_log_index(
         log_lines, predicate=lambda line: "docker login ghcr.io" in line, message="missing login"
     )
@@ -8171,15 +13491,27 @@ def test_staging_deploy_preserves_backup_migration_caddy_order_and_cli_identity(
     worker_starts = [
         index
         for index, line in enumerate(log_lines)
-        if " up -d " in line and line.endswith(" worker")
+        if line.startswith("docker ") and " up -d " in line and line.endswith(" worker")
     ]
     if scheduler_mode == "external":
-        assert worker_starts and all(index > app_index for index in worker_starts)
+        assert len(worker_starts) == 1
+        assert app_index < worker_starts[0] < caddy_index
+        assert " --wait" not in log_lines[worker_starts[0]]
+        worker_inspects = [
+            index for index, line in enumerate(log_lines) if line == "worker-gate-inspect"
+        ]
+        assert len(worker_inspects) == 3
+        assert worker_starts[0] < worker_inspects[0] < worker_inspects[1] < caddy_index
+        assert caddy_index < worker_inspects[2]
     else:
         assert not worker_starts
+        assert "worker-gate-inspect" not in log_lines
         assert any(line.endswith(" rm -f worker") for line in log_lines)
     assert all(
         line.endswith("--profile * config --format json")
+        or line.endswith("--profile alerting config --format json")
+        or line.endswith("--profile alerting pull alertmanager")
+        or line.endswith("--profile * config --hash worker")
         for line in log_lines
         if "--profile" in line
     )
@@ -8196,6 +13528,242 @@ def test_staging_deploy_preserves_backup_migration_caddy_order_and_cli_identity(
     assert not Path(docker_config).exists()
 
 
+def _run_staging_worker_gate_fixture(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    backend_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64
+    caddy_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
+    return subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend_ref, caddy_ref],
+        cwd=str(REPO_ROOT),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "failure",
+    (
+        "app_absent",
+        "app_duplicate",
+        "app_image_id",
+        "app_stopped",
+        "absent",
+        "duplicate",
+        "oneoff",
+        "image_id",
+        "config_image",
+        "config_hash",
+        "stopped",
+        "exit_code",
+        "oom",
+        "restarting",
+        "healthcheck",
+        "malformed",
+        "oversize",
+        "timeout",
+    ),
+)
+def test_staging_worker_gate_holds_before_caddy_on_untrusted_runtime(
+    tmp_path: Path, failure: str
+) -> None:
+    env, log_file = _staging_deploy_fixture(tmp_path)
+    env["FOOD_UPDATE_SCHEDULER_MODE"] = "external"
+    inspect_file = Path(env["STUB_WORKER_INSPECT_FILE"])
+    records = [json.loads(line) for line in inspect_file.read_text(encoding="utf-8").splitlines()]
+    worker = records[1]
+    app = records[0]
+    if failure == "app_absent":
+        env["STUB_APP_FULL_ID"] = ""
+    elif failure == "app_duplicate":
+        env["STUB_APP_FULL_ID"] += "\n" + "e" * 64
+    elif failure == "app_image_id":
+        app["image"] = "sha256:" + "9" * 64
+    elif failure == "app_stopped":
+        app["state"].update(running=False, status="exited", pid=0)
+    elif failure == "absent":
+        env["STUB_WORKER_FULL_ID"] = ""
+    elif failure == "duplicate":
+        env["STUB_WORKER_FULL_ID"] += "\n" + "e" * 64
+    elif failure == "oneoff":
+        worker["labels"]["com.docker.compose.oneoff"] = "True"
+    elif failure == "image_id":
+        worker["image"] = "sha256:" + "9" * 64
+    elif failure == "config_image":
+        worker["config"]["image"] = "ghcr.io/other/image@sha256:" + "a" * 64
+    elif failure == "config_hash":
+        worker["labels"]["com.docker.compose.config-hash"] = "9" * 64
+    elif failure == "stopped":
+        worker["state"].update(running=False, status="exited", pid=0)
+    elif failure == "exit_code":
+        worker["state"]["exit_code"] = 1
+    elif failure == "oom":
+        worker["state"]["oom"] = True
+    elif failure == "restarting":
+        worker["state"]["restarting"] = True
+    elif failure == "healthcheck":
+        worker["config"]["healthcheck"] = {"Test": ["CMD", "true"]}
+    elif failure == "malformed":
+        inspect_file.write_text('{"gate":"worker_v1", "gate":"duplicate"}\n', encoding="utf-8")
+    elif failure == "oversize":
+        inspect_file.write_text("X" * 8193, encoding="utf-8")
+    elif failure == "timeout":
+        env["STUB_WORKER_UP_TIMEOUT"] = "1"
+    if failure not in {"malformed", "oversize"}:
+        inspect_file.write_text(
+            "\n".join(json.dumps(record) for record in records) + "\n", encoding="utf-8"
+        )
+
+    completed = _run_staging_worker_gate_fixture(env)
+
+    assert completed.returncode != 0
+    assert "HOLD before Caddy" in completed.stderr
+    log_lines = log_file.read_text(encoding="utf-8").splitlines()
+    assert not any(" up -d --pull never caddy" in line for line in log_lines)
+    assert not any(" up -d --pull never prometheus" in line for line in log_lines)
+
+
+@pytest.mark.parametrize("drift_service", ("app", "worker"))
+def test_staging_worker_gate_rechecks_same_generation_after_https(
+    tmp_path: Path, drift_service: str
+) -> None:
+    env, log_file = _staging_deploy_fixture(tmp_path)
+    env["FOOD_UPDATE_SCHEDULER_MODE"] = "external"
+    inspect_file = Path(env["STUB_WORKER_INSPECT_FILE"])
+    records = [json.loads(line) for line in inspect_file.read_text(encoding="utf-8").splitlines()]
+    records[0 if drift_service == "app" else 1]["restart_count"] = 1
+    after_file = tmp_path / "worker-inspect-after.jsonl"
+    after_file.write_text(
+        "\n".join(json.dumps(record) for record in records) + "\n", encoding="utf-8"
+    )
+    env["STUB_WORKER_INSPECT_DRIFT_FILE"] = str(tmp_path / "worker-inspect-count")
+    env["STUB_WORKER_INSPECT_AFTER_FILE"] = str(after_file)
+
+    completed = _run_staging_worker_gate_fixture(env)
+
+    assert completed.returncode != 0
+    assert "generation changed after HTTPS" in completed.stderr
+    log_lines = log_file.read_text(encoding="utf-8").splitlines()
+    assert (
+        sum(
+            line.startswith("docker ") and " up -d --pull never --no-deps worker" in line
+            for line in log_lines
+        )
+        == 1
+    )
+    assert any(" up -d --pull never caddy" in line for line in log_lines)
+    assert not any(" up -d --pull never prometheus" in line for line in log_lines)
+
+
+def test_staging_worker_gate_excludes_oneoff_from_exact_census(tmp_path: Path) -> None:
+    env, log_file = _staging_deploy_fixture(tmp_path)
+    env["FOOD_UPDATE_SCHEDULER_MODE"] = "external"
+    env["STUB_WORKER_WITH_ONEOFF"] = "1"
+    env["STUB_ONEOFF_FULL_ID"] = "e" * 64
+
+    completed = _run_staging_worker_gate_fixture(env)
+
+    assert completed.returncode == 0, completed.stderr
+    log_lines = log_file.read_text(encoding="utf-8").splitlines()
+    assert any(
+        line.startswith("docker ps --all --quiet --no-trunc")
+        and "label=com.docker.compose.service=worker" in line
+        and "label=com.docker.compose.oneoff=False" in line
+        for line in log_lines
+    )
+
+
+@pytest.mark.parametrize(
+    ("hung_command", "stub_flag"),
+    (
+        ("image_inspect", "STUB_BACKEND_IMAGE_INSPECT_HANG"),
+        ("worker_hash", "STUB_WORKER_HASH_HANG"),
+        ("image_pipe_child", "STUB_BACKEND_IMAGE_PIPE_CHILD"),
+        ("hash_pipe_child", "STUB_WORKER_HASH_PIPE_CHILD"),
+    ),
+)
+def test_staging_worker_native_hang_is_bounded_and_holds_before_caddy(
+    tmp_path: Path, hung_command: str, stub_flag: str
+) -> None:
+    import signal
+    import time
+
+    env, log_file = _staging_deploy_fixture(tmp_path)
+    env["FOOD_UPDATE_SCHEDULER_MODE"] = "external"
+    env[stub_flag] = "1"
+    hung_pid_file = tmp_path / "hung-native-pid"
+    env["STUB_HUNG_PID_FILE"] = str(hung_pid_file)
+
+    completed = subprocess.run(
+        [
+            str(_historical_deploy_script("scripts/deploy.sh")),
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64,
+        ],
+        cwd=str(REPO_ROOT),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+        # The worker gate has a 30-second deadline; this outer bound also covers fixture setup.
+        timeout=45,
+    )
+
+    assert completed.returncode != 0
+    assert "HOLD" in completed.stderr
+    log_lines = log_file.read_text(encoding="utf-8").splitlines()
+    assert not any(" up -d --pull never caddy" in line for line in log_lines)
+    hung_pid = int(hung_pid_file.read_text(encoding="ascii"))
+    ps_bin = shutil.which("ps")
+    assert ps_bin is not None
+    active = True
+    for _ in range(20):
+        state = subprocess.run(
+            [ps_bin, "-o", "stat=", "-p", str(hung_pid)],
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=2,
+        ).stdout.strip()
+        active = bool(state) and not state.startswith("Z")
+        if not active:
+            break
+        time.sleep(0.05)
+    if active:
+        os.kill(hung_pid, signal.SIGKILL)
+    assert not active, f"{hung_command} left its owned native child active"
+
+
+@pytest.mark.parametrize("failure", ("digest", "id", "platform", "duplicate", "oversize"))
+def test_staging_worker_backend_image_identity_fails_before_product_mutation(
+    tmp_path: Path, failure: str
+) -> None:
+    env, log_file = _staging_deploy_fixture(tmp_path)
+    env["FOOD_UPDATE_SCHEDULER_MODE"] = "external"
+    image_file = Path(env["STUB_BACKEND_IMAGE_INSPECT_FILE"])
+    record = json.loads(image_file.read_text(encoding="utf-8"))[0]
+    if failure == "digest":
+        record["RepoDigests"] = ["ghcr.io/other/image@sha256:" + "a" * 64]
+    elif failure == "id":
+        record["Id"] = "not-an-image-id"
+    elif failure == "platform":
+        record["Architecture"] = "arm64"
+    elif failure == "duplicate":
+        image_file.write_text('[{"Id":"first","Id":"second"}]', encoding="utf-8")
+    elif failure == "oversize":
+        image_file.write_text("X" * 65537, encoding="utf-8")
+    if failure not in {"duplicate", "oversize"}:
+        image_file.write_text(json.dumps([record]), encoding="utf-8")
+
+    completed = _run_staging_worker_gate_fixture(env)
+
+    assert completed.returncode != 0
+    assert "Pulled backend image identity is untrusted" in completed.stderr
+    log_lines = log_file.read_text(encoding="utf-8").splitlines()
+    assert not any(" stop worker caddy app" in line for line in log_lines)
+    assert not any(" up -d --pull never app" in line for line in log_lines)
+
+
 def test_staging_backup_failure_preserves_primary_exit_and_never_switches_postgres(
     tmp_path: Path,
 ) -> None:
@@ -8205,7 +13773,7 @@ def test_staging_backup_failure_preserves_primary_exit_and_never_switches_postgr
     caddy_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy.sh"), backend_ref, caddy_ref],
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend_ref, caddy_ref],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -8241,7 +13809,7 @@ def test_old_postgres_stop_failure_keeps_product_writers_quiesced(
     caddy_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts" / "deploy.sh"), backend_ref, caddy_ref],
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend_ref, caddy_ref],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -8301,7 +13869,7 @@ def test_postgres_identity_revalidation_failure_keeps_product_writers_quiesced(
     assert bash_bin is not None
     marker = (
         'if assert_existing_postgres_unchanged "$postgres_state_receipt" '
-        '"$postgres_runtime_receipt"; then'
+        '"$postgres_runtime_receipt" "$postgres_server_version"; then'
     )
 
     for relative_path in ("scripts/deploy.sh", "scripts/deploy_production.sh"):
@@ -8325,6 +13893,7 @@ def test_postgres_identity_revalidation_failure_keeps_product_writers_quiesced(
                 "set -euo pipefail\n"
                 'postgres_state_receipt="state"\n'
                 'postgres_runtime_receipt="runtime"\n'
+                'postgres_server_version="150020"\n'
                 "assert_existing_postgres_unchanged() { return 42; }\n"
                 "restart_captured_product_containers_after_failure() {\n"
                 f"  printf 'restarted\\n' > \"{restart_log}\"\n"
@@ -8404,8 +13973,10 @@ def test_product_service_census_fails_closed_on_untrusted_inspect_state(
 
 
 def test_deploy_backup_helpers_receive_selected_compose_env_file() -> None:
-    staging_script = (REPO_ROOT / "scripts/deploy.sh").read_text(encoding="utf-8")
-    production_script = (REPO_ROOT / "scripts/deploy_production.sh").read_text(encoding="utf-8")
+    staging_script = (_historical_deploy_script("scripts/deploy.sh")).read_text(encoding="utf-8")
+    production_script = (_historical_deploy_script("scripts/deploy_production.sh")).read_text(
+        encoding="utf-8"
+    )
     helper_script = (REPO_ROOT / "scripts/ops/postgres_backup.sh").read_text(encoding="utf-8")
 
     assert "export DOCKER_BIN BACKUP_DIR PROJECT_DIR COMPOSE_FILE ENV_FILE" in staging_script
@@ -8466,7 +14037,7 @@ def test_staging_existing_postgres_requires_closed_image_and_pgdata_identity(
     caddy_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy.sh"), backend_ref, caddy_ref],
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend_ref, caddy_ref],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -8482,6 +14053,362 @@ def test_staging_existing_postgres_requires_closed_image_and_pgdata_identity(
     assert all(" up -d --pull never postgres" not in line for line in log_lines)
 
 
+def _derived_postgres_image_record(image_case: str, image_id: str) -> dict[str, Any]:
+    _, platform, _, base = POSTGRES_DERIVED_IMAGES[image_case]
+    record: dict[str, Any] = json.loads(FAKE_POSTGRES_IMAGE_INSPECT_JSON)[0]
+    record["Id"] = image_id
+    record["RepoDigests"] = [f"ghcr.io/katsiarynakavaleuskaya/pulseplate@{platform}"]
+    record["Config"]["Labels"]["com.pulseplate.postgres.base-manifest"] = base
+    if image_case in {"prior", "last"}:
+        record["Config"]["Env"][-1] = "PG_MINOR=19"
+    return record
+
+
+def _current_postgres_container_inspect(image_id: str) -> str:
+    inspected = json.loads(FAKE_POSTGRES_CONTAINER_INSPECT_JSON)
+    inspected[0]["Config"]["Image"] = POSTGRES_RUNTIME_REF
+    inspected[0]["Image"] = image_id
+    return json.dumps(inspected)
+
+
+def _current_postgres_image_inspect_variant(
+    variant: str, image_id: str = POSTGRES_PLATFORM_MANIFEST_DIGEST
+) -> str:
+    source = (
+        FAKE_POSTGRES_CONFIG_IMAGE_INSPECT_JSON
+        if image_id == POSTGRES_CONFIG_DIGEST
+        else FAKE_POSTGRES_IMAGE_INSPECT_JSON
+    )
+    payload = json.loads(source)
+    record = payload[0]
+    if variant == "malformed":
+        return '{"Config.Env":"native-secret-value"'
+    if variant == "zero-records":
+        return "[]"
+    if variant == "multiple-records":
+        return json.dumps([record, record])
+    if variant == "duplicate-key":
+        return json.dumps(payload).replace('"Id":', '"Id":"native-secret-value","Id":', 1)
+    if variant == "wrong-id":
+        record["Id"] = "sha256:" + "e" * 64
+    elif variant == "missing-id":
+        del record["Id"]
+    elif variant == "wrong-repository-digest":
+        record["RepoDigests"] = [f"other.invalid/image@{POSTGRES_PLATFORM_MANIFEST_DIGEST}"]
+    elif variant == "malformed-repository-digests":
+        record["RepoDigests"].append(None)
+    elif variant == "wrong-platform":
+        record["Architecture"] = "arm64"
+    elif variant == "missing-config":
+        del record["Config"]
+    elif variant == "wrong-user":
+        record["Config"]["User"] = "0"
+    elif variant == "wrong-entrypoint":
+        record["Config"]["Entrypoint"] = ["/bin/sh"]
+    elif variant == "wrong-environment":
+        record["Config"]["Env"] = ["PG_MAJOR=15", "PG_MINOR=20"]
+    elif variant == "wrong-label":
+        record["Config"]["Labels"]["com.pulseplate.pgvector.version"] = "0.8.5"
+    else:
+        raise AssertionError(f"unsupported current PostgreSQL image variant: {variant}")
+    return json.dumps(payload)
+
+
+@pytest.mark.parametrize("surface", ("staging", "production"))
+@pytest.mark.parametrize(
+    ("id_form", "fault"),
+    (
+        ("config", None),
+        ("platform", None),
+        ("platform", "substitute-pull"),
+        ("config", "substitute-existing"),
+        ("config", "wrong-live-version"),
+    ),
+)
+def test_postgres_same_tag_predecessor_only_transitions_to_the_current_image(
+    tmp_path: Path, surface: str, id_form: str, fault: str | None
+) -> None:
+    """Exercise the full deploy script with different immutable subjects sharing a tag."""
+    if surface == "staging":
+        env, log_file = _staging_deploy_fixture(tmp_path)
+        command = [
+            str(_historical_deploy_script("scripts/deploy.sh")),
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64,
+        ]
+        pull_key = "STUB_POSTGRES_IMAGE_INSPECT_JSON"
+    else:
+        env, log_file = _production_self_hosted_image_identity_fixture(tmp_path)
+        command = [str(_historical_deploy_script("scripts/deploy_production.sh"))]
+        pull_key = "STUB_PRODUCTION_PULLED_POSTGRES_IMAGE_JSON"
+
+    image_id = (
+        POSTGRES_PRIOR20_CONFIG_DIGEST if id_form == "config" else POSTGRES_PRIOR20_PLATFORM_DIGEST
+    )
+    existing = json.loads(FAKE_POSTGRES_CONTAINER_INSPECT_JSON)
+    existing[0]["Config"]["Image"] = POSTGRES_PRIOR20_RUNTIME_REF
+    existing[0]["Image"] = image_id
+    env["STUB_POSTGRES_CONTAINER_INSPECT_JSON"] = json.dumps(existing)
+    predecessor = json.dumps([_derived_postgres_image_record("prior20", image_id)])
+    env["STUB_POSTGRES_PRIOR20_IMAGE_JSON"] = predecessor
+    env["STUB_PRIOR20_SERVER_VERSION"] = "150020"
+    if fault == "substitute-pull":
+        env[pull_key] = predecessor
+    elif fault == "substitute-existing":
+        env["STUB_POSTGRES_PRIOR20_IMAGE_JSON"] = FAKE_POSTGRES_CONFIG_IMAGE_INSPECT_JSON
+    elif fault == "wrong-live-version":
+        env["STUB_PRIOR20_SERVER_VERSION"] = "150019"
+
+    result = subprocess.run(
+        command, cwd=REPO_ROOT, env=env, text=True, capture_output=True, check=False, timeout=60
+    )
+    calls = log_file.read_text().splitlines()
+    current = f"docker image inspect {POSTGRES_RUNTIME_REF}"
+    prior = f"docker image inspect {POSTGRES_PRIOR20_RUNTIME_REF}"
+    assert calls.count(current) == 1
+    assert calls.count(prior) == (0 if fault == "substitute-pull" else 1)
+    if fault is not None:
+        assert result.returncode != 0
+        if fault == "substitute-pull":
+            assert "Pulled PostgreSQL image metadata is not the frozen candidate" in result.stderr
+        elif fault == "substitute-existing":
+            assert "Existing prior PostgreSQL image metadata is not the frozen predecessor" in (
+                result.stderr
+            )
+        else:
+            assert result.returncode == 65
+        assert not any(" stop " in s or " up " in s or s.startswith("backup") for s in calls)
+        return
+    assert result.returncode == 0, result.stderr
+    quiesce = next(i for i, call in enumerate(calls) if " stop worker caddy app" in call)
+    backup = next(i for i, call in enumerate(calls) if call.startswith("backup"))
+    stop = calls.index(f"docker stop {'a' * 64}")
+    start = next(i for i, call in enumerate(calls) if " up -d --pull never postgres" in call)
+    assert calls.index(current) < calls.index(prior) < quiesce < backup < stop < start
+
+
+@pytest.mark.parametrize("image_id", (POSTGRES_CONFIG_DIGEST, POSTGRES_PLATFORM_MANIFEST_DIGEST))
+def test_staging_existing_current_postgres_accepts_only_frozen_id_forms(
+    tmp_path: Path, image_id: str
+) -> None:
+    env, log_file = _staging_deploy_fixture(tmp_path)
+    env["STUB_POSTGRES_CONTAINER_INSPECT_JSON"] = _current_postgres_container_inspect(image_id)
+    env["STUB_POSTGRES_EXISTING_IMAGE_FORM"] = (
+        "config" if image_id == POSTGRES_CONFIG_DIGEST else "platform"
+    )
+    backend_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64
+    caddy_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
+
+    completed = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend_ref, caddy_ref],
+        cwd=str(REPO_ROOT),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    log_lines = log_file.read_text(encoding="utf-8").splitlines()
+    assert log_lines.count(f"docker image inspect {POSTGRES_RUNTIME_REF}") == 2
+    assert f"docker image inspect {image_id}" not in log_lines
+    assert any(" stop worker caddy app" in line for line in log_lines)
+    assert any(line.startswith("backup ") for line in log_lines)
+
+
+@pytest.mark.parametrize(
+    "variant",
+    (
+        "foreign-configured-image",
+        "foreign-image-id",
+        "inspect-failure",
+        "native-stderr",
+        "malformed",
+        "oversized",
+        "zero-records",
+        "multiple-records",
+        "duplicate-key",
+        "wrong-id",
+        "missing-id",
+        "wrong-repository-digest",
+        "malformed-repository-digests",
+        "wrong-platform",
+        "missing-config",
+        "wrong-user",
+        "wrong-entrypoint",
+        "wrong-environment",
+        "wrong-label",
+    ),
+)
+def test_staging_existing_current_postgres_rejects_untrusted_id_before_quiescence(
+    tmp_path: Path, variant: str
+) -> None:
+    env, log_file = _staging_deploy_fixture(tmp_path)
+    image_id = (
+        "sha256:" + "e" * 64 if variant == "foreign-image-id" else POSTGRES_PLATFORM_MANIFEST_DIGEST
+    )
+    container_inspect = json.loads(_current_postgres_container_inspect(image_id))
+    if variant == "foreign-configured-image":
+        container_inspect[0]["Config"]["Image"] = "other.invalid/postgres:latest"
+    env["STUB_POSTGRES_CONTAINER_INSPECT_JSON"] = json.dumps(container_inspect)
+    env["STUB_POSTGRES_EXISTING_IMAGE_FORM"] = "platform"
+    if variant in ("inspect-failure", "native-stderr"):
+        env["STUB_POSTGRES_EXISTING_PLATFORM_IMAGE_INSPECT_STATUS"] = "64"
+        env["STUB_POSTGRES_EXISTING_PLATFORM_IMAGE_INSPECT_STDERR"] = "native-secret-value"
+    elif variant == "oversized":
+        oversized_payload = json.loads(FAKE_POSTGRES_IMAGE_INSPECT_JSON)
+        oversized_payload[0]["Config"]["Env"].append("PAD=" + "x" * 1_048_576)
+        oversized_file = tmp_path / "oversized-image-inspect.json"
+        oversized_file.write_text(json.dumps(oversized_payload), encoding="utf-8")
+        assert oversized_file.stat().st_size > 1_048_576
+        env["STUB_POSTGRES_EXISTING_PLATFORM_IMAGE_INSPECT_FILE"] = str(oversized_file)
+    elif variant not in ("foreign-configured-image", "foreign-image-id"):
+        env["STUB_POSTGRES_EXISTING_PLATFORM_IMAGE_INSPECT_JSON"] = (
+            _current_postgres_image_inspect_variant(variant)
+        )
+    backend_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64
+    caddy_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
+
+    completed = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend_ref, caddy_ref],
+        cwd=str(REPO_ROOT),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert completed.returncode != 0
+    assert "native-secret-value" not in completed.stdout + completed.stderr
+    if variant == "foreign-configured-image":
+        assert "configured image is outside the closed transition set" in completed.stderr
+    elif variant == "foreign-image-id":
+        assert "image ID does not match the frozen candidate" in completed.stderr
+    else:
+        assert "image metadata is not the frozen candidate" in completed.stderr
+    log_lines = log_file.read_text(encoding="utf-8").splitlines()
+    expected_ref_inspects = 1 if variant in ("foreign-configured-image", "foreign-image-id") else 2
+    assert log_lines.count(f"docker image inspect {POSTGRES_RUNTIME_REF}") == expected_ref_inspects
+    assert f"docker image inspect {image_id}" not in log_lines
+    assert all(" stop worker caddy app" not in line for line in log_lines)
+    assert all(not line.startswith("backup ") for line in log_lines)
+    assert all(" up -d --pull never postgres" not in line for line in log_lines)
+    assert all("alembic upgrade head" not in line for line in log_lines)
+
+
+@pytest.mark.parametrize(
+    "variant",
+    ("inspect-failure", "wrong-id", "wrong-repository-digest", "wrong-platform", "duplicate-key"),
+)
+def test_staging_existing_current_config_id_requires_own_inspect_before_quiescence(
+    tmp_path: Path, variant: str
+) -> None:
+    env, log_file = _staging_deploy_fixture(tmp_path)
+    inspect_trace = tmp_path / "config-image-inspect.trace"
+    env["STUB_POSTGRES_EXISTING_CONFIG_IMAGE_INSPECT_TRACE"] = str(inspect_trace)
+    env["STUB_POSTGRES_CONTAINER_INSPECT_JSON"] = _current_postgres_container_inspect(
+        POSTGRES_CONFIG_DIGEST
+    )
+    if variant == "inspect-failure":
+        env["STUB_POSTGRES_EXISTING_CONFIG_IMAGE_INSPECT_STATUS"] = "64"
+        env["STUB_POSTGRES_EXISTING_CONFIG_IMAGE_INSPECT_STDERR"] = "native-secret-value"
+    else:
+        env["STUB_POSTGRES_EXISTING_CONFIG_IMAGE_INSPECT_JSON"] = (
+            _current_postgres_image_inspect_variant(variant, POSTGRES_CONFIG_DIGEST)
+        )
+    backend_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64
+    caddy_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
+
+    completed = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend_ref, caddy_ref],
+        cwd=str(REPO_ROOT),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert completed.returncode != 0
+    assert "image metadata is not the frozen candidate" in completed.stderr
+    assert "native-secret-value" not in completed.stdout + completed.stderr
+    log_lines = log_file.read_text(encoding="utf-8").splitlines()
+    assert inspect_trace.read_text(encoding="utf-8").splitlines() == [
+        f"image inspect {POSTGRES_RUNTIME_REF}"
+    ]
+    assert log_lines.count(f"docker image inspect {POSTGRES_RUNTIME_REF}") == 2
+    assert f"docker image inspect {POSTGRES_CONFIG_DIGEST}" not in log_lines
+    assert all(" stop worker caddy app" not in line for line in log_lines)
+    assert all(not line.startswith("backup ") for line in log_lines)
+    assert all(" up -d --pull never postgres" not in line for line in log_lines)
+    assert all("alembic upgrade head" not in line for line in log_lines)
+
+
+@pytest.mark.parametrize("surface", ("pulled", "config-id", "platform-id"))
+@pytest.mark.parametrize("field", ("PGDATA", "PG_MAJOR", "PG_MINOR"))
+@pytest.mark.parametrize("order", ("wrong-first", "wrong-last", "duplicate-exact", "no-equals"))
+def test_staging_postgres_image_rejects_duplicate_runtime_environment_before_quiescence(
+    tmp_path: Path, surface: str, field: str, order: str
+) -> None:
+    env, log_file = _staging_deploy_fixture(tmp_path)
+    image_id = (
+        POSTGRES_CONFIG_DIGEST if surface == "config-id" else POSTGRES_PLATFORM_MANIFEST_DIGEST
+    )
+    source = (
+        FAKE_POSTGRES_CONFIG_IMAGE_INSPECT_JSON
+        if surface == "config-id"
+        else FAKE_POSTGRES_IMAGE_INSPECT_JSON
+    )
+    inspected = json.loads(source)
+    image_environment = inspected[0]["Config"]["Env"]
+    canonical = next(item for item in image_environment if item.startswith(f"{field}="))
+    conflicting = {
+        "PGDATA": "PGDATA=/wrong/location",
+        "PG_MAJOR": "PG_MAJOR=16",
+        "PG_MINOR": "PG_MINOR=18",
+    }[field]
+    if order == "wrong-first":
+        image_environment.insert(0, conflicting)
+    elif order == "wrong-last":
+        image_environment.append(conflicting)
+    elif order == "duplicate-exact":
+        image_environment.append(canonical)
+    else:
+        image_environment.append(field)
+    image_payload = json.dumps(inspected)
+    if surface == "pulled":
+        env["STUB_POSTGRES_IMAGE_INSPECT_JSON"] = image_payload
+    else:
+        env["STUB_POSTGRES_CONTAINER_INSPECT_JSON"] = _current_postgres_container_inspect(image_id)
+        env["STUB_POSTGRES_EXISTING_IMAGE_FORM"] = (
+            "config" if image_id == POSTGRES_CONFIG_DIGEST else "platform"
+        )
+        variable = (
+            "STUB_POSTGRES_EXISTING_CONFIG_IMAGE_INSPECT_JSON"
+            if surface == "config-id"
+            else "STUB_POSTGRES_EXISTING_PLATFORM_IMAGE_INSPECT_JSON"
+        )
+        env[variable] = image_payload
+    backend_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64
+    caddy_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
+
+    completed = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend_ref, caddy_ref],
+        cwd=str(REPO_ROOT),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    log_lines = log_file.read_text(encoding="utf-8").splitlines()
+    assert all(" stop worker caddy app" not in line for line in log_lines)
+    assert all(not line.startswith("backup ") for line in log_lines)
+    assert all("alembic upgrade head" not in line for line in log_lines)
+    assert all(" up -d --pull never postgres" not in line for line in log_lines)
+    assert completed.returncode != 0, (surface, field, order, completed.stderr)
+    assert "PostgreSQL image" in completed.stderr
+
+
 def test_staging_rejects_unlistable_backup_before_postgres_switch(tmp_path: Path) -> None:
     env, log_file = _staging_deploy_fixture(tmp_path)
     env["STUB_PG_RESTORE_LIST_STATUS"] = "67"
@@ -8489,7 +14416,7 @@ def test_staging_rejects_unlistable_backup_before_postgres_switch(tmp_path: Path
     caddy_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy.sh"), backend_ref, caddy_ref],
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend_ref, caddy_ref],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -8608,7 +14535,7 @@ def test_staging_orphan_postgres_volume_holds_before_quiesce_or_switch(tmp_path:
     caddy_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy.sh"), backend_ref, caddy_ref],
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend_ref, caddy_ref],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -8631,7 +14558,7 @@ def test_staging_absent_volume_uses_fresh_path_without_backup(tmp_path: Path) ->
     caddy_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy.sh"), backend_ref, caddy_ref],
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend_ref, caddy_ref],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -8662,7 +14589,7 @@ def test_staging_fresh_volume_appearance_after_quiesce_holds_before_candidate_st
     caddy_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy.sh"), backend_ref, caddy_ref],
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend_ref, caddy_ref],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -8692,7 +14619,7 @@ def test_staging_ambiguous_volume_listing_holds_before_quiesce_or_switch(
     caddy_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy.sh"), backend_ref, caddy_ref],
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend_ref, caddy_ref],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -8715,7 +14642,7 @@ def test_staging_deploy_migration_failure_keeps_app_and_caddy_stopped(tmp_path: 
     caddy_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
 
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts" / "deploy.sh"), backend_ref, caddy_ref],
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend_ref, caddy_ref],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -8745,7 +14672,7 @@ def test_staging_deploy_treats_env_file_as_data_and_drops_registry_credentials(
     backend_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64
     caddy_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts" / "deploy.sh"), backend_ref, caddy_ref],
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend_ref, caddy_ref],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -8860,7 +14787,7 @@ def test_staging_deploy_rejects_invalid_local_control_files_before_docker_side_e
     backend_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64
     caddy_ref = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts" / "deploy.sh"), backend_ref, caddy_ref],
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend_ref, caddy_ref],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -8873,14 +14800,16 @@ def test_staging_deploy_rejects_invalid_local_control_files_before_docker_side_e
 
 
 def test_staging_deploy_readiness_probe_has_per_request_timeout() -> None:
-    deploy_script = (REPO_ROOT / "scripts" / "deploy.sh").read_text(encoding="utf-8")
+    deploy_script = (_historical_deploy_script("scripts/deploy.sh")).read_text(encoding="utf-8")
 
     assert "urlopen('http://localhost:8000/ready', timeout=5).read()" in deploy_script
 
 
 def test_obs1b_deploy_scripts_keep_canonical_guard_product_first_and_non_destructive() -> None:
-    staging_script = (REPO_ROOT / "scripts" / "deploy.sh").read_text(encoding="utf-8")
-    production_script = (REPO_ROOT / "scripts" / "deploy_production.sh").read_text(encoding="utf-8")
+    staging_script = (_historical_deploy_script("scripts/deploy.sh")).read_text(encoding="utf-8")
+    production_script = (_historical_deploy_script("scripts/deploy_production.sh")).read_text(
+        encoding="utf-8"
+    )
     canonical_guard = (
         "from app.main import app; from app.security.production_invariants import "
         "assert_production_runtime_invariants; assert_production_runtime_invariants(app=app)"
@@ -8968,8 +14897,11 @@ def test_signed_apk_index_size_exception_preserves_unrelated_file_limit() -> Non
     assert len(hooks) == 2
     normal, index = hooks
     assert normal.get("args", []) == []
-    assert index["args"] == ["--maxkb=2048", "--enforce-all"]
     index_path = "deploy/postgres-pgvector/builder-apk-index.tar.gz"
+    size_bytes = (REPO_ROOT / index_path).stat().st_size
+    minimum_kib = (size_bytes + 1023) // 1024
+    assert minimum_kib == 3149
+    assert index["args"] == [f"--maxkb={minimum_kib}", "--enforce-all"]
     for path in (index_path, index_path + ".extra", "unrelated.bin", "deploy/other/index.tar.gz"):
         selected = [
             hook
@@ -9069,7 +15001,7 @@ def test_staging_crypto_and_passfile_owner_rejection_precede_product_mutation(
     backend = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64
     caddy = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
     completed = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy.sh"), backend, caddy],
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend, caddy],
         env=env,
         cwd=REPO_ROOT,
         capture_output=True,
@@ -9091,6 +15023,7 @@ def test_staging_backup_full_archive_failure_preserves_old_dump_and_no_publicati
 ) -> None:
     project = tmp_path / "staging"
     project.mkdir()
+    _write_backup_prometheus_manifest(project)
     _write_stage_native_oracles(project)
     docker = tmp_path / "docker"
     _write_executable(docker, "#!/usr/bin/env bash\nset -euo pipefail\nprintf 'FAKE_BACKUP\\n'\n")
@@ -9170,7 +15103,7 @@ def test_existing_staging_passfile_authentication_precedes_all_product_stops(
     backend = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64
     caddy = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
     result = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy.sh"), backend, caddy],
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend, caddy],
         env=env,
         cwd=REPO_ROOT,
         capture_output=True,
@@ -9223,6 +15156,7 @@ def test_verification_restore_selects_source_database_when_role_name_differs(
 ) -> None:
     project = tmp_path / "production"
     project.mkdir()
+    _write_backup_prometheus_manifest(project)
     dump = tmp_path / "input.dump"
     dump.write_text("synthetic archive")
     docker = tmp_path / "docker"
@@ -9240,6 +15174,7 @@ def test_verification_restore_selects_source_database_when_role_name_differs(
         ],
         env={
             **os.environ,
+            "PYTHON_BIN": sys.executable,
             "PROJECT_DIR": str(project),
             "DOCKER_BIN": str(docker),
             "POSTGRES_USER": "application_role",
@@ -9275,6 +15210,7 @@ def test_verification_restore_rejects_each_failed_stage_without_deletion_or_succ
 ) -> None:
     project = tmp_path / "production"
     project.mkdir()
+    _write_backup_prometheus_manifest(project)
     dump = tmp_path / "input.dump"
     dump.write_text("synthetic archive")
     docker, calls = tmp_path / "native-docker", tmp_path / "calls"
@@ -9320,6 +15256,7 @@ esac
         ],
         env={
             **os.environ,
+            "PYTHON_BIN": sys.executable,
             "PROJECT_DIR": str(project),
             "DOCKER_BIN": str(docker),
             "POSTGRES_USER": "role",
@@ -9437,12 +15374,14 @@ def test_production_custom_name_containing_staging_does_not_select_reserved_cont
 ) -> None:
     project = tmp_path / "production-staging-reference"
     project.mkdir()
+    _write_backup_prometheus_manifest(project)
     docker = tmp_path / "docker"
     _write_executable(docker, "#!/usr/bin/env bash\nset -euo pipefail\nprintf 'FAKE_BACKUP\\n'\n")
     result = subprocess.run(
         [str(REPO_ROOT / "scripts/ops/postgres_backup.sh")],
         env={
             **os.environ,
+            "PYTHON_BIN": sys.executable,
             "PROJECT_DIR": str(project),
             "COMPOSE_FILE": "docker-compose.production-staging.yaml",
             "DOCKER_BIN": str(docker),
@@ -9479,7 +15418,7 @@ def test_staging_deploy_binds_running_container_to_selected_v5_volume_name(
     backend = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64
     caddy = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64
     result = subprocess.run(
-        [str(REPO_ROOT / "scripts/deploy.sh"), backend, caddy],
+        [str(_historical_deploy_script("scripts/deploy.sh")), backend, caddy],
         env=env,
         cwd=REPO_ROOT,
         capture_output=True,
@@ -9515,7 +15454,7 @@ def test_staging_populated_backing_without_volume_object_never_starts_postgres(
         env["STUB_BACKING_APPEARS_AFTER_FIRST"] = "1"
     completed = subprocess.run(
         [
-            str(REPO_ROOT / "scripts/deploy.sh"),
+            str(_historical_deploy_script("scripts/deploy.sh")),
             "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
             "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64,
         ],
@@ -9535,7 +15474,7 @@ def test_staging_populated_backing_without_volume_object_never_starts_postgres(
 
 
 def test_prometheus_census_is_repeated_immediately_before_service_recreation() -> None:
-    script = (REPO_ROOT / "scripts/deploy.sh").read_text()
+    script = (_historical_deploy_script("scripts/deploy.sh")).read_text()
     start = script.index('if "${COMPOSE[@]}" up -d --pull never prometheus; then')
     gate = script.rindex("validate_staging_database_binding --storage-only", 0, start)
     assert script[gate:start].splitlines() == [
@@ -9547,14 +15486,21 @@ def test_prometheus_census_is_repeated_immediately_before_service_recreation() -
     )
 
 
-def test_staging_promtool_preflight_does_not_create_a_service_data_volume(tmp_path: Path) -> None:
+@pytest.mark.parametrize("profiles", [None, "scheduler-external, alerting"])
+def test_staging_promtool_preflight_does_not_create_a_service_data_volume(
+    tmp_path: Path, profiles: str | None
+) -> None:
     bash = shutil.which("bash")
     assert bash
-    script = (REPO_ROOT / "scripts/deploy.sh").read_text()
+    script = (_historical_deploy_script("scripts/deploy.sh")).read_text()
     start = script.index(
         '"$DOCKER_BIN" run', script.index('echo "Validating the exact Prometheus configuration')
     )
     end = script.index('\necho "Invoking the canonical application', start)
+    launcher_start = script.index("run_trusted_contract() {")
+    launcher_end = script.index("\nvalidate_prometheus_image_manifest() {", launcher_start)
+    selector_start = script.index("alertmanager_selected() {")
+    selector_end = script.index("\n}\n", selector_start) + len("\n}\n")
     argv_file = tmp_path / "argv.jsonl"
     docker = tmp_path / "docker-argv-capture"
     _write_executable(
@@ -9566,18 +15512,38 @@ def test_staging_promtool_preflight_does_not_create_a_service_data_volume(tmp_pa
     env = {
         **os.environ,
         "DOCKER_BIN": str(docker),
+        "PYTHON_BIN": sys.executable,
+        "PROJECT_DIR": str(tmp_path),
+        "ALERTMANAGER_CONTRACT_HELPER": str(_historical_AM_helper()),
+        "ALERTMANAGER_CASE": "accepted",
         "PROMETHEUS_RUNTIME_REF": PROMETHEUS_RUNTIME_REF,
         "PROMETHEUS_CONFIG": str(tmp_path / "config.yml"),
         "PROMETHEUS_RULES": str(tmp_path / "alias-alerts.yml"),
+        "ALERTMANAGER_CONFIG": str(tmp_path / "alertmanager.yml"),
+        "ALERTMANAGER_RUNTIME_REF": ALERTMANAGER_RUNTIME_REF,
+        "ALERTMANAGER_SELECTION": "selected" if profiles is not None else "off",
         "METRICS_SECRET_FILE": str(tmp_path / "key"),
     }
+    env.pop("COMPOSE_PROFILES", None)
+    if profiles is not None:
+        env["COMPOSE_PROFILES"] = profiles
     completed = subprocess.run(
-        [bash, "-euc", script[start:end]], env=env, capture_output=True, text=True, check=False
+        [
+            bash,
+            "-euc",
+            script[launcher_start:launcher_end]
+            + script[selector_start:selector_end]
+            + script[start:end],
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert completed.returncode == 0, completed.stderr
     commands = [json.loads(line) for line in argv_file.read_text().splitlines()]
-    assert len(commands) == 2
-    config_argv, rules_argv = commands
+    assert len(commands) == (3 if profiles is not None else 2)
+    config_argv, rules_argv = commands[:2]
     assert config_argv[:10] == [
         "run",
         "--rm",
@@ -9614,6 +15580,12 @@ def test_staging_promtool_preflight_does_not_create_a_service_data_volume(tmp_pa
         "rules",
         "/etc/prometheus/alias-alerts.yml",
     ]
+    if profiles is not None:
+        assert commands[2][-3:] == [
+            ALERTMANAGER_RUNTIME_REF,
+            "check-config",
+            "/etc/alertmanager/alertmanager.yml",
+        ]
 
 
 @pytest.mark.parametrize("when", ["before-quiesce", "after-quiesce"])
@@ -9627,7 +15599,7 @@ def test_staging_legacy_orphan_or_late_volume_is_not_fresh(tmp_path: Path, when:
         env["STUB_POSTGRES_VOLUME_LIST_OUTPUT_AFTER_FIRST"] = "pulseplate-staging_postgres_data\n"
     result = subprocess.run(
         [
-            str(REPO_ROOT / "scripts/deploy.sh"),
+            str(_historical_deploy_script("scripts/deploy.sh")),
             "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
             "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64,
         ],
@@ -9795,7 +15767,7 @@ def test_staging_security_config_includes_profiled_worker_without_activation(
         env["STUB_COMPOSE_CONFIG_STATUS"] = "37"
     result = subprocess.run(
         [
-            str(REPO_ROOT / "scripts/deploy.sh"),
+            str(_historical_deploy_script("scripts/deploy.sh")),
             "--preflight-only",
             "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
             "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64,
@@ -9811,7 +15783,12 @@ def test_staging_security_config_includes_profiled_worker_without_activation(
     profile_commands = [line for line in log if "--profile" in line]
     if fault not in ("config-failure", "malformed"):
         assert profile_commands
-        assert all(line.endswith("--profile * config --format json") for line in profile_commands)
+        assert any(line.endswith("--profile * config --format json") for line in profile_commands)
+        assert all(
+            line.endswith("--profile * config --format json")
+            or line.endswith("--profile alerting config --format json")
+            for line in profile_commands
+        )
     assert not any(" up " in line or " start " in line or " pull " in line for line in log)
     assert (
         "Staging deploy preflight passed" in result.stdout
@@ -9821,7 +15798,7 @@ def test_staging_security_config_includes_profiled_worker_without_activation(
 
 
 def test_staging_security_caller_uses_exact_config_only_profile_arguments(tmp_path: Path) -> None:
-    source = (REPO_ROOT / "scripts/deploy.sh").read_text()
+    source = (_historical_deploy_script("scripts/deploy.sh")).read_text()
     body = source.split("validate_staging_database_binding() {\n", 1)[1].split("\n}\n", 1)[0]
     bash = shutil.which("bash")
     assert bash is not None
@@ -9864,3 +15841,5046 @@ validate_staging_database_binding --storage-only
         [bash, "-c", program], cwd=tmp_path, env=env, capture_output=True, text=True, check=False
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("surface", ("staging", "production"))
+@pytest.mark.parametrize(
+    ("image_case", "other_case"),
+    (
+        ("prior", "current"),
+        ("last", "current"),
+        ("current", "prior"),
+        ("current", "prior20"),
+        ("prior20", "current"),
+    ),
+)
+@pytest.mark.parametrize("id_form", ("config", "platform"))
+@pytest.mark.parametrize(
+    "fault",
+    (
+        "valid",
+        "extra-repo-digest",
+        "config-crosspair",
+        "platform-crosspair",
+        "base-crosspair",
+        "minor-crosspair",
+        "repo-crosspair",
+        "captured-crosspair",
+        "inspect-crosspair",
+        "foreign-ref",
+        "floating-ref",
+    ),
+)
+def test_postgres_metadata_selects_one_exact_derived_tuple(
+    tmp_path: Path, surface: str, image_case: str, other_case: str, id_form: str, fault: str
+) -> None:
+    """Execute the actual reader; independent old/new field unions must reject."""
+    bash = shutil.which("bash")
+    assert bash is not None
+    script_name = "deploy.sh" if surface == "staging" else "deploy_production.sh"
+    source = (REPO_ROOT / "scripts" / script_name).read_text(encoding="utf-8")
+    program = _postgres_function_source(source, "validate_postgres_image_metadata")
+    runtime_ref, platform, config, _ = POSTGRES_DERIVED_IMAGES[image_case]
+    other_ref, other_platform, other_config, other_base = POSTGRES_DERIVED_IMAGES[other_case]
+    image_id = config if id_form == "config" else platform
+    record = _derived_postgres_image_record(image_case, image_id)
+    captured_image = image_id
+    inspect_subject = runtime_ref
+    if fault == "extra-repo-digest":
+        record["RepoDigests"].append("example.invalid/retained@sha256:" + "f" * 64)
+    elif fault in {"config-crosspair", "platform-crosspair"}:
+        record["Id"] = other_config if fault == "config-crosspair" else other_platform
+        captured_image = record["Id"]
+    elif fault == "minor-crosspair":
+        record["Config"]["Env"][-1] = (
+            "PG_MINOR=19" if image_case in {"prior20", "current"} else "PG_MINOR=20"
+        )
+    elif fault == "base-crosspair":
+        record["Config"]["Labels"]["com.pulseplate.postgres.base-manifest"] = other_base
+    elif fault == "repo-crosspair":
+        record["RepoDigests"] = [f"ghcr.io/katsiarynakavaleuskaya/pulseplate@{other_platform}"]
+    elif fault == "captured-crosspair":
+        captured_image = other_config if id_form == "config" else other_platform
+    elif fault == "inspect-crosspair":
+        inspect_subject = other_ref
+    elif fault == "foreign-ref":
+        runtime_ref = runtime_ref.replace("katsiarynakavaleuskaya/pulseplate", "other/postgres")
+        inspect_subject = runtime_ref
+    elif fault == "floating-ref":
+        runtime_ref = runtime_ref.split("@", maxsplit=1)[0]
+        inspect_subject = runtime_ref
+    inspect_file = tmp_path / "inspect.json"
+    inspect_file.write_text(json.dumps([record]), encoding="utf-8")
+    log = tmp_path / "inspect-log"
+    docker = tmp_path / "postgres-tuple-inspect"
+    _write_executable(
+        docker,
+        "#!/bin/sh\n" + 'printf "%s\\n" "$*" >> "$INSPECT_LOG"\n' + 'cat "$INSPECT_FILE"\n',
+    )
+    command = "validate_postgres_image_metadata " + " ".join(
+        shlex.quote(value) for value in (runtime_ref, inspect_subject, captured_image)
+    )
+    result = subprocess.run(
+        [bash, "-c", "set -euo pipefail\n" + program + command + "\nprintf 'accepted\\n'\n"],
+        env={
+            "PATH": os.defpath,
+            "DOCKER_BIN": str(docker),
+            "PYTHON_BIN": sys.executable,
+            "POSTGRES_RUNTIME_REF": POSTGRES_RUNTIME_REF,
+            "INSPECT_FILE": str(inspect_file),
+            "INSPECT_LOG": str(log),
+        },
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    if fault in {"valid", "extra-repo-digest"}:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "accepted\n"
+        assert log.read_text().splitlines() == [f"image inspect {runtime_ref}"]
+    else:
+        assert result.returncode != 0
+        assert "accepted" not in result.stdout
+        reason = {
+            "config-crosspair": "image inspect ID is outside the frozen candidate",
+            "platform-crosspair": "image inspect ID is outside the frozen candidate",
+            "base-crosspair": "image labels do not match the closed build",
+            "minor-crosspair": "image version or default PGDATA drifted",
+            "repo-crosspair": "image is not bound to the canonical GHCR digest",
+            "captured-crosspair": "image inspect ID does not match the container",
+            "inspect-crosspair": "inspection subject differs from the selected reference",
+            "foreign-ref": "image reference is outside the closed transition set",
+            "floating-ref": "image reference is outside the closed transition set",
+        }
+        assert reason[fault] in result.stderr
+        if fault == "inspect-crosspair":
+            assert not log.exists(), "substituted subject must reject before native inspect"
+
+
+@pytest.mark.parametrize("surface", ("staging", "production"))
+@pytest.mark.parametrize("image_case", tuple(POSTGRES_DERIVED_IMAGES))
+@pytest.mark.parametrize("id_form", ("config", "platform"))
+def test_existing_postgres_prior_and_current_use_own_inspection(
+    tmp_path: Path, surface: str, image_case: str, id_form: str
+) -> None:
+    """Preserve each admitted predecessor and permit candidate pulls only for the current ref."""
+    bash = shutil.which("bash")
+    assert bash is not None
+    script_name = "deploy.sh" if surface == "staging" else "deploy_production.sh"
+    source = (REPO_ROOT / "scripts" / script_name).read_text(encoding="utf-8")
+    program = "".join(
+        _postgres_function_source(source, name)
+        for name in (
+            "validate_postgres_image_metadata",
+            "validate_pulled_postgres_image",
+            "validate_existing_postgres_image_identity",
+        )
+    )
+    runtime_ref, platform, config, _ = POSTGRES_DERIVED_IMAGES[image_case]
+    image_id = config if id_form == "config" else platform
+    record = _derived_postgres_image_record(image_case, image_id)
+    inspect_file = tmp_path / "inspect.json"
+    inspect_file.write_text(json.dumps([record]), encoding="utf-8")
+    log = tmp_path / "inspect-log"
+    docker = tmp_path / "postgres-own-inspect"
+    _write_executable(
+        docker,
+        "#!/bin/sh\n" + 'printf "%s\\n" "$*" >> "$INSPECT_LOG"\n' + 'cat "$INSPECT_FILE"\n',
+    )
+    environment = {
+        "PATH": os.defpath,
+        "DOCKER_BIN": str(docker),
+        "PYTHON_BIN": sys.executable,
+        "POSTGRES_RUNTIME_REF": POSTGRES_RUNTIME_REF,
+        "INSPECT_FILE": str(inspect_file),
+        "INSPECT_LOG": str(log),
+    }
+    existing = subprocess.run(
+        [
+            bash,
+            "-c",
+            "set -euo pipefail\n"
+            + program
+            + "validate_existing_postgres_image_identity "
+            + shlex.quote(image_id)
+            + " "
+            + shlex.quote(runtime_ref),
+        ],
+        env=environment,
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    assert existing.returncode == 0, existing.stderr
+    expected_version = "150020" if image_case in {"prior20", "current"} else "150019"
+    assert existing.stdout.strip() == expected_version
+    assert log.read_text().splitlines() == [f"image inspect {runtime_ref}"]
+    pulled = subprocess.run(
+        [
+            bash,
+            "-c",
+            "set -euo pipefail\n"
+            + program
+            + "validate_pulled_postgres_image "
+            + shlex.quote(runtime_ref),
+        ],
+        env=environment,
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    assert (pulled.returncode == 0) is (image_case == "current"), pulled.stderr
+    if image_case != "current":
+        assert "Pulled PostgreSQL reference is not the selected current image" in pulled.stderr
+        assert log.read_text().splitlines() == [f"image inspect {runtime_ref}"]
+        unbound = subprocess.run(
+            [
+                bash,
+                "-ec",
+                program + 'validate_postgres_image_metadata "$1" "$1" ""',
+                "sh",
+                runtime_ref,
+            ],
+            env=environment,
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        assert unbound.returncode != 0
+        assert "predecessor requires an existing container image ID" in unbound.stderr
+
+
+@pytest.mark.parametrize("script", ("deploy.sh", "deploy_production.sh"))
+@pytest.mark.parametrize(
+    ("expected", "observed"),
+    (("150019", "150019"), ("150020", "150020"), ("150019", "150020"), ("150020", "150019")),
+)
+def test_existing_postgres_live_version_must_match_the_inspected_image(
+    tmp_path: Path, script: str, expected: str, observed: str
+) -> None:
+    """Run the server probe with the authenticated image's selected version."""
+    source = (REPO_ROOT / "scripts" / script).read_text(encoding="utf-8")
+    program = _postgres_function_source(source, "read_existing_postgres_runtime_state")
+    docker = tmp_path / "docker"
+    _write_executable(
+        docker,
+        '#!/bin/sh\ntest "$1" = exec && test "$2" = pg || exit 2\nshift 2\nexec "$@"\n',
+    )
+    _write_executable(tmp_path / "id", '#!/bin/sh\nprintf "70\\n"\n')
+    _write_executable(
+        tmp_path / "psql",
+        '#!/bin/sh\ncase "$*" in\n'
+        '*"SHOW server_version_num") printf "%s\\n" "$VERSION" ;;\n'
+        '*"SHOW data_directory") printf "/var/lib/postgresql/data\\n" ;;\n'
+        "*) exit 2 ;;\nesac\n",
+    )
+    bash = shutil.which("bash")
+    assert bash is not None
+    completed = subprocess.run(
+        [bash, "-ec", program + 'read_existing_postgres_runtime_state pg "$1"', "sh", expected],
+        env={
+            "PATH": f"{tmp_path}{os.pathsep}{os.defpath}",
+            "DOCKER_BIN": str(docker),
+            "POSTGRES_USER": "test",
+            "POSTGRES_DB": "test",
+            "VERSION": observed,
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert (completed.returncode == 0) is (expected == observed)
+    assert completed.stdout == (
+        f"70\t{observed}\t/var/lib/postgresql/data\n" if expected == observed else ""
+    )
+
+
+@pytest.mark.parametrize("surface", ("staging", "production", "cd"))
+@pytest.mark.parametrize("scenario", ("empty", "nonempty", "native-error"))
+def test_postgres_mountpoint_native_status_reaches_standalone_caller(
+    tmp_path: Path, surface: str, scenario: str
+) -> None:
+    """Native find errors cannot become empty success through the Docker caller seam."""
+    bash = shutil.which("bash")
+    find = shutil.which("find")
+    assert bash is not None and find is not None
+    if surface == "cd":
+        workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_text(encoding="utf-8"))
+        run = next(
+            step["run"]
+            for step in workflow["jobs"]["postgres-pgvector-publish"]["steps"]
+            if step.get("name") == "Prove PostgreSQL 15 pgvector 0.8.6 and same-volume continuity"
+        )
+        match = next(
+            item
+            for item in re.finditer(r"-ec '([^']+)'", run)
+            if "mountpoint_entry=" in item.group(1)
+        )
+        child = match.group(1)
+        start = run.rfind("docker run --rm", 0, match.start())
+        caller = run[start : match.end()]
+        program = 'docker() { "$DOCKER_BIN" "$@"; }\n' + caller
+    else:
+        script_name = "deploy.sh" if surface == "staging" else "deploy_production.sh"
+        source = (REPO_ROOT / "scripts" / script_name).read_text(encoding="utf-8")
+        function = _postgres_function_source(source, "validate_pulled_postgres_mountpoint")
+        match = re.search(r"-ec '([^']+)'", function)
+        assert match is not None
+        child = match.group(1)
+        program = function + 'validate_pulled_postgres_mountpoint "$POSTGRES_RUNTIME_REF"\n'
+    target = tmp_path / "leaf"
+    target.mkdir()
+    if scenario == "nonempty":
+        (target / "child").write_text("retained", encoding="utf-8")
+    inspected_target = tmp_path / "missing" if scenario == "native-error" else target
+    child = child.replace("/var/lib/postgresql/data", shlex.quote(str(inspected_target)))
+    child = 'stat() { printf "70:70:700\\n"; }\n' + child
+    # Metadata is a unit seam; find itself remains the real native command.
+    docker = tmp_path / "postgres-mountpoint-probe"
+    log = tmp_path / "docker-log"
+    _write_executable(
+        docker,
+        "#!/bin/sh\n"
+        + 'printf "%s\\n" "$*" >> "$DOCKER_LOG"\n'
+        + 'exec "$PROBE_SHELL" -ec "$PROBE_PROGRAM"\n',
+    )
+    result = subprocess.run(
+        [bash, "-c", "set -euo pipefail\n" + program + "\nprintf 'accepted\\n'\n"],
+        env={
+            "PATH": os.defpath,
+            "DOCKER_BIN": str(docker),
+            "PROBE_SHELL": bash,
+            "PROBE_PROGRAM": child,
+            "DOCKER_LOG": str(log),
+            "POSTGRES_RUNTIME_REF": POSTGRES_RUNTIME_REF,
+            "PGVECTOR_FINAL_LOCAL_TAG": "synthetic-final",
+            "volume_name": "synthetic-volume",
+        },
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    invocation = log.read_text()
+    assert "--user 70:70" in invocation and "--cap-drop ALL" in invocation
+    assert "--network none" in invocation and "no-new-privileges:true" in invocation
+    if scenario == "empty":
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "accepted\n"
+    else:
+        assert result.returncode != 0
+        assert "accepted" not in result.stdout
+        if scenario == "native-error":
+            assert "find:" in result.stderr
+
+
+@pytest.mark.parametrize("query", ("directories", "files", "artifacts"))
+@pytest.mark.parametrize("scenario", ("valid", "partial-error"))
+def test_postgres_recipe_native_find_status_precedes_count_or_sort(
+    tmp_path: Path, query: str, scenario: str
+) -> None:
+    """A real native partial enumeration cannot satisfy a downstream count or sort."""
+    bash = shutil.which("bash")
+    find = shutil.which("find")
+    assert bash is not None and find is not None
+    recipe = (POSTGRES_MANIFEST_PATH.parent / "Containerfile").read_text(encoding="utf-8")
+    variable = {
+        "directories": "apk_directory_paths",
+        "files": "apk_file_paths",
+        "artifacts": "runtime_artifact_paths",
+    }[query]
+    lines = recipe.splitlines()
+    index = next(i for i, line in enumerate(lines) if line.strip().startswith(variable + "="))
+    native_pair = "\n".join(line.strip().removesuffix(" \\") for line in lines[index : index + 2])
+    target = tmp_path / "input"
+    target.mkdir()
+    if query == "artifacts":
+        for name, count in (("lib", 21), ("extension", 21), ("license", 22)):
+            directory = target / name
+            directory.mkdir()
+            for number in range(count):
+                (directory / str(number)).write_text("synthetic", encoding="utf-8")
+        for source, name in (
+            ("/out/usr/lib/postgresql15", "lib"),
+            ("/out/usr/share/postgresql15/extension", "extension"),
+            ("/out/usr/share/licenses/pgvector", "license"),
+        ):
+            native_pair = native_pair.replace(source, shlex.quote(str(target / name)))
+        output = tmp_path / "inventory-paths"
+        native_pair = native_pair.replace(
+            "/tmp/runtime-artifact-paths.txt", shlex.quote(str(output))
+        )
+    else:
+        directory = target / "x86_64"
+        directory.mkdir()
+        for number in range(42):
+            (directory / str(number)).write_text("synthetic", encoding="utf-8")
+        native_pair = native_pair.replace("/tmp/builder-apks", shlex.quote(str(target)))
+    prefix = ""
+    if scenario == "partial-error":
+        prefix = (
+            'find() { first="$1"; shift; '
+            + shlex.quote(find)
+            + ' "$first" "$MISSING_SUBJECT" "$@"; }\n'
+        )
+    result = subprocess.run(
+        [bash, "-c", "set -euo pipefail\n" + prefix + native_pair + "\nprintf 'accepted\\n'\n"],
+        env={"PATH": os.defpath, "MISSING_SUBJECT": str(tmp_path / "missing")},
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    if scenario == "valid":
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "accepted\n"
+        if query == "artifacts":
+            assert len(output.read_text().splitlines()) == 64
+    else:
+        assert result.returncode != 0
+        assert "find:" in result.stderr and "accepted" not in result.stdout
+        if query == "artifacts":
+            assert not output.exists(), "failed find must stop before the sort output is written"
+
+
+@pytest.mark.parametrize("scenario", ("valid", "forbidden-entry", "native-error"))
+def test_postgres_recipe_entry_census_uses_real_native_type_and_status(
+    tmp_path: Path, scenario: str
+) -> None:
+    bash = shutil.which("bash")
+    assert bash is not None
+    recipe = (POSTGRES_MANIFEST_PATH.parent / "Containerfile").read_text(encoding="utf-8")
+    lines = recipe.splitlines()
+    index = next(
+        i for i, line in enumerate(lines) if line.strip().startswith("prohibited_apk_entry=")
+    )
+    program = "\n".join(line.strip().removesuffix(" \\") for line in lines[index : index + 2])
+    target = tmp_path / "inputs"
+    target.mkdir()
+    (target / "regular").write_text("synthetic", encoding="utf-8")
+    if scenario == "forbidden-entry":
+        (target / "link").symlink_to(target / "regular")
+    if scenario == "native-error":
+        target = tmp_path / "missing"
+    program = program.replace("/tmp/builder-apks", shlex.quote(str(target)))
+    result = subprocess.run(
+        [bash, "-c", "set -euo pipefail\n" + program + "\nprintf 'accepted\\n'\n"],
+        env={"PATH": os.defpath},
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    if scenario == "valid":
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "accepted\n"
+    else:
+        assert result.returncode != 0 and "accepted" not in result.stdout
+        if scenario == "native-error":
+            assert "find:" in result.stderr
+
+
+@pytest.mark.parametrize("scenario", ("valid", "wrong-parent", "native-error"))
+def test_cd_postgres_source_base_parent_equality_blocks_before_initialization(
+    tmp_path: Path, scenario: str
+) -> None:
+    """Execute the exact native-result binding; errors and changed parents reject."""
+    bash = shutil.which("bash")
+    assert bash is not None
+    workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_text(encoding="utf-8"))
+    run = next(
+        step["run"]
+        for step in workflow["jobs"]["postgres-pgvector-publish"]["steps"]
+        if step.get("name") == "Prove PostgreSQL 15 pgvector 0.8.6 and same-volume continuity"
+    )
+    start = run.index('base_parent_metadata="$(')
+    end = run.index('if docker volume inspect "$volume_name"', start)
+    proof = run[start:end]
+    docker = tmp_path / "postgres-parent-probe"
+    parents = "/var 0:0:755\n/var/lib 0:0:755\n/var/lib/postgresql 70:70:750\n"
+    if scenario == "wrong-parent":
+        parents = parents.replace("70:70:750", "70:70:700")
+    _write_executable(
+        docker,
+        "#!/bin/sh\n"
+        + ("exit 67\n" if scenario == "native-error" else 'printf "%s" "$PARENT_METADATA"\n'),
+    )
+    result = subprocess.run(
+        [
+            bash,
+            "-c",
+            'set -euo pipefail\ndocker() { "$DOCKER_BIN" "$@"; }\n'
+            + proof
+            + "\nprintf 'initialize\\n'\n",
+        ],
+        env={"PATH": os.defpath, "DOCKER_BIN": str(docker), "PARENT_METADATA": parents},
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    assert (result.returncode == 0) is (scenario == "valid"), result.stderr
+    assert ("initialize" in result.stdout) is (scenario == "valid")
+
+
+@pytest.mark.parametrize(
+    "scenario", ("valid", "omit-legacy-release", "legacy-proof-fails", "prior20-proof-fails")
+)
+def test_cd_postgres_prior_transition_releases_fixed_port_after_legacy_proof(
+    tmp_path: Path, scenario: str
+) -> None:
+    """Execute the publisher program with an occupied-port and retained-volume model."""
+    bash = shutil.which("bash")
+    assert bash is not None
+    workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_text(encoding="utf-8"))
+    run = next(
+        step["run"]
+        for step in workflow["jobs"]["postgres-pgvector-publish"]["steps"]
+        if step.get("name") == "Prove PostgreSQL 15 pgvector 0.8.6 and same-volume continuity"
+    )
+    boundary = (
+        'test "$transitioned_postgres" = "postgres (PostgreSQL) 15.20"\n'
+        'docker rm -f "$legacy_container_name" >/dev/null\n'
+    )
+    assert run.count(boundary) == 1
+    if scenario == "omit-legacy-release":
+        run = run.replace(boundary, boundary.splitlines(keepends=True)[0], 1)
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "volumes").mkdir()
+    docker = tmp_path / "postgres-port-lifecycle"
+    _write_executable(
+        docker,
+        r"""#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "$STATE_ROOT/commands"
+case "$1:$2" in
+  pull:--platform) exit 0 ;;
+  volume:inspect) test -f "$STATE_ROOT/volumes/$3" ;;
+  volume:create)
+    printf 'retained-volume-data\n' > "$STATE_ROOT/volumes/$3"
+    printf 'volume:%s\n' "$3" >> "$STATE_ROOT/lifecycle"
+    ;;
+  run:--rm)
+    case "$*" in
+      *'stat -c "%n %u:%g:%a"'*)
+        printf '/var 0:0:755\n/var/lib 0:0:755\n/var/lib/postgresql 70:70:750\n'
+        ;;
+      *mountpoint_entry=*) exit 0 ;;
+      *) exit 91 ;;
+    esac
+    ;;
+  run:--detach)
+    name=''
+    publish=''
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --name) name="$2"; shift ;;
+        --publish) publish="$2"; shift ;;
+      esac
+      shift
+    done
+    test "$publish" = '127.0.0.1:5432:5432'
+    if [ -f "$STATE_ROOT/port-owner" ]; then
+      printf '127.0.0.1:5432 already occupied\n' >&2
+      exit 73
+    fi
+    printf '%s\n' "$name" > "$STATE_ROOT/port-owner"
+    printf 'start:%s\n' "$name" >> "$STATE_ROOT/lifecycle"
+    ;;
+  rm:-f)
+    test "$(cat "$STATE_ROOT/port-owner")" = "$3"
+    rm "$STATE_ROOT/port-owner"
+    printf 'stop:%s\n' "$3" >> "$STATE_ROOT/lifecycle"
+    ;;
+  exec:*)
+    case "$*" in
+      *'postgres --version'*)
+        printf 'version:%s\n' "$2" >> "$STATE_ROOT/lifecycle"
+        case "$2:$CASE_SCENARIO" in
+          *-legacy-postgres:legacy-proof-fails) printf 'postgres (PostgreSQL) 0\n' ;;
+          *) printf 'postgres (PostgreSQL) 15.20\n' ;;
+        esac
+        ;;
+      *'SELECT 1'*) printf '1\n' ;;
+      *'SELECT oid FROM pg_database'*) printf '101\n' ;;
+      *'SELECT extversion FROM pg_extension'*) printf '0.8.6\n' ;;
+      *'SELECT value FROM pulseplate_pgvector_sentinel'*) printf 'persistent\n' ;;
+      *'SELECT value FROM pulseplate_legacy_sentinel'*) printf 'legacy-persistent\n' ;;
+      *'SELECT value || '*pulseplate_prior_sentinel*) printf 'prior-persistent:[1,2,3]\n' ;;
+      *'SELECT embedding <-> '*)
+        case "$2:$CASE_SCENARIO" in
+          *-prior20-postgres:prior20-proof-fails) printf '1\n' ;;
+          *) printf '0\n' ;;
+        esac
+        ;;
+      *'CREATE EXTENSION vector;'*|*'CREATE TABLE '*|*'INSERT INTO '*) exit 0 ;;
+      *) exit 92 ;;
+    esac
+    ;;
+  *) exit 93 ;;
+esac
+""",
+    )
+    result = subprocess.run(
+        [bash, "-c", 'docker() { "$DOCKER_BIN" "$@"; }\n' + run],
+        env={
+            "PATH": os.defpath,
+            "DOCKER_BIN": str(docker),
+            "STATE_ROOT": str(state),
+            "CASE_SCENARIO": scenario,
+            "PGVECTOR_RESOURCE_PREFIX": "pulseplate-pgvector-1234-2",
+            "PGVECTOR_FINAL_LOCAL_TAG": "synthetic-current",
+        },
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    prefix = "pulseplate-pgvector-1234-2"
+    legacy = prefix + "-legacy-postgres"
+    prior = prefix + "-prior-postgres"
+    events = (state / "lifecycle").read_text().splitlines()
+    assert (state / "volumes" / (prefix + "-legacy-data")).read_text() == ("retained-volume-data\n")
+    legacy_version = events.index("version:" + legacy)
+    stops = [index for index, event in enumerate(events) if event == "stop:" + legacy]
+    if scenario in {"valid", "prior20-proof-fails"}:
+        assert len(stops) == 2
+        assert legacy_version < stops[-1] < events.index("start:" + prior)
+        last = prefix + "-last-postgres"
+        prior20 = prefix + "-prior20-postgres"
+        assert events.index("version:" + prior) < events.index("start:" + last)
+        assert events.index("version:" + last) < events.index("start:" + prior20)
+        calls = (state / "commands").read_text().splitlines()
+        for name, ref in (
+            ("prior", POSTGRES_PRIOR_RUNTIME_REF),
+            ("last", POSTGRES_LAST_RUNTIME_REF),
+            ("prior20", POSTGRES_PRIOR20_RUNTIME_REF),
+        ):
+            assert calls.count("pull --platform linux/amd64 " + ref) == 1
+            volume = f"{prefix}-{name}-data"
+            runs = [
+                call
+                for call in calls
+                if call.startswith(f"run --detach --name {prefix}-{name}-postgres ")
+            ]
+            assert [run.split()[-1] for run in runs] == [ref, "synthetic-current"]
+            assert all(f"source={volume},target=/var/lib/postgresql/data " in run for run in runs)
+            assert (state / "volumes" / volume).read_text() == "retained-volume-data\n"
+        if scenario == "prior20-proof-fails":
+            assert result.returncode != 0
+            assert events[-1] == "version:" + prior20
+            assert (state / "port-owner").read_text().strip() == prior20
+        else:
+            assert result.returncode == 0, result.stderr
+            assert events[-2:] == ["version:" + prior20, "stop:" + prior20]
+            assert not (state / "port-owner").exists()
+    else:
+        assert result.returncode != 0
+        assert len(stops) == 1 and stops[0] < legacy_version
+        assert "start:" + prior not in events
+        assert (state / "port-owner").read_text().strip() == legacy
+        if scenario == "omit-legacy-release":
+            assert "127.0.0.1:5432 already occupied" in result.stderr
+
+
+@pytest.mark.parametrize("case", ["intact", "changed", "legacy"])
+def test_checkpoint_publication_copy_binds_exact_written_bytes(tmp_path: Path, case: str) -> None:
+    script = (_historical_deploy_script("scripts/deploy_production.sh")).read_text()
+    start = script.index("def copy_open_file(")
+    end = script.index("\n\ndef tree_walk(", start)
+    admitted = b"admitted checkpoint bytes\n"
+    source = tmp_path / "source"
+    destination = tmp_path / "destination"
+    actual = b"different checkpoint bytes\n" if case == "changed" else admitted
+    source.write_bytes(actual)
+    expected = "" if case == "legacy" else "sha256:" + hashlib.sha256(admitted).hexdigest()
+    program = (
+        "import hashlib, os, sys\n"
+        + script[start:end]
+        + "\nwith open(sys.argv[1], 'rb') as source, open(sys.argv[2], 'wb') as destination:\n"
+        + "    copy_open_file(source.fileno(), os.fstat(source.fileno()), destination.fileno(), "
+        + "label='fixture', expected_hash=sys.argv[3] or None)\n"
+        + "print('accepted copied bytes')\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-", str(source), str(destination), expected],
+        input=program,
+        env={"PATH": os.defpath, "LANG": "C", "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert destination.read_bytes() == actual
+    if case == "changed":
+        assert result.returncode != 0
+        assert result.stderr.strip() == "Checkpoint contract hash mismatch"
+        assert "accepted copied bytes" not in result.stdout
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "accepted copied bytes"
+
+
+@pytest.mark.parametrize("relative", CHECKPOINT_PATHS)
+@pytest.mark.parametrize(
+    "fault", ["none", "absent", "symlink", "directory", "stale", "parent-link"]
+)
+def test_staging_checkpoint_admission_rejects_before_mutation(
+    tmp_path: Path, relative: str, fault: str
+) -> None:
+    project = tmp_path / "staging"
+    _write_checkpoint_contract(project, staging=True)
+    staged_relative = relative.removeprefix("deploy/")
+    target = project / staged_relative
+    original = target.read_bytes()
+    external = tmp_path / "external"
+    if fault == "parent-link":
+        target.parent.rename(external)
+        target.parent.symlink_to(external, target_is_directory=True)
+    elif fault != "none":
+        target.unlink()
+        if fault == "symlink":
+            external.write_bytes(original)
+            target.symlink_to(external)
+        elif fault == "directory":
+            target.mkdir()
+        elif fault == "stale":
+            target.write_bytes(original + b"unreviewed")
+    script = (_historical_deploy_script("scripts/deploy.sh")).read_text()
+    start = script.index('"$PYTHON_BIN" - "$PROJECT_DIR" <<\'PY_CHECKPOINT\'')
+    end = script.index("\nPY_CHECKPOINT", start) + len("\nPY_CHECKPOINT")
+    assert "'sha256:" + hashlib.sha256(original).hexdigest() + "'" in script
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(
+        [bash, "-c", "set -euo pipefail\n" + script[start:end] + "\ntouch mutation\n"],
+        env={"PATH": os.environ["PATH"], "PYTHON_BIN": sys.executable, "PROJECT_DIR": str(project)},
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert (result.returncode == 0) is (fault == "none"), result.stderr
+    assert (tmp_path / "mutation").exists() is (fault == "none")
+
+
+@pytest.mark.parametrize("relative", CHECKPOINT_PATHS)
+@pytest.mark.parametrize(
+    "fault", ["none", "absent", "symlink", "directory", "stale", "parent-link"]
+)
+@pytest.mark.parametrize("carrier", ["installed", "bundle"])
+def test_checkpoint_admission_rejects_before_protected_publication(
+    tmp_path: Path, relative: str, fault: str, carrier: str
+) -> None:
+    project = tmp_path / "production"
+    bundle = tmp_path / "bundle"
+    _write_checkpoint_contract(project)
+    installed_am_helper = project / "scripts/ci/fetch_docker_source_artifacts.py"
+    installed_am_helper.parent.mkdir(parents=True, exist_ok=True)
+    installed_am_helper.write_bytes((_historical_AM_helper()).read_bytes())
+    if carrier == "bundle":
+        _write_shell_bundle_contract(bundle)
+    else:
+        _write_checkpoint_contract(bundle)
+    (project / "deploy").mkdir(exist_ok=True)
+    target = (project if carrier == "installed" else bundle) / relative
+    original = target.read_bytes()
+    external = tmp_path / "external"
+    if fault == "parent-link":
+        target.parent.rename(external)
+        target.parent.symlink_to(external, target_is_directory=True)
+    elif fault != "none":
+        target.unlink()
+        if fault == "symlink":
+            external.write_bytes(original)
+            target.symlink_to(external)
+        elif fault == "directory":
+            target.mkdir()
+        elif fault == "stale":
+            target.write_bytes(original + b"unreviewed")
+    script = (_historical_deploy_script("scripts/deploy_production.sh")).read_text()
+    assert "'sha256:" + hashlib.sha256(original).hexdigest() + "'" in script
+    a = script.index("contract_destination_transaction() {")
+    b = script.index("\nvalidate_contract_destinations_safely() {", a)
+    operation = "publish-contracts" if carrier == "bundle" else "validate-checkpoint-installed"
+    values = [
+        str(bundle / p)
+        for p in (
+            "deploy/docker-compose.production.yaml",
+            "deploy/prometheus/prometheus.yml",
+            "deploy/prometheus/alias-alerts.yml",
+            "deploy/prometheus/image-manifest.json",
+            "deploy/alertmanager/alertmanager.yml",
+            "deploy/alertmanager/trivy-ignore.yaml",
+            "deploy/postgres-pgvector/image-manifest.json",
+        )
+    ] + ["", "", "", "", str(bundle / "scripts/ops/postgres_backup.sh")]
+    bash = shutil.which("bash")
+    assert bash is not None
+    program = (
+        "set -euo pipefail\n"
+        + script[a:b]
+        + "\ncontract_destination_transaction "
+        + shlex.quote(operation)
+    )
+    if carrier == "bundle":
+        program += " " + " ".join(shlex.quote(value) for value in values)
+    program += "\ntouch mutation\n"
+    before_tree = sorted(
+        (
+            str(path.relative_to(project)),
+            path.lstat().st_mode,
+            path.lstat().st_dev,
+            path.lstat().st_ino,
+            path.read_bytes() if path.is_file() else None,
+        )
+        for path in project.rglob("*")
+    )
+    result = subprocess.run(
+        [bash, "-c", program],
+        env={
+            "PATH": os.environ["PATH"],
+            "PYTHON_BIN": sys.executable,
+            "ALERTMANAGER_CONTRACT_HELPER_SHA256": hashlib.sha256(
+                (_historical_AM_helper()).read_bytes()
+            ).hexdigest(),
+            "REQUESTED_DEPLOY_DIR": str(project),
+            "COMPOSE_RELATIVE_IDENTITY": CANONICAL_MANAGED_COMPOSE,
+            "PROMETHEUS_CONTRACT_HELPER_SHA256": hashlib.sha256(
+                (REPO_ROOT / "scripts/ci/prometheus_source_image.py").read_bytes()
+            ).hexdigest(),
+        },
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert (result.returncode == 0) is (fault == "none"), result.stderr
+    assert (tmp_path / "mutation").exists() is (fault == "none")
+    after_tree = sorted(
+        (
+            str(path.relative_to(project)),
+            path.lstat().st_mode,
+            path.lstat().st_dev,
+            path.lstat().st_ino,
+            path.read_bytes() if path.is_file() else None,
+        )
+        for path in project.rglob("*")
+    )
+    if fault != "none":
+        assert after_tree == before_tree
+    elif carrier == "bundle":
+        for member in CHECKPOINT_PATHS:
+            assert (project / member).read_bytes() == (REPO_ROOT / member).read_bytes()
+        assert not any(path.name.startswith(".pulseplate-") for path in project.rglob("*"))
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "none",
+        "candidate-placement",
+        "candidate-copy",
+        "early-cleanup",
+        "missing-image-id",
+        "wrong-image-id",
+        "missing-observation",
+        "wrong-observation",
+        "missing-checkout",
+        "missing-subject",
+        "missing-scanner",
+        "retained-missing-cleanup",
+        "retained-early-cleanup",
+        "retained-duplicate-cleanup",
+    ],
+)
+def test_alertmanager_current_four_controls_live_steps_are_in_same_trusted_consumer_job(
+    fault: str,
+) -> None:
+    import copy
+
+    workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+    expected_jobs = {"prometheus-image-security-pr", "prometheus-image-security-trusted"}
+    live_name = "Scan accepted AM and execute all four current controls"
+    cleanup_name = "Remove designated AM controller after credential cleanup"
+    scan_name = "Scan exact Prometheus image without suppressions"
+    setup_name = "Select AM Python without dependency or SDK installation"
+
+    def assert_placement(candidate_jobs: dict[str, Any]) -> None:
+        for name, expected in (
+            (live_name, expected_jobs),
+            (cleanup_name, expected_jobs | {"alertmanager-retained-candidate"}),
+        ):
+            assert {
+                job_name
+                for job_name, job in candidate_jobs.items()
+                if any(step.get("name") == name for step in job.get("steps", []))
+            } == expected
+        retained = candidate_jobs["alertmanager-retained-candidate"]["steps"]
+        retained_names = [step.get("name") for step in retained]
+        assert retained_names.count(cleanup_name) == 1
+        assert live_name not in retained_names
+        prepare = retained_names.index("Prepare exact AM subject before material execution")
+        cleanup = retained_names.index(cleanup_name)
+        proxy = retained_names.index("Validate existing credential-free AM native Python proxy")
+        assert prepare + 1 == cleanup and cleanup + 1 == proxy
+        assert retained[prepare]["id"] == "alertmanager-image"
+        retained_ids = [step.get("id") for step in retained]
+        assert retained_ids.count("alertmanager-control") == 1
+        assert retained_ids.index("alertmanager-control") < prepare
+        assert retained[cleanup]["if"] == (
+            "always() && (steps.alertmanager-control.outcome == 'success' || "
+            "steps.alertmanager-control.outcome == 'failure')"
+        )
+        assert "env" not in retained[cleanup]
+        assert 'rm -rf -- "$controller"' in retained[cleanup]["run"]
+        assert 'test ! -e "$controller" && test ! -L "$controller"' in retained[cleanup]["run"]
+        assert (
+            candidate_jobs["prometheus-image-security-pr"]["steps"]
+            is candidate_jobs["prometheus-image-security-trusted"]["steps"]
+        )
+        for job_name in expected_jobs:
+            job = candidate_jobs[job_name]
+            assert job["permissions"] == {
+                "contents": "read",
+                "actions": "read",
+                "pull-requests": "read",
+                "packages": "read",
+            }
+            steps = job["steps"]
+            names = [step.get("name") for step in steps]
+            for name in (scan_name, live_name, cleanup_name, setup_name):
+                assert names.count(name) == 1
+            scan, live, cleanup, setup = (
+                names.index(name) for name in (scan_name, live_name, cleanup_name, setup_name)
+            )
+            assert scan + 1 == live and live + 1 == cleanup and cleanup + 1 == setup
+            ids = [step.get("id") for step in steps]
+            for step_id in (
+                "alertmanager-control",
+                "alertmanager-image",
+                "prometheus-image",
+                "prometheus_trivy",
+            ):
+                assert ids.count(step_id) == 1
+            checkout = ids.index("alertmanager-control")
+            subject = ids.index("alertmanager-image")
+            assert checkout < subject < scan
+            assert ids.index("prometheus-image") < scan
+            assert ids.index("prometheus_trivy") < scan
+            assert steps[checkout]["with"]["path"] == "artifacts/orchestration/alertmanager-control"
+            assert steps[checkout]["with"]["persist-credentials"] is False
+            assert steps[scan]["env"]["TRIVY_BIN"] == "${{ steps.prometheus_trivy.outputs.path }}"
+            live_step = steps[live]
+            assert live_step["env"]["ALERTMANAGER_CONTROLLER_SOURCE"] == (
+                "${{ steps.alertmanager-image.outputs.controller_source }}"
+            )
+            assert live_step["env"]["TRIVY_BIN"] == "${{ steps.prometheus_trivy.outputs.path }}"
+            assert (
+                live_step["env"].get("AM_IMAGE_ID")
+                == "${{ steps.alertmanager-image.outputs.image_id }}"
+            )
+            assert (
+                live_step["env"].get("AM_OBSERVATION")
+                == "${{ steps.alertmanager-image.outputs.observation }}"
+            )
+            for token in ("GH_TOKEN", "GITHUB_TOKEN"):
+                assert live_step["env"][token] == "${{ secrets.GITHUB_TOKEN }}"
+                assert token not in job.get("env", {})
+            assert 'cd "$controller"' in live_step["run"]
+            assert 'test "$(git -C "$controller" rev-parse HEAD)"' in live_step["run"]
+            assert (
+                "python3 -B -E -s -S -m scripts.ci.fetch_docker_source_artifacts"
+                in live_step["run"]
+            )
+            assert steps[cleanup]["if"] == (
+                "always() && (steps.alertmanager-control.outcome == 'success' || "
+                "steps.alertmanager-control.outcome == 'failure')"
+            )
+            assert "env" not in steps[cleanup]
+            assert 'test ! -e "$controller" && test ! -L "$controller"' in steps[cleanup]["run"]
+
+    assert_placement(jobs)
+    if fault == "none":
+        return
+    changed = copy.deepcopy(jobs)
+    steps = changed["prometheus-image-security-pr"]["steps"]
+    live = next(step for step in steps if step.get("name") == live_name)
+    cleanup = next(step for step in steps if step.get("name") == cleanup_name)
+    if fault in {"missing-image-id", "wrong-image-id", "missing-observation", "wrong-observation"}:
+        key = "AM_IMAGE_ID" if fault.endswith("image-id") else "AM_OBSERVATION"
+        if fault.startswith("missing"):
+            del live["env"][key]
+        else:
+            other = "AM_OBSERVATION" if key == "AM_IMAGE_ID" else "AM_IMAGE_ID"
+            live["env"][key] = live["env"][other]
+    elif fault in {"candidate-placement", "candidate-copy"}:
+        changed["alertmanager-candidate-build"]["steps"].extend([live, cleanup])
+        if fault == "candidate-placement":
+            steps.remove(live)
+            steps.remove(cleanup)
+    elif fault.startswith("retained-"):
+        retained = changed["alertmanager-retained-candidate"]["steps"]
+        retained_cleanup = next(step for step in retained if step.get("name") == cleanup_name)
+        if fault == "retained-duplicate-cleanup":
+            retained.append(retained_cleanup)
+        else:
+            retained.remove(retained_cleanup)
+            if fault == "retained-early-cleanup":
+                retained.insert(0, retained_cleanup)
+    elif fault == "early-cleanup":
+        steps.remove(cleanup)
+        steps.insert(
+            next(i for i, step in enumerate(steps) if step.get("name") == scan_name), cleanup
+        )
+    else:
+        removed_id = {
+            "missing-checkout": "alertmanager-control",
+            "missing-subject": "alertmanager-image",
+            "missing-scanner": "prometheus_trivy",
+        }[fault]
+        next(step for step in steps if step.get("id") == removed_id).pop("id")
+    with pytest.raises(AssertionError):
+        assert_placement(changed)
+
+
+def test_prometheus_cd_separates_pr_and_staging_without_duplicating_steps() -> None:
+    workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+    pr = jobs["prometheus-image-security-pr"]
+    trusted = jobs["prometheus-image-security-trusted"]
+    gate = jobs["prometheus-image-security"]
+    assert "environment" not in pr
+    assert trusted["environment"] == "staging"
+    assert pr["steps"] is trusted["steps"]
+    assert pr["if"] == (
+        "always() && github.event_name == 'pull_request' "
+        "&& needs.postgres-pgvector-contract.result == 'success'"
+    )
+    assert "github.event_name == 'pull_request'" not in trusted["if"]
+    assert "github.ref == 'refs/heads/main'" in trusted["if"]
+    assert "startsWith(github.ref, 'refs/tags/v')" in trusted["if"]
+    assert "github.event_name == 'schedule'" in trusted["if"]
+    assert (
+        pr["permissions"]
+        == trusted["permissions"]
+        == {"contents": "read", "actions": "read", "packages": "read", "pull-requests": "read"}
+    )
+    assert gate["permissions"] == {}
+    assert "environment" not in gate
+    assert gate["needs"] == [
+        "postgres-pgvector-contract",
+        "postgres-pgvector-admission",
+        "postgres-pgvector-reuse",
+        "prometheus-image-security-pr",
+        "prometheus-image-security-trusted",
+    ]
+    consumer = next(step for step in pr["steps"] if step.get("id") == "prometheus-image")
+    assert consumer["env"]["GHCR_READ_TOKEN"] == (
+        "${{ github.event_name == 'pull_request' && "
+        "steps.prometheus-evidence.outcome == 'success' && steps.prometheus-evidence.outputs.mode == 'unchanged_pr_published' && "
+        "secrets.GITHUB_TOKEN || github.event_name != 'pull_request' && "
+        "steps.prometheus-route.outputs.mode == 'trusted_published' && "
+        "secrets.GHCR_READ_TOKEN || '' }}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("event_name", "pr_result", "trusted_result", "expected_exit"),
+    [
+        ("pull_request", "success", "skipped", 0),
+        ("push", "skipped", "success", 0),
+        ("schedule", "skipped", "success", 0),
+        ("pull_request", "failure", "skipped", 1),
+        ("pull_request", "success", "success", 1),
+        ("pull_request", "skipped", "success", 1),
+        ("push", "success", "skipped", 1),
+        ("push", "skipped", "failure", 1),
+        ("schedule", "skipped", "cancelled", 1),
+        ("workflow_dispatch", "skipped", "success", 1),
+        ("pull_request", "", "skipped", 1),
+    ],
+)
+def test_prometheus_cd_aggregate_requires_only_the_selected_successful_execution(
+    tmp_path: Path, event_name: str, pr_result: str, trusted_result: str, expected_exit: int
+) -> None:
+    workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_text(encoding="utf-8"))
+    step = workflow["jobs"]["prometheus-image-security"]["steps"][0]
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(
+        [bash, "-c", step["run"]],
+        cwd=tmp_path,
+        env={
+            "GITHUB_EVENT_NAME": event_name,
+            "PR_RESULT": pr_result,
+            "TRUSTED_RESULT": trusted_result,
+        },
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    assert result.returncode == expected_exit, result.stderr
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "delayed-success",
+        "timeout",
+        "api-error",
+        "interrupt",
+        "cleanup",
+        "short-job",
+        "pr",
+        "registry-token",
+    ],
+)
+def test_trusted_prometheus_wait_keeps_admission_and_cleanup_boundaries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    import signal
+    import time
+
+    workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_text())
+    jobs = workflow["jobs"]
+    trusted = jobs["prometheus-image-security-trusted"]
+    pr = jobs["prometheus-image-security-pr"]
+    step = next(
+        item
+        for item in trusted["steps"]
+        if item.get("name") == "Wait for the exact trusted Prometheus publisher"
+    )
+    assert (
+        step["if"]
+        == "${{ success() && github.event_name != 'pull_request' && steps.prometheus-route.outputs.mode == 'trusted_published' }}"
+    )
+    assert set(step["env"]) == {"GH_TOKEN", "GITHUB_TOKEN", "PROMETHEUS_CREDENTIAL_ROUTE"}
+    assert trusted["env"]["PROMETHEUS_JOB_TIMEOUT_MINUTES"] == trusted["timeout-minutes"]
+    assert (
+        trusted["env"]["PROMETHEUS_CONSUME_SECONDS"]
+        == pr["env"]["PROMETHEUS_CONSUME_SECONDS"]
+        == "900"
+    )
+    assert (
+        trusted["env"]["PROMETHEUS_CLEANUP_SECONDS"]
+        == pr["env"]["PROMETHEUS_CLEANUP_SECONDS"]
+        == "120"
+    )
+    assert pr["steps"] is trusted["steps"]
+    consumer = next(item for item in trusted["steps"] if item.get("id") == "prometheus-image")
+    assert trusted["steps"].index(step) < trusted["steps"].index(consumer)
+    assert consumer["run"].count("--operation consume") == 1
+    assert "continue-on-error" not in step and "continue-on-error" not in consumer
+    assert "if" not in consumer  # Default success() prevents consume after a failed wait.
+    event = tmp_path / "event.json"
+    event.write_text('{"ref":"refs/heads/main"}')
+    head = "1" * 40
+    environment = {
+        "GITHUB_EVENT_NAME": "pull_request" if case == "pr" else "push",
+        "GITHUB_EVENT_PATH": str(event),
+        "GITHUB_SHA": head,
+        "GITHUB_WORKSPACE": str(REPO_ROOT),
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_RUN_ID": "123",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GH_TOKEN": "synthetic-read-token",
+        "GITHUB_TOKEN": "synthetic-read-token",
+        "PROMETHEUS_CREDENTIAL_ROUTE": "trusted_published",
+        "PROMETHEUS_PUBLICATION_WAIT_SECONDS": "10800",
+        "PROMETHEUS_CONSUME_SECONDS": "900",
+        "PROMETHEUS_CLEANUP_SECONDS": "120",
+        "PROMETHEUS_SECURITY_RESERVE_SECONDS": "2400",
+        "PROMETHEUS_JOB_TIMEOUT_MINUTES": "55" if case == "short-job" else "255",
+    }
+    if case == "registry-token":
+        environment["GHCR_READ_TOKEN"] = "synthetic-registry-token"
+    monkeypatch.setattr(os, "environ", environment)
+    elapsed = [0.0]
+    calls: list[str] = []
+    monkeypatch.setattr(time, "monotonic", lambda: elapsed[0])
+    monkeypatch.setattr(time, "sleep", lambda seconds: elapsed.__setitem__(0, elapsed[0] + seconds))
+    monkeypatch.setattr(signal, "signal", lambda *args: None)
+
+    class API:
+        def __init__(self, private: Path, evidence: Path, deadline: float, cleanup: int) -> None:
+            assert private.parent == evidence.parent
+            assert deadline == 10800 and cleanup == 120
+            assert "GHCR_READ_TOKEN" not in os.environ
+            calls.append("api")
+
+        def close(self) -> None:
+            calls.append("close")
+            if case == "cleanup":
+                raise prometheus_source.QualificationError("synthetic_cleanup_failure")
+
+    def admission(
+        api: object, root: Path, event: dict[str, object], kind: str, selected: str
+    ) -> dict[str, object]:
+        assert isinstance(api, API) and root == REPO_ROOT and selected == head and kind == "push"
+        assert event == {"ref": "refs/heads/main"}
+        calls.append("admission")
+        return {"publisher_head": head}
+
+    def predecessor(api: object, selected: str) -> dict[str, object]:
+        assert isinstance(api, API) and selected == head
+        calls.append("predecessor")
+        if case == "api-error":
+            raise prometheus_source.QualificationError("synthetic_auth_failure")
+        if case == "interrupt":
+            raise KeyboardInterrupt
+        if case == "timeout" or elapsed[0] <= 900:
+            raise prometheus_source.QualificationError("positive_publication_predecessor_active")
+        return {"run": {"head_sha": head, "conclusion": "success"}}
+
+    monkeypatch.setattr(prometheus_source, "GitHubRead", API)
+    monkeypatch.setattr(prometheus_source, "event_admission", admission)
+    monkeypatch.setattr(prometheus_source, "require_publication_predecessor", predecessor)
+    program = compile(_prometheus_cd_python(step), "<trusted-publication-wait>", "exec")
+    if case == "delayed-success":
+        exec(program, {"__name__": "__main__"})
+        assert elapsed[0] == 930
+        assert (
+            json.loads(
+                (
+                    tmp_path / "prometheus-publication-wait-123-1/evidence/predecessor.json"
+                ).read_text()
+            )["run"]["head_sha"]
+            == head
+        )
+    else:
+        expected = (
+            KeyboardInterrupt
+            if case == "interrupt"
+            else SystemExit if case in {"pr", "registry-token"} else RuntimeError
+        )
+        with pytest.raises(expected):
+            exec(program, {"__name__": "__main__"})
+    if case in {"short-job", "pr", "registry-token"}:
+        assert calls == []
+    else:
+        assert calls[0:2] == ["api", "admission"] and calls[-1] == "close"
+    if case == "timeout":
+        assert elapsed[0] == 10800
+
+
+@pytest.mark.parametrize(
+    "case,cleanup_failure",
+    [
+        (case, False)
+        for case in (
+            "failure",
+            "cancelled",
+            "timed_out",
+            "job-failure",
+            "job-cancelled",
+            "job-timed_out",
+            "missing-job",
+            "skipped-job",
+            "malformed",
+            "api-error",
+            "pending-terminal",
+            "missing-active-success",
+            "new-attempt-success",
+            "missing-timeout",
+            "active-timeout",
+        )
+    ]
+    + [("job-failure", True), ("api-error", True)],
+)
+def test_trusted_prometheus_wait_uses_real_terminal_recognition(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+    cleanup_failure: bool,
+) -> None:
+    import signal
+    import time
+    from tests.test_prometheus_source_image import (
+        _PublicationPredecessorAPI,
+        _publication_wait_observations,
+    )
+
+    workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_text())
+    steps = workflow["jobs"]["prometheus-image-security-trusted"]["steps"]
+    step = next(
+        row for row in steps if row.get("name") == "Wait for the exact trusted Prometheus publisher"
+    )
+    consumer = next(row for row in steps if row.get("id") == "prometheus-image")
+    assert "if" not in consumer and "continue-on-error" not in step
+    event = tmp_path / "event.json"
+    event.write_text('{"ref":"refs/heads/main"}')
+    environment = {
+        "GITHUB_EVENT_NAME": "push",
+        "GITHUB_EVENT_PATH": str(event),
+        "GITHUB_SHA": "1" * 40,
+        "GITHUB_WORKSPACE": str(REPO_ROOT),
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_RUN_ID": "123",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GH_TOKEN": "synthetic-read-token",
+        "GITHUB_TOKEN": "synthetic-read-token",
+        "PROMETHEUS_CREDENTIAL_ROUTE": "trusted_published",
+        "PROMETHEUS_PUBLICATION_WAIT_SECONDS": "120",
+        "PROMETHEUS_CONSUME_SECONDS": "900",
+        "PROMETHEUS_CLEANUP_SECONDS": "120",
+        "PROMETHEUS_SECURITY_RESERVE_SECONDS": "2400",
+        "PROMETHEUS_JOB_TIMEOUT_MINUTES": "255",
+    }
+    monkeypatch.setattr(os, "environ", environment)
+    elapsed = [0.0]
+    sleeps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        elapsed[0] += seconds
+
+    monkeypatch.setattr(time, "monotonic", lambda: elapsed[0])
+    monkeypatch.setattr(time, "sleep", sleep)
+    monkeypatch.setattr(signal, "signal", lambda *args: None)
+    snapshots, diagnostic, expected_sleeps = _publication_wait_observations(case)
+    observed: list[_PublicationPredecessorAPI] = []
+    real_close = prometheus_source.GitHubRead.close
+
+    class API(_PublicationPredecessorAPI):
+        def __init__(self, private: Path, evidence: Path, deadline: float, cleanup: int) -> None:
+            super().__init__(snapshots=snapshots)
+            assert deadline == 120 and cleanup == 120
+            self.private = private
+            self.private.mkdir(mode=0o700)
+            for child in ("home", "config", "cache", "tmp"):
+                (self.private / child).mkdir(mode=0o700)
+            self.process = None
+            self.environment = {}
+            self.known = b""
+            self.additional_known = ()
+            if case == "api-error":
+                endpoint = f"/repos/{prometheus_source.GHCR_REPOSITORY}/actions/workflows/build.yml/runs?event=push&head_sha={'1' * 40}&per_page=100&page=1"
+                self.overrides[endpoint] = prometheus_source.QualificationError(
+                    "GitHub_native_failed"
+                )
+            observed.append(self)
+
+        def begin_cleanup(self) -> float:
+            if cleanup_failure:
+                raise prometheus_source.QualificationError("synthetic_cleanup_failure")
+            return elapsed[0] + 120
+
+        def close(self) -> None:
+            # Exercise the existing primary-preserving cleanup implementation,
+            # rather than a mocked close that erases the publication error.
+            real_close(self)
+
+    def admission(*args: object) -> dict[str, str]:
+        return {"publisher_head": "1" * 40}
+
+    monkeypatch.setattr(prometheus_source, "GitHubRead", API)
+    monkeypatch.setattr(prometheus_source, "event_admission", admission)
+    program = compile(_prometheus_cd_python(step), "<trusted-publication-wait>", "exec")
+    if diagnostic is None:
+        exec(program, {"__name__": "__main__"})
+        result = json.loads(
+            (tmp_path / "prometheus-publication-wait-123-1/evidence/predecessor.json").read_text()
+        )
+        assert result["run"]["conclusion"] == result["job"]["conclusion"] == "success"
+    else:
+        with pytest.raises(prometheus_source.QualificationError) as raised:
+            exec(program, {"__name__": "__main__"})
+        # pytest's regex match includes exception notes; check the primary
+        # diagnostic and the cleanup note independently and exactly.
+        assert str(raised.value) == diagnostic
+        assert getattr(raised.value, "__notes__", []) == (
+            ["GitHub cleanup also failed:synthetic_cleanup_failure"] if cleanup_failure else []
+        )
+        assert not (
+            tmp_path / "prometheus-publication-wait-123-1/evidence/predecessor.json"
+        ).exists()
+    if expected_sleeps >= 0:
+        assert len(sleeps) == expected_sleeps
+        assert observed[0].observation == (0 if case == "api-error" else expected_sleeps + 1)
+    else:
+        assert elapsed[0] == 120 and sum(sleeps) == 120 and observed[0].observation == 4
+    if case == "new-attempt-success":
+        assert any("/attempts/2/jobs" in endpoint for endpoint in observed[0].requests)
+    if cleanup_failure:
+        assert "GitHub cleanup also failed:synthetic_cleanup_failure" in capsys.readouterr().err
+    else:
+        assert not observed[0].private.exists()
+
+
+@pytest.fixture
+def alertmanager_contract_inputs(tmp_path: Path) -> tuple[Path, dict[str, object]]:
+    """A complete valid AM model for the actual pure CLI; no Docker execution or credential input."""
+    root = tmp_path / "installed"
+    root.mkdir()
+    (root / "alertmanager").mkdir()
+    compose = root / "docker-compose.staging.yaml"
+    selected, _ = alertmanager_source._alertmanager_contract_subject()
+    compose.write_text(
+        _historical_AM_template(STAGING_COMPOSE_PATH)
+        .decode("utf-8")
+        .replace(ALERTMANAGER_RUNTIME_REF, selected)
+    )
+    shutil.copyfile(ALERTMANAGER_CONFIG_PATH, root / "alertmanager/alertmanager.yml")
+    (root / "alertmanager/trivy-ignore.yaml").write_bytes(b"vulnerabilities: []\n")
+    model = json.loads(_staging_compose_fixture_json(root))
+    model["name"] = "deploy"
+    model["services"]["alertmanager"]["image"] = selected
+    return root, model
+
+
+def _run_alertmanager_pure_contract(
+    root: Path,
+    model: dict[str, object],
+    *,
+    runtime: str = "absent",
+    profiles: str = "",
+    fault: str | None = None,
+    instant: str | None = None,
+    native: tuple[Path, dict[str, object], dict[str, Any]] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Exercise the real same-FD input protocol with native-shaped synthetic captures."""
+    selected, config_id = alertmanager_source._alertmanager_contract_subject()
+    candidate = json.dumps(model).encode()
+    installed = json.dumps(model).encode()
+    census = b"" if runtime == "absent" else ("e" * 64 + "\n").encode()
+    container = _alertmanager_census_inspect_record(
+        status="exited" if runtime == "stopped" else "running"
+    )
+    container["Image"] = (
+        alertmanager_source._ALERT_OLD_RUNTIME_CONFIG if runtime == "old" else config_id
+    )
+    image = {
+        "Id": container["Image"],
+        "Os": "linux",
+        "Architecture": "amd64",
+        "RepoDigests": [
+            alertmanager_source._ALERT_OLD_RUNTIME_REF if runtime == "old" else selected
+        ],
+        "RootFS": {"Layers": alertmanager_source._ALERT_HISTORICAL_C10["graph"]["diff_ids"]},
+    }
+    status = 0
+    if fault == "namespace":
+        installed = json.dumps({**model, "name": "another"}).encode()
+    elif fault == "failed-empty":
+        status = 1
+    elif fault == "duplicate-census":
+        census += census
+    elif fault == "short-census":
+        census = b"eeee\n"
+    elif fault == "carriage-census":
+        census = b"e" * 64 + b"\r\n"
+    elif fault == "container-id":
+        container["Id"] = "f" * 64
+    elif fault == "state-string":
+        container["State"]["Running"] = "false"
+    elif fault == "state-restarting":
+        container["State"]["Restarting"] = True
+    elif fault == "image-config":
+        image["Id"] = (
+            alertmanager_source._ALERT_OLD_RUNTIME_CONFIG if runtime != "old" else config_id
+        )
+    elif fault == "repo-suffix":
+        image["RepoDigests"] = ["evil.invalid/pulseplate@" + selected.split("@", 1)[1]]
+    elif fault == "duplicate-repo":
+        image["RepoDigests"] *= 2
+    elif fault == "missing-repo":
+        image["RepoDigests"] = []
+    elif fault == "oom-history":
+        container["State"]["OOMKilled"] = True
+    elif fault == "duplicate-json":
+        installed = b'{"name":"deploy","name":"deploy"}'
+    elif fault == "nonfinite":
+        installed = b'{"name":"deploy","x":NaN}'
+    elif fault == "oversize":
+        installed = b" " * (1048576 + 1)
+    if native is not None:
+        _, container, image = native
+    capture_values = {"candidate": candidate, "installed-compose": installed, "census": census}
+    if runtime != "absent":
+        capture_values["container"] = json.dumps([container]).encode()
+    if runtime not in ("absent", "stopped"):
+        capture_values["image"] = json.dumps([image]).encode()
+    opened = {}
+    try:
+        for name, value in capture_values.items():
+            path = root / (name + ".capture")
+            path.write_bytes(value)
+            path.chmod(0o600)
+            opened[name] = path.open("rb")
+            # A previous prefix has exhausted the file description; final must pread offset zero.
+            opened[name].read()
+        script = _historical_AM_helper() if native is None else native[0]
+        if instant is not None:
+            frozen = root / "clock-bound-fetcher.py"
+            source = script.read_text()
+            clock = "datetime.now(timezone.utc) < datetime(2026, 10, 21"
+            assert source.count(clock) == 1
+            frozen.write_text(
+                source.replace(
+                    clock, 'datetime.fromisoformat("' + instant + '") < datetime(2026, 10, 21'
+                )
+            )
+            script = frozen
+        argv = [
+            sys.executable,
+            "-I",
+            "-S",
+            str(script),
+            "--alertmanager-contract",
+            "--phase",
+            "final",
+            "--compose",
+            str(root / "docker-compose.staging.yaml"),
+            "--installed-compose",
+            str(root / "docker-compose.staging.yaml"),
+            "--config",
+            str(root / "alertmanager/alertmanager.yml"),
+            "--policy",
+            str(root / "alertmanager/trivy-ignore.yaml"),
+            "--contour",
+            "staging",
+            "--profiles=" + profiles,
+        ]
+        exits = {"census": status, "image": int(fault == "image-exit")}
+        for name in capture_values:
+            if name != "candidate":
+                argv += [
+                    "--" + name + "-fd",
+                    str(opened[name].fileno()),
+                    "--" + name + "-exit",
+                    str(exits.get(name, 0)),
+                ]
+        if fault == "alias":
+            index = argv.index("--installed-compose-fd") + 1
+            argv[index] = str(opened["candidate"].fileno())
+        return subprocess.run(
+            argv,
+            stdin=opened["candidate"],
+            pass_fds=tuple(value.fileno() for value in opened.values()),
+            env={"PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"},
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    finally:
+        for stream in opened.values():
+            stream.close()
+
+
+@pytest.mark.parametrize("runtime", ("absent", "stopped", "accepted"))
+@pytest.mark.parametrize("profiles", ("", "alerting"))
+def test_alertmanager_same_F_final_rereads_complete_captures_after_prefix_EOF(
+    alertmanager_contract_inputs: tuple[Path, dict[str, object]], runtime: str, profiles: str
+) -> None:
+    root, model = alertmanager_contract_inputs
+    actual = _run_alertmanager_pure_contract(
+        root, model, runtime=runtime, profiles=profiles, instant="2026-10-22T00:00:00+00:00"
+    )
+    assert actual.returncode == 0, actual.stderr
+    assert actual.stdout == ("selected\n" if profiles else "off\n")
+
+
+@pytest.mark.parametrize(
+    "fault",
+    (
+        "namespace",
+        "failed-empty",
+        "duplicate-census",
+        "short-census",
+        "carriage-census",
+        "container-id",
+        "state-string",
+        "state-restarting",
+        "image-config",
+        "repo-suffix",
+        "duplicate-repo",
+        "missing-repo",
+        "duplicate-json",
+        "nonfinite",
+        "oversize",
+        "alias",
+    ),
+)
+def test_alertmanager_same_F_final_rejects_actual_native_boundary_fault(
+    alertmanager_contract_inputs: tuple[Path, dict[str, object]], fault: str
+) -> None:
+    root, model = alertmanager_contract_inputs
+    actual = _run_alertmanager_pure_contract(root, model, runtime="accepted", fault=fault)
+    assert actual.returncode != 0
+    assert "AM_contract" in actual.stderr
+    assert actual.stdout == ""
+
+
+@pytest.mark.parametrize(
+    "instant,allowed",
+    (
+        ("2026-10-20T23:59:59+00:00", True),
+        ("2026-10-21T00:00:00+00:00", False),
+        ("2026-10-22T00:00:00+00:00", False),
+    ),
+)
+@pytest.mark.parametrize("profiles", ("", "alerting"))
+def test_alertmanager_same_F_selected_S_still_censuses_running_O_at_final_cutoff(
+    alertmanager_contract_inputs: tuple[Path, dict[str, object]],
+    instant: str,
+    allowed: bool,
+    profiles: str,
+) -> None:
+    root, model = alertmanager_contract_inputs
+    actual = _run_alertmanager_pure_contract(
+        root, model, runtime="old", profiles=profiles, instant=instant
+    )
+    assert (actual.returncode == 0) is allowed, actual.stderr
+    if not allowed:
+        assert "Trivy exception has expired" in actual.stderr
+
+
+def test_alertmanager_same_F_stopped_oom_history_is_not_new_health_invariant(
+    alertmanager_contract_inputs: tuple[Path, dict[str, object]],
+) -> None:
+    root, model = alertmanager_contract_inputs
+    actual = _run_alertmanager_pure_contract(root, model, runtime="stopped", fault="oom-history")
+    assert actual.returncode == 0, actual.stderr
+
+
+@pytest.mark.parametrize("runtime", ("absent", "stopped", "accepted"))
+@pytest.mark.parametrize("native_failure", (False, True))
+def test_alertmanager_collector_actual_status_private_captures_and_fixed_native_operands(
+    alertmanager_contract_inputs: tuple[Path, dict[str, object]], runtime: str, native_failure: bool
+) -> None:
+    root, model = alertmanager_contract_inputs
+    selected, config_id = alertmanager_source._alertmanager_contract_subject()
+    container = _alertmanager_census_inspect_record(
+        status="exited" if runtime == "stopped" else "running"
+    )
+    container["Image"] = config_id
+    image = {
+        "Id": config_id,
+        "Os": "linux",
+        "Architecture": "amd64",
+        "RepoDigests": [selected],
+        "RootFS": {"Layers": alertmanager_source._ALERT_HISTORICAL_C10["graph"]["diff_ids"]},
+    }
+    docker = root / "synthetic-docker"
+    log = root / "calls.jsonl"
+    docker.write_text(
+        "#!"
+        + sys.executable
+        + "\nimport json,sys\n"
+        + "args=sys.argv[1:]\n"
+        + "with open("
+        + repr(str(log))
+        + ", 'a') as stream:stream.write(json.dumps(args)+'\\n')\n"
+        + "if args[0]=='compose': print("
+        + repr(json.dumps(model))
+        + ")\n"
+        + "elif args[0]=='ps':\n"
+        + (
+            " sys.exit(7)\n"
+            if native_failure
+            else " print("
+            + repr("" if runtime == "absent" else "e" * 64)
+            + ") if "
+            + repr(runtime != "absent")
+            + " else None\n"
+        )
+        + "elif args[:2]==['image','inspect']: print("
+        + repr(json.dumps([image]))
+        + ")\n"
+        + "elif args[0]=='inspect': print("
+        + repr(json.dumps([container]))
+        + ")\n"
+        + "else:sys.exit(99)\n"
+    )
+    docker.chmod(0o755)
+    environment = root / "selected.env"
+    environment.write_bytes(b"")
+    argv = [
+        sys.executable,
+        "-I",
+        "-S",
+        str(_historical_AM_helper()),
+        "--alertmanager-contract-collect",
+        "--compose",
+        str(root / "docker-compose.staging.yaml"),
+        "--installed-compose",
+        str(root / "docker-compose.staging.yaml"),
+        "--config",
+        str(root / "alertmanager/alertmanager.yml"),
+        "--policy",
+        str(root / "alertmanager/trivy-ignore.yaml"),
+        "--contour",
+        "staging",
+        "--profiles=",
+        "--env-file",
+        str(environment),
+        "--docker",
+        str(docker),
+    ]
+    actual = subprocess.run(
+        argv,
+        env={"PATH": os.defpath, "TMPDIR": str(root)},
+        text=True,
+        capture_output=True,
+        timeout=15,
+        check=False,
+    )
+    assert (actual.returncode == 0) is not native_failure, actual.stderr
+    assert actual.stdout == ("" if native_failure else "off accepted\n")
+    if native_failure:
+        assert "AM_contract_native_exit:census:7" in actual.stderr
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert calls[0][0] == calls[1][0] == "compose"
+    assert all(call[call.index("--project-directory") + 1] == str(root) for call in calls[:2])
+    assert all(call[0] in ("compose", "ps", "inspect", "image") for call in calls)
+    assert not any("pull" in call or "up" in call or "stop" in call for call in calls)
+    if not native_failure:
+        assert len(calls) == {"absent": 3, "stopped": 4, "accepted": 5}[runtime]
+    assert not list(root.glob("pulseplate-am-admission-*")), "owned raw captures survived cleanup"
+
+
+@pytest.mark.parametrize("selected_case", ("old", "accepted"))
+@pytest.mark.parametrize("wrong_case", (False, True))
+def test_alertmanager_selected_image_phase_uses_only_canonical_tuple_and_ref_projection(
+    selected_case: str,
+    wrong_case: bool,
+) -> None:
+    ref, config_id = alertmanager_source._alertmanager_contract_subject()
+    if selected_case == "old":
+        ref, config_id = (
+            alertmanager_source._ALERT_OLD_RUNTIME_REF,
+            alertmanager_source._ALERT_OLD_RUNTIME_CONFIG,
+        )
+    args = [
+        sys.executable,
+        "-I",
+        "-S",
+        str(_historical_AM_helper()),
+        "--alertmanager-contract",
+        "--phase",
+        "selected-image",
+        "--selected-case",
+        selected_case,
+    ]
+    projected = subprocess.run(
+        [*args, "--field", "runtime_ref"],
+        env={"PATH": os.defpath},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    assert projected.returncode == 0 and projected.stdout == ref + "\n", projected.stderr
+    image = {
+        "Id": config_id,
+        "Os": "linux",
+        "Architecture": "amd64",
+        "RepoDigests": [ref],
+        "RootFS": {"Layers": alertmanager_source._ALERT_HISTORICAL_C10["graph"]["diff_ids"]},
+    }
+    if wrong_case:
+        image["Id"] = (
+            alertmanager_source._ALERT_OLD_RUNTIME_CONFIG
+            if selected_case == "accepted"
+            else alertmanager_source._alertmanager_contract_subject()[1]
+        )
+    actual = subprocess.run(
+        args,
+        input=json.dumps([image]),
+        env={"PATH": os.defpath},
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    assert (actual.returncode == 0) is not wrong_case, actual.stderr
+    assert actual.stdout == ("" if wrong_case else selected_case + "\n")
+
+
+def test_alertmanager_collector_shorter_parent_rejects_before_native_effect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The collector reserves cleanup inside an existing parent deadline before dispatch."""
+    import signal
+
+    calls: list[float] = []
+    monkeypatch.setattr(signal, "getitimer", lambda timer: (2.0, 0.0))
+    monkeypatch.setattr(signal, "setitimer", lambda timer, value, *rest: calls.append(value))
+    monkeypatch.setattr(
+        subprocess,
+        "Popen",
+        lambda *args, **kwargs: pytest.fail("native operation escaped parent bound"),
+    )
+    with pytest.raises(ValueError, match="AM_contract_parent_budget"):
+        alertmanager_source._alertmanager_contract_collect([])
+    assert calls == [], "rejection must preserve the existing parent's alarm"
+
+
+@pytest.mark.parametrize("survivor", (False, True))
+def test_alertmanager_collector_keeps_exited_leader_until_descendant_cleanup(
+    alertmanager_contract_inputs: tuple[Path, dict[str, object]],
+    monkeypatch: pytest.MonkeyPatch,
+    survivor: bool,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An exited successful leader cannot turn a surviving owned descendant into admission."""
+    import signal
+    from types import SimpleNamespace
+
+    root, model = alertmanager_contract_inputs
+    docker = root / "synthetic-docker"
+    docker.write_bytes(b"synthetic executable")
+    docker.chmod(0o755)
+    environment = root / "selected.env"
+    environment.write_bytes(b"")
+    events: list[str] = []
+    state = {"group_live": False, "clock": 0.0}
+    monkeypatch.setattr(alertmanager_source.time, "monotonic", lambda: state["clock"])
+    monkeypatch.setattr(
+        alertmanager_source.time,
+        "sleep",
+        lambda value: state.__setitem__("clock", state["clock"] + value),
+    )
+    monkeypatch.setattr(signal, "getitimer", lambda timer: (0.0, 0.0))
+    monkeypatch.setattr(signal, "setitimer", lambda *args: None)
+    monkeypatch.setattr(signal, "getsignal", lambda sig: signal.SIG_DFL)
+    monkeypatch.setattr(signal, "signal", lambda *args: None)
+
+    class Child:
+        pid = 987654
+
+        def __init__(self, command: list[str], **kwargs: object) -> None:
+            assert kwargs["start_new_session"] is True
+            state["group_live"] = True
+            self.stdout, self.stderr = self.pipe(
+                json.dumps(model).encode() if command[1] == "compose" else b""
+            ), self.pipe(b"")
+
+        @staticmethod
+        def pipe(raw: bytes) -> object:
+            read, write = os.pipe()
+            os.write(write, raw)
+            os.close(write)
+            return os.fdopen(read, "rb")
+
+        def poll(self) -> int:
+            pytest.fail("leader was reaped before owned-group cleanup")
+
+        def wait(self, **kwargs: object) -> int:
+            assert events[-1] == "kill-owned-group"
+            events.append("reap-own-leader")
+            return 0
+
+    def waitid(kind: int, pid: int, flags: int) -> object:
+        assert kind == os.P_PID and pid == Child.pid and flags & os.WNOWAIT
+        events.append("observe-without-reaping")
+        return SimpleNamespace(si_pid=pid, si_status=0, si_code=os.CLD_EXITED)
+
+    def killpg(pid: int, value: int) -> None:
+        assert pid == Child.pid
+        if value == signal.SIGKILL:
+            assert events[-1] == "observe-without-reaping"
+            events.append("kill-owned-group")
+            state["group_live"] = survivor
+        else:
+            assert value == 0 and "reap-own-leader" in events
+            if not state["group_live"]:
+                events.append("observed-absence")
+                raise ProcessLookupError()
+
+    monkeypatch.setattr(subprocess, "Popen", Child)
+    monkeypatch.setattr(os, "waitid", waitid)
+    monkeypatch.setattr(os, "getpgid", lambda pid: pid)
+    monkeypatch.setattr(os, "killpg", killpg)
+    argv = [
+        "--alertmanager-contract-collect",
+        "--compose",
+        str(root / "docker-compose.staging.yaml"),
+        "--installed-compose",
+        str(root / "docker-compose.staging.yaml"),
+        "--config",
+        str(root / "alertmanager/alertmanager.yml"),
+        "--policy",
+        str(root / "alertmanager/trivy-ignore.yaml"),
+        "--contour",
+        "staging",
+        "--profiles=",
+        "--env-file",
+        str(environment),
+        "--docker",
+        str(docker),
+    ]
+    if survivor:
+        with pytest.raises(ValueError, match="AM_contract_owned_group_survived"):
+            alertmanager_source._alertmanager_contract_collect(argv)
+        assert capsys.readouterr().out == ""
+        assert events == ["observe-without-reaping", "kill-owned-group", "reap-own-leader"]
+    else:
+        assert alertmanager_source._alertmanager_contract_collect(argv) == 0
+        assert capsys.readouterr().out == "off accepted\n"
+        assert (
+            events
+            == [
+                "observe-without-reaping",
+                "kill-owned-group",
+                "reap-own-leader",
+                "observed-absence",
+            ]
+            * 3
+        )
+
+
+@pytest.mark.parametrize("leaf", ("alertmanager.yml", "trivy-ignore.yaml"))
+def test_staging_missing_installed_alertmanager_files_hold_without_runtime_absence_claim(
+    tmp_path: Path,
+    leaf: str,
+) -> None:
+    env, log = _staging_deploy_fixture(tmp_path)
+    (Path(env["PROJECT_DIR"]) / "alertmanager" / leaf).unlink()
+    result = subprocess.run(
+        [
+            str(_historical_deploy_script("scripts/deploy.sh")),
+            "--preflight-only",
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64,
+        ],
+        env=env,
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (
+        result.returncode != 0
+        and "Staging file must be a regular non-symlink file" in result.stderr
+    )
+    assert "/alertmanager/" + leaf in result.stderr
+    assert "preflight passed" not in result.stdout
+    assert not log.exists() or all(
+        not any(verb in line for verb in (" pull ", " up ", " start ", " stop "))
+        for line in log.read_text().splitlines()
+    )
+
+
+@pytest.mark.parametrize(
+    "arguments,diagnostic",
+    [
+        (["--phase", "candidate", "--phase", "final"], "AM_contract_duplicate_option"),
+        (["--phas", "candidate"], "unrecognized arguments"),
+    ],
+)
+def test_alertmanager_pure_ABI_rejects_duplicate_and_abbreviated_options_before_data_reads(
+    arguments: list[str],
+    diagnostic: str,
+) -> None:
+    selected = [
+        sys.executable,
+        "-I",
+        "-S",
+        str(_historical_AM_helper()),
+        "--alertmanager-contract",
+        *arguments,
+    ]
+    result = subprocess.run(
+        selected,
+        stdin=subprocess.DEVNULL,
+        env={"PATH": os.defpath},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0 and result.stdout == ""
+    # An abbreviated missing required phase is rejected by argparse before operand/file reads.
+    assert diagnostic in result.stderr or (
+        arguments[0] == "--phas" and "required: --phase" in result.stderr
+    )
+
+
+@pytest.mark.parametrize("profiles", ("", "alerting"))
+@pytest.mark.parametrize("fault", ("old-at-cutoff", "old-after-cutoff", "namespace"))
+def test_production_first_bundle_rejects_running_old_or_changed_installed_namespace(
+    tmp_path: Path,
+    profiles: str,
+    fault: str,
+) -> None:
+    env, project, log, bundle = _production_preflight_fixture(tmp_path, with_bundle=True)
+    assert bundle is not None
+    installed = project / "deploy/docker-compose.production.yaml"
+    model = yaml.safe_load(installed.read_text())
+    model["services"].pop("alertmanager")
+    installed.write_text(yaml.safe_dump(model, sort_keys=False))
+    for leaf in ("alertmanager.yml", "trivy-ignore.yaml"):
+        (project / "deploy/alertmanager" / leaf).unlink()
+    (project / "deploy/alertmanager").rmdir()
+    instant = (
+        "2026-10-21T00:00:01+00:00" if fault == "old-after-cutoff" else "2026-10-21T00:00:00+00:00"
+    )
+    script = _alertmanager_clock_bound_deploy(
+        tmp_path, env, _historical_deploy_script("scripts/deploy_production.sh"), instant
+    )
+    (bundle / "scripts/ci/fetch_docker_source_artifacts.py").write_bytes(
+        (project / "scripts/ci/fetch_docker_source_artifacts.py").read_bytes()
+    )
+    env.update(
+        {
+            "COMPOSE_PROFILES": profiles,
+            "STUB_INSTALLED_NO_ALERTMANAGER": str(installed),
+            "STUB_CENSUS_LOG": str(log),
+            "STUB_ALERTMANAGER_PS_IDS": "e" * 64,
+            "STUB_ALERTMANAGER_INSPECT_JSON": json.dumps([_alertmanager_census_inspect_record()]),
+        }
+    )
+    if fault == "namespace":
+        env["STUB_INSTALLED_PROJECT_NAME"] = "different-project"
+    result = subprocess.run(
+        [str(script), "--preflight-only"],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert (
+        "AM_contract_installed_project_identity"
+        if fault == "namespace"
+        else "Selected or running Alertmanager Trivy exception has expired"
+    ) in result.stderr
+    assert not (project / "deploy/alertmanager").exists()
+    entries = log.read_text().splitlines() if log.exists() else []
+    assert any("ps --all --no-trunc --quiet" in line for line in entries) is (fault != "namespace")
+    assert all(
+        not any(verb in line for verb in (" pull ", " up ", " stop ", " start "))
+        for line in entries
+    )
+
+
+@pytest.mark.parametrize("profiles", ("", "alerting"))
+def test_staging_new_selection_still_rejects_running_old_at_cutoff(
+    tmp_path: Path,
+    profiles: str,
+) -> None:
+    env, log = _staging_deploy_fixture(tmp_path)
+    env.update(
+        {
+            "COMPOSE_PROFILES": profiles,
+            "STUB_CENSUS_LOG": str(log),
+            "STUB_ALERTMANAGER_PS_IDS": "e" * 64,
+            "STUB_ALERTMANAGER_INSPECT_JSON": json.dumps(
+                [_alertmanager_census_inspect_record(project=Path(env["PROJECT_DIR"]).name)]
+            ),
+        }
+    )
+    script = _alertmanager_clock_bound_deploy(
+        tmp_path, env, _historical_deploy_script("scripts/deploy.sh"), "2026-10-21T00:00:00+00:00"
+    )
+    result = subprocess.run(
+        [
+            str(script),
+            "--preflight-only",
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "a" * 64,
+            "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:" + "b" * 64,
+        ],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (
+        result.returncode != 0
+        and "Selected or running Alertmanager Trivy exception has expired" in result.stderr
+    )
+    assert any("ps --all --no-trunc --quiet" in line for line in log.read_text().splitlines())
+    assert all(
+        not any(verb in line for verb in (" pull ", " up ", " stop ", " start "))
+        for line in log.read_text().splitlines()
+    )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "missing-context",
+        "relative-context",
+        "symlink-context",
+        "mount",
+        "secret",
+        "config",
+        "policy",
+    ],
+)
+def test_alertmanager_pure_candidate_separates_incoming_bytes_from_installed_targets(
+    alertmanager_contract_inputs: tuple[Path, dict[str, object]], fault: str | None
+) -> None:
+    installed, model = alertmanager_contract_inputs
+    incoming = installed.parent / "payload"
+    shutil.copytree(installed, incoming)
+    # A first bundle has source bytes but no installed AM leaves yet.
+    shutil.rmtree(installed / "alertmanager")
+    context = installed / "docker-compose.staging.yaml"
+    if fault == "relative-context":
+        context = Path("docker-compose.staging.yaml")
+    elif fault == "symlink-context":
+        linked = installed.parent / "linked-compose.yaml"
+        linked.symlink_to(context)
+        context = linked
+    elif fault == "mount":
+        model["services"]["alertmanager"]["volumes"][0]["source"] = str(
+            incoming / "alertmanager/alertmanager.yml"
+        )
+    elif fault == "secret":
+        model["secrets"]["alertmanager_smtp_key"]["file"] = str(
+            incoming / "secrets/alertmanager_smtp_key"
+        )
+    elif fault == "config":
+        (incoming / "alertmanager/alertmanager.yml").write_text("invalid incoming configuration")
+    elif fault == "policy":
+        (incoming / "alertmanager/trivy-ignore.yaml").write_bytes(b"vulnerabilities: []\n\n")
+    argv = [
+        sys.executable,
+        "-I",
+        "-S",
+        str(_historical_AM_helper()),
+        "--alertmanager-contract",
+        "--phase",
+        "candidate",
+        "--compose",
+        str(incoming / "docker-compose.staging.yaml"),
+        "--config",
+        str(incoming / "alertmanager/alertmanager.yml"),
+        "--policy",
+        str(incoming / "alertmanager/trivy-ignore.yaml"),
+        "--contour",
+        "staging",
+        "--profiles=",
+    ]
+    if fault != "missing-context":
+        argv += ["--installed-compose", str(context)]
+    result = subprocess.run(
+        argv,
+        input=json.dumps(model),
+        env={"PATH": os.defpath},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert (result.returncode == 0) is (fault is None), result.stderr
+    assert result.stdout == ("accepted\n" if fault is None else "")
+    assert not (installed / "alertmanager").exists()
+
+
+def test_alertmanager_selected_image_rejects_surplus_installed_context(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            str(_historical_AM_helper()),
+            "--alertmanager-contract",
+            "--phase",
+            "selected-image",
+            "--selected-case",
+            "accepted",
+            "--field",
+            "runtime_ref",
+            "--installed-compose",
+            str(tmp_path / "absent"),
+        ],
+        stdin=subprocess.DEVNULL,
+        env={"PATH": os.defpath},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode != 0 and result.stdout == ""
+    assert "AM_contract_selected_image_operands" in result.stderr
+
+
+@pytest.mark.parametrize("self_hosted", [False, True])
+def test_production_incoming_renderers_share_installed_project_directory(
+    tmp_path: Path, self_hosted: bool
+) -> None:
+    env, project, log, bundle = _production_preflight_fixture(tmp_path, with_bundle=True)
+    assert bundle is not None
+    if self_hosted:
+        name = "docker-compose.production.selfhosted.yaml"
+        # The existing fixture owns the complete self-hosted source/manifest contract.
+        for root in (project, bundle):
+            (root / "deploy" / name).write_bytes(_historical_AM_template(SELF_HOSTED_COMPOSE_PATH))
+        env["COMPOSE_FILE"] = "deploy/" + name
+        env.update(
+            {
+                "POSTGRES_DB": "synthetic",
+                "POSTGRES_USER": "synthetic",
+                "POSTGRES_PASSWORD": "synthetic",
+            }
+        )
+        stub = Path(env["DOCKER_BIN"])
+        stub.write_text(
+            stub.read_text().replace(
+                "app\\nworker\\ncaddy\\nprometheus\\n",
+                "app\\nworker\\ncaddy\\nprometheus\\npostgres\\n",
+            )
+        )
+    assert not (bundle / "deploy/.env").exists()
+    result = subprocess.run(
+        [str(_historical_deploy_script("scripts/deploy_production.sh")), "--preflight-only"],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    calls = [line for line in log.read_text().splitlines() if "config --format json" in line]
+    assert calls
+    assert all("--project-directory " + str(project / "deploy") in line for line in calls)
+    assert any("-f " + str(bundle / "deploy") in line for line in calls)
+    assert not (bundle / "deploy/.env").exists()
+
+
+@pytest.mark.parametrize("raw", [b"[]", b"[{}]"])
+def test_alertmanager_candidate_keeps_object_guard_after_union_decode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw: bytes
+) -> None:
+    """Inspection arrays remain decodable but cannot become a candidate object by typing."""
+    decoded = alertmanager_source._alertmanager_contract_json(raw)
+    assert type(decoded) is list
+    monkeypatch.setattr(
+        alertmanager_source,
+        "_alertmanager_contract_file",
+        lambda *args: pytest.fail("array candidate reached source-file reads"),
+    )
+    with pytest.raises(ValueError, match="AM_contract_contour"):
+        alertmanager_source._alertmanager_contract_candidate(
+            decoded,
+            tmp_path / "compose.yaml",
+            tmp_path / "config.yaml",
+            tmp_path / "policy.yaml",
+            "production",
+            installed_compose=tmp_path / "installed.yaml",
+        )
+
+
+def test_alertmanager_pure_image_keeps_unconfigured_subject_hold_before_optional_graph(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime_ref, config_id = alertmanager_source._alertmanager_contract_subject()
+    image = [
+        {"Id": config_id, "Os": "linux", "Architecture": "amd64", "RepoDigests": [runtime_ref]}
+    ]
+    monkeypatch.setattr(alertmanager_source, "_ALERT_ACCEPTED_CANDIDATE", None)
+    with pytest.raises(ValueError, match="AM_accepted_producer_UNCONFIGURED_HOLD"):
+        alertmanager_source._alertmanager_contract_image(image, config_id)
+
+
+def test_deploy29_integrated_roots_bind_current_selected_images() -> None:
+    """Renew the two root slots alongside the corresponding reviewed selection."""
+    assert _DEPLOY_SELECTED_AM is not None
+    graph = _DEPLOY_SELECTED_AM["graph"]
+    selection = prometheus_source.read_image_manifest(PROMETHEUS_MANIFEST_PATH)["selection"]
+    am_root = alertmanager_source._DEPLOY_ALERTMANAGER_OCI_ROOT
+    assert len(am_root) == graph["manifest"]["size"]
+    assert json.loads(am_root)["config"] == graph["config"]
+    for raw, digest, config, layers in (
+        (
+            alertmanager_source._DEPLOY_PROMETHEUS_OCI_ROOT,
+            selection["manifest_digest"],
+            selection["config_digest"],
+            selection["layers"],
+        ),
+        (
+            am_root,
+            graph["manifest"]["digest"],
+            graph["config"]["digest"],
+            graph["layers"],
+        ),
+    ):
+        assert type(raw) is bytes and 0 < len(raw) <= 1024**2
+        assert "sha256:" + hashlib.sha256(raw).hexdigest() == digest
+        decoded = json.loads(raw)
+        assert decoded["config"]["digest"] == config
+        assert decoded["layers"] == layers
+
+
+def _deploy29_images(
+    manifest: Path, helper: Path, fault: str = ""
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Synthetic parser inputs only. Keep the original C10 and config-only fixtures isolated."""
+    metadata = json.loads(_synthetic_prometheus_manifest_text())
+    selection = metadata["selection"]
+    graph = alertmanager_source._ALERT_HISTORICAL_C10["graph"]
+    prom = json.loads(FAKE_PROMETHEUS_IMAGE_INSPECT_JSON)[0]
+    am = json.loads(FAKE_ALERTMANAGER_IMAGE_INSPECT_JSON)[0]
+    am["Config"] = json.loads(json.dumps(graph["configuration"]["config"]))
+    am["RootFS"]["Type"] = "layers"
+    slots: dict[str, bytes] = {}
+    am_fields: dict[str, Any] = {}
+    for name, row, layers in (
+        ("PROMETHEUS", prom, selection["layers"]),
+        ("ALERTMANAGER", am, graph["layers"]),
+    ):
+        configuration = (
+            graph["configuration"]
+            if name == "ALERTMANAGER"
+            else {
+                "architecture": "amd64",
+                "os": "linux",
+                "config": row["Config"],
+                "rootfs": {"type": "layers", "diff_ids": row["RootFS"]["Layers"]},
+            }
+        )
+        config_raw = json.dumps(configuration, separators=(",", ":")).encode()
+        config = {
+            "mediaType": prometheus_source.OCI_CONFIG,
+            "size": len(config_raw),
+            "digest": "sha256:" + hashlib.sha256(config_raw).hexdigest(),
+        }
+        root = {
+            "schemaVersion": 2,
+            "mediaType": prometheus_source.OCI_MANIFEST,
+            "config": config,
+            "layers": layers,
+        }
+        if fault == name + "-config":
+            root["config"] = {**config, "digest": "sha256:" + "d" * 64}
+        elif fault == name + "-layers":
+            root["layers"] = layers[::-1]
+        raw = json.dumps(root, separators=(",", ":")).encode()
+        digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+        row["Id"] = digest
+        row["RepoDigests"] = [prometheus_source.IMAGE_REPOSITORY + "@" + digest]
+        row["Descriptor"] = {
+            "mediaType": prometheus_source.OCI_MANIFEST,
+            "size": len(raw),
+            "digest": digest,
+        }
+        if name == "PROMETHEUS":
+            selection.update(
+                manifest_digest=digest,
+                config_digest=config["digest"],
+                runtime_ref=row["RepoDigests"][0],
+            )
+        else:
+            am_fields = {"config": config, "manifest": row["Descriptor"]}
+        if fault == name + "-missing":
+            raw = b""
+        elif fault == name + "-tamper":
+            raw += b"\n"
+        slots[name] = raw
+    manifest.write_text(json.dumps(metadata))
+    # Override only test data before dispatch, then pin this exact helper copy in the caller.
+    guard = b'\nif __name__ == "__main__":\n'
+    original = _historical_AM_source()
+    assert original.count(guard) == 1
+    data = (
+        f"\n_DEPLOY_PROMETHEUS_OCI_ROOT = {slots['PROMETHEUS']!r}\n"
+        f"_DEPLOY_ALERTMANAGER_OCI_ROOT = {slots['ALERTMANAGER']!r}\n"
+        "_ALERT_ACCEPTED_CANDIDATE = {**_ALERT_HISTORICAL_C10, "
+        "'graph': dict(_ALERT_HISTORICAL_C10['graph'], **" + repr(am_fields) + ")}\n"
+    )
+    helper.write_bytes(original.replace(guard, data.encode() + guard, 1))
+    return prom, am
+
+
+def _deploy29_container(image: dict[str, Any], project: str) -> dict[str, Any]:
+    row: dict[str, Any] = _alertmanager_census_inspect_record(project=project)
+    row["Image"] = image["Id"]
+    row["Config"]["Image"] = image["RepoDigests"][0]
+    row["ImageManifestDescriptor"] = {
+        **image["Descriptor"],
+        "platform": {"architecture": "amd64", "os": "linux"},
+    }
+    return row
+
+
+@pytest.mark.parametrize("contour", ("staging", "production"))
+@pytest.mark.parametrize("fault", ("", "prom-status", "am-descriptor"))
+def test_deploy29_both_post_pull_readers_before_product_effects(
+    tmp_path: Path, contour: str, fault: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as clean:
+        clean.setattr(os, "environ", {"PATH": os.defpath})
+        env, argv, log, project = _alertmanager_dependency_fixture(tmp_path, contour)
+    argv.remove("--preflight-only")
+    directory = project if contour == "staging" else project / "deploy"
+    helper = project / "scripts/ci/fetch_docker_source_artifacts.py"
+    prom, am = _deploy29_images(directory / "prometheus/image-manifest.json", helper)
+    prom_ref, am_ref = prom["RepoDigests"][0], am["RepoDigests"][0]
+    compose = directory / f"docker-compose.{contour}.yaml"
+    compose.write_text(compose.read_text().replace(ALERTMANAGER_RUNTIME_REF, am_ref))
+    model = json.loads(env["STUB_PROMETHEUS_COMPOSE_JSON"])
+    model["services"]["prometheus"]["image"] = prom_ref
+    model["services"]["alertmanager"]["image"] = am_ref
+    env["STUB_PROMETHEUS_COMPOSE_JSON"] = json.dumps(model)
+    env["COMPOSE_PROFILES"] = "alerting"
+    if contour == "production":
+        env.update(IMAGE_REF=prometheus_source.IMAGE_REPOSITORY + "@sha256:test", TAG="prod-vtest")
+    key = directory / "secrets/alertmanager_smtp_key"
+    key.write_text("synthetic-only")
+    key.chmod(0o444)
+    script = Path(argv[0])
+    old = hashlib.sha256(_historical_AM_source()).hexdigest()
+    assert script.read_text().count(old) == 1
+    new = hashlib.sha256(helper.read_bytes()).hexdigest()
+    script.write_text(script.read_text().replace(old, new))
+    if fault == "am-descriptor":
+        am["Descriptor"]["size"] += 1
+    elif not fault:
+        container = _deploy29_container(am, model["name"])
+        env["STUB_ALERTMANAGER_PS_IDS"] = container["Id"]
+        env["STUB_ALERTMANAGER_INSPECT_JSON"] = json.dumps([container])
+    # Capture both exact operands even on an inspect failure after complete stdout.
+    docker = Path(env["DOCKER_BIN"])
+    heading = "set -euo pipefail\n"
+    cases = f"""case "$*" in
+  "image inspect {prom_ref}"|"image inspect {am_ref}"|"image inspect {am['Id']}")
+    printf 'docker %s\\n' "$*" >> {shlex.quote(str(log))}
+    if [ "$3" = "{prom_ref}" ]; then
+      printf '%s\\n' {shlex.quote(json.dumps([prom]))}
+      exit {23 if fault == "prom-status" else 0}
+    fi
+    printf '%s\\n' {shlex.quote(json.dumps([am]))}
+    exit 0 ;;
+  *"ps -q app"*) if [ -n "${{DEPLOY_DIR:-}}" ]; then echo app-id; exit 0; fi ;;
+esac
+"""
+    assert docker.read_text().count(heading) == 1
+    docker.write_text(docker.read_text().replace(heading, heading + cases))
+    result = subprocess.run(
+        argv, env=env, cwd=REPO_ROOT, capture_output=True, text=True, timeout=60, check=False
+    )
+    assert log.is_file(), result.stderr
+    trace = log.read_text()
+    for sentinel in ("synthetic-only", "test-only-token", METRICS_SECRET_SENTINEL):
+        assert sentinel not in trace + result.stderr + result.stdout
+    assert " pull alertmanager" in trace, result.stderr
+    assert "docker image inspect " + prom_ref in trace, result.stderr
+    assert trace.index(" pull alertmanager") < trace.index("docker image inspect " + prom_ref)
+    if fault:
+        assert result.returncode != 0
+        if fault == "prom-status":
+            assert result.returncode == 23 and "docker image inspect " + am_ref not in trace
+        else:
+            assert "docker image inspect " + am_ref in trace
+            assert "AM_contract_image_descriptor" in result.stderr
+        for token in ("promtool", "amtool", " stop ", " up ", "alembic"):
+            assert token not in trace
+    else:
+        assert result.returncode == 0, result.stderr
+        assert trace.index("docker image inspect " + am["Id"]) < trace.index(" pull alertmanager")
+        assert trace.index("docker image inspect " + am_ref) < trace.index("/bin/promtool")
+        assert "/bin/amtool " + am_ref in trace
+
+
+@pytest.mark.parametrize(
+    "fault",
+    (
+        "",
+        "classic",
+        "classic-descriptor",
+        "PROMETHEUS-missing",
+        "PROMETHEUS-tamper",
+        "PROMETHEUS-config",
+        "PROMETHEUS-layers",
+        "descriptor-absent",
+        "descriptor-size",
+        "descriptor-type",
+        "native-layers",
+        "native-config",
+        "wrong-ref",
+        "other-repo",
+        "relative-manifest",
+        "extra",
+        "inherited",
+        "same-file",
+        "helper-edited",
+        "reader-edited",
+        "reader-repinned",
+        "unsealed",
+    ),
+)
+def test_deploy29_prometheus_sealed_launcher(tmp_path: Path, fault: str) -> None:
+    manifest = tmp_path / "image-manifest.json"
+    helper = tmp_path / "fetcher.py"
+    reader = tmp_path / "reader.py"
+    reader.write_bytes((REPO_ROOT / "scripts/ci/prometheus_source_image.py").read_bytes())
+    prom, _ = _deploy29_images(manifest, helper, fault)
+    reference = prom["RepoDigests"][0]
+    helper_sha = hashlib.sha256(helper.read_bytes()).hexdigest()
+    reader_sha = hashlib.sha256(reader.read_bytes()).hexdigest()
+    expected = {
+        "PROMETHEUS-tamper": "published_raw_OCI_root",
+        "PROMETHEUS-config": "published_config_descriptor",
+        "PROMETHEUS-layers": "declared_data_value",
+        "classic-descriptor": "declared_data_value",
+        "descriptor-absent": "native_descriptor_role_keys",
+        "descriptor-size": "declared_data_value",
+        "descriptor-type": "declared_data_type",
+        "native-layers": "consumer_native_config_layers",
+        "native-config": "consumer_native_runtime_contract",
+        "other-repo": "consumer_published_immutable_subject",
+    }.get(fault, "Prometheus_deploy_image_HOLD")
+    if fault.startswith("classic"):
+        prom["Id"] = json.loads(manifest.read_text())["selection"]["config_digest"]
+        if fault == "classic":
+            del prom["Descriptor"]
+        else:
+            prom["Descriptor"]["digest"] = prom["Id"]
+    elif fault == "descriptor-absent":
+        del prom["Descriptor"]
+    elif fault == "descriptor-size":
+        prom["Descriptor"]["size"] += 1
+    elif fault == "descriptor-type":
+        prom["Descriptor"]["size"] = True
+    elif fault == "native-layers":
+        prom["RootFS"]["Layers"].reverse()
+    elif fault == "native-config":
+        prom["Config"]["Entrypoint"] = ["/bin/sh"]
+    elif fault == "wrong-ref":
+        reference = PROMETHEUS_RUNTIME_REF
+    elif fault == "other-repo":
+        prom["RepoDigests"] = ["example.invalid/prometheus@" + prom["Id"]]
+    elif fault == "relative-manifest":
+        manifest = Path(manifest.name)
+    elif fault in ("inherited", "extra"):
+        expected = "Invalid deploy reader operands or inherited descriptors"
+    elif fault == "same-file":
+        reader, reader_sha = helper, helper_sha
+        expected = "Invalid deploy reader descriptor pair"
+    elif fault in ("helper-edited", "reader-edited", "reader-repinned"):
+        target = helper if fault == "helper-edited" else reader
+        target.write_bytes(target.read_bytes() + b'\nraise SystemExit("untrusted-sentinel")\n')
+        if fault == "reader-repinned":
+            reader_sha = hashlib.sha256(reader.read_bytes()).hexdigest()
+        else:
+            expected = "Trusted current-source contract helper binding changed"
+    script = (REPO_ROOT / "scripts/deploy.sh").read_text()
+    start = script.index("run_trusted_contract() {")
+    end = script.index("\nALERTMANAGER_CONTRACT_HELPER=", start)
+    launcher = script[start:end] + '\nrun_trusted_contract "$@"\n'
+    bash = shutil.which("bash")
+    assert bash
+    if fault == "unsealed":
+        launcher = (
+            'exec 3<"$1" 4<"$4"\n'
+            'exec /usr/bin/env -i LC_ALL=C.UTF-8 "$PYTHON_BIN" -I -S /dev/fd/3 "$3" "$6" "$7"'
+        )
+    with helper.open("rb") as extra:
+        actual = subprocess.run(
+            [
+                bash,
+                "-euc",
+                launcher,
+                "fixture",
+                str(helper),
+                helper_sha,
+                "--deploy-prometheus-image",
+                str(reader),
+                reader_sha,
+                str(manifest),
+                reference,
+                *(["extra"] if fault == "extra" else []),
+            ],
+            env={"PATH": os.defpath, "PYTHON_BIN": sys.executable, "GH_TOKEN": "private-sentinel"},
+            pass_fds=(extra.fileno(),) if fault == "inherited" else (),
+            cwd=tmp_path,
+            input=json.dumps([prom]),
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    assert actual.stdout == ""
+    assert "private-sentinel" not in actual.stderr and "untrusted-sentinel" not in actual.stderr
+    if fault in ("", "classic"):
+        assert actual.returncode == 0, actual.stderr
+    else:
+        assert actual.returncode != 0 and expected in actual.stderr, actual.stderr
+
+
+@pytest.mark.parametrize(
+    "fault,diagnostic",
+    (
+        ("", ""),
+        ("ALERTMANAGER-missing", "AM_contract_raw_manifest"),
+        ("ALERTMANAGER-tamper", "AM_contract_raw_manifest"),
+        ("ALERTMANAGER-config", "AM_contract_manifest_graph"),
+        ("ALERTMANAGER-layers", "AM_contract_manifest_graph"),
+        ("missing", "AM_contract_image_descriptor"),
+        ("size", "AM_contract_image_descriptor"),
+        ("media", "AM_contract_image_descriptor"),
+        ("ambiguous", "AM_contract_runtime_image"),
+        ("wrong-ref", "AM_contract_runtime_image"),
+        ("native-layers", "AM_contract_runtime_layers"),
+        ("native-config", "AM_contract_runtime_config"),
+        ("no-running-descriptor", "AM_contract_container_descriptor"),
+        ("platform", "AM_contract_container_descriptor"),
+        ("container-ref", "AM_contract_container_image"),
+        ("image-exit", "AM_contract_native_status"),
+    ),
+)
+def test_deploy29_running_alertmanager_off_profile(
+    alertmanager_contract_inputs: tuple[Path, dict[str, object]], fault: str, diagnostic: str
+) -> None:
+    root, model = alertmanager_contract_inputs
+    helper = root / "fetcher.py"
+    _, image = _deploy29_images(root / "image-manifest.json", helper, fault)
+    ref = image["RepoDigests"][0]
+    compose = root / "docker-compose.staging.yaml"
+    compose.write_text(compose.read_text().replace(ALERTMANAGER_RUNTIME_REF, ref))
+    services = model["services"]
+    assert isinstance(services, dict)
+    services["alertmanager"]["image"] = ref
+    container = _deploy29_container(image, "deploy")
+    if fault == "missing":
+        del image["Descriptor"]
+    elif fault == "size":
+        image["Descriptor"]["size"] = True
+    elif fault == "media":
+        image["Descriptor"]["mediaType"] = prometheus_source.OCI_CONFIG
+    elif fault == "ambiguous":
+        image["RepoDigests"].append(alertmanager_source._ALERT_OLD_RUNTIME_REF)
+    elif fault == "wrong-ref":
+        image["RepoDigests"] = ["example.invalid/alertmanager@" + image["Id"]]
+    elif fault == "native-layers":
+        image["RootFS"]["Layers"].reverse()
+    elif fault == "native-config":
+        image["Config"]["User"] = "0"
+    elif fault == "no-running-descriptor":
+        del container["ImageManifestDescriptor"]
+    elif fault == "platform":
+        container["ImageManifestDescriptor"]["platform"]["architecture"] = "arm64"
+    elif fault == "container-ref":
+        container["Config"]["Image"] = "example.invalid/alertmanager@" + image["Id"]
+    actual = _run_alertmanager_pure_contract(
+        root, model, runtime="accepted", native=(helper, container, image), fault=fault
+    )
+    if diagnostic:
+        assert actual.returncode != 0 and diagnostic in actual.stderr, actual.stderr
+        assert actual.stdout == ""
+    else:
+        assert actual.returncode == 0 and actual.stdout == "off\n", actual.stderr
+
+
+def test_alertmanager_trusted_helper_readers_bind_complete_current_source_bytes() -> None:
+    """Reader consistency only; hashes do not grant independent trust or authorization."""
+    expected = hashlib.sha256(
+        (REPO_ROOT / "scripts/ci/fetch_docker_source_artifacts.py").read_bytes()
+    ).hexdigest()
+    for relative in ("scripts/deploy.sh", "scripts/deploy_production.sh"):
+        assert re.findall(
+            r'ALERTMANAGER_CONTRACT_HELPER_SHA256="([0-9a-f]{64})"',
+            (REPO_ROOT / relative).read_text(),
+        ) == [expected]
+
+
+@pytest.mark.parametrize("current", [False, True])
+def test_alertmanager_compiler_epoch_is_exact(current: bool) -> None:
+    compiler = "go1.27.3" if current else "go1.27.2"
+    raw = (
+        f"/out/alertmanager: {compiler}\n"
+        "\tpath\tgithub.com/prometheus/alertmanager/cmd/alertmanager\n"
+        "\tmod\tgithub.com/prometheus/alertmanager\t(devel)\n"
+        "\tdep\tgolang.org/x/net\tv0.60.0\n"
+        "\tdep\tgoogle.golang.org/grpc\tv1.83.2\n"
+        "\tbuild\tCGO_ENABLED=0\n\tbuild\tGOOS=linux\n\tbuild\tGOARCH=amd64\n"
+        "\tbuild\t-tags=netgo\n\tbuild\t-trimpath=true\n"
+    ).encode()
+    assert (
+        alertmanager_source._alertmanager_build_information(
+            raw,
+            "alertmanager",
+            current=current,
+            compiler_artifact=prometheus_source.RETAINED_GO if (current) else prometheus_source.GO,
+        )["Go"]
+        == compiler
+    )
+    with pytest.raises(prometheus_source.QualificationError, match="AM_actual_Go_build_version"):
+        alertmanager_source._alertmanager_build_information(
+            raw,
+            "alertmanager",
+            current=not current,
+            compiler_artifact=(
+                prometheus_source.RETAINED_GO if (not current) else prometheus_source.GO
+            ),
+        )
+
+
+def _synthetic_AM_negative_control(current: bool, ca_severity: str = "HIGH") -> dict[str, Any]:
+    """Parser fixtures only; they never claim native scanner execution."""
+    affected = [
+        ("CVE-2026-84445", "pkg:golang/google.golang.org/grpc@v1.83.1"),
+        ("CVE-2026-78669", "pkg:golang/golang.org/x/net@v0.58.0"),
+        ("CVE-2026-78669", "pkg:golang/stdlib@v1.26.8"),
+        ("CVE-2026-78667", "pkg:golang/stdlib@v1.26.8"),
+        ("CVE-2026-97031", "pkg:golang/stdlib@v1.26.8"),
+    ]
+    if current:
+        affected.append(("CVE-2026-111943", "pkg:golang/stdlib@v1.26.8"))
+    return {
+        "ArtifactType": "container_image",
+        "Metadata": {"ImageID": "synthetic-control"},
+        "Results": [
+            {
+                "Target": target,
+                "Class": "lang-pkgs",
+                "Type": "gobinary",
+                "Packages": [{"Name": "stdlib", "Version": "v1.26.8"}],
+                "Vulnerabilities": [
+                    {
+                        "VulnerabilityID": cve,
+                        "PkgIdentifier": {"PURL": purl},
+                        "Severity": ca_severity if cve == "CVE-2026-111943" else "HIGH",
+                    }
+                    for cve, purl in affected
+                ],
+            }
+            for target in ("bin/alertmanager", "bin/amtool")
+        ],
+    }
+
+
+@pytest.mark.parametrize("current,ca_severity", [(False, "HIGH"), (True, "HIGH"), (True, "MEDIUM")])
+def test_alertmanager_negative_control_keeps_disjoint_epochs(
+    current: bool, ca_severity: str
+) -> None:
+    report = _synthetic_AM_negative_control(current, ca_severity)
+    original = json.dumps(report, sort_keys=True)
+    result = alertmanager_source._alertmanager_vulnerability_control(
+        report, "synthetic-control", current=current
+    )
+    assert result == {
+        "scope": "KNOWN_VULNERABLE_CONTROL_ONLY_NEVER_CANDIDATE",
+        "known_HIGH_occurrences": 12 if current and ca_severity == "HIGH" else 10,
+        "all_severity_findings_retained": True,
+        "image_config": "synthetic-control",
+    }
+    assert json.dumps(report, sort_keys=True) == original
+    with pytest.raises(prometheus_source.QualificationError, match="inventory_changed_HOLD"):
+        alertmanager_source._alertmanager_vulnerability_control(
+            report, "synthetic-control", current=not current
+        )
+    if not current:
+        for severity in ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"):
+            with pytest.raises(
+                prometheus_source.QualificationError, match="inventory_changed_HOLD"
+            ):
+                alertmanager_source._alertmanager_vulnerability_control(
+                    _synthetic_AM_negative_control(True, severity), "synthetic-control"
+                )
+
+
+@pytest.mark.parametrize("severity", ["UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"])
+@pytest.mark.parametrize("current", [False, True])
+def test_alertmanager_historical_control_retains_non062_lower_severity(
+    current: bool, severity: str
+) -> None:
+    report = _synthetic_AM_negative_control(current)
+    for row in report["Results"]:
+        row["Vulnerabilities"].append(
+            {
+                "VulnerabilityID": "CVE-2026-78661",
+                "Severity": severity,
+                "PkgIdentifier": {"PURL": "pkg:golang/golang.org/x/net@v0.58.0"},
+            }
+        )
+    plan = {"state": "DECLARED_ONLY_COMPILER_HOLD"}
+    assert "derivation_epoch" not in plan
+    before = json.dumps(report, sort_keys=True)
+    if severity in ("HIGH", "CRITICAL"):
+        with pytest.raises(prometheus_source.QualificationError, match="inventory_changed_HOLD"):
+            alertmanager_source._alertmanager_vulnerability_control(
+                report, "synthetic-control", current=current, qualification_plan=plan
+            )
+    else:
+        result = alertmanager_source._alertmanager_vulnerability_control(
+            report, "synthetic-control", current=current, qualification_plan=plan
+        )
+        assert result == {
+            "scope": "KNOWN_VULNERABLE_CONTROL_ONLY_NEVER_CANDIDATE",
+            "known_HIGH_occurrences": 12 if current else 10,
+            "all_severity_findings_retained": True,
+            "image_config": "synthetic-control",
+        }
+    assert json.dumps(report, sort_keys=True) == before
+
+
+@pytest.mark.parametrize("ca_severity", ["HIGH", "MEDIUM"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "missing",
+        "both-missing",
+        "extra",
+        "duplicate",
+        "duplicate-CA",
+        "duplicate-CA-low",
+        "target",
+        "PURL",
+        "missing-PURL",
+        "malformed-PURL",
+        "secret",
+        "class",
+        "type",
+        "wrong-class-CA-copy",
+        "wrong-class-HC-copy",
+        "CA-low",
+        "CA-unknown",
+        "CA-critical",
+        "CA-mixed",
+        "CA-malformed",
+        "other-HIGH-rescore",
+    ],
+)
+def test_alertmanager_current_negative_control_rejects_incomplete_or_changed_report(
+    fault: str,
+    ca_severity: str,
+) -> None:
+    report = _synthetic_AM_negative_control(True, ca_severity)
+    row = report["Results"][0]
+    ca_finding = row["Vulnerabilities"][-1]
+    diagnostic = "AM_known_vulnerable_control_inventory_changed_HOLD"
+    if fault == "missing":
+        row["Vulnerabilities"].pop()
+    elif fault == "both-missing":
+        for result in report["Results"]:
+            result["Vulnerabilities"].pop()
+    elif fault == "extra":
+        row["Vulnerabilities"].append(
+            {
+                "VulnerabilityID": "CVE-unexpected",
+                "Severity": "HIGH",
+                "PkgIdentifier": {"PURL": "pkg:golang/other@v1"},
+            }
+        )
+    elif fault == "duplicate":
+        row["Vulnerabilities"].append(dict(row["Vulnerabilities"][0]))
+    elif fault in ("duplicate-CA", "duplicate-CA-low"):
+        duplicate = dict(ca_finding)
+        if fault == "duplicate-CA-low":
+            duplicate["Severity"] = "LOW"
+        row["Vulnerabilities"].append(duplicate)
+    elif fault == "target":
+        row["Target"] = "usr/bin/alertmanager"
+    elif fault == "PURL":
+        ca_finding["PkgIdentifier"]["PURL"] = "pkg:golang/stdlib@v1.27.3"
+    elif fault == "missing-PURL":
+        ca_finding["PkgIdentifier"].pop("PURL")
+        diagnostic = "AM_vulnerable_control_PURL"
+    elif fault == "malformed-PURL":
+        ca_finding["PkgIdentifier"] = []
+        diagnostic = "AM_vulnerable_control_PURL"
+    elif fault == "secret":
+        row["Secrets"] = [{"Match": "synthetic-only"}]
+        diagnostic = "AM_vulnerable_control_result"
+    elif fault in ("class", "type"):
+        row["Class" if fault == "class" else "Type"] = "unexpected"
+    elif fault in ("wrong-class-CA-copy", "wrong-class-HC-copy"):
+        # Legitimate targets stay present; a copied target cannot grant row authority.
+        report["Results"].append(
+            {
+                "Target": row["Target"],
+                "Class": "os-pkgs",
+                "Type": "alpine",
+                "Vulnerabilities": [
+                    dict(
+                        ca_finding if fault == "wrong-class-CA-copy" else row["Vulnerabilities"][0]
+                    )
+                ],
+            }
+        )
+    elif fault in ("CA-low", "CA-unknown", "CA-critical", "CA-malformed"):
+        ca_finding["Severity"] = {
+            "CA-low": "LOW",
+            "CA-unknown": "UNKNOWN",
+            "CA-critical": "CRITICAL",
+            "CA-malformed": None,
+        }[fault]
+        if fault == "CA-malformed":
+            diagnostic = "AM_vulnerable_control_finding"
+    elif fault == "CA-mixed":
+        ca_finding["Severity"] = "HIGH" if ca_severity == "MEDIUM" else "MEDIUM"
+    else:
+        row["Vulnerabilities"][0]["Severity"] = "MEDIUM"
+    with pytest.raises(prometheus_source.QualificationError, match=diagnostic):
+        alertmanager_source._alertmanager_vulnerability_control(
+            report, "synthetic-control", current=True
+        )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [None, "extra", "missing", "hash", "mode", "duplicate-row", "path", "empty", "directory"],
+)
+def test_alertmanager_current_support_transport_is_complete(
+    tmp_path: Path, fault: str | None
+) -> None:
+    api_raw = b'{"synthetic":true}\n'
+    rows = [
+        {
+            "path": "GitHub-1.json",
+            "size": len(api_raw),
+            "mode": 0o600,
+            "sha256": hashlib.sha256(api_raw).hexdigest(),
+        }
+    ]
+    if fault == "hash":
+        rows[0]["sha256"] = "0" * 64
+    elif fault == "mode":
+        rows[0]["mode"] = 0o644
+    elif fault == "duplicate-row":
+        rows.append(dict(rows[0]))
+    elif fault == "path":
+        rows[0]["path"] = "../GitHub-1.json"
+    elif fault == "empty":
+        rows.clear()
+    archive = tmp_path / "support.zip"
+    members = {
+        "input-inspection.json": b"{}",
+        "native-support/artifact-payload-members.json": b"{}",
+    }
+    if fault != "missing":
+        members["github-read-evidence/GitHub-1.json"] = api_raw
+    if fault == "extra":
+        members["unaccounted.txt"] = b"surplus"
+    with zipfile.ZipFile(archive, "w") as out:
+        for name, raw in members.items():
+            info = zipfile.ZipInfo(name)
+            info.external_attr = (stat.S_IFREG | 0o600) << 16
+            out.writestr(info, raw)
+        if fault == "directory":
+            out.writestr("unaccounted/", b"")
+    with zipfile.ZipFile(archive) as retained:
+
+        def check() -> None:
+            alertmanager_source._alertmanager_current_support_transport(
+                retained,
+                retained.infolist(),
+                {"native-support/artifact-payload-members.json"},
+                {"github_read_evidence": rows},
+            )
+
+        if fault is None:
+            check()
+        else:
+            with pytest.raises(prometheus_source.QualificationError):
+                check()
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "terminal"),
+    [
+        (("404", "ok"), ""),
+        (("500", "502", "ok"), ""),
+        (("503-after", "ok"), ""),
+        (("429-after", "ok"), ""),
+        (("reset", "ok"), ""),
+        (("wrapped-timeout", "ok"), ""),
+        (("reset", "wrapped-reset", "timeout"), "temporary transport failure on attempt 3"),
+        (("429-long",), "HTTP 429 on attempt 1"),
+        (("429-invalid",), "Invalid support metadata retry delay"),
+        (("wrapped-tls",), "transport failed"),
+        (("unknown-url-error",), "transport failed"),
+        (("404", "404", "404"), "HTTP 404 on attempt 3"),
+        (("504", "504", "504"), "HTTP 504 on attempt 3"),
+        (("403",), "HTTP 403 on attempt 1"),
+        (("401",), "HTTP 401 on attempt 1"),
+        (("501",), "HTTP 501 on attempt 1"),
+        (("503-long",), "HTTP 503 on attempt 1"),
+        (("tls",), "transport failed"),
+        (("redirect",), "HTTP 302 on attempt 1"),
+        (("invalid-json",), "JSONDecodeError"),
+        (("wrong-digest",), "AM_support_uploaded_archive_identity"),
+        (("oversized",), "metadata exceeds its bound"),
+    ],
+)
+def test_alertmanager_S_reads_only_its_fresh_upload_before_validating(
+    tmp_path: Path,
+    outcomes: tuple[str, ...],
+    terminal: str,
+) -> None:
+    import textwrap
+
+    job = yaml.safe_load(CD_WORKFLOW_PATH.read_bytes())["jobs"]["alertmanager-input-inspection"]
+    step = next(
+        s
+        for s in job["steps"]
+        if s["name"] == "Verify the completed support upload identity and size"
+    )
+    assert step["if"] == "success()" and step["timeout-minutes"] == 1
+    assert "timeout --kill-after=1s 55s python3 -B -E -s -S -" in step["run"]
+    trace = tmp_path / "native-requests"
+    native = textwrap.dedent("""
+        import io, json, os, ssl, time, urllib.error, urllib.request, urllib.response
+        from email.message import Message
+        from pathlib import Path
+        trace = Path(os.environ["FIXTURE_TRACE"])
+        outcomes = iter(json.loads(os.environ["FIXTURE_RESPONSES"]))
+        now = time.monotonic()
+        time.monotonic = lambda: now
+        def wait(delay):
+            global now
+            now += delay
+            with trace.open("a") as stream: print("wait", delay, file=stream)
+        time.sleep = wait
+        def exchange(handler, request):
+            assert request.get_method() == "GET"
+            assert request.full_url == "https://api.github.com/repos/Katsiarynakavaleuskaya/PulsePlate/actions/artifacts/33"
+            assert request.get_header("Authorization") == "Bearer " + os.environ["GH_TOKEN"]
+            assert 0 < request.timeout <= 12
+            item = next(outcomes)
+            with trace.open("a") as stream: print("GET", item, file=stream)
+            headers = Message()
+            status = int(item[:3]) if item[:3].isdigit() else 302 if item == "redirect" else 200
+            if item == "tls": raise ssl.SSLCertVerificationError("PRIVATE-TRANSPORT")
+            if item == "wrapped-tls": raise urllib.error.URLError(ssl.SSLCertVerificationError("PRIVATE-TRANSPORT"))
+            if item == "timeout": raise TimeoutError("PRIVATE-TRANSPORT")
+            if item == "wrapped-timeout": raise urllib.error.URLError(TimeoutError("PRIVATE-TRANSPORT"))
+            if item == "reset": raise ConnectionResetError("PRIVATE-TRANSPORT")
+            if item == "wrapped-reset": raise urllib.error.URLError(ConnectionResetError("PRIVATE-TRANSPORT"))
+            if item == "unknown-url-error": raise urllib.error.URLError("PRIVATE-TRANSPORT")
+            if item == "redirect": headers["Location"] = "https://foreign.invalid/redacted"
+            if item in ("503-after", "429-after"): headers["Retry-After"] = "3"
+            if item in ("503-long", "429-long"): headers["Retry-After"] = "999"
+            if item == "429-invalid": headers["Retry-After"] = "PRIVATE-TRANSPORT"
+            body = os.environ["FIXTURE_BODY"].encode()
+            if item == "invalid-json" or status != 200: body = b"PRIVATE-TRANSPORT"
+            if item == "oversized": body = b"x" * 65537
+            res = urllib.response.addinfourl(io.BytesIO(body), headers, request.full_url, status)
+            res.msg = "status"
+            return res
+        urllib.request.HTTPSHandler.https_open = exchange
+    """)
+    # Use the actual workflow body, canonical no-redirect HTTPS opener and strict S verifier.
+    digest = hashlib.sha256(b"synthetic support ZIP").hexdigest()
+    sha = "a" * 40
+    artifact = {
+        "id": 33,
+        "expired": False,
+        "size_in_bytes": 1024,
+        "digest": "sha256:" + ("0" * 64 if "wrong-digest" in outcomes else digest),
+        "name": "alertmanager-input-inspection-22-1",
+        "workflow_run": {
+            "id": 22,
+            "head_sha": sha,
+            "repository_id": 1043311030,
+            "head_repository_id": 1043311030,
+        },
+    }
+    result = subprocess.run(
+        [sys.executable, "-B", "-E", "-s", "-S", "-c", native + _prometheus_cd_python(step)],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+        env={
+            "GH_TOKEN": "synthetic-support-only",
+            "AM_ARTIFACT_DIGEST": digest,
+            "AM_ARTIFACT_ID": "33",
+            "GITHUB_RUN_ID": "22",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_SHA": sha,
+            "FIXTURE_TRACE": str(trace),
+            "FIXTURE_RESPONSES": json.dumps(outcomes),
+            "FIXTURE_BODY": json.dumps(artifact),
+        },
+    )
+    assert (result.returncode != 0) == bool(terminal), result.stderr
+    if terminal:
+        assert terminal in result.stderr
+    assert (
+        "PRIVATE-TRANSPORT" not in result.stderr and "synthetic-support-only" not in result.stderr
+    )
+    assert result.stdout == ""
+    lines = trace.read_text().splitlines()
+    assert [line for line in lines if line.startswith("GET ")] == [
+        "GET " + status for status in outcomes
+    ]
+    expected = (
+        [3.0]
+        if outcomes[0] in ("503-after", "429-after")
+        else [float(i) for i in range(1, len(outcomes))]
+    )
+    assert [float(line.split()[1]) for line in lines if line.startswith("wait ")] == expected
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "one-over",
+        "empty",
+        "expired",
+        "digest",
+        "other-run",
+        "other-source",
+        "foreign",
+        "other-name",
+        "wrong-id",
+    ],
+)
+def test_alertmanager_requires_actual_completed_S_upload(fault: str | None) -> None:
+    source = "1" * 40
+    env = {
+        "GITHUB_RUN_ID": "22",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "AM_ARTIFACT_ID": "33",
+        "AM_ARTIFACT_DIGEST": "a" * 64,
+        "GITHUB_SHA": source,
+    }
+    record = {
+        "id": 34 if fault == "wrong-id" else 33,
+        "expired": fault == "expired",
+        "size_in_bytes": (
+            0
+            if fault == "empty"
+            else alertmanager_source._ALERT_S_ARCHIVE_BYTES + int(fault == "one-over")
+        ),
+        "digest": "sha256:" + ("b" if fault == "digest" else "a") * 64,
+        "name": "other" if fault == "other-name" else "alertmanager-input-inspection-22-1",
+        "workflow_run": {
+            "id": 23 if fault == "other-run" else 22,
+            "head_sha": "2" * 40 if fault == "other-source" else source,
+            "repository_id": 1043311030,
+            "head_repository_id": 7 if fault == "foreign" else 1043311030,
+        },
+    }
+    if fault is None:
+        alertmanager_source._alertmanager_support_upload(record, env)
+    else:
+        with pytest.raises(
+            prometheus_source.QualificationError, match="AM_support_uploaded_archive_identity"
+        ):
+            alertmanager_source._alertmanager_support_upload(record, env)
+
+
+@pytest.mark.parametrize(
+    "name,minimum,maximum,diagnostic",
+    [
+        ("native-support/trivy-cache/db/trivy.db", 1, 2048 * 1024**2, "DB_size"),
+        ("native-support/trivy", 0, 192 * 1024**2, "native_size"),
+        ("native-support/artifact-payload-members.json", 1, 2 * 1024**2, "size"),
+        ("native-support/evidence/native-report.json", 0, 16 * 1024**2, "native_size"),
+        ("github-read-evidence/GitHub-1.stdout", 0, 16 * 1024**2, "API_size"),
+        ("input-inspection.json", 1, 2 * 1024**2, "inspection_size"),
+    ],
+)
+def test_alertmanager_support_file_resource_boundaries(
+    name: str, minimum: int, maximum: int, diagnostic: str
+) -> None:
+    budget = alertmanager_source._alertmanager_support_sizes
+    assert budget([(name, minimum)]) == minimum
+    assert budget([(name, maximum)]) == maximum
+    with pytest.raises(prometheus_source.QualificationError, match="size"):
+        budget([(name, minimum - 1)])
+    with pytest.raises(prometheus_source.QualificationError, match=diagnostic):
+        budget([(name, maximum + 1)])
+
+
+def test_alertmanager_support_retains_the_observed_db_and_requires_its_footer() -> None:
+    """CD 49179045127 reached cleanup with a larger, otherwise admitted database."""
+    budget = alertmanager_source._alertmanager_support_sizes
+    files = [
+        ("native-support/trivy-cache/db/trivy.db", 2_002_374_656),
+        ("native-support/trivy", 168_456_354),
+        ("native-support/known-vulnerable-control.tar", 82_738_176),
+        ("native-support/empty-docker-config/cli-plugins/docker-buildx", 65_798_306),
+        ("github-read-evidence/GitHub-1.stdout", 1),
+        ("input-inspection.json", 382_092),
+    ]
+    with pytest.raises(prometheus_source.QualificationError, match="AM_support_required_classes"):
+        budget(files, complete=True)
+    files.append(("native-support/artifact-payload-members.json", 2 * 1024**2))
+    assert budget(files, complete=True) == sum(size for _, size in files)
+
+
+def test_alertmanager_support_accounts_for_all_four_classes_and_shared_space() -> None:
+    budget = alertmanager_source._alertmanager_support_sizes
+    mib = 1024**2
+    # Two admitted class limits can fill the independent expanded ceiling.
+    db = ("native-support/trivy-cache/db/trivy.db", 2048 * mib)
+    native = [("native-support/a", 192 * mib), ("native-support/b", 192 * mib - 3)]
+    footer = ("native-support/artifact-payload-members.json", 1)
+    api = ("github-read-evidence/GitHub-1.stdout", 1)
+    inspection = ("input-inspection.json", 1)
+    files = [db, *native, footer, api, inspection]
+    assert budget(files, complete=True) == 2432 * mib
+    for omitted in (db, footer, api, inspection):
+        with pytest.raises(prometheus_source.QualificationError, match="required_classes"):
+            budget((row for row in files if row != omitted), complete=True)
+    for extra, diagnostic in (
+        (("native-support/c", 1), "AM_support_size"),
+        (("native-support/c", 4), "AM_support_native_size"),
+        (db, "AM_support_DB_size"),
+        (("other", 0), "AM_support_inspection_size"),
+        (("github-read-evidence/other", 0), "AM_support_inspection_size"),
+    ):
+        with pytest.raises(prometheus_source.QualificationError, match=diagnostic):
+            budget([*files, extra], complete=True)
+    api_sizes = [(f"github-read-evidence/GitHub-{i}.stdout", 16 * mib) for i in (1, 2)]
+    assert budget(api_sizes) == 32 * mib
+    with pytest.raises(prometheus_source.QualificationError, match="API_size"):
+        budget([*api_sizes, ("github-read-evidence/GitHub-3.stdout", 1)])
+
+
+def test_alertmanager_support_member_counts_and_disk_reserve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    budget = alertmanager_source._alertmanager_support_sizes
+    native = [(f"native-support/file-{i}", 0) for i in range(256)]
+    api = [(f"github-read-evidence/GitHub-{i+1}.stdout", 0) for i in range(768)]
+    assert budget(native + api) == 0
+    for members, extra, diagnostic in (
+        (native, ("native-support/extra", 0), "native_size"),
+        (api, ("github-read-evidence/GitHub-769.stderr", 0), "API_size"),
+        (native + api, ("input-inspection.json", 1), "AM_support_size"),
+    ):
+        with pytest.raises(prometheus_source.QualificationError, match=diagnostic):
+            budget([*members, extra])
+    current = shutil.disk_usage(tmp_path)
+    required = 8192
+    free_at_boundary = required + alertmanager_source._ALERT_S_FREE_RESERVE
+    for free in (free_at_boundary, free_at_boundary - 1):
+        monkeypatch.setattr(shutil, "disk_usage", lambda _: current._replace(free=free))
+        if free == free_at_boundary:
+            alertmanager_source._alertmanager_support_space(tmp_path, required)
+        else:
+            with pytest.raises(prometheus_source.QualificationError, match="AM_support_free_space"):
+                alertmanager_source._alertmanager_support_space(tmp_path, required)
+
+
+def test_alertmanager_support_bounds_zip_metadata_without_restricting_member_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Force a real ZIP64 end record, including its locator, without a multi-GiB fixture.
+    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 1024)
+    path = tmp_path / "S.zip"
+    payload_size = 2 * 1024**2
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED) as producer:
+        producer.comment = b"valid uploader comment"
+        with producer.open("payload", "w", force_zip64=True) as member:
+            member.write(b"a" * payload_size)
+    with alertmanager_source._AlertmanagerSupportZipStream(io.FileIO(path, "rb")) as source:
+        with pytest.raises(prometheus_source.QualificationError, match="AM_support_ZIP_directory"):
+            source.read()
+        with zipfile.ZipFile(source) as archive:
+            assert archive.comment == b"valid uploader comment"
+            assert archive.getinfo("payload").compress_type == zipfile.ZIP_STORED
+            source.reading_directory = False
+            assert archive.read("payload") == b"a" * payload_size
+    bad_path = tmp_path / "oversized-directory.zip"
+    with zipfile.ZipFile(bad_path, "w") as producer:
+        for index in range(20):
+            producer.writestr(str(index) + "x" * 60000, b"")
+    with (
+        alertmanager_source._AlertmanagerSupportZipStream(io.FileIO(bad_path, "rb")) as source,
+        pytest.raises(prometheus_source.QualificationError, match="AM_support_ZIP_directory"),
+        zipfile.ZipFile(source),
+    ):
+        pytest.fail("an oversized ZIP directory was allocated")
+
+
+@pytest.mark.parametrize(
+    ("hook", "job", "native", "diagnostic"),
+    [
+        ("60", "215", "40", None),
+        ("150", "305", "40", None),
+        ("150", "306", "40", None),
+        ("205", "360", "40", None),
+        ("59", "360", "40", "AM_lint_step_budget"),
+        ("206", "360", "40", "AM_lint_step_budget"),
+        ("0150", "305", "40", "AM_lint_step_budget"),
+        ("150.0", "305", "40", "AM_lint_step_budget"),
+        ("150", " 305", "40", "AM_caller_job_budget_shape"),
+        ("150", "3e2", "40", "AM_caller_job_budget_shape"),
+        ("60", "190", "40", "AM_caller_maintained_steps_and_margin"),
+        ("60", "214", "40", "AM_caller_maintained_steps_and_margin"),
+        ("150", "304", "40", "AM_caller_maintained_steps_and_margin"),
+        ("205", "359", "40", "AM_caller_maintained_steps_and_margin"),
+        ("205", "361", "40", "AM_caller_maintained_steps_and_margin"),
+        ("150", "305", "41", "AM_generic_native_step_budget"),
+    ],
+)
+def test_alertmanager_ci_lint_budget_preserves_native_caps(
+    monkeypatch: pytest.MonkeyPatch, hook: str, job: str, native: str, diagnostic: str | None
+) -> None:
+    phases = {
+        "PREP_SECONDS": 600,
+        "PAIR_SECONDS": 1800,
+        "SECURITY_SECONDS": 1800,
+        "NATIVE_SECONDS": 2400,
+        "PUBLICATION_SECONDS": 1800,
+        "CLEANUP_SECONDS": 45,
+        "NATIVE_CLEANUP_SECONDS": 120,
+        "SCAN_TIMEOUT_SECONDS": 300,
+        "SCAN_PROCESS_SECONDS": 330,
+    }
+    for key, value in phases.items():
+        monkeypatch.setenv("ALERTMANAGER_" + key, str(value))
+    for key, value in {
+        "CALLER_KIND": "ci-lint",
+        "HISTORY_SECONDS": "1800",
+        "JOB_TIMEOUT_MINUTES": job,
+        "GENERIC_NATIVE_MINUTES": native,
+        "LINT_CHECK_MINUTES": hook,
+    }.items():
+        monkeypatch.setenv("ALERTMANAGER_" + key, value)
+    if diagnostic is None:
+        assert alertmanager_source._alertmanager_limits(caller=True, prepare=True) == {
+            **phases,
+            "PREP_SECONDS": 1800,
+        }
+    else:
+        with pytest.raises(prometheus_source.QualificationError, match=diagnostic):
+            alertmanager_source._alertmanager_limits(caller=True, prepare=True)
+
+
+@pytest.mark.parametrize(
+    "fault", [None, "missing", "duplicate", "pending", "attempt", "foreign", "artifact"]
+)
+def test_alertmanager_current_inputs_select_exact_actual_predecessor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None
+) -> None:
+    source_sha = "a" * 40
+    run = {
+        "id": 101,
+        "head_sha": source_sha,
+        "head_branch": "codex/python-setup-security-stabilization",
+        "run_attempt": 1,
+        "status": "completed",
+        "conclusion": "success",
+    }
+    if fault == "pending":
+        run["status"] = "in_progress"
+    elif fault == "attempt":
+        run["run_attempt"] = 2
+    elif fault == "foreign":
+        run["head_branch"] = "unrelated-owner"
+    runs = [] if fault == "missing" else [run]
+    if fault == "duplicate":
+        runs.append({**run, "id": 102})
+    artifact = {
+        "id": 201,
+        "name": "alertmanager-module-qualification-101-1",
+        "digest": "sha256:" + "b" * 64,
+    }
+    observed: list[tuple[Any, ...]] = []
+
+    class API:
+        def json(self, endpoint: str) -> dict[str, int]:
+            return {"total_count": len(runs) if "/workflows/" in endpoint else 1}
+
+        def pages(self, endpoint: str, key: str, count: int) -> list[dict[str, Any]]:
+            if key == "workflow_runs":
+                return runs
+            identifier = int(endpoint.split("/runs/")[1].split("/")[0])
+            if key == "jobs":
+                return [
+                    {
+                        "id": identifier + 1000,
+                        "name": "alertmanager-module-qualification",
+                        "run_id": identifier,
+                        "head_sha": source_sha,
+                        "status": "completed",
+                        "conclusion": "success",
+                    }
+                ]
+            return (
+                []
+                if fault == "artifact"
+                else [{**artifact, "name": f"alertmanager-module-qualification-{identifier}-1"}]
+            )
+
+    def authenticated(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        observed.append((args, kwargs))
+        return {"run": args[1], "artifact": args[2], "source": args[3]}
+
+    monkeypatch.delenv("GITHUB_RUN_ID", raising=False)
+    monkeypatch.setattr(alertmanager_source, "_alertmanager_authenticated_inputs", authenticated)
+    arguments = {
+        "kind": "qualification",
+        "source_files": {path: "c" * 64 for path in alertmanager_source._ALERT_Q_SOURCE_FILES},
+    }
+    if fault is None:
+        result = alertmanager_source._alertmanager_current_inputs(
+            API(), source_sha, tmp_path / "qualification.zip", **arguments
+        )
+        assert result == {"run": 101, "artifact": 201, "source": source_sha}
+        assert len(observed) == 1
+        assert observed[0][1]["current_artifact_digest"] == artifact["digest"]
+        assert observed[0][1]["current_source_files"] == arguments["source_files"]
+    else:
+        with pytest.raises(prometheus_source.QualificationError):
+            alertmanager_source._alertmanager_current_inputs(
+                API(), source_sha, tmp_path / "qualification.zip", **arguments
+            )
+        assert observed == []
+
+
+def test_historical_AM_oracle_is_independent_of_current_static_data(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before = _historical_AM_scan_oracle()
+    monkeypatch.setattr(alertmanager_source, "_ALERT_CURRENT_SCAN_ORACLE", {})
+    assert _historical_AM_scan_oracle() == before
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "missing",
+        "both-missing",
+        "duplicate-low",
+        "duplicate-high",
+        "wrong-row",
+        "wrong-purl",
+        "wrong-target",
+        "wrong-class",
+        "unknown",
+        "critical",
+        "mixed",
+        "epoch",
+        "inputs",
+        "not-current",
+    ],
+)
+def test_alertmanager_negative_control_062_exact_fourteen_and_all_severity_identity(
+    fault: str | None,
+) -> None:
+    report = _synthetic_AM_negative_control(True)
+    plan = {
+        "derivation_epoch": alertmanager_source._ALERT_XNET062_METADATA_EPOCH,
+        "command_module_inputs": {"alertmanager": {}, "amtool": {}},
+    }
+    for row in report["Results"]:
+        row["Vulnerabilities"].append(
+            {
+                "VulnerabilityID": "CVE-2026-97054",
+                "Severity": "UNKNOWN",
+                "PkgIdentifier": {"PURL": "pkg:golang/stdlib@v1.26.8"},
+            }
+        )
+        row["Vulnerabilities"].append(
+            {
+                "VulnerabilityID": "CVE-2026-78661",
+                "Severity": "HIGH",
+                "PkgIdentifier": {"PURL": "pkg:golang/golang.org/x/net@v0.58.0"},
+            }
+        )
+    if fault == "missing":
+        report["Results"][0]["Vulnerabilities"].pop()
+    elif fault == "both-missing":
+        for row in report["Results"]:
+            row["Vulnerabilities"].pop()
+    elif fault == "duplicate-high":
+        report["Results"][0]["Vulnerabilities"].append(
+            dict(report["Results"][0]["Vulnerabilities"][-1])
+        )
+    elif fault == "wrong-target":
+        report["Results"][0]["Target"] = "bin/other"
+    elif fault == "wrong-class":
+        report["Results"][0]["Class"] = "os-pkgs"
+    elif fault in ("unknown", "critical", "mixed"):
+        for row in report["Results"]:
+            row["Vulnerabilities"][-1]["Severity"] = (
+                "CRITICAL" if fault == "critical" else "UNKNOWN"
+            )
+            if fault == "mixed":
+                break
+    elif fault == "epoch":
+        plan["derivation_epoch"] = "unrecognized"
+    elif fault == "inputs":
+        plan["command_module_inputs"] = {"alertmanager": {}}
+    elif fault in ("duplicate-low", "wrong-row"):
+        finding = {
+            "VulnerabilityID": "CVE-2026-78661",
+            "Severity": "LOW",
+            "PkgIdentifier": {"PURL": "pkg:golang/golang.org/x/net@v0.58.0"},
+        }
+        if fault == "wrong-row":
+            report["Results"].append(
+                {
+                    "Target": "bin/alertmanager",
+                    "Class": "os-pkgs",
+                    "Type": "alpine",
+                    "Vulnerabilities": [finding],
+                }
+            )
+        else:
+            report["Results"][0]["Vulnerabilities"].append(finding)
+    elif fault == "wrong-purl":
+        report["Results"][0]["Vulnerabilities"][-1]["PkgIdentifier"][
+            "PURL"
+        ] = "pkg:golang/stdlib@v1.26.8"
+    if fault is not None:
+        with pytest.raises(
+            prometheus_source.QualificationError,
+            match="AM_(known_vulnerable_control|control_062_qualification)",
+        ):
+            alertmanager_source._alertmanager_vulnerability_control(
+                report, "synthetic-control", current=fault != "not-current", qualification_plan=plan
+            )
+    else:
+        observed = alertmanager_source._alertmanager_vulnerability_control(
+            report, "synthetic-control", current=True, qualification_plan=plan
+        )
+        assert observed["known_HIGH_occurrences"] == 14
+        with pytest.raises(prometheus_source.QualificationError):
+            alertmanager_source._alertmanager_vulnerability_control(
+                report, "synthetic-control", current=True
+            )
+
+
+@pytest.mark.parametrize("field", ["ID", "PURL"])
+@pytest.mark.parametrize("malformed", [None, [], {}, 1, True])
+def test_alertmanager_negative_control_consumed_identity_types_before_hash(
+    field: str, malformed: Any
+) -> None:
+    report = _synthetic_AM_negative_control(True)
+    finding = report["Results"][0]["Vulnerabilities"][0]
+    if field == "ID":
+        finding["VulnerabilityID"] = malformed
+    else:
+        finding["PkgIdentifier"]["PURL"] = malformed
+    with pytest.raises(
+        prometheus_source.QualificationError,
+        match="AM_vulnerable_control_" + ("ID_type" if field == "ID" else "PURL"),
+    ):
+        alertmanager_source._alertmanager_vulnerability_control(
+            report, "synthetic-control", current=True
+        )
+
+
+@pytest.mark.parametrize(
+    ("fresh", "severity", "expected_high"),
+    [(False, "UNKNOWN", 14), (True, "MEDIUM", 14), (True, "HIGH", 16)],
+)
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "missing",
+        "duplicate",
+        "mixed",
+        "low",
+        "critical",
+        "wrong-purl",
+        "wrong-target",
+        "extra-high",
+        "extra-critical",
+    ],
+)
+def test_alertmanager_062_old_control_requires_exact_vendor_pair(
+    fresh: bool, severity: str, expected_high: int, fault: str | None
+) -> None:
+    report = _synthetic_AM_negative_control(True)
+    plan = {
+        "derivation_epoch": alertmanager_source._ALERT_XNET062_METADATA_EPOCH,
+        "command_module_inputs": {"alertmanager": {}, "amtool": {}},
+    }
+    for row in report["Results"]:
+        for cve, level, purl in (
+            ("CVE-2026-78661", "HIGH", "pkg:golang/golang.org/x/net@v0.58.0"),
+            ("CVE-2026-97054", severity, "pkg:golang/stdlib@v1.26.8"),
+        ):
+            row["Vulnerabilities"].append(
+                {"VulnerabilityID": cve, "Severity": level, "PkgIdentifier": {"PURL": purl}}
+            )
+    first, second = report["Results"]
+    finding = first["Vulnerabilities"][-1]
+    if fault == "missing":
+        first["Vulnerabilities"].pop()
+    elif fault == "duplicate":
+        first["Vulnerabilities"].append(finding.copy())
+    elif fault == "mixed":
+        finding["Severity"] = "HIGH" if severity == "MEDIUM" else "MEDIUM"
+    elif fault in ("low", "critical"):
+        for row in report["Results"]:
+            row["Vulnerabilities"][-1]["Severity"] = fault.upper()
+    elif fault == "wrong-purl":
+        finding["PkgIdentifier"] = {"PURL": "pkg:golang/stdlib@v1.26.9"}
+    elif fault == "wrong-target":
+        second["Vulnerabilities"].append(first["Vulnerabilities"].pop())
+    elif fault in ("extra-high", "extra-critical"):
+        first["Vulnerabilities"].append(
+            {
+                **finding,
+                "VulnerabilityID": "CVE-unexpected",
+                "Severity": fault.split("-")[1].upper(),
+            }
+        )
+    if fault is None:
+        assert (
+            alertmanager_source._alertmanager_vulnerability_control(
+                report,
+                "synthetic-control",
+                current=True,
+                qualification_plan=plan,
+                fresh_scan=fresh,
+            )["known_HIGH_occurrences"]
+            == expected_high
+        )
+        fresh = not fresh
+    diagnostic = "AM_known_vulnerable_control_inventory_changed_HOLD"
+    if fault == "duplicate":
+        diagnostic += "_duplicate_or_identity"
+    with pytest.raises(prometheus_source.QualificationError, match=f"^{diagnostic}$"):
+        alertmanager_source._alertmanager_vulnerability_control(
+            report,
+            "synthetic-control",
+            current=True,
+            qualification_plan=plan,
+            fresh_scan=fresh,
+        )
+
+
+class _AlertmanagerGitCapture:
+    def _capture(self, argv: list[str], maximum: int, *, environment: dict[str, str]) -> bytes:
+        assert argv[0] == shutil.which("git") and "--no-replace-objects" in argv
+        result = subprocess.run(
+            argv, env=environment, capture_output=True, check=True, timeout=10
+        ).stdout
+        assert len(result) <= maximum
+        return result
+
+
+@pytest.mark.parametrize(
+    "fault", [None, "missing-swap", "extra-byte", "duplicate-source", "policy"]
+)
+def test_alertmanager_2495_only_the_two_regular_compose_images(
+    tmp_path: Path, fault: str | None
+) -> None:
+    from tests.test_docker_runtime_dependency_surface import _publisher_git_fixture_objects
+
+    files = alertmanager_source._ALERT_SELECTION_FILES
+    base = {path: b"other data\n" for path in files}
+    old = b"    image: ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.19-pgvector0.8.6-alpine3.23@sha256:d4437ad4970b4099e4cb7d05b7fa625c7e6959949d1374f1f2d4bd4149ae5fa3\n"
+    new = b"    image: ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc\n"
+    head = base.copy()
+    for path in (files[0], files[2]):
+        base[path] += old
+        head[path] += new
+    if fault == "missing-swap":
+        head[files[2]] = base[files[2]]
+    elif fault == "extra-byte":
+        head[files[0]] += b" "
+    elif fault == "duplicate-source":
+        base[files[0]] += old
+    elif fault == "policy":
+        head[files[4]] += b"# altered\n"
+    assert alertmanager_source._alertmanager_2495_compose_sources(base, head) is (fault is None)
+
+    root = tmp_path / "consumer"
+    _, _, node = _publisher_git_fixture_objects(root)
+
+    def tree(data: dict[str, bytes]) -> dict[str, tuple[str, bytes]]:
+        return {
+            path: ("100644", data.get(path, b"unchanged"))
+            for path in alertmanager_source._ALERT_PROTECTED_INPUT_PATHS
+        }
+
+    before = node(None, tree(base), "base")
+    after = node(before, tree(head), "consumer")
+
+    def admit(special: bool) -> None:
+        alertmanager_source._alertmanager_ordinary_inputs(
+            _AlertmanagerGitCapture(), root, before, after, consumer_2495=special
+        )
+
+    if fault is None:
+        admit(True)
+    else:
+        reason = (
+            "AM_ordinary_protected_change"
+            if fault == "missing-swap"
+            else "AM_ordinary_2495_exact_bytes"
+        )
+        with pytest.raises(prometheus_source.QualificationError, match=f"^{reason}$"):
+            admit(True)
+    with pytest.raises(
+        prometheus_source.QualificationError, match="^AM_ordinary_protected_change$"
+    ):
+        admit(False)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "pins",
+        "mapping",
+        "extra",
+        "altered-caller",
+        "wrong-mapping",
+        "wrong-workflow",
+        "synthetic-merge",
+        "synthetic-wrong-base",
+        "nonbytes-git",
+        "null-parents",
+        "nonstr-parent",
+        "boolean-pr",
+    ],
+)
+@pytest.mark.parametrize("profile", ["transition", "corrective", "owner-first", "owner-second"])
+def test_alertmanager_transition_binds_real_git_successor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, profile: str
+) -> None:
+    corrective = profile == "corrective"
+    designated = profile.startswith("owner-")
+    number = 29 if profile == "owner-second" else 17
+    git = shutil.which("git")
+    assert git is not None
+    repo = tmp_path / "repository"
+    repo.mkdir()
+
+    def command(*args: str) -> bytes:
+        return subprocess.run(
+            [git, *safe_git_config_args(), "-C", str(repo), *args],
+            check=True,
+            capture_output=True,
+            env=git_env_without_parent_state(),
+        ).stdout
+
+    def commit(subject: str) -> str:
+        command("add", ".")
+        command(
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=example@example.invalid",
+            "commit",
+            "-qm",
+            subject,
+        )
+        return command("rev-parse", "HEAD").decode().strip()
+
+    command("init", "-q")
+    (repo / "policy").write_text("frozen\n")
+    incumbent = (
+        alertmanager_source._ALERT_COPY_INCUMBENT
+        if corrective
+        else alertmanager_source._ALERT_INCUMBENT_CONTROLLER
+    )
+    for name in alertmanager_source._ALERT_CALLERS:
+        file = repo / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(f"  ALERTMANAGER_CONTROLLER_SOURCE: '{incumbent}'\n")
+    for name in (
+        "scripts/ci/check_docker_runtime_dependency_surface.py",
+        "scripts/ci/prometheus_source_image.py",
+        "scripts/ops/notify_premium_alias_checkpoint_failure.py",
+        "tests/__init__.py",
+        "tests/test_notify_premium_alias_checkpoint_failure.py",
+    ):
+        fixture = repo / name
+        fixture.parent.mkdir(parents=True, exist_ok=True)
+        fixture.write_text("reviewed native dependency\n")
+    base = commit("base")
+    monkeypatch.setattr(
+        alertmanager_source, "_ALERT_COPY_BASE" if corrective else "_ALERT_TRANSITION_BASE", base
+    )
+    if designated:
+        command("checkout", "-b", "maintenance-a" if number == 17 else "another-owner-ref")
+    (repo / "scripts/ci/check_docker_runtime_dependency_surface.py").write_text(
+        "reviewed repair control: " + profile
+    )
+    controller = commit("controller")
+    for name in alertmanager_source._ALERT_CALLERS:
+        file = repo / name
+        file.write_text(file.read_text().replace(incumbent, controller))
+    if case == "extra":
+        (repo / "other").write_text("drift")
+    if case == "altered-caller":
+        file.write_text(file.read_text() + "# altered caller\n")
+    head = commit("pin controller")
+    grant = {"base": base, "controller": controller, "callers": head} if designated else None
+    if case in ("mapping", "wrong-mapping"):
+        mapping = (
+            repo
+            / "docs/review"
+            / (f"PR_{number}_FIXED_MAPPING.md" if case == "mapping" else "PR_18_FIXED_MAPPING.md")
+        )
+        mapping.parent.mkdir(parents=True)
+        mapping.write_text("closeout\n")
+        head = commit("mapping")
+    monkeypatch.setenv(
+        "GITHUB_WORKFLOW_REF",
+        f"Katsiarynakavaleuskaya/PulsePlate/.github/workflows/ci.yml@refs/pull/{number}/merge",
+    )
+    workflow_sha = base if case == "wrong-workflow" else head
+    if case in ("synthetic-merge", "synthetic-wrong-base"):
+        first_parent = base if case == "synthetic-merge" else controller
+        workflow_sha = (
+            command(
+                "-c",
+                "user.name=Example",
+                "-c",
+                "user.email=example@example.invalid",
+                "commit-tree",
+                head + "^{tree}",
+                "-p",
+                first_parent,
+                "-p",
+                head,
+                "-m",
+                "GitHub PR test merge",
+            )
+            .decode()
+            .strip()
+        )
+        assert workflow_sha != head
+    monkeypatch.setenv("GITHUB_WORKFLOW_SHA", workflow_sha)
+
+    class API:
+        private = tmp_path
+
+        def json(self, endpoint: str) -> dict[str, Any]:
+            revision = endpoint.rsplit("/", 1)[1]
+            return {
+                "sha": revision,
+                "tree": {"sha": command("rev-parse", revision + "^{tree}").decode().strip()},
+                "parents": (
+                    None
+                    if case == "null-parents"
+                    else [
+                        {"sha": True if case == "nonstr-parent" else value}
+                        for value in command("log", "-1", "--format=%P", revision).decode().split()
+                    ]
+                ),
+            }
+
+        def _capture(
+            self, argv: list[str], maximum: int, *, environment: dict[str, str]
+        ) -> bytes | str:
+            assert argv[0] == git and "--no-replace-objects" in argv
+            if case == "nonbytes-git":
+                return "malformed native output"
+            return subprocess.run(argv, env=environment, check=True, capture_output=True).stdout
+
+    if case in ("pins", "mapping", "synthetic-merge"):
+        alertmanager_source._alertmanager_transition_successor(
+            API(), repo, head, controller, number, corrective=corrective, grant=grant
+        )
+    else:
+        diagnostic = {
+            "extra": "AM_transition_only_two_callers",
+            "altered-caller": "AM_transition_exact_caller_pin",
+            "wrong-mapping": "AM_transition_closeout_only",
+            "wrong-workflow": "AM_transition_executing_tree",
+            "synthetic-wrong-base": "AM_transition_executing_tree",
+            "nonbytes-git": "AM_transition_native_Git_bytes",
+            "null-parents": "AM_transition_direct_parent",
+            "nonstr-parent": "AM_transition_direct_parent",
+            "boolean-pr": "AM_transition_controller_designation",
+        }[case]
+        with pytest.raises(prometheus_source.QualificationError, match=diagnostic):
+            alertmanager_source._alertmanager_transition_successor(
+                API(),
+                repo,
+                head,
+                controller,
+                True if case == "boolean-pr" else number,
+                corrective=corrective,
+                grant=grant,
+            )
+
+
+def test_alertmanager_transition_merge_proves_distant_native_ancestry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    git = shutil.which("git")
+    assert git is not None
+    root = tmp_path / "full"
+    root.mkdir()
+    env = git_env_without_parent_state()
+
+    def command(*args: str, payload: bytes | None = None) -> str:
+        result = subprocess.run(
+            [git, *safe_git_config_args(), "-C", str(root), *args],
+            check=True,
+            capture_output=True,
+            input=payload,
+            env=env,
+        )
+        return result.stdout.decode().strip()
+
+    command("init", "-q")
+    command("symbolic-ref", "HEAD", "refs/heads/main")
+    commits = []
+    for i in range(1, 254):
+        parent = f"from :{i-1}\n" if i > 1 else ""
+        commits.append(
+            f"commit refs/heads/main\nmark :{i}\ncommitter Fixture <test@example.invalid> 1000000000 +0000\ndata 1\nx\n{parent}\n"
+        )
+    command("fast-import", "--quiet", payload="".join(commits).encode())
+    base = command("rev-parse", "HEAD~252")
+    merged = command("rev-parse", "HEAD~251")
+    head = command("rev-parse", "HEAD")
+    monkeypatch.setattr(alertmanager_source, "_ALERT_TRANSITION_BASE", base)
+    calls: list[str] = []
+
+    class API:
+        deadline = time.monotonic() + 60
+
+        def json(self, endpoint: str) -> dict[str, Any]:
+            calls.append(endpoint)
+            assert endpoint == "/repos/Katsiarynakavaleuskaya/PulsePlate/pulls/2501"
+            return {
+                "number": 2501,
+                "state": "closed",
+                "merged": True,
+                "merge_commit_sha": merged,
+                "head": {
+                    "ref": alertmanager_source._ALERT_TRANSITION_BRANCH,
+                    "repo": {"id": 1043311030},
+                },
+                "base": {"ref": "main", "repo": {"id": 1043311030}},
+            }
+
+    api = API()
+    assert (
+        alertmanager_source._alertmanager_merged_ref(
+            api,
+            alertmanager_source._ALERT_TRANSITION_BRANCH,
+            head,
+            root,
+            number=2501,
+        )
+        == merged
+    )
+    assert len(calls) == 1
+    with pytest.raises(prometheus_source.QualificationError, match="^native_failed$"):
+        alertmanager_source._alertmanager_native_ancestor(api, root, head, base)
+    unrelated = command(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit-tree",
+        command("rev-parse", "HEAD^{tree}"),
+        "-m",
+        "unrelated root",
+    )
+    with pytest.raises(prometheus_source.QualificationError, match="^native_failed$"):
+        alertmanager_source._alertmanager_native_ancestor(api, root, unrelated, head)
+    shallow = tmp_path / "shallow"
+    command("clone", "--quiet", "--depth", "1", root.as_uri(), str(shallow))
+    with pytest.raises(prometheus_source.QualificationError, match="^AM_ancestry_shallow_history$"):
+        alertmanager_source._alertmanager_native_ancestor(api, shallow, head, head)
+    (root / ".git/info/grafts").write_text(f"{head} {base}\n")
+    with pytest.raises(prometheus_source.QualificationError, match="^AM_ancestry_grafts$"):
+        alertmanager_source._alertmanager_native_ancestor(api, root, base, head)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "no-closeout",
+        "old-failure",
+        "wrong-parent",
+        "different-tree",
+        "wrong-mapping",
+        "wrong-pin",
+        "matching-foreign-pin",
+        "wrong-executing-PR",
+        "approved-executing-PR",
+        "postgres-history",
+        "unbound-content",
+        "symlink-final-caller",
+        "extra-W-file",
+        "wrong-controller-mode",
+        "wrong-owner",
+        "no-PR",
+        "two-PRs",
+        "reserved",
+        "stale-list",
+        "stale-publisher",
+    ],
+)
+def test_corrective_squash_preserves_controller_callers_and_original_producer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None
+) -> None:
+    """A deleted topic branch after squash still has authenticated PR commits and trees."""
+    source = alertmanager_source
+    base = source._ALERT_COPY_BASE
+    controller, pins, final, merged, publisher = (c * 40 for c in "12345")
+    repo = {"id": 1043311030, "full_name": prometheus_source.GHCR_REPOSITORY}
+    number = 2495 if fault == "reserved" else 1729
+    mapping = f"docs/review/PR_{number}_FIXED_MAPPING.md"
+    pr = {
+        "number": number,
+        "state": "closed",
+        "merged": True,
+        "merge_commit_sha": base if fault == "old-failure" else merged,
+        "head": {
+            "sha": pins if fault == "no-closeout" else final,
+            "ref": source._ALERT_COPY_BRANCH,
+            "repo": repo,
+        },
+        "base": {"ref": "main", "sha": base, "repo": repo},
+    }
+    reader_pr = fault in ("wrong-executing-PR", "approved-executing-PR")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request" if reader_pr else "push")
+    monkeypatch.setenv("GITHUB_REF", "refs/pull/2495/merge" if reader_pr else "refs/heads/main")
+    monkeypatch.setenv("GITHUB_SHA", publisher)
+    monkeypatch.setenv(
+        "ALERTMANAGER_CONTROLLER_SOURCE",
+        controller if fault == "approved-executing-PR" else publisher,
+    )
+    foreign = "9" * 40
+    before = f"  ALERTMANAGER_CONTROLLER_SOURCE: '{source._ALERT_COPY_INCUMBENT}'\n".encode()
+    after = before.replace(source._ALERT_COPY_INCUMBENT.encode(), controller.encode())
+
+    def blob(data: bytes) -> str:
+        return hashlib.sha1(
+            b"blob " + str(len(data)).encode() + b"\0" + data, usedforsecurity=False
+        ).hexdigest()
+
+    callers = dict.fromkeys(source._ALERT_CALLERS, after)
+    if fault == "wrong-pin":
+        callers[source._ALERT_CALLERS[0]] = before
+    elif fault == "matching-foreign-pin":
+        callers = dict.fromkeys(
+            source._ALERT_CALLERS, after.replace(controller.encode(), foreign.encode())
+        )
+
+    trees = {}
+    for tree, raw in (("a" * 40, before), ("b" * 40, after), ("c" * 40, after)):
+        trees[tree] = {p: ("100644", blob(raw)) for p in source._ALERT_CALLERS}
+    for entries in trees.values():
+        entries["scripts/ci/fetch_docker_source_artifacts.py"] = (
+            "100644",
+            blob(b"reviewed publisher"),
+        )
+    trees["c" * 40][mapping] = ("100644", blob(b"mapping"))
+    if fault == "wrong-mapping":
+        trees["c" * 40]["unrelated"] = ("100644", blob(b"extra"))
+    for tree in ("b" * 40, "c" * 40):
+        for path, raw in callers.items():
+            trees[tree][path] = ("100644", blob(raw))
+        if fault == "symlink-final-caller":
+            trees[tree][source._ALERT_CALLERS[0]] = ("120000", blob(after))
+    if fault == "extra-W-file":
+        for tree in ("b" * 40, "c" * 40):
+            trees[tree]["extra"] = ("100644", blob(b"extra"))
+    if fault == "wrong-controller-mode":
+        trees["a" * 40][source._ALERT_CALLERS[0]] = ("120000", blob(before))
+    head_tree = "b" * 40 if fault == "no-closeout" else "c" * 40
+    commits = {
+        publisher: (head_tree, merged),
+        controller: ("a" * 40, base),
+        pins: ("b" * 40, controller),
+        final: ("c" * 40, pins),
+        merged: (
+            "d" * 40 if fault == "different-tree" else head_tree,
+            publisher if fault == "wrong-parent" else base,
+        ),
+    }
+    required_edges = {
+        (source._ALERT_TRANSITION_BASE, base),
+        (base, merged),
+        (merged, publisher),
+    }
+    seen: list[tuple[str, str]] = []
+
+    def ancestor(api: Any, root: Path, a: str, b: str) -> None:
+        assert root == tmp_path
+        assert (a, b) in required_edges
+        if fault == "stale-publisher" and a == merged:
+            raise RuntimeError("publisher predates correction")
+        seen.append((a, b))
+
+    monkeypatch.setattr(source, "_alertmanager_native_ancestor", ancestor)
+
+    history_requests: list[bool] = []
+
+    def history(
+        api: Any, root: Path, start: str, end: str, active: str, *, require_postgres: bool
+    ) -> str:
+        assert root == tmp_path and start == merged and end == publisher
+        assert require_postgres is (fault == "postgres-history")
+        history_requests.append(require_postgres)
+        # The real first-parent recognizer has separate immutable Git fixtures.
+        return active
+
+    monkeypatch.setattr(source, "_alertmanager_publisher_history", history)
+
+    class API:
+        def json(self, endpoint: str) -> Any:
+            path = endpoint.removeprefix("/repos/" + prometheus_source.GHCR_REPOSITORY)
+            if path.startswith("/pulls?"):
+                assert (
+                    path
+                    == "/pulls?state=all&head=Katsiarynakavaleuskaya%3Acodex%2Falertmanager-oras-copy-fix&base=main&per_page=2"
+                )
+                if fault == "no-PR":
+                    return []
+                if fault == "two-PRs":
+                    return [pr, pr]
+                listed = dict(pr)
+                if fault == "wrong-owner":
+                    listed["head"] = {**pr["head"], "repo": {**repo, "full_name": "foreign/fork"}}
+                if fault == "stale-list":
+                    listed["head"] = {**pr["head"], "sha": "9" * 40}
+                return [listed]
+            if path == f"/pulls/{number}":
+                return pr
+            if path == "/pulls/2501":
+                return {
+                    **pr,
+                    "number": 2501,
+                    "head": {**pr["head"], "ref": source._ALERT_TRANSITION_BRANCH},
+                    "merge_commit_sha": base,
+                }
+            if path == f"/compare/{base}...{foreign}":
+                return {"status": "diverged"}
+            if path == f"/compare/{base}...{controller}":
+                return {
+                    "base_commit": {"sha": base},
+                    "merge_base_commit": {"sha": base},
+                    "status": "ahead",
+                    "behind_by": 0,
+                    "total_commits": 1,
+                    "ahead_by": 1,
+                    "commits": [{"sha": controller, "parents": [{"sha": base}]}],
+                }
+            revision = path.rsplit("/", 1)[1]
+            if path.startswith("/git/commits/"):
+                tree, parent = commits[revision]
+                return {"sha": revision, "tree": {"sha": tree}, "parents": [{"sha": parent}]}
+            if path.startswith("/git/trees/"):
+                tree = revision.removesuffix("?recursive=1")
+                return {
+                    "sha": tree,
+                    "truncated": False,
+                    "tree": [
+                        {"path": k, "type": "blob", "mode": m, "sha": oid}
+                        for k, (m, oid) in trees[tree].items()
+                    ],
+                }
+            name = path.removeprefix("/contents/").removesuffix("?ref=" + merged)
+            raw = before if fault == "unbound-content" else callers[name]
+            assert name in source._ALERT_CALLERS
+            return {
+                "type": "file",
+                "path": name,
+                "encoding": "base64",
+                "size": len(raw),
+                "sha": blob(raw),
+                "content": base64.b64encode(raw).decode(),
+            }
+
+    if fault in (None, "no-closeout", "approved-executing-PR", "postgres-history"):
+        if fault == "postgres-history":
+            source._alertmanager_copy_merge(API(), tmp_path, publisher, require_postgres=True)
+            assert history_requests == [True]
+        else:
+            source._alertmanager_copy_merge(API(), tmp_path, publisher)
+            assert history_requests == [False]
+        assert set(seen) == required_edges
+    else:
+        diagnostic = {
+            "old-failure": "AM_corrective_merged_PR_and_controller",
+            "wrong-parent": "AM_corrective_exact_squash",
+            "different-tree": "AM_corrective_exact_squash",
+            "wrong-mapping": "AM_corrective_final_mapping_only",
+            "wrong-pin": "AM_corrective_matching_merged_pins",
+            "matching-foreign-pin": "native_ancestor_relation",
+            "wrong-executing-PR": "AM_corrective_PR_executing_controller",
+            "unbound-content": "AM_corrective_merged_caller_pin",
+            "symlink-final-caller": "AM_corrective_merged_caller_pin",
+            "extra-W-file": "AM_corrective_two_exact_caller_pins",
+            "wrong-controller-mode": "AM_corrective_original_pin",
+            "wrong-owner": "AM_corrective_native_PR_binding",
+            "no-PR": "AM_corrective_unique_PR",
+            "two-PRs": "AM_corrective_unique_PR",
+            "reserved": "AM_corrective_PR_number",
+            "stale-list": "AM_corrective_native_PR_binding",
+            "stale-publisher": "publisher predates correction",
+        }
+        with pytest.raises(RuntimeError, match=diagnostic[fault]):
+            source._alertmanager_copy_merge(API(), tmp_path, publisher)
+
+
+@pytest.mark.parametrize("path", sorted(alertmanager_source._ALERT_PROTECTED_INPUT_PATHS))
+def test_required_lint_selects_each_protected_alertmanager_input(tmp_path: Path, path: str) -> None:
+    """Run the actual lint selector with a single changed Git leaf and no credentials."""
+    from tests.test_docker_runtime_dependency_surface import (
+        _fixture_git,
+        _publisher_git_fixture_objects,
+    )
+
+    root = tmp_path / "repository"
+    _, _, node = _publisher_git_fixture_objects(root)
+    base = node(None, {path: ("100644", b"base\n")}, "base")
+    head = node(base, {path: ("100644", b"head\n")}, "head")
+    _fixture_git(root, "update-ref", "HEAD", head)
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_bytes())
+    (selector,) = (
+        step["run"]
+        for step in workflow["jobs"]["lint"]["steps"]
+        if step.get("name") == "Select native OBS2A material before PR startup"
+    )
+    output = tmp_path / "outputs"
+    result = subprocess.run(
+        ["/bin/bash", "-c", selector],
+        cwd=root,
+        env={
+            "HOME": str(tmp_path),
+            "PATH": os.defpath,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GITHUB_OUTPUT": str(output),
+            "OBS2A_BASE_SHA": base,
+            "OBS2A_HEAD_SHA": head,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert output.read_text() == "selected=true\n"
+
+
+def test_alertmanager_selector_history_and_ordinary_reader_share_the_same_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Replay the #2514 selector transition and a different PR with real native Git trees."""
+    import time
+    from tests.test_docker_runtime_dependency_surface import _publisher_git_fixture_objects
+
+    source = alertmanager_source
+    root = tmp_path / "history"
+    rows, _, node = _publisher_git_fixture_objects(root)
+    prefix = "/repos/" + prometheus_source.GHCR_REPOSITORY
+    repo = {"id": 1043311030, "full_name": prometheus_source.GHCR_REPOSITORY}
+    ci, cd = source._ALERT_CALLERS
+    controller = (
+        "820ceacc73ea96f6156e48e516a7b1c7902b4476"  # pragma: allowlist secret - public Git commit
+    )
+    monkeypatch.setenv("ALERTMANAGER_CONTROLLER_SOURCE", controller)
+    pin = f"  ALERTMANAGER_CONTROLLER_SOURCE: '{controller}'".encode()
+
+    def workflow(path: str) -> bytes:
+        raw = (REPO_ROOT / path).read_bytes()
+        normalized, count = re.subn(
+            rb"(?m)^  ALERTMANAGER_CONTROLLER_SOURCE: '[a-f0-9]{40}'", pin, raw
+        )
+        assert count == 1
+        return normalized
+
+    old = b"                  tests/test_legacy_growth_guard.py \\\n"
+    new = (
+        b"                  tests/test_application_ownership.py \\\n"
+        b"                  tests/test_python_import_semantics.py \\\n"
+    )
+    slot = b"                  tests/test_other_group.py \\\n"
+
+    def miniature(match: re.Match[bytes]) -> bytes:
+        name = match[2]
+        fixed = b"                  tests/test_" + name + b".py\n"
+        prefix = {b"route_contract_safety": new, b"merge_governance": slot}.get(name, b"")
+        return match[1] + prefix + fixed
+
+    # Preserve the reviewed shell independently of future changes to real selector membership.
+    current, count = re.subn(
+        rb"(?m)(^              ([a-z_]+)\)\n                add_suite \\\n)"
+        rb"(?:                  tests/[a-zA-Z0-9_/]+\.py(?: \\)?\n)+(?=                ;;\n)",
+        miniature,
+        workflow(ci),
+    )
+    assert count == 14 and current.count(new) == current.count(slot) == 2
+    prior = current.replace(new, old)
+    selected = re.findall(rb"(?m)^                  (tests/[^ \n]+\.py)", current)
+    accepted = {path: ("100644", b"protected\n") for path in source._ALERT_PROTECTED_INPUT_PATHS}
+    accepted.update({path.decode(): ("100644", b"test\n") for path in selected})
+    accepted.update({ci: ("100644", current), cd: ("100644", workflow(cd))})
+    retired = "tests/test_legacy_growth_guard.py"
+    initial = {**accepted, ci: ("100644", prior), retired: ("100644", b"test\n")}
+    base = node(None, initial, "base")
+    original = node(base, accepted, "final PR head")
+    squash = node(base, accepted, "squash")
+
+    class API(_AlertmanagerGitCapture):
+        deadline = time.monotonic() + 90
+
+        def raw(self, endpoint: str) -> bytes:
+            assert endpoint.startswith(prefix + "/git/commits/")
+            return json.dumps(rows[endpoint.removeprefix(prefix)]).encode()
+
+        def json(self, endpoint: str) -> Any:
+            assert endpoint.startswith(prefix)
+            return rows[endpoint.removeprefix(prefix)]
+
+    def observe(start: str, end: str, head: str, number: int = 2801) -> str:
+        rows[f"/commits/{end}/pulls?per_page=2"] = [{"number": number}]
+        branch = "codex/retire-legacy-app-module" if number == 2514 else "other"
+        rows[f"/pulls/{number}"] = {
+            "number": number,
+            "state": "closed",
+            "merged": True,
+            "merge_commit_sha": end,
+            "head": {"ref": branch, "repo": repo, "sha": head},
+            "base": {"ref": "main", "repo": repo, "sha": start},
+        }
+        return source._alertmanager_publisher_history(API(), root, start, end, controller)
+
+    def ordinary(start: str, end: str) -> None:
+        source._alertmanager_ordinary_inputs(API(), root, start, end, consumer_2495=False)
+
+    error = prometheus_source.QualificationError
+    expansion = (
+        b"            scripts/ci/check_docker_runtime_dependency_surface.py "
+        b"scripts/ci/docker_source_artifacts.json deploy/alertmanager/Containerfile "
+        b"tests/__init__.py \\\n"
+    )
+    assert current.count(expansion) == 1
+    historical = {**initial, ci: ("100644", prior.replace(expansion, b""))}
+    landed = {**accepted, ci: ("100644", current.replace(expansion, b""))}
+    old_base = node(None, historical, "historical base")
+    old_head = node(old_base, landed, "historical head")
+    old_squash = node(old_base, landed, "historical squash")
+    ordinary(old_base, old_head)
+    assert observe(old_base, old_squash, old_head, 2514) == controller
+    ordinary(base, original)
+    assert observe(base, squash, original) == controller
+    for start, files in ((old_base, accepted), (base, landed)):
+        transition = node(start, files, "changed selector shell and lists")
+        with pytest.raises(error, match="^AM_selector_workflow_transition$"):
+            ordinary(start, transition)
+        with pytest.raises(error, match="^AM_selector_workflow_transition$"):
+            observe(start, transition, transition)
+    with pytest.raises(error, match="^AM_history_selector_original_squash$"):
+        observe(base, squash, base)
+    with pytest.raises(error, match="^AM_history_selector_head$"):
+        observe(base, squash, "not-a-commit")
+
+    extra = "tests/guards/test_independent_123.py"
+    line = f"                  {extra} \\\n".encode()
+    extended = current.replace(slot, slot + line)
+    candidate = {**accepted, ci: ("100644", extended), extra: ("100644", b"test\n")}
+    proposed = node(squash, candidate, "unrelated PR")
+    merged = node(squash, candidate, "unrelated squash")
+    ordinary(squash, proposed)
+    assert observe(squash, merged, proposed) == controller
+    with pytest.raises(error, match="^AM_ordinary_protected_change$"):
+        source._alertmanager_ordinary_inputs(API(), root, squash, proposed, consumer_2495=True)
+
+    moved = current.replace(slot, old + slot)
+    duplicate_pin = current.replace(pin, pin + b"\n" + pin)
+    other_pin = current.replace(controller.encode(), b"b" * 40)
+    for files, reason in (
+        ({**accepted, retired: initial[retired]}, "AM_selector_retained_test"),
+        (
+            {**accepted, retired: initial[retired], ci: ("100644", moved)},
+            "AM_selector_retained_test",
+        ),
+        ({**accepted, ci: ("100644", prior.replace(old, new, 1))}, "AM_selector_mirror"),
+        ({**accepted, ci: ("100644", duplicate_pin)}, "AM_selector_incumbent_pin"),
+        ({**accepted, ci: ("100644", other_pin)}, "AM_selector_incumbent_pin"),
+        ({**accepted, ci: ("100644", extended)}, "AM_ordinary_input_inventory"),
+        ({**candidate, extra: ("120000", b"another")}, "AM_ordinary_regular_input"),
+    ):
+        alternate = node(base, files, reason)
+        with pytest.raises(error, match=f"^{reason}$"):
+            ordinary(base, alternate)
+        with pytest.raises(error, match=f"^{reason}$"):
+            observe(base, alternate, alternate)
+
+    changed = node(base, {**accepted, "tests/__init__.py": ("100644", b"changed")}, "mixed")
+    with pytest.raises(error, match="^AM_ordinary_protected_change$"):
+        ordinary(base, changed)
+    with pytest.raises(error, match="^AM_history_protected_repair_dispatch$"):
+        observe(base, changed, changed)
+
+    for replacement, reason in (
+        (slot + slot, "AM_selector_duplicate"),
+        (slot.lstrip(), "AM_selector_test_path"),
+        (slot.replace(b".py", b".py;echo"), "AM_selector_test_path"),
+        (slot.replace(b"tests/", b"tests/../"), "AM_selector_test_path"),
+        (slot.replace(b"tests/", b"tests/\xc3\xa9/"), "AM_selector_test_path"),
+        (slot.replace(b" \\\n", b"\n"), "AM_selector_test_path"),
+        (slot * 129, "AM_selector_count"),
+    ):
+        with pytest.raises(error, match=f"^{reason}$"):
+            source._alertmanager_ci_selectors(current.replace(slot, replacement))
+    normalized = current.replace(pin, b"  ALERTMANAGER_CONTROLLER_SOURCE: '<controller>'")
+    assert b'case "$group" in' in normalized
+    with pytest.raises(error, match="^AM_selector_workflow$"):
+        source._alertmanager_ci_selectors(normalized.replace(b'case "$group" in', b"case x in"))
+
+
+def _exercise_publisher_history(
+    root: Path,
+    overlay: dict[str, tuple[bytes, bytes]],
+    *,
+    fault: str | None = None,
+    cab_workflow: tuple[bytes, bytes] = (b"prior frontend CI", b"CAB ordinary web lint"),
+) -> dict[str, str]:
+    """Replay exact supplied #2495 bytes, unrelated main material and a second owner-designated repair."""
+    import time
+    from scripts.ci.prometheus_source_image import GHCR_REPOSITORY
+
+    source = alertmanager_source
+    git = shutil.which("git")
+    assert git is not None
+    root.mkdir()
+
+    def cmd(*args: str, data: bytes | None = None) -> bytes:
+        env = git_env_without_parent_state()
+        env.update(
+            GIT_AUTHOR_NAME="Native fixture",
+            GIT_COMMITTER_NAME="Native fixture",
+            GIT_AUTHOR_EMAIL="git@example.invalid",
+            GIT_COMMITTER_EMAIL="git@example.invalid",
+        )
+        return subprocess.run(
+            [git, *safe_git_config_args(), "-C", str(root), *args],
+            input=data,
+            capture_output=True,
+            check=True,
+            env=env,
+        ).stdout
+
+    def commit(msg: str) -> str:
+        cmd("add", ".")
+        cmd("commit", "-qm", msg)
+        return cmd("rev-parse", "HEAD").decode().strip()
+
+    from tests.test_docker_runtime_dependency_surface import (
+        _DispatchNativeFixture,
+        _repair_subject_fixture,
+    )
+
+    subject, original_accepted = _repair_subject_fixture()
+    declaration = ("_ALERT_ACCEPTED_CANDIDATE: dict = " + repr(original_accepted) + "\n").encode()
+    helper = "scripts/ci/fetch_docker_source_artifacts.py"
+
+    def write(name: str, raw: bytes) -> None:
+        if name == helper and not raw.startswith(declaration):
+            raw = declaration + b"# " + raw
+        if fault == "wrong-base-compose" and name == "deploy/docker-compose.production.yaml":
+            raw = raw.replace(subject["manifest"].encode(), b"sha256:" + b"f" * 64)
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+
+    cmd("init", "-q")
+    callers = source._ALERT_CALLERS
+    synthetic_pin = "a" * 40
+    raw_callers = (
+        f"  ALERTMANAGER_CONTROLLER_SOURCE: '{synthetic_pin}'\n"
+        + "".join(
+            f"--alertmanager-{kind}-run {subject[label].split('/')[0]} --alertmanager-{kind}-artifact {subject[label].split('/')[1]} "
+            + chr(92)
+            + "\n"
+            + f"    --alertmanager-{kind}-source {subject['source']} \n"
+            for kind, label in (("qualification", "q"), ("support", "s"), ("candidate", "c"))
+        )
+    ).encode()
+    am_image = f"  alertmanager:\n    image: ghcr.io/katsiarynakavaleuskaya/pulseplate@{subject['manifest']}\n".encode()
+    for path in source._ALERT_SELECTION_FILES[:3]:
+        write(path, am_image)
+    overlay = {
+        path: tuple(
+            (
+                raw + am_image
+                if path in source._ALERT_SELECTION_FILES[:3] and b"  alertmanager:\n" not in raw
+                else raw
+            )
+            for raw in pair
+        )
+        for path, pair in overlay.items()
+    }
+    for path in callers:
+        write(path, raw_callers)
+    for path, (old, _) in overlay.items():
+        write(path, old)
+    helper = "scripts/ci/fetch_docker_source_artifacts.py"
+    write(helper, b"independently checked first repair")
+    write(".github/workflows/frontend-ci.yml", cab_workflow[0])
+    publisher = commit("First repair publication source")
+    incumbent = (
+        re.search(
+            rb"ALERTMANAGER_CONTROLLER_SOURCE: '([0-9a-f]{40})'", (root / callers[0]).read_bytes()
+        )
+        .group(1)
+        .decode()
+    )
+    for path, (_, new) in overlay.items():
+        write(path, new)
+    n = commit("Exact #2495 projected squash")
+    # Native Git builds 300 unrelated first-parent commits in one local process.
+    branch = "refs/heads/long-lived-main-fixture"
+    changes = []
+    churn_path = helper if fault == "protected-overflow" else "ordinary.txt"
+    previous = n
+    for index in range(300):
+        body = f"ordinary file change {index}".encode()
+        changes.append(
+            f"commit {branch}\nmark :{index+1}\ncommitter Native Fixture <git@example.invalid> 1770000000 +0000\ndata 7\nchurned\nfrom {previous}\nM 100644 inline {churn_path}\ndata {len(body)}\n".encode()
+            + body
+            + b"\n"
+        )
+        previous = ":" + str(index + 1)
+    cmd("fast-import", "--quiet", data=b"".join(changes) + b"done\n")
+    cmd("checkout", "-q", "--detach", branch)
+    if fault == "edit-revert":
+        original = (root / helper).read_bytes()
+        write(helper, b"unapproved intermediate controller")
+        changed = commit("Unapproved protected edit")
+        write(helper, original)
+        reverted = commit("Revert to identical protected input")
+    if fault in ("protected-merge", "second-parent-only"):
+        first = cmd("rev-parse", "HEAD").decode().strip()
+        write(helper, b"side branch changes protected material")
+        side = commit("Side change")
+        merged = (
+            cmd(
+                "commit-tree",
+                side + "^{tree}",
+                "-p",
+                first,
+                "-p",
+                side,
+                "-m",
+                "Merge side material",
+            )
+            .decode()
+            .strip()
+        )
+        cmd("checkout", "-q", "--detach", merged)
+    write("ordinary.txt", b"independent change")
+    descendant = commit("Unrelated main commit")
+    corrected = fault in ("corrected-same-pr", "old-native-only", "same-pr-stale-grant")
+    if corrected:
+        write(helper, b"first reviewed iteration on the second maintenance PR")
+        k1 = commit("K1 before review correction")
+        for path in callers:
+            write(path, (root / path).read_bytes().replace(incumbent.encode(), k1.encode()))
+        w1 = commit("W1 before review correction")
+        for path in callers:
+            write(path, (root / path).read_bytes().replace(k1.encode(), incumbent.encode()))
+    write(
+        helper,
+        b"second independently reviewed controller" if fault != "missing" else b"unauthorized",
+    )
+    write("docs/security/CVE-2026-84445-alertmanager.md", b"reviewed historical qualification note")
+    if fault in ("mixed-squash", "mixed-native"):
+        write("app/routers/ordinary.py", b"foreign application change")
+    controller = commit("Second controller")
+    for path in callers:
+        raw = (root / path).read_bytes()
+        assert raw.count(incumbent.encode()) >= 1
+        pin = f"  ALERTMANAGER_CONTROLLER_SOURCE: '{incumbent}'".encode()
+        write(path, raw.replace(pin, pin.replace(incumbent.encode(), controller.encode())))
+    if fault in ("extra-W-caller-byte", "extra-W-CD-byte"):
+        path = callers[1] if fault == "extra-W-CD-byte" else callers[0]
+        write(path, (root / path).read_bytes() + b"# not an immutable pin substitution\n")
+    w = commit("Pin second controller K")
+    final_head = w
+    mapping = "docs/review/PR_81_FIXED_MAPPING.md"
+    if fault == "mapping-successor":
+        write(mapping, b"sole regular mapping successor")
+        final_head = commit("Mapping only")
+    squash = (
+        cmd("commit-tree", final_head + "^{tree}", "-p", descendant, "-m", "Second repair squash")
+        .decode()
+        .strip()
+    )
+    cmd("checkout", "-q", "--detach", squash)
+    write(".github/workflows/frontend-ci.yml", cab_workflow[1])
+    cab_main = commit("Ordinary CAB web lint squash")
+    write("ordinary.txt", b"a later ordinary consumer")
+    end = commit("Subsequent ordinary consumer")
+    expected = source._alertmanager_accepted_producer()
+    owner_name = GHCR_REPOSITORY.split("/")[0]
+    github_repo = {
+        "id": 1043311030,
+        "full_name": GHCR_REPOSITORY,
+        "owner": {"id": 169792616, "type": "User"},
+    }
+
+    def pr(number: int, head: str, merged: str, base: str, branch: str) -> dict[str, Any]:
+        return {
+            "number": number,
+            "state": "closed",
+            "merged": True,
+            "merge_commit_sha": merged,
+            "merged_at": "2026-02-01T00:00:00Z",
+            "created_at": "2025-12-01T00:00:00Z",
+            "closed_at": "2026-02-01T00:00:00Z",
+            "comments": 1,
+            "head": {"sha": head, "ref": branch, "repo": github_repo},
+            "base": {"sha": base, "ref": "main", "repo": github_repo},
+        }
+
+    api_prefix = "/repos/" + GHCR_REPOSITORY
+    repair = pr(81, final_head, squash, descendant, "a-distinct-repair")
+    if fault == "post-merge-before-expiry":
+        repair["merged_at"] = "2026-01-01T01:45:00Z"
+    material = {"pr": "81", "base": descendant, "controller": controller, "callers": w, **subject}
+    dispatch = _DispatchNativeFixture(
+        repair,
+        material,
+        fault if fault in ("wrong-original-C", "wrong-original-Q", "wrong-original-S") else None,
+    )
+    if fault not in ("missing", "same-pr-stale-grant"):
+        dispatch.add(dispatch.projection())
+    if corrected:
+        earlier = dispatch.projection(75, started="2025-12-29T00:00:00Z", producer=75)
+        earlier.update(controller=k1, callers=w1)
+        dispatch.add(earlier)
+
+    class API:
+        gh = "/synthetic/gh"
+        deadline = time.monotonic() + 120
+
+        def _capture(
+            self, argv: list[str], maximum: int, *, environment: dict[str, str] | None = None
+        ) -> bytes:
+            assert argv[0] == git and "--no-replace-objects" in argv
+            return subprocess.run(argv, check=True, capture_output=True, env=environment).stdout
+
+        def raw(self, path: str, *, maximum: int = 16 * 1024**2) -> bytes:
+            if path.startswith(api_prefix + "/git/"):
+                payload = json.dumps(self.json(path)).encode()
+                assert len(payload) <= maximum
+                return payload
+            assert re.fullmatch(re.escape(api_prefix) + r"/actions/artifacts/[1-9][0-9]*/zip", path)
+            raw = dispatch.read(path.removeprefix(api_prefix))
+            assert isinstance(raw, bytes) and len(raw) <= maximum
+            return raw
+
+        def json(self, path: str) -> Any:
+            assert path.startswith(api_prefix)
+            path = path.removeprefix(api_prefix)
+            records = {
+                "": github_repo,
+                "/pulls/81": repair,
+                "/pulls/2495": pr(2495, n, n, publisher, source._ALERT_2495_BRANCH),
+                f"/commits/{n}/pulls?per_page=2": [{"number": 2495}],
+                f"/commits/{squash}/pulls?per_page=2": [{"number": 81}],
+            }
+            if fault == "edit-revert" and path in {
+                f"/commits/{changed}/pulls?per_page=2",
+                f"/commits/{reverted}/pulls?per_page=2",
+            }:
+                return []
+            if path == f"/commits/{w}/pulls?per_page=2":
+                return [repair] if fault != "unassociated" else []
+            if path.startswith("/pulls?state=all&head="):
+                assert "&base=" not in path
+                return (
+                    [repair]
+                    if fault != "ambiguous-original"
+                    else [repair, {**repair, "number": 87}]
+                )
+            if final_head != w:
+                if path == f"/commits/{final_head}?per_page=100&page=1":
+                    return {
+                        "sha": final_head,
+                        "parents": [{"sha": w}],
+                        "files": [
+                            {
+                                "filename": mapping,
+                                "status": "added",
+                                "sha": cmd("rev-parse", final_head + ":" + mapping)
+                                .decode()
+                                .strip(),
+                            }
+                        ],
+                        "commit": {
+                            "tree": {
+                                "sha": cmd("rev-parse", final_head + "^{tree}").decode().strip()
+                            }
+                        },
+                    }
+                if (
+                    path.startswith("/actions/workflows/")
+                    and f"event=pull_request&head_sha={final_head}&" in path
+                ):
+                    return {"total_count": 0, "workflow_runs": []}
+            if path in records:
+                return records[path]
+            try:
+                return dispatch.read(path)
+            except KeyError:
+                pass
+            for filename, job_name, run_id, required in (
+                (
+                    "ci.yml",
+                    "lint",
+                    22,
+                    (
+                        "Prepare exact AM subject before material execution",
+                        "Native OBS2A checkpoint lifecycle and owned-task challenge",
+                    ),
+                ),
+                (
+                    "cd.yml",
+                    "prometheus-image-security-pr",
+                    23,
+                    (
+                        "Prepare exact AM subject before material execution",
+                        "Scan accepted AM and execute all four current controls",
+                        "Run full accepted AM native controls on this runner",
+                    ),
+                ),
+            ):
+                if (
+                    path
+                    == f"/actions/workflows/{filename}/runs?event=pull_request&head_sha={w}&per_page=100&page=1"
+                ):
+                    original_event = {
+                        "id": run_id,
+                        "run_attempt": 2,
+                        "event": "pull_request",
+                        "head_sha": w,
+                        "workflow_id": run_id + 100,
+                        "repository": github_repo,
+                        "head_repository": github_repo,
+                        "path": ".github/workflows/" + filename,
+                        "head_branch": repair["head"]["ref"],
+                        "pull_requests": [],
+                        "created_at": (
+                            "2025-11-01T00:00:00Z"
+                            if fault == "original-before-PR"
+                            else (
+                                "2025-12-31T23:59:59Z"
+                                if fault == "original-before-dispatch"
+                                else "2026-01-01T00:30:00Z"
+                            )
+                        ),
+                    }
+                    runs = (
+                        []
+                        if fault == "old-native-only"
+                        or (fault == "missing-native" and run_id == 23)
+                        else [original_event]
+                    )
+                    if fault and fault.startswith("run-list-"):
+                        # Both repositories contain the selected commit. Only the canonical
+                        # destination + canonical head can supply original CI or CD evidence.
+                        fork = {
+                            **original_event,
+                            "id": run_id + 900,
+                            "head_repository": {"id": 9042},
+                        }
+                        if fault == "run-list-foreign-first":
+                            runs = [fork, original_event]
+                        elif fault == "run-list-foreign-only":
+                            runs = [fork]
+                        else:
+                            if fault == "run-list-missing-head":
+                                del fork["head_repository"]
+                            elif fault == "run-list-null-head":
+                                fork["head_repository"] = None
+                            elif fault == "run-list-bool-id":
+                                fork["head_repository"] = {"id": True}
+                            elif fault == "run-list-nonpositive-id":
+                                fork["head_repository"] = {"id": 0}
+                            elif fault == "run-list-other-destination":
+                                fork["repository"] = {"id": 9042}
+                            elif fault == "run-list-wrong-workflow":
+                                fork["workflow_id"] = 9998
+                            elif fault == "run-list-wrong-head":
+                                fork["head_sha"] = "f" * 40
+                            elif fault == "run-list-bad-attempt":
+                                fork["run_attempt"] = True
+                            runs = [original_event, fork]
+                    return {"total_count": len(runs), "workflow_runs": runs}
+                if path == "/actions/workflows/" + filename:
+                    return {"id": run_id + 100, "path": ".github/workflows/" + filename}
+                for attempt in (1, 2):
+                    attempt_path = f"/actions/runs/{run_id}/attempts/{attempt}"
+                    if path.startswith(f"/actions/runs/{run_id + 900}/attempts/"):
+                        raise AssertionError(
+                            "a foreign listed run must never be read as local job evidence"
+                        )
+                    if path == attempt_path:
+                        return {
+                            "id": run_id,
+                            "run_attempt": attempt,
+                            "workflow_id": run_id + 100,
+                            "path": ".github/workflows/" + filename,
+                            "event": "pull_request",
+                            "status": "completed",
+                            "repository": github_repo,
+                            "head_repository": (
+                                {"id": 9042} if fault == "attempt-foreign-head" else github_repo
+                            ),
+                            "head_sha": w,
+                            "head_branch": repair["head"]["ref"],
+                            "pull_requests": (
+                                []
+                                if attempt == 2
+                                else [{**repair, "head": {**repair["head"], "sha": w}}]
+                            ),
+                            "created_at": "2026-01-01T01:00:01Z",
+                            "run_started_at": (
+                                "2025-12-31T00:00:00Z"
+                                if attempt == 1 or fault == "pre-grant"
+                                else "2026-01-01T01:00:00Z"
+                            ),
+                        }
+                    if path == attempt_path + "/jobs?per_page=100&page=1":
+                        completed = (
+                            "2026-01-03T02:00:00Z"
+                            if fault == "late-native"
+                            else "2026-01-01T02:00:00Z"
+                        )
+                        row_job = {
+                            "id": run_id + 1,
+                            "name": job_name,
+                            "run_id": run_id,
+                            "run_attempt": attempt,
+                            "head_sha": w,
+                            "started_at": "2026-01-01T01:01:00Z",
+                            "completed_at": completed,
+                            "status": "completed",
+                            "conclusion": "success",
+                            "steps": [
+                                {
+                                    "name": name,
+                                    "started_at": "2026-01-01T01:02:00Z",
+                                    "completed_at": "2026-01-01T01:15:00Z",
+                                    "status": "completed",
+                                    "conclusion": (
+                                        "skipped"
+                                        if fault == "skipped-native" and name == required[-1]
+                                        else "success"
+                                    ),
+                                }
+                                for name in required
+                            ],
+                        }
+                        return {"total_count": 1, "jobs": [row_job]}
+            if path in records:
+                return records[path]
+            if corrected and path.startswith("/actions/workflows/") and f"head_sha={w1}&" in path:
+                # Authentic original receipts on W1 would exist, but cannot answer a query for W2.
+                raise AssertionError("selected historical native receipt from W1")
+            if path.startswith("/compare/"):
+                assert path == f"/compare/{descendant}...{controller}"
+                commits = [
+                    {"sha": line.split()[0], "parents": [{"sha": p} for p in line.split()[1:]]}
+                    for line in cmd(
+                        "rev-list", "--reverse", "--parents", descendant + ".." + controller
+                    )
+                    .decode()
+                    .splitlines()
+                ]
+                return {
+                    "status": "ahead",
+                    "base_commit": {"sha": descendant},
+                    "merge_base_commit": {"sha": descendant},
+                    "ahead_by": len(commits),
+                    "behind_by": 0,
+                    "total_commits": len(commits),
+                    "commits": commits,
+                }
+            if path.startswith("/git/commits/"):
+                rev = path.split("/")[-1]
+                return {
+                    "sha": rev,
+                    "parents": [
+                        {"sha": x} for x in cmd("show", "-s", "--format=%P", rev).decode().split()
+                    ],
+                    "tree": {"sha": cmd("rev-parse", rev + "^{tree}").decode().strip()},
+                }
+            if path.startswith("/git/blobs/"):
+                oid = path.rsplit("/", 1)[1]
+                raw = cmd("cat-file", "blob", oid)
+                return {
+                    "sha": oid,
+                    "size": len(raw),
+                    "encoding": "base64",
+                    "content": base64.b64encode(raw).decode(),
+                }
+            if path.startswith("/git/trees/"):
+                tree = path.split("/")[-1].split("?")[0]
+                rows = []
+                depth = ["-r"] if path.endswith("?recursive=1") else []
+                for line in cmd("ls-tree", *depth, tree).decode().splitlines():
+                    mode, kind, rest = line.split(" ", 2)
+                    blob, name = rest.split("\t")
+                    rows.append({"mode": mode, "type": kind, "sha": blob, "path": name})
+                return {"sha": tree, "truncated": False, "tree": rows}
+            if path.startswith("/contents/"):
+                name, ref = path.removeprefix("/contents/").split("?ref=")
+                content = cmd("show", f"{ref}:{name}")
+                return {
+                    "type": "file",
+                    "path": name,
+                    "encoding": "base64",
+                    "content": base64.b64encode(content).decode(),
+                    "size": len(content),
+                    "sha": cmd("rev-parse", f"{ref}:{name}").decode().strip(),
+                }
+            assert path == f"/commits/{w}?per_page=100&page=1"
+            return {
+                "sha": w,
+                "parents": [{"sha": controller}],
+                "files": [{"filename": p, "status": "modified"} for p in callers],
+            }
+
+    api = API()
+    if fault == "second-parent-only":
+        source._alertmanager_publisher_history(api, root, side, end, incumbent)
+    assert (
+        source._alertmanager_publisher_history(api, root, publisher, descendant, incumbent)
+        == incumbent
+    )
+    assert (
+        source._alertmanager_publisher_history(api, root, publisher, end, incumbent) == controller
+    )
+    return {
+        "original_publisher": publisher,
+        "consumer_2495": n,
+        "unrelated": descendant,
+        "second_controller": controller,
+        "second_callers": w,
+        "second_squash": squash,
+        "CAB_main": cab_main,
+        "ordinary": end,
+    }
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "missing",
+        "edit-revert",
+        "protected-merge",
+        "protected-overflow",
+        "second-parent-only",
+        "missing-native",
+        "pre-grant",
+        "skipped-native",
+        "late-native",
+        "post-merge-before-expiry",
+        "extra-W-caller-byte",
+        "extra-W-CD-byte",
+        "wrong-base-compose",
+        "wrong-original-C",
+        "wrong-original-Q",
+        "wrong-original-S",
+        "unassociated",
+        "ambiguous-original",
+        "mixed-squash",
+        "original-before-PR",
+        "original-before-dispatch",
+        "corrected-same-pr",
+        "mapping-successor",
+        "old-native-only",
+        "same-pr-stale-grant",
+        "run-list-foreign-first",
+        "run-list-foreign-last",
+        "run-list-foreign-only",
+        "run-list-missing-head",
+        "run-list-null-head",
+        "run-list-bool-id",
+        "run-list-nonpositive-id",
+        "run-list-other-destination",
+        "run-list-wrong-workflow",
+        "run-list-wrong-head",
+        "run-list-bad-attempt",
+        "attempt-foreign-head",
+        "mixed-native",
+    ],
+)
+def test_publisher_history_keeps_2495_and_unrelated_descendant_before_repair(
+    tmp_path: Path, fault: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prefix = b"    image: ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-"
+    old = (
+        prefix
+        + b"15.19-pgvector0.8.6-alpine3.23@sha256:d4437ad4970b4099e4cb7d05b7fa625c7e6959949d1374f1f2d4bd4149ae5fa3\n"
+    )
+    new = (
+        prefix
+        + b"15.20-pgvector0.8.6-alpine3.23@sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc\n"
+    )
+    overlay = {alertmanager_source._ALERT_SELECTION_FILES[i]: (old, new) for i in (0, 2)}
+    if fault == "mixed-native":
+        # Isolate the local squash check; a mixed K also fails the independent GitHub tree proof.
+        from scripts.ci import check_docker_runtime_dependency_surface as authority
+
+        monkeypatch.setattr(authority, "_publisher_repair_material", lambda *a, **kw: None)
+    if fault == "missing":
+        with pytest.raises(
+            prometheus_source.QualificationError, match="AM_history_protected_repair_dispatch"
+        ):
+            _exercise_publisher_history(tmp_path / "native", overlay, fault=fault)
+    elif fault and fault not in (
+        "corrected-same-pr",
+        "mapping-successor",
+        "run-list-foreign-first",
+        "run-list-foreign-last",
+    ):
+        expected = {
+            "edit-revert": "AM_history_exact_PR",
+            "protected-merge": "AM_history_protected_squash",
+            "protected-overflow": "AM_history_protected_change_bound",
+            "unassociated": "publisher_repair_missing_authorized_native_lint",
+            "old-native-only": "publisher_repair_missing_authorized_native_lint",
+            "same-pr-stale-grant": "AM_history_protected_repair_dispatch",
+            "original-before-dispatch": "publisher_repair_missing_authorized_native_lint",
+            "original-before-PR": "publisher_repair_missing_authorized_native_lint",
+            "mixed-squash": "publisher_repair_complete_maintenance_delta",
+            "run-list-foreign-only": "publisher_repair_missing_authorized_native_lint",
+            "run-list-missing-head": "publisher_repair_original_run_identity",
+            "run-list-null-head": "publisher_repair_original_run_identity",
+            "run-list-bool-id": "publisher_repair_original_run_identity",
+            "run-list-nonpositive-id": "publisher_repair_original_run_identity",
+            "run-list-other-destination": "publisher_repair_original_run_identity",
+            "run-list-wrong-workflow": "publisher_repair_original_run_identity",
+            "run-list-wrong-head": "publisher_repair_original_run_identity",
+            "run-list-bad-attempt": "publisher_repair_attempt_inventory",
+            "attempt-foreign-head": "publisher_repair_actual_run_attempt",
+            "mixed-native": "publisher_repair_complete_maintenance_delta",
+            "ambiguous-original": "publisher_repair_missing_authorized_native_lint",
+            "missing-native": "publisher_repair_missing_authorized_native_prometheus-image-security-pr",
+            "pre-grant": "publisher_repair_missing_authorized_native_lint",
+            "skipped-native": "publisher_repair_missing_authorized_native_lint",
+            "extra-W-CD-byte": "publisher_repair_exact_caller_pin_bytes",
+            "extra-W-caller-byte": "publisher_repair_exact_caller_pin_bytes",
+            "wrong-base-compose": "publisher_repair_base_compose_manifest",
+            "wrong-original-C": "publisher_repair_original_candidate_zip",
+            "wrong-original-S": "publisher_repair_original_artifact",
+            "wrong-original-Q": "publisher_repair_original_artifact",
+            "post-merge-before-expiry": "publisher_repair_missing_authorized_native_lint",
+            "late-native": "publisher_repair_missing_authorized_native_lint",
+            "second-parent-only": "AM_history_first_parent",
+        }
+        with pytest.raises(prometheus_source.QualificationError, match=expected[fault]):
+            _exercise_publisher_history(tmp_path / "native", overlay, fault=fault)
+    else:
+        observed = _exercise_publisher_history(tmp_path / "native", overlay, fault=fault)
+        assert len(set(observed.values())) == 8

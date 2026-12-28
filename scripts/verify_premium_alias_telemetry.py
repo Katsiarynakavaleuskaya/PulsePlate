@@ -5,31 +5,34 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from contextlib import suppress
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
 import hashlib
 import io
 import json
 import math
 import os
-from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
+import subprocess  # nosec B404: # stdlib subprocess required for the isolated verifier manifest reader (remove-by: 2027-01-21, ref: PR-2507)
+import sys
 import tarfile
-from typing import cast, Protocol, Sequence
+from contextlib import suppress
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
+from pathlib import Path, PurePosixPath
+from typing import Protocol, Sequence, cast
 
 SCHEMA = "pulseplate.premium_alias_telemetry_evidence.v1"
 ASSET_TYPE = "pulseplate.premium_alias_telemetry_evidence"
 POLICY_VERSION = "prod-obs-1.telemetry-evidence.v1"
-PROMETHEUS_URL = "http://localhost:9090"
 SCRAPE_INTERVAL_SECONDS = 30
 SCRAPE_TIMEOUT_SECONDS = 10
 MIN_RETENTION_DAYS = 45
 FINAL_WINDOW = timedelta(days=30)
 FINAL_MIN_SAMPLES = 86_400
+STAGING_CHECKPOINT_WINDOW = timedelta(days=30)
+_INSTALLED_STAGING_COMPOSE = Path("/srv/pulseplate-staging/docker-compose.staging.yaml")
 MAX_JSON_BYTES = 1_048_576
 COMMAND_TIMEOUT_SECONDS = 30.0
 PROCESS_CLEANUP_TIMEOUT_SECONDS = 1.0
@@ -45,23 +48,39 @@ TARGET_SCHEME = "http"
 TARGET_METRICS_PATH = "/metrics"
 TARGET_JOB_SELECTOR = f'job="{TARGET_JOB}"'
 TARGET_INSTANCE_SELECTOR = f'{TARGET_JOB_SELECTOR},instance="{TARGET_ADDRESS}"'
-_LOADED_TARGET_SCRIPT = f"""import http.client
+_LOADED_TARGET_SCRIPT = f"""import signal
+signal.signal(signal.SIGALRM, signal.SIG_DFL)
+signal.setitimer(signal.ITIMER_REAL, 8.0)
+import http.client
 import sys
+import time
+from urllib.parse import urlencode
 
+operation = sys.argv[1] if len(sys.argv) > 1 else "targets"
+if operation == "query" and len(sys.argv) in (3, 4):
+    evaluation_time = sys.argv[3] if len(sys.argv) == 4 else str(time.time())
+    path = "/api/v1/query?" + urlencode({{"query": sys.argv[2], "time": evaluation_time}})
+elif operation in ("targets", "healthy", "ready") and len(sys.argv) <= 2:
+    path = {{"targets": "/api/v1/targets?state=active", "healthy": "/-/healthy", "ready": "/-/ready"}}[operation]
+else:
+    raise SystemExit(2)
 connection = http.client.HTTPConnection("prometheus", 9090, timeout=5)
 try:
-    connection.request("GET", "/api/v1/targets?state=active")
+    connection.request("GET", path)
     response = connection.getresponse()
     content_type = response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
-    if response.status != 200 or content_type != "application/json":
+    if response.status != 200 or (operation in ("targets", "query") and content_type != "application/json"):
         raise SystemExit(2)
-    payload = response.read({MAX_JSON_BYTES + 1})
+    payload = response.read({MAX_JSON_BYTES} + 1)
     if len(payload) > {MAX_JSON_BYTES}:
         raise SystemExit(3)
     sys.stdout.buffer.write(payload)
+    sys.stdout.buffer.flush()
 finally:
     connection.close()
+# Keep SIGALRM armed through stdout flushing and interpreter finalization.
 """
+
 AUTHORITY = {
     "sets_t0": False,
     "authorizes_deploy": False,
@@ -222,6 +241,8 @@ class LiveRuntimeSnapshot:
     target_scrape_interval_seconds: int
     target_scrape_timeout_seconds: int
     loaded_target_fingerprint: str
+    # Checkpoint-only observation. It is outside v1 receipt identity and other modes' census.
+    checkpoint_contour: str = field(default="other", compare=False)
 
 
 @dataclass(frozen=True)
@@ -430,10 +451,30 @@ def _normalize_promtool_token(token: str, *, value_field: bool) -> float:
     return normalized
 
 
-def _parse_promtool_sample(payload: bytes) -> tuple[float, float]:
-    """Parse exactly native v3.14 scalar or one-sample instant-vector JSON."""
-
+def _parse_promtool_sample(payload: bytes, *, api_envelope: bool = False) -> tuple[float, float]:
+    """Use the same strict number-preserving loader for either admitted carrier."""
     decoded = _load_promtool_native_json(payload)
+    declared_kind: str | None = None
+    if api_envelope:
+        if not isinstance(decoded, dict) or decoded.get("status") != "success":
+            raise VerificationError("promtool_result_invalid")
+        data = decoded.get("data")
+        if (
+            not isinstance(data, dict)
+            or type(data.get("resultType")) is not str
+            or data["resultType"] not in {"scalar", "vector"}
+            or "result" not in data
+        ):
+            raise VerificationError("promtool_result_invalid")
+        declared_kind = data["resultType"]
+        decoded = data["result"]
+    return _parse_promtool_decoded_sample(decoded, declared_kind=declared_kind)
+
+
+def _parse_promtool_decoded_sample(
+    decoded: object, *, declared_kind: str | None = None
+) -> tuple[float, float]:
+    """The existing decoded scalar/vector recognizer, without numeric re-encoding."""
     value: object
     if (
         isinstance(decoded, list)
@@ -441,8 +482,12 @@ def _parse_promtool_sample(payload: bytes) -> tuple[float, float]:
         and isinstance(decoded[0], _PromtoolJsonNumber)
         and type(decoded[1]) is str
     ):
+        if declared_kind == "vector":
+            raise VerificationError("promtool_result_invalid")
         value = decoded
     else:
+        if declared_kind == "scalar":
+            raise VerificationError("promtool_result_invalid")
         if not isinstance(decoded, list):
             raise VerificationError("promtool_result_invalid")
         if not decoded or (len(decoded) > 1 and all(isinstance(item, dict) for item in decoded)):
@@ -470,10 +515,10 @@ def _parse_promtool_sample(payload: bytes) -> tuple[float, float]:
     return timestamp, numeric
 
 
-def _parse_promtool_vector(payload: bytes) -> float:
-    """Return the numeric component of one canonical native promtool sample."""
+def _parse_promtool_vector(payload: bytes, *, api_envelope: bool = False) -> float:
+    """Return the numeric component through the single canonical sample recognizer."""
 
-    return _parse_promtool_sample(payload)[1]
+    return _parse_promtool_sample(payload, api_envelope=api_envelope)[1]
 
 
 def _hash_container_config_tar(payload: bytes) -> str:
@@ -614,6 +659,63 @@ def _parse_compose_service_identity(
     ):
         raise VerificationError("compose_service_identity_mismatch")
     return app_project
+
+
+def _canonical_staging_compose(selected: Path) -> bool:
+    """Recognize the checkout source or the protected installed staging file."""
+
+    try:
+        if selected == _INSTALLED_STAGING_COMPOSE:
+            for parent in reversed(selected.parents):
+                entry = parent.lstat()
+                if (
+                    not stat.S_ISDIR(entry.st_mode)
+                    or entry.st_uid != 0
+                    or entry.st_gid != 0
+                    or entry.st_mode & 0o022
+                ):
+                    return False
+        else:
+            root = Path(__file__).resolve().parents[1]
+            if selected != root / "deploy" / _INSTALLED_STAGING_COMPOSE.name:
+                return False
+            if not ((root / ".git").is_dir() or (root / ".git").is_file()):
+                return False
+            if selected.resolve(strict=True) != selected:
+                return False
+        metadata = selected.lstat()
+        if selected == _INSTALLED_STAGING_COMPOSE and (
+            metadata.st_uid != 0 or metadata.st_gid != 0 or metadata.st_mode & 0o022
+        ):
+            return False
+        return stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1
+    except (OSError, RuntimeError):
+        return False
+
+
+def _checkpoint_contour(selected: Path, environment: object) -> str:
+    """Classify only the marker from the ID-checked Prometheus inspect record."""
+
+    key = "PULSEPLATE_ENVIRONMENT"
+    entries = environment if isinstance(environment, list) else []
+    markers = [item for item in entries if isinstance(item, str) and item.partition("=")[0] == key]
+    staging = "PULSEPLATE_ENVIRONMENT=staging"
+    if selected.name != _INSTALLED_STAGING_COMPOSE.name:
+        return "checkpoint_environment_mismatch" if staging in markers else "other"
+    if not _canonical_staging_compose(selected):
+        return "checkpoint_staging_compose_untrusted"
+    if len(markers) != 1 or not all(isinstance(item, str) for item in entries):
+        return "checkpoint_environment_ambiguous"
+    return "staging" if markers[0] == staging else "checkpoint_environment_mismatch"
+
+
+def _require_staging_checkpoint_input(config: VerificationConfig) -> None:
+    if (
+        config.mode == "checkpoint"
+        and config.compose_file.name == _INSTALLED_STAGING_COMPOSE.name
+        and not _canonical_staging_compose(config.compose_file.absolute())
+    ):
+        raise VerificationError("checkpoint_staging_compose_untrusted")
 
 
 def _parse_prometheus_args(value: object) -> list[str]:
@@ -825,11 +927,13 @@ class DockerPromtoolClient:
 
     def __init__(self, *, docker: str, compose_file: Path) -> None:
         self._docker = docker
+        self._compose_file = compose_file.absolute()
+        self._compose_env: dict[str, str] | None = None
         self._compose_prefix = [
             docker,
             "compose",
             "-f",
-            os.fspath(compose_file),
+            os.fspath(self._compose_file),
         ]
         self._bound_app_container_id: str | None = None
         self._bound_prometheus_container_id: str | None = None
@@ -879,14 +983,14 @@ class DockerPromtoolClient:
                 process.wait(),
                 timeout=PROCESS_CLEANUP_TIMEOUT_SECONDS,
             )
-        except TimeoutError:
+        except (TimeoutError, asyncio.TimeoutError):
             process.kill()
             try:
                 await asyncio.wait_for(
                     process.wait(),
                     timeout=PROCESS_CLEANUP_TIMEOUT_SECONDS,
                 )
-            except TimeoutError as exc:
+            except (TimeoutError, asyncio.TimeoutError) as exc:
                 raise VerificationError("docker_termination_failed") from exc
 
     async def _cancel_readers_and_stop(
@@ -911,6 +1015,7 @@ class DockerPromtoolClient:
                 *argv,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                env=self._compose_env if arguments[:1] == ["compose"] else None,
             )
         except OSError as exc:
             raise VerificationError(error_code) from exc
@@ -946,7 +1051,7 @@ class DockerPromtoolClient:
             with suppress(Exception):
                 cleanup_task.result()
             raise
-        except TimeoutError as exc:
+        except (TimeoutError, asyncio.TimeoutError) as exc:
             await self._cancel_readers_and_stop(process, readers)
             raise VerificationError("docker_timeout") from exc
         except VerificationError:
@@ -959,7 +1064,47 @@ class DockerPromtoolClient:
             raise VerificationError(error_code)
         return _CommandResult(return_code, bytes(stdout), bytes(stderr))
 
+    def _read_compose_environment(self) -> dict[str, str]:
+        helper = Path(__file__).resolve().parent / "ci/prometheus_source_image.py"
+        manifest = self._compose_file.parent / "prometheus/image-manifest.json"
+        try:
+            # This fixed reader emits only the canonically validated ref and one LF.
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-S",
+                    str(helper),
+                    "--operation",
+                    "read-manifest",
+                    "--manifest",
+                    str(manifest),
+                    "--field",
+                    "runtime_ref",
+                ],
+                check=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=COMMAND_TIMEOUT_SECONDS,
+                env={"PATH": os.defpath, "LANG": "C.UTF-8"},
+            )  # nosec B603: # fixed isolated reader argv, closed input, canonical ref and 30s bound before Compose (remove-by: 2027-01-21, ref: PR-2507)
+            raw = result.stdout
+            if (
+                not 1 < len(raw) <= 512
+                or raw.count(b"\n") != 1
+                or not raw.endswith(b"\n")
+                or not all(32 < byte < 127 for byte in raw[:-1])
+            ):
+                raise ValueError("reader_output")
+            runtime_ref = raw[:-1].decode("ascii")
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            raise VerificationError("prometheus_manifest_reader_failed") from exc
+        return {**os.environ, "PROMETHEUS_RUNTIME_REF": runtime_ref}
+
     def _run_compose(self, arguments: list[str], *, error_code: str) -> bytes:
+        if self._compose_env is None:
+            self._compose_env = self._read_compose_environment()
         result = self._run_docker(
             [*self._compose_prefix[1:], *arguments],
             error_code=error_code,
@@ -969,6 +1114,14 @@ class DockerPromtoolClient:
     def _run_promtool(self, arguments: list[str]) -> _CommandResult:
         if self._bound_prometheus_container_id is None:
             raise VerificationError("prometheus_container_unbound")
+        if arguments != [
+            "check",
+            "service-discovery",
+            "--timeout=1s",
+            "/etc/prometheus/prometheus.yml",
+            TARGET_JOB,
+        ]:
+            raise VerificationError("promtool_operation_unsupported")
         return self._run_docker(
             [
                 "exec",
@@ -994,9 +1147,22 @@ class DockerPromtoolClient:
             raise VerificationError("prometheus_target_discovery_unavailable") from exc
         return _parse_target_discovery(result.stdout)
 
-    def _collect_loaded_target_binding(self) -> _TargetBinding:
-        if self._bound_app_container_id is None:
+    def _run_prometheus_http(
+        self,
+        operation: str,
+        *,
+        expression: str | None = None,
+        evaluation_time: str | None = None,
+    ) -> _CommandResult:
+        if self._bound_app_container_id is None or self._bound_prometheus_container_id is None:
             raise VerificationError("prometheus_loaded_target_unavailable")
+        arguments: list[str] = [] if operation == "targets" else [operation]
+        if operation == "query":
+            if expression is None:
+                raise VerificationError("promtool_query_failed")
+            arguments.append(expression)
+            if evaluation_time is not None:
+                arguments.append(evaluation_time)
         result = self._run_docker(
             [
                 "exec",
@@ -1004,9 +1170,17 @@ class DockerPromtoolClient:
                 "/usr/local/bin/python",
                 "-c",
                 _LOADED_TARGET_SCRIPT,
+                *arguments,
             ],
-            error_code="prometheus_loaded_target_unavailable",
+            error_code="promtool_execution_failed",
         )
+        return result
+
+    def _collect_loaded_target_binding(self) -> _TargetBinding:
+        try:
+            result = self._run_prometheus_http("targets")
+        except VerificationError as exc:
+            raise VerificationError("prometheus_loaded_target_unavailable") from exc
         return _parse_loaded_target(result.stdout)
 
     def collect_live_snapshot(self) -> LiveRuntimeSnapshot:
@@ -1138,30 +1312,31 @@ class DockerPromtoolClient:
             target_scrape_interval_seconds=target_binding.scrape_interval_seconds,
             target_scrape_timeout_seconds=target_binding.scrape_timeout_seconds,
             loaded_target_fingerprint=_target_binding_fingerprint(loaded_target_binding),
+            checkpoint_contour=_checkpoint_contour(
+                self._compose_file, prometheus_config.get("Env")
+            ),
         )
 
     def check_healthy(self) -> bool:
         try:
-            self._run_promtool(["check", "healthy", f"--url={PROMETHEUS_URL}"])
+            self._run_prometheus_http("healthy")
         except VerificationError:
             return False
         return True
 
     def check_ready(self) -> bool:
         try:
-            self._run_promtool(["check", "ready", f"--url={PROMETHEUS_URL}"])
+            self._run_prometheus_http("ready")
         except VerificationError:
             return False
         return True
 
     def get_evaluation_anchor(self) -> datetime:
         try:
-            result = self._run_promtool(
-                ["query", "instant", "-o", "json", PROMETHEUS_URL, "time()"]
-            )
+            result = self._run_prometheus_http("query", expression="time()")
         except VerificationError as exc:
             raise VerificationError("evaluation_anchor_unavailable") from exc
-        sample_timestamp, value = _parse_promtool_sample(result.stdout)
+        sample_timestamp, value = _parse_promtool_sample(result.stdout, api_envelope=True)
         if abs(sample_timestamp - value) > 0.001:
             raise VerificationError("evaluation_anchor_invalid")
         try:
@@ -1179,20 +1354,12 @@ class DockerPromtoolClient:
         if _canonical_timestamp(parsed_time) != evaluation_time:
             raise VerificationError("evaluation_anchor_invalid")
         try:
-            result = self._run_promtool(
-                [
-                    "query",
-                    "instant",
-                    "-o",
-                    "json",
-                    f"--time={evaluation_time}",
-                    PROMETHEUS_URL,
-                    expression,
-                ]
+            result = self._run_prometheus_http(
+                "query", expression=expression, evaluation_time=evaluation_time
             )
         except VerificationError as exc:
             raise VerificationError("promtool_query_failed") from exc
-        return _parse_promtool_vector(result.stdout)
+        return _parse_promtool_vector(result.stdout, api_envelope=True)
 
 
 def _identity_snapshot(snapshot: LiveRuntimeSnapshot) -> dict[str, str]:
@@ -1961,6 +2128,12 @@ def _baseline_start(
         _validate_evidence_asset(baseline)
     except VerificationError as exc:
         reasons.append(exc.code)
+        if (
+            config.mode == "checkpoint"
+            and snapshot is not None
+            and snapshot.checkpoint_contour == "staging"
+        ):
+            reasons.append("baseline_evidence_invalid")
         return None
     if snapshot is None:
         reasons.append("live_snapshot_unavailable")
@@ -2039,10 +2212,15 @@ def build_evidence(
 
     reasons = list(initial_reasons)
     snapshot: LiveRuntimeSnapshot | None = None
+    native_input_blocked = False
     try:
+        _require_staging_checkpoint_input(config)
         snapshot = client.collect_live_snapshot()
     except VerificationError as exc:
         reasons.extend(("live_snapshot_unavailable", exc.code))
+        if exc.code == "checkpoint_staging_compose_untrusted":
+            native_input_blocked = True
+            client = _UnavailablePromtoolClient(exc.code)
     try:
         healthy = client.check_healthy()
     except VerificationError as exc:
@@ -2145,13 +2323,38 @@ def build_evidence(
     )
     if baseline_start is not None and observed_at is not None and baseline_start > observed_at:
         reasons.append("window_order_invalid")
+    window_start = baseline_start
+    # A staging checkpoint without its initial census cannot establish the
+    # contour or a matching baseline, even when the bound point queries work.
+    query_ranges = (
+        config.mode != "baseline"
+        and not native_input_blocked
+        and not (
+            config.mode == "checkpoint"
+            and config.compose_file.name == _INSTALLED_STAGING_COMPOSE.name
+            and snapshot is None
+        )
+    )
+    if config.mode == "checkpoint" and snapshot is not None:
+        if snapshot.checkpoint_contour not in {"staging", "other"}:
+            reasons.append(snapshot.checkpoint_contour)
+            query_ranges = False
+        elif snapshot.checkpoint_contour == "staging":
+            if baseline_start is None or observed_at is None:
+                query_ranges = False
+            else:
+                elapsed = observed_at - baseline_start
+                query_ranges = elapsed >= timedelta(seconds=1)
+                if not query_ranges and elapsed >= timedelta(0):
+                    reasons.append("checkpoint_window_too_short")
+                if elapsed > STAGING_CHECKPOINT_WINDOW:
+                    window_start = observed_at - STAGING_CHECKPOINT_WINDOW
     duration_seconds = (
-        max(0, int((observed_at - baseline_start).total_seconds()))
-        if baseline_start is not None and observed_at is not None
+        max(0, int((observed_at - window_start).total_seconds()))
+        if window_start is not None and observed_at is not None
         else 0
     )
     t0 = config.t0
-    window_start = baseline_start
     final_range_seconds: int | None = None
     if config.mode == "final":
         if t0 is None:
@@ -2174,7 +2377,7 @@ def build_evidence(
     sample_count: float | None = None
     restart_changes: float | None = None
     required_samples: int | None = None
-    if config.mode != "baseline":
+    if query_ranges:
         min_up = _query(
             client,
             f"min_over_time(up{{{TARGET_INSTANCE_SELECTOR}}}[{range_selector}])",
@@ -2227,7 +2430,7 @@ def build_evidence(
         increase: float | None = None
         resets: float | None = None
         alias_sample_count: float | None = None
-        if config.mode != "baseline":
+        if query_ranges:
             increase = _query(
                 client,
                 f"sum(increase(http_requests_total{{{selector}}}[{range_selector}]))",
@@ -2283,11 +2486,19 @@ def build_evidence(
         )
 
     try:
+        _require_staging_checkpoint_input(config)
         post_snapshot = client.collect_live_snapshot()
     except VerificationError as exc:
         post_snapshot = None
         reasons.extend(("runtime_post_census_failed", exc.code))
     if snapshot is not None and post_snapshot != snapshot:
+        reasons.append("runtime_identity_drift")
+    if (
+        config.mode == "checkpoint"
+        and snapshot is not None
+        and post_snapshot is not None
+        and post_snapshot.checkpoint_contour != snapshot.checkpoint_contour
+    ):
         reasons.append("runtime_identity_drift")
 
     incomplete_window_reasons = {
@@ -2304,6 +2515,9 @@ def build_evidence(
         "process_restart_negative",
         "runtime_post_census_failed",
         "runtime_identity_drift",
+        "checkpoint_environment_mismatch",
+        "checkpoint_environment_ambiguous",
+        "checkpoint_staging_compose_untrusted",
         "compose_service_identity_mismatch",
         "prometheus_config_path_mismatch",
         "prometheus_storage_path_mismatch",
@@ -2316,7 +2530,7 @@ def build_evidence(
         "prometheus_loaded_target_invalid",
         "prometheus_loaded_target_mismatch",
     }
-    complete = not any(
+    complete = (config.mode == "baseline" or query_ranges) and not any(
         reason in incomplete_window_reasons
         or reason.startswith("baseline_")
         or "_reset_" in reason
@@ -2324,6 +2538,9 @@ def build_evidence(
         or reason.endswith("_sample_count_too_low")
         for reason in reasons
     )
+    if native_input_blocked:
+        # Unobserved services and measurements supply no additional failure diagnosis.
+        reasons = [*initial_reasons, "checkpoint_staging_compose_untrusted"]
     unique_reasons = sorted(set(reasons))
     evidence: dict[str, object] = {
         "schema": SCHEMA,
@@ -2545,11 +2762,14 @@ def write_evidence_new_only(
 
 
 class _UnavailablePromtoolClient:
+    def __init__(self, reason: str = "docker_unavailable") -> None:
+        self._reason = reason
+
     def collect_live_snapshot(self) -> LiveRuntimeSnapshot:
-        raise VerificationError("docker_unavailable")
+        raise VerificationError(self._reason)
 
     def get_evaluation_anchor(self) -> datetime:
-        raise VerificationError("docker_unavailable")
+        raise VerificationError(self._reason)
 
     def check_healthy(self) -> bool:
         return False
@@ -2560,7 +2780,7 @@ class _UnavailablePromtoolClient:
     def query_scalar(self, expression: str, *, evaluation_time: str) -> float:
         del expression
         del evaluation_time
-        raise VerificationError("docker_unavailable")
+        raise VerificationError(self._reason)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -2575,10 +2795,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             initial_reasons.append(exc.code)
 
     try:
+        _require_staging_checkpoint_input(config)
         client: PromtoolClient = DockerPromtoolClient.create(compose_file=config.compose_file)
     except VerificationError as exc:
         initial_reasons.append(exc.code)
-        client = _UnavailablePromtoolClient()
+        client = _UnavailablePromtoolClient(exc.code)
     evidence = build_evidence(
         config,
         client,

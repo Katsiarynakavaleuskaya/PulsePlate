@@ -377,11 +377,25 @@ Avoid `# type: ignore[no-any-return]` and prefer typed locals over `cast()`.
 - Do not add a second request-lifecycle logging layer when canonical metrics,
   request telemetry, and tracing already provide the required signal.
 
+### Canonical rate-limit compatibility imports
+
+- Import the limiter, conditional decorator and rate-limit constants directly
+  from `app.security.rate_limit`. Their `legacy_app.py` re-exports and the local
+  fallback/type/SlowAPI availability scaffolding are retired; do not restore
+  aliases, fallback decorators or a new availability API.
+- Canonical HTTP-stack wiring and production/staging readiness retain their
+  existing owners. A permitted canonical `limiter=None` in local/test mode is
+  distinct from a missing attribute and never grants production permission.
+- Reuse the protected fresh-process retirement harness for absence/import-order
+  controls; the exact cohort and bounded proof are recorded in
+  [the compatibility seam](../docs/architecture/LEGACY_COMPATIBILITY_SEAM.md#legacy-rate-limit-compatibility-retirement).
+
 ### Canonical application lifecycle ownership
 
 - Application startup/shutdown ownership belongs in `app/bootstrap/lifespan.py`.
   `app/bootstrap/application.py` passes that exact context manager to the sole
-  production `FastAPI(...)` constructor; `legacy_app.py` only re-exports it.
+  production `FastAPI(...)` constructor. `app.lifespan` remains that exact
+  callable; the `legacy_app.lifespan` Python binding is retired.
 - Shared clients and process-wide adapters must be acquired during lifespan
   startup, never additive route bootstrap or module import, and released with
   deterministic reverse-order cleanup after partial startup and cancellation.
@@ -393,8 +407,8 @@ Avoid `# type: ignore[no-any-return]` and prefer typed locals over `cast()`.
   facade, or legacy monkeypatch precedence.
 - `app/bootstrap/application.py` owns construction, runtime-env setup, metadata,
   and the singleton only. `app/main.py` composes a supplied app without rebinding
-  its canonical `app`; `legacy_app.py` remains a compatibility re-export.
-- `tests/test_application_instance_ownership.py` scans `legacy_app.py` and
+  its canonical `app`.
+- `tests/test_application_instance_ownership.py` scans
   `app/**/*.py` for only the three declared direct `FastAPI` call shapes. It is
   not a Python interpreter; any novel semantic carrier requires rescope.
 - A lifespan-only PR must not also change FastAPI instance identity, OpenAPI
@@ -404,8 +418,23 @@ Avoid `# type: ignore[no-any-return]` and prefer typed locals over `cast()`.
 
 - Application metadata belongs in `app/application_metadata.py`; keep its source
   values immutable and create fresh nested dict/list constructor inputs for each
-  FastAPI instance. The application bootstrap resolves the runtime environment
-  and builds metadata once; compatibility modules alias that value.
+  FastAPI instance. `app.bootstrap.application` resolves `RUNTIME_ENV` and builds
+  `APPLICATION_METADATA` once. Consumers of startup truth use these existing
+  snapshots; do not resolve the environment or rebuild metadata for compatibility.
+- The six `legacy_app.py` bindings `APPLICATION_METADATA`, `RUNTIME_ENV`,
+  `_app_env`, `_application_metadata`, `tags_metadata`, and `_api_description`
+  are retired. Import snapshots from `app.bootstrap.application`; inspect the
+  canonical app fields for composed public metadata, which follows the existing
+  OpenAPI input policy. Do not restore aliases, wrappers or lazy fallbacks.
+  Fresh-import evidence is bounded to the declared import orders, not external
+  or computed callers or already-loaded/hot-reloaded module dictionaries.
+- The legacy Python re-exports `build_application_metadata`,
+  `ENHANCED_PLATE_GENERATION_FAILED_DETAIL`, and
+  `INVALID_PREMIUM_PLATE_INPUT_DETAIL` are retired. Import the factory from
+  `app.application_metadata` and both exact error strings from
+  `app.http_error_details`. Bootstrap metadata values remain canonical; do not
+  restore these three legacy bindings or wrappers. Fresh-import evidence does
+  not establish external/computed-caller or hot-reload absence.
 - Public-path filtering, schema-reference pruning, and the custom OpenAPI builder
   belong in `app/bootstrap/openapi.py`. The seven former OpenAPI helper Python
   re-exports are retired from `legacy_app.py`; callers use the canonical module.
@@ -427,14 +456,9 @@ Avoid `# type: ignore[no-any-return]` and prefer typed locals over `cast()`.
 - Routers and services must not re-implement domain logic.
 - If logic is needed in multiple endpoints, put it into `core/` and call it.
 - BMI math (formulas/thresholds/grouping/interpretation) MUST live only in `core/bmi/*`; `app/*` is adapters/rendering only.
-- `legacy_app.py` is compatibility-only: do not add new behavior there unless it is purely shim/bridge.
-  - Observability and operational endpoints are infrastructure concerns, but their route
-    ownership belongs in canonical routers/bootstrap such as `app/routers/health.py`
-    and `app/main.py`, not new `legacy_app.py` decorators.
-- After a legacy route owner moves into `app/routers/*`, request/response schemas
-  belong in `app/schemas/*` and reusable behavior helpers belong in
-  `app/services/*`; `legacy_app.py` may only re-export or delegate unless a PR
-  documents a narrower exception.
+- Preserve compatibility routes in their canonical routers. Keep schemas in
+  `app/schemas/`, reusable helpers in `app/services/` and infrastructure in
+  the relevant bootstrap modules.
 - Premium BMR orchestration belongs to `app/services/pro_nutrition_bmr.py`,
   while formulas remain in `core/bmr.py`. Both retained BMR routes call that
   service directly and share the request-time premium-nutrition feature gate;
@@ -483,6 +507,13 @@ Avoid `# type: ignore[no-any-return]` and prefer typed locals over `cast()`.
   `app.services.pro_nutrition_targets.generate_who_targets_response`,
   `fallback_targets_response`, and `analyze_nutrient_gaps_response`;
   retained HTTP routes keep their canonical router and service owners.
+- Log retention is owned by `core/log_retention.py`; the admin service imports
+  `DataClass` and `get_retention_manager` from that module directly. The
+  `legacy_app.py` bindings `DataClass`, `get_retention_manager`,
+  `LogRetentionManager`, and the unused `_log_retention_manager` placeholder are
+  retired and must not be recreated. Direct callers use the canonical core
+  module. The repository census is bounded to tracked Python source and cannot
+  establish absence of external or computed importers.
 - Planning and export direct-call ownership belongs to `core/menu_engine.py`,
   `core/plate.py`, `core/recommendations.py`, and `core/exports.py`. The
   following ordinary `legacy_app.py` bindings are retired and must not be
@@ -496,6 +527,35 @@ Avoid `# type: ignore[no-any-return]` and prefer typed locals over `cast()`.
   `app.make_weekly_menu` and `app.build_nutrition_targets` remain exact package
   facade exports. Repository source/runtime absence is not proof that unknown
   external Python importers do not exist.
+- The four planning-schema Python bindings `TargetsIn`, `CanonicalTargetsIn`,
+  `LegacyWeekPlanRequest`, and `WeeklyMenuResponse` are retired from
+  `legacy_app.py` and must not be recreated. Import `TargetsIn` directly from
+  `app.schemas.nutrition_targets` and the two weekly models from
+  `app.schemas.legacy_premium_weekly_plan`. The two former TargetsIn paths
+  identify one canonical class; there are three canonical models in this cohort.
+  Retained HTTP aliases continue to use their canonical router/schema owners.
+  Fresh-import absence does not establish hot-reload behavior or absence of
+  unknown external or computed Python callers.
+- The seven BMI schema/visualization bindings `BMIRequest`, `BMIRequestV1`,
+  `MATPLOTLIB_AVAILABLE`, `generate_bmi_visualization`,
+  `add_visualization_if_requested`, `_BMI_COMPAT_REEXPORTS`, and
+  `_BMI_SCHEMA_COMPAT_REEXPORTS` are retired from `legacy_app.py` and must not
+  be recreated. Import the two distinct models from `app.schemas.bmi_compat`,
+  the helper from `app.services.bmi_compat`, and renderer/flag from
+  `bmi_visualization`; the service keeps its existing local renderer bindings.
+  The two tuples have no replacement. The separate sixteen-name `app` package
+  facade remains unchanged, including its BMI model and visualization exports.
+  Fresh-process absence does not prove hot-reload or external/computed-caller
+  absence.
+- Core/utility imports use their canonical owners: `core.db.get_session`,
+  `core.i18n.Language`, `core.i18n.normalize_lang`, `core.i18n.t`,
+  `core.targets.FIBER_MIN_G`, `app.utils.helpers._short_git_sha`, and
+  `app.utils.feature_flags._is_truthy`. These seven `legacy_app.py` bindings
+  and its facade-only `_LEGACY_IMPORT_COMPAT_REEXPORTS` tuple are retired;
+  the tuple has no replacement. `Language` remains a `Literal` type alias and
+  the fiber constant remains owned by `core.targets`. Keep the separate
+  package `app._is_truthy` alias and canonical health dependency/helper object
+  identities unchanged; do not restore legacy bindings or add wrappers.
 - Legacy AI/insight routes must not own provider orchestration in
   `legacy_app.py`. `app/schemas/insight.py` owns the request/response models,
   `app/services/insight_compat.py` owns retained compatibility callables and
@@ -526,8 +586,13 @@ Avoid `# type: ignore[no-any-return]` and prefer typed locals over `cast()`.
 - Canonical routers and bootstrap code import these callables directly from the
   canonical module, never from `legacy_app.py` or through legacy-module
   `getattr` lookup.
-- `legacy_app.py` may temporarily re-export the exact callable objects; wrappers
-  are forbidden because FastAPI dependency overrides key on callable identity.
+- The `legacy_app.get_api_key` and `legacy_app._get_api_key_dynamic` Python
+  bindings are retired. Import both callables from `app.routers.api_key`; do not
+  restore Legacy aliases, wrappers or lazy fallbacks. The separate package
+  `app.get_api_key` / `app._get_api_key_dynamic` exports and intentional package
+  override remain unchanged; FastAPI dependency overrides key on exact callable
+  identity. Reuse the protected fresh-process retirement harness for import-order
+  proof, which does not establish external/computed-caller or hot-reload absence.
 - API keys are app-client credentials, not authenticated user/principal truth.
 - Unexpected validation failures must keep stable generic client envelopes and
   must not log key values, exception messages, or credential-bearing traceback.
@@ -569,10 +634,12 @@ Avoid `# type: ignore[no-any-return]` and prefer typed locals over `cast()`.
 - Admin services import and await the scheduler-access callable at their use
   site. Do not reintroduce `sys.modules` lookup, compatibility getter selection,
   or synchronous getter support.
-- `app.get_update_scheduler`, `legacy_app.get_update_scheduler`, and
+- `app.get_update_scheduler` and
   `app.services.scheduler_access.get_update_scheduler` must be the exact same
-  callable. Identity with the core getter is intentionally not required across
-  the lazy boundary.
+  callable. The `legacy_app.get_update_scheduler` binding is retired; do not
+  restore either selected lifecycle/access alias, wrapper or lazy fallback.
+  Identity with the core getter is intentionally not required across the lazy
+  boundary.
 - `admin_status` preserves intentional `HTTPException` pass-through and maps an
   unavailable scheduler to stable `503 Scheduler unavailable`. Database status,
   update check, and non-contention force-update failures must log technical
@@ -605,10 +672,8 @@ Avoid `# type: ignore[no-any-return]` and prefer typed locals over `cast()`.
 - Import Hygiene: do NOT reintroduce dynamic module loading in `app/__init__.py`
   (no `spec_from_file_location`, no `exec_module`, no sys.path hacks).
 - `import app` is a finite PEP 562 facade: in normal runtime `app.app`,
-  `legacy_app.app`, `app.main.app`, and the bootstrap singleton are identical.
-  The package facade always resolves `app.app` from `app.main.app`; a test-only
-  reassignment of `legacy_app.app` cannot rebind package, bootstrap, or
-  `app.main` authority. Plain `import app`, `dir(app)`, and unknown-name lookup
+  `app.main.app`, and the bootstrap singleton are identical.
+  The package facade resolves `app.app` from `app.main.app`. Plain `import app`, `dir(app)`, and unknown-name lookup
   must not import `legacy_app`, and the retired `app_module` alias must never be
   installed in `sys.modules`. Only the explicit compatibility exports below may
   resolve via `__getattr__`. Ordinary package globals and Python-created submodule
@@ -617,7 +682,7 @@ Avoid `# type: ignore[no-any-return]` and prefer typed locals over `cast()`.
   facade-owned `AttributeError`; unknown-name lookup and `dir(app)` must not
   import or enumerate `legacy_app`.
 - Feature flags (e.g. exports) may be evaluated at import time; tests must set
-  `TESTING=true` before importing `app`/`legacy_app` (handled in `tests/conftest.py`).
+  `TESTING=true` before importing `app` (handled in `tests/conftest.py`).
 - AgentGuard runtime/test bypasses must not key off `TESTING=true` alone:
   live bridge suppression is allowed only for pytest-scoped execution
   (`PYTEST_CURRENT_TEST` present), while targeted bridge coverage must opt in
@@ -709,10 +774,10 @@ git grep -nE "spec_from_file_location|module_from_spec|exec_module\(" -- app || 
 python - <<'PY'
 import os
 os.environ["TESTING"] = "true"
-import app, legacy_app
+import app
 from app.bootstrap.application import app as canonical_app
 from app.main import app as main_app
-assert canonical_app is main_app is app.app is legacy_app.app
+assert canonical_app is main_app is app.app
 print("OK: one canonical app across normal runtime facades")
 PY
 ```

@@ -16,7 +16,7 @@ from app.bootstrap.route_family import (
     route_has_dependency_call,
     same_callable_by_module_and_qualname,
 )
-from app.routers import legacy_premium_nutrition
+from app.routers import legacy_premium_nutrition, pro_nutrition_contracts
 from app.schemas.bmr import BMRRequest, BMRRequestLegacy, BMRResponse
 from app.schemas.premium_contracts import (
     NutrientGapsRequest,
@@ -243,7 +243,7 @@ def test_static_route_family_registration_is_idempotent() -> None:
             assert route_has_dependency_call(route, dependency)
 
 
-def test_legacy_premium_plate_wrapper_delegates_inside_route_family_ci_suite(
+def test_pro_nutrition_plate_wrapper_delegates_inside_route_family_ci_suite(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     req = resolve_module("app.schemas.premium_contracts").PlateRequest(
@@ -270,12 +270,12 @@ def test_legacy_premium_plate_wrapper_delegates_inside_route_family_ci_suite(
         return expected
 
     monkeypatch.setattr(
-        legacy_premium_nutrition,
+        pro_nutrition_contracts,
         "generate_plate_response",
         _fake_canonical_service,
     )
 
-    response = asyncio.run(legacy_premium_nutrition.api_premium_plate(req))
+    response = asyncio.run(pro_nutrition_contracts.pro_nutrition_plate(req))
 
     assert response is expected
     assert len(captured) == 1
@@ -284,7 +284,7 @@ def test_legacy_premium_plate_wrapper_delegates_inside_route_family_ci_suite(
 
 # These wrapper tests intentionally remain duplicated in the route-family suite
 # so branch-selected CI keeps direct visibility of this registration contract.
-def test_legacy_premium_api_bmr_wrapper_delegates_to_canonical_service(
+def test_pro_nutrition_bmr_wrapper_delegates_to_canonical_service(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     req = resolve_module("app.schemas.bmr").BMRRequest(
@@ -315,12 +315,12 @@ def test_legacy_premium_api_bmr_wrapper_delegates_to_canonical_service(
         return expected
 
     monkeypatch.setattr(
-        legacy_premium_nutrition,
+        pro_nutrition_contracts,
         "calculate_bmr_response",
         _fake_canonical_service,
     )
 
-    response = asyncio.run(legacy_premium_nutrition.api_premium_bmr(req))
+    response = asyncio.run(pro_nutrition_contracts.pro_nutrition_bmr(req))
 
     assert response is expected
     assert captured["request"] is req
@@ -403,7 +403,7 @@ def test_legacy_premium_targets_wrapper_uses_canonical_service_inside_route_fami
     assert captured["allow_backend_fallback"] is False
 
 
-def test_legacy_premium_api_targets_wrapper_uses_canonical_service_inside_route_family_ci_suite(
+def test_pro_nutrition_targets_wrapper_uses_canonical_service_inside_route_family_ci_suite(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     payload = {
@@ -423,18 +423,19 @@ def test_legacy_premium_api_targets_wrapper_uses_canonical_service_inside_route_
         return expected
 
     monkeypatch.setattr(
-        legacy_premium_nutrition,
+        pro_nutrition_contracts,
         "generate_who_targets_response",
         _fake_service,
     )
 
-    response = asyncio.run(legacy_premium_nutrition.api_who_targets(payload))
+    request = WHOTargetsRequest.model_validate(payload)
+    response = asyncio.run(pro_nutrition_contracts.pro_nutrition_targets(request))
 
     assert response is expected
-    assert captured["request"] == WHOTargetsRequest.model_validate(payload)
+    assert captured["request"] is request
 
 
-def test_legacy_premium_gaps_wrapper_uses_canonical_service_inside_route_family_ci_suite(
+def test_pro_nutrition_gaps_wrapper_uses_canonical_service_inside_route_family_ci_suite(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     req = resolve_module("app.schemas.premium_contracts").NutrientGapsRequest(
@@ -461,12 +462,12 @@ def test_legacy_premium_gaps_wrapper_uses_canonical_service_inside_route_family_
         return expected
 
     monkeypatch.setattr(
-        legacy_premium_nutrition,
+        pro_nutrition_contracts,
         "analyze_nutrient_gaps_response",
         _fake_service,
     )
 
-    response = asyncio.run(legacy_premium_nutrition.api_nutrient_gaps(req))
+    response = asyncio.run(pro_nutrition_contracts.pro_nutrition_gaps(req))
 
     assert response is expected
     assert captured["request"] is req

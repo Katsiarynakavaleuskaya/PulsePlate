@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import urllib.parse
 from argparse import Namespace
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
@@ -3023,6 +3024,7 @@ def test_scan_receipt_rejects_dot_supplemental_artifact_path(tmp_path: Path) -> 
 def test_scan_receipt_rejects_fifo_supplemental_artifact_without_blocking(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Reject FIFO scan artifacts without allowing a blocking open."""
     manifest_path = _build_v011_scan_bundle(tmp_path / "scan")
     fifo_path = manifest_path.parent / "artifacts" / "05_findings" / "validation_summary.md"
     fifo_path.unlink()
@@ -3037,9 +3039,10 @@ def test_scan_receipt_rejects_fifo_supplemental_artifact_without_blocking(
         *,
         dir_fd: int | None = None,
     ) -> int:
+        """Require nonblocking flags when opening the selected FIFO artifact."""
         if path == fifo_path.name:
             assert flags & nonblocking_flag
-        return original_open(path, flags, mode, dir_fd=dir_fd)
+        return cast(int, original_open(path, flags, mode, dir_fd=dir_fd))
 
     monkeypatch.setattr(evidence_module.os, "open", require_nonblocking_fifo_open)
 
@@ -3108,17 +3111,19 @@ def test_scan_receipt_rejects_excessive_aggregate_artifact_bytes(
 def test_scan_receipt_streams_non_json_artifacts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Keep non-JSON scan artifacts on the streaming ingestion path."""
     manifest_path = _build_v011_scan_bundle(tmp_path / "scan")
     original_reader = evidence_module._read_contained_artifact_from_descriptor
 
     def reject_buffered_non_json(descriptor: int, relative: Any, *, max_bytes: int) -> bytes:
+        """Reject buffered reads for artifacts outside the three JSON inputs."""
         if str(relative) not in {
             "scan-manifest.json",
             "coverage.json",
             "findings.json",
         }:
             raise AssertionError(f"buffered non-JSON artifact: {relative}")
-        return original_reader(descriptor, relative, max_bytes=max_bytes)
+        return cast(bytes, original_reader(descriptor, relative, max_bytes=max_bytes))
 
     monkeypatch.setattr(
         evidence_module,
@@ -3163,14 +3168,16 @@ def test_scan_receipt_rejects_symlinked_manifest(tmp_path: Path) -> None:
 def test_scan_receipt_uses_one_stable_root_descriptor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Keep scan ingestion bound to its opened root after a pathname replacement."""
     root = tmp_path / "scan"
     manifest_path = _build_scan_bundle(root)
     original_reader = evidence_module._read_contained_artifact_from_descriptor
     swapped = False
 
     def swap_root_after_manifest(descriptor: int, relative: Any, *, max_bytes: int) -> bytes:
+        """Replace the root pathname once the manifest has been read."""
         nonlocal swapped
-        raw = original_reader(descriptor, relative, max_bytes=max_bytes)
+        raw: bytes = original_reader(descriptor, relative, max_bytes=max_bytes)
         if str(relative) == "scan-manifest.json" and not swapped:
             swapped = True
             root.rename(tmp_path / "original-scan")
@@ -3577,10 +3584,12 @@ def test_self_review_report_rejects_noncanonical_base_identity(
     report_identity: dict[str, str],
     current_manifest: MaterialManifest,
 ) -> None:
+    """Reject self-review reports whose base differs from the current manifest."""
     report_path = _write_self_review_report(
         tmp_path / "review.json",
         changed_files=("app/example.py",),
-        **report_identity,
+        base_ref_oid=report_identity.get("base_ref_oid", BASE_SHA),
+        merge_base_sha=report_identity.get("merge_base_sha", BASE_SHA),
     )
 
     with pytest.raises(ReviewEvidenceError, match="stale for the exact material"):
@@ -3956,18 +3965,22 @@ def _review_source_unavailability_receipt(
     material_digest: str = DIGEST,
     material_head_sha: str = HEAD_SHA,
 ) -> dict[str, Any]:
+    """Build a synthetic legacy quota-unavailability receipt for the selected material."""
     response = _review_credit_quota_comment(
         "https://github.com/owner/repo/pull/42#issuecomment-456"
     )
-    return build_review_source_unavailability_receipt(
-        material_digest=material_digest,
-        material_head_sha=material_head_sha,
-        quota_reference=response["html_url"],
-        quota_created_at=response["created_at"],
-        quota_body_sha256=(
-            "sha256:" + hashlib.sha256(response["body"].encode("utf-8")).hexdigest()
+    return cast(
+        dict[str, Any],
+        build_review_source_unavailability_receipt(
+            material_digest=material_digest,
+            material_head_sha=material_head_sha,
+            quota_reference=response["html_url"],
+            quota_created_at=response["created_at"],
+            quota_body_sha256=(
+                "sha256:" + hashlib.sha256(response["body"].encode("utf-8")).hexdigest()
+            ),
+            source_status="usage_limit_reached",
         ),
-        source_status="usage_limit_reached",
     )
 
 
@@ -5120,6 +5133,7 @@ def test_closeout_reseal_requires_new_material_and_preserves_existing_proof() ->
 def test_closeout_reseal_allows_only_proven_fast_forward_base_advance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Require fast-forward proofs for base, merge-base and material-head advances."""
     previous_base = BASE_SHA
     previous_merge_base = "5" * 40
     next_base = "6" * 40
@@ -5166,7 +5180,7 @@ def test_closeout_reseal_allows_only_proven_fast_forward_base_advance(
             "merge_base_sha": next_merge_base,
         }
     )
-    state = {
+    state: dict[str, Any] = {
         "dispositions": [],
         "experiment_result": None,
         "packet": None,
@@ -6331,6 +6345,850 @@ def _merge(repo: Path, branch: str, message: str) -> str:
     return _git(repo, "rev-parse", "HEAD", env=env)
 
 
+def _inspected_stale_seal_fixture(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    published: bool = False,
+    sourcery: bool = False,
+    sourcery_merge_fix: bool = False,
+    sourcery_parent_only: bool = False,
+    sourcery_mapped_parent: bool = False,
+    sourcery_unmapped_prose: bool = False,
+    sourcery_mapped_root: bool = False,
+) -> dict[str, Any]:
+    """Extend the existing real-Git family with an already-stale historical interval."""
+
+    for key in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("GH_TOKEN", "opaque")
+    monkeypatch.setenv("GITHUB_TOKEN", "opaque")
+    _, seed = _stale_seal_reply_coverage(tmp_path, monkeypatch)
+    repo = Path(seed["repo"])
+    mapping = repo / "docs/review/PR_42_FIXED_MAPPING.md"
+    anchor = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "main")
+    (repo / "base-three.txt").write_text("three\n", encoding="utf-8")
+    _commit(repo, "advance prior base")
+    _git(repo, "checkout", "-q", "feature")
+    stale_sync = _merge(repo, "main", "genuine already-stale S3 sync")
+    source = repo / "src/policy.py"
+    source.write_text(source.read_text() + "S4 = True\n", encoding="utf-8")
+    stale = _commit(repo, "real S4 material")
+    source.write_text(source.read_text() + "S5 = True\n", encoding="utf-8")
+    intervening = _commit(repo, "real intervening S5 material")
+    ordinary_fix = stale_sync if sourcery_merge_fix else intervening
+    _git(repo, "checkout", "-q", "main")
+    (repo / "base-four.txt").write_text("four\n", encoding="utf-8")
+    base = _commit(repo, "advance inspected base")
+    _git(repo, "checkout", "-q", "feature")
+    _merge(repo, "main", "genuine current base synchronization")
+    source.write_text(source.read_text() + "GOVERNED = True\n", encoding="utf-8")
+    material = _commit(repo, "real current governance material")
+    assert _git(repo, "show", f"{material}:docs/review/PR_42_FIXED_MAPPING.md") == _git(
+        repo, "show", f"{anchor}:docs/review/PR_42_FIXED_MAPPING.md"
+    )
+    manifest = compute_material_manifest(
+        repo, base_ref_oid=base, head_ref_oid=material, pr_number=42
+    )
+    seal = _provider_no_claim_seal_for_manifest(manifest)
+    candidate = (
+        _mapping_artifact_with_seal(seal)
+        .replace(
+            NO_ACTIONABLE_LINE,
+            "Disposition: NOT-A-BUG\nEvidence: README.md:1 synthetic ordinary proof\n"
+            "Reason: ordinary fixture is satisfied\n- https://github.com/owner/repo/pull/42#issuecomment-11",
+        )
+        .encode("utf-8")
+    )
+    pull_url = "https://github.com/owner/repo/pull/42"
+    sibling_urls = [f"{pull_url}#discussion_r{4774394115+i}" for i in range(5)] if sourcery else []
+    review_id = 6156945339 if sourcery else 900
+    parent_url = f"{pull_url}#pullrequestreview-{review_id}"
+    root_id = 4774394114 if sourcery else 700
+    root_url = f"{pull_url}#discussion_r{root_id}"
+    if sourcery_mapped_root:
+        needle = f"- {pull_url}#issuecomment-11".encode()
+        candidate = candidate.replace(needle, f"- {root_url}\n".encode() + needle)
+    if sourcery_mapped_parent:
+        ordinary_url = f"- {pull_url}#issuecomment-11"
+        candidate = candidate.replace(
+            ordinary_url.encode(), f"- {parent_url}\n{ordinary_url}".encode()
+        )
+    if sibling_urls:
+        candidate = candidate.replace(
+            b"#issuecomment-11",
+            ("#issuecomment-11" + "".join(f"\n- {url}" for url in sibling_urls)).encode(),
+        )
+    if sibling_urls:
+        candidate = candidate.replace(
+            f"- {sibling_urls[-1]}".encode(),
+            (
+                f"\nDisposition: FIXED\nCommit: {ordinary_fix}\nEvidence: src/policy.py:1 ordinary correction\n"
+                f"- {sibling_urls[-1]} -> {ordinary_fix}"
+            ).encode(),
+        )
+    mapping.write_bytes(candidate)
+    root_body = (
+        "Actionable comments posted: historical seal is stale; human inspects the whole root."
+    )
+    if sourcery_parent_only:
+        root_body = "Historical seal is stale; human inspects the whole root."
+    root = ReviewCommentEvidence(
+        root_url,
+        root_body,
+        "2026-08-12T10:00:00Z",
+        "sourcery-ai" if sourcery else "chatgpt-codex-connector",
+        "NONE",
+        stale,
+    )
+    snapshot = PrSnapshot(
+        "owner/repo",
+        42,
+        base,
+        material,
+        tuple(
+            PrCommitEvidence(
+                sha, "2026-08-12T10:10:00Z" if sourcery and sha == ordinary_fix else None
+            )
+            for sha in _git(repo, "rev-list", "--reverse", f"{base}..{material}").splitlines()
+        ),
+    )
+    target = {"number": 42, "repository": {"nameWithOwner": "owner/repo"}}
+    rows: dict[str, dict[str, Any]] = {}
+    nodes: dict[str, dict[str, Any]] = {}
+
+    def retain(comment: ReviewCommentEvidence, *, object_id: int, reply: bool = False) -> None:
+        actor_id = 199_175_422 if not reply else 22
+        login = "chatgpt-codex-connector[bot]" if not reply else "owner"
+        if not reply and sourcery:
+            actor_id, login = 58596630, "sourcery-ai[bot]"
+        actor_node = "MDM6Qm90NTg1OTY2MzA=" if not reply and sourcery else f"ACTOR_{actor_id}"
+        actor_type = "Bot" if not reply else "User"
+        node_id = f"REVIEW_{object_id}"
+        row = {
+            "id": object_id,
+            "node_id": node_id,
+            "html_url": comment.url,
+            "body": comment.body,
+            "created_at": comment.created_at,
+            "updated_at": comment.created_at,
+            "path": "docs/review/PR_42_FIXED_MAPPING.md",
+            "original_commit_id": stale,
+            "pull_request_review_id": review_id,
+            "pull_request_url": "https://api.github.com/repos/owner/repo/pulls/42",
+            "user": {
+                "id": actor_id,
+                "node_id": actor_node,
+                "login": login,
+                "type": actor_type,
+            },
+        }
+        if reply:
+            row["in_reply_to_id"] = root_id
+        rows[comment.url] = row
+        nodes[node_id] = {
+            "__typename": "PullRequestReviewComment",
+            "id": node_id,
+            "fullDatabaseId": str(object_id),
+            "url": comment.url,
+            "body": comment.body,
+            "createdAt": comment.created_at,
+            "updatedAt": comment.created_at,
+            "lastEditedAt": None,
+            "authorAssociation": comment.author_association,
+            "author": {
+                "login": comment.author_login,
+                "__typename": actor_type,
+                "id": actor_node,
+            },
+            "path": row["path"],
+            "originalCommit": {"oid": stale},
+            "replyTo": (
+                {"id": f"REVIEW_{root_id}", "fullDatabaseId": str(root_id)} if reply else None
+            ),
+            "pullRequestReview": {"fullDatabaseId": str(review_id), "pullRequest": target},
+        }
+
+    retain(root, object_id=root_id)
+
+    siblings = []
+    if sourcery:
+        for url in sibling_urls:
+            sibling = replace(root, url=url, body=f"Ordinary finding {url[-1]}")
+            object_id = int(url.split("discussion_r")[-1])
+            retain(sibling, object_id=object_id)
+            rows[url]["path"] = "src/policy.py"
+            nodes[f"REVIEW_{object_id}"]["path"] = "src/policy.py"
+            siblings.append(ReviewThreadEvidence(f"THREAD_{object_id}", True, (sibling,)))
+        summary = ""
+        if sourcery_mapped_parent or sourcery_unmapped_prose:
+            summary = "Potential issue.\nAggregate prose requires ordinary parent disposition."
+        parent_node = "PRR_kwTEST"
+        rows[parent_url] = {
+            "id": review_id,
+            "node_id": parent_node,
+            "html_url": parent_url,
+            "body": summary,
+            "submitted_at": root.created_at,
+            "state": "COMMENTED",
+            "commit_id": stale,
+            "user": rows[root_url]["user"],
+            "pull_request_url": rows[root_url]["pull_request_url"],
+        }
+        direct = [
+            {
+                "id": rows[url]["node_id"],
+                "fullDatabaseId": str(rows[url]["id"]),
+                "url": url,
+                "replyTo": None,
+                "pullRequestReview": {"id": parent_node},
+            }
+            for url in [root_url, *sibling_urls]
+        ]
+        nodes[parent_node] = {
+            "__typename": "PullRequestReview",
+            "id": parent_node,
+            "fullDatabaseId": str(review_id),
+            "url": parent_url,
+            "body": summary,
+            "createdAt": root.created_at,
+            "submittedAt": root.created_at,
+            "updatedAt": root.created_at,
+            "lastEditedAt": None,
+            "authorAssociation": "NONE",
+            "state": "COMMENTED",
+            "commit": {"oid": stale},
+            "pullRequest": target,
+            "author": nodes[f"REVIEW_{root_id}"]["author"],
+            "comments": {"nodes": direct, "totalCount": len(direct)},
+        }
+
+    def request(url: str, *, token: str, method: str = "GET", payload: Any = None) -> Any:
+        assert token == "opaque"
+        if url.endswith("/graphql"):
+            assert method == "POST" and payload is not None
+            node = json.loads(json.dumps(nodes[payload["variables"]["id"]]))
+            if "after" in payload["variables"]:
+                conn = node["comments"]
+                latter = payload["variables"]["after"] is not None
+                conn["nodes"] = conn["nodes"][3:] if latter else conn["nodes"][:3]
+                conn["pageInfo"] = {
+                    "hasNextPage": not latter,
+                    "endCursor": "last" if latter else "next",
+                }
+            return {"data": {"node": node}}
+        if url.endswith("/pulls/42"):
+            return {
+                "base": {"sha": state["snapshot"].base_sha},
+                "head": {
+                    "ref": "feature",
+                    "sha": state["snapshot"].head_sha,
+                    "repo": {"full_name": "owner/repo"},
+                },
+            }
+        object_id = int(url.rsplit("/", 1)[-1])
+        return json.loads(json.dumps(next(row for row in rows.values() if row["id"] == object_id)))
+
+    monkeypatch.setattr(identity_module, "github_api_request", request)
+    thread = ReviewThreadEvidence("THREAD_700", False, (root,))
+    state: dict[str, Any] = {
+        "repo": repo,
+        "mapping": mapping,
+        "snapshot": snapshot,
+        "manifest": manifest,
+        "seal": seal,
+        "candidate": candidate,
+        "root": root,
+        "thread": thread,
+        "rows": rows,
+        "nodes": nodes,
+        "anchor": anchor,
+        "stale_sync": stale_sync,
+        "stale": stale,
+        "intervening": intervening,
+        "material": material,
+        "reseal": None,
+        "seed": seed,
+    }
+    inventory = evidence_module.publication_review_inventory_digest(
+        actionable_items=(),
+        selected_rows={},
+        unresolved_roots=(thread,),
+        snapshot=snapshot,
+        repository="owner/repo",
+        token="opaque",
+    )
+    inspection_body = (
+        f"OWNER INSPECTED: historical stale-seal root {root_id} revision {root.created_at} "
+        f"body {evidence_module._raw_review_body_hash(root_body)} at {stale} "
+        f"has no independent actionable; permit one mapping-only publication from material {material} "
+        f"base {base} merge-base {manifest.merge_base_sha} digest {manifest.digest} "
+        f"candidate sha256:{hashlib.sha256(candidate).hexdigest()} inventory {inventory}; "
+        "no disposition or merge authority."
+    )
+    suffix = ""
+    if sourcery:
+        # Construct the owner's independent finite digest from the fixture's native objects.
+        bound = {}
+        for url in (parent_url, root_url, *sibling_urls):
+            row = rows[url]
+            node = nodes[row["node_id"]]
+            common = {
+                "kind": "review" if url == parent_url else "review_comment",
+                "id": row["id"],
+                "node_id": row["node_id"],
+                "url": url,
+                "actor": row["user"],
+                "association": "NONE",
+                "body_hash": "sha256:" + hashlib.sha256(row["body"].encode()).hexdigest(),
+                "createdAt": root.created_at,
+                "updatedAt": root.created_at,
+                "lastEditedAt": None,
+            }
+            if url == parent_url:
+                common.update(submittedAt=root.created_at, state="COMMENTED", commit=stale)
+            else:
+                common.update(
+                    path=node["path"], originalCommit=stale, review_id=review_id, reply_to=None
+                )
+            bound[url] = common
+        group_bytes = json.dumps(
+            {
+                "parent": bound[parent_url],
+                "members": [bound[url] for url in (root_url, *sibling_urls)],
+            },
+            separators=(",", ":"),
+            sort_keys=True,
+            ensure_ascii=False,
+        ).encode()
+        group_hash = hashlib.sha256(
+            b"pulseplate-sourcery-review-group/v1\0" + group_bytes
+        ).hexdigest()
+        suffix = (
+            f" I inspected the entire Sourcery review {review_id} revision {root.created_at} "
+            f"body {bound[parent_url]['body_hash']} and direct comment group sha256:{group_hash}. "
+            "Every other direct finding has an ordinary disposition in the inspected candidate. "
+            "No independent aggregate finding remains uncovered."
+        )
+        inspection_body += suffix
+        state.update(
+            parent_url=parent_url,
+            siblings=siblings,
+            mapping_entries=dict.fromkeys(sibling_urls, ""),
+        )
+        state["mapping_entries"][sibling_urls[-1]] = ordinary_fix
+        if sourcery_mapped_root:
+            state["mapping_entries"][root_url] = ""
+        if sourcery_mapped_parent:
+            state["mapping_entries"][parent_url] = ""
+    inspection = ReviewCommentEvidence(
+        "https://github.com/owner/repo/pull/42#discussion_r800",
+        inspection_body,
+        "2026-08-12T10:30:00Z",
+        "owner",
+        "OWNER",
+        stale,
+    )
+    retain(inspection, object_id=800, reply=True)
+    comments: tuple[ReviewCommentEvidence, ...] = (root, inspection)
+    if published:
+        reseal = _commit(repo, "docs(review): actual inspected reseal")
+        state["reseal"] = reseal
+        state["snapshot"] = PrSnapshot(
+            "owner/repo", 42, base, reseal, (*snapshot.commits, PrCommitEvidence(reseal, None))
+        )
+        fixed = ReviewCommentEvidence(
+            "https://github.com/owner/repo/pull/42#discussion_r801",
+            _owner_stale_seal_reply(stale, reseal) + suffix,
+            "2026-08-12T12:00:00Z",
+            "owner",
+            "OWNER",
+            stale,
+        )
+        retain(fixed, object_id=801, reply=True)
+        comments = (*comments, fixed)
+    state["thread"] = ReviewThreadEvidence("THREAD_700", published, comments)
+    state["inventory"] = inventory
+
+    def pages(url: str, *, token: str) -> tuple[list[Any], ...]:
+        assert token == "opaque"
+        if sourcery and url.endswith(f"/reviews/{review_id}/comments?per_page=100"):
+            members = [rows[child] for child in [root_url, *sibling_urls]]
+            return (members[:4], members[4:])
+        if "/activity?" in url:
+            return (
+                [
+                    {
+                        "activity_type": "push",
+                        "ref": "refs/heads/feature",
+                        "before": material,
+                        "after": state["reseal"],
+                        "timestamp": "2026-08-12T11:00:00Z",
+                    }
+                ],
+            )
+        return ([],)
+
+    monkeypatch.setattr(evidence_module, "_github_api_paginated_pages", pages)
+    return state
+
+
+def _inspected_coverage(state: dict[str, Any], *, publication: bool) -> set[str]:
+    """Evaluate inspected stale-seal coverage with optional publication inputs."""
+    return cast(
+        set[str],
+        evidence_module.validated_inspected_stale_seal_urls(
+            candidate_urls={
+                state["root"].url,
+                *([state["parent_url"]] if "parent_url" in state else []),
+            },
+            threads=(state["thread"], *state.get("siblings", [])),
+            fingerprint_records={},
+            mapping_entries=state.get("mapping_entries", {}),
+            material_digest=state["manifest"].digest,
+            material_head_sha=state["material"],
+            repo_root=state["repo"],
+            snapshot=state["snapshot"],
+            repository="owner/repo",
+            token="opaque",
+            publication_inventory_digest=state["inventory"] if publication else None,
+            candidate_raw=state["candidate"] if publication else None,
+        ),
+    )
+
+
+def test_sourcery_accepts_real_first_parent_fix_without_combined_merge_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = _inspected_stale_seal_fixture(
+        tmp_path, monkeypatch, sourcery=True, sourcery_merge_fix=True
+    )
+    fix = state["stale_sync"]
+    assert not _git(state["repo"], "show", "--name-only", "--pretty=format:", fix)
+    assert _git(state["repo"], "diff", "--name-only", fix + "^1", fix) == "base-three.txt"
+    assert _inspected_coverage(state, publication=True) == {state["root"].url, state["parent_url"]}
+
+
+@pytest.mark.parametrize("published", [False, True], ids=["publication", "actual-reseal"])
+def test_sourcery_nonempty_aggregate_without_parent_disposition_is_not_covered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, published: bool
+) -> None:
+    state = _inspected_stale_seal_fixture(
+        tmp_path, monkeypatch, published=published, sourcery=True, sourcery_unmapped_prose=True
+    )
+    assert _inspected_coverage(state, publication=not published) == set()
+
+
+@pytest.mark.parametrize("published", [False, True], ids=["publication", "actual-reseal"])
+def test_sourcery_real_interval_requires_aggregate_and_ordinary_siblings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    published: bool,
+) -> None:
+    state = _inspected_stale_seal_fixture(tmp_path, monkeypatch, published=published, sourcery=True)
+    assert _inspected_coverage(state, publication=not published) == {
+        state["root"].url,
+        state["parent_url"],
+    }
+    if published:
+        for candidates in [{state["root"].url}, {state["parent_url"], state["root"].url}]:
+            assert (
+                evidence_module.validated_duplicate_reply_urls(
+                    candidate_urls=candidates,
+                    threads=(state["thread"], *state["siblings"]),
+                    fingerprint_records={},
+                    mapping_entries=state["mapping_entries"],
+                    material_digest=state["manifest"].digest,
+                    material_head_sha=state["material"],
+                    repo_root=state["repo"],
+                    snapshot=state["snapshot"],
+                    repository="owner/repo",
+                    token="opaque",
+                )
+                == candidates
+            )
+    omitted_url = state["siblings"][0].comments[0].url
+    del state["mapping_entries"][omitted_url]
+    assert _inspected_coverage(state, publication=not published) == set()
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "changed-summary",
+        "changed-sibling",
+        "wrong-parent",
+        "omitted-member",
+        "missing-owner-inspection",
+        "root-only-fixed",
+        "spoofed-bot",
+        "duplicate-member",
+        "rest-omission",
+    ],
+)
+def test_sourcery_stale_evidence_rejects_independent_drift(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    defect: str,
+) -> None:
+    state = _inspected_stale_seal_fixture(tmp_path, monkeypatch, published=True, sourcery=True)
+    assert _inspected_coverage(state, publication=False) == {state["root"].url, state["parent_url"]}
+    parent = state["nodes"]["PRR_kwTEST"]
+    if defect == "omitted-member":
+        parent["comments"]["nodes"].pop()
+    elif defect == "wrong-parent":
+        parent["comments"]["nodes"][1]["pullRequestReview"]["id"] = "OTHER"
+    elif defect == "duplicate-member":
+        parent["comments"]["nodes"][-1] = parent["comments"]["nodes"][0]
+    elif defect == "rest-omission":
+        prior = evidence_module._github_api_paginated_pages
+
+        def omit(url: str, *, token: str) -> tuple[list[Any], ...]:
+            pages = prior(url, token=token)
+            return (pages[0][1:], *pages[1:]) if "/reviews/" in url else pages
+
+        monkeypatch.setattr(evidence_module, "_github_api_paginated_pages", omit)
+    elif defect == "spoofed-bot":
+        state["rows"][state["parent_url"]]["user"]["id"] = 44
+    elif defect in {"missing-owner-inspection", "root-only-fixed"}:
+        comments = list(state["thread"].comments)
+        index = 1 if defect == "missing-owner-inspection" else 2
+        comment = comments[index]
+        body = comment.body.split(" I inspected the entire Sourcery review ")[0]
+        comments[index] = replace(comment, body=body)
+        state["rows"][comment.url]["body"] = body
+        state["nodes"][state["rows"][comment.url]["node_id"]]["body"] = body
+        state["thread"] = replace(state["thread"], comments=tuple(comments))
+    else:
+        url = (
+            state["parent_url"]
+            if defect == "changed-summary"
+            else state["siblings"][0].comments[0].url
+        )
+        state["rows"][url]["body"] = "Additional independent finding"
+        state["nodes"][state["rows"][url]["node_id"]]["body"] = "Additional independent finding"
+    if defect in {"omitted-member", "wrong-parent", "duplicate-member", "rest-omission"}:
+        diagnostic = {
+            "omitted-member": "Sourcery aggregate direct inventory is incomplete",
+            "wrong-parent": "Sourcery direct comment identity conflicts",
+            "duplicate-member": "Sourcery direct comment identity conflicts",
+            "rest-omission": "Sourcery REST/native direct comment membership conflicts",
+        }[defect]
+        with pytest.raises(ReviewEvidenceError, match=diagnostic):
+            _inspected_coverage(state, publication=False)
+    else:
+        assert _inspected_coverage(state, publication=False) == set()
+
+
+@pytest.mark.parametrize("defect", ["before", "equal", "after-inspection", "competing-proof"])
+def test_sourcery_ordinary_disposition_rejects_specific_defect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, defect: str
+) -> None:
+    state = _inspected_stale_seal_fixture(tmp_path, monkeypatch, published=True, sourcery=True)
+    root = evidence_module._review_native_binding(
+        kind="review_comment",
+        url=state["root"].url,
+        repository="owner/repo",
+        pr_number=42,
+        token="opaque",
+    )
+    parent, children, _ = evidence_module._sourcery_group_binding(
+        root=root,
+        repository="owner/repo",
+        pr_number=42,
+        token="opaque",
+    )
+    mapping = state["candidate"].decode()
+    args = dict(
+        root_url=root["url"],
+        parent=parent,
+        children=children,
+        threads=(state["thread"], *state["siblings"]),
+        mapping_entries=state["mapping_entries"],
+        repo_root=state["repo"],
+        snapshot=state["snapshot"],
+        repository="owner/repo",
+        material_sha=state["material"],
+        inspection_time=datetime(2026, 8, 12, 10, 30, tzinfo=timezone.utc),
+    )
+    evidence_module._sourcery_ordinary_dispositions(mapping, **args)
+    if defect == "competing-proof":
+        url = state["siblings"][0].comments[0].url
+        anchor = f"- {state['siblings'][-1].comments[0].url} -> {state['intervening']}"
+        assert mapping.count(anchor) == 1
+        mapping = mapping.replace(
+            anchor,
+            anchor
+            + f"\n\nDisposition: DEFERRED\nBacklog: docs/roadmap/BACKLOG_LEDGER.md#test\n- {url}",
+        )
+        diagnostic = "invalid ordinary dispositions"
+    else:
+        pushed_at = {
+            "before": "2026-08-12T09:59:59Z",
+            "equal": "2026-08-12T10:00:00Z",
+            "after-inspection": "2026-08-12T10:30:01Z",
+        }[defect]
+        snapshot = state["snapshot"]
+        args["snapshot"] = replace(
+            snapshot,
+            commits=tuple(
+                (
+                    replace(commit, pushed_at=pushed_at)
+                    if commit.sha == state["intervening"]
+                    else commit
+                )
+                for commit in snapshot.commits
+            ),
+        )
+        diagnostic = "ordinary FIX chronology conflicts"
+    with pytest.raises(ReviewEvidenceError, match=diagnostic):
+        evidence_module._sourcery_ordinary_dispositions(mapping, **args)
+
+
+@pytest.mark.parametrize("mapped_root", [False, True])
+def test_ordinarily_mapped_sourcery_root_stays_ordinary_with_mapped_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mapped_root: bool
+) -> None:
+    state = _inspected_stale_seal_fixture(
+        tmp_path,
+        monkeypatch,
+        published=True,
+        sourcery=True,
+        sourcery_mapped_parent=True,
+        sourcery_mapped_root=mapped_root,
+    )
+    expected = set() if mapped_root else {state["root"].url, state["parent_url"]}
+    assert _inspected_coverage(state, publication=False) == expected
+
+
+@pytest.mark.parametrize("published", [False, True], ids=["I-only-admission", "real-R-and-F"])
+def test_inspected_stale_seal_closes_real_intervening_history(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    published: bool,
+) -> None:
+    state = _inspected_stale_seal_fixture(tmp_path, monkeypatch, published=published)
+    assert _inspected_coverage(state, publication=not published) == {state["root"].url}
+    if not published:
+        assert _inspected_coverage(state, publication=False) == set()
+        assert state["reseal"] is None
+    else:
+        assert _git(state["repo"], "rev-parse", f'{state["reseal"]}^') == state["material"]
+        assert _git(state["repo"], "rev-parse", f'{state["material"]}^') != state["stale"]
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "raw-body",
+        "revision",
+        "missing-edit",
+        "edited-I",
+        "duplicate-I",
+        "wrong-candidate",
+        "wrong-inventory",
+    ],
+)
+def test_inspected_stale_seal_rejects_changed_inspection_epoch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mutation: str,
+) -> None:
+    state = _inspected_stale_seal_fixture(tmp_path, monkeypatch)
+    if mutation == "raw-body":
+        state["rows"][state["root"].url]["body"] += "\r\n"
+    elif mutation == "revision":
+        state["rows"][state["root"].url]["updated_at"] = "2026-08-12T10:00:01Z"
+        state["nodes"]["REVIEW_700"]["updatedAt"] = "2026-08-12T10:00:01Z"
+    elif mutation == "missing-edit":
+        del state["nodes"]["REVIEW_800"]["lastEditedAt"]
+    elif mutation == "edited-I":
+        state["nodes"]["REVIEW_800"]["lastEditedAt"] = "2026-08-12T10:30:00Z"
+    elif mutation == "duplicate-I":
+        state["thread"] = ReviewThreadEvidence(
+            state["thread"].node_id, False, (*state["thread"].comments, state["thread"].comments[1])
+        )
+    elif mutation == "wrong-candidate":
+        state["mapping"].write_bytes(state["candidate"].replace(b"\n", b"\r\n"))
+    else:
+        state["inventory"] = "sha256:" + "a" * 64
+    try:
+        result = _inspected_coverage(state, publication=True)
+    except ReviewEvidenceError:
+        result = set()
+    assert result == set()
+
+
+@pytest.mark.parametrize("suffix", ["\n", " ", "\r\n", " extra", "\u200b"])
+def test_inspected_stale_seal_rejects_grammar_variants(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    suffix: str,
+) -> None:
+    state = _inspected_stale_seal_fixture(tmp_path, monkeypatch)
+    with pytest.raises(ReviewEvidenceError, match="malformed"):
+        evidence_module.parse_owner_stale_seal_inspected_reply(
+            state["thread"].comments[1].body + suffix
+        )
+
+
+def test_inspected_stale_seal_candidate_rejects_symlink_and_mode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = _inspected_stale_seal_fixture(tmp_path, monkeypatch)
+    state["mapping"].chmod(0o755)
+    with pytest.raises(ReviewEvidenceError, match="100644"):
+        evidence_module.read_closeout_candidate_bytes(state["repo"], pr_number=42)
+    state["mapping"].unlink()
+    state["mapping"].symlink_to(state["repo"] / "README.md")
+    with pytest.raises(ReviewEvidenceError, match="symlink"):
+        evidence_module.read_closeout_candidate_bytes(state["repo"], pr_number=42)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "wrong-root",
+        "wrong-actor",
+        "edited-F",
+        "before-I",
+        "material-child",
+        "mapping-interval-mutation",
+        "unknown-parent",
+    ],
+)
+def test_inspected_stale_seal_rejects_real_final_proof_defects(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mutation: str,
+) -> None:
+    state = _inspected_stale_seal_fixture(tmp_path, monkeypatch, published=True)
+    if mutation == "wrong-root":
+        state["nodes"]["REVIEW_700"]["originalCommit"]["oid"] = state["material"]
+    elif mutation == "wrong-actor":
+        state["nodes"]["REVIEW_800"]["author"]["id"] = "OTHER_ACTOR"
+    elif mutation == "edited-F":
+        state["nodes"]["REVIEW_801"]["lastEditedAt"] = "2026-08-12T12:00:00Z"
+    elif mutation == "before-I":
+        monkeypatch.setattr(
+            evidence_module,
+            "_github_api_paginated_pages",
+            lambda *_a, **_k: (
+                [
+                    {
+                        "activity_type": "push",
+                        "ref": "refs/heads/feature",
+                        "before": state["material"],
+                        "after": state["reseal"],
+                        "timestamp": "2026-08-12T10:00:01Z",
+                    }
+                ],
+            ),
+        )
+    elif mutation == "material-child":
+        (state["repo"] / "src/policy.py").write_text("BROKEN = True\n", encoding="utf-8")
+        extra = _commit(state["repo"], "actual forbidden post-closeout material")
+        state["snapshot"] = replace(
+            state["snapshot"],
+            head_sha=extra,
+            commits=(*state["snapshot"].commits, PrCommitEvidence(extra, None)),
+        )
+    elif mutation == "mapping-interval-mutation":
+        state["nodes"]["REVIEW_700"]["originalCommit"]["oid"] = state["seed"]["stale_head"]
+        state["rows"][state["root"].url]["original_commit_id"] = state["seed"]["stale_head"]
+        state["root"] = replace(state["root"], original_commit_sha=state["seed"]["stale_head"])
+        state["thread"] = replace(
+            state["thread"], comments=(state["root"], *state["thread"].comments[1:])
+        )
+        for comment in state["thread"].comments[1:]:
+            body = comment.body.replace(state["stale"], state["seed"]["stale_head"])
+            state["rows"][comment.url]["body"] = body
+            state["nodes"][state["rows"][comment.url]["node_id"]]["body"] = body
+        state["thread"] = replace(
+            state["thread"],
+            comments=tuple(
+                replace(comment, body=state["rows"][comment.url]["body"])
+                for comment in state["thread"].comments
+            ),
+        )
+    else:
+        _git(state["repo"], "rev-parse", "--git-dir")
+        (state["repo"] / ".git/shallow").write_text(state["intervening"] + "\n", encoding="ascii")
+    try:
+        covered = _inspected_coverage(state, publication=False)
+    except ReviewEvidenceError:
+        covered = set()
+    assert covered == set()
+
+
+def test_inspected_stale_seal_counts_all_eligible_roots_before_url_filter(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = _inspected_stale_seal_fixture(tmp_path, monkeypatch)
+    root = replace(state["root"], url="https://github.com/owner/repo/pull/42#discussion_r701")
+    i = replace(
+        state["thread"].comments[1],
+        url="https://github.com/owner/repo/pull/42#discussion_r810",
+        body=state["thread"].comments[1].body.replace("root 700 ", "root 701 "),
+    )
+    for comment, source_id, new_id, reply_to in [
+        (root, "REVIEW_700", 701, None),
+        (i, "REVIEW_800", 810, 701),
+    ]:
+        row = json.loads(
+            json.dumps(next(row for row in state["rows"].values() if row["node_id"] == source_id))
+        )
+        row.update(id=new_id, node_id=f"REVIEW_{new_id}", html_url=comment.url, body=comment.body)
+        if reply_to is not None:
+            row["in_reply_to_id"] = reply_to
+        node = json.loads(json.dumps(state["nodes"][source_id]))
+        node.update(
+            id=row["node_id"],
+            fullDatabaseId=str(new_id),
+            url=comment.url,
+            body=comment.body,
+            replyTo=None if reply_to is None else {"id": "REVIEW_701", "fullDatabaseId": "701"},
+        )
+        state["rows"][comment.url] = row
+        state["nodes"][row["node_id"]] = node
+    other = ReviewThreadEvidence("THREAD_701", False, (root, i))
+    digest = evidence_module.publication_review_inventory_digest(
+        actionable_items=(),
+        selected_rows={},
+        unresolved_roots=(state["thread"], other),
+        snapshot=state["snapshot"],
+        repository="owner/repo",
+        token="opaque",
+    )
+    threads = []
+    for thread in (state["thread"], other):
+        comment = thread.comments[1]
+        body = comment.body.replace(state["inventory"], digest)
+        state["rows"][comment.url]["body"] = body
+        state["nodes"][state["rows"][comment.url]["node_id"]]["body"] = body
+        threads.append(replace(thread, comments=(thread.comments[0], replace(comment, body=body))))
+    assert (
+        evidence_module.validated_inspected_stale_seal_urls(
+            candidate_urls={state["root"].url},
+            threads=tuple(threads),
+            fingerprint_records={},
+            mapping_entries={},
+            material_digest=state["manifest"].digest,
+            material_head_sha=state["material"],
+            repo_root=state["repo"],
+            snapshot=state["snapshot"],
+            repository="owner/repo",
+            token="opaque",
+            publication_inventory_digest=digest,
+            candidate_raw=state["candidate"],
+        )
+        == set()
+    )
+
+
 def _stale_seal_reply_coverage(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -6368,6 +7226,7 @@ def _stale_seal_reply_coverage(
     activity_api_unknown: bool = False,
     remote_reseal_ancestry: str = "reachable",
 ) -> tuple[set[str], dict[str, str]]:
+    """Build real Git stale-seal variants and evaluate their reply-only coverage."""
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q")
@@ -6691,6 +7550,7 @@ def _stale_seal_reply_coverage(
         raise CommitIdentityError(f"fixture Git ancestry is API_UNKNOWN (exit {result.returncode})")
 
     def request_json(url: str, **_kwargs: Any) -> Any:
+        """Return synthetic PR and root-comment responses for the stale-seal fixture."""
         if url.endswith("/pulls/42"):
             return {
                 "base": {"sha": current_base},
@@ -6703,7 +7563,7 @@ def _stale_seal_reply_coverage(
         if "/pulls/comments/" in url:
             comment_id = int(url.rsplit("/", 1)[-1])
             index = comment_id - 700
-            response = {
+            response: dict[str, Any] = {
                 "body": root_body,
                 "created_at": "2026-08-12T10:00:00Z",
                 "html_url": root_urls[index],
@@ -7503,6 +8363,7 @@ def test_owner_stale_seal_snapshot_children_batches_parent_enumeration(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Enumerate snapshot parents once and reuse them for repeated child lookups."""
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q")
@@ -7524,14 +8385,18 @@ def test_owner_stale_seal_snapshot_children_batches_parent_enumeration(
         input_bytes: bytes | None = None,
         timeout: int = 30,
     ) -> bytes:
+        """Count batched parent queries while delegating to the original Git runner."""
         nonlocal batch_calls
         if args == ["rev-list", "--parents", "--no-walk", "--stdin"]:
             batch_calls += 1
-        return original_run_git(
-            repo_root,
-            args,
-            input_bytes=input_bytes,
-            timeout=timeout,
+        return cast(
+            bytes,
+            original_run_git(
+                repo_root,
+                args,
+                input_bytes=input_bytes,
+                timeout=timeout,
+            ),
         )
 
     monkeypatch.setattr(evidence_module, "_run_git", counted_run_git)
@@ -7924,6 +8789,7 @@ def _owner_only_empty_mapping_coverage(
     material_head_in_snapshot: bool = True,
     captured_threads: list[ReviewThreadEvidence] | None = None,
 ) -> tuple[set[str], list[str]]:
+    """Build owner-only reply fixtures and evaluate coverage with synthetic API responses."""
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q")
@@ -8157,6 +9023,7 @@ def _owner_only_empty_mapping_coverage(
     api_calls: list[str] = []
 
     def request_json(url: str, **_kwargs: Any) -> Any:
+        """Record fixture API requests and supply the selected identity or ref outcome."""
         api_calls.append(url)
         if "/pulls/comments/" in url:
             if rest_identity_variant == "api-unknown":
@@ -8164,7 +9031,7 @@ def _owner_only_empty_mapping_coverage(
             if rest_identity_variant == "malformed-response":
                 return []
             comment_index = int(url.rsplit("/", 1)[-1]) - 100
-            response = {
+            response: dict[str, Any] = {
                 "id": comment_index + 100,
                 "html_url": root_urls[int(url.rsplit("/", 1)[-1]) - 100],
                 "path": (
@@ -8974,6 +9841,7 @@ def _validate_duplicate_finding_body(
     classified_values: list[str] | None = None,
     ancestry_values: list[tuple[str, str]] | None = None,
 ) -> set[str]:
+    """Evaluate a duplicate finding body with controlled ref classification and ancestry."""
     canonical_url = "https://github.com/owner/repo/pull/42#discussion_canonical"
     duplicate_url = "https://github.com/owner/repo/pull/42#discussion_duplicate"
     fingerprint = unavailable_review_ref_fingerprint(
@@ -9066,17 +9934,20 @@ def _validate_duplicate_finding_body(
     monkeypatch.setattr(identity_module, "is_ancestor", ancestor)
     monkeypatch.setattr(evidence_module, "compute_material_manifest", material_manifest)
 
-    return validated_duplicate_reply_urls(
-        candidate_urls={duplicate_url},
-        threads=threads,
-        fingerprint_records={fingerprint: record},
-        mapping_entries={canonical_url: FIX_SHA},
-        material_digest=DIGEST,
-        material_head_sha=HEAD_SHA,
-        repo_root=Path(),
-        snapshot=_snapshot(),
-        repository="owner/repo",
-        token="opaque",
+    return cast(
+        set[str],
+        validated_duplicate_reply_urls(
+            candidate_urls={duplicate_url},
+            threads=threads,
+            fingerprint_records={fingerprint: record},
+            mapping_entries={canonical_url: FIX_SHA},
+            material_digest=DIGEST,
+            material_head_sha=HEAD_SHA,
+            repo_root=Path(),
+            snapshot=_snapshot(),
+            repository="owner/repo",
+            token="opaque",
+        ),
     )
 
 
@@ -10425,3 +11296,296 @@ def test_closeout_seal_parser_requires_self_review_and_rejects_provider_flags() 
                     "/tmp/provider-evidence",
                 ]
             )
+
+
+@pytest.mark.parametrize("published", [False, True])
+@pytest.mark.parametrize("seconds", [1, 17])
+def test_inspected_stale_seal_accepts_native_unedited_update_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, published: bool, seconds: int
+) -> None:
+    """Accept creation/update metadata differences with exact unedited native phase bindings."""
+    state = _inspected_stale_seal_fixture(tmp_path, monkeypatch, published=published)
+    for comment in state["thread"].comments[1:]:
+        stamp = comment.created_at[:-3] + f"{seconds:02d}Z"
+        state["rows"][comment.url]["updated_at"] = stamp
+        state["nodes"][f"REVIEW_{comment.url.rsplit('r', 1)[-1]}"]["updatedAt"] = stamp
+    assert _inspected_coverage(state, publication=not published) == {state["root"].url}
+
+
+@pytest.mark.parametrize(
+    "mutation", ["chronology", "native-edit", "missing-native-edit", "revision-mismatch"]
+)
+@pytest.mark.parametrize("published", [False, True])
+def test_inspected_stale_seal_update_metadata_keeps_negative_native_bindings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str, published: bool
+) -> None:
+    """Reject each selected native predicate only after proving its complete public baseline."""
+    state = _inspected_stale_seal_fixture(tmp_path, monkeypatch, published=published)
+    comment = state["thread"].comments[-1]
+    assert comment.url.endswith(f"discussion_r{801 if published else 800}")
+    row, node = (
+        state["rows"][comment.url],
+        state["nodes"][f"REVIEW_{comment.url.rsplit('r', 1)[-1]}"],
+    )
+    real_binding = evidence_module._review_native_binding
+    bindings: list[tuple[str, dict[str, Any]]] = []
+    errors: list[tuple[str, type[ReviewEvidenceError], str]] = []
+
+    def observe_binding(**kwargs: Any) -> dict[str, Any]:
+        """Delegate every native observation and retain its exact result or propagated error."""
+        url = kwargs["url"]
+        assert isinstance(url, str)
+        try:
+            bound = real_binding(**kwargs)
+        except ReviewEvidenceError as exc:
+            errors.append((url, type(exc), str(exc)))
+            raise
+        assert isinstance(bound, dict)
+        bindings.append((url, json.loads(json.dumps(bound))))
+        return bound
+
+    monkeypatch.setattr(evidence_module, "_review_native_binding", observe_binding)
+    assert _inspected_coverage(state, publication=not published) == {state["root"].url}
+    assert errors == []
+    selected_baseline = [bound for url, bound in bindings if url == comment.url]
+    assert selected_baseline
+    baseline = selected_baseline[0]
+    assert all(bound == baseline for bound in selected_baseline)
+    assert baseline["lastEditedAt"] is None
+    baseline_bindings = dict(bindings)
+    protected_keys = (
+        "snapshot",
+        "thread",
+        "manifest",
+        "candidate",
+        "inventory",
+        "anchor",
+        "stale_sync",
+        "stale",
+        "intervening",
+        "material",
+        "reseal",
+    )
+    protected = tuple(state[key] for key in protected_keys)
+    mapping_before = state["mapping"].read_bytes()
+    bindings.clear()
+    errors.clear()
+
+    if mutation == "chronology":
+        row["updated_at"] = node["updatedAt"] = "2026-08-12T09:00:00Z"
+    elif mutation == "native-edit":
+        node["lastEditedAt"] = comment.created_at
+    elif mutation == "missing-native-edit":
+        del node["lastEditedAt"]
+    elif mutation == "revision-mismatch":
+        row["updated_at"] = comment.created_at[:-3] + "01Z"
+    else:
+        raise AssertionError(f"unsupported native binding mutation: {mutation}")
+
+    earlier_urls = [previous.url for previous in state["thread"].comments[:-1]]
+    if mutation in {"chronology", "missing-native-edit"}:
+        expected = (
+            "review native revision precedes creation"
+            if mutation == "chronology"
+            else "review native revision is API_UNKNOWN"
+        )
+        with pytest.raises(evidence_module._StaleSealEvidenceUnknown) as rejected:
+            _inspected_coverage(state, publication=not published)
+        assert type(rejected.value) is evidence_module._StaleSealEvidenceUnknown
+        assert str(rejected.value) == expected
+        assert errors == [(comment.url, evidence_module._StaleSealEvidenceUnknown, expected)]
+        assert [url for url, _ in bindings] == earlier_urls
+    else:
+        assert _inspected_coverage(state, publication=not published) == set()
+        if mutation == "revision-mismatch":
+            assert errors == [
+                (comment.url, ReviewEvidenceError, "review REST/native revision conflicts")
+            ]
+            assert [url for url, _ in bindings] == earlier_urls
+        else:
+            assert errors == []
+            assert [url for url, _ in bindings] == [item.url for item in state["thread"].comments]
+            selected_bindings = [bound for url, bound in bindings if url == comment.url]
+            assert len(selected_bindings) == 1
+            selected = selected_bindings[0]
+            assert selected["lastEditedAt"] == comment.created_at
+            assert {key: value for key, value in selected.items() if key != "lastEditedAt"} == {
+                key: value for key, value in baseline.items() if key != "lastEditedAt"
+            }
+            assert selected["association"] == "OWNER"
+            assert selected["reply_to"] == 700
+            assert selected["path"] == "docs/review/PR_42_FIXED_MAPPING.md"
+            assert selected["actor"]["type"] == "User"
+            evidence_module._review_bound_body(comment, selected)
+    for url, bound in bindings:
+        if url != comment.url:
+            assert bound == baseline_bindings[url]
+    assert tuple(state[key] for key in protected_keys) == protected
+    assert state["mapping"].read_bytes() == mapping_before
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "get-object",
+        "get-list",
+        "query",
+        "boundary",
+        "oversize",
+        "duplicate",
+        "invalid-utf8",
+        "invalid-json",
+        "non-json",
+        "invalid-number",
+        "constructor",
+        "request",
+        "read",
+        "close",
+        "read-and-close",
+        "decode-and-close",
+        "404-and-close",
+        "422-and-close",
+        "403-and-close",
+        "same-origin-redirect",
+        "cross-origin-redirect",
+        "no-content",
+        "partial-content",
+        "422-specific",
+        "422-near",
+        "rate-limited",
+        "service-error",
+    ],
+)
+def test_readonly_github_request_status_privacy_and_cleanup(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    import traceback
+
+    sentinel = "synthetic-private-transport-marker"
+    token = "synthetic-private-bearer"
+    for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    events = []
+    status = {
+        "404-and-close": 404,
+        "422-and-close": 422,
+        "403-and-close": 403,
+        "same-origin-redirect": 302,
+        "cross-origin-redirect": 307,
+        "no-content": 204,
+        "partial-content": 206,
+        "422-specific": 422,
+        "422-near": 422,
+        "rate-limited": 429,
+        "service-error": 503,
+    }.get(case, 200)
+    raw = b'{"ok":true}'
+    if case == "get-list":
+        raw = b"[]"
+    elif case in {"boundary", "oversize"}:
+        raw = raw.ljust(4 * 1024**2 + (case == "oversize"), b" ")
+    elif case == "duplicate":
+        raw = json.dumps({sentinel: 1}).replace("}", ', "' + sentinel + '":2}').encode()
+    elif case == "invalid-utf8":
+        raw = b"\xff" + sentinel.encode()
+    elif case in {"invalid-json", "decode-and-close"}:
+        raw = sentinel.encode()
+    elif case == "invalid-number":
+        raw = b'{"x":NaN}'
+    elif case == "422-and-close":
+        raw = b'{"message":"No commit found for SHA"}'
+    elif case in {"422-specific", "422-near"}:
+        raw = json.dumps(
+            {"message": "No commit found for SHA: " + FIX_SHA + ("!" if case == "422-near" else "")}
+        ).encode()
+    request_path = "/graphql" if case == "query" else "/repos/owner/repo/commits/" + FIX_SHA
+
+    class Response:
+        status: int
+        reason = sentinel
+
+        def getheader(self, name: str) -> str | None:
+            if name == "Location":
+                return (
+                    "https://api.github.com/"
+                    if case == "same-origin-redirect"
+                    else "https://foreign.invalid/"
+                ) + sentinel
+            if name == "Content-Type":
+                return (
+                    "text/notjson"
+                    if case == "non-json"
+                    else "application/vnd.github+json; charset=utf-8"
+                )
+            return None
+
+        def read(self, maximum: int) -> bytes:
+            events.append("read")
+            assert maximum == 4 * 1024**2 + 1
+            if case in {"read", "read-and-close"}:
+                raise http.client.IncompleteRead(sentinel.encode())
+            return raw
+
+    class Connection:
+        def __init__(self, host: str, *, timeout: int) -> None:
+            assert host == "api.github.com" and timeout == 30
+            events.append("init")
+            if case == "constructor":
+                raise OSError(sentinel)
+
+        def request(
+            self, *, method: str, url: str, body: bytes | None, headers: dict[str, str]
+        ) -> None:
+            events.append("request")
+            assert method == ("POST" if case == "query" else "GET") and url == request_path
+            assert headers["Authorization"] == "Bearer " + token
+            if case == "request":
+                raise OSError(sentinel)
+
+        def getresponse(self) -> Response:
+            response = Response()
+            response.status = status
+            return response
+
+        def close(self) -> None:
+            events.append("close")
+            if case == "close" or case.endswith("-and-close"):
+                raise OSError(sentinel)
+
+    monkeypatch.setattr(http.client, "HTTPSConnection", Connection)
+
+    def request() -> Any:
+        return identity_module.github_api_request(
+            "https://api.github.com" + request_path,
+            token=token,
+            method="POST" if case == "query" else "GET",
+            payload={"query": "query { viewer { login } }"} if case == "query" else None,
+        )
+
+    if case in {"get-object", "get-list", "query", "boundary"}:
+        assert request() == ([] if case == "get-list" else {"ok": True})
+    else:
+        with pytest.raises(CommitIdentityError) as caught:
+            request()
+        if status != 200:
+            assert isinstance(caught.value, GitHubHttpError) and caught.value.status == status
+            if case == "422-and-close":
+                assert caught.value.api_message == "No commit found for SHA"
+        if case.endswith("-and-close"):
+            assert caught.value.__notes__ == ["GitHub API connection cleanup failed"]
+        if case == "close":
+            assert str(caught.value) == "GitHub API connection cleanup failed"
+        diagnostic = "".join(traceback.format_exception(caught.value)) + repr(caught.value)
+        assert token not in diagnostic and sentinel not in diagnostic
+        assert caught.value.__cause__ is None and caught.value.__context__ is None
+    assert events.count("request") == (case != "constructor")
+    assert events.count("close") == (case != "constructor")
+    if status != 200:
+        events.clear()
+        classified = identity_module.classify_commit_ref(FIX_SHA, _snapshot(), token=token)
+        unavailable = case in {"404-and-close", "422-and-close", "422-specific"}
+        assert classified.kind is (
+            CommitRefKind.REVIEW_REF_UNAVAILABLE if unavailable else CommitRefKind.API_UNKNOWN
+        )
+        assert events == ["init", "request", "read", "close"]
+    assert capsys.readouterr() == ("", "")

@@ -4,10 +4,15 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
+import os
 from pathlib import Path, PurePosixPath
 import posixpath
 import re
+import shutil
+import stat
+import subprocess  # nosec B404: fixed read-only Git object checks (remove-by: 2027-02-01, ref: PR-2446)
 import sys
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -23,6 +28,10 @@ DEFAULT_GATE_REPORT = (
     / "orchestration"
     / "contracts"
     / "PHILOSOPHY_GATE_OPEN_PRECONDITIONS_REPORT.json"
+)
+SOURCE_CORPUS_PATHS = frozenset(
+    path.relative_to(REPO_ROOT).as_posix().encode("utf-8")
+    for path in (DEFAULT_INDEX, DEFAULT_SCHEMA, DEFAULT_ROADMAP, DEFAULT_GATE_REPORT)
 )
 
 CONTRACT_ID = "philosophy_source_corpus_index"
@@ -406,7 +415,7 @@ _AWS_CREDENTIAL_NAMES = (
     "secret" + "access" + "key",
     "secret" + "_access" + "_key",
 )
-SECRET_OR_LOCAL_PATTERNS = (
+LOCAL_PATH_PATTERNS = (
     *(re.compile(re.escape(prefix), re.IGNORECASE) for prefix in _LOCAL_PATH_PREFIXES),
     re.compile(
         r"(?<![A-Za-z0-9.:/])"
@@ -424,6 +433,8 @@ SECRET_OR_LOCAL_PATTERNS = (
         + re.escape("\\")
         + r"[^\s]+)*"
     ),
+)
+CREDENTIAL_PATTERNS = (
     re.compile(
         r"(?i)"
         + re.escape(_AWS_PARAMETER_PREFIX)
@@ -437,6 +448,7 @@ SECRET_OR_LOCAL_PATTERNS = (
     re.compile(r"(?i)(?:token|signature|credential)=[A-Za-z0-9_%./+=-]{12,}"),
     re.compile(r"(?i)(?<![A-Za-z0-9])" + "sk" + r"-[A-Za-z0-9_-]{16,}"),
 )
+SECRET_OR_LOCAL_PATTERNS = LOCAL_PATH_PATTERNS + CREDENTIAL_PATTERNS
 ALLOWED_ABSOLUTE_POSIX_PATH_MATCHES = frozenset({"/dev/null", "/dev/stdout", "/usr/bin/env"})
 ALLOWED_ABSOLUTE_POSIX_PATH_PREFIXES = (
     "/Applications/Xcode",
@@ -1227,6 +1239,212 @@ def validate_file_contents(paths: list[str]) -> list[str]:
     return errors
 
 
+def _corpus_git_bytes(*args: str) -> bytes:
+    """Read exact Git objects without caller Git environment or replacement objects."""
+
+    git = shutil.which("git")
+    if git is None or not Path(git).is_absolute():
+        raise ValueError("source corpus differential requires an absolute Git executable")
+    git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    git_env.update(
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_NO_REPLACE_OBJECTS="1",
+        GIT_TERMINAL_PROMPT="0",
+    )
+    try:
+        completed = subprocess.run(  # nosec B603: absolute Git with bounded read-only argv (remove-by: 2027-02-01, ref: PR-2446)
+            [git, *args],
+            cwd=REPO_ROOT,
+            env=git_env,
+            capture_output=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        completed = None
+    operation = (
+        args[0] if args and args[0] in {"ls-tree", "cat-file", "diff", "merge-base"} else "metadata"
+    )
+    if completed is None:
+        raise ValueError(f"source corpus Git {operation} object check unavailable")
+    if completed.returncode != 0:
+        raise ValueError(
+            f"source corpus Git {operation} object check failed (exit {completed.returncode})"
+        )
+    return completed.stdout
+
+
+def _corpus_tree_blob(ref: str, path: str) -> tuple[str, bytes] | None:
+    raw = _corpus_git_bytes("ls-tree", "--full-tree", "-z", ref, "--", f":(literal){path}")
+    if not raw:
+        return None
+    records = raw.split(b"\0")
+    if len(records) != 2 or records[-1] or b"\t" not in records[0]:
+        raise ValueError(f"{path}: Git tree entry is ambiguous")
+    metadata, returned_path = records[0].split(b"\t", 1)
+    fields = metadata.split(b" ")
+    if (
+        returned_path != path.encode("utf-8")
+        or len(fields) != 3
+        or fields[1] != b"blob"
+        or not re.fullmatch(rb"[0-9a-f]{40}", fields[2])
+    ):
+        raise ValueError(f"{path}: Git tree object is malformed or unsupported")
+    mode = fields[0].decode("ascii")
+    if mode not in {"100644", "100755", "120000"}:
+        raise ValueError(f"{path}: Git tree mode is unsupported")
+    return mode, _corpus_git_bytes("cat-file", "blob", fields[2].decode("ascii"))
+
+
+def _corpus_text(data: bytes, *, path: str) -> str:
+    if data.startswith(
+        (
+            b"%PDF-",
+            b"\x89PNG",
+            b"\xff\xd8",
+            b"PK\x03\x04",
+            b"GIF87a",
+            b"GIF89a",
+            b"SQLite format 3",
+            b"\x7fELF",
+        )
+    ):
+        raise ValueError(f"{path}: binary or ambiguous text encoding")
+    if data.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        encoding = "utf-32"
+    elif data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encoding = "utf-16"
+    else:
+        encoding = "utf-8-sig"
+        if b"\x00" in data:
+            raise ValueError(f"{path}: binary or ambiguous text encoding")
+    try:
+        text = data.decode(encoding)
+    except UnicodeError as exc:
+        raise ValueError(f"{path}: binary or ambiguous text encoding") from exc
+    if any(ord(char) < 32 and char not in "\t\n\r" for char in text):
+        raise ValueError(f"{path}: binary or ambiguous text encoding")
+    return text
+
+
+def _forbidden_content_multiset(
+    text: str, *, patterns: tuple[re.Pattern[str], ...] = SECRET_OR_LOCAL_PATTERNS
+) -> Counter[tuple[int, str]]:
+    occurrences: Counter[tuple[int, str]] = Counter()
+    for index, pattern in enumerate(patterns):
+        for match in pattern.finditer(text):
+            if not _is_allowed_secret_or_local_match(text, match):
+                occurrences[(index, match.group(0))] += 1
+    return occurrences
+
+
+def _has_source_corpus_rename_or_copy(base_ref: str, *, head_ref: str = "HEAD") -> bool:
+    """Reject ambiguous Git moves only when a canonical corpus path participates."""
+
+    raw = _corpus_git_bytes(
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--name-status",
+        "-z",
+        "--find-renames",
+        "--find-copies-harder",
+        "--diff-filter=RC",
+        f"{base_ref}...{head_ref}",
+    )
+    if not raw:
+        return False
+    fields = raw.split(b"\0")
+    if fields[-1] or (len(fields) - 1) % 3:
+        raise ValueError("source corpus Git rename/copy evidence is malformed")
+    for index in range(0, len(fields) - 1, 3):
+        status, old_path, new_path = fields[index : index + 3]
+        if not re.fullmatch(rb"[RC](?:100|[0-9]{1,2})", status) or not old_path or not new_path:
+            raise ValueError("source corpus Git rename/copy evidence is malformed")
+        if old_path in SOURCE_CORPUS_PATHS or new_path in SOURCE_CORPUS_PATHS:
+            return True
+    return False
+
+
+def _validate_corpus_base(base_ref: str, *, head_ref: str = "HEAD") -> None:
+    if not re.fullmatch(r"[0-9a-f]{40}", base_ref):
+        raise ValueError("source corpus base ref must be a full lowercase commit SHA")
+    _corpus_git_bytes("cat-file", "-e", f"{base_ref}^{{commit}}")
+    _corpus_git_bytes("merge-base", "--is-ancestor", base_ref, head_ref)
+    if _has_source_corpus_rename_or_copy(base_ref, head_ref=head_ref):
+        raise ValueError("source corpus differential rejects rename/copy ambiguity")
+
+
+def validate_new_file_contents(paths: list[str], *, base_ref: str) -> list[str]:
+    """Keep the direct caller's complete path and credential grammar."""
+    return _validate_new_file_contents(paths, base_ref=base_ref, patterns=SECRET_OR_LOCAL_PATTERNS)
+
+
+def _validate_new_file_contents(
+    paths: list[str],
+    *,
+    base_ref: str,
+    patterns: tuple[re.Pattern[str], ...],
+    head_ref: str = "HEAD",
+) -> list[str]:
+    """Share exact structural reads and differential counting for both corpus scopes."""
+    try:
+        _validate_corpus_base(base_ref, head_ref=head_ref)
+
+        errors: list[str] = []
+        for raw_path in paths:
+            path, error = _normalize_touched_path(raw_path)
+            if error is not None or path is None:
+                errors.append(error or f"changed path could not be normalized: {raw_path}")
+                continue
+            base_entry = _corpus_tree_blob(base_ref, path)
+            head_entry = _corpus_tree_blob(head_ref, path)
+            if base_entry is None and head_entry is None:
+                errors.append(f"{path}: touched path is absent from both exact Git trees")
+                continue
+            if head_entry is None:
+                continue  # Exact deletion cannot introduce file content.
+            head_mode, head_data = head_entry
+            candidate = REPO_ROOT / path
+            if head_mode == "120000":
+                if not candidate.is_symlink() or os.fsencode(os.readlink(candidate)) != head_data:
+                    errors.append(f"{path}: symlink differs from the exact head tree")
+                else:
+                    errors.extend(validate_file_contents([path]))
+                continue
+            if base_entry is not None and base_entry[0] == "120000":
+                errors.append(f"{path}: symlink-to-file transition is ambiguous")
+                continue
+            if (
+                candidate.is_symlink()
+                or not candidate.is_file()
+                or candidate.read_bytes() != head_data
+            ):
+                errors.append(f"{path}: working file differs from the exact head tree")
+                continue
+            head_matches = _forbidden_content_multiset(
+                _corpus_text(head_data, path=path), patterns=patterns
+            )
+            base_matches = (
+                Counter()
+                if base_entry is None
+                else _forbidden_content_multiset(
+                    _corpus_text(base_entry[1], path=path), patterns=patterns
+                )
+            )
+            if any(count > base_matches[key] for key, count in head_matches.items()):
+                errors.append(
+                    f"{path}: new forbidden local path or credential-like token detected "
+                    "(value redacted)"
+                )
+        return errors
+    except ValueError as exc:
+        return [str(exc)]
+    except OSError as exc:
+        return [f"source corpus file inspection unavailable: {type(exc).__name__}"]
+
+
 def _validate_runtime_flags(index: dict[str, object]) -> list[str]:
     errors: list[str] = []
     for key in (
@@ -1582,6 +1800,45 @@ def validate_philosophy_source_corpus_index(
     return errors
 
 
+def _canonical_corpus_changed(
+    base_ref: str, supplied: tuple[Path, ...], validated: tuple[str, ...], *, head_ref: str
+) -> bool:
+    """Only exact unchanged canonical artifacts admit maintenance scope."""
+    _validate_corpus_base(base_ref, head_ref=head_ref)
+    names = tuple(sorted(path.decode("utf-8") for path in SOURCE_CORPUS_PATHS))
+    expected = {REPO_ROOT / name for name in names}
+    # Alternate artifact inputs retain the old strict contract; they cannot select maintenance.
+    if len(supplied) != len(expected) or set(supplied) != expected:
+        return True
+    validated_bytes = {path: text.encode("utf-8") for path, text in zip(supplied, validated)}
+    changed = False
+    for name in names:
+        previous = _corpus_tree_blob(base_ref, name)
+        current = _corpus_tree_blob(head_ref, name)
+        if current is None or current[0] != "100644":
+            raise ValueError(f"{name}: canonical corpus requires a regular head artifact")
+        parent = REPO_ROOT
+        for part in PurePosixPath(name).parts[:-1]:
+            parent /= part
+            if parent.is_symlink() or not parent.is_dir():
+                raise ValueError(f"{name}: canonical corpus directory is aliased or unavailable")
+        candidate = REPO_ROOT / name
+        if validated_bytes.get(candidate) != current[1]:
+            raise ValueError(f"{name}: validated corpus bytes differ from exact head")
+        info = candidate.lstat()
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or info.st_mode & 0o111
+            or candidate.read_bytes() != current[1]
+        ):
+            raise ValueError(f"{name}: canonical corpus file differs from exact regular head")
+        if previous is not None and previous[0] == "120000":
+            raise ValueError(f"{name}: canonical corpus base alias is ambiguous")
+        changed = changed or previous != current
+    return changed
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Validate the source corpus index.")
@@ -1589,24 +1846,68 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--schema", type=Path, default=DEFAULT_SCHEMA)
     parser.add_argument("--roadmap", type=Path, default=DEFAULT_ROADMAP)
     parser.add_argument("--gate-report", type=Path, default=DEFAULT_GATE_REPORT)
-    parser.add_argument("--files", nargs="*", default=[], help="Optional PR-touched paths.")
+    parser.add_argument(
+        "--base-ref",
+        help="Exact trusted PR base commit for differential scanning of touched files.",
+    )
+    parser.add_argument(
+        "--files",
+        nargs=argparse.REMAINDER,
+        default=[],
+        help="Optional PR-touched paths (must be the final option).",
+    )
     args = parser.parse_args(argv)
+
+    late_options = ("--check", "--index", "--schema", "--roadmap", "--gate-report", "--base-ref")
+    for path in args.files:
+        if any(path == option or path.startswith(f"{option}=") for option in late_options):
+            parser.error(f"{path}: configuration options must precede terminal --files")
 
     if not args.check:
         parser.error("--check is required")
 
+    artifact_paths = (args.index, args.schema, args.roadmap, args.gate_report)
+    artifact_texts = tuple(path.read_text(encoding="utf-8") for path in artifact_paths)
     errors = validate_philosophy_source_corpus_index(
-        index_text=args.index.read_text(encoding="utf-8"),
-        schema_text=args.schema.read_text(encoding="utf-8"),
-        roadmap_text=args.roadmap.read_text(encoding="utf-8"),
-        gate_report_text=args.gate_report.read_text(encoding="utf-8"),
+        index_text=artifact_texts[0],
+        schema_text=artifact_texts[1],
+        roadmap_text=artifact_texts[2],
+        gate_report_text=artifact_texts[3],
     )
-    errors.extend(validate_touched_paths(list(args.files)))
-    errors.extend(validate_file_contents(list(args.files)))
+    if args.base_ref is None:
+        errors.extend(validate_touched_paths(list(args.files)))
+        errors.extend(validate_file_contents(list(args.files)))
+    else:
+        try:
+            raw_head = _corpus_git_bytes("rev-parse", "--verify", "HEAD^{commit}")
+            if re.fullmatch(rb"[0-9a-f]{40}\n", raw_head) is None:
+                raise ValueError("source corpus head identity is unavailable")
+            head_ref = raw_head[:-1].decode("ascii")
+            corpus_changed = _canonical_corpus_changed(
+                args.base_ref, artifact_paths, artifact_texts, head_ref=head_ref
+            )
+            if corpus_changed:
+                errors.extend(validate_touched_paths(list(args.files)))
+            errors.extend(
+                _validate_new_file_contents(
+                    list(args.files),
+                    base_ref=args.base_ref,
+                    head_ref=head_ref,
+                    patterns=SECRET_OR_LOCAL_PATTERNS if corpus_changed else CREDENTIAL_PATTERNS,
+                )
+            )
+            if _corpus_git_bytes("rev-parse", "--verify", "HEAD^{commit}") != raw_head:
+                raise ValueError("source corpus head changed during inspection")
+        except (ValueError, OSError) as error:
+            errors.append(
+                str(error)
+                if isinstance(error, ValueError)
+                else "source corpus file inspection unavailable: " + type(error).__name__
+            )
     if errors:
         print("ERROR: philosophy source corpus index check failed:")
-        for error in errors:
-            print(f"- {error}")
+        for diagnostic in errors:
+            print(f"- {diagnostic}")
         return 1
     print("philosophy-source-corpus-index: passed.")
     return 0

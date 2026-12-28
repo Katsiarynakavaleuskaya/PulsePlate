@@ -146,37 +146,37 @@
 
 ## CI Integration — iOS Tests Workflow
 
-**Job:** `ios-tests` (GitHub Actions)
+**Jobs:** `ios-tests` and `ios-ui-smoke` (GitHub Actions), each with iPhone and iPad rows.
 
 **Triggers:**
 
 - `pull_request` events
 - `push` to `feat/*`, `fix/*`, `main` branches
 
-**Runner:** macOS 15 (GitHub Actions)
+**Runner:** `xcode-27` (GitHub Actions preview image; record image identity/version)
 
 **Xcode selection:**
 
-- Preferred: Xcode 26.2 (`/Applications/Xcode_26.2.app`)
-- Fallback: Xcode 26.1 (`/Applications/Xcode_26.1.app`)
-- Fallback: Xcode 26.0 (`/Applications/Xcode_26.0.app`)
-- Final fallback: `/Applications/Xcode.app`, but only if `xcodebuild -version` resolves to Xcode 26.x
-- CI fails if no suitable Xcode 26.x is found (see `.github/workflows/ci.yml` `select-xcode` step).
+- Preferred exact alias: Xcode 27.2 (`/Applications/Xcode_27.2.0.app`)
+- Alternate exact alias: `/Applications/Xcode_27.2.app`
+- Final fallback: `/Applications/Xcode.app`, only if `xcodebuild -version` resolves to Xcode 27.2
+- CI fails if Xcode, Swift 6.4, iOS 27.2 SDK, or simulator runtime is absent (see `.github/workflows/ci.yml` `select-xcode` step).
+- `PulsePlate`, `PulsePlateTests`, and `PulsePlateUITests` enable Swift
+  `SWIFT_TREAT_WARNINGS_AS_ERRORS` in Debug and Release. This does not classify
+  Xcode build-tool messages such as AppIntents metadata extraction.
 
 **Simulator (CI):**
 
-- **Auto-selected** from available simulators at runtime (no hard-coded device)
-- **Runtime policy:** prefer iOS 26.x → fallback to the highest available iOS runtime (if needed)
-- **Device preference:** `iPhone 16e` → `iPhone 16` → `iPhone 16 Pro` → `iPhone 15` → `iPhone 14`
-  - If none of the preferred devices exist on the runner, CI falls back to **any available iPhone**, then to **any iOS simulator** (deterministic sort)
+- **Auto-selected** from available simulators in the requested family at runtime (no hard-coded device)
+- **Runtime policy:** require the exact available iOS 27.2 simulator; no older-runtime fallback
+- **Device preference:** the iPhone row prefers `iPhone 18 Pro Max` → `iPhone 18 Pro` → `iPhone 17e` → `iPhone 17`; the iPad row prefers known iPad models. Missing preferred models fall back to the same family in deterministic order.
+- **Family proof:** `deviceTypeIdentifier` joins the `simctl` device type inventory, where
+  `productFamily` must match the matrix row. A missing family fails its row.
 - **Destination:** **UDID-only** `platform=iOS Simulator,id=<UDID>`
 - **Hard rule:** CI must **never** use `OS=latest`. There is a guard that fails the job if `latest` appears in the destination spec.
 
-**Testing device fallback (CI):**
-
-- You can force fallback behavior by overriding:
-  - `PREFERRED_DEVICES="iPhone 99,iPhone 98"`
-- CI logs + Step Summary must show when fallback is used and which UDID/device were selected.
+**Testing device fallback (CI):** focused selector tests supply alternate preferred-name
+orders and inventories. CI output and Step Summary show family, runtime, UDID and device.
 
 **Test execution (project-based, split build/test):**
 
@@ -236,9 +236,9 @@
 
 **Destination policy (CI):**
 
-- CI **auto-selects** destination from available simulators dynamically
-- Prefers **iOS 26.x runtime** and falls back to the highest available iOS runtime
-- Preferred devices: `iPhone 16e` → `iPhone 16` → `iPhone 16 Pro` → `iPhone 15` → `iPhone 14`
+- CI **auto-selects** destination from available simulators in each row's family
+- Requires **iOS 27.2 runtime**; missing runtime fails the job
+- Preferred device ordering is family-specific and never changes the requested family
 - **Hard rule:** never pin a simulator that may not exist; CI must discover availability first
 - Never uses `OS=latest` for named devices (to avoid nondeterministic runtime resolution)
 
@@ -257,7 +257,8 @@
 
 **Recommended before pushing an iOS PR:**
 
-- Run `make ios-test` locally (xcodebuild test)
+- Run `make ios-test IOS_DESTINATION="platform=iOS Simulator,id=<iOS-27.2-UDID>"` locally
+  on an available iOS 27.2 simulator (xcodebuild test)
 - This runs all unit tests including guard tests
 - Catches issues before CI
 
@@ -279,9 +280,12 @@
 **Local vs CI differences:**
 
 - **Local:** Default `iPhone 16e` (can be overridden via `IOS_SIM_NAME`/`IOS_SIM_OS`)
-- **CI:** Auto-selects destination using **UDID-only** format (`platform=iOS Simulator,id=<UDID>`)
-  - Prefers `iPhone 16e` → `iPhone 16` → `iPhone 16 Pro` → `iPhone 15` from available simulators
-  - Prefers iOS 26.x runtime (fallback to the highest available iOS runtime)
+- **CI:** Both unit/Release and UI smoke jobs run separate iPhone and iPad matrix rows,
+  each selecting a **UDID-only** destination (`platform=iOS Simulator,id=<UDID>`).
+  - iPhone preference order is `iPhone 18 Pro Max` → `iPhone 18 Pro` → `iPhone 17e` → `iPhone 17`.
+  - iPad preference order and fallback remain within iPad models. `productFamily` from
+    `simctl list devicetypes -j` is the sole family recognizer.
+  - Requires iOS 27.2 runtime (no older-runtime fallback)
   - **Never uses `OS=latest`** (guard fails job if `latest` detected)
 - Both use `-project PulsePlate.xcodeproj` (canonical: app scheme tests = project-based)
 - By default both use `-only-testing:PulsePlateTests` with
@@ -295,15 +299,22 @@
 - **Rationale:** UDID-only kills `latest` ambiguity, name mismatch, and OS version format issues on multi-runtime runners
 - **Boot requirement:** If `xcodebuild test` cannot match UDID destination, boot + bootstatus is the first remediation step; keep UDID-only strategy. Some runners require simulator to be booted before `xcodebuild` can resolve destination by UDID.
 
-**Device fallback (hard rule):**
+**Device selection (hard rule):**
 
-- Preferred devices: `iPhone 16e → iPhone 16 → iPhone 16 Pro → iPhone 15 → iPhone 14`
-- If none found: pick **any available iPhone** (sorted by name, then UDID)
-- If no iPhone: pick **any available iOS simulator** (iPad acceptable)
-- CI **must not fail** solely due to missing preferred simulators
-- Output must include: `ios_runtime_id`, `device_name`, `udid`, and `DESTINATION`
-- Step summary logs runtime, device, UDID, and destination for easy debugging
-- **Testing fallback:** Override `PREFERRED_DEVICES` env var (e.g., `PREFERRED_DEVICES="iPhone 99,iPhone 98"`) **only for testing** to force fallback behavior. Default preferred list remains unchanged for normal CI runs.
+- Preferred models only affect order within the requested family. If none is present,
+  select any available device of the same `productFamily`, sorted by name and UDID.
+- If that family, the exact iOS 27.2 runtime, a known device type, or a valid UDID
+  is unavailable, fail the row. Never use device-name prefixes or cross-family fallback.
+- Runtime selection reads only the literal
+  `com.apple.CoreSimulator.SimRuntime.iOS-27-2` entry in the string-keyed devices
+  map. Unselected runtime keys and values have no effect on selection. Validate
+  every available device in that entry and the complete device-type inventory.
+- Output must include: `family`, `ios_runtime_id`, `device_name`, `udid`, and `destination`.
+- Each family has a distinct check and artifact name. Both family rows must succeed
+  before the iOS-selected PR can pass the required merge gate.
+- Verify all four current-head child checks by family; an aggregate gate result
+  alone does not establish that both simulator families actually ran.
+- Step summary logs family, runtime, device, UDID, and destination for debugging.
 
 ## CI invariants (hard rules)
 
@@ -311,10 +322,24 @@
 
 - CI **must** run `xcrun simctl bootstatus "$UDID" -b` after boot
 - `bootstatus -b` **must** succeed (exit code 0); CI fails if simulator doesn't become ready
-- Timeout: 300 seconds (configurable via `SIM_BOOT_TIMEOUT_SECONDS`; live default 300)
+- `SIM_BOOT_TIMEOUT_SECONDS` remains 300 seconds for unit jobs and iPhone UI.
+  The iPad UI step supplies 420 seconds through the same variable. A later
+  `Booted` inventory row does not replace successful `bootstatus -b`.
+- UI failure diagnostics use `SIM_BOOT_DIAGNOSTIC_TIMEOUT_SECONDS=30`; diagnostic
+  timeout or execution failure preserves the original readiness failure.
+  Empty selected UDID and invalid timeout inputs fail before dependent work.
 - Rationale: Deterministic boot verification prevents downstream "Unable to find a destination" errors; longer timeout accounts for runner data migrations (70-120s+)
 - **Timeout tuning:** Do not lower the live 300-second default to address runner failures; diagnose
   simulator state before changing the bounded timeout in a dedicated CI fix.
+
+**UI matrix job budget:**
+
+- The existing `ios-ui-smoke` job has a 45-minute enclosing limit for both families.
+- Sequential caps are seven minutes for iPad UI boot (five for iPhone),
+  15 minutes for UI Debug build and 15 minutes for UI execution. The iPad
+  37-minute sum leaves eight minutes of nominal setup/diagnostic headroom
+  within the unchanged 45-minute job; iPhone retains its 35-minute sum.
+- Preserve the separate phase timeouts and current-head terminal UI test evidence.
 
 **System services warmup:**
 
@@ -329,7 +354,11 @@
 
 **Timeout policy:**
 
-- `xcodebuild build-for-testing` **must** be wrapped in timeout (10 minutes)
+- The unit Debug `xcodebuild build-for-testing` retains its 10-minute timeout.
+- The UI Debug build uses the existing `ios-ui-smoke` step environment value
+  `IOS_UI_SMOKE_BUILD_TIMEOUT_SECONDS=900`. Validate the required positive integer
+  before starting `xcodebuild build-for-testing` and use that value for the
+  start message, subprocess timeout, and expiry message.
 - `xcodebuild test-without-building` **must** be wrapped in timeout (15 minutes)
 - The `ios-tests` job budget must use
   `${{ fromJSON(vars.IOS_TESTS_JOB_TIMEOUT_MINUTES || '60') }}`; repository vars may override the
@@ -338,7 +367,7 @@
   `15m` + Release build `10m`. The 60-minute fallback leaves nominal 20-minute setup/diagnostic
   headroom; that headroom is neither guaranteed nor an SLA.
 - Implementation: Python `subprocess.run(timeout=...)` (macOS doesn't have `timeout` by default)
-- If timeout triggers, error message is explicit ("xcodebuild ... timed out after X minutes")
+- If a child times out, its error message identifies the phase and its limit.
 
 **Environment variables (hard rule):**
 
@@ -352,8 +381,11 @@
 1. Check Step Summary for: runtime, device, UDID, destination
 2. Check logs for `bootstatus -b` exit code (must be 0)
 3. Check logs for build-for-testing vs test-without-building failures
-4. If timeout: distinguish the `5m` boot, `10m` Debug build, `15m` unit, and `10m` Release bounds
-   from the vars-overridable 60-minute job fallback.
+4. For a timeout, identify the phase and parent job. UI boot is `7m` for iPad
+   and `5m` for iPhone, followed by `15m` Debug build and `15m` UI execution
+   under `45m` overall. The unit job
+   retains its `5m` boot, `10m` Debug build, `15m` unit, and `10m` Release caps
+   under the vars-overridable `60m` job fallback.
 
 **Required (CI):**
 

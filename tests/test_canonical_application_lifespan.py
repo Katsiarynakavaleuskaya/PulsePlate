@@ -1432,7 +1432,7 @@ def test_legacy_created_app_runs_real_food_search_lifecycle(
     import app
     import app.bootstrap.food_search as food_search_module
     import app.main as app_main
-    import legacy_app
+    from app.bootstrap import application
     from app.bootstrap.lifespan import application_lifespan
     from app.services import food_store
 
@@ -1467,28 +1467,28 @@ def test_legacy_created_app_runs_real_food_search_lifecycle(
     food_store.register_strategy_search_backend_adapter(previous_backend)
     try:
         assert app.lifespan is application_lifespan
-        assert legacy_app.lifespan is application_lifespan
-        assert app.app is legacy_app.app
-        assert app_main.app is legacy_app.app
+        assert application.app.router.lifespan_context is application_lifespan
+        assert app.app is application.app
+        assert app_main.app is application.app
 
         if body_raises:
             with pytest.raises(RuntimeError, match="body failed"):
-                with open_test_client(legacy_app.app):
+                with open_test_client(application.app):
                     assert food_store.get_registered_strategy_search_backend_adapter() is not (
                         previous_backend
                     )
                     assert clients and clients[-1].is_closed is False
                     raise RuntimeError("body failed")
         else:
-            with open_test_client(legacy_app.app):
+            with open_test_client(application.app):
                 assert food_store.get_registered_strategy_search_backend_adapter() is not (
                     previous_backend
                 )
                 assert clients and clients[-1].is_closed is False
 
         assert clients[-1].is_closed is True
-        assert getattr(legacy_app.app.state, "meili_http_client", None) is None
-        assert getattr(legacy_app.app.state, "meili_http_shutdown_event", None) is None
+        assert getattr(application.app.state, "meili_http_client", None) is None
+        assert getattr(application.app.state, "meili_http_shutdown_event", None) is None
         assert food_store.get_registered_strategy_search_backend_adapter() is previous_backend
     finally:
         food_store.reset_strategy_search_backend_adapter()
@@ -1658,10 +1658,11 @@ def test_deploy_scripts_quiesce_migrate_start_and_prove_worker_in_order() -> Non
         'if "${COMPOSE[@]}" stop worker caddy app; then',
         'if "${COMPOSE[@]}" run --rm --no-deps app alembic upgrade head; then',
         '"${COMPOSE[@]}" up -d --pull never app',
-        '  "${COMPOSE[@]}" up -d --pull never --wait --wait-timeout 30 worker',
+        '      "${COMPOSE[@]}" up -d --pull never --no-deps worker >/dev/null 2>&1; then',
+        '    if worker_sample="$(worker_runtime_generation "$worker_deadline_ns")"; then',
         '  "${COMPOSE[@]}" rm -f worker',
         '"${COMPOSE[@]}" up -d --pull never caddy',
-        ('  "${COMPOSE[@]}" up -d --pull never --no-recreate --wait --wait-timeout 30 worker'),
+        '  if worker_after_https="$(worker_runtime_generation "$worker_recheck_deadline_ns")"; then',
     ]
     staging_indexes = _ordered_indexes(
         "scripts/deploy.sh",

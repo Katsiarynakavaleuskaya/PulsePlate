@@ -23,11 +23,12 @@ This repo uses a simple branch model designed to keep `main` always green.
 # Required before every push
 pre-commit run --all-files
 
-# Standard verification bundle
-make verify
-
-# Operator-approved machine-heavy exception only: run and document narrow gates
+# Required narrow local bundle; run task preflight/consistency and focused tests
+# as defined by AGENTS.md and RUNBOOK_AGENT.md.
 make validate-changed
+
+# Current-head CI supplies full lint/typecheck/tests/coverage/security/governance.
+# Full local verification requires an explicit human override for one invocation.
 
 # Docker tests (if Docker files changed)
 make docker-build
@@ -37,6 +38,30 @@ curl -f http://localhost:8000/health || (docker stop test; exit 1)  # Verify hea
 ```
 
 ## Local Development Setup
+
+### Remote Linux development (RDEV-01)
+
+Use [the remote development runbook](docs/dev/REMOTE_DEVELOPMENT.md) for the
+governed Linux VPS workflow: PRIMARY LOCAL Codex/Computer Use with explicit SSH,
+feature-enabled devcontainer CLI, exact index/working-tree transfer, container
+validation/hooks and persistent same-job results. Optional remote CLI is a
+separate worker, not required per check. SSH/material failure stops without silent
+local-heavy fallback. Xcode, Simulator and Apple builds stay on the Mac;
+VS Code is optional. The full-month new-infrastructure ceiling is USD 60 including
+required charges and independent copies. Its opt-in Vite development serve with
+`--mode remote` keeps `/api/v1` on the browser's forwarded origin; default dev,
+preview, build and test retain their existing behavior. Use private
+LOCAL backend `18001` and web `15173` forwards to unchanged container
+ports `8001`/`5173`; existing local Surreal services keep their ports and data.
+Before the next long remote check, retain completed owned results and the current
+source I/W capsule/native bundle outside the VPS. Verify the complete selected
+inventory, modes, SHA-256 and native bundle readback using the
+[runbook checkpoint](docs/dev/REMOTE_DEVELOPMENT.md#off-vps-checkpoint-before-a-long-run-and-recovery-after-reboot).
+`tmux` covers SSH disconnects; a server reboot needs receipt-based recovery.
+An available VM
+or passing transport tests does not establish remote acceptance; the runbook
+retains all ten acceptance criteria and the separate purchase/merge decisions.
+Follow root `AGENTS.md` for the required narrow local bundle and full-verify budget.
 
 ### Dev Container (recommended)
 
@@ -50,8 +75,9 @@ export PULSEPLATE_PYTHON_INDEX_URL=https://packages.example.internal/simple
 # Optional, only if the approved proxy requires pip trusted-host behavior:
 export PULSEPLATE_PYTHON_TRUSTED_HOST=
 
+# CLI: from a reviewed/trusted checkout, make docker-source-artifacts is an explicit
+# prerequisite of make dc-up. Run make dc-shell to open the running container.
 # VS Code: Cmd/Ctrl+Shift+P -> "Dev Containers: Reopen in Container"
-# CLI: make dc-up && make dc-shell
 # After reviewing/trusting the workspace, run bootstrap manually inside the container:
 make devcontainer-bootstrap
 [ -f .env ] || cp .env.example .env
@@ -59,29 +85,61 @@ make devcontainer-bootstrap
 make dev
 ```
 
+VS Code and Codespaces acquire verified sources in an isolated Docker build stage
+when creating this dev container. Compose 2.24.4 or later connects its four SDK
+archives to the native builder. The SDK acquisition service reads the approved
+PulsePlate package index and accepts a scoped netrc through its existing secret
+mount. Source acquisition needs outbound HTTPS. Workspace dependency installation
+remains a manual step inside the container.
+
+For the CLI, `make dc-up` invokes `make docker-source-artifacts` with the chosen
+`DEV_PYTHON` on the host before building. Set the approved package proxy for this
+path as shown above.
+
 Host Docker daemon access is intentionally not enabled by default. If a task
 requires Docker from inside the devcontainer, use a separate reviewed local
 override after the workspace is trusted rather than committing socket access to
 the default configuration.
 
-### Host .venv compatibility path
+### Backend SDK bootstrap
+
+Use the Linux amd64 backend container, with the existing approved proxy access
+available only to artifact acquisition:
 
 ```bash
 export PULSEPLATE_PYTHON_INDEX_URL="https://packages.pulseplate.app/root/pulseplate/+simple/"
-make venv
-source .venv/bin/activate
+make dc-up
+make dc-shell
+# Inside the trusted container:
+make devcontainer-bootstrap
+source scripts/dev_shell.sh
 make dev
 ```
 
-The devcontainer remains the recommended backend/web/docs/orchestration path.
-Host `.venv` bootstrap is supported only when the approved proxy provides a
-compatible binary wheel for the host platform. In the bounded 2026-08-04
-`cryptography==50.0.0` snapshot, the proxy provided macOS arm64 wheels but no
-macOS `x86_64` or `universal2` wheel. Apple Silicon exact-50 bootstrap was
-validated; Intel macOS backend bootstrap must use the devcontainer at this
-floor. The installer remains binary-only, so source-build fallback is not
-supported. This is a dated artifact snapshot, not a permanent compatibility
-claim. iOS/Xcode development stays host-native on macOS.
+`make dc-up` uses `/dev/null` for the package `pp_netrc` secret unless
+`PULSEPLATE_NATIVE_SDK_NETRC_FILE` is explicitly set. If proxy credentials are
+needed, review and trust the checkout before opting in with a temporary read-only
+netrc file containing credentials only for the approved package host. Remove that
+temporary file and unset the selector after artifact acquisition. Host
+`HOME/.netrc` and `_netrc` are not automatically forwarded or copied; do not
+select those general-purpose credential files or mount host HOME. Offline
+bootstrap consumes the verified artifacts without registry credentials.
+
+`make venv` and `make venv-sync` also run inside this container. The tooling and
+root development images provide the matching genuine Psycopg C SDK and verified
+runtime/dev wheelhouse; manual bootstrap consumes them offline. Named venv
+volumes preserve the host checkout's existing `.venv`. Native macOS backend
+bootstrap has no Darwin SDK and fails before creating or activating a host venv.
+iOS/Xcode development stays host-native on macOS. On ARM hosts, build callers
+explicitly select `linux/amd64`; stop Docker Desktop after owned work completes.
+
+Historical binary-wheel observation: In the bounded 2026-08-04
+`cryptography==50.0.0` approved proxy snapshot, a compatible binary wheel was
+available for macOS arm64 but no macOS `x86_64` or `universal2` wheel. Apple
+Silicon exact-50 bootstrap was validated then; Intel macOS used the devcontainer
+at that historical floor. This does not establish current native-host Psycopg
+SDK support. Other packages remain binary-only; source-build fallback is not
+supported outside the exact isolated SDK operation.
 
 Generic developer targets (`make test`, `make lint`, `make typecheck`, `make cov`,
 `make openapi`, etc.) use `DEV_PYTHON`, which auto-detects `.venv/bin/python` or

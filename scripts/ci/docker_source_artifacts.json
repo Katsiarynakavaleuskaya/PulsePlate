@@ -1,23 +1,23 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-09-20",
-  "review_by": "2026-09-27",
-  "reason": "Reviewed official SQLite and util-linux sources for the existing bounded native runtime-library build. Fetch and checksum verification precede Docker builds.",
+  "generated_at": "2026-10-04",
+  "review_by": "2027-01-31",
+  "reason": "Manual source review 2026-12-27. Replace PCRE2 10.49 with 10.50 and select SLJIT from its signed release tree. Retain SQLite, util-linux libuuid, zlib, ncurses, OpenSSL for the reviewed TLS consumers, GSS-disabled PostgreSQL libpq and the Alertmanager source/UI pair. See RUNBOOK_AGENT.md, December 27 source review, for per-source evidence and reassessment triggers. Preserve prior deadlines and historical producer bindings.",
   "artifacts": [
     {
       "name": "sqlite-autoconf",
-      "version": "3530200",
-      "filename": "sqlite-autoconf-3530200.tar.gz",
-      "url": "https://sqlite.org/2026/sqlite-autoconf-3530200.tar.gz",
+      "version": "3540100",
+      "filename": "sqlite-autoconf-3540100.tar.gz",
+      "url": "https://sqlite.org/2026/sqlite-autoconf-3540100.tar.gz",
       "sha3_256_parts": [
-        "025328da",
-        "165109f4",
-        "8abccc6e",
-        "74785080",
-        "60804412",
-        "bed2bd81",
-        "d47e98ba",
-        "1b72983b"
+        "b6ced585",
+        "c750916b",
+        "10526672",
+        "39a12c25",
+        "a7ff34e7",
+        "f06e1e6e",
+        "01ecb042",
+        "7657d9c4"
       ]
     },
     {
@@ -44,6 +44,194 @@
         "63d2dbb5",
         "9b20e50e",
         "d26fe89f"
+      ]
+    },
+    {
+      "name": "pcre2",
+      "version": "10.50",
+      "filename": "pcre2-10.50.tar.gz",
+      "url": "https://codeload.github.com/PCRE2Project/pcre2/legacy.tar.gz/refs/tags/pcre2-10.50",
+      "sha3_256_parts": [
+        "e6a39c15",
+        "d93b34de",
+        "4ad150d8",
+        "4b0d3c83",
+        "4c37abd8",
+        "db2f0120",
+        "222edcb0",
+        "8d737773"
+      ]
+    },
+    {
+      "name": "sljit",
+      "version": "23d64b71b8f5fa51d774a01459770f7e1b68d371",
+      "filename": "sljit-23d64b71b8f5fa51d774a01459770f7e1b68d371.tar.gz",
+      "url": "https://codeload.github.com/zherczeg/sljit/legacy.tar.gz/23d64b71b8f5fa51d774a01459770f7e1b68d371",
+      "sha3_256_parts": [
+        "10dfe10a",
+        "f7623dac",
+        "0f654a34",
+        "2310f3e3",
+        "f2b231e3",
+        "475b22c4",
+        "ab099246",
+        "3dda7541"
+      ]
+    },
+    {
+      "name": "zlib",
+      "version": "1.4",
+      "filename": "zlib-99623ef7097352da7993ba614161fd6a311e046e.tar.gz",
+      "url": "https://codeload.github.com/madler/zlib/tar.gz/99623ef7097352da7993ba614161fd6a311e046e",
+      "sha3_256_parts": [
+        "3ab2c274",
+        "052a3324",
+        "79ca4fa0",
+        "85d71a84",
+        "6c956606",
+        "abc93bf2",
+        "238b9203",
+        "fc01c152"
+      ],
+      "sha256_parts": [
+        "f0d590dd",
+        "90243a12",
+        "f551ee13",
+        "359bf6c6",
+        "34249c55",
+        "b316fa2b",
+        "7dbecabe",
+        "7ae9a904"
+      ]
+    },
+    {
+      "name": "ncurses",
+      "version": "6.6-20261121",
+      "filename": "ncurses-snapshots-9880187faeae0ce1fbcac694f744a2959b1a9af4.tar.gz",
+      "url": "https://codeload.github.com/ThomasDickey/ncurses-snapshots/tar.gz/9880187faeae0ce1fbcac694f744a2959b1a9af4",
+      "sha3_256_parts": [
+        "38ae3191",
+        "666e4988",
+        "335186a2",
+        "92edbbb5",
+        "2d212f9d",
+        "34a9203f",
+        "801f603d",
+        "9b3e6645"
+      ],
+      "sha256_parts": [
+        "2efd3a80",
+        "3d796757",
+        "146220ba",
+        "aeddb73e",
+        "38a32d49",
+        "7797795c",
+        "1f4f7b8d",
+        "c762e6b4"
+      ]
+    },
+    {
+      "name": "openssl",
+      "version": "3.5.10",
+      "filename": "openssl-3.5.10.tar.gz",
+      "url": "https://codeload.github.com/openssl/openssl/legacy.tar.gz/938b2b47eb2a7c2d12fd0f23aa14b560249883ca",
+      "sha3_256_parts": [
+        "8f74e87f",
+        "0e89db9a",
+        "674eb434",
+        "c858b423",
+        "2928ed0d",
+        "45515f2d",
+        "c12ea64e",
+        "070af308"
+      ],
+      "sha256_parts": [
+        "d968d6f3",
+        "79c7eacb",
+        "2d7437e8",
+        "d2e68091",
+        "fd8b78ea",
+        "5019d11f",
+        "4dd853f9",
+        "ac1e977c"
+      ]
+    },
+    {
+      "name": "postgresql",
+      "version": "18.6",
+      "filename": "postgresql-18.6.tar.gz",
+      "url": "https://ftp.postgresql.org/pub/source/v18.6/postgresql-18.6.tar.gz",
+      "sha3_256_parts": [
+        "672dab27",
+        "4f12efd4",
+        "9d7d431e",
+        "77b42d23",
+        "5d9583f1",
+        "91608821",
+        "b0e48dc1",
+        "d09fb4c0"
+      ],
+      "sha256_parts": [
+        "983ee554",
+        "ec53dbeb",
+        "9b70797b",
+        "ef9fcf4e",
+        "67e117e7",
+        "e48ca146",
+        "3cc80b3f",
+        "f8e8ff3f"
+      ]
+    },
+    {
+      "name": "alertmanager-source",
+      "version": "e8349048265ccc0871c3d0d668b05eacc68baf50",
+      "filename": "alertmanager-e8349048265ccc0871c3d0d668b05eacc68baf50.tar.gz",
+      "url": "https://codeload.github.com/prometheus/alertmanager/tar.gz/e8349048265ccc0871c3d0d668b05eacc68baf50",
+      "sha3_256_parts": [
+        "06d88cbe",
+        "f612a0d4",
+        "ddb99117",
+        "7e5628a3",
+        "519a192b",
+        "16505581",
+        "b4e0c098",
+        "5797fac7"
+      ],
+      "sha256_parts": [
+        "81e69f87",
+        "954aedb5",
+        "57ed67d9",
+        "ef0218a1",
+        "c0c9b9e0",
+        "c3184c9d",
+        "dffe07bd",
+        "247239fc"
+      ]
+    },
+    {
+      "name": "alertmanager-ui",
+      "version": "0.34.2",
+      "filename": "alertmanager-web-ui-0.34.2.tar.gz",
+      "url": "https://github.com/prometheus/alertmanager/releases/download/v0.34.2/alertmanager-web-ui-0.34.2.tar.gz",
+      "sha3_256_parts": [
+        "94cca0b0",
+        "c04577a8",
+        "6deea79a",
+        "58e337ef",
+        "8a5854ea",
+        "026df8f9",
+        "92eb4040",
+        "c813f743"
+      ],
+      "sha256_parts": [
+        "3d6b13c5",
+        "af094724",
+        "e0bed8f7",
+        "57399e08",
+        "af44d40d",
+        "6c6cd873",
+        "92a1f8ee",
+        "6ed1e457"
       ]
     }
   ]

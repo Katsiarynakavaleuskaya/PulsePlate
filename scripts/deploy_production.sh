@@ -53,7 +53,12 @@ TRUSTED_DOCKER_CANDIDATES=(
   "/snap/bin/docker"
 )
 TRUSTED_DOCKER_CANDIDATES_TEXT="/usr/bin/docker, /usr/local/bin/docker, /snap/bin/docker"
-TRUSTED_PYTHON_CANDIDATES=("/usr/bin/python3" "/usr/local/bin/python3")
+TRUSTED_PYTHON_CANDIDATES=(
+  "/usr/bin/python3"
+  "/usr/local/bin/python3"
+  "/opt/homebrew/bin/python3"
+  "/opt/homebrew/opt/python@3.14/libexec/bin/python3"
+)
 TRUSTED_STAT_CANDIDATES=("/usr/bin/stat" "/bin/stat")
 TRUSTED_CURL_CANDIDATES=("/usr/bin/curl" "/usr/local/bin/curl")
 ARCHIVE_EXTRACT_DIR=""
@@ -65,6 +70,9 @@ GHCR_DOCKER_CONFIG=""
 # deploy/.env cannot override the CI-provided registry contract.
 ORIGINAL_GHCR_USER="${GHCR_USER:-}"
 ORIGINAL_GHCR_TOKEN="${GHCR_TOKEN:-}"
+PULSEPLATE_CALLER_COMPOSE_PROFILES_PRESENT="${COMPOSE_PROFILES+x}"
+PULSEPLATE_CALLER_COMPOSE_PROFILES="${COMPOSE_PROFILES-}"
+readonly PULSEPLATE_CALLER_COMPOSE_PROFILES_PRESENT PULSEPLATE_CALLER_COMPOSE_PROFILES
 
 resolve_docker_bin() {
   local candidate
@@ -100,6 +108,7 @@ resolve_absolute_executable() {
   local label="$2"
   shift 2
   local candidate
+  local python_identity
 
   if [ -n "$override" ]; then
     if [[ "$override" != /* ]]; then
@@ -110,17 +119,36 @@ resolve_absolute_executable() {
       echo "❌ ${label} override is not executable" >&2
       return 1
     fi
-    printf '%s\n' "$override"
-    return 0
+    set -- "$override"
   fi
 
   for candidate in "$@"; do
     if [ -x "$candidate" ]; then
+      if [ "$label" = "PYTHON_BIN" ]; then
+        # Scoped deploy-tool compatibility, not interpreter-origin authority.
+        if python_identity="$("$candidate" -I -S -c 'import sys; print(sys.implementation.name + ":" + str(sys.version_info.major) + "." + str(sys.version_info.minor))')"; then
+          case "$python_identity" in
+            cpython:3.11|cpython:3.12|cpython:3.13|cpython:3.14)
+              printf '%s\n' "$candidate"
+              return 0
+              ;;
+          esac
+        fi
+        if [ -n "$override" ]; then
+          echo "❌ PYTHON_BIN override requires isolated CPython 3.11, 3.12, 3.13 or 3.14: $candidate" >&2
+          return 1
+        fi
+        continue
+      fi
       printf '%s\n' "$candidate"
       return 0
     fi
   done
-  echo "❌ ${label} executable is required" >&2
+  if [ "$label" = "PYTHON_BIN" ]; then
+    echo "❌ PYTHON_BIN requires isolated CPython 3.11, 3.12, 3.13 or 3.14 at a trusted absolute path" >&2
+  else
+    echo "❌ ${label} executable is required" >&2
+  fi
   return 1
 }
 
@@ -236,6 +264,9 @@ COMPOSE_RELATIVE_IDENTITY="${COMPOSE_CONTRACT_PATH#"$DEPLOY_DIR"/}"
 PROMETHEUS_CONFIG="$COMPOSE_CONTRACT_DIR/prometheus/prometheus.yml"
 PROMETHEUS_RULES="$COMPOSE_CONTRACT_DIR/prometheus/alias-alerts.yml"
 PROMETHEUS_IMAGE_MANIFEST="$COMPOSE_CONTRACT_DIR/prometheus/image-manifest.json"
+ALERTMANAGER_CONFIG="$COMPOSE_CONTRACT_DIR/alertmanager/alertmanager.yml"
+ALERTMANAGER_TRIVY_IGNORE="$COMPOSE_CONTRACT_DIR/alertmanager/trivy-ignore.yaml"
+ALERTMANAGER_SMTP_KEY="$COMPOSE_CONTRACT_DIR/secrets/alertmanager_smtp_key"
 POSTGRES_IMAGE_MANIFEST="$COMPOSE_CONTRACT_DIR/postgres-pgvector/image-manifest.json"
 BACKUP_DIR="${BACKUP_DIR:-$DEPLOY_DIR/backups}"
 BACKUP_HELPER="${BACKUP_HELPER:-$DEPLOY_DIR/scripts/ops/postgres_backup.sh}"
@@ -253,6 +284,7 @@ fi
 readonly COMPOSE_CONTRACT_PATH COMPOSE_CONTRACT_DIR
 readonly COMPOSE_RELATIVE_IDENTITY
 readonly PROMETHEUS_CONFIG PROMETHEUS_IMAGE_MANIFEST POSTGRES_IMAGE_MANIFEST
+readonly ALERTMANAGER_CONFIG ALERTMANAGER_TRIVY_IGNORE ALERTMANAGER_SMTP_KEY
 readonly BACKUP_DIR BACKUP_HELPER
 readonly METRICS_SECRET_DIR METRICS_SECRET_FILE PRODUCTION_DB_TOPOLOGY
 
@@ -279,6 +311,18 @@ set -a
 # shellcheck disable=SC1090
 . "$ENV_FILE"
 set +a
+
+profile_source_drift=0
+if [ "${COMPOSE_PROFILES+x}" != "$PULSEPLATE_CALLER_COMPOSE_PROFILES_PRESENT" ] || \
+   [ "${COMPOSE_PROFILES-}" != "$PULSEPLATE_CALLER_COMPOSE_PROFILES" ]; then
+  profile_source_drift=1
+fi
+COMPOSE_PROFILES="$PULSEPLATE_CALLER_COMPOSE_PROFILES"
+export COMPOSE_PROFILES
+if [ "$profile_source_drift" -ne 0 ]; then
+  echo "❌ Production env file changed caller-owned COMPOSE_PROFILES" >&2
+  exit 1
+fi
 
 IMAGE_REF="$DEPLOY_IMAGE_REF"
 TAG="$DEPLOY_TAG"
@@ -438,92 +482,147 @@ validate_prometheus_contract_files() {
   validate_regular_non_symlink_file "$PROMETHEUS_IMAGE_MANIFEST" "Prometheus image manifest"
 }
 
+validate_alertmanager_contract_files() {
+  validate_regular_non_symlink_file "$ALERTMANAGER_CONFIG" "Alertmanager configuration"
+  validate_regular_non_symlink_file "$ALERTMANAGER_TRIVY_IGNORE" "Alertmanager Trivy exception"
+}
+
+alertmanager_selected() {
+  [ "${ALERTMANAGER_SELECTION:?Canonical Alertmanager final admission is required}" = selected ]
+}
+
+
+
+validate_alertmanager_secret_if_selected() {
+  if "$PYTHON_BIN" - "$ENV_FILE" <<'PY'
+from pathlib import Path
+import re
+import sys
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+if re.search(r"(?m)^\s*COMPOSE_PROFILES\s*=", text):
+    raise SystemExit("COMPOSE_PROFILES must be selected by the operator, not the env file")
+PY
+  then
+    :
+  else
+    return 1
+  fi
+  if ! alertmanager_selected; then
+    return 0
+  fi
+  if [ -L "$ALERTMANAGER_SMTP_KEY" ] || [ ! -f "$ALERTMANAGER_SMTP_KEY" ]; then
+    echo "❌ Selected Alertmanager requires a regular non-symlink SMTP key" >&2
+    return 1
+  fi
+  if [ "$(read_owner_mode "$ALERTMANAGER_SMTP_KEY")" != "${EUID}:444" ]; then
+    echo "❌ Alertmanager SMTP key must be owned by the Compose account with mode 0444" >&2
+    return 1
+  fi
+  "$PYTHON_BIN" - "$ALERTMANAGER_SMTP_KEY" <<'PY'
+import os
+import stat
+import sys
+metadata = os.lstat(sys.argv[1])
+if not stat.S_ISREG(metadata.st_mode) or metadata.st_size <= 0:
+    raise SystemExit("Selected Alertmanager requires a nonempty regular SMTP key")
+PY
+}
+
+
+
 validate_postgres_contract_files() {
   validate_regular_non_symlink_file "$POSTGRES_IMAGE_MANIFEST" \
     "PostgreSQL image manifest"
 }
 
-read_prometheus_runtime_ref() {
-  local manifest_path="$1"
-  "$PYTHON_BIN" - "$manifest_path" <<'PY'
-from __future__ import annotations
+PROMETHEUS_CONTRACT_HELPER="${PROMETHEUS_CONTRACT_HELPER:-${DEPLOY_DIR}/scripts/ci/prometheus_source_image.py}"
+PROMETHEUS_CONTRACT_HELPER_SHA256="dff38ae4f75d22fc800d6bc46434ec0b448cb7c35646d30a719a95102ab6181f" # pragma: allowlist secret - public source digest
+readonly PROMETHEUS_CONTRACT_HELPER PROMETHEUS_CONTRACT_HELPER_SHA256
 
-import json
+run_trusted_contract() {
+  local -a launcher=("$PYTHON_BIN" -I)
+  if [[ "${3-}" == "--deploy-prometheus-image" ]]; then
+    launcher=(/usr/bin/env -i LC_ALL=C.UTF-8 "$PYTHON_BIN" -I -S)
+  fi
+  "${launcher[@]}" -c '
+import hashlib
 import os
+from pathlib import Path
 import re
 import stat
 import sys
 
-manifest_path = sys.argv[1]
-expected = {
-    "schema": "pulseplate.prometheus_image_manifest.v2",
-    "repository": "prom/prometheus",
-    "source_revision": "53144df54e01b689bf6c45e811c6230631b132e7",
-    "index_digest": "sha256:62464aea89547566d3e26b33566a40d8a9d2ddef947fde9d37454040c9c636b1",
-    "platform": "linux/amd64",
-    "platform_manifest_digest": "sha256:76f21be0a8e8c825cccb0e2021699dcbfb02037cc594c1f48d44993f8a415f2d",
-    "runtime_ref": (
-        "prom/prometheus@"
-        "sha256:76f21be0a8e8c825cccb0e2021699dcbfb02037cc594c1f48d44993f8a415f2d"
-    ),
+def verified(path: str, expected: str) -> tuple[int, bytes]:
+    if not os.path.isabs(path) or re.fullmatch(r"[0-9a-f]{64}", expected) is None:
+        raise SystemExit("Invalid trusted contract helper operand")
+    for parent in Path(path).parents:
+        if parent.is_symlink() or not parent.is_dir():
+            raise SystemExit("Trusted contract helper parent is not a real directory")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    before = os.fstat(fd)
+    if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_uid not in (0, os.getuid())
+            or before.st_mode & 0o022 or not 0 < before.st_size <= 1048576):
+        raise SystemExit("Trusted contract helper leaf is invalid")
+    raw = os.read(fd, before.st_size + 1)
+    after, current = os.fstat(fd), os.lstat(path)
+    if len(raw) != before.st_size or hashlib.sha256(raw).hexdigest() != expected or any(
+        getattr(before, key) != getattr(after, key) or getattr(before, key) != getattr(current, key)
+        for key in ("st_dev", "st_ino", "st_mode", "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")
+    ):
+        raise SystemExit("Trusted current-source contract helper binding changed")
+    return fd, raw
+
+if sys.argv[3:4] == ["--deploy-prometheus-image"]:
+    import fcntl
+
+    if len(sys.argv) != 8 or any(
+        int(name) > 2 and os.path.lexists("/proc/self/fd/" + name)
+        for name in os.listdir("/proc/self/fd")
+    ):
+        raise SystemExit("Invalid deploy reader operands or inherited descriptors")
+    # Keep both source descriptors open. Only the authenticated bytes are executed.
+    first, fetcher = verified(*sys.argv[1:3])
+    second, reader = verified(*sys.argv[4:6])
+    if (first, second) != (3, 4) or os.path.samestat(os.fstat(first), os.fstat(second)):
+        raise SystemExit("Invalid deploy reader descriptor pair")
+    seals = fcntl.F_SEAL_SEAL | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_WRITE
+    for target, data in ((3, fetcher), (4, reader)):
+        snapshot = os.memfd_create("monitor", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+        if os.write(snapshot, data) != len(data):
+            raise SystemExit("Incomplete deploy reader snapshot")
+        fcntl.fcntl(snapshot, fcntl.F_ADD_SEALS, seals)
+        if (fcntl.fcntl(snapshot, fcntl.F_GET_SEALS) & seals != seals
+                or os.pread(snapshot, len(data) + 1, 0) != data):
+            raise SystemExit("Unverified deploy reader snapshot")
+        os.lseek(snapshot, 0, os.SEEK_SET)
+        os.dup2(snapshot, target, inheritable=True)
+        os.close(snapshot)
+    os.execve(sys.executable, [
+        sys.executable, "-I", "-S", "/dev/fd/3", "--deploy-prometheus-image", *sys.argv[6:],
+    ], {"LC_ALL": "C.UTF-8"})
+
+fd, _ = verified(*sys.argv[1:3])
+os.lseek(fd, 0, os.SEEK_SET)
+os.set_inheritable(fd, True)
+os.execv(sys.executable, [sys.executable, "-I", "-S", "/dev/fd/" + str(fd), *sys.argv[3:]])
+' "$@"
 }
 
-def reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate Prometheus manifest key")
-        result[key] = value
-    return result
+ALERTMANAGER_CONTRACT_HELPER="${ALERTMANAGER_CONTRACT_HELPER:-${DEPLOY_DIR}/scripts/ci/fetch_docker_source_artifacts.py}"
+ALERTMANAGER_CONTRACT_HELPER_SHA256="c485eb02271fa7a6d0b807d85b9e0e680988637232d64a23c008df35dc78640a"  # pragma: allowlist secret - public AM helper SHA-256
+readonly ALERTMANAGER_CONTRACT_HELPER ALERTMANAGER_CONTRACT_HELPER_SHA256
 
+run_prometheus_contract() {
+  run_trusted_contract "$PROMETHEUS_CONTRACT_HELPER" "$PROMETHEUS_CONTRACT_HELPER_SHA256" "$@"
+}
 
-no_follow = getattr(os, "O_NOFOLLOW", 0)
-if no_follow <= 0 or not os.path.isabs(manifest_path):
-    raise SystemExit("Prometheus manifest path is not a safe absolute path")
-descriptor = os.open(
-    manifest_path,
-    os.O_RDONLY | no_follow | getattr(os, "O_CLOEXEC", 0),
-)
-try:
-    metadata = os.fstat(descriptor)
-    if (
-        not stat.S_ISREG(metadata.st_mode)
-        or metadata.st_nlink != 1
-        or metadata.st_size <= 0
-        or metadata.st_size > 64 * 1024
-    ):
-        raise SystemExit("Prometheus manifest must be one bounded regular file")
-    payload = os.read(descriptor, metadata.st_size + 1)
-    if len(payload) != metadata.st_size:
-        raise SystemExit("Prometheus manifest changed while being read")
-finally:
-    os.close(descriptor)
+run_alertmanager_contract() {
+  run_trusted_contract "$ALERTMANAGER_CONTRACT_HELPER" "$ALERTMANAGER_CONTRACT_HELPER_SHA256" "$@"
+}
 
-try:
-    manifest = json.loads(
-        payload.decode("utf-8"),
-        object_pairs_hook=reject_duplicate_keys,
-        parse_constant=lambda value: (_ for _ in ()).throw(
-            ValueError(f"invalid JSON constant: {value}")
-        ),
-    )
-except (UnicodeDecodeError, ValueError, json.JSONDecodeError) as exc:
-    raise SystemExit("Prometheus manifest is malformed") from exc
-if type(manifest) is not dict or set(manifest) != set(expected):
-    raise SystemExit("Prometheus manifest fields do not match the closed contract")
-if any(type(manifest[key]) is not str for key in expected):
-    raise SystemExit("Prometheus manifest values must be strings")
-if not re.fullmatch(r"[0-9a-f]{40}", manifest["source_revision"]):
-    raise SystemExit("Prometheus manifest source revision is malformed")
-if not re.fullmatch(r"sha256:[0-9a-f]{64}", manifest["index_digest"]):
-    raise SystemExit("Prometheus index digest is malformed")
-if not re.fullmatch(r"sha256:[0-9a-f]{64}", manifest["platform_manifest_digest"]):
-    raise SystemExit("Prometheus platform digest is malformed")
-derived_ref = f'{manifest["repository"]}@{manifest["platform_manifest_digest"]}'
-if manifest["runtime_ref"] != derived_ref or manifest != expected:
-    raise SystemExit("Prometheus manifest identity does not match the canonical record")
-print(manifest["runtime_ref"])
-PY
+read_prometheus_runtime_ref() {
+  local manifest_path="$1"
+  run_prometheus_contract --operation read-manifest --manifest "$manifest_path" --field runtime_ref
 }
 
 read_postgres_runtime_ref() {
@@ -539,7 +638,7 @@ import stat
 import sys
 
 manifest_path = sys.argv[1]
-expected_file_sha256 = "f5695851db7e29f4f3d70f202655ca474eddaabc6aecfb9725a4783ca09e55ce"  # pragma: allowlist secret
+expected_file_sha256 = "95d43f9e5e78c5b98648cc9b9e0ea71a9a21cc3d359dc01312e4877f9c0c502b"  # pragma: allowlist secret
 expected_keys = set(
     """
     schema repository tag platform platform_manifest_digest config_digest runtime_ref
@@ -565,22 +664,22 @@ expected_keys = set(
 expected_values = {
     "schema": "pulseplate.postgres_pgvector_image_manifest.v1",
     "repository": "ghcr.io/katsiarynakavaleuskaya/pulseplate",
-    "tag": "postgres-15.19-pgvector0.8.6-alpine3.23",
+    "tag": "postgres-15.20-pgvector0.8.6-alpine3.23",
     "platform": "linux/amd64",
-    "platform_manifest_digest": "sha256:06c914735c70f82424a2a9b1e57790590a21d0fbfe250504ff79a1cca2559380",
-    "config_digest": "sha256:c822c68e22d0358e66cee17e06f7b3ece5d1538cb8b607c1376b59620866ceff",
+    "platform_manifest_digest": "sha256:d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78",
+    "config_digest": "sha256:8a8f9cd3d48e605e303827396f885ed2ec31df61c68cceff52adee467a10ebcf",
     "runtime_user": "70",
     "runtime_entrypoint": "/usr/local/bin/docker-entrypoint.sh",
     "runtime_default_pgdata": "/var/lib/postgresql/15/data",
     "compose_pgdata": "/var/lib/postgresql/data",
     "compose_volume_target": "/var/lib/postgresql/data",
     "postgres_major": "15",
-    "postgres_version": "15.19",
+    "postgres_version": "15.20",
     "pgvector_version": "0.8.6",
     "mountpoint_layer_schema": "pulseplate.pgvector_mountpoint_layer.v1",
-    "mountpoint_layer_digest": "sha256:f5a1938bd1dfbe02232ddc8fad542445d8369541f3ebcacd5892c4e52abab124",
-    "mountpoint_layer_size": "154",
-    "mountpoint_layer_diff_id": "sha256:830c8272961c65f32876a884f52d80ad05cc4534a37bd0ecd4dafcf155f656fc",
+    "mountpoint_layer_digest": "sha256:4c539aa857412d283fe8d55b40227fbd17b9fd6f06834f81fd98ec6796ee7396",
+    "mountpoint_layer_size": "162",
+    "mountpoint_layer_diff_id": "sha256:8cb1ace7e0c1f48d719bbdf5b4cfe9705ef407c74a3567ddc4369a6d6f023a23",
     "mountpoint_layer_entry_count": "4",
     "mountpoint_uid": "70",
     "mountpoint_gid": "70",
@@ -682,7 +781,7 @@ PY
 validate_prometheus_compose_identity() {
   local compose_path="$1"
   local runtime_ref="$2"
-  "$DOCKER_BIN" compose --env-file "$ENV_FILE" -f "$compose_path" config --format json | \
+  "$DOCKER_BIN" compose --env-file "$ENV_FILE" --project-directory "$COMPOSE_CONTRACT_DIR" -f "$compose_path" config --format json | \
     "$PYTHON_BIN" -c '
 import json
 import sys
@@ -708,18 +807,52 @@ if prometheus.get("image") != sys.argv[1] or prometheus.get("platform") != "linu
 ' "$runtime_ref"
 }
 
+validate_alertmanager_contract() {
+  local compose_path="$1"
+  local prometheus_config="$2"
+  local rules="$3"
+  local alert_config="$4"
+  local ignore="$5"
+  # Preserve the independently owned complete Prometheus config/rule checks.
+  "$PYTHON_BIN" - "$prometheus_config" "$rules" <<'PY_PROMETHEUS_REVIEWED'
+import hashlib
+from pathlib import Path
+import sys
+for path, expected, diagnostic in (
+    (sys.argv[1], "77c5d05a45798582decb02b055e5a15e93f7ce73471ee07939e818b4a0757960", "Prometheus configuration differs from the admitted complete file"),
+    (sys.argv[2], "82ae2fb2c68b7d580b71fe81b507de64d5e4037d8b62da631449b88ff4fd8e74", "Prometheus rules differ from the admitted complete file"),
+):
+    if hashlib.sha256(Path(path).read_bytes()).hexdigest() != expected:
+        raise SystemExit(diagnostic)
+PY_PROMETHEUS_REVIEWED
+  ALERTMANAGER_SELECTION="$(run_alertmanager_contract --alertmanager-contract-collect \
+    --compose "$compose_path" --installed-compose "$COMPOSE_CONTRACT_PATH" \
+    --config "$alert_config" --policy "$ignore" --contour production \
+    --profiles="${COMPOSE_PROFILES-}" --env-file "$ENV_FILE" --docker "$DOCKER_BIN")"
+  case "$ALERTMANAGER_SELECTION" in
+    'selected old'|'selected accepted'|'off old'|'off accepted') ;;
+    *) return 1 ;;
+  esac
+  ALERTMANAGER_CASE="${ALERTMANAGER_SELECTION#* }"
+  ALERTMANAGER_SELECTION="${ALERTMANAGER_SELECTION%% *}"
+}
+
+
 validate_prometheus_contract_identity() {
   local manifest_path="$1"
   local compose_path="$2"
   local runtime_ref
   runtime_ref="$(read_prometheus_runtime_ref "$manifest_path")"
+  if [ "${PROMETHEUS_RUNTIME_REF-}" != "$runtime_ref" ]; then
+    export PROMETHEUS_RUNTIME_REF="$runtime_ref"
+  fi
   validate_prometheus_compose_identity "$compose_path" "$runtime_ref"
 }
 
 validate_postgres_compose_identity() {
   local compose_path="$1"
   local runtime_ref="$2"
-  "$DOCKER_BIN" compose --env-file "$ENV_FILE" -f "$compose_path" config --format json | \
+  "$DOCKER_BIN" compose --env-file "$ENV_FILE" --project-directory "$COMPOSE_CONTRACT_DIR" -f "$compose_path" config --format json | \
     "$PYTHON_BIN" -c '
 import json
 import sys
@@ -770,46 +903,87 @@ validate_postgres_contract_identity() {
 
 validate_pulled_prometheus_image() {
   local runtime_ref="$1"
-  "$DOCKER_BIN" image inspect "$runtime_ref" | "$PYTHON_BIN" -c '
-import json
-import sys
-
-try:
-    payload = json.load(sys.stdin)
-except (TypeError, ValueError, json.JSONDecodeError) as exc:
-    raise SystemExit("Prometheus image inspect JSON is malformed") from exc
-if type(payload) is not list or len(payload) != 1 or type(payload[0]) is not dict:
-    raise SystemExit("Prometheus image inspect must return exactly one image")
-record = payload[0]
-repo_digests = record.get("RepoDigests")
-allowed = {
-    f"prom/prometheus@{sys.argv[1]}",
-    f"docker.io/prom/prometheus@{sys.argv[1]}",
+  "$DOCKER_BIN" image inspect "$runtime_ref" | \
+    run_trusted_contract "$ALERTMANAGER_CONTRACT_HELPER" "$ALERTMANAGER_CONTRACT_HELPER_SHA256" \
+      --deploy-prometheus-image "$PROMETHEUS_CONTRACT_HELPER" "$PROMETHEUS_CONTRACT_HELPER_SHA256" \
+      "$PROMETHEUS_IMAGE_MANIFEST" "$runtime_ref"
 }
 
-if record.get("Os") != "linux" or record.get("Architecture") != "amd64":
-    raise SystemExit("Pulled Prometheus image platform is not linux/amd64")
-if type(repo_digests) is not list or any(type(item) is not str for item in repo_digests):
-    raise SystemExit("Pulled Prometheus RepoDigests are malformed")
-if not allowed.intersection(repo_digests):
-    raise SystemExit("Pulled Prometheus image is not bound to the canonical platform digest")
-' "$PROMETHEUS_PLATFORM_MANIFEST_DIGEST"
+validate_pulled_alertmanager_image() {
+  local selected_ref
+  selected_ref="$(run_alertmanager_contract --alertmanager-contract --phase selected-image \
+    --selected-case "$ALERTMANAGER_CASE" --field runtime_ref)"
+  "$DOCKER_BIN" image inspect "$selected_ref" | run_alertmanager_contract \
+    --alertmanager-contract --phase selected-image --selected-case "$ALERTMANAGER_CASE"
 }
 
-validate_pulled_postgres_image() {
+
+validate_postgres_image_metadata() {
   local runtime_ref="$1"
+  local inspect_subject="$2"
+  local required_image_id="$3"
+  if [ "$inspect_subject" != "$runtime_ref" ]; then
+    echo "PostgreSQL inspection subject differs from the selected reference" >&2
+    return 1
+  fi
   local platform_digest="${runtime_ref##*@}"
-  "$DOCKER_BIN" image inspect "$runtime_ref" | "$PYTHON_BIN" -c '
+  "$DOCKER_BIN" image inspect "$inspect_subject" | "$PYTHON_BIN" -c '
 import json
 import sys
 
+def unique_object(pairs):
+    record = {}
+    for key, value in pairs:
+        if key in record:
+            raise ValueError("duplicate JSON key")
+        record[key] = value
+    return record
+
+def reject_constant(_value):
+    raise ValueError("non-JSON numeric constant")
+
 try:
-    payload = json.load(sys.stdin)
-except (TypeError, ValueError, json.JSONDecodeError) as exc:
+    raw = sys.stdin.buffer.read(1048577)
+    if len(raw) > 1048576:
+        raise ValueError("image inspect output too large")
+    payload = json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
+except (TypeError, ValueError, UnicodeError, RecursionError) as exc:
     raise SystemExit("PostgreSQL image inspect JSON is malformed") from exc
 if type(payload) is not list or len(payload) != 1 or type(payload[0]) is not dict:
     raise SystemExit("PostgreSQL image inspect must return exactly one image")
 record = payload[0]
+image_id = record.get("Id")
+if sys.argv[3] == "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@sha256:d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78":
+    expected_config = "sha256:8a8f9cd3d48e605e303827396f885ed2ec31df61c68cceff52adee467a10ebcf"
+    expected_platform = "sha256:d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78"
+    expected_base = "sha256:f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74"
+    expected_minor = "20"
+elif not sys.argv[2]:
+    raise SystemExit("A PostgreSQL predecessor requires an existing container image ID")
+elif sys.argv[3] == "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc":
+    expected_config = "sha256:65d34d5f6a34bc6c365b3b326bfa593bdd43adbed1ece14c9b63171ba586004b"
+    expected_platform = "sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc"
+    expected_base = "sha256:ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325"
+    expected_minor = "20"
+elif sys.argv[3] == "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.19-pgvector0.8.6-alpine3.23@sha256:d4437ad4970b4099e4cb7d05b7fa625c7e6959949d1374f1f2d4bd4149ae5fa3":
+    expected_config = "sha256:643c5c00d70c37d83a0ab6db8b0996e4c03fb82c4769a45b03eef0cf3ee2abd5"
+    expected_platform = "sha256:d4437ad4970b4099e4cb7d05b7fa625c7e6959949d1374f1f2d4bd4149ae5fa3"
+    expected_base = "sha256:3a241134f6d82eb6465622af948258e41806cfb4497e6c8f0f0a64ca6c4d34db"
+    expected_minor = "19"
+elif sys.argv[3] == "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.19-pgvector0.8.6-alpine3.23@sha256:06c914735c70f82424a2a9b1e57790590a21d0fbfe250504ff79a1cca2559380":
+    expected_config = "sha256:c822c68e22d0358e66cee17e06f7b3ece5d1538cb8b607c1376b59620866ceff"
+    expected_platform = "sha256:06c914735c70f82424a2a9b1e57790590a21d0fbfe250504ff79a1cca2559380"
+    expected_base = "sha256:d94fee7e5e98fcb5cd58db6ad96fc6aa844f1af6dd56aba1f87d9f8e57a7a16d"
+    expected_minor = "19"
+else:
+    raise SystemExit("PostgreSQL image reference is outside the closed transition set")
+if sys.argv[1] != expected_platform:
+    raise SystemExit("PostgreSQL selected platform identity is inconsistent")
+frozen_image_ids = {expected_config, expected_platform}
+if type(image_id) is not str or image_id not in frozen_image_ids:
+    raise SystemExit("PostgreSQL image inspect ID is outside the frozen candidate")
+if sys.argv[2] and image_id != sys.argv[2]:
+    raise SystemExit("Existing PostgreSQL image inspect ID does not match the container")
 config = record.get("Config")
 if type(config) is not dict:
     raise SystemExit("PostgreSQL image config is malformed")
@@ -819,26 +993,50 @@ if config.get("User") != "70" or config.get("Entrypoint") != ["/usr/local/bin/do
     raise SystemExit("Pulled PostgreSQL image runtime identity is not canonical")
 environment = config.get("Env")
 required_environment = {
-    "PGDATA=/var/lib/postgresql/15/data",
-    "PG_MAJOR=15",
-    "PG_MINOR=19",
+    "PGDATA": "/var/lib/postgresql/15/data",
+    "PG_MAJOR": "15",
+    "PG_MINOR": expected_minor,
 }
 
-if type(environment) is not list or not required_environment.issubset(environment):
+if (
+    type(environment) is not list
+    or any(type(item) is not str for item in environment)
+):
     raise SystemExit("Pulled PostgreSQL image version or default PGDATA drifted")
+for name, value in required_environment.items():
+    matching = [item for item in environment if item.partition("=")[0] == name]
+    if matching != [f"{name}={value}"]:
+        raise SystemExit("Pulled PostgreSQL image version or default PGDATA drifted")
 labels = config.get("Labels")
 required_labels = {
     "com.pulseplate.pgvector.version": "0.8.6",
     "com.pulseplate.pgvector.source-commit": "8ee86c96f0fd72390f890aa8a336fda6d3ab4c6c",
-    "com.pulseplate.postgres.base-manifest": "sha256:d94fee7e5e98fcb5cd58db6ad96fc6aa844f1af6dd56aba1f87d9f8e57a7a16d",
+    "com.pulseplate.postgres.base-manifest": expected_base,
 }
 if type(labels) is not dict or any(labels.get(key) != value for key, value in required_labels.items()):
     raise SystemExit("Pulled PostgreSQL image labels do not match the closed build")
 repo_digests = record.get("RepoDigests")
 expected = f"ghcr.io/katsiarynakavaleuskaya/pulseplate@{sys.argv[1]}"
-if type(repo_digests) is not list or expected not in repo_digests:
+if (
+    type(repo_digests) is not list
+    or any(type(item) is not str for item in repo_digests)
+    or expected not in repo_digests
+):
     raise SystemExit("Pulled PostgreSQL image is not bound to the canonical GHCR digest")
-' "$platform_digest"
+' "$platform_digest" "$required_image_id" "$runtime_ref"
+}
+
+validate_pulled_postgres_image() {
+  if [ "$1" != "$POSTGRES_RUNTIME_REF" ]; then
+    echo "Pulled PostgreSQL reference is not the selected current image" >&2
+    return 1
+  fi
+  if validate_postgres_image_metadata "$1" "$1" "" 2>/dev/null; then
+    :
+  else
+    echo "❌ Pulled PostgreSQL image metadata is not the frozen candidate" >&2
+    return 1
+  fi
 }
 
 validate_pulled_postgres_mountpoint() {
@@ -851,7 +1049,7 @@ validate_pulled_postgres_mountpoint() {
     --security-opt no-new-privileges:true \
     --entrypoint /bin/sh \
     "$runtime_ref" \
-    -ec 'test "$(stat -c "%u:%g:%a" /var/lib/postgresql/data)" = "70:70:700"; test -z "$(find /var/lib/postgresql/data -mindepth 1 -print -quit)"'
+    -ec 'test "$(stat -c "%u:%g:%a" /var/lib/postgresql/data)" = "70:70:700"; mountpoint_entry="$(find /var/lib/postgresql/data -mindepth 1 -print -quit)"; test -z "$mountpoint_entry"'
 }
 
 contract_destination_transaction() {
@@ -860,12 +1058,14 @@ contract_destination_transaction() {
   local source_prometheus_config="${3:-}"
   local source_prometheus_rules="${4:-}"
   local source_prometheus_manifest="${5:-}"
-  local source_postgres_manifest="${6:-}"
-  local source_frontend="${7:-}"
-  local source_caddyfile="${8:-}"
-  local source_diagnose="${9:-}"
-  local source_redeploy="${10:-}"
-  local source_backup_helper="${11:-}"
+  local source_alertmanager_config="${6:-}"
+  local source_alertmanager_ignore="${7:-}"
+  local source_postgres_manifest="${8:-}"
+  local source_frontend="${9:-}"
+  local source_caddyfile="${10:-}"
+  local source_diagnose="${11:-}"
+  local source_redeploy="${12:-}"
+  local source_backup_helper="${13:-}"
 
   "$PYTHON_BIN" - \
     "$operation" \
@@ -878,6 +1078,10 @@ contract_destination_transaction() {
     "deploy/prometheus/alias-alerts.yml" \
     "$source_prometheus_manifest" \
     "deploy/prometheus/image-manifest.json" \
+    "$source_alertmanager_config" \
+    "deploy/alertmanager/alertmanager.yml" \
+    "$source_alertmanager_ignore" \
+    "deploy/alertmanager/trivy-ignore.yaml" \
     "$source_postgres_manifest" \
     "deploy/postgres-pgvector/image-manifest.json" \
     "$source_frontend" \
@@ -889,10 +1093,12 @@ contract_destination_transaction() {
     "$source_redeploy" \
     "scripts/redeploy_caddy.sh" \
     "$source_backup_helper" \
-    "scripts/ops/postgres_backup.sh" <<'PY'
+    "scripts/ops/postgres_backup.sh" \
+    "$PROMETHEUS_CONTRACT_HELPER_SHA256" "$ALERTMANAGER_CONTRACT_HELPER_SHA256" <<'PY'
 from __future__ import annotations
 
 import errno
+import hashlib
 import os
 from pathlib import Path, PurePosixPath
 import secrets
@@ -909,20 +1115,36 @@ source_rules = sys.argv[7]
 rules_target = sys.argv[8]
 source_manifest = sys.argv[9]
 manifest_target = sys.argv[10]
-source_postgres_manifest = sys.argv[11]
-postgres_manifest_target = sys.argv[12]
-source_frontend = sys.argv[13]
-frontend_target = sys.argv[14]
-source_caddy = sys.argv[15]
-caddy_target = sys.argv[16]
-source_diagnose = sys.argv[17]
-diagnose_target = sys.argv[18]
-source_redeploy = sys.argv[19]
-redeploy_target = sys.argv[20]
-source_backup_helper = sys.argv[21]
-backup_helper_target = sys.argv[22]
+source_alertmanager_config = sys.argv[11]
+alertmanager_config_target = sys.argv[12]
+source_alertmanager_ignore = sys.argv[13]
+alertmanager_ignore_target = sys.argv[14]
+source_postgres_manifest = sys.argv[15]
+postgres_manifest_target = sys.argv[16]
+source_frontend = sys.argv[17]
+frontend_target = sys.argv[18]
+source_caddy = sys.argv[19]
+caddy_target = sys.argv[20]
+source_diagnose = sys.argv[21]
+diagnose_target = sys.argv[22]
+source_redeploy = sys.argv[23]
+redeploy_target = sys.argv[24]
+source_backup_helper = sys.argv[25]
+backup_helper_target = sys.argv[26]
+prometheus_helper_target = "scripts/ci/prometheus_source_image.py"
+prometheus_helper_hash = "sha256:" + sys.argv[27]
+prometheus_helper_source = str(Path(source_backup_helper).parents[2] / prometheus_helper_target) if source_backup_helper else ""
+checkpoint_contracts = {
+    "scripts/ci/fetch_docker_source_artifacts.py": "sha256:" + sys.argv[28],
+    'scripts/verify_premium_alias_telemetry.py': 'sha256:eeb2331ef1c882eb8c3b4722aa1b8e770f9b92dad9553ae9104b8c44f6437af7',
+    'scripts/ops/notify_premium_alias_checkpoint_failure.py': 'sha256:b6ddd67147970ef998a4a87a43b9b3d7dabf216ff0dd9531d31c4999c8f26bb0',
+    'deploy/systemd/pulseplate-premium-alias-checkpoint.service.example': 'sha256:a52742a89b87d02b3b75834b27db741b72a9c6c4a021711611db2a53b197a030',
+    'deploy/systemd/pulseplate-premium-alias-checkpoint.timer.example': 'sha256:f6dd053b986cf68b133cf855208b86f44fc975e84dc7acbf490b35a6bb88c9cf',
+    'deploy/systemd/pulseplate-premium-alias-checkpoint-failure.service.example': 'sha256:285c5e05bd72f4c99a22c9657a8443becfda4ff93975a21d70feb01812ed1b6d',
+}
 
 if operation not in {
+    "validate-checkpoint-installed",
     "validate-contracts",
     "publish-contracts",
     "validate-full",
@@ -944,6 +1166,10 @@ if rules_target != "deploy/prometheus/alias-alerts.yml":
     raise SystemExit("Prometheus rules destination is not canonical")
 if manifest_target != "deploy/prometheus/image-manifest.json":
     raise SystemExit("Prometheus image manifest destination is not canonical")
+if alertmanager_config_target != "deploy/alertmanager/alertmanager.yml":
+    raise SystemExit("Alertmanager configuration destination is not canonical")
+if alertmanager_ignore_target != "deploy/alertmanager/trivy-ignore.yaml":
+    raise SystemExit("Alertmanager Trivy exception destination is not canonical")
 if postgres_manifest_target != "deploy/postgres-pgvector/image-manifest.json":
     raise SystemExit("PostgreSQL image manifest destination is not canonical")
 if frontend_target != "frontend":
@@ -1082,12 +1308,16 @@ def copy_open_file(
     destination_fd: int,
     *,
     label: str,
+    expected_hash: str | None = None,
 ) -> None:
+    digest = hashlib.sha256() if expected_hash is not None else None
     remaining = source_metadata.st_size
     while remaining:
         chunk = os.read(source_fd, min(1024 * 1024, remaining))
         if not chunk:
             raise SystemExit(f"{label} changed during publication")
+        if digest is not None:
+            digest.update(chunk)
         view = memoryview(chunk)
         while view:
             written = os.write(destination_fd, view)
@@ -1104,6 +1334,8 @@ def copy_open_file(
         or after.st_ctime_ns != source_metadata.st_ctime_ns
     ):
         raise SystemExit(f"{label} identity changed during publication")
+    if digest is not None and "sha256:" + digest.hexdigest() != expected_hash:
+        raise SystemExit("Checkpoint contract hash mismatch")
 
 
 def tree_walk(
@@ -1226,6 +1458,32 @@ def split_target(raw_target: str) -> tuple[str, ...]:
     return pure_path.parts
 
 
+if operation in {"validate-full", "publish-contracts"}:
+    source_fd, metadata = open_absolute_file(prometheus_helper_source, label="Prometheus helper data source", max_bytes=max_contract_bytes)
+    try:
+        raw = os.read(source_fd, metadata.st_size + 1)
+        if len(raw) != metadata.st_size or "sha256:" + hashlib.sha256(raw).hexdigest() != prometheus_helper_hash:
+            raise SystemExit("Incoming helper data differs from the separately trusted current-source helper")
+    finally:
+        os.close(source_fd)
+
+if operation in {"validate-full", "publish-contracts", "validate-checkpoint-installed"}:
+    checkpoint_root = (
+        Path(source_backup_helper).parents[2]
+        if source_backup_helper else Path(requested_deploy_dir)
+    )
+    for target, expected_hash in checkpoint_contracts.items():
+        source_fd, metadata = open_absolute_file(
+            str(checkpoint_root / target), label="checkpoint source", max_bytes=max_contract_bytes,
+        )
+        try:
+            payload = os.read(source_fd, metadata.st_size + 1)
+            if len(payload) != metadata.st_size or "sha256:" + hashlib.sha256(payload).hexdigest() != expected_hash:
+                raise SystemExit("Checkpoint contract hash mismatch")
+        finally:
+            os.close(source_fd)
+
+
 deploy_fd = open_absolute_directory(requested_deploy_dir, label="contract destination")
 directory_fds: list[int] = [deploy_fd]
 try:
@@ -1234,12 +1492,16 @@ try:
         config_target,
         rules_target,
         manifest_target,
+        alertmanager_config_target,
+        alertmanager_ignore_target,
         postgres_manifest_target,
         frontend_target,
         caddy_target,
         diagnose_target,
         redeploy_target,
         backup_helper_target,
+        prometheus_helper_target,
+        *checkpoint_contracts,
     ]
     target_parts = {target: split_target(target) for target in targets}
     deploy_contract_fd = ensure_directory(
@@ -1260,6 +1522,15 @@ try:
     )
     if prometheus_fd is not None:
         directory_fds.append(prometheus_fd)
+
+    alertmanager_fd = ensure_directory(
+        deploy_contract_fd,
+        "alertmanager",
+        create=operation == "publish-contracts",
+        label="Alertmanager contract directory",
+    )
+    if alertmanager_fd is not None:
+        directory_fds.append(alertmanager_fd)
 
     postgres_pgvector_fd = ensure_directory(
         deploy_contract_fd,
@@ -1290,27 +1561,52 @@ try:
         if scripts_ops_fd is not None:
             directory_fds.append(scripts_ops_fd)
 
+    scripts_ci_fd = None
+    if scripts_fd is not None:
+        scripts_ci_fd = ensure_directory(scripts_fd, "ci", create=operation == "publish-contracts", label="Prometheus contract helper directory")
+        if scripts_ci_fd is not None:
+            directory_fds.append(scripts_ci_fd)
+
+    systemd_fd = ensure_directory(
+        deploy_contract_fd, "systemd", create=operation == "publish-contracts",
+        label="checkpoint unit directory",
+    )
+    if systemd_fd is not None:
+        directory_fds.append(systemd_fd)
+
     parent_by_target: dict[str, int | None] = {
         compose_target: deploy_contract_fd,
         config_target: prometheus_fd,
         rules_target: prometheus_fd,
         manifest_target: prometheus_fd,
+        alertmanager_config_target: alertmanager_fd,
+        alertmanager_ignore_target: alertmanager_fd,
         postgres_manifest_target: postgres_pgvector_fd,
         caddy_target: deploy_contract_fd,
         diagnose_target: scripts_fd,
         redeploy_target: scripts_fd,
         backup_helper_target: scripts_ops_fd,
+        prometheus_helper_target: scripts_ci_fd,
     }
+    parent_by_target.update({
+        target: systemd_fd if target.startswith("deploy/systemd/") else
+        scripts_ops_fd if target.startswith("scripts/ops/") else scripts_ci_fd if target.startswith("scripts/ci/") else scripts_fd
+        for target in checkpoint_contracts
+    })
     for target in (
         compose_target,
         config_target,
         rules_target,
         manifest_target,
+        alertmanager_config_target,
+        alertmanager_ignore_target,
         postgres_manifest_target,
         caddy_target,
         diagnose_target,
         redeploy_target,
         backup_helper_target,
+        prometheus_helper_target,
+        *checkpoint_contracts,
     ):
         parent_fd = parent_by_target[target]
         if parent_fd is not None:
@@ -1343,12 +1639,17 @@ try:
         finally:
             os.close(existing_frontend_fd)
 
+    if operation == "validate-checkpoint-installed":
+        raise SystemExit(0)
+
     if operation == "validate-contracts":
         raise SystemExit(0)
 
     if operation == "publish-contracts":
         if prometheus_fd is None:
             raise SystemExit("Prometheus contract directory was not created")
+        if alertmanager_fd is None:
+            raise SystemExit("Alertmanager contract directory was not created")
         if postgres_pgvector_fd is None:
             raise SystemExit("PostgreSQL image contract directory was not created")
         if scripts_ops_fd is None:
@@ -1358,26 +1659,38 @@ try:
             config_target: source_config,
             rules_target: source_rules,
             manifest_target: source_manifest,
+            alertmanager_config_target: source_alertmanager_config,
+            alertmanager_ignore_target: source_alertmanager_ignore,
             postgres_manifest_target: source_postgres_manifest,
             backup_helper_target: source_backup_helper,
+            prometheus_helper_target: prometheus_helper_source,
         }
+        sources.update({target: str(checkpoint_root / target) for target in checkpoint_contracts})
         modes = {
             compose_target: 0o644,
             config_target: 0o644,
             rules_target: 0o644,
             manifest_target: 0o644,
+            alertmanager_config_target: 0o644,
+            alertmanager_ignore_target: 0o644,
             postgres_manifest_target: 0o644,
             backup_helper_target: 0o755,
+            prometheus_helper_target: 0o644,
         }
+        modes.update({target: 0o644 for target in checkpoint_contracts})
         prepared_contracts: list[tuple[int, str, str]] = []
         try:
             for target in (
                 config_target,
                 rules_target,
                 manifest_target,
+                alertmanager_config_target,
+                alertmanager_ignore_target,
                 postgres_manifest_target,
                 compose_target,
                 backup_helper_target,
+                prometheus_helper_target,
+                *checkpoint_contracts,
             ):
                 source_fd, source_metadata = open_absolute_file(
                     sources[target],
@@ -1409,18 +1722,19 @@ try:
                         0o600,
                         dir_fd=parent_fd,
                     )
+                    prepared_contracts.append((parent_fd, temp_name, leaf))
                     try:
                         copy_open_file(
                             source_fd,
                             source_metadata,
                             temp_fd,
                             label=f"{target} source",
+                            expected_hash=prometheus_helper_hash if target == prometheus_helper_target else checkpoint_contracts.get(target),
                         )
                         os.fchmod(temp_fd, mode)
                         os.fsync(temp_fd)
                     finally:
                         os.close(temp_fd)
-                    prepared_contracts.append((parent_fd, temp_name, leaf))
                 finally:
                     os.close(source_fd)
 
@@ -1631,13 +1945,17 @@ publish_contract_files_safely() {
   local source_prometheus_config="$2"
   local source_prometheus_rules="$3"
   local source_prometheus_manifest="$4"
-  local source_postgres_manifest="$5"
-  local source_backup_helper="$6"
+  local source_alertmanager_config="$5"
+  local source_alertmanager_ignore="$6"
+  local source_postgres_manifest="$7"
+  local source_backup_helper="$8"
   contract_destination_transaction publish-contracts \
     "$source_compose" \
     "$source_prometheus_config" \
     "$source_prometheus_rules" \
     "$source_prometheus_manifest" \
+    "$source_alertmanager_config" \
+    "$source_alertmanager_ignore" \
     "$source_postgres_manifest" \
     "" "" "" "" \
     "$source_backup_helper"
@@ -1650,7 +1968,7 @@ validate_full_bundle_safely() {
   local source_redeploy="$4"
   local source_backup_helper="$5"
   contract_destination_transaction validate-full \
-    "" "" "" "" "" \
+    "" "" "" "" "" "" "" \
     "$source_frontend" \
     "$source_caddyfile" \
     "$source_diagnose" \
@@ -1664,7 +1982,7 @@ publish_full_bundle_safely() {
   local source_diagnose="$3"
   local source_redeploy="$4"
   contract_destination_transaction publish-full \
-    "" "" "" "" "" \
+    "" "" "" "" "" "" "" \
     "$source_frontend" \
     "$source_caddyfile" \
     "$source_diagnose" \
@@ -1729,8 +2047,17 @@ required_files = {
     "deploy/prometheus/image-manifest.json",
     "deploy/prometheus/prometheus.yml",
     "deploy/prometheus/alias-alerts.yml",
+    "deploy/alertmanager/alertmanager.yml",
+    "deploy/alertmanager/trivy-ignore.yaml",
     "scripts/diagnose_web.sh",
+    "scripts/ci/prometheus_source_image.py",
+    "scripts/ci/fetch_docker_source_artifacts.py",
     "scripts/ops/postgres_backup.sh",
+    'scripts/verify_premium_alias_telemetry.py',
+    'scripts/ops/notify_premium_alias_checkpoint_failure.py',
+    'deploy/systemd/pulseplate-premium-alias-checkpoint.service.example',
+    'deploy/systemd/pulseplate-premium-alias-checkpoint.timer.example',
+    'deploy/systemd/pulseplate-premium-alias-checkpoint-failure.service.example',
     "scripts/redeploy_caddy.sh",
 }
 allowed_directories = {
@@ -1738,8 +2065,11 @@ allowed_directories = {
     "deploy",
     "deploy/postgres-pgvector",
     "deploy/prometheus",
+    "deploy/alertmanager",
+    "deploy/systemd",
     "scripts",
     "scripts/ops",
+    "scripts/ci",
 }
 max_members = 20_000
 max_expanded_bytes = 512 * 1024 * 1024
@@ -1964,6 +2294,8 @@ sync_shell_bundle() {
   local source_prometheus_config="$SHELL_BUNDLE_DIR/deploy/prometheus/prometheus.yml"
   local source_prometheus_rules="$SHELL_BUNDLE_DIR/deploy/prometheus/alias-alerts.yml"
   local source_prometheus_manifest="$SHELL_BUNDLE_DIR/deploy/prometheus/image-manifest.json"
+  local source_alertmanager_config="$SHELL_BUNDLE_DIR/deploy/alertmanager/alertmanager.yml"
+  local source_alertmanager_ignore="$SHELL_BUNDLE_DIR/deploy/alertmanager/trivy-ignore.yaml"
   local source_postgres_manifest="$SHELL_BUNDLE_DIR/deploy/postgres-pgvector/image-manifest.json"
   local source_diagnose="$SHELL_BUNDLE_DIR/scripts/diagnose_web.sh"
   local source_redeploy="$SHELL_BUNDLE_DIR/scripts/redeploy_caddy.sh"
@@ -1998,6 +2330,10 @@ sync_shell_bundle() {
     "Incoming Prometheus rules"
   validate_regular_non_symlink_file "$source_prometheus_manifest" \
     "Incoming Prometheus image manifest"
+  validate_regular_non_symlink_file "$source_alertmanager_config" \
+    "Incoming Alertmanager configuration"
+  validate_regular_non_symlink_file "$source_alertmanager_ignore" \
+    "Incoming Alertmanager Trivy exception"
   validate_regular_non_symlink_file "$source_postgres_manifest" \
     "Incoming PostgreSQL image manifest"
 
@@ -2022,6 +2358,8 @@ sync_shell_bundle() {
       "$source_prometheus_config" \
       "$source_prometheus_rules" \
       "$source_prometheus_manifest" \
+      "$source_alertmanager_config" \
+      "$source_alertmanager_ignore" \
       "$source_postgres_manifest" \
       "$source_backup_helper"
     echo "Synced production Compose, Prometheus, PostgreSQL image, and reviewed backup-helper contracts before worker operations"
@@ -2185,6 +2523,7 @@ print("\t".join((container, image_id, config["Image"], pgdata_values[0], mount["
 validate_existing_postgres_image_identity() {
   local image_id="$1"
   local configured_image="$2"
+  local prior_version
   case "$configured_image" in
     postgres:15-alpine | docker.io/library/postgres:15-alpine | \
       postgres:15-alpine@sha256:a2c20749c564b4eb73a77bfda626f8a3cde1bbfae020fb97c616a00cdc1a2181 | \
@@ -2193,47 +2532,78 @@ validate_existing_postgres_image_identity() {
         echo "❌ Existing legacy PostgreSQL image ID does not match the frozen predecessor" >&2
         return 1
       fi
+      printf '%s\n' 150019
+      return
       ;;
     "$POSTGRES_RUNTIME_REF")
-      if [ "$image_id" != "sha256:c822c68e22d0358e66cee17e06f7b3ece5d1538cb8b607c1376b59620866ceff" ]; then
+      local platform_image_id="${POSTGRES_RUNTIME_REF##*@}"
+      if [ "$image_id" = "sha256:8a8f9cd3d48e605e303827396f885ed2ec31df61c68cceff52adee467a10ebcf" ] || \
+         [ "$image_id" = "$platform_image_id" ]; then
+        if validate_postgres_image_metadata \
+            "$POSTGRES_RUNTIME_REF" "$POSTGRES_RUNTIME_REF" "$image_id" 2>/dev/null; then
+          :
+        else
+          echo "❌ Existing current PostgreSQL image metadata is not the frozen candidate" >&2
+          return 1
+        fi
+      else
         echo "❌ Existing current PostgreSQL image ID does not match the frozen candidate" >&2
         return 1
       fi
+      printf '%s\n' 150020
+      return
+      ;;
+    "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc")
+      prior_version=150020
+      ;;
+    "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.19-pgvector0.8.6-alpine3.23@sha256:d4437ad4970b4099e4cb7d05b7fa625c7e6959949d1374f1f2d4bd4149ae5fa3" | \
+      "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.19-pgvector0.8.6-alpine3.23@sha256:06c914735c70f82424a2a9b1e57790590a21d0fbfe250504ff79a1cca2559380")
+      prior_version=150019
       ;;
     *)
       echo "❌ Existing PostgreSQL configured image is outside the closed transition set" >&2
       return 1
       ;;
   esac
+  if [ -z "$image_id" ] || ! validate_postgres_image_metadata \
+      "$configured_image" "$configured_image" "$image_id" 2>/dev/null; then
+    echo "Existing prior PostgreSQL image metadata is not the frozen predecessor" >&2
+    return 1
+  fi
+  printf '%s\n' "$prior_version"
 }
 
 read_existing_postgres_runtime_state() {
   local container_id="$1"
+  local expected_server_version="$2"
   "$DOCKER_BIN" exec "$container_id" sh -ec '
 postgres_uid="$(id -u postgres)"
 server_version_num="$(psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --tuples-only --no-align --quiet --command "SHOW server_version_num")"
 data_directory="$(psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --tuples-only --no-align --quiet --command "SHOW data_directory")"
 test "$postgres_uid" = "70"
-test "$server_version_num" = "150019"
+test "$server_version_num" = "$1"
 test "$data_directory" = "/var/lib/postgresql/data"
 printf "%s\t%s\t%s\n" "$postgres_uid" "$server_version_num" "$data_directory"
-'
+' sh "$expected_server_version"
 }
 
 assert_existing_postgres_unchanged() {
   local expected_state="$1"
   local expected_runtime="$2"
-  local current_container=""
+  local expected_server_version="$3"
+  local current_container current_state current_runtime
   current_container="$(dc ps -q postgres | tr -d '\r')"
   if [ -z "$current_container" ] || [[ "$current_container" == *$'\n'* ]]; then
     echo "❌ Existing PostgreSQL container identity changed during transition" >&2
     return 1
   fi
-  if [ "$(read_existing_postgres_state "$current_container")" != "$expected_state" ]; then
+  if ! current_state="$(read_existing_postgres_state "$current_container")" || \
+      [ "$current_state" != "$expected_state" ]; then
     echo "❌ Existing PostgreSQL container/image/volume identity drifted" >&2
     return 1
   fi
-  if [ "$(read_existing_postgres_runtime_state "$current_container")" != "$expected_runtime" ]; then
+  if ! current_runtime="$(read_existing_postgres_runtime_state "$current_container" "$expected_server_version")" || \
+      [ "$current_runtime" != "$expected_runtime" ]; then
     echo "❌ Existing PostgreSQL runtime identity drifted" >&2
     return 1
   fi
@@ -2507,6 +2877,8 @@ validate_shell_bundle_contract() {
   local source_prometheus_config=""
   local source_prometheus_rules=""
   local source_prometheus_manifest=""
+  local source_alertmanager_config=""
+  local source_alertmanager_ignore=""
   local source_postgres_manifest=""
   local compose_relative_path=""
   local required_redeploy=""
@@ -2532,6 +2904,8 @@ validate_shell_bundle_contract() {
   source_prometheus_config="$SHELL_BUNDLE_DIR/deploy/prometheus/prometheus.yml"
   source_prometheus_rules="$SHELL_BUNDLE_DIR/deploy/prometheus/alias-alerts.yml"
   source_prometheus_manifest="$SHELL_BUNDLE_DIR/deploy/prometheus/image-manifest.json"
+  source_alertmanager_config="$SHELL_BUNDLE_DIR/deploy/alertmanager/alertmanager.yml"
+  source_alertmanager_ignore="$SHELL_BUNDLE_DIR/deploy/alertmanager/trivy-ignore.yaml"
   source_postgres_manifest="$SHELL_BUNDLE_DIR/deploy/postgres-pgvector/image-manifest.json"
   required_backup_helper="$SHELL_BUNDLE_DIR/scripts/ops/postgres_backup.sh"
 
@@ -2582,6 +2956,10 @@ validate_shell_bundle_contract() {
     "Incoming Prometheus rules"
   validate_regular_non_symlink_file "$source_prometheus_manifest" \
     "Incoming Prometheus image manifest"
+  validate_regular_non_symlink_file "$source_alertmanager_config" \
+    "Incoming Alertmanager configuration"
+  validate_regular_non_symlink_file "$source_alertmanager_ignore" \
+    "Incoming Alertmanager Trivy exception"
   validate_regular_non_symlink_file "$source_postgres_manifest" \
     "Incoming PostgreSQL image manifest"
 
@@ -2603,6 +2981,8 @@ validate_shell_bundle_contract() {
   fi
 
   validate_prometheus_contract_identity "$source_prometheus_manifest" "$source_compose"
+  validate_alertmanager_contract "$source_compose" "$source_prometheus_config" \
+    "$source_prometheus_rules" "$source_alertmanager_config" "$source_alertmanager_ignore"
   if [ "$PRODUCTION_DB_TOPOLOGY" = "self-hosted" ]; then
     validate_postgres_contract_identity "$source_postgres_manifest" "$source_compose"
   fi
@@ -2622,10 +3002,14 @@ run_preflight() {
   if [ -n "$SHELL_BUNDLE_DIR" ]; then
     validate_shell_bundle_contract
   elif [ -z "$SHELL_BUNDLE_ARCHIVE" ]; then
+    contract_destination_transaction validate-checkpoint-installed
     validate_prometheus_contract_files
+    validate_alertmanager_contract_files
     validate_prometheus_contract_identity \
       "$PROMETHEUS_IMAGE_MANIFEST" \
       "$COMPOSE_CONTRACT_PATH"
+    validate_alertmanager_contract "$COMPOSE_CONTRACT_PATH" "$PROMETHEUS_CONFIG" \
+      "$PROMETHEUS_RULES" "$ALERTMANAGER_CONFIG" "$ALERTMANAGER_TRIVY_IGNORE"
     if [ "$PRODUCTION_DB_TOPOLOGY" = "self-hosted" ]; then
       validate_postgres_contract_files
       validate_postgres_contract_identity \
@@ -2633,6 +3017,7 @@ run_preflight() {
         "$COMPOSE_CONTRACT_PATH"
     fi
   fi
+  validate_alertmanager_secret_if_selected
   validate_production_database_contract
   validate_scheduler_mode_contract
   echo "✅ Production deploy preflight passed"
@@ -2656,13 +3041,19 @@ sync_shell_bundle compose-only
 if [ "$PRODUCTION_DB_TOPOLOGY" = "self-hosted" ]; then
   validate_published_backup_helper_binding
 fi
+contract_destination_transaction validate-checkpoint-installed
 validate_prometheus_contract_files
+validate_alertmanager_contract_files
 dc config --quiet
 PROMETHEUS_RUNTIME_REF="$(read_prometheus_runtime_ref "$PROMETHEUS_IMAGE_MANIFEST")"
+export PROMETHEUS_RUNTIME_REF
 readonly PROMETHEUS_RUNTIME_REF
 PROMETHEUS_PLATFORM_MANIFEST_DIGEST="${PROMETHEUS_RUNTIME_REF##*@}"
 readonly PROMETHEUS_PLATFORM_MANIFEST_DIGEST
 validate_prometheus_compose_identity "$COMPOSE_CONTRACT_PATH" "$PROMETHEUS_RUNTIME_REF"
+validate_alertmanager_contract "$COMPOSE_CONTRACT_PATH" "$PROMETHEUS_CONFIG" \
+  "$PROMETHEUS_RULES" "$ALERTMANAGER_CONFIG" "$ALERTMANAGER_TRIVY_IGNORE"
+validate_alertmanager_secret_if_selected
 POSTGRES_RUNTIME_REF=""
 if [ "$PRODUCTION_DB_TOPOLOGY" = "self-hosted" ]; then
   validate_postgres_contract_files
@@ -2681,6 +3072,9 @@ dc pull worker
 
 echo "Pulling exact production Prometheus image..."
 dc pull prometheus
+if alertmanager_selected; then
+  dc --profile alerting pull alertmanager
+fi
 
 if [ "$PRODUCTION_DB_TOPOLOGY" = "self-hosted" ]; then
   echo "Pulling exact self-hosted PostgreSQL image..."
@@ -2689,6 +3083,9 @@ fi
 
 echo "Validating the pulled Prometheus platform manifest before product mutation..."
 validate_pulled_prometheus_image "$PROMETHEUS_RUNTIME_REF"
+if alertmanager_selected; then
+  validate_pulled_alertmanager_image
+fi
 
 if [ "$PRODUCTION_DB_TOPOLOGY" = "self-hosted" ]; then
   echo "Validating the pulled PostgreSQL platform manifest before product mutation..."
@@ -2708,6 +3105,15 @@ dc run --rm --no-deps --entrypoint /bin/promtool prometheus \
   check config /etc/prometheus/prometheus.yml
 dc run --rm --no-deps --entrypoint /bin/promtool prometheus \
   check rules /etc/prometheus/alias-alerts.yml
+
+if alertmanager_selected; then
+  "$DOCKER_BIN" run --rm --pull never --platform linux/amd64 --network none --read-only \
+    --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges:true \
+    --mount "type=bind,source=$ALERTMANAGER_CONFIG,target=/etc/alertmanager/alertmanager.yml,readonly" \
+    --entrypoint /bin/amtool \
+    "$(run_alertmanager_contract --alertmanager-contract --phase selected-image --selected-case "$ALERTMANAGER_CASE" --field runtime_ref)" \
+    check-config /etc/alertmanager/alertmanager.yml
+fi
 
 echo "Invoking the canonical application production invariant before product mutation..."
 dc run --rm --no-deps app python -c \
@@ -2739,8 +3145,8 @@ if [ "$PRODUCTION_DB_TOPOLOGY" = "self-hosted" ]; then
     postgres_state_receipt="$(read_existing_postgres_state "$postgres_container_raw")"
     IFS=$'\t' read -r postgres_container postgres_image_id postgres_configured_image \
       postgres_pgdata postgres_volume <<< "$postgres_state_receipt"
-    validate_existing_postgres_image_identity "$postgres_image_id" "$postgres_configured_image"
-    postgres_runtime_receipt="$(read_existing_postgres_runtime_state "$postgres_container")"
+    postgres_server_version="$(validate_existing_postgres_image_identity "$postgres_image_id" "$postgres_configured_image")"
+    postgres_runtime_receipt="$(read_existing_postgres_runtime_state "$postgres_container" "$postgres_server_version")"
     if [ "$postgres_volume" != "$POSTGRES_VOLUME_NAME" ]; then
       echo "❌ Existing PostgreSQL volume does not match rendered Compose identity" >&2
       exit 1
@@ -2758,7 +3164,7 @@ if [ "$PRODUCTION_DB_TOPOLOGY" = "self-hosted" ]; then
   fi
 
   if [ "$postgres_transition" = "existing" ]; then
-    if assert_existing_postgres_unchanged "$postgres_state_receipt" "$postgres_runtime_receipt"; then
+    if assert_existing_postgres_unchanged "$postgres_state_receipt" "$postgres_runtime_receipt" "$postgres_server_version"; then
       :
     else
       identity_status=$?
@@ -2787,7 +3193,7 @@ if [ "$PRODUCTION_DB_TOPOLOGY" = "self-hosted" ]; then
       echo "❌ PostgreSQL backup receipt validation failed; captured product writers remain quiesced" >&2
       exit "$receipt_status"
     fi
-    if assert_existing_postgres_unchanged "$postgres_state_receipt" "$postgres_runtime_receipt"; then
+    if assert_existing_postgres_unchanged "$postgres_state_receipt" "$postgres_runtime_receipt" "$postgres_server_version"; then
       :
     else
       identity_status=$?
@@ -2834,6 +3240,7 @@ fi
 sync_shell_bundle
 
 echo "Starting app before exposing traffic..."
+COMPOSE_PROFILES="${COMPOSE_PROFILES:+${COMPOSE_PROFILES},}alerting" \
 dc up -d --remove-orphans app
 wait_for_app_ready 30
 
@@ -2847,6 +3254,7 @@ fi
 
 echo "Starting caddy after successful migrations..."
 dc build caddy
+COMPOSE_PROFILES="${COMPOSE_PROFILES:+${COMPOSE_PROFILES},}alerting" \
 dc up -d --remove-orphans caddy
 
 # Healthcheck using --resolve to avoid DNS dependency (works even if DNS is temporarily unavailable)

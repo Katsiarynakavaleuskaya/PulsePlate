@@ -12,20 +12,20 @@ def test_runtime_resolve_after_purge_returns_new_module_object() -> None:
     """RU: Guard против stale module refs после purge/reload под xdist.
     EN: Guard against stale module refs after purge/reload under xdist.
 
-    Если кто-то снова начнёт держать ссылку на legacy_app, а потом вызывать purge,
+    Если кто-то снова начнёт держать ссылку на app.effective_routes, а потом вызывать purge,
     последующие monkeypatch/setattr могут патчить stale объект. Этот тест гарантирует,
     что runtime-resolve действительно возвращает новый объект модуля после purge.
     """
     scenario = textwrap.dedent("""\
         from module_purge import purge_modules
-        from tests.helpers.module_resolve import resolve_legacy_app
+        from tests.helpers.module_resolve import resolve_module
 
-        legacy_before = resolve_legacy_app()
-        purge_modules(prefixes=("legacy_app",))
-        legacy_after = resolve_legacy_app()
+        before = resolve_module("app.effective_routes")
+        purge_modules(prefixes=("app.effective_routes",))
+        after = resolve_module("app.effective_routes")
 
-        assert legacy_after.__name__ == "legacy_app"
-        assert legacy_after is not legacy_before
+        assert after.__name__ == "app.effective_routes"
+        assert after is not before
         """)
     result = subprocess.run(
         [sys.executable, "-c", scenario],

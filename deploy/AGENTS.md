@@ -49,6 +49,67 @@ PRODUCTION_DOMAIN=example.com STAGING_FALLBACK_DOMAIN=staging.example.com \
   digest-pinned Compose service. Floating tags and `latest` are forbidden.
 - `STAGING_ATTESTED_DIGEST_READY=true` may be enabled only after the server-local Compose, Caddyfile, deploy script, Postgres backup helper, root-owned contract marker, and current-commit hashes are synchronized. The staging `.env` must be a regular non-symlink file with mode `0600`; it is Compose data and must never be shell-sourced by the deploy path. Merge alone does not update `/srv/pulseplate-staging`.
 
+### Caddy CI retained candidate and temporary risk boundary
+
+- Under the direct owner decision of 2026-10-30, PR #2497 permits one final
+  fourth CI build after the required gates and publication. The three original
+  starts remain spent. Keep exact failed P (`40809053754` / `123234862421`), Q
+  (`40874768112` / `123450755201`) and R (`40971831227` / `123790320307`)
+  permanently charged, each attempt 1, with all three source ancestries checked.
+  Only one fresh first-attempt S on corrected published source,
+  created strictly after R's job completed at `2026-10-29T23:19:41Z`, may fill
+  the fourth slot. Any S start spends it; there is no fifth. Reuse requires the
+  unique successful S and every unchanged source/artifact/runtime/security/date
+  check. Failed predecessors, unknown history and caches never supply a slot.
+- Run the frontend `caddy-contract` producer and consumers on `ubuntu-24.04`.
+  A runner or image-store change requires native requalification under the
+  unchanged compiler/config, archive-import and report identity checks; the
+  runner selection alone does not prove native acceptance.
+- The existing frontend `caddy-contract` job owns one explicitly selected candidate
+  producer after two independent compiler-free metadata derivations. Ordinary PR
+  and accepted exact merge-to-main observations import its authenticated original
+  artifact, independently authenticate its accepted PR lineage and original Git
+  blobs (including the expiry checker), and verify actual image/config/binary identity;
+  absent, expired, failed, ambiguous or changed inputs are HOLD, never a rebuild.
+  A started producer counts even when it fails. Require complete distinct native
+  API identities/relationships and no-follow authenticated transport; ambiguous
+  history is HOLD. Keep image exports private until complete security acceptance,
+  and recheck accepted dates immediately before build. Cache reuse is not a build grant.
+- The explicit CVE-2026-116587 D decision is limited to that isolated loaded CI
+  configuration and exact one v3.0.5 HIGH after actual v4.1.6 proof. Generic report
+  validation, backend/default policy and strict CD remain unchanged. Preserve the
+  unfiltered native report and require successful strict/D native controls; an
+  error is never proof of policy rejection. Native runtime evidence is bounded to
+  its actual immutable config, process and listeners, not deployed reachability.
+- Mocked Caddy observer outputs prove branch behavior, not native compatibility.
+  Bind only the required HOME/TMPDIR properties through the pinned serving
+  process's existing static-response placeholders and exact loopback response.
+  Keep literal placeholders in the immutable config; configured values alone,
+  a separate exec process or startup logs cannot supply actual-process proof.
+  Preserve raw CR/LF, private tmpfs and final same-instance checks. Do not model
+  the complete runtime environment or retain unexpected values in diagnostics;
+  phase/predicate/length/hash notes do not establish native acceptance.
+- Follow the individual owner/review/expiry/removal contract in
+  [the CVE owner](../docs/security/CVE-2026-116587-caddy-go-jose.md).
+  The original suppression-free CD/release outcome remains open; permanent v3/CD
+  remediation belongs to the human-assigned PR #2494. No deployment, new source
+  fork, capability retirement or additional compiler invocation follows from D.
+
+## Incoming deployment bundle validation
+
+- Validate incoming Compose/config/policy bytes at their original bundle paths,
+  separately from the trusted installed Compose project directory. Render both
+  pending and installed models with that explicitly selected installed directory;
+  compare normalized bind and secret paths to their intended installed targets.
+  A candidate model or its project name must never choose the installed context.
+- An explicit `--env-file` supplies interpolation values; it does not replace a
+  service relative `env_file`. Keep missing installed environment files fatal and
+  never copy or symlink a production `.env` into an incoming bundle.
+- Changes to relative `env_file`, bind or secret resolution require a real native
+  Compose configuration-only regression using synthetic files, an absent incoming
+  `.env` and the existing native fixture. Stubbed JSON alone cannot prove those
+  path semantics. No image execution or deployment authority follows.
+
 ## Commands (run from repo root)
 - Build images: `make docker-build`, `make docker-build-dev`
 - Run containers: `make docker-run`, `make docker-run-dev`
@@ -61,6 +122,24 @@ PRODUCTION_DOMAIN=example.com STAGING_FALLBACK_DOMAIN=staging.example.com \
 - Keep its Python base tag pinned by OCI digest, install only locked
   `runtime-dev` requirements through BuildKit secrets, and keep the final user
   non-root.
+- Image builds require the genuine Linux aarch64 CPython 3.13 SDK export,
+  qualified against its actual pinned producer and complete payload before
+  passing `--psycopg-sdk-root` to the dispatcher. Curated context transport is
+  separate from canonical in-UBI SDK/wheel admission. Never run a source backend
+  with proxy secrets or copy libc, libpython, loaders, host HOME or credentials.
+- Acquire the Runner profile with existing `--prefetch-only` while only static
+  SDK wheel/receipt data is present. No supplied DSO/provider/config or SDK
+  loader state may be active with proxy credentials. Complete owned acquisition
+  HOME/TMP/cache cleanup, then use trusted-base `--validate-psycopg-sdk` with
+  explicit SDK/native-root operands under actual network-none and clean startup.
+  Activate only the checked qualified payload and consume the exact wheelhouse
+  offline. Final native COPY comes from that builder, never external inputs
+  again. Static hashes prove consistency; producer/export origin and final
+  loaded-library/kernel/TLS/strict-successor admission remain independent.
+- Preserve the actual original UBI default CA bundle and connect the SDK OpenSSL
+  compiled default paths to it. Native system `_ssl`, HTTP/default trust,
+  providers, loaded DSO hashes and database consumers must be observed on the
+  final image; a custom test CA or matching version is not that proof.
 - Image builds may use the approved private proxy. Experiment runs must use a
   prebuilt immutable `name@sha256:<digest>` reference and must not install
   dependencies or pull images after the strict backend probe.
@@ -99,19 +178,73 @@ PRODUCTION_DOMAIN=example.com STAGING_FALLBACK_DOMAIN=staging.example.com \
   validates metadata but must never source, print, archive, or independently
   parse the value; semantic validation stays in
   `app/security/production_invariants.py`.
-- The staging contract version comes from `scripts/deploy.sh`; version `5`
+- The staging contract version comes from `scripts/deploy.sh`; version `6`
   uses the finite bundle in `.github/workflows/cd.yml` staging fingerprint
   and admission steps. Keep that existing bundle as the file inventory owner.
   Merge does not synchronize a host or enable
-  `STAGING_ATTESTED_DIGEST_READY`; secret bootstrap and staging/production
-  activation remain human actions. Follow
+  `STAGING_ATTESTED_DIGEST_READY`. An owner-authorized operator may invoke
+  `staging-manual.yml` before Web/iOS readiness for the reviewed staging
+  pair only. Keep the controller pin in the staging environment, preserve
+  automatic and production gates and verify the existing SSH route before
+  use. Never retry an ambiguous deployment. See
+  [manual staging](../docs/deploy/STAGING.md#protected-manual-staging) and
   `docs/deploy/OPERATIONAL_SIGNALS.md` for the operator sequence and rollback.
+- Optional OBS2A Alertmanager is an `alerting` profile in all three contours.
+  Both readers reject every normalized incoming dependency to Alertmanager in
+  the invocation's native all-profile model, including optional and indirect
+  coupling; native Compose owns normalization and valid non-AM dependencies
+  remain allowed.
+  It is not part of ordinary app/DB/metrics startup. Its exact image, private
+  network topology, `environment` label authority, config and exact empty Trivy
+  policy must pass CD and both deploy admissions before product mutation.
+  Only selected alerting requires a Compose-account-owned mode-0444 SMTP key
+  in the existing protected mode-0700 secrets directory; the bind mount makes
+  the file readable to Alertmanager UID 65534 without ownership remapping.
+  Neither the key nor its contents belongs in a bundle. Preserve an already
+  running Alertmanager across production `--remove-orphans` app/Caddy updates.
+  Each Alertmanager network attachment must retain explicit normalized
+  `gw_priority`: `alerting=1`, `smtp-egress=2`, so SMTP egress is the default
+  gateway. A Compose host that cannot preserve both values is `HOLD`.
+  `smtp-egress` is outbound networking, not a destination firewall. Actual
+  received email and host activation require separate evidence; see
+  `docs/deploy/OPERATIONAL_SIGNALS.md` and
+  `docs/security/CVE-2026-84445-alertmanager.md`.
+- Alertmanager module qualification, support inspection, candidate builds and
+  publication use the qualified `ubuntu-24.04` runner. Runner or Docker image-store
+  changes require native requalification while preserving the exact config,
+  manifest and ordered-layer checks.
+- OBS2A deploy admission binds the complete reviewed Prometheus config, alias
+  rules and Alertmanager Trivy ignore bytes, plus the exact reviewed
+  Alertmanager route. A change to any of these files requires reviewing the
+  complete replacement, updating both existing deploy readers and their
+  focused negative tests, and repeating native config/security admission.
+  Do not append text checks to admit an unreviewed YAML extension.
+- Runtime `COMPOSE_PROFILES` belongs to the caller. Snapshot its presence and
+  value before production env loading, reject changes introduced by that
+  load, and export the caller value for every Compose command. An absent
+  caller choice becomes an exported empty value so Compose `--env-file`
+  cannot activate a profile. Configuration-only profile rendering does not
+  authorize runtime activation. Prove precedence with native Compose;
+  arbitrary sourced-shell behavior is outside this bounded profile check.
+- The old vulnerable Alertmanager subject expires at `2026-10-21T00:00:00Z`.
+  The remediated accepted subject and exact empty policy remain date independent.
+  Both readers use the same trusted fetcher owner for a read-only all-state census
+  of the installed Compose project even when alerting is off. Production also
+  checks its independently installed model before a first incoming bundle adds
+  the service. Staging is installed-only: missing AM files/context remain HOLD,
+  not proof of absence or a successful migration. Bind the full container ID, labels,
+  strict state and running image's config/RepoDigest/Linux-amd64 tuple. A selected
+  corrected image cannot hide an old running instance at the cutoff. Unknown IDs,
+  states, images or capture status remain HOLD; absent/proven stopped instances
+  need no SMTP file when the profile is off. Rejection precedes product mutation
+  and never automatically starts or stops Alertmanager. This is a bounded
+  admission observation, not continuous or whole-host monitoring.
 
 ## Immutable PostgreSQL 15 plus pgvector contour
 
 - The sole repository image record is
   `deploy/postgres-pgvector/image-manifest.json`. It binds the exact DHI
-  PostgreSQL 15.19 Alpine 3.23 runtime/dev platform manifests, pgvector 0.8.6
+  PostgreSQL 15.20 Alpine 3.23 runtime/dev platform manifests, pgvector 0.8.6
   source commit/archive hash, exact APK build closure and acquisition record,
   supplier-signed index, pinned Buildx/BuildKit inputs, reproducible build
   epoch, Containerfile hash, derived GHCR platform/config digests, and Trivy
@@ -134,12 +267,51 @@ PRODUCTION_DOMAIN=example.com STAGING_FALLBACK_DOMAIN=staging.example.com \
   `/usr/libexec/postgresql15/pg_config`, `make -j1`, empty `OPTFLAGS`, and the
   closed artifact inventory. Do not add curl, git, floating APK packages, a
   second source path, or a host build toolchain.
-- Native pre-publication proof must reach each affected image consumer. Trivy
-  0.74 consumes the already verified OCI layout directory; a Docker tar archive
-  and an OCI tar archive are not interchangeable scanner inputs. Retain exact
-  scanner/database and subject identity, and keep newly revealed blocking
-  findings open until remediated. Matching build digests do not prove a current
-  clean scan or the later trusted publication path.
+- Native pre-publication proof must reach each affected image consumer. The
+  existing PG publisher owns a 240-minute job budget and env-defined scan,
+  process, pull and inspect budgets. Collect all four exact subjects against
+  one frozen Trivy 0.74 database, retaining later available observations after
+  a finding or tool failure, then reject any failed aggregate. Full collection
+  exit zero is not acceptance: retain the separate native HIGH/CRITICAL gate.
+  Keep full raw JSON/stdout/stderr private outside every upload root. Publish
+  only byte-identical Docker-image reports admitted by the existing structural
+  image owner and empty/omitted Secrets projection; this is not a universal
+  sanitizer. Final verified OCI layout reports stay private, with only bounded
+  status/hash/size and the existing proven subject digest public. Do not pass
+  OCI paths to the Docker report helper or rewrite native reports. Always-upload
+  includes only the explicit public directory. Private hosted-runner files have
+  no presumed durable retrieval channel; retain complete originals in the OWN
+  qualified environment for owner consumption. Matching build digests, partial
+  public reports or collection success do not prove full security acceptance.
+- Native PostgreSQL directory admission requires successful native `find`
+  completion before consuming empty output, a count, sorted paths, or a hash-bound
+  inventory. Capture output in a standalone assignment under the existing
+  fail-fast shell; retain the native diagnostic and nonzero child/Docker/caller
+  status before initialization or product mutation. A matching partial inventory
+  or empty stdout after failure is not successful discovery. Keep the query
+  projection bounded to its existing owner and preserve independent type,
+  stat, UID/GID, mode, source and caller-order checks. Use genuine native error,
+  partial-output, forbidden-entry, nonempty and successful-empty controls;
+  wiring fixtures do not replace native execution.
+- The current image and three frozen derived predecessors (two 15.19 and one
+  15.20) use whole config/platform/base/required-RepoDigest tuples by full ref in
+  the existing deploy readers. Preserve the separate original Docker Hub legacy
+  case. Inspect each selected ref itself and bind its returned ID to the captured
+  container image; new candidate pulls admit only current. Do not combine tuple
+  members across cases, recognize digest suffixes, or create a history picker,
+  helper or manifest field. A recognized prior service remains only an admitted
+  forward-transition starting state, with its original vulnerability evidence.
+- OCI counts, config and layer identities come from actual reproduced bytes.
+  Bind each compatibility-layer directory's metadata separately: parents equal
+  the selected runtime base, while the empty leaf retains `70:70:0700`.
+  A Docker store may expose the exact selected config ID or platform ID; admit
+  only those two bound forms and preserve their distinct meanings.
+- For a comparable native-status repair, retain bounded process lesson metrics
+  in the existing role evidence: repeat failures and escaped native-status
+  findings, with the next comparable PR as the observation window and explicit
+  user-impact, business-risk and project-development gaps. Control counts are
+  process evidence, not measured product improvement, runtime telemetry, memory
+  promotion or graph truth.
 - In CD, `staging-postgres-native-integration` admits configuration with the
   existing checker's `--configure-only` mode before the PostgreSQL publisher and
   backend build/deploy job. Keep their literal `needs` and success predicates
@@ -278,7 +450,8 @@ PRODUCTION_DOMAIN=example.com STAGING_FALLBACK_DOMAIN=staging.example.com \
   platform/config/labels, and remove credentials. An existing self-hosted
   transition then captures container/image/volume identity, quiesces worker,
   Caddy, and app, and requires the closed predecessor/current image identity,
-  UID 70, exact PGDATA, PostgreSQL 15.19, stable runtime identity, and a
+  UID 70, exact PGDATA, PostgreSQL 15.19 for legacy and both 15.19 predecessors
+  or 15.20 for the same-tag predecessor and current image, stable runtime identity, and a
   mode-0600 custom dump accepted by `pg_restore --list` from the still-running
   old database before stopping it. Only then may the candidate use
   `--pull never`; orphan or ambiguous identities/volumes fail closed. Hosts
@@ -345,15 +518,26 @@ PRODUCTION_DOMAIN=example.com STAGING_FALLBACK_DOMAIN=staging.example.com \
   deployment, restore, production release, volume deletion, and the Prometheus
   `T₀` remain separate human-authorized actions.
 
+For a vendor trust-store refresh, admission must verify the actual final default
+container CA bytes and the named removed certificate identities through the
+existing source-image owner. Mounted test roots and a successful compiler upgrade
+do not replace this check. Keep the existing real TLS positive/negative controls;
+source preparation alone grants no image activation or deployment authority.
+
 ### Official Prometheus image updates
 
-- Keep the selected image in the existing seven-field v2 record; update the
-  exact official index, linux/amd64 manifest and source revision together.
-- The selected-image verification and ordinary workflow rules live in
+- The v3 record distinguishes preparation from a real selected candidate.
+  All three Compose contours require the canonical reader's exported
+  `PROMETHEUS_RUNTIME_REF`; an ambient value or floating fallback is insufficient.
+  Keep the same non-root user, network, storage and retention contracts.
+- The producer and event rules live in
   [scripts/AGENTS.md](../scripts/AGENTS.md#official-prometheus-image-selection).
-  Image selection does not deploy or migrate a host, change volume ownership,
+  Staging contract version 6 also binds the installed standalone helper hash.
+  Production transfers that helper separately as trusted code, then checks and
+  syncs the archive copy as data through the existing destination transaction.
+  An incoming archive must never choose executable host code for its own checks.
+- Image selection does not deploy or migrate a host, change volume ownership,
   enable staging attestation flags, or start the production observation clock.
-
 
 ## Production tag gate
 - Semver production tags stay build-only until all three deploy inputs agree: `PROD_DEPLOY_MODE`,

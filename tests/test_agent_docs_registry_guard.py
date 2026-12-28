@@ -434,9 +434,27 @@ def _extract_dependency_security_sections(agents_md: str, lessons_md: str) -> tu
 # Only platform line-ending differences are normalized. A reviewed normative change
 # must update its document and this digest together.
 _EXPECTED_SECTION_DIGESTS = {
-    "AGENTS Security parent region": "ae55676b8b2d9d7d99ceae7910665c491f5acba992da36b3ef119f7ab32c1fb8",  # pragma: allowlist secret
+    "AGENTS Security parent region": "b9645bbe933a123357d72c151e2772a78a08f97b368493296c06e9f61b902421",  # pragma: allowlist secret
     "engineering lesson 33": "538729c57c7c927a8418a231d79a340f790f8f55767ca55e9eebce152bbe9653",  # pragma: allowlist secret
     "historical evidence authority summary": "1f0975a81cc4ddd2e262854ac103e1f8aacbba4deff674ec6540a83c08cbb5a8",  # pragma: allowlist secret
+}
+_EXPECTED_PILLOW_BACKPORT = {
+    "transition": "PR_2523_external_operator_exact_transition_only",
+    "coordinate": "pypi:pillow==13.0.0+pulseplate.1",
+    "advisory": "CVE-2026-137940",
+    "sole_alias": "GHSA-rr9w-vmjp-9cg9",
+    "upstream_commit": "f1d7ae17507a9131ee5f7599dd045a6ef4d40e08",
+    "linux_targets": "x86_64:cp311,cp312,cp313;aarch64:cp313",
+    "proof": (
+        "every_exact_pin_reproducible_wheel_isolated_index_readback_native_tests_"
+        "installed_extension_hash"
+    ),
+    "scanner": (
+        "strict_pip_audit_2.10.1_upstream_pillow_13.0.0_exit_1_sole_unfixed_finding_"
+        "complete_raw_evidence_separate_decision"
+    ),
+    "other_findings_or_incomplete_proof": "fail",
+    "stop": "first_corrected_upstream_release_or_2027-01-22T00:00:00Z_whichever_is_earlier",
 }
 _EXPECTED_ADMISSION_AUTHORITY = {
     "schema": "pulseplate.dependency_remediation_admission.v2",
@@ -479,8 +497,9 @@ _EXPECTED_ADMISSION_AUTHORITY = {
     ),
     "occurrences": (
         "for_every_F_cutoff_advisory_all_head_occurrences_outside_affected_range_or_"
-        "executable_absence"
+        "executable_absence_or_exact_pillow_137940_backport"
     ),
+    "pillow_137940_backport": _EXPECTED_PILLOW_BACKPORT,
     "base_only_surfaces": "reconciled_by_operator_intent_or_solver_closure_or_fail",
     "postcondition": "conjunction_all_per_identity_universal_head_postconditions",
     "partial_success": "fail",
@@ -1033,7 +1052,7 @@ def test_native_guide_examples_match_bindings_and_override_boundary(
         assert "model" not in args and "reasoning_effort" not in args
     else:
         fields |= {"fork_turns", "model", "reasoning_effort"}
-        assert args["model"] == "gpt-5.6-sol"
+        assert args["model"] == "gpt-6.2-sol"
         assert args["reasoning_effort"] == effort
         assert args["fork_turns"] == "none"
     assert set(args) == fields
@@ -1387,10 +1406,16 @@ def test_bug_hunter_invocation_is_coordinator_scoped(surface: str) -> None:
 
 
 _SUPPRESSION_MUTATIONS = (
-    pytest.param("must be CVE-scoped", "may be CVE-scoped", id="optional-suppression"),
     pytest.param(
-        "one PR per CVE (doc + policy rule)",
-        "one PR may cover multiple CVEs with one policy rule",
+        "CVE-scoped security suppression PRs remain the\n  default.",
+        "CVE-scoped security suppression PRs may replace the\n  default.",
+        id="optional-suppression",
+    ),
+    pytest.param(
+        "Omitted or added cohort members fail admission; no blanket\n"
+        "  ignore or general waiver follows.",
+        "Omitted or added cohort members may be admitted; a blanket\n"
+        "  ignore or general waiver follows.",
         id="multi-CVE-suppression",
     ),
     pytest.param(
@@ -1440,6 +1465,7 @@ _AUTHORITY_FIELD_MUTATIONS = (
         "remediation_postcondition_inventory", "base_applicable_only", id="partial-inventory"
     ),
     pytest.param("occurrences", "one_representative_head", id="partial-occurrences"),
+    pytest.param("pillow_137940_backport", "any_private_version", id="generic-backport"),
     pytest.param("base_only_surfaces", "ignored", id="base-only-surface"),
     pytest.param("postcondition", "any_identity_safe", id="disjunctive-postcondition"),
     pytest.param("partial_success", "allow", id="partial-success"),
@@ -1927,6 +1953,15 @@ def test_dependency_security_policy_rejects_structured_authority_mutations(
         _validate_dependency_security_policy(mutated_agents, lessons_md)
 
 
+@pytest.mark.parametrize("field", sorted(_EXPECTED_PILLOW_BACKPORT))
+def test_exact_pillow_backport_rejects_each_changed_obligation(field: str) -> None:
+    agents_md, lessons_md = _current_dependency_policy_docs()
+    replacement = {**_EXPECTED_PILLOW_BACKPORT, field: "unrestricted"}
+    mutated = _mutate_authority_value(agents_md, "pillow_137940_backport", replacement)
+    with pytest.raises(AssertionError, match="field 'pillow_137940_backport' value mismatch"):
+        _validate_dependency_security_policy(mutated, lessons_md)
+
+
 @pytest.mark.parametrize(("old", "new", "diagnostic"), _STRICT_JSON_MUTATIONS)
 def test_dependency_security_policy_rejects_json_coercion_and_duplicate_keys(
     old: str, new: str, diagnostic: str
@@ -1972,7 +2007,7 @@ def test_dependency_security_policy_ignores_non_authority_prose_outside_region()
 def test_dependency_security_policy_preserves_suppression_scope(old: str, new: str) -> None:
     agents_md, lessons_md = _current_dependency_policy_docs()
     mutated_agents = _replace_unique(agents_md, old, new)
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError, match="AGENTS Security parent region changed"):
         _validate_dependency_security_policy(mutated_agents, lessons_md)
 
 

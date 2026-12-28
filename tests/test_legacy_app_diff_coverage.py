@@ -1,8 +1,4 @@
-# -*- coding: utf-8 -*-
-"""
-RU: Тесты для diff-coverage по legacy_app.py (точечно исполняем ветки из CI missing-list).
-EN: Tests for diff-coverage on legacy_app.py (execute branches reported missing by CI).
-"""
+"""Regression coverage for the canonical application and retained compatibility routes."""
 
 from __future__ import annotations
 
@@ -23,11 +19,13 @@ from sqlalchemy import create_engine
 from app.routers import legacy_premium_weekly_plan
 from app.routers import health as health_router
 from app.schemas import insight as insight_schemas
+from app.schemas.bmi_compat import BMIRequest
+from app.schemas.legacy_premium_weekly_plan import LegacyWeekPlanRequest
 import app.services.bmi_compat as bmi_compat_service
 import app.services.legacy_premium_weekly_plan as weekly_plan_service
 from app.services import insight_compat
+from app.services import scheduler_access
 from app.services import pro_nutrition_plate as plate_service
-import legacy_app
 from tests.helpers.module_resolve import resolve_module
 
 
@@ -124,8 +122,9 @@ def _patch_long_prompt_orchestration(
     monkeypatch.setattr(orch_mod, "retrieve_and_validate_rag", _mock_orchestration)
 
 
-def _legacy_week_plan_request() -> legacy_app.LegacyWeekPlanRequest:
-    return legacy_app.LegacyWeekPlanRequest.model_construct(
+def _legacy_week_plan_request() -> LegacyWeekPlanRequest:
+    """Construct a complete profile request without running schema validation."""
+    return LegacyWeekPlanRequest.model_construct(
         sex="female",
         age=30,
         height_cm=168.0,
@@ -143,7 +142,7 @@ def _legacy_week_plan_request() -> legacy_app.LegacyWeekPlanRequest:
 
 
 def test_week_plan_schema_preserves_legacy_aliases_and_request_modes() -> None:
-    """Cover the canonical schema through the legacy_app compatibility export."""
+    """Cover the canonical schema's retained legacy goal aliases and request modes."""
 
     base_payload = {
         "sex": "female",
@@ -154,27 +153,19 @@ def test_week_plan_schema_preserves_legacy_aliases_and_request_modes() -> None:
     }
 
     assert (
-        legacy_app.LegacyWeekPlanRequest.model_validate(
-            {**base_payload, "goal": "weight_loss"}
-        ).goal
-        == "loss"
+        LegacyWeekPlanRequest.model_validate({**base_payload, "goal": "weight_loss"}).goal == "loss"
     )
     assert (
-        legacy_app.LegacyWeekPlanRequest.model_validate(
-            {**base_payload, "goal": "maintenance"}
-        ).goal
+        LegacyWeekPlanRequest.model_validate({**base_payload, "goal": "maintenance"}).goal
         == "maintain"
     )
     assert (
-        legacy_app.LegacyWeekPlanRequest.model_validate(
-            {**base_payload, "goal": "weight_gain"}
-        ).goal
-        == "gain"
+        LegacyWeekPlanRequest.model_validate({**base_payload, "goal": "weight_gain"}).goal == "gain"
     )
     with pytest.raises(ValidationError):
-        legacy_app.LegacyWeekPlanRequest.model_validate({**base_payload, "goal": "unsupported"})
+        LegacyWeekPlanRequest.model_validate({**base_payload, "goal": "unsupported"})
     with pytest.raises(ValidationError, match="Invalid targets payload"):
-        legacy_app.LegacyWeekPlanRequest.model_validate(
+        LegacyWeekPlanRequest.model_validate(
             {
                 "targets": {
                     "kcal": 2000,
@@ -185,10 +176,10 @@ def test_week_plan_schema_preserves_legacy_aliases_and_request_modes() -> None:
             }
         )
     with pytest.raises(ValidationError, match="Either 'targets' must be provided"):
-        legacy_app.LegacyWeekPlanRequest.model_validate({"goal": "maintain"})
+        LegacyWeekPlanRequest.model_validate({"goal": "maintain"})
 
-    request = legacy_app.LegacyWeekPlanRequest.model_construct(targets={"calories": 1800})
-    assert legacy_app.LegacyWeekPlanRequest._normalize_values(request) is request
+    request = LegacyWeekPlanRequest.model_construct(targets={"calories": 1800})
+    assert LegacyWeekPlanRequest._normalize_values(request) is request
 
 
 def test_week_plan_response_builder_filters_and_normalizes_malformed_values() -> None:
@@ -269,9 +260,8 @@ def test_week_plan_response_builder_filters_and_normalizes_malformed_values() ->
     assert non_numeric_response.adherence_score == 0.0
 
 
-def test_language_cookie_has_samesite_and_secure_guard() -> None:
+def test_language_cookie_has_samesite_and_secure_guard(client: TestClient) -> None:
     """Security: language cookie must include SameSite and Secure-on-HTTPS guard."""
-    client = TestClient(legacy_app.app)
     resp = client.get("/legacy/bmi-calculator")
     assert resp.status_code == 200
     assert "SameSite=Lax" in resp.text
@@ -326,16 +316,17 @@ def test_get_update_scheduler_delegates_to_core_at_call_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def _run() -> None:
-        """The compatibility export delegates through the lazy service seam."""
+        """The canonical async service resolves the current core getter."""
+        sentinel = object()
 
         async def _late_getter() -> Any:
-            return object()
+            return sentinel
 
         import core.food_apis.scheduler as sched
 
         monkeypatch.setattr(sched, "get_update_scheduler", _late_getter)
-        res = await legacy_app.get_update_scheduler()
-        assert res is not None
+        res = await scheduler_access.get_update_scheduler()
+        assert res is sentinel
 
     asyncio.run(_run())
 
@@ -447,35 +438,36 @@ def test_bmi_request_normalizes_with_visualization_values() -> None:
         "lang": "en",
         "with_visualization": "yes",
     }
-    m = legacy_app.BMIRequest.model_validate(payload)
+    m = BMIRequest.model_validate(payload)
     assert getattr(m, "include_chart", False) is True
 
     payload["with_visualization"] = "no"
-    m2 = legacy_app.BMIRequest.model_validate(payload)
+    m2 = BMIRequest.model_validate(payload)
     assert getattr(m2, "include_chart", True) is False
 
     payload["with_visualization"] = "maybe"
-    m3 = legacy_app.BMIRequest.model_validate(payload)
+    m3 = BMIRequest.model_validate(payload)
     assert getattr(m3, "include_chart", False) is True
 
     # Non-string branch (bool)
     payload["with_visualization"] = True
-    m4 = legacy_app.BMIRequest.model_validate(payload)
+    m4 = BMIRequest.model_validate(payload)
     assert getattr(m4, "include_chart", False) is True
 
 
 def test_add_visualization_calls_generate_bmi_visualization(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Cover add_visualization_if_requested call into viz function (line ~1479)."""
+    """Cover the canonical visualization helper call into its service binding."""
     monkeypatch.setattr(bmi_compat_service, "MATPLOTLIB_AVAILABLE", True)
 
     def _viz(**_kw: Any) -> dict[str, Any]:
+        """Return a successful synthetic renderer payload for the canonical helper."""
         return {"available": True, "ok": True}
 
     monkeypatch.setattr(bmi_compat_service, "generate_bmi_visualization", _viz)
 
-    req = legacy_app.BMIRequest.model_validate(
+    req = BMIRequest.model_validate(
         {
             "weight_kg": 70.0,
             "height_cm": 170.0,
@@ -488,7 +480,7 @@ def test_add_visualization_calls_generate_bmi_visualization(
         }
     )
     result: dict[str, Any] = {"bmi": 24.2}
-    legacy_app.add_visualization_if_requested(result, req)
+    bmi_compat_service.add_visualization_if_requested(result, req)
     assert result.get("visualization", {}).get("available") is True
 
 
@@ -567,6 +559,8 @@ def test_legacy_insight_trims_prompt_text(monkeypatch: pytest.MonkeyPatch) -> No
 def test_week_plan_missing_required_fields_raises_422(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Reject missing profile fields with the direct handler's required-fields 422."""
+
     async def _run() -> None:
         """Cover the required-fields 422 branch inside api_weekly_menu.
 
@@ -575,7 +569,7 @@ def test_week_plan_missing_required_fields_raises_422(
         model_construct.
         """
         monkeypatch.setenv("VIP_MODULE_ENABLED", "true")
-        req = legacy_app.LegacyWeekPlanRequest.model_construct(
+        req = LegacyWeekPlanRequest.model_construct(
             sex=None,
             age=None,
             height_cm=None,
@@ -766,12 +760,6 @@ def test_week_plan_registration_requires_api_key_dependency(
         app_main._include_legacy_premium_weekly_plan_router_if_needed(FastAPI())
 
 
-def test_legacy_plate_dependency_bindings_remain_retired() -> None:
-    """Plate dependency ownership remains outside the legacy facade."""
-    assert not hasattr(legacy_app, "PlateServiceDependencies")
-    assert not hasattr(legacy_app, "_plate_deps")
-
-
 def test_build_fallback_plate_invalid_fiber_uses_fiber_min() -> None:
     """Canonical fallback replaces an invalid target fiber with the minimum."""
 
@@ -809,7 +797,7 @@ def test_build_fallback_plate_invalid_fiber_uses_fiber_min() -> None:
         targets_builder=lambda _profile: _Targets(),
     )
 
-    assert out.macros["fiber_g"] == int(round(legacy_app.FIBER_MIN_G))
+    assert out.macros["fiber_g"] == int(round(resolve_module("core.targets").FIBER_MIN_G))
 
 
 def test_aggregate_day_micros_awaits_resolved_callable() -> None:

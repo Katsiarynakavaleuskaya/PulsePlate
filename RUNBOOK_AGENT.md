@@ -6,6 +6,128 @@
 **When to use:** CI fails, tests hang, import errors, SQLAlchemy mapper issues, or a PR needs a strict merge-readiness pass.
 **Related:** See root `AGENTS.md` for fast triage commands, `tests/test_repo_policy_guards.py` for enforced rules.
 
+## Native source qualification ordering
+
+After reviewing the catalog, run `make docker-source-artifacts` at the actual
+date for the eight default inputs. Use the native fetcher's `--artifact
+alertmanager` selector for the source/UI pair. Keep historical controls
+isolated and network-free under their original qualification handoff.
+
+## December 27 source review
+
+DEP-SOURCE-01 reviewed the ten inputs from `0153b2be7` on 2026-12-27.
+The new base `e48e8dfd9` after #2487 has the same ten catalog inputs.
+Retain eight inputs and replace the two linked archives below. Keep
+`generated_at` at 2026-10-04. The [catalog](scripts/ci/docker_source_artifacts.json)
+owns the archive names, exact URLs, SHA3-256 values and effective deadline.
+
+| Source | Decision and primary evidence |
+| --- | --- |
+| SQLite 3.54.1 | Retain the amalgamation with the October fixes for existing local consumers. Reassess before accepting untrusted SQL or databases. Version 3.55.0 changes SQL limits and DDL. [Changes](https://sqlite.org/changes.html), [CVE dispositions](https://sqlite.org/cves.html). |
+| util-linux 2.42.3 | Retain only libuuid. Verify removal of libblkid, the component in the [December advisory](https://github.com/util-linux/util-linux/security/advisories/GHSA-j69r-f6qq-4874), in each final image. |
+| PCRE2 10.49 | Replace with [10.50](https://github.com/PCRE2Project/pcre2/releases/tag/pcre2-10.50). The shared 8-bit JIT build falls in the affected range of [GHSA-xp6h-2mfg-88g9](https://github.com/PCRE2Project/pcre2/security/advisories/GHSA-xp6h-2mfg-88g9). |
+| SLJIT | Replace `de0259c7` with [the exact commit](https://github.com/zherczeg/sljit/commit/23d64b71b8f5fa51d774a01459770f7e1b68d371) selected by the [10.50 tree](https://github.com/PCRE2Project/pcre2/tree/0553d50c83f3862d5100518110f83ff7f7fe3e49/deps). |
+| zlib 1.4 | Retain the signed November [stable release](https://github.com/madler/zlib/releases/tag/v1.4) for the shared decompressor. |
+| ncurses 6.6-20261121 | Retain for terminfo, wide libraries and infocmp. Reassess changes to newterm, wide input and terminal rendering consumers against [upstream changes](https://invisible-island.net/ncurses/NEWS.html#index-t20261226). |
+| OpenSSL 3.5.10 | Retain conditionally for the reviewed TLS paths. The [December 22 advisories](https://openssl-library.org/news/secadv/20261222.txt) concern custom callbacks accepting verification failures and DTLS. CPython 3.13.14 uses TLS and default verification. libpq preserves the verification result. No patch is claimed. Reassess on a [signed release](https://openssl-library.org/source/) or consumer change. |
+| PostgreSQL 18.6 | Retain only the GSS-disabled libpq client. The [18.7 leak correction](https://www.postgresql.org/docs/release/18.7/) concerns repeated GSS connections. |
+| Alertmanager source | Retain [v0.34.2](https://github.com/prometheus/alertmanager/releases/tag/v0.34.2) at `e8349048265ccc0871c3d0d668b05eacc68baf50` with the unchanged global email receiver. Reassess timeout maintenance at the next release. |
+| Alertmanager UI | Retain the paired [release asset](https://api.github.com/repos/prometheus/alertmanager/releases/tags/v0.34.2) 688096364. All 931,818 bytes matched the release SHA-256 and catalog SHA3-256. |
+
+GPG verified tag `3ad38f96b143fb58311bd7cbf54b994a5bd23109` under the
+[PCRE2 signing key](https://github.com/PCRE2Project/pcre2/security)
+`A95536204A3BB489715231282A98E77EB6F24CA8`. The release commit
+`0553d50c83f3862d5100518110f83ff7f7fe3e49` pins `deps/sljit` as mode
+`160000` at `23d64b71b8f5fa51d774a01459770f7e1b68d371`. All 786 PCRE2 and
+100 SLJIT archive files matched their respective trees. Keep PCRE2
+`LICENCE.md` and SLJIT `LICENSE`. This PCRE2 release has no `COPYING`.
+
+The preliminary Linux builds verified cold and warm acquisition, the
+four-source SDK, C psycopg, TLS, pruned native libraries and both SBOMs.
+The production and staging targets produced the same preliminary manifest
+`63f52f7ff3632a65eafc302ee6dcc83ac9c41817350b44d8205e4420ff8cc28c`
+and config `7cbe98b49d898679ead307cb5f1574f0b3b83b7397d031a3a3017b8a345d9c97`.
+Each shared-policy Trivy scan exited 1 with exactly `dpkg`, `libc6` and
+`libc-bin`. Local replay bound to that config confirmed those three findings.
+The existing image-specific policy left zero findings in this preliminary replay.
+
+### December 27 Bookworm review
+
+The later VPS production and staging builds for the UTC correction shared
+manifest `cd3c1f492c7c8e618c2443aefcbb64306a2732cd2c9f945c5e6e619fe7a4cde0`
+and config `5e4f5b0ab85dcf9201683db0c75b68d2384e10ba2c440120eede5a43bf9dfbf4`.
+Both strict shared-policy scans exited 1. Preserve the subsequent
+`utc-scan` assertion failure alongside the reports. The separate
+`utc-policy` check confirmed three HIGH findings on each target, dpkg
+source absence and the glibc package, architecture and locale checks.
+These results predate the extension. Requalify each final image, its
+strict report and its private policy copy. Run the native controls with
+Trivy 0.74.0 and 0.76.2. Keep the shared policy disabled.
+
+Repeat qualification against the renewed catalog before accepting either
+build. Verify the loaded `libpcre2-8.so.0.17.0`, SONAME `libpcre2-8.so.0`,
+digest, licenses, Unicode/JIT, grep and libselinux as the final runtime user.
+Hold affected builds if a revert restores 10.49 or a stale catalog. Check
+weekly and reassess new advisories, provenance, recipe or toolchain changes
+immediately. Publication and current-head CI require separate evidence.
+
+The renewed source deadline is **2027-01-31 UTC inclusive**. The four-day
+forecast first warns on January 28 and the current check rejects on
+February 1. For [#2541](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2541)
+the owner extended only the two existing Bookworm exceptions by one
+calendar month. The [shared Trivy policy](trivy/ignore-policy.rego)
+moves from January 15 to **February 15, 2027 inclusive** for review and
+expiry. The [dpkg rule](docs/security/CVE-2026-91094-dpkg.md) stops
+at 00:00 UTC on February 16, when an unchanged policy requires `HOLD`.
+The [glibc rule](docs/security/CVE-2026-146838-glibc.md) stops at
+00:00 UTC on February 22. Review weekly and retire each rule immediately
+on a supported fix, corrected advisory or changed exposure.
+
+Keep Prometheus and Alertmanager continuous across successive 720-hour
+reporting intervals advancing every 30 days. Preserve the persistent volume,
+45-day TSDB retention, scrapes, daily checkpoints, alerting and health checks.
+Staging keeps its daily rolling window. Production requires a separate
+[human-authored T0](docs/deploy/OPERATIONAL_SIGNALS.md#human-authored-t0).
+Gaps remain `HOLD`. This review neither activates services nor establishes
+operational continuity.
+
+## December 2 source review
+
+On 2026-12-02 the security owner reacquired all ten catalog inputs from their
+upstream HTTPS URLs on Linux/amd64. All ten returned HTTP 200 and matched every
+digest declared in the November catalog. Four inputs needed upstream fixes.
+The new catalog keeps the eight default inputs and the separate Alertmanager
+pair. Each replacement archive was acquired and hashed independently. For Git
+archives the comparisons below bind archived file contents to the signed tree.
+
+| Source | December 2 disposition and primary evidence |
+| --- | --- |
+| SQLite | Replace 3.53.2 with 3.54.1. The shipped shared library includes the SQL engine and WAL reader corrected in 3.54.0. The official 3.54.1 autoconf download is 3,332,984 bytes and matches the published SHA3. Its amalgamation also matches the separate release SHA3. [CVE dispositions](https://sqlite.org/cves.html), [release](https://sqlite.org/releaselog/3_54_1.html), [download hashes](https://sqlite.org/download.html). |
+| util-linux | Retain 2.42.3 for the shared UUID library. The release archive matches the checksum published by kernel.org. The upstream advisory inventory concerns mount, namespace, filesystem identification and messaging utilities. The Dockerfile installs libuuid alone from this input. [Release and signatures](https://www.kernel.org/pub/linux/utils/util-linux/v2.42/), [upstream advisories](https://github.com/util-linux/util-linux/security/advisories). |
+| PCRE2 | Retain 10.49. The tag resolves to `6f9d7c1373262c541324a16a358785b33ef116cf`; 10.49 supplies the upstream JIT-stack fix relevant to the retained 8-bit JIT library. [Release](https://github.com/PCRE2Project/pcre2/releases/tag/pcre2-10.49), [upstream advisories](https://github.com/PCRE2Project/pcre2/security/advisories). |
+| SLJIT | Retain `de0259c7aaf36aa40cba8014f3fad3edde9307f9`. PCRE2's signed-tag object points to the tree whose `deps/sljit` mode-160000 entry selects precisely this commit. The separate archive matches its catalog SHA3. [PCRE2 gitlink](https://api.github.com/repos/PCRE2Project/pcre2/git/trees/pcre2-10.49?recursive=1), [SLJIT commit](https://github.com/zherczeg/sljit/commit/de0259c7aaf36aa40cba8014f3fad3edde9307f9). |
+| zlib | Replace the development snapshot with signed v1.4, commit `99623ef7097352da7993ba614161fd6a311e046e`. The upstream inflateReset correction affects the shared decompressor. All 271 archive files match signed-tree blobs. Native GPG verified the tag with the maintainer's published fingerprint `5ED46A6721D365587791E2AA783FCD8E58BCAFBA`. [Fix](https://github.com/madler/zlib/commit/2fd31f00740ea183b640f3f5c12659420e189c76), [release](https://github.com/madler/zlib/releases/tag/v1.4), [maintainer key](https://madler.net/madler/pgp.html). |
+| ncurses | Select signed `v6_6_20261121` at `9880187faeae0ce1fbcac694f744a2959b1a9af4`. This snapshot includes the libtparm stack-underflow and infocmp bounds fixes. GPG verified both the October 24 and November 21 tags against the existing maintainer fingerprint `19882D92DDA4C400C22C0D56CC2AF4472167BE03`; all 1,252 candidate archive files match the new signed tree. [November changes](https://invisible-island.net/ncurses/NEWS.html#index-t20261121), [tag](https://github.com/ThomasDickey/ncurses-snapshots/tree/v6_6_20261121), [maintainer key](https://invisible-island.net/public/public.html). |
+| OpenSSL | Replace the shared 3.5.9 library used by Python SSL and libpq with 3.5.10. Upstream lists 13 fixes for 3.5.9, including TLS 1.3 key-share parsing and the default-provider AES-SIV fix. The signed tag selects `938b2b47eb2a7c2d12fd0f23aa14b560249883ca`. GPG verified signing subkey `C46ED3F2CBEFDA1FDAADA44264ED7B1DCCE71CB2` under the published primary `B146647E45A7B33947AB226B2A2C87D161692D40`. All 5,785 archived files match signed-tree blobs; 58 further blobs are export-ignored and 11 gitlinks are separate repositories. The bundled cryptography wheel is a separate library. [3.5 advisories](https://openssl-library.org/news/vulnerabilities-3.5/), [release and signer](https://openssl-library.org/source/). |
+| PostgreSQL | Retain 18.6 for the separately compiled, GSS-disabled libpq client. Its SHA-256 matches the upstream checksum. Of the 52 advisories listing 18.7 as fixed, the six client entries cover pg_dump, pg_restore, reindexdb, vacuumdb and pg_basebackup; the recipe installs none. The 18.7 libpq leak fix requires repeated GSS connections. Other deployed PostgreSQL subjects have their own owners. [Checksum](https://ftp.postgresql.org/pub/source/v18.6/postgresql-18.6.tar.gz.sha256), [PostgreSQL 18 security](https://www.postgresql.org/support/security/18/), [18.7 release](https://www.postgresql.org/docs/release/18.7/). |
+| Alertmanager source | Retain `e8349048265ccc0871c3d0d668b05eacc68baf50`, the commit for v0.34.2. This release contains the cross-origin advisory fix. The 0.35 series changes receiver configuration; the checked-in email receiver uses only the global password file, without local authentication overrides. [Release](https://github.com/prometheus/alertmanager/releases/tag/v0.34.2), [advisories](https://github.com/prometheus/alertmanager/security/advisories), [SMTP change](https://github.com/prometheus/alertmanager/pull/5448). |
+| Alertmanager UI | Retain the v0.34.2 UI paired with that source. Official release asset 688096364 is 931,818 bytes; the release API SHA-256 and catalog SHA3 match the downloaded bytes. [Versioned asset metadata](https://api.github.com/repos/prometheus/alertmanager/releases/tags/v0.34.2). |
+
+The complete current pins and digests live in
+`scripts/ci/docker_source_artifacts.json`. For each reviewed input, a new
+advisory, change to source identity, bytes, upstream signer, recipe or
+toolchain triggers immediate reassessment. Check those triggers weekly.
+The December 2 review set **December 31 UTC inclusive** as its deadline.
+For that catalog Nightly first warns on December 28 and rejects on January 1.
+A separate suppression deadline can warn earlier.
+
+Preserve the October 21/30 and November 30 historical deadlines, original
+generation date, seventeen original source obligations and historical publisher
+receipts. The current manifest selects build inputs; run the native
+SDK, production/staging checks, scanners and publisher gates against their own
+current subjects. Reverting these pins restores the earlier source defects and
+expired November review. Keep affected builds held pending reviewed inputs.
+
 ## Canonical Policy Links
 
 - **Coordinator-first rule + definition of "task":** see `AGENTS.md` (Agent Coordination section)
@@ -236,6 +358,13 @@ required/current-head checks, the relevant `test-main` matrix,
 
 **This is the authoritative procedural checklist.** Thresholds/policy live in `AGENTS.md`.
 
+When a test compiles an in-memory workflow snippet, use a synthetic diagnostic
+filename such as `<cd.yml:AM-readonly-prerequisite>`. A label shaped as a real
+repository filename can make coverage XML fail with `No source for code` after
+the tests have passed. Diagnose this with the owning focused test under the
+existing coverage configuration, followed by `coverage xml`; preserve the
+collection configuration and coverage thresholds.
+
 ### Merge-Ready Bundle (Blocking vs Advisory)
 
 Use this bundle when you need a strict merge claim:
@@ -277,6 +406,268 @@ Operator routing baseline before PR2 workflow consolidation:
   workflow-only PR can inherit iOS cost until PR2 removes that coupling.
 - Release/image PR: inspect `Docker Build and Push` plus any publish lane that
   the PR explicitly changes.
+
+For workflow lint triage, reproduce the Actionlint release selected by the pinned
+commit in `.github/workflows/actionlint.yml`. A newer Homebrew binary can accept
+YAML syntax that the CI version rejects. Verify the official release checksum
+before running its binary locally; keep the existing lint checks enabled.
+
+## Native Python client build and lock refresh
+
+After proven candidate remediation, retire only the obsolete policy family and
+its exclusive dead rules. Copy exact tracked policy bytes through the existing
+scan-copy contract, run native historical visibility and typed-decoder controls,
+and convert the preserved full raw report with the terminal policy. Retain raw
+and effective finding identities and all residuals; zero effective findings or
+a version label cannot replace source/native proof or published-image repeat.
+
+Use the existing `Dockerfile` target `psycopg-sdk` for the exact supported
+Linux amd64 CPython family. Local backend bootstrap uses `make dc-up`, then
+`make dc-shell`, then `make devcontainer-bootstrap` inside the container.
+`make venv` and `source scripts/dev_shell.sh` use the matching SDK and the
+verified runtime, test and development wheels offline. Rebuild the development
+SDK and image when these locks change. The shell checks the test lock's
+`pgvector` pin before activating an existing environment. `make venv-sync`
+uses the matching SDK and fetches fresh locked artifacts from the configured
+private proxy. Before long checks in a new or synchronized VPS clone,
+[prepare the pinned Prometheus commit](docs/dev/REMOTE_DEVELOPMENT.md#agentoperator-quick-path)
+with `make prepare-prometheus-control`. Native macOS fresh bootstrap is
+unsupported and fails before changing the host environment. Both the tooling and root development images supply readable
+artifacts, and named volumes isolate their venvs from the host checkout.
+The shared Python setup action chooses its matching
+immutable guest, exports the genuine wheel/native SDK and passes
+`PULSEPLATE_PSYCOPG_C_SDK` through the next-step environment. On an ARM host,
+an admitted local image proof must explicitly select `linux/amd64`; record
+emulation and keep resource-heavy compatibility evidence on native CI when
+available. Stop Docker Desktop after the owned build/observation block.
+
+The PostgreSQL client RUN is separate from the zlib/ncurses/OpenSSL build RUN.
+Changing an early toolchain package still invalidates that native prefix;
+the first split cannot reuse a prior monolithic RUN by command similarity.
+Only observed BuildKit CACHED records support reuse. Retain old SDK/wheel
+proofs under their original GSS configuration; generate fresh output slots
+for the revised client rather than copying native bytes to avoid a rebuild.
+
+Verified Docker source acquisition retries only HTTP 502/503/504, at most
+three attempts against the same reviewed URL with one- and two-second waits.
+Every failed attempt remains observable. TLS, redirects, other HTTP statuses,
+checksum/content/archive/license and unsafe-cache/path failures remain terminal;
+exhaustion preserves the original HTTP failure. Retain the failed capture before
+bounded recovery; never change a digest or source identity to satisfy transport.
+
+During a frozen image-input block, stage every modified image input before an
+ordinary Git commit: native pre-commit temporarily stashes unstaged tracked
+changes. Check the actual unstaged path inventory before the hook. A generated
+baseline-only commit must wait until that owned block ends if it would leave
+modified image inputs unstaged. Matching hashes before and after a hook do not
+prove that the inputs remained unchanged throughout its execution.
+
+During a scoped commit's hooks, the live worktree may temporarily show HEAD
+bytes while the tested candidate remains in stage zero. For concurrent advisory
+review, retain an owned ignored carrier of the exact tested regular stage-zero
+Git blobs, binding repository paths, modes, complete bytes/digests and their
+material coordinate. Read that frozen carrier without interrupting the writer;
+rebind after hook restoration and authenticated publication. A temporary view
+mismatch remains pending, not evidence of semantic removal or published-head
+identity. This troubleshooting procedure adds no validation or review authority.
+
+Export shared libraries into one curated directory with their source-produced
+relative SONAME aliases, then copy that directory's contents into consumers.
+The observed Docker wildcard COPY materialized individual `.so` aliases as
+regular duplicates. Require the exact canonical loaded path, preserved relative
+aliases and current native SDK DSO hash alongside the real library version;
+matching bytes under a flattened alias do not establish source topology.
+
+Keep binary/archive acquisition and actual backend execution separate.
+`install_locked_python_requirements.py --prefetch-only` produces an explicit
+new exact wheelhouse; `--consume-only` reads an existing validated wheelhouse
+and performs no proxy acquisition. The source operation has one reviewed
+archive/metadata transform and matching client SDK; other packages remain
+binary only. The kernel network boundary and clean guest mounts/environment
+must be real, independently observed properties, not an environment marker.
+Use complete CLI option names and exactly one explicit operation selector.
+The four Psycopg source-build inputs require `--build-psycopg-c`; that operation
+rejects acquisition/install selectors and explicitly supplied install/profile
+options, including values equal to installation defaults. Mixed selectors or
+stray build inputs fail before acquisition, preflight or backend execution.
+
+Refresh runtime alone with `make requirements-locks`, collect its complete
+input/output/delta evidence, run the focused host gates and commit runtime.
+Only then refresh the constrained Docker-runtime, CI-lite, dev and aggregate
+profiles. A stronger source floor is valid when it exceeds the current schema
+floor and its canonical range contains its own declared minimum. Raise the
+live schema after all affected locks reach the selected target; never relax a
+guard or restore weaker intent bytes to pass hooks. Full local `make verify`
+retains the root human-authorization rule.
+
+For the exact `python-stabilization-2026-10-23` transaction only, the admitted
+runtime checkpoint may remain in the working tree without an intermediate
+Git commit. Retain the successful runtime Make command, environment/tool versions,
+terminal log, original input/output hashes and complete dependency delta; bind
+the saved runtime hash before and after the dependent Make transaction. Commit
+the complete material only after the full batch and required narrow gates pass.
+Apart from the separately scoped current Mako procedure below, other transactions
+retain the runtime-first commit procedure above. Neither checkpoint grants a
+hook, validation or merge bypass.
+
+The same transaction includes the owner's explicit pip-tools 7.6.1
+compatibility amendment for pip 26.2.2. Only dev and aggregate acquire that
+authored companion. The explicitly approved October 24 amendment covers seven
+security identities and nine authored targets including both companions. Supply an
+absolute qualified Linux x86_64 CPython 3.13 compiler interpreter and retain
+each terminal result plus the runtime checkpoint before the second command:
+
+```bash
+STABILIZATION_UPGRADES='certifi==2026.10.19 opentelemetry-api==1.45.1
+pillow==13.0.0 virtualenv==21.14.10 black==26.10.1
+filelock==4.2.1 setuptools==84.1.0
+fastembed==0.8.0+pulseplate.1 pip-tools==7.6.1'
+STABILIZATION_GRAPH='opentelemetry-exporter-http-transport opentelemetry-exporter-otlp-common'
+export PULSEPLATE_PYTHON_INDEX_URL='https://packages.pulseplate.app/root/pulseplate/+simple/'
+make requirements-locks \
+  VENV_PYTHON="${STABILIZATION_PYTHON:?qualified compiler interpreter required}" \
+  LOCK_PROFILES='runtime' UPGRADE_PACKAGES="$STABILIZATION_UPGRADES" \
+  GRAPH_CHANGE_PACKAGES="$STABILIZATION_GRAPH" \
+  GRAPH_CHANGE_ADMISSION='python-stabilization-2026-10-23'
+# After retaining the successful runtime checkpoint:
+make requirements-locks \
+  VENV_PYTHON="${STABILIZATION_PYTHON:?qualified compiler interpreter required}" \
+  LOCK_PROFILES='docker-runtime ci-lite dev test rag-vector rag-vector-cpu aggregate' \
+  UPGRADE_PACKAGES="$STABILIZATION_UPGRADES" \
+  GRAPH_CHANGE_PACKAGES="$STABILIZATION_GRAPH" \
+  GRAPH_CHANGE_ADMISSION='python-stabilization-2026-10-23'
+```
+
+### Current Mako-only checkpoint — PR #2494, 2026-10-31
+
+This separately authorized procedure applies only to the current Mako
+`1.3.12 -> 1.4.2` correction. It does not reuse the October23 transaction,
+source seeds, graph admission or tool results. Evidence belongs to the existing
+[Mako security owner](docs/security/GHSA-v92g-xgxw-vvmm-mako.md).
+Keep the mixed runtime/dependent transaction guard unchanged. Freeze the exact
+integrated base, all source/constraint/lock bytes, qualified compiler/SDK inputs
+and original complete dependency map before running either command.
+
+```bash
+make requirements-locks \
+  VENV_PYTHON="${MAKO_COMPILER_PYTHON:?absolute qualified compiler interpreter required}" \
+  LOCK_PROFILES='runtime' UPGRADE_PACKAGES='mako==1.4.2' \
+  GRAPH_CHANGE_PACKAGES='' GRAPH_CHANGE_ADMISSION=''
+# Only after native runtime success, immutable checkpoint and independent replay:
+make requirements-locks \
+  VENV_PYTHON="${MAKO_COMPILER_PYTHON:?absolute qualified compiler interpreter required}" \
+  LOCK_PROFILES='docker-runtime ci-lite dev aggregate' \
+  UPGRADE_PACKAGES='mako==1.4.2' \
+  GRAPH_CHANGE_PACKAGES='' GRAPH_CHANGE_ADMISSION=''
+```
+
+Use the approved private proxy and separately qualified matching SDK; keep
+acquisition credentials out of resolver consumption. The current registry and
+complete seed inventory identify these four dependent profiles as containing
+Mako. Test/RAG/data/evals locks have no Mako: inspect them and every installation
+composition, but do not pass a Mako upgrade into an absent-package seed. The
+compiler deliberately rejects that request. If the observed complete delta
+changes a shared constraint affecting another profile, stop and reconcile the
+actual dependent closure before continuing; do not classify a manually added
+upgrade as solver closure.
+
+After the first Make process actually succeeds, retain its raw terminal result,
+command, compiler/configuration and all input/output hashes/modes as an immutable
+runtime checkpoint. Independently replay from the original frozen inputs and
+prove byte equality. Rebind that saved runtime output immediately before and
+after the dependent transaction, then independently replay the complete dependent
+outputs from their original seeds under the same runtime checkpoint. A launched
+process, copied lock or transport success is not resolver proof.
+
+For this Mako correction only, no intermediate runtime Git commit is required.
+Keep the stronger source floors throughout; temporary mixed source/lock state
+is in progress, not validation success. Do not raise the live schema until all
+five target locks agree. Commit only coherent final material after complete
+D/S/F_cutoff/A/R/P reconciliation, applicable native/audit proof and the required
+narrow gates, including fixing/dispositioning existing NoSec failures. This
+removes only the intermediate checkpoint commit; ordinary validated commits,
+required agent-documentation commit, hooks/review/CI and merge rules remain.
+No historical graph admission, hook skip, fallback, new authority carrier or
+exception for future transactions follows.
+
+When a native API probe fails, retain its observed public return value,
+immediate errno and public error code in the same bounded failure report before
+changing assertions. Inspect the exact applied source and the selected
+toolchain's header/include order; source identity and actual post-pruning
+behavior require their separate evidence. Preserve each failed epoch, and
+review any source-derived observer correction before its next execution.
+
+Native image proof must exercise consumers under the final non-root user after
+pruning and retain loaded paths/hashes, embedded copies, CA/provider behavior
+and disposable-database compatibility. Version labels or scanner disappearance
+alone do not complete remediation. Retire the exact obsolete Rego rules only
+after the corresponding candidate production/staging evidence exists.
+Evidence: `scripts/ci/install_locked_python_requirements.py:70`,
+`scripts/ci/compile_locked_python_requirements.py:74`,
+`tests/test_dependency_security_guard.py:1272`.
+
+After upgrading a Python tool inside a private acquisition step, check its
+package metadata and imports as the final UID. An inherited `077` umask can
+leave those files readable only by root despite successful root checks. Restore
+public package read/traverse modes only in the owned virtual environment after
+the credential stage; preserve private acquisition directories and compare
+payload/RECORD bytes and executable-file membership.
+Evidence: `scripts/ci/install_locked_python_requirements.py:70`,
+`scripts/ci/compile_locked_python_requirements.py:74`,
+`tests/test_dependency_security_guard.py:1272`.
+
+## Nightly Docker and Trivy review-deadline forecast
+
+The independent `review-deadline-forecast` job in the existing main-only daily
+Nightly Tests workflow checks the reviewed Docker source manifest and any active
+suppression review/hard-expiry dates at UTC today and today plus four days
+(`.github/workflows/nightly.yml:17`). Its summary labels the current check
+`CURRENT` and the future check `FORECAST`. The existing offline validators do
+not download sources, scan images, edit dates or supply suppression/merge
+approval. Scheduled runs and notifications are best-effort; no warning does not
+prove the material remains current.
+
+The [December 27 source review](#december-27-source-review) records the
+ten decisions and renewed source cutoff. Preserve the
+[December 2 review](#december-2-source-review) and the historical libzstd1
+CVE-2026-124851 forecast of December 23 for its December 26 deadline.
+Check the [active policy](trivy/ignore-policy.rego) when responding to an alert.
+The offline checks apply review and hard-expiry deadlines independently.
+Only the exact canonical never-ignore policy is expiry-free.
+See the [source-review obligation](docs/roadmap/BACKLOG_LEDGER.md#ledger-p1-python-stabilization-source-review)
+and [libzstd owner](docs/security/CVE-2026-124851-libzstd.md).
+
+For `FORECAST`, inspect the named deadline and current primary source/image
+proof, assign the existing owner and land a reviewed correction before the
+boundary. A `CURRENT` finding fails its corresponding gate now; fix the bounded
+cause before readiness. Applicable upstream fixes call for remediation and
+proven suppression retirement, not blind date extension. Review source/removal
+triggers weekly. Forecast output does not replace native build/scanner proof,
+current-head CI or human merge authority. The retained Alertmanager replacement
+candidate has an exact empty policy (`deploy/alertmanager/trivy-ignore.yaml:1`).
+Old selected or running bytes retain their original October 21 UTC cutoff.
+Current receiver/native/security proof and actual publication remain separate
+requirements; an empty candidate policy alone does not establish retirement.
+
+For PR builds, native Trivy policy controls follow the pinned image scan and
+precede report validation (`.github/workflows/build.yml:183`). Byte-bind the
+regular single-link scan copy to the tracked source policy through the existing
+copy contract (`scripts/ci/check_trivy_ignore_policy_native.py:43`). Preserve all
+historical zlib/ncurses/OpenSSL and util-linux controls plus the independent
+CVE-2026-85091 finding. The 122 distinct controls expect 107 visible findings,
+zero suppressed fixtures and 15 native typed-decoder errors. Every historical
+ordered pair, affix/lookalike/cross-pair and severity control remains visible;
+retired R1 predicates are not current instructions. The dated family owner
+security documents retain their historical policy records.
+
+Native Trivy 0.74.0 owns JSON decoding. A `null` string-valued `FixedVersion`
+normalizes to empty; numeric, boolean, array and object values must produce the
+expected decoder diagnostic, nonzero exit and absent output. These errors are
+separate from visibility and cannot count as successful negative findings.
+Compare retained finding identities as well as counts. The synthetic controls
+never replace actual selected production/staging/filesystem or PostgreSQL
+publication proof. When a native control fails, repair the first execution,
+schema, count or identity defect before mapping/resolving review findings.
 
 ## Guard Coverage Step (EVMbench-inspired)
 
@@ -332,7 +723,7 @@ as oracles. Documenting known-good behavior allows us to:
 | `guard_tests` | Codebase with no policy violations | All guards pass | `tests/test_repo_policy_guards.py:1` |
 
 **Verification commands:**
-- Local narrow bundle: `python3 scripts/orchestration/check_preflight.py && python3 scripts/orchestration/check_agent_consistency.py && make validate-changed && pre-commit run --all-files`
+- Local narrow bundle: `python3 scripts/orchestration/check_preflight.py && python3 scripts/orchestration/check_agent_consistency.py && pre-commit run --all-files`, focused tests, and the terminal `make validate-changed` from the installed pre-push hook
 - GitHub current-head full CI: use the latest PR head checks and strict merge-readiness wrapper
 - `merge_readiness_gate`: `python scripts/ci/check_pr_merge_readiness.py --pr-number <N>`
 - `dependency_security_guard`: `pytest -k dependency_security_guard -q`
@@ -390,6 +781,13 @@ Full success criteria per task class are defined in:
 This metrics section provides **quantitative targets**; the evaluation contract provides **qualitative gates**.
 
 ## Pre-push hygiene checklist (mandatory)
+
+`make bandit-full` runs one strict MEDIUM/HIGH scan of the complete native Git-tracked
+Python path list under the unchanged `.bandit` filters, in both local and CI mode.
+Untracked local evidence and worktrees are outside this Git-selected input universe.
+Git enumeration and every tracked input must be available; scanner exit zero also
+requires a fresh JSON report without errors/findings and with the exact configured
+Bandit file inventory. A missing, stale or partial report is a failed gate.
 
 ### Linked-worktree hook Python resolution
 
@@ -499,6 +897,28 @@ not a permanent availability claim.
    - When the proxy itself is fully unhealthy (true Cloudflare 521 / origin down) → the emergency manifest **cannot keep installs going on its own** for unlisted pins. Do **not** present it as a "521 fallback" to operators. The only correct operator paths in that case are: (a) restore the *packages* origin per the SRE/infra section below, or (b) use an out-of-band complete offline wheelhouse (not part of this PR's scope). This is also the reason `ledger-p1-private-pypi-proxy-mirror-parity` exists — see `docs/roadmap/BACKLOG_LEDGER.md`.
    - Any change to the manifest must pass `tests/test_python_supply_chain_controls.py`, `tests/test_emergency_wheel_mirror_parity.py`, and installer tests; security review applies.
 
+For the exact FastEmbed compatibility package, `bash scripts/ci_pip_audit.sh`
+retains its six selected CI manifests and strict PyPI scanner calls. The narrow
+adapter verifies the current upstream/private wheel bytes through the canonical
+builder before querying upstream 0.8.0 as an explicit comparand, then validates
+the complete report against the preserved original/projection inventory.
+Raw JSON/stderr stay unchanged and a separate evidence sidecar identifies the
+comparison; it is not a direct PyPI audit of the private version. Use fresh
+report paths, preserve failures, and retain the separate final ten-lock audit.
+
+The October 23 bounded Cloudflare tightening removed the managed-rule skip
+from three existing custom rules while preserving the maintenance gate. Package
+GET/HEAD success remained distinct from the failed upload POST: the authenticated
+Ray observation confirms an edge Managed Rules block, but no exact rule is
+available from the sampled event. Do not infer devpi credential failure or grant
+an upload exemption from the separate GET challenge. The response-rule UI also
+changed from implicit to explicit default, so it is not a no-change result.
+A subsequent separately authorized publication through the existing SSH and
+loopback devpi route returned 200; independent public HTTPS readback matched
+the exact internal wheel. This establishes that package's delivery only.
+Retained configuration, benign checks and closed-site results are recorded in
+[the stabilization owner](docs/security/PYTHON_STABILIZATION_2026_10.md#fastembed-compatibility-evidence).
+
 ### SRE / infra (scoped fix for 521)
 
 > **Important hostname split.** A 521 on `pulseplate.app` (the public marketing
@@ -525,7 +945,7 @@ Run from repo root before any push/PR:
 2. `git ls-files worktrees | wc -l` → must be `0`
 3. `git check-ignore -v worktrees/` → must show an ignore rule
 4. `pre-commit run --all-files`
-5. `make validate-changed`
+5. Record the native pre-push `make validate-changed` result during the ordinary single-branch push.
 
 ## PR operating lifecycle (mandatory for coordinator-led work)
 
@@ -563,7 +983,7 @@ Use this as the canonical operating loop from branch creation to merge window:
    - Run `pre-commit run --all-files`
    - Run the required local narrow gates for the touched scope:
      `check_preflight`, `check_agent_consistency`, focused tests, and
-     `make validate-changed`
+     the installed pre-push `make validate-changed` during the push
    - Do not run full local `make verify` unless a human explicitly overrides
      the local machine-budget rule for one invocation
    - Commit hook changes separately when hooks modify files
@@ -753,6 +1173,23 @@ Raw `gh pr checks <PR_NUMBER>` remains diagnostic only. It can include supersede
 historical failures from older runs, so final merge triage must rely on the
 filtered current-head view emitted by `check_merge_ready.py`.
 
+`CI` and `Frontend CI` separate workflow/ref concurrency groups into `metadata`
+for PR `edited`, `labeled`, and `unlabeled` events and `material` for all other
+events. Frontend's declared metadata trigger remains only `edited`; this group
+rule adds no triggers. `cancel-in-progress: true` remains within each domain,
+so repeated metadata coalesces and newer material cancels obsolete material.
+The ten selected job conditions use `!cancelled()` to remain eligible after
+noncancelled prerequisite failures while allowing normal cancellation to stop
+obsolete work. Retained first-step prerequisite scripts still reject invalid
+required results; the Caddy job retains its selection-only condition. Step-level
+cleanup conditions stay unchanged. Source contracts and actionlint validate the
+configuration; bounded observations of new runs provide cancellation evidence.
+Both domains can run concurrently; this does not eliminate extra runs or
+retroactively change already-created groups. These labels do not prove unchanged
+base/head/material. Continue strict authenticated current-head checks across
+applicable duplicate statuses: one green duplicate does not make pending,
+cancelled, failed, or ambiguous required evidence pass.
+
 Additional live-triage notes:
 
 Implementation provenance: strict current-head triage is enforced by
@@ -870,8 +1307,8 @@ and deleted:
    `gh pr view <PARENT_PR> --json state,mergeCommit,mergedAt`
 2. Create a new branch from `origin/main` in its own worktree.
 3. Cherry-pick the child commits onto that new branch.
-4. Re-run `pre-commit run --all-files`, `make validate-changed`, and focused
-   tests on the replacement branch head before pushing. GitHub current-head CI
+4. Re-run `pre-commit run --all-files` and focused tests on the replacement
+   branch head. The native push hook runs `make validate-changed`. GitHub current-head CI
    supplies the full heavy signal after the replacement PR opens.
 5. Push the replacement branch and open a **replacement PR** on `main`.
 6. Create a new canonical artifact path for the replacement PR:
@@ -964,6 +1401,13 @@ gh api -X PUT repos/<OWNER>/<REPO>/actions/permissions/workflow -f default_workf
 Before editing imports / `__init__` / sys.path / sys.modules:
 **Run guard checks first.** If guards fail, fix the policy violation before anything else.
 
+For a helper that uses multiprocessing, put execution under `main()` and an
+`if __name__ == "__main__":` guard so spawned workers can import it safely.
+Inspect captured stderr promptly after launch and throughout a long command.
+Worker replacement or CPU activity alone does not establish useful progress.
+A repeated traceback requires an owned stop and root-cause repair; a larger
+elapsed deadline does not repair the failure.
+
 ## 1) Fast Local Triage (run from repo root)
 
 ```bash
@@ -1001,7 +1445,7 @@ sed -n '1,200p' app/models/__init__.py 2>/dev/null || true
 **D. Who imports models at startup:**
 
 ```bash
-rg -n "import app\.models|from app\.models import|import models" app legacy_app.py app/main.py core -S
+rg -n "import app\.models|from app\.models import|import models" app app/main.py core -S
 ```
 
 **Fix pattern:**
@@ -1090,8 +1534,8 @@ configuration, while the canonical signed plan-export security gate has a separa
 and still-active meaning.
 
 ```bash
-git grep -nE "PRIVATE_EXPORTS_ENABLED|VIP_ENABLED|TESTING|DEBUG" -- app legacy_app.py core tests
-git grep -nE -w "FEATURE_EXPORTS|EXPORTS_ENABLED" -- app legacy_app.py core
+git grep -nE "PRIVATE_EXPORTS_ENABLED|VIP_ENABLED|TESTING|DEBUG" -- app core tests
+git grep -nE -w "FEATURE_EXPORTS|EXPORTS_ENABLED" -- app core
 ```
 
 - For the retired whole-symbol audit, no output with exit status 1 is expected
@@ -1146,7 +1590,7 @@ python -c "import app.services.recipe_store as rs; print(hasattr(rs,'_con'), rs.
 
 ```bash
 git grep -nE "include_router\(.*vip|VIP|vip_router" app
-git grep -nE "VIP_ENABLED|VIP_MODULE_ENABLED|FEATURE_VIP" app core legacy_app.py
+git grep -nE "VIP_ENABLED|VIP_MODULE_ENABLED|FEATURE_VIP" app core
 ```
 
 ### 2.8 Docker build (COPY app.py not found / entrypoint drift)
@@ -1154,7 +1598,7 @@ git grep -nE "VIP_ENABLED|VIP_MODULE_ENABLED|FEATURE_VIP" app core legacy_app.py
 **Problem:** Dockerfile copies `app.py` but file was renamed/moved.
 
 ```bash
-rg -n "COPY .*app\.py|COPY .*legacy_app\.py" Dockerfile
+rg -n "COPY .*main\.py|COPY .*legacy_app\.py" Dockerfile
 rg -n "uvicorn\s+app(:|\.main:app)|legacy_app" Dockerfile Makefile docker-compose.yaml -S
 ```
 
@@ -1221,7 +1665,7 @@ See section 2 (PR #403 Specific Checks) above for detailed grep commands.
 git grep -nE "PRIVATE_EXPORTS_ENABLED|VIP_ENABLED|TESTING|DEBUG"
 ```
 
-Set test environment values before importing `legacy_app`. Confirm that the
+Set test environment values before importing `app.main`. Confirm that the
 canonical API-key dependency protects both registered export families: plan
 signing/weekly CSV/PDF and shoplist JSON/CSV/PDF. Use
 `PRIVATE_EXPORTS_ENABLED` only to diagnose the additional signed-token check on
@@ -1329,3 +1773,106 @@ git reset --soft <commit-sha>
 # Review changes
 git diff HEAD
 ```
+
+## Source-image qualification continuation
+
+The Prometheus v3 route and finite event table are defined in `scripts/AGENTS.md`.
+Finish helper/workflow inputs and SDK/backend export qualification before the
+nonrenewable source-build pair. A failed tool/format/graph/scan observation stops
+its transition; retain raw output and fix the cause without an extra compiler
+start. `source_prepared` intentionally cannot run in CD or deployment. Select
+real outputs only after the observed pair, then reuse the same OCI bytes for PR
+checks, main promotion and published pullback.
+
+Caddy's explicit `xnet060-metadata` dispatch stays inside its existing contract
+job. Its two fresh fixed-path replays are counterfactual recipe baselines; they
+cannot reconstruct lost historical ephemeral locks. The only additional Go
+intent is x/net 0.60.0. Compiler, full advisory inventory and the separate signed
+Alpine zlib remedy need actual qualification before final recipe parameters.
+Unexpected closure or relevant cel-go/OpenTelemetry residue requires bounded
+coordinator rescope, never a silent extra get or suppression.
+
+The ordinary backend job retains production/staging Docker bytes and the ARM
+SDK job retains genuine producer/export identity. These exports alone do not
+prove the reviewed clean supporting-tool root, network-none SDK validation,
+offline Runner consumption/final COPY, Apple Oracle or final native runtime.
+Use those independent owning checks before closeout. No local C++ rebuild or
+new registry package is implied by retaining hosted image bytes.
+
+
+## Retained Alertmanager receiver and P01 publication checks
+
+### Current 0.34.2 publisher candidate
+
+Use the existing manual main publication operation only with actual independent
+accepted C and an actual completed successful same-H producer plus same-H Q/S.
+Bind the actual squash to its producer PR. The original 0.34.2 selection
+belongs to #2494. The compress correction belongs to #2513 and follows
+[the scoped recovery procedure](scripts/AGENTS.md#alertmanager-compress-correction-on-pr-2513).
+Prove candidate membership in that PR and merged tree identity on main. It never builds inside publication or
+accepts the current in-progress run as its own predecessor.
+
+Preparation closes its credential session before fresh strict security and full
+H native controls. A separately bounded final session rebinds source/material/
+inputs and reserves copy, post-native and cleanup before registry login; it
+rereads again before the single copy. Immutable pullback and credential cleanup
+precede full post-copy native. Existing-tag reuse still runs the fresh pre-copy
+proof. Preserve any actual copy and later failure. Never roll back a tag or
+renew a deadline to hide it. The workflow reserves a full input read at
+preparation, at rebind, on entry to publication and immediately before copying.
+Use the [publisher budget](docs/security/CVE-2026-84445-alertmanager.md)
+to reconcile phase times against the original monotonic deadline.
+
+Current source implementation is not current qualification. Keep historical
+accepted bytes and failed runs separate. The initial/first-main candidate uses
+the canonical source context and a private configuration-only historical AM11
+BEFORE render. Its authenticated merged-receiver reference proves selection
+bytes, not historical source execution or a fresh historical image. Current
+accepted C remains independently mandatory for consumption and publication;
+actual C/H/native/security/current-head evidence must complete before any
+readiness claim. A prior SDK/development image is only its exact built material,
+although a qualified runtime can execute explicitly mounted changed-source tests.
+
+### Historical receiver and independent P01 procedure
+
+Preserve the original Q/S/C10 producer identity when adopting the explicitly
+approved receiver. The source owner authenticates the original producer graph
+separately from current receiver event/ref/head/base and keeps all original
+content/tool/DB hashes. A matching ZIP is transport evidence, not a fresh native
+or scanner result. The candidate may select the exact retained C10 subject and
+delete only its four obsolete CVE waiver entries; acceptance still requires all
+content/native/security and current receiver/controller checks. Old selected or
+running bytes continue to reject at their original expiry.
+
+Create a real local controller commit C, independently review/designate its
+exact bytes, then author H with the known full C SHA and current helper bindings.
+Keep helper and five-template bytes equal to C. Run the required local bundle
+and normal pre-push checks, then one ordinary push may publish both commits.
+Authenticate actual remote C/live H before protected execution; do not require
+that remote-dependent evidence before the same push. Current native/CI/security,
+review, closeout and wait gates are required before merge readiness.
+
+Retained consumers start no compiler. Initial receiver and genuine first-main
+cases retain their explicit predicates; ordinary readers still require a real
+positive publication predecessor. AM publication remains a separately authorized
+manual main dispatch, with immutable copy/pullback rather than rebuilding.
+Neither merge nor a selected image proves publication, an ordinary working base
+or downstream CD. No automatic deployment/start/stop follows this procedure.
+
+For P01, inspect the same-run backend publish job and complete native package
+page/count/identity evidence. Known pending states use the existing bounded
+wait; terminal failure or malformed/duplicate inventory is a failure, not a retry
+instruction. Preserve original raw logs and cleanup results. Canonical evidence:
+`docs/security/CVE-2026-84445-alertmanager.md` and
+`docs/security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md`.
+
+### Vendor CA refresh in the existing source-image lane
+
+After an admitted vendor base change, clear invalidated selected outputs and retain
+all earlier receipts. Prepare the actual source and helper pins first; only a real
+committed controller can supply the later workflow refs. Requalify the existing
+ORAS tool, then current qualification/support inputs, before the bounded native
+Prometheus pair and Alertmanager build. Bind the entire support export to actual
+qualification bytes before accepting its native descriptor. Select only observed
+new outputs and rerun the required current-material gates. Keep spent attempt
+history and the authorized budget; a source change is not a retry reset.

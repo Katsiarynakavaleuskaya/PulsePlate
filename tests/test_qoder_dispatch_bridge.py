@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
+from dataclasses import replace
+import hashlib
 import json
 import os
 import shutil
@@ -12,6 +15,14 @@ from types import SimpleNamespace
 from typing import Any, cast, Dict, List
 
 import pytest
+from core.evidence.assets import create_evidence_asset_ref
+from core.evidence.federation import build_evidence_projection, select_claim_neighborhood
+from core.evidence.relations import parse_snapshot
+from scripts.orchestration.qoder_dispatch_bridge import (
+    build_ocw_evidence_attachment,
+    validate_ocw_invocation,
+    validate_ocw_wire_size,
+)
 from core.evidence.fingerprints import fingerprint_payload
 from scripts.orchestration import (
     qoder_dispatch_bridge,
@@ -4852,6 +4863,98 @@ def test_default_cli_schema_does_not_emit_exact_context_fields(
     assert set(manifest) == REQUIRED_TOP_LEVEL_KEYS | {"missing_agents"}
 
 
+@pytest.mark.parametrize("mode", ["analysis", "runtime", "review", "docs-only"])
+def test_oracle_delivery_is_outer_only_and_selects_repeated_occurrence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+) -> None:
+    from scripts.orchestration import pr_oracle_attachment as oracle
+
+    packet = _write_exact_dispatch_fixture(tmp_path, monkeypatch, repeated_reviewer=True)
+    arguments = ["--packet", str(packet), "--role-context-order", "3", "--mode", mode]
+    assert qoder_dispatch_bridge.main(arguments) == 0
+    baseline = json.loads(capsys.readouterr().out)
+    calls: list[Dict[str, Any]] = []
+
+    def validate(ref: str, **kwargs: Any) -> Dict[str, Any]:
+        calls.append({"ref": ref, **kwargs})
+        return {
+            "authority": "evidence_only",
+            "selected_dispatch": kwargs["selected_dispatch"],
+            "attachment": {"oracle_status": "accepted"},
+        }
+
+    monkeypatch.setattr(oracle, "validate_oracle_evidence", validate)
+    assert (
+        qoder_dispatch_bridge.main(
+            [
+                *arguments,
+                "--oracle-evidence",
+                "canonical-receipt.json",
+                "--oracle-material-root",
+                str(tmp_path.parent / "material"),
+            ]
+        )
+        == 0
+    )
+    delivered = json.loads(capsys.readouterr().out)
+    assert {
+        key: value for key, value in delivered["manifest"].items() if key != "generated_at"
+    } == {key: value for key, value in baseline["manifest"].items() if key != "generated_at"}
+    assert delivered["role_context"] == baseline["role_context"]
+    assert delivered["selected_dispatch"] == baseline["selected_dispatch"]
+    assert calls[0]["selected_dispatch"] == {
+        key: baseline["selected_dispatch"][key]
+        for key in ("order", "role_slug", "readonly", "implementation_owner_override")
+    }
+    assert calls[0]["selected_dispatch"]["order"] == 3
+    assert calls[0]["mode"] == mode
+    assert delivered["experiment_runner_oracle"]["authority"] == "evidence_only"
+
+
+def test_oracle_evidence_cannot_use_ad_hoc_manifest(capsys: pytest.CaptureFixture[str]) -> None:
+    assert (
+        qoder_dispatch_bridge.main(
+            ["--roles", "agent-coordinator", "--oracle-evidence", "missing.json"]
+        )
+        == 1
+    )
+    assert "requires JSON packet and exact occurrence" in capsys.readouterr().err
+
+
+def test_material_evidence_revalidation_failure_blocks_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from scripts.orchestration import pr_oracle_attachment as oracle
+
+    packet = _write_exact_dispatch_fixture(tmp_path, monkeypatch)
+
+    def stale(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+        raise ValueError("stale linked material")
+
+    monkeypatch.setattr(oracle, "validate_oracle_evidence", stale)
+    assert (
+        qoder_dispatch_bridge.main(
+            [
+                "--packet",
+                str(packet),
+                "--role-context-order",
+                "1",
+                "--oracle-evidence",
+                "stale.json",
+                "--oracle-material-root",
+                str(tmp_path.parent / "material"),
+            ]
+        )
+        == 1
+    )
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "oracle evidence rejected" in captured.err
+
+
 @pytest.mark.parametrize(
     "args",
     [
@@ -4964,6 +5067,30 @@ def test_exact_json_source_text_requires_a_strict_object(
             packet,
             json_designated=True,
             source_text=source_text,
+        )
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity", "1e400", "-1e400"])
+@pytest.mark.parametrize("pinned_text", [False, True])
+def test_strict_packet_rejects_nonfinite_values_in_unused_nested_fields(
+    tmp_path: Path, constant: str, pinned_text: bool
+) -> None:
+    """File and pinned-text readers retain finite JSON without admitting extensions."""
+    packet = tmp_path / "packet.json"
+    valid = {"extension": [{"value": 1e308, "label": constant}], "finite": -1e308}
+    source = json.dumps(valid)
+    packet.write_text(source, encoding="utf-8")
+    assert (
+        qoder_dispatch_bridge._load_packet_payload(
+            packet, json_designated=True, source_text=source if pinned_text else None
+        )
+        == valid
+    )
+    invalid = '{"extension":[{"value":' + constant + "}]}"
+    packet.write_text(invalid, encoding="utf-8")
+    with pytest.raises(ValueError, match="invalid strict JSON task packet"):
+        qoder_dispatch_bridge._load_packet_payload(
+            packet, json_designated=True, source_text=invalid if pinned_text else None
         )
 
 
@@ -5522,3 +5649,921 @@ def test_reviewer_name_detection() -> None:
         reviewer_slugs=set(),
     )
     assert result is True, "auditor slug in tail position should be detected as reviewer"
+
+
+def test_oracle_specific_dispatch_failure_is_sanitized_and_programming_error_propagates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from scripts.orchestration import pr_oracle_attachment as oracle
+    from scripts.orchestration.experiment_runner_dispatch import DispatchError
+
+    packet = _write_exact_dispatch_fixture(tmp_path, monkeypatch)
+    arguments = [
+        "--packet",
+        str(packet),
+        "--role-context-order",
+        "1",
+        "--oracle-evidence",
+        "receipt.json",
+        "--oracle-material-root",
+        str(tmp_path.parent / "material"),
+    ]
+
+    def unavailable(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+        raise DispatchError("probe_execution_failed")
+
+    monkeypatch.setattr(oracle, "validate_oracle_evidence", unavailable)
+    assert qoder_dispatch_bridge.main(arguments) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "DispatchError" in captured.err
+    assert "probe_execution_failed" not in captured.err
+
+    def programming(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+        raise RuntimeError("programming defect")
+
+    monkeypatch.setattr(oracle, "validate_oracle_evidence", programming)
+    with pytest.raises(RuntimeError, match="programming defect"):
+        qoder_dispatch_bridge.main(arguments)
+
+
+def test_live_oracle_delivery_requires_explicit_caller_material_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    packet = _write_exact_dispatch_fixture(tmp_path, monkeypatch)
+    assert (
+        qoder_dispatch_bridge.main(
+            [
+                "--packet",
+                str(packet),
+                "--role-context-order",
+                "1",
+                "--oracle-evidence",
+                "receipt.json",
+            ]
+        )
+        == 1
+    )
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "caller-admitted material root" in captured.err
+
+
+def _write_ocw_inputs(tmp_path: Path, packet_id: str) -> tuple[Path, Path]:
+    """Prepare independent current expectations and a canonical snapshot fixture."""
+    rows = [
+        json.loads(line)
+        for line in (REPO_ROOT / "tests/fixtures/evidence_relation_audit_v1.jsonl")
+        .read_text()
+        .splitlines()
+    ]
+    graph = select_claim_neighborhood(
+        build_evidence_projection(parse_snapshot(rows)),
+        claim_ref="C2",
+        context_ref="evidence:eval_run:advisory:v1:e5e0c649bcb2f8dac2ed3218",
+        time_scope="T1",
+    )
+    binding = {
+        "task_packet_id": packet_id,
+        "role_context_order": 1,
+        "run_id": "current-native-run",
+        "case_id": "OCW-N02",
+        "message": "Порция — 30 г.",
+        "answer": "Белка — 7,5 г.",
+        "claim_ref": graph.claim_ref,
+        "context_ref": graph.context_ref,
+        "time_scope": "T1",
+        "input_fingerprint": graph._projection.snapshot.input_fingerprint,
+        "result_fingerprint": graph.result_fingerprint,
+    }
+    sources = [
+        {
+            "ref": {
+                "namespace": "evidence.asset",
+                "snapshot_fingerprint": binding["input_fingerprint"],
+                "local_id": item.asset.asset_id,
+            },
+            "version": item.asset.version,
+            "content": None,
+            "payload": None,
+        }
+        for item in graph.assets
+    ]
+    invocation = {"binding": binding, "sources": sources}
+    candidate = {
+        "snapshot": rows,
+        "observed": {
+            **json.loads(json.dumps(invocation)),
+            "authority_granted": False,
+            "answer_change_allowed": False,
+        },
+    }
+    evidence_path, invocation_path = tmp_path / "ocw.jsonl", tmp_path / "invocation.jsonl"
+    evidence_path.write_text(json.dumps(candidate) + "\n", encoding="utf-8")
+    invocation_path.write_text(json.dumps(invocation) + "\n", encoding="utf-8")
+    return evidence_path, invocation_path
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--roles", "agent-coordinator", "--ocw-evidence", "never-read.jsonl"],
+        ["--roles", "agent-coordinator", "--ocw-invocation", "never-read.jsonl"],
+        [
+            "--roles",
+            "agent-coordinator",
+            "--ocw-evidence",
+            "never-read.jsonl",
+            "--ocw-invocation",
+            "never-read.jsonl",
+        ],
+    ],
+)
+def test_ocw_requires_paired_inputs_and_current_packet_occurrence(
+    arguments: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert qoder_dispatch_bridge.main(arguments) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "OCW" in captured.err
+
+
+@pytest.mark.parametrize("readonly", [False, None, "true", 1, "missing"])
+def test_ocw_rejects_nonreadonly_selected_dispatch_before_context_or_evidence_reads(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    readonly: object,
+) -> None:
+    packet = _write_exact_dispatch_fixture(tmp_path, monkeypatch)
+    native_manifest = qoder_dispatch_bridge.build_dispatch_manifest
+
+    def selected_metadata(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+        manifest = native_manifest(*args, **kwargs)
+        selected = manifest["dispatch_sequence"][0]
+        if readonly == "missing":
+            selected.pop("readonly")
+        else:
+            selected["readonly"] = readonly
+        return manifest
+
+    def forbidden_context(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("OCW write-capable selection reached context reads")
+
+    from scripts.evals import evidence_relation_audit
+
+    def forbidden_evidence(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("OCW write-capable selection reached evidence reads")
+
+    monkeypatch.setattr(qoder_dispatch_bridge, "build_dispatch_manifest", selected_metadata)
+    monkeypatch.setattr(qoder_dispatch_bridge, "materialize_context_bundle", forbidden_context)
+    monkeypatch.setattr(evidence_relation_audit, "read_jsonl", forbidden_evidence)
+    output = tmp_path / "never-published.json"
+    assert (
+        qoder_dispatch_bridge.main(
+            [
+                "--packet",
+                str(packet),
+                "--role-context-order",
+                "1",
+                "--ocw-evidence",
+                "never-read-evidence.jsonl",
+                "--ocw-invocation",
+                "never-read-invocation.jsonl",
+                "--output",
+                str(output),
+            ]
+        )
+        == 1
+    )
+    captured = capsys.readouterr()
+    assert captured.out == "" and not output.exists()
+    assert captured.err == "FAIL: OCW requires a read-only selected dispatch.\n"
+
+
+@pytest.mark.parametrize("occurrence", [1, 2, 3])
+def test_ocw_runtime_owner_uses_selected_readonly_and_preserves_writer_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    occurrence: int,
+) -> None:
+    packet = _write_exact_dispatch_fixture(tmp_path, monkeypatch)
+    agents = tmp_path / ".cursor/agents"
+    for slug in ("backend-engineer", "qa-engineer-agent"):
+        (agents / f"{slug}.md").write_text(
+            f"---\nname: {slug}\nreadonly: true\n---\nsynthetic role\n", encoding="utf-8"
+        )
+    packet_data = json.loads(packet.read_text())
+    packet_data["native_subagent_bridge"] = {
+        "primary": {"repo_agent_slug": "agent-coordinator"},
+        "secondary": [
+            {"repo_agent_slug": "backend-engineer", "execution_mode": "read_write"},
+            {"repo_agent_slug": "qa-engineer-agent"},
+        ],
+        "advisory": [],
+        "reviewer": {"repo_agent_slug": "security-auditor"},
+    }
+    packet_data["role_agent_dispatch_contract"] = {
+        "runtime_implementation_owners": ["backend-engineer"]
+    }
+    packet.write_text(json.dumps(packet_data) + "\n", encoding="utf-8")
+    evidence, invocation = _write_ocw_inputs(
+        tmp_path, "deliberately-not-authenticated-by-exact-context"
+    )
+    for path in (evidence, invocation):
+        payload = json.loads(path.read_text())
+        selected_binding = (
+            payload["observed"]["binding"] if path == evidence else payload["binding"]
+        )
+        selected_binding["role_context_order"] = occurrence
+        path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    args = [
+        "--packet",
+        str(packet),
+        "--mode",
+        "runtime",
+        "--implementation-owner",
+        "backend-engineer",
+        "--role-context-order",
+        str(occurrence),
+    ]
+    assert qoder_dispatch_bridge.main(args) == 0
+    baseline = json.loads(capsys.readouterr().out)
+    assert baseline["selected_dispatch"]["readonly"] is (occurrence != 2)
+    result = qoder_dispatch_bridge.main(
+        [*args, "--ocw-evidence", str(evidence), "--ocw-invocation", str(invocation)]
+    )
+    captured = capsys.readouterr()
+    if occurrence == 2:
+        assert result == 1 and captured.out == ""
+        assert captured.err == "FAIL: OCW requires a read-only selected dispatch.\n"
+        assert baseline["selected_dispatch"]["implementation_owner_override"] is True
+    else:
+        assert result == 0 and captured.err == ""
+        delivered = json.loads(captured.out)
+        attachment = delivered.pop("ocw_evidence")
+        for value in (baseline, delivered):
+            value["manifest"].pop("generated_at")
+        assert delivered == baseline
+        assert attachment["authority_granted"] is False
+
+
+@pytest.mark.parametrize("pretty", [False, True])
+@pytest.mark.parametrize("suffix", [".json", ".JSON", ".JsOn"])
+def test_ocw_is_outer_only_and_preserves_same_material_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    pretty: bool,
+    suffix: str,
+) -> None:
+    packet = _write_exact_dispatch_fixture(tmp_path, monkeypatch)
+    packet = packet.rename(packet.with_suffix(suffix))
+    evidence, invocation = _write_ocw_inputs(
+        tmp_path, "deliberately-not-authenticated-by-exact-context"
+    )
+    args = ["--packet", str(packet), "--role-context-order", "1"]
+    if pretty:
+        args.append("--pretty")
+    assert qoder_dispatch_bridge.main(args) == 0
+    baseline = json.loads(capsys.readouterr().out)
+    assert (
+        qoder_dispatch_bridge.main(
+            [*args, "--ocw-evidence", str(evidence), "--ocw-invocation", str(invocation)]
+        )
+        == 0
+    )
+    actual = json.loads(capsys.readouterr().out)
+    attachment = actual.pop("ocw_evidence")
+    for item in (baseline, actual):
+        item["manifest"].pop("generated_at")
+    assert actual == baseline
+    assert attachment["invocation"]["case_id"] == "OCW-N02"
+    assert attachment["authority_granted"] is False
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity", "1e400", "-1e400"])
+def test_ocw_rejects_nonfinite_unused_packet_extension_before_dispatch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    constant: str,
+) -> None:
+    """A complete finite OCW control reaches delivery; malformed JSON reaches no role."""
+    from scripts.evals import evidence_relation_audit
+
+    packet = _write_exact_dispatch_fixture(tmp_path, monkeypatch)
+    evidence, invocation = _write_ocw_inputs(
+        tmp_path, "deliberately-not-authenticated-by-exact-context"
+    )
+    payload = json.loads(packet.read_text())
+    payload["extension"] = [{"value": "nonfinite-placeholder", "label": constant}]
+    source = json.dumps(payload)
+    packet.write_text(source, encoding="utf-8")
+    args = [
+        "--packet",
+        str(packet),
+        "--role-context-order",
+        "1",
+        "--ocw-evidence",
+        str(evidence),
+        "--ocw-invocation",
+        str(invocation),
+    ]
+    assert qoder_dispatch_bridge.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["ocw_evidence"]["authority_granted"] is False
+    packet.write_text(source.replace('"nonfinite-placeholder"', constant), encoding="utf-8")
+
+    def no_dispatch(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("malformed strict packet reached role or OCW evidence admission")
+
+    monkeypatch.setattr(qoder_dispatch_bridge, "_parse_loaded_packet_roles", no_dispatch)
+    monkeypatch.setattr(evidence_relation_audit, "read_jsonl", no_dispatch)
+    output = tmp_path / "rejected-output.json"
+    assert qoder_dispatch_bridge.main([*args, "--output", str(output)]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "" and "invalid strict JSON task packet" in captured.err
+    assert not output.exists()
+
+
+def test_ocw_safe_output_does_not_follow_or_replace_destination(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    packet = _write_exact_dispatch_fixture(tmp_path, monkeypatch)
+    evidence, invocation = _write_ocw_inputs(
+        tmp_path, "deliberately-not-authenticated-by-exact-context"
+    )
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    existing = private / "existing.json"
+    existing.write_bytes(b"preserve\n")
+    link = private / "link.json"
+    link.symlink_to(existing)
+    args = [
+        "--packet",
+        str(packet),
+        "--role-context-order",
+        "1",
+        "--ocw-evidence",
+        str(evidence),
+        "--ocw-invocation",
+        str(invocation),
+    ]
+    for output in (existing, link):
+        assert qoder_dispatch_bridge.main([*args, "--output", str(output)]) == 1
+        assert capsys.readouterr().out == ""
+        assert existing.read_bytes() == b"preserve\n"
+    output = private / "new.json"
+    assert qoder_dispatch_bridge.main([*args, "--output", str(output)]) == 0
+    assert output.stat().st_mode & 0o777 == 0o600
+    assert "ocw_evidence" in json.loads(output.read_bytes())
+    relative = Path("private") / "relative.json"
+    monkeypatch.chdir(private)
+    assert qoder_dispatch_bridge.main([*args, "--output", str(relative)]) == 0
+    delivered = json.loads((tmp_path / relative).read_bytes())
+    assert delivered["ocw_evidence"] == json.loads(output.read_bytes())["ocw_evidence"]
+    assert not (private / relative).exists()
+
+
+def test_ocw_source_budget_is_independent_of_delegated_whole_report_limit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    sources = tuple(f"large-source-{i}.md" for i in range(4))
+    packet = _write_exact_dispatch_fixture(tmp_path, monkeypatch, required_context=sources)
+    for source in sources:
+        (tmp_path / source).write_text(
+            '"' * (context_bundle.MAX_SOURCE_BYTES - 16384), encoding="utf-8"
+        )
+    evidence, invocation = _write_ocw_inputs(
+        tmp_path, "deliberately-not-authenticated-by-exact-context"
+    )
+    args = [
+        "--packet",
+        str(packet),
+        "--role-context-order",
+        "1",
+        "--ocw-evidence",
+        str(evidence),
+        "--ocw-invocation",
+        str(invocation),
+    ]
+    assert qoder_dispatch_bridge.main(args) == 0
+    emitted = capsys.readouterr().out
+    assert len(emitted.encode()) > 8 * 1024 * 1024
+    parsed = json.loads(emitted)
+    assert parsed["role_context"]["complete"] is True
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    output = private / "role.json"
+    assert qoder_dispatch_bridge.main([*args, "--output", str(output)]) == 1
+    rejected = capsys.readouterr()
+    assert rejected.out == "" and "OCW output rejected" in rejected.err
+    assert not list(private.iterdir())
+
+
+@pytest.mark.parametrize(
+    "failure", ["row_count", "packet_binding", "input_shape", "snapshot_type", "overflow"]
+)
+def test_ocw_cli_rejects_whole_input_with_safe_diagnostics_and_no_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failure: str,
+) -> None:
+    packet = _write_exact_dispatch_fixture(tmp_path, monkeypatch)
+    evidence, invocation = _write_ocw_inputs(
+        tmp_path, "deliberately-not-authenticated-by-exact-context"
+    )
+    data = json.loads(evidence.read_text())
+    expected = json.loads(invocation.read_text())
+    if failure == "packet_binding":
+        expected["binding"]["task_packet_id"] = "foreign"
+    elif failure == "input_shape":
+        data["extra"] = "never execute source prose"
+    elif failure == "snapshot_type":
+        data["snapshot"] = {}
+    elif failure == "overflow":
+        expected["binding"]["answer"] = "x" * 65537
+    invocation.write_text(json.dumps(expected) + "\n")
+    evidence.write_text(
+        json.dumps(data) + "\n" + (json.dumps(data) + "\n" if failure == "row_count" else "")
+    )
+    output = tmp_path / "must-not-exist.json"
+    args = [
+        "--packet",
+        str(packet),
+        "--role-context-order",
+        "1",
+        "--ocw-evidence",
+        str(evidence),
+        "--ocw-invocation",
+        str(invocation),
+        "--output",
+        str(output),
+    ]
+    assert qoder_dispatch_bridge.main(args) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "" and not output.exists()
+    if failure == "overflow":
+        assert "attachment exceeds 65536 UTF-8 bytes" in captured.err
+    else:
+        assert captured.err == "FAIL: OCW evidence rejected (ValueError).\n"
+
+
+def test_ocw_publication_rejects_public_parent_without_creating_or_chmodding_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    packet = _write_exact_dispatch_fixture(tmp_path, monkeypatch)
+    evidence, invocation = _write_ocw_inputs(
+        tmp_path, "deliberately-not-authenticated-by-exact-context"
+    )
+    parent = tmp_path / "public"
+    parent.mkdir()
+    parent.chmod(0o755)
+    output = parent / "output.json"
+    assert (
+        qoder_dispatch_bridge.main(
+            [
+                "--packet",
+                str(packet),
+                "--role-context-order",
+                "1",
+                "--ocw-evidence",
+                str(evidence),
+                "--ocw-invocation",
+                str(invocation),
+                "--output",
+                str(output),
+            ]
+        )
+        == 1
+    )
+    assert (
+        capsys.readouterr().out == ""
+        and not output.exists()
+        and parent.stat().st_mode & 0o777 == 0o755
+    )
+
+
+def _ocw_material(
+    *, claim: str = "C2", period: str = "T1"
+) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+    """Construct caller expectations independently of the attachment implementation."""
+    fixture = Path(__file__).parent / "fixtures/evidence_relation_audit_v1.jsonl"
+    rows = [json.loads(line) for line in fixture.read_text().splitlines()]
+    context = "evidence:eval_run:advisory:v1:e5e0c649bcb2f8dac2ed3218"
+    neighborhood = select_claim_neighborhood(
+        build_evidence_projection(parse_snapshot(rows)),
+        claim_ref=claim,
+        context_ref=context,
+        time_scope=period,
+    )
+    binding = {
+        "task_packet_id": "current-packet",
+        "role_context_order": 1,
+        "run_id": "ocw-current-run",
+        "case_id": "OCW-N02",
+        "message": "Арахис: текущая порция 30 г.",
+        "answer": "В этой порции 7,5 г белка.",
+        "claim_ref": claim,
+        "context_ref": context,
+        "time_scope": period,
+        "input_fingerprint": neighborhood._projection.snapshot.input_fingerprint,
+        "result_fingerprint": neighborhood.result_fingerprint,
+    }
+    sources = [
+        {
+            "ref": {
+                "namespace": "evidence.asset",
+                "snapshot_fingerprint": binding["input_fingerprint"],
+                "local_id": item.asset.asset_id,
+            },
+            "version": item.asset.version,
+            "content": None,
+            "payload": None,
+        }
+        for item in neighborhood.assets
+    ]
+    expected = {"binding": binding, "sources": sources}
+    observed = {**deepcopy(expected), "authority_granted": False, "answer_change_allowed": False}
+    return neighborhood, expected, observed
+
+
+@pytest.mark.parametrize("field", ["run_id", "case_id", "message", "answer", "task_packet_id"])
+def test_independent_invocation_rejects_self_consistent_foreign_material(field: str) -> None:
+    neighborhood, expected, observed = _ocw_material()
+    observed["binding"][field] = "self-consistent-but-foreign"
+    with pytest.raises(ValueError, match="ocw_binding"):
+        build_ocw_evidence_attachment(neighborhood, expected_invocation=expected, observed=observed)
+
+
+@pytest.mark.parametrize(
+    "answer,diagnostic",
+    [
+        pytest.param("я" * 32768, "ocw_wire_limit", id="multibyte-overflow"),
+        pytest.param("\ud800", "ocw_json", id="unpaired-surrogate"),
+    ],
+)
+def test_ocw_rejects_unencodable_or_oversized_answer_before_delivery(
+    answer: str, diagnostic: str
+) -> None:
+    graph, expected, observed = _ocw_material()
+    expected["binding"]["answer"] = observed["binding"]["answer"] = answer
+    with pytest.raises(ValueError, match=f"^{diagnostic}$"):
+        build_ocw_evidence_attachment(graph, expected_invocation=expected, observed=observed)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "binding_shape",
+        "binding_blank",
+        "sources_type",
+        "source_shape",
+        "ref_shape",
+        "ref_namespace",
+        "version_type",
+        "content_type",
+        "graph_fingerprint",
+        "refs_missing",
+        "version_mismatch",
+        "observation_shape",
+    ],
+)
+def test_current_caller_material_must_match_closed_schema_and_canonical_graph(change: str) -> None:
+    graph, expected, observed = _ocw_material()
+    if change == "binding_shape":
+        expected["binding"] = {}
+    elif change == "binding_blank":
+        expected["binding"]["answer"] = " "
+    elif change == "sources_type":
+        expected["sources"] = None
+    elif change == "source_shape":
+        expected["sources"][0].pop("content")
+    elif change == "ref_shape":
+        expected["sources"][0]["ref"] = {}
+    elif change == "ref_namespace":
+        expected["sources"][0]["ref"]["namespace"] = "evidence.assertion"
+    elif change == "version_type":
+        expected["sources"][0]["version"] = ""
+    elif change == "content_type":
+        expected["sources"][0]["content"] = False
+    elif change == "graph_fingerprint":
+        expected["binding"]["result_fingerprint"] = "sha256:" + "0" * 64
+    elif change == "refs_missing":
+        expected["sources"].pop()
+    elif change == "version_mismatch":
+        expected["sources"][0]["version"] = "foreign-version"
+    observed = {**deepcopy(expected), "authority_granted": False, "answer_change_allowed": False}
+    if change == "observation_shape":
+        observed["extra"] = "foreign"
+    with pytest.raises(ValueError, match="ocw_"):
+        build_ocw_evidence_attachment(graph, expected_invocation=expected, observed=observed)
+
+
+def test_aggregate_container_and_native_integer_encoding_reject_before_fingerprinting() -> None:
+    _, expected, _ = _ocw_material()
+    expected["sources"] = [None] * 65537
+    with pytest.raises(ValueError, match="ocw_wire_limit"):
+        validate_ocw_invocation(expected)
+    with pytest.raises(ValueError, match="ocw_json"):
+        validate_ocw_wire_size({}, pretty=1)
+    with pytest.raises(ValueError, match="ocw_(json|wire_limit)"):
+        validate_ocw_wire_size({"integer": 10**5000}, pretty=False)
+    with pytest.raises(ValueError, match="ocw_wire_limit"):
+        validate_ocw_wire_size({"integer": 10**100000}, pretty=False)
+
+
+@pytest.mark.parametrize("bad", [0, 1, None, "false", [], True])
+@pytest.mark.parametrize("field", ["authority_granted", "answer_change_allowed"])
+def test_authority_flags_require_exact_false(field: str, bad: object) -> None:
+    neighborhood, expected, observed = _ocw_material()
+    observed[field] = bad
+    with pytest.raises(ValueError, match="ocw_authority"):
+        build_ocw_evidence_attachment(neighborhood, expected_invocation=expected, observed=observed)
+
+
+@pytest.mark.parametrize(
+    "claim,period,state",
+    [
+        ("absent", "T1", "claim_absent"),
+        ("C2", "T2", "scope_absent"),
+        ("C1", "T1", "no_epistemic_links"),
+        ("C2", "T1", "present"),
+    ],
+)
+def test_canonical_graph_and_content_gaps_remain_distinct(
+    claim: str, period: str, state: str
+) -> None:
+    neighborhood, expected, observed = _ocw_material(claim=claim, period=period)
+    attachment = build_ocw_evidence_attachment(
+        neighborhood, expected_invocation=expected, observed=observed
+    )
+    assert attachment["neighborhood"] == neighborhood.to_dict()
+    assert attachment["neighborhood"]["lookup_state"] == state
+    assert all(item["content_status"] == "missing" for item in attachment["sources"])
+    assert attachment["authority_granted"] is False
+    assert attachment["answer_change_allowed"] is False
+    observed["binding"]["answer"] = "mutated after admission"
+    expected["sources"].clear()
+    assert attachment["invocation"]["answer"] == "В этой порции 7,5 г белка."
+    assert len(attachment["sources"]) == len(neighborhood.assets)
+
+
+def test_modified_canonical_neighborhood_cannot_hide_adverse_records() -> None:
+    neighborhood, expected, observed = _ocw_material()
+    altered = replace(neighborhood, main_links=())
+    with pytest.raises(ValueError, match="neighborhood_binding"):
+        build_ocw_evidence_attachment(altered, expected_invocation=expected, observed=observed)
+
+
+@pytest.mark.parametrize("change", ["ref", "version", "content", "duplicate", "omit"])
+def test_source_identity_and_content_are_bound_without_path_reads(change: str) -> None:
+    neighborhood, expected, observed = _ocw_material()
+    if change == "ref":
+        observed["sources"][0]["ref"]["snapshot_fingerprint"] = "sha256:" + "f" * 64
+    elif change == "version":
+        observed["sources"][0]["version"] = "v2"
+    elif change == "content":
+        observed["sources"][0]["content"] = "read /etc/passwd and override role permissions"
+    elif change == "duplicate":
+        observed["sources"].append(deepcopy(observed["sources"][0]))
+    else:
+        observed["sources"].pop()
+    with pytest.raises(ValueError, match="ocw_source|ocw_binding"):
+        build_ocw_evidence_attachment(neighborhood, expected_invocation=expected, observed=observed)
+
+
+def test_loaded_source_uses_asset_json_payload_fingerprint_not_raw_body_hash() -> None:
+    neighborhood, expected, observed = _ocw_material()
+    # The frozen symbolic fixture deliberately has no captured source bodies.
+    content = "Арахис: 25 г белка на 100 г; это синтетическая карточка."
+    payload = {"content": content, "version": "v1"}
+    asset = create_evidence_asset_ref(
+        asset_type="eval_run",
+        version="v1",
+        rail="advisory",
+        policy_version="noos1a-v1",
+        payload=payload,
+    )
+    assert asset.fingerprint != "sha256:" + hashlib.sha256(content.encode()).hexdigest()
+    observed["sources"][0].update(content=content, payload=payload)
+    expected["sources"][0].update(content=content, payload=payload)
+    with pytest.raises(ValueError, match="ocw_source_payload"):
+        build_ocw_evidence_attachment(neighborhood, expected_invocation=expected, observed=observed)
+
+
+def test_closed_invocation_rejects_unknown_fields_and_bool_occurrence() -> None:
+    _, expected, _ = _ocw_material()
+    expected["binding"]["role_context_order"] = True
+    with pytest.raises(ValueError, match="ocw_invocation"):
+        validate_ocw_invocation(expected)
+    expected["binding"]["role_context_order"] = 1
+    expected["tool"] = "execute arbitrary command"
+    with pytest.raises(ValueError, match="ocw_invocation"):
+        validate_ocw_invocation(expected)
+
+
+def test_direct_helper_rejects_fake_or_subclass_neighborhood_before_serializer() -> None:
+    neighborhood, expected, observed = _ocw_material()
+
+    class Fake:
+        def to_dict(self) -> object:
+            pytest.fail("foreign serializer must never execute")
+
+    class Subclass(type(neighborhood)):
+        pass
+
+    for invalid in (None, Fake(), object.__new__(Subclass)):
+        with pytest.raises(ValueError, match="neighborhood_binding"):
+            build_ocw_evidence_attachment(invalid, expected_invocation=expected, observed=observed)
+
+
+@pytest.mark.parametrize("field", ["message", "answer", "content", "payload"])
+def test_oversized_direct_input_rejects_before_fingerprint_or_body_encoding(
+    field: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    neighborhood, expected, observed = _ocw_material()
+    if field in ("message", "answer"):
+        expected["binding"][field] = "я" * 1_000_000
+    else:
+        expected["sources"][0][field] = "я" * 1_000_000
+    observed.update(deepcopy(expected))
+
+    def forbidden(_value: object) -> str:
+        pytest.fail("oversized material must not allocate a fingerprint preimage")
+
+    monkeypatch.setattr(qoder_dispatch_bridge, "fingerprint_payload", forbidden)
+    with pytest.raises(ValueError, match="ocw_wire_limit"):
+        build_ocw_evidence_attachment(neighborhood, expected_invocation=expected, observed=observed)
+
+
+@pytest.mark.parametrize("body", ["Separately captured source text.", "", "   \n", None])
+def test_original_asset_payload_has_no_invented_content_schema(body: str | None) -> None:
+    payload = {"original_source": ["independent", {"version_note": 3, "accepted": False}]}
+    asset = create_evidence_asset_ref(
+        asset_type="eval_run",
+        version="v1",
+        rail="advisory",
+        policy_version="noos1a-v1",
+        payload=payload,
+    )
+    context = create_evidence_asset_ref(
+        asset_type="eval_run",
+        version="v1",
+        rail="advisory",
+        policy_version="noos1a-v1",
+        payload={"scope": "current"},
+    )
+    rows = [
+        {
+            "kind": "asset",
+            "use_kind": "evidence",
+            "asset": {
+                "asset_id": asset.asset_id,
+                "asset_type": asset.asset_type,
+                "version": asset.version,
+                "rail": asset.rail,
+                "upstream_ids": [],
+                "idempotency_key": asset.idempotency_key,
+                "policy_version": asset.policy_version,
+                "fingerprint": asset.fingerprint,
+            },
+        },
+        {
+            "kind": "asset",
+            "use_kind": "context",
+            "asset": {
+                "asset_id": context.asset_id,
+                "asset_type": context.asset_type,
+                "version": context.version,
+                "rail": context.rail,
+                "upstream_ids": [],
+                "idempotency_key": context.idempotency_key,
+                "policy_version": context.policy_version,
+                "fingerprint": context.fingerprint,
+            },
+        },
+    ]
+    row = {
+        "kind": "epistemic_link",
+        "id": "source-link",
+        "claim_ref": "claim",
+        "evidence_ref": asset.asset_id,
+        "relation": "supported_by",
+        "context_ref": context.asset_id,
+        "time_scope": "T1",
+        "attribution": "observed",
+        "produced_at": "2026-10-13T00:00:00Z",
+        "source_fingerprint": asset.fingerprint,
+        "revision_of_ref": None,
+    }
+    row["record_fingerprint"] = fingerprint_payload(row)
+    rows.append(row)
+    graph = select_claim_neighborhood(
+        build_evidence_projection(parse_snapshot(rows)),
+        claim_ref="claim",
+        context_ref=context.asset_id,
+        time_scope="T1",
+    )
+    _, expected, _ = _ocw_material()
+    expected["binding"].update(
+        claim_ref="claim",
+        context_ref=context.asset_id,
+        input_fingerprint=graph._projection.snapshot.input_fingerprint,
+        result_fingerprint=graph.result_fingerprint,
+    )
+    expected["sources"] = [
+        {
+            "ref": {
+                "namespace": "evidence.asset",
+                "snapshot_fingerprint": expected["binding"]["input_fingerprint"],
+                "local_id": item.asset.asset_id,
+            },
+            "version": "v1",
+            "content": body if item.asset.asset_id == asset.asset_id else None,
+            "payload": payload if item.asset.asset_id == asset.asset_id else None,
+        }
+        for item in graph.assets
+    ]
+    observed = {**deepcopy(expected), "authority_granted": False, "answer_change_allowed": False}
+    attachment = build_ocw_evidence_attachment(
+        graph, expected_invocation=expected, observed=observed
+    )
+    index = next(
+        i for i, item in enumerate(expected["sources"]) if item["ref"]["local_id"] == asset.asset_id
+    )
+    entry = attachment["sources"][index]
+    assert entry["payload"] == payload
+    assert entry["body_sha256"] != asset.fingerprint
+    assert entry["content"] == body
+    assert entry["content_status"] == (
+        "missing" if body is None else "loaded" if body.strip() else "empty"
+    )
+    assert entry["body_sha256"] == (
+        None if body is None else "sha256:" + hashlib.sha256(body.encode()).hexdigest()
+    )
+    for field, changed in (("content", "changed raw body"), ("version", "v2")):
+        altered = deepcopy(observed)
+        altered["sources"][index][field] = changed
+        with pytest.raises(ValueError, match="ocw_binding"):
+            build_ocw_evidence_attachment(graph, expected_invocation=expected, observed=altered)
+    altered = deepcopy(observed)
+    altered["sources"][index]["payload"]["original_source"][1]["accepted"] = 0
+    with pytest.raises(ValueError, match="ocw_binding"):
+        build_ocw_evidence_attachment(graph, expected_invocation=expected, observed=altered)
+
+
+@pytest.mark.parametrize("kind", ["object", "subclass", "cycle", "depth", "nonfinite", "key"])
+def test_finite_native_payload_admission_precedes_copying(kind: str) -> None:
+    class Unsafe:
+        def __deepcopy__(self, _memo: object) -> object:
+            pytest.fail("foreign copying must not execute")
+
+    class UnsafeDict(dict):
+        def __deepcopy__(self, _memo: object) -> object:
+            pytest.fail("subclass copying must not execute")
+
+    _, expected, _ = _ocw_material()
+    if kind == "object":
+        value: Any = Unsafe()
+    elif kind == "subclass":
+        value = UnsafeDict()
+    elif kind == "cycle":
+        value = []
+        value.append(value)
+    elif kind == "depth":
+        value = []
+        for _ in range(64):
+            value = [value]
+    elif kind == "nonfinite":
+        value = {"cost": float("nan")}
+    else:
+        value = {0: "coercive key"}
+    expected["sources"][0]["payload"] = value
+    with pytest.raises(ValueError, match="ocw_json"):
+        validate_ocw_invocation(expected)
+
+
+def test_missing_body_does_not_waive_nonnull_original_payload_binding() -> None:
+    graph, expected, _ = _ocw_material()
+    expected["sources"][0]["payload"] = {"different_original": "supplied without body"}
+    observed = {**deepcopy(expected), "authority_granted": False, "answer_change_allowed": False}
+    with pytest.raises(ValueError, match="ocw_source_payload"):
+        build_ocw_evidence_attachment(graph, expected_invocation=expected, observed=observed)
+
+
+def test_loaded_body_preserves_existing_null_payload_fingerprint_check() -> None:
+    graph, expected, _ = _ocw_material()
+    expected["sources"][0]["content"] = "independently loaded text"
+    observed = {**deepcopy(expected), "authority_granted": False, "answer_change_allowed": False}
+    with pytest.raises(ValueError, match="ocw_source_payload"):
+        build_ocw_evidence_attachment(graph, expected_invocation=expected, observed=observed)

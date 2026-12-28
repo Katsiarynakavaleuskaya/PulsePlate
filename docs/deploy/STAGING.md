@@ -1,6 +1,6 @@
 # 🚀 Staging Server Setup Guide
 
-## Protected PostgreSQL staging contract v5
+## Staging deployment contract v6 and PostgreSQL storage v5
 
 This section owns the current bootstrap for existing DigitalOcean staging
 Droplet `594869239` (`pulseplate-staging-fra1-01`, FRA1). Production hosts and
@@ -32,8 +32,9 @@ Copy these paths from the same verified merged revision under
   becomes `docker-compose.staging.yaml`; `deploy/Caddyfile` becomes `Caddyfile`.
 - `scripts/ops/postgres_backup.sh`, `scripts/ops/postgres_restore.sh` and
   `scripts/ops/check_staging_security.py` retain their `scripts/ops/` paths.
-- `scripts/ci/check_pgvector_attestations.py` and
-  `scripts/ci/check_docker_provenance_attestation.py` retain `scripts/ci/`.
+- `scripts/ci/check_pgvector_attestations.py`,
+  `scripts/ci/check_docker_provenance_attestation.py` and
+  `scripts/ci/prometheus_source_image.py` retain `scripts/ci/`.
 - `deploy/postgres-pgvector/image-manifest.json` and `pg_hba.conf` become
   `postgres-pgvector/image-manifest.json` and `postgres-pgvector/pg_hba.conf`.
 - `deploy/prometheus/prometheus.yml` and `image-manifest.json` become the
@@ -244,10 +245,62 @@ before stopping any product writers. A new password file cannot change a
 persisted PostgreSQL role password. Incompatible credentials or legacy TLS
 setups HOLD for an explicit verified migration that preserves the existing
 data; deployment does not rotate credentials or fall back to plaintext.
-After admission it waits for the database, migrates and checks an
+For the exact current PostgreSQL reference, Docker may report either its frozen
+config digest or frozen platform manifest digest as the container image ID. Both
+forms require `docker image inspect` of the exact frozen reference, with the
+returned ID matching the existing container's image ID and with canonical
+repository digest, platform and runtime metadata. Missing or conflicting
+identity causes HOLD before product writers are stopped.
+
+The one-shot `staging_runtime_diagnostics.py` observer separately checks the
+running app and PostgreSQL generation without deploying. For Compose versions
+affected by [docker/compose#14001](https://github.com/docker/compose/issues/14001),
+`config --hash app` may omit the app's `env_file` while the container label
+includes its resolved values. The observer keeps bounded resolved Compose
+JSON in memory, verifies its unchanged stdin roundtrip, and compares the
+resolved service hashes to the exact container labels. Every observation
+requires the installed root-owned Compose file to have the exact reviewed
+SHA-256 `2e39516d94a867c914a6eab8cf31d2f5af9c32f2b704d3c6c3505ac4479c6f66`.
+Those exact source bytes define one protected app `.env` file and no PostgreSQL
+`env_file`. For its read-only Compose rendering, the observer overrides stale
+image and env-file settings with the protected staging `.env` path and the
+ordered backend and Caddy targets published by [CD run 50776573645](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50776573645)
+from main commit `1bdcd7fc0fb91cb7b2726f923169fc00760b697a`.
+
+- Backend: `ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:3e94abf0f8e50e1d40b5152dcef81c42d3fa6a84a6dad1ade95ac3c0ec916569`
+- Caddy: `ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:133ff518c7b3d3a6539e8d81d4fd66e151af1a87a8edde526aee815e52b6dde0`
+
+The previous deployment used [CD run 36628510436](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/36628510436)
+from `e6d16df698ba30d14e7b40b42f6e16c4df5728b2`. The observer rejects that
+pair and mixed versions in the rendered Compose model. Publication alone
+does not establish installation. The observer also checks the running app's
+image reference. Verify the running Caddy container separately.
+
+A future Compose or published image epoch requires a reviewed pin update
+in the same PR. The app's resolved hash must match its container label;
+PostgreSQL native, resolved and container hashes must all match. The observer
+rechecks both models, all four hashes, file generation and container identity
+after the app probe. Any mismatch fails without a JSON success report. It never
+publishes the rendered model or its environment; a complete observation alone
+does not assert health.
+After deploy admission, `deploy.sh` waits for the database, migrates and checks an
 actual TLS session through the application before exposure. Respect existing
 staging enablement and public-release locks; this work does not authorize a
 production rollout or public release.
+
+In external scheduler mode, the staging worker has `healthcheck: disable: true`.
+Do not use `docker compose up --wait` as its acceptance gate: Compose may reject
+a running container without a health state. The deploy starts the worker once
+with `--pull never --no-deps`, then checks the exact local backend image ID,
+unique staging app/worker labels, expected worker config hash, disabled health
+configuration, typed `Running=true`, `Status=running`, `ExitCode=0`, no OOM, and
+a stable container generation before starting Caddy. After HTTPS `/ready`, it
+rechecks that same generation without another worker `up`. Failure holds the
+deploy; a timeout or post-Caddy failure can leave a partial running state, so
+inspect before any separately authorized recovery. These checks prove container
+state and identity, not that the scheduled job completed a cycle. The native
+Docker probe and deterministic test cover this disabled-health configuration;
+they do not authorize a staging deploy.
 
 Install `deploy/systemd/pulseplate-staging-postgres-backup.service.example`
 as `pulseplate-postgres-backup.service` plus the existing daily timer. The
@@ -455,7 +508,8 @@ sudo install -o root -g root -m 0755 scripts/ops/postgres_backup.sh /srv/pulsepl
 sudo install -o root -g root -m 0755 scripts/ops/postgres_restore.sh /srv/pulseplate-staging/scripts/ops/
 sudo install -o root -g root -m 0644 scripts/ops/check_staging_security.py /srv/pulseplate-staging/scripts/ops/
 sudo install -o root -g root -m 0644 scripts/ci/check_pgvector_attestations.py \
-  scripts/ci/check_docker_provenance_attestation.py /srv/pulseplate-staging/scripts/ci/
+  scripts/ci/check_docker_provenance_attestation.py \
+  scripts/ci/prometheus_source_image.py /srv/pulseplate-staging/scripts/ci/
 sudo install -o root -g root -m 0644 deploy/postgres-pgvector/image-manifest.json /srv/pulseplate-staging/postgres-pgvector/
 sudo install -o root -g root -m 0444 deploy/postgres-pgvector/pg_hba.conf /srv/pulseplate-staging/postgres-pgvector/
 sudo install -o root -g root -m 0644 deploy/prometheus/prometheus.yml deploy/prometheus/image-manifest.json \
@@ -646,11 +700,11 @@ ssh -i ~/.ssh/pulseplate_staging user@your-server-ip
 Set the **Environment variable** (Settings → Environments → staging → Environment variables):
 
 - `WEB_IOS_RELEASE_READY` = `false` (default). Keep this `false` until both web and iOS are release-ready.
-- `STAGING_DEPLOY_ENABLED` = `true` — enables SSH deploy logic, but deploy still runs only when all three rollout gates are true.
+- `STAGING_DEPLOY_ENABLED` must be `true` for either SSH path. Automatic CD also requires both other rollout gates.
 - `STAGING_ATTESTED_DIGEST_READY` = `false` (default). Set this to `true` only after the server-local two-digest deploy contract, marker, Compose file, Caddyfile, and deploy script have been synchronized and verified.
 - `STAGING_DEPLOY_REQUIRED` = `true|false` (optional, default `false`) — controls whether a failed staging SSH deploy should fail the whole CD workflow. Keep `false` for non-blocking staging; set `true` when staging deploy must be strict/blocking.
 
-**Build-only policy (canonical):**
+**Automatic CD on push to main**
 - Unless `WEB_IOS_RELEASE_READY=true`, `STAGING_DEPLOY_ENABLED=true`, and `STAGING_ATTESTED_DIGEST_READY=true`, CD remains in build/validation mode (image build+push only, no staging SSH deploy).
 - When all three rollout gates are true, deploy runs only when every required staging secret is present.
 - If `STAGING_DEPLOY_REQUIRED=true`, a missing rollout gate or required secret fails the workflow instead of silently skipping deployment.
@@ -707,7 +761,65 @@ Evidence: `deploy/Caddyfile.production:25`, `deploy/docker-compose.production.ya
 
 ## 🧪 Test Deployment
 
-### Manual Test
+### Protected manual staging
+
+The repository owner or their authorized agent can initiate one deployment
+before Web and iOS release readiness. This operation reuses the published
+pair in [CD run 50776573645](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50776573645).
+The source is `1bdcd7fc0fb91cb7b2726f923169fc00760b697a`. The controller
+is the separately reviewed, current protected main revision. A later build
+never substitutes its images. A new pair needs a new review.
+
+1. Check the staging network path, administrator key, independently verified
+   ED25519 fingerprint, backup timer, encrypted storage and current installed
+   bundle. Confirm access from the actual job runner. An operator's SSH
+   session from a different machine cannot establish this. The workflow does
+   not change firewall rules or register runners. Stop if the route is
+   uncertain. Keep SSH limited to approved addresses.
+2. Require the existing protected `staging` environment, deployment branch
+   policy, `STAGING_DEPLOY_ENABLED=true` and `STAGING_ATTESTED_DIGEST_READY=true`.
+   Set `STAGING_MANUAL_CONTROLLER_SHA` to the full reviewed main SHA only
+   for the approved window. Leave it unset at other times. Preserve
+   `WEB_IOS_RELEASE_READY` and `STAGING_DEPLOY_REQUIRED`. Every selected step
+   in this manual operation is mandatory even if automatic SSH is optional.
+3. The agent dispatches `staging-manual.yml` on `main` under the owner's
+   authenticated identity with `controller_sha`, `source_run=50776573645`
+   and `deploy=false`. Keep the returned run ID. The job verifies the
+   original CD job, the exact retained attestation artifact, provenance
+   and SBOM results for both images, server identity, marker and native v6
+   preflight. The host must match all 25 files from the original release.
+   Check the controller's reviewed Alertmanager helper and staging wrapper
+   separately against their pinned hashes and Git modes. The remaining 23
+   files must match the release in both the controller and checkout. If the 14-day artifact is missing or
+   expired, stop. A successful dry run proves neither registry access on
+   the host nor a running release.
+4. For the approved cutover, submit a fresh dispatch with the same selection
+   and `deploy=true`. Both paths serialize with `cd-build-main`. After
+   successful preflight and a second release check, the apply step supplies
+   the environment's read-only registry credential directly to the verified
+   host over SSH. Before recording the attempt, the host uses a temporary
+   registry configuration to log in and read every selected manifest.
+   Denied access stops the operation before the durable receipt or any
+   service change. Once access is confirmed, the host uses an exclusive
+   `/var/lib/pulseplate-manual-staging-50776573645` directory before the
+   driver starts. Inspect that receipt on any error or disconnect. Never
+   delete it to retry. Preserve the original failure and check backup,
+   PostgreSQL, migration and writer state before deciding on recovery.
+5. Verify the apply step itself, Caddy and app identities, worker, PostgreSQL,
+   monitoring, HTTPS responses and the fresh OPS-03A report. Require
+   `complete`, verified database and role, TLS, HTTP 200 and empty
+   `errors` and `unknowns`. Remove the temporary controller authorization
+   on completion or failure. Independently confirm expiry of any separately
+   approved temporary network access. Production and release tags stay
+   outside this operation.
+
+After an actual change to the application process, follow the
+[daily checkpoint procedure](OPERATIONAL_SIGNALS.md#daily-checkpoint).
+Keep prior evidence, bind both installed services to the selected pair,
+record a new private baseline and verify the next ordinary scheduled run.
+Never rotate a baseline automatically in response to a failure.
+
+### Operator shell test on the staging host
 
 ```bash
 # On your server

@@ -54,6 +54,7 @@ updates:
           - "tenacity"
           - "click"
           - "email-validator"
+          - "dnspython"
           - "nh3"
         update-types:
           - "minor"
@@ -115,6 +116,8 @@ updates:
           - "pip-tools"
           - "pip-audit"
           - "pre-commit"
+          - "virtualenv"
+          - "filelock"
           - "bandit"
           - "detect-secrets"
           - "distlib"

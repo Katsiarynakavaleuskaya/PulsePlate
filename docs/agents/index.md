@@ -21,7 +21,7 @@ All agents default to `auto`; see `docs/agents/model_policy.md`.
 | architecture-specialist | auto | Code structure, architectural patterns, invariant enforcement, design patterns | `.cursor/agents/architecture-specialist.md` | Architecture decisions, pattern design, invariant checks |
 | bug-hunter | auto | Bug detection, CI failures, guard violations, coverage gaps | `.cursor/agents/bug-hunter.md` | Bugs, test failures, quality gates |
 | backend-engineer | auto | Backend FastAPI/core implementation with policy and gate compliance | `.cursor/agents/backend-engineer.md` | Backend feature work, API contracts, policy-safe endpoint updates |
-| frontend-engineer | auto | Frontend implementation in PulsePlate style with token SoT and thin-client rules | `.cursor/agents/frontend-engineer.md` | Web UI/features, frontend contract-safe updates |
+| frontend-engineer | auto | Web and Apple/iOS client implementation with PulsePlate tokens and thin-client rules | `.cursor/agents/frontend-engineer.md` | Web and native iOS UI, contract-safe API integration and platform tests |
 | dev-operator | auto | Terminal-first operator for safe command execution and deterministic diagnostics | `.cursor/agents/dev-operator.md` | Local gate runs, failure triage, evidence capture |
 | qa-engineer-agent | auto | Acceptance/regression owner for deterministic verification, release confidence, and independent review | `.cursor/agents/qa-engineer-agent.md` | Release readiness, regression planning, independent reviewer routing |
 | creative-designer | auto | UI/UX design, brand assets, App Store visuals, marketing creatives | `.cursor/agents/creative-designer.md` | Design, visuals, brand assets |

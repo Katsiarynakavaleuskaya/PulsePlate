@@ -24,19 +24,23 @@ Usage examples::
 from __future__ import annotations
 
 import argparse
+from copy import deepcopy
+import hashlib
 import json
+import math
+import os
 import re
 import sys
 from datetime import datetime, timezone
 from importlib import import_module
 from pathlib import Path, PurePosixPath
-from typing import Any, cast, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, Any, cast, Dict, Iterable, List, Mapping, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from core.evidence.fingerprints import fingerprint_payload
+from core.evidence.fingerprints import _canonical_json_bytes, fingerprint_payload
 from scripts.orchestration.requested_agents import (
     IMPLEMENTATION_OWNER_SLUGS,
     MANDATORY_POST_OPEN_ORDER,
@@ -87,7 +91,6 @@ from scripts.orchestration.native_subagent_bridge import build_native_subagent_b
 from scripts.orchestration.routing_graph_loader import (
     REQUIRED_BOOTSTRAP_LANE,
     load_bootstrap_lane_activations,
-    load_routing_graph,
     require_bootstrap_lane_activation,
 )
 from scripts.orchestration.task_bootstrap import (
@@ -148,6 +151,7 @@ _SHA256_RE = re.compile(r"^sha256:[a-f0-9]{64}$", re.ASCII)
 _L1_IDEMPOTENCY_RE = re.compile(r"^review-invariant-family-relations\.v1:[a-f0-9]{64}$", re.ASCII)
 CURRENT_TASK_PACKET_SCHEMA_VERSION = "3.1"
 MANIFEST_SCHEMA_VERSION = "2.0"
+DISPATCH_MODES = ("analysis", "docs-only", "runtime", "review")
 MANIFEST_CONTRACT_VERSION = "pulseplate.role-dispatch-manifest/v2"
 CONTEXT_MAP_SOURCE_PATH = "docs/orchestration/AGENT_CONTEXT_MAP.md"
 ROUTING_GRAPH_SOURCE_PATH = "docs/orchestration/AGENT_ROUTING_GRAPH.md"
@@ -1787,15 +1791,26 @@ def _load_json_packet(packet_path: Path) -> Optional[Dict[str, Any]]:
     return payload
 
 
-def _load_strict_json_packet(packet_path: Path) -> Dict[str, Any]:
-    """Load one JSON object while rejecting duplicate keys."""
+def _load_strict_json_packet(
+    packet_path: Path, *, source_text: Optional[str] = None
+) -> Dict[str, Any]:
+    """Load one duplicate-free object containing only native finite JSON values."""
 
     try:
         payload: Dict[str, Any] = load_creative_pilot_json_strict(
-            packet_path.read_text(encoding="utf-8")
+            packet_path.read_text(encoding="utf-8") if source_text is None else source_text
         )
+        # The native encoder checks every decoded value, including unused
+        # extensions and numbers that overflowed to infinity during decoding.
+        json.dumps(payload, allow_nan=False)
         return payload
-    except (OSError, UnicodeDecodeError, CreativePilotContractError) as exc:
+    except (
+        OSError,
+        UnicodeDecodeError,
+        CreativePilotContractError,
+        ValueError,
+        RecursionError,
+    ) as exc:
         raise ValueError(f"invalid strict JSON task packet: {exc}") from exc
 
 
@@ -1946,15 +1961,7 @@ def _load_packet_payload(
     """Load a packet once using the caller-designated format."""
 
     if json_designated:
-        if source_text is not None:
-            try:
-                payload = load_creative_pilot_json_strict(source_text)
-            except CreativePilotContractError as exc:
-                raise ValueError(f"invalid strict JSON task packet: {exc}") from exc
-            if not isinstance(payload, dict):
-                raise ValueError("invalid strict JSON task packet: expected object")
-            return payload
-        return _load_strict_json_packet(resolved_packet_path)
+        return _load_strict_json_packet(resolved_packet_path, source_text=source_text)
     return _load_json_packet(resolved_packet_path)
 
 
@@ -2520,6 +2527,256 @@ def _load_creative_pilot_context(
 # ---------------------------------------------------------------------------
 
 
+if TYPE_CHECKING:
+    from core.evidence.federation import ClaimNeighborhoodV1
+
+
+MAX_OCW_BYTES = 65_536
+_OCW_POLICY_VERSION = "ocw1a-consumer-v1"
+_OCW_BINDING_KEYS = frozenset(
+    (
+        "task_packet_id",
+        "role_context_order",
+        "run_id",
+        "case_id",
+        "message",
+        "answer",
+        "claim_ref",
+        "context_ref",
+        "time_scope",
+        "input_fingerprint",
+        "result_fingerprint",
+    )
+)
+_OCW_SOURCE_KEYS = frozenset(("ref", "version", "content", "payload"))
+
+
+def _bound_ocw_material(value: object) -> None:
+    """Cheap aggregate admission before encoding or copying this closed material.
+
+    This counts native container members, string characters and an integer
+    decimal-digit lower bound without formatting the integer; native JSON
+    encoding and the existing fingerprint owner still own JSON semantics. The
+    conservative lower bound rejects oversized/cyclic input without allocating a
+    hash preimage or a UTF-8 copy of its text.
+    """
+    pending = [(value, 0)]
+    count = 0
+    while pending:
+        item, depth = pending.pop()
+        if depth > 32 or type(item) not in (dict, list, str, int, float, bool, type(None)):
+            raise ValueError("ocw_json")
+        if type(item) is float and not math.isfinite(item):
+            raise ValueError("ocw_json")
+        count += 1
+        if type(item) is str:
+            count += len(item)
+        elif type(item) is int:
+            count += max(0, item.bit_length() * 3 // 10 - 1)
+        elif type(item) in (dict, list):
+            collection = cast(dict[str, object] | list[object], item)
+            count += len(collection)
+            if count > MAX_OCW_BYTES:
+                raise ValueError("ocw_wire_limit")
+            if type(item) is dict:
+                if any(type(key) is not str for key in item):
+                    raise ValueError("ocw_json")
+                pending.extend((key, depth + 1) for key in item)
+                pending.extend((child, depth + 1) for child in item.values())
+            else:
+                pending.extend((child, depth + 1) for child in cast(list[object], item))
+        if count > MAX_OCW_BYTES:
+            raise ValueError("ocw_wire_limit")
+
+
+def _ocw_binding(value: object) -> dict[str, Any]:
+    if type(value) is not dict or set(value) != _OCW_BINDING_KEYS:
+        raise ValueError("ocw_invocation")
+    data = cast(dict[str, Any], value)
+    for key, item in data.items():
+        if key == "role_context_order":
+            if type(item) is not int or item < 1:
+                raise ValueError("ocw_invocation")
+        elif type(item) is not str or not item.strip():
+            raise ValueError("ocw_invocation")
+    return deepcopy(data)
+
+
+def _ocw_sources(value: object) -> list[dict[str, Any]]:
+    from core.evidence.federation import QualifiedEvidenceRefV1
+
+    if type(value) is not list or len(value) > 10_000:
+        raise ValueError("ocw_source")
+    sources = cast(list[object], value)
+    result: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for raw in sources:
+        if type(raw) is not dict or set(raw) != _OCW_SOURCE_KEYS:
+            raise ValueError("ocw_source")
+        source = cast(dict[str, Any], raw)
+        ref = source["ref"]
+        if type(ref) is not dict or set(ref) != {"namespace", "snapshot_fingerprint", "local_id"}:
+            raise ValueError("ocw_source")
+        if any(type(ref[key]) is not str for key in ref) or ref["namespace"] != "evidence.asset":
+            raise ValueError("ocw_source")
+        qualified = QualifiedEvidenceRefV1(**ref)
+        qualified.to_dict()
+        key = (qualified.namespace, qualified.snapshot_fingerprint, qualified.local_id)
+        if key in seen:
+            raise ValueError("ocw_source")
+        seen.add(key)
+        version, content, payload = source["version"], source["content"], source["payload"]
+        if type(version) is not str or not version.strip():
+            raise ValueError("ocw_source")
+        if content is not None and type(content) is not str:
+            raise ValueError("ocw_source_payload")
+        result.append(deepcopy(source))
+    return result
+
+
+def validate_ocw_invocation(value: object) -> dict[str, Any]:
+    """Validate caller-owned expectations, without deriving them from observations."""
+    if type(value) is not dict or set(value) != {"binding", "sources"}:
+        raise ValueError("ocw_invocation")
+    _bound_ocw_material(value)
+    data = cast(dict[str, Any], value)
+    return {"binding": _ocw_binding(data["binding"]), "sources": _ocw_sources(data["sources"])}
+
+
+def validate_ocw_wire_size(attachment: dict[str, Any], *, pretty: bool) -> int:
+    """Measure the actual JSON value at outer-envelope depth one; reject whole."""
+    if type(attachment) is not dict or type(pretty) is not bool:
+        raise ValueError("ocw_json")
+    _bound_ocw_material(attachment)
+    encoder = json.JSONEncoder(
+        ensure_ascii=False, indent=2 if pretty else None, sort_keys=False, allow_nan=False
+    )
+    # Native encoding of this one fixed outer member has exactly the same
+    # indentation/escaping as its value in the final multi-member envelope.
+    overhead = len(encoder.encode({"ocw_evidence": None}).encode("utf-8")) - len(b"null")
+    size = 0
+    try:
+        for chunk in encoder.iterencode({"ocw_evidence": attachment}):
+            size += len(chunk.encode("utf-8"))
+            if size - overhead > MAX_OCW_BYTES:
+                raise ValueError("ocw_wire_limit")
+    except (TypeError, UnicodeError, RecursionError) as exc:
+        raise ValueError("ocw_json") from exc
+    except ValueError as exc:
+        if str(exc) == "ocw_wire_limit":
+            raise
+        raise ValueError("ocw_json") from exc
+    return size - overhead
+
+
+def build_ocw_evidence_attachment(
+    neighborhood: ClaimNeighborhoodV1, *, expected_invocation: object, observed: object
+) -> dict[str, Any]:
+    """Deliver one exact current advisory observation and its canonical neighborhood."""
+    from core.evidence.federation import ClaimNeighborhoodV1, QualifiedEvidenceRefV1
+
+    if type(neighborhood) is not ClaimNeighborhoodV1:
+        raise ValueError("neighborhood_binding")
+    expected = validate_ocw_invocation(expected_invocation)
+    if type(observed) is not dict or set(observed) != {
+        "binding",
+        "sources",
+        "authority_granted",
+        "answer_change_allowed",
+    }:
+        raise ValueError("ocw_binding")
+    candidate = cast(dict[str, Any], observed)
+    if (
+        candidate["authority_granted"] is not False
+        or candidate["answer_change_allowed"] is not False
+    ):
+        raise ValueError("ocw_authority")
+    actual = validate_ocw_invocation(
+        {"binding": candidate["binding"], "sources": candidate["sources"]}
+    )
+    validate_ocw_wire_size(expected, pretty=False)
+    validate_ocw_wire_size(actual, pretty=False)
+    if _canonical_json_bytes(actual) != _canonical_json_bytes(expected):
+        raise ValueError("ocw_binding")
+    graph = neighborhood.to_dict()
+    binding = expected["binding"]
+    if (
+        binding["input_fingerprint"] != graph["input_fingerprint"]
+        or binding["result_fingerprint"] != graph["result_fingerprint"]
+        or {key: binding[key] for key in ("claim_ref", "context_ref", "time_scope")}
+        != graph["query"]
+    ):
+        raise ValueError("ocw_binding")
+    sources = expected["sources"]
+    required_refs = [
+        QualifiedEvidenceRefV1(
+            "evidence.asset", binding["input_fingerprint"], item.asset.asset_id
+        ).to_dict()
+        for item in neighborhood.assets
+    ]
+    if [source["ref"] for source in sources] != required_refs:
+        raise ValueError("ocw_source")
+    delivered: list[dict[str, Any]] = []
+    for source, item in zip(sources, neighborhood.assets):
+        if source["version"] != item.asset.version:
+            raise ValueError("ocw_source")
+        content = source["content"]
+        delivered.append(
+            {
+                **source,
+                "content_status": (
+                    "missing" if content is None else "empty" if not content.strip() else "loaded"
+                ),
+                "asset_payload_fingerprint": item.asset.fingerprint,
+            }
+        )
+    attachment: dict[str, Any] = {
+        "schema_version": "pulseplate.ocw-evidence.v1",
+        "asset_type": "context_bundle",
+        "rail": "advisory",
+        "version": "v1",
+        "policy_version": _OCW_POLICY_VERSION,
+        "invocation": binding,
+        "neighborhood": graph,
+        "sources": delivered,
+        "upstream_refs": graph["upstream_refs"],
+        "upstream_binding": "informational_source_refs_only",
+        "replay_behavior": "read_only_exact_invocation",
+        "admission_behavior": "independent_current_binding_and_canonical_neighborhood",
+        "authority_granted": False,
+        "answer_change_allowed": False,
+    }
+    validate_ocw_wire_size(attachment, pretty=False)
+    for source, actual_source, item in zip(delivered, actual["sources"], neighborhood.assets):
+        content = source["content"]
+        # The asset owner's ORIGINAL JSON payload has no invented body schema.
+        # Raw body/version match independent capture expectations separately.
+        if (content is not None or source["payload"] is not None) and fingerprint_payload(
+            source["payload"]
+        ) != item.asset.fingerprint:
+            raise ValueError("ocw_source_payload")
+        if (content is not None or actual_source["payload"] is not None) and fingerprint_payload(
+            actual_source["payload"]
+        ) != item.asset.fingerprint:
+            raise ValueError("ocw_source_payload")
+        source["body_sha256"] = (
+            None
+            if content is None
+            else "sha256:" + hashlib.sha256(content.encode("utf-8")).hexdigest()
+        )
+    validate_ocw_wire_size(attachment, pretty=False)
+    attachment["material_fingerprint"] = fingerprint_payload(attachment)
+    attachment["idempotency_key"] = fingerprint_payload(
+        {
+            "purpose": _OCW_POLICY_VERSION,
+            "invocation": binding,
+            "material_fingerprint": attachment["material_fingerprint"],
+        }
+    )
+    validate_ocw_wire_size(attachment, pretty=False)
+    return attachment
+
+
 def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="role_dispatch_bridge",
@@ -2548,7 +2805,7 @@ def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
 
     parser.add_argument(
         "--mode",
-        choices=("analysis", "docs-only", "runtime", "review"),
+        choices=DISPATCH_MODES,
         default="analysis",
         help="Task mode (default: analysis).",
     )
@@ -2598,7 +2855,30 @@ def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         metavar="REPO_PATH",
         help=("Explicit repo Markdown instruction path for exact context. Repeat as needed."),
     )
+    parser.add_argument(
+        "--oracle-evidence",
+        default=None,
+        help="Optional canonical local oracle linkage receipt for this exact occurrence.",
+    )
 
+    parser.add_argument(
+        "--oracle-material-root",
+        type=Path,
+        default=None,
+        help="Caller-admitted canonical material checkout required for live oracle delivery.",
+    )
+    parser.add_argument(
+        "--ocw-evidence",
+        type=Path,
+        default=None,
+        help="Opt-in bounded JSONL snapshot and observed OCW material.",
+    )
+    parser.add_argument(
+        "--ocw-invocation",
+        type=Path,
+        default=None,
+        help="Independent caller-admitted current OCW invocation JSONL.",
+    )
     return parser.parse_args(argv)
 
 
@@ -2607,6 +2887,26 @@ def main(argv: Optional[List[str]] = None) -> int:
     global _routing_graph, _routing_validation_source
     args = _parse_args(argv)
     exact_context_requested = args.role_context_order is not None
+    ocw_requested = args.ocw_evidence is not None or args.ocw_invocation is not None
+    if ocw_requested and (
+        args.ocw_evidence is None
+        or args.ocw_invocation is None
+        or not args.packet
+        or not _is_json_designated_packet(Path(args.packet))
+        or not exact_context_requested
+    ):
+        print(
+            "FAIL: OCW requires paired inputs, JSON packet and exact occurrence.", file=sys.stderr
+        )
+        return 1
+    if args.oracle_evidence and (
+        not args.packet or not exact_context_requested or Path(args.packet).suffix != ".json"
+    ):
+        print("FAIL: --oracle-evidence requires JSON packet and exact occurrence.", file=sys.stderr)
+        return 1
+    if args.oracle_evidence and args.oracle_material_root is None:
+        print("FAIL: oracle evidence requires caller-admitted material root.", file=sys.stderr)
+        return 1
     if exact_context_requested and args.role_context_order < 1:
         print(
             "FAIL: --role-context-order must be a positive one-based occurrence.", file=sys.stderr
@@ -2865,6 +3165,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
             return 1
         selected = dispatch_sequence[occurrence - 1]
+        if ocw_requested and selected.get("readonly") is not True:
+            print("FAIL: OCW requires a read-only selected dispatch.", file=sys.stderr)
+            return 1
         selected_context = cast(List[str], selected["required_context_paths"])
         try:
             ordinary_packet_context = _packet_required_context_for_exact_delivery(
@@ -2910,13 +3213,112 @@ def main(argv: Optional[List[str]] = None) -> int:
             "role_context": role_context,
             "context_io_metrics": context_metrics.as_dict(),
         }
+        if args.oracle_evidence:
+            from scripts.orchestration.pr_oracle_attachment import validate_oracle_evidence
+            from scripts.orchestration.experiment_runner_dispatch import DispatchError
+
+            try:
+                selected_context_output["experiment_runner_oracle"] = validate_oracle_evidence(
+                    args.oracle_evidence,
+                    packet=cast(str, packet_relative_path),
+                    selected_dispatch={
+                        key: selected[key]
+                        for key in (
+                            "order",
+                            "role_slug",
+                            "readonly",
+                            "implementation_owner_override",
+                        )
+                    },
+                    mode=args.mode,
+                    implementation_owners=tuple(implementation_owner_slugs),
+                    material_root=args.oracle_material_root,
+                )
+            except (OSError, ValueError, KeyError, TypeError, DispatchError) as exc:
+                print(f"FAIL: oracle evidence rejected ({type(exc).__name__}).", file=sys.stderr)
+                return 1
+
+        if ocw_requested:
+            from core.evidence.federation import (
+                build_evidence_projection,
+                select_claim_neighborhood,
+            )
+            from core.evidence.relations import parse_snapshot
+            from scripts.evals.evidence_relation_audit import read_jsonl
+
+            try:
+                invocations = read_jsonl(args.ocw_invocation)
+                evidence_rows = read_jsonl(args.ocw_evidence)
+                if len(invocations) != 1 or len(evidence_rows) != 1:
+                    raise ValueError("ocw_input")
+                invocation = validate_ocw_invocation(invocations[0])
+                binding = invocation["binding"]
+                if (
+                    packet_json_payload is None
+                    or binding["task_packet_id"] != packet_json_payload.get("task_packet_id")
+                    or binding["role_context_order"] != selected["order"]
+                ):
+                    raise ValueError("ocw_binding")
+                evidence = evidence_rows[0]
+                if type(evidence) is not dict or set(evidence) != {"snapshot", "observed"}:
+                    raise ValueError("ocw_input")
+                if type(evidence["snapshot"]) is not list:
+                    raise ValueError("ocw_input")
+                neighborhood = select_claim_neighborhood(
+                    build_evidence_projection(parse_snapshot(evidence["snapshot"])),
+                    claim_ref=binding["claim_ref"],
+                    context_ref=binding["context_ref"],
+                    time_scope=binding["time_scope"],
+                )
+                attachment = build_ocw_evidence_attachment(
+                    neighborhood, expected_invocation=invocation, observed=evidence["observed"]
+                )
+                validate_ocw_wire_size(attachment, pretty=args.pretty)
+                selected_context_output["ocw_evidence"] = attachment
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                if (
+                    type(exc) is ValueError
+                    and len(exc.args) == 1
+                    and type(exc.args[0]) is str
+                    and exc.args[0] == "ocw_wire_limit"
+                ):
+                    diagnostic = "attachment exceeds 65536 UTF-8 bytes"
+                else:
+                    diagnostic = type(exc).__name__
+                print(f"FAIL: OCW evidence rejected ({diagnostic}).", file=sys.stderr)
+                return 1
 
     # Output
     indent = 2 if args.pretty else None
     output_payload = selected_context_output if selected_context_output is not None else manifest
-    json_output = json.dumps(output_payload, ensure_ascii=False, indent=indent, sort_keys=False)
+    json_output = json.dumps(
+        output_payload,
+        ensure_ascii=False,
+        indent=indent,
+        sort_keys=False,
+        allow_nan=not ocw_requested,
+    )
 
-    if args.output:
+    if args.output and ocw_requested:
+        from scripts.evals.evidence_relation_audit import _parent_fd, write_report
+
+        try:
+            out_path = Path(args.output)
+            if not out_path.is_absolute():
+                out_path = REPO_ROOT / out_path
+            parent, _name = _parent_fd(out_path)
+            try:
+                info = os.fstat(parent)
+                if info.st_uid != os.getuid() or info.st_mode & 0o077:
+                    raise ValueError("unsafe_ocw_output_parent")
+            finally:
+                os.close(parent)
+            write_report(out_path, (json_output + "\n").encode("utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"FAIL: OCW output rejected ({type(exc).__name__}).", file=sys.stderr)
+            return 1
+        print("OCW role context output published.", file=sys.stderr)
+    elif args.output:
         out_path = Path(args.output)
         if not out_path.is_absolute():
             out_path = (REPO_ROOT / out_path).resolve()

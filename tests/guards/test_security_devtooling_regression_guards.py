@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Mapping
+from importlib.util import resolve_name
 import json
 import os
 from pathlib import Path
@@ -474,6 +475,32 @@ def test_repo_policy_registration_guard_has_exact_main_ci_diagnostic_routing() -
     assert near_sibling_profile.run_main_ci_diagnostic is False
 
 
+def test_pre_push_keeps_the_pinned_strict_runtime_auditor() -> None:
+    config = yaml.safe_load((REPO_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
+    selected = [
+        (repo["repo"], repo["rev"], hook)
+        for repo in config["repos"]
+        for hook in repo["hooks"]
+        if hook["id"] == "pip-audit"
+    ]
+    assert len(selected) == 1
+    owner, revision, hook = selected[0]
+    assert (owner, revision) == ("https://github.com/pypa/pip-audit", "v2.10.1")
+    assert hook["entry"] == "bash scripts/ci_pip_audit.sh --pre-push"
+    assert hook["stages"] == ["pre-push"]
+    assert hook["pass_filenames"] is False
+    assert hook["args"] == [
+        "--requirement",
+        "requirements.txt",
+        "--no-deps",
+        "--disable-pip",
+        "--strict",
+        "--timeout",
+        "60",
+    ]
+    assert "language" not in hook and "additional_dependencies" not in hook
+
+
 def test_pytorch_jit_cve_pip_audit_waiver_is_retired_by_vector_backend_removal() -> None:
     pip_audit_text = PIP_AUDIT_HELPER.read_text(encoding="utf-8")
 
@@ -631,11 +658,11 @@ def test_npm_dependency_submission_covers_root_and_frontend_lockfiles() -> None:
     )
     checkout_action = "actions/checkout@" + "".join(
         (
-            "de0fac2e",
-            "4500dabe",
-            "0009e672",
-            "14ff5f54",
-            "47ce83dd",
+            "3d3c42e5",
+            "aac5ba80",
+            "5825da76",
+            "410c1812",
+            "73ba90b1",
         )
     )
     root_step = _job_action_step(workflow, job_id="dependency-submission", action_name=action)
@@ -737,11 +764,11 @@ def test_python_dependency_submission_uses_profile_scoped_lockfile_roots() -> No
     )
     checkout_action = "actions/checkout@" + "".join(
         (
-            "de0fac2e",
-            "4500dabe",
-            "0009e672",
-            "14ff5f54",
-            "47ce83dd",
+            "3d3c42e5",
+            "aac5ba80",
+            "5825da76",
+            "410c1812",
+            "73ba90b1",
         )
     )
 
@@ -823,6 +850,209 @@ def test_judgment_validity_sidecars_only_use_symlink_safe_writer() -> None:
     assert "_safe_write_text(report_path, report_content)" in writer_source
     assert ".open(" not in writer_source
     assert ".write_text(" not in writer_source
+
+
+def test_evidence_relation_audit_stays_offline_and_uses_private_no_replace_writer() -> None:
+    module_path = REPO_ROOT / "scripts/evals/evidence_relation_audit.py"
+    core_path = REPO_ROOT / "core/evidence/relations.py"
+    source = module_path.read_text(encoding="utf-8")
+    core_source = core_path.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    core_tree = ast.parse(core_source)
+    federation_path = REPO_ROOT / "core/evidence/federation.py"
+    federation_source = federation_path.read_text(encoding="utf-8")
+    federation_tree = ast.parse(federation_source)
+    forbidden_roots = {
+        "socket",
+        "subprocess",
+        "requests",
+        "httpx",
+        "urllib",
+        "providers",
+        "app",
+        "sqlalchemy",
+        "redis",
+    }
+    for module_tree in (tree, core_tree, federation_tree):
+        imports = (
+            node.module.split(".")[0]
+            for node in ast.walk(module_tree)
+            if isinstance(node, ast.ImportFrom) and node.module
+        )
+        names = (
+            alias.name.split(".")[0]
+            for node in ast.walk(module_tree)
+            if isinstance(node, ast.Import)
+            for alias in node.names
+        )
+        assert not forbidden_roots.intersection((*imports, *names))
+    federation_imports: set[str] = set()
+    for node in ast.walk(federation_tree):
+        if isinstance(node, ast.Import):
+            federation_imports.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = resolve_name("." * node.level + (node.module or ""), "core.evidence")
+            federation_imports.add(base)
+            federation_imports.update(
+                base + "." + alias.name for alias in node.names if alias.name != "*"
+            )
+    pure_forbidden = {
+        "os",
+        "pathlib",
+        "io",
+        "scripts",
+        "core.db",
+        "core.cache",
+        "core.semantic_cache",
+        "core.rag",
+        "core.knowledge",
+        "core.evidence.wiki_bridge",
+    }
+    assert not any(
+        module == denied or module.startswith(denied + ".")
+        for module in federation_imports
+        for denied in pure_forbidden
+    )
+    assert "create_evidence_asset_ref(" not in federation_source
+    assert "build_idempotency_key(" not in federation_source
+    assert "build_asset_id(" not in federation_source
+    facade = (REPO_ROOT / "core/evidence/__init__.py").read_text(encoding="utf-8")
+    assert "federation" not in facade
+    assert "QualifiedEvidenceRefV1" not in facade
+    main_source = _function_source(module_path, "main")
+    inspect_source = _function_source(module_path, "_inspect_bytes")
+    assert "read_jsonl(args.input)" in main_source
+    assert "write_report(args.output, data)" in main_source
+    assert "_inspect_bytes(" in main_source
+    assert "build_evidence_projection(parse_snapshot(rows))" in inspect_source
+    assert "select_claim_neighborhood(" in inspect_source
+    writer = _function_source(module_path, "write_report")
+    assert "os.O_NOFOLLOW" in writer
+    assert "os.O_EXCL" in writer
+    assert "0o600" in writer
+    assert "os.link(stage, name" in writer
+    assert "os.fsync(fd)" in writer
+    assert "os.fsync(parent)" in writer
+    assert "os.replace" not in source
+    assert "os.rename" not in source
+    assert ".write_text(" not in writer
+
+
+@pytest.mark.parametrize(
+    "import_statement,expected_error",
+    [
+        ("from core import db", AssertionError),
+        ("from core import db as database", AssertionError),
+        ("from core.evidence import wiki_bridge", AssertionError),
+        ("from core.evidence import wiki_bridge as advisory", AssertionError),
+        ("from .. import db", AssertionError),
+        ("from .. import db as database", AssertionError),
+        ("from . import wiki_bridge", AssertionError),
+        ("from . import wiki_bridge as advisory", AssertionError),
+        ("from ..db import get_session as read_session", AssertionError),
+        ("import core.db as database", AssertionError),
+        ("import core.evidence.wiki_bridge as advisory", AssertionError),
+        ("from core.db import get_session", AssertionError),
+        ("import os as filesystem", AssertionError),
+        ("from pathlib import Path", AssertionError),
+        ("from core.evidence.relations import parse_snapshot as canonical", None),
+        ("from .relations import parse_snapshot as canonical", None),
+        ("from . import relations as canonical", None),
+        ("from ... import db", ImportError),
+    ],
+)
+def test_evidence_federation_import_inventory_resolves_explicit_targets(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    import_statement: str,
+    expected_error: type[Exception] | None,
+) -> None:
+    """Parse controlled copies through the owning guard; never execute imports."""
+    original_root = REPO_ROOT
+    for relative in (
+        "scripts/evals/evidence_relation_audit.py",
+        "core/evidence/relations.py",
+        "core/evidence/federation.py",
+        "core/evidence/__init__.py",
+    ):
+        source = (original_root / relative).read_text(encoding="utf-8")
+        destination = tmp_path / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if relative == "core/evidence/federation.py":
+            source += "\n" + import_statement + "\n"
+        destination.write_text(source, encoding="utf-8")
+    with monkeypatch.context() as controlled:
+        controlled.setattr(f"{__name__}.REPO_ROOT", tmp_path)
+        if expected_error is None:
+            test_evidence_relation_audit_stays_offline_and_uses_private_no_replace_writer()
+        else:
+            with pytest.raises(expected_error):
+                test_evidence_relation_audit_stays_offline_and_uses_private_no_replace_writer()
+    assert REPO_ROOT == original_root
+
+
+def test_fitchef_claim_eval_reuses_bounded_reader_and_private_no_replace_writer() -> None:
+    """NOOS-1B outputs must stay on the audited private publication path."""
+
+    evaluator_path = REPO_ROOT / "scripts/evals/fitchef_claim_assurance_eval.py"
+    collector_path = REPO_ROOT / "scripts/evals/collect_fitchef_answers.py"
+    evaluator_source = evaluator_path.read_text(encoding="utf-8")
+    collector_source = collector_path.read_text(encoding="utf-8")
+    evaluator_tree = ast.parse(evaluator_source)
+    imports = {
+        node.module.split(".")[0]
+        for node in ast.walk(evaluator_tree)
+        if isinstance(node, ast.ImportFrom) and node.module
+    }
+    imports.update(
+        alias.name.split(".")[0]
+        for node in ast.walk(evaluator_tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    )
+    assert not imports.intersection(
+        {"socket", "subprocess", "requests", "httpx", "urllib", "providers"}
+    )
+    app_imports = [
+        node
+        for node in ast.walk(evaluator_tree)
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] == "app"
+    ]
+    assert len(app_imports) == 1
+    assert app_imports[0].module == "app.services.fitchef_claim_evidence_assurance"
+    assert {alias.name for alias in app_imports[0].names} == {
+        "FitChefSourceOccurrenceV1",
+        "build_fitchef_source_items",
+        "freeze_fitchef_source_snapshot",
+    }
+    assert all(
+        alias.name.split(".")[0] != "app"
+        for node in ast.walk(evaluator_tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    )
+    for source in (evaluator_source, collector_source):
+        assert "from scripts.evals.evidence_relation_audit import" in source
+        assert "read_jsonl" in source
+        assert "write_report(" in source
+        assert ".write_text(" not in source
+        assert "os.replace(" not in source
+        assert "os.rename(" not in source
+    collector_tree = ast.parse(collector_source)
+    reserve_nodes = [
+        node
+        for node in ast.walk(collector_tree)
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "reserve"
+    ]
+    assert len(reserve_nodes) == 1
+    reserve = ast.get_source_segment(collector_source, reserve_nodes[0])
+    assert reserve is not None
+    assert "write_report(" in reserve
+    assert "physical_attempt_limit" in reserve
+    private_parent = _function_source(collector_path, "_private_parent")
+    assert "_parent_fd(path)" in private_parent
+    assert "follow_symlinks=False" in private_parent
+    assert "os.fstat(parent)" in private_parent
 
 
 def _thaw_invariant_episode_policy(value: object) -> object:
@@ -1579,3 +1809,16 @@ def test_index_docs_guard_rejects_unreadable_staged_blob(docs_diff_repo: Path) -
     (docs_diff_repo / "docs/note.md").write_text("Different unstaged content\n", encoding="utf-8")
     with pytest.raises(AssertionError, match="cannot read proposed Git index diff"):
         _changed_docs_diff()
+
+
+@pytest.mark.parametrize(
+    "source", ["scripts/ops/resource_cost_report.py", "scripts/ops/resource_evidence_report.py"]
+)
+def test_resource_cost_cli_has_exact_backend_and_security_routing(source: str) -> None:
+    """The standalone operational tool cannot evade CI via a script-only diff."""
+    selected = ci_risk_profile.build_risk_profile([source])
+    sibling = ci_risk_profile.build_risk_profile([source + ".bak"])
+    assert selected.backend_shared and selected.run_backend_blocking and selected.run_security
+    assert (
+        not sibling.backend_shared and not sibling.run_backend_blocking and not sibling.run_security
+    )

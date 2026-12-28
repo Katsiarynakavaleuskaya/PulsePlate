@@ -17,10 +17,8 @@ def _api_key(monkeypatch: pytest.MonkeyPatch) -> None:
 
 class TestAppMissingLinesExtra:
     def test_get_update_scheduler_public_identity(self) -> None:
-        import legacy_app
         from app.services import scheduler_access
 
-        assert app_mod.get_update_scheduler is legacy_app.get_update_scheduler
         assert app_mod.get_update_scheduler is scheduler_access.get_update_scheduler
 
     def test_insight_implicit_disabled_flag_branch(self, client: TestClient) -> None:
@@ -39,7 +37,11 @@ class TestAppMissingLinesExtra:
             assert r.status_code == 503
             assert "disabled" in r.json().get("detail", "").lower()
 
-    def test_premium_plate_value_error_is_sanitized(self, client: TestClient) -> None:
+    def test_premium_plate_value_error_is_sanitized(
+        self,
+        client: TestClient,
+        pro_headers: dict[str, str],
+    ) -> None:
         from app.services import pro_nutrition_plate as plate_service
 
         with (
@@ -67,16 +69,18 @@ class TestAppMissingLinesExtra:
                 "activity": "light",
                 "goal": "maintain",
             }
-            r = client.post(
-                "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
-            )
+            r = client.post("/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers)
             assert r.status_code == 400
             assert r.headers.get("content-type", "").startswith("application/json")
             assert r.json()["detail"] == INVALID_PREMIUM_PLATE_INPUT_DETAIL
             internal_path = "/".join(("", "tmp", "internal", "plate"))
             assert internal_path not in r.json()["detail"]
 
-    def test_premium_plate_missing_bmr_tdee_check(self, client: TestClient) -> None:
+    def test_premium_plate_missing_bmr_tdee_check(
+        self,
+        client: TestClient,
+        pro_headers: dict[str, str],
+    ) -> None:
         from app.services import pro_nutrition_plate as plate_service
 
         # Force the documented canonical backend fallback.
@@ -94,8 +98,6 @@ class TestAppMissingLinesExtra:
                 "activity": "light",
                 "goal": "maintain",
             }
-            r = client.post(
-                "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
-            )
+            r = client.post("/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers)
             assert r.status_code == 200
             make_plate.assert_not_called()

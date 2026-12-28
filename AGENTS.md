@@ -51,9 +51,67 @@ dead interpreter. Missing scripts are OK; see
 
 - `test-fast` is deterministic and does not use `.pytest_cache`/`--lf`.
 - `make validate-min` is the cheap deterministic local bundle: repo-policy guards + `make test-fast`.
-- `make validate-changed` runs branch-scoped Python test selection from the current branch merge-base through the repo `.venv`.
+- The installed pre-push backend hook runs `make validate-changed` once during each dispatched single feature-branch push. Its successful terminal result satisfies this push's local Make requirement. Run the other narrow gates before pushing. Standalone `make validate-changed` remains available for diagnosis.
+- Ordinary commits select backend tests from staged paths. A clean local `pre-commit run --all-files` runs the configured static/security hooks without replaying backend branch tests. Hosted lint explicitly selects its event delta under ci-lite.
 - `scripts/quick_check.sh` delegates to `make validate-min`, then adds staged-file format/import/syntax checks.
 - Use `. .venv/bin/activate` before direct local `pytest` runs outside Make targets.
+
+**Execution placement:** Run Linux-compatible builds, tests, dependency
+resolution, lint, type checks, coverage, CI reproduction and Docker Engine or
+Compose workloads on `pulseplate-rdev01` as `dev`. Use explicit SSH or the
+named Docker context for each operation. Keep Codex Desktop, Computer Use,
+the browser, Apple Container Oracle, Xcode, Simulator, Apple builds and
+lightweight control operations on the Mac. A VPS outage or busy host does
+not authorize a local Linux workload or duplicate verification.
+
+Before reusing an environment, match the selected CI job's toolchain and
+the checkout's active profile, locks and constraints. Check the interpreter
+and tools actually used by the command. For a Linux `psycopg[c]` profile,
+verify `psycopg.pq.__impl__ == "c"` in that interpreter on the VPS. If it
+differs, use the [matching SDK and locked environment](docs/dev/REMOTE_DEVELOPMENT.md#choose-the-validation-environment).
+Keep a working macOS `psycopg-binary` installation for control tasks. It
+cannot establish Linux parity. Never force Linux wheels onto macOS or
+rewrite repository pins to accommodate a local host.
+
+Complete coordinator, preflight and role admission for the exact source and
+owned workspace. Independent PRs may run heavy jobs concurrently after a
+[capacity and isolation check](docs/dev/REMOTE_DEVELOPMENT.md#bounded-resource-observation-and-validation)
+immediately before launch. Preserve exclusive operations, role order and
+other jobs. Reduce parallelism or queue the new job if resources or isolation
+are uncertain.
+
+Start long-running or unattended VPS work, including builds, test suites and
+remote Git hooks, in a dedicated, uniquely named `tmux` session on the VPS.
+Record its run ID, private logs and the command's actual exit status on the
+server. After a disconnect, [reconnect to the same run](docs/dev/REMOTE_DEVELOPMENT.md#dirty-checks-persistent-runs-and-reconnect)
+and inspect its processes and results before retrying. Verify any publication
+at its destination. Use ordinary SSH for short checks and transfers. Preserve
+non-interactive SSH and forwarding behavior.
+
+Compatible local Docker/devcontainer development
+remains a future option only after applicable explicit owner approval and per-task
+coordinator admission, qualified host/guest platform, SDK, locks and ABI, available
+capacity, existing budgets and normal gates. This does not admit local execution
+now; a Linux guest does not establish native Darwin SDK support. Follow the
+[remote-development runbook](docs/dev/REMOTE_DEVELOPMENT.md) for explicit routing,
+integrity, evidence return and owned cleanup. A Docker context routes Docker API
+calls only; it does not move shell commands, Apple Container, running chats or
+remote Codex account selection. Full local `make verify` retains its existing
+one-invocation human-override rule.
+
+Admitted VPS results for Linux-compatible narrow-bundle gates count as local
+validation only for their declared exact HEAD/index/worktree input view.
+`make validate-changed` does not filter Docker-dependent tests. If any selected
+test needs the daemon, run the entire unchanged gate in a separately qualified
+workspace on the VPS host through strict SSH. Keep the installed pre-push hook
+and its real Git input together in that environment. Follow the
+[validation placement procedure](docs/dev/REMOTE_DEVELOPMENT.md#choose-the-validation-environment)
+before launch. Stop if the required host execution is not admitted. Never
+mount the daemon socket in the devcontainer or drop selected tests.
+For every gate, return command/cwd, source view, host/container/PID,
+actual selected targets, stdout/stderr, native terminal exit, source comparison
+and hash-verified artifacts. Required native Apple checks remain on the Mac;
+Linux platform skips are not Apple proof, and current-head CI stays separate.
 
 **Command results and failure scope:**
 
@@ -65,6 +123,21 @@ Classify the result before choosing the next action:
 | Exploratory `rg`/`grep` returns 1 with no matches | Record the empty search result. It is not a failed gate unless the check required a match. Exit 2 or tool diagnostics still require investigation. |
 | Tool/service invocation fails | Preserve the error and diagnose its own prerequisite. A service HTTP 403 does not authorize model switching or a retry loop. |
 | Required CI is pending | Record pending and wait for current-head evidence; pending is neither pass nor failure. |
+
+**Attempt scope:** A one-attempt allowance applies to the specific agreed operation
+for the current problem, not to the lifetime of a PR. A distinct new problem,
+or a necessary invocation after correcting the observed cause, has its own
+scoped first attempt. Preserve earlier results and resource charges; they do
+not create a permanent prohibition on required follow-through. The coordinator
+uses the owner's continuing authorization, identifies the actual problem,
+material and operation, and applies the relevant per-invocation budget without
+asking again for permission already granted. For interrupted or ambiguous
+operations, verify whether the original operation started, is active, or
+already produced its result before any retry. Do not duplicate active or healthy
+work for context, blindly repeat an unchanged unresolved cause, or relabel an
+old invocation to reuse its exclusive claim. Source/evidence checks, workload
+limits, protected-operation ownership, and separate merge/release/deployment
+authority remain in force.
 
 For a failed required command:
 
@@ -112,7 +185,10 @@ still applies; preserve the current lane's scope and report the dependency.
 - Green CI alone is NOT sufficient for merge.
 - PR MUST NOT be merged while any review thread is unresolved.
 - PR MUST NOT be merged while any bot comment contains actionable items.
-- Before merge, confirm CodeRabbit, Sourcery, and Cubic are explicitly PASS / no-actionables.
+- Before merge, confirm CodeRabbit and Sourcery are explicitly PASS / no-actionables.
+  Inspect authenticated current-head results from other configured reviewers;
+  missing optional reviewer output is not a PASS, and every posted actionable
+  bot item still requires disposition.
 - Required checks must be PASS with no pending required jobs.
 - `gh pr checks <PR_NUMBER>` is diagnostic only: a non-zero exit can mean live
   pending jobs, not failed checks. Use the strict merge wrapper plus targeted
@@ -400,8 +476,100 @@ Backlog: docs/roadmap/BACKLOG_LEDGER.md#agent-consistency-preflight
     approval, scan, PASS, merge authority, or a bypass of current CI, security,
     mapping, unresolved
     threads, bot actionables, ancestry, or the wait window.
+    A closed inspection/publication phase extends only that historical stale-seal
+    class when real intervening material or advancing base synchronizations
+    separate `S` from the current frozen material `M`. It preserves the five
+    existing classes. The root has no ordinary mapping or canonical fingerprint
+    record, is the first trusted connector comment on the canonical mapping,
+    and has `originalCommit=S`. Before posting, the human OWNER must read the
+    complete authenticated current root revision and exact frozen candidate
+    `C`, confirm no independent actionable beyond this historical stale seal,
+    and explicitly permit one correcting publication. Scope approval, account
+    association, hashes and auto-authored content receipts do not supply that act.
+    Exactly one immutable GraphQL-authenticated OWNER comment `I` must fullmatch
+    this ASCII line, substituting positive numeric root ID, exact UTC revision,
+    lowercase full SHAs and SHA-256 digests, without extra fields or whitespace:
+    `OWNER INSPECTED: historical stale-seal root <id> revision <UTC-updated-at> body sha256:<raw-body-hash> at <S> has no independent actionable; permit one mapping-only publication from material <M> base <B> merge-base <MB> digest sha256:<D> candidate sha256:<C> inventory sha256:<H>; no disposition or merge authority.`
+    REST and GraphQL cross-bind every selected root and phase comment's native
+    identity, repository/PR/path, raw UTF-8 body and actual revision. Both `I`
+    and the later existing OWNER FIXED line `F(S,R)` require valid chronology
+    `createdAt <= updatedAt` and present native `lastEditedAt=null`; missing
+    fields are unknown. Native update metadata alone is not edit evidence; exact
+    REST/GraphQL revision binding and rereads remain mandatory. This correction
+    does not change the separate legacy OWNER-only unedited-root classes. Root
+    revision must precede `I` and remain identical to its inspected binding.
+    The nearest genuine valid prior material-to-mapping closeout anchors the
+    mechanically derived finite first-parent interval to `M`. Every later edge
+    inherits its regular mapping byte-for-byte and is non-empty material-only
+    or a genuine advancing two-parent base sync. `S` lies in that interval with
+    a demonstrably stale seal. Invalid merges never fall through to linear;
+    missing parents, objects, pagination or API/Git certainty fail closed.
+    Local pre-closeout accepts only the `I`-only phase with exact live head `M`,
+    current base/merge-base/digest and bounded regular raw candidate bytes `C`.
+    It binds two complete current observations of the existing actionable bot
+    issue/inline/top-review inventory and validated non-GHAS unresolved first
+    roots to `I.H`. Membership stays with the existing collector/root predicate;
+    the shared recognizer binds exact raw native body/revision evidence, with
+    creation, submission and edit times distinct. The digest does not hash `I`
+    itself or infer actionability. Missing `I` may emit that current diagnostic
+    digest only while failing admission. Record the actual registered PASS,
+    command and output before publication; it is procedural evidence only.
+    Publication admission never means FIXED, resolution or readiness and does
+    not cover an independent top-level review or false No-actionables claim.
+    Final recognition requires exactly the ordered immutable OWNER pair `I,F`,
+    an actual reachable non-empty non-trigger regular mapping-only `R` as the
+    sole direct PR child of inspected `M`, its exact inspected `C` blob, and
+    same-repository/ref server publication strictly after `I` and no later than
+    `F`. The existing FIXED line selects real `S,R` only after publication; no
+    future SHA or false direct `S->R` edge is allowed. Current seal and final
+    activity/disposition/unresolved/CI/security/wait gates pass independently.
+    Supported post-publication resolution and later ordinary reviews change
+    current inventories normally; final validation does not compare them to
+    the old `H`, reconstruct erased members, or prove historical gate execution
+    from a scalar/timestamp. Missing procedure remains unknown and observed
+    bypass is not achieved. Two observations do not promise atomic/continuous
+    history or cryptographic/human execution. Any observable frozen-publication
+    drift after `I` stops for coordinator rescope: no second `I`, edit/deletion,
+    implicit retry or manufactured material/reseal is a recovery transition.
+    Global historical eligibility is counted before caller URL filtering;
+    exactly one eligible root across the legacy and inspected forms is required.
+    At publication `M` is the exact live head, so legacy current-closeout
+    eligibility would require an impossible direct `M->M` mapping edge. The
+    registered consumer still runs the full shared legacy producer first;
+    recognizable legacy API/Git uncertainty remains blocking. Final coverage
+    counts both actually eligible historical forms together.
+    This extension adds no v1 receipt/schema, store, CLI, DTO, disposition
+    adapter, mapping carrier, prose classifier or authority for merge.
     None of the reply-only paths creates another docs commit or restarts
     review/security scans.
+    Complete canonical proof inventory belongs to
+    `scripts/orchestration/review_mapping_artifact.py`: its existing finite
+    lexical grammar must account for the whole input before selecting one
+    nonempty supported Fixed section. Missing, empty or duplicate sections and
+    recognized proof or No-actionables markers outside that span fail closed
+    for complete consumers. This does not claim arbitrary Markdown or
+    human-proof completeness.
+    A Sourcery historical mapping root and its posted aggregate review may share
+    this inspected correction. The owner reads the complete current review, every
+    direct comment, ordinary sibling dispositions and frozen candidate, then appends
+    the exact Sourcery attestation specified in the contract matrix to each of the
+    two separate human inspection and final replies. Every sibling requires ordinary
+    canonical proof. An aggregate finding independent of the historical root and
+    mapped siblings requires its own ordinary parent disposition. Only one eligible
+    historical root across all forms can cover its exact aggregate. The review
+    retains all current seal, CI, security, wait-window and resolution obligations.
+    Freeze the actual final material `M`, record ordinary `FIXED` proof against
+    its genuine reachable correcting ancestor `Q_fix`, and generate the sole
+    normal mapping-only direct successor `R` of `M` with `seal`. A required
+    later `docs(agents)` commit is material; self-review, digest and seal bind
+    final `M`, while `Q_fix` proves its actual correction rather than a future
+    regenerated seal. A historical correcting transition remains historical
+    evidence, not a current command or permission to repeat it. The root stays
+    open until actual `R` and supported validation. Historical unused inspection
+    grants no authority for changed material. This adds no receipt, store,
+    retry grammar, trusted-policy switch or exemption from current
+    CI/security/review/wait/merge gates.
+
 11. **Pre-closeout ordering gate:** after `seal` writes the local canonical
     mapping and after the live PR body contains its canonical link, but before
     the sole mapping commit, run
@@ -409,7 +577,8 @@ Backlog: docs/roadmap/BACKLOG_LEDGER.md#agent-consistency-preflight
     --repo Katsiarynakavaleuskaya/PulsePlate --pre-closeout --require-auth`
     with both `GH_TOKEN` and `GITHUB_TOKEN` exported. This fail-closed pass must explicitly cover
     every live actionable bot issue comment, bot inline comment, and top-level
-    bot review in the local artifact and require exactly one real same-repository
+    bot review in the local artifact, except the one independently validated
+    publication-only historical root above, and require exactly one real same-repository
     Markdown link through
     `blob/<exact-live-head-ref>/docs/review/PR_<N>_FIXED_MAPPING.md` in the live
     PR body. The ref path must exactly match the PR's authenticated `head.ref`;
@@ -418,7 +587,10 @@ Backlog: docs/roadmap/BACKLOG_LEDGER.md#agent-consistency-preflight
     invalid in PR-body context.
     Also require the first comment URL of every unresolved conversation review
     thread in the authenticated validated inventory to appear in the canonical
-    mapping, preserving the existing GHAS exclusion. This structural coverage
+    mapping, except the one independently validated publication-only historical
+    root above, preserving the existing GHAS exclusion. Its two exact native
+    inventory/candidate/root/phase checks authorize only that one correction.
+    This structural coverage
     check is independent of author and prose; a mapped reply cannot substitute
     for its root. It neither classifies a finding nor permits thread resolution.
     Mapped unresolved threads still block final merge readiness.
@@ -448,6 +620,10 @@ This document is the canonical governance reference and must stay aligned with:
 - **CI strict:** when `CI=true`, disposition preflight requires `GH_TOKEN` (for example `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}`) and `gh auth status` before any GraphQL.
 
 **GitHub token handling:** Never assume fixed GitHub token length. Treat `GITHUB_TOKEN`, `GH_TOKEN`, GitHub App installation tokens, and `ghs_*` values as opaque secrets. Validators must accept stateless GitHub App installation tokens, including `ghs_` JWT-format tokens of approximately 520 characters with dots. Do not decode, introspect, split, log, or persist installation-token internals. Workflow command emissions that mask or print untrusted `workflow_dispatch` values must escape `%`, CR, and LF before writing `::add-mask::` or related workflow commands.
+Deterministic test and mock harnesses that construct, assert, or snapshot
+authentication headers must isolate every credential-source environment variable
+and inject synthetic credentials, even when transport is mocked, so assertion
+diagnostics cannot expose host credentials.
 
 The merge-readiness gate remains separate and still requires `GITHUB_TOKEN` for PR API access. Before any GraphQL call, the disposition guard runs a mandatory preflight: if `--require-auth` or `CI=true`, it requires `GH_TOKEN` and runs `gh auth status`; if either is missing or fails, the script exits 1 with env diagnostic and fix commands (no GraphQL, no mapping/resolve). This prevents agents from wasting iterations on mapping when auth is invalid.
 
@@ -467,7 +643,7 @@ The merge-readiness gate remains separate and still requires `GITHUB_TOKEN` for 
 - **Carryover rule:** If a PR intentionally carries over missed changes from a prior PR, the PR description MUST include a short **Carryover** note and the work MUST be tracked in `docs/roadmap/BACKLOG_LEDGER.md` (entry updated to point to that PR).
 - CI runs `pre-commit run --all-files` and will fail if hooks would modify files that aren't committed.
 - This is not optional: uncommitted hook modifications guarantee CI failure.
-- **One-time setup:** Run `pre-commit install` locally once to enable automatic hook execution on `git commit` (reduces CI noise).
+- **One-time setup:** Run `pre-commit install --hook-type pre-commit --hook-type pre-push` locally to install both stages.
 - **Async test marker rule for pre-commit-selected tests:** CI lint runs
   `pre-commit run --all-files`, and its `backend-tests` hook can execute changed
   tests in an environment where `pytest-asyncio` is not loaded even if the local
@@ -597,11 +773,11 @@ If adding rate-limit to endpoints, use thin **route wrappers**; do not change ca
 **AI agent input guard policy (Hard rule):**
 
 - AI-facing insight and MCP entrypoints MUST screen text with shared helpers in `app/security/agent_input_guard.py` before quota, RAG, provider calls, or tool execution.
-- Legacy compatibility routes MUST stay thin: use shared helpers such as `prepare_safe_ai_prompt_input(...)` instead of inlining guard enforcement inside `legacy_app.py`.
+- Legacy compatibility routes MUST stay thin: use shared helpers such as `prepare_safe_ai_prompt_input(...)` before calling providers.
 - MCP tool-level blocking MUST preserve JSON-RPC contract: reject unsafe or malformed guarded fields with `-32602 Invalid params` from `_call_tool`.
 - Direct helper paths that bypass `_call_tool` MUST still fail closed before the provider call and return the stable local error shape already covered by tests.
 - Broad fallback regexes are intentionally scoped to AI-agent control surfaces; do not reuse them for general educational/free-form developer text without a separate contract review.
-- See: `app/security/agent_input_guard.py` (`prepare_safe_ai_prompt_input`, `scan_ai_agent_input`), `mcp_pulseplate_server.py` (`_call_tool`, `_find_blocked_tool_argument`), `legacy_app.py` (`/insight`, `/api/v1/insight`), `tests/test_agent_input_guard.py`, `tests/test_mcp_pulseplate_server_coverage.py`, `tests/test_insight_error_hygiene.py`.
+- See: `app/security/agent_input_guard.py` (`prepare_safe_ai_prompt_input`, `scan_ai_agent_input`), `mcp_pulseplate_server.py` (`_call_tool`, `_find_blocked_tool_argument`), `app/routers/legacy_insight.py` (`/insight`, `/api/v1/insight`), `tests/test_agent_input_guard.py`, `tests/test_mcp_pulseplate_server_coverage.py`, `tests/test_insight_error_hygiene.py`.
 
 **Rationale:**
 
@@ -633,8 +809,8 @@ If adding rate-limit to endpoints, use thin **route wrappers**; do not change ca
 - Future semantic-cache admission and side-effectful cache/action execution must reuse the same canonical verification-bundle contract when their dedicated gates open.
 - `prepare_insight_runtime(...)` is the canonical seam for runtime knowledge policy.
 - Recursive retrieval verification and philosophical runtime verification must converge into one canonical registry/bundle path.
-- Route layer and `legacy_app.py` must never write or mutate knowledge records.
-- Route layer, service adapters, and `legacy_app.py` must never author verification truth.
+- Routes must never write or mutate knowledge records.
+- Routes and service adapters must never author verification truth.
 - Request-local recursive caches are optimization helpers only and must never be treated as persistent knowledge.
 - Promotion must fail closed on degraded retrieval/orchestration reasons.
 - Failed verification must degrade safely and must not break the response path.
@@ -995,20 +1171,29 @@ make diff-cov   # Diff-coverage ≥97% on changed lines
 - If CI is red, PR is not ready.
 - File-level coverage (e.g., "95.5% for app/middleware/metrics.py") is NOT a gate metric.
 - **Diff-cover failures:** Fix ONLY via tests (preferred) unless behavior is wrong; do not rewrite code solely for coverage.
+- **Numeric coverage applicability:** Keep the existing application and explicit
+  dedicated CLI coverage producers and the >=97% threshold for measurable
+  eligible changed executable lines. Numeric coverage is N/A only when the
+  actual diff, canonical configuration and existing producer contracts
+  positively establish an empty eligible-line inventory. Missing, stale,
+  failed or incomplete expected XML is unknown/failure, never N/A or 100%.
+  Required focused/native tests and producer outputs remain mandatory,
+  including the OPS-03A dedicated coverage producer and script-only selection.
+  Do not add a collector, exclusion or threshold change solely for a percentage.
 
-**legacy_app.py policy (hard):**
+**Application ownership (hard rule)**
 
-- `legacy_app.py` is a thin compatibility proxy only.
-- Forbidden: registering middleware, observability/instrumentation, infra routes (/metrics), or any runtime behavior changes.
-- All middleware/observability registration must live in bootstrap modules (e.g., `app/bootstrap/metrics.py`) and be called from the primary app entrypoint (e.g., `app/main.py`).
-- `legacy_app.py` must only contain: thin proxies, response formatting, legacy endpoint shims.
-- Legacy alias observability (e.g., counters for deprecated routes) must live in **shim routers under `app/routers/`**, not inside `legacy_app.py`.
-- This prevents drift and keeps legacy as a pure compatibility layer.
+- Keep the retired `legacy_app` Python module, package and runtime imports absent.
+- Use `app.main:app` for ASGI. The singleton is constructed in
+  `app/bootstrap/application.py` and composed in `app/main.py`.
+- Implement HTTP middleware in `app/middleware/`. Register it through
+  `app/bootstrap/http_stack.py` from `app/main.py`. Retained HTTP
+  compatibility routes and their alias counters belong in `app/routers/`.
+- Run `python3 scripts/ci/check_application_ownership.py` from the repository root.
 
 **DB fallback policy (hard, TP2):**
 
 - DB fallback implementation lives **only** in `core/db_fallback.py`. Single source of truth.
-- `legacy_app.py` must **not** define fallback helpers or `_db_fallback_active`; it may only *delegate* to `core.db_fallback`.
 - **DB lifecycle invariant:** In `core/`, `SessionLocal.configure()` is forbidden; on fallback use only reassignment via `sessionmaker(bind=engine, ...)`.
 - **State mutation policy:** `_db_fallback_active` must not be written/read directly outside `core/db_fallback.py`; use `set_fallback_active()`, `clear_fallback_active()`, `reset_fallback_state()`, and `is_fallback_active()`.
 - Health/status checks must use `is_fallback_active()` (or module access `fallback_mod.is_fallback_active()`). **Forbidden:** `from core.db_fallback import _db_fallback_active` (stale-value risk).
@@ -1094,8 +1279,8 @@ python scripts/ci/check_docs_phase1_gates.py --files docs/audit/PR_XXX_API_TIERS
 
 Start here: AGENTS.md → RUNBOOK_AGENT.md → module AGENTS.
 
-- RUNBOOK_AGENT.md: greps + CI failure triage
-- tests/test_repo_policy_guards.py: enforced architecture rules
+- [Engineering runbook](RUNBOOK_AGENT.md) for CI triage and [policy guards](tests/test_repo_policy_guards.py) for enforced architecture rules.
+- [Project Constitution](docs/product/PROJECT_CONSTITUTION.md) for product principles and [Product Specification](docs/product/PRODUCT_SPEC.md) for journeys and availability evidence requirements.
 
 ## Engineering lessons
 
@@ -1118,7 +1303,7 @@ make lint
 pytest -q tests/<failing_surface>.py --maxfail=20
 
 # 5. Docker entrypoint sanity
-rg -n "COPY .*app\.py" Dockerfile
+rg -n 'app\.main:app' Dockerfile
 ```
 
 ## CI PR scope guard (scripts/ci/pr_scope_guard.sh)
@@ -1157,6 +1342,16 @@ mixing. Privileged paths retain classification priority: a client PR that repair
 its CI guard must meet the privileged size and client-mix approval requirements.
 An operator-approved coherent flow may stay in one PR under these existing
 exceptions; classification alone grants no exception or merge authority.
+Only the raw, exact Git paths `frontend/src/api/openapi.json` and
+`frontend/src/api/schema.ts` are generated OpenAPI contract exceptions to
+product-client category and client-mix classification, and only when the
+explicit PR head tree records the path as a `100644 blob`. They still count
+toward file caps and the advisory changed-line count, and remain subject to
+OpenAPI sync. Either endpoint of a rename or copy record emitted by the
+declared Git name-status diff retains the ordinary client policy even when
+the head path is a regular blob. This finite status check does not prove
+every actual file movement or generated content. Symlinks, normalized aliases,
+neighboring paths, and other Web/iOS files retain the ordinary client policy.
 
 4. **Warnings (non-blocking):**
 
@@ -1178,7 +1373,6 @@ exceptions; classification alone grants no exception or merge authority.
 **What it enforces:**
 
 - BMI formulas/thresholds/constants ONLY allowed in `core/bmi/*`
-- `legacy_app.py` is scanned (no longer whitelisted)
 - Any hardcoded thresholds (18.5/24.9/25/30 for BMI, 80/88/94/102 for waist, 0.95/0.80/0.90/0.85 for WHR) outside `core/bmi/` → FAIL
 
 **Canonical sources:**
@@ -1212,17 +1406,6 @@ exceptions; classification alone grants no exception or merge authority.
 - Every FitChef action must resolve to an existing routed product flow before the action is exposed in UI.
 - Template/fallback responses are mandatory whenever LLM execution is unavailable, disallowed, or feature-gated.
 
-**❌ Forbidden in `legacy_app.py`:**
-
-- `warn, high = (94, 102)` or similar
-- `{"min": 18.5, "max": 24.9}` or similar BMI literals
-- Any BMI category logic (use `core/bmi/engine`)
-
-**✅ Allowed in `legacy_app.py`:**
-
-- Thin proxies that import and delegate to `core/bmi/*`
-- Response shape formatting (no domain logic)
-
 **Guard scanner requirements:**
 
 - **Docstring tracking:** Guard scanners must not be state-breakable by one-line triple-quoted docstrings. Parity-based tracking (or tokenize) required.
@@ -1246,7 +1429,7 @@ exceptions; classification alone grants no exception or merge authority.
 
 ### ENV-gating order
 
-- `TESTING=true` MUST be set BEFORE importing app/legacy_app
+- `TESTING=true` MUST be set BEFORE importing app
 - Handled in tests/conftest.py pytest_configure
 
 ### Model registration
@@ -2056,7 +2239,7 @@ import { NumberInput } from "@/components/ui/number-input";
 - Domain logic → `core/`
 - FastAPI layer → `app/routers/` (thin)
 - Storage adapters → `app/services/` (thin wrappers calling `core/`)
-- Legacy entrypoint → `legacy_app.py` (compat only; no new features here)
+- HTTP compatibility → canonical shim routers in `app/routers/`
 
 ### If you see duplicate behavior
 
@@ -2249,7 +2432,7 @@ git grep -nE "TESTING" -- tests/conftest.py
 git grep -nE "import app|import legacy_app|from app import|from legacy_app import" -- tests/conftest.py
 ```
 
-Ensure `TESTING=true` is set BEFORE importing app/legacy_app.
+Ensure `TESTING=true` is set BEFORE importing app.
 
 ### 6) Guard tests must pass
 
@@ -2316,11 +2499,28 @@ git grep -nE "spec_from_file_location|exec_module|sys\.modules\[" -- scripts || 
 - Prefer `trivy/ignore-policy.rego` (scoped by package + version + context fields where possible).
 - `.trivyignore` is for legacy/minimal ignores; do not rely on it for expiry monitoring.
 - CI uses `TRIVY_IGNORE_POLICY_PATH` to point to active policy file(s); expiry enforcement runs `scripts/ci/check_trivy_ignore_policy_expiry.py`.
+- Native image-policy negative controls require successful scanner execution and a decoded report proving the exact retained finding inventory. Scanner errors, missing/stale reports, malformed output, unexpected findings or secrets cannot count as successful policy rejection; reuse the existing inventory consumer for positive and negative reports.
 - **Runner version drift policy:** If base image/version varies across CI runners (e.g., `deb12u10` vs `deb12u13`), add **allowlist of observed versions** in suppression rules, not wildcards. Example: use helper rules matching `u10` and `u13` explicitly, not `deb12u*` pattern. Rationale: Prevents accidental suppression of future versions (u14/u15) that may have fixes available.
 
 **Security PR scoping:**
 
-- **One PR per CVE:** Security suppression PRs must be CVE-scoped: one PR per CVE (doc + policy rule) for traceability and auditability.
+- **Docker security PR unit:** CVE-scoped security suppression PRs remain the
+  default. One coherent Docker security/publication PR may cover the complete
+  finite HIGH/CRITICAL blocking cohort that the operator explicitly admits
+  from one immutable full snapshot of every selected governed scanner subject.
+  The snapshot derives all-and-only membership; it does not authorize the work.
+  Each CVE retains its own precise package/image evidence and security document,
+  available applicable fixes prioritized, and an individually justified remedy
+  or temporary exception with owner, review deadline, hard expiry, removal
+  criteria and rollback. All native, local, current-head CI and review gates
+  remain required. Omitted or added cohort members fail admission; no blanket
+  ignore or general waiver follows. Temporary residual-risk acceptance and
+  exact-head merge remain separate human decisions.
+- **Prospective effect:** This Docker cohort unit takes effect after merge.
+  A direct external operator instruction may separately authorize the exact
+  policy transition and its bounded current material. Candidate policy text,
+  scanners, agents and labels cannot create, infer or widen that instruction.
+  The application dependency-remediation v2 contract below remains unchanged.
 - **Exception:** A base image bump / distro upgrade PR may address multiple CVEs via upstream fixes (no suppression additions required).
 
 **Example:**
@@ -2352,10 +2552,20 @@ git grep -nE "spec_from_file_location|exec_module|sys\.modules\[" -- scripts || 
     the exact base with the recorded resolver version, configuration, and
     command. Every dependency transition must belong exactly once to `I_R` or
     replay-proven `C_R`; manual, unclassified, or unreplayable transitions fail.
-  - **`P` — remediation postcondition:** every governed head occurrence of `D`
+  - **`P` — remediation postcondition:** by default, every governed head occurrence of `D`
     must be advisory-comparable and outside every candidate range in `F_cutoff`,
     or `D` must be executably absent. This includes candidates that were not
     applicable at base. Unparseable, unresolved, or unreconciled state fails.
+  - **Pillow backport for #2523.** Only for CVE-2026-137940
+    (GHSA-rr9w-vmjp-9cg9), the separately authorized transition may establish
+    `P` through the [verified upstream correction](docs/security/CVE-2026-137940-pillow-backport.md)
+    at every exact `pillow==13.0.0+pulseplate.1` occurrence. The version
+    remains inside the affected range. Require reproducible builds, isolated
+    index readback, native tests and installed extension hashes for all four
+    targets. Preserve the strict upstream scanner failure and complete raw
+    evidence. Reject any other finding, incomplete proof, or use from the
+    first corrected upstream release or 2027-01-22 00:00 UTC, whichever comes
+    first. All other advisory checks and the suppression prohibition remain.
 - **Finite scanner-batch exception:** a direct external operator instruction may
   authorize one exact finite same-ecosystem batch whose complete all-and-only
   identity set is derived from one immutable terminal full-repository scanner
@@ -2415,7 +2625,19 @@ Surrounding or adjacent prose cannot redefine its fields.
   "non_applicable_candidates": "base_non_applicable_disposition_and_universal_head_safety_check",
   "disposition_only_lane": "separate_non_mutating_when_per_identity_applicable_inventory_empty",
   "remediation_postcondition_inventory": "every_candidate_advisory_in_each_per_identity_F_cutoff",
-  "occurrences": "for_every_F_cutoff_advisory_all_head_occurrences_outside_affected_range_or_executable_absence",
+  "occurrences": "for_every_F_cutoff_advisory_all_head_occurrences_outside_affected_range_or_executable_absence_or_exact_pillow_137940_backport",
+  "pillow_137940_backport": {
+    "transition": "PR_2523_external_operator_exact_transition_only",
+    "coordinate": "pypi:pillow==13.0.0+pulseplate.1",
+    "advisory": "CVE-2026-137940",
+    "sole_alias": "GHSA-rr9w-vmjp-9cg9",
+    "upstream_commit": "f1d7ae17507a9131ee5f7599dd045a6ef4d40e08",
+    "linux_targets": "x86_64:cp311,cp312,cp313;aarch64:cp313",
+    "proof": "every_exact_pin_reproducible_wheel_isolated_index_readback_native_tests_installed_extension_hash",
+    "scanner": "strict_pip_audit_2.10.1_upstream_pillow_13.0.0_exit_1_sole_unfixed_finding_complete_raw_evidence_separate_decision",
+    "other_findings_or_incomplete_proof": "fail",
+    "stop": "first_corrected_upstream_release_or_2027-01-22T00:00:00Z_whichever_is_earlier"
+  },
   "base_only_surfaces": "reconciled_by_operator_intent_or_solver_closure_or_fail",
   "postcondition": "conjunction_all_per_identity_universal_head_postconditions",
   "partial_success": "fail",
@@ -2481,6 +2703,35 @@ host-process secret isolation. These checks grant no deployment authority.
 3. **Username:** Use `${{ github.repository_owner }}` (not `github.actor`)
 4. **Token:** Use `${{ secrets.GHCR_READ_TOKEN }}` from environment secrets
 5. **Package access:** Package must grant repository access in settings
+
+The existing CI lint OBS2A and shared CD PR image-security consumers may use the existing ephemeral `${{
+secrets.GITHUB_TOKEN }}` with `contents: read`, `actions: read`, and `packages: read` for the
+same-repository `pull_request` published-subject branches for Prometheus and Alertmanager only. Each canonical owner must independently retain the
+existing authenticated event/PR binding, exact existing public package identity, immutable subject
+and positive publication predecessor before registry login. The canonical consumer owns stdin-only
+login and bounded credential/process cleanup before the secret-free native child. The changed-PR
+candidate branch performs no registry login. Ordinary Alertmanager readers require the
+actual merged-PR/CD publication predecessor, a fully rendered BASE, the separately
+designated controller, verified BASE/HEAD material and the exact public package and
+immutable tag before login. For the CAB recovery, the controller recognizes only the
+two reviewed PostgreSQL reference replacements in the staging and self-hosted Compose
+blobs. Every other byte in those inputs stays bound to its independently reviewed source.
+
+The original Alertmanager producer, #2501 and #2502 retain their historical
+source and caller bindings. For a subsequent repair, independently designate
+the exact controller, both caller workflows and the accepted Alertmanager
+image. The authorized operator uses the repository owner's existing account
+to run the read-only Frontend CI operation for that source. The native job
+checks its actual inputs. Its successful build or verified import and retained
+artifact bind subsequent CI and CD reads to the designated repair.
+[Operator procedure](scripts/AGENTS.md#publisher-repair-designation).
+
+Ordinary readers, including #2495, require successful trusted-main
+publication, pullback by immutable digest and full native evidence. Across
+an intervening repair, verify the original CI and CD results in their
+permitted window, the merged source and the protected files of the current
+base. The existing trusted-main publisher owns registry writes. Other GHCR
+readers keep the environment-scoped GHCR_READ_TOKEN rule.
 
 **Verification checklist:**
 
@@ -2634,26 +2885,35 @@ Do not remove this exclusion without a product decision and a separate PR
 
 - Swift syntax-only checks (pre-commit hooks) are insufficient for enforcement.
 - All iOS unit tests (including guard tests like `ThinClientGuardsTests`) must run in CI.
-- CI job runs on `macos-15` runner with Xcode 26.x (matches the current iOS SDK lane).
+- iOS build jobs run on the `xcode-27` runner with exact Xcode 27.2 (matches the current iOS SDK lane).
 - Tests must pass before PR merge.
 
 **Rationale:** Guard tests and architectural invariants are only enforced if tests actually run in CI. Syntax checks do not execute test code.
 
 **iOS CI job gating (paths-filter):**
 
-- `ios-tests` job is gated via `changes` job using `dorny/paths-filter`.
+- `ios-tests` and `ios-ui-smoke` each run an iPhone/iPad matrix, gated via `changes` using `dorny/paths-filter`.
 - iOS tests run **only** when PR touches: `ios/**`, `.github/workflows/**`, `.github/actions/**`,
-  `scripts/ios_test_targets.sh`, `scripts/ci/check_ios_swift_syntax.sh`, or `scripts/release/check_ios_appstore_verify.py`.
+  `scripts/ios_test_targets.sh`, `scripts/ci/select_ios_simulator.py`,
+  `scripts/ci/check_ios_swift_syntax.sh`, or `scripts/release/check_ios_appstore_verify.py`.
 - Docs-only PRs (e.g., `docs/**/*.md`, `README*.md`, `AGENTS.md`, `.github/*.md`) **do not** run macOS iOS jobs.
 - **Rationale:** Reduces CI noise, prevents flaky iOS tests on unrelated PRs, speeds up docs-only PR cycle.
+- Changes to `.github/workflows/ci.yml` must run the prerequisite consumer contract
+  `tests/test_private_python_proxy_workflow_contract.py` locally; the existing backend
+  hook maps that workflow into the suite alongside the workflow and merge-gate tests.
 
 **iOS CI destination policy (canonical):**
 
 - **CI destination MUST be UDID-only:** `platform=iOS Simulator,id=<UDID>`
+- **Family matrix:** each iOS job emits distinct iPhone and iPad checks. The selector uses
+  `simctl` device types' `productFamily` for the requested family and fails when that
+  family is unavailable; device-name prefixes and cross-family fallback are forbidden.
+  The required `Merge readiness gate` accepts both iOS jobs only when both matrix
+  results succeed on an iOS-selected PR; unrelated PRs require both jobs skipped.
 - **`OS=latest` is forbidden in CI:** Job fails if destination contains `latest` (anti-nondeterminism guard). CI must use explicit UDID-based destinations only.
 - **Rationale:** UDID-only kills `latest` ambiguity, name mismatch, and OS version format issues on multi-runtime runners.
 - **Local runs (developer convenience):** May use friendly device name (e.g., `iPhone 16e`) or select latest available iOS runtime for local testing, but CI is strictly UDID-only.
-- **Xcode version pinning (hard rule):** CI must pin Xcode major/minor version compatible with selected simulator runtimes using the deterministic priority Xcode 26.2 → 26.1 → 26.0, followed only by a verified Xcode 26.x fallback at `/Applications/Xcode.app`. Xcode version mismatch causes "iOS X.Y is not installed" errors and makes simulators ineligible for `xcodebuild -showdestinations`.
+- **Xcode version pinning (hard rule):** CI requires Xcode 27.2, iOS 27.2 SDK and simulator runtime. It may use the exact Xcode 27.2 installation aliases, followed only by an exact Xcode 27.2 fallback at `/Applications/Xcode.app`; a different version or missing runtime fails closed. Xcode version mismatch causes "iOS X.Y is not installed" errors and makes simulators ineligible for `xcodebuild -showdestinations`.
 - **"Latest" policy clarification:**
   - ❌ **Forbidden:** `OS=latest` in CI destination strings
   - ✅ **Allowed:** "Latest Xcode installed" selection via deterministic priority list (pin/priority), not "whatever is newest"

@@ -14,7 +14,7 @@ import os
 import re
 import shutil
 import stat
-import subprocess  # nosec B404: fixed absolute git only (remove-by: 2026-09-30, ref: PR-governance-seal)
+import subprocess  # nosec B404 # B404: fixed absolute git only; owned call sites individually reviewed (remove-by: 2027-01-31, ref: PR-governance-seal)
 import unicodedata
 import urllib.parse
 from dataclasses import dataclass
@@ -55,6 +55,17 @@ _OWNER_STALE_SEAL_FIXED_REPLY_RE = re.compile(
     r"mapping-only reseal (?P<reseal>[0-9a-f]{40}); authenticated live PR graph "
     r"is authoritative\."
 )
+_OWNER_STALE_SEAL_INSPECTED_REPLY_RE = re.compile(
+    r"OWNER INSPECTED: historical stale-seal root (?P<root_id>[1-9][0-9]{0,19}) "
+    r"revision (?P<revision>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) "
+    r"body (?P<body>sha256:[0-9a-f]{64}) at (?P<stale>[0-9a-f]{40}) "
+    r"has no independent actionable; permit one mapping-only publication from "
+    r"material (?P<material>[0-9a-f]{40}) base (?P<base>[0-9a-f]{40}) "
+    r"merge-base (?P<merge_base>[0-9a-f]{40}) digest (?P<digest>sha256:[0-9a-f]{64}) "
+    r"candidate (?P<candidate>sha256:[0-9a-f]{64}) "
+    r"inventory (?P<inventory>sha256:[0-9a-f]{64}); no disposition or merge authority\."
+)
+_PUBLICATION_INVENTORY_DOMAIN = b"pulseplate-stale-seal-publication-inventory/v1\0"
 _MAX_REPOSITORY_ACTIVITY_PAGES = 100
 _GITHUB_PAGINATION_QUERY_KEYS = frozenset({"after", "before", "cursor", "page"})
 TRIGGER_ONLY_COMMIT_SUBJECT_RE = re.compile(
@@ -598,6 +609,456 @@ def parse_owner_stale_seal_fixed_reply(body: str) -> tuple[str, str]:
     return stale_head, reseal
 
 
+def parse_owner_stale_seal_inspected_reply(body: str) -> dict[str, str]:
+    """Parse one exact publication-only assertion; it contains no fixing SHA."""
+
+    if not isinstance(body, str) or not body.isascii() or len(body) > 2048:
+        raise ReviewEvidenceError("owner stale-seal inspection is malformed")
+    match = _OWNER_STALE_SEAL_INSPECTED_REPLY_RE.fullmatch(body)
+    if match is None:
+        raise ReviewEvidenceError("owner stale-seal inspection is malformed")
+    values = match.groupdict()
+    _parse_timestamp(values["revision"], label="inspection root revision")
+    if values["stale"] == values["material"]:
+        raise ReviewEvidenceError("inspection must select historical stale material")
+    return values
+
+
+def read_closeout_candidate_bytes(repo_root: Path, *, pr_number: int) -> bytes:
+    """Read the bounded regular canonical candidate without newline normalization."""
+
+    if not isinstance(pr_number, int) or isinstance(pr_number, bool) or pr_number <= 0:
+        raise ReviewEvidenceError("candidate PR number is malformed")
+    root_descriptor = _open_scan_root(repo_root)
+    try:
+        relative = PurePosixPath(f"docs/review/PR_{pr_number}_FIXED_MAPPING.md")
+        descriptor = _open_contained_artifact_descriptor(root_descriptor, relative)
+        try:
+            if stat.S_IMODE(os.fstat(descriptor).st_mode) != 0o644:
+                raise ReviewEvidenceError("canonical candidate must have regular 100644 mode")
+            raw = _read_regular_descriptor(
+                descriptor, max_bytes=_MAX_JSON_ARTIFACT_BYTES, label="canonical candidate"
+            )
+        finally:
+            os.close(descriptor)
+    finally:
+        os.close(root_descriptor)
+    if not raw:
+        raise ReviewEvidenceError("canonical candidate is empty")
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ReviewEvidenceError("canonical candidate is not strict UTF-8") from exc
+    return raw
+
+
+def _raw_review_body_hash(body: Any) -> str:
+    if not isinstance(body, str):
+        raise _StaleSealEvidenceUnknown("review raw body is API_UNKNOWN")
+    try:
+        raw = body.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise _StaleSealEvidenceUnknown("review raw body is API_UNKNOWN") from exc
+    if len(raw) > 256 * 1024:
+        raise _StaleSealEvidenceUnknown("review raw body is API_UNKNOWN")
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def _review_native_binding(
+    *,
+    kind: str,
+    url: str,
+    repository: str,
+    pr_number: int,
+    token: str,
+    selected_row: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Cross-bind one selected object to fixed REST and native revision witnesses."""
+
+    from scripts.orchestration.pr_commit_identity import github_api_request, _require_repository
+
+    owner, name = _require_repository(repository)
+    suffixes = {
+        "issue_comment": ("issuecomment-", "IssueComment", "issues/comments"),
+        "review_comment": ("discussion_r", "PullRequestReviewComment", "pulls/comments"),
+        "review": ("pullrequestreview-", "PullRequestReview", f"pulls/{pr_number}/reviews"),
+    }
+    if kind not in suffixes:
+        raise ReviewEvidenceError("review member kind is malformed")
+    suffix, native_type, endpoint = suffixes[kind]
+    match = re.fullmatch(
+        rf"https://github\.com/{re.escape(owner)}/{re.escape(name)}/pull/{pr_number}"
+        rf"#{suffix}(?P<id>[1-9][0-9]{{0,19}})",
+        url,
+        flags=re.IGNORECASE,
+    )
+    if match is None:
+        raise ReviewEvidenceError("review member URL is outside the exact PR")
+    object_id = int(match.group("id"))
+    try:
+        row = github_api_request(
+            f"https://api.github.com/repos/{owner}/{name}/{endpoint}/{object_id}", token=token
+        )
+        if not isinstance(row, dict):
+            raise _StaleSealEvidenceUnknown("review member REST identity is API_UNKNOWN")
+        if selected_row is not None:
+            # The detail read cannot replace a changed initial list observation.
+            for key in (
+                "id",
+                "node_id",
+                "html_url",
+                "body",
+                "user",
+                "created_at",
+                "submitted_at",
+                "updated_at",
+                "state",
+                "path",
+                "original_commit_id",
+                "in_reply_to_id",
+                "pull_request_review_id",
+                "commit_id",
+                "pull_request_url",
+                "issue_url",
+            ):
+                left, right = selected_row.get(key), row.get(key)
+                if key == "user" and isinstance(left, dict) and isinstance(right, dict):
+                    left = {field: left.get(field) for field in ("id", "node_id", "login", "type")}
+                    right = {
+                        field: right.get(field) for field in ("id", "node_id", "login", "type")
+                    }
+                if (key in selected_row) != (key in row) or left != right:
+                    raise ReviewEvidenceError(
+                        "selected raw review row changed before native binding"
+                    )
+        node_id = row.get("node_id")
+        user = row.get("user")
+        if (
+            type(row.get("id")) is not int
+            or row["id"] != object_id
+            or row.get("html_url") != url
+            or not isinstance(node_id, str)
+            or not node_id
+            or len(node_id) > 256
+            or any(unicodedata.category(char).startswith("C") for char in node_id)
+            or not isinstance(user, dict)
+            or type(user.get("id")) is not int
+            or user["id"] <= 0
+            or user.get("type") not in {"User", "Bot"}
+            or not isinstance(user.get("login"), str)
+            or not user["login"]
+            or not isinstance(user.get("node_id"), str)
+            or not user["node_id"]
+        ):
+            raise _StaleSealEvidenceUnknown("review member REST identity is API_UNKNOWN")
+        raw_hash = _raw_review_body_hash(row.get("body"))
+        affinity_url = row.get("issue_url" if kind == "issue_comment" else "pull_request_url")
+        if not isinstance(affinity_url, str):
+            raise _StaleSealEvidenceUnknown("review REST repository/PR is API_UNKNOWN")
+        parsed_affinity = urllib.parse.urlsplit(affinity_url)
+        expected_affinity = (
+            f"/repos/{owner}/{name}/{'issues' if kind == 'issue_comment' else 'pulls'}/{pr_number}"
+        )
+        if (
+            parsed_affinity.scheme != "https"
+            or parsed_affinity.netloc != "api.github.com"
+            or parsed_affinity.query
+            or parsed_affinity.fragment
+            or parsed_affinity.path.casefold() != expected_affinity.casefold()
+        ):
+            raise _StaleSealEvidenceUnknown("review REST repository/PR conflicts")
+        query = """
+        query($id:ID!) { node(id:$id) {
+          __typename
+          ... on IssueComment {
+            id fullDatabaseId url body createdAt updatedAt lastEditedAt authorAssociation
+            author { login __typename ... on User { id } ... on Bot { id } }
+            issue { number repository { nameWithOwner } }
+            pullRequest { number repository { nameWithOwner } }
+          }
+          ... on PullRequestReviewComment {
+            id fullDatabaseId url body createdAt updatedAt lastEditedAt authorAssociation path
+            author { login __typename ... on User { id } ... on Bot { id } }
+            originalCommit { oid } replyTo { id fullDatabaseId }
+            pullRequestReview { fullDatabaseId pullRequest { number repository { nameWithOwner } } }
+          }
+          ... on PullRequestReview {
+            id fullDatabaseId url body createdAt submittedAt updatedAt lastEditedAt authorAssociation state
+            author { login __typename ... on User { id } ... on Bot { id } }
+            commit { oid } pullRequest { number repository { nameWithOwner } }
+          }
+        } }
+        """
+        response = github_api_request(
+            "https://api.github.com/graphql",
+            token=token,
+            method="POST",
+            payload={"query": query, "variables": {"id": node_id}},
+        )
+    except ReviewEvidenceError:
+        raise
+    except Exception as exc:
+        raise _StaleSealEvidenceUnknown("review native witness is API_UNKNOWN") from exc
+    if not isinstance(response, dict) or response.get("errors"):
+        raise _StaleSealEvidenceUnknown("review native witness is API_UNKNOWN")
+    data = response.get("data")
+    native = data.get("node") if isinstance(data, dict) else None
+    required = {
+        "id",
+        "fullDatabaseId",
+        "url",
+        "body",
+        "createdAt",
+        "updatedAt",
+        "lastEditedAt",
+        "author",
+        "authorAssociation",
+        "__typename",
+    }
+    required.update(
+        {
+            "issue_comment": {"pullRequest"},
+            "review_comment": {"path", "originalCommit", "replyTo", "pullRequestReview"},
+            "review": {"submittedAt", "state", "commit", "pullRequest"},
+        }[kind]
+    )
+    if not isinstance(native, dict) or not required <= native.keys():
+        raise _StaleSealEvidenceUnknown("review native revision is API_UNKNOWN")
+    actor = native["author"]
+    expected_login = user["login"]
+    if user["type"] == "Bot" and expected_login.endswith("[bot]"):
+        expected_login = expected_login[:-5]
+    if (
+        native["__typename"] != native_type
+        or native["id"] != node_id
+        or native["fullDatabaseId"] != str(object_id)
+        or native["url"] != url
+        or native["body"] != row["body"]
+        or not isinstance(actor, dict)
+        or actor.get("id") != user["node_id"]
+        or actor.get("__typename") != user["type"]
+        or actor.get("login") != expected_login
+        or not isinstance(native["authorAssociation"], str)
+    ):
+        raise _StaleSealEvidenceUnknown("review REST/GraphQL identity conflicts")
+    times: dict[str, str | None] = {}
+    for field in ("createdAt", "updatedAt", "lastEditedAt"):
+        value = native[field]
+        if field == "lastEditedAt" and value is None:
+            times[field] = None
+            continue
+        if not isinstance(value, str) or not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", value
+        ):
+            raise _StaleSealEvidenceUnknown("review native timestamp is API_UNKNOWN")
+        _parse_timestamp(value, label=field)
+        times[field] = value
+    if _parse_timestamp(times["updatedAt"], label="updatedAt") < _parse_timestamp(
+        times["createdAt"], label="createdAt"
+    ):
+        raise _StaleSealEvidenceUnknown("review native revision precedes creation")
+    if times["lastEditedAt"] is not None and not (
+        _parse_timestamp(times["createdAt"], label="createdAt")
+        <= _parse_timestamp(times["lastEditedAt"], label="lastEditedAt")
+        <= _parse_timestamp(times["updatedAt"], label="updatedAt")
+    ):
+        raise _StaleSealEvidenceUnknown("review native edit chronology conflicts")
+    if "updated_at" in row and row["updated_at"] != times["updatedAt"]:
+        raise ReviewEvidenceError("review REST/native revision conflicts")
+    affinity: dict[str, Any] = {}
+    if kind == "review":
+        posted = native.get("submittedAt")
+        if (
+            not isinstance(posted, str)
+            or posted != row.get("submitted_at")
+            or native.get("state") != row.get("state")
+            or posted is None
+        ):
+            raise _StaleSealEvidenceUnknown("posted review native identity is API_UNKNOWN")
+        _parse_timestamp(posted, label="submittedAt")
+        if native.get("state") == "PENDING":
+            raise ReviewEvidenceError("review is not a valid posted observation")
+        commit = native.get("commit")
+        native_commit = _require_sha(
+            commit.get("oid") if isinstance(commit, dict) else None,
+            label="native review commit",
+        )
+        rest_commit = _require_sha(row.get("commit_id"), label="REST review commit")
+        affinity = {
+            "submittedAt": posted,
+            "state": native["state"],
+            "commit": native_commit,
+        }
+        if native_commit != rest_commit:
+            raise ReviewEvidenceError("review commit identity conflicts")
+        pull = native.get("pullRequest")
+    else:
+        if (
+            row.get("created_at") != times["createdAt"]
+            or row.get("updated_at") != times["updatedAt"]
+        ):
+            raise ReviewEvidenceError("review REST/native timestamps conflict")
+        if kind == "issue_comment":
+            # Native PR issue comments expose their PR affinity explicitly.
+            pull = native.get("pullRequest")
+        else:
+            parent_review = native.get("pullRequestReview")
+            original = native.get("originalCommit")
+            reply_to = native.get("replyTo")
+            native_original = _require_sha(
+                original.get("oid") if isinstance(original, dict) else None,
+                label="native inline original commit",
+            )
+            rest_original = _require_sha(
+                row.get("original_commit_id"), label="REST inline original commit"
+            )
+            parent_id = (
+                parent_review.get("fullDatabaseId") if isinstance(parent_review, dict) else None
+            )
+            rest_parent_id = row.get("pull_request_review_id")
+            if (
+                type(rest_parent_id) is not int
+                or rest_parent_id <= 0
+                or parent_id != str(rest_parent_id)
+                or not isinstance(native.get("path"), str)
+                or not native["path"]
+                or not isinstance(row.get("path"), str)
+                or not row["path"]
+            ):
+                raise _StaleSealEvidenceUnknown("inline required native affinity is API_UNKNOWN")
+            rest_reply_id = row.get("in_reply_to_id")
+            if rest_reply_id is not None and (type(rest_reply_id) is not int or rest_reply_id <= 0):
+                raise _StaleSealEvidenceUnknown("inline REST reply affinity is API_UNKNOWN")
+            if rest_reply_id is None:
+                if reply_to is not None:
+                    raise _StaleSealEvidenceUnknown("inline native reply affinity conflicts")
+            elif (
+                not isinstance(reply_to, dict)
+                or not isinstance(reply_to.get("id"), str)
+                or not reply_to["id"]
+                or reply_to.get("fullDatabaseId") != str(rest_reply_id)
+            ):
+                raise _StaleSealEvidenceUnknown("inline native reply affinity is API_UNKNOWN")
+            if native["path"] != row["path"] or native_original != rest_original:
+                raise ReviewEvidenceError("inline review native affinity conflicts")
+            affinity = {
+                "path": native["path"],
+                "originalCommit": native_original,
+                "review_id": rest_parent_id,
+                "reply_to": rest_reply_id,
+            }
+            pull = parent_review.get("pullRequest") if isinstance(parent_review, dict) else None
+    repo = pull.get("repository") if isinstance(pull, dict) else None
+    if (
+        not isinstance(pull, dict)
+        or type(pull.get("number")) is not int
+        or pull["number"] != pr_number
+        or not isinstance(repo, dict)
+        or not isinstance(repo.get("nameWithOwner"), str)
+        or repo["nameWithOwner"].casefold() != repository.casefold()
+    ):
+        raise _StaleSealEvidenceUnknown("review native repository/PR conflicts")
+    return {
+        "kind": kind,
+        "id": object_id,
+        "node_id": node_id,
+        "url": url,
+        "actor": {
+            "id": user["id"],
+            "node_id": user["node_id"],
+            "login": user["login"],
+            "type": user["type"],
+        },
+        "association": native["authorAssociation"],
+        "body_hash": raw_hash,
+        **times,
+        **affinity,
+    }
+
+
+def publication_review_inventory_digest(
+    *,
+    actionable_items: Iterable[Any],
+    selected_rows: Mapping[str, Mapping[str, Any]],
+    unresolved_roots: Iterable[Any],
+    snapshot: Any,
+    repository: str,
+    token: str,
+) -> str:
+    """Bind the existing caller-selected current A/Q universe, never past history."""
+
+    records: list[dict[str, Any]] = []
+    bindings: dict[str, dict[str, Any]] = {}
+    seen: set[tuple[str, str]] = set()
+    for item in actionable_items:
+        if ("A", item.url) in seen or item.url not in selected_rows:
+            raise ReviewEvidenceError("selected actionable raw inventory is incomplete or repeated")
+        seen.add(("A", item.url))
+        bound = _review_native_binding(
+            kind=item.kind,
+            url=item.url,
+            repository=repository,
+            pr_number=snapshot.pr_number,
+            token=token,
+            selected_row=selected_rows[item.url],
+        )
+        if item.author != bound["actor"]["login"] or item.created_at != bound.get(
+            "submittedAt", bound["createdAt"]
+        ):
+            raise ReviewEvidenceError("selected actionable identity changed")
+        bindings[item.url] = bound
+        records.append({"role": "A", "member": bound})
+    if set(selected_rows) != {url for role, url in seen if role == "A"}:
+        raise ReviewEvidenceError("selected raw inventory contains an extra member")
+    for thread in unresolved_roots:
+        if not thread.comments:
+            raise ReviewEvidenceError("conversation first-root is absent")
+        root = thread.comments[0]
+        if ("Q", root.url) in seen:
+            raise ReviewEvidenceError("conversation first-root is repeated")
+        seen.add(("Q", root.url))
+        bound = _review_native_binding(
+            kind="review_comment",
+            url=root.url,
+            repository=repository,
+            pr_number=snapshot.pr_number,
+            token=token,
+        )
+        _review_bound_body(root, bound)
+        if root.original_commit_sha != bound["originalCommit"] or bound["reply_to"] is not None:
+            raise ReviewEvidenceError("conversation first-root identity changed")
+        if root.url in bindings and bindings[root.url] != bound:
+            raise ReviewEvidenceError("overlapping A/Q observations conflict")
+        records.append({"role": "Q", "thread": thread.node_id, "member": bound})
+    records.sort(key=lambda row: (row["role"], row["member"]["kind"], row["member"]["id"]))
+    payload = {
+        "repository": repository.casefold(),
+        "pr_number": snapshot.pr_number,
+        "base": snapshot.base_sha,
+        "material": snapshot.head_sha,
+        "records": records,
+    }
+    return (
+        "sha256:"
+        + hashlib.sha256(
+            _PUBLICATION_INVENTORY_DOMAIN + _canonical_json(payload).encode("utf-8")
+        ).hexdigest()
+    )
+
+
+def _review_bound_body(comment: Any, bound: Mapping[str, Any]) -> None:
+    if (
+        _raw_review_body_hash(comment.body) != bound["body_hash"]
+        or comment.created_at != bound["createdAt"]
+    ):
+        raise ReviewEvidenceError("review raw body changed")
+    expected_login = bound["actor"]["login"]
+    if bound["actor"]["type"] == "Bot" and expected_login.endswith("[bot]"):
+        expected_login = expected_login[:-5]
+    if comment.author_login != expected_login or comment.author_association != bound["association"]:
+        raise ReviewEvidenceError("review actor changed")
+
+
 def _is_finding_atom_char(char: str) -> bool:
     category = unicodedata.category(char)
     return (
@@ -802,7 +1263,6 @@ def validated_duplicate_reply_urls(
     from scripts.orchestration.pr_commit_identity import (
         CommitIdentityError,
         CommitRefKind,
-        GitHubHttpError,
         RepositoryCommitRef,
         _require_repository,
         classify_commit_ref,
@@ -1292,6 +1752,7 @@ def validated_duplicate_reply_urls(
                         commit_sha=snapshot.head_sha,
                         pr_number=snapshot.pr_number,
                     ),
+                    repo_root=repo_root,
                     manifest=material_manifest,
                     repository=repository,
                     pr_number=snapshot.pr_number,
@@ -1439,8 +1900,21 @@ def validated_duplicate_reply_urls(
         except (OSError, TimeoutError, http.client.HTTPException) as exc:
             raise _StaleSealEvidenceUnknown("owner stale-seal evidence is API_UNKNOWN") from exc
         stale_seal_eligible_urls.append(url)
-    if len(stale_seal_eligible_urls) == 1 and stale_seal_eligible_urls[0] in candidate_urls:
-        covered.add(stale_seal_eligible_urls[0])
+    inspected_eligible_urls = _eligible_inspected_stale_seal_urls(
+        candidate_urls=candidate_urls,
+        threads=threads,
+        fingerprint_records=fingerprint_records,
+        mapping_entries=mapping_entries,
+        material_digest=material_digest,
+        material_head_sha=material_head_sha,
+        repo_root=repo_root,
+        snapshot=snapshot,
+        repository=repository,
+        token=token,
+    )
+    historical_census = [(url,) for url in stale_seal_eligible_urls] + inspected_eligible_urls
+    if len(historical_census) == 1:
+        covered.update(candidate_urls.intersection(historical_census[0]))
     return covered
 
 
@@ -1473,14 +1947,18 @@ def _run_git(
     *,
     input_bytes: bytes | None = None,
     timeout: int = 30,
+    isolate_global_config: bool = False,
 ) -> bytes:
     git = _git_path()
-    _reject_active_git_grafts(repo_root, git=git)
+    environment = _git_environment()
+    if isolate_global_config:
+        environment["GIT_CONFIG_GLOBAL"] = os.devnull
+    _reject_active_git_grafts(repo_root, git=git, environment=environment)
     try:
-        result = subprocess.run(  # nosec B603: absolute git plus validated fixed argv (remove-by: 2026-09-30, ref: PR-governance-seal)
+        result = subprocess.run(  # nosec B603 # B603: resolved Git with bounded object/diff callers, sanitized environment, graft checks and timeout; timeout and failure controls reviewed (remove-by: 2027-01-31, ref: PR-governance-seal)
             [git, *args],
             cwd=repo_root,
-            env=_git_environment(),
+            env=environment,
             input=input_bytes,
             capture_output=True,
             timeout=timeout,
@@ -1501,7 +1979,7 @@ def _git_is_ancestor(repo_root: Path, *, ancestor_sha: str, descendant_sha: str)
     _reject_active_git_grafts(repo_root, git=git)
     _reject_shallow_ancestry(repo_root, descendant_sha=descendant_sha, git=git)
     try:
-        result = subprocess.run(  # nosec B603: absolute git plus validated fixed argv (remove-by: 2026-09-30, ref: PR-governance-seal)
+        result = subprocess.run(  # nosec B603 # B603: resolved Git with fixed ancestry query, checked identities, sanitized environment and shallow/graft rejection; timeout and failure controls reviewed (remove-by: 2027-01-31, ref: PR-governance-seal)
             [git, "merge-base", "--is-ancestor", ancestor_sha, descendant_sha],
             cwd=repo_root,
             env=_git_environment(),
@@ -1517,14 +1995,16 @@ def _git_is_ancestor(repo_root: Path, *, ancestor_sha: str, descendant_sha: str)
     raise _GitCommandError(f"git merge-base --is-ancestor failed: {diagnostic}")
 
 
-def _reject_active_git_grafts(repo_root: Path, *, git: str) -> None:
+def _reject_active_git_grafts(
+    repo_root: Path, *, git: str, environment: dict[str, str] | None = None
+) -> None:
     """Reject legacy graft files before trusting any local Git topology."""
 
     try:
-        result = subprocess.run(  # nosec B603: absolute git plus fixed argv (remove-by: 2026-09-30, ref: PR-governance-seal)
+        result = subprocess.run(  # nosec B603 # B603: resolved Git with fixed graft-path lookup, sanitized environment and 30-second timeout; timeout and failure controls reviewed (remove-by: 2027-01-31, ref: PR-governance-seal)
             [git, "rev-parse", "--git-path", "info/grafts"],
             cwd=repo_root,
-            env=_git_environment(),
+            env=environment if environment is not None else _git_environment(),
             capture_output=True,
             timeout=30,
             check=False,
@@ -1555,7 +2035,7 @@ def _shallow_boundary_shas(repo_root: Path, *, git: str) -> frozenset[str]:
     """Return validated local shallow boundaries without trusting their topology."""
 
     try:
-        result = subprocess.run(  # nosec B603: absolute git plus fixed argv (remove-by: 2026-09-30, ref: PR-governance-seal)
+        result = subprocess.run(  # nosec B603 # B603: resolved Git with fixed shallow-path lookup, sanitized environment and 30-second timeout; timeout and failure controls reviewed (remove-by: 2027-01-31, ref: PR-governance-seal)
             [git, "rev-parse", "--git-path", "shallow"],
             cwd=repo_root,
             env=_git_environment(),
@@ -1622,7 +2102,7 @@ def _reject_shallow_ancestry(repo_root: Path, *, descendant_sha: str, git: str) 
     descendant = _require_sha(descendant_sha, label="stale-seal ancestry descendant")
     for boundary in _shallow_boundary_shas(repo_root, git=git):
         try:
-            result = subprocess.run(  # nosec B603: absolute git plus validated fixed argv (remove-by: 2026-09-30, ref: PR-governance-seal)
+            result = subprocess.run(  # nosec B603 # B603: resolved Git with fixed parent-object read, checked commit, sanitized environment and 30-second timeout; timeout and failure controls reviewed (remove-by: 2027-01-31, ref: PR-governance-seal)
                 [git, "merge-base", "--is-ancestor", boundary, descendant],
                 cwd=repo_root,
                 env=_git_environment(),
@@ -1931,28 +2411,25 @@ def _stale_seal_commit_subject(repo_root: Path, commit_sha: str) -> str:
     return subject
 
 
-def _stale_seal_mapping_blob(
-    repo_root: Path,
-    *,
-    commit_sha: str,
-    pr_number: int,
+def read_regular_mapping_blob(
+    repo_root: Path, *, commit_sha: str, pr_number: int, isolate_global_config: bool = True
 ) -> str:
+    """Read the literal regular mapping leaf from one Git commit."""
     commit = _require_sha(commit_sha, label="stale-seal mapping commit")
+    if type(pr_number) is not int or pr_number <= 0:
+        raise ReviewEvidenceError("mapping requires a positive PR number")
     mapping_path = f"docs/review/PR_{pr_number}_FIXED_MAPPING.md"
-    try:
-        tree_raw = _run_git(
-            repo_root,
-            [
-                "ls-tree",
-                "-z",
-                "--full-tree",
-                commit,
-                "--",
-                f":(literal){mapping_path}",
-            ],
-        )
-    except _GitCommandError as exc:
-        raise _StaleSealEvidenceUnknown("owner stale-seal Git evidence is API_UNKNOWN") from exc
+
+    def query(args: list[str]) -> bytes:
+        if isolate_global_config:
+            return _run_git(repo_root, args, isolate_global_config=True)
+        return _run_git(repo_root, args)
+
+    if query(["cat-file", "-t", commit]) != b"commit\n":
+        raise ReviewEvidenceError("mapping revision must be a commit")
+    tree_raw = query(["ls-tree", "-z", "--full-tree", commit, "--", f":(literal){mapping_path}"])
+    if not tree_raw:
+        raise FileNotFoundError(f"Missing canonical review mapping blob: {mapping_path}")
     tree_match = re.fullmatch(
         rb"100644 blob (?P<oid>[0-9a-f]{40})\t(?P<path>[^\0]+)\0",
         tree_raw,
@@ -1960,16 +2437,30 @@ def _stale_seal_mapping_blob(
     if tree_match is None or tree_match.group("path") != mapping_path.encode("utf-8"):
         raise ReviewEvidenceError("owner stale-seal mapping must be one canonical regular blob")
     blob_oid = tree_match.group("oid").decode("ascii")
+    if query(["cat-file", "-t", blob_oid]) != b"blob\n":
+        raise ReviewEvidenceError("mapping leaf object must be a blob")
+    size_raw = query(["cat-file", "-s", blob_oid])
+    if not re.fullmatch(rb"(?:0|[1-9][0-9]*)\n", size_raw):
+        raise ValueError("mapping blob size is malformed")
+    size = int(size_raw)
+    if not 0 < size <= _MAX_JSON_ARTIFACT_BYTES:
+        raise ReviewEvidenceError("owner stale-seal mapping blob size is invalid")
+    raw = query(["cat-file", "blob", blob_oid])
+    if len(raw) != size:
+        raise ReviewEvidenceError("owner stale-seal mapping blob size changed")
+    return raw.decode("utf-8")
+
+
+def _stale_seal_mapping_blob(repo_root: Path, *, commit_sha: str, pr_number: int) -> str:
     try:
-        size_raw = _run_git(repo_root, ["cat-file", "-s", blob_oid])
-        size = int(size_raw.decode("ascii").strip())
-        if not 0 < size <= _MAX_JSON_ARTIFACT_BYTES:
-            raise ReviewEvidenceError("owner stale-seal mapping blob size is invalid")
-        raw = _run_git(repo_root, ["cat-file", "blob", blob_oid])
-        if len(raw) != size:
-            raise ReviewEvidenceError("owner stale-seal mapping blob size changed")
-        return raw.decode("utf-8")
-    except (_GitCommandError, UnicodeDecodeError, ValueError) as exc:
+        return read_regular_mapping_blob(
+            repo_root, commit_sha=commit_sha, pr_number=pr_number, isolate_global_config=False
+        )
+    except FileNotFoundError as exc:
+        raise ReviewEvidenceError(
+            "owner stale-seal mapping must be one canonical regular blob"
+        ) from exc
+    except (_GitCommandError, ValueError) as exc:
         raise _StaleSealEvidenceUnknown("owner stale-seal Git evidence is API_UNKNOWN") from exc
 
 
@@ -2090,6 +2581,7 @@ def _validate_stale_seal_linear_material_edge(
 def _validate_stale_seal_projection(
     mapping_text: str,
     *,
+    repo_root: Path,
     manifest: MaterialManifest,
     repository: str,
     pr_number: int,
@@ -2119,6 +2611,7 @@ def _validate_stale_seal_projection(
         seal,
         material_paths=(entry.path for entry in manifest.entries),
         material_diff_summary=manifest.diff_summary,
+        repo_root=repo_root,
     )
     return seal
 
@@ -2927,6 +3420,7 @@ def _validate_historical_stale_seal_reseal(
     )
     _validate_stale_seal_projection(
         prior_mapping,
+        repo_root=repo_root,
         manifest=prior_manifest,
         repository=repository,
         pr_number=snapshot.pr_number,
@@ -2949,6 +3443,7 @@ def _validate_historical_stale_seal_reseal(
         raise ReviewEvidenceError("owner stale-seal reseal changes material identity")
     _validate_stale_seal_projection(
         resealed_mapping,
+        repo_root=repo_root,
         manifest=stale_manifest,
         repository=repository,
         pr_number=snapshot.pr_number,
@@ -3043,11 +3538,752 @@ def _validate_current_stale_seal_closeout(
         raise ReviewEvidenceError("owner stale-seal current reseal changes material identity")
     _validate_stale_seal_projection(
         live_mapping,
+        repo_root=repo_root,
         manifest=material_manifest,
         repository=repository,
         pr_number=snapshot.pr_number,
         require_provider_no_claim=True,
     )
+
+
+def _validate_inspected_stale_history(
+    *,
+    repo_root: Path,
+    snapshot: Any,
+    repository: str,
+    token: str,
+    inspection: Mapping[str, str],
+    parent_cache: dict[str, tuple[str, ...]],
+) -> None:
+    """Derive the nearest genuine seal anchor and its finite inherited interval."""
+
+    material = inspection["material"]
+    stale = inspection["stale"]
+    current_ref = _stale_seal_repository_commit(
+        snapshot.base_sha, snapshot=snapshot, token=token, require_pr_commit=False
+    )
+    inspected_base = _stale_seal_repository_commit(
+        inspection["base"], snapshot=snapshot, token=token, require_pr_commit=False
+    )
+    _stale_seal_local_ancestor(
+        repo_root, ancestor_sha=inspection["base"], descendant_sha=snapshot.base_sha
+    )
+    _stale_seal_remote_ancestor(inspected_base, current_ref, repository=repository, token=token)
+    inherited = _stale_seal_mapping_blob(
+        repo_root, commit_sha=material, pr_number=snapshot.pr_number
+    )
+    interval: list[tuple[str, tuple[str, ...]]] = []
+    cursor = material
+    seen: set[str] = set()
+    anchor: str | None = None
+    for _step in range(len(snapshot.commit_shas) + 1):
+        if cursor in seen or cursor not in snapshot.commit_shas:
+            raise ReviewEvidenceError("inspected stale history is incomplete or cyclic")
+        seen.add(cursor)
+        _stale_seal_repository_commit(
+            cursor, snapshot=snapshot, token=token, require_pr_commit=True
+        )
+        parents = _stale_seal_cached_commit_parents(repo_root, cursor, parent_cache)
+        if len(parents) not in {1, 2}:
+            raise ReviewEvidenceError("inspected stale history has an unsupported edge")
+        parent = parents[0]
+        # A missing mapping at the prior material may anchor an added closeout.
+        tree = _run_git(
+            repo_root,
+            [
+                "ls-tree",
+                "-z",
+                parent,
+                "--",
+                f":(literal)docs/review/PR_{snapshot.pr_number}_FIXED_MAPPING.md",
+            ],
+        )
+        previous = (
+            _stale_seal_mapping_blob(repo_root, commit_sha=parent, pr_number=snapshot.pr_number)
+            if tree
+            else None
+        )
+        if previous != inherited:
+            anchor = cursor
+            break
+        interval.append((cursor, parents))
+        cursor = parent
+    if anchor is None or stale not in {sha for sha, _parents in interval}:
+        raise ReviewEvidenceError("historical stale head is outside the nearest seal interval")
+    old = parse_embedded_review_seal(inherited)
+    prior_material = old["material"]["material_head_sha"]
+    prior_base = old["material"]["base_ref_oid"]
+    _validate_stale_seal_mapping_only_edge(
+        repo_root,
+        parent_sha=prior_material,
+        child_sha=anchor,
+        pr_number=snapshot.pr_number,
+        allow_mapping_add=True,
+        ban_trigger_only=False,
+    )
+    if _stale_seal_snapshot_children(
+        repo_root, snapshot=snapshot, parent_sha=prior_material, parent_cache=parent_cache
+    ) != (anchor,):
+        raise ReviewEvidenceError("historical seal anchor is not the unique material closeout")
+    prior_manifest = _stale_seal_material_manifest(
+        repo_root,
+        base_ref_oid=prior_base,
+        head_ref_oid=prior_material,
+        pr_number=snapshot.pr_number,
+    )
+    _validate_stale_seal_projection(
+        inherited,
+        repo_root=repo_root,
+        manifest=prior_manifest,
+        repository=repository,
+        pr_number=snapshot.pr_number,
+        require_provider_no_claim=False,
+    )
+    _stale_seal_repository_commit(
+        prior_material, snapshot=snapshot, token=token, require_pr_commit=False
+    )
+    selected_base = prior_base
+    for child, parents in reversed(interval):
+        parent = parents[0]
+        if (
+            _stale_seal_mapping_blob(repo_root, commit_sha=child, pr_number=snapshot.pr_number)
+            != inherited
+        ):
+            raise ReviewEvidenceError("historical interval mutates the inherited mapping")
+        child_ref = _stale_seal_repository_commit(
+            child, snapshot=snapshot, token=token, require_pr_commit=True
+        )
+        parent_ref = _stale_seal_repository_commit(
+            parent, snapshot=snapshot, token=token, require_pr_commit=True
+        )
+        _stale_seal_remote_ancestor(parent_ref, child_ref, repository=repository, token=token)
+        if len(parents) == 1:
+            _validate_stale_seal_linear_material_edge(
+                repo_root, parent_sha=parent, child_sha=child, pr_number=snapshot.pr_number
+            )
+        else:
+            advanced = parents[1]
+            if advanced == selected_base:
+                raise ReviewEvidenceError("historical base sync did not advance")
+            base_ref = _stale_seal_repository_commit(
+                selected_base, snapshot=snapshot, token=token, require_pr_commit=False
+            )
+            advanced_ref = _stale_seal_repository_commit(
+                advanced, snapshot=snapshot, token=token, require_pr_commit=False
+            )
+            _stale_seal_local_ancestor(
+                repo_root, ancestor_sha=selected_base, descendant_sha=advanced
+            )
+            _stale_seal_remote_ancestor(base_ref, advanced_ref, repository=repository, token=token)
+            _stale_seal_local_non_ancestor(repo_root, ancestor_sha=advanced, descendant_sha=parent)
+            _stale_seal_remote_non_ancestor(
+                advanced_ref, parent_ref, repository=repository, token=token
+            )
+            selected_base = advanced
+        if child == stale:
+            stale_manifest = _stale_seal_material_manifest(
+                repo_root,
+                base_ref_oid=selected_base,
+                head_ref_oid=stale,
+                pr_number=snapshot.pr_number,
+            )
+            if old["material"] == {
+                "base_ref_oid": stale_manifest.base_ref_oid,
+                "merge_base_sha": stale_manifest.merge_base_sha,
+                "material_head_sha": stale,
+                "digest": stale_manifest.digest,
+                "policy_version": MATERIAL_POLICY_VERSION,
+            }:
+                raise ReviewEvidenceError("selected historical seal was not stale")
+    if selected_base != inspection["base"]:
+        raise ReviewEvidenceError("inspected base does not match the genuine history interval")
+
+
+_SOURCERY_REVIEW_ACTOR = {
+    "id": 58_596_630,
+    "node_id": "MDM6Qm90NTg1OTY2MzA=",
+    "login": "sourcery-ai[bot]",
+    "type": "Bot",
+}
+_SOURCERY_ATTESTATION = (
+    " I inspected the entire Sourcery review {id} revision {updatedAt} body {body_hash} "
+    "and direct comment group {group}. Every other direct finding has an ordinary "
+    "disposition in the inspected candidate. No independent aggregate finding remains uncovered."
+)
+
+
+def _sourcery_group_binding(
+    *,
+    root: Mapping[str, Any],
+    repository: str,
+    pr_number: int,
+    token: str,
+    selected_rows: Mapping[str, Mapping[str, Any]] | None = None,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]], str]:
+    """Bind the posted review and its entire native direct comment collection."""
+    from scripts.orchestration.pr_commit_identity import github_api_request
+
+    parent_url = root["url"].split("#", 1)[0] + f"#pullrequestreview-{root['review_id']}"
+    parent = _review_native_binding(
+        kind="review", url=parent_url, repository=repository, pr_number=pr_number, token=token
+    )
+    if (
+        parent["actor"] != _SOURCERY_REVIEW_ACTOR
+        or parent["commit"] != root["originalCommit"]
+        or parent["state"] != "COMMENTED"
+    ):
+        raise ReviewEvidenceError("Sourcery aggregate identity conflicts")
+    query = """
+    query($id:ID!, $after:String) {
+      node(id:$id) { ... on PullRequestReview {
+        id comments(first:100, after:$after) {
+          totalCount pageInfo { hasNextPage endCursor }
+          nodes { id fullDatabaseId url replyTo { id } pullRequestReview { id } }
+        }
+      } }
+    }"""
+    children: dict[str, dict[str, Any]] = {}
+    node_ids: set[str] = set()
+    cursors: set[str] = set()
+    cursor = None
+    total = None
+    for _ in range(_MAX_REPOSITORY_ACTIVITY_PAGES):
+        try:
+            result = github_api_request(
+                "https://api.github.com/graphql",
+                token=token,
+                method="POST",
+                payload={"query": query, "variables": {"id": parent["node_id"], "after": cursor}},
+            )
+            if not isinstance(result, dict) or result.get("errors"):
+                raise _StaleSealEvidenceUnknown("Sourcery aggregate page is API_UNKNOWN")
+            node = result["data"]["node"]
+            connection = node["comments"]
+            page = connection["pageInfo"]
+            count = connection["totalCount"]
+            nodes = connection["nodes"]
+            if (
+                node["id"] != parent["node_id"]
+                or type(count) is not int
+                or not 1 <= count <= 100 * _MAX_REPOSITORY_ACTIVITY_PAGES
+                or (total is not None and total != count)
+                or not isinstance(nodes, list)
+                or not 1 <= len(nodes) <= 100
+                or type(page["hasNextPage"]) is not bool
+            ):
+                raise _StaleSealEvidenceUnknown("Sourcery aggregate page is inconsistent")
+            total = count
+            for value in nodes:
+                url = value["url"]
+                if (
+                    value["pullRequestReview"]["id"] != parent["node_id"]
+                    or value["replyTo"] is not None
+                    or not isinstance(url, str)
+                    or url in children
+                    or value["id"] in node_ids
+                ):
+                    raise _StaleSealEvidenceUnknown("Sourcery direct comment identity conflicts")
+                if selected_rows is not None and url not in selected_rows:
+                    raise ReviewEvidenceError("Sourcery direct REST list witness is absent")
+                member = _review_native_binding(
+                    kind="review_comment",
+                    url=url,
+                    repository=repository,
+                    pr_number=pr_number,
+                    token=token,
+                    selected_row=None if selected_rows is None else selected_rows[url],
+                )
+                if (
+                    member["actor"] != _SOURCERY_REVIEW_ACTOR
+                    or member["review_id"] != parent["id"]
+                    or member["originalCommit"] != parent["commit"]
+                    or member["reply_to"] is not None
+                    or member["node_id"] != value["id"]
+                    or str(member["id"]) != value["fullDatabaseId"]
+                ):
+                    raise ReviewEvidenceError("Sourcery direct comment is mismatched")
+                children[url] = member
+                node_ids.add(member["node_id"])
+            if not page["hasNextPage"]:
+                break
+            cursor = page["endCursor"]
+            if not isinstance(cursor, str) or not cursor or cursor in cursors:
+                raise _StaleSealEvidenceUnknown("Sourcery aggregate pagination is incomplete")
+            cursors.add(cursor)
+        except ReviewEvidenceError:
+            raise
+        except Exception as exc:
+            raise _StaleSealEvidenceUnknown("Sourcery aggregate page is API_UNKNOWN") from exc
+    else:
+        raise _StaleSealEvidenceUnknown("Sourcery aggregate page limit exceeded")
+    if len(children) != total or children.get(root["url"]) != root:
+        raise _StaleSealEvidenceUnknown("Sourcery aggregate direct inventory is incomplete")
+    rest_urls: set[str] = set()
+    rest_pages = _github_api_paginated_pages(
+        f"https://api.github.com/repos/{repository}/pulls/{pr_number}/reviews/{parent['id']}/comments?per_page=100",
+        token=token,
+    )
+    for rows in rest_pages:
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("html_url"), str):
+                raise _StaleSealEvidenceUnknown("Sourcery REST comment list is API_UNKNOWN")
+            url = row["html_url"]
+            native_member = children.get(url)
+            if (
+                native_member is None
+                or url in rest_urls
+                or type(row.get("id")) is not int
+                or row["id"] != native_member["id"]
+                or row.get("node_id") != native_member["node_id"]
+                or row.get("in_reply_to_id") is not None
+                or row.get("pull_request_review_id") != parent["id"]
+                or _raw_review_body_hash(row.get("body")) != native_member["body_hash"]
+                or row.get("updated_at") != native_member["updatedAt"]
+            ):
+                raise _StaleSealEvidenceUnknown(
+                    "Sourcery REST/native direct comment list conflicts"
+                )
+            rest_urls.add(url)
+    if rest_urls != children.keys():
+        raise _StaleSealEvidenceUnknown("Sourcery REST/native direct comment membership conflicts")
+    group = {"parent": parent, "members": sorted(children.values(), key=lambda item: item["id"])}
+    digest = hashlib.sha256(
+        b"pulseplate-sourcery-review-group/v1\0" + _canonical_json(group).encode("utf-8")
+    ).hexdigest()
+    return parent, children, _SOURCERY_ATTESTATION.format(**parent, group=f"sha256:{digest}")
+
+
+def _sourcery_ordinary_dispositions(
+    mapping: str,
+    *,
+    root_url: str,
+    parent: Mapping[str, Any],
+    children: Mapping[str, Any],
+    threads: tuple[Any, ...],
+    mapping_entries: Mapping[str, str],
+    repo_root: Path,
+    snapshot: Any,
+    repository: str,
+    material_sha: str,
+    inspection_time: datetime,
+) -> None:
+    """Require canonical ordinary proof for every other direct finding."""
+    from scripts.orchestration.review_mapping_artifact import (
+        extract_fixed_mapping_section,
+        has_no_actionable_marker,
+        parse_fixed_mapping_entries,
+        validate_mapping_artifact_text,
+    )
+
+    if validate_mapping_artifact_text(mapping):
+        raise ReviewEvidenceError("Sourcery inspected mapping has invalid ordinary dispositions")
+    section = extract_fixed_mapping_section(mapping)
+    entries = parse_fixed_mapping_entries(section)
+    if has_no_actionable_marker(section) or root_url in entries:
+        raise ReviewEvidenceError("Sourcery historical root has conflicting ordinary proof")
+    thread_roots = {thread.comments[0].url: thread.comments[0] for thread in threads}
+    for url, member in children.items():
+        if url not in thread_roots:
+            raise ReviewEvidenceError("Sourcery direct finding lacks its native first root")
+        _review_bound_body(thread_roots[url], member)
+        if thread_roots[url].original_commit_sha != member["originalCommit"]:
+            raise ReviewEvidenceError("Sourcery direct finding native commit conflicts")
+        if url != root_url and (url not in entries or mapping_entries.get(url) != entries[url]):
+            raise ReviewEvidenceError("Sourcery sibling lacks its ordinary candidate disposition")
+    parent_url = parent["url"]
+    has_parent_prose = parent["body_hash"] != _raw_review_body_hash("")
+    if has_parent_prose and parent_url not in entries:
+        raise ReviewEvidenceError(
+            "Sourcery nonempty aggregate lacks its ordinary candidate disposition"
+        )
+    if parent_url in entries and mapping_entries.get(parent_url) != entries[parent_url]:
+        raise ReviewEvidenceError("Sourcery independent aggregate disposition changed")
+    fixes = {url: entries[url] for url in (*children, parent_url) if entries.get(url)}
+    if fixes:
+        from scripts.orchestration.check_review_threads_disposition import (
+            _fetch_server_commit_times,
+        )
+
+        try:
+            times = _fetch_server_commit_times(
+                snapshot=snapshot,
+                repository=repository,
+                pr_number=snapshot.pr_number,
+                mapped_shas=frozenset(fixes.values()),
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise _StaleSealEvidenceUnknown(
+                "Sourcery ordinary FIX chronology is API_UNKNOWN"
+            ) from exc
+        for url, fix in fixes.items():
+            if fix not in snapshot.commit_shas or not times.get(fix):
+                raise _StaleSealEvidenceUnknown("Sourcery ordinary FIX is outside the live graph")
+            posted_at = parent["submittedAt"] if url == parent_url else children[url]["createdAt"]
+            pushed = _parse_timestamp(times[fix], label="ordinary FIX push")
+            if (
+                not _parse_timestamp(posted_at, label="finding publication")
+                < pushed
+                <= inspection_time
+            ):
+                raise ReviewEvidenceError("Sourcery ordinary FIX chronology conflicts")
+            _stale_seal_local_ancestor(repo_root, ancestor_sha=fix, descendant_sha=material_sha)
+            parents = _stale_seal_commit_parents(repo_root, fix)
+            # A merge can apply a real fix relative to its first parent without a combined diff.
+            # --root compares an initial commit against the empty tree of this repository.
+            revisions = [parents[0], fix] if parents else ["--root", fix]
+            if TRIGGER_ONLY_COMMIT_SUBJECT_RE.search(
+                _stale_seal_commit_subject(repo_root, fix)
+            ) or not _run_git(
+                repo_root,
+                ["diff-tree", "-r", "--no-commit-id", "--name-only", "-z", *revisions, "--"],
+            ):
+                raise ReviewEvidenceError("Sourcery ordinary FIX is empty or trigger-only")
+
+
+def _eligible_inspected_stale_seal_urls(
+    *,
+    candidate_urls: set[str],
+    threads: tuple[Any, ...],
+    fingerprint_records: Mapping[str, Any],
+    mapping_entries: Mapping[str, str],
+    material_digest: str,
+    material_head_sha: str,
+    repo_root: Path,
+    snapshot: Any,
+    repository: str,
+    token: str,
+    publication_inventory_digest: str | None = None,
+    candidate_raw: bytes | None = None,
+) -> list[tuple[str, ...]]:
+    """Recognize I-only publication or I,F final proof without historical IO claims."""
+
+    from scripts.orchestration.pr_commit_identity import (
+        CommitIdentityError,
+        CommitRefKind,
+        RepositoryCommitRef,
+        _require_repository,
+        github_api_request,
+    )
+
+    if (
+        _require_repository(repository)[0].casefold()
+        != _require_repository(snapshot.repository)[0].casefold()
+        or repository.casefold() != snapshot.repository.casefold()
+    ):
+        raise ReviewEvidenceError("inspection repository conflicts with the live snapshot")
+    publication = candidate_raw is not None
+    if publication and publication_inventory_digest is None:
+        raise ReviewEvidenceError("publication requires its exact current inventory")
+    eligible: list[tuple[str, ...]] = []
+    seen_urls: set[str] = set()
+    parent_cache: dict[str, tuple[str, ...]] = {}
+    recorded = {url.casefold() for record in fingerprint_records.values() for url in record.urls}
+    recorded.update(url.casefold() for url in mapping_entries)
+    for thread in threads:
+        if not thread.comments:
+            raise ReviewEvidenceError("inspection root inventory is incomplete")
+        root = thread.comments[0]
+        if root.url in seen_urls:
+            raise ReviewEvidenceError("inspection root inventory is repeated")
+        seen_urls.add(root.url)
+        owner_comments = [
+            comment for comment in thread.comments[1:] if comment.author_association == "OWNER"
+        ]
+        if not owner_comments or not owner_comments[0].body.startswith("OWNER INSPECTED:"):
+            continue
+        sourcery = root.author_login == "sourcery-ai"
+        if root.url.casefold() in recorded or not (
+            sourcery or root.author_login == "chatgpt-codex-connector"
+        ):
+            continue
+        try:
+            inspection_text = owner_comments[0].body
+            if sourcery:
+                inspection_text, _, _ = inspection_text.partition(
+                    " I inspected the entire Sourcery review "
+                )
+            inspection = parse_owner_stale_seal_inspected_reply(inspection_text)
+        except ReviewEvidenceError:
+            continue
+        expected_count = 1 if publication else 2
+        if (
+            len(owner_comments) != expected_count
+            or (publication and thread.is_resolved)
+            or (not publication and not thread.is_resolved)
+        ):
+            continue
+        try:
+            bound_root = _review_native_binding(
+                kind="review_comment",
+                url=root.url,
+                repository=repository,
+                pr_number=snapshot.pr_number,
+                token=token,
+            )
+            _review_bound_body(root, bound_root)
+            actor = bound_root["actor"]
+            if sourcery:
+                trusted_actor = actor == _SOURCERY_REVIEW_ACTOR
+            else:
+                trusted_actor = (
+                    actor["id"] == 199_175_422
+                    and actor["login"] == "chatgpt-codex-connector[bot]"
+                    and actor["type"] == "Bot"
+                )
+            if (
+                not trusted_actor
+                or bound_root["reply_to"] is not None
+                or bound_root["path"] != f"docs/review/PR_{snapshot.pr_number}_FIXED_MAPPING.md"
+                or str(bound_root["id"]) != inspection["root_id"]
+                or bound_root["body_hash"] != inspection["body"]
+                or bound_root["updatedAt"] != inspection["revision"]
+                or root.original_commit_sha != inspection["stale"]
+                or bound_root["originalCommit"] != inspection["stale"]
+            ):
+                continue
+            group = None
+            attestation = ""
+            if sourcery:
+                group = _sourcery_group_binding(
+                    root=bound_root,
+                    repository=repository,
+                    pr_number=snapshot.pr_number,
+                    token=token,
+                )
+                aggregate, members, attestation = group
+                if owner_comments[0].body != inspection_text + attestation:
+                    continue
+            phases = []
+            for comment in owner_comments:
+                bound = _review_native_binding(
+                    kind="review_comment",
+                    url=comment.url,
+                    repository=repository,
+                    pr_number=snapshot.pr_number,
+                    token=token,
+                )
+                _review_bound_body(comment, bound)
+                if (
+                    bound["association"] != "OWNER"
+                    or bound["reply_to"] != bound_root["id"]
+                    or bound["path"] != bound_root["path"]
+                    or bound["lastEditedAt"] is not None
+                    or bound["actor"]["type"] != "User"
+                ):
+                    raise ReviewEvidenceError("inspection phase statement is changed or mismatched")
+                phases.append(bound)
+            inspection_time = _parse_timestamp(phases[0]["createdAt"], label="inspection createdAt")
+            if _parse_timestamp(bound_root["updatedAt"], label="root revision") >= inspection_time:
+                continue
+            if group and any(
+                _parse_timestamp(member["updatedAt"], label="Sourcery revision") >= inspection_time
+                for member in (aggregate, *members.values())
+            ):
+                continue
+            if publication:
+                if (
+                    inspection["material"] != snapshot.head_sha
+                    or inspection["material"] != material_head_sha
+                    or inspection["base"] != snapshot.base_sha
+                    or inspection["digest"] != material_digest
+                    or inspection["inventory"] != publication_inventory_digest
+                ):
+                    continue
+                current_raw = read_closeout_candidate_bytes(repo_root, pr_number=snapshot.pr_number)
+                if current_raw != candidate_raw:
+                    raise ReviewEvidenceError("canonical candidate changed during admission")
+                mapping = current_raw.decode("utf-8")
+            else:
+                fixed_text = owner_comments[1].body
+                if sourcery:
+                    if not fixed_text.endswith(attestation):
+                        continue
+                    fixed_text = fixed_text.removesuffix(attestation)
+                stale, reseal = parse_owner_stale_seal_fixed_reply(fixed_text)
+                if stale != inspection["stale"] or inspection_time >= _parse_timestamp(
+                    phases[1]["createdAt"], label="FIXED createdAt"
+                ):
+                    continue
+                reseal_ref = _stale_seal_repository_commit(
+                    reseal, snapshot=snapshot, token=token, require_pr_commit=True
+                )
+                _stale_seal_remote_ancestor(
+                    reseal_ref,
+                    RepositoryCommitRef(snapshot.head_sha, CommitRefKind.PR_HEAD),
+                    repository=repository,
+                    token=token,
+                )
+                _validate_stale_seal_mapping_only_edge(
+                    repo_root,
+                    parent_sha=inspection["material"],
+                    child_sha=reseal,
+                    pr_number=snapshot.pr_number,
+                    allow_mapping_add=False,
+                )
+                if _stale_seal_snapshot_children(
+                    repo_root,
+                    snapshot=snapshot,
+                    parent_sha=inspection["material"],
+                    parent_cache=parent_cache,
+                ) != (reseal,):
+                    continue
+                mapping = _stale_seal_mapping_blob(
+                    repo_root, commit_sha=reseal, pr_number=snapshot.pr_number
+                )
+                times = _fetch_stale_seal_reseal_push_times(
+                    repo_root=repo_root,
+                    snapshot=snapshot,
+                    repository=repository,
+                    stale_head_sha=inspection["material"],
+                    reseal_sha=reseal,
+                    token=token,
+                    request_json=github_api_request,
+                )
+                fixed_time = _parse_timestamp(phases[1]["createdAt"], label="FIXED createdAt")
+                if not any(inspection_time < pushed <= fixed_time for pushed in times):
+                    continue
+                _validate_current_stale_seal_closeout(
+                    repo_root=repo_root,
+                    snapshot=snapshot,
+                    repository=repository,
+                    token=token,
+                    material_digest=material_digest,
+                    material_head_sha=material_head_sha,
+                    parent_cache=parent_cache,
+                )
+            if (
+                "sha256:" + hashlib.sha256(mapping.encode("utf-8")).hexdigest()
+                != inspection["candidate"]
+            ):
+                continue
+            manifest = _stale_seal_material_manifest(
+                repo_root,
+                base_ref_oid=inspection["base"],
+                head_ref_oid=inspection["material"],
+                pr_number=snapshot.pr_number,
+            )
+            if (
+                manifest.merge_base_sha != inspection["merge_base"]
+                or manifest.digest != inspection["digest"]
+            ):
+                continue
+            _validate_stale_seal_projection(
+                mapping,
+                repo_root=repo_root,
+                manifest=manifest,
+                repository=repository,
+                pr_number=snapshot.pr_number,
+                require_provider_no_claim=True,
+            )
+            _validate_inspected_stale_history(
+                repo_root=repo_root,
+                snapshot=snapshot,
+                repository=repository,
+                token=token,
+                inspection=inspection,
+                parent_cache=parent_cache,
+            )
+            if group:
+                _sourcery_ordinary_dispositions(
+                    mapping,
+                    root_url=root.url,
+                    parent=aggregate,
+                    children=members,
+                    threads=threads,
+                    mapping_entries=mapping_entries,
+                    repo_root=repo_root,
+                    snapshot=snapshot,
+                    repository=repository,
+                    material_sha=inspection["material"],
+                    inspection_time=inspection_time,
+                )
+                if group != _sourcery_group_binding(
+                    root=bound_root,
+                    repository=repository,
+                    pr_number=snapshot.pr_number,
+                    token=token,
+                ):
+                    raise _StaleSealEvidenceUnknown(
+                        "Sourcery review group changed during validation"
+                    )
+            # Native revision fields are re-read; normalized outer inventories are insufficient.
+            if (
+                _review_native_binding(
+                    kind="review_comment",
+                    url=root.url,
+                    repository=repository,
+                    pr_number=snapshot.pr_number,
+                    token=token,
+                )
+                != bound_root
+            ):
+                raise ReviewEvidenceError("inspected root changed during validation")
+            for comment, previous in zip(owner_comments, phases, strict=True):
+                if (
+                    _review_native_binding(
+                        kind="review_comment",
+                        url=comment.url,
+                        repository=repository,
+                        pr_number=snapshot.pr_number,
+                        token=token,
+                    )
+                    != previous
+                ):
+                    raise ReviewEvidenceError("inspection phase changed during validation")
+        except _StaleSealEvidenceUnknown:
+            raise
+        except (
+            _GitCommandError,
+            CommitIdentityError,
+            OSError,
+            TimeoutError,
+            http.client.HTTPException,
+        ) as exc:
+            raise _StaleSealEvidenceUnknown("inspection proof is API_UNKNOWN") from exc
+        except ReviewEvidenceError:
+            continue
+        eligible.append((root.url, aggregate["url"]) if group else (root.url,))
+    return eligible
+
+
+def validated_inspected_stale_seal_urls(
+    *,
+    candidate_urls: set[str],
+    threads: tuple[Any, ...],
+    fingerprint_records: Mapping[str, Any],
+    mapping_entries: Mapping[str, str],
+    material_digest: str,
+    material_head_sha: str,
+    repo_root: Path,
+    snapshot: Any,
+    repository: str,
+    token: str,
+    publication_inventory_digest: str | None = None,
+    candidate_raw: bytes | None = None,
+) -> set[str]:
+    """Return only singleton publication admission, separate from final coverage."""
+
+    # Publication binds M == live HEAD. Legacy current-closeout eligibility
+    # would require a direct mapping-only M->M edge, which is impossible.
+    # The registered consumer still runs the full shared legacy producer first:
+    # recognizable legacy API/Git uncertainty remains terminal. Final coverage
+    # counts both actual historical forms together in that producer.
+
+    eligible = _eligible_inspected_stale_seal_urls(
+        candidate_urls=candidate_urls,
+        threads=threads,
+        fingerprint_records=fingerprint_records,
+        mapping_entries=mapping_entries,
+        material_digest=material_digest,
+        material_head_sha=material_head_sha,
+        repo_root=repo_root,
+        snapshot=snapshot,
+        repository=repository,
+        token=token,
+        publication_inventory_digest=publication_inventory_digest,
+        candidate_raw=candidate_raw,
+    )
+    return candidate_urls.intersection(eligible[0]) if len(eligible) == 1 else set()
 
 
 def _validate_stale_seal_root_identity(
@@ -3675,6 +4911,7 @@ def _applicable_scoped_agents(
     material_paths: Iterable[str],
     *,
     material_head_sha: str,
+    repo_root: Path | None = None,
 ) -> list[str]:
     """Return every AGENTS.md ancestor present in the exact material-head tree."""
 
@@ -3688,7 +4925,7 @@ def _applicable_scoped_agents(
 
     head_sha = _require_sha(material_head_sha, label="material_head_sha")
     raw = _run_git(
-        _REPO_ROOT,
+        _REPO_ROOT if repo_root is None else repo_root,
         [
             "ls-tree",
             "-r",
@@ -3722,6 +4959,7 @@ def _validate_self_review_report_payload(
     material_digest: str,
     material_paths: Iterable[str] | None = None,
     material_diff_summary: MaterialDiffSummary | None = None,
+    repo_root: Path | None = None,
 ) -> dict[str, Any]:
     expected_material_paths = None if material_paths is None else tuple(material_paths)
     if not isinstance(report, dict):
@@ -3990,16 +5228,23 @@ def _validate_self_review_report_payload(
         raise ReviewEvidenceError(
             "pulseplate-pr-review report does not cover the exact material path set"
         )
-    if expected_material_paths is not None and sorted(scoped_agents) != (
-        _applicable_scoped_agents(
-            expected_material_paths,
-            material_head_sha=material_head_sha,
-        )
-    ):
-        raise ReviewEvidenceError(
-            "pulseplate-pr-review scoped AGENTS.md coverage does not match "
-            "the exact material paths"
-        )
+    if expected_material_paths is not None:
+        if repo_root is None:
+            applicable_scoped_agents = _applicable_scoped_agents(
+                expected_material_paths,
+                material_head_sha=material_head_sha,
+            )
+        else:
+            applicable_scoped_agents = _applicable_scoped_agents(
+                expected_material_paths,
+                material_head_sha=material_head_sha,
+                repo_root=repo_root,
+            )
+        if sorted(scoped_agents) != applicable_scoped_agents:
+            raise ReviewEvidenceError(
+                "pulseplate-pr-review scoped AGENTS.md coverage does not match "
+                "the exact material paths"
+            )
     return report
 
 
@@ -4327,6 +5572,7 @@ def _validate_repo_native_self_review_receipt(
     material_digest: str,
     material_paths: Iterable[str] | None = None,
     material_diff_summary: MaterialDiffSummary | None = None,
+    repo_root: Path | None = None,
 ) -> None:
     if not isinstance(receipt, dict):
         raise ReviewEvidenceError("self_review must be an object")
@@ -4368,6 +5614,7 @@ def _validate_repo_native_self_review_receipt(
         material_digest=material_digest,
         material_paths=material_paths,
         material_diff_summary=material_diff_summary,
+        repo_root=repo_root,
     )
     if (
         receipt["findings_count"] != report["findings_count"]
@@ -4754,6 +6001,7 @@ def validate_review_seal(
     *,
     material_paths: Iterable[str] | None = None,
     material_diff_summary: MaterialDiffSummary | None = None,
+    repo_root: Path | None = None,
 ) -> dict[str, Any]:
     """Validate the closed v1 embedded seal schema and return it unchanged."""
 
@@ -4829,6 +6077,7 @@ def validate_review_seal(
             material_digest=material_digest,
             material_paths=material_paths,
             material_diff_summary=material_diff_summary,
+            repo_root=repo_root,
         )
     elif "self_review" in seal:
         raise ReviewEvidenceError(

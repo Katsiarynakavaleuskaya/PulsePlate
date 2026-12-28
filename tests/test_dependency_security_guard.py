@@ -123,25 +123,186 @@ CRYPTOGRAPHY_F_CUTOFF = {
 
 CURRENT_ENFORCED_RUNTIME_FLOORS = {
     "click": "8.3.3",
-    "cryptography": "50.0.0",
-    "pillow": "12.3.0",
+    "cryptography": "50.0.2",
+    "pillow": "13.0.0",
     "python-multipart": "0.0.31",
-    "setuptools": "83.0.0",
+    "setuptools": "84.1.0",
     "starlette": "1.3.1",
 }
 
 REMEDIATION_FIXED_FLOORS = {
+    "mako": Version("1.4.2"),
     "anyio": Version("4.14.2"),
+    "black": Version("26.10.1"),
+    "certifi": Version("2026.10.19"),
+    "dnspython": Version("2.9.2"),
+    "filelock": Version("4.3.0"),
+    "setuptools": Version("84.1.0"),
     "httpcore2": Version("2.12.0"),
     "httpx2": Version("2.12.0"),
+    "msgpack": Version("1.2.3"),
+    "opentelemetry-api": Version("1.45.2"),
+    "pillow": Version("13.0.0"),
+    "urllib3": Version("2.8.0"),
+    "virtualenv": Version("21.14.13"),
 }
+
+VIRTUALENV_F_CUTOFF = {
+    "GHSA-394h-qwmc-48pf": "<21.14.9",
+    "GHSA-3jhc-wjqf-5f2c": "<1.5",
+    "GHSA-43mp-35q3-x3fq": "<21.14.9",
+    "GHSA-494p-63j8-28p3": "<21.14.9",
+    "GHSA-4f8h-vr72-p32c": "<21.14.10,>=21.14.8",
+    "GHSA-558c-9hv2-4prj": "<21.14.9",
+    "GHSA-597g-3phw-6986": "<20.36.1",
+    "GHSA-5vjq-rrrf-7h2q": "<=21.14.3",
+    "GHSA-6w3r-xr62-4xcp": "<21.14.9",
+    "GHSA-8rjx-v5ww-45pp": "<=21.14.1,>=20.26.6",
+    "GHSA-94p9-xgh2-xp45": "<=21.7.11",
+    "GHSA-9h9j-4vrj-gf7g": "<=21.7.10",
+    "GHSA-c947-3pg5-gm8q": "<=21.14.1",
+    "GHSA-c978-59m8-c77v": "<21.14.9",
+    "GHSA-cw65-gx24-rc82": "<21.14.9",
+    "GHSA-cx28-75q4-x26q": "<21.14.9",
+    "GHSA-cx6f-vjhg-g3cc": "<21.14.13,>=21.14.9",
+    "GHSA-fc2g-4w5p-6whm": "<21.14.9",
+    "GHSA-hhxq-47xx-j5xx": "<21.14.9",
+    "GHSA-p58f-9548-mpm2": "<=21.7.12",
+    "GHSA-qmx5-4p3x-wvqf": "<21.14.9",
+    "GHSA-rqc4-2hc7-8c8v": "<20.26.6",
+    "GHSA-vxj4-q4g9-crj7": "<=21.14.6",
+    "GHSA-x78j-v8h9-3j2q": "<=21.7.11",
+}
+
+# Reconciled primary ranges at the October 24 cutoff; no historical lock/delta binding.
+PYTHON_STABILIZATION_F_CUTOFF = {
+    "black": {"GHSA-cg8m-r9f2-5wm2": "<26.10.1"},
+    "certifi": {"GHSA-6q48-6c7w-9gw2": ">=2019.03.09,<2026.10.19"},
+    "filelock": {
+        "GHSA-567q-5qvw-pf92": "<=4.2.0,>=3.22.0",
+        "GHSA-9vhv-jxww-xfm5": "<=4.2.0,>=3.20.4",
+        "GHSA-v4x8-3wr5-3wq8": "<=4.2.0,>=3.20.4",
+    },
+    "opentelemetry-api": {"GHSA-xcq7-p3pf-p88h": "<=1.45.0"},
+    "pillow": {
+        "GHSA-22hg-r758-rrw9": ">=7.2.0,<13.0.0",
+        "GHSA-24rc-8hj2-v98c": ">=9.1.0,<13.0.0",
+        "GHSA-254f-3936-288h": ">=5.1.0,<13.0.0",
+        "GHSA-27h8-gf7j-v5hc": "<=12.3.0",
+        "GHSA-332p-7hrc-92wf": ">=2.0.0,<13.0.0",
+        "GHSA-3j72-p6qg-6xp7": "<13.0.0",
+        "GHSA-462x-pgg6-55fp": ">=8.2.0,<13.0.0",
+        "GHSA-4rm8-3hmm-39fg": "<13.0.0",
+        "GHSA-4rr5-89j8-mwwm": ">=11.3.0,<13.0.0",
+        "GHSA-58r4-6rv3-gfh8": "<=12.3.0",
+        "GHSA-5x8w-8jj5-q52h": "<=12.3.0",
+        "GHSA-5xm2-6676-qcp9": ">=8.1.0,<13.0.0",
+        "GHSA-654x-cwwv-5j9c": "<13.0.0,>=11.2.1",
+        "GHSA-65qm-jvmh-6pqg": ">=9.2.0,<13.0.0",
+        "GHSA-74r2-7ff9-mjj2": ">=5.4.0,<13.0.0",
+        "GHSA-78g4-xqwv-q3g8": ">=11.1.0,<13.0.0",
+        "GHSA-7mwm-ghpf-9vrm": "<=12.3.0",
+        "GHSA-9v9v-9qvf-h2hj": "<13.0.0",
+        "GHSA-c6hw-5grf-ff96": ">=8.1.0,<13.0.0",
+        "GHSA-cp9v-662q-vvx9": ">=12.0.0,<13.0.0",
+        "GHSA-f2g6-542v-9j58": ">=5.1.0,<13.0.0",
+        "GHSA-fc9g-5qg7-mf45": ">=9.2.0,<13.0.0",
+        "GHSA-g4qv-2jxx-769h": ">=11.0.0,<13.0.0",
+        "GHSA-g7cr-3p24-7wf7": ">=9.4.0,<13.0.0",
+        "GHSA-g842-9rc4-69pw": "<13.0.0",
+        "GHSA-gg2r-wvfm-q9rx": ">=4.1.0,<13.0.0",
+        "GHSA-j4m9-6w36-pw47": ">=10.0.0,<13.0.0",
+        "GHSA-jg86-v3jv-hrpm": ">=5.1.0,<13.0.0",
+        "GHSA-mrfp-p49p-3hf2": ">=5.1.0,<13.0.0",
+        "GHSA-p4wg-p73j-c528": ">=5.1.0,<13.0.0",
+        "GHSA-p8hx-v2p6-rp84": "<13.0.0",
+        "GHSA-pchr-8j38-3x4p": "<=12.3.0",
+        "GHSA-q45j-58j2-45rg": ">=5.3.0,<13.0.0",
+        "GHSA-v9pv-5gc8-w2m6": ">=11.0.0,<13.0.0",
+        "GHSA-vx6w-vv9f-6gvg": ">=2.3.0,<=12.3.0",
+        "GHSA-w889-685w-c8fh": ">=2.6.0,<13.0.0",
+        "GHSA-xgh8-jp6q-p5x8": "<=12.3.0",
+    },
+    "setuptools": {"GHSA-xmj3-9gf7-h52w": "<84.1.0,>=38.2.2"},
+    "virtualenv": {
+        "GHSA-394h-qwmc-48pf": "<21.14.9",
+        "GHSA-494p-63j8-28p3": "<21.14.9",
+        "GHSA-4f8h-vr72-p32c": "<21.14.10,>=21.14.8",
+        "GHSA-6w3r-xr62-4xcp": "<21.14.9",
+        "GHSA-c978-59m8-c77v": "<21.14.9",
+        "GHSA-cx28-75q4-x26q": "<21.14.9",
+        "GHSA-fc2g-4w5p-6whm": "<21.14.9",
+        "GHSA-qmx5-4p3x-wvqf": "<21.14.9",
+        "GHSA-vxj4-q4g9-crj7": "<=21.14.6",
+    },
+}
+
+# Separate late October 27 unit; the original seven-identity inventory stays intact.
+LATE_PYTHON_STABILIZATION_F_CUTOFF = {
+    "dnspython": {
+        "GHSA-3rq5-2g8h-59hc": "<2.6.1",
+        "GHSA-45c3-73f7-pv4m": "<2.9.0",
+    },
+    "msgpack": {
+        "GHSA-6v7p-g79w-8964": "<=1.2.0",
+        "GHSA-j586-36cw-2gc2": "<1.2.3",
+    },
+}
+FILELOCK_DECEMBER_F_CUTOFF = {
+    "GHSA-22wc-j8c9-7gxg": "<4.3.0",
+    "GHSA-386w-3w6q-9c53": ">=3.13.2,<=4.2.11",
+    "GHSA-57mc-wxv7-332q": "<4.3.0",
+    "GHSA-5qxg-3g64-7g62": "<4.3.0",
+    "GHSA-69rv-9gxw-r2jh": ">=4.2.1,<=4.2.12",
+    "GHSA-6hxh-7x44-pwfg": "<4.3.0",
+    "GHSA-6w8w-m5rc-xhvp": "<4.3.0",
+    "GHSA-7mx6-8qvh-pvc4": "<4.3.0",
+    "GHSA-8f2v-28m2-26xx": "<4.3.0",
+    "GHSA-8gxc-gmm5-cjc4": "<4.3.0",
+    "GHSA-c7vg-7rqj-fjhq": "<4.3.0",
+    "GHSA-cx2x-xp53-fq3w": "<4.3.0",
+    "GHSA-f37p-fqrx-f498": "<4.3.0",
+    "GHSA-f65c-c2qh-wf3m": "<4.3.0",
+    "GHSA-fff3-xpx8-wvvv": "<4.3.0",
+    "GHSA-fmp2-7mgr-gp5h": "<4.3.0",
+    "GHSA-gqj6-5294-r46r": "<4.3.0",
+    "GHSA-gvhc-qmqx-22pq": ">=4.2.1,<=4.2.12",
+    "GHSA-h4mc-mqxc-5vrm": "<4.3.0",
+    "GHSA-hjx8-83j4-9x3q": "<4.3.0",
+    "GHSA-j77v-qg7h-37qr": "<4.3.0",
+    "GHSA-jcf5-mpj4-xfg8": ">=4.2.1,<=4.2.12",
+    "GHSA-jcqr-c9r9-vgjh": "<4.3.0",
+    "GHSA-jw9g-h6rh-jp8v": "<4.3.0",
+    "GHSA-q5j8-xrw5-8mhf": "<4.3.0",
+    "GHSA-qg3h-xpfc-449f": "<4.3.0",
+    "GHSA-qhq2-c99f-cqjv": "<4.3.0",
+    "GHSA-v72p-9mx4-gh3c": "<4.3.0",
+    "GHSA-vggp-mrgc-7g8j": "<4.3.0",
+    "GHSA-x3f4-g3q6-f985": "<4.3.0",
+}
+
+PYTHON_STABILIZATION_GUARDED_ADVISORIES = {
+    **PYTHON_STABILIZATION_F_CUTOFF,
+    **LATE_PYTHON_STABILIZATION_F_CUTOFF,
+    "filelock": {**PYTHON_STABILIZATION_F_CUTOFF["filelock"], **FILELOCK_DECEMBER_F_CUTOFF},
+    "dnspython": {
+        **LATE_PYTHON_STABILIZATION_F_CUTOFF["dnspython"],
+        "GHSA-vvf4-9x63-8xvv": "<2.9.2",
+    },
+    "opentelemetry-api": {
+        **PYTHON_STABILIZATION_F_CUTOFF["opentelemetry-api"],
+        "GHSA-mf5v-w3w3-f6cg": "<=1.45.1",
+    },
+}
+
 
 CURRENT_BLOCKED_VERSION_SPECIFIERS = {
     "anyio": f"<{REMEDIATION_FIXED_FLOORS['anyio']}",
     "httpcore2": f"<{REMEDIATION_FIXED_FLOORS['httpcore2']}",
     "httpx2": f"<{REMEDIATION_FIXED_FLOORS['httpx2']}",
     "python-multipart": "<0.0.31",
-    "setuptools": "<83.0.0",
+    "setuptools": "<84.1.0",
+    "urllib3": f"<{REMEDIATION_FIXED_FLOORS['urllib3']}",
 }
 
 PIP_DIRECTIVE_PREFIXES = (
@@ -645,16 +806,16 @@ def _min_version_for_pkg(req: Requirement, pkg: str, *, pinned: bool) -> Optiona
     if pinned:
         equals = [sp.version for sp in req.specifier if sp.operator == "=="]
         return min(equals, key=lambda v: Version(v)) if equals else None
-    floors = [sp.version for sp in req.specifier if sp.operator in (">=", "==")]
+    floors = [sp.version for sp in req.specifier if sp.operator in (">=", "==", "~=")]
     if not floors:
         return None
-    return min(floors, key=lambda v: Version(v))
+    return max(floors, key=lambda v: Version(v))
 
 
 def _effective_min_version_in_file(path: Path, package: str) -> Optional[Version]:
     """
     Return the effective minimum version for `package` in this file.
-    Pinned surfaces: min of == pins. Constraint surfaces: min of >= and ==.
+    Pinned surfaces: min of == pins. Constraints: strongest supported floor per carrier.
     """
     pinned = not _is_constraint_style(path)
     versions: list[Version] = []
@@ -1266,8 +1427,16 @@ def _validate_live_cryptography_intent_carrier(
         pytest.fail(f"{surface.name}: cryptography I_R must not declare extras")
     if requirement.url is not None:
         pytest.fail(f"{surface.name}: cryptography I_R must not use a direct URL")
+    if requirement.marker is not None:
+        pytest.fail(f"{surface.name}: cryptography I_R must not use a marker")
 
-    expected_specifiers = {(">=", required_min)}
+    declared = _min_version_for_pkg(requirement, "cryptography", pinned=False)
+    if declared is None or Version(declared) < required_min:
+        pytest.fail(f"{surface.name}: cryptography I_R must declare at least the schema minimum")
+    declared_min = Version(declared)
+    if not requirement.specifier.contains(str(declared_min), prereleases=True):
+        pytest.fail(f"{surface.name}: cryptography I_R excludes its declared minimum")
+    expected_specifiers = {(">=", declared_min)}
     if surface.name != "constraints.txt":
         expected_specifiers.add(("<", Version(f"{required_min.major + 1}.0.0")))
     specifiers = tuple(requirement.specifier)
@@ -1318,8 +1487,11 @@ def test_dependency_security_guard_enforces_min_versions(surface: Path) -> None:
                     f"{surface.name}: {pkg} security-floor requirement must be unconditional; "
                     f"marker {requirement.marker!s} is not allowed."
                 )
-            version_to_check = required_min
-            version_label = "required safe floor"
+            declared = _min_version_for_pkg(requirement, pkg, pinned=False)
+            if declared is None:
+                pytest.fail(f"{surface.name}: {pkg} source carrier has no declared safe floor.")
+            version_to_check = Version(declared)
+            version_label = "declared safe floor"
             if pinned:
                 specifiers = tuple(requirement.specifier)
                 if len(specifiers) != 1 or specifiers[0].operator != "==":
@@ -1340,6 +1512,46 @@ def test_dependency_security_guard_enforces_min_versions(surface: Path) -> None:
             surface,
             carriers.get("cryptography", ()),
             Version(str(min_versions["cryptography"])),
+        )
+
+
+def test_live_source_floor_accepts_a_stronger_canonical_minimum(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    schema = _load_schema(SCHEMA_PATH)
+    schema["min_versions"] = {**schema["min_versions"], "cryptography": "50.0.0"}
+    monkeypatch.setattr(f"{__name__}._load_schema", lambda path: schema)
+    surface = tmp_path / "requirements.in"
+    rows = []
+    for package, version in schema["min_versions"].items():
+        if package == "cryptography":
+            rows.append("cryptography>=50.0.2,<51.0.0")
+        else:
+            rows.append(f"{package}>={version}")
+    surface.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    test_dependency_security_guard_enforces_min_versions(surface)
+    _validate_live_cryptography_intent_carrier(
+        tmp_path / "constraints.txt", (Requirement("cryptography>=50.0.2"),), Version("50.0.0")
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    (
+        "cryptography>=49.0.0,<51.0.0",
+        "cryptography>=50.0.2,<50.0.2",
+        "cryptography>=51.0.0,<51.0.0",
+        "cryptography>=50.0.2,!=50.0.2,<51.0.0",
+        "cryptography>=50.0.2,>=50.0.3,<51.0.0",
+        "cryptography==50.0.2",
+        "cryptography[extra]>=50.0.2,<51.0.0",
+        'cryptography>=50.0.2,<51.0.0; python_version>"3.10"',
+    ),
+)
+def test_live_source_floor_rejects_weaker_excluded_or_noncanonical_ranges(text: str) -> None:
+    with pytest.raises(pytest.fail.Exception):
+        _validate_live_cryptography_intent_carrier(
+            Path("requirements.in"), (Requirement(text),), Version("50.0.0")
         )
 
 
@@ -1383,7 +1595,7 @@ def test_dependency_security_guard_rejects_former_cryptography_floor(
         pytest.fail.Exception,
         match=(
             r"requirements\.txt: cryptography has 48\.0\.1, but minimum safe "
-            r"version is 50\.0\.0"
+            rf"version is {re.escape(str(schema['min_versions']['cryptography']))}"
         ),
     ):
         test_dependency_security_guard_enforces_min_versions(former_surface)
@@ -1394,7 +1606,7 @@ def test_dependency_security_guard_rejects_former_cryptography_floor(
     [
         (
             ("cryptography>=50.0.0,!=50.0.0,<51.0.0",),
-            r"cryptography requirement .* excludes required safe floor 50\.0\.0",
+            r"cryptography requirement .* excludes declared safe floor 50\.0\.0",
         ),
         (
             ('cryptography>=50.0.0; python_version < "0"',),
@@ -1431,12 +1643,15 @@ def test_dependency_security_guard_rejects_former_cryptography_floor(
 )
 def test_dependency_security_guard_rejects_noncanonical_live_floor_carrier(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     cryptography_carriers: tuple[str, ...],
     expected_error: str,
 ) -> None:
     """The live all-surfaces path validates the complete floor carrier."""
 
     schema = _load_schema(SCHEMA_PATH)
+    schema["min_versions"] = {**schema["min_versions"], "cryptography": "50.0.0"}
+    monkeypatch.setattr(f"{__name__}._load_schema", lambda path: schema)
     source_surface = tmp_path / "requirements.in"
     source_surface.write_text(
         "\n".join(
@@ -2004,13 +2219,13 @@ def test_dependency_security_guard_allows_schema_driven_live_floor_rotation(
 @pytest.mark.parametrize(
     ("cryptography_carriers", "expected_error"),
     [
-        (("cryptography==50.0.1",), None),
+        (("cryptography=={higher}",), None),
         (
-            ("cryptography>=50.0.0,==50.0.1",),
+            ("cryptography>={floor},=={higher}",),
             r"cryptography security-floor lock carrier must contain exactly one == pin",
         ),
         (
-            ("cryptography==50.0.1", "cryptography==50.0.2"),
+            ("cryptography=={higher}", "cryptography=={next_patch}"),
             r"cryptography security-floor lock must contain exactly one carrier",
         ),
     ],
@@ -2023,6 +2238,12 @@ def test_dependency_security_guard_enforces_live_lock_carrier_class(
 ) -> None:
     """Live C_R permits a higher pin but rejects hybrid or conflicting carriers."""
     schema = _load_schema(SCHEMA_PATH)
+    minimum = Version(schema["min_versions"]["cryptography"])
+    substitutions = {
+        "floor": str(minimum),
+        "higher": f"{minimum.major}.{minimum.minor}.{minimum.micro + 1}",
+        "next_patch": f"{minimum.major}.{minimum.minor}.{minimum.micro + 2}",
+    }
     lock_surface = tmp_path / "requirements.txt"
     lock_surface.write_text(
         "\n".join(
@@ -2031,7 +2252,7 @@ def test_dependency_security_guard_enforces_live_lock_carrier_class(
                 for package, version in schema["min_versions"].items()
                 if package != "cryptography"
             ]
-            + list(cryptography_carriers)
+            + [carrier.format(**substitutions) for carrier in cryptography_carriers]
         )
         + "\n",
         encoding="utf-8",
@@ -2559,6 +2780,72 @@ def test_dependency_security_guard_enforces_blocked_packages(surface: Path) -> N
             )
 
 
+def test_blocked_packages_cover_the_complete_current_carrier_inventory() -> None:
+    """Retired leaves stay absent in optional and noncompiled carriers too."""
+    registered = registered_dependabot_requirement_carriers()
+    discovered = discover_dependabot_requirement_carriers(REPO_ROOT)
+    assert discovered == registered, "blocked-package carrier inventory differs from registry"
+    blocked = {
+        _normalized_package_name(package)
+        for package in _load_schema(SCHEMA_PATH).get("blocked_packages", ())
+    }
+    for name in sorted(discovered):
+        present = _packages_present_in_file(REPO_ROOT / name)
+        assert not (present & blocked), (
+            f"{name}: blocked packages remain in the current governed carrier: "
+            f"{sorted(present & blocked)}"
+        )
+
+
+def test_psycopg_binary_retirement_remains_in_the_security_schema() -> None:
+    """A future lock refresh must not silently reintroduce bundled libpq/OpenSSL."""
+    schema = _load_schema(SCHEMA_PATH)
+    assert "psycopg-binary" in schema["blocked_packages"]
+
+
+@pytest.fixture
+def blocked_dependency_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Exercise real Git-based carrier discovery with synthetic package rows."""
+    for name in registered_dependabot_requirement_carriers():
+        destination = tmp_path / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text("# synthetic empty carrier\n", encoding="utf-8")
+    monkeypatch.setattr(f"{__name__}.REPO_ROOT", tmp_path)
+    _git_command(["init", "--quiet"])
+    _git_command(["add", "."])
+    return tmp_path
+
+
+@pytest.mark.parametrize("carrier", ("requirements-evals.txt", "requirements-all.txt"))
+@pytest.mark.parametrize(
+    "text",
+    (
+        "psycopg-binary\n",
+        "Psycopg_Binary==3.3.4\n",
+        "psycopg.binary>=3.3.4\n",
+        'psycopg-binary==3.3.4; python_version < "0"\n',
+    ),
+)
+def test_retired_psycopg_binary_is_rejected_in_optional_carriers(
+    blocked_dependency_repo: Path, carrier: str, text: str
+) -> None:
+    """Normalization and inactive markers cannot hide the removed identity."""
+    (blocked_dependency_repo / carrier).write_text(text, encoding="utf-8")
+    with pytest.raises(AssertionError, match="blocked packages remain"):
+        test_blocked_packages_cover_the_complete_current_carrier_inventory()
+
+
+def test_blocked_package_guard_rejects_carrier_inventory_drift(
+    blocked_dependency_repo: Path,
+) -> None:
+    """An unregistered tracked source cannot fall outside the absence proof."""
+    extra = blocked_dependency_repo / "requirements-extra.txt"
+    extra.write_text("# synthetic extra carrier\n", encoding="utf-8")
+    _git_command(["add", str(extra)])
+    with pytest.raises(AssertionError, match="carrier inventory differs"):
+        test_blocked_packages_cover_the_complete_current_carrier_inventory()
+
+
 def test_blocked_packages_detects_unpinned_requirements(tmp_path: Path) -> None:
     """Blocked package detection must include bare package names without specifiers."""
     req = tmp_path / "requirements.txt"
@@ -2800,8 +3087,14 @@ def _assert_remediated_dependency_surface(
     """Enforce finite admitted package floors using the existing parser."""
     floor = REMEDIATION_FIXED_FLOORS[package]
     label = "AnyIO" if package == "anyio" else package
+    if package in PYTHON_STABILIZATION_GUARDED_ADVISORIES and (path.exists() or path.is_symlink()):
+        assert (
+            not path.is_symlink() and path.is_file()
+        ), f"{path.name}: {label} carrier must be a regular non-symlink file"
     _minima, carriers = _requirement_evidence_per_package(path)
     occurrences = carriers.get(package, ())
+    if package == "virtualenv":
+        assert "virtual-env" not in carriers, f"{path.name}: virtualenv alias is not canonical"
     if forbidden:
         assert not occurrences, f"{path.name}: {label} is outside its owned profiles"
         return
@@ -2816,6 +3109,10 @@ def _assert_remediated_dependency_surface(
         assert (
             len(specifiers) == 1 and specifiers[0].operator == "=="
         ), f"{path.name}: {label} lock requires exactly one == pin"
+    if package in PYTHON_STABILIZATION_GUARDED_ADVISORIES:
+        assert all(
+            spec.operator != "===" for spec in specifiers
+        ), f"{path.name}: arbitrary equality cannot establish {package} range evidence"
     candidate = _min_version_for_pkg(requirement, package, pinned=pinned)
     assert candidate is not None, f"{path.name}: {label} requires a comparable floor or pin"
     version = Version(candidate)
@@ -3205,3 +3502,1248 @@ def test_idna_consumer_requires_real_registry_discovery_parity(
         _git_command(["add", "requirements-extra.txt"])
     with pytest.raises(AssertionError, match="idna carrier inventory differs from registry"):
         test_http_client_idna_runtime_constraints_are_compatible()
+
+
+# Frozen advisory data, not an incident lock graph. Evidence owner:
+# docs/security/PR_2447_URLLIB3_REMEDIATION.md
+URLLIB3_F_CUTOFF = {
+    "GHSA-2xpw-w6gg-jr37": ("<2.6.0,>=1.0",),
+    "GHSA-34jh-p97f-mpxf": ("<=1.26.18", "<=2.2.1"),
+    "GHSA-38jv-5279-wg99": ("<2.6.3,>=1.22",),
+    "GHSA-48p4-8xcf-vxj5": ("<2.5.0,>=2.2.0",),
+    "GHSA-5phf-pp7p-vc2r": ("<=1.26.3,>=1.26.0",),
+    "GHSA-8988-9cw3-xx77": ("<2.8.0,>=1.26.0",),
+    "GHSA-g4mx-q9vg-27p4": ("<=2.0.6,>=2", "<=1.26.17"),
+    "GHSA-gh4c-6fx4-qh6g": ("<2.8.0,>=2.6.2",),
+    "GHSA-gm62-xv2j-4w53": ("<2.6.0,>=1.24",),
+    "GHSA-mf9v-mfxr-j63j": ("<2.7.0,>=2.6.0",),
+    "GHSA-pq67-6m6q-mj2v": ("<2.5.0",),
+    "GHSA-q2q7-5pp4-w6pg": ("<1.26.5",),
+    "GHSA-qccp-gfcp-xxvc": ("<2.7.0,>=1.23",),
+    "GHSA-v845-jxx5-vc9f": ("<=2.0.5,>2", "<=1.26.16"),
+    "GHSA-vxq7-64xx-v4gw": ("<2.8.0,>=1.10.3",),
+}
+
+URLLIB3_REQUIRED_COMPILE_PROFILES = frozenset(
+    {"runtime", "docker-runtime", "ci-lite", "dev", "aggregate", "rag-vector", "rag-vector-cpu"}
+)
+
+
+def _assert_urllib3_surface(path: Path, *, required: bool, pinned: bool) -> None:
+    """Reuse canonical carriers and check every retained advisory interval."""
+    if path.exists() or path.is_symlink():
+        assert (
+            not path.is_symlink() and path.is_file()
+        ), f"{path.name}: urllib3 carrier must be a regular non-symlink file"
+    _assert_remediated_dependency_surface(path, package="urllib3", required=required, pinned=pinned)
+    minima, carriers = _requirement_evidence_per_package(path)
+    occurrences = carriers.get("urllib3", ())
+    if not occurrences:
+        return
+    requirement = occurrences[0]
+    assert all(
+        spec.operator != "===" for spec in requirement.specifier
+    ), f"{path.name}: arbitrary equality cannot establish urllib3 range evidence"
+    version = minima["urllib3"]
+    for advisory, ranges in URLLIB3_F_CUTOFF.items():
+        for affected in ranges:
+            assert not SpecifierSet(affected).contains(
+                version, prereleases=True
+            ), f"{path.name}: urllib3 {version} matches {advisory} range {affected}"
+
+
+def test_urllib3_current_governed_surfaces_are_safe() -> None:
+    """Discover current owners and preserve optional-present validation."""
+    registered = registered_dependabot_requirement_carriers()
+    discovered = discover_dependabot_requirement_carriers(REPO_ROOT)
+    assert discovered == registered, "urllib3 carrier inventory differs from registry"
+    compiled = compiled_dependency_surfaces()
+    assert URLLIB3_REQUIRED_COMPILE_PROFILES <= {
+        surface.compile_profile for surface in compiled
+    }, "urllib3 required compile profile is missing from registry"
+    locks = {surface.lockfile for surface in compiled}
+    required = {"requirements.in"} | {
+        surface.lockfile
+        for surface in compiled
+        if surface.compile_profile in URLLIB3_REQUIRED_COMPILE_PROFILES
+    }
+    assert required <= discovered, "urllib3 required carrier is missing from inventory"
+    for name in sorted(discovered):
+        _assert_urllib3_surface(REPO_ROOT / name, required=name in required, pinned=name in locks)
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("requirements.txt", "# missing\n"),
+        ("requirements.txt", "urllib3==2.7.0\n"),
+        ("requirements.txt", "urllib3==1.26.3\n"),
+        ("requirements.txt", "urllib3==2.8.0rc1\n"),
+        ("requirements.txt", "urllib3==2.8.0.dev1\n"),
+        ("requirements.txt", "urllib3==2.8.0\nURLLIB3==2.8.0\n"),
+        ("requirements.txt", "urllib3==2.*\n"),
+        ("requirements.txt", "urllib3>=2.8.0\n"),
+        ("requirements.txt", "urllib3===2.8.0\n"),
+        ("requirements.txt", 'urllib3==2.8.0; python_version < "0"\n'),
+        ("requirements.txt", "urllib3[extra]==2.8.0\n"),
+        ("requirements.in", "urllib3\n"),
+        ("requirements.in", "urllib3>=2.7.0,<3\n"),
+        ("requirements.in", "urllib3>=2.8.0,!=2.8.0,<3\n"),
+        ("requirements.in", "urllib3>=2.8.0,===2.8.0\n"),
+    ],
+)
+def test_urllib3_surface_rejects_unsafe_or_noncanonical_carriers(
+    tmp_path: Path, name: str, text: str
+) -> None:
+    """Challenge complete carriers, including the exclusive-boundary prerelease gap."""
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises((AssertionError, InvalidVersion)):
+        _assert_urllib3_surface(path, required=True, pinned=name.endswith(".txt"))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "urllib3==2..8.0\n",
+        "urllib3 @ https://example.invalid/urllib3.whl\n",
+        "-e git+https://example.invalid/urllib3.git\n",
+    ],
+)
+def test_urllib3_surface_rejects_malformed_url_or_editable_carriers(
+    tmp_path: Path, text: str
+) -> None:
+    """Use the existing fail-closed requirement parser for invalid sources."""
+    path = tmp_path / "requirements.txt"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(pytest.fail.Exception):
+        _assert_urllib3_surface(path, required=True, pinned=True)
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "required", "pinned"),
+    [
+        ("requirements.txt", "urllib3==2.8.1\n", True, True),
+        ("requirements.txt", "urllib3==2.9.0\n", True, True),
+        ("requirements.in", "urllib3>=2.8.0,<3.0.0\n", True, False),
+        ("requirements.in", "urllib3>=2.9.0,<3.0.0\n", True, False),
+        ("requirements-evals.txt", "# optional absence\n", False, True),
+        ("requirements-data.txt", "urllib3==2.8.1\n", False, True),
+    ],
+)
+def test_urllib3_surface_allows_future_versions_and_optional_absence(
+    tmp_path: Path, name: str, text: str, required: bool, pinned: bool
+) -> None:
+    """Permit later authorized safe versions without freezing the incident pin."""
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    _assert_urllib3_surface(path, required=required, pinned=pinned)
+
+
+@pytest.mark.parametrize(
+    "lockfile", ("requirements-test.txt", "requirements-data.txt", "requirements-evals.txt")
+)
+@pytest.mark.parametrize(
+    "text",
+    (
+        "urllib3==2.7.0\n",
+        "urllib3==2.8.0rc1\n",
+        "urllib3==2.8.0\nURLLIB3==2.8.0\n",
+        "urllib3==2..8.0\n",
+        "urllib3 @ https://example.invalid/urllib3.whl\n",
+    ),
+)
+def test_urllib3_consumer_rejects_unsafe_or_malformed_present_optional_carriers(
+    idna_consumer_repo: Path, lockfile: str, text: str
+) -> None:
+    """Reuse the existing tracked carrier fixture to exercise the actual consumer."""
+    (idna_consumer_repo / lockfile).write_text(text, encoding="utf-8")
+    with pytest.raises((AssertionError, pytest.fail.Exception)):
+        test_urllib3_current_governed_surfaces_are_safe()
+
+
+@pytest.mark.parametrize(
+    "lockfile", ("requirements-test.txt", "requirements-data.txt", "requirements-evals.txt")
+)
+@pytest.mark.parametrize("text", ("# optional absence\n", "urllib3==2.9.0\n"))
+def test_urllib3_consumer_allows_optional_absence_and_future_safe_pins(
+    idna_consumer_repo: Path, lockfile: str, text: str
+) -> None:
+    """Prove optional absence does not exempt a future present safe carrier."""
+    (idna_consumer_repo / lockfile).write_text(text, encoding="utf-8")
+    test_urllib3_current_governed_surfaces_are_safe()
+
+
+@pytest.mark.parametrize("mutation", ("omit-registered", "add-unregistered"))
+def test_urllib3_consumer_requires_registry_discovery_parity(
+    idna_consumer_repo: Path, mutation: str
+) -> None:
+    """Exercise real indexed inventory changes in the existing temporary fixture."""
+    if mutation == "omit-registered":
+        _git_command(["rm", "--cached", "requirements-all.txt"])
+    else:
+        (idna_consumer_repo / "requirements-extra.txt").write_text(
+            "urllib3==2.8.0\n", encoding="utf-8"
+        )
+        _git_command(["add", "requirements-extra.txt"])
+    with pytest.raises(AssertionError, match="urllib3 carrier inventory differs from registry"):
+        test_urllib3_current_governed_surfaces_are_safe()
+
+
+def test_urllib3_inventory_rejects_removed_required_profile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Missing one formerly owned profile cannot collapse the universal postcondition."""
+    compiled = tuple(
+        surface
+        for surface in compiled_dependency_surfaces()
+        if surface.compile_profile != "rag-vector-cpu"
+    )
+    monkeypatch.setattr(f"{__name__}.compiled_dependency_surfaces", lambda: compiled)
+    with pytest.raises(AssertionError, match="urllib3 required compile profile is missing"):
+        test_urllib3_current_governed_surfaces_are_safe()
+
+
+def test_urllib3_surface_rejects_missing_file(tmp_path: Path) -> None:
+    """A missing carrier is failure rather than optional absence."""
+    with pytest.raises(pytest.fail.Exception, match="Missing requirement surface"):
+        _assert_urllib3_surface(tmp_path / "requirements.txt", required=False, pinned=True)
+
+
+@pytest.mark.parametrize("kind", ("symlink", "directory"))
+def test_urllib3_consumer_rejects_nonregular_indexed_carriers(
+    idna_consumer_repo: Path, kind: str
+) -> None:
+    """Canonical descriptor discovery rejects nonregular optional carrier paths."""
+    path = idna_consumer_repo / "requirements-data.txt"
+    path.unlink()
+    if kind == "symlink":
+        path.symlink_to(idna_consumer_repo / "requirements.txt")
+    else:
+        path.mkdir()
+    with pytest.raises(AssertionError, match="regular non-symlink"):
+        test_urllib3_current_governed_surfaces_are_safe()
+
+
+def test_urllib3_inventory_rejects_missing_required_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Registry parity cannot hide removal of the required authored source."""
+    missing_source = registered_dependabot_requirement_carriers() - {"requirements.in"}
+    monkeypatch.setattr(
+        f"{__name__}.registered_dependabot_requirement_carriers", lambda: missing_source
+    )
+    monkeypatch.setattr(
+        f"{__name__}.discover_dependabot_requirement_carriers", lambda _root: missing_source
+    )
+    with pytest.raises(AssertionError, match="urllib3 required carrier is missing"):
+        test_urllib3_current_governed_surfaces_are_safe()
+
+
+# Only tooling owners require this identity. Other current registered carriers
+# are checked whenever present, without adding a runtime dependency.
+VIRTUALENV_REQUIRED_COMPILE_PROFILES = frozenset({"ci-lite", "dev", "aggregate"})
+
+
+def test_virtualenv_current_governed_surfaces_are_safe() -> None:
+    """Check the current complete carrier universe against every frozen advisory."""
+    registered = registered_dependabot_requirement_carriers()
+    discovered = discover_dependabot_requirement_carriers(REPO_ROOT)
+    assert discovered == registered, "virtualenv carrier inventory differs from registry"
+    compiled = compiled_dependency_surfaces()
+    assert VIRTUALENV_REQUIRED_COMPILE_PROFILES <= {
+        surface.compile_profile for surface in compiled
+    }, "virtualenv required compile profile is missing from registry"
+    required = {"requirements-ci-lite.in", "requirements-dev.in"} | {
+        surface.lockfile
+        for surface in compiled
+        if surface.compile_profile in VIRTUALENV_REQUIRED_COMPILE_PROFILES
+    }
+    assert required <= discovered, "virtualenv required carrier is missing from inventory"
+    schema = _load_schema(SCHEMA_PATH)
+    assert "virtualenv" not in schema["min_versions"], "virtualenv must not force runtime presence"
+    assert schema["blocked_versions"]["virtualenv"] == sorted(
+        VIRTUALENV_F_CUTOFF.values()
+    ), "virtualenv schema must retain every advisory range member"
+    locks = {surface.lockfile for surface in compiled}
+    for name in sorted(discovered):
+        _assert_remediated_dependency_surface(
+            REPO_ROOT / name, package="virtualenv", required=name in required, pinned=name in locks
+        )
+
+
+@pytest.mark.parametrize("advisory,affected_range", sorted(VIRTUALENV_F_CUTOFF.items()))
+def test_virtualenv_each_cutoff_advisory_rejects_affected_occurrence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, advisory: str, affected_range: str
+) -> None:
+    """Each advisory independently rejects an affected version, including shared intervals."""
+    affected = {
+        "<1.5": "1.4.9",
+        "<20.26.6": "20.26.5",
+        "<20.36.1": "20.36.0",
+        "<21.14.10,>=21.14.8": "21.14.9",
+        "<21.14.13,>=21.14.9": "21.14.12",
+        "<21.14.9": "21.14.8",
+        "<=21.14.1": "21.14.1",
+        "<=21.14.1,>=20.26.6": "20.26.6",
+        "<=21.14.3": "21.14.3",
+        "<=21.14.6": "21.14.6",
+        "<=21.7.10": "21.7.10",
+        "<=21.7.11": "21.7.11",
+        "<=21.7.12": "21.7.12",
+    }[affected_range]
+    assert SpecifierSet(affected_range).contains(affected, prereleases=True), advisory
+    schema = deepcopy(_load_schema(SCHEMA_PATH))
+    schema["blocked_versions"]["virtualenv"] = [affected_range]
+    monkeypatch.setattr(f"{__name__}._load_schema", lambda _path: schema)
+    path = tmp_path / "requirements.txt"
+    path.write_text(f"virtualenv=={affected}\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match="matches blocked range"):
+        _assert_remediated_dependency_surface(
+            path, package="virtualenv", required=True, pinned=True
+        )
+
+
+@pytest.mark.parametrize(
+    "carrier,requirement",
+    (
+        ("requirements-ci-lite.in", "virtualenv>=21.14.12"),
+        ("requirements-dev.in", "virtualenv>=21.14.12"),
+        ("requirements-ci-lite.txt", "virtualenv==21.14.12"),
+        ("requirements-dev.txt", "virtualenv==21.14.12"),
+        ("requirements-lock.txt", "virtualenv==21.14.12"),
+    ),
+)
+def test_virtualenv_consumer_rejects_affected_activation_version_in_each_owner(
+    idna_consumer_repo: Path, carrier: str, requirement: str
+) -> None:
+    (idna_consumer_repo / carrier).write_text(f"{requirement}\n", encoding="utf-8")
+    with pytest.raises(
+        AssertionError,
+        match=re.escape(
+            f"{carrier}: virtualenv 21.14.12 matches blocked range <21.14.13,>=21.14.9"
+        ),
+    ):
+        test_virtualenv_current_governed_surfaces_are_safe()
+
+
+@pytest.mark.parametrize(
+    "name,text,diagnostic",
+    (
+        (
+            "requirements.txt",
+            "# missing required identity\n",
+            "expected exactly one virtualenv carrier",
+        ),
+        ("requirements.txt", "virtualenv==21.7.13\n", "virtualenv 21.7.13 matches blocked range"),
+        ("requirements.txt", "virtualenv==21.14.10\n", "virtualenv 21.14.10 matches blocked range"),
+        ("requirements.txt", "virtualenv==21.14.11\n", "virtualenv 21.14.11 matches blocked range"),
+        (
+            "requirements.txt",
+            "virtualenv==21.14.13rc1\n",
+            "version is below fixed virtualenv floor",
+        ),
+        (
+            "requirements.in",
+            "virtualenv>=21.14.13.dev1\n",
+            "version is below fixed virtualenv floor",
+        ),
+        (
+            "requirements.txt",
+            "virtualenv==21.14.4rc1\n",
+            "virtualenv 21.14.4rc1 matches blocked range",
+        ),
+        (
+            "requirements.txt",
+            "virtualenv==21.14.4.dev1\n",
+            "virtualenv 21.14.4.dev1 matches blocked range",
+        ),
+        (
+            "requirements.txt",
+            "virtualenv==21.14.13\nVirtualEnv==21.14.13\n",
+            "expected exactly one virtualenv carrier",
+        ),
+        (
+            "requirements.txt",
+            "virtualenv>=21.14.13\n",
+            "virtualenv lock requires exactly one == pin",
+        ),
+        (
+            "requirements.txt",
+            "virtualenv===21.14.13\n",
+            "virtualenv lock requires exactly one == pin",
+        ),
+        (
+            "requirements.txt",
+            'virtualenv==21.14.13; python_version < "0"\n',
+            "virtualenv carrier must be unconditional",
+        ),
+        (
+            "requirements.txt",
+            "virtualenv[extra]==21.14.13\n",
+            "virtualenv carrier must not declare extras",
+        ),
+        ("requirements.in", "virtualenv\n", "virtualenv requires a comparable floor or pin"),
+        ("requirements.in", "virtualenv>=21.14.3\n", "virtualenv 21.14.3 matches blocked range"),
+        (
+            "requirements.in",
+            "virtualenv>=21.14.13,!=21.14.13\n",
+            "virtualenv carrier excludes its comparable floor or pin",
+        ),
+        (
+            "requirements.in",
+            "virtualenv>=21.14.13,===21.14.13\n",
+            "arbitrary equality cannot establish virtualenv range evidence",
+        ),
+        ("requirements-evals.txt", "virtual_env==21.14.13\n", "virtualenv alias is not canonical"),
+        ("requirements-evals.txt", "virtual.env==21.14.13\n", "virtualenv alias is not canonical"),
+        ("requirements-evals.txt", "virtual-env==21.14.13\n", "virtualenv alias is not canonical"),
+    ),
+)
+def test_virtualenv_surface_rejects_unsafe_or_noncanonical_carriers(
+    tmp_path: Path, name: str, text: str, diagnostic: str
+) -> None:
+    """Exercise complete carrier and native prerelease/version semantics."""
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(AssertionError, match=re.escape(f"{name}: {diagnostic}")):
+        _assert_remediated_dependency_surface(
+            path,
+            package="virtualenv",
+            required=name != "requirements-evals.txt",
+            pinned=name.endswith(".txt"),
+        )
+
+
+def test_virtualenv_lock_rejects_wildcard_as_a_version(tmp_path: Path) -> None:
+    path = tmp_path / "requirements.txt"
+    path.write_text("virtualenv==21.*\n", encoding="utf-8")
+    with pytest.raises(InvalidVersion, match=re.escape("Invalid version: '21.*'")):
+        _assert_remediated_dependency_surface(
+            path, package="virtualenv", required=True, pinned=True
+        )
+
+
+@pytest.mark.parametrize(
+    "text,diagnostic",
+    (
+        ("virtualenv==21..14.5\n", "Invalid requirement syntax: 'virtualenv==21..14.5'"),
+        (
+            "virtualenv @ https://example.invalid/virtualenv.whl\n",
+            "URL/VCS/editable requirement entries are not allowed",
+        ),
+        (
+            "-e git+https://example.invalid/virtualenv.git\n",
+            "URL/VCS/editable requirement entries are not allowed",
+        ),
+    ),
+)
+def test_virtualenv_surface_rejects_malformed_url_or_editable_carriers(
+    tmp_path: Path, text: str, diagnostic: str
+) -> None:
+    path = tmp_path / "requirements.txt"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(pytest.fail.Exception, match=re.escape(f"{path.name}: {diagnostic}")):
+        _assert_remediated_dependency_surface(
+            path, package="virtualenv", required=True, pinned=True
+        )
+
+
+@pytest.mark.parametrize(
+    "name,text,required,pinned",
+    (
+        ("requirements.txt", "virtualenv==21.14.13\n", True, True),
+        ("requirements.txt", "virtualenv==22.0.0\n", True, True),
+        ("requirements.in", "virtualenv>=21.14.13,<23\n", True, False),
+        ("requirements-evals.txt", "# optional absence\n", False, True),
+        ("requirements-all.txt", "virtualenv>=22.0.0\n", False, False),
+    ),
+)
+def test_virtualenv_surface_accepts_safe_future_versions_and_optional_absence(
+    tmp_path: Path, name: str, text: str, required: bool, pinned: bool
+) -> None:
+    """The head guard does not freeze the incident's exact chosen version."""
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    _assert_remediated_dependency_surface(
+        path, package="virtualenv", required=required, pinned=pinned
+    )
+
+
+@pytest.mark.parametrize(
+    "lockfile",
+    (
+        "requirements-test.txt",
+        "requirements-data.txt",
+        "requirements-evals.txt",
+        "requirements-all.txt",
+    ),
+)
+@pytest.mark.parametrize(
+    "text,error,diagnostic",
+    (
+        ("virtualenv==21.14.3\n", AssertionError, "virtualenv 21.14.3 matches blocked range"),
+        (
+            "virtualenv==21.14.12\n",
+            AssertionError,
+            "virtualenv 21.14.12 matches blocked range <21.14.13,>=21.14.9",
+        ),
+        ("virtualenv==21.14.4rc1\n", AssertionError, "virtualenv 21.14.4rc1 matches blocked range"),
+        (
+            "virtualenv==21..14.5\n",
+            pytest.fail.Exception,
+            "Invalid requirement syntax: 'virtualenv==21..14.5'",
+        ),
+        ("virtual_env==22.0.0\n", AssertionError, "virtualenv alias is not canonical"),
+        (
+            "virtualenv @ https://example.invalid/virtualenv.whl\n",
+            pytest.fail.Exception,
+            "URL/VCS/editable requirement entries are not allowed",
+        ),
+    ),
+)
+def test_virtualenv_consumer_rejects_unsafe_or_malformed_present_optional_carriers(
+    idna_consumer_repo: Path, lockfile: str, text: str, error: type[BaseException], diagnostic: str
+) -> None:
+    """Drive the actual whole-universe consumer through existing indexed fixtures."""
+    (idna_consumer_repo / lockfile).write_text(text, encoding="utf-8")
+    with pytest.raises(error, match=re.escape(f"{lockfile}: {diagnostic}")):
+        test_virtualenv_current_governed_surfaces_are_safe()
+
+
+@pytest.mark.parametrize("lockfile", ("requirements-data.txt", "requirements-evals.txt"))
+@pytest.mark.parametrize("text", ("# optional absence\n", "virtualenv==22.0.0\n"))
+def test_virtualenv_consumer_accepts_optional_absence_and_future_safe_pins(
+    idna_consumer_repo: Path, lockfile: str, text: str
+) -> None:
+    (idna_consumer_repo / lockfile).write_text(text, encoding="utf-8")
+    test_virtualenv_current_governed_surfaces_are_safe()
+
+
+@pytest.mark.parametrize("mutation", ("omit-registered", "add-unregistered"))
+def test_virtualenv_consumer_requires_registry_discovery_parity(
+    idna_consumer_repo: Path, mutation: str
+) -> None:
+    if mutation == "omit-registered":
+        _git_command(["rm", "--cached", "requirements-all.txt"])
+    else:
+        (idna_consumer_repo / "requirements-extra.txt").write_text(
+            "virtualenv==22.0.0\n", encoding="utf-8"
+        )
+        _git_command(["add", "requirements-extra.txt"])
+    with pytest.raises(AssertionError, match="virtualenv carrier inventory differs from registry"):
+        test_virtualenv_current_governed_surfaces_are_safe()
+
+
+@pytest.mark.parametrize("profile", ("ci-lite", "dev", "aggregate"))
+def test_virtualenv_inventory_rejects_missing_required_compile_profile(
+    monkeypatch: pytest.MonkeyPatch, profile: str
+) -> None:
+    compiled = tuple(
+        surface for surface in compiled_dependency_surfaces() if surface.compile_profile != profile
+    )
+    monkeypatch.setattr(f"{__name__}.compiled_dependency_surfaces", lambda: compiled)
+    with pytest.raises(AssertionError, match="virtualenv required compile profile is missing"):
+        test_virtualenv_current_governed_surfaces_are_safe()
+
+
+@pytest.mark.parametrize("source", ("requirements-ci-lite.in", "requirements-dev.in"))
+def test_virtualenv_inventory_rejects_missing_required_source(
+    monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    missing = registered_dependabot_requirement_carriers() - {source}
+    monkeypatch.setattr(f"{__name__}.registered_dependabot_requirement_carriers", lambda: missing)
+    monkeypatch.setattr(
+        f"{__name__}.discover_dependabot_requirement_carriers", lambda _root: missing
+    )
+    with pytest.raises(AssertionError, match="virtualenv required carrier is missing"):
+        test_virtualenv_current_governed_surfaces_are_safe()
+
+
+def test_virtualenv_surface_rejects_missing_file(tmp_path: Path) -> None:
+    with pytest.raises(pytest.fail.Exception, match="Missing requirement surface"):
+        _assert_remediated_dependency_surface(
+            tmp_path / "requirements-evals.txt", package="virtualenv", required=False, pinned=True
+        )
+
+
+@pytest.mark.parametrize("missing_range", ("<21.14.13,>=21.14.9", "<21.14.9", "<=21.7.12"))
+def test_virtualenv_consumer_rejects_omitted_advisory_member(
+    monkeypatch: pytest.MonkeyPatch,
+    missing_range: str,
+) -> None:
+    schema = deepcopy(_load_schema(SCHEMA_PATH))
+    schema["blocked_versions"]["virtualenv"].remove(missing_range)
+    monkeypatch.setattr(f"{__name__}._load_schema", lambda _path: schema)
+    with pytest.raises(AssertionError, match="retain every advisory range member"):
+        test_virtualenv_current_governed_surfaces_are_safe()
+
+
+PILLOW_REQUIRED_RAG_LOCKS = frozenset(
+    {"requirements-rag-vector.txt", "requirements-rag-vector-cpu.txt"}
+)
+PILLOW_BACKPORT_CARRIERS = (
+    frozenset(path.name for path in REQUIREMENT_SURFACES) | PILLOW_REQUIRED_RAG_LOCKS
+)
+PILLOW_BACKPORT_PIN = "pillow==13.0.0+pulseplate.1"
+
+
+def _assert_pillow_backport_carriers() -> None:
+    """Require the one temporary coordinate on the complete tracked carrier inventory."""
+    discovered = discover_dependabot_requirement_carriers(REPO_ROOT)
+    registered = registered_dependabot_requirement_carriers()
+    assert discovered == registered, "Pillow carrier inventory differs from registry"
+    required = PILLOW_BACKPORT_CARRIERS
+    assert len(required) == 12 and required <= discovered, "Pillow required carrier missing"
+    locks = {surface.lockfile for surface in compiled_dependency_surfaces()}
+    assert required & locks == {
+        name for name in required if name.startswith("requirements") and name.endswith(".txt")
+    }, "Pillow lock inventory mismatch"
+    for name in sorted(discovered):
+        path = REPO_ROOT / name
+        assert path.is_file() and not path.is_symlink(), f"{name}: regular carrier required"
+        occurrences = []
+        for line in _iter_requirement_lines(path):
+            requirement = _parse_requirement(line, path)
+            if requirement is not None and canonicalize_name(requirement.name) == "pillow":
+                occurrences.append(line)
+        expected = [PILLOW_BACKPORT_PIN] if name in required else []
+        assert occurrences == expected, f"{name}: unexpected Pillow backport declaration"
+
+
+def test_pillow_backport_current_governed_surfaces() -> None:
+    """Enforce the temporary v2 coordinate independently of historical public floors."""
+    _assert_pillow_backport_carriers()
+
+
+def test_pillow_backport_native_bindings() -> None:
+    """Bind the four reviewed binaries without treating a version as patch evidence."""
+    from scripts.ci import audit_fastembed_compat as audit
+    from scripts.ci import build_pillow_backport as builder
+    from scripts.ci import install_locked_python_requirements as installer
+
+    assert (audit.PILLOW_CVE, audit.PILLOW_ALIAS) == ("CVE-2026-137940", "GHSA-rr9w-vmjp-9cg9")
+    assert builder.PRIVATE_VERSION == installer.PILLOW_PRIVATE_VERSION == "13.0.0+pulseplate.1"
+    assert installer.PILLOW_BACKPORT_EXPIRY.isoformat() == "2027-01-22"
+    installer.require_current_pillow_backport()
+    assert installer.PILLOW_BACKPORT_INDEX == (
+        "https://packages.pulseplate.app/root/pulseplate-pillow-137940/"
+    )
+    wheels = installer.PILLOW_BACKPORTS
+    assert len(wheels) == len(builder.PAIRS) == 4
+    assert {pair.output_filename for pair in builder.PAIRS} == set(wheels)
+    records = []
+    for pair in builder.PAIRS:
+        wheel = wheels[pair.output_filename]
+        assert (pair.member, pair.extension_sha256) == (wheel.member, wheel.extension_sha256)
+        records.append(
+            (
+                pair.source_filename,
+                pair.source_sha256,
+                pair.output_filename,
+                wheel.size,
+                wheel.sha256,
+                wheel.member,
+                wheel.extension_sha256,
+            )
+        )
+    # Independent digest from the four qualified source, wheel and native extension
+    # tuples for CVE-2026-137940, sorted by upstream filename.
+    payload = json.dumps(sorted(records), separators=(",", ":")).encode("ascii")
+    assert hashlib.sha256(payload).hexdigest() == (
+        "8b533af247e2da23a76eccdcf8d20f2f47addc832fe51917a7ba5a37138f461f"
+    ), "Pillow backport artifact bindings differ from qualified binaries"
+
+
+@pytest.fixture
+def pillow_backport_repo(blocked_dependency_repo: Path) -> Path:
+    """Supply a complete positive inventory before each independent mutation."""
+    for name in PILLOW_BACKPORT_CARRIERS:
+        (blocked_dependency_repo / name).write_text(PILLOW_BACKPORT_PIN + "\n", encoding="utf-8")
+    _assert_pillow_backport_carriers()
+    return blocked_dependency_repo
+
+
+@pytest.mark.parametrize("name", sorted(PILLOW_BACKPORT_CARRIERS))
+def test_pillow_backport_rejects_public_pin_on_each_carrier(
+    pillow_backport_repo: Path, name: str
+) -> None:
+    (pillow_backport_repo / name).write_text("pillow==13.0.0\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match=f"{re.escape(name)}: unexpected Pillow"):
+        _assert_pillow_backport_carriers()
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "",
+        "Pillow==13.0.0+pulseplate.1",
+        "pillow==13.0.0+pulseplate.2",
+        "pillow==13.0.0+pulseplate-1",
+        "pillow[extra]==13.0.0+pulseplate.1",
+        "pillow>=13.0.0",
+        f'{PILLOW_BACKPORT_PIN}; python_version < "0"',
+        f"{PILLOW_BACKPORT_PIN}\n{PILLOW_BACKPORT_PIN}",
+    ],
+)
+def test_pillow_backport_rejects_noncanonical_carrier(pillow_backport_repo: Path, row: str) -> None:
+    (pillow_backport_repo / "requirements.in").write_text(row + "\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match=r"requirements\.in: unexpected Pillow"):
+        _assert_pillow_backport_carriers()
+
+
+def test_pillow_backport_rejects_extra_and_unregistered_carriers(
+    pillow_backport_repo: Path,
+) -> None:
+    extra = pillow_backport_repo / "requirements-data.txt"
+    extra.write_text(PILLOW_BACKPORT_PIN + "\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match=r"requirements-data\.txt: unexpected Pillow"):
+        _assert_pillow_backport_carriers()
+    extra.rename(pillow_backport_repo / "requirements-shadow.txt")
+    extra.write_text("# empty\n", encoding="utf-8")
+    _git_command(["add", "requirements-shadow.txt"])
+    with pytest.raises(AssertionError, match="Pillow carrier inventory differs"):
+        _assert_pillow_backport_carriers()
+
+
+def test_python_stabilization_current_governed_surfaces_are_safe() -> None:
+    """Check every present occurrence against the complete finite advisory inventory."""
+    assert len(FILELOCK_DECEMBER_F_CUTOFF) == 30, "December Filelock advisory inventory differs"
+    registered = registered_dependabot_requirement_carriers()
+    discovered = discover_dependabot_requirement_carriers(REPO_ROOT)
+    assert discovered, "Python stabilization carrier inventory must not be empty"
+    assert discovered == registered, "Python stabilization carrier inventory differs from registry"
+    locks = {surface.lockfile for surface in compiled_dependency_surfaces()}
+    assert PILLOW_REQUIRED_RAG_LOCKS <= locks & discovered, "Pillow required RAG lock is missing"
+    schema = _load_schema(SCHEMA_PATH)
+    for package, advisories in PYTHON_STABILIZATION_GUARDED_ADVISORIES.items():
+        assert set(advisories.values()) <= set(
+            schema["blocked_versions"].get(package, ())
+        ), f"{package}: schema must retain every governed advisory range"
+        for name in sorted(discovered):
+            _assert_remediated_dependency_surface(
+                REPO_ROOT / name,
+                package=package,
+                required=package == "pillow" and name in PILLOW_REQUIRED_RAG_LOCKS,
+                pinned=name in locks,
+            )
+
+
+@pytest.fixture
+def python_stabilization_repo(idna_consumer_repo: Path) -> Path:
+    """Reuse the real indexed carrier fixture with explicitly safe synthetic requirements."""
+    locks = {surface.lockfile for surface in compiled_dependency_surfaces()}
+    for name in registered_dependabot_requirement_carriers():
+        path = idna_consumer_repo / name
+        lines = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            requirement = _parse_requirement(line.split("#", 1)[0].strip(), path)
+            package = canonicalize_name(requirement.name) if requirement is not None else None
+            if package in PYTHON_STABILIZATION_GUARDED_ADVISORIES:
+                operator = "==" if name in locks else ">="
+                line = f"{package}{operator}{REMEDIATION_FIXED_FLOORS[package]}"
+            lines.append(line)
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    test_python_stabilization_current_governed_surfaces_are_safe()
+    return idna_consumer_repo
+
+
+@pytest.mark.parametrize(
+    ("package", "advisory", "affected_range"),
+    [
+        (package, advisory, affected_range)
+        for package, advisories in PYTHON_STABILIZATION_GUARDED_ADVISORIES.items()
+        for advisory, affected_range in advisories.items()
+    ],
+)
+def test_python_stabilization_enforces_each_primary_advisory_range(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    package: str,
+    advisory: str,
+    affected_range: str,
+) -> None:
+    """Each retained interval rejects its comparable regression witness on its own."""
+    affected = {
+        "black": "26.5.1",
+        "certifi": "2026.1.4",
+        "dnspython": "2.8.0",
+        "filelock": "3.24.3",
+        "setuptools": "83.0.0",
+        "msgpack": "1.2.1",
+        "opentelemetry-api": "1.44.0",
+        "pillow": "12.3.0",
+        "virtualenv": "21.14.5",
+    }[package]
+    if advisory == "GHSA-3rq5-2g8h-59hc":
+        affected = "2.6.0"
+    if advisory == "GHSA-6v7p-g79w-8964":
+        affected = "1.2.0"
+    if advisory == "GHSA-4f8h-vr72-p32c":
+        affected = "21.14.9"
+    if advisory == "GHSA-vvf4-9x63-8xvv":
+        affected = "2.9.0"
+    if advisory == "GHSA-mf5v-w3w3-f6cg":
+        affected = "1.45.1"
+    if advisory in FILELOCK_DECEMBER_F_CUTOFF:
+        affected = "4.2.1"
+    assert SpecifierSet(affected_range).contains(affected, prereleases=True), advisory
+    schema = deepcopy(_load_schema(SCHEMA_PATH))
+    schema["blocked_versions"][package] = [affected_range]
+    monkeypatch.setattr(f"{__name__}._load_schema", lambda _path: schema)
+    path = tmp_path / "requirements.txt"
+    path.write_text(f"{package}=={REMEDIATION_FIXED_FLOORS[package]}\n", encoding="utf-8")
+    _assert_remediated_dependency_surface(path, package=package, required=True, pinned=True)
+    path.write_text(f"{package}=={affected}\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match="matches blocked range"):
+        _assert_remediated_dependency_surface(path, package=package, required=True, pinned=True)
+
+
+@pytest.mark.parametrize("package", tuple(PYTHON_STABILIZATION_GUARDED_ADVISORIES))
+@pytest.mark.parametrize(
+    "malformation",
+    (
+        "affected-alias",
+        "duplicate-alias",
+        "unversioned",
+        "wildcard",
+        "range",
+        "arbitrary",
+        "marker",
+        "extras",
+        "malformed",
+        "url",
+    ),
+)
+def test_python_stabilization_rejects_unsafe_optional_carriers(
+    python_stabilization_repo: Path, package: str, malformation: str
+) -> None:
+    """Canonical name equivalence and invalid carriers cannot hide optional occurrences."""
+    version = str(REMEDIATION_FIXED_FLOORS[package])
+    alias = package.upper().replace("-", "_")
+    forms = {
+        "affected-alias": f"{alias}==1.0.0",
+        "duplicate-alias": f"{package}=={version}\n{alias}=={version}",
+        "unversioned": package,
+        "wildcard": f"{package}=={version}.*",
+        "range": f"{package}>={version}",
+        "arbitrary": f"{package}==={version}",
+        "marker": f'{package}=={version}; python_version < "0"',
+        "extras": f"{package}[extra]=={version}",
+        "malformed": f"{package}==1..0",
+        "url": f"{package} @ https://example.invalid/package.whl",
+    }
+    path = python_stabilization_repo / "requirements-evals.txt"
+    path.write_text(forms[malformation] + "\n", encoding="utf-8")
+    with pytest.raises((AssertionError, InvalidVersion, pytest.fail.Exception)):
+        test_python_stabilization_current_governed_surfaces_are_safe()
+
+
+@pytest.mark.parametrize("package", tuple(PYTHON_STABILIZATION_GUARDED_ADVISORIES))
+@pytest.mark.parametrize(
+    "lockfile", tuple(surface.lockfile for surface in compiled_dependency_surfaces())
+)
+def test_python_stabilization_checks_every_registered_lock(
+    python_stabilization_repo: Path, package: str, lockfile: str
+) -> None:
+    """A safe inventory becomes invalid when any selected identity regresses in any lock."""
+    path = python_stabilization_repo / lockfile
+    retained = [
+        line
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if not line.startswith(f"{package}==")
+    ]
+    path.write_text("\n".join([*retained, f"{package}==1.0.0"]) + "\n", encoding="utf-8")
+    with pytest.raises(AssertionError):
+        test_python_stabilization_current_governed_surfaces_are_safe()
+
+
+@pytest.mark.parametrize("package", tuple(PYTHON_STABILIZATION_GUARDED_ADVISORIES))
+@pytest.mark.parametrize("kind", ("future-pin", "compatible-floor", "absence"))
+def test_python_stabilization_allows_safe_future_versions_or_absence(
+    python_stabilization_repo: Path, package: str, kind: str
+) -> None:
+    """Permanent postconditions do not freeze historical versions or dependency deltas."""
+    if kind == "absence":
+        for name in registered_dependabot_requirement_carriers():
+            if package == "pillow" and name in PILLOW_REQUIRED_RAG_LOCKS:
+                continue
+            path = python_stabilization_repo / name
+            path.write_text(
+                "\n".join(
+                    line
+                    for line in path.read_text(encoding="utf-8").splitlines()
+                    if not line.startswith(package)
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+    else:
+        name = "requirements-data.txt" if kind == "future-pin" else "requirements-all.txt"
+        operator = "==" if kind == "future-pin" else "~="
+        (python_stabilization_repo / name).write_text(
+            f"{package}{operator}9999.0.0\n", encoding="utf-8"
+        )
+    test_python_stabilization_current_governed_surfaces_are_safe()
+
+
+@pytest.mark.parametrize(
+    "mutation", ("omit-registered", "add-unregistered", "symlink", "directory")
+)
+def test_python_stabilization_rejects_incomplete_or_nonregular_inventory(
+    python_stabilization_repo: Path, mutation: str
+) -> None:
+    if mutation == "omit-registered":
+        _git_command(["rm", "--cached", "requirements-all.txt"])
+    elif mutation == "add-unregistered":
+        (python_stabilization_repo / "requirements-extra.txt").write_text(
+            "black==26.10.1\n", encoding="utf-8"
+        )
+        _git_command(["add", "requirements-extra.txt"])
+    else:
+        path = python_stabilization_repo / "requirements-data.txt"
+        path.unlink()
+        if mutation == "symlink":
+            path.symlink_to(python_stabilization_repo / "requirements.txt")
+        else:
+            path.mkdir()
+    with pytest.raises(AssertionError, match="inventory differs|regular non-symlink"):
+        test_python_stabilization_current_governed_surfaces_are_safe()
+
+
+@pytest.mark.parametrize("package", tuple(PYTHON_STABILIZATION_GUARDED_ADVISORIES))
+def test_python_stabilization_rejects_omitted_advisory_range(
+    python_stabilization_repo: Path, monkeypatch: pytest.MonkeyPatch, package: str
+) -> None:
+    schema = deepcopy(_load_schema(SCHEMA_PATH))
+    omitted = next(iter(PYTHON_STABILIZATION_GUARDED_ADVISORIES[package].values()))
+    schema["blocked_versions"][package] = [
+        value for value in schema["blocked_versions"][package] if value != omitted
+    ]
+    monkeypatch.setattr(f"{__name__}._load_schema", lambda _path: schema)
+    with pytest.raises(AssertionError, match="schema must retain every governed advisory range"):
+        test_python_stabilization_current_governed_surfaces_are_safe()
+
+
+def test_python_stabilization_rejects_empty_carrier_inventory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(f"{__name__}.registered_dependabot_requirement_carriers", frozenset)
+    monkeypatch.setattr(
+        f"{__name__}.discover_dependabot_requirement_carriers", lambda _root: frozenset()
+    )
+    with pytest.raises(AssertionError, match="carrier inventory must not be empty"):
+        test_python_stabilization_current_governed_surfaces_are_safe()
+
+
+@pytest.mark.parametrize("lockfile", sorted(PILLOW_REQUIRED_RAG_LOCKS))
+@pytest.mark.parametrize("value", (None, "pillow==12.3.0", "pillow>=13.0.0"))
+def test_python_stabilization_requires_valid_pillow_in_each_rag_lock(
+    python_stabilization_repo: Path, lockfile: str, value: str | None
+) -> None:
+    """Neither optional-profile naming nor the other RAG lock excuses missing/unsafe Pillow."""
+    path = python_stabilization_repo / lockfile
+    rows = [line for line in path.read_text().splitlines() if not line.startswith("pillow==")]
+    if value is not None:
+        rows.append(value)
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match="pillow|Pillow"):
+        test_python_stabilization_current_governed_surfaces_are_safe()
+
+
+@pytest.mark.parametrize("lockfile", sorted(PILLOW_REQUIRED_RAG_LOCKS))
+@pytest.mark.parametrize("kind", ("patch", "major"))
+def test_python_stabilization_rag_pillow_accepts_future_safe_pins(
+    python_stabilization_repo: Path, lockfile: str, kind: str
+) -> None:
+    floor = REMEDIATION_FIXED_FLOORS["pillow"]
+    version = (
+        f"{floor.major}.{floor.minor}.{floor.micro + 1}"
+        if kind == "patch"
+        else f"{floor.major + 1}.0.0"
+    )
+    path = python_stabilization_repo / lockfile
+    rows = [line for line in path.read_text().splitlines() if not line.startswith("pillow==")]
+    path.write_text("\n".join([*rows, f"pillow=={version}"]) + "\n", encoding="utf-8")
+    test_python_stabilization_current_governed_surfaces_are_safe()
+
+
+@pytest.mark.parametrize("package,affected", (("setuptools", "83.0.0"), ("pillow", "12.3.0")))
+def test_python_stabilization_canonical_required_floor_allows_later_patch(
+    tmp_path: Path, package: str, affected: str
+) -> None:
+    """Required-carrier and range owners accept safe evolution without consumer pin constants."""
+    schema = _load_schema(SCHEMA_PATH)
+    versions = {str(name): str(value) for name, value in schema["min_versions"].items()}
+    floor = Version(versions[package])
+    future = f"{floor.major}.{floor.minor}.{floor.micro + 1}"
+    path = tmp_path / "requirements.txt"
+    versions[package] = future
+    path.write_text("".join(f"{name}=={version}\n" for name, version in versions.items()))
+    test_dependency_security_guard_enforces_min_versions(path)
+    _assert_remediated_dependency_surface(path, package=package, required=True, pinned=True)
+    versions[package] = affected
+    path.write_text("".join(f"{name}=={version}\n" for name, version in versions.items()))
+    with pytest.raises(pytest.fail.Exception, match="minimum safe version"):
+        test_dependency_security_guard_enforces_min_versions(path)
+    with pytest.raises(AssertionError, match="blocked range"):
+        _assert_remediated_dependency_surface(path, package=package, required=True, pinned=True)
+
+
+@pytest.mark.parametrize(
+    "constraint",
+    (
+        ">={floor},~={later}",
+        "~={later},>={floor}",
+        ">={floor},>={later},<{upper}",
+        ">={later},<{upper},>={floor}",
+        "=={later},>={floor}",
+        ">={floor},=={later}",
+        "~={floor},>={later}",
+        "~={later}",
+    ),
+)
+def test_python_stabilization_source_uses_strongest_conjunctive_floor(
+    tmp_path: Path, constraint: str
+) -> None:
+    """Clause order cannot turn a permitted stronger intersection into a false rejection."""
+    floor = REMEDIATION_FIXED_FLOORS["black"]
+    later = f"{floor.major}.{floor.minor}.{floor.micro + 1}"
+    spec = constraint.format(floor=floor, later=later, upper=f"{floor.major + 1}.0.0")
+    requirement = Requirement(f"black{spec}")
+    assert _min_version_for_pkg(requirement, "black", pinned=False) == later
+    path = tmp_path / "requirements-dev.in"
+    path.write_text(str(requirement) + "\n", encoding="utf-8")
+    _assert_remediated_dependency_surface(path, package="black", required=True, pinned=False)
+
+
+@pytest.mark.parametrize(
+    "constraint",
+    (
+        ">={later},=={floor}",
+        "=={floor},>={later}",
+        ">={later},<{later}",
+        ">={later},!={later}",
+        "=={later},!={later}",
+        "~={floor},>={upper}",
+    ),
+)
+def test_python_stabilization_source_rejects_excluded_strongest_candidate(
+    tmp_path: Path, constraint: str
+) -> None:
+    """Keep full membership: do not search past exclusions or solve arbitrary intervals."""
+    floor = REMEDIATION_FIXED_FLOORS["black"]
+    later = f"{floor.major}.{floor.minor}.{floor.micro + 1}"
+    spec = constraint.format(floor=floor, later=later, upper=f"{floor.major + 1}.0.0")
+    path = tmp_path / "requirements-dev.in"
+    path.write_text(f"black{spec}\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match="excludes its comparable floor or pin"):
+        _assert_remediated_dependency_surface(path, package="black", required=True, pinned=False)
+
+
+def test_python_stabilization_compound_constraint_keeps_affected_and_exact_pin_rejection(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "requirements-dev.in"
+    source.write_text("black>=26.5.0,~=26.5.1\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match="blocked range"):
+        _assert_remediated_dependency_surface(source, package="black", required=True, pinned=False)
+    lock = tmp_path / "requirements-dev.txt"
+    floor = REMEDIATION_FIXED_FLOORS["black"]
+    lock.write_text(f"black=={floor},>={floor}\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match="exactly one == pin"):
+        _assert_remediated_dependency_surface(lock, package="black", required=True, pinned=True)
+
+
+@pytest.mark.parametrize("package", tuple(LATE_PYTHON_STABILIZATION_F_CUTOFF))
+@pytest.mark.parametrize(
+    "kind", ("weak", "prerelease", "excluded", "arbitrary", "marker", "extras")
+)
+def test_late_python_stabilization_checks_source_floors(
+    tmp_path: Path, package: str, kind: str
+) -> None:
+    """Optional source/constraint carriers use the same finite floor recognizer as locks."""
+    floor = str(REMEDIATION_FIXED_FLOORS[package])
+    bad = {
+        "weak": (f"{package}>=1.0.0", "matches blocked range"),
+        "prerelease": (f"{package}>={floor}rc1", "below fixed"),
+        "excluded": (f"{package}>={floor},!={floor}", "excludes its comparable floor"),
+        "arbitrary": (f"{package}==={floor}", "arbitrary equality"),
+        "marker": (f'{package}>={floor}; python_version < "0"', "must be unconditional"),
+        "extras": (f"{package}[extra]>={floor}", "must not declare extras"),
+    }
+    path = tmp_path / "constraints.txt"
+    path.write_text(f"{package}>={floor}\n", encoding="utf-8")
+    _assert_remediated_dependency_surface(path, package=package, required=True, pinned=False)
+    value, diagnostic = bad[kind]
+    path.write_text(value + "\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match=diagnostic):
+        _assert_remediated_dependency_surface(path, package=package, required=True, pinned=False)
+
+
+@pytest.mark.parametrize("package", tuple(LATE_PYTHON_STABILIZATION_F_CUTOFF))
+@pytest.mark.parametrize("kind", ("symlink", "directory"))
+def test_late_python_stabilization_rejects_nonregular_carriers(
+    tmp_path: Path, package: str, kind: str
+) -> None:
+    """Both late identities retain the existing regular-file boundary independently."""
+    source = tmp_path / "safe.txt"
+    source.write_text(f"{package}=={REMEDIATION_FIXED_FLOORS[package]}\n", encoding="utf-8")
+    _assert_remediated_dependency_surface(source, package=package, required=True, pinned=True)
+    path = tmp_path / "requirements.txt"
+    if kind == "symlink":
+        path.symlink_to(source)
+    else:
+        path.mkdir()
+    with pytest.raises(AssertionError, match="regular non-symlink"):
+        _assert_remediated_dependency_surface(path, package=package, required=True, pinned=True)
+
+
+@pytest.mark.parametrize("package", ["certifi"])
+def test_october_dependency_floors_cover_current_governed_surfaces(package: str) -> None:
+    """Prevent regression of certifi remediation across current governed surfaces."""
+    registered = registered_dependabot_requirement_carriers()
+    assert discover_dependabot_requirement_carriers(REPO_ROOT) == registered
+    affected_profiles = {
+        "runtime",
+        "docker-runtime",
+        "ci-lite",
+        "dev",
+        "rag-vector",
+        "rag-vector-cpu",
+        "aggregate",
+    }
+    compiled = compiled_dependency_surfaces()
+    assert affected_profiles <= {surface.compile_profile for surface in compiled}
+    required = {"requirements.in", "constraints.txt"} | {
+        surface.lockfile for surface in compiled if surface.compile_profile in affected_profiles
+    }
+    locks = {surface.lockfile for surface in compiled}
+    for name in sorted(registered):
+        _assert_remediated_dependency_surface(
+            REPO_ROOT / name,
+            required=name in required,
+            pinned=name in locks,
+            package=package,
+        )
+
+
+@pytest.mark.parametrize(
+    ("package", "requirement"),
+    [
+        ("certifi", "certifi==2026.1.4"),
+        ("certifi", "certifi==2026.10.18"),
+        ("certifi", "certifi==2026.10.19rc1"),
+        ("certifi", "certifi==2026.10.19\ncertifi==2026.10.19"),
+    ],
+)
+def test_october_dependency_floors_reject_affected_or_ambiguous_occurrences(
+    tmp_path: Path, package: str, requirement: str
+) -> None:
+    surface = tmp_path / "requirements.txt"
+    surface.write_text(requirement + "\n", encoding="utf-8")
+    with pytest.raises(AssertionError):
+        _assert_remediated_dependency_surface(surface, required=True, pinned=True, package=package)
+
+
+MAKO_F_CUTOFF = {
+    "GHSA-v92g-xgxw-vvmm": "<=1.3.10",
+    "GHSA-2h4p-vjrc-8xpq": "<=1.3.11",
+    "GHSA-5639-2j2p-m4mx": "<=1.4.1",
+    "GHSA-v973-fxgf-6xhp": "<1.2.2",
+    "GHSA-7q8x-38mc-p84f": "<0.3.4",
+}
+
+
+def test_mako_current_governed_surfaces_are_safe() -> None:
+    """Reuse the finite per-identity recognizer across the complete current registry."""
+    registered = registered_dependabot_requirement_carriers()
+    discovered = discover_dependabot_requirement_carriers(REPO_ROOT)
+    assert discovered and discovered == registered, "Mako carrier inventory differs from registry"
+    compiled = compiled_dependency_surfaces()
+    profiles = {"runtime", "docker-runtime", "ci-lite", "dev", "aggregate"}
+    assert profiles <= {surface.compile_profile for surface in compiled}
+    required = {
+        "requirements.in",
+        "requirements-docker-runtime.in",
+        "requirements-ci-lite.in",
+        "requirements-dev.in",
+        "constraints.txt",
+    } | {surface.lockfile for surface in compiled if surface.compile_profile in profiles}
+    assert required <= discovered, "Mako required carrier is missing"
+    schema = _load_schema(SCHEMA_PATH)
+    assert schema["min_versions"]["mako"] == str(REMEDIATION_FIXED_FLOORS["mako"])
+    assert set(schema["blocked_versions"]["mako"]) == set(MAKO_F_CUTOFF.values())
+    locks = {surface.lockfile for surface in compiled}
+    for name in sorted(discovered):
+        _assert_remediated_dependency_surface(
+            REPO_ROOT / name, package="mako", required=name in required, pinned=name in locks
+        )
+
+
+@pytest.mark.parametrize(
+    "advisory,affected",
+    [
+        ("GHSA-v92g-xgxw-vvmm", "1.3.10"),
+        ("GHSA-2h4p-vjrc-8xpq", "1.3.11"),
+        ("GHSA-5639-2j2p-m4mx", "1.4.1"),
+        ("GHSA-v973-fxgf-6xhp", "1.2.1"),
+        ("GHSA-7q8x-38mc-p84f", "0.3.3"),
+    ],
+)
+def test_mako_each_primary_advisory_remains_rejected(
+    tmp_path: Path, advisory: str, affected: str
+) -> None:
+    assert SpecifierSet(MAKO_F_CUTOFF[advisory]).contains(affected, prereleases=True)
+    assert not SpecifierSet(MAKO_F_CUTOFF[advisory]).contains("1.4.2", prereleases=True)
+    path = tmp_path / "requirements.txt"
+    path.write_text(f"mako=={affected}\n")
+    with pytest.raises(AssertionError, match="matches blocked range"):
+        _assert_remediated_dependency_surface(path, package="mako", required=True, pinned=True)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "mako==1.3.12\n",
+        "mako==1.4.1\n",
+        "# omitted\n",
+        "mako==1.4.2\nMako==1.4.2\n",
+        "mako>=1.4.2\n",
+        "mako===1.4.2\n",
+        "mako==1.*\n",
+        'mako==1.4.2; python_version < "0"\n',
+        "mako[extra]==1.4.2\n",
+        "mako==1.4.2rc1\n",
+    ],
+)
+def test_mako_rejects_affected_missing_ambiguous_or_unconditional_lock_drift(
+    tmp_path: Path, text: str
+) -> None:
+    path = tmp_path / "requirements.txt"
+    path.write_text(text)
+    with pytest.raises((AssertionError, InvalidVersion)):
+        _assert_remediated_dependency_surface(path, package="mako", required=True, pinned=True)
+
+
+@pytest.mark.parametrize("text", ["mako==1..4.2\n", "mako @ https://example.invalid/mako.whl\n"])
+def test_mako_rejects_malformed_or_uncomparable_carriers(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "requirements.txt"
+    path.write_text(text)
+    with pytest.raises(pytest.fail.Exception):
+        _assert_remediated_dependency_surface(path, package="mako", required=True, pinned=True)
+
+
+@pytest.mark.parametrize(
+    "name,text,required,pinned",
+    [
+        ("requirements.txt", "mako==1.4.2\n", True, True),
+        ("requirements.txt", "Mako==1.5.0\n", True, True),
+        ("requirements.in", "mako>=1.4.2,<2.0.0\n", True, False),
+        ("requirements-evals.txt", "# optional absence\n", False, True),
+    ],
+)
+def test_mako_accepts_safe_current_future_and_optional_carriers(
+    tmp_path: Path, name: str, text: str, required: bool, pinned: bool
+) -> None:
+    path = tmp_path / name
+    path.write_text(text)
+    _assert_remediated_dependency_surface(path, package="mako", required=required, pinned=pinned)

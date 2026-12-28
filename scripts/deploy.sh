@@ -2,7 +2,7 @@
 # Fail-closed staging deploy. Requires Docker Compose and two attested GHCR digests.
 set -euo pipefail
 
-STAGING_DEPLOY_CONTRACT_VERSION="5"
+STAGING_DEPLOY_CONTRACT_VERSION="6"
 STAGING_DEPLOY_MARKER_CONTENT="pulseplate-staging-attested-digest-v1"
 CANONICAL_IMAGE_PATTERN='^ghcr\.io/katsiarynakavaleuskaya/pulseplate@sha256:[0-9a-f]{64}$'
 
@@ -43,6 +43,7 @@ if [ "$BACKEND_IMAGE_REF" = "$CADDY_IMAGE_REF" ]; then
 fi
 
 PROJECT_DIR="${PROJECT_DIR:-/srv/pulseplate-staging}"
+PROJECT_DIR="$(cd "$PROJECT_DIR" && pwd -P)"
 ENV_FILE="${ENV_FILE:-${PROJECT_DIR}/.env}"
 COMPOSE_FILE="${COMPOSE_FILE:-${PROJECT_DIR}/docker-compose.staging.yaml}"
 CADDYFILE="${CADDYFILE:-${PROJECT_DIR}/Caddyfile}"
@@ -52,6 +53,12 @@ STAGING_DEPLOY_MARKER="${STAGING_DEPLOY_MARKER:-${PROJECT_DIR}/.attested-digest-
 PROMETHEUS_CONFIG="${PROMETHEUS_CONFIG:-${PROJECT_DIR}/prometheus/prometheus.yml}"
 PROMETHEUS_RULES="${PROJECT_DIR}/prometheus/alias-alerts.yml"
 PROMETHEUS_IMAGE_MANIFEST="${PROMETHEUS_IMAGE_MANIFEST:-${PROJECT_DIR}/prometheus/image-manifest.json}"
+ALERTMANAGER_CONFIG="${PROJECT_DIR}/alertmanager/alertmanager.yml"
+ALERTMANAGER_TRIVY_IGNORE="${PROJECT_DIR}/alertmanager/trivy-ignore.yaml"
+ALERTMANAGER_SMTP_KEY="${PROJECT_DIR}/secrets/alertmanager_smtp_key"
+# Keep the caller's profile choice authoritative over Compose --env-file values.
+COMPOSE_PROFILES="${COMPOSE_PROFILES-}"
+export COMPOSE_PROFILES
 POSTGRES_IMAGE_MANIFEST="${POSTGRES_IMAGE_MANIFEST:-${PROJECT_DIR}/postgres-pgvector/image-manifest.json}"
 METRICS_SECRET_DIR="${METRICS_SECRET_DIR:-${PROJECT_DIR}/secrets}"
 METRICS_SECRET_FILE="${METRICS_SECRET_FILE:-${METRICS_SECRET_DIR}/pulseplate_metrics_scrape_key}"
@@ -70,19 +77,50 @@ if [ -z "$STAT_BIN" ] || [ ! -x "$STAT_BIN" ]; then
   exit 1
 fi
 
-PYTHON_BIN="${PYTHON_BIN:-}"
-if [ -z "$PYTHON_BIN" ]; then
-  for candidate in /usr/bin/python3 /usr/local/bin/python3; do
-    if [ -x "$candidate" ]; then
-      PYTHON_BIN="$candidate"
-      break
-    fi
-  done
+# Scoped deploy-tool interpreter input; no PATH discovery or origin claim.
+PYTHON_BIN_OVERRIDE="${PYTHON_BIN:-}"
+TRUSTED_PYTHON_CANDIDATES=(
+  "/usr/bin/python3"
+  "/usr/local/bin/python3"
+  "/opt/homebrew/bin/python3"
+  "/opt/homebrew/opt/python@3.14/libexec/bin/python3"
+)
+if [ -n "$PYTHON_BIN_OVERRIDE" ]; then
+  if [[ "$PYTHON_BIN_OVERRIDE" != /* ]]; then
+    echo "❌ PYTHON_BIN override must be an absolute path" >&2
+    exit 1
+  fi
+  if [ ! -x "$PYTHON_BIN_OVERRIDE" ]; then
+    echo "❌ PYTHON_BIN override is not executable" >&2
+    exit 1
+  fi
+  PYTHON_CANDIDATES=("$PYTHON_BIN_OVERRIDE")
+else
+  PYTHON_CANDIDATES=("${TRUSTED_PYTHON_CANDIDATES[@]}")
 fi
-if [[ "$PYTHON_BIN" != /* ]] || [ ! -x "$PYTHON_BIN" ]; then
-  echo "❌ PYTHON_BIN must resolve to an absolute executable" >&2
+PYTHON_BIN=""
+for candidate in "${PYTHON_CANDIDATES[@]}"; do
+  if [ ! -x "$candidate" ]; then
+    continue
+  fi
+  if python_identity="$("$candidate" -I -S -c 'import sys; print(sys.implementation.name + ":" + str(sys.version_info.major) + "." + str(sys.version_info.minor))')"; then
+    case "$python_identity" in
+      cpython:3.11|cpython:3.12|cpython:3.13|cpython:3.14)
+        PYTHON_BIN="$candidate"
+        break
+        ;;
+    esac
+  fi
+  if [ -n "$PYTHON_BIN_OVERRIDE" ]; then
+    echo "❌ PYTHON_BIN override requires isolated CPython 3.11, 3.12, 3.13 or 3.14: $candidate" >&2
+    exit 1
+  fi
+done
+if [ -z "$PYTHON_BIN" ]; then
+  echo "❌ PYTHON_BIN requires isolated CPython 3.11, 3.12, 3.13 or 3.14 at a trusted absolute path" >&2
   exit 1
 fi
+readonly PYTHON_BIN
 
 marker_metadata="$($STAT_BIN -c '%u:%g:%a' "$STAGING_DEPLOY_MARKER")"
 if [ "$marker_metadata" != "0:0:644" ]; then
@@ -106,12 +144,44 @@ for required_path in \
   "$PROMETHEUS_CONFIG" \
   "$PROMETHEUS_RULES" \
   "$PROMETHEUS_IMAGE_MANIFEST" \
+  "$ALERTMANAGER_CONFIG" \
+  "$ALERTMANAGER_TRIVY_IGNORE" \
   "$POSTGRES_IMAGE_MANIFEST"; do
   if [ -L "$required_path" ] || [ ! -f "$required_path" ]; then
     echo "❌ Staging file must be a regular non-symlink file: $required_path" >&2
     exit 1
   fi
 done
+# Default-off checkpoint files are admitted before any Docker/product mutation.
+"$PYTHON_BIN" - "$PROJECT_DIR" <<'PY_CHECKPOINT'
+import hashlib
+import os
+from pathlib import Path
+import stat
+import sys
+
+project = Path(sys.argv[1])
+expected = {
+    'scripts/verify_premium_alias_telemetry.py': 'sha256:eeb2331ef1c882eb8c3b4722aa1b8e770f9b92dad9553ae9104b8c44f6437af7',
+    'scripts/ops/notify_premium_alias_checkpoint_failure.py': 'sha256:b6ddd67147970ef998a4a87a43b9b3d7dabf216ff0dd9531d31c4999c8f26bb0',
+    'systemd/pulseplate-premium-alias-checkpoint.service.example': 'sha256:a52742a89b87d02b3b75834b27db741b72a9c6c4a021711611db2a53b197a030',
+    'systemd/pulseplate-premium-alias-checkpoint.timer.example': 'sha256:f6dd053b986cf68b133cf855208b86f44fc975e84dc7acbf490b35a6bb88c9cf',
+    'systemd/pulseplate-premium-alias-checkpoint-failure.service.example': 'sha256:285c5e05bd72f4c99a22c9657a8443becfda4ff93975a21d70feb01812ed1b6d',
+}
+for relative, expected_hash in expected.items():
+    path = project / relative
+    for parent in (path, *path.parents):
+        if parent.is_symlink():
+            raise SystemExit("Checkpoint contract contains a symlink")
+    metadata = path.stat()
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+        raise SystemExit("Checkpoint contract must be one regular file")
+    if metadata.st_size <= 0 or metadata.st_size > 4 * 1024 * 1024:
+        raise SystemExit("Checkpoint contract size is invalid")
+    if "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest() != expected_hash:
+        raise SystemExit("Checkpoint contract hash mismatch")
+PY_CHECKPOINT
+
 env_file_mode="$($STAT_BIN -c '%a' "$ENV_FILE")"
 if [ "$env_file_mode" != "600" ]; then
   echo "❌ Staging env file must use mode 0600; got $env_file_mode" >&2
@@ -146,88 +216,94 @@ if [ "$secret_file_metadata" != "${EUID}:444" ]; then
   exit 1
 fi
 
-validate_prometheus_image_manifest() {
-  local manifest_path="$1"
-  "$PYTHON_BIN" - "$manifest_path" <<'PY'
-from __future__ import annotations
+PROMETHEUS_CONTRACT_HELPER="${PROMETHEUS_CONTRACT_HELPER:-${PROJECT_DIR}/scripts/ci/prometheus_source_image.py}"
+PROMETHEUS_CONTRACT_HELPER_SHA256="dff38ae4f75d22fc800d6bc46434ec0b448cb7c35646d30a719a95102ab6181f" # pragma: allowlist secret - public source digest
+readonly PROMETHEUS_CONTRACT_HELPER PROMETHEUS_CONTRACT_HELPER_SHA256
 
-import json
+run_trusted_contract() {
+  local -a launcher=("$PYTHON_BIN" -I)
+  if [[ "${3-}" == "--deploy-prometheus-image" ]]; then
+    launcher=(/usr/bin/env -i LC_ALL=C.UTF-8 "$PYTHON_BIN" -I -S)
+  fi
+  "${launcher[@]}" -c '
+import hashlib
 import os
+from pathlib import Path
 import re
 import stat
 import sys
 
-manifest_path = sys.argv[1]
-expected = {
-    "schema": "pulseplate.prometheus_image_manifest.v2",
-    "repository": "prom/prometheus",
-    "source_revision": "53144df54e01b689bf6c45e811c6230631b132e7",
-    "index_digest": "sha256:62464aea89547566d3e26b33566a40d8a9d2ddef947fde9d37454040c9c636b1",
-    "platform": "linux/amd64",
-    "platform_manifest_digest": "sha256:76f21be0a8e8c825cccb0e2021699dcbfb02037cc594c1f48d44993f8a415f2d",
-    "runtime_ref": (
-        "prom/prometheus@"
-        "sha256:76f21be0a8e8c825cccb0e2021699dcbfb02037cc594c1f48d44993f8a415f2d"
-    ),
+def verified(path: str, expected: str) -> tuple[int, bytes]:
+    if not os.path.isabs(path) or re.fullmatch(r"[0-9a-f]{64}", expected) is None:
+        raise SystemExit("Invalid trusted contract helper operand")
+    for parent in Path(path).parents:
+        if parent.is_symlink() or not parent.is_dir():
+            raise SystemExit("Trusted contract helper parent is not a real directory")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    before = os.fstat(fd)
+    if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_uid not in (0, os.getuid())
+            or before.st_mode & 0o022 or not 0 < before.st_size <= 1048576):
+        raise SystemExit("Trusted contract helper leaf is invalid")
+    raw = os.read(fd, before.st_size + 1)
+    after, current = os.fstat(fd), os.lstat(path)
+    if len(raw) != before.st_size or hashlib.sha256(raw).hexdigest() != expected or any(
+        getattr(before, key) != getattr(after, key) or getattr(before, key) != getattr(current, key)
+        for key in ("st_dev", "st_ino", "st_mode", "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")
+    ):
+        raise SystemExit("Trusted current-source contract helper binding changed")
+    return fd, raw
+
+if sys.argv[3:4] == ["--deploy-prometheus-image"]:
+    import fcntl
+
+    if len(sys.argv) != 8 or any(
+        int(name) > 2 and os.path.lexists("/proc/self/fd/" + name)
+        for name in os.listdir("/proc/self/fd")
+    ):
+        raise SystemExit("Invalid deploy reader operands or inherited descriptors")
+    # Keep both source descriptors open. Only the authenticated bytes are executed.
+    first, fetcher = verified(*sys.argv[1:3])
+    second, reader = verified(*sys.argv[4:6])
+    if (first, second) != (3, 4) or os.path.samestat(os.fstat(first), os.fstat(second)):
+        raise SystemExit("Invalid deploy reader descriptor pair")
+    seals = fcntl.F_SEAL_SEAL | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_WRITE
+    for target, data in ((3, fetcher), (4, reader)):
+        snapshot = os.memfd_create("monitor", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+        if os.write(snapshot, data) != len(data):
+            raise SystemExit("Incomplete deploy reader snapshot")
+        fcntl.fcntl(snapshot, fcntl.F_ADD_SEALS, seals)
+        if (fcntl.fcntl(snapshot, fcntl.F_GET_SEALS) & seals != seals
+                or os.pread(snapshot, len(data) + 1, 0) != data):
+            raise SystemExit("Unverified deploy reader snapshot")
+        os.lseek(snapshot, 0, os.SEEK_SET)
+        os.dup2(snapshot, target, inheritable=True)
+        os.close(snapshot)
+    os.execve(sys.executable, [
+        sys.executable, "-I", "-S", "/dev/fd/3", "--deploy-prometheus-image", *sys.argv[6:],
+    ], {"LC_ALL": "C.UTF-8"})
+
+fd, _ = verified(*sys.argv[1:3])
+os.lseek(fd, 0, os.SEEK_SET)
+os.set_inheritable(fd, True)
+os.execv(sys.executable, [sys.executable, "-I", "-S", "/dev/fd/" + str(fd), *sys.argv[3:]])
+' "$@"
 }
 
+ALERTMANAGER_CONTRACT_HELPER="${ALERTMANAGER_CONTRACT_HELPER:-${PROJECT_DIR}/scripts/ci/fetch_docker_source_artifacts.py}"
+ALERTMANAGER_CONTRACT_HELPER_SHA256="c485eb02271fa7a6d0b807d85b9e0e680988637232d64a23c008df35dc78640a"  # pragma: allowlist secret - public AM helper SHA-256
+readonly ALERTMANAGER_CONTRACT_HELPER ALERTMANAGER_CONTRACT_HELPER_SHA256
 
-def reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate Prometheus manifest key")
-        result[key] = value
-    return result
+run_prometheus_contract() {
+  run_trusted_contract "$PROMETHEUS_CONTRACT_HELPER" "$PROMETHEUS_CONTRACT_HELPER_SHA256" "$@"
+}
 
+run_alertmanager_contract() {
+  run_trusted_contract "$ALERTMANAGER_CONTRACT_HELPER" "$ALERTMANAGER_CONTRACT_HELPER_SHA256" "$@"
+}
 
-no_follow = getattr(os, "O_NOFOLLOW", 0)
-if no_follow <= 0 or not os.path.isabs(manifest_path):
-    raise SystemExit("Prometheus manifest path is not a safe absolute path")
-descriptor = os.open(
-    manifest_path,
-    os.O_RDONLY | no_follow | getattr(os, "O_CLOEXEC", 0),
-)
-try:
-    metadata = os.fstat(descriptor)
-    if (
-        not stat.S_ISREG(metadata.st_mode)
-        or metadata.st_nlink != 1
-        or metadata.st_size <= 0
-        or metadata.st_size > 64 * 1024
-    ):
-        raise SystemExit("Prometheus manifest must be one bounded regular file")
-    payload = os.read(descriptor, metadata.st_size + 1)
-    if len(payload) != metadata.st_size:
-        raise SystemExit("Prometheus manifest changed while being read")
-finally:
-    os.close(descriptor)
-
-try:
-    manifest = json.loads(
-        payload.decode("utf-8"),
-        object_pairs_hook=reject_duplicate_keys,
-        parse_constant=lambda value: (_ for _ in ()).throw(
-            ValueError(f"invalid JSON constant: {value}")
-        ),
-    )
-except (UnicodeDecodeError, ValueError, json.JSONDecodeError) as exc:
-    raise SystemExit("Prometheus manifest is malformed") from exc
-if type(manifest) is not dict or set(manifest) != set(expected):
-    raise SystemExit("Prometheus manifest fields do not match the closed contract")
-if any(type(manifest[key]) is not str for key in expected):
-    raise SystemExit("Prometheus manifest values must be strings")
-if not re.fullmatch(r"[0-9a-f]{40}", manifest["source_revision"]):
-    raise SystemExit("Prometheus manifest source revision is malformed")
-if not re.fullmatch(r"sha256:[0-9a-f]{64}", manifest["index_digest"]):
-    raise SystemExit("Prometheus index digest is malformed")
-if not re.fullmatch(r"sha256:[0-9a-f]{64}", manifest["platform_manifest_digest"]):
-    raise SystemExit("Prometheus platform digest is malformed")
-derived_ref = f'{manifest["repository"]}@{manifest["platform_manifest_digest"]}'
-if manifest["runtime_ref"] != derived_ref or manifest != expected:
-    raise SystemExit("Prometheus manifest identity does not match the canonical record")
-print(manifest["runtime_ref"])
-PY
+validate_prometheus_image_manifest() {
+  local manifest_path="$1"
+  run_prometheus_contract --operation read-manifest --manifest "$manifest_path" --field runtime_ref
 }
 
 validate_prometheus_compose_identity() {
@@ -257,6 +333,78 @@ if prometheus.get("image") != sys.argv[1] or prometheus.get("platform") != "linu
 ' "$runtime_ref"
 }
 
+validate_alertmanager_contract() {
+  local compose_path="$COMPOSE_FILE"
+  local prometheus_config="$PROMETHEUS_CONFIG"
+  local rules="$PROMETHEUS_RULES"
+  local alert_config="$ALERTMANAGER_CONFIG"
+  local ignore="$ALERTMANAGER_TRIVY_IGNORE"
+  # Preserve the independently owned complete Prometheus config/rule checks.
+  "$PYTHON_BIN" - "$prometheus_config" "$rules" <<'PY_PROMETHEUS_REVIEWED'
+import hashlib
+from pathlib import Path
+import sys
+for path, expected, diagnostic in (
+    (sys.argv[1], "77c5d05a45798582decb02b055e5a15e93f7ce73471ee07939e818b4a0757960", "Prometheus configuration differs from the admitted complete file"),
+    (sys.argv[2], "82ae2fb2c68b7d580b71fe81b507de64d5e4037d8b62da631449b88ff4fd8e74", "Prometheus rules differ from the admitted complete file"),
+):
+    if hashlib.sha256(Path(path).read_bytes()).hexdigest() != expected:
+        raise SystemExit(diagnostic)
+PY_PROMETHEUS_REVIEWED
+  ALERTMANAGER_SELECTION="$(run_alertmanager_contract --alertmanager-contract-collect \
+    --compose "$compose_path" --installed-compose "$COMPOSE_FILE" \
+    --config "$alert_config" --policy "$ignore" --contour staging \
+    --profiles="${COMPOSE_PROFILES-}" --env-file "$ENV_FILE" --docker "$DOCKER_BIN")"
+  case "$ALERTMANAGER_SELECTION" in
+    'selected old'|'selected accepted'|'off old'|'off accepted') ;;
+    *) return 1 ;;
+  esac
+  ALERTMANAGER_CASE="${ALERTMANAGER_SELECTION#* }"
+  ALERTMANAGER_SELECTION="${ALERTMANAGER_SELECTION%% *}"
+}
+
+
+alertmanager_selected() {
+  [ "${ALERTMANAGER_SELECTION:?Canonical Alertmanager final admission is required}" = selected ]
+}
+
+
+
+validate_alertmanager_secret_if_selected() {
+  if "$PYTHON_BIN" - "$ENV_FILE" <<'PY'
+from pathlib import Path
+import re
+import sys
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+if re.search(r"(?m)^\s*COMPOSE_PROFILES\s*=", text):
+    raise SystemExit("COMPOSE_PROFILES must be selected by the operator, not the env file")
+PY
+  then
+    :
+  else
+    return 1
+  fi
+  if ! alertmanager_selected; then
+    return 0
+  fi
+  if [ -L "$ALERTMANAGER_SMTP_KEY" ] || [ ! -f "$ALERTMANAGER_SMTP_KEY" ]; then
+    echo "❌ Selected Alertmanager requires a regular non-symlink SMTP key" >&2
+    return 1
+  fi
+  if [ "$($STAT_BIN -c '%u:%a' "$ALERTMANAGER_SMTP_KEY")" != "${EUID}:444" ]; then
+    echo "❌ Alertmanager SMTP key must be owned by the Compose account with mode 0444" >&2
+    return 1
+  fi
+  "$PYTHON_BIN" - "$ALERTMANAGER_SMTP_KEY" <<'PY'
+import os
+import stat
+import sys
+metadata = os.lstat(sys.argv[1])
+if not stat.S_ISREG(metadata.st_mode) or metadata.st_size <= 0:
+    raise SystemExit("Selected Alertmanager requires a nonempty regular SMTP key")
+PY
+}
+
 validate_postgres_image_manifest() {
   local manifest_path="$1"
   "$PYTHON_BIN" - "$manifest_path" <<'PY'
@@ -270,7 +418,7 @@ import stat
 import sys
 
 manifest_path = sys.argv[1]
-expected_file_sha256 = "f5695851db7e29f4f3d70f202655ca474eddaabc6aecfb9725a4783ca09e55ce"  # pragma: allowlist secret
+expected_file_sha256 = "95d43f9e5e78c5b98648cc9b9e0ea71a9a21cc3d359dc01312e4877f9c0c502b"  # pragma: allowlist secret
 expected_keys = set(
     """
     schema repository tag platform platform_manifest_digest config_digest runtime_ref
@@ -296,22 +444,22 @@ expected_keys = set(
 expected_values = {
     "schema": "pulseplate.postgres_pgvector_image_manifest.v1",
     "repository": "ghcr.io/katsiarynakavaleuskaya/pulseplate",
-    "tag": "postgres-15.19-pgvector0.8.6-alpine3.23",
+    "tag": "postgres-15.20-pgvector0.8.6-alpine3.23",
     "platform": "linux/amd64",
-    "platform_manifest_digest": "sha256:06c914735c70f82424a2a9b1e57790590a21d0fbfe250504ff79a1cca2559380",
-    "config_digest": "sha256:c822c68e22d0358e66cee17e06f7b3ece5d1538cb8b607c1376b59620866ceff",
+    "platform_manifest_digest": "sha256:d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78",
+    "config_digest": "sha256:8a8f9cd3d48e605e303827396f885ed2ec31df61c68cceff52adee467a10ebcf",
     "runtime_user": "70",
     "runtime_entrypoint": "/usr/local/bin/docker-entrypoint.sh",
     "runtime_default_pgdata": "/var/lib/postgresql/15/data",
     "compose_pgdata": "/var/lib/postgresql/data",
     "compose_volume_target": "/var/lib/postgresql/data",
     "postgres_major": "15",
-    "postgres_version": "15.19",
+    "postgres_version": "15.20",
     "pgvector_version": "0.8.6",
     "mountpoint_layer_schema": "pulseplate.pgvector_mountpoint_layer.v1",
-    "mountpoint_layer_digest": "sha256:f5a1938bd1dfbe02232ddc8fad542445d8369541f3ebcacd5892c4e52abab124",
-    "mountpoint_layer_size": "154",
-    "mountpoint_layer_diff_id": "sha256:830c8272961c65f32876a884f52d80ad05cc4534a37bd0ecd4dafcf155f656fc",
+    "mountpoint_layer_digest": "sha256:4c539aa857412d283fe8d55b40227fbd17b9fd6f06834f81fd98ec6796ee7396",
+    "mountpoint_layer_size": "162",
+    "mountpoint_layer_diff_id": "sha256:8cb1ace7e0c1f48d719bbdf5b4cfe9705ef407c74a3567ddc4369a6d6f023a23",
     "mountpoint_layer_entry_count": "4",
     "mountpoint_uid": "70",
     "mountpoint_gid": "70",
@@ -452,20 +600,72 @@ if postgres.get("ports") not in (None, []):
 ' "$runtime_ref"
 }
 
-validate_pulled_postgres_image() {
+validate_postgres_image_metadata() {
   local runtime_ref="$1"
+  local inspect_subject="$2"
+  local required_image_id="$3"
+  if [ "$inspect_subject" != "$runtime_ref" ]; then
+    echo "PostgreSQL inspection subject differs from the selected reference" >&2
+    return 1
+  fi
   local platform_digest="${runtime_ref##*@}"
-  "$DOCKER_BIN" image inspect "$runtime_ref" | "$PYTHON_BIN" -c '
+  "$DOCKER_BIN" image inspect "$inspect_subject" | "$PYTHON_BIN" -c '
 import json
 import sys
 
+def unique_object(pairs):
+    record = {}
+    for key, value in pairs:
+        if key in record:
+            raise ValueError("duplicate JSON key")
+        record[key] = value
+    return record
+
+def reject_constant(_value):
+    raise ValueError("non-JSON numeric constant")
+
 try:
-    payload = json.load(sys.stdin)
-except (TypeError, ValueError, json.JSONDecodeError) as exc:
+    raw = sys.stdin.buffer.read(1048577)
+    if len(raw) > 1048576:
+        raise ValueError("image inspect output too large")
+    payload = json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
+except (TypeError, ValueError, UnicodeError, RecursionError) as exc:
     raise SystemExit("PostgreSQL image inspect JSON is malformed") from exc
 if type(payload) is not list or len(payload) != 1 or type(payload[0]) is not dict:
     raise SystemExit("PostgreSQL image inspect must return exactly one image")
 record = payload[0]
+image_id = record.get("Id")
+if sys.argv[3] == "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@sha256:d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78":
+    expected_config = "sha256:8a8f9cd3d48e605e303827396f885ed2ec31df61c68cceff52adee467a10ebcf"
+    expected_platform = "sha256:d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78"
+    expected_base = "sha256:f3c75206390a1ca6034c8456c94bb0303318c42ce44e9819c3defca61d3f4d74"
+    expected_minor = "20"
+elif not sys.argv[2]:
+    raise SystemExit("A PostgreSQL predecessor requires an existing container image ID")
+elif sys.argv[3] == "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc":
+    expected_config = "sha256:65d34d5f6a34bc6c365b3b326bfa593bdd43adbed1ece14c9b63171ba586004b"
+    expected_platform = "sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc"
+    expected_base = "sha256:ac5f0af144f2123cfb0fd89d9e38843ece6bfaef6bb7240d9ed7e6da88565325"
+    expected_minor = "20"
+elif sys.argv[3] == "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.19-pgvector0.8.6-alpine3.23@sha256:d4437ad4970b4099e4cb7d05b7fa625c7e6959949d1374f1f2d4bd4149ae5fa3":
+    expected_config = "sha256:643c5c00d70c37d83a0ab6db8b0996e4c03fb82c4769a45b03eef0cf3ee2abd5"
+    expected_platform = "sha256:d4437ad4970b4099e4cb7d05b7fa625c7e6959949d1374f1f2d4bd4149ae5fa3"
+    expected_base = "sha256:3a241134f6d82eb6465622af948258e41806cfb4497e6c8f0f0a64ca6c4d34db"
+    expected_minor = "19"
+elif sys.argv[3] == "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.19-pgvector0.8.6-alpine3.23@sha256:06c914735c70f82424a2a9b1e57790590a21d0fbfe250504ff79a1cca2559380":
+    expected_config = "sha256:c822c68e22d0358e66cee17e06f7b3ece5d1538cb8b607c1376b59620866ceff"
+    expected_platform = "sha256:06c914735c70f82424a2a9b1e57790590a21d0fbfe250504ff79a1cca2559380"
+    expected_base = "sha256:d94fee7e5e98fcb5cd58db6ad96fc6aa844f1af6dd56aba1f87d9f8e57a7a16d"
+    expected_minor = "19"
+else:
+    raise SystemExit("PostgreSQL image reference is outside the closed transition set")
+if sys.argv[1] != expected_platform:
+    raise SystemExit("PostgreSQL selected platform identity is inconsistent")
+frozen_image_ids = {expected_config, expected_platform}
+if type(image_id) is not str or image_id not in frozen_image_ids:
+    raise SystemExit("PostgreSQL image inspect ID is outside the frozen candidate")
+if sys.argv[2] and image_id != sys.argv[2]:
+    raise SystemExit("Existing PostgreSQL image inspect ID does not match the container")
 config = record.get("Config")
 if type(config) is not dict:
     raise SystemExit("PostgreSQL image config is malformed")
@@ -475,26 +675,50 @@ if config.get("User") != "70" or config.get("Entrypoint") != ["/usr/local/bin/do
     raise SystemExit("Pulled PostgreSQL image runtime identity is not canonical")
 environment = config.get("Env")
 required_environment = {
-    "PGDATA=/var/lib/postgresql/15/data",
-    "PG_MAJOR=15",
-    "PG_MINOR=19",
+    "PGDATA": "/var/lib/postgresql/15/data",
+    "PG_MAJOR": "15",
+    "PG_MINOR": expected_minor,
 }
 
-if type(environment) is not list or not required_environment.issubset(environment):
+if (
+    type(environment) is not list
+    or any(type(item) is not str for item in environment)
+):
     raise SystemExit("Pulled PostgreSQL image version or default PGDATA drifted")
+for name, value in required_environment.items():
+    matching = [item for item in environment if item.partition("=")[0] == name]
+    if matching != [f"{name}={value}"]:
+        raise SystemExit("Pulled PostgreSQL image version or default PGDATA drifted")
 labels = config.get("Labels")
 required_labels = {
     "com.pulseplate.pgvector.version": "0.8.6",
     "com.pulseplate.pgvector.source-commit": "8ee86c96f0fd72390f890aa8a336fda6d3ab4c6c",
-    "com.pulseplate.postgres.base-manifest": "sha256:d94fee7e5e98fcb5cd58db6ad96fc6aa844f1af6dd56aba1f87d9f8e57a7a16d",
+    "com.pulseplate.postgres.base-manifest": expected_base,
 }
 if type(labels) is not dict or any(labels.get(key) != value for key, value in required_labels.items()):
     raise SystemExit("Pulled PostgreSQL image labels do not match the closed build")
 repo_digests = record.get("RepoDigests")
 expected = f"ghcr.io/katsiarynakavaleuskaya/pulseplate@{sys.argv[1]}"
-if type(repo_digests) is not list or expected not in repo_digests:
+if (
+    type(repo_digests) is not list
+    or any(type(item) is not str for item in repo_digests)
+    or expected not in repo_digests
+):
     raise SystemExit("Pulled PostgreSQL image is not bound to the canonical GHCR digest")
-' "$platform_digest"
+' "$platform_digest" "$required_image_id" "$runtime_ref"
+}
+
+validate_pulled_postgres_image() {
+  if [ "$1" != "$POSTGRES_RUNTIME_REF" ]; then
+    echo "Pulled PostgreSQL reference is not the selected current image" >&2
+    return 1
+  fi
+  if validate_postgres_image_metadata "$1" "$1" "" 2>/dev/null; then
+    :
+  else
+    echo "❌ Pulled PostgreSQL image metadata is not the frozen candidate" >&2
+    return 1
+  fi
 }
 
 validate_staging_database_binding() {
@@ -513,7 +737,7 @@ validate_pulled_postgres_mountpoint() {
     --security-opt no-new-privileges:true \
     --entrypoint /bin/sh \
     "$runtime_ref" \
-    -ec 'test "$(stat -c "%u:%g:%a" /var/lib/postgresql/data)" = "70:70:700"; test -z "$(find /var/lib/postgresql/data -mindepth 1 -print -quit)"'
+    -ec 'test "$(stat -c "%u:%g:%a" /var/lib/postgresql/data)" = "70:70:700"; mountpoint_entry="$(find /var/lib/postgresql/data -mindepth 1 -print -quit)"; test -z "$mountpoint_entry"'
 }
 
 read_rendered_postgres_volume_name() {
@@ -620,6 +844,7 @@ print("\t".join((container, image_id, config["Image"], pgdata_values[0], mount["
 validate_existing_postgres_image_identity() {
   local image_id="$1"
   local configured_image="$2"
+  local prior_version
   case "$configured_image" in
     postgres:15-alpine | docker.io/library/postgres:15-alpine | \
       postgres:15-alpine@sha256:a2c20749c564b4eb73a77bfda626f8a3cde1bbfae020fb97c616a00cdc1a2181 | \
@@ -628,47 +853,78 @@ validate_existing_postgres_image_identity() {
         echo "❌ Existing legacy PostgreSQL image ID does not match the frozen predecessor" >&2
         return 1
       fi
+      printf '%s\n' 150019
+      return
       ;;
     "$POSTGRES_RUNTIME_REF")
-      if [ "$image_id" != "sha256:c822c68e22d0358e66cee17e06f7b3ece5d1538cb8b607c1376b59620866ceff" ]; then
+      local platform_image_id="${POSTGRES_RUNTIME_REF##*@}"
+      if [ "$image_id" = "sha256:8a8f9cd3d48e605e303827396f885ed2ec31df61c68cceff52adee467a10ebcf" ] || \
+         [ "$image_id" = "$platform_image_id" ]; then
+        if validate_postgres_image_metadata \
+            "$POSTGRES_RUNTIME_REF" "$POSTGRES_RUNTIME_REF" "$image_id" 2>/dev/null; then
+          :
+        else
+          echo "❌ Existing current PostgreSQL image metadata is not the frozen candidate" >&2
+          return 1
+        fi
+      else
         echo "❌ Existing current PostgreSQL image ID does not match the frozen candidate" >&2
         return 1
       fi
+      printf '%s\n' 150020
+      return
+      ;;
+    "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc")
+      prior_version=150020
+      ;;
+    "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.19-pgvector0.8.6-alpine3.23@sha256:d4437ad4970b4099e4cb7d05b7fa625c7e6959949d1374f1f2d4bd4149ae5fa3" | \
+      "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.19-pgvector0.8.6-alpine3.23@sha256:06c914735c70f82424a2a9b1e57790590a21d0fbfe250504ff79a1cca2559380")
+      prior_version=150019
       ;;
     *)
       echo "❌ Existing PostgreSQL configured image is outside the closed transition set" >&2
       return 1
       ;;
   esac
+  if [ -z "$image_id" ] || ! validate_postgres_image_metadata \
+      "$configured_image" "$configured_image" "$image_id" 2>/dev/null; then
+    echo "Existing prior PostgreSQL image metadata is not the frozen predecessor" >&2
+    return 1
+  fi
+  printf '%s\n' "$prior_version"
 }
 
 read_existing_postgres_runtime_state() {
   local container_id="$1"
+  local expected_server_version="$2"
   "$DOCKER_BIN" exec "$container_id" sh -ec '
 postgres_uid="$(id -u postgres)"
 server_version_num="$(psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --tuples-only --no-align --quiet --command "SHOW server_version_num")"
 data_directory="$(psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --tuples-only --no-align --quiet --command "SHOW data_directory")"
 test "$postgres_uid" = "70"
-test "$server_version_num" = "150019"
+test "$server_version_num" = "$1"
 test "$data_directory" = "/var/lib/postgresql/data"
 printf "%s\t%s\t%s\n" "$postgres_uid" "$server_version_num" "$data_directory"
-'
+' sh "$expected_server_version"
 }
 
 assert_existing_postgres_unchanged() {
   local expected_state="$1"
   local expected_runtime="$2"
-  local current_container=""
+  local expected_server_version="$3"
+  local current_container current_state current_runtime
   current_container="$("${COMPOSE[@]}" ps -q postgres | tr -d '\r')"
   if [ -z "$current_container" ] || [[ "$current_container" == *$'\n'* ]]; then
     echo "❌ Existing PostgreSQL container identity changed during transition" >&2
     return 1
   fi
-  if [ "$(read_existing_postgres_state "$current_container")" != "$expected_state" ]; then
+  if ! current_state="$(read_existing_postgres_state "$current_container")" || \
+      [ "$current_state" != "$expected_state" ]; then
     echo "❌ Existing PostgreSQL container/image/volume identity drifted" >&2
     return 1
   fi
-  if [ "$(read_existing_postgres_runtime_state "$current_container")" != "$expected_runtime" ]; then
+  if ! current_runtime="$(read_existing_postgres_runtime_state "$current_container" "$expected_server_version")" || \
+      [ "$current_runtime" != "$expected_runtime" ]; then
     echo "❌ Existing PostgreSQL runtime identity drifted" >&2
     return 1
   fi
@@ -698,6 +954,224 @@ capture_running_service_container() {
       return 1
       ;;
   esac
+}
+
+worker_runtime_generation() {
+  local deadline_ns="$1"
+  "$PYTHON_BIN" - "$DOCKER_BIN" "$BACKEND_IMAGE_REF" "$BACKEND_RUNTIME_IMAGE_ID" \
+    "$deadline_ns" "${COMPOSE[@]}" <<'PY_WORKER_GATE'
+import hashlib
+import json
+import os
+import re
+import selectors
+import signal
+import subprocess
+import sys
+import time
+
+
+class GateError(Exception):
+    def __init__(self, code: str) -> None:
+        self.code = code
+
+
+class GatePending(Exception):
+    pass
+
+
+def fail(code: str) -> None:
+    raise GateError(code)
+
+
+def unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    value: dict[str, object] = {}
+    for key, item in pairs:
+        if key in value:
+            fail("WORKER_JSON_UNTRUSTED")
+        value[key] = item
+    return value
+
+
+def parse(raw: bytes) -> object:
+    try:
+        return json.loads(raw, object_pairs_hook=unique,
+            parse_constant=lambda _: (_ for _ in ()).throw(ValueError("nonfinite")))
+    except (ValueError, TypeError, UnicodeError, RecursionError):
+        fail("WORKER_JSON_UNTRUSTED")
+
+
+def native(argv: list[str], *, maximum: int) -> bytes:
+    remaining = (deadline_ns - time.monotonic_ns()) / 1_000_000_000
+    if remaining <= 0:
+        fail("WORKER_GATE_TIMEOUT")
+    process = None
+    completed = False
+    selector = selectors.DefaultSelector()
+    output = bytearray()
+    try:
+        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            start_new_session=True)
+        if process.stdout is None:
+            fail("WORKER_NATIVE_FAILED")
+        os.set_blocking(process.stdout.fileno(), False)
+        selector.register(process.stdout, selectors.EVENT_READ)
+        command_deadline = min(time.monotonic() + 8, time.monotonic() + remaining)
+        while selector.get_map():
+            wait = command_deadline - time.monotonic()
+            if wait <= 0:
+                fail("WORKER_GATE_TIMEOUT")
+            for key, _ in selector.select(wait):
+                part = os.read(key.fileobj.fileno(), 8192)
+                if not part:
+                    selector.unregister(key.fileobj)
+                else:
+                    output.extend(part)
+                    if len(output) > maximum:
+                        fail("WORKER_NATIVE_OVERSIZE")
+        wait = command_deadline - time.monotonic()
+        if wait <= 0:
+            fail("WORKER_GATE_TIMEOUT")
+        if process.wait(timeout=wait) != 0:
+            fail("WORKER_NATIVE_FAILED")
+        completed = True
+        return bytes(output)
+    except (OSError, subprocess.TimeoutExpired):
+        fail("WORKER_NATIVE_FAILED")
+    finally:
+        selector.close()
+        if process is not None:
+            if not completed:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            try:
+                process.wait(timeout=0.5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            if process.stdout is not None:
+                process.stdout.close()
+
+
+def census(service: str) -> str:
+    raw = native([docker, "ps", "--all", "--quiet", "--no-trunc",
+        "--filter", "label=com.docker.compose.project=pulseplate-staging",
+        "--filter", "label=com.docker.compose.service=" + service,
+        "--filter", "label=com.docker.compose.oneoff=False"], maximum=256)
+    try:
+        ids = raw.decode("ascii").splitlines()
+    except UnicodeError:
+        fail("WORKER_CENSUS_UNTRUSTED")
+    if service == "worker" and not ids:
+        raise GatePending()
+    if len(ids) != 1 or re.fullmatch(r"[a-f0-9]{64}", ids[0]) is None:
+        fail("WORKER_CENSUS_UNTRUSTED")
+    return ids[0]
+
+
+def inspect(container_id: str, record: object, service: str, worker_hash: str) -> dict[str, object]:
+    if type(record) is not dict:
+        fail("WORKER_INSPECT_UNTRUSTED")
+    config = record.get("config")
+    labels = record.get("labels")
+    state = record.get("state")
+    if type(config) is not dict or type(labels) is not dict or type(state) is not dict:
+        fail("WORKER_INSPECT_UNTRUSTED")
+    config_hash = labels.get("com.docker.compose.config-hash")
+    if (record.get("gate") != "worker_v1" or record.get("id") != container_id
+        or labels.get("com.docker.compose.project") != "pulseplate-staging"
+        or labels.get("com.docker.compose.service") != service
+        or labels.get("com.docker.compose.oneoff") != "False"
+        or config.get("image") != expected_ref
+        or record.get("image") != expected_image_id
+        or type(config_hash) is not str
+        or re.fullmatch(r"[a-f0-9]{64}", config_hash) is None
+        or service == "worker" and config_hash != worker_hash):
+        fail("WORKER_IDENTITY_UNTRUSTED")
+    running = state.get("running")
+    status = state.get("status")
+    exit_code = state.get("exit_code")
+    oom = state.get("oom")
+    dead = state.get("dead")
+    restarting = state.get("restarting")
+    paused = state.get("paused")
+    pid = state.get("pid")
+    restarts = record.get("restart_count")
+    started = state.get("started_at")
+    if (type(running) is not bool or type(status) is not str
+        or type(exit_code) is not int or type(oom) is not bool
+        or type(dead) is not bool or type(restarting) is not bool
+        or type(paused) is not bool or type(pid) is not int
+        or type(restarts) is not int or not 0 <= restarts <= 1_000_000):
+        fail("WORKER_STATE_UNTRUSTED")
+    if service == "worker" and status == "created" and not running and exit_code == 0:
+        raise GatePending()
+    if (not running or status != "running" or exit_code != 0
+        or oom or dead or restarting or paused or pid <= 0
+        or type(started) is not str or not started or started.startswith("0001-")):
+        fail("WORKER_STATE_UNTRUSTED")
+    if service == "worker":
+        healthcheck = config.get("healthcheck")
+        if (type(healthcheck) is not dict
+            or healthcheck.get("Test") != ["NONE"]
+            or state.get("health") is not None):
+            fail("WORKER_HEALTH_UNTRUSTED")
+    return {"id": container_id, "image": record["image"],
+        "config_hash": config_hash, "started_at": started,
+        "pid": pid, "restart_count": restarts}
+
+
+try:
+    docker, expected_ref, expected_image_id, deadline_text, *compose = sys.argv[1:]
+    if (not os.path.isabs(docker) or not os.access(docker, os.X_OK)
+        or compose[:2] != [docker, "compose"]
+        or re.fullmatch(r"ghcr\.io/katsiarynakavaleuskaya/pulseplate@sha256:[a-f0-9]{64}",
+                        expected_ref) is None
+        or re.fullmatch(r"sha256:[a-f0-9]{64}", expected_image_id) is None
+        or re.fullmatch(r"[0-9]{1,20}", deadline_text) is None):
+        fail("WORKER_GATE_INPUT_UNTRUSTED")
+    deadline_ns = int(deadline_text)
+    worker_hash_raw = native([*compose, "--profile", "*", "config", "--hash", "worker"],
+                             maximum=128)
+    if re.fullmatch(rb"worker [a-f0-9]{64}\n", worker_hash_raw) is None:
+        fail("WORKER_HASH_UNTRUSTED")
+    worker_hash = worker_hash_raw.decode("ascii").split(" ", 1)[1].strip()
+    app_id = census("app")
+    worker_id = census("worker")
+    fmt = ('{"gate":"worker_v1","id":{{json .Id}},"image":{{json .Image}},'
+        '"config":{"image":{{json .Config.Image}},'
+        '"healthcheck":{{json (index .Config "Healthcheck")}}},'
+        '"labels":{{json .Config.Labels}},'
+        '"restart_count":{{json .RestartCount}},'
+        '"state":{"running":{{json .State.Running}},'
+        '"status":{{json .State.Status}},'
+        '"exit_code":{{json .State.ExitCode}},'
+        '"oom":{{json .State.OOMKilled}},'
+        '"dead":{{json .State.Dead}},'
+        '"restarting":{{json .State.Restarting}},'
+        '"paused":{{json .State.Paused}},'
+        '"pid":{{json .State.Pid}},'
+        '"started_at":{{json .State.StartedAt}},'
+        '"health":{{json (index .State "Health")}}}}')
+    raw = native([docker, "inspect", "--format", fmt, app_id, worker_id],
+                 maximum=8192)
+    rows = raw.splitlines()
+    if len(rows) != 2:
+        fail("WORKER_INSPECT_UNTRUSTED")
+    app = inspect(app_id, parse(rows[0]), "app", worker_hash)
+    worker = inspect(worker_id, parse(rows[1]), "worker", worker_hash)
+    identity = json.dumps({"app": app, "worker": worker},
+        sort_keys=True, separators=(",", ":")).encode()
+    print(hashlib.sha256(identity).hexdigest())
+except GatePending:
+    raise SystemExit(75)
+except GateError as error:
+    raise SystemExit(error.code) from None
+except (OSError, ValueError, TypeError, IndexError, RecursionError):
+    raise SystemExit("WORKER_GATE_UNTRUSTED") from None
+PY_WORKER_GATE
 }
 
 restart_captured_product_containers() {
@@ -769,29 +1243,110 @@ PY
 
 validate_pulled_prometheus_image() {
   local runtime_ref="$1"
-  "$DOCKER_BIN" image inspect "$runtime_ref" | "$PYTHON_BIN" -c '
-import json
-import sys
-
-try:
-    payload = json.load(sys.stdin)
-except (TypeError, ValueError, json.JSONDecodeError) as exc:
-    raise SystemExit("Prometheus image inspect JSON is malformed") from exc
-if type(payload) is not list or len(payload) != 1 or type(payload[0]) is not dict:
-    raise SystemExit("Prometheus image inspect must return exactly one image")
-record = payload[0]
-repo_digests = record.get("RepoDigests")
-allowed = {
-    f"prom/prometheus@{sys.argv[1]}",
-    f"docker.io/prom/prometheus@{sys.argv[1]}",
+  "$DOCKER_BIN" image inspect "$runtime_ref" | \
+    run_trusted_contract "$ALERTMANAGER_CONTRACT_HELPER" "$ALERTMANAGER_CONTRACT_HELPER_SHA256" \
+      --deploy-prometheus-image "$PROMETHEUS_CONTRACT_HELPER" "$PROMETHEUS_CONTRACT_HELPER_SHA256" \
+      "$PROMETHEUS_IMAGE_MANIFEST" "$runtime_ref"
 }
-if record.get("Os") != "linux" or record.get("Architecture") != "amd64":
-    raise SystemExit("Pulled Prometheus image platform is not linux/amd64")
-if type(repo_digests) is not list or any(type(item) is not str for item in repo_digests):
-    raise SystemExit("Pulled Prometheus RepoDigests are malformed")
-if not allowed.intersection(repo_digests):
-    raise SystemExit("Pulled Prometheus image is not bound to the canonical platform digest")
-' "$PROMETHEUS_PLATFORM_MANIFEST_DIGEST"
+
+validate_pulled_alertmanager_image() {
+  local selected_ref
+  selected_ref="$(run_alertmanager_contract --alertmanager-contract --phase selected-image \
+    --selected-case "$ALERTMANAGER_CASE" --field runtime_ref)"
+  "$DOCKER_BIN" image inspect "$selected_ref" | run_alertmanager_contract \
+    --alertmanager-contract --phase selected-image --selected-case "$ALERTMANAGER_CASE"
+}
+
+
+read_pulled_backend_image_id() {
+  local runtime_ref="$1"
+  "$PYTHON_BIN" - "$DOCKER_BIN" "$runtime_ref" <<'PY_BACKEND_IMAGE'
+import json
+import os
+import re
+import selectors
+import signal
+import subprocess
+import sys
+import time
+
+def unique(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate")
+        result[key] = value
+    return result
+
+process = None
+completed = False
+selector = selectors.DefaultSelector()
+try:
+    docker, expected_ref = sys.argv[1:]
+    if not os.path.isabs(docker) or not os.access(docker, os.X_OK):
+        raise ValueError("docker")
+    process = subprocess.Popen(
+        [docker, "image", "inspect", expected_ref],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    if process.stdout is None:
+        raise ValueError("stdout")
+    os.set_blocking(process.stdout.fileno(), False)
+    selector.register(process.stdout, selectors.EVENT_READ)
+    deadline = time.monotonic() + 8
+    output = bytearray()
+    while selector.get_map():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ValueError("timeout")
+        for key, _ in selector.select(remaining):
+            chunk = os.read(key.fileobj.fileno(), 8192)
+            if not chunk:
+                selector.unregister(key.fileobj)
+            else:
+                output.extend(chunk)
+                if len(output) > 65536:
+                    raise ValueError("oversize")
+    remaining = deadline - time.monotonic()
+    if remaining <= 0 or process.wait(timeout=remaining) != 0:
+        raise ValueError("native")
+    raw = bytes(output)
+    if not raw:
+        raise ValueError("oversize")
+    payload = json.loads(raw, object_pairs_hook=unique,
+        parse_constant=lambda _: (_ for _ in ()).throw(ValueError("nonfinite")))
+    if type(payload) is not list or len(payload) != 1 or type(payload[0]) is not dict:
+        raise ValueError("cardinality")
+    item = payload[0]
+    image_id = item.get("Id")
+    digests = item.get("RepoDigests")
+    if (item.get("Os") != "linux" or item.get("Architecture") != "amd64"
+        or type(image_id) is not str
+        or re.fullmatch(r"sha256:[a-f0-9]{64}", image_id) is None
+        or type(digests) is not list
+        or not all(type(value) is str for value in digests)
+        or expected_ref not in digests):
+        raise ValueError("identity")
+    completed = True
+except (ValueError, TypeError, UnicodeError, OSError, subprocess.TimeoutExpired):
+    raise SystemExit("WORKER_BACKEND_IMAGE_UNTRUSTED") from None
+finally:
+    selector.close()
+    if process is not None:
+        if not completed:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        try:
+            process.wait(timeout=0.5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if process.stdout is not None:
+            process.stdout.close()
+print(image_id)
+PY_BACKEND_IMAGE
 }
 
 export STAGING_IMAGE_REF="$BACKEND_IMAGE_REF"
@@ -841,6 +1396,18 @@ case "$scheduler_mode" in
 esac
 FOOD_UPDATE_SCHEDULER_MODE="$scheduler_mode"
 export FOOD_UPDATE_SCHEDULER_MODE
+WORKER_TIMEOUT_BIN=""
+if [ "$FOOD_UPDATE_SCHEDULER_MODE" = "external" ]; then
+  if ! WORKER_TIMEOUT_BIN="$(command -v timeout)"; then
+    echo "❌ Bounded worker start requires an absolute timeout executable" >&2
+    exit 1
+  fi
+  if [[ "$WORKER_TIMEOUT_BIN" != /* ]] || [ ! -x "$WORKER_TIMEOUT_BIN" ]; then
+    echo "❌ Bounded worker start requires an absolute timeout executable" >&2
+    exit 1
+  fi
+fi
+readonly WORKER_TIMEOUT_BIN
 
 STAGING_DOMAIN=${STAGING_DOMAIN:?"STAGING_DOMAIN not set"}
 
@@ -848,8 +1415,8 @@ DOCKER_BIN="${DOCKER_BIN:-}"
 if [ -z "$DOCKER_BIN" ]; then
   DOCKER_BIN="$(command -v docker || :)"
 fi
-if [ -z "$DOCKER_BIN" ] || [ ! -x "$DOCKER_BIN" ]; then
-  echo "❌ docker executable is required" >&2
+if [[ "$DOCKER_BIN" != /* ]] || [ ! -x "$DOCKER_BIN" ]; then
+  echo "❌ An absolute docker executable is required" >&2
   exit 1
 fi
 
@@ -861,6 +1428,7 @@ verify_application_database_tls() {
 COMPOSE=("$DOCKER_BIN" compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE")
 
 PROMETHEUS_RUNTIME_REF="$(validate_prometheus_image_manifest "$PROMETHEUS_IMAGE_MANIFEST")"
+export PROMETHEUS_RUNTIME_REF
 readonly PROMETHEUS_RUNTIME_REF
 PROMETHEUS_PLATFORM_MANIFEST_DIGEST="${PROMETHEUS_RUNTIME_REF##*@}"
 readonly PROMETHEUS_PLATFORM_MANIFEST_DIGEST
@@ -878,6 +1446,8 @@ esac
 
 "${COMPOSE[@]}" config --quiet
 validate_prometheus_compose_identity "$PROMETHEUS_RUNTIME_REF"
+validate_alertmanager_contract
+validate_alertmanager_secret_if_selected
 validate_postgres_compose_identity "$POSTGRES_RUNTIME_REF"
 validate_staging_database_binding
 admitted_backup_dir="$("$PYTHON_BIN" "$PROJECT_DIR/scripts/ops/check_staging_security.py" --project-dir "$PROJECT_DIR" --storage-only --print-backup-dir)"
@@ -948,8 +1518,20 @@ echo "[2/5] Pull exact backend, Caddy, PostgreSQL, and Prometheus digests"
 "${COMPOSE[@]}" pull app caddy postgres prometheus
 echo "Pull scheduler worker from the exact backend digest"
 "${COMPOSE[@]}" pull worker
+if alertmanager_selected; then
+  "${COMPOSE[@]}" --profile alerting pull alertmanager
+fi
+if BACKEND_RUNTIME_IMAGE_ID="$(read_pulled_backend_image_id "$BACKEND_IMAGE_REF")"; then
+  readonly BACKEND_RUNTIME_IMAGE_ID
+else
+  echo "❌ Pulled backend image identity is untrusted; HOLD before product mutation" >&2
+  exit 1
+fi
 echo "Validating the pulled Prometheus platform manifest before product mutation"
 validate_pulled_prometheus_image "$PROMETHEUS_RUNTIME_REF"
+if alertmanager_selected; then
+  validate_pulled_alertmanager_image
+fi
 echo "Validating the pulled PostgreSQL platform manifest before product mutation"
 validate_pulled_postgres_image "$POSTGRES_RUNTIME_REF"
 echo "Validating the pulled PostgreSQL empty UID 70 mountpoint before product mutation"
@@ -996,6 +1578,15 @@ echo "Validating the exact Prometheus configuration before product mutation"
   --entrypoint /bin/promtool "$PROMETHEUS_RUNTIME_REF" \
   check rules /etc/prometheus/alias-alerts.yml
 
+if alertmanager_selected; then
+  "$DOCKER_BIN" run --rm --pull never --platform linux/amd64 --network none --read-only \
+    --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges:true \
+    --mount "type=bind,source=$ALERTMANAGER_CONFIG,target=/etc/alertmanager/alertmanager.yml,readonly" \
+    --entrypoint /bin/amtool \
+    "$(run_alertmanager_contract --alertmanager-contract --phase selected-image --selected-case "$ALERTMANAGER_CASE" --field runtime_ref)" \
+    check-config /etc/alertmanager/alertmanager.yml
+fi
+
 echo "Invoking the canonical application production invariant before product mutation"
 "${COMPOSE[@]}" run --rm --no-deps app python -c \
   'from app.main import app; from app.security.production_invariants import assert_production_runtime_invariants; assert_production_runtime_invariants(app=app)'
@@ -1027,8 +1618,8 @@ if [ -n "$postgres_container_raw" ]; then
   postgres_state_receipt="$(read_existing_postgres_state "$postgres_container_raw")"
   IFS=$'\t' read -r postgres_container postgres_image_id postgres_configured_image \
     _postgres_pgdata postgres_volume <<< "$postgres_state_receipt"
-  validate_existing_postgres_image_identity "$postgres_image_id" "$postgres_configured_image"
-  postgres_runtime_receipt="$(read_existing_postgres_runtime_state "$postgres_container")"
+  postgres_server_version="$(validate_existing_postgres_image_identity "$postgres_image_id" "$postgres_configured_image")"
+  postgres_runtime_receipt="$(read_existing_postgres_runtime_state "$postgres_container" "$postgres_server_version")"
   if [ "$postgres_volume" != "$POSTGRES_VOLUME_NAME" ]; then
     echo "❌ Existing PostgreSQL volume does not match rendered Compose identity" >&2
     exit 1
@@ -1055,7 +1646,7 @@ else
 fi
 
 if [ "$postgres_transition" = "existing" ]; then
-  if assert_existing_postgres_unchanged "$postgres_state_receipt" "$postgres_runtime_receipt"; then
+  if assert_existing_postgres_unchanged "$postgres_state_receipt" "$postgres_runtime_receipt" "$postgres_server_version"; then
     :
   else
     identity_status=$?
@@ -1081,7 +1672,7 @@ if [ "$postgres_transition" = "existing" ]; then
     echo "❌ PostgreSQL backup receipt validation failed; captured product writers remain quiesced" >&2
     exit "$receipt_status"
   fi
-  if assert_existing_postgres_unchanged "$postgres_state_receipt" "$postgres_runtime_receipt"; then
+  if assert_existing_postgres_unchanged "$postgres_state_receipt" "$postgres_runtime_receipt" "$postgres_server_version"; then
     :
   else
     identity_status=$?
@@ -1180,7 +1771,44 @@ fi
 
 if [ "$FOOD_UPDATE_SCHEDULER_MODE" = "external" ]; then
   echo "Starting scheduler worker after app readiness"
-  "${COMPOSE[@]}" up -d --pull never --wait --wait-timeout 30 worker
+  worker_deadline_ns="$("$PYTHON_BIN" -c 'import time; print(time.monotonic_ns() + 30_000_000_000)')"
+  if "$WORKER_TIMEOUT_BIN" --signal=TERM --kill-after=2s 25s \
+      "${COMPOSE[@]}" up -d --pull never --no-deps worker >/dev/null 2>&1; then
+    :
+  else
+    echo "❌ Worker start failed or timed out; outcome may be partial; HOLD before Caddy" >&2
+    exit 1
+  fi
+  worker_generation=""
+  worker_stable=0
+  worker_attempt=0
+  while [ "$worker_attempt" -lt 5 ]; do
+    if worker_sample="$(worker_runtime_generation "$worker_deadline_ns")"; then
+      if [ -n "$worker_generation" ]; then
+        if [ "$worker_sample" != "$worker_generation" ]; then
+          echo "❌ Worker or app generation changed during startup; HOLD before Caddy" >&2
+          exit 1
+        fi
+        worker_stable=1
+        break
+      fi
+      worker_generation="$worker_sample"
+    else
+      worker_gate_status=$?
+      if [ "$worker_gate_status" -ne 75 ]; then
+        echo "❌ Worker running/identity gate rejected startup; HOLD before Caddy" >&2
+        exit 1
+      fi
+    fi
+    worker_attempt=$((worker_attempt + 1))
+    sleep 1
+  done
+  if [ "$worker_stable" -ne 1 ]; then
+    echo "❌ Worker did not hold one stable running generation; HOLD before Caddy" >&2
+    exit 1
+  fi
+  validate_staging_database_binding --storage-only
+  readonly worker_generation
 else
   echo "Scheduler mode is disabled; worker container remains absent"
   "${COMPOSE[@]}" rm -f worker
@@ -1222,8 +1850,17 @@ while [ "$attempt" -lt "$HEALTH_MAX_ATTEMPTS" ]; do
 done
 
 if [ "$FOOD_UPDATE_SCHEDULER_MODE" = "external" ]; then
-  echo "Confirming scheduler worker process is running"
-  "${COMPOSE[@]}" up -d --pull never --no-recreate --wait --wait-timeout 30 worker
+  echo "Rechecking the same worker and app generation after HTTPS"
+  worker_recheck_deadline_ns="$("$PYTHON_BIN" -c 'import time; print(time.monotonic_ns() + 10_000_000_000)')"
+  if worker_after_https="$(worker_runtime_generation "$worker_recheck_deadline_ns")"; then
+    if [ "$worker_after_https" != "$worker_generation" ]; then
+      echo "❌ Worker or app generation changed after HTTPS; Caddy may be running; HOLD" >&2
+      exit 1
+    fi
+  else
+    echo "❌ Worker running/identity recheck failed after HTTPS; Caddy may be running; HOLD" >&2
+    exit 1
+  fi
 fi
 
 validate_staging_database_binding --storage-only

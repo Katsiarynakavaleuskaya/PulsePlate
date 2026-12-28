@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import copy
-from datetime import datetime, timedelta, timezone
 import hashlib
 import io
 import json
 import os
-from pathlib import Path
 import re
 import stat
 import sys
 import tarfile
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -28,6 +29,10 @@ _APP_CONTAINER_A = "a" * 64
 _PROMETHEUS_CONTAINER_A = "b" * 64
 _PROCESS_A = "sha256:" + "c" * 64
 _T0 = datetime(2026, 8, 22, 12, 0, tzinfo=timezone.utc)
+_STAGING_COMPOSE = (
+    Path(verifier.__file__).resolve().parents[1] / "deploy/docker-compose.staging.yaml"
+)
+_STAGING_ENV = ["PULSEPLATE_ENVIRONMENT=staging"]
 
 
 def _live_snapshot(
@@ -164,6 +169,14 @@ def _passing_baseline(tmp_path: Path) -> dict[str, object]:
     return verifier.build_evidence(
         _config(tmp_path, mode="baseline"),
         _FakePromtoolClient(),
+    )
+
+
+def _checkpoint_snapshot(
+    compose: Path = _STAGING_COMPOSE, environment: object = None
+) -> verifier.LiveRuntimeSnapshot:
+    return replace(
+        _live_snapshot(), checkpoint_contour=verifier._checkpoint_contour(compose, environment)
     )
 
 
@@ -960,6 +973,579 @@ def test_gap_reset_restart_and_short_window_each_force_hold(tmp_path: Path) -> N
     assert any(reason.endswith("_reset_positive") for reason in reasons)
 
 
+@pytest.mark.parametrize(
+    ("age", "seconds", "samples"),
+    [
+        (timedelta(seconds=1), 1, 1),
+        (timedelta(days=29), 2_505_600, 83_520),
+        (timedelta(days=29, milliseconds=500), 2_505_600, 83_520),
+        (timedelta(days=30), 2_592_000, 86_400),
+        (timedelta(days=30, seconds=1), 2_592_000, 86_400),
+        (timedelta(days=51, milliseconds=500), 2_592_000, 86_400),
+        (timedelta(days=51), 2_592_000, 86_400),
+        (timedelta(days=60), 2_592_000, 86_400),
+        (timedelta(days=61), 2_592_000, 86_400),
+    ],
+    ids=[
+        "one-second",
+        "day29",
+        "day29-fractional",
+        "day30",
+        "day30-plus-one-second",
+        "day51-fractional",
+        "day51",
+        "day60",
+        "day61",
+    ],
+)
+def test_staging_checkpoint_ranges_follow_the_daily_anchor(
+    tmp_path: Path, age: timedelta, seconds: int, samples: int
+) -> None:
+    baseline = _passing_baseline(tmp_path)
+    anchor = _T0 + age
+    client = _FakePromtoolClient(
+        snapshot=_checkpoint_snapshot(environment=_STAGING_ENV), anchor=anchor
+    )
+    config = replace(_config(tmp_path, mode="checkpoint"), compose_file=_STAGING_COMPOSE)
+    evidence = verifier.build_evidence(config, client, baseline=baseline)
+    assert evidence["decision"] == "PASS"
+    assert evidence["window"] == {
+        "started_at": verifier._canonical_timestamp(max(_T0, anchor - timedelta(days=30))),
+        "ended_at": verifier._canonical_timestamp(anchor),
+        "t0": None,
+        "duration_seconds": seconds,
+        "complete": True,
+    }
+    assert (
+        isinstance(evidence["target"], dict) and evidence["target"]["required_samples"] == samples
+    )
+    assert isinstance(evidence["upstream_assets"], list)
+    assert evidence["upstream_assets"][-1]["fingerprint"] == baseline["fingerprint"]
+    selectors = [query for query, _ in client.queries if "[" in query]
+    assert len(selectors) == 15
+    assert all(f"[{seconds}s]" in query for query in selectors)
+    assert {when for _, when in client.queries} == {evidence["observed_at"]}
+    verifier._validate_evidence_asset(evidence)
+
+
+@pytest.mark.parametrize(
+    "age", [timedelta(0), timedelta(milliseconds=500)], ids=["equal", "fractional"]
+)
+def test_staging_checkpoint_without_a_whole_second_publishes_only_point_observations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, age: timedelta
+) -> None:
+    anchor = _T0 + age
+    client = _FakePromtoolClient(
+        snapshot=_checkpoint_snapshot(environment=_STAGING_ENV), anchor=anchor
+    )
+    monkeypatch.setattr(verifier.DockerPromtoolClient, "create", lambda *, compose_file: client)
+    assert (
+        verifier.write_evidence_new_only(tmp_path, "baseline.json", _passing_baseline(tmp_path))
+        == "published"
+    )
+    arguments = _cli_args(tmp_path, "checkpoint")
+    arguments[2] = str(_STAGING_COMPOSE)
+    assert verifier.main(arguments) == 1
+    receipt = json.loads((tmp_path / "checkpoint.json").read_bytes())
+    verifier._validate_evidence_asset(receipt)
+    assert receipt["decision"] == "HOLD"
+    assert receipt["reasons"] == ["checkpoint_window_too_short"]
+    assert receipt["window"] == {
+        "started_at": verifier._canonical_timestamp(_T0),
+        "ended_at": verifier._canonical_timestamp(anchor),
+        "duration_seconds": 0,
+        "t0": None,
+        "complete": False,
+    }
+    assert len(client.queries) == 2 + len(verifier.ALIAS_ROUTES)
+    assert all(
+        "[" not in query and when == receipt["observed_at"] for query, when in client.queries
+    )
+    assert receipt["target"]["observed_count"] == receipt["target"]["current_up"] == 1
+    assert all(
+        receipt["target"][key] is None
+        for key in ("minimum_up", "sample_count", "required_samples", "restart_changes")
+    )
+    for alias in receipt["aliases"]:
+        assert alias["current_value"] == 0
+        assert alias["observation"] == "observed_exact_zero"
+        assert all(alias[key] is None for key in ("increase", "resets", "sample_count"))
+
+
+@pytest.mark.parametrize(
+    ("name", "env", "reason"),
+    [
+        ("canonical", None, "checkpoint_environment_ambiguous"),
+        ("canonical", _STAGING_ENV * 2, "checkpoint_environment_ambiguous"),
+        (
+            "canonical",
+            [*_STAGING_ENV, "PULSEPLATE_ENVIRONMENT=production"],
+            "checkpoint_environment_ambiguous",
+        ),
+        ("canonical", [*_STAGING_ENV, 42], "checkpoint_environment_ambiguous"),
+        ("canonical", ["PULSEPLATE_ENVIRONMENT"], "checkpoint_environment_mismatch"),
+        ("canonical", ["PULSEPLATE_ENVIRONMENT="], "checkpoint_environment_mismatch"),
+        ("canonical", ["PULSEPLATE_ENVIRONMENT=unknown"], "checkpoint_environment_mismatch"),
+        ("canonical", ["PULSEPLATE_ENVIRONMENT=production"], "checkpoint_environment_mismatch"),
+        ("canonical", ["OTHER_PULSEPLATE_ENVIRONMENT=staging"], "checkpoint_environment_ambiguous"),
+        ("lost-protection-during-census", _STAGING_ENV, "checkpoint_staging_compose_untrusted"),
+        ("docker-compose.production.yaml", _STAGING_ENV, "checkpoint_environment_mismatch"),
+        ("custom.yaml", _STAGING_ENV * 2, "checkpoint_environment_mismatch"),
+    ],
+)
+def test_checkpoint_conflicting_identity_publishes_incomplete_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, env: object, reason: str
+) -> None:
+    compose = (
+        _STAGING_COMPOSE
+        if name in {"canonical", "lost-protection-during-census"}
+        else tmp_path / name
+    )
+    snapshot = _checkpoint_snapshot(compose, env)
+    if name == "lost-protection-during-census":
+        # The initial native census observed the file losing protection after its pre-use check.
+        snapshot = replace(snapshot, checkpoint_contour="checkpoint_staging_compose_untrusted")
+    client = _FakePromtoolClient(snapshot=snapshot, anchor=_T0 + timedelta(days=51))
+    monkeypatch.setenv("PULSEPLATE_ENVIRONMENT", "staging")
+    monkeypatch.setattr(verifier.DockerPromtoolClient, "create", lambda *, compose_file: client)
+    assert (
+        verifier.write_evidence_new_only(tmp_path, "baseline.json", _passing_baseline(tmp_path))
+        == "published"
+    )
+    arguments = _cli_args(tmp_path, "checkpoint")
+    arguments[2] = str(compose)
+    assert verifier.main(arguments) == 1
+    evidence = json.loads((tmp_path / "checkpoint.json").read_bytes())
+    assert evidence["reasons"] == [reason]
+    assert evidence["window"]["complete"] is False
+    assert evidence["window"]["duration_seconds"] == 4_406_400
+    assert evidence["target"]["observed_count"] == evidence["target"]["current_up"] == 1
+    assert all(
+        evidence["target"][key] is None
+        for key in ("minimum_up", "sample_count", "required_samples", "restart_changes")
+    )
+    for alias in evidence["aliases"]:
+        assert alias["current_value"] == 0
+        assert all(alias[key] is None for key in ("increase", "resets", "sample_count"))
+    assert len(client.queries) == 2 + len(verifier.ALIAS_ROUTES)
+    assert all(
+        "[" not in query and when == evidence["observed_at"] for query, when in client.queries
+    )
+
+
+@pytest.mark.parametrize("unsafe_at", ["startup", "first-census", "second-census", "never"])
+def test_installed_checkpoint_checks_input_before_native_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unsafe_at: str
+) -> None:
+    installed = verifier._INSTALLED_STAGING_COMPOSE
+    protected = unsafe_at != "startup"
+    original_lstat = Path.lstat
+
+    def _lstat(path: Path) -> os.stat_result:
+        if path == installed:
+            mode = stat.S_IFREG | (0o644 if protected else 0o666)
+        elif path in installed.parents:
+            mode = stat.S_IFDIR | 0o755
+        else:
+            return original_lstat(path)
+        return os.stat_result((mode, 1, 1, 1, 0, 0, 1, 0, 0, 0))
+
+    class ObservedClient(_FakePromtoolClient):
+        def query_scalar(self, expression: str, *, evaluation_time: str) -> float:
+            nonlocal protected
+            if unsafe_at == "second-census":
+                protected = False
+            return super().query_scalar(expression, evaluation_time=evaluation_time)
+
+    client = ObservedClient(
+        snapshot=_checkpoint_snapshot(environment=_STAGING_ENV), anchor=_T0 + timedelta(days=51)
+    )
+    created: list[Path] = []
+
+    def _create(*, compose_file: Path) -> ObservedClient:
+        nonlocal protected
+        created.append(compose_file)
+        if unsafe_at == "first-census":
+            protected = False
+        return client
+
+    monkeypatch.setattr(Path, "lstat", _lstat)
+    monkeypatch.setattr(verifier.DockerPromtoolClient, "create", _create)
+    assert (
+        verifier.write_evidence_new_only(tmp_path, "baseline.json", _passing_baseline(tmp_path))
+        == "published"
+    )
+    arguments = _cli_args(tmp_path, "checkpoint")
+    arguments[2] = str(installed)
+    assert verifier.main(arguments) == (0 if unsafe_at == "never" else 1)
+    receipt = json.loads((tmp_path / "checkpoint.json").read_bytes())
+    verifier._validate_evidence_asset(receipt)
+    if unsafe_at == "never":
+        assert receipt["decision"] == "PASS" and receipt["target"]["required_samples"] == 86_400
+        assert created == [installed] and client.census_count == 2
+        assert sum("[2592000s]" in query for query, _ in client.queries) == 15
+        return
+    assert receipt["decision"] == "HOLD" and receipt["window"]["complete"] is False
+    assert "checkpoint_staging_compose_untrusted" in receipt["reasons"]
+    assert "docker_unavailable" not in receipt["reasons"]
+    assert created == ([] if unsafe_at == "startup" else [installed])
+    assert client.census_count == (1 if unsafe_at == "second-census" else 0)
+    if unsafe_at != "second-census":
+        assert receipt["reasons"] == ["checkpoint_staging_compose_untrusted"]
+        assert client.queries == []
+        assert receipt["observed_at"] is None
+        assert all(value is None for value in receipt["identities"].values())
+        assert receipt["target"]["required_samples"] is None
+
+
+@pytest.mark.parametrize("kind", ["copy", "symlink", "traversal"])
+def test_staging_named_impostor_is_rejected_before_native_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    selected = tmp_path / _STAGING_COMPOSE.name
+    if kind == "copy":
+        selected.write_bytes(_STAGING_COMPOSE.read_bytes())
+    elif kind == "symlink":
+        selected.symlink_to(_STAGING_COMPOSE)
+    else:
+        selected = _STAGING_COMPOSE.parent / ".." / "deploy" / _STAGING_COMPOSE.name
+
+    def _unexpected_client(*, compose_file: Path) -> verifier.DockerPromtoolClient:
+        pytest.fail("untrusted staging input reached native client setup")
+
+    monkeypatch.setattr(verifier.DockerPromtoolClient, "create", _unexpected_client)
+    assert (
+        verifier.write_evidence_new_only(tmp_path, "baseline.json", _passing_baseline(tmp_path))
+        == "published"
+    )
+    arguments = _cli_args(tmp_path, "checkpoint")
+    arguments[2] = str(selected)
+    assert verifier.main(arguments) == 1
+    receipt = json.loads((tmp_path / "checkpoint.json").read_bytes())
+    verifier._validate_evidence_asset(receipt)
+    assert receipt["decision"] == "HOLD" and receipt["window"]["complete"] is False
+    assert receipt["reasons"] == ["checkpoint_staging_compose_untrusted"]
+    assert receipt["observed_at"] is None and receipt["target"]["required_samples"] is None
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["docker-compose.production.yaml", "docker-compose.production.selfhosted.yaml", "custom.yaml"],
+)
+def test_nonstaging_checkpoint_preserves_full_baseline_window(tmp_path: Path, name: str) -> None:
+    compose = _STAGING_COMPOSE.with_name(name)
+    environment = None if name == "custom.yaml" else ["PULSEPLATE_ENVIRONMENT=production"]
+    client = _FakePromtoolClient(
+        snapshot=_checkpoint_snapshot(compose, environment), anchor=_T0 + timedelta(days=51)
+    )
+    config = replace(_config(tmp_path, mode="checkpoint"), compose_file=compose)
+    evidence = verifier.build_evidence(config, client, baseline=_passing_baseline(tmp_path))
+    assert evidence["decision"] == "PASS"
+    assert (
+        isinstance(evidence["window"], dict) and evidence["window"]["duration_seconds"] == 4_406_400
+    )
+    assert (
+        isinstance(evidence["target"], dict) and evidence["target"]["required_samples"] == 146_880
+    )
+    assert all("[4406400s]" in query for query, _ in client.queries if "[" in query)
+
+
+@pytest.mark.parametrize("mode", ["baseline", "checkpoint", "final"])
+def test_contour_change_at_second_census_is_checkpoint_specific(tmp_path: Path, mode: str) -> None:
+    old_snapshot = _checkpoint_snapshot(environment=_STAGING_ENV)
+    changed = _checkpoint_snapshot(environment=["PULSEPLATE_ENVIRONMENT=production"])
+    config = replace(
+        _config(tmp_path, mode=mode, t0=_T0 if mode == "final" else None),
+        compose_file=_STAGING_COMPOSE,
+    )
+    client = _FakePromtoolClient(
+        snapshot=old_snapshot, post_snapshot=changed, anchor=_T0 + timedelta(days=51)
+    )
+    evidence = verifier.build_evidence(
+        config, client, baseline=None if mode == "baseline" else _passing_baseline(tmp_path)
+    )
+    assert isinstance(evidence["window"], dict)
+    if mode == "checkpoint":
+        assert evidence["decision"] == "HOLD"
+        assert evidence["reasons"] == ["runtime_identity_drift"]
+        assert evidence["window"]["complete"] is False
+    else:
+        assert evidence["decision"] == "PASS"
+        assert evidence["window"]["duration_seconds"] == (4_406_400 if mode == "final" else 0)
+        verifier._validate_evidence_asset(evidence)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "none",
+        "missing",
+        "file-symlink",
+        "directory-symlink",
+        "hardlink",
+        "traversal",
+        "non-checkout",
+    ],
+)
+def test_checkout_staging_path_rejects_substituted_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    root = tmp_path.resolve()
+    monkeypatch.setattr(
+        verifier, "__file__", str(root / "scripts/verify_premium_alias_telemetry.py")
+    )
+    if fault != "non-checkout":
+        (root / ".git").mkdir()
+    deployed = root / "deploy"
+    if fault == "directory-symlink":
+        actual = root / "elsewhere"
+        actual.mkdir()
+        deployed.symlink_to(actual, target_is_directory=True)
+    else:
+        deployed.mkdir()
+    selected = deployed / _STAGING_COMPOSE.name
+    if fault in {"file-symlink", "hardlink"}:
+        source = root / "other.yaml"
+        source.touch()
+        if fault == "file-symlink":
+            selected.symlink_to(source)
+        else:
+            selected.hardlink_to(source)
+    elif fault != "missing":
+        selected.touch()
+    if fault == "traversal":
+        selected = deployed / ".." / "deploy" / selected.name
+    assert verifier._checkpoint_contour(selected, _STAGING_ENV) == (
+        "staging" if fault == "none" else "checkpoint_staging_compose_untrusted"
+    )
+
+
+@pytest.mark.parametrize(
+    ("fault", "permissions", "uid", "gid", "links"),
+    [
+        ("none", 0, 0, 0, 1),
+        ("file", stat.S_IFREG | 0o664, 0, 0, 1),
+        ("file", stat.S_IFREG | 0o644, 1, 0, 1),
+        ("file", stat.S_IFREG | 0o644, 0, 1, 1),
+        ("file", stat.S_IFREG | 0o644, 0, 0, 2),
+        ("file", stat.S_IFLNK | 0o777, 0, 0, 1),
+        ("parent", stat.S_IFDIR | 0o775, 0, 0, 1),
+        ("parent", stat.S_IFDIR | 0o755, 1, 0, 1),
+        ("parent", stat.S_IFDIR | 0o755, 0, 1, 1),
+        ("parent", stat.S_IFLNK | 0o755, 0, 0, 1),
+    ],
+)
+def test_installed_staging_path_needs_protected_root_owned_components(
+    monkeypatch: pytest.MonkeyPatch, fault: str, permissions: int, uid: int, gid: int, links: int
+) -> None:
+    selected = Path("/srv/pulseplate-staging/docker-compose.staging.yaml")
+    original = Path.lstat
+
+    def _lstat(path: Path) -> os.stat_result:
+        if path != selected and path not in selected.parents:
+            return original(path)
+        if (fault == "parent" and path == Path("/srv")) or (fault == "file" and path == selected):
+            return os.stat_result((permissions, 1, 1, links, uid, gid, 1, 0, 0, 0))
+        mode = stat.S_IFREG | 0o644 if path == selected else stat.S_IFDIR | 0o755
+        return os.stat_result((mode, 1, 1, 1, 0, 0, 1, 0, 0, 0))
+
+    monkeypatch.setattr(Path, "lstat", _lstat)
+    assert verifier._checkpoint_contour(selected, _STAGING_ENV) == (
+        "staging" if fault == "none" else "checkpoint_staging_compose_untrusted"
+    )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reason", "complete"),
+    [
+        ({"min_over_time": 0.0}, "scrape_gap_detected", False),
+        ({"changes(process_start_time": 1.0}, "process_restart_positive", False),
+        ({"count_over_time(up": 86_399.0}, "sample_count_too_low", False),
+        ({"count_over_time(http_requests": 86_399.0}, "alias_bmr_sample_count_too_low", False),
+        ({"resets(http_requests": 1.0}, "alias_bmr_reset_positive", False),
+        ({"increase(http_requests": 1.0}, "alias_bmr_increase_positive", True),
+    ],
+)
+def test_rolling_window_keeps_observed_failure_semantics(
+    tmp_path: Path,
+    overrides: dict[str, float | verifier.VerificationError],
+    reason: str,
+    complete: bool,
+) -> None:
+    client = _FakePromtoolClient(
+        snapshot=_checkpoint_snapshot(environment=_STAGING_ENV),
+        anchor=_T0 + timedelta(days=51),
+        overrides=overrides,
+    )
+    config = replace(_config(tmp_path, mode="checkpoint"), compose_file=_STAGING_COMPOSE)
+    evidence = verifier.build_evidence(config, client, baseline=_passing_baseline(tmp_path))
+    assert evidence["decision"] == "HOLD"
+    assert reason in evidence["reasons"]
+    assert isinstance(evidence["window"], dict) and evidence["window"]["complete"] is complete
+    verifier._validate_evidence_asset(evidence)
+
+
+def test_rolling_checkpoint_positive_current_counter_with_zero_historical_delta_holds(
+    tmp_path: Path,
+) -> None:
+    route = verifier.ALIAS_ROUTES[0]
+    point_query = (
+        f"sum(http_requests_total{{{verifier.TARGET_INSTANCE_SELECTOR},"
+        f'method="POST",route="{route}"}})'
+    )
+    client = _FakePromtoolClient(
+        snapshot=_checkpoint_snapshot(environment=_STAGING_ENV),
+        anchor=_T0 + timedelta(days=51),
+        overrides={point_query: 1.0},
+    )
+    config = replace(_config(tmp_path, mode="checkpoint"), compose_file=_STAGING_COMPOSE)
+    evidence = verifier.build_evidence(config, client, baseline=_passing_baseline(tmp_path))
+    assert evidence["decision"] == "HOLD"
+    assert evidence["reasons"] == ["alias_bmr_current_positive"]
+    window = evidence["window"]
+    target = evidence["target"]
+    aliases = evidence["aliases"]
+    assert isinstance(window, dict) and window["complete"] is True
+    assert window["duration_seconds"] == 2_592_000
+    assert isinstance(target, dict) and target["required_samples"] == 86_400
+    assert isinstance(aliases, list)
+    assert aliases[0] == {
+        "method": "POST",
+        "route": route,
+        "current_value": 1.0,
+        "increase": 0.0,
+        "resets": 0.0,
+        "sample_count": 86_400.0,
+        "observation": "observed_positive",
+    }
+    assert all(
+        alias["current_value"] == alias["increase"] == alias["resets"] == 0.0
+        for alias in aliases[1:]
+    )
+    assert (point_query, evidence["observed_at"]) in client.queries
+    selectors = [query for query, _ in client.queries if "[" in query]
+    assert len(selectors) == 15 and all("[2592000s]" in query for query in selectors)
+    verifier._validate_evidence_asset(evidence)
+
+
+@pytest.mark.parametrize("fault", ["missing", "invalid", "drift", "process-restart", "future"])
+def test_rolling_checkpoint_requires_valid_matching_prior_baseline(
+    tmp_path: Path, fault: str
+) -> None:
+    snapshot = _checkpoint_snapshot(environment=_STAGING_ENV)
+    anchor = _T0 + timedelta(days=51)
+    baseline: dict[str, object] | None = _passing_baseline(tmp_path)
+    if fault == "missing":
+        baseline = None
+        reason = "baseline_evidence_invalid"
+    elif fault == "invalid":
+        baseline["fingerprint"] = _DIGEST_B
+        reason = "evidence_asset_invalid"
+    elif fault == "drift":
+        snapshot = replace(snapshot, release_id=_RELEASE_B)
+        reason = "baseline_evidence_invalid_or_drifted"
+    elif fault == "process-restart":
+        # The containers and release can survive a reboot with a new process identity.
+        snapshot = replace(snapshot, uvicorn_process_identity="sha256:" + "f" * 64)
+        reason = "baseline_evidence_invalid_or_drifted"
+    else:
+        anchor = _T0 - timedelta(seconds=1)
+        reason = "window_order_invalid"
+    config = replace(_config(tmp_path, mode="checkpoint"), compose_file=_STAGING_COMPOSE)
+    client = _FakePromtoolClient(snapshot=snapshot, anchor=anchor)
+    evidence = verifier.build_evidence(config, client, baseline=baseline)
+    assert evidence["decision"] == "HOLD"
+    assert reason in evidence["reasons"]
+    assert isinstance(evidence["window"], dict) and evidence["window"]["duration_seconds"] == 0
+    assert evidence["window"]["complete"] is False
+    assert all("[" not in query for query, _ in client.queries)
+    verifier._validate_evidence_asset(evidence)
+
+
+def test_rolling_checkpoint_preserves_legacy_bytes_on_same_anchor_divergence(
+    tmp_path: Path,
+) -> None:
+    config = _config(tmp_path, mode="checkpoint")
+    baseline = _passing_baseline(tmp_path)
+    old_anchor = _T0 + timedelta(days=51)
+    legacy = verifier.build_evidence(
+        config, _FakePromtoolClient(anchor=old_anchor), baseline=baseline
+    )
+    old_name = verifier._default_output_name("checkpoint", old_anchor)
+    assert verifier.write_evidence_new_only(tmp_path, old_name, legacy) == "published"
+    archived = (tmp_path / old_name).read_bytes()
+    # Canonical synthetic v1 bytes independently captured on the unmodified predecessor.
+    assert (
+        f"sha256:{hashlib.sha256(archived).hexdigest()}"
+        == "sha256:36367c6ea78edc51109cebf1080f6b7799049bf50fdd0002ad4cef05ec55ea6c"
+    )
+    assert verifier.write_evidence_new_only(tmp_path, old_name, legacy) == "identical_replay"
+
+    config = replace(config, compose_file=_STAGING_COMPOSE)
+    snapshot = _checkpoint_snapshot(environment=_STAGING_ENV)
+    rolling = verifier.build_evidence(
+        config, _FakePromtoolClient(snapshot=snapshot, anchor=old_anchor), baseline=baseline
+    )
+    assert rolling["idempotency_key"] == legacy["idempotency_key"]
+    assert rolling["fingerprint"] != legacy["fingerprint"]
+    with pytest.raises(verifier.VerificationError, match="evidence_replay_divergent"):
+        verifier.write_evidence_new_only(tmp_path, old_name, rolling)
+    next_anchor = old_anchor + timedelta(days=1)
+    next_day = verifier.build_evidence(
+        config, _FakePromtoolClient(snapshot=snapshot, anchor=next_anchor), baseline=baseline
+    )
+    assert next_day["idempotency_key"] != legacy["idempotency_key"]
+    assert (
+        verifier.write_evidence_new_only(
+            tmp_path, verifier._default_output_name("checkpoint", next_anchor), next_day
+        )
+        == "published"
+    )
+    assert (tmp_path / old_name).read_bytes() == archived
+
+
+def test_rolling_checkpoint_day60_and_day61_receipts_coexist_unchanged(
+    tmp_path: Path,
+) -> None:
+    config = replace(_config(tmp_path, mode="checkpoint"), compose_file=_STAGING_COMPOSE)
+    baseline = _passing_baseline(tmp_path)
+    snapshot = _checkpoint_snapshot(environment=_STAGING_ENV)
+    receipts: list[tuple[Path, dict[str, object], bytes]] = []
+    for day in (60, 61):
+        anchor = _T0 + timedelta(days=day)
+        evidence = verifier.build_evidence(
+            config, _FakePromtoolClient(snapshot=snapshot, anchor=anchor), baseline=baseline
+        )
+        assert evidence["decision"] == "PASS"
+        assert evidence["window"] == {
+            "started_at": verifier._canonical_timestamp(_T0 + timedelta(days=day - 30)),
+            "ended_at": verifier._canonical_timestamp(anchor),
+            "duration_seconds": 2_592_000,
+            "t0": None,
+            "complete": True,
+        }
+        target = evidence["target"]
+        upstream_assets = evidence["upstream_assets"]
+        assert isinstance(target, dict) and target["required_samples"] == 86_400
+        assert isinstance(upstream_assets, list)
+        assert upstream_assets[-1]["fingerprint"] == baseline["fingerprint"]
+        path = tmp_path / verifier._default_output_name("checkpoint", anchor)
+        assert verifier.write_evidence_new_only(tmp_path, path.name, evidence) == "published"
+        receipts.append((path, evidence, path.read_bytes()))
+
+    (first_path, first_evidence, _), (second_path, second_evidence, _) = receipts
+    assert first_path != second_path
+    assert first_evidence["idempotency_key"] != second_evidence["idempotency_key"]
+    assert first_evidence["fingerprint"] != second_evidence["fingerprint"]
+    for path, evidence, original_bytes in receipts:
+        assert path.read_bytes() == original_bytes
+        archived = json.loads(original_bytes)
+        assert archived == evidence
+        verifier._validate_evidence_asset(archived)
+        assert verifier.write_evidence_new_only(tmp_path, path.name, evidence) == "identical_replay"
+        assert path.read_bytes() == original_bytes
+
+
 def test_malformed_baseline_file_is_rejected_without_coercion(tmp_path: Path) -> None:
     baseline_file = tmp_path / "baseline.json"
     baseline_file.write_text('{"schema": NaN}', encoding="utf-8")
@@ -1607,10 +2193,12 @@ def test_async_docker_cancellation_cleans_readers_and_process(
             *argv: str,
             stdout: object,
             stderr: object,
+            env: dict[str, str] | None,
         ) -> _FakeProcess:
             assert argv == ("/absolute/docker", "version")
             assert stdout is asyncio.subprocess.PIPE
             assert stderr is asyncio.subprocess.PIPE
+            assert env is None
             spawned.set()
             return process
 
@@ -1673,9 +2261,48 @@ def test_sync_docker_runner_rejects_active_event_loop_before_spawn(
     assert spawn_calls == 0
 
 
+@pytest.mark.parametrize(
+    ("select_staging", "prometheus_env", "expected_contour", "fail_initial_census"),
+    [
+        (False, ["PULSEPLATE_ENVIRONMENT=production"], "other", False),
+        (True, _STAGING_ENV, "staging", False),
+        (True, ["PULSEPLATE_ENVIRONMENT=production"], "checkpoint_environment_mismatch", False),
+        pytest.param(True, _STAGING_ENV, "staging", True, id="initial-census-fails-after-binding"),
+    ],
+)
 def test_docker_promtool_uses_absolute_argv_without_shell(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    select_staging: bool,
+    prometheus_env: list[str],
+    expected_contour: str,
+    fail_initial_census: bool,
 ) -> None:
+    from tests.test_deploy_contract_scripts import (
+        PROMETHEUS_RUNTIME_REF,
+        _synthetic_prometheus_manifest,
+    )
+
+    compose = tmp_path / "compose.yaml"
+    if select_staging:
+        checkout = tmp_path.resolve()
+        (checkout / ".git").mkdir()
+        compose = checkout / "deploy" / _STAGING_COMPOSE.name
+        compose.parent.mkdir()
+        compose.touch()
+        # Preserve checkout admission and run the actual isolated reader.
+        verifier_path = checkout / "scripts/verify_premium_alias_telemetry.py"
+        reader_relative_path = Path("ci/prometheus_source_image.py")
+        reader = verifier_path.parent / reader_relative_path
+        reader.parent.mkdir(parents=True)
+        reader.write_bytes(
+            (Path(verifier.__file__).resolve().parent / reader_relative_path).read_bytes()
+        )
+        monkeypatch.setattr(verifier, "__file__", str(verifier_path))
+
+    manifest = compose.parent / "prometheus/image-manifest.json"
+    manifest.parent.mkdir()
+    manifest.write_text(json.dumps(_synthetic_prometheus_manifest()), encoding="utf-8")
     config_file = tmp_path / "prometheus.yml"
     host_config_bytes = b"global:\n  scrape_interval: 99s\n"
     container_config_bytes = b"global:\n  scrape_interval: 30s\n"
@@ -1688,17 +2315,19 @@ def test_docker_promtool_uses_absolute_argv_without_shell(
     app_id = _APP_CONTAINER_A
     prometheus_id = _PROMETHEUS_CONTAINER_A
     call_log = tmp_path / "docker-calls.jsonl"
+    query_anchor = _T0 + timedelta(days=51) if fail_initial_census else _T0
     inspect_payload = [
         [
             {
                 "Id": app_id,
                 "Image": _DIGEST_A,
                 "Config": {
+                    "Env": ["PULSEPLATE_ENVIRONMENT=staging"],
                     "Labels": {
                         "org.opencontainers.image.revision": _RELEASE_A,
                         "com.docker.compose.project": "pulseplate-test",
                         "com.docker.compose.service": "app",
-                    }
+                    },
                 },
             },
             {
@@ -1706,6 +2335,7 @@ def test_docker_promtool_uses_absolute_argv_without_shell(
                 "Image": _DIGEST_B,
                 "Config": {
                     "Image": _PROMETHEUS_REFERENCE,
+                    "Env": prometheus_env,
                     "Labels": {
                         "com.docker.compose.project": "pulseplate-test",
                         "com.docker.compose.service": "prometheus",
@@ -1735,9 +2365,13 @@ def test_docker_promtool_uses_absolute_argv_without_shell(
     fake_docker.write_text(
         f"""#!{sys.executable}
 import json
+import os
 import sys
 
 args = sys.argv[1:]
+if args[:1] == ["compose"]:
+    with open({os.fspath(tmp_path / "compose-env.jsonl")!r}, "a", encoding="utf-8") as stream:
+        stream.write(json.dumps(os.environ.get("PROMETHEUS_RUNTIME_REF")) + "\\n")
 with open({os.fspath(call_log)!r}, "a", encoding="utf-8") as stream:
     stream.write(json.dumps(args, separators=(",", ":")) + "\\n")
 if args[-3:] == ["ps", "-q", "app"]:
@@ -1763,42 +2397,37 @@ elif "/bin/promtool" in args and "service-discovery" in args:
     }}
     print(json.dumps([{{"discoveredLabels": {{**common, "__meta_extra": "ignored"}}, "labels": {{**common, "instance": "app:8000", "extra": "ignored"}}}}], separators=(",", ":")))
 elif args[:4] == ["exec", {app_id!r}, "/usr/local/bin/python", "-c"]:
-    common = {{
-        "__address__": "app:8000",
-        "__scheme__": "http",
-        "__metrics_path__": "/metrics",
-        "__scrape_interval__": "30s",
-        "__scrape_timeout__": "10s",
-        "job": "pulseplate-api",
-    }}
-    target = {{
-        "discoveredLabels": {{**common, "__meta_extra": "ignored"}},
-        "labels": {{"instance": "app:8000", "job": "pulseplate-api", "extra": "ignored"}},
-        "scrapePool": "pulseplate-api",
-        "scrapeUrl": "http://app:8000/metrics",
-        "globalUrl": "http://app:8000/metrics",
-        "scrapeInterval": "30s",
-        "scrapeTimeout": "10s",
-        "health": "up",
-        "lastScrape": "ignored",
-    }}
-    print(json.dumps({{"status": "success", "data": {{"activeTargets": [target]}}}}, separators=(",", ":")))
-elif "/bin/promtool" in args and "query" in args:
-    expression = args[-1]
-    timestamp = {_T0.timestamp()!r}
-    if expression == "time()":
-        value = timestamp
-        print(json.dumps([timestamp, str(value)], separators=(",", ":")))
-    elif expression.startswith("count(up") or expression.startswith("min(up"):
-        value = 1.0
-    elif expression.startswith("count_over_time"):
-        value = {float(verifier.FINAL_MIN_SAMPLES)!r}
+    operation = args[5] if len(args) > 5 else "targets"
+    if operation == "query":
+        expression = args[6]
+        timestamp = {query_anchor.timestamp()!r}
+        if expression == "time()":
+            result = [timestamp, str(timestamp)]
+            kind = "scalar"
+        else:
+            value = 1.0 if expression.startswith(("count(up", "min(up", "min_over_time")) else 0.0
+            if expression.startswith("count_over_time"):
+                value = {float(verifier.FINAL_MIN_SAMPLES)!r}
+            result = [{{"metric": {{}}, "value": [timestamp, str(value)]}}]
+            kind = "vector"
+        print(json.dumps({{"status": "success", "data": {{"resultType": kind, "result": result}}}}, separators=(",", ":")))
+    elif operation in ("healthy", "ready"):
+        print("Prometheus is Healthy.")
+    elif operation == "targets":
+        common = {{
+            "__address__": "app:8000", "__scheme__": "http", "__metrics_path__": "/metrics",
+            "__scrape_interval__": "30s", "__scrape_timeout__": "10s", "job": "pulseplate-api",
+        }}
+        target = {{
+            "discoveredLabels": {{**common, "__meta_extra": "ignored"}},
+            "labels": {{"instance": "app:8000", "job": "pulseplate-api", "extra": "ignored"}},
+            "scrapePool": "pulseplate-api", "scrapeUrl": "http://app:8000/metrics",
+            "globalUrl": "http://app:8000/metrics", "scrapeInterval": "30s", "scrapeTimeout": "10s",
+            "health": "up", "lastScrape": "ignored",
+        }}
+        print(json.dumps({{"status": "success", "data": {{"activeTargets": [target]}}}}, separators=(",", ":")))
     else:
-        value = 0.0
-    if expression != "time()":
-        print(json.dumps([{{"metric": {{}}, "value": [timestamp, str(value)]}}], separators=(",", ":")))
-elif "/bin/promtool" in args:
-    print("Prometheus is Healthy.")
+        raise SystemExit(9)
 else:
     raise SystemExit(9)
 """,
@@ -1807,19 +2436,13 @@ else:
     fake_docker.chmod(0o700)
     client = verifier.DockerPromtoolClient(
         docker=os.fspath(fake_docker),
-        compose_file=Path("deploy/compose.yaml"),
+        compose_file=compose,
     )
 
-    snapshot = client.collect_live_snapshot()
-    assert client.check_healthy() is True
-    assert client.check_ready() is True
-    anchor = client.get_evaluation_anchor()
-    assert anchor == _T0
-    assert client.query_scalar("sum(up)", evaluation_time="2026-08-22T12:00:00Z") == 0.0
     process_identity = verifier._sha256_fingerprint(
         b"101 Fri Aug 22 12:00:00 2026 /usr/local/bin/python -m uvicorn app.main:app"
     )
-    assert snapshot == verifier.LiveRuntimeSnapshot(
+    expected_snapshot = verifier.LiveRuntimeSnapshot(
         app_container_id=app_id,
         prometheus_container_id=prometheus_id,
         release_id=_RELEASE_A,
@@ -1858,15 +2481,91 @@ else:
                 scrape_timeout_seconds=10,
             )
         ),
+        checkpoint_contour=expected_contour,
     )
+
+    if fail_initial_census:
+        original_run = client._run_docker
+        inspect_attempts = 0
+
+        def _fail_first_inspect(
+            arguments: list[str], *, error_code: str
+        ) -> verifier._CommandResult:
+            nonlocal inspect_attempts
+            if arguments == ["inspect", app_id, prometheus_id]:
+                inspect_attempts += 1
+                if inspect_attempts == 1:
+                    assert client._bound_app_container_id == app_id
+                    assert client._bound_prometheus_container_id == prometheus_id
+                    raise verifier.VerificationError(error_code)
+            return original_run(arguments, error_code=error_code)
+
+        monkeypatch.setattr(client, "_run_docker", _fail_first_inspect)
+        monkeypatch.setattr(verifier.DockerPromtoolClient, "create", lambda *, compose_file: client)
+        baseline = verifier.build_evidence(
+            _config(tmp_path, mode="baseline"), _FakePromtoolClient(snapshot=expected_snapshot)
+        )
+        assert baseline["decision"] == "PASS"
+        assert verifier.write_evidence_new_only(tmp_path, "baseline.json", baseline) == "published"
+        arguments = _cli_args(tmp_path, "checkpoint")
+        arguments[2] = str(compose)
+        assert verifier.main(arguments) == 1
+        receipt = json.loads((tmp_path / "checkpoint.json").read_bytes())
+        verifier._validate_evidence_asset(receipt)
+        assert receipt["decision"] == "HOLD"
+        assert receipt["reasons"] == [
+            "container_inspect_failed",
+            "live_snapshot_unavailable",
+            "retention_too_short",
+            "topology_mismatch",
+        ]
+        assert receipt["window"] == {
+            "started_at": None,
+            "ended_at": verifier._canonical_timestamp(query_anchor),
+            "duration_seconds": 0,
+            "t0": None,
+            "complete": False,
+        }
+        assert receipt["target"]["observed_count"] == receipt["target"]["current_up"] == 1
+        assert all(
+            receipt["target"][key] is None
+            for key in ("minimum_up", "sample_count", "required_samples", "restart_changes")
+        )
+        for alias in receipt["aliases"]:
+            assert alias["current_value"] == 0.0
+            assert alias["observation"] == "observed_exact_zero"
+            assert all(alias[key] is None for key in ("increase", "resets", "sample_count"))
+        assert all(value is None for value in receipt["identities"].values())
+        assert inspect_attempts == 2
+        calls = [json.loads(line) for line in call_log.read_text(encoding="utf-8").splitlines()]
+        queries = [call[6:] for call in calls if call[5:6] == ["query"]]
+        assert queries[0] == ["time()"]
+        assert len(queries[1:]) == 2 + len(verifier.ALIAS_ROUTES)
+        assert all(
+            "[" not in query and when == receipt["observed_at"] for query, when in queries[1:]
+        )
+        return
+
+    snapshot = client.collect_live_snapshot()
+    assert snapshot.checkpoint_contour == expected_contour
+    assert client.check_healthy() is True
+    assert client.check_ready() is True
+    anchor = client.get_evaluation_anchor()
+    assert anchor == _T0
+    assert client.query_scalar("sum(up)", evaluation_time="2026-08-22T12:00:00Z") == 0.0
+    assert snapshot == expected_snapshot
     assert os.fspath(config_file) not in repr(snapshot)
     assert snapshot.config_sha256 != "sha256:" + hashlib.sha256(host_config_bytes).hexdigest()
 
     calls = [json.loads(line) for line in call_log.read_text(encoding="utf-8").splitlines()]
     assert len(calls) == 11
-    assert [call[-3:] for call in calls[:2]] == [
-        ["ps", "-q", "app"],
-        ["ps", "-q", "prometheus"],
+    child_refs = [
+        json.loads(line) for line in (tmp_path / "compose-env.jsonl").read_text().splitlines()
+    ]
+    assert child_refs == [PROMETHEUS_RUNTIME_REF] * 2
+    assert calls[:2] == [
+        ["compose", "-f", str(compose), "ps", "-q", "app"],
+        ["compose", "-f", str(compose), "ps", "-q", "prometheus"],
     ]
     assert calls[2] == ["inspect", app_id, prometheus_id]
     assert calls[3] == ["cp", f"{prometheus_id}:/etc/prometheus/prometheus.yml", "-"]
@@ -1878,7 +2577,7 @@ else:
         "-c",
         verifier._LOADED_TARGET_SCRIPT,
     ]
-    assert all(call[:3] == ["exec", prometheus_id, "/bin/promtool"] for call in calls[7:])
+    assert all(call[:4] == ["exec", app_id, "/usr/local/bin/python", "-c"] for call in calls[7:])
     assert calls[5][3:] == [
         "check",
         "service-discovery",
@@ -1886,8 +2585,10 @@ else:
         "/etc/prometheus/prometheus.yml",
         "pulseplate-api",
     ]
-    assert "--time=2026-08-22T12:00:00Z" not in calls[9]
-    assert "--time=2026-08-22T12:00:00Z" in calls[10]
+    assert calls[7][5:] == ["healthy"]
+    assert calls[8][5:] == ["ready"]
+    assert calls[9][5:] == ["query", "time()"]
+    assert calls[10][5:] == ["query", "sum(up)", "2026-08-22T12:00:00Z"]
 
 
 def test_evidence_writer_is_private_and_identical_replay_is_no_write(tmp_path: Path) -> None:
@@ -2469,3 +3170,295 @@ def test_writer_rejects_recomputed_invalid_pass_cross_fields(
 
     with pytest.raises(verifier.VerificationError, match="evidence_asset_invalid"):
         verifier.write_evidence_new_only(tmp_path, f"invalid-pass-{mutation}.json", evidence)
+
+
+@pytest.mark.parametrize(
+    "result_type,result",
+    [
+        ("scalar", b'[123.25,"0"]'),
+        ("vector", b'[{"metric":{},"value":[123.25,"2.5"]}]'),
+    ],
+)
+def test_query_api_carrier_uses_same_decoded_sample_grammar(
+    result_type: str, result: bytes
+) -> None:
+    envelope = (
+        b'{"status":"success","data":{"resultType":'
+        + json.dumps(result_type).encode()
+        + b',"result":'
+        + result
+        + b"}}"
+    )
+    assert verifier._parse_promtool_sample(
+        envelope, api_envelope=True
+    ) == verifier._parse_promtool_sample(result)
+    with pytest.raises(verifier.VerificationError, match="promtool_result_invalid"):
+        verifier._parse_promtool_sample(envelope)
+
+
+@pytest.mark.parametrize(
+    "payload,error",
+    [
+        (
+            b'{"status":"success","status":"success","data":{"resultType":"scalar","result":[1,"0"]}}',
+            "promtool_result_invalid",
+        ),
+        (
+            b'{"status":"success","data":{"resultType":"scalar","result":[1e-9999,"0"]}}',
+            "promtool_result_invalid",
+        ),
+        (
+            b'{"status":"success","data":{"resultType":"scalar","result":[1,"1e-9999"]}}',
+            "promtool_result_invalid",
+        ),
+        (
+            b'{"status":"success","data":{"resultType":"scalar","result":[1,"NaN"]}}',
+            "promtool_value_nonfinite",
+        ),
+        (
+            b'{"status":"success","data":{"resultType":"scalar","result":[true,"0"]}}',
+            "promtool_result_invalid",
+        ),
+        (
+            b'{"status":"success","data":{"resultType":"scalar","result":[1,0]}}',
+            "promtool_result_invalid",
+        ),
+        (
+            b'{"status":"success","data":{"resultType":"vector","result":[]}}',
+            "promtool_vector_missing",
+        ),
+        (
+            b'{"status":"success","data":{"resultType":"matrix","result":[]}}',
+            "promtool_result_invalid",
+        ),
+        (b'{"status":"success","data":{"resultType":[],"result":[]}}', "promtool_result_invalid"),
+        (
+            b'{"status":"success","data":{"resultType":"scalar","result":[{"metric":{},"value":[1,"0"]}]}}',
+            "promtool_result_invalid",
+        ),
+        (
+            b'{"status":"success","data":{"resultType":"vector","result":[1,"0"]}}',
+            "promtool_result_invalid",
+        ),
+        (b'{"status":"success","data":{"resultType":{},"result":[]}}', "promtool_result_invalid"),
+        (b'{"status":"success","data":{"resultType":42,"result":[]}}', "promtool_result_invalid"),
+        (b'{"status":"success","data":{"resultType":true,"result":[]}}', "promtool_result_invalid"),
+        (b'{"status":"success","data":{"resultType":null,"result":[]}}', "promtool_result_invalid"),
+        (b"\xff", "promtool_result_invalid"),
+        (
+            b'{"status":"error","data":{"resultType":"scalar","result":[1,"0"]}}',
+            "promtool_result_invalid",
+        ),
+    ],
+)
+def test_query_api_carrier_preserves_strict_numbers_missing_and_shape(
+    payload: bytes, error: str
+) -> None:
+    with pytest.raises(verifier.VerificationError, match=error):
+        verifier._parse_promtool_sample(payload, api_envelope=True)
+
+
+def test_unbounded_promtool_http_operations_are_not_executable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = verifier.DockerPromtoolClient(
+        docker="/absolute/docker", compose_file=Path("compose.yaml")
+    )
+    client._bound_prometheus_container_id = _PROMETHEUS_CONTAINER_A
+
+    def unexpected(arguments: list[str], *, error_code: str) -> verifier._CommandResult:
+        raise AssertionError("rejected operation executed")
+
+    monkeypatch.setattr(client, "_run_docker", unexpected)
+    with pytest.raises(verifier.VerificationError, match="promtool_operation_unsupported"):
+        client._run_promtool(["query", "instant", "-o", "json", "http://localhost:9090", "time()"])
+
+
+@pytest.mark.parametrize("missing", ["app", "prometheus"])
+def test_http_relay_requires_existing_bound_container_pair(
+    monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    client = verifier.DockerPromtoolClient(
+        docker="/absolute/docker", compose_file=Path("compose.yaml")
+    )
+    client._bound_app_container_id = None if missing == "app" else _APP_CONTAINER_A
+    client._bound_prometheus_container_id = (
+        None if missing == "prometheus" else _PROMETHEUS_CONTAINER_A
+    )
+
+    def unexpected(arguments: list[str], *, error_code: str) -> verifier._CommandResult:
+        raise AssertionError("unbound relay executed")
+
+    monkeypatch.setattr(client, "_run_docker", unexpected)
+    with pytest.raises(verifier.VerificationError, match="prometheus_loaded_target_unavailable"):
+        client._run_prometheus_http("query", expression="time()")
+
+
+@pytest.mark.parametrize("trickle", [False, True])
+def test_bound_http_relay_absolute_alarm_outlives_socket_activity(trickle: bool) -> None:
+    """A disclosed accelerated alarm exercises the actual HTTP reader over fixture IPC."""
+    import signal
+    import socket
+    import subprocess
+    import threading
+    from http.server import BaseHTTPRequestHandler
+    from socketserver import BaseServer
+
+    release = threading.Event()
+    entered = threading.Event()
+    body_flowed = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            entered.set()
+            if not trickle:
+                release.wait(2)
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "100000")
+                self.end_headers()
+                while not release.is_set():
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    body_flowed.set()
+                    release.wait(0.02)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def log_message(self, format: str, *args: object) -> None:
+            del format, args
+
+    child_socket, server_socket = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    server = BaseServer(("owned-fixture", 0), Handler)
+    thread = threading.Thread(
+        target=lambda: Handler(server_socket, ("owned-fixture", 0), server), daemon=True
+    )
+    try:
+        thread.start()
+        fixture_connect = """import http.client as _fixture_http
+import socket as _fixture_socket
+import sys as _fixture_sys
+_fixture_fd = int(_fixture_sys.argv.pop(1))
+_fixture_original_connection = _fixture_http.HTTPConnection
+def _fixture_connection(host: str, port: int, *, timeout: float) -> _fixture_original_connection:
+    assert (host, port, timeout) == ("prometheus", 9090, 5)
+    connection = _fixture_original_connection(host, port, timeout=timeout)
+    def connect() -> None:
+        connection.sock = _fixture_socket.socket(fileno=_fixture_fd)
+        connection.sock.settimeout(connection.timeout)
+    connection.connect = connect
+    return connection
+_fixture_http.HTTPConnection = _fixture_connection
+"""
+        assert verifier._LOADED_TARGET_SCRIPT.count("signal.ITIMER_REAL, 8.0") == 1
+        script = fixture_connect + verifier._LOADED_TARGET_SCRIPT.replace(
+            "signal.ITIMER_REAL, 8.0", "signal.ITIMER_REAL, 1.0"
+        )
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", script, str(child_socket.fileno()), "query", "time()"],
+            pass_fds=(child_socket.fileno(),),
+            stdin=subprocess.DEVNULL,
+            env={"PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"},
+            capture_output=True,
+            timeout=4,
+            check=False,
+        )
+        assert entered.is_set(), "alarm fired before the fixture HTTP endpoint was reached"
+        if trickle:
+            assert body_flowed.is_set(), "trickle fixture delivered no body bytes"
+        assert result.returncode == -signal.SIGALRM
+        assert result.stdout == b""
+    finally:
+        release.set()
+        child_socket.close()
+        try:
+            if thread.ident is not None:
+                thread.join(3)
+        finally:
+            server_socket.close()
+            server.server_close()
+        assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("factory", [False, True])
+@pytest.mark.parametrize("fault", ["valid", "missing", "malformed", "unselected", "wrong-contour"])
+@pytest.mark.parametrize("ambient", [None, "hostile.invalid/incorrect:latest"])
+def test_verifier_compose_binds_its_selected_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, factory: bool, fault: str, ambient: str | None
+) -> None:
+    from tests.test_deploy_contract_scripts import _synthetic_prometheus_manifest
+
+    compose = tmp_path / "selected/compose.yaml"
+    selected = compose.parent / "prometheus/image-manifest.json"
+    data = _synthetic_prometheus_manifest()
+    if fault == "unselected":
+        data.update(phase="source_prepared", selection=None, candidate=None)
+    target = tmp_path / "prometheus/image-manifest.json" if fault == "wrong-contour" else selected
+    target.parent.mkdir(parents=True)
+    if fault != "missing":
+        target.write_text("{" if fault == "malformed" else json.dumps(data))
+    monkeypatch.chdir(tmp_path)
+    if ambient is None:
+        monkeypatch.delenv("PROMETHEUS_RUNTIME_REF", raising=False)
+    else:
+        monkeypatch.setenv("PROMETHEUS_RUNTIME_REF", ambient)
+    monkeypatch.setenv("COMPOSE_PROFILES", "observability,alerting")
+    monkeypatch.setattr(verifier.shutil, "which", lambda name: sys.executable)
+    client = (
+        verifier.DockerPromtoolClient.create(compose_file=Path("selected/compose.yaml"))
+        if factory
+        else verifier.DockerPromtoolClient(
+            docker=sys.executable, compose_file=Path("selected/compose.yaml")
+        )
+    )
+    calls: list[list[str]] = []
+
+    def docker(arguments: list[str], *, error_code: str) -> verifier._CommandResult:
+        del error_code
+        calls.append(arguments)
+        assert client._compose_env is not None
+        assert client._compose_env["PROMETHEUS_RUNTIME_REF"] == data["selection"]["runtime_ref"]
+        assert client._compose_env["COMPOSE_PROFILES"] == "observability,alerting"
+        return verifier._CommandResult(0, b"selected", b"")
+
+    monkeypatch.setattr(client, "_run_docker", docker)
+    if fault == "valid":
+        assert client._run_compose(["ps", "-q", "app"], error_code="failed") == b"selected"
+        assert calls == [["compose", "-f", str(compose), "ps", "-q", "app"]]
+    else:
+        with pytest.raises(verifier.VerificationError, match="^prometheus_manifest_reader_failed$"):
+            client._run_compose(["ps", "-q", "app"], error_code="failed")
+        assert calls == []
+    assert os.environ.get("PROMETHEUS_RUNTIME_REF") == ambient
+
+
+@pytest.mark.parametrize("fault", ["exit", "timeout", "empty", "extra-line", "oversized"])
+def test_verifier_reader_failure_precedes_compose(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    def reader(argv: list[str], **kwargs: object) -> verifier.subprocess.CompletedProcess[bytes]:
+        assert argv[:3] == [sys.executable, "-I", "-S"]
+        assert kwargs["stdin"] == verifier.subprocess.DEVNULL
+        assert kwargs["timeout"] == verifier.COMMAND_TIMEOUT_SECONDS
+        assert kwargs["env"] == {"PATH": os.defpath, "LANG": "C.UTF-8"}
+        assert kwargs["stderr"] == verifier.subprocess.DEVNULL
+        if fault == "exit":
+            raise verifier.subprocess.CalledProcessError(1, argv)
+        if fault == "timeout":
+            raise verifier.subprocess.TimeoutExpired(argv, 30)
+        return verifier.subprocess.CompletedProcess(
+            argv,
+            0,
+            {"empty": b"", "extra-line": b"a\nb\n", "oversized": b"x" * 513 + b"\n"}[fault],
+        )
+
+    client = verifier.DockerPromtoolClient(
+        docker="/absolute/docker", compose_file=tmp_path / "compose.yaml"
+    )
+    monkeypatch.setattr(verifier.subprocess, "run", reader)
+    monkeypatch.setattr(
+        client, "_run_docker", lambda *args, **kwargs: pytest.fail("Compose after reader failure")
+    )
+    with pytest.raises(verifier.VerificationError, match="^prometheus_manifest_reader_failed$"):
+        client._run_compose(["ps", "-q", "app"], error_code="failed")

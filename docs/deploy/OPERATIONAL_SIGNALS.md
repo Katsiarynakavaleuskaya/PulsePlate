@@ -84,6 +84,111 @@ and create a new epoch after the config change; leave eligibility `HOLD` when
 any exact series is absent or positive. No rule-file merge alone proves that
 the host loaded the new rules.
 
+### Retained Prometheus publisher inventory
+
+The main-only publisher in `scripts/ci/prometheus_source_image.py:16090` waits for
+the exact same-repository run/attempt/head backend `publish` job to finish with
+`completed/success` before candidate preparation and package inventory. The wait
+includes that job's registry attestations. It uses at most 16 complete jobs
+observations and 15 clipped 60-second sleeps within the existing 1800-second work
+deadline; cleanup retains its separate 120-second limit. Missing, ambiguous or
+unsuccessful jobs and failed API reads stop publication. Known-writer completion
+does not establish registry-wide quiescence.
+
+The existing package owner admits at most 20,000 versions, with a 1 MiB combined
+native capture per page and 64 MiB aggregate versions stdout. It must read the
+actual short or empty terminal page, reconcile the complete count and distinct
+IDs, and recheck package/repository identity and count. An overlapping page,
+count drift, tag collision or resource-limit failure remains `HOLD`; retain its
+raw evidence rather than deduplicating rows or restarting an incomplete window.
+The three deploy readers bind the complete helper bytes. The original retained
+producer, copier, image and recipe identities remain independent of this current
+consumer/publisher repair; publication still copies saved bytes without rebuilding.
+
+### Optional Alertmanager email routing (OBS2A PR2)
+
+The three Compose contours declare the `alerting` profile, which remains off
+for ordinary app and metrics startup. All three pin the same linux/amd64
+Alertmanager manifest. The [candidate evidence](../security/CVE-2026-128085-otel.md#candidate-evidence-for-pr-2507)
+records the selected image and its source. Verify registry publication and the
+image running on the host separately.
+
+The service has no host port or Caddy route, runs as UID 65534 with a read-only
+root, dropped capabilities, a 16 MiB temporary store, and no cluster listener.
+Prometheus and Alertmanager share only the internal `alerting` network;
+Alertmanager alone also joins `smtp-egress`. Its explicit gateway priority 2
+exceeds the internal `alerting` attachment's priority 1, making SMTP egress
+the default route. That bridge permits outbound networking and is not a
+firewall restricting traffic to Resend. The installed Compose host must retain
+both priority values in its normalized config before activation.
+
+Prometheus sets the literal `staging` or `production` external `environment`
+label, and drops the same name from scraped metric labels before ingestion.
+Deploy admission rejects a missing, duplicate, crossed or shadowed contour
+label. Existing seven target and alias rules retain their exact expressions
+and send to the private `alertmanager:9093` target. The Resend route uses
+`smtp.resend.com:2465` with implicit TLS, sender
+`alerts@alerts.pulseplate.app`, recipient `pulseplate@pm.me`, a 30-second
+group wait, five-minute group interval and 24-hour repeat interval. Resolved
+messages are disabled. A restart loses temporary Alertmanager deduplication
+state and may produce a duplicate notification.
+
+Email content uses explicit inline HTML and a plaintext alternative with the
+same fixed [monitoring runbook](https://github.com/Katsiarynakavaleuskaya/PulsePlate/blob/main/docs/deploy/OPERATIONAL_SIGNALS.md#daily-checkpoint)
+destination. Alertname and environment remain visible; native GoHTML escapes
+their display text. The authored href is independent of labels, annotations,
+`ExternalURL` and `GeneratorURL`, so the default private Alertmanager and
+Prometheus Source/footer links are absent. Both deployment readers admit the
+complete reviewed UTF-8 configuration bytes, including LF line endings and the
+terminal LF, before protected effects. A logically equivalent CRLF spelling or
+an extra template/link is not an admitted replacement.
+
+The owning native TLS SMTP fixture decodes its actual received MIME bytes and
+checks both alternatives and the single ordered runbook href. Separate inert
+label rendering exercises the pinned native GoHTML producer without another
+alert event. These controls establish the supported synthetic producer output;
+they do not establish provider delivery, human mailbox receipt, an opened
+runbook link or a deployed host configuration. Those observations remain
+separate after exact repository proof and the existing host approval.
+
+Only a deliberately selected `alerting` profile requires the server-local
+`secrets/alertmanager_smtp_key`, mounted only into Alertmanager at
+`/run/secrets/alertmanager_smtp_key`. The file must be regular, non-symlink,
+owned by the Compose account and mode `0444` under its mode-`0700` secrets
+directory. Compose bind mounts do not remap file ownership; this lets runtime
+UID 65534 read the key without granting the app or Prometheus the mount.
+Create a Resend Free account, verify only `alerts.pulseplate.app`, and place
+the separate SMTP key directly on the host; never place its value in Git,
+logs, chat or Drive. Repository merge does not create the key or select the
+profile. The replacement candidate deletes only the obsolete four-CVE policy; its file contains
+`vulnerabilities: []`. The original cohort and historical producer evidence, with separate current
+receiver/publication requirements, are recorded in `docs/security/CVE-2026-84445-alertmanager.md`.
+Both deploy readers inspect the installed project's actual running image even
+when alerting is off. Selected or proven-running old vulnerable bytes reject at
+2026-10-21 00:00 UTC, including selected-new/running-old transitions; missing or
+ambiguous identity remains HOLD. This check does not stop a running monitor.
+
+Keep `MERGED_REPO`, `MAIN_VERIFIED`, `HOST_ACTIVATED`, received Prometheus
+email, received checkpoint-failure email and scheduled checkpoint as separate
+evidence states. After both OBS2A PR2 and PR3 merge, conduct a fresh host
+census and a separately authorized monitoring-only activation. Verify the
+Compose project, current image/config hashes, actual SMTP 2465 reachability,
+`alias-alerts.yml`, protected secret metadata and the existing
+`prometheus_data` mount before changing any monitoring service. Save the old
+config and hashes for rollback; preserve the TSDB, app, DB and #2404 receipts.
+After a Prometheus config change, create a new baseline epoch. Test email
+delivery with disposable Prometheus data and a separate checkpoint test
+baseline; an accepted Alertmanager API call is not proof of mailbox receipt.
+On failure, disable only the new profile/timer and restore the verified
+previous Prometheus config. Do not run the general staging `deploy.sh` as a
+monitoring-only activation or infer production `T₀` from staging evidence.
+If a production contract publication stops between file replacements, treat
+the mixed installed files as `HOLD`: the direct-host preflight rejects an
+Alertmanager config or ignore that differs from the admitted contract. Preserve
+app, DB and TSDB, then replay only the complete CI bundle through the existing
+safe publication transaction and rerun preflight. Never repair one file by an
+unverified manual copy or infer that a partly published bundle activated mail.
+
 Managed versus colocated PostgreSQL remains product-topology truth. Runner
 transport such as `PROD_DEPLOY_MODE=self-hosted` does not select a database
 contour. Only an exact canonical `COMPOSE_FILE` does so.
@@ -107,7 +212,7 @@ these identities before any activation or `T₀` claim.
 The closed repository record is
 `deploy/postgres-pgvector/image-manifest.json`. It binds:
 
-- DHI PostgreSQL `15.19-alpine3.23` runtime and `15.19-alpine3.23-dev` exact
+- DHI PostgreSQL `15.20-alpine3.23` runtime and `15.20-alpine3.23-dev` exact
   linux/amd64 platform manifests;
 - pgvector `0.8.6` commit/archive SHA-256 and the exact two-stage
   `deploy/postgres-pgvector/Containerfile`;
@@ -127,9 +232,12 @@ owner `70:70` and mode `0700`. This closes only the fresh named-volume
 initialization precondition for the tested Docker engine while preserving the
 inherited non-root UID 70 entrypoint. A mounted existing volume hides that
 image directory; therefore the layer cannot repair, chown, migrate, inspect,
-or prove any existing staging or production volume. Host activation still
-requires one exact legacy-or-current image/config identity, UID 70, one exact
-`PGDATA`/named-volume target, live PostgreSQL `15.19`, stable container/runtime
+or prove any existing staging or production volume. The previous 15.20 digest
+can identify an existing service only. The deploy scripts pull the exact current
+reference and inspect each image under its own digest. Host activation still
+requires one exact predecessor or current image/config identity, UID 70, one exact
+`PGDATA`/named-volume target, live PostgreSQL `15.19` for legacy and both 15.19
+predecessors or `15.20` for the same-tag predecessor and current image, stable container/runtime
 identity across the quiesced backup, and a mode-0600 custom dump that
 `pg_restore --list` can parse before the old database stops. Any identity,
 ownership, receipt, or data drift is `HOLD`, not permission for an automatic
@@ -253,6 +361,13 @@ change is merged. It never starts the production clock.
    is `HOLD`; only proven volume absence is a fresh path. PostgreSQL health,
    migration, app, worker, Caddy, and external readiness complete before
    Prometheus starts.
+   For the external scheduler, worker acceptance is a bounded native Docker
+   running/identity check because its Compose healthcheck is disabled. One
+   `up -d --pull never --no-deps worker` precedes Caddy; the same app/worker
+   generation is observed again after HTTPS `/ready`, without a second `up`.
+   `Running=true` and numeric `ExitCode=0` do not prove a scheduler cycle or
+   alert delivery. A failed gate is `HOLD`, and a post-Caddy failure may leave
+   partial host state; any recovery needs a new operator decision.
 7. Run canonical BMR and gaps API smoke plus Web Nutrition Setup smoke.
 8. Create a private mode-`0700` staging evidence directory and run the
    verifier in `baseline` mode.
@@ -287,7 +402,25 @@ release candidate, collect a fresh host census without changing the host:
 - exact application release SHA/tag and intended Caddy and Prometheus images.
 
 Only after the human authorizes that exact release may the tag and production
-deploy occur. The deploy sequence must remain:
+deploy occur.
+
+Immediately before a production deployment that would remove the four
+[versioned nutrition POST aliases](../roadmap/BACKLOG_LEDGER.md#ledger-p2-premium-nutrition-alias-retirement),
+record a fresh UTC cutoff and revalidate the applicable evidence through it.
+
+- For LEGACY-FINAL-2B to use the LEGACY-FINAL-2A exception, verify it is unused,
+  confirm internal-only use through removal and recheck all three ledger
+  conditions. First external access permanently ends the exception. Rollback
+  cannot renew it.
+- Otherwise require the full [720-hour production proof](#final-30-day-evidence).
+  Internal-only use is not a prerequisite for this proof.
+- On either path verify current client access, per-path 404 visibility and
+  tested rollback. Repeat the checks after any delay or change in authorization
+  or cutover facts. Confirm exact human authorization still applies. Any failed,
+  missing, stale, unknown, conflicting or unsupported check means `HOLD`.
+  Do not deploy on `HOLD`.
+
+The deploy sequence must remain:
 
 1. validate incoming archive/contracts and host secret metadata;
 2. normalize Compose and pull exact images; for self-hosted PostgreSQL, inspect
@@ -336,25 +469,193 @@ is `HOLD`, not zero.
 
 ## Daily checkpoint
 
-Run one checkpoint per UTC calendar day. This repository contour adds no
-production scheduler; invocation remains operator-owned unless a separate host
-scheduler is explicitly authorized.
+The default-off examples under `deploy/systemd/` schedule the existing verifier
+at **04:15 UTC / 07:15 Minsk** daily, with `Persistent=true`, one-minute
+accuracy and no random delay. Delivery does not install or enable them.
+After exact monitoring approval, set the explicit selected Compose, evidence
+and admitted baseline paths in the service, and the matching Compose/contour
+in its failure unit. The example selects staging; production remains a
+separate approved configuration. Do not import the application environment
+or duplicate its secret values into a scheduler environment file.
 
-```bash
-REPO_PYTHON="${REPO_PYTHON:?set REPO_PYTHON to the absolute repository interpreter}"
-"$REPO_PYTHON" scripts/verify_premium_alias_telemetry.py checkpoint \
-  --compose-file deploy/docker-compose.production.yaml \
-  --evidence-dir "$EVIDENCE_DIR" \
-  --baseline-evidence "$BASELINE_EVIDENCE"
+For first production adoption, deliver all five checkpoint files through a
+reviewed `SHELL_BUNDLE_DIR` or `SHELL_BUNDLE_ARCHIVE`. A later production deploy
+with neither bundle input set requires the verifier, notifier and three unit
+examples to already exist at their exact admitted paths under `DEPLOY_DIR`
+as regular, non-symlink files with the expected hashes. Missing files,
+symlink substitution or hash drift fail admission before protected mutation.
+Bundle delivery copies these files; it does not install or enable systemd units.
+
+Both the checkpoint and OnFailure units need independently admitted, exact
+nonsecret backend and Caddy digest references: `STAGING_IMAGE_REF` for app/worker
+and `STAGING_CADDY_IMAGE_REF` for Caddy. Supply them through the existing native
+Compose `.env` discovery or separately reviewed `Environment=` values in the
+later concrete monitoring delta. Deployment's process-local exports and the
+unit WorkingDirectory do not prove that these bindings persist for either unit.
+Native Compose retains ownership of its existing DB/role/application environment
+handling; do not shell-source, independently parse or print application secrets.
+Verify both actual unit environments after the fresh post-merge census and
+separate activation approval. The original-model native configuration fixture
+proves only synthetic configuration feasibility, not host bindings, secret
+validity, activation, runtime receipts or received mail.
+
+Install root-owned mode-0644 unit files from the same admitted bundle, reload
+systemd and inspect exact loaded properties before enabling the timer.
+Supported manual invocation is
+`sudo systemctl start pulseplate-premium-alias-checkpoint.service`.
+It shares the protected mode-0700 preserved runtime directory and nonblocking
+lock with the scheduled invocation; contention exits with status 75 and publishes no PASS.
+Never remove the lock while a cooperating holder survives.
+
+The canonical verifier receives positional `checkpoint` with explicit Compose,
+evidence and baseline arguments. Exit 1/2, invalid/missing baseline and 10 min
+startup timeout fail the service and trigger the separate OnFailure unit.
+It does not rotate the baseline, synthesize missed daily receipts or author T₀.
+Manual and Persistent catch-up runs observe current time and do not qualify as
+the first ordinary scheduled acceptance. Retain timer/journal provenance,
+actual start 04:15–04:20 UTC, canonical receipt and lock evidence separately.
+
+For staging, each daily checkpoint uses the later of the original matching
+baseline observation and 30 days before the live Prometheus observation.
+The window advances every day, including beyond day 60. A full 30 days at
+the configured 30-second scrape interval requires 86,400 samples. Staging
+requires the checkout's `deploy/docker-compose.staging.yaml` or the protected
+installed `/srv/pulseplate-staging/docker-compose.staging.yaml`, plus exactly
+one `PULSEPLATE_ENVIRONMENT=staging` on the same inspected Prometheus container
+in both censuses. A checkpoint selecting the staging filename verifies the
+canonical file before native work in each census. An unsafe installed file,
+copied model or path alias at startup produces an incomplete HOLD without
+contacting Docker.
+If the first census finds a conflicting binding after service selection, the
+checkpoint keeps point observations, skips range queries and marks the window
+incomplete (HOLD). If the second census first detects a binding change, the
+receipt keeps the range measurements already collected and marks the window
+incomplete (HOLD).
+
+The 30-day cap applies to historical queries. A positive current cumulative
+alias counter still produces `HOLD`, even if the counter did not increase
+during that window and the 15-minute diagnostic alert has cleared.
+
+During the first second after baseline, the checkpoint records only point
+observations and publishes an incomplete HOLD. Range queries use whole seconds.
+Production checkpoints keep their full baseline window. Historical receipts
+retain their original bytes. A divergent rerun at an archived observation
+fails publication, and the next daily observation has its own receipt.
+
+If `baseline_evidence_invalid_or_drifted` appears, compare the Uvicorn
+process identity as well as the container, release and target. A reboot can
+change the process identity while leaving both container IDs intact. Keep
+the previous directory and its baseline unchanged. After staging acceptance,
+record a new staging baseline in a separate private directory and bind the
+checkpoint service to that directory and its baseline together. Verify a
+fresh checkpoint and the next scheduled invocation. No monthly reset is
+needed while the identity remains stable.
+
+The failure helper submits only the fixed four-label event through the existing
+Alertmanager service. It freezes startsAt/endsAt 15 min apart and targets
+15 absolute slots spaced 60 seconds apart, with 10 s command bounds and a 16 min service bound.
+Missed slots are omitted; raw native output is discarded. Notification failures
+remain separate journal failures and never clear the primary failed checkpoint.
+**Event expiry is not checkpoint recovery.** The current 30 s/5 min/24 h route can
+suppress repeated events with the same fingerprint. Submission, SMTP acceptance
+and actual mailbox receipt are separate observations.
+
+For a corrected-template content acceptance, record the actual received
+message and the opened fixed runbook destination separately. Earlier mail from
+the default HTML template does not prove the corrected content. Neither email
+observation substitutes for the ordinary scheduled checkpoint's journal,
+canonical receipt and shared-lock evidence.
+
+Native Linux lifecycle checks and the delayed-query challenge exercise actual
+systemd and owned Docker tasks. A task surviving the verifier's host timeout
+is HOLD for a separately admitted prerequisite; no timeout extension or
+source-container identity change is implied by this scheduler PR.
+Evidence: `scripts/ops/notify_premium_alias_checkpoint_failure.py:1`,
+`tests/test_notify_premium_alias_checkpoint_failure.py:1`.
+
+Rollback only the new timer/notifier after separately authorized activation;
+restore admitted monitoring configuration while preserving TSDB, baseline
+history, receipts, app and DB. Keep production T₀, 30-day evidence and alias retirement open.
+
+A missing daily receipt requires investigation. Preserve the original evidence
+and reconcile the gap against the complete TSDB range before any decision.
+
+## Versioned alias monitoring
+
+The [LEGACY-FINAL-2A decision](../roadmap/BACKLOG_LEDGER.md#ledger-p2-premium-nutrition-alias-retirement)
+defines the sole exception to the production window. For LEGACY-FINAL-2B,
+retain the full staging interval and subsequent checkpoints through each
+review cutoff. A shorter rolling checkpoint cannot replace the full interval.
+Keep every original `HOLD` and document its cause and resolution. A positive
+current count blocks removal even with zero increase. Never run the production
+final verifier against staging or reinterpret staging as a production result.
+
+The application selects one counter by exact decoded ASGI path and POST
+method before routing. The only application label is `status`. Each counter
+starts with a zero 404 series (`app/middleware/metrics.py:45`,
+`app/middleware/metrics.py:235`, `app/middleware/metrics.py:504`).
+
+| POST path | Counter |
+| --- | --- |
+| `/api/v1/premium/bmr` | `premium_alias_post_bmr_total` |
+| `/api/v1/premium/targets` | `premium_alias_post_targets_total` |
+| `/api/v1/premium/plate` | `premium_alias_post_plate_total` |
+| `/api/v1/premium/gaps` | `premium_alias_post_gaps_total` |
+
+These counters cover requests reaching the application middleware. They
+exclude proxy-only traffic, other methods and trailing-slash variants.
+Do not collect raw path labels, query strings, credentials, request bodies
+or client identifiers. Keep the original `http_requests_total` 200 seeds.
+Those zeros and the shared `unknown` label cannot identify a retired path.
+The existing verifier and alert rules continue to read the original series.
+Operators must inspect the new counters separately.
+
+At each cutoff, read the current values for all statuses and inspect each
+counter's recent history. For example, the first query selects all four
+counters. Repeat the second query for each name in the table.
+
+```promql
+{__name__=~"premium_alias_post_(bmr|targets|plate|gaps)_total",job="pulseplate-api",instance="app:8000"}
 ```
 
-A missing daily receipt requires investigation. It does not itself determine
-the final disposition and never changes `T₀`; the final decision requires the
-complete TSDB range proof.
+```promql
+increase(premium_alias_post_bmr_total{job="pulseplate-api",instance="app:8000"}[15m])
+```
+
+Check all four 404 series, target health, scrape continuity, resets and
+release identity. A new positive series may precede a measurable increase.
+Preserve the raw samples and UTC bounds across process restarts. Halt on
+unexpected traffic, missing visibility or an unexplained gap. A short
+diagnostic query cannot establish the historical evidence window.
+
+For each observed UTC interval with these counters enabled, inspect the
+warning history of every serving application process, including processes
+replaced during the interval. Record `HOLD` and investigate if any history
+is unavailable or contains `Premium alias ingress counter update failed`
+(`app/middleware/metrics.py:522`). A failed update can leave a counter at
+zero even when the application handled a request. Scrape health alone
+cannot establish that every update succeeded.
+
+Before removal and again before merge, verify the ledger conditions and
+the isolated rehearsal against the selected material. For any separately
+authorized rollout, repeat the [production checks](#production-authorization-and-baseline)
+immediately before cutover and keep monitoring through rollback.
+
+1. In isolation, start the prior application with these counters enabled.
+   For each path verify 200 with a valid legacy key and 403 with a rejected
+   key. Compare counter deltas by status after each probe.
+2. Run the removal candidate and verify ordinary 404 responses and matching
+   increments on each path. Confirm canonical PRO access still works.
+3. Restore the monitored prior application and repeat the 200 and 403 checks.
+   Preserve the earlier observations and verify all four counters again.
+   An uninstrumented rollback loses this visibility.
+
+Keep probes isolated. Live deployment and rollback require separate
+authorization. The rehearsal changes no infrastructure or alert rules.
 
 ## Final 30-day evidence
 
-Evaluate only at `T₁ >= T₀ + 30 x 24h`:
+The default production rule applies only at `T₁ >= T₀ + 30 x 24h`.
 
 ```bash
 REPO_PYTHON="${REPO_PYTHON:?set REPO_PYTHON to the absolute repository interpreter}"
@@ -381,8 +682,8 @@ Empty vectors, gaps, `up=0`, insufficient samples, drift, `NaN`, infinity,
 negative values, or any positive alias hit produce `HOLD`. A positive hit does
 not automatically restart the clock; a human must first classify the consumer.
 
-Only a separate future PR may remove all and only the four versioned aliases.
-Root aliases remain a separate auth and consumer lane.
+LEGACY-FINAL-2B covers only the four versioned POST aliases. Both root
+aliases retain their existing access rules.
 
 ## Rollback
 
@@ -414,7 +715,6 @@ cannot establish a production baseline or `T₀`.
 in-process hooks remain separate from the private Prometheus retention
 contour. Centralized error reporting remains follow-up work; its absence does
 not mean health, metrics, tracing, or request telemetry are absent.
-
 
 ## Offline operational context report (OPS-01)
 
@@ -534,6 +834,61 @@ only the offline reference/report surface. OPS-02 DB lifecycle regression repair
 OPS-03 minimal host/DB/service observability with tested human alert delivery, and OPS-04
 measured storage/FinOps preserving recovery requirements remain separate backlog-governed lanes.
 
+## One-shot staging runtime diagnostic (OPS-03A)
+
+After the owning PR is merged and staging access is authenticated, run one
+bounded read-only check from the operator machine:
+
+```bash
+SSH_HOST_STAGING=<authenticated-staging-address> \
+  python scripts/ops/staging_runtime_diagnostics.py --environment staging --format json
+```
+
+The CLI uses the dedicated `pulseplate-ops` key and known-hosts record named
+in `docs/deploy/STAGING.md`. The fixed SSH probe calls the installed full
+`check_staging_security.py` on the selected all-profile Compose render, then
+requires one running, non-one-off `app` and `postgres` under exact staging
+Compose labels. The installed staging Compose source must match the exact
+reviewed SHA-256, and a controlled process environment pins the backend and
+Caddy references to the attested merge. This rejects a stale host `.env` image
+reference without reading it as image authority. The probe keeps the bounded
+resolved Compose JSON in memory, verifies its stdin roundtrip, and compares
+resolved app/PostgreSQL hashes with the selected container labels. PostgreSQL
+also requires native `config --hash` equality. For the app, the native hash may
+differ because [docker/compose#14001](https://github.com/docker/compose/issues/14001)
+omits service `env_file` values on affected versions; the exact pinned Compose
+source witnesses that app-only exception. It compares container ID, image ID,
+configured image and start time, then rerenders, roundtrips and recomputes all
+four hashes after the app probe. Any source, model, hash or generation change
+fails closed. From the selected app container it requests
+`/health` and `/ready` separately with redirects and ambient proxies disabled
+and opens a short-lived PostgreSQL read-only session with the existing CA and
+passfile under `sslmode=verify-full`. Ambient libpq overrides fail closed before
+connection. Only fixed queries observe database/role,
+server version, recovery, own-session TLS and aggregate activity when visible.
+Limited role visibility is `unknown`, never a fabricated zero.
+
+The JSON schema is `pulseplate.staging-runtime-diagnostics.v1`: UTC
+`observation_window.started_at` is captured immediately before SSH and
+`observation_window.completed_at` immediately after its response. `observed_at`
+equals completion; it does not imply every HTTP/DB fact was sampled at that
+instant. The report also records `environment=staging`, bounded `scope`, a SHA-256 object
+fingerprint, `status`, separate `http` and `database` facts, `unknowns` and
+coded `errors`. `complete` means a complete observation, not service health;
+`degraded` means an observed HTTP or DB failure; `partial` means visibility was
+limited. Valid measured degradation exits 0. Invalid CLI input exits 2.
+Transport, receipt, object selection, DB/role/TLS identity mismatch, malformed
+native output or container generation drift exits 3 without a JSON success
+report. No raw Compose environment, DSN, password, SQL, client address or
+native stderr is published.
+
+Store detailed sanitized evidence only in a separately permission-checked
+owner-only archive. The shared INFRA plan/capsule and Execution Tracker may
+carry sanitized outcome status and links, not the diagnostic archive: their
+current sharing grants writer access to anyone with the link. A staging
+observation does not establish alert delivery, production readiness, release
+authority or completion of broader OPS-03/OPS-04 work.
+
 ## DB engine lifecycle (OPS-02)
 
 `core.db` identifies a configured connection by its complete parsed SQLAlchemy URL,
@@ -563,3 +918,292 @@ through schema preparation and publication (`core/db_fallback.py:246`,
 own already-issued sessions and checked-out connections; pool disposal does
 not close them or assert safe live credential rotation. This repository-level
 contract adds no host activation, pool policy, or deployment claim.
+
+## Offline resource cost and recovery context (OPS-04A)
+
+The standalone stdlib tool reconciles one supplied DigitalOcean invoice and
+explicit resource bindings. It performs no API, Git, subprocess, host, backup,
+restore or resource operation (`scripts/ops/resource_cost_report.py:1`).
+
+```bash
+VENV_PYTHON="$(. scripts/hooks/repo_python.sh; resolve_repo_python "$PWD")"
+"$VENV_PYTHON" scripts/ops/resource_cost_report.py \
+  --input-dir "$OWNED_PRIVATE_INPUT_DIR" \
+  --invoice invoice-capture.json \
+  --bindings resource-bindings.json \
+  --format json
+```
+
+Select a canonical absolute private directory outside the checkout, mode
+`0700`, owned by the invoking user. Select two canonical relative paths beneath
+it; acquired files must be regular, single-link, owned by that user and have
+permissions no broader than `0600`. At-rest metadata is admitted before leaf
+open, and acquired descriptor device/inode must match that observed leaf. Symlinked ancestors/descendants, traversal,
+secret-directory paths and nonregular objects fail closed. The tool does not
+create output files; the operator owns private stdout redirection. This bounded
+descriptor read does not guarantee permanent exclusion of another same-user
+process or arbitrary-content secret detection.
+
+The local capture envelope is `pulseplate.do-invoice-capture.v1`, with
+`schema_version`, explicit `account_ref`, UTC `captured_at`, supplied
+`invoice_kind=preview|final`, native `invoice` and ordered `pages`. Selected
+header fields are `invoice_uuid`, `invoice_period=YYYY-MM` and fixed-point
+`amount`; native `updated_at` is optional. Each page has `page`, `per_page`
+(1–200), and the native `response` with required `invoice_items` and
+`meta.total`. Native `links`, `links.pages` and each pagination direction are
+optional. Completeness uses declared pages, counts and all supplied ordinals;
+present URLs are checked against selected invoice/kind/page/per-page metadata.
+Absent links provide no URL witness and imply neither authentication nor
+atomicity. Preserve zero/negative and identical legal rows. Amounts are USD strings with at most two fractional digits; floats,
+exponents and unsupported precision are refused without rounding. Explicit
+non-USD currency on a selected header or row is refused; absence retains this
+USD-only native contract without authenticating the supplied bill. Finite numeric optional metadata is decoded as Decimal and remains
+uninterpreted; native non-money metadata never calculates prices. Valid escaped
+controls in ignored native prose are omitted from output; selected identity,
+path and reference fields reject control characters.
+
+Optional `invoice_after` retains a separately acquired second native header.
+Absent means `header_observation_status=not_supplied`; equal selected fields
+mean `unchanged` only for those fields and optional update presence/value.
+Observed valid differences mean `changed`/exit 1; malformed/partial after-header
+means exit 2. Never copy the first header to fabricate an observation. Native
+pages have no independent account/period/header. A valid but incorrect global
+account or period without an independent witness remains undetectable offline.
+Equal headers, final kind, hashes and totals do not prove atomicity or provider
+authenticity. Legal tax intervals can extend beyond capture time.
+
+The binding envelope is `pulseplate.resource-cost-bindings.v1`, with
+`schema_version`, matching `account_ref`, and `bindings`. Each declaration has
+`resource_kind`, generic opaque string `resource_id`, `environment`, `service`,
+`owner_ref`, `evidence_ref`, `recovery_ref` and `utilization_ref`. Environments
+are `production|staging|shared|unknown`; services are
+`app|database|prometheus|packages|unknown`. Reference/owner fields are supplied
+strings or null, never dereferenced. This does not change OPS-01 enums.
+
+Exact recognized products bind Droplets/Droplet Backups to `droplet` via native
+`resource_id`, Droplet Snapshots to `snapshot` via native `resource_id`, and
+Volumes/Database Clusters to `volume`/`database_cluster` via native
+`resource_uuid`. Binding
+`resource_id` holds that kind's exact identifier, including database UUIDs.
+Category, names and descriptions do not determine identity or snapshot parent.
+Both populated native identity fields remain unresolved. Taxes, Uptime Health
+Check and Container Registry Subscription are known non-resource charges only
+when native identity is absent; other spellings remain unclassified. Native
+product and identity fields are optional: absent/empty product stays
+unclassified, absent IDs remain unknown and never become fake identifiers.
+Present malformed optional fields are refused; amount remains mandatory. Conflicting
+bindings retain their candidates and select no owner.
+
+Four exclusive buckets conserve every supplied page/ordinal: allocated,
+unallocated, non-resource and unclassified. Their exact Decimal sum is the
+native row total; header minus row total is the explicit residual. Accounting
+and allocation are separate: allocation uses row counts, so unbound free rows,
+canceling charges or unknown products cannot manufacture completeness. Context
+appears once per resource group; rows use short group references. Supplied
+recovery is always `not_assessed`; missing utilization remains `unknown`.
+
+Limits are 4 MiB per input, 20 pages, 4,000 rows, 512 bindings and JSON nesting
+8. Duplicate keys, nonfinite numbers, malformed Unicode and excess inventories
+are refusals, never truncated success. Errors and the fixed `operator_summary`
+omit arbitrary supplied prose, identities, references and amounts. The full
+machine JSON still contains private context and totals; it is not shareable
+merely because provider descriptions were omitted.
+
+Exit 0 means supplied accounting reconciles, even with partial allocation;
+exit 1 means a well-read capture/count/header/account discrepancy; exit 2 means
+unsafe or invalid input. Literal `authority=none`, `mutation_authority=false`
+and `savings_verified=false` preserve the observation boundary. No resource
+necessity, restore, health, savings, deployment or merge approval follows.
+
+The single report defines asset type `resource_cost_report`, schema
+`pulseplate.resource-cost-report.v1` and policy `resource-cost-policy.v1`.
+`upstream_assets` is the ordered invoice-capture/resource-bindings raw SHA-256
+pair. The idempotency key hashes the canonical JSON tuple
+`[asset_type, schema_version, policy_version, invoice_hash, bindings_hash]`.
+The report fingerprint hashes its canonical content excluding only its own
+fingerprint field. Encoding is UTF-8, sorted keys, compact comma/colon
+separators, ASCII escaping and no nonfinite numbers; the final newline is not
+hashed. Identical admitted inputs replay deterministically under that policy;
+there is no persistence, cache, deduplication or knowledge promotion. These
+hashes do not bind changed implementations or authenticate evidence/ACL/owner.
+External exact-material PR evidence owns code identity separately.
+
+OPS-04B is the next separately admitted utilization/recovery evidence candidate.
+Parent OPS-04 remains open; resource changes and verified savings require their
+own approval and before/after evidence. Upload/readback failure is
+`DRIVE_SYNC_PENDING`: preserve sole private originals, with no cleanup until
+archive identity, full readback, hashes and extracted members are verified.
+
+## Dated utilization and recovery evidence (OPS-04B)
+
+The offline stdlib companion reads a preserved OPS-04A report and one finite
+observations packet (`scripts/ops/resource_evidence_report.py:1`). Acquisition
+uses existing separately admitted tools; this CLI performs no network, SSH,
+SQL, subprocess, source-text execution or referenced-file reads.
+
+```bash
+VENV_PYTHON="$(. scripts/hooks/repo_python.sh; resolve_repo_python "$PWD")"
+"$VENV_PYTHON" scripts/ops/resource_evidence_report.py \
+  --input-dir "$OWNED_PRIVATE_INPUT_DIR" \
+  --cost-report cost-report.json --observations observations.json --format json
+```
+
+Use the same owner-private, outside-checkout, mode-0700 root and single-link
+regular mode-0600 inputs as OPS-04A. Stdout redirection remains operator-owned.
+The unchanged original reader admits both parent walks before leaf reads and
+binds acquired descriptors. This is bounded file admission, not permanent
+same-user exclusion or arbitrary-content DLP.
+
+### Closed observations grammar
+
+Root keys are exactly `schema_version`, `policy_version`, `asset_type`,
+`cost_report_sha256`, `cost_report_fingerprint`, `account_ref`, `assessment_at`,
+`assessment_window`, `selected_resource`, `declarations`, `topology`,
+`restore_expectations`, and `records`. Their fixed identities are
+`pulseplate.resource-observations.v1`, `resource-evidence-policy.v1`, and
+`resource_observations`. Both cost hashes are lowercase 64-character SHA-256;
+the raw-byte hash and recomputed content fingerprint must independently match.
+`selected_resource` contains `resource_kind=droplet` and opaque `resource_id`
+and must match an actual cost group. Local `g1`, names, amounts and running
+state do not select or associate a resource.
+
+`declarations` uses the existing exact eight-field OPS-04A binding grammar.
+Original candidates and reference-only conflicts remain preserved; new owner,
+environment or service conflicts select no silent winner. `topology` contains
+`epoch_ref`, `root_filesystem_ref`, `volume_ids`, `filesystem_volume_links`.
+The first two are strings or null. Volume IDs are a duplicate-free list. Each
+link has `filesystem_ref`, `volume_id`, `source_ref`, `source_sha256`; it is an
+explicit supplied witness, never inferred from names, mount paths, size or a
+sole attachment.
+
+Each `restore_expectations` entry has exactly `target`, `artifact_sha256` and
+`target_ref`. The source `target` identifies the Droplet/filesystem/Volume being
+assessed; `target_ref` must be a bounded literal that independently names the
+isolated restore destination. It must match receipt `data.target_ref`, and may
+differ from source `target.ref`. A receipt cannot establish its own expectation.
+Conflicting artifact/destination pairs for one source target select no winner;
+identical pairs remain equivalent. A context conflict revokes every positive
+association and receipt applicability while preserving raw receipt data/result.
+
+All records have exactly `record_kind`, `account_ref`, `resource_kind`,
+`resource_id`, `source_ref`, `source_sha256`, `acquisition_window`,
+`observation_window`, `topology_ref`, `target`, `availability`, `reason_code`,
+`data`. References are inert strings. Hashes bind supplied bytes, not provider
+truth. `target` has `kind` and `ref`; kinds are `droplet`, `root_filesystem`,
+`filesystem`, `volume`. A Droplet/Volume target matches its own record identity
+before selected-resource association. Known CPU/memory/pressure families require
+a Droplet target; filesystem metrics require a root/filesystem target, including
+when their unit is unsupported. Other valid records remain unmatched.
+
+Windows are `{started_at, completed_at}` or null for unrecorded acquisition or
+observation timing. Observation timestamps use UTC `Z` with at most six fractional
+digits; malformed types/timestamps are refused. Equal-time points are valid.
+Ordered intervals and samples must not exceed assessment time; own-interval,
+future or known topology conflicts remain readable conflicts. The explicit
+`assessment_window` has positive duration ending no later than `assessment_at`.
+There is no ambient clock, mtime freshness or hidden TTL. Original cost timestamp
+and money/reference domains remain unchanged.
+
+`availability=observed` requires typed data and null `reason_code`.
+`unavailable|not_acquired` requires null data and one of `PERMISSION_DENIED`,
+`HISTORY_NOT_ACQUIRED`, `RECEIPT_NOT_ACQUIRED`, `SOURCE_NOT_ACQUIRED`.
+Observed/attempted sources have refs/hashes; a not-acquired source may have null
+refs/hashes. An unavailable directory attempt proves no source absence and
+cannot be called a confirmed provider-Volume backup source without that witness.
+
+| Record kind | Exact data keys and meaning |
+| --- | --- |
+| `identity` | `root_filesystem_ref`, `volume_ids`, `backup_ids`; null means unknown, empty array means supplied empty, known conflicts remain visible. Ownership stays in declarations. |
+| `metric` | `name`, `unit`, `cadence_seconds`, optional `samples`; absent, null, empty and measured zero remain distinct. Samples have `observed_at`, `value`. |
+| `backup_policy` | Boolean `enabled`, `plan=weekly|daily|unknown`; policy configuration only. |
+| `backup_object` | `object_kind=backup|snapshot`, `object_id`, `created_at`, `status=available|unavailable|unknown`, `membership_ids`; backup association needs the independent Droplet `identity.backup_ids`, not self-membership. Snapshot parent remains unestablished. |
+| `archive_listing` | `artifact_sha256`, `listed_at`, nonnegative `entry_count`; supplied archive listing only. |
+| `restore_receipt` | `artifact_sha256`, `target_ref`, `performed_at`, `result=succeeded|failed|unknown`, `checks`; existing scoped supplied operation result, never execution authentication. |
+
+Metric values are nonnegative integers, bounded nonnegative fixed-point decimal
+strings or null; bool, floating JSON numbers, exponents and nonfinite values are
+refused. Supported counters/bytes/kB require integers; percent requires a decimal
+string in 0–100. Cadence is null or a positive fixed-point seconds string.
+Strictly ordered sample timestamps and internal cadence gaps remain explicit.
+Wide metadata bounds or first/last samples do not prove uninterrupted history
+or representative backup/update/build workloads. A current short observation
+after the requested historical window remains observed with a history gap.
+
+### Native units, recovery boundaries and limits
+
+Aggregate `/proc/stat` CPU columns use `cpu.user`, `cpu.nice`, `cpu.system`,
+`cpu.idle`, `cpu.iowait`, `cpu.irq`, `cpu.softirq`, `cpu.steal`, `cpu.guest`,
+`cpu.guest_nice` and unit `USER_HZ`; counters stay unconverted. Do not infer
+CPU percentage or reject every iowait decrease. `memory.available|total` use
+native `MemAvailable|MemTotal` kB. `filesystem.available|free|size` retain
+statvfs bytes and observed filesystem identity. The kernel documents CPU column
+semantics and available memory as an estimate. [Linux proc documentation](https://www.kernel.org/doc/html/latest/filesystems/proc.html)
+
+`pressure.<cpu|memory|io>.<some|full>.<avg10|avg60|avg300>` uses percent;
+`.total` uses microseconds. Native trend windows remain distinct from acquisition.
+System CPU full is undefined compatibility output; its values are preserved as
+`unsupported` with `SYSTEM_CPU_FULL_UNDEFINED`, including measured zero.
+Unknown metric names/units are unsupported without guessed conversions. [Linux PSI documentation](https://www.kernel.org/doc/html/latest/accounting/psi.html)
+
+Root backup policy/object does not cover attached Volume. Listing does not
+establish restore. Receipt `result` and `applicability` are separate: only a
+matching current expected artifact and independently expected isolated restore
+destination, known matching epoch, performed time within the explicit assessment
+window, known acquisition and observation timing, and nonempty checks can yield
+`compatible_supplied_scope`. This means supplied scope compatibility, not
+validated recovery sufficiency or authentic execution. Missing link, epoch,
+artifact, checks or timing stays a gap; historical receipt stays visible as
+stale applicability. No aggregate recovery PASS or new restore operation.
+
+Bounds: 4 MiB per input and nesting 8 through the existing reader/parser;
+128 records, 512 declarations, 64 membership/link/expectation entries, 32 receipt
+check refs, 4,000 samples per metric and across records, 512 characters for
+observations packet strings and 64 characters for its decimal tokens. Every
+record validates before filtering. Duplicate JSON keys, unsafe files,
+unsupported schema versions and
+excess inventories are refusals. Old cost money/references retain their original
+domain. Complete OPS-04A cost report validation checks original row/group/ordinal
+conservation, candidate/allocation rules, delegated counts/totals/status/summary
+and source hash/idempotency/fingerprint relationships; it preserves the cost report without
+rewriting it. When `INCOMPLETE_CAPTURE` is absent, nonzero rows cover every page
+from 1 through `page_count`; nonfinal pages share a width from 1 through 200, and
+the final width is from 1 through that width. A complete single page has at most
+200 rows; a complete zero-row report has exactly one page. These predicates
+recognize a possible complete producer shape; they do not authenticate provider
+completeness. Genuine incomplete captures retain their original readable state.
+
+Output asset/schema/policy are `resource_evidence_report`,
+`pulseplate.resource-evidence-report.v1`, `resource-evidence-policy.v1`.
+Ordered upstream assets bind the actual cost-report and observations raw hashes;
+idempotency hashes their canonical asset/schema/policy tuple, and the output
+fingerprint excludes only itself. Encoding follows OPS-04A canonical JSON and
+newline convention. Identical bytes replay without writes or cache.
+
+Exit 0 means processing with visible gaps, exit 1 a readable binding/context
+conflict with no conflicting association, exit 2 constant `INVALID_INPUT`
+refusal. Every output includes literal `authority=none`,
+`mutation_authority=false`, `savings_verified=false`. Full JSON is private;
+fixed operator summary/codes/counts omit identities, amounts, paths and source
+prose. No source authenticity, resource necessity, rightsizing, savings,
+production or merge authority follows. Rollback is stop invocation or reviewed
+bounded revert; servers, data and monitoring are unchanged.
+
+Existing OPS coverage measures all four tools in the same producer/XML/artifact
+and existing 97% changed-line consumer. Missing or empty source inventory fails;
+application total coverage and actual operational/lifecycle outcomes remain
+separate. Keep parent OPS-04 open until its original outcome is proven.
+
+Actual AM11 CA-qualified producer outputs are now selected as receiver data.
+Final C/H consumer admission, current-head gates and merged-main outcomes remain. See [AM11 vendor CA source preparation](../security/CVE-2026-111943-go-trust-store.md#am11-vendor-ca-source-preparation)
+for the exact vendor delta, Q/S byte binding and remaining native proof.
+
+### Adopted controller context — 2026-10-31
+
+PR #2494 integrates merged main `d20922f741f431b6eb3e47386ae944ca441a971e`
+and its actual designated controller
+`dab47fc6153f87e35233e20aa255d97e68a5ed93`. Earlier instructions to create a
+future C/H pair describe the original preparation; they do not require another
+controller for these unchanged protected blobs. Current source, selected AM11
+and old-running cutoff checks remain independent of ordinary publication,
+current-material validation and operational deployment evidence. No deployment
+or new native acceptance is claimed by this synchronization.
