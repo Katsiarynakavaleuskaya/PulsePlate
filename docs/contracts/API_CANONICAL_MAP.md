@@ -73,10 +73,6 @@ These routes remain for compatibility and migration. They must not be described 
 | Compatibility route | Method | Current tier semantics | Canonical target | Status |
 |---|---:|---|---|---|
 | `/api/v1/premium/plan/week-flexible` | POST | PRO | `/api/v1/pro/meal/weekly` | Deprecated PRO bridge |
-| `/api/v1/premium/bmr` | POST | Legacy API key | `/api/v1/pro/nutrition/bmr` | Legacy shim with BMR feature gate |
-| `/api/v1/premium/gaps` | POST | Legacy API key | `/api/v1/pro/nutrition/gaps` | Legacy shim |
-| `/api/v1/premium/targets` | POST | Legacy API key | `/api/v1/pro/nutrition/targets` | Legacy shim |
-| `/api/v1/premium/plate` | POST | Legacy API key | `/api/v1/pro/nutrition/plate` | Legacy shim preserving plate request/response semantics |
 | `/premium_bmr` | POST | Historical public compatibility | `/api/v1/pro/nutrition/bmr` | Retained pending a separate auth and consumer-sunset decision |
 | `/premium_targets` | POST | Legacy app-client credential | `/api/v1/pro/nutrition/targets` | Retained pending a separate root-alias sunset decision |
 | `/api/v1/premium/plan/week` | POST | VIP | `/api/v1/vip/menu/weekly/plan` | Broken naming compatibility route under deprecated namespace |
@@ -86,7 +82,8 @@ These routes remain for compatibility and migration. They must not be described 
 ### Compatibility Notes
 
 - `/api/v1/premium/plan/week` is the most important namespace mismatch: it requires VIP semantics while living under `/premium/*`.
-- Web Nutrition Setup calls `/api/v1/pro/nutrition/bmr`. All four versioned nutrition aliases remain callable. The [retirement rule and one-time LEGACY-FINAL-2A exception](../roadmap/BACKLOG_LEDGER.md#ledger-p2-premium-nutrition-alias-retirement) govern a separate change. Its route diff must preserve the canonical PRO contracts and public OpenAPI.
+- [LEGACY-FINAL-2B](../roadmap/BACKLOG_LEDGER.md#ledger-p2-premium-nutrition-alias-retirement) removes POST `/api/v1/premium/bmr`, `/api/v1/premium/targets`, `/api/v1/premium/plate` and `/api/v1/premium/gaps`. Each returns the ordinary FastAPI 404 without redirect or service dispatch. The corresponding PRO routes above keep their authorization and public OpenAPI contracts.
+- Web Nutrition Setup calls the canonical PRO BMR, targets and plate routes with a server session.
 - `/api/v1/premium/tdee` is not a registered runtime route. TDEE remains part of `BMRResponse` from `/api/v1/pro/nutrition/bmr`; requests to the stale standalone path receive the ordinary FastAPI 404.
 - `/premium_bmr` and `/premium_targets` are separate root-namespace compatibility decisions and are not authorized for removal by the versioned-alias telemetry window.
 - The hidden day/week CSV test/demo aliases under `/api/v1/premium/exports/*`

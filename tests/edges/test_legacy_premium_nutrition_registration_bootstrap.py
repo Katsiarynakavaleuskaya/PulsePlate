@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 import app.main as app_main
 from app.bootstrap.route_family import route_has_dependency_call
-from app.routers import legacy_premium_nutrition
+from app.routers import legacy_premium_nutrition, pro_nutrition_contracts
 from app.effective_routes import (
     is_api_route_candidate,
     iter_effective_route_candidates,
@@ -32,31 +32,22 @@ from app.schemas.premium_contracts import (
 )
 from tests.helpers.module_resolve import resolve_module
 
-_EXPECTED_ROUTE_SPECS = app_main._LEGACY_PREMIUM_NUTRITION_ROUTE_SPECS
+_EXPECTED_ROUTE_SPECS = (
+    ("/premium_bmr", "POST", True),
+    ("/premium_targets", "POST", True),
+)
 _EXPECTED_ROUTE_KEYS = {
     (path, method) for path, method, _include_in_schema in _EXPECTED_ROUTE_SPECS
 }
 _EXPECTED_ROUTE_PATHS = {path for path, _method in _EXPECTED_ROUTE_KEYS}
 _EXPECTED_ENDPOINT_MODULE = "app.routers.legacy_premium_nutrition"
 _EXPECTED_ENDPOINTS = {
-    ("/api/v1/premium/plate", "POST"): "api_premium_plate",
-    ("/api/v1/premium/bmr", "POST"): "api_premium_bmr",
     ("/premium_bmr", "POST"): "premium_bmr_legacy",
-    ("/api/v1/premium/targets", "POST"): "api_who_targets",
     ("/premium_targets", "POST"): "premium_targets_legacy",
-    ("/api/v1/premium/gaps", "POST"): "api_nutrient_gaps",
 }
 _RESPONSE_MODELS = {
-    ("/api/v1/premium/plate", "POST"): PlateResponse,
-    ("/api/v1/premium/bmr", "POST"): BMRResponse,
     ("/premium_bmr", "POST"): BMRResponse,
-    ("/api/v1/premium/targets", "POST"): WHOTargetsResponse,
     ("/premium_targets", "POST"): WHOTargetsResponse,
-    ("/api/v1/premium/gaps", "POST"): NutrientGapsResponse,
-}
-_DEPRECATED_ROUTES = {
-    ("/api/v1/premium/plate", "POST"),
-    ("/api/v1/premium/targets", "POST"),
 }
 _API_KEY_PROTECTED_ROUTES = _EXPECTED_ROUTE_KEYS - {("/premium_bmr", "POST")}
 _PUBLIC_LEGACY_EXCEPTION = ("/premium_bmr", "POST")
@@ -155,7 +146,7 @@ def _assert_premium_routes_registered_once(target_app: FastAPI) -> None:
         assert getattr(endpoint, "__module__", None) == _EXPECTED_ENDPOINT_MODULE
         assert getattr(endpoint, "__name__", None) == _EXPECTED_ENDPOINTS[key]
         assert route.response_model is _RESPONSE_MODELS[key]
-        assert bool(route.deprecated) is (key in _DEPRECATED_ROUTES)
+        assert not route.deprecated
         if key in _API_KEY_PROTECTED_ROUTES:
             assert route_has_dependency_call(route, app_main._get_api_key_dynamic)
         else:
@@ -174,7 +165,17 @@ def test_empty_app_registers_all_legacy_premium_nutrition_routes_once() -> None:
 
 
 def test_bootstrapped_app_registers_all_legacy_premium_nutrition_routes_once() -> None:
+    assert app_main._LEGACY_PREMIUM_NUTRITION_ROUTE_SPECS == _EXPECTED_ROUTE_SPECS
     _assert_premium_routes_registered_once(app_main.app)
+    counts = Counter(
+        (route_path(route), method)
+        for route in iter_effective_route_candidates(app_main.app.routes)
+        if is_api_route_candidate(route)
+        for method in route_methods(route)
+    )
+    for name in ("bmr", "plate", "targets", "gaps"):
+        assert counts[(f"/api/v1/premium/{name}", "POST")] == 0
+        assert counts[(f"/api/v1/pro/nutrition/{name}", "POST")] == 1
 
 
 def test_legacy_premium_nutrition_registration_is_idempotent() -> None:
@@ -217,7 +218,7 @@ def _who_targets_response() -> WHOTargetsResponse:
     )
 
 
-def test_legacy_premium_plate_wrapper_delegates_to_canonical_service(
+def test_pro_nutrition_plate_wrapper_delegates_to_canonical_service(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     req = resolve_module("app.schemas.premium_contracts").PlateRequest(
@@ -244,21 +245,22 @@ def test_legacy_premium_plate_wrapper_delegates_to_canonical_service(
         return expected
 
     monkeypatch.setattr(
-        legacy_premium_nutrition,
+        pro_nutrition_contracts,
         "generate_plate_response",
         _fake_service,
     )
 
-    response = asyncio.run(legacy_premium_nutrition.api_premium_plate(req))
+    response = asyncio.run(pro_nutrition_contracts.pro_nutrition_plate(req))
 
     assert response is expected
     assert captured["request"] is req
 
 
 @pytest.mark.parametrize("field_name", ["height_cm", "weight_kg"])
-def test_retained_plate_rejects_raw_non_finite_measurement_with_exact_422(
+def test_pro_plate_rejects_raw_non_finite_measurement_with_exact_422(
     client: TestClient,
     field_name: str,
+    pro_headers: dict[str, str],
 ) -> None:
     height_cm = "1e309" if field_name == "height_cm" else "168"
     weight_kg = "1e309" if field_name == "weight_kg" else "62"
@@ -269,10 +271,10 @@ def test_retained_plate_rejects_raw_non_finite_measurement_with_exact_422(
     )
 
     response = client.post(
-        "/api/v1/premium/plate",
+        "/api/v1/pro/nutrition/plate",
         content=raw_payload,
         headers={
-            "X-API-Key": "test_key",
+            **pro_headers,
             "Content-Type": "application/json",
         },
     )
@@ -285,7 +287,7 @@ def test_retained_plate_rejects_raw_non_finite_measurement_with_exact_422(
     assert detail[0]["type"] == "float_parsing"
 
 
-def test_legacy_premium_api_bmr_wrapper_delegates_to_canonical_service(
+def test_pro_nutrition_bmr_wrapper_delegates_to_canonical_service(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     req = resolve_module("app.schemas.bmr").BMRRequest(
@@ -316,12 +318,12 @@ def test_legacy_premium_api_bmr_wrapper_delegates_to_canonical_service(
         return expected
 
     monkeypatch.setattr(
-        legacy_premium_nutrition,
+        pro_nutrition_contracts,
         "calculate_bmr_response",
         _fake_canonical_service,
     )
 
-    response = asyncio.run(legacy_premium_nutrition.api_premium_bmr(req))
+    response = asyncio.run(pro_nutrition_contracts.pro_nutrition_bmr(req))
 
     assert response is expected
     assert captured["request"] is req
@@ -404,7 +406,7 @@ def test_legacy_premium_targets_wrapper_delegates_to_canonical_service(
     assert captured["allow_backend_fallback"] is False
 
 
-def test_legacy_premium_api_targets_wrapper_delegates_to_canonical_service(
+def test_pro_nutrition_targets_wrapper_delegates_to_canonical_service(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     payload = {
@@ -424,18 +426,19 @@ def test_legacy_premium_api_targets_wrapper_delegates_to_canonical_service(
         return expected
 
     monkeypatch.setattr(
-        legacy_premium_nutrition,
+        pro_nutrition_contracts,
         "generate_who_targets_response",
         _fake_service,
     )
 
-    response = asyncio.run(legacy_premium_nutrition.api_who_targets(payload))
+    request = WHOTargetsRequest.model_validate(payload)
+    response = asyncio.run(pro_nutrition_contracts.pro_nutrition_targets(request))
 
     assert response is expected
-    assert captured["request"] == WHOTargetsRequest.model_validate(payload)
+    assert captured["request"] is request
 
 
-def test_legacy_premium_gaps_wrapper_delegates_to_canonical_service(
+def test_pro_nutrition_gaps_wrapper_delegates_to_canonical_service(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     req = resolve_module("app.schemas.premium_contracts").NutrientGapsRequest(
@@ -462,12 +465,12 @@ def test_legacy_premium_gaps_wrapper_delegates_to_canonical_service(
         return expected
 
     monkeypatch.setattr(
-        legacy_premium_nutrition,
+        pro_nutrition_contracts,
         "analyze_nutrient_gaps_response",
         _fake_service,
     )
 
-    response = asyncio.run(legacy_premium_nutrition.api_nutrient_gaps(req))
+    response = asyncio.run(pro_nutrition_contracts.pro_nutrition_gaps(req))
 
     assert response is expected
     assert captured["request"] is req
@@ -492,7 +495,7 @@ def test_legacy_premium_nutrition_source_routes_preserve_metadata() -> None:
 
         assert route_include_in_schema(route) is include_in_schema
         assert route.response_model is _RESPONSE_MODELS[key]
-        assert bool(route.deprecated) is (key in _DEPRECATED_ROUTES)
+        assert not route.deprecated
         if key in _API_KEY_PROTECTED_ROUTES:
             assert route_has_dependency_call(route, app_main._get_api_key_dynamic)
         else:

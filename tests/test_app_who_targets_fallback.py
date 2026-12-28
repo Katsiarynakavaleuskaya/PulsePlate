@@ -1,13 +1,10 @@
-"""Compatibility-path tests for WHO targets fallback and safety handling."""
+"""Service tests for WHO targets fallback and safety handling."""
 
 from __future__ import annotations
-
-import asyncio
 
 import pytest
 from fastapi import HTTPException
 
-from app.routers.legacy_premium_nutrition import api_who_targets
 from app.schemas.premium_contracts import WHOTargetsRequest
 from app.services import pro_nutrition_targets as service
 from core.bmr import FALLBACK_BMR_KCAL_PER_KG_PER_DAY
@@ -33,7 +30,7 @@ def _request(
     )
 
 
-def test_api_who_targets_value_error_uses_loss_fallback(
+def test_who_targets_value_error_uses_loss_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def _reject(_profile: object) -> object:
@@ -42,7 +39,7 @@ def test_api_who_targets_value_error_uses_loss_fallback(
     monkeypatch.setattr(service.nutrition_recommendations, "build_nutrition_targets", _reject)
     request = _request(goal="loss", life_stage="pregnant")
 
-    response = asyncio.run(api_who_targets(request.model_dump()))
+    response = service.generate_who_targets_response(request)
 
     tdee = int(
         FALLBACK_BMR_KCAL_PER_KG_PER_DAY * request.weight_kg * get_activity_factor(request.activity)
@@ -52,7 +49,7 @@ def test_api_who_targets_value_error_uses_loss_fallback(
     assert any(warning["code"] == "pregnant" for warning in response.warnings)
 
 
-def test_api_who_targets_import_error_uses_gain_fallback(
+def test_who_targets_import_error_uses_gain_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def _unavailable(_profile: object) -> object:
@@ -65,7 +62,7 @@ def test_api_who_targets_import_error_uses_gain_fallback(
     )
     request = _request(sex="male", weight_kg=78, activity="light", goal="gain")
 
-    response = asyncio.run(api_who_targets(request.model_dump()))
+    response = service.generate_who_targets_response(request)
 
     tdee = int(
         FALLBACK_BMR_KCAL_PER_KG_PER_DAY * request.weight_kg * get_activity_factor(request.activity)
@@ -74,7 +71,7 @@ def test_api_who_targets_import_error_uses_gain_fallback(
     assert response.warnings == []
 
 
-def test_api_who_targets_unexpected_failure_is_not_false_200(
+def test_who_targets_unexpected_failure_is_not_false_200(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def _crash(_profile: object) -> object:
@@ -83,14 +80,14 @@ def test_api_who_targets_unexpected_failure_is_not_false_200(
     monkeypatch.setattr(service.nutrition_recommendations, "build_nutrition_targets", _crash)
 
     with pytest.raises(HTTPException) as raised:
-        asyncio.run(api_who_targets(_request().model_dump()))
+        service.generate_who_targets_response(_request())
 
     assert raised.value.status_code == 500
     assert raised.value.detail == service.WHO_TARGETS_CALCULATION_FAILED_DETAIL
     assert "sensitive backend details" not in str(raised.value.detail)
 
 
-def test_api_who_targets_returns_safety_warnings(
+def test_who_targets_returns_safety_warnings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -99,12 +96,12 @@ def test_api_who_targets_returns_safety_warnings(
         lambda _targets: ["hydrate more"],
     )
 
-    response = asyncio.run(api_who_targets(_request().model_dump()))
+    response = service.generate_who_targets_response(_request())
 
     assert {"code": "safety", "message": "hydrate more"} in response.warnings
 
 
-def test_api_who_targets_safety_failure_is_fail_closed(
+def test_who_targets_safety_failure_is_fail_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def _fail_closed(_targets: object) -> object:
@@ -117,7 +114,7 @@ def test_api_who_targets_safety_failure_is_fail_closed(
     )
 
     with pytest.raises(HTTPException) as raised:
-        asyncio.run(api_who_targets(_request().model_dump()))
+        service.generate_who_targets_response(_request())
 
     assert raised.value.status_code == 500
     assert raised.value.detail == service.WHO_TARGETS_SAFETY_VALIDATION_FAILED_DETAIL
