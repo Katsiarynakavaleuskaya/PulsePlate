@@ -174,8 +174,10 @@ class TestCoverage97UltimateBoost:
             assert response.status_code in [200, 401, 403, 404]
 
     def test_app_coverage_ultimate_boost_missing_lines_242_246_247(
-        self, premium_disabled_environment
-    ):
+        self,
+        premium_disabled_environment: None,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Тест покрытия app.py строк 242-246, 247 - premium disabled с различными endpoints"""
         import app
 
@@ -184,7 +186,6 @@ class TestCoverage97UltimateBoost:
         # Тест с отключенными premium функциями
         premium_endpoints = [
             "/api/v1/premium/enhanced-plate",
-            "/api/v1/premium/targets",
             "/api/v1/premium/week",
         ]
 
@@ -195,6 +196,30 @@ class TestCoverage97UltimateBoost:
                 headers={"X-API-Key": "test_key"},
             )
             assert response.status_code in [404, 503, 422]
+
+        targets_path = "/api/v1/pro/nutrition/targets"
+        profile = {
+            "sex": "female",
+            "age": 30,
+            "height_cm": 168,
+            "weight_kg": 60,
+            "activity": "moderate",
+            "goal": "maintain",
+            "life_stage": "adult",
+            "lang": "en",
+        }
+        accepted = client.post(targets_path, json=profile, headers=pro_headers)
+        assert accepted.status_code == 200
+        assert accepted.headers["content-type"].startswith("application/json")
+        assert accepted.json()["kcal_daily"] > 0
+
+        response = client.post(targets_path, json={**profile, "test": "data"}, headers=pro_headers)
+        assert response.status_code == 422
+        assert response.headers["content-type"].startswith("application/json")
+        errors = response.json()["detail"]
+        assert len(errors) == 1
+        assert errors[0]["loc"] == ["body", "test"]
+        assert errors[0]["type"] == "extra_forbidden"
 
     def test_app_coverage_ultimate_boost_missing_lines_252_256(self, test_environment):
         """Тест покрытия app.py строк 252-256 - статус коды с различными сценариями"""
@@ -358,7 +383,11 @@ class TestCoverage97UltimateBoost:
             )
             assert response.status_code in [200, 422, 404]
 
-    def test_app_coverage_ultimate_boost_missing_lines_1115_1118(self, test_environment):
+    def test_app_coverage_ultimate_boost_missing_lines_1115_1118(
+        self,
+        test_environment: None,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Тест покрытия app.py строк 1115-1118 - premium targets endpoint с различными данными"""
         import app
 
@@ -375,11 +404,11 @@ class TestCoverage97UltimateBoost:
 
         for scenario in targets_scenarios:
             response = client.post(
-                "/api/v1/premium/targets",
+                "/api/v1/pro/nutrition/targets",
                 json=scenario,
-                headers={"X-API-Key": "test_key"},
+                headers=pro_headers,
             )
-            assert response.status_code in [200, 422, 503, 404]
+            assert response.status_code == 422
 
     def test_app_coverage_ultimate_boost_missing_lines_1121_1124(self, test_environment):
         """Тест покрытия app.py строк 1121-1124 - premium week endpoint с различными данными"""

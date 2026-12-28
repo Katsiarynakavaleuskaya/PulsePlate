@@ -1656,16 +1656,16 @@ def test_canonical_plate_runtime_has_no_legacy_imports(relative_path: str) -> No
     assert all(not name.startswith("legacy_app.") for name in imported_modules)
 
 
-def test_retained_plate_handler_has_no_legacy_imports() -> None:
-    """Unrelated BMR shims do not weaken retained Plate ownership."""
+def test_pro_plate_handler_has_no_legacy_imports() -> None:
+    """Unrelated BMR shims do not weaken PRO Plate ownership."""
 
-    source = (_REPO_ROOT / "app/routers/legacy_premium_nutrition.py").read_text(encoding="utf-8")
+    source = (_REPO_ROOT / "app/routers/pro_nutrition_contracts.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     handler = next(
         node
         for node in tree.body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and node.name == "api_premium_plate"
+        and node.name == "pro_nutrition_plate"
     )
 
     assert all(

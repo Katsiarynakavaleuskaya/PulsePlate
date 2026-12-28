@@ -63,7 +63,7 @@ def test_bmi_endpoint_value_error(production_client: TestClient) -> None:
     assert response.status_code in (400, 422)
 
 
-def test_premium_bmr_403_if_feature_flag(
+def test_pro_bmr_503_if_feature_disabled(
     production_client: TestClient,
     pro_headers: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
@@ -71,9 +71,10 @@ def test_premium_bmr_403_if_feature_flag(
     """Проверяет 503 Service Unavailable если FEATURE_PREMIUM_NUTRITION=0."""
     monkeypatch.setenv("FEATURE_PREMIUM_NUTRITION", "0")
     payload = {"weight_kg": 70, "height_cm": 170, "age": 30, "sex": "male", "activity": "sedentary"}
-    response = production_client.post("/api/v1/premium/bmr", json=payload, headers=pro_headers)
-    # If API key is invalid, expect 403, else 503
-    assert response.status_code in [503, 403]
+    response = production_client.post(
+        "/api/v1/pro/nutrition/bmr", json=payload, headers=pro_headers
+    )
+    assert response.status_code == 503
 
 
 # NOTE (CI trust): `test_no_calculate_all_bmr` was removed in PR-602.

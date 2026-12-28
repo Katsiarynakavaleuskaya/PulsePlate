@@ -6,6 +6,7 @@ EN: Middleware for collecting Prometheus metrics on HTTP requests.
 Metrics collected:
 - http_requests_total{method, route, status}: Total request count
 - http_request_duration_seconds{method, route, status}: Request latency histogram
+- premium_alias_post_{bmr,targets,plate,gaps}_total{status}: Exact ASGI POST ingress
 
 Excluded paths: /metrics, /health, /ready, /health/db (to avoid noise)
 """
@@ -39,6 +40,14 @@ PREMIUM_ALIAS_ZERO_SERIES: tuple[tuple[str, str, str], ...] = (
     ("POST", "/api/v1/premium/plate", "200"),
     ("POST", "/api/v1/premium/gaps", "200"),
 )
+
+# These series survive route removal. Neither paths nor client data become labels.
+_PREMIUM_ALIAS_POST_COUNTERS = {
+    "/api/v1/premium/bmr": "premium_alias_post_bmr_total",
+    "/api/v1/premium/targets": "premium_alias_post_targets_total",
+    "/api/v1/premium/plate": "premium_alias_post_plate_total",
+    "/api/v1/premium/gaps": "premium_alias_post_gaps_total",
+}
 
 # Always defined (even if Prometheus is unavailable)
 EXCLUDED_ROUTE_TEMPLATES: set[str] = {"/metrics", "/health", "/ready", "/health/db"}
@@ -82,6 +91,10 @@ class _Counter(Protocol):
     def labels(self, *, method: str, route: str, status: str) -> _CounterChild: ...
 
 
+class _StatusCounter(Protocol):
+    def labels(self, *, status: str) -> _CounterChild: ...
+
+
 class _HistogramChild(Protocol):
     def observe(self, amount: float) -> None: ...
 
@@ -103,6 +116,7 @@ class _Gauge(Protocol):
 @dataclass(frozen=True)
 class _Metrics:
     requests_total: _Counter
+    premium_alias_posts: dict[str, _StatusCounter]
     request_duration_seconds: _Histogram
     ws_connect_total: Any
     ws_messages_total: Any
@@ -210,6 +224,16 @@ def _build_metrics() -> _Metrics | None:
                 registry=staging_registry,
             ),
         )
+        premium_alias_posts: dict[str, _StatusCounter] = {}
+        for path, name in _PREMIUM_ALIAS_POST_COUNTERS.items():
+            counter = Counter(
+                name,
+                "POST requests to the versioned premium alias by HTTP status",
+                labelnames=("status",),
+                registry=staging_registry,
+            )
+            counter.labels(status="404").inc(0)
+            premium_alias_posts[path] = counter
         _seed_premium_alias_zero_series(requests_total)
         REGISTRY.register(staging_registry)
     except ValueError:
@@ -221,6 +245,7 @@ def _build_metrics() -> _Metrics | None:
 
     return _Metrics(
         requests_total=requests_total,
+        premium_alias_posts=premium_alias_posts,
         request_duration_seconds=request_duration_seconds,
         ws_connect_total=ws_connect_total,
         ws_messages_total=ws_messages_total,
@@ -475,6 +500,10 @@ async def metrics_middleware(request: Request, call_next: RequestResponseEndpoin
 
     start = perf_counter()
     method = request.method
+    # Capture the exact decoded ingress path before downstream routing can change it.
+    alias_counter = (
+        metrics.premium_alias_posts.get(request.scope["path"]) if method == "POST" else None
+    )
 
     status = "500"
     try:
@@ -486,6 +515,12 @@ async def metrics_middleware(request: Request, call_next: RequestResponseEndpoin
         status = "500"
         raise
     finally:
+        if alias_counter is not None:
+            try:
+                alias_counter.labels(status=status).inc()
+            except Exception:
+                logger.warning("Premium alias ingress counter update failed")
+
         # Route extraction: AFTER call_next (when route is resolved by router)
         # Route is reliably available only after downstream routing ran
         route = _route_template(request)

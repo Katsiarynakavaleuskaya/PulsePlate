@@ -555,9 +555,8 @@ class TestAppSpecificCoverage96:
             "lang": "en",
         }
 
-        response = self.client.post("/api/v1/premium/bmr", json=payload)
-        # In test environment with mocked auth: accessible
-        assert response.status_code in [200, 403, 422]
+        response = self.client.post("/api/v1/pro/nutrition/bmr", json=payload)
+        assert response.status_code == 401
 
     def test_api_v1_premium_targets_endpoint_without_auth(self) -> None:
         """Test API v1 premium targets endpoint requires authentication."""
@@ -571,9 +570,8 @@ class TestAppSpecificCoverage96:
             "lang": "en",
         }
 
-        response = self.client.post("/api/v1/premium/targets", json=payload)
-        # In test environment with mocked auth: accessible
-        assert response.status_code in [200, 403, 422]
+        response = self.client.post("/api/v1/pro/nutrition/targets", json=payload)
+        assert response.status_code == 401
 
     def test_api_v1_premium_plate_endpoint_without_auth(self) -> None:
         """Test API v1 premium plate endpoint requires authentication."""
@@ -587,9 +585,8 @@ class TestAppSpecificCoverage96:
             "lang": "en",
         }
 
-        response = self.client.post("/api/v1/premium/plate", json=payload)
-        # In test environment with mocked auth: accessible
-        assert response.status_code in [200, 403, 422]
+        response = self.client.post("/api/v1/pro/nutrition/plate", json=payload)
+        assert response.status_code == 401
 
     def test_api_v1_premium_plan_week_endpoint_without_auth(self) -> None:
         """Test API v1 premium plan week endpoint requires authentication."""
@@ -619,9 +616,8 @@ class TestAppSpecificCoverage96:
             "lang": "en",
         }
 
-        response = self.client.post("/api/v1/premium/gaps", json=payload)
-        # In test environment with mocked auth: accessible
-        assert response.status_code in [200, 403, 422]
+        response = self.client.post("/api/v1/pro/nutrition/gaps", json=payload)
+        assert response.status_code == 401
 
     def test_api_v1_admin_endpoints(self) -> None:
         """Admin routes reject missing credentials before scheduler access."""

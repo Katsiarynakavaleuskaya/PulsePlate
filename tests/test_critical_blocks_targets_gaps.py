@@ -11,9 +11,7 @@ from app.middleware.api_tiers import TEST_KEY_PRO, TEST_KEY_VIP
 from app.security.web_session import WEB_SESSION_COOKIE_NAME
 from app.services import pro_nutrition_targets as service
 
-_TARGETS_PATH = "/api/v1/premium/targets"
 _STRICT_TARGETS_PATH = "/premium_targets"
-_GAPS_PATH = "/api/v1/premium/gaps"
 _PRO_TARGETS_PATH = "/api/v1/pro/nutrition/targets"
 _PRO_GAPS_PATH = "/api/v1/pro/nutrition/gaps"
 _AUTH_HEADER_VALUE = "targets-gaps-test-value"
@@ -79,11 +77,12 @@ def _gaps_payload(**profile_overrides: object) -> dict[str, object]:
         _profile(life_stage="pregnant", lang="ru"),
     ],
 )
-def test_premium_targets_real_profiles_return_exact_contract(
+def test_pro_targets_real_profiles_return_exact_contract(
     client: TestClient,
+    pro_headers: dict[str, str],
     profile: dict[str, object],
 ) -> None:
-    response = client.post(_TARGETS_PATH, headers=_headers(), json=profile)
+    response = client.post(_PRO_TARGETS_PATH, headers=pro_headers, json=profile)
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/json")
@@ -103,11 +102,12 @@ def test_premium_targets_real_profiles_return_exact_contract(
         {**_profile(), "unexpected": "field"},
     ],
 )
-def test_premium_targets_invalid_payloads_are_exact_422(
+def test_pro_targets_invalid_payloads_are_exact_422(
     client: TestClient,
+    pro_headers: dict[str, str],
     invalid_profile: dict[str, object],
 ) -> None:
-    response = client.post(_TARGETS_PATH, headers=_headers(), json=invalid_profile)
+    response = client.post(_PRO_TARGETS_PATH, headers=pro_headers, json=invalid_profile)
 
     assert response.status_code == 422
     assert response.headers["content-type"].startswith("application/json")
@@ -184,30 +184,32 @@ def test_pro_targets_finite_measurements_still_work(client: TestClient) -> None:
     assert response.json()["kcal_daily"] > 0
 
 
-def test_targets_missing_builder_preserves_alias_divergence(
+def test_targets_missing_builder_preserves_root_divergence(
     client: TestClient,
+    pro_headers: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(service.nutrition_recommendations, "build_nutrition_targets", None)
 
-    canonical_alias = client.post(_TARGETS_PATH, headers=_headers(), json=_profile())
+    canonical = client.post(_PRO_TARGETS_PATH, headers=pro_headers, json=_profile())
     strict_legacy = client.post(_STRICT_TARGETS_PATH, headers=_headers(), json=_profile())
 
-    assert canonical_alias.status_code == 200
+    assert canonical.status_code == 200
     assert strict_legacy.status_code == 503
     assert strict_legacy.headers["content-type"].startswith("application/json")
     assert strict_legacy.json() == {"detail": service.WHO_TARGETS_UNAVAILABLE_DETAIL}
 
 
 @pytest.mark.parametrize(("lang", "prefix"), [("ru", "Для "), ("es", "Para ")])
-def test_premium_gaps_real_profiles_use_localized_food_first_recommendations(
+def test_pro_gaps_real_profiles_use_localized_food_first_recommendations(
     client: TestClient,
+    pro_headers: dict[str, str],
     lang: str,
     prefix: str,
 ) -> None:
     response = client.post(
-        _GAPS_PATH,
-        headers=_headers(),
+        _PRO_GAPS_PATH,
+        headers=pro_headers,
         json=_gaps_payload(lang=lang),
     )
 
@@ -356,13 +358,14 @@ def test_pro_gaps_invalid_header_does_not_fall_back_to_valid_cookie(
     assert response.json() == {"detail": "API key does not have PRO tier access"}
 
 
-def test_premium_gaps_unavailable_analyzer_is_exact_503(
+def test_pro_gaps_unavailable_analyzer_is_exact_503(
     client: TestClient,
+    pro_headers: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(service, "_resolve_nutrient_gaps_analyzer", lambda: None)
 
-    response = client.post(_GAPS_PATH, headers=_headers(), json=_gaps_payload())
+    response = client.post(_PRO_GAPS_PATH, headers=pro_headers, json=_gaps_payload())
 
     assert response.status_code == 503
     assert response.headers["content-type"].startswith("application/json")
@@ -377,16 +380,17 @@ def test_premium_gaps_unavailable_analyzer_is_exact_503(
         pytest.param(float("inf"), id="infinity"),
     ],
 )
-def test_premium_gaps_rejects_invalid_consumed_values_as_exact_400(
+def test_pro_gaps_rejects_invalid_consumed_values_as_exact_400(
     client: TestClient,
+    pro_headers: dict[str, str],
     invalid_value: float,
 ) -> None:
     payload = _gaps_payload()
     payload["consumed_nutrients"] = {"iron_mg": invalid_value}
 
     response = client.post(
-        _GAPS_PATH,
-        headers={**_headers(), "Content-Type": "application/json"},
+        _PRO_GAPS_PATH,
+        headers={**pro_headers, "Content-Type": "application/json"},
         content=json.dumps(payload, allow_nan=True),
     )
 
@@ -395,10 +399,13 @@ def test_premium_gaps_rejects_invalid_consumed_values_as_exact_400(
     assert response.json() == {"detail": service.INVALID_NUTRIENT_GAPS_INPUT_DETAIL}
 
 
-def test_premium_gaps_invalid_profile_is_exact_422(client: TestClient) -> None:
+def test_pro_gaps_invalid_profile_is_exact_422(
+    client: TestClient,
+    pro_headers: dict[str, str],
+) -> None:
     response = client.post(
-        _GAPS_PATH,
-        headers=_headers(),
+        _PRO_GAPS_PATH,
+        headers=pro_headers,
         json=_gaps_payload(age=-10),
     )
 
@@ -407,8 +414,9 @@ def test_premium_gaps_invalid_profile_is_exact_422(client: TestClient) -> None:
     assert response.json()["detail"]
 
 
-def test_premium_gaps_rejects_nested_infinite_weight_before_core_calls(
+def test_pro_gaps_rejects_nested_infinite_weight_before_core_calls(
     client: TestClient,
+    pro_headers: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     core_calls: list[str] = []
@@ -430,8 +438,8 @@ def test_premium_gaps_rejects_nested_infinite_weight_before_core_calls(
     payload = _gaps_payload(weight_kg=float("inf"))
 
     response = client.post(
-        _GAPS_PATH,
-        headers={**_headers(), "Content-Type": "application/json"},
+        _PRO_GAPS_PATH,
+        headers={**pro_headers, "Content-Type": "application/json"},
         content=json.dumps(payload, allow_nan=True),
     )
 
@@ -443,20 +451,12 @@ def test_premium_gaps_rejects_nested_infinite_weight_before_core_calls(
     assert core_calls == []
 
 
-@pytest.mark.parametrize(
-    "path",
-    [_TARGETS_PATH, _STRICT_TARGETS_PATH, _GAPS_PATH],
-)
 @pytest.mark.parametrize("headers", [{}, _headers("wrong-key")])
-def test_targets_and_gaps_api_key_guard_is_exact_403(
+def test_targets_root_api_key_guard_is_exact_403(
     client: TestClient,
-    path: str,
     headers: dict[str, str],
 ) -> None:
-    payload = _gaps_payload() if path == _GAPS_PATH else _profile()
-
-    response = client.post(path, headers=headers, json=payload)
-
+    response = client.post(_STRICT_TARGETS_PATH, headers=headers, json=_profile())
     assert response.status_code == 403
 
 

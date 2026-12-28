@@ -1,21 +1,15 @@
-import os
-from typing import cast
-
+import pytest
 from fastapi.testclient import TestClient
-from starlette.types import ASGIApp
 
 
-def test_vip_plate_and_targets_smoke(monkeypatch):
-    import app as apppkg
-
-    # Enable premium features and provide API key
+def test_vip_plate_and_targets_smoke(
+    client: TestClient,
+    vip_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("FEATURE_PREMIUM_NUTRITION", "true")
     monkeypatch.setenv("API_KEY", "test-key")
     monkeypatch.setenv("APP_ENV", "test")
-
-    client = TestClient(cast(ASGIApp, apppkg.app))
-
-    headers = {"X-API-Key": os.getenv("API_KEY", "test-key")}
 
     plate_payload = {
         "sex": "male",
@@ -25,8 +19,8 @@ def test_vip_plate_and_targets_smoke(monkeypatch):
         "activity": "moderate",
         "goal": "maintain",
     }
-    r1 = client.post("/api/v1/premium/plate", json=plate_payload, headers=headers)
-    assert r1.status_code in (200, 503)
+    r1 = client.post("/api/v1/pro/nutrition/plate", json=plate_payload, headers=vip_headers)
+    assert r1.status_code == 200
 
     targets_payload = {
         "sex": "male",
@@ -37,9 +31,9 @@ def test_vip_plate_and_targets_smoke(monkeypatch):
         "goal": "maintain",
         "life_stage": "adult",
     }
-    r2 = client.post("/api/v1/premium/targets", json=targets_payload, headers=headers)
-    assert r2.status_code in (200, 503)
+    r2 = client.post("/api/v1/pro/nutrition/targets", json=targets_payload, headers=vip_headers)
+    assert r2.status_code == 200
 
     # Admin status path to execute scheduler branch
-    r3 = client.get("/api/v1/admin/status", headers=headers)
+    r3 = client.get("/api/v1/admin/status", headers={"X-API-Key": "test-key"})
     assert r3.status_code in (200, 503)

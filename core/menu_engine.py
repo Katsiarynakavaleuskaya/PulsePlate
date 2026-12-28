@@ -567,7 +567,7 @@ def analyze_nutrient_gaps(
     EN: Analyzes nutrient gaps and suggests solutions.
 
     This function provides detailed gap analysis that can be used
-    by the /api/v1/premium/gaps endpoint.
+    by the /api/v1/pro/nutrition/gaps endpoint.
     """
     coverage = score_nutrient_coverage(consumed, targets)
     gaps = {}
