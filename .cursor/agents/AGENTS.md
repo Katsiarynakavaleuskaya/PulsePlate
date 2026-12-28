@@ -84,7 +84,7 @@ transport and model choice do not grant implementation ownership.
 
 ### Sync Rules
 
-- If agent file added/renamed: update coordinator "Available Agents" section in same PR
+- When adding or renaming a role, follow the [agent index sync rule](../../docs/agents/index.md#sync-rule) and keep its inventory and routing references consistent.
 - If agent capabilities change: update agent file only (coordinator references, doesn't duplicate)
 - If missing agent doc: record in `docs/roadmap/BACKLOG_LEDGER.md`
 - If business-cluster ownership changes, sync every file listed in **Business-Cluster Sync Targets** in the same PR
@@ -156,7 +156,7 @@ Coordinator enforces project quality gates; see root `AGENTS.md` (policy) and `R
 1. **Router-only coordinator:** Coordinator routes and synthesizes, doesn't duplicate capabilities
 2. **Single source of truth:** Agent files own capabilities, coordinator references them
 3. **No duplication:** Process in `AGENTS.md`, workflow in `docs/orchestration/`, capabilities in agent files
-4. **Sync rules:** Changes to agent files trigger coordinator updates in same PR
+4. **Sync rules:** Maintain discovery in the canonical index and capabilities in the owning role card.
 
 ---
 

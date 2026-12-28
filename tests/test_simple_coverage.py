@@ -80,9 +80,9 @@ class TestPremiumEndpoints:
         client = TestClient(app)
 
         endpoints = [
-            "/api/v1/premium/plate",
-            "/api/v1/premium/targets",
-            "/api/v1/premium/bmr",
+            "/api/v1/pro/nutrition/plate",
+            "/api/v1/pro/nutrition/targets",
+            "/api/v1/pro/nutrition/bmr",
             "/api/v1/weekly-menu",
         ]
 
@@ -91,22 +91,24 @@ class TestPremiumEndpoints:
                 endpoint, json={"sex": "female", "age": 25, "height_cm": 165, "weight_kg": 60}
             )
             # Должен требовать авторизацию или вернуть ошибку
-            assert response.status_code in [403, 404, 422]
+            assert response.status_code == (404 if endpoint == "/api/v1/weekly-menu" else 401)
 
-    def test_premium_endpoints_with_auth(self) -> None:
+    def test_premium_endpoints_with_auth(self, pro_headers: dict[str, str]) -> None:
         """Тест премиум эндпоинтов с авторизацией"""
         client = TestClient(app)
 
-        endpoints = ["/api/v1/premium/plate", "/api/v1/premium/targets"]
+        endpoints = ["/api/v1/pro/nutrition/plate", "/api/v1/pro/nutrition/targets"]
 
         for endpoint in endpoints:
             response = client.post(
                 endpoint,
                 json={"sex": "female", "age": 25, "height_cm": 165, "weight_kg": 60},
-                headers={"X-API-Key": "test-key"},
+                headers=pro_headers,
             )
-            # Может быть 200 (success), 422 (validation), 503 (service unavailable)
-            assert response.status_code in [200, 422, 503, 403]
+            assert response.status_code == 422
+            assert response.headers["content-type"].startswith("application/json")
+            assert response.json()["detail"][0]["loc"] == ["body", "activity"]
+            assert response.json()["detail"][0]["type"] == "missing"
 
 
 class TestFeatureFlags:

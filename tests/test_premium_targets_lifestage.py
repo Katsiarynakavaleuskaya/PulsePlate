@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-RU: Тест предупреждений по жизненным этапам для /api/v1/premium/targets.
-EN: Test life stage warnings for /api/v1/premium/targets.
+RU: Тест предупреждений по жизненным этапам для /api/v1/pro/nutrition/targets.
+EN: Test life stage warnings for /api/v1/pro/nutrition/targets.
 """
 
 import pytest
@@ -23,6 +23,7 @@ def test_life_stage_warnings(
     client: TestClient,
     case: dict[str, object],
     lang: str,
+    pro_headers: dict[str, str],
 ) -> None:
     """Test that life stage warnings are generated correctly."""
     payload = {
@@ -35,7 +36,7 @@ def test_life_stage_warnings(
         "life_stage": case["life_stage"],
         "lang": lang,
     }
-    resp = client.post("/api/v1/premium/targets", json=payload, headers={"X-API-Key": "test_key"})
+    resp = client.post("/api/v1/pro/nutrition/targets", json=payload, headers=pro_headers)
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("application/json")
     data = resp.json()
@@ -56,6 +57,7 @@ def test_life_stage_warnings(
 
 def test_life_stage_warnings_no_warnings(
     client: TestClient,
+    pro_headers: dict[str, str],
 ) -> None:
     """Test that no life-stage warnings are generated for a normal adult."""
     payload = {
@@ -68,7 +70,7 @@ def test_life_stage_warnings_no_warnings(
         "life_stage": "adult",
         "lang": "en",
     }
-    resp = client.post("/api/v1/premium/targets", json=payload, headers={"X-API-Key": "test_key"})
+    resp = client.post("/api/v1/pro/nutrition/targets", json=payload, headers=pro_headers)
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("application/json")
     data = resp.json()
@@ -82,6 +84,7 @@ def test_life_stage_warnings_no_warnings(
 
 def test_life_stage_warnings_localization(
     client: TestClient,
+    pro_headers: dict[str, str],
 ) -> None:
     """Test that warnings are properly localized."""
     payload = {
@@ -94,7 +97,7 @@ def test_life_stage_warnings_localization(
         "life_stage": "teen",
         "lang": "ru",
     }
-    resp = client.post("/api/v1/premium/targets", json=payload, headers={"X-API-Key": "test_key"})
+    resp = client.post("/api/v1/pro/nutrition/targets", json=payload, headers=pro_headers)
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("application/json")
     data = resp.json()

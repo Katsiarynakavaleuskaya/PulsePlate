@@ -13,7 +13,6 @@ from pathlib import Path
 
 # Request-path files that must not use legacy BMI helpers
 REQUEST_PATH_FILES = [
-    Path("legacy_app.py"),
     Path("app/routers/bmi.py"),
     Path("app/routers/bmi_compat.py"),
     Path("app/schemas/bmi_compat.py"),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import base64
 import hashlib
 import json
 import os
@@ -783,7 +784,7 @@ def test_ci_pre_commit_seed_lifecycle_preserves_failures_and_observes_created_ho
     assert step["timeout-minutes"] == "${{ fromJSON(env.ALERTMANAGER_LINT_CHECK_MINUTES) }}"
     lint = _load_workflow(".github/workflows/ci.yml")["jobs"]["lint"]
     assert lint["env"]["ALERTMANAGER_LINT_CHECK_MINUTES"] == (
-        "${{ vars.CI_LINT_CHECKS_TIMEOUT_MINUTES || '60' }}"
+        "${{ vars.CI_LINT_CHECKS_TIMEOUT_MINUTES || '150' }}"
     )
     assert step["env"] == {
         "SKIP": "no-commit-to-branch",
@@ -1327,6 +1328,7 @@ def test_canonical_ci_and_docker_use_supply_chain_guardrails() -> None:
     assert "!requirements-docker-runtime.in" in dockerignore_text
     assert "!requirements-docker-runtime.txt" in dockerignore_text
     assert "!requirements-ci-lite.txt" in dockerignore_text
+    assert "!requirements-test.txt" in dockerignore_text
     assert "!constraints.txt" in dockerignore_text
     assert "!scripts/ci/check_python_startup_hooks.py" in dockerignore_text
     assert "!scripts/ci/emergency_python_wheels.json" in dockerignore_text
@@ -1335,7 +1337,10 @@ def test_canonical_ci_and_docker_use_supply_chain_guardrails() -> None:
         "COPY requirements.txt requirements-ci-lite.txt requirements-docker-runtime.txt constraints.txt ./"
         in docker_text
     )
-    assert "COPY requirements.txt requirements-dev.txt constraints.txt ./" in docker_text
+    assert (
+        "COPY requirements.txt requirements-test.txt requirements-dev.txt constraints.txt ./"
+        in docker_text
+    )
     production_root_index = docker_text.index("FROM runtime-base AS production")
     switch_to_root_index = docker_text.index("USER root", production_root_index)
     uninstall_pip_index = docker_text.index("/opt/venv/bin/python -m pip uninstall -y pip")
@@ -2625,7 +2630,9 @@ print('synthetic scanner stderr', file=sys.stderr)
     return fake_bin, log
 
 
-def _run_strict_audit_shell(tmp_path: Path, fake_bin: Path) -> subprocess.CompletedProcess[str]:
+def _run_strict_audit_shell(
+    tmp_path: Path, fake_bin: Path, *args: str
+) -> subprocess.CompletedProcess[str]:
     env = {
         "CI": "1",
         "HOME": str(tmp_path / "controller-home"),
@@ -2646,7 +2653,7 @@ def _run_strict_audit_shell(tmp_path: Path, fake_bin: Path) -> subprocess.Comple
         "PATH": os.pathsep.join((str(fake_bin), "/usr/bin", "/bin", "/usr/sbin", "/sbin")),
     }
     return subprocess.run(
-        ["/bin/bash", str(REPO_ROOT / "scripts/ci_pip_audit.sh")],
+        ["/bin/bash", str(REPO_ROOT / "scripts/ci_pip_audit.sh"), *args],
         cwd=tmp_path,
         env=env,
         text=True,
@@ -2659,6 +2666,76 @@ def _run_strict_audit_shell(tmp_path: Path, fake_bin: Path) -> subprocess.Comple
 def _strict_audit_outputs(log: Path) -> list[str]:
     commands = [json.loads(line) for line in log.read_text().splitlines()]
     return [command[command.index("-o") + 1] for command in commands]
+
+
+def _pre_push_audit_arguments() -> list[str]:
+    config = yaml.safe_load((REPO_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
+    (hook,) = [
+        hook for repo in config["repos"] for hook in repo["hooks"] if hook["id"] == "pip-audit"
+    ]
+    return [*hook["entry"].split()[2:], *hook["args"]]
+
+
+def test_pre_push_audit_keeps_runtime_scope_timeout_and_private_reports(tmp_path: Path) -> None:
+    fake_bin, log = _fake_strict_auditor(tmp_path)
+    result = _run_strict_audit_shell(tmp_path, fake_bin, *_pre_push_audit_arguments())
+    assert result.returncode == 0, result.stderr
+    (line,) = log.read_text().splitlines()
+    command = json.loads(line)
+    output = Path(command[-1])
+    assert output.parent.parent == (tmp_path / "temporary").resolve()
+    assert output.parent.stat().st_mode & 0o077 == 0
+    assert output.name.startswith("pip-audit-requirements-")
+    assert not list(tmp_path.glob("pip-audit-*"))
+    assert command[2:] == [
+        "--no-deps",
+        "--disable-pip",
+        "--strict",
+        "--timeout",
+        "60",
+        "-f",
+        "json",
+        "-o",
+        str(output),
+    ]
+    evidence = json.loads(output.with_suffix(".evidence.json").read_bytes())
+    assert evidence["scanner_argv"] == [str(fake_bin / "pip-audit"), *command]
+    assert evidence["passed"] is True
+    stderr = output.with_suffix(".stderr.log").read_bytes()
+    assert base64.b64decode(evidence["raw_stderr_base64"], validate=True) == stderr
+    assert hashlib.sha256(stderr).hexdigest() == evidence["raw_stderr_sha256"]
+
+
+@pytest.mark.parametrize("fault", ["missing", "manifest", "timeout", "extra"])
+def test_pre_push_audit_rejects_argument_drift(tmp_path: Path, fault: str) -> None:
+    fake_bin, log = _fake_strict_auditor(tmp_path)
+    args = _pre_push_audit_arguments()
+    if fault == "missing":
+        args.remove("--strict")
+    elif fault == "manifest":
+        args[2] = "requirements-dev.txt"
+    elif fault == "timeout":
+        args[-1] = "0"
+    else:
+        args.append("--unexpected")
+    result = _run_strict_audit_shell(tmp_path, fake_bin, *args)
+    assert result.returncode == 2
+    assert "unexpected audit arguments" in result.stderr
+    assert not log.exists()
+
+
+def test_pre_push_does_not_swallow_scanner_exit_one(tmp_path: Path) -> None:
+    fake_bin, log = _fake_strict_auditor(tmp_path)
+    script = fake_bin / "pip-audit"
+    with script.open("a", encoding="utf-8") as stream:
+        stream.write("\nraise SystemExit(1)\n")
+    result = _run_strict_audit_shell(tmp_path, fake_bin, *_pre_push_audit_arguments())
+    assert result.returncode == 1
+    (output,) = _strict_audit_outputs(log)
+    evidence = json.loads(Path(output).with_suffix(".evidence.json").read_bytes())
+    assert evidence["scanner_exit"] == 1
+    assert evidence["passed"] is False
+    assert "verified Pillow backport" not in result.stderr
 
 
 def test_pip_audit_helper_invokes_cpu_rag_vector_manifest(tmp_path: Path) -> None:

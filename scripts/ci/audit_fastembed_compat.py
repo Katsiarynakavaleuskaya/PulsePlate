@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
 """Prepare and validate one strict advisory query; the shell owns scanner execution.
 
-Only the byte-proven FastEmbed compatibility wheel may use upstream 0.8.0 as
-an explicit advisory comparand. No private-version or universal safety claim
-follows from that comparison. Intermediate files carry bytes, not authority.
+Only the byte-proven FastEmbed and Pillow builds use upstream comparands.
+Each comparison preserves the scanner's actual exit and raw findings. The
+Pillow backport decision is separate from the upstream scanner result.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import sys
 from urllib.parse import unquote, urljoin, urlparse
+import zipfile
 
 from packaging.version import Version
 
@@ -32,7 +35,14 @@ from scripts.ci.check_private_python_proxy_health import (
     validate_index_url,
 )
 from scripts.ci.install_locked_python_requirements import (
+    PILLOW_BACKPORT_EXPIRY,
+    PILLOW_BACKPORT_INDEX,
+    PILLOW_BACKPORTS,
+    PILLOW_PRIVATE_VERSION,
     _admit_private_proxy_netrc_auth,
+    fetch_pillow_backport_wheel,
+    pillow_backport_links,
+    require_current_pillow_backport,
     resolve_private_proxy_settings,
 )
 
@@ -42,6 +52,15 @@ PRIVATE_SHA256 = "3dd7642eb4d7ceecf208df4c9e290b08f14f28007b056ff81488810b9a366a
 RECIPE_SHA256 = "d8c1f34ee1097236614913442b51156926d1bb6c15f854d429f95d72c94c8d41"
 LOCK_LIMIT = 500_000
 REPORT_LIMIT = 16 * 1024 * 1024
+PILLOW_CVE = "CVE-2026-137940"
+PILLOW_ALIAS = "GHSA-rr9w-vmjp-9cg9"
+PILLOW_STDERR = (
+    b"WARNING:pip_audit._cli:--no-deps is supported, but users are encouraged to fully hash "
+    b"their pinned dependencies\n"
+    b"WARNING:pip_audit._cli:Consider using a tool like `pip-compile`: "
+    b"https://pip-tools.readthedocs.io/en/latest/#using-hashes\n"
+    b"Found 1 known vulnerability in 1 package\n"
+)
 
 
 class AuditFailure(ValueError):
@@ -77,32 +96,70 @@ def _projection(content: bytes) -> tuple[bytes, dict[str, str], dict[str, str], 
         pins = _exact_pin_map(text, label="audit input")
     except (RuntimeError, UnicodeError, ValueError) as exc:
         raise AuditFailure("invalid_exact_requirement_inventory") from exc
-    private = False
+    substitutions: dict[str, str] = {}
     original: dict[str, str] = {}
     for name, pin in pins.items():
         version = Version(pin.version)
         if pin.marker is not None or pin.url is not None:
             raise AuditFailure("unsupported_requirement_metadata")
         if version.local is not None:
-            if name != "fastembed" or pin.version != PRIVATE_VERSION or pin.extras:
+            if name == "fastembed" and pin.version == PRIVATE_VERSION and not pin.extras:
+                substitutions[name] = "0.8.0"
+            elif name == "pillow" and pin.version == PILLOW_PRIVATE_VERSION and not pin.extras:
+                substitutions[name] = "13.0.0"
+            else:
                 raise AuditFailure("unsupported_private_dependency")
-            private = True
         original[name] = str(version)
-    comparand = dict(original)
-    if private:
-        lines = text.splitlines(keepends=True)
+    lines = text.splitlines(keepends=True)
+    for name, upstream in substitutions.items():
+        coordinate = f"{name}=={original[name]}"
         selected = [
-            i
-            for i, line in enumerate(lines)
-            if line.split("#", 1)[0].strip() == f"fastembed=={PRIVATE_VERSION}"
+            i for i, line in enumerate(lines) if line.split("#", 1)[0].strip() == coordinate
         ]
         if len(selected) != 1:
             raise AuditFailure("unsupported_private_requirement_carrier")
         index = selected[0]
-        lines[index] = lines[index].replace(f"fastembed=={PRIVATE_VERSION}", "fastembed==0.8.0", 1)
-        text = "".join(lines)
-        comparand["fastembed"] = "0.8.0"
-    return text.encode("utf-8"), original, comparand, private
+        lines[index] = lines[index].replace(coordinate, f"{name}=={upstream}", 1)
+    return "".join(lines).encode("utf-8"), original, original | substitutions, bool(substitutions)
+
+
+def _acquire_pillow(work_dir: Path) -> None:
+    """Fetch four pinned wheels once per affected manifest into a new directory."""
+    directory = work_dir / "pillow-backport"
+    directory.mkdir(mode=0o700)
+    for filename, link in pillow_backport_links().items():
+        _new_bytes(directory / filename, fetch_pillow_backport_wheel(filename, link))
+
+
+def _prove_pillow(work_dir: Path) -> dict[str, dict[str, str]]:
+    """Rebind every staged wheel to the installer pins without executing native code."""
+    require_current_pillow_backport()
+    directory = work_dir / "pillow-backport"
+    descriptor = builder._directory_fd(directory)
+    try:
+        if len(PILLOW_BACKPORTS) != 4 or set(os.listdir(descriptor)) != set(PILLOW_BACKPORTS):
+            raise AuditFailure("pillow_wheel_inventory")
+    finally:
+        os.close(descriptor)
+    proof: dict[str, dict[str, str]] = {}
+    for filename, approved in PILLOW_BACKPORTS.items():
+        payload = builder._read_regular(directory / filename, approved.size)
+        if len(payload) != approved.size or _hash(payload) != approved.sha256:
+            raise AuditFailure("pillow_wheel_identity")
+        with zipfile.ZipFile(io.BytesIO(payload)) as wheel:
+            if wheel.namelist().count(approved.member) != 1:
+                raise AuditFailure("pillow_extension_inventory")
+            member = wheel.getinfo(approved.member)
+            if (
+                member.file_size > 2 * 1024 * 1024
+                or _hash(wheel.read(member)) != approved.extension_sha256
+            ):
+                raise AuditFailure("pillow_extension_identity")
+        proof[filename] = {
+            "wheel_sha256": approved.sha256,
+            "extension_sha256": approved.extension_sha256,
+        }
+    return proof
 
 
 def _acquire_pair(work_dir: Path) -> None:
@@ -171,6 +228,7 @@ def prepare(manifest: Path, output: Path, work_dir: Path) -> None:
             output,
             output.with_suffix(".stderr.log"),
             output.with_suffix(".evidence.json"),
+            output.with_suffix(".failure.json"),
         )
     ):
         raise AuditFailure("stale_audit_output_exists")
@@ -181,9 +239,12 @@ def prepare(manifest: Path, output: Path, work_dir: Path) -> None:
     finally:
         os.close(descriptor)
     original = builder._read_regular(manifest, LOCK_LIMIT)
-    query, _, _, private = _projection(original)
+    query, pins, _, _ = _projection(original)
     _new_bytes(work_dir / "original.txt", original)
-    if private:
+    if pins.get("pillow") == PILLOW_PRIVATE_VERSION:
+        _acquire_pillow(work_dir)
+        _prove_pillow(work_dir)
+    if pins.get("fastembed") == PRIVATE_VERSION:
         _acquire_pair(work_dir)
         _prove_pair(work_dir)
     _new_bytes(work_dir / "comparand.txt", query)
@@ -195,7 +256,9 @@ def prepare(manifest: Path, output: Path, work_dir: Path) -> None:
     home.mkdir(mode=0o700)
 
 
-def _report_inventory(raw: bytes, expected: dict[str, str]) -> int:
+def _report_inventory(
+    raw: bytes, expected: dict[str, str], *, require_pillow_finding: bool = False
+) -> int:
     try:
         document = json.loads(
             raw,
@@ -213,6 +276,7 @@ def _report_inventory(raw: bytes, expected: dict[str, str]) -> int:
         raise AuditFailure("invalid_scanner_report_shape")
     actual: dict[str, str] = {}
     findings = 0
+    matches_pillow = False
     for row in document["dependencies"]:
         if (
             type(row) is not dict
@@ -247,9 +311,19 @@ def _report_inventory(raw: bytes, expected: dict[str, str]) -> int:
                 raise AuditFailure("malformed_scanner_finding")
             if "description" in vulnerability and type(vulnerability["description"]) is not str:
                 raise AuditFailure("malformed_scanner_finding")
+            matches_pillow = (
+                name == "pillow"
+                and version == "13.0.0"
+                and vulnerability["id"] == PILLOW_CVE
+                and vulnerability.get("aliases") == [PILLOW_ALIAS]
+                and vulnerability["fix_versions"] == []
+                and bool(vulnerability.get("description", "").strip())
+            )
             findings += 1
     if actual != expected:
         raise AuditFailure("scanner_inventory_mismatch")
+    if require_pillow_finding and (findings != 1 or not matches_pillow):
+        raise AuditFailure("pillow_advisory_inventory_mismatch")
     return findings
 
 
@@ -261,6 +335,60 @@ def validate(
     scanner_exit: int,
     scanner_version: str,
     auditor: str,
+    pre_push: bool = False,
+    emit_decision: bool = False,
+) -> bool:
+    """Capture scanner bytes before any fallible network or provenance checks."""
+    failure = output.with_suffix(".failure.json")
+    evidence = output.with_suffix(".evidence.json")
+    if os.path.lexists(failure) or os.path.lexists(evidence):
+        raise AuditFailure("stale_audit_output_exists")
+    stderr: bytes | None = None
+    raw: bytes | None = None
+    try:
+        stderr = builder._read_regular(output.with_suffix(".stderr.log"), REPORT_LIMIT)
+        raw = builder._read_regular(output, REPORT_LIMIT)
+        return _validate_snapshot(
+            manifest,
+            output,
+            work_dir,
+            raw=raw,
+            stderr=stderr,
+            scanner_exit=scanner_exit,
+            scanner_version=scanner_version,
+            auditor=auditor,
+            pre_push=pre_push,
+            emit_decision=emit_decision,
+        )
+    except Exception:
+        if not os.path.lexists(evidence):
+            # Never copy the manifest, transport error, environment or credentials.
+            diagnostic: dict[str, object] = {
+                "scanner_exit": scanner_exit,
+                "passed": False,
+                "policy_passed": False,
+                "diagnostic": "incomplete_validation",
+            }
+            for name, payload in (("stderr", stderr), ("report", raw)):
+                if payload is not None:
+                    diagnostic[f"raw_{name}_sha256"] = _hash(payload)
+                    diagnostic[f"raw_{name}_base64"] = base64.b64encode(payload).decode("ascii")
+            _new_bytes(failure, (json.dumps(diagnostic, sort_keys=True) + "\n").encode())
+        raise
+
+
+def _validate_snapshot(
+    manifest: Path,
+    output: Path,
+    work_dir: Path,
+    *,
+    raw: bytes,
+    stderr: bytes,
+    scanner_exit: int,
+    scanner_version: str,
+    auditor: str,
+    pre_push: bool,
+    emit_decision: bool,
 ) -> bool:
     """Rebind actual inputs/provenance and raw report; never trust a prepared verdict."""
     original = builder._read_regular(work_dir / "original.txt", LOCK_LIMIT)
@@ -269,20 +397,47 @@ def validate(
     query, original_pins, query_pins, private = _projection(original)
     if builder._read_regular(work_dir / "comparand.txt", LOCK_LIMIT) != query:
         raise AuditFailure("comparand_bytes_changed")
-    provenance = _prove_pair(work_dir) if private else None
-    version_prefix = "pip-audit "
-    if not scanner_version.startswith(version_prefix) or len(scanner_version) > 100:
-        raise AuditFailure("scanner_version_unavailable")
-    Version(scanner_version[len(version_prefix) :])
-    raw = builder._read_regular(output, REPORT_LIMIT)
-    stderr = builder._read_regular(output.with_suffix(".stderr.log"), REPORT_LIMIT)
+    provenance = (
+        _prove_pair(work_dir) if original_pins.get("fastembed") == PRIVATE_VERSION else None
+    )
+    pillow = original_pins.get("pillow") == PILLOW_PRIVATE_VERSION
+    if pillow:
+        # Recheck the isolated index after the scanner. Reuse only the four
+        # downloaded payloads, independently rebound below to the same pins.
+        pillow_backport_links()
+    pillow_proof = _prove_pillow(work_dir) if pillow else None
+    if pre_push and manifest != Path("requirements.txt"):
+        raise AuditFailure("pre_push_manifest_mismatch")
+    if (
+        builder._read_regular(output, REPORT_LIMIT) != raw
+        or builder._read_regular(output.with_suffix(".stderr.log"), REPORT_LIMIT) != stderr
+        or builder._read_regular(manifest, LOCK_LIMIT) != original
+        or builder._read_regular(work_dir / "comparand.txt", LOCK_LIMIT) != query
+    ):
+        raise AuditFailure("audit_input_changed_during_validation")
     findings: int | None = None
     error: str | None = None
     try:
-        findings = _report_inventory(raw, query_pins)
+        version_prefix = "pip-audit "
+        if not scanner_version.startswith(version_prefix) or len(scanner_version) > 100:
+            raise AuditFailure("scanner_version_unavailable")
+        Version(scanner_version[len(version_prefix) :])
+        findings = _report_inventory(raw, query_pins, require_pillow_finding=pillow)
     except AuditFailure as exc:
         error = str(exc)
+    except ValueError:
+        error = "scanner_version_invalid"
     passed = scanner_exit == 0 and error is None and findings == 0
+    policy_passed = passed
+    if pillow:
+        policy_passed = (
+            type(scanner_exit) is int
+            and scanner_exit == 1
+            and scanner_version == "pip-audit 2.10.1"
+            and stderr == PILLOW_STDERR
+            and error is None
+            and findings == 1
+        )
     evidence = {
         "asset_type": "python_dependency_advisory_comparison",
         "policy_version": "fastembed-0.8.0-pulseplate.1-v1",
@@ -302,6 +457,7 @@ def validate(
             "--no-deps",
             "--disable-pip",
             "--strict",
+            *(["--timeout", "60"] if pre_push else []),
             "-f",
             "json",
             "-o",
@@ -309,6 +465,7 @@ def validate(
         ],
         "raw_report_sha256": _hash(raw),
         "raw_stderr_sha256": _hash(stderr),
+        "raw_stderr_base64": base64.b64encode(stderr).decode("ascii"),
         "inventory_validation_error": error,
         "findings": findings,
         "passed": passed,
@@ -318,6 +475,21 @@ def validate(
     upstream_assets = [_hash(original), _hash(query), _hash(raw), _hash(stderr)]
     if provenance is not None:
         upstream_assets.extend(provenance.values())
+    if pillow_proof is not None:
+        require_current_pillow_backport()
+        evidence.update(
+            {
+                "policy_version": "pillow-13.0.0-pulseplate.1-v1",
+                "policy_passed": policy_passed,
+                "pillow_backport_proof": pillow_proof,
+                "pillow_proof_scope": "isolated_index_and_pinned_wheel_bytes",
+                "pillow_index": PILLOW_BACKPORT_INDEX,
+                "pillow_expires_utc": PILLOW_BACKPORT_EXPIRY.isoformat(),
+                "pillow_disposition": PILLOW_CVE if policy_passed else None,
+            }
+        )
+        for identity in pillow_proof.values():
+            upstream_assets.extend(identity.values())
     evidence["upstream_assets"] = upstream_assets
     evidence["idempotency_key"] = _hash(
         json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()
@@ -329,11 +501,14 @@ def validate(
         output.with_suffix(".evidence.json"),
         (json.dumps(evidence, sort_keys=True, indent=2) + "\n").encode(),
     )
-    return passed
+    if emit_decision and policy_passed:
+        decision = "pillow-backport" if pillow_proof is not None else "clean"
+        print(f"{decision}:{output}")
+    return policy_passed
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("phase", choices=("prepare", "validate"))
     parser.add_argument("--manifest", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
@@ -341,10 +516,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--scanner-exit", type=int)
     parser.add_argument("--scanner-version")
     parser.add_argument("--auditor")
+    parser.add_argument("--pre-push", action="store_true")
     args = parser.parse_args(argv)
     try:
         if args.phase == "prepare":
-            if any(
+            if args.pre_push or any(
                 value is not None
                 for value in (args.scanner_exit, args.scanner_version, args.auditor)
             ):
@@ -362,6 +538,8 @@ def main(argv: list[str] | None = None) -> int:
                 scanner_exit=args.scanner_exit,
                 scanner_version=args.scanner_version,
                 auditor=args.auditor,
+                pre_push=args.pre_push,
+                emit_decision=True,
             )
             else 1
         )

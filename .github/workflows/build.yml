@@ -5,12 +5,12 @@ run-name: >-
     inputs.prometheus_pr != '' && inputs.prometheus_binding != '' &&
     inputs.prometheus_source != '' && inputs.prometheus_control != '' && inputs.tool_prefetch_predecessor == '' &&
     ((github.ref == 'refs/heads/main' && github.ref_protected && github.sha == inputs.prometheus_control &&
-      github.sha != inputs.prometheus_source && inputs.prometheus_pr != '2513' && inputs.prometheus_pr != '2508') ||
-     (github.ref == 'refs/heads/codex/caddy-retained-ordinary-consumer' &&
-      github.sha == inputs.prometheus_source && github.sha != inputs.prometheus_control && inputs.prometheus_pr == '2508')) &&
+      github.sha != inputs.prometheus_source && inputs.prometheus_pr != '2513' && inputs.prometheus_pr != '2508' && inputs.prometheus_pr != '2507') ||
+     (github.ref == 'refs/heads/codex/obs2a-rolling-staging-30d' &&
+      github.sha == inputs.prometheus_source && github.sha != inputs.prometheus_control && inputs.prometheus_pr == '2507')) &&
     ((inputs.mode == 'prometheus-source-qualify' &&
-        ((inputs.prometheus_pr == '2508' && inputs.prometheus_module_action == 'xnet064-replay') ||
-         (inputs.prometheus_pr != '2508' && inputs.prometheus_module_action == 'xnet062-replay'))) ||
+        ((inputs.prometheus_pr == '2507' && inputs.prometheus_module_action == 'otel147-replay') ||
+         (inputs.prometheus_pr != '2507' && inputs.prometheus_module_action == 'xnet062-replay'))) ||
      ((inputs.mode == 'prometheus-oras-qualify' || inputs.mode == 'prometheus-source-pair') &&
       inputs.prometheus_module_action == 'unchanged')) &&
     format('PP/{0}/{1}/{2}', inputs.prometheus_pr, (inputs.mode == 'prometheus-oras-qualify' && 'T' || inputs.mode == 'prometheus-source-qualify' && 'Q' || 'B'), inputs.prometheus_binding) ||
@@ -35,7 +35,7 @@ on:
         type: choice
         required: true
         default: unchanged
-        options: [unchanged, xnet060-replay, xnet062-replay, xnet064-replay]
+        options: [unchanged, xnet060-replay, xnet062-replay, xnet064-replay, otel147-replay]
       prometheus_pr:
         description: Open same-repository PR approved by the repository owner for this producer stage
         type: string
@@ -71,12 +71,12 @@ concurrency:
       inputs.prometheus_pr != '' && inputs.prometheus_binding != '' &&
       inputs.prometheus_source != '' && inputs.prometheus_control != '' && inputs.tool_prefetch_predecessor == '' &&
       ((github.ref == 'refs/heads/main' && github.ref_protected && github.sha == inputs.prometheus_control &&
-        github.sha != inputs.prometheus_source && inputs.prometheus_pr != '2513' && inputs.prometheus_pr != '2508') ||
-       (github.ref == 'refs/heads/codex/caddy-retained-ordinary-consumer' &&
-        github.sha == inputs.prometheus_source && github.sha != inputs.prometheus_control && inputs.prometheus_pr == '2508')) &&
+        github.sha != inputs.prometheus_source && inputs.prometheus_pr != '2513' && inputs.prometheus_pr != '2508' && inputs.prometheus_pr != '2507') ||
+       (github.ref == 'refs/heads/codex/obs2a-rolling-staging-30d' &&
+        github.sha == inputs.prometheus_source && github.sha != inputs.prometheus_control && inputs.prometheus_pr == '2507')) &&
       ((inputs.mode == 'prometheus-source-qualify' &&
-        ((inputs.prometheus_pr == '2508' && inputs.prometheus_module_action == 'xnet064-replay') ||
-         (inputs.prometheus_pr != '2508' && inputs.prometheus_module_action == 'xnet062-replay'))) ||
+        ((inputs.prometheus_pr == '2507' && inputs.prometheus_module_action == 'otel147-replay') ||
+         (inputs.prometheus_pr != '2507' && inputs.prometheus_module_action == 'xnet062-replay'))) ||
        ((inputs.mode == 'prometheus-oras-qualify' || inputs.mode == 'prometheus-source-pair') &&
         inputs.prometheus_module_action == 'unchanged')) &&
       format('prometheus-owner-admission-{0}', github.run_id) || format('ghcr-build-push-{0}', github.sha) }}
@@ -1068,12 +1068,12 @@ jobs:
       inputs.prometheus_pr != '' && inputs.prometheus_binding != '' &&
       inputs.prometheus_source != '' && inputs.prometheus_control != '' && inputs.tool_prefetch_predecessor == '' &&
       ((github.ref == 'refs/heads/main' && github.ref_protected && github.sha == inputs.prometheus_control &&
-        github.sha != inputs.prometheus_source && inputs.prometheus_pr != '2513' && inputs.prometheus_pr != '2508') ||
-       (github.ref == 'refs/heads/codex/caddy-retained-ordinary-consumer' &&
-        github.sha == inputs.prometheus_source && github.sha != inputs.prometheus_control && inputs.prometheus_pr == '2508')) &&
+        github.sha != inputs.prometheus_source && inputs.prometheus_pr != '2513' && inputs.prometheus_pr != '2508' && inputs.prometheus_pr != '2507') ||
+       (github.ref == 'refs/heads/codex/obs2a-rolling-staging-30d' &&
+        github.sha == inputs.prometheus_source && github.sha != inputs.prometheus_control && inputs.prometheus_pr == '2507')) &&
       ((inputs.mode == 'prometheus-source-qualify' &&
-        ((inputs.prometheus_pr == '2508' && inputs.prometheus_module_action == 'xnet064-replay') ||
-         (inputs.prometheus_pr != '2508' && inputs.prometheus_module_action == 'xnet062-replay'))) ||
+        ((inputs.prometheus_pr == '2507' && inputs.prometheus_module_action == 'otel147-replay') ||
+         (inputs.prometheus_pr != '2507' && inputs.prometheus_module_action == 'xnet062-replay'))) ||
        ((inputs.mode == 'prometheus-oras-qualify' || inputs.mode == 'prometheus-source-pair') &&
         inputs.prometheus_module_action == 'unchanged'))
     outputs:
@@ -1097,7 +1097,7 @@ jobs:
               test "$GITHUB_REF_PROTECTED" = true
               test "$GITHUB_SHA" = "$REVIEWED_C"
               ;;
-            refs/heads/codex/caddy-retained-ordinary-consumer)
+            refs/heads/codex/obs2a-rolling-staging-30d)
               test "$GITHUB_SHA" = "$REVIEWED_P"
               ;;
             *) exit 1 ;;
@@ -1128,9 +1128,10 @@ jobs:
       (needs.prometheus-owner-admission.result == 'success' ||
        (needs.prometheus-owner-admission.result == 'skipped' && inputs.prometheus_pr == '' && inputs.prometheus_binding == '' &&
         inputs.prometheus_source == '' && inputs.prometheus_control == '' &&
-        inputs.prometheus_module_action != 'xnet064-replay' &&
+        inputs.prometheus_module_action != 'xnet064-replay' && inputs.prometheus_module_action != 'otel147-replay' &&
         github.ref != 'refs/heads/codex/stabilize-main-docker-proxy-20261204' &&
-        github.ref != 'refs/heads/codex/caddy-retained-ordinary-consumer')) &&
+        github.ref != 'refs/heads/codex/caddy-retained-ordinary-consumer' &&
+        github.ref != 'refs/heads/codex/obs2a-rolling-staging-30d')) &&
       github.event_name == 'workflow_dispatch' &&
       inputs.mode == 'prometheus-source-qualify' &&
       github.repository == 'Katsiarynakavaleuskaya/PulsePlate'
@@ -1140,7 +1141,7 @@ jobs:
       contents: read
       actions: read
     env:
-      PROMETHEUS_QUALIFICATION_SECONDS: ${{ (inputs.prometheus_module_action == 'xnet062-replay' || inputs.prometheus_module_action == 'xnet064-replay') && '1800' || '900' }}
+      PROMETHEUS_QUALIFICATION_SECONDS: ${{ (inputs.prometheus_module_action == 'xnet062-replay' || inputs.prometheus_module_action == 'xnet064-replay' || inputs.prometheus_module_action == 'otel147-replay') && '1800' || '900' }}
       PROMETHEUS_CLEANUP_SECONDS: '120'
     steps:
       - name: Require first explicit metadata attempt
@@ -1173,7 +1174,7 @@ jobs:
       - name: Qualify Prometheus package metadata only
         shell: bash
         env:
-          GH_TOKEN: ${{ (inputs.prometheus_module_action == 'xnet062-replay' || inputs.prometheus_module_action == 'xnet064-replay') && secrets.GITHUB_TOKEN || '' }}
+          GH_TOKEN: ${{ (inputs.prometheus_module_action == 'xnet062-replay' || inputs.prometheus_module_action == 'xnet064-replay' || inputs.prometheus_module_action == 'otel147-replay') && secrets.GITHUB_TOKEN || '' }}
           PROMETHEUS_MODULE_ACTION: ${{ inputs.prometheus_module_action }}
         run: |
           set -euo pipefail
@@ -1184,6 +1185,7 @@ jobs:
             xnet060-replay) module_args+=(--derive-xnet060) ;;
             xnet062-replay) module_args+=(--derive-xnet062) ;;
             xnet064-replay) module_args+=(--derive-xnet064) ;;
+            otel147-replay) module_args+=(--derive-otel147) ;;
             *) echo '::error::Unsupported Prometheus module action'; exit 1 ;;
           esac
           python_bin="$(command -v python)"
@@ -1210,9 +1212,10 @@ jobs:
       (needs.prometheus-owner-admission.result == 'success' ||
        (needs.prometheus-owner-admission.result == 'skipped' && inputs.prometheus_pr == '' && inputs.prometheus_binding == '' &&
         inputs.prometheus_source == '' && inputs.prometheus_control == '' &&
-        inputs.prometheus_module_action != 'xnet064-replay' &&
+        inputs.prometheus_module_action != 'xnet064-replay' && inputs.prometheus_module_action != 'otel147-replay' &&
         github.ref != 'refs/heads/codex/stabilize-main-docker-proxy-20261204' &&
-        github.ref != 'refs/heads/codex/caddy-retained-ordinary-consumer')) &&
+        github.ref != 'refs/heads/codex/caddy-retained-ordinary-consumer' &&
+        github.ref != 'refs/heads/codex/obs2a-rolling-staging-30d')) &&
       github.event_name == 'workflow_dispatch' &&
       inputs.mode == 'prometheus-source-qualify' &&
       github.repository == 'Katsiarynakavaleuskaya/PulsePlate'
@@ -1502,9 +1505,10 @@ jobs:
       (needs.prometheus-owner-admission.result == 'success' ||
        (needs.prometheus-owner-admission.result == 'skipped' && inputs.prometheus_pr == '' && inputs.prometheus_binding == '' &&
         inputs.prometheus_source == '' && inputs.prometheus_control == '' &&
-        inputs.prometheus_module_action != 'xnet064-replay' &&
+        inputs.prometheus_module_action != 'xnet064-replay' && inputs.prometheus_module_action != 'otel147-replay' &&
         github.ref != 'refs/heads/codex/stabilize-main-docker-proxy-20261204' &&
-        github.ref != 'refs/heads/codex/caddy-retained-ordinary-consumer')) &&
+        github.ref != 'refs/heads/codex/caddy-retained-ordinary-consumer' &&
+        github.ref != 'refs/heads/codex/obs2a-rolling-staging-30d')) &&
       github.event_name == 'workflow_dispatch' && inputs.mode == 'prometheus-oras-qualify' &&
       github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'
     runs-on: ubuntu-24.04
@@ -1621,9 +1625,10 @@ jobs:
       (needs.prometheus-owner-admission.result == 'success' ||
        (needs.prometheus-owner-admission.result == 'skipped' && inputs.prometheus_pr == '' && inputs.prometheus_binding == '' &&
         inputs.prometheus_source == '' && inputs.prometheus_control == '' &&
-        inputs.prometheus_module_action != 'xnet064-replay' &&
+        inputs.prometheus_module_action != 'xnet064-replay' && inputs.prometheus_module_action != 'otel147-replay' &&
         github.ref != 'refs/heads/codex/stabilize-main-docker-proxy-20261204' &&
-        github.ref != 'refs/heads/codex/caddy-retained-ordinary-consumer')) &&
+        github.ref != 'refs/heads/codex/caddy-retained-ordinary-consumer' &&
+        github.ref != 'refs/heads/codex/obs2a-rolling-staging-30d')) &&
       github.event_name == 'workflow_dispatch' && inputs.mode == 'prometheus-source-pair' &&
       github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'
     runs-on: ubuntu-24.04

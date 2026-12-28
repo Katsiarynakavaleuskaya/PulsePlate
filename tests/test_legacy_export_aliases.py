@@ -72,7 +72,6 @@ from app.effective_routes import (
     route_responses,
 )
 import app.main as app_main
-import legacy_app
 
 case_label = sys.argv[1]
 retired = {repr(_RETIRED_EXPORT_ROUTES)}
@@ -135,9 +134,9 @@ for method, path in canonical:
     }}
 
 removed_symbols = {{
-    "EXPORTS_ENABLED": hasattr(legacy_app, "EXPORTS_ENABLED"),
-    "export_daily_plan_csv": hasattr(legacy_app, "export_daily_plan_csv"),
-    "export_weekly_plan_csv": hasattr(legacy_app, "export_weekly_plan_csv"),
+    "EXPORTS_ENABLED": hasattr(app_main, "EXPORTS_ENABLED"),
+    "export_daily_plan_csv": hasattr(app_main, "export_daily_plan_csv"),
+    "export_weekly_plan_csv": hasattr(app_main, "export_weekly_plan_csv"),
     "app_main_route_specs": hasattr(app_main, "_LEGACY_EXPORT_ALIAS_ROUTE_SPECS"),
     "app_main_router": hasattr(app_main, "legacy_export_aliases_router"),
     "app_main_registrar": hasattr(app_main, "_include_legacy_export_alias_router_if_needed"),

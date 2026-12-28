@@ -131,7 +131,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      caddy: ${{ steps.filter.outputs.caddy }}
+      caddy: ${{ (steps.filter.outputs.caddy == 'true' || steps.authored.outputs.source == 'true') && 'true' || 'false' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -161,6 +161,16 @@ jobs:
               - 'tests/test_cd_attestation_workflow_contract.py'
               - '.github/workflows/cd.yml'
               - '.github/workflows/frontend-ci.yml'
+      - name: Detect authored frontend source for main
+        if: ${{ (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+        id: authored
+        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d
+        with:
+          predicate-quantifier: every
+          filters: |
+            source:
+              - 'frontend/src/**/*.{ts,tsx}'
+              - '!frontend/src/api/schema.ts'
   build-and-test:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.caddy_action != 'xnet062-metadata' }}
     runs-on: ubuntu-latest
@@ -197,13 +207,15 @@ jobs:
           set -euo pipefail
           npm_binary="$(command -v npm)"
           node_binary="$(command -v node)"
+          git_binary="$(command -v git)"
           mkfifo_binary="$(command -v mkfifo)"
           case "$npm_binary" in /*) ;; *) exit 1 ;; esac
           case "$node_binary" in /*) ;; *) exit 1 ;; esac
+          case "$git_binary" in /*) ;; *) exit 1 ;; esac
           case "$mkfifo_binary" in /*) ;; *) exit 1 ;; esac
-          "$node_binary" - "$npm_binary" "$mkfifo_binary" <<'NODE'
+          "$node_binary" - "$npm_binary" "$mkfifo_binary" "$git_binary" <<'NODE'
           const assert = require('node:assert/strict');
-          const { createHash } = require('node:crypto');
+          const { createHash, randomUUID } = require('node:crypto');
           const fs = require('node:fs');
           const os = require('node:os');
           const path = require('node:path');
@@ -222,6 +234,97 @@ jobs:
             const mkfifo = process.argv[3];
             assert.ok(path.isAbsolute(mkfifo));
             const cli = path.join(path.dirname(require.resolve('eslint/package.json')), 'bin/eslint.js');
+
+            const sourceRoot = path.join(cwd, 'src');
+            const sourcePattern = 'src/**/*.{ts,tsx}';
+            function decodePath(bytes) {
+              const text = bytes.toString('utf8');
+              assert.ok(Buffer.from(text).equals(bytes), 'Invalid UTF-8 in source inventory');
+              return text;
+            }
+            function enumerateRegular(directory, scope) {
+              assert.ok(fs.lstatSync(directory).isDirectory(), `Unsupported ${scope} root: ${directory}`);
+              const files = [];
+              for (const raw of fs.readdirSync(directory, { encoding: 'buffer' })) {
+                const file = path.join(directory, decodePath(raw));
+                const stat = fs.lstatSync(file);
+                assert.ok(stat.isDirectory() || stat.isFile(), `Unsupported ${scope} entry: ${file}`);
+                if (stat.isDirectory()) files.push(...enumerateRegular(file, scope));
+                else files.push(file);
+              }
+              return files.sort();
+            }
+            function parseIndex(bytes) {
+              const raw = decodePath(bytes);
+              assert.ok(raw.endsWith('\0'), 'Incomplete Git source inventory');
+              const files = raw.slice(0, -1).split('\0').map(record => {
+                const tab = record.indexOf('\t');
+                assert.ok(tab > 0, 'Missing Git source path delimiter');
+                const header = record.slice(0, tab);
+                const file = record.slice(tab + 1);
+                assert.ok(/^(100644|100755) (?:[a-f0-9]{40}|[a-f0-9]{64}) 0$/.test(header), 'Expected regular stage-zero Git entry');
+                assert.ok(file.startsWith('src/') && path.relative(cwd, path.resolve(file)) === file, 'Invalid Git source path');
+                return path.resolve(file);
+              });
+              assert.ok(new Set(files).size === files.length, 'Duplicate Git source path');
+              return files.sort();
+            }
+            function matchInventory(index, tree) {
+              const tracked = new Set(index);
+              const actual = new Set(tree);
+              assert.equal(actual.size, tree.length, 'Duplicate filesystem path');
+              const missing = index.filter(file => !actual.has(file));
+              const extra = tree.filter(file => !tracked.has(file));
+              assert.ok(!missing.length && !extra.length, JSON.stringify({ missing, extra }));
+            }
+            function isTypeScript(file) {
+              return (file.endsWith('.ts') || file.endsWith('.tsx')) && !file.endsWith('.d.ts');
+            }
+            function selectSource(files) {
+              const selected = files.filter(file => isTypeScript(file) && file !== path.join(sourceRoot, 'api/schema.ts'));
+              assert.ok(selected.length > 0, 'Empty TypeScript source selection');
+              return selected;
+            }
+            const git = process.argv[4];
+            assert.ok(path.isAbsolute(git));
+            const listing = spawnSync(git, ['-c', 'core.fsmonitor=false', 'ls-files', '--stage', '-z', '--', 'src'], {
+              cwd, timeout, maxBuffer: 8 * 1024 * 1024,
+              env: { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_OPTIONAL_LOCKS: '0' },
+            });
+            assert.equal(listing.error, undefined);
+            assert.equal(listing.signal, null);
+            assert.equal(listing.status, 0, listing.stderr.toString());
+            const indexed = parseIndex(listing.stdout);
+            const originalTree = enumerateRegular(sourceRoot, 'source');
+            matchInventory(indexed, originalTree);
+            const originalSourcePaths = selectSource(indexed);
+            const originalSources = sourceHashes(originalTree);
+
+            const probeName = 'src/a\tprobe.ts';
+            const entry = (mode, stage) => Buffer.from(`${mode} ${'a'.repeat(40)} ${stage}\t${probeName}\0`);
+            const regular = entry('100644', 0);
+            const canonicalProbe = path.resolve(probeName);
+            assert.deepEqual(parseIndex(regular), [canonicalProbe]);
+            assert.deepEqual(parseIndex(entry('100755', 0)), [canonicalProbe]);
+            for (const [bytes, message] of [
+              [entry('160000', 0), 'Expected regular stage-zero Git entry'],
+              [entry('120000', 0), 'Expected regular stage-zero Git entry'],
+              [entry('100644', 1), 'Expected regular stage-zero Git entry'],
+              [regular.subarray(0, -1), 'Incomplete Git source inventory'],
+              [Buffer.concat([regular, regular]), 'Duplicate Git source path'],
+              [Buffer.from([0xff, 0]), 'Invalid UTF-8 in source inventory'],
+            ]) {
+              assert.throws(() => parseIndex(bytes), { name: 'AssertionError', message });
+            }
+            assert.throws(() => matchInventory(indexed, originalTree.slice(1)), {
+              name: 'AssertionError', message: JSON.stringify({ missing: [indexed[0]], extra: [] }),
+            });
+            const foreign = path.join(cwd, 'foreign.txt');
+            assert.throws(() => matchInventory(indexed, [...originalTree, foreign]), {
+              name: 'AssertionError', message: JSON.stringify({ missing: [], extra: [foreign] }),
+            });
+            console.log(JSON.stringify({ control: 'source-index-negatives', evidence: 'synthetic records and inventory mutations' }));
+
             const patterns = ['src/api/*.ts', 'src/api/premium/*.ts', 'src/lib/analytics.ts'];
             function enumerateFoundation() {
               return [...['src/api', 'src/api/premium'].flatMap(directory =>
@@ -238,6 +341,50 @@ jobs:
             const results = await eslint.lintFiles(patterns);
             assert.deepEqual(results.map(result => result.filePath).sort(), expectedPaths);
             console.log(JSON.stringify({ control: 'membership', files: expected.sort() }));
+
+            function assertSourceResults(report, inventory) {
+              const actual = report.map(result => result.filePath).sort();
+              assert.ok(actual.every((file, i) => !i || file !== actual[i - 1]), 'Duplicate source result');
+              assert.ok(actual.length === inventory.length, 'Wrong source result count');
+              assert.ok(actual.every((file, i) => file === inventory[i]), 'Unexpected source result path');
+              for (const result of report) {
+                const file = JSON.stringify(result.filePath);
+                assert.equal(result.fatalErrorCount, 0, file);
+                assert.equal(result.errorCount, 0, file);
+                assert.equal(result.warningCount, 0, file);
+                assert.deepEqual(result.messages, [], file);
+                assert.ok(Array.isArray(result.suppressedMessages) && result.suppressedMessages.length === 0, `Suppressed diagnostics: ${file}`);
+              }
+            }
+            async function lintSource(engine, inventory) {
+              for (const file of inventory) {
+                assert.ok((await engine.isPathIgnored(file)) === false, `Ignored source: ${JSON.stringify(file)}`);
+              }
+              const report = await engine.lintFiles([sourcePattern]);
+              assertSourceResults(report, inventory);
+              return report;
+            }
+            const sourceReport = await lintSource(eslint, originalSourcePaths);
+            console.log(JSON.stringify({ control: 'source-membership', files: originalSourcePaths.map(file => path.relative(cwd, file)) }));
+            const [first, second, ...rest] = sourceReport;
+            for (const [message, mutated] of [
+              ['Wrong source result count', sourceReport.slice(1)],
+              ['Unexpected source result path', [{ ...first, filePath: path.join(cwd, 'foreign.ts') }, second, ...rest]],
+              ['Duplicate source result', [second, second, ...rest]],
+              [`Suppressed diagnostics: ${JSON.stringify(first.filePath)}`, [{ ...first, suppressedMessages: undefined }, second, ...rest]],
+            ]) {
+              assert.throws(() => assertSourceResults(mutated, originalSourcePaths), { name: 'AssertionError', message });
+            }
+            const oneIgnored = new ESLint({ overrideConfigFile: config, overrideConfig: [{ ignores: ['src/lib/analytics.ts'] }] });
+            await assert.rejects(lintSource(oneIgnored, originalSourcePaths), {
+              name: 'AssertionError', message: `Ignored source: ${JSON.stringify(path.resolve('src/lib/analytics.ts'))}`,
+            });
+            const allIgnored = new ESLint({ overrideConfigFile: config, overrideConfig: [{ ignores: ['src/**'] }] });
+            await assert.rejects(allIgnored.lintFiles([sourcePattern]), {
+              messageTemplate: 'all-matched-files-ignored', messageData: { pattern: sourcePattern },
+            });
+            console.log(JSON.stringify({ control: 'source-negative-results', synthetic: ['omitted', 'foreign', 'duplicate', 'missing-suppressions'], native: ['one-ignored', 'all-ignored'] }));
+
             const ignored = new ESLint({ overrideConfigFile: config, overrideConfig: [{ ignores: ['src/api/*.ts'] }] });
             const ignoredFile = expected.find(file => path.dirname(file) === 'src/api');
             assert.ok(ignoredFile);
@@ -315,16 +462,7 @@ jobs:
               name, directory: path.join(cwd, 'src', name), pattern: `src/${name}/**/*.{ts,tsx}`,
             }));
             function enumeratePageFeature(directory) {
-              assert.ok(fs.lstatSync(directory).isDirectory(), `Unsupported pages/features root: ${directory}`);
-              const files = [];
-              for (const name of fs.readdirSync(directory).sort()) {
-                const file = path.join(directory, name);
-                const stat = fs.lstatSync(file);
-                assert.ok(stat.isDirectory() || stat.isFile(), `Unsupported pages/features entry: ${file}`);
-                if (stat.isDirectory()) files.push(...enumeratePageFeature(file));
-                else if ((name.endsWith('.ts') || name.endsWith('.tsx')) && !name.endsWith('.d.ts')) files.push(file);
-              }
-              return files.sort();
+              return enumerateRegular(directory, 'pages/features').filter(isTypeScript);
             }
             function requirePageFeatureRoots(roots) {
               return roots.map(root => {
@@ -394,27 +532,37 @@ jobs:
                 assert.ok(createHash('sha256').update(fs.readFileSync(file)).digest('hex') === digest, `Source bytes changed: ${file}`);
               }
             }
-            const originalSources = sourceHashes([...expectedPaths, ...originalUI, ...originalPageFeaturePaths]);
             async function withOwnedCleanup(phase, action) {
               const owned = [];
               let primaryError;
+              let failed = false;
               const cleanupErrors = [];
               try {
                 await action(owned);
               } catch (error) {
                 primaryError = error;
+                failed = true;
               } finally {
                 for (const directory of [...owned].reverse()) {
                   try {
+                    if (typeof directory === 'function') {
+                      directory();
+                      continue;
+                    }
                     fs.rmSync(directory, { recursive: true, force: true });
                     assert.equal(fs.existsSync(directory), false, directory);
                   } catch (error) { cleanupErrors.push(error); }
                 }
-                const restorations = [
+                // Never read an old descendant path after a failed tree traversal.
+                let restoredTree;
+                try { restoredTree = enumerateRegular(sourceRoot, 'source'); }
+                catch (error) { cleanupErrors.push(error); }
+                const restorations = restoredTree ? [
+                  ['source', () => restoredTree, originalTree],
                   ['foundation', () => enumerateFoundation().map(file => path.resolve(file)).sort(), expectedPaths],
                   ['ui', () => requireUISelection(uiRoot), originalUI],
                   ...originalPageFeatures.map(root => [root.name, () => requirePageFeatureRoots([root])[0].files, root.files]),
-                ];
+                ] : [];
                 for (const [name, enumerate, inventory] of restorations) {
                   const failuresBefore = cleanupErrors.length;
                   let restored;
@@ -435,8 +583,58 @@ jobs:
                   }
                 }
               }
-              if (cleanupErrors.length) throw new AggregateError(primaryError ? [primaryError, ...cleanupErrors] : cleanupErrors, 'Owned cleanup or source readback failed');
-              if (primaryError) throw primaryError;
+              if (cleanupErrors.length) throw new AggregateError(failed ? [primaryError, ...cleanupErrors] : cleanupErrors, 'Owned cleanup or source readback failed');
+              if (failed) throw primaryError;
+            }
+
+            function controlOptions(scratch) {
+              const userconfig = path.join(scratch, 'user.npmrc');
+              const globalconfig = path.join(scratch, 'global.npmrc');
+              fs.writeFileSync(userconfig, '');
+              fs.writeFileSync(globalconfig, '');
+              fs.writeFileSync(path.join(scratch, 'package.json'), JSON.stringify({ name: 'foundation-startup-control', private: true, scripts: {} }));
+              const env = {
+                PATH: path.dirname(process.execPath),
+                TMPDIR: scratch,
+                CI: 'true',
+                npm_config_userconfig: userconfig,
+                npm_config_globalconfig: globalconfig,
+                npm_config_cache: path.join(scratch, 'cache'),
+                npm_config_update_notifier: 'false',
+              };
+              return { cwd, env, encoding: 'utf8', timeout, maxBuffer: 1024 * 1024 };
+            }
+            const cases = [
+              ['clean', 'export const value: number = 1;\n', null, 0, 0],
+              ['error', 'import { readFileSync } from "node:fs";\nimport { existsSync } from "node:fs";\nexport const read = (file: string) => existsSync(file) ? readFileSync(file, "utf8") : "";\n', 'no-duplicate-imports', 2, 1],
+              ['warning', 'export const value: any = 1;\n', '@typescript-eslint/no-explicit-any', 1, 1],
+            ];
+            function runCli(file, options, source, exit) {
+              fs.writeFileSync(file, source);
+              const result = spawnSync(process.execPath, [cli, '--config', config, '--max-warnings=0', '--format', 'json', file], options);
+              assert.equal(result.error, undefined);
+              assert.equal(result.signal, null);
+              assert.equal(result.status, exit, result.stderr);
+              const report = JSON.parse(result.stdout);
+              assert.equal(report.length, 1);
+              assert.equal(report[0].filePath, file);
+              return report;
+            }
+            function checkCli(file, options, name, source, ruleId, severity, exit) {
+              const report = runCli(file, options, source, exit);
+              assert.equal(report[0].fatalErrorCount, 0);
+              assert.equal(report[0].errorCount, severity === 2 ? 1 : 0);
+              assert.equal(report[0].warningCount, severity === 1 ? 1 : 0);
+              assert.deepEqual(report[0].suppressedMessages, []);
+              const messages = report[0].messages;
+              if (ruleId === null) assert.deepEqual(messages, []);
+              else {
+                assert.equal(messages.length, 1);
+                assert.equal(messages[0].ruleId, ruleId);
+                assert.equal(messages[0].severity, severity);
+                assert.notEqual(messages[0].fatal, true);
+              }
+              console.log(JSON.stringify({ control: name, file, exit, messages }));
             }
 
             await withOwnedCleanup('normal', async owned => {
@@ -465,21 +663,7 @@ jobs:
                 });
                 console.log(JSON.stringify({ control, diagnostic: 'Authored UI selection must be nonempty' }));
               }
-              const userconfig = path.join(scratch, 'user.npmrc');
-              const globalconfig = path.join(scratch, 'global.npmrc');
-              fs.writeFileSync(userconfig, '');
-              fs.writeFileSync(globalconfig, '');
-              fs.writeFileSync(path.join(scratch, 'package.json'), JSON.stringify({ name: 'foundation-startup-control', private: true, scripts: {} }));
-              const env = {
-                PATH: path.dirname(process.execPath),
-                TMPDIR: scratch,
-                CI: 'true',
-                npm_config_userconfig: userconfig,
-                npm_config_globalconfig: globalconfig,
-                npm_config_cache: path.join(scratch, 'cache'),
-                npm_config_update_notifier: 'false',
-              };
-              const options = { cwd, env, encoding: 'utf8', timeout, maxBuffer: 1024 * 1024 };
+              const options = controlOptions(scratch);
               const pageFeatureFixtures = new Map();
               for (const root of pageFeatureRoots) {
                 const directory = fs.mkdtempSync(path.join(root.directory, 'cab07c-native-'));
@@ -541,11 +725,6 @@ jobs:
                 name: 'AssertionError', message: `Source bytes changed: ${specimen}`,
               });
               console.log(JSON.stringify({ control: 'pages-features-changed-bytes', evidence: 'assertion control over changed owned specimen; originals untouched' }));
-              const cases = [
-                ['clean', 'export const value: number = 1;\n', null, 0, 0],
-                ['error', 'import { readFileSync } from "node:fs";\nimport { existsSync } from "node:fs";\nexport const read = (file: string) => existsSync(file) ? readFileSync(file, "utf8") : "";\n', 'no-duplicate-imports', 2, 1],
-                ['warning', 'export const value: any = 1;\n', '@typescript-eslint/no-explicit-any', 1, 1],
-              ];
               const tsxCases = [
                 ['ui-clean', 'export const Sample = () => <div />;\n', null, 0, 0],
                 ['ui-error', 'import { readFileSync } from "node:fs";\nimport { existsSync } from "node:fs";\nexport const Sample = () => <div>{existsSync("x") ? readFileSync("x", "utf8") : ""}</div>;\n', 'no-duplicate-imports', 2, 1],
@@ -556,27 +735,7 @@ jobs:
                 const scope = name.split('-')[0];
                 const extension = name.includes('-') ? 'tsx' : 'ts';
                 const file = path.join(pageFeatureFixtures.get(scope) ?? fixtures, `${name}.${extension}`);
-                fs.writeFileSync(file, source);
-                const result = spawnSync(process.execPath, [cli, '--config', config, '--max-warnings=0', '--format', 'json', file], options);
-                assert.equal(result.error, undefined);
-                assert.equal(result.signal, null);
-                assert.equal(result.status, exit, result.stderr);
-                const report = JSON.parse(result.stdout);
-                assert.equal(report.length, 1);
-                assert.equal(report[0].filePath, file);
-                assert.equal(report[0].fatalErrorCount, 0);
-                assert.equal(report[0].errorCount, severity === 2 ? 1 : 0);
-                assert.equal(report[0].warningCount, severity === 1 ? 1 : 0);
-                assert.deepEqual(report[0].suppressedMessages, []);
-                const messages = report[0].messages;
-                if (ruleId === null) assert.deepEqual(messages, []);
-                else {
-                  assert.equal(messages.length, 1);
-                  assert.equal(messages[0].ruleId, ruleId);
-                  assert.equal(messages[0].severity, severity);
-                  assert.notEqual(messages[0].fatal, true);
-                }
-                console.log(JSON.stringify({ control: name, exit: result.status, messages }));
+                checkCli(file, options, name, source, ruleId, severity, exit);
               }
               const missingConfig = path.join(scratch, 'missing-eslint.config.cjs');
               const configFailure = spawnSync(process.execPath, [cli, '--config', missingConfig, path.join(fixtures, 'clean.ts')], options);
@@ -620,6 +779,102 @@ jobs:
               assert.ok(emptyUIFailure.stderr.includes(emptyUIPattern));
               console.log(JSON.stringify({ control: 'ui-unmatched-pattern', exit: emptyUIFailure.status, diagnostic: 'No files matching', pattern: emptyUIPattern }));
             });
+
+            function createRootProbe(owned, file) {
+              const fd = fs.openSync(file, 'wx');
+              owned.push(() => fs.unlinkSync(file));
+              try {
+                fs.writeFileSync(fd, 'export const value = 1;\n');
+              } finally {
+                fs.closeSync(fd);
+              }
+            }
+            await withOwnedCleanup('source', async owned => {
+              const directory = fs.mkdtempSync(path.join(sourceRoot, 'cab07d-native-'));
+              owned.push(directory);
+              const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'source-controls-'));
+              owned.push(scratch);
+              const options = controlOptions(scratch);
+              const rootProbe = `${directory}.ts`;
+              createRootProbe(owned, rootProbe);
+              assert.throws(() => createRootProbe(owned, rootProbe), { code: 'EEXIST', path: rootProbe });
+              assert.equal(fs.readFileSync(rootProbe, 'utf8'), 'export const value = 1;\n');
+              const probes = ['nested/probe.ts', 'sample.test.ts', 'sample.stories.tsx', 'a b.ts', 'api/schema.ts'];
+              const added = probes.map(name => path.join(directory, name));
+              for (const file of added) {
+                fs.mkdirSync(path.dirname(file), { recursive: true });
+                fs.writeFileSync(file, 'export const value = 1;\n');
+              }
+              await lintSource(eslint, [...originalSourcePaths, rootProbe, ...added].sort());
+              console.log(JSON.stringify({ control: 'source-new-members', files: [rootProbe, ...added] }));
+
+              const empty = path.join(scratch, 'empty');
+              assert.throws(() => enumerateRegular(empty, 'source'), { code: 'ENOENT', path: empty });
+              fs.mkdirSync(empty);
+              const requireEmptyRejection = () => assert.throws(() => selectSource(enumerateRegular(empty, 'source')), {
+                name: 'AssertionError', message: 'Empty TypeScript source selection',
+              });
+              requireEmptyRejection();
+              fs.writeFileSync(path.join(empty, 'only.d.ts'), 'declare const value: number;\n');
+              requireEmptyRejection();
+              const alias = path.join(scratch, 'alias');
+              fs.symlinkSync(empty, alias);
+              assert.throws(() => enumerateRegular(alias, 'source'), {
+                name: 'AssertionError', message: `Unsupported source root: ${alias}`,
+              });
+              const link = path.join(empty, 'alias.d.ts');
+              fs.symlinkSync(rootProbe, link);
+              assert.throws(() => enumerateRegular(empty, 'source'), {
+                name: 'AssertionError', message: `Unsupported source entry: ${link}`,
+              });
+              fs.unlinkSync(link);
+              const fifo = path.join(empty, 'pipe.txt');
+              const created = spawnSync(mkfifo, [fifo], options);
+              assert.equal(created.error, undefined);
+              assert.equal(created.signal, null);
+              assert.equal(created.status, 0, created.stderr);
+              assert.ok(fs.lstatSync(fifo).isFIFO());
+              assert.throws(() => enumerateRegular(empty, 'source'), {
+                name: 'AssertionError', message: `Unsupported source entry: ${fifo}`,
+              });
+              console.log(JSON.stringify({ control: 'source-filesystem-negatives', cases: ['missing', 'empty', 'declaration-only', 'symlinks', 'fifo'] }));
+
+              const file = added[0];
+              for (const [name, source, ruleId, severity, exit] of cases) {
+                checkCli(file, options, `source-${name}`, source, ruleId, severity, exit);
+              }
+              const [fatal] = runCli(file, options, 'export const value = ;\n', 1);
+              assert.deepEqual(fatal.suppressedMessages, []);
+              assert.equal(fatal.fatalErrorCount, 1);
+              assert.equal(fatal.errorCount, 1);
+              assert.equal(fatal.warningCount, 0);
+              assert.equal(fatal.messages.length, 1);
+              assert.equal(fatal.messages[0].fatal, true);
+              assert.equal(fatal.messages[0].ruleId, null);
+              assert.equal(fatal.messages[0].severity, 2);
+              assert.match(fatal.messages[0].message, /^Parsing error:/);
+              const [suppressed] = runCli(file, options, '// eslint-disable-next-line @typescript-eslint/no-explicit-any\nexport const value: any = 1;\n', 0);
+              assert.equal(suppressed.suppressedMessages.length, 1);
+              assert.equal(suppressed.suppressedMessages[0].ruleId, '@typescript-eslint/no-explicit-any');
+              assert.throws(() => assertSourceResults([suppressed], [file]), {
+                name: 'AssertionError', message: `Suppressed diagnostics: ${JSON.stringify(file)}`,
+              });
+              const broken = path.join(scratch, 'broken.config.cjs');
+              fs.writeFileSync(broken, 'throw new Error("CAB07D config load failure");\n');
+              const failure = spawnSync(process.execPath, [cli, '--config', broken, rootProbe], options);
+              assert.equal(failure.error, undefined);
+              assert.equal(failure.signal, null);
+              assert.equal(failure.status, 2);
+              assert.match(failure.stderr, /CAB07D config load failure/);
+              assert.ok(failure.stderr.includes(broken));
+              const missing = spawnSync(npm, ['run', 'lint'], { ...options, cwd: scratch });
+              assert.equal(missing.error, undefined);
+              assert.equal(missing.signal, null);
+              assert.equal(missing.status, 1);
+              assert.match(missing.stderr, /Missing script: "lint"/);
+              console.log(JSON.stringify({ control: 'source-cli-negatives', file, fatal: fatal.messages, suppressed: suppressed.suppressedMessages, configExit: failure.status, missingScriptExit: missing.status }));
+            });
+
             const sentinel = new Error('Deliberate owned-fixture failure');
             await assert.rejects(withOwnedCleanup('deliberate-failure', async owned => {
               for (const directory of [uiRoot, ...pageFeatureRoots.map(root => root.directory)]) {
@@ -627,11 +882,19 @@ jobs:
                 owned.push(fixture);
                 fs.writeFileSync(path.join(fixture, 'clean.ts'), 'export const sample = 1;\n');
               }
+              createRootProbe(owned, path.join(sourceRoot, 'cab07d-' + randomUUID() + '.ts'));
               throw sentinel;
             }), error => error === sentinel);
             console.log(JSON.stringify({ control: 'pages-features-deliberate-failure-cleanup', diagnostic: sentinel.message, evidence: 'real owned cleanup/readback; sentinel identity only accepted' }));
+            const cleanupFailure = new Error('Deliberate cleanup failure');
+            await assert.rejects(withOwnedCleanup('combined-failure', async owned => {
+              owned.push(() => { throw cleanupFailure; });
+              throw sentinel;
+            }), error => error instanceof AggregateError && error.errors.length === 2 &&
+              error.errors[0] === sentinel && error.errors[1] === cleanupFailure);
           })().catch(error => {
-            console.error(error);
+            const errors = error instanceof AggregateError ? [error, ...error.errors] : [error];
+            for (const cause of errors) console.error(JSON.stringify(cause?.stack ?? String(cause)));
             process.exitCode = 1;
           });
           NODE
@@ -688,6 +951,9 @@ jobs:
 
       - name: Lint pages and features
         run: npm run lint:pages-features
+
+      - name: Lint complete frontend source
+        run: npm run lint
 
       - name: Run vitest suite
         run: npm run test -- --coverage
@@ -925,17 +1191,20 @@ jobs:
               from scripts.ci.check_docker_runtime_dependency_surface import caddy_bound_pr, caddy_owner_dispatch, caddy_repair_d_admitted
               pr = caddy_bound_pr(api, selected)
               number = pr["number"]
+              frontend = pr.get("frontend_source")
               owner_build = action == "candidate-D" and number != 2494
               if owner_build:
                   if pr.get("publisher_repair"):
                       caddy_owner_dispatch(selected, repair_branch=pr["head"]["ref"], repair_input=pr["publisher_repair"]["input"])
                   else:
-                      caddy_owner_dispatch(selected)
+                      caddy_owner_dispatch(selected, frontend_branch=frontend["branch"] if frontend else None)
               state_dir = Path(os.environ["RUNNER_TEMP"]) / "caddy-admission"
               budget = json.loads((state_dir / "admission.json").read_bytes())["budget"]
               state = {"source_branch": pr["head"]["ref"], "source_pr": number, "pr_head": pr["head"]["sha"], "current_head": selected, "current_run_id": positive_id(int(os.environ["GITHUB_RUN_ID"])),
                        "current_run_attempt": positive_id(int(os.environ["GITHUB_RUN_ATTEMPT"])), "inputs": inputs,
                        "repository": repo, "repository_id": 1043311030, "producer": None, "mode": None, "budget": budget}
+              if frontend:
+                  state["frontend_source"] = frontend
               if pr.get("publisher_repair"):
                   state["publisher_repair"] = pr["publisher_repair"]
               workflow_id = positive_id(api("/actions/workflows/frontend-ci.yml")["id"])
@@ -958,10 +1227,19 @@ jobs:
                   # Only these two actual runs can participate in this read. Build routes retain full history.
                   runs = [api("/actions/runs/" + str(run_id)) for run_id in
                           (state["current_run_id"], ordinary["producer_run"])]
+              elif frontend:
+                  material = frontend["material"]
+                  runs = pages("/actions/workflows/frontend-ci.yml/runs?head_sha=" + material, "workflow_runs")
+                  if any(run["head_sha"] != material for run in runs):
+                      raise ValueError("Caddy source history returned an unrelated head")
+                  if selected != material:
+                      runs.append(api("/actions/runs/" + str(state["current_run_id"])))
               else:
                   runs = pages(CADDY_RUN_HISTORY_PATH, "workflow_runs")
               spent, current_runs, current_jobs, candidates = [], [], [], []
               for run in runs:
+                  if frontend and run.get("event") not in ("workflow_dispatch", "pull_request", "push"):
+                      raise ValueError("Caddy source run event missing or unknown")
                   if (run["repository"]["full_name"] != repo or positive_id(run["repository"]["id"]) != 1043311030
                           or positive_id(run["workflow_id"]) != workflow_id or run["path"] != ".github/workflows/frontend-ci.yml"
                           or re.fullmatch(r"[0-9a-f]{40}", run["head_sha"]) is None):
@@ -969,7 +1247,23 @@ jobs:
                   positive_id(run["run_attempt"])
                   if run["id"] == state["current_run_id"]:
                       current_runs.append(run)
-                  for job in pages("/actions/runs/" + str(run["id"]) + "/jobs?filter=all", "jobs"):
+                  elif pr.get("publisher_repair") and run["head_branch"] != issuer_branch:
+                      # Repair starts and original producers belong to this issuer branch only.
+                      if not isinstance(run["head_branch"], str) or not run["head_branch"]:
+                          raise ValueError("Caddy repair history branch missing")
+                      continue
+                  jobs = pages("/actions/runs/" + str(run["id"]) + "/jobs?filter=all", "jobs")
+                  previous_dispatch = frontend and run["event"] == "workflow_dispatch" and run["id"] != state["current_run_id"]
+                  if previous_dispatch:
+                      terminal = {"success", "failure", "cancelled", "timed_out", "skipped", "neutral"}
+                      if run["status"] != "completed" or run["conclusion"] not in terminal:
+                          raise ValueError("Caddy prior dispatch is not terminal")
+                      attempts = [positive_id(job["run_attempt"]) for job in jobs if job["name"] == "caddy-contract"]
+                      # The stable jobs inventory bounds allocation even for an invalid native attempt.
+                      if (len(attempts) != run["run_attempt"]
+                              or sorted(attempts) != list(range(1, len(attempts) + 1))):
+                          raise ValueError("Caddy source build history ambiguous")
+                  for job in jobs:
                       if (positive_id(job["run_id"]) != run["id"] or positive_id(job["run_attempt"]) > run["run_attempt"]
                               or job["head_sha"] != run["head_sha"]):
                           raise ValueError("Caddy native job/run relationship differs")
@@ -980,10 +1274,26 @@ jobs:
                       if len({positive_id(step["number"]) for step in job["steps"]}) != len(job["steps"]):
                           raise ValueError("Caddy duplicate native step")
                       starts = [step for step in job["steps"] if step["name"] in (build_name, "Build accepted D Caddy candidate once")]
+                      if previous_dispatch:
+                          if (job["status"] != "completed" or job["conclusion"] not in terminal
+                                  or len(starts) > 1 or (not starts and job["conclusion"] != "skipped")):
+                              raise ValueError("Caddy source build history ambiguous")
+                          if not starts or starts[0]["conclusion"] == "skipped":
+                              from scripts.ci.check_docker_runtime_dependency_surface import caddy_frontend_skipped_build
+                              caddy_frontend_skipped_build(job)
                       for step in starts:
                           if not {"status", "conclusion", "started_at", "completed_at"} <= set(step):
                               raise ValueError("Caddy native build history incomplete")
-                          if step["status"] in ("pending", "queued") and step["started_at"] is None and step["conclusion"] is None:
+                          if previous_dispatch:
+                              if (step["status"] != "completed" or step["conclusion"] not in terminal
+                                      or (job["conclusion"] == "skipped" and step["conclusion"] != "skipped")):
+                                  raise ValueError("Caddy prior build step is not terminal")
+                              if step["started_at"] is not None and not (
+                                      _publisher_time(job["started_at"]) <= _publisher_time(step["started_at"])
+                                      <= _publisher_time(step["completed_at"]) <= _publisher_time(job["completed_at"])):
+                                  raise ValueError("Caddy prior build interval differs")
+                          elif (step["status"] in ("pending", "queued") and step["started_at"] is None
+                                and step["completed_at"] is None and step["conclusion"] is None):
                               continue
                           if step["conclusion"] == "skipped" and step["status"] == "completed":
                               start, end = step["started_at"], step["completed_at"]
@@ -995,7 +1305,7 @@ jobs:
                               raise ValueError("Caddy build start missing")
                           spent.append({"run": run["id"], "attempt": job["run_attempt"], "job": job["id"],
                                         "source": run["head_sha"], "branch": run["head_branch"], "step": step})
-                          if (ordinary or pr.get("publisher_repair")) and job["run_attempt"] != 1:
+                          if (frontend or ordinary or pr.get("publisher_repair")) and job["run_attempt"] != 1:
                               continue
                           if step["name"] != build_name or run["head_branch"] != issuer_branch:
                               continue
@@ -1003,7 +1313,7 @@ jobs:
                               raise ValueError("Caddy another producer still active")
                           accepted = [value for value in job["steps"] if value["name"] == decision_name]
                           producer_run = run
-                          if (ordinary or pr.get("publisher_repair")) and job["run_attempt"] == 1 and run["run_attempt"] != 1:
+                          if (frontend or ordinary or pr.get("publisher_repair")) and job["run_attempt"] == 1 and run["run_attempt"] != 1:
                               producer_run = api(f"/actions/runs/{run['id']}/attempts/1")
                               exact_data([producer_run[k] for k in ("id","head_sha","head_branch","event","path","workflow_id","repository","head_repository")],
                                          [run[k] for k in ("id","head_sha","head_branch","event","path","workflow_id","repository","head_repository")])
@@ -1016,6 +1326,11 @@ jobs:
                                        and producer_run["actor"]["type"] == "User" and positive_id(producer_run["triggering_actor"]["id"]) == positive_id(producer_run["actor"]["id"])
                                        and producer_run["triggering_actor"]["login"] == producer_run["actor"]["login"] and producer_run["triggering_actor"]["type"] == "User"))
                                   and len(accepted) == 1 and accepted[0]["status"] == "completed" and accepted[0]["conclusion"] == "success"):
+                              if frontend:
+                                  from scripts.ci.check_docker_runtime_dependency_surface import _publisher_account
+                                  if (run["head_sha"] != material or
+                                          not all(_publisher_account(producer_run[k]) for k in ("actor", "triggering_actor"))):
+                                      raise ValueError("Caddy original owner or material differs")
                               candidates.append((producer_run, job, step))
               state["observed_build_history"] = spent
               if len(current_runs) != 1 or len(current_jobs) != 1:
@@ -1090,6 +1405,9 @@ jobs:
                   raise ValueError("Caddy build requires actual current PR manual invocation")
               if fresh_build and owner_build and any(row["branch"] == branch and row["source"] == selected for row in spent):
                   raise ValueError("Caddy candidate build already started on this frozen source")
+              if frontend and (len(spent) != (0 if fresh_build else 1)
+                               or any(row["source"] != material or row["attempt"] != 1 for row in spent)):
+                  raise ValueError("Caddy source requires one original build across branches and attempts")
               if action == "xnet062-metadata":
                   if number != 2494:
                       raise ValueError("Caddy standalone metadata is outside this PR qualification")
@@ -1177,27 +1495,11 @@ jobs:
                           continue
                       if len(compiler_artifacts) != 1:
                           raise ValueError("Caddy compiler producer upload is ambiguous")
-                      compiler_steps = [
-                          "Prepare the retained Caddy compiler",
-                          "Install pinned compiler metadata scanner and DB",
-                          "Qualify Caddy compiler and two independent root derivations",
-                          build_name,
-                          decision_name,
-                          "Retain qualified Caddy compiler",
-                      ]
-                      prior_number = 0
-                      prior_end = _publisher_time(job["started_at"])
-                      for name in compiler_steps:
-                          matches = [row for row in job["steps"] if row["name"] == name]
-                          if len(matches) != 1 or matches[0]["status"] != "completed" or matches[0]["conclusion"] != "success":
-                              raise ValueError("Caddy original compiler qualification step did not succeed: " + name)
-                          compiler_step = matches[0]
-                          step_number = positive_id(compiler_step["number"])
-                          started = _publisher_time(compiler_step["started_at"])
-                          completed = _publisher_time(compiler_step["completed_at"])
-                          if step_number <= prior_number or not prior_end <= started <= completed <= _publisher_time(job["completed_at"]):
-                              raise ValueError("Caddy original compiler qualification step order differs: " + name)
-                          prior_number, prior_end = step_number, completed
+                      from scripts.ci.check_docker_runtime_dependency_surface import caddy_producer_steps
+                      native_steps = caddy_producer_steps(job, frontend=bool(frontend))
+                      retention = native_steps[-2 if frontend else -1]
+                      started = _publisher_time(retention["started_at"])
+                      prior_end = _publisher_time(retention["completed_at"])
                       compiler_artifact = compiler_artifacts[0]
                       compiler_created = _publisher_time(compiler_artifact["created_at"])
                       compiler_expires = _publisher_time(compiler_artifact["expires_at"])
@@ -1220,6 +1522,8 @@ jobs:
                               raise ValueError("Caddy original repair upload did not succeed")
                           artifacts = [a for a in artifacts if _publisher_time(uploads[0]["started_at"])
                                        <= _publisher_time(a["created_at"]) <= _publisher_time(transport_steps[0]["completed_at"])]
+                      if frontend and (bound_repair or raw_repair):
+                          raise ValueError("Caddy frontend source cannot import a repair")
                       if ordinary and not raw_repair:
                           raise ValueError("Caddy ordinary receiver requires original repair transport")
                       if not artifacts or (len(artifacts) == 1 and artifacts[0]["expired"] is True):
@@ -1229,6 +1533,11 @@ jobs:
                           raise ValueError("Caddy original producer artifact ambiguous or invalid")
                       if re.fullmatch(r"sha256:[0-9a-f]{64}", artifacts[0].get("digest", "")) is None:
                           raise ValueError("Caddy native artifact digest unavailable")
+                      if frontend:
+                          transfer = native_steps[-1]
+                          if not (_publisher_time(transfer["started_at"]) <= _publisher_time(artifacts[0]["created_at"])
+                                  <= _publisher_time(transfer["completed_at"])):
+                              raise ValueError("Caddy original frontend upload differs")
                       if compiler_id == positive_id(artifacts[0]["id"]):
                           raise ValueError("Caddy compiler and candidate transports share an artifact")
                       if ordinary and (str(artifacts[0]["id"]), artifacts[0]["digest"]) != (
@@ -1236,7 +1545,8 @@ jobs:
                           raise ValueError("Caddy original artifact differs from trusted main import")
                       qualified.append({"run_id": run["id"], "run_attempt": 1,
                           "head": run["head_sha"], "job_id": job["id"], "artifact": artifacts[0],
-                          "compiler_artifact": compiler_artifact, "git_inputs": original_inputs})
+                          "compiler_artifact": compiler_artifact, "git_inputs": original_inputs,
+                          **({"native_steps": native_steps} if frontend else {})})
                   if fresh_build:
                       if qualified:
                           raise ValueError("Caddy qualifying same-PR source already exists; use contract")
@@ -1246,6 +1556,9 @@ jobs:
                           raise ValueError("Caddy original producer artifact unavailable")
                       if len(qualified) != 1:
                           raise ValueError("Caddy requires one successful same-source producer; no automatic build")
+                      if frontend:
+                          from scripts.ci.check_docker_runtime_dependency_surface import caddy_frontend_artifacts
+                          caddy_frontend_artifacts(qualified[0])
                       state.update(mode="reuse", producer=qualified[0])
           state["budget"] = json.loads((state_dir / "admission.json").read_bytes())["budget"]
           (state_dir / "admission.json").write_text(json.dumps(state, indent=2))
@@ -1258,6 +1571,8 @@ jobs:
               if state["mode"] == "reuse":
                   output.write("producer_run=" + str(state["producer"]["run_id"]) + "\nartifact_id=" + str(state["producer"]["artifact"]["id"]) + "\n")
                   output.write("compiler_artifact_id=" + str(state["producer"]["compiler_artifact"]["id"]) + "\n")
+                  if state.get("frontend_source") and event_name == "pull_request":
+                      output.write("frontend_pr_reuse=true\n")
           PY
 
       - name: Verify delegated publisher repair input
@@ -1290,6 +1605,7 @@ jobs:
         with:
           artifact-ids: ${{ steps.caddy-admission.outputs.artifact_id }}
           merge-multiple: true
+          digest-mismatch: error
           run-id: ${{ steps.caddy-admission.outputs.producer_run }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/caddy-original-producer
@@ -1315,9 +1631,38 @@ jobs:
           skip-decompress: true
           digest-mismatch: error
 
+      - name: Recheck frontend PR after Caddy downloads
+        id: caddy-pr-recheck
+        if: ${{ github.event_name == 'pull_request' && steps.caddy-admission.outputs.mode == 'reuse' && steps.caddy-admission.outputs.frontend_pr_reuse == 'true' }}
+        timeout-minutes: ${{ fromJSON(env.CADDY_ACTION_ADMISSION_MINUTES) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          from scripts.ci.check_docker_runtime_dependency_surface import (
+              caddy_ci_phase, caddy_ci_reader, caddy_bound_pr, caddy_recheck_admission,
+          )
+          directory = Path(os.environ["RUNNER_TEMP"]) / "caddy-admission"
+          with caddy_ci_phase("ADMISSION") as remaining:
+              admission = json.loads((directory / "admission.json").read_bytes())
+              if (os.environ["GITHUB_EVENT_NAME"] != "pull_request" or admission["mode"] != "reuse"
+                      or not admission.get("frontend_source")):
+                  raise ValueError("Caddy frontend PR recheck scope differs")
+              with caddy_ci_reader(
+                  Path.cwd(), directory / "preimport-api", remaining,
+                  admission["inputs"]["scripts/ci/prometheus_source_image.py"]["sha256"],
+              ) as api:
+                  pr = caddy_bound_pr(api, admission["current_head"], current_step="Recheck frontend PR after Caddy downloads")
+                  caddy_recheck_admission(api, admission, pr)
+          PY
+
       - name: Import and bind exact retained Caddy candidate
         if: ${{ steps.caddy-admission.outputs.mode == 'reuse' }}
         id: caddy-import
+        env:
+          CADDY_PR_RECHECK: ${{ steps.caddy-pr-recheck.outcome }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -1339,7 +1684,13 @@ jobs:
               for path in (manifest, archive):
                   if path.is_symlink() or not stat.S_ISREG(path.stat().st_mode) or path.stat().st_size == 0:
                       raise ValueError("Caddy retained candidate file unavailable")
-              original = json.loads(manifest.read_bytes())
+              from scripts.ci.prometheus_source_image import one_object
+              from scripts.ci.check_docker_runtime_dependency_surface import caddy_frontend_import
+              original = one_object(manifest.read_bytes())
+              if state.get("frontend_source"):
+                  if os.environ["GITHUB_EVENT_NAME"] == "pull_request" and os.environ.get("CADDY_PR_RECHECK") != "success":
+                      raise ValueError("Caddy frontend PR recheck required before import")
+                  caddy_frontend_import(state, retained, original)
               if original.get("source_correction") != "CVE-2026-116587" or original.get("v3_scanner_comparability") != "UNKNOWN":
                   raise ValueError("Caddy historical D artifact is not a source-qualified candidate")
               expected = state["producer"]
@@ -1538,6 +1889,7 @@ jobs:
               CADDY_COMPRESS_METADATA_SUCCESS, CADDY_XNET062_METADATA_SUCCESS,
               CADDY_XNET064_METADATA_SUCCESS, CADDY_XNET064_RECIPE_SHA256,
               CADDY_COMPRESS_LOCKS, CADDY_XNET064_LOCKS,
+              CADDY_OTEL_ACTION, CADDY_OTEL_LOCKS, CADDY_OTEL_METADATA_SUCCESS, CADDY_OTEL_RECIPE_SHA256,
               caddy_ci_phase, caddy_metadata_requires_compress, validate_caddy_metadata_custody,
           )
           import hashlib
@@ -1584,12 +1936,15 @@ jobs:
           baseline_gets += [b"github.com/go-jose/go-jose/v4@v4.1.6"]
           recipe_digest = hashlib.sha256(recipe).hexdigest()
           compress = caddy_metadata_requires_compress(recipe_digest)
-          xnet064 = recipe_digest == CADDY_XNET064_RECIPE_SHA256
+          otel = recipe_digest == CADDY_OTEL_RECIPE_SHA256
+          xnet064 = otel or recipe_digest == CADDY_XNET064_RECIPE_SHA256
           selected_gets = baseline_gets + [b"github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.9", b"golang.org/x/net@v0.62.0"]
           if compress:
               selected_gets.append(b"github.com/klauspost/compress@v1.20.2")
           if xnet064:
               selected_gets.append(b"golang.org/x/net@v0.64.0")
+          if otel:
+              selected_gets.append(CADDY_OTEL_ACTION.encode())
           require(gets == selected_gets, "caddy_selected_recipe_gets")
           report = {"purpose": "Replay the reviewed recipe through its last metadata action without compiling a candidate",
                     "compiler_source": compiler, "recipe_sha256": recipe_digest,
@@ -1852,6 +2207,28 @@ jobs:
               capture xnet064
               '''
                       phases.append(("xnet064", xnet064_advance))
+                  if otel:
+                      otel_advance = f'''cmp go.mod /output/xnet064-go.mod
+              cmp go.sum /output/xnet064-go.sum
+              echo '{locks["xnet064-go.mod"]}  go.mod' | sha256sum -c -
+              echo '{locks["xnet064-go.sum"]}  go.sum' | sha256sum -c -
+              if go get go.opentelemetry.io/otel/sdk@v1.47.0 go.opentelemetry.io/otel/trace@v1.47.0 go.opentelemetry.io/otel/sdk/log@v1.47.0; then
+              cp go.mod /output/otel-postget-go.mod
+              cp go.sum /output/otel-postget-go.sum
+              else
+              status=$?
+              if cp go.mod /output/otel-failed-get-go.mod; then :; else echo 'failed go.mod retention' >&2; fi
+              if cp go.sum /output/otel-failed-get-go.sum; then :; else echo 'failed go.sum retention' >&2; fi
+              exit "$status"
+              fi
+              go mod download all
+              cmp go.mod /output/otel-postget-go.mod
+              echo '{CADDY_OTEL_LOCKS["otel-postget-go.sum"]}  /output/otel-postget-go.sum' | sha256sum -c -
+              echo '{CADDY_OTEL_LOCKS["otel-go.mod"]}  go.mod' | sha256sum -c -
+              echo '{CADDY_OTEL_LOCKS["otel-go.sum"]}  go.sum' | sha256sum -c -
+              capture otel
+              '''
+                      phases.append(("otel", otel_advance))
                   for label in ("a", "b"):
                       lane = work / label
                       fresh_directory(lane)
@@ -1934,8 +2311,10 @@ jobs:
                               incumbent = CADDY_XNET064_INCUMBENT_FILES if xnet064 else CADDY_XNET062_INCUMBENT_FILES
                               for filename, digest in incumbent.items():
                                   require(hashlib.sha256((output / filename).read_bytes()).hexdigest() == digest, "caddy_retained_incumbent_before_new_get")
-                      result = validate_caddy_xnet062_metadata(output, deadline=native.deadline, compress=compress, xnet064=xnet064)
+                      result = validate_caddy_xnet062_metadata(output, deadline=native.deadline, compress=compress, xnet064=xnet064, otel=otel)
                       report["derivations"][label] = result
+                      if otel:
+                          (output / "otel-delta.json").write_bytes(canonical_data(result["otel_delta"]))
                       if xnet064:
                           (output / "xnet064-delta.json").write_bytes(canonical_data(result["xnet064_delta"]))
                       if compress:
@@ -2003,7 +2382,8 @@ jobs:
                   primary_error.add_note("Caddy cleanup failed: " + type(cleanup_error).__name__)
               else:
                   if primary_error is None:
-                      report["status"] = (CADDY_XNET064_METADATA_SUCCESS if xnet064 else
+                      report["status"] = (CADDY_OTEL_METADATA_SUCCESS if otel else
+                                          CADDY_XNET064_METADATA_SUCCESS if xnet064 else
                                           CADDY_COMPRESS_METADATA_SUCCESS if compress else CADDY_XNET062_METADATA_SUCCESS)
               finally:
                   report["native_commands"] = native.records
@@ -2081,7 +2461,9 @@ jobs:
                       root, work / "caddy-admission/prebuild-api", remaining, inputs["scripts/ci/prometheus_source_image.py"]["sha256"]
                   ) as api:
                       pr = caddy_bound_pr(api, checked_head, current_step="Charge Build source-patched Caddy candidate budget")
-                      if pr["number"] != admission["source_pr"] or pr["head"]["sha"] != admission["pr_head"] or pr.get("publisher_repair") != admission.get("publisher_repair"):
+                      if (pr["number"] != admission["source_pr"] or pr["head"]["sha"] != admission["pr_head"]
+                              or pr.get("publisher_repair") != admission.get("publisher_repair")
+                              or pr.get("frontend_source") != admission.get("frontend_source")):
                           raise ValueError("Caddy current authenticated PR source changed")
               caddy_ci_charge_action("BUILD")
               context, (device, inode) = staged
@@ -2274,6 +2656,7 @@ jobs:
               CADDY_COMPRESS_METADATA_EPOCH, CADDY_COMPRESS_METADATA_SUCCESS,
               CADDY_XNET062_METADATA_EPOCH, CADDY_XNET062_METADATA_SUCCESS,
               CADDY_XNET064_METADATA_EPOCH, CADDY_XNET064_METADATA_SUCCESS, CADDY_XNET064_RECIPE_SHA256,
+              CADDY_OTEL_METADATA_EPOCH, CADDY_OTEL_METADATA_SUCCESS, CADDY_OTEL_RECIPE_SHA256,
               caddy_ci_phase, caddy_metadata_requires_compress, validate_caddy_source_evidence,
           )
           with caddy_ci_phase("RETENTION") as remaining:
@@ -2299,7 +2682,11 @@ jobs:
                   status = CADDY_COMPRESS_METADATA_SUCCESS if compress else CADDY_XNET062_METADATA_SUCCESS
                   epoch = CADDY_COMPRESS_METADATA_EPOCH if compress else CADDY_XNET062_METADATA_EPOCH
                   selected_phase = "terminal" if compress else "final"
-                  if recipe_digest == CADDY_XNET064_RECIPE_SHA256:
+                  if recipe_digest == CADDY_OTEL_RECIPE_SHA256:
+                      status = CADDY_OTEL_METADATA_SUCCESS
+                      epoch = CADDY_OTEL_METADATA_EPOCH
+                      selected_phase = "otel"
+                  elif recipe_digest == CADDY_XNET064_RECIPE_SHA256:
                       status = CADDY_XNET064_METADATA_SUCCESS
                       epoch = CADDY_XNET064_METADATA_EPOCH
                       selected_phase = "xnet064"
@@ -3110,6 +3497,7 @@ jobs:
           import time
           from scripts.ci.check_docker_runtime_dependency_surface import (
               observe_caddy_ci_runtime, caddy_ci_phase, caddy_ci_checkout_inventory, caddy_bound_pr, caddy_ci_reader,
+              caddy_recheck_admission,
           )
 
           work = Path(os.environ["RUNNER_TEMP"])
@@ -3159,10 +3547,7 @@ jobs:
               Path.cwd(), private / "final-api", remaining, admission["inputs"]["scripts/ci/prometheus_source_image.py"]["sha256"]
           ) as api:
               pr = caddy_bound_pr(api, admission["current_head"], current_step="Decide source-qualified Caddy inventory and current native controls")
-              if (pr["number"] != admission["source_pr"] or pr["head"]["sha"] != admission["pr_head"]
-                      or pr.get("publisher_repair") != admission.get("publisher_repair")
-                      or pr.get("ordinary_reader") != admission.get("ordinary_reader")):
-                  raise ValueError("Caddy current authenticated PR source changed")
+              caddy_recheck_admission(api, admission, pr)
           # Only positively owned control image is removed; candidate and official survive.
           with caddy_ci_phase("CONTROL_CLEANUP") as remaining:
               tag = controls["child_tag"]

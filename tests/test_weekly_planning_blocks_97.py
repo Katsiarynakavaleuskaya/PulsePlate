@@ -15,6 +15,7 @@ import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app.routers import legacy_premium_weekly_plan as weekly_plan_router
 from app.routers import vip as vip_router
@@ -173,12 +174,16 @@ class TestWeeklyPlanningCriticalBlocks:
 class TestAdditionalPremiumBlocks:
     """Дополнительные тесты для других premium блоков"""
 
-    def test_premium_import_error_scenarios(self, client) -> None:
+    def test_premium_import_error_scenarios(
+        self,
+        client: TestClient,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Тест import error scenarios в premium endpoints"""
         # Тест различных premium endpoints для покрытия import путей
         endpoints_to_test = [
             (
-                "/api/v1/premium/bmr",
+                "/api/v1/pro/nutrition/bmr",
                 {
                     "weight_kg": 70,
                     "height_cm": 170,
@@ -188,7 +193,7 @@ class TestAdditionalPremiumBlocks:
                 },
             ),
             (
-                "/api/v1/premium/plate",
+                "/api/v1/pro/nutrition/plate",
                 {
                     "sex": "male",
                     "age": 30,
@@ -201,20 +206,19 @@ class TestAdditionalPremiumBlocks:
         ]
 
         for endpoint, data in endpoints_to_test:
-            response = client.post(endpoint, headers={"X-API-Key": "test_key"}, json=data)
-            # Любой разумный статус
-            assert response.status_code in [200, 403, 422, 503]
+            response = client.post(endpoint, headers=pro_headers, json=data)
+            assert response.status_code == 200
 
     def test_api_key_dependency_logic(
         self,
-        client,
+        client: TestClient,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Тест логики API key dependency"""
-        # Тест без API ключа (должен работать если ключи не настроены)
+        # The PRO guard requires a paid credential even without an app key.
         monkeypatch.delenv("API_KEY", raising=False)
         response = client.post(
-            "/api/v1/premium/bmr",
+            "/api/v1/pro/nutrition/bmr",
             json={
                 "weight_kg": 70,
                 "height_cm": 170,
@@ -223,12 +227,12 @@ class TestAdditionalPremiumBlocks:
                 "activity": "moderate",
             },
         )
-        assert response.status_code == 403
+        assert response.status_code == 401
 
         # Тест с неправильным API ключом
         monkeypatch.setenv("API_KEY", "correct_key")
         response = client.post(
-            "/api/v1/premium/bmr",
+            "/api/v1/pro/nutrition/bmr",
             headers={"X-API-Key": "wrong_key"},
             json={
                 "weight_kg": 70,

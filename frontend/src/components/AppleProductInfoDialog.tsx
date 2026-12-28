@@ -1,5 +1,4 @@
-import { useEffect, useId, useRef } from 'react';
-import type { Ref } from 'react';
+import { useEffect, useId, useRef, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { useFocusTrap } from '../lib/useFocusTrap';

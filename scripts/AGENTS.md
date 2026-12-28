@@ -5,6 +5,15 @@
 - This AGENTS.md applies to: `scripts/` and below.
 - Scripts are repo automation utilities; run from repo root.
 
+## Application ownership checks
+
+Keep canonical API-key, lifecycle, metadata, OpenAPI and package checks
+independent of the removed module. Require direct synchronous declarations
+of `get_api_key`, `_get_api_key_dynamic`, `validate_app_api_key` and
+`require_app_api_key`, plus a direct valued assignment for `api_key_header`.
+Scan the owner itself for reverse lookups. Keep the CLI and both CI route
+contract groups covered by executable tests.
+
 ## Conventions
 
 - Treat scripts as production automation: avoid breaking flags or outputs.
@@ -128,6 +137,14 @@ phase budget, and its failure still blocks a successful cleanup result.
 
 - Deliver the OBS2A checkpoint units disabled; supported manual invocation uses
   the same service and preserved protected flock inode as the timer.
+- Only a staging checkpoint with a valid matching baseline, canonical staging
+  Compose selection and one exact staging environment marker on the inspected
+  Prometheus container may roll forward. Check staging file selection and
+  protection before native use in both censuses. Suppress range queries for an
+  untrusted or contradictory contour. Use the later of the baseline and 30 days
+  before the live anchor for every range, sample
+  threshold and receipt. Preserve production's baseline window, human final T0,
+  and the existing new-only v1 receipt contract.
 - Keep the existing verifier as receipt/decision owner. Failed exit 1/2, missing
   baseline and timeout must remain native failed invocations with OnFailure.
   Queries use the existing bound-app raw HTTP relay with an internal 8-second
@@ -183,13 +200,18 @@ phase budget, and its failure still blocks a successful cleanup result.
   entire historical dependency graph. It performs no resolution, installation,
   network request, lock write or release action; native solver replay and IPA
   compatibility evidence remain separate requirements.
+- Keep the direct Fastlane dependency on Addressable and at least one compatible
+  registry specification for each locked platform. Check all platform variants
+  against every frozen advisory with native Ruby requirements. Refresh the
+  boundary fixtures together with the ranges and keep future safe upgrades possible.
 
 ## Alertmanager source preparation
 
 - The existing Docker source catalog/fetch owner admits only the exact acquired
-  Alertmanager source and matching UI through `--artifact alertmanager`. Default
-  callers retain their incumbent fifteen inputs; this pair has one aggregate
-  300-second acquisition/member bound and zero retries. Private HTTP captures
+  Alertmanager source and matching UI through `--artifact alertmanager`.
+  Validate all ten records before selecting the eight default inputs or the
+  separate pair. The pair shares one 300-second acquisition and member
+  validation budget with zero retries. Private HTTP captures
   stay outside build contexts and uploaded source/evidence bundles.
 - Existing CD `alertmanager_mode` defaults to `disabled`. Only authenticated
   same-repository, exact-full-SHA, first-attempt manual `module-qualify` can run
@@ -257,6 +279,53 @@ phase budget, and its failure still blocks a successful cleanup result.
 
 ## Publisher repair designation
 
+Before changing a path in `_ALERT_PROTECTED_INPUT_PATHS`, check the
+Alertmanager reader. Ordinary PRs before registry login and authenticated
+squash history use the same rule for CI-only test selectors. Edit both
+copies of each affected `add_suite` list in the same order. Keep all seven
+groups nonempty with at most 128 distinct regular `tests/**/test_*.py`
+paths per group. Remove a path from a group only when the file disappears
+from the head tree. Preserve indentation, continuations, shell commands,
+the incumbent controller pin and every other protected input and mode.
+Keep the same reviewed workflow skeleton on both sides. A transition
+between historical and current CI requires a designated repair. Required
+lint must select every protected input independently, even if advisory
+CD covers it. Verify the real lint selector and both reader paths with
+`tests/test_deploy_contract_scripts.py` and
+`tests/test_docker_workflow_build_path_contract.py`.
+
+For `codex/obs2a-am-history-2514` on the #2514 squash, K retains the
+accepted #2507 producer, both incumbent pins and every CD byte. The sole
+CI change in K adds the four missing paths in one continuation line of
+the native OBS2A selector, exactly as checked by
+`_am_history_controller_delta`. Bind the new helper digest in both
+deployment wrappers. Replace only the staging wrapper and
+helper digests in `scripts/ops/verify_staging_dispatch.py`. Verify the
+installed release checksums separately with
+`tests/test_manual_staging_dispatch.py`. The original installed files
+remain bound to the release source. W changes only the two caller pins.
+
+For DEP-SOURCE-01 on `codex/dep-source-01-december-native-review`, bind the
+authenticated PR to base B `e48e8dfd9a0a0505c9f0c2654e5157c0e1694008`.
+Select this rule by PR identity even when the local file list is incomplete.
+Verify the exact 20 regular changes from B to K in
+`_dep_source_controller_delta`, including both Git blobs for each of the nine
+pinned files and the two reviewed native scanner projections. The pins
+include the shared Trivy policy and its native checker. Keep both
+workflow files byte-identical to B in K. Limit the deployment changes to
+the helper digest in both wrappers and the two controller-only staging
+digests. Preserve the installed release, original #2507 Alertmanager image,
+Q/S/C grants, Prometheus inputs and positive publication predecessor.
+
+Independently inspect and designate K before preparing its direct child W.
+Replace only the incumbent Alertmanager controller pin in each caller.
+Compare the complete live B-to-K inventory and the 22-file B-to-W inventory
+for the authenticated squash, excluding only a verified mapping successor.
+Exercise both readers and the manual staging contract. An updated base,
+changed scanner findings or different source bytes require renewed review.
+The normal maintenance allowlist stays unchanged. No source review or
+passing check authorizes a protected dispatch, publication or deployment.
+
 When a repair changes `deploy/docker-compose.staging.yaml`, review its
 complete diff and run `python -m pytest -q tests/test_staging_runtime_diagnostics.py`
 before the long branch checks or any image qualification. Include this
@@ -279,6 +348,27 @@ GitHub read evidence. Check both cache limits against that inventory.
 The repair reader may reuse only verified commits, trees and blobs by
 exact object ID within one reader. Recheck the deadline on every hit and
 read PR state, refs, run attempts, jobs and artifacts live.
+
+Use one reader across the protected first-parent interval. Keep at most
+1,536 entries and 128 MiB of verified raw payloads. Fetch overflow live.
+Measure the next ordinary PR after a protected squash in both CI lint and
+shared CD. Reconcile each history budget with its cleanup, selector reserve,
+step timeout and job total, including the trusted and checkpoint jobs on main.
+Keep the standalone candidate and the producer and publication budgets fixed.
+
+For changes in the old Alertmanager negative control, replay the verified
+native report against the pinned image. Compare complete per-binary and
+per-package findings, including severity and multiplicity. Keep live Docker
+and retained archive profiles separate. Never apply a control reclassification
+to the candidate or infer a clean scan from missing findings.
+
+For the manual staging repair on `codex/ops03a-staging-dispatch`, verify
+the unchanged #2507 producer, original jobs, archives and image selection.
+Review the complete Git delta from the #2507 squash. Its technical commit
+retains the previous pins and an empty `_OPS_REPAIR_TECHNICAL` declaration.
+The direct controller child fills only that declaration with its parent SHA.
+The next child changes only the two caller pins. Verify the authenticated PR
+and independently designate those published objects before candidate-D.
 
 For the Alertmanager compress control, verify Trivy 0.74.0's live Docker
 report against the inspected old config and exact repository digest. Its
@@ -421,6 +511,83 @@ ordinary exact source and package checks, and one new image pair before
 selecting the new output. Qualify Caddy once after the final controller
 and caller selection. The original Alertmanager subject and Q/S/C
 artifacts identify the preceding selection through `5fd5c2cf`.
+
+### Monitoring image and checkpoint verification
+
+Before a long check on a fresh VPS receiver, follow the
+[remote preparation procedure](../docs/dev/REMOTE_DEVELOPMENT.md#agentoperator-quick-path).
+Check the selected controller in that receiver and use the development
+wheelhouse built with the runtime, test and development locks. A squash
+can omit the controller from the main history. A production client or the
+server's vector extension cannot supply the Python test binding.
+
+For the nightly full test suite, check the effective
+`NIGHTLY_FULL_TESTS_TIMEOUT_MINUTES` Actions variable before diagnosing
+a cutoff. Its default matches the main Python matrix. Compare job time,
+setup time and native shard exits separately. The outer job includes
+multiple waves, coverage and uploads. Keep the internal timeouts and
+original test outcome when increasing the outer allowance. A larger
+budget cannot establish that a run completed.
+
+For a repair that changes monitoring inputs, reconcile Caddy, Prometheus,
+Alertmanager and the pinned database in the same source inventory. Check
+the actual command dependency lists and embedded versions, both users of
+the telemetry verifier, all three Prometheus wrappers and the CI, CD and
+Nightly callers. Keep every earlier attempt and original candidate bound
+to its own generation.
+
+For the OpenTelemetry repair on `codex/obs2a-rolling-staging-30d`, use
+the [reviewed dependency changes](../docs/security/CVE-2026-128085-otel.md)
+after the existing x/net and compress checks. Freeze the material with
+no selected outputs. The direct control child fills only
+`OWNER_2507_MATERIAL` with its real parent. Its direct child updates only
+the Prometheus operands in the six callers. Use the existing tool stage,
+select its actual output, then run `otel147-replay` and the read-only
+package check before releasing the pair on the same source. Select only
+the proven pair. Check the exact source and caller identities at each step.
+Use the Docker ID admitted by the Prometheus consumer for the full native
+scan. Preserve the HIGH/CRITICAL decision and reject the targeted advisory
+at every severity across all three images. A severity-only pass missed it
+in both Prometheus commands.
+
+Before preparing a new controller, exercise the unmodified scanner output
+and a valid finding for each distinct version format. For Trivy 0.74.0 on
+Debian, join the binary epoch, upstream version and revision to match the
+installed version. Keep the Go comparison exact. Check both the native
+decision and the complete report. A control with only a synthetic advisory
+cannot establish that an image contains that finding.
+
+For the corrected #2507 generation, preserve the
+[original tool and selection](../docs/security/CVE-2026-128085-otel.md#original-tool-history).
+Verify the complete original attempt including skipped jobs twice.
+Only executed jobs set the lower bound for the next release. Keep the
+original selection in the Git history. Bind a new empty selection, the
+direct controller designation and its six callers before releasing a
+fresh tool. Only that tool can feed the new source and pair.
+
+Alertmanager preparation on that branch requires the exact open #2507
+head and the reviewed #2508 squash as base. The qualification, support
+inspection and candidate builds are read-only with respect to the registry.
+Keep the prior candidate and merged rebuild in the history. Publication
+requires the independent protected-main trio, complete native controls
+and immutable pullback. Budget all four publisher input reads and the
+registry operations within the original deadline.
+
+Before dispatching the publisher, check the effective Actions variable
+`ALERTMANAGER_PUBLISHER_JOB_MINUTES`. Leave it unset for the 340-minute
+default or use an integer from 340 through 360 inclusive. Stop before
+dispatch on an unknown, nonnumeric or out-of-range override. Verify any
+authorized correction at its source. Each of the two reads inside
+publication has its own 1,800-second ceiling. Retain the registry budget
+through the final package, tag and main checks. Never repeat a copy after
+an uncertain result without reconciling the actual registry state.
+
+Serialize protected CD dispatches. A skipped compiler job in an unfinished
+run does not close its attempt. Check the terminal run, job and writer
+step for every predecessor before compiler recovery. A new Frontend CI
+run can shift a page during the Caddy history read. Only the bounded
+prepend with matching prior rows permits a restart. Require two identical
+complete inventories and reject missing, reordered or changed evidence.
 
 ### Go toolchain and module repair on PR 2508
 
@@ -1115,6 +1282,47 @@ squash, including digest-bound reads and required native controls. If a
 prerequisite failed, identify its owner and the specific recovery operation
 before retrying.
 
+For authored TypeScript under `frontend/src/` (except generated `api/schema.ts`)
+on a same-repository PR to main, preserve the protected Caddy job. The only
+admitted Frontend CI edits are the existing ESLint control script body and the
+exact full-source lint step before Vitest with its matching package command.
+Subsequent edits to that body preserve the command and all other workflow bytes.
+The Git tree verifier checks the complete delta, including companion paths.
+Review the executable changes independently before dispatch. Count a native
+rename once and verify its two distinct regular authored endpoints as a
+removal and an addition. For PR events verify the merge commit's ordered
+main and topic parents and the topic tree.
+
+After publication and authorization, the repository owner dispatches Frontend
+CI on the PR branch with `candidate-D` and the exact material head as
+`caddy_source_sha`. A build start spends that source across branches. Use the
+original successful first attempt for the PR, its direct mapping-only child
+and the matching single-parent squash. Recheck the live main tip at admission,
+prebuild, final decision and before merge. For open frontend PR reuse,
+repeat the authenticated PR, branch, main and artifact checks after both
+downloads and immediately before import. Share the admission budget and
+keep GitHub credentials out of the image load step.
+If main advances, stop, synchronize
+and qualify the updated material. After a prior closeout, preserve its regular
+mapping unchanged in the two-parent sync with the advancing main tip as
+second parent. Qualify that sync as new material before its sole mapping-only
+update. For successive advances, verify each prior sync and direct update
+back to the original mapping-only addition within the complete comparison
+inventory. Require complete native build history across all manual run
+attempts. Missing, duplicate or contradictory attempts block qualification.
+For source-filtered runs, allow one forward lifecycle change on the same
+identities and require two matching complete reads. Reject unknown events.
+Only a confirmed skip proves a prior build never started. A skipped build
+permits a failed prebuild check and diagnostic upload.
+A manual frontend candidate-D with a skipped build must also skip import,
+decision, compiler retention and its upload budget. Reject duplicate or
+contradictory steps. At final reuse, compare every required native
+step with the admitted attempt, including its number, result and interval.
+Recreate affected publisher controllers and caller pins under their existing procedure.
+For a landed PR verify the
+actual squash parent against the push event. PR qualification grants no
+publication, deployment or merge authority.
+
 Before pushing Caddy source changes, compare the complete canonical Caddy input
 inventory (paths, modes, byte counts and SHA-256) with the authenticated original
 producer. On a mismatch, record the stale producer head, exact input delta, and
@@ -1165,8 +1373,9 @@ selected original D job and its raw ZIP to its successful upload and transport
 verification, including when a later contract import renewed the read window. Check the earliest observed expiry of the retained main witness,
 the original D and the live Q/S/C sources after acquisition and again after the
 final receiver/base read. Equality at either check blocks admission. The original
-24-hour window governs the historical CI/CD reads. Both PR and squash run the current native checks. A change to
-the Caddy checker or workflow uses the designated publisher-repair procedure. At prebuild, confirm the admitted PR number and exact source head. Stage the
+24-hour window governs the historical CI/CD reads. Both PR and squash run the current native checks. Changes to
+the Caddy checker or protected workflow controls use the designated
+publisher-repair procedure. At prebuild, confirm the admitted PR number and exact source head. Stage the
 verified tracked frontend files in a fresh private Docker build context so ignored
 checkout files cannot enter the image. The historical #2494 designated branch
 retains its manual route.
@@ -1183,6 +1392,20 @@ retains its manual route.
   manufacture canonical admission. Track the returned full container ID through
   prestart, terminal inspection and owned cleanup. A base-image observation does
   not qualify a product-load or BuildKit constructor.
+
+- For a deployment check, keep the two pinned helpers in verified, sealed
+  descriptors. Use the selected raw OCI roots from the original candidate
+  archives. Do not fetch a new root during the installed-service census or
+  execute an incoming helper. Match the running container to the inspected
+  immutable image and check the historical Alertmanager cutoff with the
+  profile both on and off.
+- On the published Alertmanager manifest-ID path, export the exact image
+  once. Verify every native member, scan the private OCI layout with the
+  in-memory scan cache and recheck the export. Bind the scanner version,
+  config, ordered layers, packages and findings. Preserve the original
+  Docker operand for native execution. A scanner error or incomplete
+  report stops the operation. Keep local loads, classic Docker reads and
+  the historical negative control separate.
 
 - The maintained Caddy standard-library correction uses the pinned compiler executable
   with a separate, exact private patched GOROOT. Preserve the original sixteen v3
@@ -1347,6 +1570,24 @@ retains its manual route.
   gates and authentication/body-fetch operations retain 120 seconds. A timeout
   remains a blocking failure; the budget does not replace proof or authorize merge.
 
+## PR closeout command sequencing
+
+Pending CI on the preceding or current pre-push head does not block an admitted
+bounded correction within the same PR, its normal commit/push, or registered material freeze,
+exact-material self-review and seal preparation. Complete the required narrow
+local validation and material-bound Experiment Runner evidence when applicable.
+Preserve the existing commands' clean-checkout, live-head/material-binding and
+single closeout publication contracts.
+
+The terminal-CI-before-fix-promotion/preparation ordering in
+[Engineering lesson 32](../docs/ENGINEERING_LESSONS.md#32-restart-closeout-only-after-a-real-material-correction)
+does not govern this admitted script/native closeout command sequence.
+Preparation and publication do not establish merge readiness;
+[root AGENTS.md](../AGENTS.md) governs final current-head checks and
+merge-readiness requirements. Record pending checks as pending. Do not retrieve
+active-run logs, rerun active runs or manually cancel them for this command
+sequence.
+
 ## CI trust-boundary helper usage
 
 - `check_pr_merge_readiness.py --material-repo-root` is the staged interface for
@@ -1427,17 +1668,21 @@ and independently observed public-document hygiene still requires a correction.
 - Native RAG/Pillow compatibility and matching private-index wheel readback are
   required before lock adoption. Keep the same BGE model/tokenizer and persisted
   BGE comparison; matching dimensions do not establish historical MPNet parity.
-- `ci_pip_audit.sh` retains the scanner subprocess and six-profile selection.
-  Its `audit_fastembed_compat.py` prepare/validate adapter admits only the exact
-  private FastEmbed coordinate as an explicit upstream advisory comparand after
-  checking both current private-index wheel bytes with the canonical builder.
-  Preserve all other actual pins, strict collection, raw JSON/stderr, complete
-  report inventory and nonzero exits. Rebind original/comparand/provenance bytes
-  after the scanner; intermediate files and final sidecars grant no authority.
-  Require fresh output paths and retain failed raw reports before a new attempt.
-  Another private identity, unsupported carrier or executable patch requires
-  rescope. PyPI does not directly audit the private version; the separate final
-  ten-lock audit and runtime/profile compatibility evidence remain required.
+- `ci_pip_audit.sh` retains the six CI profiles. The pinned pre-push hook
+  supplies its exact runtime-only arguments and keeps the 60-second timeout.
+  Preserve strict collection, raw JSON, stderr, native exits and full inventory.
+  Rebind original, comparand and provenance bytes after scanning. Keep each
+  failure under fresh output paths. A sidecar grants no authority.
+- The FastEmbed comparand still requires both current private-index wheel
+  payloads and the exact canonical transformation. For the separate
+  [temporary Pillow backport](../docs/security/CVE-2026-137940-pillow-backport.md),
+  verify the isolated index and all four pinned binaries before comparing
+  upstream 13.0.0. Never mix the private release into the ordinary index.
+  Only the exact named upstream finding can receive the separate backport
+  decision. Retain the failed scanner result. Reject any other private
+  identity, carrier, patch, finding, missing evidence or expired selection.
+  PyPI does not directly audit either private build. Keep the final ten-lock
+  audit and native runtime/profile compatibility checks independent.
 
 - Owned offline validation children isolate package-index and credential
   environment controls from the base image. Do not inherit ambient pip/uv index
@@ -1489,6 +1734,15 @@ and independently observed public-document hygiene still requires a correction.
   evidence artifact. This mode is mandatory evidence for non-trivial PRs, but
   remains review-only authority: it must not promote, resolve review threads,
   claim merge readiness, or mutate governance surfaces.
+- Retain a contributing accepted current Runner result as an honest canonical
+  local result reference and supply it to `pr_review_closeout.py init` with
+  `--experiment-result`. Inspect the generated Runner stanza and run the existing
+  required-mode Phase2 result consumer before publication, following the
+  [experimentation contract](../docs/orchestration/AGENT_EXPERIMENTATION_PROTOCOL.md).
+  Structural pre-closeout PASS or default N/A does not establish applicability
+  or currentness. Stop publication on metadata mismatch and follow existing
+  governed recovery; do not edit raw drafts/mappings or infer general reset
+  authority. This procedure grants no execution, security or merge authority.
 - Experiment Runner PR creative-context artifacts stay local under
   `artifacts/orchestration/experiments/creative_context/`. The
   `experiment_runner_pr_creative_context.py` CLI may only emit sanitized
@@ -1841,6 +2095,21 @@ and independently observed public-document hygiene still requires a correction.
   service, alternate store, or commit-only freshness shortcut through this
   materializer. Any future persistence proposal requires its own bounded lane
   and evidence.
+- Acquire required exact context in bounded one-source reads or complete
+  contiguous ranges. Do not print an envelope containing every source body
+  in one oversized tool result. Complete any truncated range before counting
+  the source as acquired; a hash, `complete=true`, report or full-history fork
+  flag does not substitute for consuming the complete current source bytes.
+- `build_ocw_evidence_attachment` in `qoder_dispatch_bridge.py` owns one
+  optional advisory attachment at the final outer
+  role-context seam. Use paired `--ocw-evidence`/`--ocw-invocation` inputs,
+  an exact JSON packet and one-based final occurrence. Caller-owned current
+  expectations must be independent of the candidate. Delegate graph parsing,
+  whole-source audit and neighborhood serialization to `core.evidence`, and
+  file I/O to `evidence_relation_audit.py`. Preserve literal false authority
+  flags and the whole actual depth-one compact/pretty 65,536-byte limit.
+  Dynamic source prose grants no tools, role selection or answer mutation;
+  it does not alter static source lists, context digest or completeness.
 - Exact context never expands wildcards or directories. Those inputs produce
   `complete=false` for the existing manual loading route. Missing, unsafe,
   malformed, changed, or over-limit required sources fail closed. Explicit
@@ -2020,6 +2289,19 @@ existing parameterized scan-loop node in `test_pgvector_attestations.py`; the
 latter executes the actual workflow argv and four-subject scanner dataflow.
 Keep database integration in its separately required hosted native lane.
 
+Only for an admitted fresh VPS checkout, set `PULSEPLATE_VPS_BOOTSTRAP=1`
+on the hook invocation to run `make frontend-install` when the selected frontend
+hook finds no dependency tree. Repair existing trees separately. The backend
+hook checks only selected prerequisites before pytest. Keep test files for review
+fixtures at `0644` inside a private temporary directory, leave generic package
+index overrides unset, use the locked pgvector binding for the full suite and
+prepare missing control objects separately with `make prepare-prometheus-control`.
+The Docker hook reports `NOT RUN` unless `RUN_DOCKER_BUILD_TEST=true`.
+For backend image remediation, verify the actual image ID and compare the raw
+HIGH/CRITICAL inventory (`--ignorefile /dev/null --ignore-unfixed=false`, no
+policy) with the qualified report against the same scanner database before
+publishing. Check available fixes even for previously ignored findings.
+
 Verify this hook on the supported shells from
 [the Bash portability lesson](../docs/ENGINEERING_LESSONS.md#3-bash-scripts-must-be-portable-bash-32),
 including the actual macOS Bash 3.2 executable when validating on macOS.
@@ -2079,6 +2361,10 @@ when that child completes. A last completed frontend `Passed` row does not
 identify the active phase or establish a frontend hang. Verify the active phase
 and its terminal result; budget the complete required hook bundle plus setup.
 The lint job in `.github/workflows/ci.yml` owns its CI execution budget.
+When changing the hosted pre-commit budget, update the enclosing job and
+Alertmanager checks together. Reserve all other step caps and five minutes
+of margin. Verify both the effective defaults and any configured overrides
+against the actual workflow, including pushes without image checks.
 
 **Skip tests:**
 
@@ -2098,6 +2384,35 @@ defensively copy validated mutable containers.
 - `scripts/evals/fitchef_claim_assurance_eval.py` is offline. Require the same owner-private 32-byte replay key for packet-v2 preparation, validation and reporting; keep it out of candidate material, logs and Git. Preserve historical case-v1/rubric bytes and report missing captured fingerprints; new case-v2 must retain the actual observed canonical freeze fingerprint. Reuse only the pure `app.services.fitchef_claim_evidence_assurance` snapshot helpers for consistency, without copying their canonicalizer. Keep candidate packets blind, exact answer/source/rubric bindings strict, `abstain` separate from a support label, and report NOOS-1A structural output only as advisory. Private outputs must reuse the bounded no-follow JSONL reader and no-replace writer in `evidence_relation_audit.py`. See `docs/evals/FITCHEF_CLAIM_EVIDENCE_EVAL_V1.md` for the owning rubric.
 
 ## Security/dev-tooling regression guards
+
+The existing collector also has the closed opt-in
+`--mode ocw-nutrition-comparison` lane. It accepts exactly eight tracked RU
+`EvalVariantRecord` inputs, observes the real canonical mascot POST with
+isolated synthetic VIP/SQLite/quota/audit state and the active unchanged
+10/minute limiter, and paces serial calls. Preserve old 24-case grammar,
+output, evaluator and default mode. Local SDK `--preflight-only` serialization
+is mock evidence and reserves no spend. Live capture additionally requires a
+committed clean checkout, fresh private two-arm pricing evidence and the
+already approved shared cap: integer 15-cent durable reservations before
+each actual transport, at most 24 Sonar plus eight protected Sol slots and
+32 total. Typed non-retryable failures stop the run; no new directory,
+identity rotation, reset or preferred-answer retry may replenish that budget.
+Before OCW preflight, bind the full generation input to the current fixture;
+claim the output through immutable run publication before writing status, and
+preserve the original failure while blocking retries after publication or cleanup
+uncertainty.
+Freeze all 16 records before a fresh no-history provider-blind assessment;
+instruct it to use supplied material without tools and retain observed tool-use
+evidence without claiming enforced tool disabling. Eight
+paired cases are the quality units. Keep keys, salts, audit secrets and
+production state outside evidence archives. Follow the full capture/rubric
+contract in `docs/evals/FITCHEF_CLAIM_EVIDENCE_EVAL_V1.md`.
+For already admitted captures, reuse the operator-configured macOS Keychain
+service `PulsePlate.Perplexity.API` in only the collector process environment;
+this source is neither a portable/global environment nor generation authority.
+Collector security fixtures must explicitly set intended public or private file
+and directory permissions after creation to keep controls valid under inherited
+umask.
 
 When touching Makefile devcontainer project-name generation, dependency audit
 helpers, dependency-submission filters, CI risk routing, or eval artifact
