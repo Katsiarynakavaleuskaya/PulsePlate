@@ -58,7 +58,8 @@ def _import_engine_normalize_bool_flag() -> Callable[[str | bool, set[str] | Non
         _normalize_bool_flag as _engine_normalize_bool_flag,
     )  # noqa: WPS433
 
-    return _engine_normalize_bool_flag
+    normalize: Callable[[str | bool, set[str] | None], bool] = _engine_normalize_bool_flag
+    return normalize
 
 
 def _normalize_bool_flag(value: str | bool, yes_values: set[str] | None = None) -> bool:
