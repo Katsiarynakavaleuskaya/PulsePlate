@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from datetime import date, datetime, timedelta, timezone
 import math
 
-from sqlalchemy import select
+from sqlalchemy import literal, select, true
 from sqlalchemy.orm import Session
 
 from app.models import NutritionEvent
@@ -22,11 +22,9 @@ from app.schemas.user_coaching_state import (
     RiskBucket,
     UserCoachingStateV1,
 )
-from core.analyzer.store_sqlalchemy import SQLAlchemyAnalyzerStore
-from core.bayes.adherence_service import (
-    DEFAULT_ANALYZER_KEY,
-    AdherenceService,
-)
+from core.bayes.adherence_model import AdherenceState, compute_metrics
+from core.bayes.adherence_service import DEFAULT_ANALYZER_KEY
+from core.bayes.daily_adherence import WINDOW_DAYS, Closing, DailyEstimate, estimate_daily
 
 RECENT_BEHAVIOR_WINDOW_DAYS = 7
 RECENT_EVENT_SCAN_LIMIT = 250
@@ -99,26 +97,22 @@ def _validate_raw_adherence_payload(payload: object | None) -> None:
     _strict_raw_non_negative_int(payload.get("n", 0), field_name="n")
 
 
-def _build_adherence_snapshot(
-    *, user_id: int, session: Session, analyzer_key: str
-) -> AdherenceSnapshot:
-    store = SQLAlchemyAnalyzerStore(session=session)
-    service = AdherenceService(store=store)
+def _build_adherence_snapshot(payload: object) -> AdherenceSnapshot:
     try:
-        existing = store.get_state(user_id=user_id, analyzer_key=analyzer_key)
-        _validate_raw_adherence_payload(existing.payload if existing else None)
-        result = service.get(user_id=user_id, analyzer_key=analyzer_key)
-        alpha = _finite_float_metric(result.alpha, field_name="alpha", min_value=0.0)
-        beta = _finite_float_metric(result.beta, field_name="beta", min_value=0.0)
-        n = _non_negative_int_metric(result.n, field_name="n")
+        _validate_raw_adherence_payload(payload)
+        state = AdherenceState.from_payload(dict(payload) if isinstance(payload, Mapping) else None)
+        risk, certainty, needs_more_data = compute_metrics(state)
+        alpha = _finite_float_metric(state.alpha, field_name="alpha", min_value=0.0)
+        beta = _finite_float_metric(state.beta, field_name="beta", min_value=0.0)
+        n = _non_negative_int_metric(state.n, field_name="n")
         risk_slip = _finite_float_metric(
-            result.risk_slip,
+            risk,
             field_name="risk_slip",
             min_value=0.0,
             max_value=1.0,
         )
         confidence = _finite_float_metric(
-            result.confidence,
+            certainty,
             field_name="confidence",
             min_value=0.0,
             max_value=1.0,
@@ -130,7 +124,7 @@ def _build_adherence_snapshot(
             n=n,
             risk_slip=risk_slip,
             confidence=confidence,
-            needs_more_data=result.needs_more_data,
+            needs_more_data=needs_more_data,
             source_status="loaded" if n > 0 else "default",
         )
     except (TypeError, ValueError):
@@ -238,6 +232,53 @@ def _build_recent_behavior_snapshot(
     )
 
 
+def _adherence_projections(
+    user_id: int, session: Session, today: date, analyzer_key: str
+) -> tuple[AdherenceSnapshot, DailyEstimate]:
+    from core.models import AnalyzerStateModel
+
+    # One statement prevents a commit between the two projections at READ COMMITTED.
+    # The seed preserves a row even when both the analyzer and the journal are empty.
+    seed = select(literal(1)).subquery()
+    analyzer = (
+        select(AnalyzerStateModel.payload)
+        .where(
+            AnalyzerStateModel.user_id == user_id,
+            AnalyzerStateModel.analyzer_key == analyzer_key,
+        )
+        .scalar_subquery()
+    )
+    daily = (
+        select(NutritionEvent.day, NutritionEvent.payload, NutritionEvent.created_at)
+        .where(
+            NutritionEvent.subject_id == user_id,
+            NutritionEvent.source == "day_close",
+            NutritionEvent.event_type == "day_closed",
+            NutritionEvent.day >= today - timedelta(days=WINDOW_DAYS),
+            NutritionEvent.day < today,
+        )
+        .limit(RECENT_EVENT_SCAN_LIMIT + 1)
+        .subquery()
+    )
+    stmt = select(analyzer, daily.c.day, daily.c.payload, daily.c.created_at).select_from(
+        seed.outerjoin(daily, true())
+    )
+    rows = session.execute(stmt).all()
+    adherence = _build_adherence_snapshot(rows[0][0])
+    if len(rows) > RECENT_EVENT_SCAN_LIMIT:
+        return adherence, estimate_daily((), subject_id=user_id, today=today, truncated=True)
+    sqlite = session.get_bind().dialect.name == "sqlite"
+    closings = []
+    for _, day, payload, created in rows:
+        if day is None:
+            continue
+        # SQLite strips the UTC offset from its server-generated CURRENT_TIMESTAMP.
+        if sqlite and isinstance(created, datetime) and created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        closings.append(Closing(user_id, day, "day_close", "day_closed", payload, created))
+    return adherence, estimate_daily(closings, subject_id=user_id, today=today)
+
+
 def build_user_coaching_state(
     user_id: int,
     session: Session,
@@ -250,14 +291,12 @@ def build_user_coaching_state(
     _validate_analyzer_key(analyzer_key)
 
     assembled_at = _now_utc()
+    adherence, daily = _adherence_projections(user_id, session, assembled_at.date(), analyzer_key)
     return UserCoachingStateV1(
         user_id=user_id,
         assembled_at=assembled_at,
-        adherence=_build_adherence_snapshot(
-            user_id=user_id,
-            session=session,
-            analyzer_key=analyzer_key,
-        ),
+        daily_adherence=daily,
+        adherence=adherence,
         recent_behavior=_build_recent_behavior_snapshot(
             user_id=user_id,
             session=session,
