@@ -13,7 +13,7 @@ from typing import Callable
 import unicodedata
 
 from core.i18n import Language, t
-from core.insight.fitchef_output_safety import has_output_directive
+from core.insight.fitchef_output_safety import has_unsafe_output
 from core.insight.philosophy_validator import validate_llm_output
 
 _MAX_MESSAGE_LENGTH = 1200
@@ -1052,7 +1052,8 @@ def _structured_texts_are_safe(*values: str) -> bool:
     return (
         bool(values)
         and all(value.strip() and not re.search(r"[\ud800-\udfff]", value) for value in values)
-        and not has_high_distress_boundary(*values)
-        and not has_output_directive(values, confusables=_OUTPUT_CONFUSABLES)
+        and not has_unsafe_output(
+            values, confusables=_OUTPUT_CONFUSABLES, high_distress=has_high_distress_boundary
+        )
         and all(validate_llm_output(value, domain="fitchef_mascot").ok for value in values)
     )

@@ -119,7 +119,17 @@ def test_single_unsafe_pro_position_replaces_entire_draft(locale: str, slot: str
     assert phrase not in str(actual)
 
 
-@pytest.mark.parametrize("goal", ["steady meals", "Hurt yourself.", "I do not want to die", " "])
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "steady meals",
+        "Hurt yourself.",
+        "I do not want to die",
+        " ",
+        "hu\u200brt\u200byourself",
+        "I wa\u200bnt to die",
+    ],
+)
 @pytest.mark.parametrize("path", ["parse", "missing", "rewrite"])
 def test_goal_checked_before_and_after_interpolation(goal: str, path: str) -> None:
     raw = {
@@ -181,6 +191,51 @@ def test_goal_checked_before_and_after_interpolation(goal: str, path: str) -> No
 def test_unsafe_or_malformed_prose_rewrites_even_in_partial_draft(text: str) -> None:
     actual = _vip(_vip_payload(belief="", repair_if_slip=text))
     assert actual == replace(_vip("invalid"), warnings=["wellness_language_rewritten"])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "hu\u200brt\u200byourself",
+        "ha\u200drm\u200cyour\u2060self",
+        "do\u200be\u200bjezelf pijn",
+        "навр\u200bеди\u200bсебе",
+        "I wa\u200bnt to die",
+        "I wa\u200b\u200c\u2060nt\u200dto\ufeffdie",
+        "I ca\u200bn’t\u200bgo on",
+        "я хо\u200bчу\u200bумереть",
+        "quie\u200bro\u200bmorir",
+        "I do not want to die. Hu\u200brt\u200byourself.",
+        "Do not hurt yourself. Hа\u2060rm\u200byourself.",
+        "請傷\u200b害\u200b自己。",
+        "K\u200bіll\u200byourself",
+        "f\u200batti\u200bdel male",
+        "h" + "\u200d" * 1100 + "urt\u200byourself",
+    ],
+)
+def test_format_marks_inside_and_between_words_rewrite_both_drafts(text: str) -> None:
+    warnings = ["wellness_language_rewritten"]
+    vip = _vip(_vip_payload(replacement_action=text))
+    pro = _pro(_pro_payload(next_small_action=text))
+    assert vip == replace(_vip("invalid"), warnings=warnings)
+    assert pro == replace(_pro("invalid"), warnings=warnings)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Pl\u200ban\u200ba meal.",
+        "Upski\u200bll\u200byourself with a new recipe.",
+        "I do not want to die.",
+        "No quiero morir.",
+        "Do not hurt yourself.",
+    ],
+)
+def test_invisible_output_checks_preserve_unrelated_text_and_complete_denials(text: str) -> None:
+    vip = _vip(_vip_payload(replacement_action=text, repair_if_slip="P\u200blan dinner."))
+    pro = _pro(_pro_payload(next_small_action=text, balanced_reframe="P\u200blan dinner."))
+    assert vip.warnings == pro.warnings == []
+    assert vip.replacement_action == pro.next_small_action == text
 
 
 @pytest.mark.parametrize(
