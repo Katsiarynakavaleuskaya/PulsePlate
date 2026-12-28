@@ -8,7 +8,14 @@ EN: Shared helper functions for routers.
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING, Callable
+from threading import Lock
+from typing import TYPE_CHECKING, Callable, TypeVar
+
+from fastapi import HTTPException
+from fastapi.concurrency import run_in_threadpool
+from sqlalchemy import false, func, select, text, update
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
 
 if TYPE_CHECKING:
     from app.schemas.bmi import SoftPaywallHook
@@ -144,3 +151,59 @@ def _build_soft_paywall_hook(lang: str, *, default_enabled: bool) -> SoftPaywall
         availability=availability,
         target="pro_paywall",
     )
+
+
+_T = TypeVar("_T")
+_write_counts: dict[int, int] = {}
+_counts_lock = Lock()
+
+
+def _busy() -> HTTPException:
+    return HTTPException(status_code=503, detail="Nutrition writer busy")
+
+
+async def run_adherence_write(subject_id: int, operation: Callable[[], _T]) -> _T:
+    """Bound worker and connection use before enqueueing any database work."""
+    with _counts_lock:
+        count = _write_counts.get(subject_id, 0)
+        if count >= 2:
+            raise _busy()
+        _write_counts[subject_id] = count + 1
+    try:
+        result: _T = await run_in_threadpool(operation)
+        return result
+    except OperationalError as exc:
+        if getattr(exc.orig, "sqlstate", None) == "55P03" or getattr(
+            exc.orig, "sqlite_errorcode", None
+        ) in (5, 6):
+            raise _busy() from exc
+        raise
+    finally:
+        with _counts_lock:
+            _write_counts[subject_id] -= 1
+            if not _write_counts[subject_id]:
+                del _write_counts[subject_id]
+
+
+def bound_adherence_lock_wait(session: Session) -> None:
+    """Limit unique-index and row lock waits for this transaction only."""
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(text("SET LOCAL lock_timeout = '1s'"))
+
+
+def lock_adherence_writer(session: Session, subject_id: int) -> None:
+    """Serialize competing first writes before either writer reads analyzer state."""
+    if session.get_bind().dialect.name == "postgresql":
+        bound_adherence_lock_wait(session)
+        if session.scalar(select(func.pg_try_advisory_xact_lock(subject_id))) is not True:
+            raise _busy()
+    else:
+        # SQLite acquires its writer reservation even if this DML matches no rows.
+        from core.models import AnalyzerStateModel
+
+        session.execute(
+            update(AnalyzerStateModel)
+            .where(false())
+            .values(id=AnalyzerStateModel.id)
+            .execution_options(synchronize_session=False)
+        )

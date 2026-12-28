@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session, make_transient_to_detached
 
 from app.middleware.api_tiers import CurrentUser
 from app.models import NutritionEvent
-from app.routers import nutrition_log
+from app.routers import _helpers, nutrition_log
 from app.schemas.nutrition_log import DayCloseRequest, MealLogRequest
 from app.services import coaching_state_builder as builder
 from core.bayes.adherence_service import AdherenceResult
@@ -486,7 +486,8 @@ def test_writer_admission_precedes_dispatch_and_releases_on_cancel(
 ) -> None:
     from fastapi import HTTPException
 
-    from app.routers import bayes_adherence as api
+    from app.routers.bayes_adherence import record_event
+    from app.schemas.bayes_adherence import AdherenceEventRequest
 
     async def exercise() -> None:
         ready = asyncio.Event()
@@ -498,25 +499,29 @@ def test_writer_admission_precedes_dispatch_and_releases_on_cancel(
             dispatched += 1
             if dispatched == 2:
                 ready.set()
+            assert dispatched <= 2 or release.is_set()
             await release.wait()
 
-        monkeypatch.setattr(api, "run_in_threadpool", pause)
-        first, second = [
-            asyncio.create_task(api.run_adherence_write(987, Mock())) for _ in range(2)
-        ]
+        monkeypatch.setattr(_helpers, "run_in_threadpool", pause)
+        user = CurrentUser(user_id=987, api_key="synthetic")
+        event = AdherenceEventRequest.model_validate({"event_type": "slip"})
+        first = asyncio.create_task(record_event(event, user, Mock(), Mock()))
+        second = asyncio.create_task(nutrition_log.log_meal(MealLogRequest(), user, Mock(), Mock()))
         await asyncio.wait_for(ready.wait(), timeout=5)
         with pytest.raises(HTTPException) as failure:
-            await api.run_adherence_write(987, Mock())
+            await nutrition_log.close_day(
+                DayCloseRequest(day=TODAY, adherence_score=1.0), user, Mock(), Mock()
+            )
         assert failure.value.status_code == 503
         assert dispatched == 2
         first.cancel()
         with pytest.raises(asyncio.CancelledError):
             await first
         release.set()
-        await api.run_adherence_write(988, Mock())
-        await api.run_adherence_write(987, Mock())
+        await _helpers.run_adherence_write(988, Mock())
+        await _helpers.run_adherence_write(987, Mock())
         await second
-        assert 987 not in api._write_counts and 988 not in api._write_counts
+        assert 987 not in _helpers._write_counts and 988 not in _helpers._write_counts
 
     asyncio.run(exercise())
 
@@ -524,8 +529,6 @@ def test_writer_admission_precedes_dispatch_and_releases_on_cancel(
 def test_db_lock_timeout_releases_admission_and_other_errors_propagate() -> None:
     from fastapi import HTTPException
     from sqlalchemy.exc import OperationalError
-
-    from app.routers import bayes_adherence as api
 
     class LockTimeout(Exception):
         sqlstate = "55P03"
@@ -536,17 +539,19 @@ def test_db_lock_timeout_releases_admission_and_other_errors_propagate() -> None
     row = _pending_close(subject_id=123)
     with pytest.raises(HTTPException) as failure:
         asyncio.run(
-            api.run_adherence_write(123, lambda: nutrition_log._record_once(session, Mock(), row))
+            _helpers.run_adherence_write(
+                123, lambda: nutrition_log._record_once(session, Mock(), row)
+            )
         )
     assert failure.value.status_code == 503
     assert failure.value.detail == "Nutrition writer busy"
     session.commit.assert_called_once()
-    assert 123 not in api._write_counts
+    assert 123 not in _helpers._write_counts
     session.rollback.assert_called_once()
     with pytest.raises(OperationalError):
         error = OperationalError("sql", None, Exception())
-        asyncio.run(api.run_adherence_write(123, Mock(side_effect=error)))
-    assert 123 not in api._write_counts
+        asyncio.run(_helpers.run_adherence_write(123, Mock(side_effect=error)))
+    assert 123 not in _helpers._write_counts
 
 
 def test_pro_direct_and_diary_writes_share_one_state_and_replay_original_scores(

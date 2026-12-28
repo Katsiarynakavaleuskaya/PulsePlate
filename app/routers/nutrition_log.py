@@ -17,12 +17,12 @@ from sqlalchemy.orm import Session
 
 from app.middleware.api_tiers import CurrentUser, get_current_user, require_pro_tier
 from app.openapi.orm_imports import get_nutrition_event_model
-from app.routers.bayes_adherence import (
+from app.routers._helpers import (
     bound_adherence_lock_wait,
-    get_adherence_service,
     lock_adherence_writer,
     run_adherence_write,
 )
+from app.routers.bayes_adherence import get_adherence_service
 from app.schemas.bayes_adherence import AdherenceResponse
 from app.schemas.nutrition_log import DayCloseRequest, MealLogRequest
 from core.bayes.adherence_adapter import DomainEvent
