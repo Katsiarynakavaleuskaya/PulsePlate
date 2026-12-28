@@ -58,7 +58,6 @@ _TRANSPARENCY_REGISTRY: tuple[TransparencyNotice, ...] = (
             "/api/v1/pro/nutrition/plate",
             "/api/v1/pro/nutrition/bmr",
             "/api/v1/pro/nutrition/gaps",
-            "/api/v1/premium/plate",
         ),
         inputs_used=("profile inputs", "goal", "activity", "nutrition formulas"),
         boundary="Wellness planning only; not personalized medical nutrition therapy.",

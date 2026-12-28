@@ -1,5 +1,5 @@
 """
-422 Edge Cases for /api/v1/premium/targets - Simplified Version
+422 Edge Cases for /api/v1/pro/nutrition/targets - Simplified Version
 
 Focused edge case tests for Pydantic validation covering only the cases
 that are known to work with the current API implementation.
@@ -19,7 +19,7 @@ class TestPremiumTargets422EdgeCasesSimple:
         """Expose the canonical function-scoped client to class tests."""
         self.client = client
 
-    def test_missing_required_fields_422(self) -> None:
+    def test_missing_required_fields_422(self, pro_headers: dict[str, str]) -> None:
         """Test 422 for missing required fields"""
         # Test missing sex field
         payload = {
@@ -32,17 +32,16 @@ class TestPremiumTargets422EdgeCasesSimple:
             "lang": "en",
         }
 
-        resp = self.client.post(
-            "/api/v1/premium/targets", json=payload, headers={"X-API-Key": "test_key"}
-        )
+        resp = self.client.post("/api/v1/pro/nutrition/targets", json=payload, headers=pro_headers)
         assert resp.status_code == 422
 
         assert resp.headers["content-type"].startswith("application/json")
         error_data = resp.json()
-        assert "detail" in error_data
+        assert error_data["detail"][0]["loc"] == ["body", "sex"]
+        assert error_data["detail"][0]["type"] == "missing"
         assert any("field required" in str(error).lower() for error in error_data["detail"])
 
-    def test_boundary_age_values_422(self) -> None:
+    def test_boundary_age_values_422(self, pro_headers: dict[str, str]) -> None:
         """Test 422 for boundary age values"""
         # Test age 0 (should be 422)
         payload = {
@@ -56,16 +55,15 @@ class TestPremiumTargets422EdgeCasesSimple:
             "lang": "en",
         }
 
-        resp = self.client.post(
-            "/api/v1/premium/targets", json=payload, headers={"X-API-Key": "test_key"}
-        )
+        resp = self.client.post("/api/v1/pro/nutrition/targets", json=payload, headers=pro_headers)
         assert resp.status_code == 422
 
         assert resp.headers["content-type"].startswith("application/json")
         error_data = resp.json()
-        assert "detail" in error_data
+        assert error_data["detail"][0]["loc"] == ["body", "age"]
+        assert error_data["detail"][0]["type"] == "greater_than_equal"
 
-    def test_boundary_height_values_422(self) -> None:
+    def test_boundary_height_values_422(self, pro_headers: dict[str, str]) -> None:
         """Test 422 for boundary height values"""
         # Test zero height (should be 422)
         payload = {
@@ -79,16 +77,15 @@ class TestPremiumTargets422EdgeCasesSimple:
             "lang": "en",
         }
 
-        resp = self.client.post(
-            "/api/v1/premium/targets", json=payload, headers={"X-API-Key": "test_key"}
-        )
+        resp = self.client.post("/api/v1/pro/nutrition/targets", json=payload, headers=pro_headers)
         assert resp.status_code == 422
 
         assert resp.headers["content-type"].startswith("application/json")
         error_data = resp.json()
-        assert "detail" in error_data
+        assert error_data["detail"][0]["loc"] == ["body", "height_cm"]
+        assert error_data["detail"][0]["type"] == "greater_than"
 
-    def test_boundary_weight_values_422(self) -> None:
+    def test_boundary_weight_values_422(self, pro_headers: dict[str, str]) -> None:
         """Test 422 for boundary weight values"""
         # Test zero weight (should be 422)
         payload = {
@@ -102,16 +99,15 @@ class TestPremiumTargets422EdgeCasesSimple:
             "lang": "en",
         }
 
-        resp = self.client.post(
-            "/api/v1/premium/targets", json=payload, headers={"X-API-Key": "test_key"}
-        )
+        resp = self.client.post("/api/v1/pro/nutrition/targets", json=payload, headers=pro_headers)
         assert resp.status_code == 422
 
         assert resp.headers["content-type"].startswith("application/json")
         error_data = resp.json()
-        assert "detail" in error_data
+        assert error_data["detail"][0]["loc"] == ["body", "weight_kg"]
+        assert error_data["detail"][0]["type"] == "greater_than"
 
-    def test_boundary_bodyfat_values_422(self) -> None:
+    def test_boundary_bodyfat_values_422(self, pro_headers: dict[str, str]) -> None:
         """Test 422 for boundary bodyfat values"""
         # Test negative bodyfat (should be 422)
         payload = {
@@ -126,16 +122,15 @@ class TestPremiumTargets422EdgeCasesSimple:
             "bodyfat": -1,
         }
 
-        resp = self.client.post(
-            "/api/v1/premium/targets", json=payload, headers={"X-API-Key": "test_key"}
-        )
+        resp = self.client.post("/api/v1/pro/nutrition/targets", json=payload, headers=pro_headers)
         assert resp.status_code == 422
 
         assert resp.headers["content-type"].startswith("application/json")
         error_data = resp.json()
-        assert "detail" in error_data
+        assert error_data["detail"][0]["loc"] == ["body", "bodyfat"]
+        assert error_data["detail"][0]["type"] == "greater_than_equal"
 
-    def test_type_mismatch_422(self) -> None:
+    def test_type_mismatch_422(self, pro_headers: dict[str, str]) -> None:
         """Test 422 for type mismatches"""
         # Test string instead of int for age
         payload = {
@@ -149,16 +144,15 @@ class TestPremiumTargets422EdgeCasesSimple:
             "lang": "en",
         }
 
-        resp = self.client.post(
-            "/api/v1/premium/targets", json=payload, headers={"X-API-Key": "test_key"}
-        )
+        resp = self.client.post("/api/v1/pro/nutrition/targets", json=payload, headers=pro_headers)
         assert resp.status_code == 422
 
         assert resp.headers["content-type"].startswith("application/json")
         error_data = resp.json()
-        assert "detail" in error_data
+        assert error_data["detail"][0]["loc"] == ["body", "age"]
+        assert error_data["detail"][0]["type"] == "int_parsing"
 
-    def test_null_values_422(self) -> None:
+    def test_null_values_422(self, pro_headers: dict[str, str]) -> None:
         """Test 422 for null values in required fields"""
         # Test null age
         payload = {
@@ -172,16 +166,15 @@ class TestPremiumTargets422EdgeCasesSimple:
             "lang": "en",
         }
 
-        resp = self.client.post(
-            "/api/v1/premium/targets", json=payload, headers={"X-API-Key": "test_key"}
-        )
+        resp = self.client.post("/api/v1/pro/nutrition/targets", json=payload, headers=pro_headers)
         assert resp.status_code == 422
 
         assert resp.headers["content-type"].startswith("application/json")
         error_data = resp.json()
-        assert "detail" in error_data
+        assert error_data["detail"][0]["loc"] == ["body", "age"]
+        assert error_data["detail"][0]["type"] == "int_type"
 
-    def test_malformed_json_422(self) -> None:
+    def test_malformed_json_422(self, pro_headers: dict[str, str]) -> None:
         """Test 422 for malformed JSON"""
         # Test with invalid JSON structure (trailing comma)
         malformed_json = (
@@ -189,15 +182,16 @@ class TestPremiumTargets422EdgeCasesSimple:
             '"activity": "moderate", "goal": "maintain", "life_stage": "adult", "lang": "en",}'
         )
         resp = self.client.post(
-            "/api/v1/premium/targets",
+            "/api/v1/pro/nutrition/targets",
             content=malformed_json,
-            headers={"X-API-Key": "test_key", "Content-Type": "application/json"},
+            headers={**pro_headers, "Content-Type": "application/json"},
         )
 
-        # Malformed JSON should be 422
         assert resp.status_code == 422
+        assert resp.headers["content-type"].startswith("application/json")
+        assert resp.json()["detail"][0]["type"] == "json_invalid"
 
-    def test_valid_boundary_values_200(self) -> None:
+    def test_valid_boundary_values_200(self, pro_headers: dict[str, str]) -> None:
         """Test that valid boundary values return 200"""
         # Test minimum valid values (but not too extreme)
         payload = {
@@ -211,16 +205,14 @@ class TestPremiumTargets422EdgeCasesSimple:
             "lang": "en",
         }
 
-        resp = self.client.post(
-            "/api/v1/premium/targets", json=payload, headers={"X-API-Key": "test_key"}
-        )
+        resp = self.client.post("/api/v1/pro/nutrition/targets", json=payload, headers=pro_headers)
         assert resp.status_code == 200
 
         assert resp.headers["content-type"].startswith("application/json")
         data = resp.json()
         assert "kcal_daily" in data
 
-    def test_valid_enum_values_200(self) -> None:
+    def test_valid_enum_values_200(self, pro_headers: dict[str, str]) -> None:
         """Test that valid enum values return 200"""
         # Test all valid enum values
         valid_combinations = [
@@ -266,9 +258,9 @@ class TestPremiumTargets422EdgeCasesSimple:
             }
 
             resp = self.client.post(
-                "/api/v1/premium/targets",
+                "/api/v1/pro/nutrition/targets",
                 json=payload,
-                headers={"X-API-Key": "test_key"},
+                headers=pro_headers,
             )
             assert resp.status_code == 200
 
@@ -276,7 +268,7 @@ class TestPremiumTargets422EdgeCasesSimple:
             data = resp.json()
             assert "kcal_daily" in data
 
-    def test_valid_language_values_200(self) -> None:
+    def test_valid_language_values_200(self, pro_headers: dict[str, str]) -> None:
         """Test that valid language values return 200"""
         valid_langs = ["en", "ru", "es"]
 
@@ -293,9 +285,9 @@ class TestPremiumTargets422EdgeCasesSimple:
             }
 
             resp = self.client.post(
-                "/api/v1/premium/targets",
+                "/api/v1/pro/nutrition/targets",
                 json=payload,
-                headers={"X-API-Key": "test_key"},
+                headers=pro_headers,
             )
             assert resp.status_code == 200
 
