@@ -207,3 +207,178 @@ through a transaction pool. Keep the catalog transaction and its
 Real loading, deployment, app switching and a tariff change are separate
 decisions. No credentials, customer data or raw recipe text belong in
 shared evidence.
+## DB-02D isolated cross-source rehearsal
+
+### Private identification
+
+Use one approved export revision inside a dedicated private Linux directory
+(mode 0700). Keep all raw inputs, detailed results and archive locations out
+of source control, public storage, CI and logs. The operator supplies the
+expected SHA-256 of `SHA256SUMS` independently. A digest computed from the
+incoming package alone cannot authorize its use. This is an offline audit.
+No table edits, network calls, database imports or publication are permitted.
+
+The export is UTF-8. `edition.txt` starts with an ISO UTC timestamp, optionally
+prefixed by `UTC `. GNU-format `SHA256SUMS` covers that file and every
+`sI-NNNNNN.jsonl` chunk, with one-based first row number, contiguous per
+sheet. Each line is a JSON array of unformatted cells. Include the header
+exactly once and preserve empty rows and internal gaps. Trailing empty
+cells may be omitted. The positional contract is fixed.
+
+| Sheet selector | Width | Fields used |
+| --- | ---: | --- |
+| `--recipes s0` | 1 | A original recipe ID |
+| `--sml s1` | 20 | A recipe, B size, T semicolon-separated external ID = edible grams |
+| `--variants s2` | 4 | A recipe, B size, D original composition ID |
+| `--profiles s3` | 4 | A external ID, B description, C dataset, D publication date |
+| `--portions s4` | 21 | A composition, C recipe, D version, E variant, F size, K yield |
+| `--components s5` | 28 | A composition, B component, E inclusion, H unit, K edible grams, N source, O profile, P revision, R origin, U basis, V conversion, X–AA salt evidence, AB proposed ID |
+
+Use exact IDs with original case. Accept dot or comma decimals. K already
+contains edible mass for the occurrence. Never multiply by count. Compare
+DISH and SML multisets with repetitions preserved. New candidates keep
+temporary keys and provenance. Unmeasured yield stays unknown.
+A profile's publication date cannot establish the release of its dataset.
+
+```bash
+umask 077
+python -m scripts.verify_food_catalog_identity --input-dir "$PRIVATE" --manifest-sha256 "$PIN" --output-dir report
+```
+
+The output name must be a new direct child. The process writes private
+JSONL for profiles, occurrences, proposed additions, portions, exceptions,
+decisions and exclusions. `summary.json` binds inputs and output digests.
+Keep the summary digest separately for the next run. Pass
+`--previous report --previous-sha256 "$PREVIOUS_PIN" --output-dir next`
+on the next authorized audit. Each run revalidates the full export and
+reports changed dependency digests. Only changed or new open questions
+are emitted. Use `--complete-replacement` only for separately confirmed
+deletions in a complete export. An interrupted audit can be restarted
+against the same verified inputs. No incomplete output becomes the named
+report. No messages are sent.
+
+For registered provider files only, optionally supply one or more
+`--source-pair CURRENT CURRENT_SHA256 INCOMING INCOMING_SHA256` sets.
+Use independently pinned local manifest filenames under the private root.
+The repository's catalog and onboarding policies govern each dry run.
+The private sheets are a separate unregistered analysis source. Passing
+a file preflight does not authorize store or serve operations.
+
+The optional independent inputs are `--fooddb`, `--fooddb-sha256`,
+`--bindings` and `--bindings-sha256`, supplied together. Both filenames are
+direct children of the private directory. Their strict JSON schemas are
+`FoodDB` and `Bindings` in `core/food_sources/catalog_identity.py`.
+The food owner approves `food_id`, which is the case-sensitive string used
+by `Ingredient.food_id`, SQLite `foods.id` and `FoodItem.food_id`.
+`FoodItem.id` is the integer database key. An external number, matching
+name, cache entry or proposed ID supplies no approval. Each witness binds
+an exact occurrence token to a checked registry version, complete profile
+identity and reviewed variant. Use explicit `unknown`, `n/a` and `absent`
+where applicable. An unknown required attribute keeps the choice on hold.
+The independent `DishReview` names the recipe, composition, size,
+version, variant and evidence digest for this occurrence. A change to D
+or E of the DISH portion invalidates its witnesses. Missing DISH metadata
+keeps that existing portion on hold. An SML-only candidate still requires
+a separate review. The title in column C of the variant table and the
+SML completeness indicator supply no version.
+
+Revocation and changed evidence require rechecking affected portions.
+Questions include local conversion and yield gaps plus iodine coverage
+by profile and revision. Salt data cannot establish full iodine coverage.
+Only separate reviewed `iodine_evidence` closes that gap. Permission to
+publish remains separate from the queue of ingredient questions.
+
+Exit 0 means identity resolved for every included occurrence. Exit 2 means
+a completed audit with holds. Exit 1 means rejection. Publication stays
+held in all three cases. An absent independent registry supplies zero
+approved matches. Treat source preflight, operational permission, nutrient
+completeness and capacity as separate evidence. Audit ceilings are 512 MiB
+per sheet file, one million rows per sheet, one MiB per row, 30 minutes
+and 2 GiB client memory. Allow at most 4,096 included components per
+composition, 16 MiB for metadata files and 64 MiB per approval file. Monitor process limits externally as well.
+
+### Disposable PostgreSQL 18 fixture
+
+Use a fresh socket-only instance for v2 with the DB-01 database and roles
+above, no v1 schema, and a readable `public.sentinel(value)` containing only
+17. Retain the same installation, isolation and recovery checks. Give no
+role access to application data. Do not run under xdist or on shared CI.
+
+The fixture controller provides an independently trusted manifest digest
+for `isolated.synthetic.v2`. The release accepts only `fixture_profiles`
+and `fixture_recipes`. One explicit release includes entries in profile,
+composition, portion order, sorted by original ID within each type.
+The transport manifest pins chunk hashes, source hashes, registry,
+generation, content fingerprint and predecessor. Chunk boundaries do
+not enter the graph fingerprint. Limits are 256 rows and 1 MiB per
+part, 120,000 records, 600,000 links and 1 GiB total canonical JSONL.
+
+The writer stages the final graph once in private relations. Before
+each COPY, compare the actual next edge count plus stored per-part counts
+against both the declared total and 600,000 hard limit. Repeat an
+identical part to reconcile progress. A gap, changed delivery or stale
+predecessor fails. Freeze waits for outstanding writes, verifies part
+membership and prevents later appends. Before inserting a receipt the
+controller rereads ordered records and typed links on a new connection.
+A short transaction rechecks the predecessor under a database advisory
+lock. Reader grants cover only receipts and their committed views.
+After a lost acknowledgement, call `Release.read()` on a fresh connection
+before deciding whether to resume. An invalid frozen graph requires
+quarantine and recovery on another isolated installation.
+
+`export_snapshot` writes a private immutable content-addressed file.
+`inspect_snapshot` takes an explicit expected manifest and rechecks the
+entire file without PostgreSQL. Keep the prior pin on any error. No code
+activates the copy, writes `current`, projects v2 into PRO or changes
+the existing scheduler.
+
+### Capacity and recovery
+
+Before launch, reserve 2 CPUs, 2 GiB client memory, 4 GiB server memory,
+8 connections, 16 GiB working storage including indexes, backup, temporary
+files and WAL, and 30 minutes per scale. Check headroom and enforce
+external resource monitoring throughout. Stop before exhaustion and retain
+actual progress. A crash or timeout cannot demonstrate safe rejection.
+
+Run the native integrity suite first in its own isolated instance.
+
+```bash
+FOODPG01_TEST=1 python -m pytest -q -s -m integration tests/edges/test_catalog_release.py
+```
+
+Run the following on new fixtures in order with the named selection.
+Use `scale_1x`, `scale_5x`, `stress_10x`, then `scale_5x` with
+`FOODPG02D_HALF=1` for 128-row chunks. Preserve that setting for its
+matching restore. Keep each instance isolated from every previous one.
+
+```bash
+FOODPG01_TEST=1 FOODPG02D_RETAIN=1 python -m pytest -q -s -m integration tests/edges/test_catalog_capacity.py -k "$SELECTION"
+```
+
+| DB02D-G2 seed 19 | Records | Ingredient links | All links | Edible grams | Unrounded control |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ×1 | 9894 | 43179 | 47979 | 1859800.35 | 57126.828465 |
+| ×5 | 49470 | 215895 | 239895 | 9314081.85 | 287317.952745 |
+| ×10 | 98940 | 431790 | 479790 | 18663073.95 | 578618.429790 |
+
+Use a complete custom-format `pg_dump --schema=foodpg02d`, verify its
+contents, then `pg_restore --exit-on-error` into a second clean fixture
+with the same roles. Preserve ownership and grants. Verify restored
+objects independently and repeat the matching selection in verification
+mode. The owner deparses the checked-in schema in a separate savepoint on
+install and restore. It rolls back the reference schema before admitting
+the target. A name collision fails the check. Each session rechecks
+relation identities, constraints, view definitions, role and column
+grants, and the enabled append guards. Restore verification reads the
+published generation without staging or committing catalog content.
+
+```bash
+FOODPG01_TEST=1 FOODPG02D_RESTORED=1 python -m pytest -q -s -m integration tests/edges/test_catalog_capacity.py -k "$SELECTION"
+```
+
+Compare counts, manifest and content fingerprint across each restore.
+Compare both ×5 content fingerprints and controls across different part
+sizes. Record stage timings, p95, throughput, client peak RSS, server
+metrics and disk usage alongside the source revision and exit codes.
+Verify retained evidence before releasing the exact disposable instances.
+An isolated pass supplies no staging, production or managed capacity claim.
