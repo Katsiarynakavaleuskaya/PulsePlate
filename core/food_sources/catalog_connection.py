@@ -135,7 +135,7 @@ def save_receipt(receipt: Receipt) -> None:
 def receipt() -> Receipt:
     try:
         raw = _private("receipt.json")
-        saved = Receipt.model_validate_json(raw)
+        saved: Receipt = Receipt.model_validate_json(raw)
         if saved.model_dump_json().encode() != raw:
             raise ValueError
         return saved
@@ -157,7 +157,7 @@ def remember(checkpoint: Checkpoint) -> None:
 def checkpoint() -> Checkpoint | None:
     try:
         raw = _private("checkpoint.json")
-        saved = Checkpoint.model_validate_json(raw)
+        saved: Checkpoint = Checkpoint.model_validate_json(raw)
         if saved.model_dump_json().encode() != raw:
             raise ValueError
         return saved

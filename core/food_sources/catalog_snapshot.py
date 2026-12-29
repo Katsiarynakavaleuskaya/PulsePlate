@@ -169,7 +169,7 @@ class Snapshots:
         catalog = store.read(generation)
         if catalog.generation != generation:
             raise Unavailable("wrong_generation")
-        fingerprint = digest(catalog)
+        fingerprint: str = digest(catalog)
         if expected is not None and expected != fingerprint:
             raise Unavailable("generation_changed")
         raw = catalog.model_dump_json().encode()
