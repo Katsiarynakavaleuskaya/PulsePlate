@@ -74,12 +74,21 @@ def test_host_inventory_matches_the_existing_cd_owner() -> None:
         assert f"sha256sum ./{dest} " in source
 
 
-def _shell(code: str, env: dict[str, str]) -> int:
+def _shell_result(code: str, env: dict[str, str]) -> subprocess.CompletedProcess[bytes]:
     bash = shutil.which("bash")
     assert bash is not None
-    return subprocess.run(
-        [bash, "-c", code], env=env, capture_output=True, check=False, timeout=10
-    ).returncode
+    return subprocess.run([bash, "-c", code], env=env, capture_output=True, check=False, timeout=10)
+
+
+def _shell(code: str, env: dict[str, str]) -> int:
+    return _shell_result(code, env).returncode
+
+
+def _assert_outcome(result: subprocess.CompletedProcess[bytes], diagnostic: str) -> None:
+    """Require a controlled rejection. Never echo raw subprocess output on failure."""
+    expected = (diagnostic + "\n").encode() if diagnostic else b""
+    if result.returncode != int(bool(diagnostic)) or result.stdout or result.stderr != expected:
+        pytest.fail(f"Unexpected process outcome for {diagnostic or 'success'}", pytrace=False)
 
 
 @pytest.mark.parametrize(
@@ -445,7 +454,7 @@ record_backup() {
     else:
         expected = steps[: steps.index(failure) + 1] if reject else steps
         assert (tmp_path / "access").read_text().splitlines() == expected
-    assert (status != 0) == reject
+    assert status == int(reject)
     assert (tmp_path / "receipt").exists() is not reject
     if reject:
         assert not (tmp_path / "invoked").exists()
@@ -477,7 +486,7 @@ def test_ops03_manifest_reader_from_another_directory(tmp_path: Path, link: str)
         if link == "hardlink":
             (tmp_path / "extra").hardlink_to(leaf)
     code = 'set -eu\ncd "$CASE_DIR"\n' + reader + '[[ $PROMETHEUS_RUNTIME_REF == "$EXPECTED" ]]'
-    result = _shell(
+    result = _shell_result(
         code,
         {
             "CASE_DIR": str(tmp_path),
@@ -487,7 +496,13 @@ def test_ops03_manifest_reader_from_another_directory(tmp_path: Path, link: str)
             "EXPECTED": json.loads(manifest.read_text())["selection"]["runtime_ref"],
         },
     )
-    assert (result == 0) is (link == "none")
+    failure = {
+        "parent": "QualificationError:nonreal_directory_chain",
+        "leaf": "OSError",
+        "hardlink": "QualificationError:manifest_bounded_regular_leaf",
+    }
+    diagnostic = "" if link == "none" else "Prometheus qualification failed: " + failure[link]
+    _assert_outcome(result, diagnostic)
 
 
 def test_ops03_tag_and_digest_require_independent_registry_reads(tmp_path: Path) -> None:
@@ -534,6 +549,7 @@ timeout() {
         "platform",
         "tag",
         "size",
+        "digest",
         "raw",
         "config",
         "media",
@@ -565,7 +581,7 @@ def test_ops03_raw_postgres_registry(tmp_path: Path, fault: str) -> None:
     repo = "ghcr.io/katsiarynakavaleuskaya/pulseplate"
     image = f"{repo}:pg@{digest}"
     selected = {
-        "digest": digest,
+        "digest": "sha256:" + "d" * 64 if fault == "digest" else digest,
         "size": len(raw) + int(fault == "size"),
         "mediaType": media,
         "platform": {"os": "linux", "architecture": "arm64" if fault == "platform" else "amd64"},
@@ -648,7 +664,25 @@ http.client.HTTPSConnection = Offline
         timeout=5,
         check=False,
     )
-    assert (result.returncode == 0) is (fault in ("none", "docker")), result.stderr
+    expected = {
+        "none": "",
+        "docker": "",
+        "duplicate": "PG_PLATFORM_COUNT",
+        "missing": "PG_PLATFORM_COUNT",
+        "platform": "PG_PLATFORM",
+        "tag": "PG_RUNTIME_REF",
+        "digest": "PG_PLATFORM_DIGEST",
+        "size": "PG_CHILD_SIZE",
+        "raw": "PG_CHILD_DIGEST",
+        "config": "PG_CONFIG_DIGEST",
+        "media": "PG_CONTENT_TYPE",
+        "redirect": "PG_HTTP_STATUS",
+        "unauthorized": "PG_HTTP_STATUS",
+        "forbidden": "PG_HTTP_STATUS",
+        "timeout": "PG_TIMEOUT",
+        "attestation": "PG_ATTESTATION",
+    }
+    _assert_outcome(result, expected[fault])
 
 
 @pytest.mark.parametrize(
@@ -727,9 +761,23 @@ exit "$rc"
 
 
 @pytest.mark.parametrize(
-    "fault", ["none", "extra", "missing", "swap", "platform", "worker", "prometheus", "pg"]
+    "fault,diagnostic",
+    [
+        ("none", ""),
+        ("extra", "COMPOSE_ROLES"),
+        ("missing", "COMPOSE_ROLES"),
+        ("swap", "COMPOSE_ROLE_IMAGE"),
+        ("platform", "COMPOSE_PG_PLATFORM"),
+        ("worker", "COMPOSE_ROLE_IMAGE"),
+        ("prometheus", "COMPOSE_ROLE_IMAGE"),
+        ("pg", "COMPOSE_ROLE_IMAGE"),
+        ("scheduler", "COMPOSE_SCHEDULER"),
+        ("duplicate", "COMPOSE_UNIQUE_IMAGES"),
+        ("syntax", "COMPOSE_IMAGE_SYNTAX"),
+        ("tag", "COMPOSE_PG_REF"),
+    ],
 )
-def test_registry_selection_pins_exact_roles(tmp_path: Path, fault: str) -> None:
+def test_registry_selection_pins_exact_roles(tmp_path: Path, fault: str, diagnostic: str) -> None:
     script = DRIVER.read_text()
     manifest = ROOT / "deploy/postgres-pgvector/image-manifest.json"
     (tmp_path / "postgres-pgvector").mkdir()
@@ -756,11 +804,20 @@ def test_registry_selection_pins_exact_roles(tmp_path: Path, fault: str) -> None
         services["prometheus"]["image"] = base + "4" * 64
     elif fault == "pg":
         services["postgres"]["image"] = base + "5" * 64
+    elif fault == "scheduler":
+        services["worker"]["environment"]["FOOD_UPDATE_SCHEDULER_MODE"] = "other"
+    elif fault in ("duplicate", "syntax"):
+        prom = caddy if fault == "duplicate" else "invalid"
+        services["prometheus"]["image"] = prom
+    elif fault == "tag":
+        pin = json.loads(manifest.read_text())
+        pin["tag"] = "other"
+        (tmp_path / "postgres-pgvector/image-manifest.json").write_text(json.dumps(pin))
     selection = script[script.index("registry_images=$(") : script.index("} 8<&-")]
     code = 'set -euo pipefail\ncd "$CASE_DIR"\ndocker() { echo "$MODEL"; }\n' + selection.replace(
         "/usr/bin/python3", '"$FIXTURE_PYTHON"'
     )
-    rc = _shell(
+    result = _shell_result(
         code,
         {
             "STAGING_IMAGE_REF": app,
@@ -771,7 +828,7 @@ def test_registry_selection_pins_exact_roles(tmp_path: Path, fault: str) -> None
             "MODEL": json.dumps({"services": services}),
         },
     )
-    assert (rc == 0) is (fault == "none")
+    _assert_outcome(result, diagnostic)
 
 
 def test_lost_host_receipt_blocks_replay(tmp_path: Path) -> None:

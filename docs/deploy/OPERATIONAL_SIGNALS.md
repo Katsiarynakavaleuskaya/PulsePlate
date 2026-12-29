@@ -940,6 +940,19 @@ cycle. Keep the existing 30-second group wait, five-minute group interval,
 recovery. The independent sender must function without the staging host,
 its Alertmanager or a successful DigitalOcean API call.
 
+When local delivery is enabled, retain each incident's opening time
+until the privileged sender confirms the corresponding close. A successful
+Alertmanager submission records one root-owned acceptance per signal in
+`/run/pulseplate-ops03-local-accepted.json`. Missing or stale acceptance
+requires another firing submission, even if recovery occurred while
+Alertmanager was down. The delayed alert carries a recovery annotation.
+Allow 45 seconds from the initial forwarding cycle before closing, covering
+the 13-second sender budget, timer rounding and the 30-second group wait.
+Partial failures preserve acknowledgements for the other signals. A reboot
+can lose the temporary acknowledgements and cause duplicate submissions.
+Compare the original incident times. An incident seen only during dry runs
+does not trigger a delayed notice. Acceptance does not prove inbox delivery.
+
 The external observer measures heartbeat age when it reads the relay
 after probing the network. A provider decoding failure leaves guest
 telemetry unknown. It does not stop independent notification.

@@ -35,6 +35,7 @@ VOLUME = Path(security.STORAGE_ROOT)
 SAMPLE = Path("/run/pulseplate-ops03-local.json")
 HEARTBEAT = Path("/run/pulseplate-ops03-heartbeat.json")
 COMPLETED = Path("/run/pulseplate-ops03-local-heartbeat.json")
+ACCEPTED = Path("/run/pulseplate-ops03-local-accepted.json")
 RESOLVED = Path("/run/pulseplate-ops03-local-resolved.json")
 CONFIG = Path("/etc/pulseplate-ops03")
 STATE = Path("/var/lib")
@@ -483,7 +484,7 @@ def _utc(epoch: int) -> str:
     return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _forward(events: dict[str, int], now: int) -> None:
+def _forward(events: dict[str, int], now: int, *, observed: int) -> None:
     """Local, fixed privilege boundary. Never accept a container, message or URL as input."""
     _check(set(events) <= set(LOCAL))
     if not events:
@@ -511,28 +512,63 @@ def _forward(events: dict[str, int], now: int) -> None:
     original = status["config"]["original"]
     _check(isinstance(original, str))
     _check("sha256:" + hashlib.sha256(original.encode("utf-8")).hexdigest() == ALERTMANAGER_CONFIG)
+    try:
+        accepted = _read(ACCEPTED, owner=0)
+    except FileNotFoundError:
+        accepted = {}
+    _check(set(accepted) <= set(LOCAL))
+    resolved: dict[str, int] = {}
+    failed = False
     for name, start in events.items():
-        _check(type(start) is int and 0 < abs(start) <= now)
-        security._native(
-            [
-                "docker",
-                "exec",
-                cid,
-                "/bin/amtool",
-                "--alertmanager.url=http://127.0.0.1:9093",
-                "--timeout=3s",
-                "--no-version-check",
-                "alert",
-                "add",
-                "--start=" + _utc(abs(start)),
-                "--end=" + _utc(now + 240 if start > 0 else now),
-                "--annotation=runbook=" + RUNBOOK,
-                "alertname=PulsePlateStaging" + name,
-                "environment=staging",
-                "alias=all",
-                "severity=" + ("warning" if name.endswith("Warning") else "critical"),
-            ]
-        )
+        _check(type(start) is int and 0 < abs(start) <= observed <= now)
+        first = accepted.get(name)
+        if first is not None:
+            _check(isinstance(first, list) and len(first) == 2)
+            _check(all(type(n) is int for n in first) and 0 < first[0] <= first[1] <= now)
+        confirmed = first is not None and first[0] == abs(start)
+        # The sender phase is capped at 13s. Allow for that, second rounding
+        # and the 30s group wait after the first successful submission.
+        if start < 0 and first is not None and confirmed and now - first[1] < 45:
+            continue
+        delayed = start < 0 and not confirmed
+        try:
+            _submit(cid, name, abs(start) if delayed else start, now, delayed)
+        except (OSError, security.SecurityError):
+            failed = True
+            continue
+        if start < 0 and confirmed:
+            resolved[name] = start
+            _atomic(RESOLVED, {"observed": observed, "events": resolved}, public_sample=True)
+        elif not confirmed:
+            accepted[name] = [abs(start), now]
+            _atomic(ACCEPTED, accepted)
+    if failed:
+        raise OSError("local submission incomplete")
+
+
+def _submit(cid: str, name: str, start: int, now: int, delayed: bool) -> None:
+    note = "Recovery already observed, delayed opening" if delayed else "Incident observed"
+    security._native(
+        [
+            "docker",
+            "exec",
+            cid,
+            "/bin/amtool",
+            "--alertmanager.url=http://127.0.0.1:9093",
+            "--timeout=3s",
+            "--no-version-check",
+            "alert",
+            "add",
+            "--start=" + _utc(abs(start)),
+            "--end=" + _utc(now + 240 if start > 0 else now),
+            "--annotation=summary=" + note,
+            "--annotation=runbook=" + RUNBOOK,
+            "alertname=PulsePlateStaging" + name,
+            "environment=staging",
+            "alias=all",
+            "severity=" + ("warning" if name.endswith("Warning") else "critical"),
+        ]
+    )
 
 
 def _queue_external(events: dict[str, int], state: Json, now: int, notify: bool) -> None:
@@ -601,11 +637,11 @@ def _restore_unconfirmed(state: Json) -> None:
         ack = _read(RESOLVED, owner=0)
     except (OSError, ValueError):
         ack = {}
-    if ack == {"observed": state["observed"], "events": pending}:
-        return
+    closed = ack.get("events", {}) if ack.get("observed") == state["observed"] else {}
     for name, start in pending.items():
         _check(name in LOCAL and type(start) is int and -state["observed"] <= start < 0)
-        state["signals"][name]["active"] = -start
+        if not isinstance(closed, dict) or closed.get(name) != start:
+            state["signals"][name]["active"] = -start
 
 
 def _observe(profile: str, directory: Path, now: int, notify: bool) -> None:
@@ -621,8 +657,18 @@ def _observe(profile: str, directory: Path, now: int, notify: bool) -> None:
     )
     events = _advance(profile, state, observations, now)
     state["notify"] = notify
-    if profile == "local" and notify:
-        state["pending"] = _closures(events)
+    if profile == "local":
+        # Retain only incidents observed failing with delivery enabled. A dry
+        # run that has already recovered must never produce a delayed opening.
+        previous = state.get("eligible", {})
+        eligible = {
+            name: abs(start)
+            for name, start in events.items()
+            if previous.get(name) == abs(start)
+            or (notify and start > 0 and observations[name] is True)
+        }
+        state["eligible"] = eligible
+        state["pending"] = _closures({k: v for k, v in events.items() if k in eligible})
     if profile == "external":
         _queue_external(events, state, now, notify)
     unknown = [name for name, failed in observations.items() if failed is None]
@@ -680,14 +726,12 @@ def _cycle(profile: str, phase: str, now: int) -> None:
             _check(type(state["observed"]) is int and 0 <= now - state["observed"] < 40)
             _check(state.get("notify") is notify)
             if notify:
-                _forward(state["events"], now)
-                closed = _closures(state["events"])
-                if closed:
-                    _atomic(
-                        RESOLVED,
-                        {"observed": state["observed"], "events": closed},
-                        public_sample=True,
-                    )
+                selected = {
+                    name: start
+                    for name, start in state["events"].items()
+                    if state["eligible"].get(name) == abs(start)
+                }
+                _forward(selected, now, observed=state["observed"])
             _atomic(
                 COMPLETED,
                 {"observed": state["observed"], "target": DO_ID},

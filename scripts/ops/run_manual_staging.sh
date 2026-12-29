@@ -247,9 +247,9 @@ config_types = ("application/vnd.oci.image.config.v1+json",
                 "application/vnd.docker.container.image.v1+json")
 limit = 1024 * 1024
 
-def require(condition):
+def require(condition, reason="PG_INVALID"):
     if not condition:
-        raise SystemExit(1)
+        raise SystemExit(reason)
 
 def unique(pairs):
     result = dict(pairs)
@@ -266,7 +266,8 @@ def fetch(path, auth, accepted):
     try:
         conn.request("GET", path, headers={"Authorization": auth, "Accept": ", ".join(accepted)})
         reply = conn.getresponse()
-        require(reply.status == 200 and reply.headers.get_content_type() in accepted)
+        require(reply.status == 200, "PG_HTTP_STATUS")
+        require(reply.headers.get_content_type() in accepted, "PG_CONTENT_TYPE")
         data = reply.read(limit + 1)
         require(0 < len(data) <= limit)
         obj = decode(data)
@@ -287,7 +288,8 @@ def verify(pin, auth, image):
     require(pin["repository"] == "ghcr.io/" + repo and pin["platform"] == "linux/amd64")
     require(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", tag))
     require(digest(expected) and digest(pin["config_digest"]))
-    require(image == pin["runtime_ref"] == pin["repository"] + ":" + tag + "@" + expected)
+    require(image == pin["runtime_ref"] == pin["repository"] + ":" + tag + "@" + expected,
+            "PG_RUNTIME_REF")
     require(re.fullmatch(r"[A-Za-z0-9+/]+=*", auth))
     _, issued = fetch("/token?service=ghcr.io&scope=repository:" + repo + ":pull",
                       "Basic " + auth, ("application/json",))
@@ -305,23 +307,29 @@ def verify(pin, auth, image):
         if platform == {"os": "unknown", "architecture": "unknown"}:
             meta = item["annotations"]
             require(meta["vnd.docker.reference.type"] == "attestation-manifest")
-            require(meta["vnd.docker.reference.digest"] == expected and item["digest"] != expected)
+            require(meta["vnd.docker.reference.digest"] == expected and item["digest"] != expected,
+                    "PG_ATTESTATION")
             continue
-        require(platform == {"os": "linux", "architecture": "amd64"})
+        require(platform == {"os": "linux", "architecture": "amd64"}, "PG_PLATFORM")
         matches.append(item)
-    require(len(matches) == 1 and matches[0]["digest"] == expected)
+    require(len(matches) == 1, "PG_PLATFORM_COUNT")
+    require(matches[0]["digest"] == expected, "PG_PLATFORM_DIGEST")
     selected = matches[0]
     raw, child = fetch(stem + expected, bearer, image_types)
-    require(len(raw) == selected["size"] and "sha256:" + hashlib.sha256(raw).hexdigest() == expected)
+    require(len(raw) == selected["size"], "PG_CHILD_SIZE")
+    require("sha256:" + hashlib.sha256(raw).hexdigest() == expected, "PG_CHILD_DIGEST")
     require(child["mediaType"] == selected["mediaType"] and isinstance(child["layers"], list))
     config = child["config"]
     require(config["mediaType"] == config_types[image_types.index(child["mediaType"])])
     require(type(config["size"]) is int and config["size"] > 0)
-    require(config["digest"] == pin["config_digest"])
+    require(config["digest"] == pin["config_digest"], "PG_CONFIG_DIGEST")
 
 pin = decode(pathlib.Path("postgres-pgvector/image-manifest.json").read_bytes())
 auth = decode(pathlib.Path(sys.argv[1]).read_bytes())["auths"]["ghcr.io"]["auth"]
-verify(pin, auth, sys.argv[2])
+try:
+    verify(pin, auth, sys.argv[2])
+except TimeoutError:
+    sys.exit("PG_TIMEOUT")
 PY
 }
 PROMETHEUS_RUNTIME_REF=$(/usr/bin/python3 -B scripts/ci/prometheus_source_image.py \
@@ -340,20 +348,22 @@ expected = {
     "prometheus": os.environ["PROMETHEUS_RUNTIME_REF"],
     "alertmanager": "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:d0b41c49b0aae987524941941ae154e99505baf94a75ff842e479dde2b321d96",
 }
-if {key: svc["image"] for key, svc in services.items()} != expected:
-    sys.exit(1)
+if set(services) != set(expected):
+    sys.exit("COMPOSE_ROLES")
+if {key: svc.get("image") for key, svc in services.items()} != expected:
+    sys.exit("COMPOSE_ROLE_IMAGE")
 if pg["platform"] != "linux/amd64" or services["postgres"]["platform"] != pg["platform"]:
-    sys.exit(1)
+    sys.exit("COMPOSE_PG_PLATFORM")
 if pg["runtime_ref"] != pg["repository"] + ":" + pg["tag"] + "@" + pg["platform_manifest_digest"]:
-    sys.exit(1)
+    sys.exit("COMPOSE_PG_REF")
 if any(services[k]["environment"]["FOOD_UPDATE_SCHEDULER_MODE"] != "external" for k in ("app", "worker")):
-    sys.exit(1)
+    sys.exit("COMPOSE_SCHEDULER")
 images = [services[k]["image"] for k in ("app", "caddy", "postgres", "prometheus", "alertmanager")]
 if services["worker"]["image"] != images[0] or len(set(images)) != 5:
-    sys.exit(1)
+    sys.exit("COMPOSE_UNIQUE_IMAGES")
 for image in images:
     if not re.fullmatch(r"ghcr\.io/katsiarynakavaleuskaya/pulseplate(?::[\w.-]+)?@sha256:[0-9a-f]{64}", image):
-        sys.exit(1)
+        sys.exit("COMPOSE_IMAGE_SYNTAX")
     print(image)
 ')
 selected_refs=()

@@ -311,7 +311,12 @@ def test_external_signals_are_independent(monkeypatch: pytest.MonkeyPatch, fault
         assert flags["Telemetry"] is (fault == "stale")
 
 
-def test_alertmanager_only_accepts_finite_labels(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_alertmanager_only_accepts_finite_labels(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(m, "ACCEPTED", tmp_path / "accepted")
+    monkeypatch.setattr(m, "RESOLVED", tmp_path / "resolved")
+    monkeypatch.setattr(m, "_read", lambda *a, **kw: {"Api": [60, 65]})
     calls: list[list[str]] = []
 
     def native(args: list[str]) -> str:
@@ -327,7 +332,7 @@ def test_alertmanager_only_accepts_finite_labels(monkeypatch: pytest.MonkeyPatch
     expected = "sha256:" + hashlib.sha256(b"reviewed").hexdigest()
     monkeypatch.setattr(m, "ALERTMANAGER_CONFIG", expected)
     monkeypatch.setattr(m.security, "_native", native)
-    m._forward({"Backup": 123, "Api": -60}, 240)
+    m._forward({"Backup": 123, "Api": -60}, 240, observed=240)
     assert len(calls) == 2
     assert "alertname=PulsePlateStagingBackup" in calls[0]
     assert "--end=" + m._utc(480) in calls[0]
@@ -335,7 +340,7 @@ def test_alertmanager_only_accepts_finite_labels(monkeypatch: pytest.MonkeyPatch
     assert "environment=staging" in calls[1] and "alias=all" in calls[1]
     assert m.RUNBOOK in calls[1][-5]
     with pytest.raises(ValueError):
-        m._forward({"arbitrary": 100}, 240)
+        m._forward({"arbitrary": 100}, 240, observed=240)
     assert len(calls) == 2
 
 
@@ -592,7 +597,7 @@ def test_notification_marker_rejects_symlinks_and_root_paths_are_fixed(
         m._enabled("local")
     calls: list[list[str]] = []
     monkeypatch.setattr(m.security, "_native", calls.append)
-    m._forward({}, 50)
+    m._forward({}, 50, observed=50)
     assert calls == []
     with pytest.raises(ValueError):
         m._cycle("local", "other", 50)
@@ -635,6 +640,87 @@ def test_dns_failure_cannot_prove_access_recovery() -> None:
     assert m._advance("external", state, flags, 340)["Access"] == -100
 
 
+def _trusted_sender(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(m, "ACCEPTED", tmp_path / "accepted")
+    monkeypatch.setattr(m, "_service_id", lambda _: "a" * 64)
+    expected = "sha256:" + hashlib.sha256(b"reviewed").hexdigest()
+    monkeypatch.setattr(m, "ALERTMANAGER_CONFIG", expected)
+    status = {"versionInfo": {"version": "0.34.2"}, "config": {"original": "reviewed"}}
+    monkeypatch.setattr(m.security, "_native", lambda args: json.dumps(status))
+
+
+@pytest.mark.parametrize("scenario", ["lost", "stale", "reboot", "partial", "disabled"])
+def test_local_opening_must_be_confirmed_before_close(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scenario: str
+) -> None:
+    directory = tmp_path / "pulseplate-ops03-local"
+    directory.mkdir()
+    _trusted_sender(monkeypatch, tmp_path)
+    monkeypatch.setattr(m, "STATE", tmp_path)
+    monkeypatch.setattr(m, "RESOLVED", tmp_path / "resolved")
+    monkeypatch.setattr(m, "COMPLETED", tmp_path / "completed")
+    flags: m.Observations = dict.fromkeys(m.LOCAL, False)
+    flags.update(Backup=True, Mount=scenario == "partial")
+    native_read, native_stat = m._read, Path.lstat
+    enabled = scenario != "disabled"
+    sent: list[tuple[str, int, int, bool]] = []
+
+    def read(path: Path, *, owner: int) -> m.Json:
+        if path == m.SAMPLE:
+            return {}
+        if path in (m.ACCEPTED, m.RESOLVED):
+            assert owner == 0
+        return native_read(path, owner=os.getuid())
+
+    def metadata(path: Path) -> Any:
+        if path == directory:
+            return SimpleNamespace(st_uid=1001, st_mode=stat.S_IFDIR | 0o700)
+        return native_stat(path)
+
+    def submit(cid: str, name: str, start: int, now: int, delayed: bool) -> None:
+        if name == "Backup" and now < 1120 and scenario != "reboot":
+            raise OSError("unavailable")
+        sent.append((name, start, now, delayed))
+
+    monkeypatch.setattr(m, "_local", lambda *args: flags)
+    monkeypatch.setattr(m, "_read", read)
+    monkeypatch.setattr(m, "_submit", submit)
+    monkeypatch.setattr(m, "_enabled", lambda profile: enabled)
+    monkeypatch.setattr(Path, "lstat", metadata)
+
+    def tick(now: int) -> None:
+        m._cycle("local", "observe", now)
+        m._cycle("local", "forward", now)
+
+    if scenario == "stale":
+        m._atomic(m.ACCEPTED, {"Backup": [800, 810]})
+    for now in (1000, 1060):
+        if scenario in ("reboot", "disabled"):
+            tick(now)
+        else:
+            with pytest.raises(OSError, match="local submission incomplete"):
+                tick(now)
+        flags.update(Backup=False, Mount=False)
+    if scenario == "reboot":
+        m.ACCEPTED.unlink()
+    enabled = True
+    tick(1120)
+    if scenario == "disabled":
+        assert not sent and not m.ACCEPTED.exists()
+        return
+    if scenario == "partial":
+        assert ("Mount", -1000, 1120, False) in sent
+    assert ("Backup", 1000, 1120, True) in sent
+    assert json.loads(m.ACCEPTED.read_text())["Backup"] == [1000, 1120]
+    tick(1140)
+    assert not any(name == "Backup" and start < 0 for name, start, _, _ in sent)
+    tick(1180)
+    assert sent[-1] == ("Backup", -1000, 1180, False)
+    count = len(sent)
+    tick(1240)
+    assert len(sent) == count
+
+
 @pytest.mark.parametrize("next_status", ["healthy", "unknown", "failed"])
 def test_unconfirmed_local_close_retried_only_with_healthy_evidence(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, next_status: str
@@ -663,15 +749,16 @@ def test_unconfirmed_local_close_retried_only_with_healthy_evidence(
             return SimpleNamespace(st_uid=1001, st_mode=stat.S_IFDIR | 0o700)
         return native_stat(path)
 
-    def forward(events: dict[str, int], now: int) -> None:
-        forwarded.append(events)
+    def submit(cid: str, name: str, start: int, now: int, delayed: bool) -> None:
+        forwarded.append({name: start})
         if now == 1120:
             raise OSError("offline")
 
     monkeypatch.setattr(m, "_read", read)
     monkeypatch.setattr(Path, "lstat", metadata)
     monkeypatch.setattr(m, "_local", lambda *args: flags)
-    monkeypatch.setattr(m, "_forward", forward)
+    _trusted_sender(monkeypatch, tmp_path)
+    monkeypatch.setattr(m, "_submit", submit)
 
     def tick(now: int) -> None:
         m._cycle("local", "observe", now)
@@ -702,8 +789,9 @@ def test_unconfirmed_local_close_retried_only_with_healthy_evidence(
         "observed": closed_at,
         "events": {"Backup": -1000},
     }
+    count = len(forwarded)
     tick(closed_at + 60)
-    assert forwarded[-1] == {}
+    assert len(forwarded) == count
 
 
 def test_provider_deadline_preserves_independent_notification(
@@ -772,7 +860,7 @@ def test_loaded_alertmanager_route_is_mandatory(
     expected = "sha256:" + hashlib.sha256(b"reviewed").hexdigest()
     monkeypatch.setattr(m, "ALERTMANAGER_CONFIG", expected)
     with pytest.raises((ValueError, OSError)):
-        m._forward({"Api": 80}, 100)
+        m._forward({"Api": 80}, 100, observed=100)
 
 
 @pytest.mark.parametrize("stamp,stale", [(1002, False), (704, False), (703, True), (1005, True)])
