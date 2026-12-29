@@ -168,3 +168,23 @@ def test_concurrent_corrupt_winner_is_never_overwritten(
         snapshots.publish(_store(catalog), 1, "pro_control")
     assert (tmp_path / digest(catalog)).read_bytes() == b"partial"
     assert not (tmp_path / "current").exists()
+
+
+def test_publication_cannot_switch_digest_between_reads(tmp_path: Path) -> None:
+    first = candidate(controls(DATA), None)
+    second = candidate(Batch(source="synthetic", version=1, rows=controls(DATA).rows), first)
+    other = candidate(Batch(source="synthetic", version=1, rows=(controls(DATA).rows[0],)), first)
+    snapshots = Snapshots(tmp_path)
+    original = snapshots.publish(_store(first), 1, "pro_control")
+    with pytest.raises(Unavailable, match="generation_changed"):
+        snapshots.publish(_store(first, other), 2, "pro_control", expected=digest(second))
+    assert not (tmp_path / digest(other)).exists()
+    assert digest(snapshots.pin().catalog) == original
+    (tmp_path / digest(other)).write_text(other.model_dump_json(), encoding="utf-8")
+    store = create_autospec(Store, instance=True)
+    store.read.side_effect = [second, other]
+    with pytest.raises(Unavailable, match="generation_changed"):
+        snapshots.publish(store, 2, "pro_control")
+    assert digest(snapshots.pin().catalog) == original
+    with pytest.raises(Unavailable, match="wrong_generation"):
+        snapshots.activate(_store(second), 1, "pro_control")

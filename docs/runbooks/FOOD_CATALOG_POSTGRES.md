@@ -60,7 +60,7 @@ The four catalog suites live in `tests/edges/` so the CI critical smoke
 job collects their offline checks for the application coverage report.
 The native PostgreSQL checks still require the separate socket run.
 
-For the native run use only the dedicated, disposable, socket-only
+For the DB-01 native run use only the dedicated, disposable, socket-only
 PostgreSQL 18 instance. The fixed socket directory is `/foodpg01`, port
 5432, database `foodpg01`, with the pre-existing `public.sentinel` row 17.
 The disposable bootstrap role `foodpg01` owns the database and is used only
@@ -189,6 +189,166 @@ authorize removal. Reads and writes lock and verify the three original
 relations in the expected namespace. Removal checks their identities and
 owners under exclusive locks. Replacement, ownership changes or unexpected
 dependencies stop removal. A restored copy needs its own verified identities.
+
+## Direct TLS rehearsal (DB-02A)
+
+The operator command takes one verb. It has no URL, credential, import-file,
+scheduler, application activation or drop option. Empty or unknown input
+returns 2 before connecting. Run on Linux only. Use two disposable PostgreSQL
+18 instances in independent private network namespaces. For each one, run
+the locked client in the server's namespace, with no external interface or
+published port. Use a separate third fixture for the socket tests above.
+Do not inherit its test switch.
+
+| Target | Connect | Install | Write | Publish snapshot | Serve application |
+| --- | --- | --- | --- | --- | --- |
+| DB-01 socket | Original socket guard | Fresh schema | Controls and synthetic tests | Private test directory | No |
+| DB-02A direct TLS | Explicit test profile | Empty namespace only | Verified installation and exact controls or approved synthetic tests | Verified local test directory | No |
+| Isolated staging | Hold | Hold | Hold | Hold | No |
+| Managed, proxy or unknown | Refuse | Refuse | Refuse | Refuse | No |
+
+### Provision outside the client
+
+Use a separate trusted bootstrap on the server socket. Never give the
+client bootstrap credentials, server keys, the CA signing key, or an
+application configuration. Keep bootstrap, restore, grants, schema changes
+and certificate rotation exclusive of worker activity. These assumptions
+matter. An untrusted host administrator can replace both endpoints.
+
+1. Generate an ephemeral private CA and a short-lived server certificate
+   with DNS SAN `localhost`. Enable TLS on `127.0.0.1:5432`, requiring
+   SCRAM-SHA-256 on loopback. Admit no plaintext TCP route. Use matching
+   server and client clocks. Test a wrong SAN, expired certificate,
+   untrusted signer and TLS disabled separately after a successful probe.
+   Each negative probe must exit 1 with no catalog changes. Restore the
+   working configuration and confirm the positive probe between cases.
+2. As `postgres`, create `foodpg02` and `foodpg02_decoy` with owner
+   `postgres`. Revoke all database privileges from PUBLIC on both and on
+   every other connectable database, including `postgres` and `template1`.
+   Only do this in the disposable instances. Leave the decoy inaccessible.
+   A separate control connection for each role must fail on the decoy.
+3. Create the same three LOGIN NOINHERIT role names as DB-01 on this
+   separate instance, with no memberships, administrative attributes or
+   default grants. Grant CONNECT on `foodpg02` to the three and CREATE only
+   to `foodpg01_owner`. In that database revoke all PUBLIC schema privileges
+   on `public`. As `postgres`, create schema `foodpg02_guard` containing
+   only `identity(marker text PRIMARY KEY)` with one independently generated
+   random 64-character lowercase hexadecimal marker. Grant all three roles
+   USAGE on that schema and SELECT on its table. Do not put the marker
+   table in the catalog backup.
+4. In a fresh private client mount at `/run/foodpg02` (0700), provide
+   `ca.crt`, `marker`, `owner`, `writer` and `reader` as regular 0600
+   files owned by the client UID. Use the CA certificate, expected marker
+   and three distinct disposable SCRAM passwords respectively. Passwords
+   use 32–128 ASCII alphanumeric characters. One trailing LF is allowed.
+   Provision from a trusted channel, keep these files unchanged, and allow
+   no input from an inbox. Do not put credentials in shell history, process
+   arguments, reports, archives or test parameters. Remove ambient `PG*`,
+   `SSL_CERT_FILE`, `SSL_CERT_DIR` and `FOODPG01_TEST` from this process.
+5. Use psycopg C with libpq 16 or newer. The profile pins a CA file,
+   `sslmode=verify-full`, `gssencmode=disable`, required SCRAM and channel
+   binding. It disables implicit client certificates and password lookup.
+   Connection, statement, lock and transaction ceilings are 5, 15, 3 and
+   60 seconds respectively. The CLI sets a 120-second process alarm.
+   Keep a supervisor timeout on unattended runs. NullPool releases each
+   session before the next one. It does not cap simultaneous processes.
+   See the [libpq connection options](https://www.postgresql.org/docs/18/libpq-connect.html).
+   This fixture exercises explicit CA trust. A provider's actual edition,
+   endpoint, available roles and system trust remain unknown. For an
+   Advanced edition assessment verify the edition independently and
+   `sslrootcert=system` support on libpq 16+ before a separate admission.
+   Do not infer trust mode from a price or enable it here.
+
+### Install and restore
+
+Run the first two commands inside the original instance's client only.
+Use the repository root and the locked virtual environment. Preserve the
+installation output and original private receipt separately. Every command
+must exit zero except explicit negative controls.
+
+```bash
+umask 077
+python -m scripts.verify_food_catalog_postgres probe
+python -m scripts.verify_food_catalog_postgres install
+```
+
+Install binds the original namespace, owner, relations, database and marker
+to a receipt, then writes the frozen generation 1 once. Never regenerate
+the receipt from an existing schema on this server. Check the exact three
+catalog relations, their grants and the marker independently. Exercise a
+schema name collision on a disposable copy. With no receipt present, the
+collision must fail before DDL. For negative privilege tests, grant the
+reader UPDATE on one column through PUBLIC, allow decoy CONNECT, or change
+a role membership one case at a time on a controlled fixture. Require
+failure on the next relevant check and restore privileges independently.
+For OID replacement, ownership and same-count corruption tests, preserve
+the old receipt. Check that verification fails and `current` is unchanged.
+
+Before any synthetic delivery, export just generation 1 including schema,
+owner, ACLs and data with the trusted bootstrap on the original server.
+Use a private backup location and verify its checksum before restoring.
+Run the second command only on the second clean instance. It must already
+have its own guard marker, client mount and roles.
+
+```bash
+pg_dump -Fc --schema=foodpg01_catalog -f catalog.dump foodpg02
+pg_restore --exit-on-error --single-transaction --dbname=foodpg02 catalog.dump
+```
+
+Pass only the reviewed install report's `fingerprint` and `structure`
+values as private files `restore.sha256` and `structure.sha256` in the
+second mount. Never copy a receipt or checkpoint between instances.
+On the second instance run the following before the synthetic tests.
+
+```bash
+python -m scripts.verify_food_catalog_postgres probe
+python -m scripts.verify_food_catalog_postgres restore
+```
+
+Restore accepts only the exact original control graph and matching schema
+structure. It records the restored installation's own identities. An OID
+can happen to be the same on two independent servers. The separate marker
+provides an additional binding.
+
+### Verify both installations
+
+Run the following serially on **each** installation. Run the second
+command in a clean process with networking disabled, no DB credentials,
+and only a private copy of `snapshots/` under the private client mount.
+Compare the week hash against the independently frozen CSV result, and
+keep the native JUnit and original error logs private.
+
+```bash
+python -m scripts.verify_food_catalog_postgres verify
+python -m scripts.verify_food_catalog_postgres offline
+FOODPG02_TEST=1 python -m pytest -q -rs -m integration tests/edges/test_catalog_postgres_tls.py
+```
+
+Verify publishes the frozen control only. Offline reads one pinned copy
+and compares the full seven-day menu and shopping list with a seed-19,
+2,000 kcal CSV run. The serial integration test begins with generation 1.
+It checks permissions, direct SQL values and links, contention, scheduler
+deliveries and recovery. After eleven approved or trusted synthetic batches,
+generation 12 has 2,800 visible entries and 10,157 links, including 1,272
+portion edges. Two more versions exercise holds and repair. This run
+mutates the disposable target. Use a fresh installation for another run.
+Retain original failures, native identities, snapshot and backup sizes,
+server and client resource measurements and recovery timings separately.
+An omitted or skipped native case leaves that evidence unknown.
+
+The client writes `checkpoint.json` while holding the writer transaction
+lock, after complete staging and before COMMIT. Preserve the private
+directory across restarts and share it among cooperating test writers.
+A newer checkpoint with no matching complete generation blocks subsequent
+writes. A lost acknowledgement requires an exact comparison on a fresh
+connection. The timer additionally checks the latest approved bytes and
+their replay against the previous graph. Retain the latest inbox and
+approval files across restarts. If any check fails, stop the test worker,
+keep the last verified pointer, preserve both sides and inspect with
+read-only access. Do not delete a checkpoint to force a retry. If recovery
+cannot establish the original state, recreate an isolated fixture from
+the verified backup. No TLS uninstall command exists. Release only the
+owning disposable resources after evidence retention.
 
 ## External operation held
 

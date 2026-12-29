@@ -95,7 +95,8 @@ class Pin:
         if not foods or not recipes or any(s == source for s, _, _ in self.catalog.holds):
             raise Unavailable("incomplete_projection")
         # Legacy readers key on names. Limit projection to unambiguous reviewed slugs.
-        for row in (*foods, *recipes):
+        projection: tuple[Food | Recipe, ...] = (*foods, *recipes)
+        for row in projection:
             if row.name != row.key or any(";" in f or f.strip() != f or not f for f in row.flags):
                 raise Unavailable("lossy_identity")
         with tempfile.TemporaryDirectory() as directory:
@@ -162,11 +163,15 @@ class Snapshots:
             raise Unavailable("noncanonical_snapshot")
         return Pin(catalog)
 
-    def publish(self, store: Store, generation: int, source: Source) -> str:
+    def publish(
+        self, store: Store, generation: int, source: Source, *, expected: str | None = None
+    ) -> str:
         catalog = store.read(generation)
         if catalog.generation != generation:
             raise Unavailable("wrong_generation")
         fingerprint = digest(catalog)
+        if expected is not None and expected != fingerprint:
+            raise Unavailable("generation_changed")
         raw = catalog.model_dump_json().encode()
         manager = SnapshotManager(self.root)
         target = self.root / fingerprint
@@ -192,12 +197,19 @@ class Snapshots:
         if target.is_symlink() or not target.is_file():
             raise Unavailable("invalid_snapshot")
         manager.validate_snapshot(meta)
-        self.activate(store, generation, source)
+        self.activate(store, generation, source, expected=fingerprint)
         return fingerprint
 
-    def activate(self, store: Store, generation: int, source: Source) -> None:
+    def activate(
+        self, store: Store, generation: int, source: Source, *, expected: str | None = None
+    ) -> None:
         """Also used to roll back to a prior verified generation."""
-        fingerprint = digest(store.read(generation))
+        catalog = store.read(generation)
+        if catalog.generation != generation:
+            raise Unavailable("wrong_generation")
+        fingerprint = digest(catalog)
+        if expected is not None and expected != fingerprint:
+            raise Unavailable("generation_changed")
         self.pin(fingerprint).planner_inputs(source)
         with tempfile.NamedTemporaryFile(dir=self.root, delete=False) as staged:
             try:
