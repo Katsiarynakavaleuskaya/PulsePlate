@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 import hashlib
+from itertools import islice
 import json
 import sqlite3
 import sys
@@ -264,7 +265,8 @@ def _normalize_json_column(
             f"Row {row_id!r} column {column_name!r} must decode to "
             f"{expected_type.__name__}, got {type(parsed).__name__}."
         )
-    return cast(list[Any] | dict[str, Any], parsed)
+    result: list[Any] | dict[str, Any] = parsed
+    return result
 
 
 def _normalize_source_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -294,26 +296,23 @@ def _iter_source_rows(connection: sqlite3.Connection) -> Iterator[dict[str, Any]
         yield _normalize_source_row(row)
 
 
-def _chunk_rows(rows: list[dict[str, Any]], batch_size: int) -> Iterator[list[dict[str, Any]]]:
-    """Yield fixed-size row batches."""
-    for start in range(0, len(rows), batch_size):
-        yield rows[start : start + batch_size]
+def _chunk_rows(rows: Iterator[dict[str, Any]], batch_size: int) -> Iterator[list[dict[str, Any]]]:
+    """Do not exhaust the source cursor before the first upsert."""
+    while batch := list(islice(rows, batch_size)):
+        yield batch
 
 
-def _compute_checksum(rows: list[dict[str, Any]]) -> str:
-    """Compute deterministic checksum over normalized source rows."""
-    digest = hashlib.sha256()
-    for row in rows:
-        encoded = json.dumps(
+def _encoded_row(row: dict[str, Any]) -> bytes:
+    return (
+        json.dumps(
             row,
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
             default=_json_default,
         ).encode("utf-8")
-        digest.update(encoded)
-        digest.update(b"\n")
-    return digest.hexdigest()
+        + b"\n"
+    )
 
 
 def _count_existing_ids(
@@ -343,18 +342,21 @@ def _build_upsert_statement(target_table: Table):
 
 def _promote_rows(
     *,
-    source_rows: list[dict[str, Any]],
+    source_rows: Iterator[dict[str, Any]],
     connection: Connection,
     target_table: Table,
     batch_size: int,
-) -> tuple[int, int, int]:
+) -> tuple[int, int, int, str]:
     """Promote rows to PostgreSQL and return insert/update/batch counts."""
+    checksum = hashlib.sha256()
     inserted_total = 0
     updated_total = 0
     batch_total = 0
     upsert_stmt = _build_upsert_statement(target_table)
 
     for batch in _chunk_rows(source_rows, batch_size):
+        for row in batch:
+            checksum.update(_encoded_row(row))
         batch_total += 1
         batch_ids = [str(row["id"]) for row in batch]
         existing_ids = _count_existing_ids(connection, target_table, batch_ids)
@@ -362,7 +364,9 @@ def _promote_rows(
         updated_total += len(existing_ids)
         connection.execute(upsert_stmt, batch)
 
-    return inserted_total, updated_total, batch_total
+    if not batch_total:
+        raise PromotionError("Empty foods snapshot")
+    return inserted_total, updated_total, batch_total, checksum.hexdigest()
 
 
 def _write_report(summary: PromotionSummary, report_path: Path) -> None:
@@ -384,29 +388,27 @@ def run_promotion(config: PromotionConfig) -> PromotionSummary:
             raise PromotionError(
                 f"Source SQLite table {SOURCE_TABLE_NAME!r} is missing required columns: {missing_str}"
             )
-        source_rows = list(_iter_source_rows(sqlite_connection))
-
-    engine = _build_pg_engine(config.pg_url)
-    try:
-        with engine.begin() as pg_connection:
-            target_table = _reflect_target_table(pg_connection)
-            inserted_count, updated_count, batch_count = _promote_rows(
-                source_rows=source_rows,
-                connection=pg_connection,
-                target_table=target_table,
-                batch_size=config.batch_size,
-            )
-    finally:
-        engine.dispose()
+        engine = _build_pg_engine(config.pg_url)
+        try:
+            with engine.begin() as pg_connection:
+                target_table = _reflect_target_table(pg_connection)
+                inserted_count, updated_count, batch_count, checksum = _promote_rows(
+                    source_rows=_iter_source_rows(sqlite_connection),
+                    connection=pg_connection,
+                    target_table=target_table,
+                    batch_size=config.batch_size,
+                )
+        finally:
+            engine.dispose()
 
     summary = PromotionSummary(
         sqlite_path=str(config.sqlite_path),
         target_table=TARGET_TABLE_NAME,
-        source_count=len(source_rows),
+        source_count=inserted_count + updated_count,
         inserted_count=inserted_count,
         updated_count=updated_count,
         batch_count=batch_count,
-        source_checksum=_compute_checksum(source_rows),
+        source_checksum=checksum,
     )
     _write_report(summary, config.report_path)
     return summary
