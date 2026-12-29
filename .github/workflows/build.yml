@@ -666,7 +666,7 @@ jobs:
       - name: Upload Trivy scan results to GitHub Security tab
         if: ${{ always() && steps.trivy_fs_sarif.outputs.present == 'true' }}
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@7188fc363630916deb702c7fdcf4e481b751f97a # v4.37.1
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: trivy-results.sarif
 
@@ -894,7 +894,7 @@ jobs:
 
       - name: Upload Trivy image scan results
         if: ${{ always() && hashFiles('trivy-image.sarif') != '' }}
-        uses: github/codeql-action/upload-sarif@7188fc363630916deb702c7fdcf4e481b751f97a # v4.37.1
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: 'trivy-image.sarif'
 

@@ -609,7 +609,7 @@ def test_unexpected_error_is_logged_and_sanitized_to_generic_500(
 @pytest.mark.parametrize(
     ("path", "headers"),
     [
-        ("/api/v1/premium/bmr", {"X-API-Key": "test_key"}),
+        ("/api/v1/pro/nutrition/bmr", {"X-API-Key": TEST_KEY_PRO}),
         ("/premium_bmr", {}),
     ],
 )
@@ -690,9 +690,9 @@ def test_bmr_routes_preserve_exact_calculation_error_contracts(
 
 def test_both_routes_preserve_the_exact_success_contract(client: TestClient) -> None:
     protected = client.post(
-        "/api/v1/premium/bmr",
+        "/api/v1/pro/nutrition/bmr",
         json=_VALID_PAYLOAD,
-        headers={"X-API-Key": "test_key"},
+        headers={"X-API-Key": TEST_KEY_PRO},
     )
     public_alias = client.post("/premium_bmr", json=_VALID_PAYLOAD)
 
@@ -838,14 +838,14 @@ def test_canonical_pro_bmr_invalid_header_does_not_fall_back_to_valid_cookie(
 
 
 def test_protected_route_retains_api_key_dependency(client: TestClient) -> None:
-    missing = client.post("/api/v1/premium/bmr", json=_VALID_PAYLOAD)
+    missing = client.post("/api/v1/pro/nutrition/bmr", json=_VALID_PAYLOAD)
     invalid = client.post(
-        "/api/v1/premium/bmr",
+        "/api/v1/pro/nutrition/bmr",
         json=_VALID_PAYLOAD,
         headers={"X-API-Key": "invalid"},
     )
 
-    assert missing.status_code == 403
+    assert missing.status_code == 401
     assert invalid.status_code == 403
 
 
@@ -855,21 +855,21 @@ def test_protected_route_auth_precedes_feature_availability(
 ) -> None:
     monkeypatch.delenv("FEATURE_PREMIUM_NUTRITION")
 
-    missing = client.post("/api/v1/premium/bmr", json=_VALID_PAYLOAD)
+    missing = client.post("/api/v1/pro/nutrition/bmr", json=_VALID_PAYLOAD)
     invalid = client.post(
-        "/api/v1/premium/bmr",
+        "/api/v1/pro/nutrition/bmr",
         json=_VALID_PAYLOAD,
         headers={"X-API-Key": "invalid"},
     )
 
-    assert missing.status_code == 403
+    assert missing.status_code == 401
     assert invalid.status_code == 403
 
 
 @pytest.mark.parametrize(
     ("path", "headers"),
     [
-        ("/api/v1/premium/bmr", {"X-API-Key": "test_key"}),
+        ("/api/v1/pro/nutrition/bmr", {"X-API-Key": TEST_KEY_PRO}),
         ("/premium_bmr", {}),
     ],
 )
@@ -905,7 +905,7 @@ def test_bmr_routes_reject_overflowing_measurements_as_schema_error(
 @pytest.mark.parametrize(
     ("path", "headers"),
     [
-        ("/api/v1/premium/bmr", {"X-API-Key": "test_key"}),
+        ("/api/v1/pro/nutrition/bmr", {"X-API-Key": TEST_KEY_PRO}),
         ("/premium_bmr", {}),
     ],
 )
@@ -936,7 +936,7 @@ def test_bmr_routes_accept_numeric_strings(
 @pytest.mark.parametrize(
     ("path", "headers"),
     [
-        ("/api/v1/premium/bmr", {"X-API-Key": "test_key"}),
+        ("/api/v1/pro/nutrition/bmr", {"X-API-Key": TEST_KEY_PRO}),
         ("/premium_bmr", {}),
     ],
 )
@@ -972,7 +972,7 @@ def test_public_alias_remains_public(client: TestClient) -> None:
 @pytest.mark.parametrize(
     ("path", "headers"),
     [
-        ("/api/v1/premium/bmr", {"X-API-Key": "test_key"}),
+        ("/api/v1/pro/nutrition/bmr", {"X-API-Key": TEST_KEY_PRO}),
         ("/premium_bmr", {}),
     ],
 )

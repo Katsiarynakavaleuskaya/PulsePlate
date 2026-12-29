@@ -1170,12 +1170,9 @@ Canonical Plate direct callers use the typed dependency contract at
 `app/services/pro_nutrition_plate.py:911`, and
 `app/services/pro_nutrition_plate.py:927`. Canonical targets/gaps direct callers
 use `app/services/pro_nutrition_targets.py:248` and
-`app/services/pro_nutrition_targets.py:360`. Retained HTTP aliases remain owned
-by the handlers at `app/routers/legacy_premium_nutrition.py:55`,
-`app/routers/legacy_premium_nutrition.py:86`,
-`app/routers/legacy_premium_nutrition.py:99`, and
-`app/routers/legacy_premium_nutrition.py:113`. Existing request/response schemas,
-auth, routes, and OpenAPI remain unchanged. The separate Plate helper retirement
+`app/services/pro_nutrition_targets.py:360`. The two retained nutrition handlers
+live at `app/routers/legacy_premium_nutrition.py:21` and
+`app/routers/legacy_premium_nutrition.py:27`. The separate Plate helper retirement
 below narrows only the Python facade. Unknown external direct imports are an explicit
 residual compatibility risk.
 
@@ -1382,21 +1379,22 @@ and PR #2419 merged the fifteen BMR/PRO nutrition projections as
 merged on 2026-09-28T20:49:16Z as
 `0151b9416804b36fd80834a76989965eb958c03c`, completing the four-name
 log-retention retirement and census above. The parent Legacy epic remains open.
-All retained Insight HTTP routes, all four versioned nutrition aliases, and
-both root aliases remain callable. Versioned-alias retirement, root-alias
-auth/sunset, retained Insight HTTP-alias retirement, and final legacy deletion
-remain separate ordered
-lanes behind their own evidence
-(canonical route evidence: `app/routers/pro_nutrition_contracts.py:61` and
-`app/routers/pro_nutrition_contracts.py:72`; bounded registrar evidence:
-`app/bootstrap/pro_contracts.py:246`; Web consumer evidence:
-`frontend/src/api/premium/bmr.ts:4`).
+[LEGACY-FINAL-2B](../roadmap/BACKLOG_LEDGER.md#ledger-p2-premium-nutrition-alias-retirement)
+removes only POST `/api/v1/premium/{bmr,targets,plate,gaps}`. Each returns
+the ordinary 404 without a redirect or service call
+(`tests/test_pro_premium_contract_parity.py:105`). The corresponding PRO
+routes retain `require_pro_tier` and their public OpenAPI contracts
+(`app/routers/pro_nutrition_contracts.py:31`). Web Nutrition Setup uses
+the canonical BMR, plate and targets clients
+(`frontend/src/pages/NutritionSetup/hooks.ts:415`,
+`frontend/src/pages/NutritionSetup/hooks.ts:430`,
+`frontend/src/pages/NutritionSetup/hooks.ts:546`).
 
-The [LEGACY-FINAL-2A decision](../roadmap/BACKLOG_LEDGER.md#ledger-p2-premium-nutrition-alias-retirement)
-allows a one-time exception to the production window for LEGACY-FINAL-2B.
-Only the four versioned nutrition POST aliases in
-`app/routers/legacy_premium_nutrition.py:33` qualify. Both root aliases,
-canonical PRO authorization and public OpenAPI must remain unchanged.
+The nutrition compatibility router retains public POST `/premium_bmr` and
+API-key-protected POST `/premium_targets` with backend fallback disabled
+for targets (`app/routers/legacy_premium_nutrition.py:13`,
+`app/routers/legacy_premium_nutrition.py:32`). Retained Insight routes
+and both root aliases have separate retirement decisions.
 
 The retired Python module must stay absent. The HTTP aliases retain their
 own retirement decisions. This change authorizes no new `@app.*` routes,
@@ -1432,13 +1430,13 @@ new OpenAPI-visible public surface, semantic-cache serving or FoodDB cutover.
 | Insight compatibility runtime | `app/services/insight_compat.py` + `app/services/insight_application_service.py` | The adapter owns retained callables and HTTP/error seams; the application service and `core/ai` retain orchestration truth. The four former callable/message projections stay absent from `legacy_app.py`; facade rebinding and reverse imports are forbidden. |
 | PRO targets/gaps API contracts | `app/schemas/premium_contracts.py` | Canonical request/response ownership and wire shapes; the former `legacy_app.py` schema and alias projections are retired. |
 | PRO targets/gaps runtime | `app/services/pro_nutrition_targets.py` + `core/nutrition_utils.py` | The service owns typed targets/gaps orchestration and stable error envelopes; core owns shared kcal/micronutrient helpers; retired facade callables and seven nutrition utility projections stay absent while service imports retain exact core function identity. |
-| PRO targets/gaps routes | `app/routers/pro_nutrition_contracts.py` + `app/routers/legacy_premium_nutrition.py` | Canonical targets/gaps and retained compatibility routes call the service directly; the canonical family uses `require_pro_tier`, while legacy API-key behavior remains unchanged. |
-| PRO Plate API contract | `app/schemas/premium_contracts.py` | The existing `PlateRequest` / `PlateResponse` wire shapes remain shared by canonical and retained routes. |
+| PRO targets/gaps routes | `app/routers/pro_nutrition_contracts.py` + `app/routers/legacy_premium_nutrition.py` | The PRO handlers require PRO access. The retained targets root checks the legacy API key. |
+| PRO Plate API contract | `app/schemas/premium_contracts.py` | The canonical route keeps the existing `PlateRequest` and `PlateResponse` wire shapes. |
 | PRO Plate runtime | `app/services/pro_nutrition_plate.py` + `core/` nutrition modules | The service owns typed Plate orchestration, bounded fallbacks, required sanitization, and stable error envelopes through direct core dependencies resolved per call; facade lookup, module-table lookup, mutable dependency registries, and import-time callable caches are forbidden. Retired direct-call and twelve helper bindings stay absent from `legacy_app.py`; the separate package export `app._macros_to_kcal` remains the exact service callable. |
-| PRO Plate routes | `app/routers/pro_nutrition_contracts.py` + `app/routers/legacy_premium_nutrition.py` | Canonical and retained Plate handlers call the canonical service directly. Existing PRO-tier/API-key divergence, deprecation metadata, response models, and OpenAPI visibility remain unchanged. |
+| PRO Plate route | `app/routers/pro_nutrition_contracts.py` | The PRO handler calls the canonical Plate service directly. |
 | Premium BMR API contract | `app/schemas/bmr.py` | Both retained request DTOs enforce the same finite core boundaries; the existing `BMRResponse` wire shape remains shared. |
 | Premium BMR runtime | `app/services/pro_nutrition_bmr.py` + `core/bmr.py` | The service owns request-time feature gating, defensive dependency validation, localization, response assembly, and stable fail-closed errors through direct core callables resolved per call. Dynamic facade/module lookup, synthetic success stubs, and fallback TDEE values are forbidden. |
-| PRO and retained BMR routes | `app/routers/pro_nutrition_contracts.py` + `app/routers/legacy_premium_nutrition.py` | `/api/v1/pro/nutrition/bmr` is the public PRO contract and Web consumer target. `/api/v1/premium/bmr` retains the app-client API-key dependency, `/premium_bmr` remains the historical public exception, and all three delegate directly to the same feature-gated service. |
+| PRO and retained BMR routes | `app/routers/pro_nutrition_contracts.py` + `app/routers/legacy_premium_nutrition.py` | Web calls `/api/v1/pro/nutrition/bmr` with PRO access. Public `/premium_bmr` uses the same feature-gated service. |
 | Domain logic | `core/` and `app/services/` | Backend truth stays outside route shims. |
 | Public API contract | Backend OpenAPI gates | Legacy aliases must not become client contract truth. |
 

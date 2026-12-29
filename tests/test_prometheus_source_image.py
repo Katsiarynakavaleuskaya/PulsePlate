@@ -5517,6 +5517,26 @@ def test_promote_writer_success_does_not_bypass_main_or_package_guards(
 
 
 _REVIEWED_OWNER_WORKFLOW_SHA256 = "9988af462b6047b6406d0ff0e435d5cf4431e92d7927ff2ff443a964d1dc6e8e"  # pragma: allowlist secret - reviewed Git workflow
+_LIVE_BUILD_WORKFLOW_SHA256 = "72a0bc723abdf372da3f2674e8b4abc89a73e2de9af14575586876991dc0855f"  # pragma: allowlist secret - public Git build workflow digest
+_CODEQL_V4_39_7_SHA = b"536ab0cf61cdc964bbc218ac93b5274e7c297b2c"  # pragma: allowlist secret - public CodeQL Action v4.39.7 tag commit
+_CODEQL_V4_37_1_SHA = b"7188fc363630916deb702c7fdcf4e481b751f97a"  # pragma: allowlist secret - public CodeQL Action v4.37.1 tag commit
+
+
+def _reviewed_owner_workflow(raw: bytes) -> bytes:
+    """Recover the reviewed owner fixture by undoing only the two CodeQL SARIF pins."""
+    assert hashlib.sha256(raw).hexdigest() == _LIVE_BUILD_WORKFLOW_SHA256
+    prefix = b"        uses: github/codeql-action/upload-sarif@"
+    current = prefix + _CODEQL_V4_39_7_SHA + b" # v4.39.7\n"
+    previous = prefix + _CODEQL_V4_37_1_SHA + b" # v4.37.1\n"
+    lines = raw.splitlines(keepends=True)
+    assert lines.count(current) == 2
+    historical = b"".join(previous if line == current else line for line in lines)
+    assert (
+        hashlib.sha256(historical).hexdigest()
+        == _REVIEWED_OWNER_WORKFLOW_SHA256
+        == source.OWNER_2507_BUILD_SHA256
+    )
+    return historical
 
 
 def test_promote_known_writer_order_has_frozen_acyclic_workflow() -> None:
@@ -5532,11 +5552,7 @@ def test_promote_known_writer_order_has_frozen_acyclic_workflow() -> None:
     assert source.OWNER_2508_BUILD_SHA256 == (
         "1297fcabef6073ba81fd9eed4f3a99b15edce141ffcb30035aca9498cd79bbfd"  # pragma: allowlist secret - historical owner workflow
     )
-    assert (
-        hashlib.sha256(raw).hexdigest()
-        == _REVIEWED_OWNER_WORKFLOW_SHA256
-        == source.OWNER_2507_BUILD_SHA256
-    )
+    _reviewed_owner_workflow(raw)
     jobs = yaml.safe_load(raw)["jobs"]
     assert jobs["publish"]["needs"] == ["build", "security-scan"]
     assert jobs["prometheus-publish"]["needs"] == ["build", "security-scan"]
@@ -13775,6 +13791,8 @@ class _OwnerStage:
         materials = {n: (root / n).read_bytes() for n in source.PRODUCER_FILES}
         k = "9" * 40
         helper, workflow, recipe = source.PRODUCER_FILES
+        if (number == 2513 and corrected) or otel147:
+            materials[workflow] = _reviewed_owner_workflow(materials[workflow])
         if corrected or repair or otel147:
             key = f"OWNER_{number}_MATERIAL" if repair or otel147 else "OWNER_CORRECTED_MATERIAL"
             monkeypatch.setattr(source, key, k)

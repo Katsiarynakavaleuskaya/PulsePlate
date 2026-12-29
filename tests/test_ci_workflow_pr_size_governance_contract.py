@@ -205,18 +205,18 @@ TRIVY_RUNTIME_VERSIONS_BY_WORKFLOW = {
     CD_WORKFLOW_PATH: "v0.74.0",
     TRIVY_WORKFLOW_PATH: "v0.76.2",
 }
-CODEQL_ACTION_V4_37_1_SHA = "".join(
+CODEQL_ACTION_V4_39_7_SHA = "".join(
     (
-        "7188",
-        "fc36",
-        "3630",
-        "916d",
-        "eb70",
-        "2c7f",
-        "dcf4",
-        "e481",
-        "b751",
-        "f97a",
+        "536a",
+        "b0cf",
+        "61cd",
+        "c964",
+        "bbc2",
+        "18ac",
+        "93b5",
+        "274e",
+        "7c29",
+        "7b2c",
     )
 )
 SETUP_GO_NODE24_SHA = "".join(
@@ -4185,13 +4185,13 @@ def test_active_sbom_action_refs_use_verified_v0_24_0_sha_and_preserve_contracts
     assert observed_contracts == expected_contracts
 
 
-def test_active_codeql_action_refs_use_verified_v4_37_1_sha() -> None:
+def test_active_codeql_action_refs_use_verified_v4_39_7_sha() -> None:
     """Guard every active CodeQL action ref against pin and location drift."""
 
     expected_uses_by_component = {
-        "init": f"github/codeql-action/init@{CODEQL_ACTION_V4_37_1_SHA}",
-        "analyze": f"github/codeql-action/analyze@{CODEQL_ACTION_V4_37_1_SHA}",
-        "upload-sarif": f"github/codeql-action/upload-sarif@{CODEQL_ACTION_V4_37_1_SHA}",
+        "init": f"github/codeql-action/init@{CODEQL_ACTION_V4_39_7_SHA}",
+        "analyze": f"github/codeql-action/analyze@{CODEQL_ACTION_V4_39_7_SHA}",
+        "upload-sarif": f"github/codeql-action/upload-sarif@{CODEQL_ACTION_V4_39_7_SHA}",
     }
     expected_comment_counts_by_component = {
         "init": 1,
@@ -4200,14 +4200,14 @@ def test_active_codeql_action_refs_use_verified_v4_37_1_sha() -> None:
     }
     expected_line_counts = {
         BUILD_WORKFLOW_PATH: {
-            f"uses: {expected_uses_by_component['upload-sarif']} # v4.37.1": 2,
+            f"uses: {expected_uses_by_component['upload-sarif']} # v4.39.7": 2,
         },
         CODEQL_WORKFLOW_PATH: {
-            f"uses: {expected_uses_by_component['init']} # v4.37.1": 1,
-            f"uses: {expected_uses_by_component['analyze']} # v4.37.1": 1,
+            f"uses: {expected_uses_by_component['init']} # v4.39.7": 1,
+            f"uses: {expected_uses_by_component['analyze']} # v4.39.7": 1,
         },
         TRIVY_WORKFLOW_PATH: {
-            f"uses: {expected_uses_by_component['upload-sarif']} # v4.37.1": 1,
+            f"uses: {expected_uses_by_component['upload-sarif']} # v4.39.7": 1,
         },
     }
     observed_contracts: list[tuple[str, str, object, str]] = []
@@ -4236,7 +4236,7 @@ def test_active_codeql_action_refs_use_verified_v4_37_1_sha() -> None:
             )[0]
             assert component in expected_uses_by_component
             observed_comment_counts_by_component[component] += 1
-            expected_line = f"uses: {uses} # v4.37.1"
+            expected_line = f"uses: {uses} # v4.39.7"
             assert workflow_lines[uses_key_node.start_mark.line].strip() == expected_line
             if expected_line in observed_source_line_counts:
                 observed_source_line_counts[expected_line] += 1

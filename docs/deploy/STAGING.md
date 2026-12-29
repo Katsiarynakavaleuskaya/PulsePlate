@@ -763,6 +763,12 @@ Evidence: `deploy/Caddyfile.production:25`, `deploy/docker-compose.production.ya
 
 ### Protected manual staging
 
+**Historical window consumed.** The 24 December operation used its one
+attempt. Two manual corrections affected the Prometheus manifest path
+and PostgreSQL registry lookup. Preserve the receipt, prior release files,
+and evidence. Do not replay that operation to test this controller.
+The following procedure describes constraints for an admitted operation.
+
 The repository owner or their authorized agent can initiate one deployment
 before Web and iOS release readiness. This operation reuses the published
 pair in [CD run 50776573645](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50776573645).
@@ -818,6 +824,100 @@ After an actual change to the application process, follow the
 Keep prior evidence, bind both installed services to the selected pair,
 record a new private baseline and verify the next ordinary scheduled run.
 Never rotate a baseline automatically in response to a failure.
+
+#### Controller checks before and after the receipt
+
+The installed Prometheus reader receives the absolute manifest path under
+the verified release directory. The controller matches six exact service
+roles to five unique image references. The preflight does not log in.
+During apply, the controller uses the ephemeral login for read-only
+registry access. It reads the PostgreSQL tag index, checks its single
+linux/amd64 child, and reads that child independently by digest. It
+verifies the original bytes, descriptor size, media types and config
+digest before rechecking the timer window. Missing credentials, an
+unsupported index or any mismatch stops the transition. Registry access
+proves neither successful backup nor deployment.
+
+The origin check connects to loopback with the staging host name for
+TLS and SNI. It requires the API root JSON, liveness and readiness.
+The external check uses the normal approved Cloudflare Access path.
+A redirect, login page, missing access or incorrect JSON leaves the
+external result on hold. Preserve the host outcome and receipt without
+another deployment. Compare the actual installed pair with the reviewed
+OPS-03A selection. A different release epoch requires separate review.
+
+### Staging observer installation
+
+1. Inventory existing units, alert routes, intended recipient, upstream
+   credentials and the independent host. Preserve current files and unit
+   states, UTC backup and checkpoint windows, TSDB history, prior process
+   baselines and the deployment receipt. Keep historical outputs separate
+   across a process change. Do not synchronize the whole deploy tree.
+2. After approval, install a dedicated root-owned Python environment
+   under `/opt/pulseplate-ops03`. Use a supported Python with the standard
+   library and no writable import locations. Copy the reviewed
+   `scripts/ops/staging_monitor.py` and `scripts/ops/check_staging_security.py`
+   to the matching `scripts/ops/` namespace in its site-packages. Verify
+   their hashes and module origins against the reviewed commit. The local
+   checker must match the admitted staging contract. Keep the private
+   service account `pulseplate-monitor` outside the Docker group.
+3. Install both `deploy/systemd/pulseplate-ops03@.*.example` files as
+   root-owned templates in `/etc/systemd/system/` without the final
+   `.example`. Run `systemd-analyze verify` on the installed unit names.
+   The local sample and forward steps use fixed privileged commands.
+   Inspect their code, interpreter and parent directories before activation.
+   The observer and its private state run under the service account.
+   Never grant that account a generic privileged command or daemon socket.
+4. Use only the `external` instance on a persistent independent machine.
+   In its root-owned service drop-in, use systemd `LoadCredential=` for
+   `access-id`, `access-secret`, `do-read` and `external-smtp` from
+   separate approved protected files. Restrict Access to the staging
+   probe and DigitalOcean to the required metrics. Use an independent
+   sender credential for the existing fixed recipient. Never copy app,
+   database or local Alertmanager credentials to this machine.
+5. Bind the existing authorized, authenticated one-way heartbeat transport.
+   Forward only `/run/pulseplate-ops03-local-heartbeat.json` from staging
+   after successful completion. On the independent host validate the
+   sender and target, reject replay or time regression and atomically
+   install the unchanged timestamp and target as root-owned
+   `/run/pulseplate-ops03-heartbeat.json` readable by the observer.
+   A missing transport means HOLD. Do not expose a new public endpoint.
+6. The templates ship disabled. A root-owned marker
+   `/etc/pulseplate-ops03/<profile>.configured` admits observation.
+   Check that `<profile>.enabled` is absent in the same root-only
+   writable directory during the initial dry run. Require root-owned regular
+   markers without group or other write access. Budget 13 seconds per
+   systemd phase, 39 seconds total across the cycle. Check actual timer
+   behavior and load first, external then local. Use a separate host
+   approval to create the corresponding enabled marker for delivery.
+   The local sender requires the same enabled state at observation and
+   forwarding. A mode change between phases holds that cycle. Check
+   the next complete cycle instead of replaying a dry run.
+   Compare the rendered units and installed timers before enabling
+   `pulseplate-ops03@external.timer` or `pulseplate-ops03@local.timer`.
+   Do not install duplicates. Follow the
+   [signal and delivery checks](OPERATIONAL_SIGNALS.md#staging-observation-ops-03).
+7. On excessive overhead, incorrect routing or duplicate incidents,
+   disable only the newly installed timers, restore the recorded rules
+   and prior unit state and verify OBS-2A, OPS-03A, the next backup and
+   the daily checkpoint independently. Preserve all failure evidence.
+   Do not restore application data or alter a release receipt as part
+   of this rollback.
+
+#### Verify the active delivery route
+
+Before enabling local delivery, verify the trusted service labels and
+the pinned Alertmanager image. A Compose one-off container cannot act
+as a service, including the worker and sender. For Alertmanager 0.34.2
+the reviewed source `deploy/alertmanager/alertmanager.yml` has SHA-256
+`5dc1025c293763618febeb74c17edcb126ad943f9b20c2296c67847e9f977549`.
+The separate SHA-256 for the loaded, normalized and redacted UTF-8
+`config.original` returned by the private `/api/v2/status` is
+`5ea684f79fd0ea139d17653ab6ecc4994e1922b21417515a58e27014160e1e2b`.
+The sender checks this second value before forwarding. Preserve the
+reviewed receiver and both runbook links. If either identity changes,
+hold delivery for review. Never print raw status or repin from an
+untrusted live response.
 
 ### Operator shell test on the staging host
 

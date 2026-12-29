@@ -1,6 +1,6 @@
 """
 ES snapshots for canonical /api/v1/pro/nutrition/targets
-(including legacy alias coverage: /api/v1/premium/targets).
+and the retired Spanish request path.
 
 Detailed snapshot tests for Spanish localization covering all micronutrients,
 warnings, and UI labels for both male and female profiles.
@@ -16,7 +16,7 @@ class TestPremiumTargetsESSnapshots:
 
     client: TestClient
     _CANONICAL_ENDPOINT = "/api/v1/pro/nutrition/targets"
-    _LEGACY_ALIAS_ENDPOINT = "/api/v1/premium/targets"
+    _RETIRED_ENDPOINT = "/api/v1/premium/targets"
 
     @pytest.fixture(autouse=True)
     def _bind_client(self, client: TestClient) -> None:
@@ -92,8 +92,8 @@ class TestPremiumTargetsESSnapshots:
         # Verify water intake is reasonable
         assert 1500 <= data["water_ml"] <= 3000
 
-    def test_legacy_alias_coverage_with_pro_headers(self, pro_headers: dict[str, str]) -> None:
-        """Legacy alias guard coverage with pro headers."""
+    def test_retired_route_is_absent_with_pro_headers(self, pro_headers: dict[str, str]) -> None:
+        """Spanish requests also receive the ordinary 404."""
         payload = {
             "sex": "female",
             "age": 30,
@@ -104,12 +104,10 @@ class TestPremiumTargetsESSnapshots:
             "life_stage": "adult",
             "lang": "es",
         }
-        # Legacy alias coverage — canonical snapshots use /api/v1/pro/nutrition/targets
-        resp = self.client.post(self._LEGACY_ALIAS_ENDPOINT, json=payload, headers=pro_headers)
-        assert resp.status_code == 403
+        resp = self.client.post(self._RETIRED_ENDPOINT, json=payload, headers=pro_headers)
+        assert resp.status_code == 404
         assert resp.headers.get("content-type", "").startswith("application/json")
-        data = resp.json()
-        assert isinstance(data, dict)
+        assert resp.json() == {"detail": "Not Found"}
 
     def test_male_adult_es_snapshot(self, pro_headers: dict[str, str]) -> None:
         """ES snapshot for male adult profile"""
