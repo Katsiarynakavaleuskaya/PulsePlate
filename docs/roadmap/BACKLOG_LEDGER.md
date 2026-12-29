@@ -58,8 +58,9 @@ If it is not recorded here — it does not exist.
 - [ ] P1: Restore production BMI response-decoder parity in the native iOS client
   - Owner: agent-coordinator / frontend-engineer
   - Priority: P1
-  - Target PR: `codex/ios-bmi-decoder-cab09` (number pending opening). Original parent [RDEV-01 PR #2491](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2491).
-  - Status: Active. The isolated branch starts at `d40e9ca7c`. Current validation, publication, CI, review and closeout remain pending.
+  - Target PR: [#2543](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2543) (`codex/ios-bmi-decoder-cab09`). Original parent [RDEV-01 PR #2491](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2491).
+  - Status: Open. The isolated branch started at `d40e9ca7c` and incorporated main after #2540. Post-open review identified a missing language tag and six required strings that accepted absent or null values. Validation of the correction, current-head CI, review and closeout remain pending.
+  - Contract: When the optional hook is present, its message requires seven strings (`app/schemas/bmi.py:120`). Preserve the [server language tag](../contracts/soft_paywall.md#backend-i18n-keys-and-current-payload-text), including regional variants. The availability reason remains optional.
   - Queue: The owner authorized autonomous squash after the Nutrition cache reader and [#2269](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2269), before CAB-09. Confirm the handoff, stable main, current-head checks, review dispositions, wait window and strict merge readiness first.
   - Reason: The native Mac app received HTTP 200 from `POST /api/v1/bmi/calculate` but displayed a decoding error. The original response bytes and coding path were not captured, so exclusive runtime causality remains unproven. The production client converts snake case before matching keys. Raw aliases and default-decoder test doubles masked required-field failures and loss of optional values.
   - Scope: Five existing response DTO files, three existing BMI test files and one scoped iOS instruction. Preserve backend authority, request encoding, route, property types and existing unions. Keep this prerequisite separate from the thirteen-path RDEV scope.

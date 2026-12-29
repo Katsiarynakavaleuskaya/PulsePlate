@@ -172,6 +172,7 @@ final class BMIServiceTests: XCTestCase {
     func test_actualHTTPClientPreservesLocalizedCategoryAndIndependentRatios() async throws {
         let data = try BMIDecoderRegressionPayload.data(changes: [
             ("category", "Нормальный вес"),
+            ("soft_paywall.message.lang", "en-US"),
             ("wht_ratio", 0.47),
             ("waist_risk.wht_ratio", 0.51),
         ])
@@ -183,12 +184,15 @@ final class BMIServiceTests: XCTestCase {
         let request = BMICalculateRequestDTO(weightKg: 70, heightCm: 175, age: 30, lang: "ru")
         let dto = try await service.calculateBMI(request: request)
         XCTAssertEqual(dto.category, "Нормальный вес")
+        XCTAssertEqual(dto.softPaywall?.message.lang, "en-US")
         XCTAssertEqual(dto.whtRatio, 0.47)
         XCTAssertEqual(dto.waistRisk?.whtRatio, 0.51)
     }
 
     func test_actualHTTPClientRejectsWrongRequiredField() async throws {
         try await assertHTTPDecodingFailure(at: "group_display")
+        try await assertHTTPDecodingFailure(at: "soft_paywall.message.lang")
+        try await assertHTTPDecodingFailure(at: "soft_paywall.message.default_cta")
     }
 
     func test_actualHTTPClientRejectsMalformedOptionalReasonKey() async throws {

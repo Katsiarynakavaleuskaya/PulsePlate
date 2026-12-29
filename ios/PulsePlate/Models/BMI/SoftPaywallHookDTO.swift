@@ -26,6 +26,9 @@ public struct SoftPaywallHookDTO: Decodable, Sendable {
 
 public struct SoftPaywallMessageDTO: Decodable, Sendable {
 
+    /// Preserve the language tag supplied by the server, including regional variants.
+    public let lang: String
+
     /// i18n keys
     public let titleKey: String?
     public let bodyKey: String?
@@ -37,12 +40,25 @@ public struct SoftPaywallMessageDTO: Decodable, Sendable {
     public let defaultCta: String?
 
     enum CodingKeys: String, CodingKey {
+        case lang
         case titleKey
         case bodyKey
         case ctaKey
         case defaultTitle
         case defaultBody
         case defaultCta
+    }
+
+    // The wire contract requires every string. Keep the optional presentation API for existing views.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        lang = try container.decode(String.self, forKey: .lang)
+        titleKey = try container.decode(String.self, forKey: .titleKey)
+        bodyKey = try container.decode(String.self, forKey: .bodyKey)
+        ctaKey = try container.decode(String.self, forKey: .ctaKey)
+        defaultTitle = try container.decode(String.self, forKey: .defaultTitle)
+        defaultBody = try container.decode(String.self, forKey: .defaultBody)
+        defaultCta = try container.decode(String.self, forKey: .defaultCta)
     }
 }
 

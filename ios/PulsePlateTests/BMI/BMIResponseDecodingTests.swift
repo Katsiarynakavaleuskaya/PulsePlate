@@ -79,6 +79,13 @@ final class BMIResponseDecodingTests: XCTestCase {
             ("soft_paywall.position", "softPaywall.position", 7),
             ("soft_paywall.priority", "softPaywall.priority", "wrong"),
             ("soft_paywall.message", "softPaywall.message", "wrong"),
+            ("soft_paywall.message.lang", "softPaywall.message.lang", 7),
+            ("soft_paywall.message.title_key", "softPaywall.message.titleKey", 7),
+            ("soft_paywall.message.body_key", "softPaywall.message.bodyKey", 7),
+            ("soft_paywall.message.cta_key", "softPaywall.message.ctaKey", 7),
+            ("soft_paywall.message.default_title", "softPaywall.message.defaultTitle", 7),
+            ("soft_paywall.message.default_body", "softPaywall.message.defaultBody", 7),
+            ("soft_paywall.message.default_cta", "softPaywall.message.defaultCta", 7),
             ("soft_paywall.availability", "softPaywall.availability", "wrong"),
             ("soft_paywall.target", "softPaywall.target", 7),
             ("soft_paywall.availability.pro_available", "softPaywall.availability.proAvailable", "wrong"),
@@ -139,16 +146,6 @@ final class BMIResponseDecodingTests: XCTestCase {
             )
         }
         for (wire, decoded) in [
-            ("title_key", "titleKey"), ("body_key", "bodyKey"), ("cta_key", "ctaKey"),
-            ("default_title", "defaultTitle"), ("default_body", "defaultBody"),
-            ("default_cta", "defaultCta")
-        ] {
-            assertRejected(
-                try BMIDecoderRegressionPayload.data(changes: [("soft_paywall.message.\(wire)", 7)]),
-                at: "softPaywall.message.\(decoded)"
-            )
-        }
-        for (wire, decoded) in [
             ("notes", "notes"), ("waist_risk.notes", "waistRisk.notes"),
             ("interpretation_v1.risk_flags", "interpretationV1.riskFlags"),
             ("interpretation_v1.priority_notes", "interpretationV1.priorityNotes"),
@@ -188,9 +185,7 @@ final class BMIResponseDecodingTests: XCTestCase {
             let nested = ["waist_risk.wht_ratio", "interpretation_v1.target_range",
                           "soft_paywall.availability.reason_key", "visualization.kind",
                           "visualization.bmi", "visualization.min", "visualization.max",
-                          "visualization.marker"] + [
-                "title_key", "body_key", "cta_key", "default_title", "default_body", "default_cta"
-            ].map { "soft_paywall.message.\($0)" }
+                          "visualization.marker"]
             let dto = try makeDecoder().decode(
                 BMICalculateResponseDTO.self,
                 from: BMIDecoderRegressionPayload.data(changes: nested.map { ($0, value) })
@@ -199,12 +194,8 @@ final class BMIResponseDecodingTests: XCTestCase {
             XCTAssertNil(try XCTUnwrap(dto.interpretationV1).targetRange)
             let hook = try XCTUnwrap(dto.softPaywall)
             XCTAssertNil(hook.availability.reasonKey)
-            XCTAssertNil(hook.message.titleKey)
-            XCTAssertNil(hook.message.bodyKey)
-            XCTAssertNil(hook.message.ctaKey)
-            XCTAssertNil(hook.message.defaultTitle)
-            XCTAssertNil(hook.message.defaultBody)
-            XCTAssertNil(hook.message.defaultCta)
+            XCTAssertEqual(hook.message.lang, "en")
+            XCTAssertEqual(hook.message.defaultCta, "View PRO")
             let visualization = try XCTUnwrap(dto.visualization)
             XCTAssertNil(visualization.kind)
             XCTAssertNil(visualization.bmi)
@@ -360,6 +351,7 @@ enum BMIDecoderRegressionPayload {
         XCTAssertEqual(hook.position, "post_result", file: file, line: line)
         XCTAssertEqual(hook.priority, 50, file: file, line: line)
         XCTAssertEqual(hook.target, "pro_paywall", file: file, line: line)
+        XCTAssertEqual(hook.message.lang, "en", file: file, line: line)
         XCTAssertEqual(hook.message.titleKey, "paywall.title", file: file, line: line)
         XCTAssertEqual(hook.message.bodyKey, "paywall.body", file: file, line: line)
         XCTAssertEqual(hook.message.ctaKey, "paywall.cta", file: file, line: line)
