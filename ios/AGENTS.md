@@ -30,6 +30,10 @@
   `docs/contracts/FITCHEF_INITIATIVE_FOUNDATION.md`.
 - Canonical FitChef mascot/icon taxonomy for asset-focused PRs lives in:
   `docs/contracts/FITCHEF_MASCOT_ASSET_TAXONOMY.md`.
+- For [B01 Apple exports](../docs/design/FITCHEF_MASCOT_ASSET_CANON.md#brand-b01-apple-artwork),
+  run `python -m pytest -q tests/ios/test_appicon_marketing_asset.py tests/ios/test_ios_appstore_verify.py`
+  on the VPS and `IOSREL2V5AssetParityTests` on iPhone and iPad simulators.
+  Compare against the approved inventory before changing any fixture.
 
 ## Fastlane dependency layout in App Store asset CI
 
