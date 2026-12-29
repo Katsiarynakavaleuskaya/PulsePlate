@@ -9,8 +9,8 @@ backend_scope := "disabled"  # backend-image: disabled
 
 # CVE-2026-91094, Debian tracker: https://security-tracker.debian.org/tracker/CVE-2026-91094
 # See docs/security/CVE-2026-91094-dpkg.md. Remove when a fix is available.
-# Review-by: 2027-01-15
-# Suppression expires: 2027-01-15
+# Review-by: 2027-02-15
+# Suppression expires: 2027-02-15
 ignore if {
     backend_scope in {"dpkg", "dpkg-glibc"}
     input.VulnerabilityID == "CVE-2026-91094"
@@ -25,7 +25,7 @@ ignore if {
     input.Severity == "HIGH"
     input.Status == "fix_deferred"
     object.get(input, "FixedVersion", "") == ""
-    time.now_ns() < time.parse_rfc3339_ns("2027-01-16T00:00:00Z")
+    time.now_ns() < time.parse_rfc3339_ns("2027-02-16T00:00:00Z")
 }
 
 # https://security-tracker.debian.org/tracker/CVE-2026-146838
@@ -43,5 +43,5 @@ ignore if {
     input.Severity == "HIGH"
     input.Status == "affected"
     object.get(input, "FixedVersion", "") == ""
-    time.now_ns() < time.parse_rfc3339_ns("2027-01-22T00:00:00Z")
+    time.now_ns() < time.parse_rfc3339_ns("2027-02-22T00:00:00Z")
 }

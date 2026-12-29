@@ -111,90 +111,86 @@ class TestWeeklyPlanningCompleteCoverage:
 class TestPremiumEndpointsCompleteCoverage:
     """Полное покрытие premium endpoints блоков 820-836, 854-870, 885-897"""
 
-    def test_premium_bmr_comprehensive_paths(self, client):
+    def test_premium_bmr_comprehensive_paths(
+        self,
+        client: TestClient,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Покрытие BMR endpoint логики (854-870)"""
-        os.environ["API_KEY"] = "test_key"
-        try:
-            # Тест с различными activity levels и полными параметрами
-            test_cases = [
-                {
-                    "weight_kg": 70,
-                    "height_cm": 170,
-                    "age": 30,
-                    "sex": "male",
-                    "activity": "sedentary",
-                    "bodyfat": 15.0,
-                },
-                {
-                    "weight_kg": 60,
-                    "height_cm": 165,
-                    "age": 25,
-                    "sex": "female",
-                    "activity": "very_active",
-                    "bodyfat": 22.0,
-                },
-                {
-                    "weight_kg": 85,
-                    "height_cm": 180,
-                    "age": 40,
-                    "sex": "male",
-                    "activity": "light",
-                    "bodyfat": None,  # Без bodyfat
-                },
-            ]
+        # Тест с различными activity levels и полными параметрами
+        test_cases = [
+            {
+                "weight_kg": 70,
+                "height_cm": 170,
+                "age": 30,
+                "sex": "male",
+                "activity": "sedentary",
+                "bodyfat": 15.0,
+            },
+            {
+                "weight_kg": 60,
+                "height_cm": 165,
+                "age": 25,
+                "sex": "female",
+                "activity": "very_active",
+                "bodyfat": 22.0,
+            },
+            {
+                "weight_kg": 85,
+                "height_cm": 180,
+                "age": 40,
+                "sex": "male",
+                "activity": "light",
+                "bodyfat": None,  # Без bodyfat
+            },
+        ]
 
-            for case in test_cases:
-                response = client.post(
-                    "/api/v1/premium/bmr", headers={"X-API-Key": "test_key"}, json=case
-                )
-                assert response.status_code == 200
-                data = response.json()
-                assert "bmr" in data
-                assert "tdee" in data
-                assert "recommended_intake" in data
+        for case in test_cases:
+            response = client.post("/api/v1/pro/nutrition/bmr", headers=pro_headers, json=case)
+            assert response.status_code == 200
+            assert response.headers["content-type"].startswith("application/json")
+            data = response.json()
+            assert "bmr" in data
+            assert "tdee" in data
+            assert "recommended_intake" in data
 
-        finally:
-            if "API_KEY" in os.environ:
-                del os.environ["API_KEY"]
-
-    def test_premium_plate_comprehensive_paths(self, client):
+    def test_premium_plate_comprehensive_paths(
+        self,
+        client: TestClient,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Покрытие plate endpoint логики (885-897)"""
-        os.environ["API_KEY"] = "test_key"
-        try:
-            # Тест различных goals и параметров
-            goals = ["lose", "maintain", "gain"]
+        # Тест различных goals и параметров
+        goals = ["lose", "loss", "maintain", "gain"]
 
-            for goal in goals:
-                response = client.post(
-                    "/api/v1/premium/plate",
-                    headers={"X-API-Key": "test_key"},
-                    json={
-                        "sex": "male",
-                        "age": 30,
-                        "height_cm": 175,
-                        "weight_kg": 75,
-                        "activity": "moderate",
-                        "goal": goal,
-                    },
-                )
+        for goal in goals:
+            response = client.post(
+                "/api/v1/pro/nutrition/plate",
+                headers=pro_headers,
+                json={
+                    "sex": "male",
+                    "age": 30,
+                    "height_cm": 175,
+                    "weight_kg": 75,
+                    "activity": "moderate",
+                    "goal": goal,
+                },
+            )
 
-                # Plate endpoint должен работать
-                if response.status_code == 200:
-                    data = response.json()
-                    assert "kcal" in data or "plate" in data
-                else:
-                    # Может быть validation error - тоже покрывает код
-                    assert response.status_code in [422, 400]
+            assert response.headers["content-type"].startswith("application/json")
+            if goal == "lose":
+                assert response.status_code == 422
+                assert response.json()["detail"][0]["loc"] == ["body", "goal"]
+                assert response.json()["detail"][0]["type"] == "literal_error"
+            else:
+                assert response.status_code == 200
+                assert response.json()["kcal"] > 0
 
-        finally:
-            if "API_KEY" in os.environ:
-                del os.environ["API_KEY"]
-
-    def test_api_key_error_handling_paths(self, client):
+    def test_api_key_error_handling_paths(self, client: TestClient) -> None:
         """Покрытие API key error handling (820-836)"""
         # Тест без API ключа
         response = client.post(
-            "/api/v1/premium/bmr",
+            "/api/v1/pro/nutrition/bmr",
             json={
                 "weight_kg": 70,
                 "height_cm": 170,
@@ -203,12 +199,11 @@ class TestPremiumEndpointsCompleteCoverage:
                 "activity": "moderate",
             },
         )
-        # Может быть 403 если проверка включена, или 200 если отключена
-        assert response.status_code in [200, 403, 422]
+        assert response.status_code == 401
 
         # Тест с неправильным API ключом
         response = client.post(
-            "/api/v1/premium/bmr",
+            "/api/v1/pro/nutrition/bmr",
             headers={"X-API-Key": "wrong_key"},
             json={
                 "weight_kg": 70,
@@ -218,7 +213,7 @@ class TestPremiumEndpointsCompleteCoverage:
                 "activity": "moderate",
             },
         )
-        assert response.status_code in [200, 403, 422]
+        assert response.status_code == 403
 
 
 class TestUtilityBlocksCoverage:

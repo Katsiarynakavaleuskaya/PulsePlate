@@ -51,6 +51,15 @@ If a test fails due to typing:
   publish a replacement engine and bound factory under the lifecycle lock only
   after initialization succeeds. Retire async engines with awaited disposal.
 
+## Food catalog rehearsal
+
+Keep the [catalog rehearsal](../docs/runbooks/FOOD_CATALOG_POSTGRES.md) on
+its disposable PostgreSQL socket and dedicated roles. Do not route application
+database initialization, live clients, provider downloads or production workers
+through the rehearsal. Verify actual entries and links on a fresh connection
+before publishing any local version. Keep source admission separate from
+incoming data, preserve missing values and use one pinned generation per request.
+
 ## FitChef domain invariants
 
 - FitChef domain code must consume canonical backend outputs; it must not recreate nutrition math, entitlement logic, or planner truth in `core/fitchef/*`.
