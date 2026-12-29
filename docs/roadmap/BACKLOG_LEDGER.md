@@ -10624,11 +10624,12 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
 - [ ] P2: Decide auth and sunset policy for root nutrition aliases
   - Owner: @katsiaryna_kavaleuskaya
   - Priority: P2 (legacy compatibility / auth boundary)
-  - Target PR: PR-TBD-ROOT-NUTRITION-ALIAS-SUNSET
-  - Status: 📋 Planned separately from versioned-alias retirement
-  - Reason (EN): `/premium_bmr` is a historical public exception while `/premium_targets` uses the legacy app-client credential. Their consumer and authorization boundaries differ from the versioned premium aliases, so the 30-day versioned-alias evidence cannot authorize their deletion or an auth redesign. (RU: Root aliases требуют отдельного consumer/auth решения.)
+  - Target PR: LEGACY-FINAL-3, one bounded removal PR
+  - Status: Open. The 2026-12-29 internal client review found no supported caller for either root. Both removal decisions require rechecking before merge and deployment. No merge or deployment is claimed.
+  - Reason (EN): Remove public POST `/premium_bmr` and app-key POST `/premium_targets` together. Neither access contract grants PRO access. Traffic on each root remains unknown and the versioned-alias exception does not apply.
   - Links:
-    - `app/routers/legacy_premium_nutrition.py`
+    - [Consumer scope, access decisions and rollback](../architecture/LEGACY_COMPATIBILITY_SEAM.md#root-nutrition-retirement)
+    - `tests/test_pro_premium_contract_parity.py`
     - `tests/edges/test_legacy_premium_nutrition_registration_bootstrap.py`
     - `docs/contracts/PRODUCT_TIER_MAP.md`
   - DoD:

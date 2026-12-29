@@ -115,8 +115,6 @@ boundary.
 | Функция        | Endpoint                        | Статус           | Runtime guard / tier classification | Код-доказательство                        |
 | -------------- | ------------------------------- | ---------------- | ----------------------------------- | ----------------------------------------- |
 | Weekly plan    | `/api/v1/premium/plan/week-flexible` | ⚠️ deprecated | PRO tier bridge | `app/routers/premium_week.py:290`         |
-| BMR root alias | `/premium_bmr` | ⚠️ legacy public exception | Public with `FEATURE_PREMIUM_NUTRITION` required | `app/routers/legacy_premium_nutrition.py:21` |
-| Targets root alias | `/premium_targets` | ⚠️ legacy shim | Legacy API-key guard | `app/routers/legacy_premium_nutrition.py:27` |
 
 > ⚠️ **Примечание:** Endpoints под `/premium/*`, которые **фактически требуют VIP tier**, не относятся к PRO и перечислены в разделе VIP (см. секцию "Deprecated aliases with wrong namespace").
 >
@@ -125,8 +123,10 @@ boundary.
 > Use the corresponding `/api/v1/pro/nutrition/*` routes with PRO access.
 > Web Nutrition Setup uses a server session. A legacy key alone can receive
 > 403 from `require_pro_tier()` even if a legacy handler accepted it.
-> Both BMR handlers share the request-time feature gate and canonical service.
-> Any change to either root alias requires a separate decision.
+> [LEGACY-FINAL-3](../architecture/LEGACY_COMPATIBILITY_SEAM.md#root-nutrition-retirement)
+> retires POST `/premium_bmr` and POST `/premium_targets` with ordinary 404s.
+> Anonymous BMR access ends. An app-client key alone cannot unlock PRO targets.
+> PRO BMR still requires `FEATURE_PREMIUM_NUTRITION` at request time.
 
 ### Что НЕ входит
 
@@ -221,10 +221,8 @@ boundary.
 ### Что сюда относится
 
 - `legacy_app.py` compatibility shims and remaining legacy-owned endpoints
-- `/premium_*` (без `/api/v1/`)
 - `/api/nutrition/{date}`
 - `/bmi`, `/plan`, `/api/v1/bmi` (canonical compatibility owner: `app/routers/bmi_compat.py`)
-- `/premium_bmr`
 
 ### Назначение
 
