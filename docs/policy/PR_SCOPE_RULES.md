@@ -1,7 +1,7 @@
 # PR Scope Rules (Runtime vs Docs Separation)
 
 **Status:** Mandatory
-**Last updated:** 2026-09-12 (web and native client parity in scope classification)
+**Last updated:** 2026-12-29 (standard PR emergency exception for 21–30 files)
 **Applies to:** All contributors, agents, CI reviewers
 
 **CI Enforcement:** Runtime PRs that include planning docs or `docs/pr/*.py` will be blocked.
@@ -129,10 +129,14 @@ PR-495:
 
 ### Standard Governance / Design PR
 
-- **≤20 files changed**
-- Requires normal `Scope`, `Out of scope`, and `Tests` sections
-- Requires `Split Justification` only when **>15 files**
-- Same-PR closeout/mapping overhead is allowed when directly tied to the PR
+- The normal limit is **20 files**. Include `Scope`, `Out of scope`, and `Tests`.
+  Above 15 files, include a non-template `Split Justification`.
+- For **21–30 files**, keep those sections and give a separate split reason.
+  Document both `Operator approval: approved` and `Emergency exception: approved`.
+  GitHub must supply `operator-approved` or `scope/operator-approved` together
+  with `scope/emergency-approved`. These approvals apply only to the size
+  exception and grant no merge authority.
+- Include only closeout and mapping files directly tied to this PR. They count toward the limit.
 
 ### Frontend Vertical MVP PR
 
@@ -297,7 +301,7 @@ This policy exists because:
 | PR Type | Max Files | Required Proof | Enforcement |
 |---------|-----------|----------------|-------------|
 | Micro | ≤5 | No split justification; governance/security docs still need `Scope`, `Out of scope`, `Tests` | `check_pr_size_governance.py` |
-| Standard governance/design | ≤20 | `Scope`, `Out of scope`, `Tests`; `Split Justification` if >15 files | `check_pr_size_governance.py` |
+| Standard governance/design | ≤20 normally | Include `Scope`, `Out of scope` and `Tests`. Above 15 files add `Split Justification`. For 21–30 files also include both approval lines and both trusted labels. | `check_pr_size_governance.py` |
 | Frontend vertical MVP | ≤30 | `Operator approval: approved`, `Frontend vertical MVP approval: approved`, `Split Justification`, with trusted label backing; add `Frontend/backend mix approval: approved` with trusted label backing when frontend mixes with backend/API/AI runtime | `check_pr_size_governance.py` |
 | Privileged CI/security/workflow | target ≤10, hard cap ≤15 | `Operator approval: approved` plus `Privileged scope exception: approved` with trusted label backing if >15 files; role review proof via PR lifecycle | `check_pr_size_governance.py` + review governance |
 | Oversized | >30 | Split, unless `Emergency exception: approved` with operator approval and trusted label backing | `check_pr_size_governance.py` |
