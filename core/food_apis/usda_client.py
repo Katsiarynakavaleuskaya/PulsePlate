@@ -15,10 +15,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
+from decimal import Decimal
+from fractions import Fraction
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional
 
 import httpx
+
+from core.units import iu_vitd_from_ug
 
 from ._testing import is_test_runtime
 
@@ -29,7 +34,133 @@ def _log_network_error(context: str, exc: Exception) -> None:
     if is_test_runtime():
         logger.info("External HTTP blocked in tests: %s", context)
         return
-    logger.error("External HTTP error %s: %s", context, exc, exc_info=True)
+    logger.error("USDA request failed; operation=%s; category=%s", context, type(exc).__name__)
+
+
+class _Nutrient(NamedTuple):
+    number: int
+    field: str
+    unit: str
+
+
+# FDC Foundation Foods, 2026-10-29, nutrient.csv. IDs identify the nutrient;
+# the /foods filter and abridged rows instead use its nutrient number.
+_NUTRIENTS = {
+    1003: _Nutrient(203, "protein_g", "g"),
+    1004: _Nutrient(204, "fat_g", "g"),
+    1005: _Nutrient(205, "carbs_g", "g"),
+    1008: _Nutrient(208, "kcal", "kcal"),
+    1079: _Nutrient(291, "fiber_g", "g"),
+    1087: _Nutrient(301, "calcium_mg", "mg"),
+    1089: _Nutrient(303, "iron_mg", "mg"),
+    1090: _Nutrient(304, "magnesium_mg", "mg"),
+    1092: _Nutrient(306, "potassium_mg", "mg"),
+    1095: _Nutrient(309, "zinc_mg", "mg"),
+    1100: _Nutrient(314, "iodine_ug", "ug"),
+    1103: _Nutrient(317, "selenium_ug", "ug"),
+    1106: _Nutrient(320, "vitamin_a_ug", "ug"),
+    1110: _Nutrient(324, "vitamin_d_iu", "iu"),
+    1114: _Nutrient(328, "vitamin_d_iu", "ug"),
+    1162: _Nutrient(401, "vitamin_c_mg", "mg"),
+    1165: _Nutrient(404, "thiamin_mg", "mg"),
+    1166: _Nutrient(405, "riboflavin_mg", "mg"),
+    1167: _Nutrient(406, "niacin_mg", "mg"),
+    1175: _Nutrient(415, "b6_mg", "mg"),
+    1177: _Nutrient(417, "folate_ug", "ug"),
+    1178: _Nutrient(418, "b12_ug", "ug"),
+}
+_ID_BY_NUMBER = {spec.number: key for key, spec in _NUTRIENTS.items()}
+_FDC_BASE_URL = "https://api.nal.usda.gov/fdc/v1"
+
+# Only independently documented (FDC ID, data type, publication date) records
+# may use nearest-whole-µg reconciliation on the same 100 g basis. FDC does
+# not document this precision globally. Never accept a precision hint from JSON.
+_WHOLE_UG_VITAMIN_D: frozenset[tuple[int, str, str]] = frozenset()
+
+
+def _positive_id(raw: object) -> int | None:
+    if isinstance(raw, str) and raw.isascii() and raw.isdecimal():
+        try:
+            raw = int(raw)
+        except ValueError:
+            return None
+    return raw if type(raw) is int and raw > 0 else None
+
+
+def _nutrient_id(row: Mapping[str, object]) -> int | None:
+    """Require agreement of all supplied identifiers, numbers and units."""
+    nested = row.get("nutrient", {})
+    if not isinstance(nested, Mapping):
+        return None
+    # Top-level id belongs to the measurement in FoodNutrient, not the nutrient.
+    ids = {
+        _positive_id(source[key])
+        for source, key in ((row, "nutrientId"), (nested, "id"))
+        if key in source
+    }
+    for source in (row, nested):
+        for key in ("number", "nutrientNumber"):
+            if key in source:
+                number = _positive_id(source[key])
+                ids.add(_ID_BY_NUMBER.get(number) if number is not None else None)
+    if len(ids) != 1:
+        return None
+    nutrient_id = ids.pop()
+    if nutrient_id is None or nutrient_id not in _NUTRIENTS:
+        return None
+    expected = _NUTRIENTS[nutrient_id].unit
+    for source in (row, nested):
+        for key in ("unitName", "unit"):
+            if key in source:
+                unit = source[key]
+                if not isinstance(unit, str):
+                    return None
+                unit = unit.strip().casefold()
+                if unit in ("μg", "mcg"):
+                    unit = "ug"
+                if unit != expected:
+                    return None
+    return nutrient_id
+
+
+def _amount(raw: object) -> Decimal:
+    """Keep the source decimal exact until duplicates and units have been reconciled."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        raise ValueError("Invalid nutrient amount")
+    text = str(raw)
+    # Bound both coefficient length and magnitude before constructing any Fraction.
+    if len(text) > 128 or "_" in text or not text.isascii():
+        raise ValueError("Invalid nutrient amount")
+    value = Decimal(text)
+    if not value.is_finite() or value < 0:
+        raise ValueError("Invalid nutrient amount")
+    if value.is_zero():
+        return Decimal(0)  # Drop even a very large exponent on a genuine zero.
+    # Decimal orders of magnitude at the binary64 subnormal and overflow limits.
+    if not -324 <= value.adjusted() <= 308:
+        raise ValueError("Nutrient amount outside float range")
+    projected = float(value)
+    if not math.isfinite(projected) or projected == 0:
+        raise ValueError("Nutrient amount outside float range")
+    return value
+
+
+def _vitamin_d_iu(ug: Decimal | None, iu: Decimal | None, *, whole_ug: bool) -> float | None:
+    if ug is None:
+        return float(iu) if iu is not None else None
+    # Use the canonical factor and round just once at the final float boundary.
+    scale = Fraction(iu_vitd_from_ug(1))
+    reported_ug = Fraction(ug)
+    converted = reported_ug * scale
+    if iu is None:
+        return float(converted)
+    direct = Fraction(iu)
+    if converted == direct:
+        return float(iu)
+    if whole_ug and reported_ug.denominator == 1 and abs(converted - direct) < scale / 2:
+        return float(iu)
+    logger.warning("USDA vitamin D representations disagree")
+    return None
 
 
 @dataclass
@@ -106,21 +237,11 @@ class USDAClient:
     lower at 30 requests/hour and 50 requests/day, so CI must stay offline.
     """
 
-    BASE_URL = "https://api.nal.usda.gov/fdc/v1"
+    BASE_URL = _FDC_BASE_URL
     DEFAULT_RATE_LIMIT_PER_HOUR = 1000
     DEMO_KEY_RATE_LIMIT_PER_HOUR = 30
     DEMO_KEY_RATE_LIMIT_PER_DAY = 50
     DEFAULT_SEARCH_DATA_TYPES = ("Foundation", "SR Legacy")
-
-    # Type alias for httpx param values
-    ParamValue = Union[
-        str,
-        int,
-        float,
-        bool,
-        None,
-        Sequence[Union[str, int, float, bool, None]],
-    ]
 
     def __init__(self, api_key: Optional[str] = None) -> None:
         """
@@ -134,36 +255,13 @@ class USDAClient:
         )  # nosec B105: USDA public DEMO_KEY fallback for API demos (remove-by: 2027-06-30, ref: ledger-phase2-nosec-migration)
         self.client = httpx.AsyncClient()
 
-        # Common nutrient mappings (USDA nutrient IDs to our standard names)
-        self.nutrient_mapping = {
-            # Macronutrients
-            1003: "protein_g",
-            1004: "fat_g",
-            1005: "carbs_g",
-            1079: "fiber_g",
-            # Energy
-            1008: "kcal",
-            # Minerals (mg)
-            1087: "calcium_mg",
-            1089: "iron_mg",
-            1090: "magnesium_mg",
-            1095: "zinc_mg",
-            1092: "potassium_mg",
-            # Trace elements (μg)
-            1140: "selenium_ug",
-            1100: "iodine_ug",  # Less common in USDA data
-            # Vitamins
-            1106: "vitamin_a_ug",  # Vitamin A, RAE
-            1114: "vitamin_d_iu",  # Vitamin D (D2 + D3)
-            1162: "vitamin_c_mg",  # Vitamin C
-            1175: "folate_ug",  # Folate, total
-            1178: "b12_ug",  # Vitamin B-12
-            # B-vitamins
-            1165: "thiamin_mg",  # Thiamin (B1)
-            1166: "riboflavin_mg",  # Riboflavin (B2)
-            1167: "niacin_mg",  # Folate, total
-            1179: "b6_mg",  # Vitamin B-6
-        }
+        self.nutrient_mapping = {key: spec.field for key, spec in _NUTRIENTS.items()}
+
+    def _headers(self) -> dict[str, str]:
+        """Keep the data.gov credential out of request URLs and HTTP diagnostics."""
+        if self.BASE_URL != _FDC_BASE_URL:
+            raise ValueError("Unexpected USDA endpoint")
+        return {"X-Api-Key": self.api_key}
 
     async def search_foods(self, query: str, page_size: int = 25) -> List[USDAFoodItem]:
         """
@@ -179,19 +277,18 @@ class USDAClient:
         """
         try:
             url = f"{self.BASE_URL}/foods/search"
-            # Ensure param types match httpx expectations
-            params: Dict[str, USDAClient.ParamValue] = {
+            # FDC postFoodsSearch keeps the search text out of URL diagnostics.
+            payload = {
                 "query": query,
                 "pageSize": min(page_size, 200),
-                "api_key": self.api_key,
                 "dataType": list(self.DEFAULT_SEARCH_DATA_TYPES),
                 "sortBy": "dataType.keyword",
                 "sortOrder": "asc",
             }
 
-            response = await self.client.get(url, params=params)
+            response = await self.client.post(url, json=payload, headers=self._headers())
             response.raise_for_status()
-            data = response.json()
+            data = response.json(parse_float=str)
 
             foods = []
             for food_data in data.get("foods", []):
@@ -199,11 +296,11 @@ class USDAClient:
                 if food_item:
                     foods.append(food_item)
 
-            logger.info(f"Found {len(foods)} foods for query: {query}")
+            logger.info("USDA search succeeded; result_count=%d", len(foods))
             return foods
 
         except Exception as e:
-            _log_network_error(f"USDA search foods query={query!r}", e)
+            _log_network_error("USDA search foods", e)
             return []
 
     async def get_food_details(self, fdc_id: int) -> Optional[USDAFoodItem]:
@@ -217,18 +314,19 @@ class USDAClient:
         Returns:
             USDAFoodItem or None if not found
         """
+        if type(fdc_id) is not int or fdc_id <= 0:
+            return None
         try:
             url = f"{self.BASE_URL}/food/{fdc_id}"
-            params = {"api_key": self.api_key}
-
-            response = await self.client.get(url, params=params)
+            response = await self.client.get(url, headers=self._headers())
             response.raise_for_status()
-            data = response.json()
+            data = response.json(parse_float=str)
 
-            return self._parse_food_item(data)
+            item = self._parse_food_item(data)
+            return item if item is not None and item.fdc_id == fdc_id else None
 
         except Exception as e:
-            _log_network_error(f"USDA food details fdc_id={fdc_id!r}", e)
+            _log_network_error("USDA food details", e)
             return None
 
     async def get_multiple_foods(self, fdc_ids: List[int]) -> List[USDAFoodItem]:
@@ -242,85 +340,66 @@ class USDAClient:
         Returns:
             List of USDAFoodItem objects
         """
+        selected = fdc_ids[:20]
+        if not selected or any(type(key) is not int or key <= 0 for key in selected):
+            return []
         try:
             url = f"{self.BASE_URL}/foods"
             payload = {
-                "fdcIds": fdc_ids[:20],  # Limit to 20 IDs per request
+                "fdcIds": selected,
                 "format": "abridged",
-                "nutrients": list(self.nutrient_mapping.keys()),
+                "nutrients": list(_ID_BY_NUMBER),
             }
 
-            response = await self.client.post(url, json=payload, params={"api_key": self.api_key})
+            response = await self.client.post(url, json=payload, headers=self._headers())
             response.raise_for_status()
-            data = response.json()
+            data = response.json(parse_float=str)
 
             foods = []
             for food_data in data:
                 food_item = self._parse_food_item(food_data)
-                if food_item:
+                if food_item and food_item.fdc_id in selected:
                     foods.append(food_item)
 
             return foods
 
         except Exception as e:
-            _log_network_error(f"USDA multiple foods fdc_ids_count={len(fdc_ids)}", e)
+            _log_network_error("USDA multiple foods", e)
             return []
 
-    def _validate_fdc_id(self, fdc_id_raw: object) -> Optional[int]:
-        """
-        RU: Валидирует и нормализует FDC ID.
-        EN: Validates and normalizes FDC ID.
+    def _parse_nutrients(self, rows: object, *, whole_ug: bool) -> dict[str, float]:
+        """Group by measurement identity before reconciling and counting output fields."""
+        if not isinstance(rows, list):
+            return {}
+        values: dict[int, Decimal] = {}
+        conflicts: set[str] = set()
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            nutrient_id = _nutrient_id(row)
+            if nutrient_id is None:
+                continue
+            for key in ("value", "amount"):
+                if row.get(key) is None:
+                    continue
+                amount = _amount(row[key])
+                if values.setdefault(nutrient_id, amount) != amount:
+                    conflicts.add(self.nutrient_mapping[nutrient_id])
 
-        Args:
-            fdc_id_raw: Raw FDC ID value from API (can be int, str, or other)
-
-        Returns:
-            Validated FDC ID as int, or None if invalid
-        """
-        if isinstance(fdc_id_raw, str):
-            try:
-                return int(fdc_id_raw)
-            except ValueError:
-                logger.error(f"Invalid fdcId string: {fdc_id_raw}")
-                return None
-        elif isinstance(fdc_id_raw, int) and not isinstance(fdc_id_raw, bool):
-            return fdc_id_raw
+        ug = values.pop(1114, None)
+        iu = values.pop(1110, None)
+        result = {
+            self.nutrient_mapping[key]: float(value)
+            for key, value in values.items()
+            if self.nutrient_mapping[key] not in conflicts
+        }
+        if "vitamin_d_iu" in conflicts:
+            logger.warning("USDA vitamin D duplicate amounts disagree")
         else:
-            logger.error(f"Invalid or missing fdcId: {fdc_id_raw}")
-            return None
-
-    def _normalize_nutrient_id(self, nutrient_id_raw: object) -> Optional[int]:
-        """Normalize USDA nutrient IDs from search and detail payload variants."""
-        if isinstance(nutrient_id_raw, int) and not isinstance(nutrient_id_raw, bool):
-            return nutrient_id_raw
-        if isinstance(nutrient_id_raw, str):
-            try:
-                return int(nutrient_id_raw)
-            except ValueError:
-                return None
-        return None
-
-    def _extract_nutrient_id(self, nutrient_data: Mapping[str, Any]) -> Optional[int]:
-        """Extract nutrient ID from flat search payloads or nested detail payloads."""
-        nutrient_id = self._normalize_nutrient_id(nutrient_data.get("nutrientId"))
-        if nutrient_id is not None:
-            return nutrient_id
-        nested_nutrient = nutrient_data.get("nutrient")
-        if isinstance(nested_nutrient, Mapping):
-            return self._normalize_nutrient_id(nested_nutrient.get("id"))
-        return None
-
-    def _extract_nutrient_amount(self, nutrient_data: Mapping[str, Any]) -> Optional[float]:
-        """Extract a numeric nutrient amount while preserving valid zero values."""
-        amount_raw = (
-            nutrient_data.get("value") if "value" in nutrient_data else nutrient_data.get("amount")
-        )
-        if amount_raw is None:
-            return None
-        try:
-            return float(amount_raw)
-        except (TypeError, ValueError):
-            raise ValueError(f"invalid USDA nutrient amount: {amount_raw!r}")
+            vitamin_d = _vitamin_d_iu(ug, iu, whole_ug=whole_ug)
+            if vitamin_d is not None:
+                result["vitamin_d_iu"] = vitamin_d
+        return result
 
     def _parse_food_item(self, food_data: object | None) -> Optional[USDAFoodItem]:
         """
@@ -333,7 +412,7 @@ class USDAClient:
         try:
             # Extract basic info
             fdc_id_raw = food_data.get("fdcId")
-            fdc_id = self._validate_fdc_id(fdc_id_raw)
+            fdc_id = _positive_id(fdc_id_raw)
             if fdc_id is None:
                 return None
             description_raw = food_data.get("description")
@@ -367,26 +446,12 @@ class USDAClient:
             brand_name = brand_name_raw if isinstance(brand_name_raw, str) else None
             gtin_upc = gtin_upc_raw if isinstance(gtin_upc_raw, str) else None
 
-            # Extract nutrients
-            nutrients_per_100g = {}
-            for nutrient_data in food_data.get("foodNutrients", []):
-                # Handle different API response formats
-                if isinstance(nutrient_data, dict):
-                    nutrient_id = self._extract_nutrient_id(nutrient_data)
-                    if nutrient_id not in self.nutrient_mapping:
-                        continue
-                    amount = self._extract_nutrient_amount(nutrient_data)
-                    if amount is None:
-                        continue
-                    nutrient_name = self.nutrient_mapping[nutrient_id]
-                    nutrients_per_100g[nutrient_name] = amount
-
-            # Only return foods with substantial nutrition data
+            nutrients_per_100g = self._parse_nutrients(
+                food_data.get("foodNutrients"),
+                whole_ug=(fdc_id, data_type, publication_date or "") in _WHOLE_UG_VITAMIN_D,
+            )
             if len(nutrients_per_100g) < 3:
-                logger.warning(
-                    f"Food {description} has insufficient nutrition data "
-                    f"({len(nutrients_per_100g)} nutrients)"
-                )
+                logger.warning("USDA item rejected; insufficient nutrient data")
                 return None
 
             return USDAFoodItem(
@@ -402,7 +467,7 @@ class USDAClient:
             )
 
         except Exception as e:
-            logger.error(f"Error parsing USDA food item: {e}")
+            logger.warning("USDA item parse failed; category=%s", type(e).__name__)
             return None
 
     async def close(self) -> None:
@@ -414,7 +479,7 @@ class USDAClient:
             # (This can happen during interpreter shutdown / pytest teardown.)
             error_msg = str(e).lower()
             if "event loop" in error_msg and "closed" in error_msg:
-                logger.debug("RuntimeError during USDA client close (event loop closed): %s", e)
+                logger.debug("RuntimeError during USDA client close (event loop closed)")
                 return
             raise
 
@@ -458,13 +523,13 @@ async def get_common_foods_database() -> Dict[str, USDAFoodItem]:
                     # Take the first result (usually most relevant)
                     best_match = search_results[0]
                     foods_db[standard_name] = best_match
-                    logger.info(f"Found USDA food for {standard_name}: {best_match.description}")
+                    logger.info("USDA common food found")
 
                 # Small delay to be respectful to the API
                 await asyncio.sleep(0.1)
 
             except Exception as e:
-                logger.error(f"Error fetching {standard_name}: {e}")
+                logger.error("USDA common food request failed; category=%s", type(e).__name__)
                 continue
 
         return foods_db

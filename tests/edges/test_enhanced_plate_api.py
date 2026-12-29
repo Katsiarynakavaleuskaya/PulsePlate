@@ -16,7 +16,6 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from app.middleware.api_tiers import TEST_KEY_PRO
 from app.services import pro_nutrition_plate
 from app.services.pro_nutrition_targets import WHO_TARGETS_SAFETY_VALIDATION_FAILED_DETAIL
 
@@ -36,7 +35,7 @@ class TestEnhancedPlateAPI:
         """Expose the canonical function-scoped client to class tests."""
         self.client = client
 
-    def test_plate_contract_basic(self) -> None:
+    def test_plate_contract_basic(self, pro_headers: dict[str, str]) -> None:
         """Test basic plate API contract with all required fields."""
         payload = {
             "sex": "female",
@@ -50,7 +49,7 @@ class TestEnhancedPlateAPI:
         }
 
         response = self.client.post(
-            "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
         )
 
         assert response.status_code == 200
@@ -72,7 +71,7 @@ class TestEnhancedPlateAPI:
         assert isinstance(data["layout"], list) and len(data["layout"]) >= 4
         assert data["layout"][0]["kind"] in ("plate_sector", "bowl", "marker")
 
-    def test_plate_visual_layout_structure(self) -> None:
+    def test_plate_visual_layout_structure(self, pro_headers: dict[str, str]) -> None:
         """Test visual layout contains proper plate sectors and bowls."""
         payload = {
             "sex": "male",
@@ -84,7 +83,7 @@ class TestEnhancedPlateAPI:
         }
 
         response = self.client.post(
-            "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
         )
 
         assert response.status_code == 200
@@ -111,7 +110,7 @@ class TestEnhancedPlateAPI:
             assert isinstance(item["fraction"], (int, float))
             assert 0 <= item["fraction"] <= 1.5  # Allow cups > 1
 
-    def test_plate_portions_hand_cup_method(self) -> None:
+    def test_plate_portions_hand_cup_method(self, pro_headers: dict[str, str]) -> None:
         """Test portions are converted to hand/cup measurements."""
         payload = {
             "sex": "female",
@@ -124,7 +123,7 @@ class TestEnhancedPlateAPI:
         }
 
         response = self.client.post(
-            "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
         )
 
         assert response.status_code == 200
@@ -149,7 +148,7 @@ class TestEnhancedPlateAPI:
         # meals_per_day is now a top-level field in the response
         assert data["meals_per_day"] == 3
 
-    def test_plate_deficit_surplus_control(self) -> None:
+    def test_plate_deficit_surplus_control(self, pro_headers: dict[str, str]) -> None:
         """Test precise deficit and surplus percentage control."""
         base_payload = {
             "sex": "male",
@@ -163,7 +162,7 @@ class TestEnhancedPlateAPI:
         for deficit in [10, 15, 20]:
             payload = {**base_payload, "goal": "loss", "deficit_pct": deficit}
             response = self.client.post(
-                "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+                "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
             )
             assert response.status_code == 200
             assert response.headers["content-type"].startswith("application/json")
@@ -175,14 +174,14 @@ class TestEnhancedPlateAPI:
         for surplus in [8, 12, 15]:
             payload = {**base_payload, "goal": "gain", "surplus_pct": surplus}
             response = self.client.post(
-                "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+                "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
             )
             assert response.status_code == 200
             assert response.headers["content-type"].startswith("application/json")
             data = response.json()
             assert data["kcal"] > 2000  # Should be above maintenance
 
-    def test_plate_diet_flags_functionality(self) -> None:
+    def test_plate_diet_flags_functionality(self, pro_headers: dict[str, str]) -> None:
         """Test diet flags affect meal suggestions."""
         base_payload = {
             "sex": "female",
@@ -196,7 +195,7 @@ class TestEnhancedPlateAPI:
         # Test VEG flag
         payload = {**base_payload, "diet_flags": ["VEG"]}
         response = self.client.post(
-            "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
         )
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("application/json")
@@ -208,7 +207,7 @@ class TestEnhancedPlateAPI:
         # Test GF flag
         payload = {**base_payload, "diet_flags": ["GF"]}
         response = self.client.post(
-            "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
         )
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("application/json")
@@ -221,7 +220,7 @@ class TestEnhancedPlateAPI:
         # Test LOW_COST flag
         payload = {**base_payload, "diet_flags": ["LOW_COST"]}
         response = self.client.post(
-            "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
         )
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("application/json")
@@ -230,7 +229,7 @@ class TestEnhancedPlateAPI:
         meals_text = " ".join([meal["title"] for meal in data["meals"]])
         assert "(бюджет)" in meals_text  # Should mark budget options
 
-    def test_plate_macro_consistency(self) -> None:
+    def test_plate_macro_consistency(self, pro_headers: dict[str, str]) -> None:
         """Test macro distribution consistency and calculations."""
         payload = {
             "sex": "male",
@@ -242,7 +241,7 @@ class TestEnhancedPlateAPI:
         }
 
         response = self.client.post(
-            "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
         )
 
         assert response.status_code == 200
@@ -269,7 +268,9 @@ class TestEnhancedPlateAPI:
         assert abs(calculated_kcal - kcal) / kcal <= 0.05
 
     def test_plate_macro_coercion_fallback_keeps_response_valid(
-        self, monkeypatch: pytest.MonkeyPatch
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        pro_headers: dict[str, str],
     ) -> None:
         """Cover macro coercion fallback when float conversion fails for a custom macro value."""
 
@@ -308,7 +309,7 @@ class TestEnhancedPlateAPI:
             "goal": "maintain",
         }
         response = self.client.post(
-            "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
         )
 
         assert response.status_code == 400
@@ -317,7 +318,9 @@ class TestEnhancedPlateAPI:
         assert "custom_bad" not in response.text
 
     def test_plate_error_hygiene_does_not_leak_raw_value_error(
-        self, monkeypatch: pytest.MonkeyPatch
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        pro_headers: dict[str, str],
     ) -> None:
         def _raise_sensitive_value_error(*_args: object, **_kwargs: object) -> dict[str, object]:
             raise ValueError("secret provider trace at /srv/pulseplate/plate.py")
@@ -337,7 +340,7 @@ class TestEnhancedPlateAPI:
             "goal": "maintain",
         }
         response = self.client.post(
-            "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
         )
 
         assert response.status_code == 400
@@ -356,27 +359,11 @@ class TestEnhancedPlateAPI:
             pytest.param(100000.01, id="above-canonical-maximum"),
         ],
     )
-    @pytest.mark.parametrize(
-        ("route", "headers"),
-        [
-            pytest.param(
-                "/api/v1/pro/nutrition/plate",
-                {"X-API-Key": TEST_KEY_PRO},
-                id="canonical",
-            ),
-            pytest.param(
-                "/api/v1/premium/plate",
-                {"X-API-Key": "test_key"},
-                id="legacy",
-            ),
-        ],
-    )
     def test_plate_non_finite_day_micros_is_safe_500_at_http_boundary(
         self,
         monkeypatch: pytest.MonkeyPatch,
         invalid_micro: object,
-        route: str,
-        headers: dict[str, str],
+        pro_headers: dict[str, str],
     ) -> None:
         """Invalid enriched day micros never become a null-bearing false 200."""
 
@@ -400,9 +387,9 @@ class TestEnhancedPlateAPI:
         }
 
         response = self.client.post(
-            route,
+            "/api/v1/pro/nutrition/plate",
             json=payload,
-            headers=headers,
+            headers=pro_headers,
         )
 
         assert response.status_code == 500
@@ -413,28 +400,12 @@ class TestEnhancedPlateAPI:
         assert str(invalid_micro).casefold() not in response_text
         assert "null" not in response_text
 
-    @pytest.mark.parametrize(
-        ("route", "headers"),
-        [
-            pytest.param(
-                "/api/v1/pro/nutrition/plate",
-                {"X-API-Key": TEST_KEY_PRO},
-                id="canonical",
-            ),
-            pytest.param(
-                "/api/v1/premium/plate",
-                {"X-API-Key": "test_key"},
-                id="legacy",
-            ),
-        ],
-    )
     def test_plate_routes_propagate_canonical_target_safety_failure(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        route: str,
-        headers: dict[str, str],
+        pro_headers: dict[str, str],
     ) -> None:
-        """Both route families preserve canonical target safety failures."""
+        """The PRO route preserves canonical target safety failures."""
 
         def _reject_unsafe_targets(*_args: object, **_kwargs: object) -> object:
             raise HTTPException(
@@ -466,32 +437,18 @@ class TestEnhancedPlateAPI:
             "goal": "maintain",
         }
 
-        response = self.client.post(route, json=payload, headers=headers)
+        response = self.client.post(
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
+        )
 
         assert response.status_code == 500
         assert response.headers.get("content-type", "").startswith("application/json")
         assert response.json() == {"detail": WHO_TARGETS_SAFETY_VALIDATION_FAILED_DETAIL}
 
-    @pytest.mark.parametrize(
-        ("route", "headers"),
-        [
-            pytest.param(
-                "/api/v1/pro/nutrition/plate",
-                {"X-API-Key": TEST_KEY_PRO},
-                id="canonical",
-            ),
-            pytest.param(
-                "/api/v1/premium/plate",
-                {"X-API-Key": "test_key"},
-                id="legacy",
-            ),
-        ],
-    )
     def test_plate_fallback_rejects_real_zero_kcal_extreme_profile(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        route: str,
-        headers: dict[str, str],
+        pro_headers: dict[str, str],
     ) -> None:
         """Schema-accepted extremes cannot bypass canonical target safety."""
 
@@ -518,7 +475,9 @@ class TestEnhancedPlateAPI:
             "goal": "maintain",
         }
 
-        response = self.client.post(route, json=payload, headers=headers)
+        response = self.client.post(
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
+        )
 
         assert response.status_code == 500
         assert response.headers.get("content-type", "").startswith("application/json")
@@ -569,21 +528,6 @@ class TestEnhancedPlateAPI:
             ),
         ],
     )
-    @pytest.mark.parametrize(
-        ("route", "headers"),
-        [
-            pytest.param(
-                "/api/v1/pro/nutrition/plate",
-                {"X-API-Key": TEST_KEY_PRO},
-                id="canonical",
-            ),
-            pytest.param(
-                "/api/v1/premium/plate",
-                {"X-API-Key": "test_key"},
-                id="legacy",
-            ),
-        ],
-    )
     def test_plate_fallback_clamp_keeps_kcal_and_macros_coherent(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -591,10 +535,9 @@ class TestEnhancedPlateAPI:
         payload: dict[str, object],
         expected_kcal: int,
         expected_macros: dict[str, int],
-        route: str,
-        headers: dict[str, str],
+        pro_headers: dict[str, str],
     ) -> None:
-        """Both route families discard target overrides outside fallback bounds."""
+        """The PRO route discards target overrides outside fallback bounds."""
 
         class _TargetMacros:
             protein_g = 150 if target_kcal > 2400 else 50
@@ -625,7 +568,9 @@ class TestEnhancedPlateAPI:
             lambda: fallback_dependencies,
         )
 
-        response = self.client.post(route, json=payload, headers=headers)
+        response = self.client.post(
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
+        )
 
         assert response.status_code == 200
         assert response.headers.get("content-type", "").startswith("application/json")
@@ -648,28 +593,12 @@ class TestEnhancedPlateAPI:
             pytest.param("layout", float("inf"), id="layout-infinity"),
         ],
     )
-    @pytest.mark.parametrize(
-        ("route", "headers"),
-        [
-            pytest.param(
-                "/api/v1/pro/nutrition/plate",
-                {"X-API-Key": TEST_KEY_PRO},
-                id="canonical",
-            ),
-            pytest.param(
-                "/api/v1/premium/plate",
-                {"X-API-Key": "test_key"},
-                id="legacy",
-            ),
-        ],
-    )
     def test_plate_non_finite_response_bound_values_are_safe_500_at_http_boundary(
         self,
         monkeypatch: pytest.MonkeyPatch,
         response_field: str,
         non_finite_value: float,
-        route: str,
-        headers: dict[str, str],
+        pro_headers: dict[str, str],
     ) -> None:
         """Portions and layout values cannot reach JSON serialization as NaN/Infinity."""
 
@@ -720,7 +649,9 @@ class TestEnhancedPlateAPI:
             "goal": "maintain",
         }
 
-        response = self.client.post(route, json=payload, headers=headers)
+        response = self.client.post(
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
+        )
 
         assert response.status_code == 500
         assert response.headers.get("content-type", "").startswith("application/json")
@@ -741,28 +672,12 @@ class TestEnhancedPlateAPI:
             pytest.param("1e309", id="exponent-overflow"),
         ],
     )
-    @pytest.mark.parametrize(
-        ("route", "headers"),
-        [
-            pytest.param(
-                "/api/v1/pro/nutrition/plate",
-                {"X-API-Key": TEST_KEY_PRO},
-                id="canonical",
-            ),
-            pytest.param(
-                "/api/v1/premium/plate",
-                {"X-API-Key": "test_key"},
-                id="legacy",
-            ),
-        ],
-    )
     def test_plate_non_finite_string_response_bound_values_are_safe_500_at_http_boundary(
         self,
         monkeypatch: pytest.MonkeyPatch,
         response_field: str,
         non_finite_token: str,
-        route: str,
-        headers: dict[str, str],
+        pro_headers: dict[str, str],
     ) -> None:
         """Non-finite numeric strings cannot reach JSON serialization."""
 
@@ -813,7 +728,9 @@ class TestEnhancedPlateAPI:
             "goal": "maintain",
         }
 
-        response = self.client.post(route, json=payload, headers=headers)
+        response = self.client.post(
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
+        )
 
         assert response.status_code == 500
         assert response.headers.get("content-type", "").startswith("application/json")
@@ -823,26 +740,10 @@ class TestEnhancedPlateAPI:
         assert "infinity" not in response_text
         assert non_finite_token.strip().casefold() not in response_text
 
-    @pytest.mark.parametrize(
-        ("route", "headers"),
-        [
-            pytest.param(
-                "/api/v1/pro/nutrition/plate",
-                {"X-API-Key": TEST_KEY_PRO},
-                id="canonical",
-            ),
-            pytest.param(
-                "/api/v1/premium/plate",
-                {"X-API-Key": "test_key"},
-                id="legacy",
-            ),
-        ],
-    )
     def test_plate_exact_numeric_tokens_are_allowed_in_text_fields(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        route: str,
-        headers: dict[str, str],
+        pro_headers: dict[str, str],
     ) -> None:
         """Labels, tooltips, and titles preserve exact token-like text."""
 
@@ -897,7 +798,9 @@ class TestEnhancedPlateAPI:
             "goal": "maintain",
         }
 
-        response = self.client.post(route, json=payload, headers=headers)
+        response = self.client.post(
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
+        )
 
         assert response.status_code == 200
         assert response.headers.get("content-type", "").startswith("application/json")
@@ -906,7 +809,7 @@ class TestEnhancedPlateAPI:
         assert data["layout"][0]["tooltip"] == "NaN"
         assert data["meals"][0]["title"] == "Inf"
 
-    def test_plate_goal_specific_differences(self) -> None:
+    def test_plate_goal_specific_differences(self, pro_headers: dict[str, str]) -> None:
         """Test different goals produce appropriate macro distributions."""
         base_payload = {
             "sex": "female",
@@ -928,7 +831,7 @@ class TestEnhancedPlateAPI:
 
             payload = {**base_payload, "goal": goal, **extra_params}
             response = self.client.post(
-                "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+                "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
             )
             assert response.status_code == 200
             assert response.headers["content-type"].startswith("application/json")
@@ -946,7 +849,7 @@ class TestEnhancedPlateAPI:
         )
         assert loss_protein_ratio >= maintain_protein_ratio
 
-    def test_plate_validation_errors(self) -> None:
+    def test_plate_validation_errors(self, pro_headers: dict[str, str]) -> None:
         """Test input validation errors."""
         base_payload = {
             "sex": "male",
@@ -960,28 +863,28 @@ class TestEnhancedPlateAPI:
         # Test invalid age
         payload = {**base_payload, "age": 5}
         response = self.client.post(
-            "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
         )
         assert response.status_code == 422
 
         # Test invalid deficit percentage
         payload = {**base_payload, "goal": "loss", "deficit_pct": 30}
         response = self.client.post(
-            "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
         )
         assert response.status_code == 422
 
         # Test invalid surplus percentage
         payload = {**base_payload, "goal": "gain", "surplus_pct": 25}
         response = self.client.post(
-            "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
         )
         assert response.status_code == 422
 
         # Test invalid body fat
         payload = {**base_payload, "bodyfat": 65}
         response = self.client.post(
-            "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
         )
         assert response.status_code == 422
 
@@ -996,10 +899,10 @@ class TestEnhancedPlateAPI:
             "goal": "maintain",
         }
 
-        response = self.client.post("/api/v1/premium/plate", json=payload)
-        assert response.status_code == 403
+        response = self.client.post("/api/v1/pro/nutrition/plate", json=payload)
+        assert response.status_code == 401
 
-    def test_plate_meal_suggestions_structure(self) -> None:
+    def test_plate_meal_suggestions_structure(self, pro_headers: dict[str, str]) -> None:
         """Test meal suggestions have proper structure."""
         payload = {
             "sex": "female",
@@ -1011,7 +914,7 @@ class TestEnhancedPlateAPI:
         }
 
         response = self.client.post(
-            "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
         )
 
         assert response.status_code == 200
@@ -1034,7 +937,7 @@ class TestEnhancedPlateAPI:
             assert meal["fat_g"] >= 0
             assert meal["carbs_g"] >= 0
 
-    def test_plate_edge_cases(self) -> None:
+    def test_plate_edge_cases(self, pro_headers: dict[str, str]) -> None:
         """Test edge cases and boundary values."""
         # Test minimum valid values - but realistic ones
         payload = {
@@ -1047,7 +950,7 @@ class TestEnhancedPlateAPI:
         }
 
         response = self.client.post(
-            "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
         )
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("application/json")
@@ -1066,7 +969,7 @@ class TestEnhancedPlateAPI:
         }
 
         response = self.client.post(
-            "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
         )
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("application/json")

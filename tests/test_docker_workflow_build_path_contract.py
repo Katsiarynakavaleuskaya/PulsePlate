@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Callable
 from copy import deepcopy
-from datetime import date
+from datetime import UTC, date, datetime
 from dataclasses import replace
 from email.message import Message
 from hashlib import md5, sha256, sha3_256
@@ -1153,20 +1153,16 @@ def _docker_source_manifest(
     url: str = "https://sqlite.org/2026/sqlite-autoconf-3530200.tar.gz",
 ) -> dict[str, object]:
     digest = sha3_256(payload).hexdigest()
-    return {
-        "schema_version": 1,
-        "generated_at": "2026-06-14",
-        "review_by": review_by,
-        "artifacts": [
-            {
-                "name": "sqlite-autoconf",
-                "version": "3530200",
-                "filename": filename,
-                "url": url,
-                "sha3_256_parts": [digest[index : index + 8] for index in range(0, len(digest), 8)],
-            }
-        ],
+    manifest: dict[str, Any] = json.loads(docker_sources.DEFAULT_MANIFEST.read_text())
+    manifest.update(generated_at="2026-06-14", review_by=review_by)
+    manifest["artifacts"][0] = {
+        "name": "sqlite-autoconf",
+        "version": "3530200",
+        "filename": filename,
+        "url": url,
+        "sha3_256_parts": [digest[index : index + 8] for index in range(0, len(digest), 8)],
     }
+    return manifest
 
 
 def _write_docker_source_manifest(tmp_path: Path, manifest: dict[str, object]) -> Path:
@@ -1906,7 +1902,8 @@ def test_docker_source_artifact_manifest_pins_sqlite_source() -> None:
     artifacts = manifest["artifacts"]
     assert manifest["schema_version"] == 1
     assert manifest["generated_at"] == "2026-10-04"
-    assert manifest["review_by"] == "2026-12-31"
+    assert manifest["review_by"] == "2027-01-31"
+    assert "2026-12-27" in manifest["reason"]
     assert len(artifacts) == 10
     assert [row["name"] for row in artifacts[-2:]] == ["alertmanager-source", "alertmanager-ui"]
     assert [row["name"] for row in artifacts[:4]] == [
@@ -1955,31 +1952,56 @@ def test_docker_source_artifact_manifest_review_window_is_inclusive(tmp_path: Pa
     assert len(docker_sources.load_manifest(previous_path, today=date(2026, 10, 21))) == 8
     with pytest.raises(RuntimeError, match="review_by is stale: 2026-10-21"):
         docker_sources.load_manifest(previous_path, today=date(2026, 10, 22))
-    prior = json.loads(manifest_path.read_text())
-    prior["review_by"] = "2026-11-30"
-    prior_path = _write_docker_source_manifest(tmp_path, prior)
-    for selector, count in ((None, 8), ("alertmanager", 2)):
-        assert (
-            len(
-                docker_sources.load_manifest(
-                    prior_path, today=date(2026, 11, 30), artifact=selector
-                )
+    for cutoff, days, stale in (
+        ("2026-11-30", (date(2026, 11, 30),), date(2026, 12, 1)),
+        (
+            "2026-12-31",
+            (date(2026, 12, 2), date(2026, 12, 6), date(2026, 12, 31)),
+            date(2027, 1, 1),
+        ),
+        ("2027-01-31", (date(2027, 1, 31),), date(2027, 2, 1)),
+    ):
+        path = manifest_path
+        if cutoff != "2027-01-31":
+            prior = json.loads(manifest_path.read_text())
+            prior["review_by"] = cutoff
+            path = _write_docker_source_manifest(tmp_path, prior)
+        for selector, count in ((None, 8), ("alertmanager", 2)):
+            for day in days:
+                selected = docker_sources.load_manifest(path, today=day, artifact=selector)
+                assert len(selected) == count
+            with pytest.raises(RuntimeError, match=f"review_by is stale: {cutoff}"):
+                docker_sources.load_manifest(path, today=stale, artifact=selector)
+
+
+@pytest.mark.parametrize(("selector", "count"), [(None, 8), ("alertmanager", 2)])
+@pytest.mark.parametrize(("zone", "local_day"), [("UTC-14", 1), ("UTC+12", 31)])
+def test_manifest_default_deadline_uses_utc_midnight(
+    monkeypatch: pytest.MonkeyPatch, selector: str | None, count: int, zone: str, local_day: int
+) -> None:
+    from types import SimpleNamespace
+
+    midnight = datetime(2027, 2, 1, tzinfo=UTC).timestamp()
+    path = docker_sources.DEFAULT_MANIFEST
+    try:
+        with monkeypatch.context() as patch:
+            patch.setenv("TZ", zone)
+            time.tzset()
+            # Local midnight occurs either before or after the UTC deadline.
+            assert time.localtime(midnight - 1).tm_mday == local_day
+            assert time.localtime(midnight).tm_mday == local_day
+            clock = SimpleNamespace(time=lambda: midnight - 1)
+            patch.setattr(docker_sources, "time", clock)
+            assert len(docker_sources.load_manifest(path, artifact=selector)) == count
+            clock.time = lambda: midnight
+            with pytest.raises(RuntimeError, match="review_by is stale: 2027-01-31"):
+                docker_sources.load_manifest(path, artifact=selector)
+            explicit = docker_sources.load_manifest(
+                path, today=date(2027, 1, 31), artifact=selector
             )
-            == count
-        )
-        with pytest.raises(RuntimeError, match="review_by is stale: 2026-11-30"):
-            docker_sources.load_manifest(prior_path, today=date(2026, 12, 1), artifact=selector)
-        for day in (2, 6, 31):
-            assert (
-                len(
-                    docker_sources.load_manifest(
-                        manifest_path, today=date(2026, 12, day), artifact=selector
-                    )
-                )
-                == count
-            )
-        with pytest.raises(RuntimeError, match="review_by is stale: 2026-12-31"):
-            docker_sources.load_manifest(manifest_path, today=date(2027, 1, 1), artifact=selector)
+            assert len(explicit) == count
+    finally:
+        time.tzset()
 
 
 def _forecast_workflow_step() -> tuple[dict[str, object], str]:
@@ -3305,16 +3327,16 @@ def test_publish_image_scan_fails_closed() -> None:
     [
         (
             "pcre2",
-            "10.49",
-            "https://codeload.github.com/PCRE2Project/pcre2/legacy.tar.gz/refs/tags/pcre2-10.49",
-            "6510970e92ea9410b44f85c606c389c3473ba05d2d6338f0ce763cc4ccaa382c",
+            "10.50",
+            "https://codeload.github.com/PCRE2Project/pcre2/legacy.tar.gz/refs/tags/pcre2-10.50",
+            "e6a39c15d93b34de4ad150d84b0d3c83" "4c37abd8db2f0120222edcb08d737773",
         ),
         (
             "sljit",
-            "de0259c7aaf36aa40cba8014f3fad3edde9307f9",
+            "23d64b71b8f5fa51d774a01459770f7e1b68d371",
             "https://codeload.github.com/zherczeg/sljit/legacy.tar.gz/"
-            "de0259c7aaf36aa40cba8014f3fad3edde9307f9",
-            "7ad006814d4d9c698832b14541634b9cc12039bae7b3bb547909fda51ee11a80",
+            "23d64b71b8f5fa51d774a01459770f7e1b68d371",
+            "10dfe10af7623dac0f654a342310f3e3" "f2b231e3475b22c4ab0992463dda7541",
         ),
     ],
 )
@@ -3336,34 +3358,176 @@ def test_pcre2_source_records_bind_exact_reviewed_closure(
     )
 
 
+@pytest.mark.parametrize(
+    "name,version,url,digest",
+    [
+        (
+            "pcre2",
+            "10.49",
+            "https://codeload.github.com/PCRE2Project/pcre2/legacy.tar.gz/refs/tags/pcre2-10.49",
+            "6510970e92ea9410b44f85c606c389c3473ba05d2d6338f0ce763cc4ccaa382c",
+        ),
+        (
+            "sljit",
+            "de0259c7aaf36aa40cba8014f3fad3edde9307f9",
+            "https://codeload.github.com/zherczeg/sljit/legacy.tar.gz/"
+            "de0259c7aaf36aa40cba8014f3fad3edde9307f9",
+            "7ad006814d4d9c698832b14541634b9cc12039bae7b3bb547909fda51ee11a80",
+        ),
+    ],
+)
+def test_pcre2_source_rejects_previous_release_or_gitlink(
+    tmp_path: Path, name: str, version: str, url: str, digest: str
+) -> None:
+    manifest = json.loads(docker_sources.DEFAULT_MANIFEST.read_text())
+    row = next(item for item in manifest["artifacts"] if item["name"] == name)
+    row.update(
+        version=version,
+        filename=f"{name}-{version}.tar.gz",
+        url=url,
+        sha3_256_parts=[digest[i : i + 8] for i in range(0, 64, 8)],
+    )
+    with pytest.raises(RuntimeError, match="exact reviewed identity"):
+        docker_sources.load_manifest(
+            _write_docker_source_manifest(tmp_path, manifest), today=date(2026, 12, 27)
+        )
+
+
+@pytest.mark.parametrize("selector", [None, "alertmanager"])
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("missing-pcre2", "Docker source inventory differs from the reviewed catalog."),
+        ("missing-sljit", "Docker source inventory differs from the reviewed catalog."),
+        ("missing-openssl", "Native SDK manifest is missing: openssl"),
+        ("missing-alertmanager-ui", "Docker source inventory differs from the reviewed catalog."),
+        ("extra-row", "other source fields differ from the reviewed catalog."),
+        ("duplicate-header", "Duplicate Docker source manifest key."),
+        ("duplicate-field", "Duplicate Docker source manifest key."),
+        ("boolean-schema", "Docker source artifact manifest schema_version must be 1."),
+        ("float-schema", "Docker source artifact manifest schema_version must be 1."),
+        ("header-alias", "Docker source artifact manifest fields differ."),
+        ("blank-reason", "Docker source artifact manifest requires a review reason."),
+        ("row-alias", "sljit source fields differ from the reviewed catalog."),
+        ("extra-sha256", "sljit source fields differ from the reviewed catalog."),
+        ("missing-sha256", "zlib source fields differ from the reviewed catalog."),
+        ("uppercase-sha256", "zlib sha256_parts requires eight lowercase hex groups."),
+        ("date-alias", "review_by must be a valid YYYY-MM-DD date."),
+    ],
+)
+def test_pcre2_catalog_rejects_ambiguous_inputs_before_selection(
+    tmp_path: Path, selector: str | None, fault: str, diagnostic: str
+) -> None:
+    today = date(2026, 12, 27)
+    manifest = json.loads(docker_sources.DEFAULT_MANIFEST.read_text())
+    path = _write_docker_source_manifest(tmp_path, manifest)
+    selected = docker_sources.load_manifest(path, today=today, artifact=selector)
+    assert len(selected) == (8 if selector is None else 2)
+    rows = manifest["artifacts"]
+    pair = next(row for row in rows if row["name"] == "sljit")
+    native = next(row for row in rows if row["name"] == "zlib")
+    if fault.startswith("missing-") and fault != "missing-sha256":
+        rows.remove(next(row for row in rows if row["name"] == fault.removeprefix("missing-")))
+    elif fault == "extra-row":
+        rows.append(dict(pair, name="other"))
+    elif fault == "boolean-schema":
+        manifest["schema_version"] = True
+    elif fault == "float-schema":
+        manifest["schema_version"] = 1.0
+    elif fault == "header-alias":
+        manifest["schemaVersion"] = 1
+    elif fault == "blank-reason":
+        manifest["reason"] = " "
+    elif fault == "row-alias":
+        pair["sha3_256"] = "".join(pair["sha3_256_parts"])
+    elif fault == "extra-sha256":
+        pair["sha256_parts"] = ["0" * 8] * 8
+    elif fault == "missing-sha256":
+        del native["sha256_parts"]
+    elif fault == "uppercase-sha256":
+        native["sha256_parts"][0] = native["sha256_parts"][0].upper()
+    elif fault == "date-alias":
+        manifest["review_by"] = manifest["review_by"].replace("-", "")
+    raw = json.dumps(manifest)
+    if fault in ("duplicate-header", "duplicate-field"):
+        field = '"schema_version": 1' if fault == "duplicate-header" else '"name": "sljit"'
+        assert raw.count(field) == 1
+        raw = raw.replace(field, f"{field}, {field}")
+    path.write_text(raw, encoding="utf-8")
+    with pytest.raises(RuntimeError) as error:
+        docker_sources.load_manifest(path, today=today, artifact=selector)
+    assert str(error.value) == diagnostic
+
+
+@pytest.mark.parametrize("name", ["pcre2", "sljit"])
+def test_pcre2_source_preserves_mismatched_cache_without_transport(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    artifacts = docker_sources.load_manifest(
+        docker_sources.DEFAULT_MANIFEST, today=date(2026, 12, 27)
+    )
+    artifact = next(item for item in artifacts if item.name == name)
+    cached = tmp_path / artifact.filename
+    cached.write_bytes(b"mismatched source")
+    cached.chmod(0o600)
+    calls = _stub_source_transport(monkeypatch, payload=b"unused")
+    with pytest.raises(RuntimeError, match="cached digest"):
+        docker_sources._write_verified_artifact(artifact, tmp_path)
+    assert calls == []
+    assert cached.read_bytes() == b"mismatched source"
+    assert stat.S_IMODE(cached.stat().st_mode) == 0o600
+
+
+_PAIR_URL_ERROR = "{name} source URL does not match its exact reviewed identity."
+_PAIR_IDENTITY_ERROR = "{name} source does not match its exact reviewed identity."
+_PAIR_FIELD_ERROR = "Docker source artifacts require non-empty name/version/filename/url fields."
+_PAIR_DIGEST_ERROR = "{name} sha3_256_parts requires eight lowercase hex groups."
+
+
 @pytest.mark.parametrize("name", ["pcre2", "sljit"])
 @pytest.mark.parametrize(
-    "mutation",
+    ("mutation", "diagnostic"),
     [
-        "repo",
-        "ref",
-        "path",
-        "version",
-        "filename",
-        "digest",
-        "cross_pair",
-        "http",
-        "credentials",
-        "empty_userinfo",
-        "port",
-        "query",
-        "fragment",
-        "unknown_name",
-        "malformed_version",
-        "malformed_digest",
+        ("repo", _PAIR_URL_ERROR),
+        ("ref", _PAIR_URL_ERROR),
+        ("path", _PAIR_URL_ERROR),
+        ("version", _PAIR_IDENTITY_ERROR),
+        ("filename", _PAIR_IDENTITY_ERROR),
+        ("digest", _PAIR_IDENTITY_ERROR),
+        ("cross_pair", _PAIR_IDENTITY_ERROR),
+        ("http", _PAIR_URL_ERROR),
+        ("credentials", _PAIR_URL_ERROR),
+        ("empty_userinfo", _PAIR_URL_ERROR),
+        ("port", _PAIR_URL_ERROR),
+        ("query", _PAIR_URL_ERROR),
+        ("fragment", _PAIR_URL_ERROR),
+        ("unknown_name", "other source fields differ from the reviewed catalog."),
+        ("malformed_version", _PAIR_FIELD_ERROR),
+        ("whitespace-name", _PAIR_FIELD_ERROR),
+        ("whitespace-version", _PAIR_FIELD_ERROR),
+        ("whitespace-filename", _PAIR_FIELD_ERROR),
+        ("whitespace-url", _PAIR_FIELD_ERROR),
+        ("uppercase-digest", _PAIR_DIGEST_ERROR),
+        ("repartitioned-digest", _PAIR_DIGEST_ERROR),
+        ("malformed_digest", _PAIR_DIGEST_ERROR),
     ],
 )
 def test_pcre2_source_manifest_rejects_identity_and_metadata_cross_pairs(
-    tmp_path: Path, name: str, mutation: str
+    tmp_path: Path, name: str, mutation: str, diagnostic: str
 ) -> None:
-    manifest = json.loads((REPO_ROOT / "scripts/ci/docker_source_artifacts.json").read_text())
+    today = date(2026, 12, 27)
+    manifest = json.loads(docker_sources.DEFAULT_MANIFEST.read_text())
+    path = _write_docker_source_manifest(tmp_path, manifest)
+    selected = docker_sources.load_manifest(path, today=today)
+    assert name in {item.name for item in selected}
     row = next(record for record in manifest["artifacts"] if record["name"] == name)
-    if mutation == "repo":
+    if mutation.startswith("whitespace-"):
+        row[mutation.removeprefix("whitespace-")] += " "
+    elif mutation == "uppercase-digest":
+        row["sha3_256_parts"] = [part.upper() for part in row["sha3_256_parts"]]
+    elif mutation == "repartitioned-digest":
+        row["sha3_256_parts"] = ["".join(row["sha3_256_parts"])]
+    elif mutation == "repo":
         row["url"] = row["url"].replace("/legacy.tar.gz/", "-other/legacy.tar.gz/")
     elif mutation == "ref":
         row["url"] += "-other"
@@ -3375,14 +3539,13 @@ def test_pcre2_source_manifest_rejects_identity_and_metadata_cross_pairs(
     elif mutation == "filename":
         row["filename"] = "different.tar.gz"
     elif mutation == "digest":
-        row["sha3_256_parts"] = ["0" * 64]
+        row["sha3_256_parts"] = ["0" * 8] * 8
     elif mutation == "cross_pair":
         other = next(
             record
             for record in manifest["artifacts"]
             if record["name"] != name and record["name"] in ("pcre2", "sljit")
         )
-        row["url"] = other["url"]
         row["sha3_256_parts"] = other["sha3_256_parts"]
     elif mutation == "http":
         row["url"] = row["url"].replace("https:", "http:")
@@ -3404,8 +3567,9 @@ def test_pcre2_source_manifest_rejects_identity_and_metadata_cross_pairs(
     else:
         row["sha3_256_parts"] = [None]
     path = _write_docker_source_manifest(tmp_path, manifest)
-    with pytest.raises(RuntimeError):
-        docker_sources.load_manifest(path, today=date(2026, 10, 2))
+    with pytest.raises(RuntimeError) as error:
+        docker_sources.load_manifest(path, today=today)
+    assert str(error.value) == diagnostic.format(name=name)
 
 
 @pytest.mark.parametrize("name", ["pcre2", "sljit"])
@@ -3748,7 +3912,7 @@ def test_pcre2_production_build_preserves_native_features_and_consumers() -> Non
     builder = dockerfile.split("FROM sqlite-builder AS pcre2-builder", 1)[1].split(
         "# Stage 2: Runtime base stage", 1
     )[0]
-    for filename in ("pcre2-10.49.tar.gz", "sljit-de0259c7aaf36aa40cba8014f3fad3edde9307f9.tar.gz"):
+    for filename in ("pcre2-10.50.tar.gz", "sljit-23d64b71b8f5fa51d774a01459770f7e1b68d371.tar.gz"):
         assert f"COPY build/docker-sources/{filename}" in builder
         assert f"!build/docker-sources/{filename}" in dockerignore
     assert 'sha3_256(payload).hexdigest() != "".join(records[0]["sha3_256_parts"])' in builder
@@ -3768,19 +3932,26 @@ def test_pcre2_production_build_preserves_native_features_and_consumers() -> Non
     ):
         assert flag in builder
     assert "make -j2 libpcre2-8.la" in builder
-    for source in ("LICENCE.md", "COPYING", "deps/sljit/LICENSE"):
+    assert "install -m 0644 COPYING" not in builder
+    assert "PCRE2-COPYING" not in dockerfile
+    for source in ("LICENCE.md", "deps/sljit/LICENSE"):
         assert f"install -m 0644 {source}" in builder
     production = dockerfile.split("FROM runtime-base AS production", 1)[1].split(
         "FROM runtime-base AS development", 1
     )[0]
+    assert "/opt/pcre2/PCRE2-LICENCE.md" in production
+    assert "/opt/pcre2/SLJIT-LICENSE" in production
+    assert 'Path("/usr/local/lib/libpcre2-8.so.0.17.0").resolve()' in production
     replacement = production.index("COPY --from=pcre2-builder")
     pruning = production.index("# SECURITY: production-package-pruning-start")
     nonroot = production.index("USER pulseplate")
     smoke = production.index("# Exercise the actual replacement")
     assert replacement < pruning < nonroot < smoke
-    assert "ln -s libpcre2-8.so.0.16.1 /usr/local/lib/libpcre2-8.so.0 && ldconfig" in production
+    assert "ln -s libpcre2-8.so.0.17.0 /usr/local/lib/libpcre2-8.so.0 && ldconfig" in production
     assert "        libpcre2-8-0 \\" in production
     assert "sha256sum --check /usr/local/share/doc/pulseplate-pcre2/SHA256SUMS" in production
+    for license_file in ("PCRE2-LICENCE.md", "SLJIT-LICENSE"):
+        assert f"test -s /usr/local/share/doc/pulseplate-pcre2/{license_file}" in production[smoke:]
     for native_call in (
         "pcre2_config_8",
         "pcre2_compile_8",
@@ -3793,7 +3964,7 @@ def test_pcre2_production_build_preserves_native_features_and_consumers() -> Non
         "selabel_close",
     ):
         assert native_call in production[smoke:]
-    assert 'version.value.startswith(b"10.49 ")' in production[smoke:]
+    assert 'version.value.startswith(b"10.50 ")' in production[smoke:]
     assert "if loaded != {expected}:" in production[smoke:]
     assert "finally:" in production[smoke:]
     assert "grep -P" in production[smoke:]
@@ -3831,25 +4002,36 @@ def test_candidate_nightly_forecast_preserves_current_and_plus_four(
 
 
 @pytest.mark.parametrize(
-    ("today", "current_finding", "forecast_finding"),
+    ("review_by", "today", "current_finding", "forecast_finding"),
     [
-        (date(2026, 12, 2), False, False),
-        (date(2026, 12, 27), False, False),
-        (date(2026, 12, 28), False, True),
-        (date(2026, 12, 31), False, True),
-        (date(2027, 1, 1), True, True),
+        ("2026-12-31", date(2026, 12, 2), False, False),
+        ("2026-12-31", date(2026, 12, 27), False, False),
+        ("2026-12-31", date(2026, 12, 28), False, True),
+        ("2026-12-31", date(2026, 12, 31), False, True),
+        ("2026-12-31", date(2027, 1, 1), True, True),
+        (None, date(2027, 1, 27), False, False),
+        (None, date(2027, 1, 28), False, True),
+        (None, date(2027, 1, 31), False, True),
+        (None, date(2027, 2, 1), True, True),
     ],
 )
 def test_reviewed_catalog_nightly_forecast(
-    tmp_path: Path, today: date, current_finding: bool, forecast_finding: bool
+    tmp_path: Path,
+    review_by: str | None,
+    today: date,
+    current_finding: bool,
+    forecast_finding: bool,
 ) -> None:
     # Keep the independent suppression calendar out of this catalog boundary test.
     policy = "package trivy\n\nimport rego.v1\n\ndefault ignore := false\n"
-    result, summary = _run_forecast_workflow(tmp_path, today=today, review_by=None, policy=policy)
+    result, summary = _run_forecast_workflow(
+        tmp_path, today=today, review_by=review_by, policy=policy
+    )
     assert result.returncode == int(current_finding or forecast_finding), result.stderr
     assert f"### CURRENT: {'attention required' if current_finding else 'no finding'}" in summary
     assert f"### FORECAST: {'attention required' if forecast_finding else 'no finding'}" in summary
-    assert summary.count("Docker source artifact manifest review_by is stale: 2026-12-31") == (
+    cutoff = review_by or "2027-01-31"
+    assert summary.count(f"Docker source artifact manifest review_by is stale: {cutoff}") == (
         int(current_finding) + int(forecast_finding)
     )
 

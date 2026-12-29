@@ -118,15 +118,19 @@ class TestAppCriticalLines97:
             if original_module is not None:
                 sys.modules["core.auto_repair"] = original_module
 
-    def test_premium_endpoints_error_paths(self, client):
+    def test_premium_endpoints_error_paths(
+        self,
+        client: TestClient,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Тест error paths в premium endpoints"""
         # Тест с невалидными параметрами
         response = client.post(
-            "/api/v1/premium/targets",
+            "/api/v1/pro/nutrition/targets",
             json={"sex": "invalid", "age": -1},
-            headers={"X-API-Key": "test-key"},
+            headers=pro_headers,
         )
-        assert response.status_code in [422, 400, 403]
+        assert response.status_code == 422
 
     def test_recipes_endpoints_error_handling(self, client):
         """Тест error handling в recipes endpoints"""

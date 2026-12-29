@@ -5,29 +5,23 @@ RU: Расширенные тесты для эндпоинта премиум �
 EN: Comprehensive tests for premium targets API endpoint.
 """
 
-import os
 import sys
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app import app
-
 
 class TestPremiumTargetsComprehensive:
     """Comprehensive test for Premium Targets API endpoint with all required specifications."""
 
-    def setup_method(self) -> None:
-        """Set up test client."""
-        os.environ["API_KEY"] = "test_key"
-        self.client = TestClient(app)
+    @pytest.fixture(autouse=True)
+    def _bind_client(self, client: TestClient) -> None:
+        self.client = client
 
-    def teardown_method(self) -> None:
-        """Clean up test environment."""
-        if "API_KEY" in os.environ:
-            del os.environ["API_KEY"]
-
-    def test_premium_targets_required_micronutrients_male_19_50(self):
+    def test_premium_targets_required_micronutrients_male_19_50(
+        self,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Test that premium targets contain all required micronutrients for males aged 19-50."""
         data = {
             "sex": "male",
@@ -38,11 +32,10 @@ class TestPremiumTargetsComprehensive:
             "goal": "maintain",
         }
 
-        response = self.client.post(
-            "/api/v1/premium/targets", json=data, headers={"X-API-Key": "test_key"}
-        )
+        response = self.client.post("/api/v1/pro/nutrition/targets", json=data, headers=pro_headers)
         assert response.status_code == 200
 
+        assert response.headers["content-type"].startswith("application/json")
         result = response.json()
         assert "priority_micros" in result
         priority_micros = result["priority_micros"]
@@ -67,7 +60,10 @@ class TestPremiumTargetsComprehensive:
                 f"expected {expected_value}, got {priority_micros[nutrient]}"
             )
 
-    def test_premium_targets_required_micronutrients_female_19_50(self):
+    def test_premium_targets_required_micronutrients_female_19_50(
+        self,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Test that premium targets contain all required micronutrients for females aged 19-50."""
         data = {
             "sex": "female",
@@ -78,11 +74,10 @@ class TestPremiumTargetsComprehensive:
             "goal": "maintain",
         }
 
-        response = self.client.post(
-            "/api/v1/premium/targets", json=data, headers={"X-API-Key": "test_key"}
-        )
+        response = self.client.post("/api/v1/pro/nutrition/targets", json=data, headers=pro_headers)
         assert response.status_code == 200
 
+        assert response.headers["content-type"].startswith("application/json")
         result = response.json()
         assert "priority_micros" in result
         priority_micros = result["priority_micros"]
@@ -107,7 +102,7 @@ class TestPremiumTargetsComprehensive:
                 f"expected {expected_value}, got {priority_micros[nutrient]}"
             )
 
-    def test_premium_targets_macronutrient_distribution(self):
+    def test_premium_targets_macronutrient_distribution(self, pro_headers: dict[str, str]) -> None:
         """Test that macronutrient distribution follows WHO guidelines."""
         data = {
             "sex": "male",
@@ -118,11 +113,10 @@ class TestPremiumTargetsComprehensive:
             "goal": "maintain",
         }
 
-        response = self.client.post(
-            "/api/v1/premium/targets", json=data, headers={"X-API-Key": "test_key"}
-        )
+        response = self.client.post("/api/v1/pro/nutrition/targets", json=data, headers=pro_headers)
         assert response.status_code == 200
 
+        assert response.headers["content-type"].startswith("application/json")
         result = response.json()
         assert "macros" in result
         macros = result["macros"]
@@ -149,7 +143,7 @@ class TestPremiumTargetsComprehensive:
             f"{expected_fat_min}-{expected_fat_max}g"
         )
 
-    def test_premium_targets_hydration_target(self):
+    def test_premium_targets_hydration_target(self, pro_headers: dict[str, str]) -> None:
         """Test that hydration target is approximately 30 ml/kg."""
         data = {
             "sex": "male",
@@ -160,11 +154,10 @@ class TestPremiumTargetsComprehensive:
             "goal": "maintain",
         }
 
-        response = self.client.post(
-            "/api/v1/premium/targets", json=data, headers={"X-API-Key": "test_key"}
-        )
+        response = self.client.post("/api/v1/pro/nutrition/targets", json=data, headers=pro_headers)
         assert response.status_code == 200
 
+        assert response.headers["content-type"].startswith("application/json")
         result = response.json()
         assert "water_ml" in result
 
@@ -176,7 +169,7 @@ class TestPremiumTargetsComprehensive:
             f"{expected_water - tolerance}-{expected_water + tolerance}ml"
         )
 
-    def test_premium_targets_activity_guidelines(self):
+    def test_premium_targets_activity_guidelines(self, pro_headers: dict[str, str]) -> None:
         "Test that activity targets follow WHO guidelines (150/75 min/week)."
         data = {
             "sex": "male",
@@ -187,11 +180,10 @@ class TestPremiumTargetsComprehensive:
             "goal": "maintain",
         }
 
-        response = self.client.post(
-            "/api/v1/premium/targets", json=data, headers={"X-API-Key": "test_key"}
-        )
+        response = self.client.post("/api/v1/pro/nutrition/targets", json=data, headers=pro_headers)
         assert response.status_code == 200
 
+        assert response.headers["content-type"].startswith("application/json")
         result = response.json()
         assert "activity_weekly" in result
         activity = result["activity_weekly"]
@@ -210,7 +202,7 @@ class TestPremiumTargetsComprehensive:
             activity["strength_sessions"] == 2
         ), f"Strength sessions should be 2/week, got {activity['strength_sessions']}"
 
-    def test_premium_targets_kcal_safety_bounds(self):
+    def test_premium_targets_kcal_safety_bounds(self, pro_headers: dict[str, str]) -> None:
         """Test that kcal targets are within safety bounds (≥1200)."""
         # Test loss goal with high deficit
         data = {
@@ -223,17 +215,16 @@ class TestPremiumTargetsComprehensive:
             "deficit_pct": 25,  # Maximum deficit
         }
 
-        response = self.client.post(
-            "/api/v1/premium/targets", json=data, headers={"X-API-Key": "test_key"}
-        )
+        response = self.client.post("/api/v1/pro/nutrition/targets", json=data, headers=pro_headers)
         assert response.status_code == 200
 
+        assert response.headers["content-type"].startswith("application/json")
         result = response.json()
         assert (
             result["kcal_daily"] >= 1200
         ), f"Calorie target {result['kcal_daily']} below minimum safe level of 1200 kcal"
 
-    def test_premium_targets_tdee_vs_bmr(self):
+    def test_premium_targets_tdee_vs_bmr(self, pro_headers: dict[str, str]) -> None:
         """Test that TDEE ≥ BMR."""
         data = {
             "sex": "male",
@@ -244,11 +235,10 @@ class TestPremiumTargetsComprehensive:
             "goal": "maintain",
         }
 
-        response = self.client.post(
-            "/api/v1/premium/targets", json=data, headers={"X-API-Key": "test_key"}
-        )
+        response = self.client.post("/api/v1/pro/nutrition/targets", json=data, headers=pro_headers)
         assert response.status_code == 200
 
+        assert response.headers["content-type"].startswith("application/json")
         result = response.json()
         # The endpoint returns kcal_daily which should be TDEE
         # We can't directly compare to BMR without internal calculations,
