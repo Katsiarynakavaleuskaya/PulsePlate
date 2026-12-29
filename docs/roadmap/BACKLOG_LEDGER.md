@@ -27,8 +27,8 @@ If it is not recorded here — it does not exist.
 - [ ] CADDY-01 — Qualify authored frontend source changes before merge
   - Owner: dev-operator / agent-coordinator
   - Priority: P1
-  - Target PR: CADDY-01 infrastructure prerequisite for CAB-07D
-  - Status: Implementation under review. Owner dispatch, current-head gates and merged-main evidence remain pending.
+  - Target PR: [#2528](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2528), infrastructure prerequisite for CAB-07D.
+  - Status: Implementation merged in `631d1dabd`. Keep this item open for reconciliation of the dispatch and matching candidate evidence.
   - Reason: Authored source changes require their own native Caddy candidate. The publisher repair procedure requires a distinct controller and caller transition.
   - Evidence: [source and publisher procedures](../../scripts/AGENTS.md#publisher-repair-designation), [Frontend CI](../../.github/workflows/frontend-ci.yml), [native admission tests](../../tests/test_caddy_deploy_provenance.py).
   - DoD: Verify the authenticated material, current main and owner dispatch, reject stale or ambiguous evidence before import, preserve separate protected repairs and confirm the same candidate on the PR and its matching squash. Keep CAB-07D implementation and release approval separate.
@@ -935,7 +935,8 @@ If it is not recorded here — it does not exist.
     folder, inventory and files allowed editing by anyone with the link.
     Read-only access and a fresh independent restore remain unverified.
 
-    CLIENT-ARCH-1, CapEOS, CAB-07D, CAB-08 and CAB-09 remain open.
+    At the CAB-07C checkpoint, CLIENT-ARCH-1, CapEOS, CAB-07D, CAB-08 and CAB-09 remained open.
+    The implementation references below update the CAB-07D and CAB-08 history.
     No standalone docs-only, backlog-only or housekeeping PR is planned.
   - Reason (EN): Keep the accepted continuation visible without mixing production Swift,
     warning-policy, device-matrix, Web or Mac work into the bounded AppIcon/Release carrier.
@@ -966,11 +967,30 @@ If it is not recorded here — it does not exist.
       TypeScript and TSX files. At `81500b69` the full glob returned 309 paths,
       18 duplicate imports (including five in API tests), one regex spacing
       error and one explicit-any warning. The three prior commands passed.
-      Candidate validation, hosted CI, review and merge remain pending.
+      Implementation merged in [#2517](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2517)
+      at `00403d62f`. Retain the original findings above for evidence reconciliation.
       This selection excludes declarations and the exact `src/api/schema.ts`
       and makes no lint claim for files outside `frontend/src`.
-    - [ ] CAB-08: Web bundle work; exact scope and DoD require its own admission.
-    - [ ] CAB-09: Mac Catalyst/macOS admission; no platform support is changed by CAB-03.
+    - [ ] CAB-08: reduce initial JavaScript on the landing and free BMI pages.
+      Implementation merged in [#2535](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2535)
+      at `0153b2be7`. Keep the performance evidence review separate from Mac acceptance.
+    - [ ] CAB-09: deliver an installable Mac Catalyst app from the shared SwiftUI target.
+      - Owner: frontend-engineer. Priority: P1.
+      - Target PR: `codex/cab09-mac-catalyst-app` (number pending opening).
+      - Status: parallel preparation authorized. After the Nutrition cache reader and
+        [#2269](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2269), merge the separate
+        iOS BMI response decoding PR (`codex/ios-bmi-decoder-cab09`) before integrating CAB-09.
+        After handoff and sync, verify the daily plan query transport fix expected from
+        [#2521](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2521).
+      - Reason: Mac users need desktop access to their daily plan and free BMI.
+      - DoD: verify [Debug and Release Catalyst builds](../../ios/AGENTS.md#mac-catalyst-build-and-launch-checks),
+        reject a simulator binary, and launch the signed sandboxed app from Finder and the Dock
+        on a physical MacBook. Check all five tabs, keyboard, trackpad, resizing and VoiceOver.
+        Verify Today and BMI against synthetic server responses, including failure and access
+        denial, without HealthKit calls or preview data. Preserve iPhone and iPad unit, UI,
+        Release build and App Store checks. Retain independent Oracle and current-head CI evidence,
+        record Safari readability separately, and repeat launch, Today and BMI on merged main.
+        Mac App Store publication and CLIENT-ARCH-1 closure require separate decisions.
   - DoD:
     - after CAB-03 merges, its required exact-main proof and ledger closeout identify CAB-04
       as the next planned carrier without claiming CAB-04 implementation has begun
