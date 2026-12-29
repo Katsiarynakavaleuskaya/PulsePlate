@@ -266,13 +266,13 @@ def _has_trusted_approval(trusted_approvals: set[str] | None, approval_key: str)
     return bool((trusted_approvals or set()) & TRUSTED_APPROVAL_LABELS[approval_key])
 
 
+def _approval_line_pattern(approval_label: str) -> re.Pattern[str]:
+    return re.compile(rf"(?im)^{re.escape(approval_label)}:\s*approved\b{APPROVED_LINE_SUFFIX_RE}")
+
+
 def _body_has_approval_line(pr_body: str, approval_label: str) -> bool:
     """Return True when the PR body records the expected approval line."""
-    normalized_body = pr_body or ""
-    match = re.search(
-        rf"(?im)^{re.escape(approval_label)}:\s*approved\b{APPROVED_LINE_SUFFIX_RE}",
-        normalized_body,
-    )
+    match = _approval_line_pattern(approval_label).search(pr_body or "")
     return bool(match and not NEGATED_APPROVAL_PATTERN.search(match.group(0)))
 
 
@@ -381,16 +381,29 @@ def extract_markdown_heading_level(line: str) -> int:
     return len(stripped) - len(stripped.lstrip("#")) if stripped.startswith("#") else 0
 
 
-def has_split_justification(pr_body: str) -> bool:
+def has_split_justification(pr_body: str, *, standard_exception: bool = False) -> bool:
     """Return True when the PR body contains an explicit split-justification block."""
     normalized_body = re.sub(r"<!--.*?-->", "", pr_body or "", flags=re.DOTALL)
+    placeholders = SPLIT_JUSTIFICATION_TEMPLATE_PLACEHOLDERS
+    if standard_exception:
+        # Approval metadata and unfilled prompts in the current PR template are not reasons.
+        for label in ("operator approval", "emergency exception"):
+            normalized_body = _approval_line_pattern(label).sub("", normalized_body)
+        placeholders = placeholders | {
+            "invariant or rollout constraint requiring one pr:",
+            "follow-up prs:",
+        }
+
     inline_match = SPLIT_JUSTIFICATION_INLINE_PATTERN.search(normalized_body)
     if inline_match:
+        # The legacy inline matcher can consume a following heading through whitespace.
+        if standard_exception and "\n" in inline_match.group(0):
+            return False
         inline_text = normalize_split_justification_candidate(inline_match.group(1)).strip("* ")
         return (
             bool(inline_text)
             and bool(re.search(r"[a-z0-9]", inline_text, flags=re.IGNORECASE))
-            and inline_text not in SPLIT_JUSTIFICATION_TEMPLATE_PLACEHOLDERS
+            and inline_text not in placeholders
         )
 
     lines = normalized_body.splitlines()
@@ -407,10 +420,7 @@ def has_split_justification(pr_body: str) -> bool:
                 if heading_level and candidate_heading_level > heading_level:
                     continue
                 return False
-            if (
-                normalize_split_justification_candidate(candidate_text)
-                in SPLIT_JUSTIFICATION_TEMPLATE_PLACEHOLDERS
-            ):
+            if normalize_split_justification_candidate(candidate_text) in placeholders:
                 continue
             return True
         return False
@@ -569,17 +579,21 @@ def evaluate_pr_size_policy(
         )
         return 1, lines
 
-    if counted_files > STANDARD_MAX_FILES:
+    standard_exception = counted_files > STANDARD_MAX_FILES
+    if standard_exception and not has_emergency_exception(pr_body, trusted_approvals):
         lines.append(
             f"PR scope governance: FAIL (standard governance/design PR has {counted_files} files; cap is {STANDARD_MAX_FILES}).",
         )
         lines.append("Category: standard_governance_design")
         lines.append(
-            "How to fix: split the PR or reclassify as an approved frontend vertical MVP when the scope is one frontend user flow.",
+            "How to fix: split the PR or document operator approval and an emergency exception "
+            "with both trusted labels and a separate Split Justification.",
         )
         return 1, lines
 
-    if counted_files > STANDARD_SPLIT_JUSTIFICATION_FILES and not has_split_justification(pr_body):
+    if counted_files > STANDARD_SPLIT_JUSTIFICATION_FILES and not has_split_justification(
+        pr_body, standard_exception=standard_exception
+    ):
         lines.append(
             f"PR scope governance: FAIL (standard governance/design PR has >{STANDARD_SPLIT_JUSTIFICATION_FILES} files without split justification).",
         )
@@ -595,9 +609,15 @@ def evaluate_pr_size_policy(
         lines.append(
             f"Closeout files allowed in same PR: {closeout_count} (counted for visibility).",
         )
-    lines.append(
-        f"PR scope governance: OK (standard governance/design PR <= {STANDARD_MAX_FILES} files)."
-    )
+    if standard_exception:
+        lines.append(
+            f"PR scope governance: OK (standard governance/design PR has {counted_files} files "
+            "with operator-approved emergency exception and split justification)."
+        )
+    else:
+        lines.append(
+            f"PR scope governance: OK (standard governance/design PR <= {STANDARD_MAX_FILES} files)."
+        )
     return 0, lines
 
 
