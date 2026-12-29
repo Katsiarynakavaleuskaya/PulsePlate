@@ -316,14 +316,18 @@ def test_alertmanager_only_accepts_finite_labels(
 ) -> None:
     monkeypatch.setattr(m, "ACCEPTED", tmp_path / "accepted")
     monkeypatch.setattr(m, "RESOLVED", tmp_path / "resolved")
-    monkeypatch.setattr(m, "_read", lambda *a, **kw: {"Api": [60, 65]})
+    _read_receipts_as_root(monkeypatch)
     calls: list[list[str]] = []
 
     def native(args: list[str]) -> str:
         if args[3] == "/bin/wget":
             assert args[-1] == "http://127.0.0.1:9093/api/v2/status"
             return json.dumps(
-                {"config": {"original": "reviewed"}, "versionInfo": {"version": "0.34.2"}}
+                {
+                    "config": {"original": "reviewed"},
+                    "versionInfo": {"version": "0.34.2"},
+                    "uptime": "1970-01-01T00:00:01Z",
+                }
             )
         calls.append(args)
         return ""
@@ -332,6 +336,8 @@ def test_alertmanager_only_accepts_finite_labels(
     expected = "sha256:" + hashlib.sha256(b"reviewed").hexdigest()
     monkeypatch.setattr(m, "ALERTMANAGER_CONFIG", expected)
     monkeypatch.setattr(m.security, "_native", native)
+    m._forward({"Api": 60}, 65, observed=65)
+    calls.clear()
     m._forward({"Backup": 123, "Api": -60}, 240, observed=240)
     assert len(calls) == 2
     assert "alertname=PulsePlateStagingBackup" in calls[0]
@@ -640,12 +646,26 @@ def test_dns_failure_cannot_prove_access_recovery() -> None:
     assert m._advance("external", state, flags, 340)["Access"] == -100
 
 
+def _read_receipts_as_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    native = m._read
+
+    def read(path: Path, *, owner: int) -> m.Json:
+        assert owner == 0 and path in (m.ACCEPTED, m.RESOLVED)
+        return native(path, owner=os.getuid())
+
+    monkeypatch.setattr(m, "_read", read)
+
+
 def _trusted_sender(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(m, "ACCEPTED", tmp_path / "accepted")
     monkeypatch.setattr(m, "_service_id", lambda _: "a" * 64)
     expected = "sha256:" + hashlib.sha256(b"reviewed").hexdigest()
     monkeypatch.setattr(m, "ALERTMANAGER_CONFIG", expected)
-    status = {"versionInfo": {"version": "0.34.2"}, "config": {"original": "reviewed"}}
+    status = {
+        "versionInfo": {"version": "0.34.2"},
+        "config": {"original": "reviewed"},
+        "uptime": "1970-01-01T00:00:01Z",
+    }
     monkeypatch.setattr(m.security, "_native", lambda args: json.dumps(status))
 
 
@@ -711,14 +731,161 @@ def test_local_opening_must_be_confirmed_before_close(
     if scenario == "partial":
         assert ("Mount", -1000, 1120, False) in sent
     assert ("Backup", 1000, 1120, True) in sent
-    assert json.loads(m.ACCEPTED.read_text())["Backup"] == [1000, 1120]
+    receipt = json.loads(m.ACCEPTED.read_text())["Backup"]
+    assert receipt["start"] == 1000 and receipt["first"] == receipt["last"] == 1120
     tick(1140)
     assert not any(name == "Backup" and start < 0 for name, start, _, _ in sent)
-    tick(1180)
-    assert sent[-1] == ("Backup", -1000, 1180, False)
+    close_at = 1180
+    if scenario == "stale":
+        for now in range(1180, 1480, 60):
+            tick(now)
+            assert sent[-1] == ("Backup", 1000, now, True)
+        close_at = 1480
+    tick(close_at)
+    assert sent[-1] == ("Backup", -1000, close_at, False)
     count = len(sent)
-    tick(1240)
+    tick(close_at + 60)
     assert len(sent) == count
+
+
+@pytest.mark.parametrize("fault", ["restart", "replacement", "expiry", "during", "failed_refresh"])
+def test_opening_requires_continuous_live_alertmanager(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fault: str
+) -> None:
+    _trusted_sender(monkeypatch, tmp_path)
+    _read_receipts_as_root(monkeypatch)
+    monkeypatch.setattr(m, "RESOLVED", tmp_path / "resolved")
+    cid = "a" * 64
+    status = {
+        "versionInfo": {"version": "0.34.2"},
+        "config": {"original": "reviewed"},
+        "uptime": "1970-01-01T00:00:01.123456789Z",
+    }
+    restarted = "1970-01-01T00:18:00+00:00"
+    sent: list[tuple[int, int, bool]] = []
+
+    def submit(container: str, name: str, start: int, now: int, delayed: bool) -> None:
+        assert container == cid and name == "Backup"
+        if fault == "failed_refresh" and now == 1180:
+            raise OSError
+        sent.append((start, now, delayed))
+        if fault == "during" and now == 1120:
+            status["uptime"] = restarted
+
+    monkeypatch.setattr(m, "_service_id", lambda name: cid)
+    monkeypatch.setattr(m.security, "_native", lambda args: json.dumps(status))
+    monkeypatch.setattr(m, "_submit", submit)
+    m._forward({"Backup": 1000}, 1000, observed=1000)
+    m._forward({"Backup": 1000}, 1060, observed=1060)
+    original = json.loads(m.ACCEPTED.read_text())["Backup"]
+    assert (original["first"], original["last"]) == (1000, 1060)
+    assert "uptime" not in original and cid not in m.ACCEPTED.read_text()
+    retry = 1120
+    if fault == "restart":
+        status["uptime"] = restarted
+    elif fault == "replacement":
+        cid = "b" * 64
+    elif fault == "during":
+        with pytest.raises(ValueError):
+            m._forward({"Backup": -1000}, 1120, observed=1120)
+        assert not m.RESOLVED.exists()
+        assert json.loads(m.ACCEPTED.read_text())["Backup"] == original
+        retry = 1180
+    else:
+        if fault == "failed_refresh":
+            with pytest.raises(OSError):
+                m._forward({"Backup": 1000}, 1180, observed=1180)
+            assert json.loads(m.ACCEPTED.read_text())["Backup"] == original
+        retry = 1300  # Last accepted refresh expired, regardless of the first send.
+    for now in range(retry, retry + 315, 60):
+        m._forward({"Backup": -1000}, now, observed=now)
+        assert sent[-1] == (1000, now, True)
+        entry = json.loads(m.ACCEPTED.read_text())["Backup"]
+        assert (entry["first"], entry["last"]) == (retry, now)
+        assert not m.RESOLVED.exists()
+    m._forward({"Backup": -1000}, retry + 315, observed=retry + 315)
+    assert sent[-1] == (-1000, retry + 315, False)
+    assert json.loads(m.RESOLVED.read_text())["events"] == {"Backup": -1000}
+
+
+@pytest.mark.parametrize(
+    "uptime", [None, True, "later", "1970-02-31T00:00:01Z", "2099-01-01T00:00:01Z"]
+)
+def test_invalid_generation_cannot_confirm_submission(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, uptime: object
+) -> None:
+    _trusted_sender(monkeypatch, tmp_path)
+    status = {
+        "versionInfo": {"version": "0.34.2"},
+        "config": {"original": "reviewed"},
+        "uptime": uptime,
+    }
+    monkeypatch.setattr(m.security, "_native", lambda args: json.dumps(status))
+    with pytest.raises(ValueError):
+        m._forward({"Backup": 100}, 100, observed=100)
+    assert not m.ACCEPTED.exists()
+
+
+@pytest.mark.parametrize("entry", [True, {"start": 20}, [20, 200]])
+def test_invalid_receipt_never_grants_credit(entry: object) -> None:
+    with pytest.raises(ValueError):
+        m._local_receipt(entry, 100)
+
+
+def test_same_labels_wait_for_resolution_and_refresh_recovered_reopening(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _trusted_sender(monkeypatch, tmp_path)
+    _read_receipts_as_root(monkeypatch)
+    monkeypatch.setattr(m, "RESOLVED", tmp_path / "resolved")
+    flags: m.Observations = dict.fromkeys(m.LOCAL, False)
+    sent: list[tuple[str, int, int, bool]] = []
+    directory = tmp_path / "observer"
+    directory.mkdir()
+    read = m._read
+
+    def observe(path: Path, *, owner: int) -> m.Json:
+        if path == m.SAMPLE:
+            return {}
+        if path.parent == directory:
+            return dict(json.loads(path.read_text()))
+        return read(path, owner=owner)
+
+    def submit(cid: str, name: str, start: int, now: int, delayed: bool) -> None:
+        sent.append((name, start, now, delayed))
+
+    def tick(now: int, backup: bool | None) -> None:
+        flags["Backup"] = backup
+        m._observe("local", directory, now, True)
+        state = json.loads((directory / "state.json").read_text())
+        m._forward(state["events"], now, observed=now)
+
+    monkeypatch.setattr(m, "_read", observe)
+    monkeypatch.setattr(m, "_local", lambda *args: flags)
+    monkeypatch.setattr(m, "_submit", submit)
+    tick(1000, True)
+    tick(1060, False)
+    tick(1120, False)
+    assert sent[-1] == ("Backup", -1000, 1120, False)
+    flags["Mount"] = True
+    tick(1180, True)
+    tick(1240, False)
+    tick(1300, False)
+    tick(1360, None)
+    tick(1420, False)
+    tick(1434, False)
+    assert sent[-1] == ("Mount", 1180, 1434, False)
+    assert not [row for row in sent if row[0] == "Backup" and row[2] > 1120]
+    for now in range(1435, 1750, 60):
+        tick(now, False)
+        assert sent[-1] == ("Backup", 1180, now, True)
+        record = json.loads(m.ACCEPTED.read_text())["Backup"]
+        assert record["first"] == 1435 and record["last"] == now
+    tick(1750, False)
+    assert sent[-1] == ("Backup", -1180, 1750, False)
+    tick(1810, False)
+    assert sent[-1] == ("Mount", 1180, 1810, False)
+    assert set(json.loads(m.ACCEPTED.read_text())) == {"Backup", "Mount"}
 
 
 @pytest.mark.parametrize("next_status", ["healthy", "unknown", "failed"])
@@ -852,6 +1019,7 @@ def test_loaded_alertmanager_route_is_mandatory(
         return json.dumps(
             {
                 "versionInfo": {"version": "0.34.0" if fault == "wrong_version" else "0.34.2"},
+                "uptime": "1970-01-01T00:00:01Z",
                 "config": {"original": "changed" if fault == "changed_receiver" else "reviewed"},
             }
         )

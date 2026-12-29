@@ -940,18 +940,37 @@ cycle. Keep the existing 30-second group wait, five-minute group interval,
 recovery. The independent sender must function without the staging host,
 its Alertmanager or a successful DigitalOcean API call.
 
-When local delivery is enabled, retain each incident's opening time
-until the privileged sender confirms the corresponding close. A successful
-Alertmanager submission records one root-owned acceptance per signal in
-`/run/pulseplate-ops03-local-accepted.json`. Missing or stale acceptance
-requires another firing submission, even if recovery occurred while
-Alertmanager was down. The delayed alert carries a recovery annotation.
-Allow 45 seconds from the initial forwarding cycle before closing, covering
-the 13-second sender budget, timer rounding and the 30-second group wait.
-Partial failures preserve acknowledgements for the other signals. A reboot
-can lose the temporary acknowledgements and cause duplicate submissions.
-Compare the original incident times. An incident seen only during dry runs
-does not trigger a delayed notice. Acceptance does not prove inbox delivery.
+Before enabling local delivery, verify that the pinned Alertmanager
+0.34.2 returns the expected route, version and RFC 3339 process start
+time in the private `/api/v2/status` field `uptime`. Verify that the
+privileged sender can atomically replace its private, root-owned
+`/var/lib/pulseplate-ops03-local-accepted.json`. Keep this file across
+reboots and upgrades. The observer account must not be allowed to write
+it. Do not copy the old two-field records from `/run` or infer success
+from them. Never log the status body or connection details.
+
+The sender retains one record per signal with the incident start, a
+fingerprint of container ID and process start time, the first accepted
+submission in the current window, the latest successful refresh, the
+minimum wait and the accepted close time. It checks the generation again
+after each send. A restart during submission gives no new credit. A
+generation change or a gap of 225 seconds since the last refresh requires
+another firing submission before closure. This leaves 15 seconds of margin
+within the four-minute lifetime for the sender budget and timer rounding.
+Partial failures preserve successful submissions for other signals.
+
+The first clean incident can close after 45 seconds and two healthy
+observations. With the same labels, allow 315 seconds after an accepted
+close for the old group's resolved tick before sending a new opening.
+Retain the new incident even if it recovers during this interval. Refresh
+a reopened or interrupted firing every eligible minute through another
+315 seconds before closing it. Each interval covers the five-minute group
+interval plus the sender margin. A rapid recurrence can therefore take
+several minutes to reach Alertmanager and longer to reach the inbox.
+The delayed alert carries the original start time and a recovery annotation.
+An incident seen only during dry runs does not trigger a delayed notice.
+Lost acknowledgements can cause duplicate submissions. Reconcile timestamps
+with the received messages. Acceptance does not prove inbox delivery.
 
 The external observer measures heartbeat age when it reads the relay
 after probing the network. A provider decoding failure leaves guest

@@ -35,7 +35,12 @@ VOLUME = Path(security.STORAGE_ROOT)
 SAMPLE = Path("/run/pulseplate-ops03-local.json")
 HEARTBEAT = Path("/run/pulseplate-ops03-heartbeat.json")
 COMPLETED = Path("/run/pulseplate-ops03-local-heartbeat.json")
-ACCEPTED = Path("/run/pulseplate-ops03-local-accepted.json")
+ACCEPTED = Path("/var/lib/pulseplate-ops03-local-accepted.json")
+# Include the 13-second sender budget and clock rounding in interval comparisons.
+SEND_MARGIN = 15
+FIRST_WAIT = 30 + SEND_MARGIN
+REOPEN_WAIT = 300 + SEND_MARGIN
+FIRING_TTL = 240
 RESOLVED = Path("/run/pulseplate-ops03-local-resolved.json")
 CONFIG = Path("/etc/pulseplate-ops03")
 STATE = Path("/var/lib")
@@ -484,11 +489,8 @@ def _utc(epoch: int) -> str:
     return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _forward(events: dict[str, int], now: int, *, observed: int) -> None:
-    """Local, fixed privilege boundary. Never accept a container, message or URL as input."""
-    _check(set(events) <= set(LOCAL))
-    if not events:
-        return
+def _alertmanager_identity(now: int) -> tuple[str, str]:
+    """Bind the verified route to this container and this Alertmanager process."""
     cid = _service_id("alertmanager")
     status = security._read_json(
         security._native(
@@ -512,6 +514,48 @@ def _forward(events: dict[str, int], now: int, *, observed: int) -> None:
     original = status["config"]["original"]
     _check(isinstance(original, str))
     _check("sha256:" + hashlib.sha256(original.encode("utf-8")).hexdigest() == ALERTMANAGER_CONFIG)
+    uptime = status.get("uptime")
+    if not isinstance(uptime, str) or not re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+        r"(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})",
+        uptime,
+    ):
+        raise ValueError("invalid Alertmanager generation")
+    try:
+        started = datetime.fromisoformat(uptime.replace("Z", "+00:00")).timestamp()
+    except (ValueError, OSError, OverflowError):
+        raise ValueError("invalid Alertmanager generation") from None
+    _check(0 < started < now + 1)
+    generation = hashlib.sha256(f"{cid}/{uptime}".encode("ascii")).hexdigest()
+    return cid, generation
+
+
+def _local_receipt(entry: object, now: int) -> Json:
+    """Old two-field acknowledgements cannot establish generation or freshness."""
+    if entry is None:
+        return {}
+    if isinstance(entry, list):
+        _check(len(entry) == 2 and all(type(t) is int for t in entry))
+        _check(0 < entry[0] <= entry[1] <= now)
+        return {}
+    if not isinstance(entry, dict):
+        raise ValueError("invalid local receipt")
+    _check(set(entry) == {"start", "generation", "first", "last", "wait", "closed"})
+    _check(all(type(entry[k]) is int for k in ("start", "first", "last", "wait", "closed")))
+    _check(0 < entry["start"] <= entry["first"] <= entry["last"] <= now)
+    _check(entry["wait"] in (FIRST_WAIT, REOPEN_WAIT))
+    _check(entry["closed"] == 0 or entry["last"] <= entry["closed"] <= now)
+    _check(isinstance(entry["generation"], str))
+    _check(re.fullmatch("[a-f0-9]{64}", entry["generation"]) is not None)
+    return entry
+
+
+def _forward(events: dict[str, int], now: int, *, observed: int) -> None:
+    """Local, fixed privilege boundary. Never accept a container, message or URL as input."""
+    _check(set(events) <= set(LOCAL))
+    if not events:
+        return
+    cid, generation = _alertmanager_identity(now)
     try:
         accepted = _read(ACCEPTED, owner=0)
     except FileNotFoundError:
@@ -521,27 +565,46 @@ def _forward(events: dict[str, int], now: int, *, observed: int) -> None:
     failed = False
     for name, start in events.items():
         _check(type(start) is int and 0 < abs(start) <= observed <= now)
-        first = accepted.get(name)
-        if first is not None:
-            _check(isinstance(first, list) and len(first) == 2)
-            _check(all(type(n) is int for n in first) and 0 < first[0] <= first[1] <= now)
-        confirmed = first is not None and first[0] == abs(start)
-        # The sender phase is capped at 13s. Allow for that, second rounding
-        # and the 30s group wait after the first successful submission.
-        if start < 0 and first is not None and confirmed and now - first[1] < 45:
+        prior = _local_receipt(accepted.get(name), now)
+        if prior.get("closed") and now - prior["closed"] < REOPEN_WAIT:
+            # Preserve the resolved tick for the old group before reusing its labels.
+            # A missing public close receipt cannot confirm a newer observation.
             continue
-        delayed = start < 0 and not confirmed
+        live = (
+            prior.get("start") == abs(start)
+            and not prior["closed"]
+            and prior["generation"] == generation
+            and now - prior["last"] < FIRING_TTL - SEND_MARGIN
+        )
+        close = start < 0 and live and now - prior["first"] >= prior["wait"]
+        if start < 0 and live and not close and prior["wait"] == FIRST_WAIT:
+            continue
+        # Even after observed recovery, a delayed/reopened firing must stay
+        # refreshed through a group tick. Only an accepted close clears it.
         try:
-            _submit(cid, name, abs(start) if delayed else start, now, delayed)
+            _submit(cid, name, start if close else abs(start), now, start < 0 and not close)
         except (OSError, security.SecurityError):
             failed = True
             continue
-        if start < 0 and confirmed:
+        _check(_alertmanager_identity(now) == (cid, generation))
+        if close:
+            prior["closed"] = now
+        elif live:
+            prior["last"] = now
+        else:
+            prior = {
+                "start": abs(start),
+                "generation": generation,
+                "first": now,
+                "last": now,
+                "wait": REOPEN_WAIT if name in accepted else FIRST_WAIT,
+                "closed": 0,
+            }
+        accepted[name] = prior
+        _atomic(ACCEPTED, accepted)
+        if close:
             resolved[name] = start
             _atomic(RESOLVED, {"observed": observed, "events": resolved}, public_sample=True)
-        elif not confirmed:
-            accepted[name] = [abs(start), now]
-            _atomic(ACCEPTED, accepted)
     if failed:
         raise OSError("local submission incomplete")
 
@@ -560,7 +623,7 @@ def _submit(cid: str, name: str, start: int, now: int, delayed: bool) -> None:
             "alert",
             "add",
             "--start=" + _utc(abs(start)),
-            "--end=" + _utc(now + 240 if start > 0 else now),
+            "--end=" + _utc(now + FIRING_TTL if start > 0 else now),
             "--annotation=summary=" + note,
             "--annotation=runbook=" + RUNBOOK,
             "alertname=PulsePlateStaging" + name,
