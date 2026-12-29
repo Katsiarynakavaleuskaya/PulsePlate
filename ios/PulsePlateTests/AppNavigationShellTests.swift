@@ -556,6 +556,53 @@ final class AppNavigationShellTests: XCTestCase {
         }
     }
 
+    func testTodayHidesPreviousResponseDuringRefreshAndFailureUntilRecovery() async throws {
+        let service = NutritionService(apiKeyProvider: { nil })
+        XCTAssertNil(PlateViewPP.currentData(from: service))
+
+        service.loadMockData()
+        let previous = try XCTUnwrap(PlateViewPP.currentData(from: service))
+        XCTAssertFalse(previous.segments.isEmpty)
+        service.isLoading = true
+        XCTAssertNil(PlateViewPP.currentData(from: service))
+        service.isLoading = false
+
+        await service.fetchNutritionData()
+        XCTAssertEqual(service.issue, .missingProKey)
+        XCTAssertNil(PlateViewPP.currentData(from: service))
+
+        // Even when stale data is still present, a failed load cannot expose it.
+        service.nutritionData = previous
+        let failures: [PlateLoadIssue] = [
+            .missingProKey, .missingProfile, .unauthorized, .forbidden, .transport(message: "offline"),
+        ]
+        for failure in failures {
+            service.issue = failure
+            XCTAssertNil(PlateViewPP.currentData(from: service))
+        }
+
+        service.isLoading = true
+        service.issue = nil
+        XCTAssertNil(PlateViewPP.currentData(from: service))
+        service.nutritionData = NutritionData(
+            date: "2026-12-29", segments: [], totalProgress: 0, dailyGoals: previous.dailyGoals
+        )
+        service.isLoading = false
+        let recovered = try XCTUnwrap(PlateViewPP.currentData(from: service))
+        XCTAssertEqual(recovered.date, "2026-12-29")
+        XCTAssertEqual(recovered.totalProgress, 0)
+        XCTAssertTrue(recovered.segments.isEmpty)
+    }
+
+    func testTodayDetailsRequireCurrentDataAtEntryAndPresentation() throws {
+        let plate = normalizedWhitespace(try source(at: "ios/PulsePlate/Views/PlateView.swift"))
+        XCTAssertTrue(plate.contains(#"if currentData != nil { PPButton(localized("plate.preview.view_details")"#))
+        XCTAssertTrue(plate.contains("case .nutritionDetails: guard currentData != nil else { return }"))
+        XCTAssertTrue(plate.contains("if let data = currentData { NutritionDetailsView("))
+        XCTAssertTrue(plate.contains("if currentData == nil { selectedSegment = nil showNutritionDetails = false"))
+        XCTAssertTrue(plate.contains("plateRingView(progress: data.totalProgress)"))
+    }
+
     func testTodayActionsKeepDistinctLocalizedAccessibilityLabels() throws {
         let plate = normalizedWhitespace(try source(at: "ios/PulsePlate/Views/PlateView.swift"))
         XCTAssertFalse(plate.contains(#".accessibilityLabel("Plate Screen")"#))

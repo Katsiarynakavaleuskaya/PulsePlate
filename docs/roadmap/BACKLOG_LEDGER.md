@@ -976,10 +976,10 @@ If it is not recorded here — it does not exist.
       at `0153b2be7`. Keep the performance evidence review separate from Mac acceptance.
     - [ ] CAB-09: deliver an installable Mac Catalyst app from the shared SwiftUI target.
       - Owner: frontend-engineer. Priority: P1.
-      - Target PR: `codex/cab09-mac-catalyst-app` (number pending opening).
-      - Status: parallel preparation authorized. After the Nutrition cache reader and
+      - Target PR: [#2544](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2544) (`codex/cab09-mac-catalyst-app`).
+      - Status: Open for review. After the Nutrition cache reader and
         [#2269](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2269), merge the separate
-        iOS BMI response decoding PR (`codex/ios-bmi-decoder-cab09`) before integrating CAB-09.
+        iOS BMI response decoding [#2543](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2543) before integrating CAB-09.
         After handoff and sync, verify the daily plan query transport fix expected from
         [#2521](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2521).
       - Reason: Mac users need desktop access to their daily plan and free BMI.
