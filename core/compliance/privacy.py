@@ -155,7 +155,6 @@ _PROCESSING_CATEGORIES: tuple[ProcessingCategory, ...] = (
             "/api/v1/pro/nutrition/plate",
             "/api/v1/pro/nutrition/bmr",
             "/api/v1/pro/nutrition/gaps",
-            "/api/v1/premium/plate",
         ),
         purpose="Provide deterministic wellness calculations and explanatory guidance",
         sensitivity="health-adjacent",

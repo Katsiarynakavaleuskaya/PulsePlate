@@ -247,25 +247,29 @@ class TestCoverage97FinalPush:
             )
             assert response.status_code in [200, 422, 404]
 
-    def test_app_coverage_missing_lines_1115_1118(self, test_environment: None) -> None:
+    def test_app_coverage_missing_lines_1115_1118(
+        self,
+        test_environment: None,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Тест покрытия app.py строк 1115-1118"""
         import app
 
         with open_test_client(app.app) as client:
             # Тест premium targets endpoint с различными данными
             response = client.post(
-                "/api/v1/premium/targets",
+                "/api/v1/pro/nutrition/targets",
                 json={"age": 30, "sex": "male", "weight_kg": 70, "height_cm": 170},
-                headers={"X-API-Key": "test_key"},
+                headers=pro_headers,
             )
-            assert response.status_code in [200, 422, 503, 404]
+            assert response.status_code == 422
 
             response = client.post(
-                "/api/v1/premium/targets",
+                "/api/v1/pro/nutrition/targets",
                 json={"age": 25, "sex": "female", "weight_kg": 60, "height_cm": 165},
-                headers={"X-API-Key": "test_key"},
+                headers=pro_headers,
             )
-            assert response.status_code in [200, 422, 503, 404]
+            assert response.status_code == 422
 
     def test_app_coverage_missing_lines_1121_1124(self, test_environment: None) -> None:
         """Тест покрытия app.py строк 1121-1124"""

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-RU: Тест ES локализации для /api/v1/premium/targets (snapshot тест).
-EN: Test ES localization for /api/v1/premium/targets (snapshot test).
+RU: Тест ES локализации для /api/v1/pro/nutrition/targets (snapshot тест).
+EN: Test ES localization for /api/v1/pro/nutrition/targets (snapshot test).
 """
 
 import pytest
@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 def test_premium_targets_es_localization(
     client: TestClient,
     lang: str,
+    pro_headers: dict[str, str],
 ) -> None:
     """Test Spanish localization for premium targets endpoint."""
     payload = {
@@ -25,7 +26,7 @@ def test_premium_targets_es_localization(
         "lang": lang,
     }
 
-    resp = client.post("/api/v1/premium/targets", json=payload, headers={"X-API-Key": "test_key"})
+    resp = client.post("/api/v1/pro/nutrition/targets", json=payload, headers=pro_headers)
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("application/json")
 
@@ -64,6 +65,7 @@ def test_premium_targets_es_localization(
 
 def test_premium_targets_es_life_stage_warnings(
     client: TestClient,
+    pro_headers: dict[str, str],
 ) -> None:
     """Test Spanish life stage warnings specifically."""
     test_cases = [
@@ -106,9 +108,7 @@ def test_premium_targets_es_life_stage_warnings(
             "lang": "es",
         }
 
-        resp = client.post(
-            "/api/v1/premium/targets", json=payload, headers={"X-API-Key": "test_key"}
-        )
+        resp = client.post("/api/v1/pro/nutrition/targets", json=payload, headers=pro_headers)
         assert resp.status_code == 200
         assert resp.headers["content-type"].startswith("application/json")
 
@@ -131,6 +131,7 @@ def test_premium_targets_es_life_stage_warnings(
 
 def test_premium_targets_es_snapshot_values(
     client: TestClient,
+    pro_headers: dict[str, str],
 ) -> None:
     """Test that Spanish localization returns consistent values (snapshot test)."""
     payload = {
@@ -144,7 +145,7 @@ def test_premium_targets_es_snapshot_values(
         "lang": "es",
     }
 
-    resp = client.post("/api/v1/premium/targets", json=payload, headers={"X-API-Key": "test_key"})
+    resp = client.post("/api/v1/pro/nutrition/targets", json=payload, headers=pro_headers)
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("application/json")
 
@@ -176,6 +177,7 @@ def test_premium_targets_es_snapshot_values(
 
 def test_premium_targets_es_multilingual_consistency(
     client: TestClient,
+    pro_headers: dict[str, str],
 ) -> None:
     """Test that Spanish responses are consistent with other languages."""
     base_payload = {
@@ -194,9 +196,7 @@ def test_premium_targets_es_multilingual_consistency(
 
     for lang in languages:
         payload = {**base_payload, "lang": lang}
-        resp = client.post(
-            "/api/v1/premium/targets", json=payload, headers={"X-API-Key": "test_key"}
-        )
+        resp = client.post("/api/v1/pro/nutrition/targets", json=payload, headers=pro_headers)
         assert resp.status_code == 200
         assert resp.headers["content-type"].startswith("application/json")
         responses[lang] = resp.json()
@@ -222,6 +222,7 @@ def test_premium_targets_es_multilingual_consistency(
 
 def test_premium_targets_es_special_cases(
     client: TestClient,
+    pro_headers: dict[str, str],
 ) -> None:
     """Test Spanish localization for special cases."""
     # Test with pregnant woman
@@ -236,7 +237,7 @@ def test_premium_targets_es_special_cases(
         "lang": "es",
     }
 
-    resp = client.post("/api/v1/premium/targets", json=payload, headers={"X-API-Key": "test_key"})
+    resp = client.post("/api/v1/pro/nutrition/targets", json=payload, headers=pro_headers)
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("application/json")
 
@@ -262,7 +263,7 @@ def test_premium_targets_es_special_cases(
         "lang": "es",
     }
 
-    resp = client.post("/api/v1/premium/targets", json=payload, headers={"X-API-Key": "test_key"})
+    resp = client.post("/api/v1/pro/nutrition/targets", json=payload, headers=pro_headers)
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("application/json")
 
