@@ -23,6 +23,13 @@ import pytest
 from scripts.ops import staging_monitor as m
 
 
+def _assert_client_tls(context: object) -> None:
+    assert isinstance(context, ssl.SSLContext)
+    assert context.minimum_version == ssl.TLSVersion.TLSv1_2
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.check_hostname
+
+
 def _healthy(now: int) -> m.Json:
     return {
         "observed": now,
@@ -246,8 +253,9 @@ def test_https_has_no_redirect_or_secret_fallback(
             (tmp_path / name).write_text("synthetic")
 
     class Client:
-        def __init__(self, host: str, timeout: int) -> None:
+        def __init__(self, host: str, timeout: int, *, context: ssl.SSLContext) -> None:
             assert host == m.DOMAIN and timeout == 3
+            _assert_client_tls(context)
 
         def request(self, method: str, path: str, headers: dict[str, str]) -> None:
             assert method == "GET" and path == "/health/db"
@@ -337,6 +345,7 @@ def test_independent_sender_bounded_repeat_and_recovery(monkeypatch: pytest.Monk
     class Mail:
         def __init__(self, host: str, port: int, **kw: object) -> None:
             assert host == "smtp.resend.com" and port == 2465
+            _assert_client_tls(kw["context"])
 
         def __enter__(self) -> Mail:
             return self
@@ -415,15 +424,20 @@ def test_origin_tls_retains_host_and_sni(monkeypatch: pytest.MonkeyPatch) -> Non
         assert address == ("127.0.0.1", 443) and timeout == 3
         return Socket()
 
-    def wrap(raw: Socket, server_hostname: str) -> str:
+    contexts: list[ssl.SSLContext] = []
+
+    def wrap(context: ssl.SSLContext, raw: Socket, *, server_hostname: str) -> str:
+        assert context is contexts[0]
         assert isinstance(raw, Socket) and server_hostname == m.DOMAIN
         return "loopback"
 
     class Client:
         sock: str
 
-        def __init__(self, host: str, timeout: int) -> None:
+        def __init__(self, host: str, timeout: int, *, context: ssl.SSLContext) -> None:
             assert host == m.DOMAIN and timeout == 3
+            _assert_client_tls(context)
+            contexts.append(context)
 
         def request(self, method: str, path: str, headers: dict[str, str]) -> None:
             assert self.sock == "loopback" and method == "GET" and path == "/ready"
@@ -436,7 +450,7 @@ def test_origin_tls_retains_host_and_sni(monkeypatch: pytest.MonkeyPatch) -> Non
             pass
 
     monkeypatch.setattr(socket, "create_connection", dial)
-    monkeypatch.setattr(ssl, "create_default_context", lambda: SimpleNamespace(wrap_socket=wrap))
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", wrap)
     monkeypatch.setattr(http.client, "HTTPSConnection", Client)
     assert m._api("/ready", local=True) == "path"
     monkeypatch.setattr(m, "_api", lambda path, **kw: "path")

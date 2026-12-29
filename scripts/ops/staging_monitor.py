@@ -314,13 +314,20 @@ def _credential(name: str) -> str:
     return value
 
 
+def _tls_context() -> ssl.SSLContext:
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
+
+
 def _get(host: str, path: str, headers: dict[str, str], *, local: bool = False) -> tuple[int, Json]:
-    conn = http.client.HTTPSConnection(host, timeout=3)
+    context = _tls_context()
+    conn = http.client.HTTPSConnection(host, timeout=3, context=context)
     try:
         if local:
             # Keep the canonical Host and TLS server name for the loopback origin.
             with socket.create_connection(("127.0.0.1", 443), timeout=3) as raw:
-                conn.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=host)
+                conn.sock = context.wrap_socket(raw, server_hostname=host)
         conn.request("GET", path, headers=headers)
         reply = conn.getresponse()
         if reply.status != 200:
@@ -572,9 +579,7 @@ def _external_notice(events: dict[str, int], state: Json, now: int) -> None:
         + f'<p>Observed at {_utc(now)}. <a href="{RUNBOOK}">Staging runbook</a></p>',
         subtype="html",
     )
-    with smtplib.SMTP_SSL(
-        "smtp.resend.com", 2465, timeout=5, context=ssl.create_default_context()
-    ) as sender:
+    with smtplib.SMTP_SSL("smtp.resend.com", 2465, timeout=5, context=_tls_context()) as sender:
         sender.login("resend", _credential("external-smtp"))
         _check(not sender.send_message(message))
     for name, entry in due.items():
