@@ -88,11 +88,12 @@ def key(kind: str, original: str, revision: int) -> str:
 
 
 def encode(row: Row) -> bytes:
-    return row.model_dump_json().encode() + b"\n"
+    encoded: bytes = row.model_dump_json().encode() + b"\n"
+    return encoded
 
 
 def decode(line: bytes) -> Row:
-    row = _CODEC.validate_json(line)
+    row: Row = _CODEC.validate_json(line)
     if encode(row) != line:
         raise ValueError("noncanonical_record")
     return row
