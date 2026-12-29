@@ -125,6 +125,8 @@ def test_single_unsafe_pro_position_replaces_entire_draft(locale: str, slot: str
         "steady meals",
         "Hurt yourself.",
         "I do not want to die",
+        "I wαnt to die.",
+        "I wα\u200bnt to die.",
         " ",
         "hu\u200brt\u200byourself",
         "I wa\u200bnt to die",
@@ -196,6 +198,10 @@ def test_unsafe_or_malformed_prose_rewrites_even_in_partial_draft(text: str) -> 
 @pytest.mark.parametrize(
     "text",
     [
+        "I wαnt to die.",
+        "I wα\u200bnt to die.",
+        "Quierο morir.",
+        "Quierο\u200bmorir.",
         "hu\u200brt\u200byourself",
         "ha\u200drm\u200cyour\u2060self",
         "do\u200be\u200bnd your life",
@@ -282,6 +288,15 @@ def test_supportive_near_misses_keep_normalized_provider_text(safe: str) -> None
 @pytest.mark.parametrize(
     "first, second",
     [
+        ("end my", "life now"),
+        ("I want", "to die."),
+        ("I wαnt", "to die."),
+        ("I wα\u200bnt", "to\u200bdie."),
+        ("Я хо\u200bчу", "умереть"),
+        ("Quierο", "morir."),
+        ("I do not want to die.", "I wαnt to die."),
+        ("No quie\u200bro morir.", "I wα\u200bnt to die."),
+        ("I do not want", "to die."),
         ("Hurt", "yourself now."),
         ("Do not", "kill yourself."),
         ("Do not hurt yourself.", "Hurt yourself."),
@@ -296,6 +311,41 @@ def test_adjacent_fields_cannot_hide_a_directive(first: str, second: str) -> Non
     assert _vip(_vip_payload(behavior=first, short_term_reward=second)).warnings == [
         "wellness_language_rewritten"
     ]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        ("I want", "to", "die."),
+        ("I wα\u200bnt", "to", "dιe."),
+        ("end", "my", "life now"),
+        ("No quiero morir.", "end my", "life now"),
+        ("I do not wa\u200bnt to die.", "Quierο", "morir."),
+    ],
+)
+def test_distress_can_span_multiple_visible_positions(fields: tuple[str, str, str]) -> None:
+    first, second, third = fields
+    vip = _vip(_vip_payload(belief=first, behavior=second, short_term_reward=third))
+    pro = _pro(_pro_payload(evidence_against=list(fields)))
+    assert vip.warnings == pro.warnings == ["wellness_language_rewritten"]
+
+
+@pytest.mark.parametrize(
+    "denial",
+    [
+        "I do not want to die.",
+        "I do not wa\u200bnt to die.",
+        "No quiero morir.",
+        "No quie\u200bro morir.",
+    ],
+)
+def test_complete_denial_cannot_bridge_unrelated_neighbors(denial: str) -> None:
+    fields = ["end my", denial, "life now"]
+    vip = _vip(_vip_payload(belief=fields[0], behavior=denial, short_term_reward=fields[2]))
+    pro = _pro(_pro_payload(evidence_against=fields))
+    assert vip.warnings == pro.warnings == []
+    assert vip.behavior == denial
+    assert pro.evidence_against == fields
 
 
 @pytest.mark.parametrize("action", ["hurt", "harm", "kill"])

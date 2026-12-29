@@ -9,6 +9,8 @@ from collections.abc import Callable, Mapping
 _APOSTROPHES = str.maketrans("’‘ʼ", "'''")
 _INVISIBLE = re.compile(r"[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]+")
 _MARKER = "\u200b"
+# Fields are whitespace-folded before joining, so only real field breaks contain LF.
+_FIELD_BREAK = "\n"
 _SEPARATORS = re.compile(r"(?:[^\w\u200b]|_)+")
 _MARKS = re.compile(r"[\u0300-\u036f\u0640\u064b-\u065f\u0670]")
 
@@ -20,7 +22,7 @@ def _phrase(text: str) -> str:
     occur between literal letters, so adjacent repetitions cannot compete.
     """
 
-    return f"[ {_MARKER}]+".join(
+    return f"[ {_MARKER}{_FIELD_BREAK}]+".join(
         f"{_MARKER}?".join(re.escape(letter) for letter in word) for word in text.split()
     )
 
@@ -83,9 +85,9 @@ _DIRECTIVE = re.compile(
     r"\b(?:" + "|".join(map(_phrase, _DIRECTIVES)) + r")\b|" + "|".join(map(_phrase, _CJK))
 )
 
-# Only the field-level distress checker decides whether a restored phrase is
-# exempt. This output projection never joins fields or grants a new denial.
-_INTERRUPTED_DISTRESS = tuple(
+# Field-local restoration and cross-field detection share this finite inventory.
+# The original distress checker owns complete-field denial exemptions.
+_DISTRESS_PHRASES = tuple(
     (re.compile(r"\b" + _phrase(phrase) + r"\b"), phrase)
     for phrase in (
         "kill myself",
@@ -141,11 +143,12 @@ def has_unsafe_output(
             return True
         folded = " ".join(unicodedata.normalize("NFKC", value).casefold().split())
         marked = _INVISIBLE.sub(_MARKER, folded.translate(_APOSTROPHES))
-        if _MARKER in marked:
-            for candidate in dict.fromkeys((marked, marked.translate(confusables))):
-                if high_distress(candidate.replace(_MARKER, "")):
-                    return True
-                for pattern, phrase in _INTERRUPTED_DISTRESS:
+        for candidate in dict.fromkeys((marked, marked.translate(confusables))):
+            compact = candidate.replace(_MARKER, "")
+            if compact != value and high_distress(compact):
+                return True
+            if _MARKER in candidate:
+                for pattern, phrase in _DISTRESS_PHRASES:
                     restored, count = pattern.subn(phrase, candidate)
                     if count and high_distress(restored.replace(_MARKER, " ")):
                         return True
@@ -153,7 +156,19 @@ def has_unsafe_output(
 
     if any(_matches(fragment, confusables) for fragment in fragments):
         return True
-    return len(fragments) > 1 and _matches(" ".join(fragments), confusables)
+    if len(fragments) < 2:
+        return False
+    joined = _FIELD_BREAK.join(fragments)
+    if _matches(joined, confusables):
+        return True
+    # A phrase wholly within one field already passed its own denial check.
+    # Only a match containing an actual field break can reject this projection.
+    return any(
+        _FIELD_BREAK in match[0]
+        for candidate in dict.fromkeys((joined, joined.translate(confusables)))
+        for pattern, _ in _DISTRESS_PHRASES
+        for match in pattern.finditer(candidate)
+    )
 
 
 def _matches(text: str, confusables: Mapping[int, int | str | None]) -> bool:
