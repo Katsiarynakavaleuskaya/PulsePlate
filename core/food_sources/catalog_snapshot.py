@@ -167,7 +167,7 @@ class Snapshots:
         catalog = store.read(generation)
         if catalog.generation != generation:
             raise Unavailable("wrong_generation")
-        fingerprint = digest(catalog)
+        fingerprint: str = digest(catalog)
         raw = catalog.model_dump_json().encode()
         manager = SnapshotManager(self.root)
         target = self.root / fingerprint
