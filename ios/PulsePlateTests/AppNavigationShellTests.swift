@@ -6,6 +6,8 @@ import XCTest
 
 @MainActor
 final class AppNavigationShellTests: XCTestCase {
+    private let healthUsageKey: String = "NSHealthShareUsageDescription"
+
     private let approvedSections: [AppSection] = [
         .home,
         .bmi,
@@ -250,6 +252,67 @@ final class AppNavigationShellTests: XCTestCase {
         XCTAssertTrue(second.hk.isAuthorized)
     }
 
+    func testUnavailableHealthKitNeverCreatesAStoreOrReturnsSyntheticValues() async {
+        var creationCount = 0
+        let manager = HealthKitManager(
+            isHealthDataAvailable: { false },
+            makeStore: {
+                creationCount += 1
+                return nil
+            }
+        )
+        XCTAssertFalse(manager.isAvailable)
+        manager.requestAuthorization()
+        XCTAssertFalse(manager.isAuthorized)
+        guard case .notAvailable? = manager.error as? HealthKitError else {
+            return XCTFail("Unavailable authorization must fail before requesting data")
+        }
+
+        let day = Date(timeIntervalSince1970: 1_700_000_000)
+        let reads: [@MainActor () async throws -> Void] = [
+            { _ = try await manager.fetchDailyTotals(for: day) },
+            { _ = try await manager.fetchWeekTotals(weekOf: day) },
+            { _ = try await manager.fetchLatestBodyMass() },
+        ]
+        for read in reads {
+            do {
+                try await read()
+                XCTFail("Unavailable HealthKit must not return a value")
+            } catch HealthKitError.notAvailable {
+                // Expected for each entry point.
+            } catch {
+                XCTFail("Unexpected HealthKit error: \(error)")
+            }
+        }
+        XCTAssertEqual(creationCount, 0)
+    }
+
+    func testUnavailableHealthCopyResolvesInEverySupportedLocale() throws {
+        // Read each compiled table directly so language fallback cannot mask missing copy.
+        let resources = try XCTUnwrap(Bundle.main.resourceURL)
+        let files = FileManager.default
+        let entries = try files.contentsOfDirectory(atPath: resources.path)
+        var locales: Set<String> = ["en", "ru", "es"]
+        for entry in entries where entry.hasSuffix(".lproj") && entry != "Base.lproj" {
+            let directory = resources.appendingPathComponent(entry)
+            let table = directory.appendingPathComponent("Localizable.strings")
+            if files.fileExists(atPath: table.path) {
+                locales.insert(directory.deletingPathExtension().lastPathComponent)
+            }
+        }
+
+        for locale in locales.sorted() {
+            let url = resources.appendingPathComponent("\(locale).lproj/Localizable.strings")
+            let data = try Data(contentsOf: url)
+            let plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+            let table = try XCTUnwrap(plist as? [String: String], locale)
+            let copy = try XCTUnwrap(table["health_unavailable"], locale)
+            XCTAssertFalse(copy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, locale)
+            XCTAssertNotEqual(copy, "health_unavailable", locale)
+            XCTAssertNotEqual(copy, table["health_permission_message"], locale)
+        }
+    }
+
     func testTechnicalProfileUIIsCompileTimeDebugOnlyAndNeverATab() throws {
         let rootSource = try source(at: "ios/PulsePlate/Views/RootTabs.swift")
         let progressSource = try source(at: "ios/PulsePlate/Views/ProgressView.swift")
@@ -440,6 +503,73 @@ final class AppNavigationShellTests: XCTestCase {
         for (key, value) in expected {
             XCTAssertEqual(spanish[key], value)
             XCTAssertFalse(try XCTUnwrap(spanish[key]).contains("BMI"))
+        }
+    }
+
+    func testBMIResultLanguageDefaultsToSupportedAppLanguageOnly() {
+        for language in ["en", "ru", "es"] {
+            XCTAssertEqual(BMICalculatorScreen.defaultResultLanguage(for: language), language)
+        }
+        for language in ["", "fr", "de"] {
+            XCTAssertEqual(BMICalculatorScreen.defaultResultLanguage(for: language), "en")
+        }
+    }
+
+    func testBMIValidationAndServerErrorsExcludeThePreviousResultAndPaywall() throws {
+        let screen = normalizedWhitespace(try source(at: "ios/PulsePlate/Screens/BMICalculatorScreen.swift"))
+        let exclusiveStates = #"if let validationKey \{[^{}]+\} else if let err = vm\.error \{[^{}]+\} else if let res = vm\.result \{"#
+        XCTAssertEqual(try regexMatchCount(exclusiveStates, in: screen), 1)
+        XCTAssertTrue(screen.contains("if let hook = res.softPaywall { SoftPaywallHookView("))
+    }
+
+    func testBMIAndNutritionDetailsUseAppCopyAndLocalizedServingValues() throws {
+        let bmi = try source(at: "ios/PulsePlate/Screens/BMICalculatorScreen.swift")
+        let plate = try source(at: "ios/PulsePlate/Views/PlateView.swift")
+        let bmiKeys = [
+            "bmi.input.title", "bmi.input.unspecified", "bmi.input.result_language",
+            "pro.profile.weight_kg", "pro.profile.height_cm", "pro.profile.age_years",
+            "pro.profile.sex", "sex.female", "sex.male", "language_name_en",
+            "language_name_ru", "language_name_es", "bmi.calculate.cta", "bmi.calculate.loading",
+            "bmi.validation.invalid_input", "bmi.result.title", "bmi.result.category",
+            "bmi.result.group", "bmi.result.visualization", "bmi.result.ranges",
+        ]
+        let detailKeys = [
+            "plate.details.title", "plate.details.overall", "progress.chart.completion",
+            "plate.details.segments", "plate.details.servings_format",
+        ]
+        for key in bmiKeys { XCTAssertTrue(bmi.contains("\"\(key)\""), key) }
+        for key in detailKeys { XCTAssertTrue(plate.contains("\"\(key)\""), key) }
+        XCTAssertTrue(bmi.contains("lang: resultLanguage"))
+        XCTAssertTrue(bmi.contains("Text(res.interpretation)"))
+
+        for (locale, expected) in [
+            ("en", "1.5 of 2.5 servings"), ("ru", "Порции — 1,5 из 2,5"), ("es", "Raciones — 1,5 de 2,5"),
+        ] {
+            let values = try localizationTable(locale: locale)
+            for key in bmiKeys + detailKeys {
+                let copy = try XCTUnwrap(values[key], "\(locale): \(key)")
+                XCTAssertFalse(copy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, key)
+                XCTAssertNotEqual(copy, key)
+            }
+            let format = try XCTUnwrap(values["plate.details.servings_format"])
+            XCTAssertEqual(String(format: format, locale: Locale(identifier: locale), 1.5, 2.5), expected)
+        }
+    }
+
+    func testTodayActionsKeepDistinctLocalizedAccessibilityLabels() throws {
+        let plate = normalizedWhitespace(try source(at: "ios/PulsePlate/Views/PlateView.swift"))
+        XCTAssertFalse(plate.contains(#".accessibilityLabel("Plate Screen")"#))
+        for action in ["add_meal", "view_details"] {
+            let label = #".accessibilityLabel(Text(localized("plate.preview.\#(action)")))"#
+            let identifier = #".accessibilityIdentifier("appstore.plate.\#(action)")"#
+            XCTAssertTrue(plate.contains("\(label) \(identifier)"), action)
+        }
+        for locale in ["en", "ru", "es"] {
+            let values = try localizationTable(locale: locale)
+            let add = try XCTUnwrap(values["plate.preview.add_meal"])
+            let details = try XCTUnwrap(values["plate.preview.view_details"])
+            XCTAssertFalse(add.isEmpty || details.isEmpty)
+            XCTAssertNotEqual(add, details, locale)
         }
     }
 
@@ -653,7 +783,7 @@ final class AppNavigationShellTests: XCTestCase {
         let localizedInfo = try propertyListDictionary(
             at: "ios/PulsePlate/en.lproj/InfoPlist.strings"
         )
-        let purpose = try XCTUnwrap(localizedInfo["NSHealthShareUsageDescription"] as? String)
+        let purpose = try XCTUnwrap(localizedInfo[healthUsageKey] as? String)
         XCTAssertFalse(purpose.isEmpty)
 
         for (configuration, baseURL, permitsLocalHTTP) in [
@@ -672,7 +802,7 @@ final class AppNavigationShellTests: XCTestCase {
                 info["UIApplicationSceneManifest"] as? [String: Bool],
                 ["UIApplicationSupportsMultipleScenes": false]
             )
-            XCTAssertEqual(info["NSHealthShareUsageDescription"] as? String, purpose)
+            XCTAssertEqual(info[healthUsageKey] as? String, purpose)
             XCTAssertEqual(info["BASE_URL"] as? String, baseURL)
             XCTAssertEqual(
                 info["NSAppTransportSecurity"] as? [String: Bool],
@@ -722,6 +852,27 @@ final class AppNavigationShellTests: XCTestCase {
             let settings = try XCTUnwrap(objects[configurationID]?["buildSettings"] as? [String: Any])
             XCTAssertEqual(settings["INFOPLIST_FILE"] as? String, "PulsePlate/Info-\(name).plist")
             XCTAssertEqual(settings["GENERATE_INFOPLIST_FILE"] as? String, "NO")
+            XCTAssertEqual(settings["SUPPORTED_PLATFORMS"] as? String, "iphoneos iphonesimulator macosx")
+            XCTAssertEqual(settings["SUPPORTS_MACCATALYST"] as? String, "YES")
+            XCTAssertEqual(settings["TARGETED_DEVICE_FAMILY"] as? String, "1,2")
+            XCTAssertEqual(settings["CODE_SIGN_ENTITLEMENTS"] as? String, "PulsePlate/PulsePlate.entitlements")
+            XCTAssertEqual(settings["INFOPLIST_FILE[sdk=macosx*]"] as? String, "MacCatalyst/Info.plist")
+            let healthSetting = "INFOPLIST_KEY_\(healthUsageKey)"
+            let mobilePurpose = try XCTUnwrap(settings[healthSetting] as? String)
+            XCTAssertFalse(mobilePurpose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertEqual(settings["\(healthSetting)[sdk=macosx*]"] as? String, "")
+            XCTAssertEqual(
+                settings["CODE_SIGN_ENTITLEMENTS[sdk=macosx*]"] as? String,
+                "MacCatalyst/PulsePlate.entitlements"
+            )
+            XCTAssertEqual(
+                settings["EXCLUDED_SOURCE_FILE_NAMES[sdk=macosx*]"] as? String,
+                "$(inherited) InfoPlist.strings"
+            )
+            XCTAssertEqual(
+                settings["MAC_CATALYST_BASE_URL[sdk=macosx*]"] as? String,
+                name == "Debug" ? "http://127.0.0.1:8000" : "https://pulseplate.app"
+            )
         }
 
         let groupIDs = try XCTUnwrap(target["fileSystemSynchronizedGroups"] as? [String])
@@ -741,6 +892,22 @@ final class AppNavigationShellTests: XCTestCase {
             infoExclusions,
             Set(["Info-Debug.plist", "Info-Release.plist", "Info.plist", "Views/Info-Debug.plist"])
         )
+    }
+
+    func testCatalystBundleRequiresOnlySandboxAndOutboundNetwork() throws {
+        let info = try propertyListDictionary(at: "ios/MacCatalyst/Info.plist")
+        XCTAssertEqual(info["BASE_URL"] as? String, "$(MAC_CATALYST_BASE_URL)")
+        XCTAssertEqual(info["CFBundleDisplayName"] as? String, "PulsePlate")
+        XCTAssertFalse(info.keys.contains { $0.hasPrefix("NSHealth") })
+        XCTAssertEqual(
+            info["NSAppTransportSecurity"] as? [String: Bool],
+            ["NSAllowsArbitraryLoads": false]
+        )
+        let entitlements = try propertyListDictionary(at: "ios/MacCatalyst/PulsePlate.entitlements")
+        XCTAssertEqual(entitlements as? [String: Bool], [
+            "com.apple.security.app-sandbox": true,
+            "com.apple.security.network.client": true,
+        ])
     }
 
     private func propertyListDictionary(at relativePath: String) throws -> [String: Any] {
