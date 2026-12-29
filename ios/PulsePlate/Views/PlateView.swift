@@ -64,6 +64,7 @@ struct MealEntryView: View {
 }
 
 struct NutritionDetailsView: View {
+    @ObservedObject private var localization = LocalizationManager.shared
     let segments: [NutritionSegment]
     let progress: Double
 
@@ -73,11 +74,11 @@ struct NutritionDetailsView: View {
 
     var body: some View {
         List {
-            Section("Overall") {
-                Text("Completion: \(Int((clampedProgress * 100).rounded()))%")
+            Section(localization.localized("plate.details.overall")) {
+                Text("\(localization.localized("progress.chart.completion")): \(Int((clampedProgress * 100).rounded()))%")
             }
 
-            Section("Segments") {
+            Section(localization.localized("plate.details.segments")) {
                 ForEach(segments.indices, id: \.self) { index in
                     let segment = segments[index]
                     VStack(alignment: .leading, spacing: 6) {
@@ -85,7 +86,8 @@ struct NutritionDetailsView: View {
                             .font(.headline)
                         Text(
                             String(
-                                format: "%.1f / %.1f servings",
+                                format: localization.localized("plate.details.servings_format"),
+                                locale: Locale(identifier: localization.currentLanguage),
                                 segment.currentValue,
                                 segment.targetValue
                             )
@@ -96,7 +98,7 @@ struct NutritionDetailsView: View {
                 }
             }
         }
-        .navigationTitle("Nutrition Details")
+        .navigationTitle(localization.localized("plate.details.title"))
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -286,11 +288,13 @@ struct PlateViewPP: View {
             PPButton(localized("plate.preview.add_meal"), variant: .secondary, fullWidth: true) {
               handlePrimaryCTA(.addMeal)
             }
+            .accessibilityLabel(Text(localized("plate.preview.add_meal")))
             .accessibilityIdentifier("appstore.plate.add_meal")
 
             PPButton(localized("plate.preview.view_details"), variant: .primary, fullWidth: true) {
               handlePrimaryCTA(.viewDetails)
             }
+            .accessibilityLabel(Text(localized("plate.preview.view_details")))
             .accessibilityIdentifier("appstore.plate.view_details")
           }
           .padding(.horizontal)
@@ -301,7 +305,6 @@ struct PlateViewPP: View {
         .padding(.horizontal)
         .padding(.bottom, PPDesignTokens.Spacing.small)
       }
-      .accessibilityLabel("Plate Screen")
       .onAppear {
         if isAppStoreScreenshotMode {
           nutritionService.loadMockData()

@@ -15,6 +15,7 @@
 "week_chart_accessibility" = "Weekly energy chart";
 "weight_label" = "Weight";
 "unit_kg" = "kg";
+"health_unavailable" = "Health data is unavailable on this device.";
 "health_permission_message" = "Allow access to Health to display nutrition and progress.";
 "week_refresh" = "Refresh week";
 "health_request" = "Request HealthKit access";
@@ -129,6 +130,19 @@
 "home.action.shopping.title" = "Shopping list";
 "home.action.shopping.detail" = "Build from an available weekly plan.";
 "home.action.retry.title" = "Try again";
+"bmi.input.title" = "Your details";
+"bmi.input.unspecified" = "Not specified";
+"bmi.input.result_language" = "Result language";
+"bmi.validation.invalid_input" = "Check your weight, height and age.";
+"bmi.result.title" = "Result";
+"bmi.result.category" = "Category";
+"bmi.result.group" = "Group";
+"bmi.result.visualization" = "Chart type";
+"bmi.result.ranges" = "Ranges";
+"plate.details.title" = "Nutrition details";
+"plate.details.overall" = "Overview";
+"plate.details.segments" = "Food groups";
+"plate.details.servings_format" = "%.1f of %.1f servings";
 "bmi.calculate.cta" = "Calculate";
 "bmi.calculate.loading" = "Loading...";
 "plate.preview.title" = "Today's plate";

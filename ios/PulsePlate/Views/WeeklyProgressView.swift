@@ -29,7 +29,10 @@ struct WeeklyProgressView: View {
         Group {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if hk.isAuthorized {
+                    if !hk.isAvailable {
+                        Text(LocalizationManager.shared.localized("health_unavailable"))
+                            .foregroundStyle(.secondary)
+                    } else if hk.isAuthorized {
                         if week.isEmpty {
                             Text(LocalizationManager.shared.localized("week_no_data"))
                                 .foregroundStyle(.secondary)
@@ -72,18 +75,20 @@ struct WeeklyProgressView: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    Button(hk.isAuthorized ? LocalizationManager.shared.localized("week_refresh") : LocalizationManager.shared.localized("health_request")) {
-                        if hk.isAuthorized { Task { await reloadWeek() } }
-                        else { hk.requestAuthorization() }
+                    if hk.isAvailable {
+                        Button(LocalizationManager.shared.localized(hk.isAuthorized ? "week_refresh" : "health_request")) {
+                            if hk.isAuthorized { Task { await reloadWeek() } }
+                            else { hk.requestAuthorization() }
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
-                    .buttonStyle(.borderedProminent)
                 }
                 .padding()
             }
             .navigationTitle(LocalizationManager.shared.localized("week_title"))
         }
         .task {
-            if hk.isAuthorized {
+            if hk.isAvailable && hk.isAuthorized {
                 await reloadWeek()
             }
         }

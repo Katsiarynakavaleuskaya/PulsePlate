@@ -22,6 +22,7 @@
 "week_chart_accessibility" = "График энергии за неделю";
 "weight_label" = "Вес";
 "unit_kg" = "кг";
+"health_unavailable" = "Данные приложения «Здоровье» недоступны на этом устройстве.";
 "health_permission_message" = "Разрешите доступ к Health для отображения питания и прогресса.";
 "week_refresh" = "Обновить неделю";
 "health_request" = "Запросить доступ к HealthKit";
@@ -145,6 +146,19 @@
 "home.action.shopping.title" = "Список покупок";
 "home.action.shopping.detail" = "Соберите список из доступного недельного плана.";
 "home.action.retry.title" = "Повторить";
+"bmi.input.title" = "Ваши данные";
+"bmi.input.unspecified" = "Не указан";
+"bmi.input.result_language" = "Язык результата";
+"bmi.validation.invalid_input" = "Проверьте вес, рост и возраст.";
+"bmi.result.title" = "Результат";
+"bmi.result.category" = "Категория";
+"bmi.result.group" = "Группа";
+"bmi.result.visualization" = "Тип диаграммы";
+"bmi.result.ranges" = "Диапазоны";
+"plate.details.title" = "Питание за день";
+"plate.details.overall" = "Обзор";
+"plate.details.segments" = "Группы продуктов";
+"plate.details.servings_format" = "Порции — %.1f из %.1f";
 "bmi.calculate.cta" = "Рассчитать";
 "bmi.calculate.loading" = "Расчет...";
 "plate.preview.title" = "Сегодняшняя тарелка";
