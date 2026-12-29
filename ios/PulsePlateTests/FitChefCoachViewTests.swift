@@ -273,6 +273,15 @@ final class FitChefCoachViewTests: XCTestCase {
 
     func testStaticSourceUsesLazyGenericNavigationAndStableAccessibilityIdentifiers() throws {
         let source = try fitChefCoachSource()
+        let navyNavigation = """
+            .navigationTitle(localized("fitchef.coach_hub.navigation.title"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            """
+        XCTAssertTrue(source.filter { !$0.isWhitespace }.contains(
+            navyNavigation.filter { !$0.isWhitespace }
+        ))
         let requiredFragments = [
             "struct FitChefCoachView<AIGuidanceDestination: View, "
                 + "PlanningDirectionDestination: View>: View",
@@ -287,7 +296,7 @@ final class FitChefCoachViewTests: XCTestCase {
             "var body: some View {\n        build()\n    }",
             "ScrollView {",
             "PPCard {",
-            "Image(\"FitChef\")",
+            "Image(ppRequiredBundleAsset: \"FitChef\")",
             ".frame(maxWidth: 650)",
             "PPAccessibility.minimumTouchTarget",
             "@Environment(\\.dynamicTypeSize) private var dynamicTypeSize",
@@ -535,15 +544,15 @@ final class FitChefCoachViewTests: XCTestCase {
     private var frozenLocalizationValues: [String: [String: String]] {
         [
             "en": [
-                "fitchef.coach_hub.navigation.title": "FitChef Coach",
+                "fitchef.coach_hub.navigation.title": "PulsePlate Assistant",
                 "fitchef.coach_hub.header.title": "How would you like to continue?",
                 "fitchef.coach_hub.header.description":
                     "You stay in control of what happens next.",
-                "fitchef.coach_hub.ai_guidance.title": "Ask FitChef",
+                "fitchef.coach_hub.ai_guidance.title": "Ask the assistant",
                 "fitchef.coach_hub.ai_guidance.detail":
                     "Ask a wellness question and receive AI-generated guidance.",
                 "fitchef.coach_hub.ai_guidance.accessibility_hint":
-                    "Opens Ask FitChef.",
+                    "Opens the screen for asking a question.",
                 "fitchef.coach_hub.planning_direction.title": "Where to start?",
                 "fitchef.coach_hub.planning_direction.detail":
                     "You choose: Today or This week.",
@@ -551,15 +560,15 @@ final class FitChefCoachViewTests: XCTestCase {
                     "Opens choices for Today or This week.",
             ],
             "ru": [
-                "fitchef.coach_hub.navigation.title": "FitChef Coach",
+                "fitchef.coach_hub.navigation.title": "Помощник PulsePlate",
                 "fitchef.coach_hub.header.title": "Как вы хотите продолжить?",
                 "fitchef.coach_hub.header.description":
                     "Вы сами решаете, что делать дальше.",
-                "fitchef.coach_hub.ai_guidance.title": "Спросить FitChef",
+                "fitchef.coach_hub.ai_guidance.title": "Задать вопрос",
                 "fitchef.coach_hub.ai_guidance.detail":
                     "Задайте вопрос о благополучии и получите AI-подсказку.",
                 "fitchef.coach_hub.ai_guidance.accessibility_hint":
-                    "Открывает экран «Спросить FitChef».",
+                    "Открывает экран, где можно задать вопрос помощнику.",
                 "fitchef.coach_hub.planning_direction.title": "С чего начать?",
                 "fitchef.coach_hub.planning_direction.detail":
                     "Вы сами выбираете: «Сегодня» или «Неделя».",
@@ -567,15 +576,15 @@ final class FitChefCoachViewTests: XCTestCase {
                     "Открывает выбор «Сегодня» или «Неделя».",
             ],
             "es": [
-                "fitchef.coach_hub.navigation.title": "FitChef Coach",
+                "fitchef.coach_hub.navigation.title": "Asistente de PulsePlate",
                 "fitchef.coach_hub.header.title": "¿Cómo quieres continuar?",
                 "fitchef.coach_hub.header.description":
                     "Tú decides qué hacer a continuación.",
-                "fitchef.coach_hub.ai_guidance.title": "Preguntar a FitChef",
+                "fitchef.coach_hub.ai_guidance.title": "Preguntar al asistente",
                 "fitchef.coach_hub.ai_guidance.detail":
                     "Haz una pregunta de bienestar y recibe orientación generada por AI.",
                 "fitchef.coach_hub.ai_guidance.accessibility_hint":
-                    "Abre «Preguntar a FitChef».",
+                    "Abre la pantalla para hacer una pregunta.",
                 "fitchef.coach_hub.planning_direction.title":
                     "¿Por dónde quieres empezar?",
                 "fitchef.coach_hub.planning_direction.detail":

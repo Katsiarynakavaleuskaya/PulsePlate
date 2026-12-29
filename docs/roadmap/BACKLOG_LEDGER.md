@@ -23,6 +23,35 @@ If it is not recorded here — it does not exist.
 
 ## Open Items
 
+<a id="ledger-p1-brand-b01"></a>
+- [ ] BRAND-B01 — Integrate the approved Apple icon, in-app mark and assistant artwork
+  - Owner: agent-coordinator / iOS
+  - Priority: P1
+  - Target PR: BRAND-B01 Apple integration
+  - Status: In progress. The owner approved the artwork. App acceptance and merge remain open.
+  - Reason: Verify the transfer separately from artistic approval. Reconcile account consent copy after #2521 and locale coverage with #2520. CAB-09 owns the separate Mac application.
+  - Evidence: [Apple B01 inventory](../design/FITCHEF_MASCOT_ASSET_CANON.md#brand-b01-apple-artwork), [iOS checks](../../ios/AGENTS.md#conventions).
+  - DoD: Verify the 18 icon slots, 15 P01 files, eight assistant roles, both mark placements, retained photos and installed app on iPhone and iPad. Record each of the 12 Apple locales plus existing Spanish on both families, distinguishing isolated language review from app availability, VoiceOver and navigation. Preserve access, internal keys and prior consent behavior. Require current-head checks, review, owner-authorized merge and post-merge evidence before closure. Track the missing recipe action separately below.
+
+<a id="ledger-p1-brand-b01-recipe-43-2"></a>
+- [ ] Recipe 43.2 — Connect the assistant portrait to an authorized recipe action
+  - Owner: menu product owner / iOS
+  - Priority: P1
+  - Target PR: menu recipe card 43.2
+  - Status: Waiting for the user-facing recipe screen and an authorized action.
+  - Reason: B01 has no confirmed route to 43.2. The Today decoration grants no chat access.
+  - Evidence: [B01 placement boundary](../design/FITCHEF_MASCOT_ASSET_CANON.md#brand-b01-apple-artwork), [assistant foundation](../contracts/FITCHEF_INITIATIVE_FOUNDATION.md).
+  - DoD: Prove the route and entitlement checks before exposing a control. Use the separate approved companion export to the right of the wrapping title, at 97 pt compact and 125 pt wide, with one accessible portrait target and the blue three-dot indicator. Verify the portion action, question field and return to two servings with expanded ingredients and restored focus. Retain iPhone and iPad captures and FREE, PRO and VIP access evidence.
+
+<a id="ledger-p2-assistant-personal-name"></a>
+- [ ] Assistant personalization — Let the user choose, change or remove a personal name
+  - Owner: product owner / iOS / privacy
+  - Priority: P2
+  - Target PR: assistant name personalization
+  - Status: Awaiting a separate product decision.
+  - Reason: The [B01 Apple artwork](../design/FITCHEF_MASCOT_ASSET_CANON.md#brand-b01-apple-artwork) establishes a shared public role. Personal naming requires its own storage, deletion and localization decisions.
+  - DoD: Approve the data lifecycle and localized fallback, then test opt-in naming, editing, removal, accessible speech and restoration of the default role without changing artwork, technical identifiers or access.
+
 <a id="ledger-p1-caddy-frontend-source"></a>
 - [ ] CADDY-01 — Qualify authored frontend source changes before merge
   - Owner: dev-operator / agent-coordinator

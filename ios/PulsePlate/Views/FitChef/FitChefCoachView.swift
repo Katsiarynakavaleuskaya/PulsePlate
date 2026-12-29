@@ -72,6 +72,8 @@ struct FitChefCoachView<AIGuidanceDestination: View, PlanningDirectionDestinatio
         .background(PPDesignTokens.Brand.navy.ignoresSafeArea())
         .navigationTitle(localized("fitchef.coach_hub.navigation.title"))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
         .accessibilityIdentifier("fitchef.coach_hub.screen")
     }
 
@@ -125,7 +127,8 @@ struct FitChefCoachView<AIGuidanceDestination: View, PlanningDirectionDestinatio
     }
 
     private var fitChefImage: some View {
-        Image("FitChef")
+        Image(ppRequiredBundleAsset: "FitChef")
+            .renderingMode(.original)
             .resizable()
             .scaledToFit()
             .frame(width: fitChefImageSize, height: fitChefImageSize)

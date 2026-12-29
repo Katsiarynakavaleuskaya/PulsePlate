@@ -27,16 +27,16 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
         }
     }
 
-    func testDerivedFilesMatchTheApprovedV5Inventory() throws {
+    func testDerivedFilesMatchApprovedB01AndRetainedV5Inventory() throws {
         let root = try repositoryRoot()
         for asset in Self.assets.flatMap(\.files) {
             let url = root.appendingPathComponent(asset.runtimeCandidatePath)
-            let data = try Data(contentsOf: url)
+            let data = try regularFileData(at: url)
 
             XCTAssertLessThanOrEqual(
                 data.count,
                 512_000,
-                "V5 runtime asset exceeds the frozen 500 KiB ceiling: \(asset.filename)"
+                "Runtime asset exceeds the frozen 500 KiB ceiling: \(asset.filename)"
             )
             XCTAssertEqual(sha256(data), asset.outputSHA256, asset.filename)
 
@@ -50,7 +50,7 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
 
             let image = try XCTUnwrap(UIImage(contentsOfFile: url.path))
             let cgImage = try XCTUnwrap(image.cgImage)
-            XCTAssertFalse(hasAlpha(cgImage.alphaInfo), asset.filename)
+            XCTAssertEqual(hasAlpha(cgImage.alphaInfo), asset.fileExtension == "png", asset.filename)
         }
     }
 
@@ -58,7 +58,7 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
         let root = try repositoryRoot()
         for asset in Self.assets.flatMap(\.files) {
             let url = root.appendingPathComponent(asset.runtimeCandidatePath)
-            let data = try Data(contentsOf: url)
+            let data = try regularFileData(at: url)
             let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
             let properties = try XCTUnwrap(
                 CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
@@ -77,7 +77,8 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
                 embeddedICCProfile = try assertFrozenPNGContract(
                     data,
                     properties: properties,
-                    filename: asset.filename
+                    filename: asset.filename,
+                    profile: asset.profile
                 )
             case "jpg":
                 embeddedICCProfile = try assertFrozenJPEGContract(
@@ -86,21 +87,19 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
                     filename: asset.filename
                 )
             default:
-                XCTFail("Unsupported V5 asset format: \(asset.filename)")
+                XCTFail("Unsupported asset format: \(asset.filename)")
                 continue
             }
 
-            XCTAssertEqual(embeddedICCProfile.count, Self.sRGBICCProfileByteCount)
-            XCTAssertEqual(
-                sha256(embeddedICCProfile),
-                Self.sRGBICCProfileSHA256,
-                asset.filename
-            )
+            XCTAssertEqual(embeddedICCProfile.count, asset.profile.rawValue, asset.filename)
+            if let expectedHash = asset.profile.sha256 {
+                XCTAssertEqual(sha256(embeddedICCProfile), expectedHash, asset.filename)
+            }
         }
     }
 
     @MainActor
-    func testEveryV5AssetResolvesAndDecodesFromTheAppBundle() throws {
+    func testEveryApprovedAssetResolvesAndDecodesFromTheAppBundle() throws {
         // Xcode thins the installed catalog to the destination's display scale.
         // Repository tests cover all three source renditions; this proves the
         // rendition actually installed on the current iPhone/iPad destination.
@@ -114,7 +113,7 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
                     })
                     let image = try XCTUnwrap(
                         UIImage(named: catalog.key, in: .main, compatibleWith: traits),
-                        "Missing V5 catalog key: \(catalog.key)"
+                        "Missing B01 catalog key: \(catalog.key)"
                     )
                     let cgImage = try XCTUnwrap(image.cgImage)
                     XCTAssertEqual(image.scale, CGFloat(scale), catalog.key)
@@ -123,7 +122,7 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
                     XCTAssertEqual(cgImage.width, asset.width / 3 * Int(scale), catalog.key)
                     XCTAssertEqual(cgImage.height, asset.height / 3 * Int(scale), catalog.key)
                     XCTAssertEqual(cgImage.colorSpace?.model, .rgb, catalog.key)
-                    XCTAssertFalse(hasAlpha(cgImage.alphaInfo), catalog.key)
+                    XCTAssertTrue(hasAlpha(cgImage.alphaInfo), catalog.key)
                 }
                 continue
             }
@@ -157,18 +156,32 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
             "FitChefThinking", "FitChefOnboardingWelcome",
             "FitChefActionNutritionPlate", "FitChefActionProgressTracking",
             "FitChefOnboardingProfileSetup", "FitChefPortraitHappy",
-            "FitChefPortraitEncouraging",
+            "FitChefPortraitEncouraging", "FitChef", "PulsePlateMark",
         ]
         let catalogs = Self.assets.compactMap(\.catalog)
-        XCTAssertEqual(catalogs.count, 7)
+        XCTAssertEqual(catalogs.count, 9)
         XCTAssertEqual(Set(catalogs.map(\.key)), expectedKeys)
-        XCTAssertEqual(Self.assets.flatMap(\.files).count, 24)
+        XCTAssertEqual(Self.assets.flatMap(\.files).count, 30)
 
+        let app = root.appendingPathComponent("ios/PulsePlate")
+        let entries = try XCTUnwrap(FileManager.default.subpaths(atPath: app.path))
         for asset in Self.assets {
             guard let catalog = asset.catalog else { continue }
+            let protectedNames = Set(asset.files.map(\.filename) + [
+                asset.filename, catalog.key + ".png", catalog.stem + ".png", catalog.key + ".imageset",
+            ])
+            let actualPaths = entries.filter { protectedNames.contains(($0 as NSString).lastPathComponent) }
+            let expectedDirectory = "Assets.xcassets/\(catalog.key).imageset"
+            XCTAssertEqual(
+                Set(actualPaths),
+                Set([expectedDirectory] + asset.files.map { expectedDirectory + "/" + $0.filename }),
+                "Duplicate or missing renditions: \(catalog.key)"
+            )
             XCTAssertEqual(catalog.lowerDensitySHA256s.count, 2, catalog.key)
             let directory = root.appendingPathComponent(catalog.directory)
-            let metadata = try Data(contentsOf: directory.appendingPathComponent("Contents.json"))
+            let metadataURL = directory.appendingPathComponent("Contents.json")
+            XCTAssertEqual(directory.resolvingSymlinksInPath().path, directory.path)
+            let metadata = try regularFileData(at: metadataURL)
             let actual = try XCTUnwrap(JSONSerialization.jsonObject(with: metadata) as? NSDictionary)
             let expected: NSDictionary = [
                 "images": (1...3).map { scale in
@@ -196,7 +209,7 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
         }
     }
 
-    func testV5RuntimeOutputHashesAreBoundIntoTheCanonicalAssetRecord() throws {
+    func testRuntimeOutputHashesAreBoundToTheirCanonicalVersions() throws {
         let canon = try String(
             contentsOf: repositoryRoot()
                 .appendingPathComponent("docs/design/FITCHEF_MASCOT_ASSET_CANON.md"),
@@ -219,7 +232,7 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
         XCTAssertTrue(canon.contains("PENDING NATIVE V1"))
     }
 
-    func testEachApprovedAssetHasOneBoundedViewOwnerAndNeverBecomesATabIcon() throws {
+    func testApprovedAssetsHaveBoundedViewOwnersAndNeverBecomeTabIcons() throws {
         let root = try repositoryRoot()
         let swiftSourceFiles = try appSwiftSourceFiles(root: root)
         let rootTabs = try source(
@@ -241,30 +254,41 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
                 }
             }
 
-            XCTAssertEqual(
-                referencesByPath.values.reduce(0, +),
-                1,
-                "Expected exactly one app-source reference for \(asset.filename)"
-            )
-            XCTAssertEqual(
-                Set(referencesByPath.keys),
-                Set([asset.ownerViewPath]),
-                "Unexpected SwiftUI owner for \(asset.filename)"
-            )
+            let expected: [String: Int]
+            let preview = "ios/PulsePlate/Views/LaunchScreenView.swift"
+            switch asset.runtimeName {
+            case "FitChef":
+                expected = [
+                    asset.ownerViewPath: 1,
+                    "ios/PulsePlate/Views/Components/LottieAnimationView.swift": 1,
+                    "ios/PulsePlate/Views/Components/VideoPlayerView.swift": 2,
+                    "ios/PulsePlate/Views/FitChef/FitChefCoachView.swift": 1,
+                    "ios/PulsePlate/Views/FitChef/FitChefSupportChoiceExperience.swift": 1,
+                    preview: 1,
+                ]
+            case "PulsePlateMark":
+                expected = [
+                    asset.ownerViewPath: 1,
+                    "ios/PulsePlate/Views/Components/PlateSegments.swift": 1,
+                ]
+            default:
+                expected = [asset.ownerViewPath: 1]
+            }
+            XCTAssertEqual(referencesByPath, expected, asset.runtimeName)
             XCTAssertFalse(rootTabs.contains(asset.runtimeName), asset.runtimeName)
-            if asset.catalog != nil {
-                let ownerContents = try source(root: root, relativePath: asset.ownerViewPath)
-                let argument = asset.ownerViewPath == "ios/PulsePlate/Views/Home/HomeExperience.swift"
+            guard asset.catalog != nil else { continue }
+            for (owner, count) in expected where owner != preview {
+                let ownerContents = try source(root: root, relativePath: owner)
+                let argument = owner == "ios/PulsePlate/Views/Home/HomeExperience.swift"
                     ? "assetName"
                     : "\"\(asset.runtimeName)\""
-                XCTAssertEqual(
-                    requiredAssetCallCount(in: ownerContents, argument: argument),
-                    1,
-                    "Expected one required-image call in \(asset.ownerViewPath)"
-                )
-                for sourceFile in swiftSourceFiles {
-                    let contents = try String(contentsOf: sourceFile, encoding: .utf8)
-                    XCTAssertFalse(contents.contains(asset.filename), asset.filename)
+                XCTAssertEqual(requiredAssetCallCount(in: ownerContents, argument: argument), count, owner)
+            }
+            for sourceFile in swiftSourceFiles {
+                let contents = try String(contentsOf: sourceFile, encoding: .utf8)
+                XCTAssertFalse(contents.contains(asset.filename), asset.filename)
+                let path = try repositoryRelativePath(sourceFile, root: root)
+                if path != preview || asset.runtimeName != "FitChef" {
                     XCTAssertFalse(
                         contents.contains("Image(\"\(asset.runtimeName)\")"),
                         "Catalog owner bypasses required-image loading: \(asset.runtimeName)"
@@ -278,6 +302,45 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
         XCTAssertTrue(home.contains("Image(ppRequiredBundleAsset: assetName)"))
         XCTAssertFalse(plate.contains("MascotBubble(textKey: \"mascot.plate.hint\")"))
         XCTAssertFalse(rootTabs.contains("FITCHEF_ACTION_COOKING"))
+    }
+
+    func testHomeRolesAndDecorativeMarkPlacements() throws {
+        let root = try repositoryRoot()
+        let home = try source(root: root, relativePath: "ios/PulsePlate/Views/Home/HomeExperience.swift")
+        let selection = """
+            switch state {
+            case .freeReady:
+                return horizontalSizeClass == .regular
+                    ? "FitChefPortraitHappy"
+                    : "FitChefOnboardingWelcome"
+            case .paidReady:
+                return "FitChefPortraitEncouraging"
+            case .loading, .paidNeedsProfile, .unavailable:
+                return nil
+            }
+            """
+        XCTAssertTrue(home.filter { !$0.isWhitespace }.contains(selection.filter { !$0.isWhitespace }))
+        let welcome = try source(root: root, relativePath: "ios/PulsePlate/Welcome/WelcomeFlowView.swift")
+        let plate = try source(
+            root: root, relativePath: "ios/PulsePlate/Views/Components/PlateSegments.swift"
+        )
+        let mark = """
+            Image(ppRequiredBundleAsset: "PulsePlateMark")
+                .renderingMode(.original)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 44, height: 44)
+                .flipsForRightToLeftLayoutDirection(false)
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+            """.filter { !$0.isWhitespace }
+        XCTAssertTrue(welcome.filter { !$0.isWhitespace }.contains(
+            ".overlay(alignment:.trailing){ifstep==.value{" + mark
+        ))
+        XCTAssertTrue(plate.filter { !$0.isWhitespace }.contains(
+            ".frame(width:60,height:60).overlay(" + mark
+        ))
+        XCTAssertTrue(plate.contains("onSegmentTap(index)"))
     }
 
     func testRequiredImageOwnerCheckRejectsKnownBypassSpellings() {
@@ -414,24 +477,35 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
         XCTAssertTrue(source.contains("progress.chart.completion"))
     }
 
+    private func regularFileData(at url: URL) throws -> Data {
+        let attributes = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard attributes.isRegularFile == true, attributes.isSymbolicLink == false else {
+            throw V5AssetEncodingError.invalidFile(url.path)
+        }
+        return try Data(contentsOf: url)
+    }
+
     private func assertFrozenPNGContract(
         _ data: Data,
         properties: [CFString: Any],
-        filename: String
+        filename: String,
+        profile: AssetICC
     ) throws -> Data {
         let chunks = try pngChunks(in: data, filename: filename)
         let chunkTypes = chunks.map(\.type)
 
-        XCTAssertEqual(chunkTypes.first, "IHDR", filename)
-        XCTAssertEqual(chunkTypes.last, "IEND", filename)
-        XCTAssertEqual(chunkTypes.filter { $0 == "IHDR" }.count, 1, filename)
-        XCTAssertEqual(chunkTypes.filter { $0 == "iCCP" }.count, 1, filename)
-        XCTAssertEqual(chunkTypes.filter { $0 == "IEND" }.count, 1, filename)
-        XCTAssertGreaterThanOrEqual(chunkTypes.filter { $0 == "IDAT" }.count, 1, filename)
-        XCTAssertTrue(
-            chunkTypes.dropFirst(2).dropLast().allSatisfy { $0 == "IDAT" },
-            "PNG contains a non-approved metadata or payload chunk: \(filename)"
+        let header = try XCTUnwrap(chunks.first?.payload)
+        XCTAssertEqual(header.count, 13, filename)
+        XCTAssertEqual(Array(header.suffix(5)), [8, 6, 0, 0, 0], filename) // RGBA8
+        let prefix = profile == .absent ? ["IHDR"] : ["IHDR", "iCCP"]
+        let payloadCount = chunkTypes.count - prefix.count - 1
+        guard payloadCount > 0 else { throw V5AssetEncodingError.invalidPNG(filename) }
+        XCTAssertEqual(
+            chunkTypes,
+            prefix + Array(repeating: "IDAT", count: payloadCount) + ["IEND"],
+            filename
         )
+        XCTAssertEqual(chunks.last?.payload.count, 0, filename)
 
         let pngProperties = try XCTUnwrap(
             properties[kCGImagePropertyPNGDictionary] as? NSDictionary,
@@ -444,6 +518,7 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
             filename
         )
 
+        if profile == .absent { return Data() }
         let profileChunk = try XCTUnwrap(
             chunks.first { $0.type == "iCCP" },
             "Missing iCCP chunk: \(filename)"
@@ -465,7 +540,11 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
         XCTAssertEqual(profileChunk.payload[compressionMethodIndex], 0, filename)
         let compressedProfileStart = profileChunk.payload.index(after: compressionMethodIndex)
         let compressedProfile = Data(profileChunk.payload[compressedProfileStart...])
-        return try zlibDecompressedICCProfile(compressedProfile, filename: filename)
+        return try zlibDecompressedICCProfile(
+            compressedProfile,
+            expectedByteCount: profile.rawValue,
+            filename: filename
+        )
     }
 
     private func assertRGBImageIOProperties(
@@ -543,6 +622,16 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
                 throw V5AssetEncodingError.invalidPNG(filename)
             }
             let payloadEnd = payloadStart + payloadLength
+            var crc = UInt32.max
+            for byte in data[typeStart ..< payloadEnd] {
+                crc ^= UInt32(byte)
+                for _ in 0 ..< 8 {
+                    crc = (crc >> 1) ^ ((crc & 1) == 0 ? 0 : 0xEDB88320)
+                }
+            }
+            guard try bigEndianUInt32(data, at: payloadEnd) == Int(~crc) else {
+                throw V5AssetEncodingError.invalidPNG(filename)
+            }
             let typeData = data.subdata(in: typeStart ..< payloadStart)
             guard let type = String(data: typeData, encoding: .ascii) else {
                 throw V5AssetEncodingError.invalidPNG(filename)
@@ -614,6 +703,7 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
 
     private func zlibDecompressedICCProfile(
         _ compressedData: Data,
+        expectedByteCount: Int,
         filename: String
     ) throws -> Data {
         guard compressedData.count > 6 else {
@@ -630,7 +720,7 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
         }
 
         let deflateData = compressedData.subdata(in: 2 ..< compressedData.count - 4)
-        var output = [UInt8](repeating: 0, count: Self.sRGBICCProfileByteCount + 1)
+        var output = [UInt8](repeating: 0, count: expectedByteCount + 1)
         let decodedByteCount = output.withUnsafeMutableBytes { outputBuffer in
             deflateData.withUnsafeBytes { inputBuffer in
                 guard
@@ -649,7 +739,7 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
                 )
             }
         }
-        guard decodedByteCount == Self.sRGBICCProfileByteCount else {
+        guard decodedByteCount == expectedByteCount else {
             throw V5AssetEncodingError.invalidICC(filename)
         }
         let profile = Data(output.prefix(decodedByteCount))
@@ -696,9 +786,15 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
         in canon: String
     ) throws -> [String] {
         let runtimeCandidate = "`\(runtimePath)`"
-        let rows = canon
-            .split(whereSeparator: \.isNewline)
-            .map(String.init)
+        let heading = runtimePath.hasSuffix(".jpg")
+            ? "## IOS-REL-2 V5 iOS Runtime Derivative Pack"
+            : "## BRAND-B01 Apple artwork"
+        let lines = canon.components(separatedBy: .newlines)
+        let starts = lines.indices.filter { lines[$0] == heading }
+        XCTAssertEqual(starts.count, 1, heading)
+        let start = try XCTUnwrap(starts.first)
+        let rows = lines.dropFirst(start + 1)
+            .prefix { !$0.hasPrefix("## ") }
             .filter { row in
                 row.hasPrefix("|") && row.contains(runtimeCandidate)
             }
@@ -804,8 +900,6 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
         throw IOSREL2V5AssetParityTestError.repositoryRootNotFound
     }
 
-    private static let sRGBICCProfileByteCount = 588
-    private static let sRGBICCProfileSHA256 = "86453c6e1ee138f0be42c75ab37a6d73422df68e4767da1b1d3ae6c05aa20e39" // pragma: allowlist secret
     private static let expectedJPEGMarkerCodes: [UInt8] = [
         0xE0, 0xE2, 0xDB, 0xDB, 0xC0, 0xC4, 0xC4, 0xC4, 0xC4, 0xDA,
     ]
@@ -821,107 +915,146 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
     // These are public runtime-output checksums, never credentials or tokens.
     private static let assets: [V5AssetExpectation] = [
         V5AssetExpectation(
+            filename: "fitchef-neutral.png",
+            outputSHA256: "8291caea95ee53ca4218f89b94b5f8086a0612f6905d3de9959571738be391fb", // pragma: allowlist secret
+            width: 720,
+            height: 720,
+            ownerViewPath: "ios/PulsePlate/Views/Components/MascotBubble.swift",
+            catalog: V5CatalogExpectation(
+                key: "FitChef",
+                stem: "fitchef-neutral",
+                profile: .large,
+                lowerDensitySHA256s: [
+                    "eb26751d0581ef05eaa17e2b5e5e2cac67aa3d3c2b945bedfb662588534483e2", // pragma: allowlist secret
+                    "c763509d1db2cb5878e70f9e7e379f5bad675a6d1777e1a8770201c9f8e35ce7", // pragma: allowlist secret
+                ]
+            )
+        ),
+        V5AssetExpectation(
             filename: "fitchef-onboarding-welcome-v1.png",
-            outputSHA256: "279081197210c7dc66c16234ce0eec6cf7f490a134176af894ab56f0cca67de5", // pragma: allowlist secret
-            width: 384,
-            height: 576,
+            outputSHA256: "451d1201f43537271b62742f21b5e499adea5fb60386f692f00391984f58c127", // pragma: allowlist secret
+            width: 456,
+            height: 684,
             ownerViewPath: "ios/PulsePlate/Views/Home/HomeExperience.swift",
             catalog: V5CatalogExpectation(
                 key: "FitChefOnboardingWelcome",
                 stem: "fitchef-onboarding-welcome",
+                profile: .large,
                 lowerDensitySHA256s: [
-                    "205cb0d86cbb5b2b2592a5997ea97b832267da637657cd51146f9e171f378813", // pragma: allowlist secret
-                    "0cab5104573f747d30aa4e6442662fe5cb08d49df0550fc7f3cacbe8add3bae3", // pragma: allowlist secret
-                ]
-            )
-        ),
-        V5AssetExpectation(
-            filename: "fitchef-action-progress-tracking-v1.png",
-            outputSHA256: "8d26d8d8464fdaa764abe439694ecf9fd06c9f937d82a4a8d57f3ecaa02cf46a", // pragma: allowlist secret
-            width: 384,
-            height: 576,
-            ownerViewPath: "ios/PulsePlate/Views/ProgressView.swift",
-            catalog: V5CatalogExpectation(
-                key: "FitChefActionProgressTracking",
-                stem: "FitChefActionProgressTracking",
-                lowerDensitySHA256s: [
-                    "32f1a4f09ed3f29d4b113dc11df586c3ee981c41ba43729f34b45057af5cf2f2", // pragma: allowlist secret
-                    "26eb6b2be8023042fecf0b9c0c8ef2f2a594ac8867bb7e624fbb0397c3a08b1f", // pragma: allowlist secret
-                ]
-            )
-        ),
-        V5AssetExpectation(
-            filename: "fitchef-action-nutrition-plate-v1.png",
-            outputSHA256: "da89403f0fec0a3c183cdd7218a1f37996365c6f6c35104ff1a528eb7bceab80", // pragma: allowlist secret
-            width: 384,
-            height: 576,
-            ownerViewPath: "ios/PulsePlate/Views/PlateView.swift",
-            catalog: V5CatalogExpectation(
-                key: "FitChefActionNutritionPlate",
-                stem: "FitChefActionNutritionPlate",
-                lowerDensitySHA256s: [
-                    "c3b40ff2117153a9edfd67d017c6e3cb9713fbe3e750cd38c1bedb79f146b5e6", // pragma: allowlist secret
-                    "7dd2b312029b4abf87376774903fab95e3da7d839e640148ecc073edbe2b6fee", // pragma: allowlist secret
-                ]
-            )
-        ),
-        V5AssetExpectation(
-            filename: "fitchef-onboarding-profile-setup-v1.png",
-            outputSHA256: "b0e8f856e65c7c78d7f5ae000d30e3c56397d2bcf10ef6b3fda0e692f0d5fbd0", // pragma: allowlist secret
-            width: 432,
-            height: 576,
-            ownerViewPath: "ios/PulsePlate/Views/ProfileView.swift",
-            catalog: V5CatalogExpectation(
-                key: "FitChefOnboardingProfileSetup",
-                stem: "FitChefOnboardingProfileSetup",
-                lowerDensitySHA256s: [
-                    "50bbe535174288033c40ccc40d6afc682ade57516df4ed861576830ea5e52810", // pragma: allowlist secret
-                    "a7a0f18d110a69e519cf406b91c73ca034ac78741d0cf0aec71b1e21bb0d4278", // pragma: allowlist secret
+                    "380090b8bb0c4c8b9cb1f5357dbe5efaf6f80fa567f56c164dc26b6a5038010c", // pragma: allowlist secret
+                    "8174a4705cbba95042b9f385c8b0d0b13130419900544e3283ecfd3a730bed48", // pragma: allowlist secret
                 ]
             )
         ),
         V5AssetExpectation(
             filename: "fitchef-portrait-happy-v1.png",
-            outputSHA256: "a84aa312d47edf06316f0d47e60fefb99d12a4c5d6fad18595978a3eabf4c445", // pragma: allowlist secret
-            width: 576,
-            height: 576,
+            outputSHA256: "d2adccfbfea0a886b261f75a9f943bb3f903f74d71033cc7bbfa85f5e9867ef8", // pragma: allowlist secret
+            width: 675,
+            height: 675,
             ownerViewPath: "ios/PulsePlate/Views/Home/HomeExperience.swift",
             catalog: V5CatalogExpectation(
                 key: "FitChefPortraitHappy",
                 stem: "FitChefPortraitHappy",
+                profile: .large,
                 lowerDensitySHA256s: [
-                    "3c319735caeb647c8cb9ae705f13f7d9fd3804afbcd4065f9a9ce4deef6efe05", // pragma: allowlist secret
-                    "e205fef40ce4a9842ae8556dcb7b1a559a299f938917592e676fefbe6bae4eac", // pragma: allowlist secret
+                    "d7304ab2354d630e3a769a72ad713d25138ae31678a55b9dd1b1dc80fb69fbb1", // pragma: allowlist secret
+                    "461ffe7d2bf92e0416529603a6f396201cf96536106df7c71d1a22b975e8b667", // pragma: allowlist secret
                 ]
             )
         ),
         V5AssetExpectation(
             filename: "fitchef-portrait-encouraging-v1.png",
-            outputSHA256: "1399e0735f523bd401f6bb96ecd3edf07c377abe3318c1aa06938b58b542c35c", // pragma: allowlist secret
-            width: 384,
-            height: 576,
+            outputSHA256: "833ca0f96e747fcdb3b0044d3fe5f66c4c4eabd5b7eb822a468ce52bc3addf0b", // pragma: allowlist secret
+            width: 678,
+            height: 1017,
             ownerViewPath: "ios/PulsePlate/Views/Home/HomeExperience.swift",
             catalog: V5CatalogExpectation(
                 key: "FitChefPortraitEncouraging",
                 stem: "FitChefPortraitEncouraging",
+                profile: .large,
                 lowerDensitySHA256s: [
-                    "ab8d924717dce3e23edd87083c81e50c1d21f57fd4330b7130a875e08b6a157d", // pragma: allowlist secret
-                    "94da68ed2a9ddd9d30affe276b55c57d6ef82a42bacf944a36067a6f81e734b9", // pragma: allowlist secret
+                    "fcac39b0e2a7ad55cb4223e603396af7b062b5f1741a3f12215d2e1ec0f5b343", // pragma: allowlist secret
+                    "94e83c2af894e69b49251ba45cb90716a34d41307035cf87f4b1e412120c214c", // pragma: allowlist secret
                 ]
             )
         ),
         V5AssetExpectation(
             filename: "fitchef-portrait-thinking-v1.png",
-            outputSHA256: "66d8d84e6b309beaba6fdac6c4b008a366c0aef9659c337ae3fabc80e0b1e33c", // pragma: allowlist secret
+            outputSHA256: "95e5ed5328afd746a8b5fb5af98789acec55842329dff6a91e4c0a7dcf822dee", // pragma: allowlist secret
             width: 384,
             height: 576,
             ownerViewPath: "ios/PulsePlate/Screens/BMICalculatorScreen.swift",
             catalog: V5CatalogExpectation(
                 key: "FitChefThinking",
                 stem: "fitchef-thinking",
+                profile: .small,
                 lowerDensitySHA256s: [
-                    "76356ff16aa6f897ef90bfd5c1454eb1dd2df6d29647edc4bd3c597857bafad8", // pragma: allowlist secret
-                    "2481c99f7a2e2258bba95742b39aaddf22d9dcf6f8b5c0cb39cbf57d40e856a1", // pragma: allowlist secret
+                    "c7c35fd86cbc64e4641ddca1b282763d87facfad68d847078a4ee5f40d215d3e", // pragma: allowlist secret
+                    "96c8ae8817ed69e424e2ee0b458aa8db0d707ab1c217dbd84e99bb69497c46bc", // pragma: allowlist secret
+                ]
+            )
+        ),
+        V5AssetExpectation(
+            filename: "fitchef-action-nutrition-plate-v1.png",
+            outputSHA256: "9f2388039c06c2c9a741c932de03c495ec615137682e947025be958d9b9556f3", // pragma: allowlist secret
+            width: 384,
+            height: 576,
+            ownerViewPath: "ios/PulsePlate/Views/PlateView.swift",
+            catalog: V5CatalogExpectation(
+                key: "FitChefActionNutritionPlate",
+                stem: "FitChefActionNutritionPlate",
+                profile: .small,
+                lowerDensitySHA256s: [
+                    "d80387759cba0e372609fbaa0fced334a3e98cf487edae7b0aed9a859170856b", // pragma: allowlist secret
+                    "ee6d6156c6c9f340bb9b5ee9eaafbe3984609f6cc41f537bf39e4e10014687ac", // pragma: allowlist secret
+                ]
+            )
+        ),
+        V5AssetExpectation(
+            filename: "fitchef-action-progress-tracking-v1.png",
+            outputSHA256: "a6acad8fa5920a515b39623b1d97652cce460a0e65ac27344fff364503e532b5", // pragma: allowlist secret
+            width: 384,
+            height: 576,
+            ownerViewPath: "ios/PulsePlate/Views/ProgressView.swift",
+            catalog: V5CatalogExpectation(
+                key: "FitChefActionProgressTracking",
+                stem: "FitChefActionProgressTracking",
+                profile: .small,
+                lowerDensitySHA256s: [
+                    "54e2d07b0cc92aafd35fba8f6b02ebfc9c8ba55d1f94d79c42b71a90d28a005d", // pragma: allowlist secret
+                    "f52725233c547b1564ddbd81da5e5e593d4024cc9a39fba8f20457caf669fb00", // pragma: allowlist secret
+                ]
+            )
+        ),
+        V5AssetExpectation(
+            filename: "fitchef-onboarding-profile-setup-v1.png",
+            outputSHA256: "8dce7b1fc85e56b1900c72c27ecd1b1c3df45ae651c0b082f7e3b402116702fb", // pragma: allowlist secret
+            width: 495,
+            height: 660,
+            ownerViewPath: "ios/PulsePlate/Views/ProfileView.swift",
+            catalog: V5CatalogExpectation(
+                key: "FitChefOnboardingProfileSetup",
+                stem: "FitChefOnboardingProfileSetup",
+                profile: .large,
+                lowerDensitySHA256s: [
+                    "10cef871b2a2f9615e8ff769339ecf585bf01abd771b96cc90c826319a43a941", // pragma: allowlist secret
+                    "746711d5b124f16337891dc212d03b7870daba8cd7b65a6c2f13f5c650548d97", // pragma: allowlist secret
+                ]
+            )
+        ),
+        V5AssetExpectation(
+            filename: "PulsePlateMark.png",
+            outputSHA256: "b1495043a96ce8d75c932332aedaf661281449c1849ee53c636a7d11a06eab49", // pragma: allowlist secret
+            width: 132,
+            height: 132,
+            ownerViewPath: "ios/PulsePlate/Welcome/WelcomeFlowView.swift",
+            catalog: V5CatalogExpectation(
+                key: "PulsePlateMark",
+                stem: "PulsePlateMark",
+                profile: .absent,
+                lowerDensitySHA256s: [
+                    "28501ca71f160d2cc24e0ad55f6a4a8c7b01871d24d2f4f3653f2a4b716a703d", // pragma: allowlist secret
+                    "e35fe08acb91aec2cad98b2b33dd6e2404ff7119c71596ee81edb82cbb9ec807", // pragma: allowlist secret
                 ]
             )
         ),
@@ -1007,6 +1140,22 @@ final class IOSREL2V5AssetParityTests: XCTestCase {
     ]
 }
 
+private enum AssetICC: Int {
+    case absent = 0
+    case small = 588
+    case large = 3144
+
+    var sha256: String? {
+        switch self {
+        case .absent: return nil
+        case .small:
+            return "86453c6e1ee138f0be42c75ab37a6d73422df68e4767da1b1d3ae6c05aa20e39" // pragma: allowlist secret
+        case .large:
+            return "2b3aa1645779a9e634744faf9b01e9102b0c9b88fd6deced7934df86b949af7e" // pragma: allowlist secret
+        }
+    }
+}
+
 private struct V5AssetExpectation {
     let filename: String
     let outputSHA256: String
@@ -1022,6 +1171,7 @@ private struct V5AssetExpectation {
     var files: [V5AssetFile] {
         guard let catalog else {
             return [V5AssetFile(
+                profile: .small,
                 runtimeCandidatePath: "ios/PulsePlate/Resources/Images/\(filename)",
                 outputSHA256: outputSHA256,
                 width: width,
@@ -1031,6 +1181,7 @@ private struct V5AssetExpectation {
         return (catalog.lowerDensitySHA256s + [outputSHA256]).enumerated().map { index, hash in
             let scale = index + 1
             return V5AssetFile(
+                profile: catalog.profile,
                 runtimeCandidatePath: "\(catalog.directory)/\(catalog.stem)@\(scale)x.png",
                 outputSHA256: hash,
                 width: width / 3 * scale,
@@ -1052,6 +1203,7 @@ private struct V5AssetExpectation {
 private struct V5CatalogExpectation {
     let key: String
     let stem: String
+    let profile: AssetICC
     let lowerDensitySHA256s: [String]
 
     var directory: String {
@@ -1060,6 +1212,7 @@ private struct V5CatalogExpectation {
 }
 
 private struct V5AssetFile {
+    let profile: AssetICC
     let runtimeCandidatePath: String
     let outputSHA256: String
     let width: Int
@@ -1089,6 +1242,7 @@ private enum IOSREL2V5AssetParityTestError: Error {
 }
 
 private enum V5AssetEncodingError: Error {
+    case invalidFile(String)
     case invalidICC(String)
     case invalidJPEG(String)
     case invalidPNG(String)

@@ -17,7 +17,8 @@ struct VideoPlayerView: View {
                 VideoPlayer(player: player)
             } else {
                 // Fallback image if video fails to load
-                Image("FitChef")
+                Image(ppRequiredBundleAsset: "FitChef")
+                    .renderingMode(.original)
                     .resizable()
                     .scaledToFit()
             }
@@ -141,7 +142,8 @@ struct AnimatedMascotBubbleVideo: View {
                     .clipShape(Circle())
                     .accessibilityHidden(true)
             } else {
-                Image("FitChef")
+                Image(ppRequiredBundleAsset: "FitChef")
+                    .renderingMode(.original)
                     .resizable()
                     .scaledToFit()
                     .frame(width: 48, height: 48)
@@ -154,7 +156,7 @@ struct AnimatedMascotBubbleVideo: View {
                     .foregroundStyle(.white)
                     .font(.body)
 
-                Text("FitChef")
+                Text("fitchef.coach_hub.navigation.title")
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.7))
             }
@@ -167,7 +169,6 @@ struct AnimatedMascotBubbleVideo: View {
             )
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text("FitChef, ") + Text(textKey))
         .onAppear {
             // Show video after a short delay using cancellable Task
             delayTask = Task {

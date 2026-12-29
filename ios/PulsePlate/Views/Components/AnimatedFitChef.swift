@@ -60,7 +60,7 @@ struct AnimatedMascotBubble: View {
                     .foregroundStyle(.white)
                     .font(.body)
 
-                Text("FitChef")
+                Text("fitchef.coach_hub.navigation.title")
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.7))
             }
@@ -73,7 +73,6 @@ struct AnimatedMascotBubble: View {
             )
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text("FitChef, ") + Text(textKey))
     }
 }
 
