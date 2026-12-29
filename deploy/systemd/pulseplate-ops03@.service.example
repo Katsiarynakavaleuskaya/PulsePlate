@@ -1,0 +1,27 @@
+[Unit]
+Description=PulsePlate staging observation (%i)
+After=network-online.target
+ConditionPathExists=/etc/pulseplate-ops03/%i.configured
+
+[Service]
+Type=oneshot
+User=pulseplate-monitor
+Group=pulseplate-monitor
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+StateDirectory=pulseplate-ops03-%i
+StateDirectoryMode=0700
+UMask=0077
+# Bound sample, observe and forward to 13 seconds each (39 seconds total).
+TimeoutStartSec=13s
+TimeoutStopSec=3s
+KillMode=control-group
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+# Installed root-owned code only. The two fixed helper phases are inert for external.
+ExecStartPre=+/opt/pulseplate-ops03/bin/python -I -B -m scripts.ops.staging_monitor %i sample
+ExecStart=/opt/pulseplate-ops03/bin/python -I -B -m scripts.ops.staging_monitor %i observe
+ExecStartPost=+/opt/pulseplate-ops03/bin/python -I -B -m scripts.ops.staging_monitor %i forward

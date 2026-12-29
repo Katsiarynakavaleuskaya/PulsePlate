@@ -189,6 +189,12 @@ PRODUCTION_DOMAIN=example.com STAGING_FALLBACK_DOMAIN=staging.example.com \
   use. Never retry an ambiguous deployment. See
   [manual staging](../docs/deploy/STAGING.md#protected-manual-staging) and
   `docs/deploy/OPERATIONAL_SIGNALS.md` for the operator sequence and rollback.
+- Keep the OPS-03 observation units outside the fixed staging release bundle.
+  Install disabled, with separate approval for the target, observer and
+  notification channels. Run external checks on an independent persistent
+  host. Never give the unprivileged observer Docker access. Require received
+  evidence per channel and explicit recovery observations. Follow the
+  [installation and rollback procedure](../docs/deploy/STAGING.md#staging-observer-installation).
 - Optional OBS2A Alertmanager is an `alerting` profile in all three contours.
   Both readers reject every normalized incoming dependency to Alertmanager in
   the invocation's native all-profile model, including optional and indirect
