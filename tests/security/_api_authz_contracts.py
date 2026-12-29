@@ -668,14 +668,6 @@ API_AUTHZ_CONTRACTS: tuple[ApiAuthzContract, ...] = (
         OwnershipPolicy.AUTHENTICATED_SUBJECT,
         ApiExposure.HIDDEN_RUNTIME,
     ),
-    _contract(
-        "POST",
-        "/premium_targets",
-        AuthClass.LEGACY_CREDENTIAL,
-        MinimumTier.NONE,
-        PrincipalSource.LEGACY_CREDENTIAL_SUBJECT,
-        OwnershipPolicy.LEGACY_COMPATIBILITY,
-    ),
 )
 
 CONTRACT_BY_KEY: dict[RouteKey, ApiAuthzContract] = {

@@ -93,10 +93,6 @@ from app.routers.legacy_nutrition_alias import (
     LEGACY_NUTRITION_ALIAS_ROUTE_SPECS,
     router as legacy_nutrition_alias_router,
 )
-from app.routers.legacy_premium_nutrition import (
-    LEGACY_PREMIUM_NUTRITION_ROUTE_SPECS,
-    router as legacy_premium_nutrition_router,
-)
 from app.routers.legacy_insight import (
     LEGACY_INSIGHT_ROUTE_SPECS,
     router as legacy_insight_router,
@@ -213,10 +209,6 @@ _BMI_COMPAT_ROUTE_SPECS: tuple[tuple[str, str, bool], ...] = tuple(
 _BODYFAT_ROUTE_SPECS: tuple[tuple[str, str, bool], ...] = tuple(
     (path, method.upper(), include_in_schema)
     for path, method, include_in_schema in BODYFAT_ROUTE_SPECS
-)
-_LEGACY_PREMIUM_NUTRITION_ROUTE_SPECS: tuple[tuple[str, str, bool], ...] = tuple(
-    (path, method.upper(), include_in_schema)
-    for path, method, include_in_schema in LEGACY_PREMIUM_NUTRITION_ROUTE_SPECS
 )
 _LEGACY_PREMIUM_WEEKLY_PLAN_ROUTE_SPECS: tuple[tuple[str, str, bool], ...] = tuple(
     (path, method.upper(), include_in_schema)
@@ -430,20 +422,6 @@ def _bodyfat_route_members() -> tuple[RouteMemberContract, ...]:
             include_in_schema=include_in_schema,
         )
         for path, method, include_in_schema in _BODYFAT_ROUTE_SPECS
-    )
-
-
-def _legacy_premium_nutrition_route_members(
-    api_key_dependency: Callable[..., object],
-) -> tuple[RouteMemberContract, ...]:
-    return tuple(
-        RouteMemberContract(
-            path=path,
-            method=method,
-            include_in_schema=include_in_schema,
-            required_dependencies=() if path == "/premium_bmr" else (api_key_dependency,),
-        )
-        for path, method, include_in_schema in _LEGACY_PREMIUM_NUTRITION_ROUTE_SPECS
     )
 
 
@@ -1191,19 +1169,6 @@ def _include_bodyfat_router_if_needed(target_app: FastAPI) -> None:
     )
 
 
-def _include_legacy_premium_nutrition_router_if_needed(target_app: FastAPI) -> None:
-    """Register legacy premium nutrition aliases as one exact compatibility family."""
-
-    api_key_dependency = _require_canonical_api_key_dependency("Legacy premium nutrition")
-
-    ensure_route_family_registered(
-        target_app,
-        family_name="Legacy premium nutrition",
-        routers=(legacy_premium_nutrition_router,),
-        members=_legacy_premium_nutrition_route_members(api_key_dependency),
-    )
-
-
 def _include_legacy_premium_weekly_plan_router_if_needed(target_app: FastAPI) -> None:
     """Register legacy premium weekly-plan alias as one exact compatibility family."""
 
@@ -1427,7 +1392,6 @@ def ensure_canonical_app_bootstrap(target_app: FastAPI) -> FastAPI:
     _include_test_router_if_enabled(app)
     _include_plan_export_routers_if_needed(app)
     _include_shoplist_export_router_if_needed(app)
-    _include_legacy_premium_nutrition_router_if_needed(app)
     _include_legacy_premium_weekly_plan_router_if_needed(app)
     _include_legacy_insight_router_if_needed(app)
     _include_shopping_list_routers_if_needed(app)

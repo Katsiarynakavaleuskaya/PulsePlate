@@ -59,47 +59,37 @@ class TestFinalCoveragePush:
             # VIP endpoints may return 403 if not properly configured, which is acceptable for coverage
             assert response.status_code in [200, 403]
 
-    def test_premium_bmr_calculator_endpoint(self) -> None:
-        """Test premium BMR calculator endpoint."""
-        import app
-
-        with TestClient(cast(ASGIApp, app.app)) as client:
-            payload = {
-                "weight_kg": 70,
-                "height_cm": 170,
-                "age_years": 30,
-                "gender": "male",
-                "activity_level": "moderate",
-            }
-
-            # Test real BMR endpoint
-            response = client.post("/premium_bmr", json=payload)
-            assert response.status_code in [
-                200,
-                422,
-                503,
-            ]  # Success, validation error, or service unavailable
-
-    def test_premium_targets_error_handling(self) -> None:
-        """Test premium targets error handling paths."""
-        import app
-
-        with TestClient(cast(ASGIApp, app.app)) as client:
-            # Test with invalid data to trigger error paths
-            payload = {
-                "age_years": -5,  # Invalid age
-                "gender": "invalid",  # Invalid gender
-                "weight_kg": 0,  # Invalid weight
-            }
-
-            response = client.post(
-                "/premium_targets", json=payload, headers={"X-API-Key": "test-key"}
-            )
-            assert response.status_code in [
-                403,
-                422,
-                503,
-            ]  # Auth, validation error, or service unavailable
+    @pytest.mark.parametrize(
+        ("endpoint", "payload", "invalid_field"),
+        [
+            (
+                "bmr",
+                {
+                    "weight_kg": 70,
+                    "height_cm": 170,
+                    "age_years": 30,
+                    "gender": "male",
+                    "activity_level": "moderate",
+                },
+                "age",
+            ),
+            ("targets", {"age_years": -5, "gender": "invalid", "weight_kg": 0}, "weight_kg"),
+        ],
+    )
+    def test_pro_nutrition_rejects_invalid_profiles(
+        self,
+        client: TestClient,
+        pro_headers: dict[str, str],
+        endpoint: str,
+        payload: dict[str, object],
+        invalid_field: str,
+    ) -> None:
+        response = client.post(
+            f"/api/v1/pro/nutrition/{endpoint}", json=payload, headers=pro_headers
+        )
+        assert response.status_code == 422
+        assert response.headers["content-type"].startswith("application/json")
+        assert any(error["loc"] == ["body", invalid_field] for error in response.json()["detail"])
 
     def test_food_search_edge_cases(self) -> None:
         """Test food search endpoint edge cases."""

@@ -50,9 +50,7 @@ class TestAppMissingLinesTargeted:
             # Should return 503 when feature is disabled
             assert response.status_code in [503, 400, 422]
 
-    def test_import_error_fallbacks(self) -> None:
-        """Test fallback behavior when imports fail"""
-        # This is tricky to test directly, but we can test the fallback paths
+    def test_pro_bmr_requires_canonical_measurements(self, pro_headers: dict[str, str]) -> None:
         test_data = {
             "weight": 70,
             "height": 175,
@@ -62,10 +60,12 @@ class TestAppMissingLinesTargeted:
             "lang": "en",
         }
 
-        # Test BMR endpoint which might use fallback functions
-        response = self.client.post("/premium_bmr", json=test_data)
-        # Should work even with fallbacks
-        assert response.status_code in [200, 400, 422, 500]
+        response = self.client.post(
+            "/api/v1/pro/nutrition/bmr", json=test_data, headers=pro_headers
+        )
+        assert response.status_code == 422
+        assert response.headers["content-type"].startswith("application/json")
+        assert any(error["loc"] == ["body", "height_cm"] for error in response.json()["detail"])
 
     def test_malformed_requests_edge_cases(self) -> None:
         """Test malformed requests that trigger specific error paths"""
@@ -298,14 +298,12 @@ class TestAppSpecificMissingBlocks:
             "lang": "en",
         }
 
-        # Test various premium endpoints
-        endpoints = ["/premium_bmr", "/premium_targets"]
-
-        # sourcery skip: no-loop-in-tests
-        for endpoint in endpoints:
+        for endpoint in ("/api/v1/pro/nutrition/bmr", "/api/v1/pro/nutrition/targets"):
             response = self.client.post(endpoint, json=premium_data)
-            # Should work or return appropriate error
-            assert response.status_code in [200, 400, 401, 403, 422, 500]
+            assert response.status_code == 401
+            assert response.headers["www-authenticate"] == "ApiKey"
+            assert response.headers["content-type"].startswith("application/json")
+            assert response.json() == {"detail": "API key required for PRO tier access"}
 
     def test_admin_endpoints_without_auth(self) -> None:
         """Test admin endpoints without authentication"""

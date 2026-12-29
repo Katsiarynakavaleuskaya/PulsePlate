@@ -199,13 +199,13 @@ class TestAppVipComprehensiveCoverage:
         )
         assert response.status_code == 200
 
-    def test_legacy_endpoints(self, test_client):
-        """Test legacy VIP endpoints."""
+    def test_vip_access_to_pro_nutrition(
+        self, test_client: TestClient, vip_headers: dict[str, str]
+    ) -> None:
         client = test_client
 
-        # Test legacy premium BMR endpoint
         response = client.post(
-            "/premium_bmr",
+            "/api/v1/pro/nutrition/bmr",
             json={
                 "weight_kg": 70.0,
                 "height_cm": 175.0,
@@ -213,13 +213,14 @@ class TestAppVipComprehensiveCoverage:
                 "sex": "male",
                 "activity": "moderate",
             },
-            headers={"X-API-Key": "test_key"},
+            headers=vip_headers,
         )
-        assert response.status_code in [200, 503, 500]
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/json")
+        assert response.json()["bmr"]
 
-        # Test legacy premium targets endpoint
         response = client.post(
-            "/premium_targets",
+            "/api/v1/pro/nutrition/targets",
             json={
                 "sex": "male",
                 "age": 30,
@@ -228,9 +229,11 @@ class TestAppVipComprehensiveCoverage:
                 "activity": "moderate",
                 "goal": "maintain",
             },
-            headers={"X-API-Key": "test_key"},
+            headers=vip_headers,
         )
-        assert response.status_code in [200, 503, 500]
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/json")
+        assert response.json()["kcal_daily"]
 
     def test_feature_flag_disabled_paths(self, test_client):
         """Test paths when premium features are disabled."""

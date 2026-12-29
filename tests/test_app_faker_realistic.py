@@ -287,8 +287,7 @@ class TestAppAdditionalEndpoints:
         response = self.client.get("/favicon.ico")
         assert response.status_code in [200, 204, 404]  # 204 No Content is also valid
 
-    def test_premium_bmr_endpoint(self):
-        """Test premium BMR endpoint"""
+    def test_pro_bmr_rejects_malformed_profile(self, pro_headers: dict[str, str]) -> None:
         bmr_data = {
             "weight": fake.random_int(min=50, max=100),
             "height": fake.random_int(min=160, max=190),
@@ -300,12 +299,12 @@ class TestAppAdditionalEndpoints:
             "lang": "en",
         }
 
-        response = self.client.post("/premium_bmr", json=bmr_data)
-        # May require specific format or return error
-        assert response.status_code in [200, 400, 422, 500]
+        response = self.client.post("/api/v1/pro/nutrition/bmr", json=bmr_data, headers=pro_headers)
+        assert response.status_code == 422
+        assert response.headers["content-type"].startswith("application/json")
+        assert any(error["loc"] == ["body", "weight_kg"] for error in response.json()["detail"])
 
-    def test_premium_targets_endpoint(self):
-        """Test premium targets endpoint"""
+    def test_pro_targets_rejects_malformed_profile(self, pro_headers: dict[str, str]) -> None:
         targets_data = {
             "weight": fake.random_int(min=50, max=100),
             "height": fake.random_int(min=160, max=190),
@@ -318,9 +317,11 @@ class TestAppAdditionalEndpoints:
         }
 
         response = self.client.post(
-            "/premium_targets", json=targets_data, headers={"X-API-Key": "test_key"}
+            "/api/v1/pro/nutrition/targets", json=targets_data, headers=pro_headers
         )
-        assert response.status_code in [200, 400, 422, 500]
+        assert response.status_code == 422
+        assert response.headers["content-type"].startswith("application/json")
+        assert any(error["loc"] == ["body", "weight_kg"] for error in response.json()["detail"])
 
     def test_additional_public_endpoints(self):
         """Test additional public endpoints"""

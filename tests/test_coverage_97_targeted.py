@@ -124,71 +124,30 @@ class TestCoverage97Targeted:
                 assert "ratio" in response_data
 
     @pytest.mark.parametrize(
-        "endpoint,payload,expected_status,headers",
-        [
-            (
-                "/api/v1/pro/nutrition/targets",
-                {
-                    "age": 30,
-                    "sex": "male",
-                    "weight_kg": 70,
-                    "height_cm": 170,
-                    "activity": "moderate",
-                },
-                200,
-                None,
-            ),
-            (
-                "/premium_targets",
-                {
-                    "age": 30,
-                    "sex": "male",
-                    "weight_kg": 70,
-                    "height_cm": 170,
-                    "activity": "moderate",
-                },
-                200,
-                {"X-API-Key": "test_key"},
-            ),
-            (
-                "/premium_bmr",
-                {
-                    "age": 30,
-                    "sex": "male",
-                    "weight_kg": 70,
-                    "height_cm": 170,
-                    "activity": "moderate",
-                },
-                200,
-                {"X-API-Key": "test_key"},
-            ),
-        ],
+        ("endpoint", "required_fields"),
+        [("targets", {"kcal_daily", "macros"}), ("bmr", {"bmr", "tdee"})],
     )
-    def test_app_premium_endpoints(
+    def test_pro_nutrition_endpoints(
         self,
         app_client: TestClient,
         endpoint: str,
-        payload: dict[str, object],
-        expected_status: int,
-        headers: dict[str, str] | None,
+        required_fields: set[str],
         pro_headers: dict[str, str],
     ) -> None:
-        """Test premium endpoints with specific expected status codes and response validation"""
         response = app_client.post(
-            endpoint, json=payload, headers=pro_headers if headers is None else headers
+            f"/api/v1/pro/nutrition/{endpoint}",
+            json={
+                "age": 30,
+                "sex": "male",
+                "weight_kg": 70,
+                "height_cm": 170,
+                "activity": "moderate",
+            },
+            headers=pro_headers,
         )
-
-        assert response.status_code == expected_status
-
-        # Validate response body structure for successful responses
-        if expected_status == 200:
-            assert response.headers["content-type"].startswith("application/json")
-            response_data = response.json()
-            if endpoint in ["/api/v1/pro/nutrition/targets", "/premium_targets"]:
-                assert "kcal_daily" in response_data
-                assert "macros" in response_data
-            elif endpoint == "/premium_bmr":
-                assert "bmr" in response_data
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/json")
+        assert required_fields <= response.json().keys()
 
     @pytest.mark.parametrize(
         "endpoint,payload,expected_status",

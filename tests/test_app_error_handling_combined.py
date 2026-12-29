@@ -85,11 +85,15 @@ class TestAppCriticalLines97:
         )
         assert response.status_code == 200  # BMI is public, valid payload returns 200
 
-    def test_premium_endpoints_error_paths(self, client: TestClient) -> None:
-        """Test error paths in premium endpoints"""
-        # Test with invalid parameters on existing endpoint
-        response = client.post("/premium_targets", json={"sex": "invalid", "age": -1})
-        assert response.status_code in [422, 400, 403, 404]
+    def test_pro_targets_error_paths(self, client: TestClient, pro_headers: dict[str, str]) -> None:
+        response = client.post(
+            "/api/v1/pro/nutrition/targets",
+            headers=pro_headers,
+            json={"sex": "invalid", "age": -1},
+        )
+        assert response.status_code == 422
+        assert response.headers["content-type"].startswith("application/json")
+        assert any(error["loc"] == ["body", "age"] for error in response.json()["detail"])
 
     def test_health_endpoint_coverage(self, client: TestClient) -> None:
         """Test health endpoint for coverage"""

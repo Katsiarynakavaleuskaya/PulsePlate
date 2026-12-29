@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 import logging
 import math
-from typing import TypeAlias, cast
+from typing import cast
 
 from fastapi import HTTPException, status
 
@@ -16,14 +16,13 @@ from app.http_error_details import (
     INVALID_BMR_INPUT_DETAIL,
     PREMIUM_BMR_FEATURE_UNAVAILABLE_DETAIL,
 )
-from app.schemas.bmr import BMRRequest, BMRRequestLegacy, BMRResponse
+from app.schemas.bmr import BMRRequest, BMRResponse
 from app.utils.feature_flags import is_premium_nutrition_enabled
 import core.bmr as nutrition_bmr
 from core.i18n import t
 
 logger = logging.getLogger(__name__)
 
-_BMRRequest: TypeAlias = BMRRequest | BMRRequestLegacy
 _BMRCalculator = Callable[[float, float, int, str, float | None], object]
 _TDEECalculator = Callable[[dict[str, float], str], object]
 
@@ -95,11 +94,11 @@ def _require_result_contract(
 
 
 async def calculate_bmr_response(
-    req: _BMRRequest,
+    req: BMRRequest,
     *,
     dependencies: BMRDependencies | None = None,
 ) -> BMRResponse:
-    """Calculate the stable premium BMR response for both compatibility routes."""
+    """Calculate the canonical PRO nutrition BMR response."""
 
     if not is_premium_nutrition_enabled():
         raise HTTPException(
