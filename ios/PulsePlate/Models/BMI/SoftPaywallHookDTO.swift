@@ -37,12 +37,12 @@ public struct SoftPaywallMessageDTO: Decodable, Sendable {
     public let defaultCta: String?
 
     enum CodingKeys: String, CodingKey {
-        case titleKey = "title_key"
-        case bodyKey = "body_key"
-        case ctaKey = "cta_key"
-        case defaultTitle = "default_title"
-        case defaultBody = "default_body"
-        case defaultCta = "default_cta"
+        case titleKey
+        case bodyKey
+        case ctaKey
+        case defaultTitle
+        case defaultBody
+        case defaultCta
     }
 }
 
@@ -52,7 +52,7 @@ public struct SoftPaywallAvailabilityDTO: Decodable, Sendable {
     public let reasonKey: String?
 
     enum CodingKeys: String, CodingKey {
-        case proAvailable = "pro_available"
-        case reasonKey = "reason_key"
+        case proAvailable
+        case reasonKey
     }
 }

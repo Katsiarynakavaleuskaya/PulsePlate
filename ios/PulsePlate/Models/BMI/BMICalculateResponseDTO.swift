@@ -31,15 +31,15 @@ public struct BMICalculateResponseDTO: Decodable, Sendable {
         case bmi
         case category
         case group
-        case groupDisplay = "group_display"
+        case groupDisplay
         case interpretation
-        case whtRatio = "wht_ratio"
-        case waistRisk = "waist_risk"
+        case whtRatio
+        case waistRisk
         case notes
-        case ageBand = "age_band"
+        case ageBand
         case visualization
-        case interpretationV1 = "interpretation_v1"
-        case softPaywall = "soft_paywall"
-        case nextBestAction = "next_best_action"
+        case interpretationV1
+        case softPaywall
+        case nextBestAction
     }
 }

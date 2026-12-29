@@ -11,8 +11,8 @@ public struct WaistRiskDTO: Decodable, Sendable {
     public let notes: [String]
 
     enum CodingKeys: String, CodingKey {
-        case whtRatio = "wht_ratio"
-        case riskLevel = "risk_level"
+        case whtRatio
+        case riskLevel
         case notes
     }
 }

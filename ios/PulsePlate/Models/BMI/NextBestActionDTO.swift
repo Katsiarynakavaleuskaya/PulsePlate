@@ -14,9 +14,9 @@ public struct NextBestActionDTO: Decodable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case type
-        case recommendedSurface = "recommended_surface"
-        case recommendedTier = "recommended_tier"
-        case triggerReason = "trigger_reason"
-        case whyNow = "why_now"
+        case recommendedSurface
+        case recommendedTier
+        case triggerReason
+        case whyNow
     }
 }

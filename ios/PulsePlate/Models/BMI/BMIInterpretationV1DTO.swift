@@ -13,10 +13,10 @@ public struct BMIInterpretationV1DTO: Decodable, Sendable {
     public let disclaimers: [String]
 
     enum CodingKeys: String, CodingKey {
-        case goalDirection = "goal_direction"
-        case targetRange = "target_range"
-        case riskFlags = "risk_flags"
-        case priorityNotes = "priority_notes"
+        case goalDirection
+        case targetRange
+        case riskFlags
+        case priorityNotes
         case disclaimers
     }
 }
