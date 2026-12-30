@@ -19,7 +19,13 @@ from hashlib import sha256
 from pathlib import Path
 from typing import BinaryIO, NoReturn
 
-from core.food_sources.catalog_identity import Bindings, FoodDB, Registry, parse_pairs
+from core.food_sources.catalog_identity import (
+    MAX_COMPONENTS,
+    Bindings,
+    FoodDB,
+    Registry,
+    parse_pairs,
+)
 
 from core.food_sources.source_preflight import build_source_preflight_report
 
@@ -167,6 +173,22 @@ def _mass(value: str) -> Decimal:
     if grams <= 0:
         raise ValueError("invalid_mass")
     return grams
+
+
+def _known(value: str) -> bool:
+    return (
+        bool(value)
+        and value.strip() == value
+        and value.casefold() not in {"unknown", "absent", "n/a"}
+    )
+
+
+def _valid_yield(value: str) -> bool:
+    try:
+        _mass(value)
+    except ValueError:
+        return False
+    return True
 
 
 def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -319,7 +341,7 @@ def reconcile(source: Export, registry: Registry, report: Report, spool: BinaryI
             report.emit("excluded", row=n, component=row)
             counts["excluded"] += 1
             continue
-        if len(offsets[row[0]]) >= 4096:
+        if len(offsets[row[0]]) >= MAX_COMPONENTS:
             raise ValueError("component_limit")
         offsets[row[0]].append(spool.tell())
         spool.write(_json((n, row)))
@@ -349,7 +371,7 @@ def reconcile(source: Export, registry: Registry, report: Report, spool: BinaryI
         dish_revision = (portion[1][3], portion[1][4]) if portion else None
         if portion:
             used.add(composition)
-            if not portion[1][3] or not portion[1][4]:
+            if not _known(portion[1][3]) or not _known(portion[1][4]):
                 problems.append("missing_dish_revision")
             if (portion[1][2], portion[1][5]) != match:
                 problems.append("portion_conflict")
@@ -403,6 +425,15 @@ def reconcile(source: Export, registry: Registry, report: Report, spool: BinaryI
             raise ValueError("empty_composition")
         # Keep the input token independent of the candidate's later approvals.
         # A partial or contradictory set of reviews holds the whole candidate.
+        # Bind every approval to the entire composition, without source row positions.
+        membership = sha256(
+            _json(
+                (
+                    sorted((p, str(g.normalize())) for p, g in pairs),
+                    sorted(sha256(_json(component)).hexdigest() for _, component in source_rows),
+                )
+            )
+        ).hexdigest()
         tokens = []
         revisions: set[tuple[str, str]] = set()
         missing_review = conflicting_review = False
@@ -410,17 +441,24 @@ def reconcile(source: Export, registry: Registry, report: Report, spool: BinaryI
             profile = profiles.get(component[14])
             token = sha256(
                 _json(
-                    (composition, match, dish_revision, component, profile[1] if profile else None)
+                    (
+                        composition,
+                        match,
+                        dish_revision,
+                        membership,
+                        component,
+                        profile[1] if profile else None,
+                    )
                 )
             ).hexdigest()
             tokens.append(token)
             if not portion:
                 witness = registry.witnesses.get(token)
-                if not witness or not witness.dish or witness.checked_registry != registry.version:
+                if not witness or not witness.dish or not registry.current(witness):
                     missing_review = True
                     continue
                 review = witness.dish
-                if {review.version, review.variant} & {"unknown", "n/a", "absent"}:
+                if not _known(review.version) or not _known(review.variant):
                     missing_review = True
                     continue
                 if (review.composition, review.recipe, review.size) != (composition, recipe, size):
@@ -483,9 +521,21 @@ def reconcile(source: Export, registry: Registry, report: Report, spool: BinaryI
                 and component[12] != witness.attributes.method
             ):
                 errors.append("source_variant_conflict")
-            if portion and component[7] != "g" and not component[21]:
+            conversion = witness.conversion if witness else None
+            if (
+                portion
+                and component[7] != "g"
+                and (
+                    not _known(component[7])
+                    or not _known(component[21])
+                    or not conversion
+                    or conversion.unit != component[7]
+                    or conversion.reference != component[21]
+                    or conversion.edible_g != amount
+                )
+            ):
                 restrictions.append("mass_basis_unverified")
-            if not portion or not portion[1][10]:
+            if not portion or not _valid_yield(portion[1][10]):
                 restrictions.append("unknown_yield")
             # Salt iodine concentration is not a complete ingredient iodine review.
             if not witness or not witness.iodine_evidence:
@@ -533,6 +583,7 @@ def reconcile(source: Export, registry: Registry, report: Report, spool: BinaryI
                 edible_g=str(amount),
                 input_unit=component[7] if portion else "g",
                 basis=component[20] if portion else "sml_edible_g",
+                conversion=conversion.model_dump(mode="json") if conversion else None,
                 dish_revision=dish_revision,
                 dish_review=reviewed.model_dump() if reviewed else None,
                 iodine_evidence=witness.iodine_evidence if witness else None,
@@ -556,7 +607,7 @@ def reconcile(source: Export, registry: Registry, report: Report, spool: BinaryI
                     decision.restrictions,
                     decision.food_id,
                     decision.evidence,
-                    witness.model_dump() if witness else None,
+                    witness.model_dump(mode="json") if witness else None,
                 )
             )
         report.dependency[composition] = sha256(
@@ -644,6 +695,7 @@ def run(args: argparse.Namespace) -> int:
             )
         ):
             raise ValueError("revision_conflict")
+    binding_history = registry.history(prior.get("binding_history", {}))
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         work = Path(tmp) / "report"
         work.mkdir(mode=0o700)
@@ -673,6 +725,7 @@ def run(args: argparse.Namespace) -> int:
             "inputs": source.hashes,
             "bytes": source.sizes,
             "registry": registry.version,
+            "binding_history": binding_history,
             "fooddb_sha256": args.fooddb_sha256,
             "bindings_sha256": args.bindings_sha256,
             "counts": counts,

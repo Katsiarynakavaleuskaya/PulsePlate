@@ -6,11 +6,15 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
+from hashlib import sha256
 from typing import Annotated, Literal
 
 from pydantic import Field
 
-from .catalog_batch import Frozen
+from .catalog_batch import Frozen, Mass
+
+MAX_COMPONENTS = 4096
+ReviewVersion = Annotated[int, Field(ge=1, le=2147483647)]
 
 ID = Annotated[
     str, Field(pattern=r"^[^\s\x00-\x1f](?:[^\x00-\x1f]*[^\s\x00-\x1f])?$", max_length=255)
@@ -47,6 +51,7 @@ class FoodDB(Frozen):
 
 
 class Binding(Frozen):
+    version: ReviewVersion
     ref: ProfileRef
     food_id: ID
     attributes: Variant
@@ -65,12 +70,21 @@ class DishReview(Frozen):
     evidence: Digest
 
 
+class ConversionReview(Frozen):
+    unit: ID
+    reference: ID
+    edible_g: Mass
+    evidence: Digest
+
+
 class Attestation(Frozen):
     """Independent witness of one exact composition component and input payload."""
 
     ref: ProfileRef
     attributes: Variant
-    checked_registry: ID
+    checked_binding: ReviewVersion
+    checked_evidence: Digest
+    conversion: ConversionReview | None = None
     dish: DishReview | None = None
     iodine_evidence: Digest | None = None
 
@@ -96,6 +110,8 @@ class Decision:
 
 
 def parse_pairs(value: str) -> list[tuple[str, Decimal]]:
+    if value.count(";") >= MAX_COMPONENTS:
+        raise ValueError("component_limit")
     pairs = []
     for raw in value.split(";"):
         match = re.fullmatch(r"\s*([0-9]{1,32})\s*=\s*([0-9]{1,7}(?:[.,][0-9]{1,8})?)\s*", raw)
@@ -118,6 +134,28 @@ class Registry:
         for binding in rules.bindings:
             self.index[binding.ref].append(binding)
 
+    def history(self, previous: dict[str, tuple[int, str]]) -> dict[str, tuple[int, str]]:
+        """Preserve retired versions across absent deliveries and prohibit silent rewrites."""
+        records = {name: (version, "") for name, (version, _) in previous.items()}
+        for ref, matches in self.index.items():
+            name = sha256(ref.model_dump_json().encode()).hexdigest()
+            version = max(b.version for b in matches)
+            content = sha256(
+                "\n".join(sorted(b.model_dump_json() for b in matches)).encode()
+            ).hexdigest()
+            prior, digest = previous.get(name, (0, ""))
+            if version < prior or (version == prior and content != digest):
+                raise ValueError("binding_version_conflict")
+            records[name] = version, content
+        return records
+
+    def current(self, witness: Attestation) -> bool:
+        rules = self.index.get(witness.ref, [])
+        return len(rules) == 1 and (rules[0].version, rules[0].evidence) == (
+            witness.checked_binding,
+            witness.checked_evidence,
+        )
+
     def decide(
         self,
         witness: Attestation | None,
@@ -133,7 +171,7 @@ class Registry:
         matches = self.index.get(witness.ref, []) if witness else []
         if not witness:
             missing.add("missing_profile_evidence")
-        elif witness.checked_registry != self.version:
+        elif len(matches) == 1 and not matches[0].revoked and not self.current(witness):
             missing.add("recheck_required")
         if not matches:
             missing.add("missing_food_id")

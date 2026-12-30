@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import astuple, dataclass
+from dataclasses import astuple, dataclass, field
 from hashlib import sha256
 
 from sqlalchemy import create_engine, text
@@ -24,6 +26,27 @@ from .catalog_release import (
     key,
     parse_part,
 )
+
+_INSTANCE = """
+SELECT current_setting('session_replication_role')='origin'
+ AND c.relkind='r' AND c.relpersistence='p' AND NOT c.relrowsecurity
+ AND c.relowner='postgres'::regrole AND NOT c.relispartition
+ AND EXISTS (SELECT FROM pg_constraint k JOIN pg_attribute a
+             ON a.attrelid=c.oid AND a.attname='marker'
+             WHERE k.conrelid=c.oid AND k.contype='p' AND k.conkey=ARRAY[a.attnum]
+               AND a.atttypid='text'::regtype AND a.attnotnull)
+ AND NOT EXISTS (SELECT FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attacl IS NOT NULL)
+ AND NOT EXISTS (
+    SELECT FROM aclexplode(c.relacl) acl
+    WHERE acl.grantee<>c.relowner AND (
+        acl.grantee NOT IN ('foodpg01_owner'::regrole,'foodpg01_writer'::regrole,'foodpg01_reader'::regrole)
+        OR acl.privilege_type<>'SELECT' OR acl.is_grantable))
+ AND NOT EXISTS (
+    SELECT FROM (VALUES ('foodpg01_owner'),('foodpg01_writer'),('foodpg01_reader')) AS p(name)
+    WHERE NOT has_table_privilege(p.name::name,c.oid,'SELECT')
+       OR has_table_privilege(p.name::name,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN'))
+FROM pg_class c WHERE c.oid=to_regclass('public.db02d_identity')
+"""
 
 _TABLES = ("plans", "parts", "entries", "links", "frozen", "receipts")
 _VIEWS = ("published_entries", "published_links")
@@ -186,6 +209,7 @@ _LOCK = "LOCK TABLE " + ",".join("foodpg02d." + t for t in _TABLES)
 class Installation:
     ids: tuple[int, ...]
     shape: str
+    marker: str = field(repr=False)
 
 
 def _identity(conn: Connection, expected: Installation | None = None) -> Installation:
@@ -201,11 +225,16 @@ def _identity(conn: Connection, expected: Installation | None = None) -> Install
         or conn.execute(text(_SHAPE), {"namespace": "foodpg02d"}).scalar_one() != shape
     ):
         raise RehearsalError("wrong_protections")
-    return Installation((rows[0][0], rows[0][1], *(r[2] for r in rows)), shape)
+    return Installation(
+        (rows[0][0], rows[0][1], *(r[2] for r in rows)), shape, conn.info["db02d_marker"]
+    )
 
 
 @contextmanager
 def session(role: str, schema: Installation | None = None) -> Iterator[Connection]:
+    marker = os.getenv("FOODPG02D_MARKER", "")
+    if not re.fullmatch("[a-f0-9]{64}", marker) or (schema is not None and schema.marker != marker):
+        raise RehearsalError("wrong_instance")
     engine = create_engine(rehearsal_url(role), poolclass=NullPool, hide_parameters=True)
     try:
         with engine.begin() as conn:
@@ -229,6 +258,19 @@ def session(role: str, schema: Installation | None = None) -> Iterator[Connectio
                 or conn.scalar(text("SELECT to_regnamespace('foodpg01_catalog')")) is not None
             ):
                 raise RehearsalError("wrong_target")
+            conn.execute(text("LOCK TABLE public.db02d_identity IN ACCESS SHARE MODE"))
+            if (
+                conn.scalar(text(_INSTANCE)) is not True
+                or conn.scalar(
+                    text(
+                        "SELECT count(*)=1 AND bool_and(marker=:expected) FROM ONLY public.db02d_identity"
+                    ),
+                    {"expected": marker},
+                )
+                is not True
+            ):
+                raise RehearsalError("wrong_instance")
+            conn.info["db02d_marker"] = marker
             if role != _READER:
                 conn.execute(text("SELECT pg_advisory_xact_lock(2002004)"))
             if schema is not None and _identity(conn, schema) != schema:

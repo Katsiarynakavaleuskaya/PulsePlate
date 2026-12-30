@@ -112,24 +112,53 @@ def test_private_repeat(tmp_path: Path, capsys: pytest.CaptureFixture[str], utc:
     assert "MarkerNEVERPRINT" not in str(capsys.readouterr())
 
 
-def approved_args(tmp_path: Path, *, version: str = "v1", variant: str = "a") -> list[str]:
+def approved_args(
+    tmp_path: Path,
+    *,
+    version: str = "v1",
+    variant: str = "a",
+    two_profiles: bool = False,
+    converted: bool = False,
+) -> list[str]:
     args = fixture(tmp_path)
+    if two_profiles:
+        path = tmp_path / "s1-000001.jsonl"
+        data = path.read_bytes().splitlines(keepends=True)
+        data[1] = data[1].replace(b"9876", b"9877")
+        path.write_bytes(b"".join(data))
+        path = tmp_path / "s5-000001.jsonl"
+        path.write_bytes(path.read_bytes().replace(b"9876", b"9877"))
+        with (tmp_path / "s3-000004.jsonl").open("ab") as stream:
+            stream.write(cli._json(["9877", "MarkerNEVERPRINT", "Branded", "D1"]))
+    if converted:
+        path = tmp_path / "s5-000001.jsonl"
+        rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+        for row in rows[1:]:
+            row[7] = "ml"
+            row.extend([""] * 4 + ["conversion-1"])
+        path.write_bytes(b"".join(map(cli._json, rows)))
+    args = repin(tmp_path, args)
     assert cli.main(args) == 2
     cases = lines(tmp_path / "report" / "occurrences.jsonl")
-    ref = REF.model_copy(
-        update={
-            "checksum": sha256(cli._json(["9876", "MarkerNEVERPRINT", "Branded", "D1"])).hexdigest()
-        }
-    )
-
+    refs = {
+        pid: REF.model_copy(
+            update={
+                "external": pid,
+                "checksum": sha256(
+                    cli._json([pid, "MarkerNEVERPRINT", "Branded", "D1"])
+                ).hexdigest(),
+            }
+        )
+        for pid in sorted({str(c["external"]) for c in cases})
+    }
     rules = Bindings(
         version="v1",
         fooddb_version="f1",
-        bindings=(RULE.model_copy(update={"ref": ref}),),
+        bindings=tuple(RULE.model_copy(update={"ref": ref}) for ref in refs.values()),
         occurrences={
             str(c["token"]): WITNESS.model_copy(
                 update={
-                    "ref": ref,
+                    "ref": refs[str(c["external"])],
                     "dish": DishReview.model_validate(
                         {
                             "composition": c["composition"],
@@ -302,7 +331,10 @@ def test_previous_changes_require_new_revision(tmp_path: Path) -> None:
     assert json.loads((tmp_path / "delta" / "summary.json").read_bytes())["changed"] == ["Case-S"]
 
 
-@pytest.mark.parametrize(("field", "value"), [(3, "v2"), (3, ""), (4, "other"), (4, "")])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [(3, "v2"), (3, ""), (4, "other"), (4, ""), (3, "unknown"), (4, "absent"), (3, "N/A")],
+)
 def test_only_affected_approval_expires(tmp_path: Path, field: int, value: str) -> None:
     args = approved_args(tmp_path)
     assert cli.main(args) == 0
@@ -328,7 +360,7 @@ def test_only_affected_approval_expires(tmp_path: Path, field: int, value: str) 
     held = [row for row in records if row["identity"] == "HOLD"]
     assert len(held) == 2 and all(row["size"] == "S" for row in held)
     assert all("missing_dish_review" in str(row["reasons"]) for row in held)
-    if not value:
+    if value in ("", "unknown", "absent", "N/A"):
         assert all("missing_dish_revision" in str(row["reasons"]) for row in held)
     assert sum(row["identity"] == "RESOLVED" for row in records) == 4
 
@@ -373,11 +405,11 @@ def test_questions_cover_mass_yield_and_partial_salt_evidence(tmp_path: Path) ->
         ("recipe", "Other", "dish_review_conflict"),
         ("version", "unknown", "missing_dish_review"),
         ("dish", None, "missing_dish_review"),
-        ("checked_registry", "old", "missing_dish_review"),
+        ("checked_binding", 2, "missing_dish_review"),
     ],
 )
 def test_sml_approvals_must_agree_before_emitting_any_component(
-    tmp_path: Path, field: str, value: str | None, reason: str
+    tmp_path: Path, field: str, value: str | int | None, reason: str
 ) -> None:
     args = approved_args(tmp_path)
     original = lines(tmp_path / "report" / "occurrences.jsonl")
@@ -387,7 +419,7 @@ def test_sml_approvals_must_agree_before_emitting_any_component(
     rules = json.loads(bindings.read_bytes())
     # Only change the last occurrence. The first one must also be held.
     second = rules["occurrences"][candidates[1]["token"]]
-    if field in {"dish", "checked_registry"}:
+    if field in {"dish", "checked_binding"}:
         second[field] = value
     else:
         second["dish"][field] = value
@@ -405,3 +437,163 @@ def test_sml_approvals_must_agree_before_emitting_any_component(
     assert portions["L"]["identity_complete"] is False
     assert portions["L"]["reasons"] == [reason]
     assert portions["S"]["identity_complete"] and portions["M"]["identity_complete"]
+
+
+@pytest.mark.parametrize("count", [4095, 4096, 4097])
+def test_sml_only_component_ceiling(tmp_path: Path, count: int) -> None:
+    args = fixture(tmp_path)
+    file = tmp_path / "s1-000004.jsonl"
+    row = json.loads(file.read_bytes())
+    row[19] = ";".join(["9876=1"] * count)
+    file.write_bytes(cli._json(row))
+    code = cli.main(repin(tmp_path, args))
+    if count > 4096:
+        assert code == 1 and not (tmp_path / "report").exists()
+    else:
+        assert code == 2
+        assert len(lines(tmp_path / "report" / "occurrences.jsonl")) == 4 + count
+
+
+def test_selective_revocation_and_repair(tmp_path: Path) -> None:
+    args = approved_args(tmp_path, two_profiles=True)
+    assert cli.main(args) == 0
+    file = tmp_path / "bindings"
+    rules = json.loads(file.read_bytes())
+    affected = rules["bindings"][1]
+    assert affected["ref"]["external"] == "9877"
+    previous = "resolved"
+    for name, version, revoked in (
+        ("revoked", 2, True),
+        ("repaired", 3, False),
+        ("checked", 3, False),
+    ):
+        rules["version"] = name
+        affected.update(version=version, revoked=revoked)
+        if name == "checked":
+            for occurrence in rules["occurrences"].values():
+                if occurrence["ref"]["external"] == "9877":
+                    occurrence["checked_binding"] = 3
+        file.write_bytes(cli._json(rules))
+        current = [*args[:-1], checksum(file), "--output-dir", name]
+        old = tmp_path / previous / "summary.json"
+        assert cli.main([*current, "--previous", previous, "--previous-sha256", checksum(old)]) == (
+            0 if name == "checked" else 2
+        )
+        result = tmp_path / name
+        summary = json.loads((result / "summary.json").read_bytes())
+        assert summary["changed"] == ["Case-S"]
+        observations = lines(result / "occurrences.jsonl")
+        others = [r for r in observations if r["size"] != "S"]
+        assert len(others) == 4 and all(r["identity"] == "RESOLVED" for r in others)
+        for question in lines(result / "questions.jsonl"):
+            assert question["compositions"] == ["Case-S"]
+        for obs in observations:
+            if obs["size"] == "S":
+                if name == "checked":
+                    assert obs["identity"] == "RESOLVED"
+                else:
+                    reason = "revoked" if revoked else "recheck_required"
+                    assert obs["identity"] == "HOLD" and reason in str(obs["reasons"])
+        assert cli.main([*current, "--output-dir", name + "-full"]) == (
+            0 if name == "checked" else 2
+        )
+        assert checksum(result / "occurrences.jsonl") == checksum(
+            tmp_path / (name + "-full") / "occurrences.jsonl"
+        )
+        previous = name
+
+
+@pytest.mark.parametrize("shortened", [False, True])
+def test_group_membership_is_order_independent_but_cannot_shrink(
+    tmp_path: Path,
+    shortened: bool,
+) -> None:
+    args = approved_args(tmp_path)
+    assert cli.main(args) == 0
+    path = tmp_path / "s5-000001.jsonl"
+    data = path.read_bytes().splitlines(keepends=True)
+    if shortened:
+        path.write_bytes(b"".join(data[:2]))
+        (tmp_path / "s5-000004.jsonl").rename(tmp_path / "s5-000003.jsonl")
+        path = tmp_path / "s1-000001.jsonl"
+        sml = path.read_bytes().splitlines(keepends=True)
+        sml[1] = sml[1].replace(b";9876=150,0", b"")
+        path.write_bytes(b"".join(sml))
+    else:
+        path.write_bytes(data[0] + data[2] + data[1])
+    args = repin(tmp_path, args)
+    assert cli.main([*args, "--output-dir", "changed"]) == (2 if shortened else 0)
+    rows = lines(tmp_path / "changed" / "occurrences.jsonl")
+    assert [r["size"] for r in rows if r["identity"] == "HOLD"] == (["S"] if shortened else [])
+
+
+def test_original_dish_replaces_temporary_candidate_once(tmp_path: Path) -> None:
+    args = approved_args(tmp_path)
+    assert cli.main(args) == 0
+    (tmp_path / "s4-000004.jsonl").write_bytes(
+        cli._json(["Case-L", "original", "Recipe-1", "v1", "a", "L"])
+    )
+    original = (tmp_path / "s5-000001.jsonl").read_bytes().splitlines(keepends=True)
+    (tmp_path / "s5-000007.jsonl").write_bytes(b"".join(original[1:]).replace(b"Case-S", b"Case-L"))
+    (tmp_path / "edition.txt").write_text("UTC 2026-12-30T00:00:00Z")
+    current = repin(tmp_path, args)
+    assert (
+        cli.main(
+            [
+                *current,
+                "--output-dir",
+                "original",
+                "--previous",
+                "resolved",
+                "--previous-sha256",
+                checksum(tmp_path / "resolved" / "summary.json"),
+            ]
+        )
+        == 2
+    )
+    result = tmp_path / "original"
+    assert json.loads((result / "summary.json").read_bytes())["changed"] == ["Case-L"]
+    rows = lines(result / "occurrences.jsonl")
+    assert len(rows) == 6 and all(not r["temporary"] for r in rows)
+    assert [row["size"] for row in rows if row["identity"] == "HOLD"] == ["L", "L"]
+    assert (result / "candidates.jsonl").read_bytes() == b""
+    assert cli.main([*current, "--output-dir", "full"]) == 2
+    assert checksum(result / "occurrences.jsonl") == checksum(
+        tmp_path / "full" / "occurrences.jsonl"
+    )
+
+
+def test_conversion_needs_exact_independent_evidence(tmp_path: Path) -> None:
+    args = approved_args(tmp_path, converted=True)
+    assert cli.main(args) == 0
+    cases = lines(tmp_path / "resolved" / "occurrences.jsonl")
+    selected = [r for r in cases if r["size"] == "S"]
+    assert all("mass_basis_unverified" in str(r["restrictions"]) for r in selected)
+    file = tmp_path / "bindings"
+    approvals = json.loads(file.read_bytes())
+    for row, grams in zip(selected, ("150", "149"), strict=True):
+        approvals["occurrences"][row["token"]]["conversion"] = {
+            "unit": "ml",
+            "reference": "conversion-1",
+            "edible_g": grams,
+            "evidence": "e" * 64,
+        }
+    file.write_bytes(cli._json(approvals))
+    assert cli.main([*args[:-1], checksum(file), "--output-dir", "converted"]) == 0
+    verified = lines(tmp_path / "converted" / "occurrences.jsonl")
+    assert [
+        r["component"] for r in verified if "mass_basis_unverified" in str(r["restrictions"])
+    ] == ["1"]
+
+
+@pytest.mark.parametrize("value", ["0", "unknown", "-2", "1.25"])
+def test_only_positive_yield_is_known(tmp_path: Path, value: str) -> None:
+    args = fixture(tmp_path)
+    path = tmp_path / "s4-000001.jsonl"
+    rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+    rows[1].extend([""] * 4 + [value])
+    path.write_bytes(b"".join(map(cli._json, rows)))
+    assert cli.main(repin(tmp_path, args)) == 2
+    for row in lines(tmp_path / "report" / "occurrences.jsonl"):
+        if row["size"] == "S":
+            assert ("unknown_yield" in str(row["restrictions"])) == (value != "1.25")

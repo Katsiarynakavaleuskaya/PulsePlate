@@ -10,7 +10,7 @@ from typing import Annotated, Literal, TypeAlias
 
 from pydantic import Field, TypeAdapter
 
-from .catalog_batch import MAX_BYTES, Frozen, Mass, Nutrient
+from .catalog_batch import MAX_BYTES, UNITS, Frozen, Mass, Nutrient
 
 MAX_RECORDS = 120_000
 MAX_EDGES = 600_000
@@ -268,6 +268,8 @@ class Audit:
             if (
                 self.registry != row.registry
                 or self.field != (fact.field, fact.unit)
+                or UNITS.get(fact.field) != fact.unit
+                or (fact.status == "measured") != (fact.method is not None)
                 or (fact.value is None) != (fact.status == "missing")
             ):
                 raise ValueError("profile_conflict")

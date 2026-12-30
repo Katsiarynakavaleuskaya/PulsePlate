@@ -272,7 +272,7 @@ The food owner approves `food_id`, which is the case-sensitive string used
 by `Ingredient.food_id`, SQLite `foods.id` and `FoodItem.food_id`.
 `FoodItem.id` is the integer database key. An external number, matching
 name, cache entry or proposed ID supplies no approval. Each witness binds
-an exact occurrence token to a checked registry version, complete profile
+an exact occurrence token to a checked binding version, complete profile
 identity and reviewed variant. Use explicit `unknown`, `n/a` and `absent`
 where applicable. An unknown required attribute keeps the choice on hold.
 The independent `DishReview` names the recipe, composition, size,
@@ -280,7 +280,25 @@ version, variant and evidence digest for this occurrence. A change to D
 or E of the DISH portion invalidates its witnesses. Missing DISH metadata
 keeps that existing portion on hold. An SML-only candidate still requires
 a separate review. The title in column C of the variant table and the
-SML completeness indicator supply no version.
+SML completeness indicator supply no version. Unknown, absent and n/a
+are invalid DISH versions and variants. Both SML and DISH enforce the
+4,096 component ceiling before constructing oversized candidate lists.
+An occurrence token covers the entire composition's sorted membership
+and multiplicities. Shortening both sources or replacing temporary
+components with original DISH entries requires new confirmations.
+
+Each approved binding carries a positive integer `version`. Increment it
+on change, including revocation and repair. Independent attestations pin
+`checked_binding` and `checked_evidence` for that binding. The prior
+summary retains per-profile version and content history. A new registry
+edition alone leaves unrelated approvals and questions unchanged. Obtain
+new attestations for affected components. The revised witness format
+does not accept the old global `checked_registry` field.
+
+Non-gram units require independent `conversion` evidence naming the
+original unit, the column V reference, the exact positive `edible_g`
+already supplied and its evidence digest. Column K of the portion must
+contain a positive decimal yield in grams before the yield gap closes.
 
 Revocation and changed evidence require rechecking affected portions.
 Questions include local conversion and yield gaps plus iodine coverage
@@ -304,9 +322,22 @@ above, no v1 schema, and a readable `public.sentinel(value)` containing only
 17. Retain the same installation, isolation and recovery checks. Give no
 role access to application data. Do not run under xdist or on shared CI.
 
+Before every installation and restore, the independent `postgres` role
+creates `public.db02d_identity(marker text primary key)` with one distinct
+random 64-character lowercase hexadecimal marker for that instance.
+Grant only SELECT to the three rehearsal roles. Do not grant PUBLIC or
+column privileges. Supply the matching `FOODPG02D_MARKER` independently
+in the verification process environment. Exclude the marker table from
+the dump and never reuse a marker. Each session requires
+`session_replication_role = origin`. Installation receipts bind the
+instance marker, including during removal. A source receipt cannot
+authorize removing a restored installation even if its OIDs match.
+
 The fixture controller provides an independently trusted manifest digest
 for `isolated.synthetic.v2`. The release accepts only `fixture_profiles`
-and `fixture_recipes`. One explicit release includes entries in profile,
+and `fixture_recipes`. Ingestion and offline verification require the
+canonical nutrient unit and a method exactly for measured values.
+One explicit release includes entries in profile,
 composition, portion order, sorted by original ID within each type.
 The transport manifest pins chunk hashes, source hashes, registry,
 generation, content fingerprint and predecessor. Chunk boundaries do
@@ -339,6 +370,11 @@ Before launch, reserve 2 CPUs, 2 GiB client memory, 4 GiB server memory,
 files and WAL, and 30 minutes per scale. Check headroom and enforce
 external resource monitoring throughout. Stop before exhaustion and retain
 actual progress. A crash or timeout cannot demonstrate safe rejection.
+
+The capacity test pins four separately approved DB02D-G2 manifest
+digests by scale and part size in `tests/edges/test_catalog_capacity.py`.
+A mismatch fails before installation or restored-schema access. Never
+refresh a pin from the incoming generator output.
 
 Run the native integrity suite first in its own isolated instance.
 

@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 
 from .catalog_release import MAX_BYTES, Audit, Manifest, Totals, decode
@@ -51,11 +52,10 @@ def export_snapshot(root: Path, release: Release) -> Totals:
             expected = release.read(output.write)
             output.flush()
             os.fsync(output.fileno())
-            try:
+            # Retry may find an existing link after a failed directory sync.
+            # Both paths must persist the directory and verify the immutable file.
+            with suppress(FileExistsError):
                 os.link(temporary, path)
-            except FileExistsError:
-                # An existing object must independently match, never overwrite it.
-                return inspect_snapshot(root, release.manifest)
         finally:
             temporary.unlink()
     directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)

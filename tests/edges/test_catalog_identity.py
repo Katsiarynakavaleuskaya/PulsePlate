@@ -36,8 +36,8 @@ REF = ProfileRef(
     revision="v1",
     checksum="a" * 64,
 )
-RULE = Binding(ref=REF, food_id="X-1", attributes=RICE, evidence="d" * 64)
-WITNESS = Attestation(ref=REF, attributes=RICE, checked_registry="v1")
+RULE = Binding(version=1, ref=REF, food_id="X-1", attributes=RICE, evidence="d" * 64)
+WITNESS = Attestation(ref=REF, attributes=RICE, checked_binding=1, checked_evidence=RULE.evidence)
 
 
 def make(*rules: Binding, version: str = "v1") -> Registry:
@@ -103,9 +103,9 @@ def test_unresolved_and_incompatible_variants(field: str) -> None:
 
 def test_repair_requires_explicit_review() -> None:
     assert make(RULE.model_copy(update={"revoked": True})).decide(WITNESS).reasons == ("revoked",)
-    repaired = make(RULE, version="v3")
+    repaired = make(RULE.model_copy(update={"version": 3}), version="v3")
     assert repaired.decide(WITNESS).reasons == ("recheck_required",)
-    assert repaired.decide(WITNESS.model_copy(update={"checked_registry": "v3"})).publishable
+    assert repaired.decide(WITNESS.model_copy(update={"checked_binding": 3})).publishable
 
 
 def test_precision_and_multiplicity() -> None:
@@ -138,14 +138,21 @@ def test_reviewed_pair_choice(group: str, attribute: str) -> None:
             update={"dataset": SR_LEGACY_DATA_TYPE, "external": str(record.fdc_id)}
         )
         rules.append(
-            Binding(ref=reference, food_id=record.key, attributes=fields, evidence="a" * 64)
+            Binding(
+                version=1, ref=reference, food_id=record.key, attributes=fields, evidence="a" * 64
+            )
         )
     registry = Registry(
         FoodDB(version="F", foods=variants),
         Bindings(version="v1", fooddb_version="F", bindings=tuple(rules), occurrences={}),
     )
     for i, rule in enumerate(rules):
-        witness = Attestation(ref=rule.ref, attributes=rule.attributes, checked_registry="v1")
+        witness = Attestation(
+            ref=rule.ref,
+            attributes=rule.attributes,
+            checked_binding=1,
+            checked_evidence=rule.evidence,
+        )
         assert registry.decide(witness).food_id == rule.food_id
         assert registry.decide(
             witness.model_copy(update={"attributes": rules[1 - i].attributes})
@@ -178,3 +185,20 @@ def test_all_occurrences_one_missing_binding() -> None:
                 resolved += 1
                 held += int(result.identity == "HOLD")
     assert resolved == 43179 and held == 3681
+
+
+def test_binding_version_is_local_and_cannot_be_rewritten() -> None:
+    earlier = make(RULE)
+    history = earlier.history({})
+    assert make(RULE, version="different").decide(WITNESS).publishable
+    changed = RULE.model_copy(update={"evidence": "a" * 64})
+    assert make(changed).decide(WITNESS).reasons == ("recheck_required",)
+    with pytest.raises(ValueError, match="binding_version_conflict"):
+        make(changed).history(history)
+    retired = make().history(history)
+    with pytest.raises(ValueError, match="binding_version_conflict"):
+        earlier.history(retired)
+    successor = RULE.model_copy(update={"version": 2})
+    assert make(successor).history(retired)
+    with pytest.raises(ValueError, match="component_limit"):
+        parse_pairs(";".join(["009=1"] * 4097))

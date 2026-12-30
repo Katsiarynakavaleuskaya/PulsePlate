@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import stat
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from threading import Barrier
@@ -24,7 +27,7 @@ from core.food_sources.catalog_batch import Batch, controls
 from tests.edges.test_catalog_postgres import require_feature
 
 REGISTRY = "b" * 64
-OFFLINE = pg.Installation((1, 2), "shape")
+OFFLINE = pg.Installation((1, 2), "shape", "a" * 64)
 DATA = Path(__file__).parents[2] / "data"
 
 
@@ -174,7 +177,11 @@ def test_contributions(amount: Decimal | None, status: str, total: Decimal) -> N
     b = y.model_copy(
         update={
             "nutrient": y.nutrient.model_copy(
-                update={"value": amount, "status": "missing" if amount is None else "measured"}
+                update={
+                    "value": amount,
+                    "status": "missing" if amount is None else "measured",
+                    "method": None if amount is None else "weighed",
+                }
             )
         }
     )
@@ -301,6 +308,39 @@ def test_resume_and_pin(offline: pg.Installation, tmp_path: Path) -> None:
     exercise(offline, tmp_path)
 
 
+def test_snapshot_retry_syncs_existing_link_and_preserves_invalid_file(
+    offline: pg.Installation, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = graph()
+    manifest = v2.describe(rows, REGISTRY)
+    candidate = release(offline, manifest)
+    assert candidate.stage(0, next(v2.chunks(rows)))
+    expected = candidate.finalize()
+    path = snapshots._path(tmp_path, manifest.fingerprint)
+    real_sync = os.fsync
+    attempts: list[int] = []
+
+    def sync(fd: int) -> None:
+        info = os.fstat(fd)
+        if stat.S_ISDIR(info.st_mode) and info.st_ino == tmp_path.stat().st_ino:
+            attempts.append(info.st_ino)
+            if len(attempts) == 1:
+                raise OSError("directory_sync_failed")
+        real_sync(fd)
+
+    monkeypatch.setattr(snapshots.os, "fsync", sync)
+    with pytest.raises(OSError, match="directory_sync_failed"):
+        snapshots.export_snapshot(tmp_path, candidate)
+    inode = path.stat().st_ino
+    assert snapshots.export_snapshot(tmp_path, candidate) == expected
+    assert attempts == [tmp_path.stat().st_ino] * 2
+    assert path.stat().st_ino == inode
+    path.write_bytes(b"damaged")
+    with pytest.raises(ValueError, match="wrong_snapshot"):
+        snapshots.export_snapshot(tmp_path, candidate)
+    assert path.stat().st_ino == inode and path.read_bytes() == b"damaged"
+
+
 def check_corruption(candidate: pg.Release) -> None:
     with pytest.raises(IntegrityError), pg.session(pg._OWNER, candidate.schema) as conn:
         conn.execute(text("UPDATE foodpg02d.links SET target_key='absent'"))
@@ -335,6 +375,13 @@ def test_socket_visibility_atomicity_and_race(
     require_feature("foodpg01_socket")
     schema = pg.install()
     try:
+        changed_marker = "a" * 64 if schema.marker != "a" * 64 else "b" * 64
+        with pytest.raises(pg.RehearsalError, match="wrong_instance"):
+            pg.uninstall(replace(schema, marker=changed_marker))
+        with monkeypatch.context() as scoped:
+            scoped.setenv("FOODPG02D_MARKER", changed_marker)
+            with pytest.raises(pg.RehearsalError, match="wrong_instance"), pg.session(pg._OWNER):
+                pytest.fail("wrong fixture admitted")
         candidate = exercise(schema, tmp_path)
         check_corruption(candidate)
         for ddl in (
@@ -419,9 +466,11 @@ def test_schema_identity_and_admission(monkeypatch: pytest.MonkeyPatch) -> None:
     engine = MagicMock()
     monkeypatch.setattr(pg, "create_engine", lambda *args, **kwargs: engine)
     conn = engine.begin.return_value.__enter__.return_value
+    conn.info = {}
+    monkeypatch.setenv("FOODPG02D_MARKER", "a" * 64)
 
     def prepare(*, installing: bool = False) -> None:
-        conn.scalar.side_effect = [True, None]
+        conn.scalar.side_effect = [True, None, True, True]
         conn.execute.return_value.scalar_one.side_effect = (
             [17, "shape", True, "shape"] if installing else [17, True, "shape"]
         )
@@ -432,8 +481,20 @@ def test_schema_identity_and_admission(monkeypatch: pytest.MonkeyPatch) -> None:
             rows.append(row)
         conn.execute.return_value.__iter__.return_value = rows
 
+    for result in ([True, None, False], [True, None, True, False]):
+        prepare()
+        conn.scalar.side_effect = result
+        with pytest.raises(pg.RehearsalError, match="wrong_instance"):
+            pg.install()
+    with monkeypatch.context() as scoped:
+        for marker in ("", "A" * 64, "a" * 63, "0" * 65):
+            scoped.setenv("FOODPG02D_MARKER", marker)
+            with pytest.raises(pg.RehearsalError, match="wrong_instance"):
+                pg.install()
     prepare(installing=True)
     schema = pg.install()
+    with pytest.raises(pg.RehearsalError, match="wrong_instance"):
+        pg.uninstall(replace(schema, marker="b" * 64))
     prepare()
     pg.uninstall(schema)
     prepare()
@@ -487,3 +548,31 @@ def test_underdeclared_link_count_before_copy(
         assert conn.scalar(text("SELECT count(*) FROM foodpg02d.links")) == int(limit == 1)
     with pytest.raises(ValueError, match="unpublished"):
         controller.read()
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"unit": "mg"},
+        {"field": "unknown_field"},
+        {"status": "measured"},
+        {"method": "estimated"},
+    ],
+)
+def test_nutrient_contract_at_ingress_and_offline(
+    tmp_path: Path,
+    update: dict[str, str],
+) -> None:
+    x, y, recipe, portion = graph()
+    bad = x.model_copy(update={"nutrient": x.nutrient.model_copy(update=update)})
+    rows: tuple[v2.Row, ...] = (bad, y, recipe, portion)
+    with pytest.raises(ValueError, match="profile_conflict"):
+        v2.describe(rows, REGISTRY)
+    # A same-size admission alone cannot substitute for validating the nutrient.
+    raw = b"".join(map(v2.encode, rows))
+    m = v2.describe(graph(), REGISTRY).model_copy(update={"size": len(raw)})
+    path = snapshots._path(tmp_path, m.fingerprint)
+    path.write_bytes(raw)
+    path.chmod(0o600)
+    with pytest.raises(ValueError, match="profile_conflict"):
+        snapshots.inspect_snapshot(tmp_path, m)
