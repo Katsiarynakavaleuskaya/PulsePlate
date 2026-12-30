@@ -313,7 +313,23 @@ approved matches. Treat source preflight, operational permission, nutrient
 completeness and capacity as separate evidence. Audit ceilings are 512 MiB
 per sheet file, one million rows per sheet, one MiB per row, 30 minutes
 and 2 GiB client memory. Allow at most 4,096 included components per
-composition, 16 MiB for metadata files and 64 MiB per approval file. Monitor process limits externally as well.
+composition, 16 MiB per input metadata file and 64 MiB per approval
+file. Monitor process limits externally as well.
+
+Both publication and `--previous` accept a complete `summary.json` of
+at most 128 MiB. Allow at most 500,000 distinct profile references across
+active and retired bindings. Each canonical history record fits within
+150 bytes including its separator, two SHA-256 values and a positive
+version of up to ten digits. A retired record keeps the version and an
+empty digest. All other fields together have a 48 MiB budget measured
+as compact, sorted UTF-8 JSON without `binding_history`, including the
+trailing newline. The output is streamed into the private work directory
+and its actual size checked before rename.
+
+An oversized predecessor or combined history rejects the audit before
+publication. Keep the previous report and digest intact. Do not remove
+retired references, reset the history or omit the predecessor to fit a
+limit. An increase requires a reviewed capacity change.
 
 ### Disposable PostgreSQL 18 fixture
 

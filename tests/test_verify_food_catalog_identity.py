@@ -597,3 +597,97 @@ def test_only_positive_yield_is_known(tmp_path: Path, value: str) -> None:
     for row in lines(tmp_path / "report" / "occurrences.jsonl"):
         if row["size"] == "S":
             assert ("unknown_yield" in str(row["restrictions"])) == (value != "1.25")
+
+
+def test_large_predecessor_retains_revocation_and_retired_versions(tmp_path: Path) -> None:
+    args = approved_args(tmp_path)
+    bindings = tmp_path / "bindings"
+    original = bindings.read_bytes()
+    rules = json.loads(original)
+    rules["version"] = "revoked"
+    rules["bindings"][0].update(version=2, revoked=True)
+    bindings.write_bytes(cli._json(rules))
+    revoked = [*args[:-1], checksum(bindings)]
+    assert cli.main(revoked) == 2
+    first = tmp_path / "resolved" / "summary.json"
+    summary = json.loads(first.read_bytes())
+    active = next(iter(summary["binding_history"]))
+    assert summary["binding_history"][active][0] == 2
+    # A long-lived predecessor can exceed the old metadata cap even with empty digests.
+    retired = 210_000
+    summary["binding_history"].update((f"{idx:064x}", [2147483647, ""]) for idx in range(retired))
+    first.write_bytes(cli._json(summary))
+    del summary
+    prior = "resolved"
+    for name in ("replay", "duplicate"):
+        predecessor = tmp_path / prior / "summary.json"
+        assert predecessor.stat().st_size > 16 << 20
+        previous = ["--previous", prior, "--previous-sha256", checksum(predecessor)]
+        assert cli.main([*revoked, "--output-dir", name, *previous]) == 2
+        result = tmp_path / name
+        assert (result / "questions.jsonl").read_bytes() == b""
+        repeated = json.loads((result / "summary.json").read_bytes())
+        assert repeated["changed"] == []
+        history = repeated["binding_history"]
+        assert len(history) == retired + 1 and history[active][0] == 2
+        assert history[f"{retired - 1:064x}"] == [2147483647, ""]
+        del history, repeated
+        prior = name
+    bindings.write_bytes(original)
+    last = tmp_path / prior / "summary.json"
+    rollback = [*args, "--output-dir", "rollback", "--previous", prior]
+    assert cli.main([*rollback, "--previous-sha256", checksum(last)]) == 1
+    assert not (tmp_path / "rollback").exists()
+
+
+@pytest.mark.parametrize(
+    "budget", ["MAX_SUMMARY_BYTES", "MAX_SUMMARY_REMAINDER", "MAX_HISTORY_REFS"]
+)
+def test_summary_limits_both_directions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, budget: str
+) -> None:
+    args = approved_args(tmp_path, two_profiles=True)
+    assert cli.main(args) == 0
+    file = tmp_path / "resolved" / "summary.json"
+    expected = file.read_bytes()
+    summary = json.loads(expected)
+    history = summary.pop("binding_history")
+    required = {
+        "MAX_SUMMARY_BYTES": len(expected),
+        "MAX_SUMMARY_REMAINDER": len(cli._json(summary)),
+        "MAX_HISTORY_REFS": len(history),
+    }[budget]
+    previous = ["--previous", "resolved", "--previous-sha256", checksum(file)]
+    for delta in (1, 0, -1):
+        monkeypatch.setattr(cli, budget, required + delta)
+        for mode, proof in (("write", []), ("read", previous)):
+            output = tmp_path / f"{mode}_{delta}"
+            result = cli.main([*args, "--output-dir", output.name, *proof])
+            if delta < 0:
+                assert result == 1 and not output.exists()
+            else:
+                assert result == 0
+                if mode == "write":
+                    assert (output / "summary.json").read_bytes() == expected
+            assert file.read_bytes() == expected
+
+
+def test_history_union_cannot_evict_a_retired_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args = approved_args(tmp_path)
+    old = tmp_path / "report" / "summary.json"
+    summary = json.loads(old.read_bytes())
+    summary["binding_history"] = {"a" * 64: [42, ""]}
+    previous = cli._json(summary)
+    old.write_bytes(previous)
+    monkeypatch.setattr(cli, "MAX_HISTORY_REFS", 1)
+    assert cli.main([*args, "--previous", "report", "--previous-sha256", checksum(old)]) == 1
+    assert old.read_bytes() == previous
+    assert not (tmp_path / "resolved").exists()
+
+
+@pytest.mark.parametrize("invalid", [[True, ""], [0, ""], [2147483648, ""], [3, "truncated"]])
+def test_malformed_prior_cannot_hide_retired_version(invalid: list[object]) -> None:
+    with pytest.raises(ValueError, match="invalid_binding_history"):
+        cli._summary_limits({"binding_history": {"a" * 64: invalid}})

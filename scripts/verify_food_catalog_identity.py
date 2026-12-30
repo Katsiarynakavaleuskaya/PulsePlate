@@ -11,7 +11,7 @@ import stat
 import tempfile
 import time
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from decimal import Decimal
@@ -32,6 +32,10 @@ from core.food_sources.source_preflight import build_source_preflight_report
 MAX_FILE = 512 << 20
 MAX_ROWS = 1_000_000
 MAX_LINE = 1 << 20
+MAX_SUMMARY_BYTES = 128 << 20
+MAX_SUMMARY_REMAINDER = 48 << 20
+MAX_HISTORY_REFS = 500_000
+_HISTORY_DIGEST = re.compile(r"[0-9a-f]{64}")
 WIDTHS = (1, 20, 4, 4, 21, 28)
 FILES = ("recipes", "sml", "variants", "profiles", "portions", "components")
 OUTPUTS = (
@@ -196,6 +200,42 @@ def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
     if len(values) != len(pairs):
         raise ValueError("duplicate_approval_field")
     return values
+
+
+def _summary_limits(summary: Mapping[str, object]) -> None:
+    """Account for live and retired references without pruning either on overflow."""
+    history = summary.get("binding_history", {})
+    if not isinstance(history, dict) or len(history) > MAX_HISTORY_REFS:
+        raise ValueError("history_limit")
+    for ref, entry in history.items():
+        if (
+            not isinstance(ref, str)
+            or not _HISTORY_DIGEST.fullmatch(ref)
+            or not isinstance(entry, (list, tuple))
+            or len(entry) != 2
+            or type(entry[0]) is not int
+            or not 1 <= entry[0] <= 2147483647
+            or not isinstance(entry[1], str)
+            or (entry[1] and not _HISTORY_DIGEST.fullmatch(entry[1]))
+        ):
+            raise ValueError("invalid_binding_history")
+    remainder = {key: value for key, value in summary.items() if key != "binding_history"}
+    size = 1  # trailing newline
+    encoder = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    for fragment in encoder.iterencode(remainder):
+        size += len(fragment.encode())
+        if size > MAX_SUMMARY_REMAINDER:
+            raise ValueError("summary_remainder_limit")
+
+
+def _write_summary(path: Path, summary: Mapping[str, object]) -> None:
+    _summary_limits(summary)
+    # Stream UTF-8 to the private work directory. Do not build a second history-sized string.
+    with path.open("x", encoding="utf-8", newline="\n") as output:
+        json.dump(summary, output, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        output.write("\n")
+    if path.stat().st_size > MAX_SUMMARY_BYTES:
+        raise ValueError("summary_limit")
 
 
 def _approved(path: Path, checksum: str) -> bytes:
@@ -680,7 +720,14 @@ def run(args: argparse.Namespace) -> int:
         old = root / _name(args.previous)
         if not stat.S_ISDIR(old.lstat().st_mode) or not args.previous_sha256:
             raise ValueError("missing_previous_proof")
-        prior = json.loads(_small(old / "summary.json", args.previous_sha256))
+        prior = json.loads(
+            _small(old / "summary.json", args.previous_sha256, MAX_SUMMARY_BYTES),
+            object_pairs_hook=_unique,
+        )
+        if not isinstance(prior, dict):
+            raise ValueError("invalid_summary")
+        _summary_limits(prior)
+        _budget(source.start)
         instant = datetime.fromisoformat(prior["edition"])
         if (
             prior["schema"] != "private.food.v2"
@@ -695,7 +742,10 @@ def run(args: argparse.Namespace) -> int:
             )
         ):
             raise ValueError("revision_conflict")
-    binding_history = registry.history(prior.get("binding_history", {}))
+    binding_history = registry.history(prior.pop("binding_history", {}))
+    if len(binding_history) > MAX_HISTORY_REFS:
+        raise ValueError("history_limit")
+    _budget(source.start)
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         work = Path(tmp) / "report"
         work.mkdir(mode=0o700)
@@ -736,7 +786,7 @@ def run(args: argparse.Namespace) -> int:
             "publication": "HOLD",
             "sha256": {k + ".jsonl": h.hexdigest() for k, h in report.hashes.items()},
         }
-        (work / "summary.json").write_bytes(_json(summary))
+        _write_summary(work / "summary.json", summary)
         _budget(source.start)
         work.rename(output)
     print(_json({"counts": counts, "capacity": "unmeasured"}).decode().strip())
