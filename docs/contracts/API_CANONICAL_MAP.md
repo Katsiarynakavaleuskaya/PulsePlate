@@ -52,6 +52,9 @@ decimal places. A partial edit preserves omitted fields. For diet flags,
 
 Coaching is optional. A new goal never inherits permission.
 Its period includes the first UTC day and excludes the end day.
+A new goal already expired at preview returns 422. If it expires before
+the first confirmation, the server returns 409 even within the five-minute
+preview window.
 Changing the nutrition goal pauses active coaching until a separate review.
 A permission for planning prompts grants no diary, billing or external AI
 access. The profile operations do not invoke FitChef or change a meal plan.
@@ -60,16 +63,22 @@ A restriction that changes state requires the current `base_revision`.
 Repeating a restriction already in effect for that target returns current state.
 After a 409, reload and target the latest revision before trying again.
 
-After a lost response retry the same confirmation with the same operation ID
-within seven days of acceptance. A stale revision, unavailable preview or
-reuse of a retained operation ID for another preview returns 409. Expiry never
+After a lost response, retry the same confirmation with the same operation ID
+while writes are enabled and within seven days of acceptance.
+A stale revision, unavailable preview or reuse of a retained operation ID
+for another preview returns 409. Expiry never
 reactivates a consumed preview. At 1,000 unexpired receipts per account, new
 confirmations return 503 until space opens. This limit does not block exact
 retries, reads or restrictions.
 Display the returned current state even if its revision exceeds the receipt.
 Responses are private and use `Cache-Control: no-store`.
 The default-off `FEATURE_ACCOUNT_PROFILE` enables preview and confirm.
-Disabling it preserves read and restriction access for authenticated owners.
+Disabling it returns 403 for preview and confirm, including exact retries.
+Authenticated owners can still read the committed state and apply restrictions.
+Re-enabling writes does not restart the seven-day receipt window.
+Profile revisions must remain exact in JavaScript. From revision `2^53 - 4`,
+preview and new confirmations return 503 to reserve the final three revisions
+for pause, permission revocation and withdrawal.
 
 ### Native account profile export, deletion and retention
 
@@ -83,9 +92,10 @@ and unrelated account data intact. A pause or permission withdrawal preserves
 the owner's ability to read their profile.
 
 Previews cease to authorize confirmation after five minutes. Confirmation
-receipts support exact retries for seven days after acceptance. Each account
-can retain at most 1,000 receipts. The next successful profile transaction for
-that owner removes expired previews and receipts. An inactive account may
+receipts support exact retries while writes are enabled for up to seven days
+after acceptance. Each account can retain at most 1,000 receipts.
+The next successful profile transaction for that owner removes expired
+previews and receipts. An inactive account may
 therefore retain expired rows until cleanup or purge. Confirmed state and
 version links persist through the profile lifetime.
 Before public enablement, review retention and recovery for the deployment.
@@ -95,11 +105,18 @@ Before public enablement, review retention and recovery for the deployment.
 Keep the restored environment isolated with both `FEATURE_ACCOUNT_APPLE_SIGN_IN`
 and `FEATURE_ACCOUNT_PROFILE` off. A backup alone cannot establish which
 permissions, accounts or records were revoked or deleted after its timestamp.
-Within a maintenance transaction with access to all rows, apply
-`invalidate_restored_profiles` from the profile service. It clears login
-attempts, sessions, previews and grants, pauses active goals and advances
-profile revisions. Verify the committed result. Reconcile later withdrawals,
-blocks and deletions from independent records before reopening account access.
+Independently verify an upper bound on every profile revision issued across
+all accounts and previous recoveries, including changes since the backup.
+Keep access closed if the bound is unknown. In an exclusive maintenance
+transaction with access to all rows, pass this integer as
+`issued_revision_bound` to `invalidate_restored_profiles`. The service rejects
+values below zero, below a restored profile or receipt revision, or at or above
+`2^53 - 4`. It cannot verify the history missing from the backup.
+It sets each restored profile revision to the bound plus one, clears login
+attempts, sessions, previews and grants, and pauses active goals.
+Verify the committed result. Separately reconcile profiles missing from the
+backup, later withdrawals, blocks and deletions from independent records
+before reopening account access.
 If reconciliation is unavailable, keep access closed. Require fresh login and
 explicit permission before personalizing. No FitChef consumer is enabled here.
 

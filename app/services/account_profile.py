@@ -41,6 +41,8 @@ NOTICE_VERSION = "planning-v1"
 PREVIEW_SECONDS = 300
 RECEIPT_SECONDS = 7 * 86400
 MAX_OWNER_RECEIPTS = 1000
+# Reserve the last three exact JavaScript integers for pause, revoke and withdraw.
+MAX_CONFIRM_REVISION = (2**53 - 1) - 3
 
 
 class ProfileConflict(ValueError):
@@ -54,8 +56,12 @@ def _check_action(
     notice_version: str,
     today: date,
 ) -> None:
+    if action.base_revision >= MAX_CONFIRM_REVISION:
+        raise sessions.AccountUnavailable
     if action.new_goal is not None:
         if action.new_goal.ends_before <= today:
+            if isinstance(action, ProfilePreview):
+                raise ProfileConflict("reviewed goal expired")
             raise ValueError("expired goal")
         return
     if not (action.resume or action.grant):
@@ -238,6 +244,10 @@ def _set_owner(session: Session, owner: str) -> None:
     )
 
 
+def _profile_now() -> datetime:
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
 @contextmanager
 def _profile_transaction(token: str) -> Iterator[tuple[Session, str, datetime]]:
     from core.models import AccountProfilePreview, AccountProfileReceipt
@@ -245,7 +255,7 @@ def _profile_transaction(token: str) -> Iterator[tuple[Session, str, datetime]]:
     with sessions.authenticated_transaction(token) as (session, principal):
         owner = principal.account_ref
         _set_owner(session, owner)
-        now = datetime.now(timezone.utc).replace(microsecond=0)
+        now = _profile_now()
         session.execute(
             delete(AccountProfilePreview).where(
                 AccountProfilePreview.account_ref == owner,
@@ -495,24 +505,34 @@ def purge_profile(token: str) -> None:
             session.execute(delete(table).where(table.c.account_ref == owner))
 
 
-def invalidate_restored_profiles(session: Session) -> None:
-    """Offline recovery only, before independent deletion reconciliation and reopening."""
+def invalidate_restored_profiles(session: Session, *, issued_revision_bound: int) -> None:
+    """Offline only. Supply an independently verified upper bound across all timelines."""
     from core.models import (
         AccountAttempt,
         AccountProfile,
         AccountProfileGoal,
         AccountProfilePreview,
+        AccountProfileReceipt,
         AccountSession,
     )
 
     if is_explicit_truthy_env_var("FEATURE_ACCOUNT_APPLE_SIGN_IN") or _writes_enabled():
         raise sessions.AccountUnavailable
+    if (
+        type(issued_revision_bound) is not int
+        or not 0 <= issued_revision_bound < MAX_CONFIRM_REVISION
+    ):
+        raise ValueError("invalid issued revision bound")
     if session.get_bind().dialect.name == "postgresql":
         # Fail instead of silently updating a subset under an application role.
         session.execute(text("SET LOCAL row_security = off"))
+    for revision in (AccountProfile.revision, AccountProfileReceipt.revision):
+        highest = session.scalar(select(func.max(revision)))
+        if highest is not None and highest > issued_revision_bound:
+            raise ValueError("issued revision bound below restored data")
     for table in (AccountAttempt, AccountSession, AccountProfilePreview):
         session.execute(delete(table))
-    session.execute(update(AccountProfile).values(revision=AccountProfile.revision + 1))
+    session.execute(update(AccountProfile).values(revision=issued_revision_bound + 1))
     session.execute(
         update(AccountProfileGoal)
         .where(AccountProfileGoal.status == "active")

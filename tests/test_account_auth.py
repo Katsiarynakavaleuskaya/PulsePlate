@@ -520,6 +520,17 @@ def test_confirm_rechecks_preview_and_time_even_at_same_revision(active: Profile
         )
 
 
+def test_revision_limit_reserves_all_restrictions(active: ProfileState) -> None:
+    penultimate = active.model_copy(update={"revision": 2**53 - 5})
+    last = _confirm(penultimate, _preview(penultimate, profile={"weight_kg": 80}))
+    assert last.revision == 2**53 - 4
+    with pytest.raises(auth.AccountUnavailable):
+        _preview(last, profile={"weight_kg": 79})
+    paused = _restrict(last, "pause")
+    revoked = _restrict(paused, "revoke_permission")
+    assert _restrict(revoked, "withdraw").revision == 2**53 - 1
+
+
 def test_invalid_goal_commands(active: ProfileState) -> None:
     with pytest.raises(ValidationError, match="no changes"):
         _preview(active)
@@ -623,6 +634,26 @@ def test_http_profile_without_coaching(isolated_test_client: TestClient, owner: 
     assert profiles.export_profile(owner)["account_profile_goals"] == []
 
 
+def test_goal_expires_during_live_preview(
+    isolated_test_client: TestClient, owner: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = isolated_test_client
+    headers = _headers(owner)
+    body = {**CREATE, "new_goal": GOAL}
+    monkeypatch.setattr(profiles, "_profile_now", lambda: NOW)
+    review = checked(client.post(ROOT + "/preview", headers=headers, json=body))
+    midnight = NOW + timedelta(minutes=1)
+    assert midnight < ProfilePreview.model_validate_json(json.dumps(review)).expires_at
+    monkeypatch.setattr(profiles, "_profile_now", lambda: midnight)
+    op = {"operation_id": "rollover", "preview_ref": review["preview_ref"]}
+    conflict = checked(client.post(ROOT + "/confirm", headers=headers, json=op), 409)
+    assert conflict == {"detail": "Profile conflict"}
+    invalid = checked(client.post(ROOT + "/preview", headers=headers, json=body), 422)
+    assert invalid == {"detail": "Invalid account request"}
+    assert profiles.read(owner).state is None
+    assert profiles.export_profile(owner)["account_profile_receipts"] == []
+
+
 def test_profile_rejects_session_after_binding_reactivation(
     isolated_test_client: TestClient, owner: str
 ) -> None:
@@ -724,6 +755,7 @@ def test_profile_telemetry_is_metadata_only_even_on_rejection(
 def test_api_owner_session_and_exact_retry(
     isolated_test_client: TestClient, owner: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(profiles, "_profile_now", lambda: NOW)
     client = isolated_test_client
     a = _headers(owner)
     second = _headers(_login("profile-owner"))
@@ -755,9 +787,13 @@ def test_api_owner_session_and_exact_retry(
     }
     assert checked(client.post(ROOT + "/restrict", headers=b, json=revoke), 409) == denied
     assert ProfileRead.model_validate(checked(client.get(ROOT, headers=a))) == state
+    before_disable = profiles.export_profile(owner)
+    monkeypatch.setattr(profiles, "_profile_now", lambda: NOW + timedelta(days=1))
     monkeypatch.delenv(WRITES)
     checked(client.post(ROOT + "/preview", headers=second, json=CREATE), 403)
-    checked(client.post(ROOT + "/confirm", headers=a, json=operation), 403)
+    disabled = checked(client.post(ROOT + "/confirm", headers=a, json=operation), 403)
+    assert disabled == {"detail": "Account access disabled"}
+    assert profiles.export_profile(owner) == before_disable
     updated = checked(client.post(ROOT + "/restrict", headers=second, json=revoke))
     assert updated["revision"] == 2
     assert checked(client.post(ROOT + "/restrict", headers=a, json=revoke)) == updated
@@ -765,6 +801,8 @@ def test_api_owner_session_and_exact_retry(
     monkeypatch.setenv(WRITES, "true")
     replay = checked(client.post(ROOT + "/confirm", headers=a, json=operation))
     assert replay["accepted_revision"] == 1 and replay["current"] == updated
+    monkeypatch.setattr(profiles, "_profile_now", lambda: NOW + timedelta(days=7))
+    assert checked(client.post(ROOT + "/confirm", headers=a, json=operation), 409) == denied
     assert checked(client.get(ROOT, headers=b)) == empty
     auth.logout(owner)
     checked(client.post(ROOT + "/confirm", headers=a, json=operation), 401)
@@ -955,8 +993,46 @@ def test_version_links_export_and_purge_are_account_scoped(owner: str) -> None:
             profiles.confirm(owner, request)
 
 
+@pytest.mark.parametrize("bound", [None, True, 1.5, "2", -1, 2**53 - 4, 2**53])
+def test_restore_rejects_invalid_bound_before_invalidation(
+    owner: str, monkeypatch: pytest.MonkeyPatch, bound: int
+) -> None:
+    pending = _prepare_save(owner)
+    monkeypatch.delenv(FLAG)
+    monkeypatch.delenv(WRITES)
+    with db.get_session_factory().begin() as session:
+        with pytest.raises(ValueError, match="invalid issued revision bound"):
+            profiles.invalidate_restored_profiles(session, issued_revision_bound=bound)
+        assert session.scalars(select(AccountSession)).one()
+        stored = session.scalars(select(AccountProfilePreview)).one()
+        assert stored.preview_ref == pending.preview_ref
+
+
+def test_restore_checks_profiles_and_receipts_before_invalidation(
+    owner: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved = profiles.confirm(owner, _prepare_save(owner)).current
+    assert saved.coaching and saved.coaching.permission
+    monkeypatch.delenv(FLAG)
+    monkeypatch.delenv(WRITES)
+    with db.get_session_factory().begin() as session:
+        profile = session.scalars(select(AccountProfile)).one()
+        receipt = session.scalars(select(AccountProfileReceipt)).one()
+        for current, accepted in ((3, 1), (1, 3)):
+            profile.revision, receipt.revision = current, accepted
+            session.flush()
+            with pytest.raises(ValueError, match="below restored data"):
+                profiles.invalidate_restored_profiles(session, issued_revision_bound=2)
+            assert session.scalars(select(AccountSession)).one()
+            assert session.scalars(select(AccountProfileGoal)).one().permission_ref
+
+
 def test_restored_copy_requires_reauthorization_and_new_consent(
-    isolated_sqlite_database: Path, owner: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    isolated_sqlite_database: Path,
+    isolated_test_client: TestClient,
+    owner: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     saved = profiles.confirm(owner, _prepare_save(owner)).current
     assert saved.coaching
@@ -987,11 +1063,11 @@ def test_restored_copy_requires_reauthorization_and_new_consent(
     monkeypatch.setattr(db, "get_session_factory", lambda: factory)
     try:
         with factory.begin() as session, pytest.raises(auth.AccountUnavailable):
-            profiles.invalidate_restored_profiles(session)
+            profiles.invalidate_restored_profiles(session, issued_revision_bound=withdrawn.revision)
         monkeypatch.delenv(FLAG)
         monkeypatch.delenv(WRITES)
         with factory.begin() as session:
-            profiles.invalidate_restored_profiles(session)
+            profiles.invalidate_restored_profiles(session, issued_revision_bound=withdrawn.revision)
         monkeypatch.setenv(FLAG, "true")
         monkeypatch.setenv(WRITES, "true")
         with pytest.raises(InvalidLogin):
@@ -1000,6 +1076,13 @@ def test_restored_copy_requires_reauthorization_and_new_consent(
         state = profiles.read(fresh).state
         assert state and state.coaching and state.coaching.status == "paused"
         assert state.coaching.permission is None
+        assert state.revision == withdrawn.revision + 1
+        cached = {"base_revision": withdrawn.revision, "profile": {"units": "imperial"}}
+        conflict = isolated_test_client.post(
+            ROOT + "/preview", headers=_headers(fresh), json=cached
+        )
+        assert checked(conflict, 409) == {"detail": "Profile conflict"}
+        assert profiles.read(fresh).state == state
         with pytest.raises(ProfileConflict, match="preview unavailable"):
             profiles.confirm(fresh, stale)
     finally:
@@ -1270,6 +1353,13 @@ def test_postgres_owner_locks_and_rls(monkeypatch: pytest.MonkeyPatch) -> None:
         assert state and state.revision == 3 and state.profile.age == 35
         receipts = profiles.export_profile(first)["account_profile_receipts"]
         assert isinstance(receipts, list) and len(receipts) == 3
+        with monkeypatch.context() as offline:
+            offline.delenv(FLAG)
+            offline.delenv(WRITES)
+            with pytest.raises(ProgrammingError) as limited, factory.begin() as session:
+                profiles.invalidate_restored_profiles(session, issued_revision_bound=0)
+            assert getattr(limited.value.orig, "sqlstate", None) == "42501"
+        assert profiles.read(first).state == state
         profiles.purge_profile(first)
         assert profiles.read(first).state is None and profiles.read(other).state is not None
     finally:
