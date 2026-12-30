@@ -308,6 +308,9 @@ to the required coverage jobs.
 
 **Tier 1 `test-pr` routing** (`.github/workflows/ci.yml`): PRs that select route or LLM contract groups must include the relevant route, OpenAPI, helper, and contract tests so `coverage.xml` used by the `diff-coverage` job covers touched backend surfaces. The canonical group membership lives in `.github/workflows/ci.yml`; keep this file focused on the invariant instead of duplicating workflow test lists.
 
+The OpenAPI contract group runs account profile tests on PRs, while PostgreSQL
+isolation requires a separate run against the dedicated migrated database.
+
 ### Reliable local diff-cover check (prevents phantom gaps)
 
 **Problem**: diff-cover may show "missing lines" if coverage.xml is stale or from wrong test session.
