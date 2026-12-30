@@ -89,7 +89,11 @@ class TestAppCoverageFinal:
         )
         assert response.status_code in [200, 422, 403]
 
-    def test_app_premium_endpoints(self, app_client):
+    def test_app_premium_endpoints(
+        self,
+        app_client: TestClient,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Test premium endpoints."""
         test_data = {
             "gender": "male",
@@ -100,20 +104,24 @@ class TestAppCoverageFinal:
         }
 
         # Test BMR
-        response = app_client.post("/api/v1/premium/bmr", json=test_data)
-        assert response.status_code in [200, 422, 403]
+        response = app_client.post("/api/v1/pro/nutrition/bmr", json=test_data, headers=pro_headers)
+        assert response.status_code == 422
 
         # Test TDEE
         response = app_client.post("/api/v1/premium/tdee", json=test_data)
         assert response.status_code in [200, 422, 403, 404]
 
         # Test Plate
-        response = app_client.post("/api/v1/premium/plate", json=test_data)
-        assert response.status_code in [200, 422, 403]
+        response = app_client.post(
+            "/api/v1/pro/nutrition/plate", json=test_data, headers=pro_headers
+        )
+        assert response.status_code == 422
 
         # Test Gaps
-        response = app_client.post("/api/v1/premium/gaps", json=test_data)
-        assert response.status_code in [200, 422, 403]
+        response = app_client.post(
+            "/api/v1/pro/nutrition/gaps", json=test_data, headers=pro_headers
+        )
+        assert response.status_code == 422
 
     def test_app_vip_endpoints(self, app_client):
         """Test VIP endpoints."""

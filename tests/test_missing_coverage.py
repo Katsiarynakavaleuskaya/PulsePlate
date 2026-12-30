@@ -7,8 +7,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-# Resolve the current legacy module after purge-sensitive tests.
-from tests.helpers.module_resolve import resolve_legacy_app, resolve_module
+from tests.helpers.module_resolve import resolve_module
 
 
 class TestMissingCoverage:
@@ -28,8 +27,7 @@ class TestMissingCoverage:
         # Проверяем, что все импорты работают
         app_package = resolve_module("app")
         app_main = resolve_module("app.main")
-        legacy_app = resolve_legacy_app()
-        assert app is app_package.app is app_main.app is legacy_app.app
+        assert app is app_package.app is app_main.app
         retired = (
             "VIP_MODULE_ENABLED",
             "vip_router",
@@ -41,9 +39,7 @@ class TestMissingCoverage:
             "bmi_pro_legacy_alias_router",
         )
         assert all(
-            not hasattr(module, name)
-            for module in (app_package, app_main, legacy_app)
-            for name in retired
+            not hasattr(module, name) for module in (app_package, app_main) for name in retired
         )
 
     def test_middleware_paths(self, client: TestClient) -> None:

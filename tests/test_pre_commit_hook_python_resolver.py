@@ -14,6 +14,7 @@ from xml.etree import ElementTree
 import pytest
 import yaml
 
+from scripts.ci import prepare_prometheus_control as control
 from scripts.orchestration.creative_code_patch_workspace import (
     git_env_without_parent_state,
     safe_git_config_args,
@@ -57,6 +58,17 @@ def _write_fake_pytest_python(
             if [[ "$*" == "-m pytest --version" ]]; then
                 echo "pytest 0.0"
                 exit {0 if available else 3}
+            fi
+            if [[ "$1" == "-I" && "$2" == "-" ]]; then
+                # Isolated selectors intentionally copy only the hook, not the installer.
+                if [[ ! -f scripts/ci/install_locked_python_requirements.py ]]; then
+                    cd {shlex.quote(str(REPO_ROOT))}
+                fi
+                exec {shlex.quote(sys.executable)} "$@"
+            fi
+            if [[ "$*" == "-E -s -m scripts.ci.prepare_prometheus_control --offline" ]]; then
+                echo "offline control requested" >&2
+                exit 1
             fi
             if [[ "$1" == "-m" && "$2" == "pytest" ]]; then
                 shift 2
@@ -103,6 +115,8 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 def _clean_hook_env() -> dict[str, str]:
     env = git_env_without_parent_state()
+    for key in ("PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL"):
+        env.pop(key, None)
     env.pop("VENV_PYTHON", None)
     env.pop("DEV_PYTHON", None)
     env.pop("PRE_COMMIT", None)
@@ -3502,3 +3516,186 @@ def test_required_hook_range_errors_cannot_establish_an_empty_success(
     assert result.returncode != 0
     assert not calls.exists()
     assert "No Python or cross-surface" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("target", "diagnostic"),
+    (
+        ("test_pr_review_material_seal", "0644"),
+        ("test_pr_review_closeout", "0644"),
+        ("test_python_dependency_surfaces", "PIP_INDEX_URL"),
+        ("test_install_locked_python_requirements", "PIP_INDEX_URL"),
+        ("test_pgvector_compat", "pgvector.sqlalchemy.VECTOR"),
+        ("test_cd_workflow_production_deploy_gate", "offline control requested"),
+        ("test_deploy_contract_scripts", "offline control requested"),
+        ("test_unrelated", ""),
+    ),
+)
+def test_selected_hook_prerequisites_precede_pytest(
+    tmp_path: Path, backend_shell: str, target: str, diagnostic: str
+) -> None:
+    repo = _prepare_dependabot_policy_hook_repo(tmp_path)
+    _git(repo, "switch", "--quiet", "-c", "selected")
+    path = f"tests/{target}.py"
+    (repo / path).write_text("# synthetic target\n")
+    _git(repo, "add", path)
+    _git(repo, "commit", "--quiet", "-m", "select target")
+    env, calls = _backend_selection_env(tmp_path, backend_shell)
+    env.update(BRANCH_DIFF_MODE="1", PIP_INDEX_URL="https://invalid.example/private-canary")
+    if target == "test_pgvector_compat":
+        installer = Path("scripts/ci/install_locked_python_requirements.py")
+        shutil.copy2(REPO_ROOT / installer, repo / installer)
+        (repo / "requirements-test.txt").write_text("pgvector==0.0.0\n")
+
+    def invoke() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [backend_shell, "scripts/run-backend-tests-pre-commit.sh"],
+            cwd=repo,
+            env=env,
+            umask=0o077,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    result = invoke()
+    assert "private-canary" not in result.stdout + result.stderr
+    assert list(Path(env["TMPDIR"]).iterdir()) == []
+    if diagnostic:
+        assert result.returncode != 0 and diagnostic in result.stderr
+        assert not calls.exists()
+    else:
+        assert result.returncode == 0
+        assert _recorded_pytest_arguments(calls) == ["-q", "--tb=short", path]
+    if target == "test_pgvector_compat":
+        (repo / path).write_text("# staged change\n")
+        _git(repo, "add", path)
+        env["PRE_COMMIT"] = "1"
+        assert invoke().returncode == 0
+        assert _recorded_pytest_arguments(calls) == ["-q", "--tb=short", "-x", path]
+
+
+def test_offline_hook_cannot_fetch_a_missing_control(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _prepare_dependabot_policy_hook_repo(tmp_path)
+    source = repo / control.CONTROL
+    source.write_bytes(b"control bytes")
+    _git(repo, "add", control.CONTROL)
+    _git(repo, "commit", "--quiet", "-m", "pin")
+    revision = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    monkeypatch.setattr(control, "_pin", lambda *_: revision)
+    monkeypatch.setattr(control, "_fetch", lambda *_: pytest.fail("offline hook tried to fetch"))
+    assert control.prepare(repo, offline=True) == revision
+    revision = "f" * 40
+    with pytest.raises(ValueError, match="Missing local controller"):
+        control.prepare(repo, offline=True)
+
+
+def _local_hook(hook_id: str) -> dict[str, object]:
+    config = yaml.safe_load((REPO_ROOT / ".pre-commit-config.yaml").read_text())
+    (hook,) = [
+        row
+        for repo in config["repos"]
+        if repo["repo"] == "local"
+        for row in repo["hooks"]
+        if row["id"] == hook_id
+    ]
+    assert isinstance(hook, dict)
+    return hook
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected", "status"),
+    (
+        ("default", [], 1),
+        ("fresh", ["frontend-install", "run test:precommit"], 0),
+        ("existing", ["run test:precommit"], 0),
+        ("damaged", [], 1),
+        ("redirected", [], 1),
+        ("external-bin", [], 1),
+        ("install-failed", ["frontend-install"], 13),
+        ("tests-failed", ["run test:precommit"], 17),
+    ),
+)
+def test_frontend_hook_only_bootstraps_an_admitted_missing_tree(
+    tmp_path: Path, backend_shell: str, scenario: str, expected: list[str], status: int
+) -> None:
+    hook = _local_hook("frontend-tests")
+    assert hook["entry"] == "bash scripts/hooks/frontend_tests.sh"
+    scripts = tmp_path / "scripts/hooks"
+    scripts.mkdir(parents=True)
+    shutil.copy2(REPO_ROOT / "scripts/hooks/frontend_tests.sh", scripts)
+    frontend = tmp_path / "frontend"
+    frontend.mkdir()
+    modules = frontend / "node_modules"
+    if scenario == "redirected":
+        modules.symlink_to(tmp_path / "absent")
+    elif scenario in ("existing", "tests-failed", "external-bin", "damaged"):
+        (modules / ".bin").mkdir(parents=True)
+        if scenario != "damaged":
+            target = (tmp_path if scenario == "external-bin" else modules) / "vitest.mjs"
+            _write_executable(target)
+            (modules / ".bin/vitest").symlink_to(target)
+
+    calls = tmp_path / "calls"
+    for tool, body in {
+        "make": """test -z "${MAKEFLAGS:-}" || exit 31
+test "$CASE" != install-failed || exit 13
+mkdir -p frontend/node_modules/.bin
+touch frontend/node_modules/.bin/vitest
+chmod 755 frontend/node_modules/.bin/vitest""",
+        "npm": """test "$PWD" = "$HOME/frontend" || exit 32
+test "$CASE" != tests-failed || exit 17""",
+    }.items():
+        binary = tmp_path / tool
+        binary.write_text('#!/bin/sh\nset -eu\necho "$*" >> "$HOME/calls"\n' + body + "\n")
+        binary.chmod(0o755)
+    env = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "CASE": scenario,
+        "MAKEFLAGS": "-n",
+    }
+    if scenario != "default":
+        env["PULSEPLATE_VPS_BOOTSTRAP"] = "1"
+    result = subprocess.run(
+        [backend_shell, "scripts/hooks/frontend_tests.sh"], cwd=tmp_path, env=env, check=False
+    )
+    assert result.returncode == status
+    assert (calls.read_text().splitlines() if calls.exists() else []) == expected
+
+
+@pytest.mark.parametrize("opt_in,expected", [("", 0), ("true", 0), ("true", 124)])
+def test_docker_hook_exposes_opt_in_and_pipeline_status(
+    tmp_path: Path, backend_shell: str, opt_in: str, expected: int
+) -> None:
+    hook = _local_hook("docker-build-test")
+    assert hook["verbose"] is True
+    assert hook["stages"] == ["pre-push"] and hook["pass_filenames"] is False
+    assert isinstance(hook["entry"], str)
+    shell, flag, command = shlex.split(hook["entry"])
+    assert (shell, flag) == ("bash", "-c")
+    timeout = tmp_path / "timeout"
+    timeout.write_text('#!/bin/sh\necho "$*" > calls\nexit "$STATUS"\n')
+    timeout.chmod(0o755)
+    result = subprocess.run(
+        [backend_shell, flag, command],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{tmp_path}:{os.defpath}",
+            "STATUS": str(expected),
+            "RUN_DOCKER_BUILD_TEST": opt_in,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == expected
+    calls = tmp_path / "calls"
+    if opt_in:
+        assert calls.read_text().splitlines() == ["900 make docker-build"]
+        assert ("failed" if expected else "succeeded") in result.stdout + result.stderr
+    else:
+        assert not calls.exists()
+        assert "NOT RUN" in result.stdout and "succeeded" not in result.stdout

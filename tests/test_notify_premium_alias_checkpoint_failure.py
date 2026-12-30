@@ -44,12 +44,17 @@ from scripts.ci import prometheus_source_image as prometheus_image
 from scripts.ops import notify_premium_alias_checkpoint_failure as notifier
 
 ROOT = Path(__file__).resolve().parents[1]
-ALERTMANAGER_IMAGE = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:c3f659a17fae571149a388335df19e7615f6772f4721460d675d519562ef8acf"
+ALERTMANAGER_IMAGE = "ghcr.io/katsiarynakavaleuskaya/pulseplate@sha256:d0b41c49b0aae987524941941ae154e99505baf94a75ff842e479dde2b321d96"
 _PR2513_AM_CONFIG = "sha256:3b5f158e6ea68dcca847a745ddefbc510a873c1e7d968513c688f24d50c1eca8"
-_ACCEPTED_AM_CONFIG = "sha256:36a88dc2d06fdee4faa700ef1ead94a9e8f566571cf1423880ed79d2ea3455ce"  # pragma: allowlist secret - verified public OCI config
-_ACCEPTED_AM_BINARIES = {
+_PR2508_AM_CONFIG = "sha256:36a88dc2d06fdee4faa700ef1ead94a9e8f566571cf1423880ed79d2ea3455ce"  # pragma: allowlist secret - verified public OCI config
+_PR2508_AM_BINARIES = {
     "alertmanager": "e35eddeefbfac58a1f68b30dba68da923c9dbe6e4f26ed951e282587a10a17ea",  # pragma: allowlist secret - verified public binary digest
     "amtool": "6f7d7db00df339aee1f1915a4137f0ef880a82050ab87e345e7533519d5c51c8",  # pragma: allowlist secret - verified public binary digest
+}
+_ACCEPTED_AM_CONFIG = "sha256:164617158b0ebbfecdf303971b3ad3f2ba71533b1042c0679ae5075e830f4cdf"
+_ACCEPTED_AM_BINARIES = {
+    "alertmanager": "8ad592492cd6defe73136ed17af449324667b5885b8e6a5121f945ef5a35074e",
+    "amtool": "4739487bc77ac271a42e539b5cf36da13cf7caf6a863d95b150be47e53ed38a1",
 }
 # Frozen native UI oracle from accepted C10; ordinary checks do not depend on artifact expiry.
 _HISTORICAL_AM_UI = {
@@ -2365,6 +2370,18 @@ def _native_alertmanager_foreign_status(method: str) -> None:
             assert not any(key.lower() == "access-control-allow-origin" for key in response.headers)
 
 
+def _native_published_alertmanager(evidence: dict[str, object], image_id: str) -> None:
+    """Only the authenticated ordinary writer adds a publication to the selected observation."""
+    from scripts.ci import fetch_docker_source_artifacts as source
+
+    binding = evidence["published_image"]
+    assert set(evidence) == {"source", "graph", "root_inputs", "UI_file_hashes", "published_image"}
+    assert isinstance(binding, dict) and isinstance(binding.get("mode"), str)
+    assert binding == source._alertmanager_native_publication(
+        evidence, image_id, binding["mode"]
+    ), "native AM published observation differs"
+
+
 def _native_alertmanager_candidate(
     directory: Path, image: str, evidence: dict[str, object], *, current: bool = True
 ) -> None:
@@ -2380,7 +2397,26 @@ def _native_alertmanager_candidate(
             and evidence.get("graph") == selected["graph"]
         )
     graph = evidence["graph"]
-    assert isinstance(graph, dict) and graph["config"]["digest"] == image
+    assert isinstance(graph, dict)
+    config_id = graph["config"]["digest"]
+    published = "published_image" in evidence
+    if published:
+        assert current and config_id == _ACCEPTED_AM_CONFIG
+        _native_published_alertmanager(evidence, image)
+    else:
+        assert image == config_id
+
+    def check_container(row: dict[str, object]) -> None:
+        if published and (image != config_id or "ImageManifestDescriptor" in row):
+            from scripts.ci import fetch_docker_source_artifacts as owner
+
+            settings = row.get("Config")
+            assert row.get("Image") == image and isinstance(settings, dict)
+            assert settings.get("Image") == image
+            owner._alertmanager_contract_container_descriptor(
+                row.get("ImageManifestDescriptor"), graph["manifest"]
+            )
+
     files = graph["files"]
     assert isinstance(files, dict)
     expected = {
@@ -2393,6 +2429,18 @@ def _native_alertmanager_candidate(
         "NOTICE",
     }
     assert set(files) == expected
+    if config_id in (_PR2513_AM_CONFIG, _PR2508_AM_CONFIG, _ACCEPTED_AM_CONFIG):
+        assert evidence.get("UI_file_hashes") == _ACCEPTED_AM_UI
+        if published:
+            expected_binaries = _ACCEPTED_AM_BINARIES
+        elif config_id == _PR2513_AM_CONFIG:
+            expected_binaries = _PR2513_AM_BINARIES
+        elif config_id == _PR2508_AM_CONFIG:
+            expected_binaries = _PR2508_AM_BINARIES
+        else:
+            expected_binaries = _ACCEPTED_AM_BINARIES
+        assert set(expected_binaries) == {"alertmanager", "amtool"}
+        assert all(files["usr/bin/" + name] == digest for name, digest in expected_binaries.items())
     cid = volume = ""
     token = uuid.uuid4().hex
     name = "pulseplate-am-native-" + token
@@ -2496,6 +2544,7 @@ def _native_alertmanager_candidate(
             observed["Image"] == image
             and observed["Config"]["Labels"]["pulseplate.am-native"] == token
         )
+        check_container(observed)
         mounts = [m for m in observed["Mounts"] if m["Destination"] == "/alertmanager"]
         assert len(mounts) == 1 and mounts[0]["Type"] == "volume" and mounts[0]["RW"] is True
         volume = mounts[0]["Name"]
@@ -2568,14 +2617,6 @@ def _native_alertmanager_candidate(
                 for name, digest in _HISTORICAL_AM_BINARIES.items()
             )
             ui = _HISTORICAL_AM_UI
-        if image in (_PR2513_AM_CONFIG, _ACCEPTED_AM_CONFIG):
-            assert ui == _ACCEPTED_AM_UI
-            expected_binaries = (
-                _PR2513_AM_BINARIES if image == _PR2513_AM_CONFIG else _ACCEPTED_AM_BINARIES
-            )
-            assert all(
-                files["usr/bin/" + name] == digest for name, digest in expected_binaries.items()
-            )
         assert isinstance(ui, dict)
         assert (
             headers.get("Content-Encoding") == "gzip"
@@ -2679,6 +2720,7 @@ def _native_alertmanager_candidate(
             and next(m["Name"] for m in again["Mounts"] if m["Destination"] == "/alertmanager")
             == volume
         )
+        check_container(again)
         print("native_AM_UI_probes_UID_storage_restart=pass", flush=True)
     except BaseException as error:
         primary = error
@@ -3132,6 +3174,7 @@ def native_alertmanager_main(
             image_id == historical["graph"]["config"]["digest"]
         ), "historical native subject required"
     merged_H = False
+    published = False
     compiler = prometheus_image.GO
     expected_version = "0.34.1"
     expected_revision = "73c6bfe7393929211294c1954f30d8ed78e4d0ad"
@@ -3143,7 +3186,11 @@ def native_alertmanager_main(
         source_evidence = prometheus_image.one_object(observation.read_bytes())
         graph = source_evidence.get("graph")
         assert isinstance(graph, dict) and isinstance(graph.get("config"), dict)
-        assert graph["config"].get("digest") == image_id, "native observation image differs"
+        published = "published_image" in source_evidence
+        if not published:
+            assert graph["config"].get("digest") == image_id, "native observation image differs"
+        else:
+            assert not producer_image, "published binding in producer observation"
         assert isinstance(source_evidence.get("source"), str) and re.fullmatch(
             r"[0-9a-f]{40}", source_evidence["source"]
         )
@@ -3171,6 +3218,9 @@ def native_alertmanager_main(
             assert (
                 source_evidence.get("source") == selected["source"] and graph == selected["graph"]
             ), "native selected subject differs"
+            if published:
+                assert not is_historical
+                _native_published_alertmanager(source_evidence, image_id)
         if "root_inputs" in source_evidence:
             expected_version = source_owner._alertmanager_upstream_identity(
                 source_evidence["root_inputs"], current=True
@@ -3245,6 +3295,13 @@ def native_alertmanager_main(
             and observed.get("Architecture") == "amd64"
         )
         assert observed.get("Config", {}).get("User") == "65534:65534"
+        if published:
+            assert (
+                source_owner._alertmanager_contract_image(
+                    [observed], image_id, published=source_owner._DEPLOY_ALERTMANAGER_OCI_ROOT
+                )
+                == "accepted"
+            )
         for name in ("alertmanager", "amtool"):
             version = _native(
                 [
@@ -3324,6 +3381,7 @@ def native_alertmanager_main(
                 and observation.stat().st_size <= 64 * 1024**2
             )
             evidence = prometheus_image.one_object(observation.read_bytes())
+            assert evidence == source_evidence, "native observation changed during controls"
             current_candidate = True
             if not producer_image:
                 from scripts.ci import fetch_docker_source_artifacts as source
@@ -3498,6 +3556,28 @@ def native_main(
             and actual_am.get("Architecture") == "amd64"
             and actual_am.get("Config", {}).get("User") == "65534:65534"
         )
+        from scripts.ci import fetch_docker_source_artifacts as source_owner
+
+        # The generic checkpoint receives the prepared AM ID independently of the Prometheus
+        # route. A locally loaded config has no publication claim. A manifest needs the
+        # selected original OCI root, descriptor, runtime config and exact repository reference.
+        subject = source_owner._alertmanager_accepted_producer()
+        graph = subject["graph"]
+        assert actual_am.get("RootFS", {}).get("Layers") == graph["diff_ids"]
+        # This caller has no AM mode. A descriptor on an untagged local config ID
+        # grants no publication scope. Check any claimed repository descriptor in full.
+        if alertmanager_image_id != graph["config"]["digest"] or (
+            "Descriptor" in actual_am and actual_am.get("RepoDigests") not in (None, [])
+        ):
+            assert subject["source"] != source_owner._ALERT_HISTORICAL_C10["source"]
+            assert (
+                source_owner._alertmanager_contract_image(
+                    [actual_am],
+                    alertmanager_image_id,
+                    published=source_owner._DEPLOY_ALERTMANAGER_OCI_ROOT,
+                )
+                == "accepted"
+            )
         failures: list[str] = []
         for name, check in (
             ("compose_configuration", _native_compose_configuration),
@@ -3839,6 +3919,56 @@ def test_checkpoint_loaded_image_contract_rejects_before_controls(
     assert len(observed) == 1
 
 
+def _checkpoint_am_fixture(*, manifest_id: bool) -> dict[str, object]:
+    from scripts.ci import fetch_docker_source_artifacts as source
+
+    graph = source._alertmanager_accepted_producer()["graph"]
+    return {
+        "Id": graph["manifest" if manifest_id else "config"]["digest"],
+        "RepoDigests": [ALERTMANAGER_IMAGE],
+        "Os": "linux",
+        "Architecture": "amd64",
+        "Config": graph["configuration"]["config"],
+        "RootFS": {"Type": "layers", "Layers": graph["diff_ids"]},
+        **({"Descriptor": graph["manifest"]} if manifest_id else {}),
+    }
+
+
+@pytest.mark.parametrize("fault", ["descriptor", "manifest", "layers"])
+def test_checkpoint_rejects_crossed_am_identity_before_controls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    selection, image = _checkpoint_prometheus_fixture(tmp_path, monkeypatch)
+    am = _checkpoint_am_fixture(manifest_id=fault == "manifest")
+    if fault == "descriptor":
+        am["Descriptor"] = {"digest": am["Id"]}
+    elif fault == "manifest":
+        am["RepoDigests"] = []
+    else:
+        am.update(RepoDigests=[], RootFS={"Layers": []})
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    def inspect(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        assert "inspect" in argv and argv[-1] in (am["Id"], selection["config_digest"])
+        payload = am if argv[-1] == am["Id"] else image
+        return subprocess.CompletedProcess(argv, 0, json.dumps(payload), "")
+
+    monkeypatch.setattr(sys.modules[__name__], "_native", inspect)
+    monkeypatch.setattr(
+        sys.modules[__name__], "_native_compose_configuration", lambda *_: pytest.fail("controls")
+    )
+    with pytest.raises(AssertionError if fault == "layers" else ValueError):
+        native_main(
+            str(am["Id"]),
+            hashlib.sha256(
+                (ROOT / "deploy/alertmanager/alertmanager.yml").read_bytes()
+            ).hexdigest(),
+            prometheus_route="changed_pr_candidate",
+            prometheus_runtime_ref=str(selection["config_digest"]),
+            raw_manifest=b"",
+        )
+
+
 def _checkpoint_published_raw(selection: dict[str, object]) -> bytes:
     return prometheus_image.canonical_data(
         {
@@ -3871,6 +4001,11 @@ def test_checkpoint_native_main_selects_original_model_configuration_control(
     manifest_id: bool,
 ) -> None:
     selection, image = _checkpoint_prometheus_fixture(tmp_path, monkeypatch)
+    am = _checkpoint_am_fixture(manifest_id=manifest_id or route == "changed_pr_candidate")
+    if not manifest_id and route != "changed_pr_candidate":
+        am["Descriptor"] = _checkpoint_am_fixture(manifest_id=True)["Descriptor"]
+        if route == "historical_pr_candidate":
+            am["RepoDigests"] = []
     raw = b""
     handle = str(selection["config_digest"])
     if _published_checkpoint_route(route):
@@ -3899,16 +4034,7 @@ def test_checkpoint_native_main_selects_original_model_configuration_control(
         lambda argv: subprocess.CompletedProcess(
             argv,
             0,
-            json.dumps(
-                image
-                if argv[-1] == handle
-                else {
-                    "Id": "sha256:" + "6" * 64,
-                    "Os": "linux",
-                    "Architecture": "amd64",
-                    "Config": {"User": "65534:65534"},
-                }
-            ),
+            json.dumps(image if argv[-1] == handle else am),
             "",
         ),
     )
@@ -3933,7 +4059,7 @@ def test_checkpoint_native_main_selects_original_model_configuration_control(
                 lambda directory, *args, selected=name: calls.append(selected),
             )
     native_main(
-        "sha256:" + "6" * 64,
+        str(am["Id"]),
         hashlib.sha256((ROOT / "deploy/alertmanager/alertmanager.yml").read_bytes()).hexdigest(),
         prometheus_route=route,
         prometheus_runtime_ref=handle,
@@ -7560,9 +7686,103 @@ def test_native_historical_flag_requires_exact_configured_C10_before_effects(
     assert bool(calls) is (fault is None)
 
 
-@pytest.mark.parametrize("mode", ["ordinary_published_PR", "ordinary_published_main"])
-@pytest.mark.parametrize("historical", [False, True])
-@pytest.mark.parametrize("fault", [None, "source", "graph", "missing-UI", "malformed-UI"])
+@pytest.mark.parametrize("fault", [None, "platform", "config", "UI", "binary", "missing-binary"])
+def test_published_am_candidate_rechecks_descriptor_and_independent_pins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None
+) -> None:
+    from scripts.ci import fetch_docker_source_artifacts as source
+
+    selected = source._alertmanager_accepted_producer()
+    graph = selected["graph"]
+    image = graph["manifest"]["digest"]
+    evidence = {
+        "source": selected["source"],
+        "graph": graph,
+        "root_inputs": _checkpoint_am_roots(),
+        "UI_file_hashes": {} if fault == "UI" else _ACCEPTED_AM_UI,
+        "published_image": {
+            "mode": "ordinary_published_PR",
+            "image_id": image,
+            "manifest_sha256": image[7:],
+        },
+    }
+    if fault in ("binary", "missing-binary"):
+        different = dict(_ACCEPTED_AM_BINARIES)
+        if fault == "binary":
+            different["amtool"] = "0" * 64
+        else:
+            del different["amtool"]
+        monkeypatch.setattr(sys.modules[__name__], "_ACCEPTED_AM_BINARIES", different)
+    label = name = ""
+    cid = "2" * 64
+
+    def native(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        nonlocal label, name
+        if argv[1] == "create":
+            assert image in argv and graph["config"]["digest"] not in argv
+            label = argv[argv.index("--label") + 1].split("=", 1)[1]
+            name = argv[argv.index("--name") + 1]
+            return subprocess.CompletedProcess(argv, 0, cid, "")
+        if argv[1] == "inspect":
+            assert argv[-1] == cid
+            data = {
+                "Id": cid,
+                "Name": "/" + name,
+                "Image": image,
+                "Config": {
+                    "Image": graph["config"]["digest"] if fault == "config" else image,
+                    "Labels": {"pulseplate.am-native": label},
+                },
+                "ImageManifestDescriptor": {
+                    **graph["manifest"],
+                    "platform": {
+                        "os": "linux",
+                        "architecture": "arm64" if fault == "platform" else "amd64",
+                    },
+                },
+                "Mounts": [
+                    {"Destination": "/alertmanager", "Type": "volume", "RW": True, "Name": "3" * 64}
+                ],
+            }
+            return subprocess.CompletedProcess(argv, 0, json.dumps(data), "")
+        if argv[1] == "ps":
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        assert argv[1:3] == ["volume", "inspect"]
+        if kwargs.get("check") is False:
+            return subprocess.CompletedProcess(argv, 1, "", "no such volume")
+        raise RuntimeError("stop after published container identity")
+
+    monkeypatch.setattr(sys.modules[__name__], "_native", native)
+    if fault is None:
+        with pytest.raises(RuntimeError, match="stop after published container identity"):
+            _native_alertmanager_candidate(tmp_path, image, evidence)
+    else:
+        with pytest.raises(ValueError if fault == "platform" else AssertionError):
+            _native_alertmanager_candidate(tmp_path, image, evidence)
+        assert bool(name) is (fault in ("platform", "config"))
+
+
+def _checkpoint_am_roots() -> dict[str, str]:
+    return {
+        "go-toolchain.tar.gz": prometheus_image.RETAINED_GO.digest,
+        "source.tar.gz": "81e69f87954aedb557ed67d9ef0218a1c0c9b9e0c3184c9ddffe07bd247239fc",
+        "ui.tar.gz": "3d6b13c5af094724e0bed8f757399e08af44d40d6c6cd87392a1f8ee6ed1e457",
+    }
+
+
+@pytest.mark.parametrize(
+    "mode,historical,fault",
+    [
+        (mode, historical, fault)
+        for mode in ("ordinary_published_PR", "ordinary_published_main")
+        for historical in (False, True)
+        for fault in (None, "source", "graph", "missing-UI", "malformed-UI")
+    ]
+    + [
+        ("ordinary_published_PR", False, fault)
+        for fault in ("bare", "local", "producer", "crossed", "digest", "descriptor", "swap")
+    ],
+)
 def test_ordinary_published_writer_supplies_native_consumer_subject(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, fault: str | None, historical: bool
 ) -> None:
@@ -7572,20 +7792,16 @@ def test_ordinary_published_writer_supplies_native_consumer_subject(
     import time
     from scripts.ci import fetch_docker_source_artifacts as source
 
-    image = "sha256:" + "8" * 64
-    expected = _synthetic_current_native_selection(image, monkeypatch)
     if historical:
         selected = json.loads(json.dumps(source._ALERT_HISTORICAL_C10))
         monkeypatch.setattr(source, "_ALERT_ACCEPTED_CANDIDATE", selected)
-        image = selected["graph"]["config"]["digest"]
-        expected = {"source": selected["source"], "graph": selected["graph"]}
-    else:
-        expected["root_inputs"] = {
-            "go-toolchain.tar.gz": prometheus_image.RETAINED_GO.digest,
-            "source.tar.gz": "81e69f87954aedb557ed67d9ef0218a1c0c9b9e0c3184c9ddffe07bd247239fc",
-            "ui.tar.gz": "3d6b13c5af094724e0bed8f757399e08af44d40d6c6cd87392a1f8ee6ed1e457",
-        }
     selected = source._alertmanager_accepted_producer()
+    inspection = _checkpoint_am_fixture(manifest_id=not historical and mode.endswith("PR"))
+    image = str(inspection["Id"])
+    expected = {"source": selected["source"], "graph": selected["graph"]}
+    if not historical:
+        expected["UI_file_hashes"] = _ACCEPTED_AM_UI
+        expected["root_inputs"] = _checkpoint_am_roots()
     event = tmp_path / "event.json"
     event.write_text("{}")
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
@@ -7611,6 +7827,13 @@ def test_ordinary_published_writer_supplies_native_consumer_subject(
     monkeypatch.setattr(source, "_alertmanager_reader_route", lambda *a: route)
     monkeypatch.setattr(source, "_alertmanager_bind_material", lambda *a: {"synthetic": b"data"})
     current_observation = json.loads(json.dumps(expected))
+    manifest_hash = hashlib.sha256(source._DEPLOY_ALERTMANAGER_OCI_ROOT).hexdigest()
+    if not historical:
+        expected["published_image"] = {
+            "mode": mode,
+            "image_id": image,
+            "manifest_sha256": manifest_hash,
+        }
     if not historical and fault == "missing-UI":
         current_observation.pop("UI_file_hashes")
     elif not historical and fault == "malformed-UI":
@@ -7621,7 +7844,13 @@ def test_ordinary_published_writer_supplies_native_consumer_subject(
         lambda *a: {
             "image_id": image,
             "source": "f" * 40,
-            "publication_predecessor": {"current_observation": current_observation},
+            "registry_login": True,
+            "docker_load_transport": None,
+            "manifest_sha256": manifest_hash,
+            "publication_predecessor": {
+                "current_observation": current_observation,
+                "upstream_version": route["upstream_version"],
+            },
         },
     )
     args = Namespace(
@@ -7654,19 +7883,25 @@ def test_ordinary_published_writer_supplies_native_consumer_subject(
     assert evidence == candidate == expected
     if fault in ("source", "graph"):
         evidence[fault] = "b" * 40 if fault == "source" else {}
-        observation.write_text(json.dumps(evidence))
+    elif fault == "bare":
+        evidence.pop("published_image")
+    elif fault == "local":
+        evidence["published_image"]["mode"] = "repair_PR_retained"
+    elif fault == "crossed":
+        evidence["published_image"]["image_id"] = selected["graph"]["config"]["digest"]
+    elif fault == "digest":
+        evidence["published_image"]["manifest_sha256"] = "1" * 64
+    elif fault == "descriptor":
+        inspection.pop("Descriptor")
+    elif fault == "swap":
+        inspection["Id"] = selected["graph"]["config"]["digest"]
+    observation.write_text(json.dumps(evidence))
     monkeypatch.setattr(sys, "platform", "linux")
 
     def native(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert image in argv
         if "inspect" in argv:
-            raw = json.dumps(
-                {
-                    "Id": image,
-                    "Os": "linux",
-                    "Architecture": "amd64",
-                    "Config": {"User": "65534:65534"},
-                }
-            )
+            raw = json.dumps(inspection)
         elif "--version" in argv:
             name = next(arg.rsplit("/", 1)[1] for arg in argv if arg.startswith("--entrypoint="))
             raw = (
@@ -7704,12 +7939,17 @@ def test_ordinary_published_writer_supplies_native_consumer_subject(
     monkeypatch.setattr(sys.modules[__name__], "_native_alertmanager_local_tls", lambda *a: None)
     monkeypatch.setattr(sys.modules[__name__], "_native_amtool_lifetime", lambda *a, **k: None)
     monkeypatch.setattr(sys.modules[__name__], "_native_alertmanager", lambda *a, **k: None)
-    if fault in ("source", "graph"):
-        with pytest.raises(AssertionError):
+    if fault is not None and fault not in ("missing-UI", "malformed-UI"):
+        error = {
+            "descriptor": ValueError,
+            "local": prometheus_image.QualificationError,
+        }.get(fault, AssertionError)
+        with pytest.raises(error):
             native_alertmanager_main(
                 image,
                 "5dc1025c293763618febeb74c17edcb126ad943f9b20c2296c67847e9f977549",
                 observation,
+                producer_image=fault == "producer",
             )
         assert calls == ["credentials-closed"]
     else:

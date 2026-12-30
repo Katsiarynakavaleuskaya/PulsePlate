@@ -5,6 +5,7 @@ Comprehensive test coverage for app.py VIP functionality to improve coverage to 
 from unittest.mock import patch
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app.services import pro_nutrition_plate
 
@@ -83,12 +84,16 @@ class TestAppVipComprehensiveCoverage:
         # Should be 422 for validation error or 503 for unavailable
         assert response.status_code in [422, 503, 500]
 
-    def test_vip_targets_endpoint(self, test_client):
+    def test_vip_targets_endpoint(
+        self,
+        test_client: TestClient,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Test the VIP targets endpoint."""
         client = test_client
 
         response = client.post(
-            "/api/v1/premium/targets",
+            "/api/v1/pro/nutrition/targets",
             json={
                 "sex": "male",
                 "age": 30,
@@ -97,16 +102,20 @@ class TestAppVipComprehensiveCoverage:
                 "activity": "moderate",
                 "goal": "maintain",
             },
-            headers={"X-API-Key": "test_key"},
+            headers=pro_headers,
         )
-        assert response.status_code in [200, 503, 500]
+        assert response.status_code == 200
 
-    def test_vip_targets_with_life_stage(self, test_client):
+    def test_vip_targets_with_life_stage(
+        self,
+        test_client: TestClient,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Test VIP targets with life stage parameters."""
         client = test_client
 
         response = client.post(
-            "/api/v1/premium/targets",
+            "/api/v1/pro/nutrition/targets",
             json={
                 "sex": "female",
                 "age": 25,
@@ -116,16 +125,16 @@ class TestAppVipComprehensiveCoverage:
                 "goal": "loss",
                 "life_stage": "adult",
             },
-            headers={"X-API-Key": "test_key"},
+            headers=pro_headers,
         )
-        assert response.status_code in [200, 503, 500]
+        assert response.status_code == 200
 
-    def test_vip_plate_endpoint(self, test_client):
+    def test_vip_plate_endpoint(self, test_client: TestClient, pro_headers: dict[str, str]) -> None:
         """Test the VIP plate endpoint."""
         client = test_client
 
         response = client.post(
-            "/api/v1/premium/plate",
+            "/api/v1/pro/nutrition/plate",
             json={
                 "sex": "male",
                 "age": 30,
@@ -134,16 +143,20 @@ class TestAppVipComprehensiveCoverage:
                 "activity": "moderate",
                 "goal": "maintain",
             },
-            headers={"X-API-Key": "test_key"},
+            headers=pro_headers,
         )
-        assert response.status_code in [200, 503, 500]
+        assert response.status_code == 200
 
-    def test_vip_plate_with_diet_flags(self, test_client):
+    def test_vip_plate_with_diet_flags(
+        self,
+        test_client: TestClient,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Test VIP plate with diet flags."""
         client = test_client
 
         response = client.post(
-            "/api/v1/premium/plate",
+            "/api/v1/pro/nutrition/plate",
             json={
                 "sex": "female",
                 "age": 25,
@@ -153,16 +166,20 @@ class TestAppVipComprehensiveCoverage:
                 "goal": "loss",
                 "diet_flags": ["VEG", "GF"],
             },
-            headers={"X-API-Key": "test_key"},
+            headers=pro_headers,
         )
-        assert response.status_code in [200, 503, 500]
+        assert response.status_code == 200
 
-    def test_vip_nutrient_gaps_endpoint(self, test_client):
+    def test_vip_nutrient_gaps_endpoint(
+        self,
+        test_client: TestClient,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Test the VIP nutrient gaps endpoint."""
         client = test_client
 
         response = client.post(
-            "/api/v1/premium/gaps",
+            "/api/v1/pro/nutrition/gaps",
             json={
                 "consumed_nutrients": {
                     "protein_g": 50,
@@ -178,9 +195,9 @@ class TestAppVipComprehensiveCoverage:
                     "goal": "maintain",
                 },
             },
-            headers={"X-API-Key": "test_key"},
+            headers=pro_headers,
         )
-        assert response.status_code in [200, 503, 500]
+        assert response.status_code == 200
 
     def test_legacy_endpoints(self, test_client):
         """Test legacy VIP endpoints."""
@@ -238,15 +255,16 @@ class TestAppVipComprehensiveCoverage:
 
     def test_make_plate_unavailable(
         self,
-        test_client,
+        test_client: TestClient,
         monkeypatch: pytest.MonkeyPatch,
-    ):
+        pro_headers: dict[str, str],
+    ) -> None:
         """Test when make_plate function is unavailable."""
         client = test_client
 
         monkeypatch.setattr(pro_nutrition_plate.nutrition_plate, "make_plate", None)
         response = client.post(
-            "/api/v1/premium/plate",
+            "/api/v1/pro/nutrition/plate",
             json={
                 "sex": "male",
                 "age": 30,
@@ -255,7 +273,7 @@ class TestAppVipComprehensiveCoverage:
                 "activity": "moderate",
                 "goal": "maintain",
             },
-            headers={"X-API-Key": "test_key"},
+            headers=pro_headers,
         )
 
         assert response.status_code == 200

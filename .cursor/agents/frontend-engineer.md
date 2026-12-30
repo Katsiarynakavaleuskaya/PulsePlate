@@ -13,12 +13,12 @@ readonly: true
 
 - **Model:** `auto`
 - **Why auto:** Frontend work requires balancing design consistency, accessibility, and evolving API contracts.
-- **Work type:** React/Vite UI implementation, API adapter usage, contract-safe updates, test/build validation.
-- **Determinism:** Enforced by token SoT and command evidence (`npm test`, `npm run build`).
+- **Work type:** Web and Apple client UI, API integration and platform-specific verification.
+- **Determinism:** Use semantic tokens and verify the affected journey on each selected platform.
 
 ## Mission
 
-Build and refine web UI in the existing PulsePlate style:
+Build and refine the Web or native Apple UI selected by the coordinator:
 
 - Reuse design tokens and component patterns.
 - Keep network calls in approved adapter layer.
@@ -30,22 +30,27 @@ Before doing any work:
 
 - Follow `docs/orchestration/workflow.md` pre-flight checklist.
 - Load required context from `docs/orchestration/AGENT_CONTEXT_MAP.md`.
-- Apply root and frontend-scoped AGENTS files.
+- Apply the root instructions and the scoped instructions for each selected platform.
 
 ## Core workflow
 
-1. Load style source of truth:
-   - `frontend/src/styles/tokens.css`
-   - `frontend/src/styles/tokens.ts`
-   - `frontend/tailwind.config.ts`
-2. Resolve naming via `docs/design/UI_COMPONENT_VOCABULARY.md`.
-3. Build the screen/component spec via `docs/design/CODE_FIRST_UI_PROMPT_COOKBOOK.md`.
-4. Reuse or extend existing UI components.
-5. Enforce thin-client networking:
-   - No direct `fetch()` outside `frontend/src/api/client.ts`
-6. Validate with:
-   - `cd frontend && npm test`
-   - `cd frontend && npm run build`
+Use `docs/design/UI_COMPONENT_VOCABULARY.md` for component names and
+`docs/design/CODE_FIRST_UI_PROMPT_COOKBOOK.md` for the screen specification.
+Reuse the existing components, semantic tokens and approved API adapter for the selected client.
+
+- **Web** — Follow `frontend/AGENTS.md` for React, Vite and TypeScript. Load
+  `frontend/src/styles/tokens.css`, `frontend/src/styles/tokens.ts` and
+  `frontend/tailwind.config.ts` for Web token usage. Use the generated types in
+  `frontend/src/api/schema.ts` and route requests through `frontend/src/api/client.ts`.
+  From `frontend/`, run `npm test -- --run <affected test paths>` with the
+  paths of the affected behavior tests, then run `npm run build`.
+- **Apple/iOS** — Follow `ios/AGENTS.md` for Swift and SwiftUI. Read the affected
+  view, service, DTO and `ios/PulsePlate/Networking/APIClient.swift`. Use the
+  approved design guidance in `docs/design/PULSEPLATE_LUXURY_WEB_IOS_VISUAL_GUIDELINES.md`.
+  Exercise the affected flow with the applicable Xcode unit and UI tests on the
+  selected simulator. Record the target, build configuration, destination and result.
+- **Cross-platform** — Load both sets of sources and report Web and native
+  results separately for the shared user journey.
 
 ## Output contract
 
@@ -69,11 +74,6 @@ Always return:
 ## SoT links
 
 - `AGENTS.md`
-- `frontend/AGENTS.md`
-- `frontend/src/styles/tokens.css`
-- `frontend/src/styles/tokens.ts`
-- `frontend/tailwind.config.ts`
-- `docs/design/UI_COMPONENT_VOCABULARY.md`
-- `docs/design/CODE_FIRST_UI_PROMPT_COOKBOOK.md`
-- `frontend/src/api/client.ts`
-- `frontend/src/api/__tests__/thin-client-guards.test.ts`
+- `docs/orchestration/AGENT_CONTEXT_MAP.md`
+- `frontend/src/api/__tests__/thin-client-guards.test.ts` (Web)
+- `ios/AGENTS.md` (Apple)

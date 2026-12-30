@@ -4,6 +4,8 @@ Tests for Food APIs modules
 Tests USDA client, unified database, update manager, and scheduler.
 """
 
+import asyncio
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -24,7 +26,7 @@ class TestUSDAClient:
     """Test USDA FoodData Central API client."""
 
     @pytest.fixture
-    def mock_usda_response(self):
+    def mock_usda_response(self) -> dict[str, list[dict[str, object]]]:
         """Mock USDA API response."""
         return {
             "foods": [
@@ -48,8 +50,7 @@ class TestUSDAClient:
             ]
         }
 
-    @pytest.mark.asyncio
-    async def test_usda_client_initialization(self):
+    def test_usda_client_initialization(self) -> None:
         """Test USDA client initialization."""
         client = USDAClient()
         assert client.api_key == "DEMO_KEY"  # Default
@@ -63,11 +64,10 @@ class TestUSDAClient:
         client_with_key = USDAClient("custom_key")
         assert client_with_key.api_key == "custom_key"
 
-        await client.close()
-        await client_with_key.close()
+        asyncio.run(client.close())
+        asyncio.run(client_with_key.close())
 
-    @pytest.mark.asyncio
-    async def test_parse_food_item(self, mock_usda_response):
+    def test_parse_food_item(self, mock_usda_response: dict[str, list[dict[str, object]]]) -> None:
         """Test parsing USDA API response into USDAFoodItem."""
         client = USDAClient()
 
@@ -89,10 +89,9 @@ class TestUSDAClient:
         assert nutrients["calcium_mg"] == 15.0
         assert nutrients["iron_mg"] == 1.04
 
-        await client.close()
+        asyncio.run(client.close())
 
-    @pytest.mark.asyncio
-    async def test_parse_food_item_insufficient_data(self):
+    def test_parse_food_item_insufficient_data(self) -> None:
         """Test handling of foods with insufficient nutrition data."""
         client = USDAClient()
 
@@ -107,10 +106,11 @@ class TestUSDAClient:
         food_item = client._parse_food_item(food_data)
         assert food_item is None  # Should reject insufficient data
 
-        await client.close()
+        asyncio.run(client.close())
 
-    @pytest.mark.asyncio
-    async def test_food_item_to_menu_engine_format(self, mock_usda_response):
+    def test_food_item_to_menu_engine_format(
+        self, mock_usda_response: dict[str, list[dict[str, object]]]
+    ) -> None:
         """Test conversion to menu engine format."""
         client = USDAClient()
 
@@ -129,10 +129,9 @@ class TestUSDAClient:
         assert menu_format["source"] == "USDA FoodData Central"
         assert menu_format["fdc_id"] == food_item.fdc_id
 
-        await client.close()
+        asyncio.run(client.close())
 
-    @pytest.mark.asyncio
-    async def test_food_item_tag_generation(self):
+    def test_food_item_tag_generation(self) -> None:
         """Test diet tag generation for different foods."""
         client = USDAClient()
 
@@ -158,24 +157,23 @@ class TestUSDAClient:
         assert "VEGAN" in veg_tags  # No dairy either
         assert "GF" in veg_tags  # No gluten-containing ingredients
 
-        await client.close()
+        asyncio.run(client.close())
 
-    @pytest.mark.asyncio
-    async def test_search_foods_error_handling(self):
+    def test_search_foods_error_handling(self) -> None:
         """Test search_foods error handling."""
         client = USDAClient()
 
         # Mock HTTP error
-        with patch.object(client.client, "get") as mock_get:
-            mock_get.side_effect = Exception("HTTP Error")
+        with patch.object(client.client, "post") as mock_post:
+            mock_post.side_effect = Exception("HTTP Error")
 
-            results = await client.search_foods("test")
+            results = asyncio.run(client.search_foods("test"))
+            mock_post.assert_awaited_once()
             assert results == []
 
-        await client.close()
+        asyncio.run(client.close())
 
-    @pytest.mark.asyncio
-    async def test_get_food_details_success(self):
+    def test_get_food_details_success(self) -> None:
         """Test get_food_details with successful response."""
         client = USDAClient()
 
@@ -197,29 +195,27 @@ class TestUSDAClient:
             mock_response.raise_for_status.return_value = None
             mock_get.return_value = mock_response
 
-            result = await client.get_food_details(168149)
+            result = asyncio.run(client.get_food_details(168149))
 
             assert result is not None
             assert result.fdc_id == 168149
             assert result.description == "Test food"
 
-        await client.close()
+        asyncio.run(client.close())
 
-    @pytest.mark.asyncio
-    async def test_get_food_details_error(self):
+    def test_get_food_details_error(self) -> None:
         """Test get_food_details error handling."""
         client = USDAClient()
 
         with patch.object(client.client, "get") as mock_get:
             mock_get.side_effect = Exception("API Error")
 
-            result = await client.get_food_details(123)
+            result = asyncio.run(client.get_food_details(123))
             assert result is None
 
-        await client.close()
+        asyncio.run(client.close())
 
-    @pytest.mark.asyncio
-    async def test_get_multiple_foods_success(self):
+    def test_get_multiple_foods_success(self) -> None:
         """Test get_multiple_foods with successful response."""
         client = USDAClient()
 
@@ -254,29 +250,27 @@ class TestUSDAClient:
             mock_response.raise_for_status.return_value = None
             mock_post.return_value = mock_response
 
-            results = await client.get_multiple_foods([123, 124])
+            results = asyncio.run(client.get_multiple_foods([123, 124]))
 
             assert len(results) == 2
             assert results[0].fdc_id == 123
             assert results[1].fdc_id == 124
 
-        await client.close()
+        asyncio.run(client.close())
 
-    @pytest.mark.asyncio
-    async def test_get_multiple_foods_error(self):
+    def test_get_multiple_foods_error(self) -> None:
         """Test get_multiple_foods error handling."""
         client = USDAClient()
 
         with patch.object(client.client, "post") as mock_post:
             mock_post.side_effect = Exception("API Error")
 
-            results = await client.get_multiple_foods([123, 124])
+            results = asyncio.run(client.get_multiple_foods([123, 124]))
             assert results == []
 
-        await client.close()
+        asyncio.run(client.close())
 
-    @pytest.mark.asyncio
-    async def test_parse_food_item_invalid_data(self):
+    def test_parse_food_item_invalid_data(self) -> None:
         """Test _parse_food_item with invalid data types."""
         client = USDAClient()
 
@@ -287,10 +281,9 @@ class TestUSDAClient:
         result = client._parse_food_item({})
         assert result is None
 
-        await client.close()
+        asyncio.run(client.close())
 
-    @pytest.mark.asyncio
-    async def test_parse_food_item_different_formats(self):
+    def test_parse_food_item_different_formats(self) -> None:
         """Test _parse_food_item with different API response formats."""
         client = USDAClient()
 
@@ -327,10 +320,9 @@ class TestUSDAClient:
         assert result is not None
         assert result.publication_date == "2024-01-02"
 
-        await client.close()
+        asyncio.run(client.close())
 
-    @pytest.mark.asyncio
-    async def test_parse_current_branded_payload_shape(self):
+    def test_parse_current_branded_payload_shape(self) -> None:
         """Test current FDC branded search payload parsing without live API calls."""
         client = USDAClient()
         food_data = {
@@ -364,10 +356,9 @@ class TestUSDAClient:
         assert food_item.nutrients_per_100g["carbs_g"] == 0.0
         assert "iron_mg" not in food_item.nutrients_per_100g
 
-        await client.close()
+        asyncio.run(client.close())
 
-    @pytest.mark.asyncio
-    async def test_parse_current_payload_rejects_malformed_mapped_nutrient_value(self):
+    def test_parse_current_payload_rejects_malformed_mapped_nutrient_value(self) -> None:
         """Test mapped nutrient values fail closed when numeric parsing is invalid."""
         client = USDAClient()
         food_data = {
@@ -384,10 +375,9 @@ class TestUSDAClient:
 
         assert client._parse_food_item(food_data) is None
 
-        await client.close()
+        asyncio.run(client.close())
 
-    @pytest.mark.asyncio
-    async def test_parse_food_item_exception_handling(self):
+    def test_parse_food_item_exception_handling(self) -> None:
         """Test _parse_food_item exception handling."""
         client = USDAClient()
 
@@ -401,10 +391,9 @@ class TestUSDAClient:
         result = client._parse_food_item(malformed_data)
         assert result is None
 
-        await client.close()
+        asyncio.run(client.close())
 
-    @pytest.mark.asyncio
-    async def test_common_foods_database(self):
+    def test_common_foods_database(self) -> None:
         """Test get_common_foods_database function."""
         from core.food_apis.usda_client import get_common_foods_database
 
@@ -432,7 +421,7 @@ class TestUSDAClient:
             mock_client.close.return_value = None
 
             # Test the function
-            result = await get_common_foods_database()
+            result = asyncio.run(get_common_foods_database())
 
             # Should have attempted to search for common foods
             assert mock_client.search_foods.call_count > 0
@@ -442,8 +431,7 @@ class TestUSDAClient:
             if result:
                 assert isinstance(result, dict)
 
-    @pytest.mark.asyncio
-    async def test_usda_food_item_vegan_detection(self):
+    def test_usda_food_item_vegan_detection(self) -> None:
         """Test vegan food detection in tag generation."""
 
         # Test food with dairy (should be VEG but not VEGAN)
@@ -484,8 +472,7 @@ class TestUSDAClient:
         assert "VEG" not in tags
         assert "VEGAN" not in tags
 
-    @pytest.mark.asyncio
-    async def test_usda_food_item_gluten_detection(self):
+    def test_usda_food_item_gluten_detection(self) -> None:
         """Test gluten-free detection in tag generation."""
 
         # Test food with wheat (should not be GF)
@@ -506,8 +493,7 @@ class TestUSDAClient:
         tags = wheat_food._generate_tags()
         assert "GF" not in tags  # Contains wheat
 
-    @pytest.mark.asyncio
-    async def test_search_foods_success_with_results(self):
+    def test_search_foods_success_with_results(self) -> None:
         """Test search_foods success path with actual results."""
         client = USDAClient()
 
@@ -529,41 +515,41 @@ class TestUSDAClient:
             ]
         }
 
-        with patch.object(client.client, "get") as mock_get:
+        with patch.object(client.client, "post") as mock_post:
             mock_response = MagicMock()
             mock_response.json.return_value = mock_response_data
             mock_response.raise_for_status.return_value = None
-            mock_get.return_value = mock_response
+            mock_post.return_value = mock_response
 
-            results = await client.search_foods("chicken breast")
+            results = asyncio.run(client.search_foods("chicken breast"))
 
+            mock_post.assert_awaited_once()
             assert len(results) == 1
             assert results[0].fdc_id == 168149
             assert "Chicken" in results[0].description
 
-        await client.close()
+        asyncio.run(client.close())
 
-    @pytest.mark.asyncio
-    async def test_search_foods_with_empty_results(self):
+    def test_search_foods_with_empty_results(self) -> None:
         """Test search_foods with empty API response."""
         client = USDAClient()
 
-        mock_response_data = {"foods": []}
+        mock_response_data: dict[str, list[dict[str, object]]] = {"foods": []}
 
-        with patch.object(client.client, "get") as mock_get:
+        with patch.object(client.client, "post") as mock_post:
             mock_response = MagicMock()
             mock_response.json.return_value = mock_response_data
             mock_response.raise_for_status.return_value = None
-            mock_get.return_value = mock_response
+            mock_post.return_value = mock_response
 
-            results = await client.search_foods("nonexistent food")
+            results = asyncio.run(client.search_foods("nonexistent food"))
 
+            mock_post.assert_awaited_once()
             assert results == []
 
-        await client.close()
+        asyncio.run(client.close())
 
-    @pytest.mark.asyncio
-    async def test_common_foods_database_with_errors(self):
+    def test_common_foods_database_with_errors(self) -> None:
         """Test get_common_foods_database with some search errors."""
         from core.food_apis.usda_client import get_common_foods_database
 
@@ -572,7 +558,7 @@ class TestUSDAClient:
             mock_client_class.return_value = mock_client
 
             # Mock some successful and some failed searches
-            def mock_search_side_effect(query, page_size=25):
+            def mock_search_side_effect(query: str, page_size: int = 25) -> list[USDAFoodItem]:
                 if "chicken" in query:
                     return [
                         USDAFoodItem(
@@ -597,7 +583,7 @@ class TestUSDAClient:
 
             # Test with asyncio.sleep mocked to speed up test
             with patch("asyncio.sleep", return_value=None):
-                result = await get_common_foods_database()
+                result = asyncio.run(get_common_foods_database())
 
             # Should handle errors gracefully and continue with other foods
             assert mock_client.close.called
@@ -630,10 +616,9 @@ class TestUnifiedFoodDatabase:
         assert "US" in item.availability_regions
         assert item.source == "TEST"
 
-    @pytest.mark.asyncio
-    async def test_unified_database_initialization(self):
+    def test_unified_database_initialization(self, tmp_path: Path) -> None:
         """Test unified database initialization."""
-        db = UnifiedFoodDatabase("test_cache")
+        db = UnifiedFoodDatabase(str(tmp_path / "test_cache"))
         db.off_client = None
 
         # Should initialize without errors
@@ -641,10 +626,9 @@ class TestUnifiedFoodDatabase:
         # Check if primary_sources exists, otherwise skip this assertion
         # assert len(db.primary_sources) > 0
 
-        await db.close()
+        asyncio.run(db.close())
 
-    @pytest.mark.asyncio
-    async def test_unified_database_get_foods(self):
+    def test_unified_database_get_foods(self, tmp_path: Path) -> None:
         """Test getting foods from unified database."""
         mock_usda_food = USDAFoodItem(
             fdc_id=123,
@@ -660,39 +644,38 @@ class TestUnifiedFoodDatabase:
             publication_date="2024-01-01",
         )
 
-        db = UnifiedFoodDatabase("test_cache")
+        db = UnifiedFoodDatabase(str(tmp_path / "test_cache"))
         db.off_client = None
-        db.usda_client = AsyncMock()
-        db.usda_client.search_foods.return_value = [mock_usda_food]
-
-        with patch("core.food_apis.unified_db.asyncio.sleep", new=AsyncMock()):
-            foods = await db.get_common_foods_database()
+        with (
+            patch.object(db.usda_client, "search_foods", return_value=[mock_usda_food]),
+            patch("core.food_apis.unified_db.asyncio.sleep", new=AsyncMock()),
+        ):
+            foods = asyncio.run(db.get_common_foods_database())
 
         assert "chicken_breast" in foods
         assert isinstance(foods["chicken_breast"], UnifiedFoodItem)
         assert foods["chicken_breast"].source == "USDA FoodData Central"
 
-        await db.close()
+        asyncio.run(db.close())
 
 
 class TestDatabaseUpdateManager:
     """Test database update management."""
 
-    @pytest.mark.asyncio
-    async def test_update_manager_initialization(self):
+    def test_update_manager_initialization(self) -> None:
         """Test update manager initialization."""
         manager = DatabaseUpdateManager(
             cache_dir="test_cache", update_interval_hours=12, max_rollback_versions=3
         )
 
-        assert manager.cache_dir.name == "test_cache"
+        assert manager.cache_dir.path.name == "test_cache"
         assert manager.update_interval.total_seconds() == 12 * 3600
         assert manager.max_rollback_versions == 3
         assert isinstance(manager.usda_client, USDAClient)
 
-        await manager.close()
+        asyncio.run(manager.close())
 
-    def test_checksum_calculation(self):
+    def test_checksum_calculation(self) -> None:
         """Test data integrity checksum calculation."""
         manager = DatabaseUpdateManager("test_cache")
 
@@ -707,23 +690,22 @@ class TestDatabaseUpdateManager:
         different_data = {"food1": {"protein": 25}, "food2": {"protein": 15}}
         checksum3 = manager._calculate_checksum(different_data)
         assert checksum1 != checksum3
+        asyncio.run(manager.close())
 
-    @pytest.mark.asyncio
-    async def test_check_for_updates(self):
+    def test_check_for_updates(self) -> None:
         """Test checking for available updates."""
         manager = DatabaseUpdateManager("test_cache")
 
         # Should check for updates without errors
-        updates = await manager.check_for_updates()
+        updates = asyncio.run(manager.check_for_updates())
 
         assert isinstance(updates, dict)
         assert "usda" in updates
         assert isinstance(updates["usda"], bool)
 
-        await manager.close()
+        asyncio.run(manager.close())
 
-    @pytest.mark.asyncio
-    async def test_database_status(self):
+    def test_database_status(self) -> None:
         """Test getting database status."""
         manager = DatabaseUpdateManager("test_cache")
 
@@ -732,17 +714,16 @@ class TestDatabaseUpdateManager:
         assert isinstance(status, dict)
         # Might be empty if no versions recorded yet
 
-        await manager.close()
+        asyncio.run(manager.close())
 
-    @pytest.mark.asyncio
-    async def test_update_callbacks(self):
+    def test_update_callbacks(self) -> None:
         """Test update notification callbacks."""
         manager = DatabaseUpdateManager("test_cache")
 
         callback_called = False
-        callback_result = None
+        callback_result: UpdateResult | None = None
 
-        def test_callback(result: UpdateResult):
+        def test_callback(result: UpdateResult) -> None:
             nonlocal callback_called, callback_result
             callback_called = True
             callback_result = result
@@ -769,14 +750,13 @@ class TestDatabaseUpdateManager:
         assert callback_called
         assert callback_result == test_result
 
-        await manager.close()
+        asyncio.run(manager.close())
 
 
 class TestDatabaseUpdateScheduler:
     """Test database update scheduler."""
 
-    @pytest.mark.asyncio
-    async def test_scheduler_initialization(self):
+    def test_scheduler_initialization(self) -> None:
         """Test scheduler initialization."""
         scheduler = DatabaseUpdateScheduler(
             update_interval_hours=6, retry_interval_minutes=15, max_retries=5
@@ -788,22 +768,24 @@ class TestDatabaseUpdateScheduler:
         assert not scheduler.is_running
         assert isinstance(scheduler.update_manager, DatabaseUpdateManager)
 
-        await scheduler.stop()
+        asyncio.run(scheduler.stop())
+        asyncio.run(scheduler.update_manager.close())
 
-    @pytest.mark.asyncio
-    async def test_scheduler_start_stop(self):
+    def test_scheduler_start_stop(self) -> None:
         """Test scheduler start and stop functionality."""
-        scheduler = DatabaseUpdateScheduler(update_interval_hours=24)
 
-        # Test start
-        await scheduler.start()
-        assert scheduler.is_running
+        async def exercise_scheduler() -> None:
+            scheduler = DatabaseUpdateScheduler(update_interval_hours=24)
+            try:
+                await scheduler.start()
+                assert scheduler.is_running
+            finally:
+                await scheduler.stop()
+            assert not scheduler.is_running
 
-        # Test stop
-        await scheduler.stop()
-        assert not scheduler.is_running
+        asyncio.run(exercise_scheduler())
 
-    def test_should_check_for_updates(self):
+    def test_should_check_for_updates(self) -> None:
         """Test update timing logic."""
         scheduler = DatabaseUpdateScheduler(update_interval_hours=1)
 
@@ -820,9 +802,9 @@ class TestDatabaseUpdateScheduler:
         # Set last check to old time
         scheduler.last_update_check = current_time - timedelta(hours=2)
         assert scheduler._should_check_for_updates(current_time)
+        asyncio.run(scheduler.update_manager.close())
 
-    @pytest.mark.asyncio
-    async def test_scheduler_status(self):
+    def test_scheduler_status(self) -> None:
         """Test getting scheduler status."""
         scheduler = DatabaseUpdateScheduler(update_interval_hours=12)
 
@@ -834,9 +816,10 @@ class TestDatabaseUpdateScheduler:
         assert "update_interval_hours" in status["scheduler"]
         assert status["scheduler"]["update_interval_hours"] == 12
 
-        await scheduler.stop()
+        asyncio.run(scheduler.stop())
+        asyncio.run(scheduler.update_manager.close())
 
-    def test_handle_update_failure(self):
+    def test_handle_update_failure(self) -> None:
         """Test handling of update failures with retry logic."""
         scheduler = DatabaseUpdateScheduler(max_retries=3)
 
@@ -852,13 +835,13 @@ class TestDatabaseUpdateScheduler:
         scheduler._handle_update_failure("test_source", ["Error 4"])
         # After max retries exceeded, counter is reset to 0, then incremented to 1 for new failure
         assert scheduler.retry_counts["test_source"] == 0  # Reset after max retries
+        asyncio.run(scheduler.update_manager.close())
 
 
 class TestFoodAPIIntegration:
     """Test integration between food API components."""
 
-    @pytest.mark.asyncio
-    async def test_usda_to_unified_conversion(self):
+    def test_usda_to_unified_conversion(self) -> None:
         """Test conversion from USDA format to unified format."""
         # Create mock USDA food item
         usda_item = USDAFoodItem(
@@ -896,8 +879,7 @@ class TestFoodAPIIntegration:
         assert unified_item.source == "USDA FoodData Central"
         assert unified_item.source_id == "12345"
 
-    @pytest.mark.asyncio
-    async def test_error_handling_robustness(self):
+    def test_error_handling_robustness(self) -> None:
         """Test error handling across all components."""
         # Test USDA client with invalid data
         client = USDAClient()
@@ -911,16 +893,16 @@ class TestFoodAPIIntegration:
         result = client._parse_food_item(malformed_data)
         assert result is None
 
-        await client.close()
+        asyncio.run(client.close())
 
         # Test update manager with invalid source
         manager = DatabaseUpdateManager("test_cache")
 
-        result = await manager.update_database("invalid_source")
-        assert not result.success
-        assert "Unknown source" in result.errors[0]
+        update = asyncio.run(manager.update_database("invalid_source"))
+        assert not update.success
+        assert "Unknown source" in update.errors[0]
 
-        await manager.close()
+        asyncio.run(manager.close())
 
 
 if __name__ == "__main__":

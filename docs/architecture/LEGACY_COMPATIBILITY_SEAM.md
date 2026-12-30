@@ -1,8 +1,8 @@
 # Legacy Compatibility Seam
 
-Status: Accepted guardrail
+Status: Python module retired. HTTP compatibility routes retained.
 
-<!-- LEGACY_SEAM_STATUS: accepted_guardrail -->
+<!-- LEGACY_SEAM_STATUS: python_module_retired -->
 <!-- LEGACY_SEAM_RUNTIME_BEHAVIOR_CHANGED: false -->
 <!-- LEGACY_SEAM_OPENAPI_CHANGED: false -->
 <!-- LEGACY_SEAM_SEMANTIC_CACHE_SERVING: false -->
@@ -14,7 +14,26 @@ authorize a route/lifecycle/runtime expansion. It does not conceal the separatel
 reviewed, bounded sanitization of hidden admin error envelopes and the legacy
 weekly-plan downstream error boundary documented below.
 
-## Context
+## Current ownership
+
+Use `app.main:app` for ASGI and `from app.main import app` for Python.
+The `legacy_app` import has no replacement shim. The application package,
+bootstrap owner and composed application expose the same instance.
+See `tests/test_application_instance_ownership.py:51` and
+`tests/test_application_instance_ownership.py:69`.
+
+The application ownership guard rejects restoration of the Python module or
+package. It checks the canonical API-key owner, lifecycle, metadata, OpenAPI
+and facade without reading a compatibility module. Direct declarations cover
+syntax. Runtime dependency identity and requests are tested separately.
+Static checks cover the repository sources and recognized loader forms.
+External Python clients must migrate before upgrading.
+
+The following dated decisions, counts and guard descriptions record the
+migration history. Earlier Python import examples and growth limits are
+historical. Retained HTTP routes have separate retirement criteria.
+
+## Historical context
 
 `app/bootstrap/application.py` constructs the sole production FastAPI singleton.
 `app/main.py` imports it directly and owns additive composition; deployment
@@ -462,7 +481,7 @@ merge permission and granted no bypass of this PR's required gates.
 
 ## Legacy API-key Python export retirement
 
-The `LEGACY-API-KEY-EXPORT-RETIREMENT-1/v1` child is OPEN in
+The `LEGACY-API-KEY-EXPORT-RETIREMENT-1/v1` child is MERGED in
 [PR #2492](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2492), on
 `codex/retire-legacy-api-key-exports`. Exactly
 `get_api_key` and `_get_api_key_dynamic` retire from `legacy_app.py`, with no new
@@ -503,6 +522,57 @@ endpoints and exact callable/dependency identities are unchanged. The tracked
 consumer census and fresh-process checks do not establish migration of unknown
 external or computed callers. This notice covers only the selected two-name
 retirement; it creates no general versioning or support policy.
+
+### Terminal receiving-main reconciliation — 19 October 2026
+
+PR #2492 approved head `44ebbd5702c80cc0e998496261760ff93a1e57ba`
+was squash-merged as `e8fad93772cb8c9eea35c0b8334706d3feffbf73`.
+Its failed main CI39079330398 remains historical failure. Recovery PR #2493
+approved head `69edc2de212bc00a3ea87cf1a60147a2bad07ec2` was separately
+approved and squash-merged at `2026-10-19T14:18:24Z` as
+`48d36c220ff58dec82450da66ef0599c6da71787`, with whole-tree equality.
+Incoming #2490 is RECONCILED IN MAIN through the actual first incoming commit
+`16a6a3635747f86d86ec0e89a8fd45ca1cac12df`; Target2490 and incoming2489/2488
+remain unchanged. The earlier reviewed-head cutoff below is historical.
+
+Clean synchronized main0/0 and focused merged sanity59passed were observed.
+Exact-squash canonical CI39267765991 attempt1 completed SUCCESS; all three
+physical full native TOTALs97.62%/97.65%/97.65% meet97. All6 artifacts and55
+JUnit plans were verified, with2229 owning cases per runtime and no owning
+failures/errors/skips. Expected full XML is present; PR numeric diff coverage
+is separately N/A by a positively empty eligible-line inventory, not100%.
+
+[Core index](https://drive.google.com/file/d/1Bc4lF3pUF4EkiYxBQjlJra-IqaCuW5QJ/view)
+reconstructs37,737,254bytes from5 actually downloaded parts, SHA256
+`13cef3f4c38c6ba39307d9a5e1bef24f98c68a96684250ac4547e5ae25c0755a`.
+All48 payloads/49 regular members, native pack/fsck and26 clean complete
+selected source trees recovered without alternates/shared backlinks/remotes.
+D0cc is the genuine declared omitted-parent boundary; full history and external
+gitlink/LFS contents are outside proof. All12 downloaded unchanged native
+Oracle ZIPs passed24 registered historical verification/restore commands with
+genuine private original companions; currentness_claim=false. Private originals,
+rejected histories and frozen Oracle tooling work remain independently retained.
+
+The existing Living Doc, PROJECT_LEGACY capsule and Page received one scoped
+same-ID content pass, preserving original native/content neighbors and parents;
+readbacks and actual late outgoing/cleanup/individual QA/coordinator receipts
+belong to the [same-ID terminal supplement](https://drive.google.com/file/d/1whz-Dk-ErUPk1GmvuihvISBUyJ8BE03d/view).
+No ACL mutation was requested; before permissions were not independently
+available, so a before/after ACL equality claim is not made.
+
+Original DK2 remains NOT_ACHIEVED / OPEN: main Docker39267765759 selected
+Prometheus publisher118113412991 failed package_pagination_distinct. The human
+transferred bounded repair to #2494 and its receiver accepted it. Under
+LEGACY-OWNER-TRANSFER-CLOSEOUT-1/v1, this local lane carries the truthful failed
+outcome and accepted handoff; positive publication remains the receiving owner.
+The separate human Oracle amendment transfers fresh repeated B6/D7 review to
+the later tooling PR; failed179 remains failed, historical C5 stays historical.
+No global-green, provider PASS/scan/no-findings or future Oracle success follows.
+
+LEGACY-FINAL-1 incorporates the #2492/#2493 reconciliation and terminal
+supplement. The earlier failures and transfers remain historical evidence.
+PR #2494 subsequently merged. This intake alone cannot establish publication
+or close R29, O1, shared-runtime P1 or the full PROJECT_LEGACY epic.
 
 ### Reviewed behavior and lifecycle cutoff
 
@@ -1100,12 +1170,9 @@ Canonical Plate direct callers use the typed dependency contract at
 `app/services/pro_nutrition_plate.py:911`, and
 `app/services/pro_nutrition_plate.py:927`. Canonical targets/gaps direct callers
 use `app/services/pro_nutrition_targets.py:248` and
-`app/services/pro_nutrition_targets.py:360`. Retained HTTP aliases remain owned
-by the handlers at `app/routers/legacy_premium_nutrition.py:55`,
-`app/routers/legacy_premium_nutrition.py:86`,
-`app/routers/legacy_premium_nutrition.py:99`, and
-`app/routers/legacy_premium_nutrition.py:113`. Existing request/response schemas,
-auth, routes, and OpenAPI remain unchanged. The separate Plate helper retirement
+`app/services/pro_nutrition_targets.py:360`. The two retained nutrition handlers
+live at `app/routers/legacy_premium_nutrition.py:21` and
+`app/routers/legacy_premium_nutrition.py:27`. The separate Plate helper retirement
 below narrows only the Python facade. Unknown external direct imports are an explicit
 residual compatibility risk.
 
@@ -1312,32 +1379,26 @@ and PR #2419 merged the fifteen BMR/PRO nutrition projections as
 merged on 2026-09-28T20:49:16Z as
 `0151b9416804b36fd80834a76989965eb958c03c`, completing the four-name
 log-retention retirement and census above. The parent Legacy epic remains open.
-All retained Insight HTTP routes, all four versioned nutrition aliases, and
-both root aliases remain callable. Versioned-alias retirement, root-alias
-auth/sunset, retained Insight HTTP-alias retirement, and final legacy deletion
-remain separate ordered
-lanes behind their own evidence
-(canonical route evidence: `app/routers/pro_nutrition_contracts.py:61` and
-`app/routers/pro_nutrition_contracts.py:72`; bounded registrar evidence:
-`app/bootstrap/pro_contracts.py:246`; Web consumer evidence:
-`frontend/src/api/premium/bmr.ts:4`).
+[LEGACY-FINAL-2B](../roadmap/BACKLOG_LEDGER.md#ledger-p2-premium-nutrition-alias-retirement)
+removes only POST `/api/v1/premium/{bmr,targets,plate,gaps}`. Each returns
+the ordinary 404 without a redirect or service call
+(`tests/test_pro_premium_contract_parity.py:105`). The corresponding PRO
+routes retain `require_pro_tier` and their public OpenAPI contracts
+(`app/routers/pro_nutrition_contracts.py:31`). Web Nutrition Setup uses
+the canonical BMR, plate and targets clients
+(`frontend/src/pages/NutritionSetup/hooks.ts:415`,
+`frontend/src/pages/NutritionSetup/hooks.ts:430`,
+`frontend/src/pages/NutritionSetup/hooks.ts:546`).
 
-Allowed in `legacy_app.py`:
+The nutrition compatibility router retains public POST `/premium_bmr` and
+API-key-protected POST `/premium_targets` with backend fallback disabled
+for targets (`app/routers/legacy_premium_nutrition.py:13`,
+`app/routers/legacy_premium_nutrition.py:32`). Retained Insight routes
+and both root aliases have separate retirement decisions.
 
-- existing compatibility aliases and response shaping;
-- removal or narrowing of legacy surface;
-- thin delegation to canonical routers, services, or core helpers;
-- comments or markers that document the seam.
-
-Forbidden in `legacy_app.py`:
-
-- new `@app.*` routes;
-- new `app.include_router(...)` or `app.add_api_route(...)` registrations;
-- new `app.routers.*` imports for product route growth;
-- new provider or LLM calls;
-- new billing, entitlement, subscription, receipt, quota, or API-key behavior;
-- new OpenAPI-visible public surface;
-- semantic-cache serving, FoodDB cutover, DB writes, or broad refactors.
+The retired Python module must stay absent. The HTTP aliases retain their
+own retirement decisions. This change authorizes no new `@app.*` routes,
+new OpenAPI-visible public surface, semantic-cache serving or FoodDB cutover.
 
 ## Ownership Map
 
@@ -1369,98 +1430,70 @@ Forbidden in `legacy_app.py`:
 | Insight compatibility runtime | `app/services/insight_compat.py` + `app/services/insight_application_service.py` | The adapter owns retained callables and HTTP/error seams; the application service and `core/ai` retain orchestration truth. The four former callable/message projections stay absent from `legacy_app.py`; facade rebinding and reverse imports are forbidden. |
 | PRO targets/gaps API contracts | `app/schemas/premium_contracts.py` | Canonical request/response ownership and wire shapes; the former `legacy_app.py` schema and alias projections are retired. |
 | PRO targets/gaps runtime | `app/services/pro_nutrition_targets.py` + `core/nutrition_utils.py` | The service owns typed targets/gaps orchestration and stable error envelopes; core owns shared kcal/micronutrient helpers; retired facade callables and seven nutrition utility projections stay absent while service imports retain exact core function identity. |
-| PRO targets/gaps routes | `app/routers/pro_nutrition_contracts.py` + `app/routers/legacy_premium_nutrition.py` | Canonical targets/gaps and retained compatibility routes call the service directly; the canonical family uses `require_pro_tier`, while legacy API-key behavior remains unchanged. |
-| PRO Plate API contract | `app/schemas/premium_contracts.py` | The existing `PlateRequest` / `PlateResponse` wire shapes remain shared by canonical and retained routes. |
+| PRO targets/gaps routes | `app/routers/pro_nutrition_contracts.py` + `app/routers/legacy_premium_nutrition.py` | The PRO handlers require PRO access. The retained targets root checks the legacy API key. |
+| PRO Plate API contract | `app/schemas/premium_contracts.py` | The canonical route keeps the existing `PlateRequest` and `PlateResponse` wire shapes. |
 | PRO Plate runtime | `app/services/pro_nutrition_plate.py` + `core/` nutrition modules | The service owns typed Plate orchestration, bounded fallbacks, required sanitization, and stable error envelopes through direct core dependencies resolved per call; facade lookup, module-table lookup, mutable dependency registries, and import-time callable caches are forbidden. Retired direct-call and twelve helper bindings stay absent from `legacy_app.py`; the separate package export `app._macros_to_kcal` remains the exact service callable. |
-| PRO Plate routes | `app/routers/pro_nutrition_contracts.py` + `app/routers/legacy_premium_nutrition.py` | Canonical and retained Plate handlers call the canonical service directly. Existing PRO-tier/API-key divergence, deprecation metadata, response models, and OpenAPI visibility remain unchanged. |
+| PRO Plate route | `app/routers/pro_nutrition_contracts.py` | The PRO handler calls the canonical Plate service directly. |
 | Premium BMR API contract | `app/schemas/bmr.py` | Both retained request DTOs enforce the same finite core boundaries; the existing `BMRResponse` wire shape remains shared. |
 | Premium BMR runtime | `app/services/pro_nutrition_bmr.py` + `core/bmr.py` | The service owns request-time feature gating, defensive dependency validation, localization, response assembly, and stable fail-closed errors through direct core callables resolved per call. Dynamic facade/module lookup, synthetic success stubs, and fallback TDEE values are forbidden. |
-| PRO and retained BMR routes | `app/routers/pro_nutrition_contracts.py` + `app/routers/legacy_premium_nutrition.py` | `/api/v1/pro/nutrition/bmr` is the public PRO contract and Web consumer target. `/api/v1/premium/bmr` retains the app-client API-key dependency, `/premium_bmr` remains the historical public exception, and all three delegate directly to the same feature-gated service. |
+| PRO and retained BMR routes | `app/routers/pro_nutrition_contracts.py` + `app/routers/legacy_premium_nutrition.py` | Web calls `/api/v1/pro/nutrition/bmr` with PRO access. Public `/premium_bmr` uses the same feature-gated service. |
 | Domain logic | `core/` and `app/services/` | Backend truth stays outside route shims. |
 | Public API contract | Backend OpenAPI gates | Legacy aliases must not become client contract truth. |
 
-## Guard Contract
+## Guard contract
 
-`scripts/ci/check_legacy_growth_guard.py` enforces this seam with static source
-analysis. It parses `legacy_app.py` and the canonical lifecycle/food-search
-bootstrap modules without importing application modules. It compares route,
-router-import, and sensitive-call facts against the frozen baseline and rejects
-legacy lifecycle implementations, startup/shutdown event registration, or
-hidden `lifespan_context` mutation. It also rejects legacy API-key dependency
-implementations and canonical `app/**` reverse imports or dynamic lookups for
-those callables. Current facts may disappear as the seam shrinks; new facts fail
-closed with repo-relative diagnostics.
+The former file-growth checks ended with the removal of the module.
+The 132 historical exports remain documented above. Their canonical owners
+are checked in `tests/test_legacy_bmi_shims.py`. The CLI scans application,
+core, provider and root Python sources for imports of the retired module.
+The canonical owner checks still run when the module is absent.
+The static check binds literal positional and keyword expansions using the
+Python loader signatures. It can follow one simple, unchanged flag within
+a module. Arbitrary execution, nested branch combinations and formatting
+specifications are outside this proof. A negative static result cannot
+establish that a third-party client has migrated. The CLI prints fixed
+diagnostic categories without echoing source values.
+See `scripts/ci/check_application_ownership.py:8839`.
 
-For the 132 retired Python bindings, the guard has a deliberately bounded
-finite mechanical claim over the exact repo-relative `legacy_app.py` source
-only. It freezes the exact 132-name set, uses the existing `_assigned_names`
-collector for statically visible ordinary module-scope `Name` Store/Del
-bindings, rejects explicit `global` declarations for a protected name, rejects
-all star imports, and rejects a statically bound module-level `__getattr__`.
-Unreadable source and `SyntaxError` fail closed. Comments, strings, function or
-class locals without `global`, foreign object attributes, underscore/different
-names, and canonical owner modules outside `legacy_app.py` are outside this
-finite binding set.
+## Python import semantics
 
-The containing `legacy_app.py` module is parsed into an AST, but the
-retired-binding rule does not recognize or interpret dynamic carrier families:
-`globals()` / `locals()` / `vars()`, `sys.modules`, module `__dict__`, `setattr`
-/ `delattr` in bare, imported, qualified, aliased, destructured, chained, or
-bound forms, mapping `update` / `__setitem__` / `__ior__`, `eval` / `exec`,
-import hooks, reflection, arbitrary helpers, and external monkeypatching. The
-rule neither accepts nor certifies those families and makes no completeness
-claim about them. Any new or changed dynamic namespace carrier in
-`legacy_app.py`, and any dynamic carrier intended to bind or rebind one of the
-132 protected names, requires manual STOP and review. The existing router-import
-recognizer separately rejects reintroduction of the former exact dynamic
-`app.routers.plan_export -> _plan_mod` fact; this does not widen the ordinary
-binding rule or certify arbitrary namespace mutation.
+The independent cases in `tests/test_python_import_semantics.py:1` compare
+the guard with CPython using the following acceptance criteria.
 
-The same guard now verifies application-metadata/OpenAPI ownership: extracted
-functions cannot be redefined or rebound in legacy, `app/main.py` must import
-the canonical OpenAPI lifecycle directly, the package facade cannot install OpenAPI,
-and canonical modules cannot reverse-import the compatibility app. The check is
-bounded AST analysis and intentionally does not interpret arbitrary Python.
+- **PS1** Run the same fixed examples on CPython 3.11, 3.12 and 3.13. The
+  child observes an attempted module root before loading any synthetic module.
+- **PS2** Earlier argument assignments affect later arguments. A later
+  assignment cannot change a previously evaluated name. Evaluate the condition
+  before selecting the arm of a conditional expression. Even a dictionary
+  entry later replaced by the same key evaluates its key and value in order.
+- **PS3** Distinguish absolute and relative imports, including package
+  arguments, literal package dictionaries, builtin globals and a shadowed globals
+  function. A nonliteral level cannot rule out a retired root in either the
+  absolute name or the relative package. Report such a target as unresolved.
+- **PS4** Observe both arms of a stable flag. A rebound flag cannot prove
+  that the selected loader and target are safe together. Preserve a possible
+  retired root when the loader is fixed and its target or relative package varies.
+  Concatenation, plain f-strings and literal list or tuple joins retain that
+  uncertainty whenever the value contributes to the resulting name.
+- **PS5** Match direct and literal unpacked arguments for both loaders.
+  An observed safe branch cannot cancel a reachable retired import.
+  Ambiguous contexts and targets must block validation with a separate
+  unresolved diagnostic. An unresolved result does not prove that the module was imported.
+- **PS6** The child receives only fixed test programs, an empty environment
+  and an empty working directory, with isolated startup and a network denial
+  hook. Never execute text read from files under review. A missing trace,
+  unexpected exception, timeout or interpreter mismatch fails the case.
 
-The guard does not authorize runtime behavior. It only prevents unreviewed seam
-growth while later extraction PRs move routes behind canonical routers.
-
-## Static Guard Threat Model
-
-The legacy growth guard is an architectural regression detector for trusted,
-reviewed repository source. It detects explicit ownership violations, direct
-reverse imports and lookups, and the finite ordinary module bindings described
-above.
-
-It is not a Python sandbox, abstract interpreter, or proof against intentionally
-obfuscated source. Descriptor, metaclass, closure, arbitrary container or
-data-flow, `eval` / `exec`, dynamic import consumers, and equivalent reflective
-constructions remain residual risk subject to human review and repository
-security tooling. The exact-name binding guard must not be widened to imply a
-complete census of open-world namespace mutation or runtime consumers.
-
-Runtime contract tests, callable-identity tests, code review, targeted security
-review, and current-head CI remain authoritative.
-
-## Exit Criteria
-
-Retire this seam only when all are true:
-
-1. `app/main.py` no longer depends on `legacy_app.app` as the runtime base.
-2. Remaining compatibility aliases are either removed or implemented as bounded
-   canonical router shims.
-3. OpenAPI namespace guards stay deterministic after removal.
-4. Auth, billing, export, insight, food-data, and websocket contracts have route
-   parity coverage for any moved surface.
-5. Backlog or PR governance records the final compatibility retirement evidence.
+These controls describe the finite examples. They do not establish behavior
+for arbitrary Python source or prove production use of an HTTP alias.
 
 ## Validation
 
 Use:
 
 ```bash
-python3 scripts/ci/check_legacy_growth_guard.py
-pytest -q tests/test_legacy_growth_guard.py
+python3 scripts/ci/check_application_ownership.py
+pytest -q tests/test_application_ownership.py tests/test_application_instance_ownership.py
 ```
 
 This guard does not open runtime behavior, OpenAPI, semantic-cache serving,

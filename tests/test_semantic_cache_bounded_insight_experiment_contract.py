@@ -148,7 +148,6 @@ def test_closed_gate_blocks_runtime_side_door_imports() -> None:
     )
     scanned_paths = [
         *(REPO_ROOT / "app").rglob("*.py"),
-        REPO_ROOT / "legacy_app.py",
     ]
     offenders: list[str] = []
     for path in scanned_paths:

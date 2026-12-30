@@ -17,18 +17,13 @@ from app.effective_routes import (
 )
 import app.main as app_main
 from app.routers import api_key as canonical_api_key
-import legacy_app
 
 _DEFAULT_PROTECTED_ROUTES = frozenset(
     {
         ("POST", "/api/v1/export/sign"),
         ("GET", "/api/v1/plan/week/export.csv"),
         ("GET", "/api/v1/plan/week/export.pdf"),
-        ("POST", "/api/v1/premium/bmr"),
-        ("POST", "/api/v1/premium/gaps"),
         ("POST", "/api/v1/premium/plan/week"),
-        ("POST", "/api/v1/premium/plate"),
-        ("POST", "/api/v1/premium/targets"),
         ("PATCH", "/api/v1/restaurants/submissions/{submission_id}/status"),
         ("GET", "/api/v1/shoplist"),
         ("GET", "/api/v1/shoplist/export.csv"),
@@ -74,9 +69,7 @@ def test_api_key_dependencies_have_canonical_package_aliases_without_legacy_bind
     assert canonical_api_key.get_api_key.__module__ == "app.routers.api_key"
     assert canonical_api_key._get_api_key_dynamic.__module__ == "app.routers.api_key"
     assert app_package.get_api_key is canonical_api_key.get_api_key
-    assert "get_api_key" not in vars(legacy_app)
     assert app_package._get_api_key_dynamic is canonical_api_key._get_api_key_dynamic
-    assert "_get_api_key_dynamic" not in vars(legacy_app)
 
 
 @pytest.mark.parametrize(
@@ -356,13 +349,13 @@ def test_dynamic_dependency_signature_keeps_shared_header_contract() -> None:
     assert parameter.default.dependency is canonical_api_key.api_key_header
 
 
-def test_real_bmr_route_authenticates_before_downstream(
+def test_real_targets_root_authenticates_before_downstream(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Reject invalid keys before calculation and accept the configured key on the real route."""
     from app.routers import legacy_premium_nutrition as nutrition_router
-    from app.schemas.bmr import BMRRequest, BMRResponse
+    from app.schemas.premium_contracts import WHOTargetsRequest, WHOTargetsResponse
 
     for name in (
         "APP_ENV",
@@ -380,22 +373,15 @@ def test_real_bmr_route_authenticates_before_downstream(
     assert app_package.get_api_key is canonical_api_key.get_api_key
     assert canonical_api_key._get_api_key_dynamic not in app_main.app.dependency_overrides
 
-    calls: list[BMRRequest] = []
-    result = BMRResponse(
-        bmr={"synthetic": 1600.0},
-        tdee={"synthetic": 2000.0},
-        activity_level="sedentary",
-        recommended_intake={"maintenance": 2000.0},
-        formulas_used=["synthetic"],
-        notes=["Synthetic downstream response"],
-    )
+    calls: list[WHOTargetsRequest] = []
+    generate = nutrition_router.generate_who_targets_response
 
-    async def calculate(req: BMRRequest) -> BMRResponse:
-        """Record downstream calls without replacing the route's authentication dependency."""
+    def calculate(req: WHOTargetsRequest, *, allow_backend_fallback: bool) -> WHOTargetsResponse:
+        assert allow_backend_fallback is False
         calls.append(req)
-        return result
+        return generate(req, allow_backend_fallback=allow_backend_fallback)
 
-    monkeypatch.setattr(nutrition_router, "calculate_bmr_response", calculate)
+    monkeypatch.setattr(nutrition_router, "generate_who_targets_response", calculate)
     payload = {
         "weight_kg": 70.0,
         "height_cm": 175.0,
@@ -404,7 +390,7 @@ def test_real_bmr_route_authenticates_before_downstream(
         "activity": "sedentary",
     }
     denied = client.post(
-        "/api/v1/premium/bmr", json=payload, headers={"X-API-Key": "synthetic-wrong-key"}
+        "/premium_targets", json=payload, headers={"X-API-Key": "synthetic-wrong-key"}
     )
     assert denied.status_code == 403
     assert denied.headers["content-type"].startswith("application/json")
@@ -412,10 +398,10 @@ def test_real_bmr_route_authenticates_before_downstream(
     assert calls == []
 
     accepted = client.post(
-        "/api/v1/premium/bmr", json=payload, headers={"X-API-Key": "synthetic-retirement-key"}
+        "/premium_targets", json=payload, headers={"X-API-Key": "synthetic-retirement-key"}
     )
     assert accepted.status_code == 200
     assert accepted.headers["content-type"].startswith("application/json")
-    assert accepted.json() == result.model_dump(mode="json")
+    assert accepted.json()["kcal_daily"] > 0
     assert len(calls) == 1
-    assert calls[0].model_dump() == BMRRequest.model_validate(payload).model_dump()
+    assert calls[0].model_dump() == WHOTargetsRequest.model_validate(payload).model_dump()

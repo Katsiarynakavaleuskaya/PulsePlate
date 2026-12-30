@@ -115,6 +115,15 @@ RUN set -eux; \
     echo 'a879b6cb7b7953edd90c4a5de07019899be23a9a540121997e0d68ed5de8f172  /tmp/caddy-xnet064-postget.sum' | sha256sum -c -; \
     echo '1221f1483e28f8c70fe669641fe85187e610fa98b8254b7097d6a47e555366f7  go.mod' | sha256sum -c -; \
     echo '620c6071eb02ecd06b76314e608a46bf216b09f05c7ee5cef4b9527181e0708e  go.sum' | sha256sum -c -; \
+    go get go.opentelemetry.io/otel/sdk@v1.47.0 go.opentelemetry.io/otel/trace@v1.47.0 go.opentelemetry.io/otel/sdk/log@v1.47.0; \
+    cp go.mod /tmp/caddy-otel-postget.mod; \
+    cp go.sum /tmp/caddy-otel-postget.sum; \
+    go mod download all; \
+    go mod verify; \
+    cmp go.mod /tmp/caddy-otel-postget.mod; \
+    echo 'bd086257a22d59454c82205069fb743f1713ba4b0c455c7e46e3894448342155  /tmp/caddy-otel-postget.sum' | sha256sum -c -; \
+    echo '0aff67de9b1165fbdc332aaa15ccd8776fee83b34b1c926a8eddb4a4feb550d4  go.mod' | sha256sum -c -; \
+    echo '454e0275f0a0b1dd6e84ed95fffb1a698cb8bdc7f45e2589995422663a41e4e3  go.sum' | sha256sum -c -; \
     test -z "$(go list -m -f '{{if .Replace}}{{.Path}} => {{.Replace.Path}}{{end}}' all)"; \
     evidence=/caddy-build-evidence; \
     test -d "$evidence"; \
@@ -167,7 +176,7 @@ RUN set -eux; \
     go list -mod=readonly -deps -json github.com/caddyserver/caddy/v2/cmd/caddy > "$evidence/packages.json"; \
     go list -mod=readonly -deps -f '{{.ImportPath}}|{{.Dir}}|{{join .Imports " "}}' github.com/caddyserver/caddy/v2/cmd/caddy > "$evidence/import-graph.txt"; \
     test "$(go list -mod=readonly -deps -f '{{if eq .ImportPath "github.com/go-jose/go-jose/v3"}}{{.Dir}}{{end}}' github.com/caddyserver/caddy/v2/cmd/caddy | awk 'NF')" = /opt/go-jose-v3.0.5-patched; \
-    go list -m -f '{{if or (eq .Path "github.com/caddyserver/caddy/v2") (eq .Path "github.com/go-jose/go-jose/v3") (eq .Path "github.com/go-jose/go-jose/v4") (eq .Path "github.com/klauspost/compress") (eq .Path "google.golang.org/grpc") (eq .Path "golang.org/x/crypto") (eq .Path "golang.org/x/mod") (eq .Path "golang.org/x/net") (eq .Path "golang.org/x/sync") (eq .Path "golang.org/x/sys") (eq .Path "golang.org/x/telemetry") (eq .Path "golang.org/x/term") (eq .Path "golang.org/x/text") (eq .Path "golang.org/x/tools")}}{{.Path}} {{.Version}}{{end}}' all \
+    go list -m -f '{{if or (eq .Path "github.com/caddyserver/caddy/v2") (eq .Path "github.com/go-jose/go-jose/v3") (eq .Path "github.com/go-jose/go-jose/v4") (eq .Path "github.com/klauspost/compress") (eq .Path "go.opentelemetry.io/otel") (eq .Path "go.opentelemetry.io/otel/log") (eq .Path "go.opentelemetry.io/otel/metric") (eq .Path "go.opentelemetry.io/otel/metric/x") (eq .Path "go.opentelemetry.io/otel/sdk") (eq .Path "go.opentelemetry.io/otel/sdk/log") (eq .Path "go.opentelemetry.io/otel/sdk/metric") (eq .Path "go.opentelemetry.io/otel/trace") (eq .Path "google.golang.org/grpc") (eq .Path "golang.org/x/crypto") (eq .Path "golang.org/x/mod") (eq .Path "golang.org/x/net") (eq .Path "golang.org/x/sync") (eq .Path "golang.org/x/sys") (eq .Path "golang.org/x/telemetry") (eq .Path "golang.org/x/term") (eq .Path "golang.org/x/text") (eq .Path "golang.org/x/tools")}}{{.Path}} {{.Version}}{{end}}' all \
       | awk 'NF' \
       | LC_ALL=C sort > /tmp/caddy-governed-graph; \
     printf '%s\n' \
@@ -175,6 +184,14 @@ RUN set -eux; \
       'github.com/go-jose/go-jose/v3 v3.0.5' \
       'github.com/go-jose/go-jose/v4 v4.1.6' \
       'github.com/klauspost/compress v1.20.2' \
+      'go.opentelemetry.io/otel v1.47.0' \
+      'go.opentelemetry.io/otel/log v1.47.0' \
+      'go.opentelemetry.io/otel/metric v1.47.0' \
+      'go.opentelemetry.io/otel/metric/x v0.69.0' \
+      'go.opentelemetry.io/otel/sdk v1.47.0' \
+      'go.opentelemetry.io/otel/sdk/log v1.47.0' \
+      'go.opentelemetry.io/otel/sdk/metric v1.47.0' \
+      'go.opentelemetry.io/otel/trace v1.47.0' \
       'golang.org/x/crypto v0.60.0' \
       'golang.org/x/mod v0.42.0' \
       'golang.org/x/net v0.64.0' \
@@ -186,7 +203,7 @@ RUN set -eux; \
       'golang.org/x/tools v0.52.0' \
       'google.golang.org/grpc v1.83.2' \
       | LC_ALL=C sort > /tmp/caddy-expected-graph; \
-    test "$(wc -l < /tmp/caddy-governed-graph | tr -d '[:space:]')" = '14'; \
+    test "$(wc -l < /tmp/caddy-governed-graph | tr -d '[:space:]')" = '22'; \
     cmp /tmp/caddy-expected-graph /tmp/caddy-governed-graph; \
     go build -mod=readonly -trimpath \
       -ldflags '-X github.com/caddyserver/caddy/v2.CustomVersion=v2.11.9' \
@@ -196,13 +213,20 @@ RUN set -eux; \
     go version -m /go/bin/caddy > /tmp/caddy-binary-metadata; \
     cat /tmp/caddy-binary-metadata; \
     test "$(awk '$1 == "dep" { dependency=$2 "@" $3 } $1 == "=>" { print dependency "=>" $2 "@" $3 }' /tmp/caddy-binary-metadata)" = 'github.com/go-jose/go-jose/v3@v3.0.5=>/opt/go-jose-v3.0.5-patched@(devel)'; \
-    awk '$1 == "mod" && $2 == "github.com/caddyserver/caddy/v2" { print $1, $2, $3 } $1 == "dep" && ($2 == "github.com/go-jose/go-jose/v3" || $2 == "github.com/go-jose/go-jose/v4" || $2 == "github.com/klauspost/compress" || $2 == "google.golang.org/grpc" || $2 == "golang.org/x/crypto" || $2 == "golang.org/x/net" || $2 == "golang.org/x/sync" || $2 == "golang.org/x/sys" || $2 == "golang.org/x/term" || $2 == "golang.org/x/text") { print $1, $2, $3 }' /tmp/caddy-binary-metadata \
+    awk '$1 == "mod" && $2 == "github.com/caddyserver/caddy/v2" { print $1, $2, $3 } $1 == "dep" && ($2 == "github.com/go-jose/go-jose/v3" || $2 == "github.com/go-jose/go-jose/v4" || $2 == "github.com/klauspost/compress" || $2 == "go.opentelemetry.io/otel" || $2 == "go.opentelemetry.io/otel/log" || $2 == "go.opentelemetry.io/otel/metric" || $2 == "go.opentelemetry.io/otel/metric/x" || $2 == "go.opentelemetry.io/otel/sdk" || $2 == "go.opentelemetry.io/otel/sdk/log" || $2 == "go.opentelemetry.io/otel/sdk/metric" || $2 == "go.opentelemetry.io/otel/trace" || $2 == "google.golang.org/grpc" || $2 == "golang.org/x/crypto" || $2 == "golang.org/x/net" || $2 == "golang.org/x/sync" || $2 == "golang.org/x/sys" || $2 == "golang.org/x/term" || $2 == "golang.org/x/text") { print $1, $2, $3 }' /tmp/caddy-binary-metadata \
       | LC_ALL=C sort > /tmp/caddy-governed-binary; \
     printf '%s\n' \
       'mod github.com/caddyserver/caddy/v2 v2.11.9' \
       'dep github.com/go-jose/go-jose/v3 v3.0.5' \
       'dep github.com/go-jose/go-jose/v4 v4.1.6' \
       'dep github.com/klauspost/compress v1.20.2' \
+      'dep go.opentelemetry.io/otel v1.47.0' \
+      'dep go.opentelemetry.io/otel/log v1.47.0' \
+      'dep go.opentelemetry.io/otel/metric v1.47.0' \
+      'dep go.opentelemetry.io/otel/sdk v1.47.0' \
+      'dep go.opentelemetry.io/otel/sdk/log v1.47.0' \
+      'dep go.opentelemetry.io/otel/sdk/metric v1.47.0' \
+      'dep go.opentelemetry.io/otel/trace v1.47.0' \
       'dep golang.org/x/crypto v0.60.0' \
       'dep golang.org/x/net v0.64.0' \
       'dep golang.org/x/sync v0.25.0' \
@@ -211,7 +235,7 @@ RUN set -eux; \
       'dep golang.org/x/text v0.44.0' \
       'dep google.golang.org/grpc v1.83.2' \
       | LC_ALL=C sort > /tmp/caddy-expected-binary; \
-    test "$(wc -l < /tmp/caddy-governed-binary | tr -d '[:space:]')" = '11'; \
+    test "$(wc -l < /tmp/caddy-governed-binary | tr -d '[:space:]')" = '18'; \
     cmp /tmp/caddy-expected-binary /tmp/caddy-governed-binary; \
     sha256sum -c "$evidence/build-module.sha256"; \
     verify_jose_source /opt/go-jose-v3.0.5-patched 72 "$patched_tree" post-build; \

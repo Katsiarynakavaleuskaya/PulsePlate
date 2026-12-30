@@ -9,15 +9,15 @@ Use these sources in order:
 1. Backend OpenAPI generated from `app.main.app` for routes currently exposed in schema
 2. `docs/contracts/PRODUCT_TIER_MAP.md` for tier and namespace semantics
 3. `docs/contracts/OPENAPI_PATHS_AUDIT.md` for historical audit evidence
-4. `docs/contracts/PAYMENTS_RU_BY_IOS_BASELINE.md:27`, `app/routers/billing.py:215`, and `legacy_app.py:709` for the additive Apple verify seam `/api/v1/billing/apple/verify-receipt`
+4. `docs/contracts/PAYMENTS_RU_BY_IOS_BASELINE.md:27`, `app/routers/billing.py:346`, and `app/routers/billing.py:106` for the additive Apple verify seam `/api/v1/billing/apple/verify-receipt`
 5. `docs/roadmap/BACKLOG_LEDGER.md` for planned or deferred target-state work
 
 Billing evidence note:
-- `docs/contracts/PAYMENTS_RU_BY_IOS_BASELINE.md` is the contract lock for B1 baseline. Apple verify seam: `app/routers/billing.py`, `legacy_app.py:709`. RU/BY manual rails: `app/routers/pro_payments.py`. Webhook signature contract: `app/services/payments_activation.validate_webhook_signature`. B1 scope closed; B2 (Apple verify full activation) deferred.
+- `docs/contracts/PAYMENTS_RU_BY_IOS_BASELINE.md` is the contract lock for B1 baseline. Apple verify seam: `app/routers/billing.py`, `app/routers/billing.py:106`. RU/BY manual rails: `app/routers/pro_payments.py`. Webhook signature contract: `app/services/payments_activation.validate_webhook_signature`. B1 scope closed; B2 (Apple verify full activation) deferred.
 
 ## Rules
 
-1. Repo-wide canonical namespaces are `/api/v1/bmi/*` (FREE), `/api/v1/pro/*` (PRO), and `/api/v1/vip/*` (VIP); `/api/v1/insight` and the additive Apple verify seam `/api/v1/billing/apple/verify-receipt` are canonical exceptions outside the tier namespace families (evidence: `docs/contracts/PAYMENTS_RU_BY_IOS_BASELINE.md:27`, `app/routers/billing.py:215`, `legacy_app.py:709`, `docs/roadmap/BACKLOG_LEDGER.md:61`).
+1. Repo-wide canonical namespaces are `/api/v1/bmi/*` (FREE), `/api/v1/pro/*` (PRO), and `/api/v1/vip/*` (VIP); `/api/v1/insight` and the additive Apple verify seam `/api/v1/billing/apple/verify-receipt` are canonical exceptions outside the tier namespace families (evidence: `docs/contracts/PAYMENTS_RU_BY_IOS_BASELINE.md:27`, `app/routers/billing.py:346`, `app/routers/billing.py:106`, `docs/roadmap/BACKLOG_LEDGER.md:61`).
 2. `/api/v1/premium/*` is a compatibility surface only. It is not a separate product tier and must delegate to canonical paths when a canonical replacement exists.
 3. Planned routes must stay marked as planned or additive until runtime rollout and OpenAPI exposure are real.
 4. README may summarize capability areas, but this file is the operator-facing route map.
@@ -121,7 +121,7 @@ These routes are the current canonical operator surface.
 | FitChef support handoff | `/api/v1/pro/fitchef/recommend` | POST | PRO | Landed via PR #2320 / `f95a329d899d5ac4fa73f198e90cfed44d0fc45c` as a feature-gated deterministic descriptor-only route with no navigation, execution, or plan-mutation authority; utility remains unmeasured |
 | FitChef support outcome | `/api/v1/pro/fitchef/recommend/outcome` | POST | PRO | Default-off, rate-limited, credential-subject-scoped intake for `acknowledged`/`dismissed` client assertions; it proves no click, prior handoff, consent, navigation, plan execution, effectiveness, or causality |
 | FitChef structured insight | `/api/v1/vip/fitchef/insight` | POST | VIP | Feature-gated VIP structured Identity Loop Mapper route landed via PR #1870; additive to the live mascot canon |
-| Apple receipt verification | `/api/v1/billing/apple/verify-receipt` | POST | Billing transport seam | Implemented verify-only iOS receipt baseline; server-side only, production-first with single `21007` sandbox fallback, no activation side effects (evidence: `docs/contracts/PAYMENTS_RU_BY_IOS_BASELINE.md:27`, `app/routers/billing.py:215`, `app/services/payments_activation.py:424`, `legacy_app.py:709`, `docs/roadmap/BACKLOG_LEDGER.md:61`) |
+| Apple receipt verification | `/api/v1/billing/apple/verify-receipt` | POST | Billing transport seam | Implemented verify-only iOS receipt baseline; server-side only, production-first with single `21007` sandbox fallback, no activation side effects (evidence: `docs/contracts/PAYMENTS_RU_BY_IOS_BASELINE.md:27`, `app/routers/billing.py:346`, `app/services/payments_activation.py:424`, `app/routers/billing.py:106`, `docs/roadmap/BACKLOG_LEDGER.md:61`) |
 | RU/BY payment intent | `/api/v1/pro/payments/ru-by/manual-intent` | POST | PRO | Implemented manual payment intent route |
 | RU/BY reconciliation | `/api/v1/pro/payments/ru-by/reconcile` | POST | PRO | Implemented manual reconciliation route |
 | RU/BY reconciliation status | `/api/v1/pro/payments/ru-by/reconcile/{intent_id}` | GET | PRO | Implemented reconciliation status route |
@@ -152,10 +152,6 @@ These routes remain for compatibility and migration. They must not be described 
 | Compatibility route | Method | Current tier semantics | Canonical target | Status |
 |---|---:|---|---|---|
 | `/api/v1/premium/plan/week-flexible` | POST | PRO | `/api/v1/pro/meal/weekly` | Deprecated PRO bridge |
-| `/api/v1/premium/bmr` | POST | Legacy premium compatibility | `/api/v1/pro/nutrition/bmr` | Retained during the production telemetry window |
-| `/api/v1/premium/gaps` | POST | Legacy premium compatibility | `/api/v1/pro/nutrition/gaps` | Retained during the production telemetry window |
-| `/api/v1/premium/targets` | POST | PRO | `/api/v1/pro/nutrition/targets` | Legacy shim |
-| `/api/v1/premium/plate` | POST | PRO | `/api/v1/pro/nutrition/plate` | Legacy shim; preserves plate request/response semantics |
 | `/premium_bmr` | POST | Historical public compatibility | `/api/v1/pro/nutrition/bmr` | Retained pending a separate auth and consumer-sunset decision |
 | `/premium_targets` | POST | Legacy app-client credential | `/api/v1/pro/nutrition/targets` | Retained pending a separate root-alias sunset decision |
 | `/api/v1/premium/plan/week` | POST | VIP | `/api/v1/vip/menu/weekly/plan` | Broken naming compatibility route under deprecated namespace |
@@ -165,7 +161,8 @@ These routes remain for compatibility and migration. They must not be described 
 ### Compatibility Notes
 
 - `/api/v1/premium/plan/week` is the most important namespace mismatch: it requires VIP semantics while living under `/premium/*`.
-- The repository-owned Web Nutrition Setup calls `/api/v1/pro/nutrition/bmr`; all four versioned nutrition aliases remain callable while their 30-day production traffic window is incomplete.
+- [LEGACY-FINAL-2B](../roadmap/BACKLOG_LEDGER.md#ledger-p2-premium-nutrition-alias-retirement) removes POST `/api/v1/premium/bmr`, `/api/v1/premium/targets`, `/api/v1/premium/plate` and `/api/v1/premium/gaps`. Each returns the ordinary FastAPI 404 without redirect or service dispatch. The corresponding PRO routes above keep their authorization and public OpenAPI contracts.
+- Web Nutrition Setup calls the canonical PRO BMR, targets and plate routes with a server session.
 - `/api/v1/premium/tdee` is not a registered runtime route. TDEE remains part of `BMRResponse` from `/api/v1/pro/nutrition/bmr`; requests to the stale standalone path receive the ordinary FastAPI 404.
 - `/premium_bmr` and `/premium_targets` are separate root-namespace compatibility decisions and are not authorized for removal by the versioned-alias telemetry window.
 - The hidden day/week CSV test/demo aliases under `/api/v1/premium/exports/*`

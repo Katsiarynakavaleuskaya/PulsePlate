@@ -3,8 +3,9 @@
 ## Purpose
 
 This document records the current PulsePlate authenticated-principal mapping
-contract. Account sessions cover only self-read and logout. This work does
-not complete full BOLA, does not implement runtime alerting, and preserves
+contract. Account sessions cover self-read, logout and four owner-scoped
+profile operations. This work does not complete full BOLA,
+does not implement runtime alerting, and preserves
 existing API-key-derived subjects for their original consumers.
 
 The current runtime contract is:
@@ -15,7 +16,14 @@ credential or transport auth -> principal source -> ownership policy -> route/ob
 
 ## Native Apple account sessions
 
-Set `FEATURE_ACCOUNT_APPLE_SIGN_IN=true` only in an admitted environment.
+Apply migration `202612190001` before starting readers that query account
+ownership, then `202612190002` before serving profile requests, including
+reads and restrictions. Keep issuance off until every old API and support
+worker that could expose a contact-free user has stopped. Only then set
+`ACCOUNT_LEGACY_WORKERS_DRAINED=true` in the admitted environment.
+Both that confirmation and `FEATURE_ACCOUNT_APPLE_SIGN_IN=true` are
+required to start or exchange a challenge. See `app/security/account_session.py:61`.
+
 Supply the server's `ACCOUNT_APPLE_TEAM_ID`, `ACCOUNT_APPLE_CLIENT_ID` and
 rotated, pre-signed `ACCOUNT_APPLE_CLIENT_SECRET` through private configuration.
 One client and one Apple team are configured per deployment. Review any change
@@ -27,8 +35,10 @@ been verified.
    Return the matching state, authorization code and identity token. An atomic
    delete consumes the five-minute attempt before any provider call. Restart
    login after a failed or lost response. Never retry an uncertain exchange.
-2. The adapter fetches fresh keys from Apple's fixed HTTPS endpoint, validates
-   RS256 with the locked cryptography library, and requires both signed tokens
+2. The adapter caches public keys from Apple's fixed HTTPS endpoint for
+   five minutes per process. Concurrent callers share a refresh and a
+   30-second cooldown limits repeated fetches. See `app/services/apple_sign_in.py:185`.
+   The adapter verifies RS256 with the locked cryptography library and requires both signed tokens
    to agree on the subject, issuer, audience and nonce with valid timestamps.
    The team-scoped subject fingerprint owns the unique binding. Email and name
    play no part in account lookup. See `app/services/apple_sign_in.py:1`
@@ -46,35 +56,62 @@ been verified.
    Numeric matches with journal or analyzer identifiers confer no access.
    Old CRUD and support helpers reject native owners before exposing data.
 
-For rollback disable issuance and self-read, retain logout, and revoke affected
-generations. Preserve all identity rows. Once an account exists, restore only
-versions that enforce the same isolation. Downgrade refuses populated account
+The six AccountBearer operations are `GET /api/v1/account/me`,
+`POST /api/v1/auth/logout`, `GET /api/v1/account/profile` and the three
+POST operations under `/api/v1/account/profile/` for `preview`, `confirm`
+and `restrict`. Apple start and exchange precede session issuance.
+Each profile operation locks the authenticated session and derives the owner
+from it in the same transaction. PostgreSQL applies that owner's row policy
+with transaction-local context (`app/services/account_profile.py:242`).
+Saving a profile does not grant FitChef access. Planning prompts require a
+separate permission for the current goal and notice within its active period.
+
+For profile rollback disable `FEATURE_ACCOUNT_PROFILE` to stop preview and
+confirmation. With account sessions enabled, owners can still read, pause,
+withdraw or revoke permission. Preserve profile data and restrictions.
+For account rollback disable issuance and authenticated reads, retain logout,
+and revoke affected generations. Preserve all identity rows. Once an account
+exists, restore only versions that enforce the same isolation. Downgrade refuses populated account
 data. SQLite migration requires a dedicated offline connection with foreign
 keys off for the parent-table rebuild. Verify child integrity before reopening.
 
-Run `python -m pytest -q tests/test_account_auth.py` for S01–S12.
-For the PostgreSQL concurrency and connection reuse case, configure
-`SEC_AUTH_TEST_DATABASE_URL` for a dedicated, migrated `sec01` database
-with the non-owner `secapp` role before running the same command.
+Run the server account tests on the isolated VPS checkout. For the
+PostgreSQL concurrency, row isolation and connection reuse cases, set
+`SEC_AUTH_TEST_DATABASE_URL` to a dedicated, migrated `sec01` database
+using the non-owner `secapp` role without superuser or RLS bypass privileges.
+Without it the PostgreSQL cases skip and provide no concurrency or row
+isolation evidence.
+
+```bash
+python -m pytest -q -ra tests/test_account_auth.py tests/edges/test_account_auth_edges.py
+```
+
+Check fresh and existing PostgreSQL databases separately. On the first, run
+`python -m alembic upgrade head` in one invocation. On the second, upgrade
+to `202608290001`, seed a synthetic user and journal entry, then upgrade
+to head and verify the original user and journal link. Run
+`python -m alembic check` on each.
+
 These fixtures do not verify an Apple device, Apple credentials or production.
 
 ## Current Mapping
 
 | Surface | Current code source | Principal source | Ownership policy |
 | --- | --- | --- | --- |
-| Own account and logout | `app/routers/account.py:81` | `ACCOUNT_SESSION` | `AUTHENTICATED_SUBJECT` |
-| PRO/VIP header or cookie tier context | `app/middleware/api_tiers.py:95` (`TierAuthContext`), `app/middleware/api_tiers.py:471` (`resolve_pro_auth_context`) | `CREDENTIAL_DERIVED_SUBJECT` | `AUTHENTICATED_SUBJECT` |
-| API-key-derived subject | `app/middleware/api_tiers.py:735` (`derive_subject_id_from_api_key`), `app/middleware/api_tiers.py:766` (`CurrentUser`), `app/middleware/api_tiers.py:779` (`get_current_user`) | `CREDENTIAL_DERIVED_SUBJECT` | `AUTHENTICATED_SUBJECT` |
-| Manual RU/BY billing transport | `app/routers/billing.py:165` (`_validate_billing_transport_key`), `app/routers/billing.py:280` (`_get_effective_manual_billing_key_validator`), `app/services/payments_activation.py:1238` (`issuer_from_api_key`) | `BILLING_ISSUER` | `ISSUER_SCOPED` |
-| Feedback credential | `app/routers/feedback.py:83` (`get_feedback_user`) | `CREDENTIAL_DERIVED_SUBJECT` | `AUTHENTICATED_SUBJECT` |
-| Bayesian adherence | `app/routers/bayes_adherence.py:52` and `app/routers/bayes_adherence.py:97` (`Depends(get_current_user)`) | `CREDENTIAL_DERIVED_SUBJECT` | `AUTHENTICATED_SUBJECT` |
-| Legacy paid aliases | `tests/security/_api_authz_contracts.py:236` and `tests/security/_api_authz_contracts.py:297` | `CREDENTIAL_DERIVED_SUBJECT` | Must not be weaker than canonical paid routes |
+| Own account and logout | `app/routers/account.py:194`, `app/routers/account.py:201` | `ACCOUNT_SESSION` | `AUTHENTICATED_SUBJECT` |
+| Own profile read, preview, confirm and restrict | `app/routers/account.py:213`, `app/security/account_session.py:204` | `ACCOUNT_SESSION` | `AUTHENTICATED_SUBJECT` |
+| PRO/VIP header or cookie tier context | `app/middleware/api_tiers.py:96` (`TierAuthContext`), `app/middleware/api_tiers.py:472` (`resolve_pro_auth_context`) | `CREDENTIAL_DERIVED_SUBJECT` | `AUTHENTICATED_SUBJECT` |
+| API-key-derived subject | `app/middleware/api_tiers.py:738` (`derive_subject_id_from_api_key`), `app/middleware/api_tiers.py:770` (`CurrentUser`), `app/middleware/api_tiers.py:782` (`get_current_user`) | `CREDENTIAL_DERIVED_SUBJECT` | `AUTHENTICATED_SUBJECT` |
+| Manual RU/BY billing transport | `app/routers/billing.py:165` (`_validate_billing_transport_key`), `app/routers/billing.py:279` (`_get_effective_manual_billing_key_validator`), `app/services/payments_activation.py:1238` (`issuer_from_api_key`) | `BILLING_ISSUER` | `ISSUER_SCOPED` |
+| Feedback credential | `app/routers/feedback.py:81` (`get_feedback_user`) | `CREDENTIAL_DERIVED_SUBJECT` | `AUTHENTICATED_SUBJECT` |
+| Bayesian adherence | `app/routers/bayes_adherence.py:79` and `app/routers/bayes_adherence.py:122` (`Depends(get_current_user)`) | `CREDENTIAL_DERIVED_SUBJECT` | `AUTHENTICATED_SUBJECT` |
+| Legacy paid aliases | `tests/security/_api_authz_contracts.py:291` and `tests/security/_api_authz_contracts.py:431` | `CREDENTIAL_DERIVED_SUBJECT` | Must not be weaker than canonical paid routes |
 
 The security classification source of truth remains
-`tests/security/_api_authz_contracts.py:60` (`PrincipalSource`) and
-`tests/security/_api_authz_contracts.py:71` (`OwnershipPolicy`). The PRO/VIP
-subject tuple is defined at `tests/security/_api_authz_contracts.py:130`, and
-the billing route contract starts at `tests/security/_api_authz_contracts.py:153`.
+`tests/security/_api_authz_contracts.py:62` (`PrincipalSource`) and
+`tests/security/_api_authz_contracts.py:74` (`OwnershipPolicy`). The PRO/VIP
+subject tuple is defined at `tests/security/_api_authz_contracts.py:153`, and
+the billing route contract starts at `tests/security/_api_authz_contracts.py:224`.
 
 ## Boundaries
 

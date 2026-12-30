@@ -20,6 +20,7 @@ from tests.helpers.prometheus_control import (
     BOOTSTRAP_REF,
     HISTORICAL_BOOTSTRAP_REF,
     ORDINARY_BUILD_IF,
+    OTEL_BOOTSTRAP_REF,
 )
 
 import pytest
@@ -204,18 +205,18 @@ TRIVY_RUNTIME_VERSIONS_BY_WORKFLOW = {
     CD_WORKFLOW_PATH: "v0.74.0",
     TRIVY_WORKFLOW_PATH: "v0.76.2",
 }
-CODEQL_ACTION_V4_37_1_SHA = "".join(
+CODEQL_ACTION_V4_39_7_SHA = "".join(
     (
-        "7188",
-        "fc36",
-        "3630",
-        "916d",
-        "eb70",
-        "2c7f",
-        "dcf4",
-        "e481",
-        "b751",
-        "f97a",
+        "536a",
+        "b0cf",
+        "61cd",
+        "c964",
+        "bbc2",
+        "18ac",
+        "93b5",
+        "274e",
+        "7c29",
+        "7b2c",
     )
 )
 SETUP_GO_NODE24_SHA = "".join(
@@ -1273,10 +1274,10 @@ def test_all_active_checkout_uses_have_one_exact_v7_pin() -> None:
         ".github/workflows/release-control-plane-evidence.yml",
         ".github/workflows/release-manifest-evidence.yml",
         ".github/workflows/security.yml",
+        ".github/workflows/staging-manual.yml",
         ".github/workflows/trivy.yml",
     }
-    # Owner admission and protected Caddy recovery each add one reviewed checkout.
-    assert len(observed_checkout_uses) == 101
+    assert len(observed_checkout_uses) == 102
     assert {path for path, _ in observed_checkout_uses} == expected_checkout_workflows
 
 
@@ -1297,6 +1298,44 @@ def _job_step_by_name(
         if step.get("name") == step_name:
             return step
     raise AssertionError(f"missing step {step_name!r} in {job_id!r}")
+
+
+def test_caddy_retention_uses_the_recipe_selected_by_the_metadata_step() -> None:
+    """The existing dispatch keeps the new and historical Caddy evidence distinct."""
+    workflow = _load_workflow(FRONTEND_CI_WORKFLOW_PATH)
+    qualify = _job_step_by_name(
+        workflow,
+        job_id="caddy-contract",
+        step_name="Qualify Caddy compiler and two independent root derivations",
+    )
+    retain = _job_step_by_name(
+        workflow,
+        job_id="caddy-contract",
+        step_name="Retain original Caddy candidate or current import binding",
+    )
+    assert qualify["id"] == "caddy-metadata"
+    env = retain["env"]
+    assert isinstance(env, dict)
+    assert env["CADDY_METADATA_OUTCOME"] == "${{ steps.caddy-metadata.outcome }}"
+    metadata, retention = qualify["run"], retain["run"]
+    assert isinstance(metadata, str) and isinstance(retention, str)
+    assert "otel = recipe_digest == CADDY_OTEL_RECIPE_SHA256" in metadata
+    assert "xnet064 = otel or recipe_digest == CADDY_XNET064_RECIPE_SHA256" in metadata
+    branch = retention.split("if recipe_digest == CADDY_OTEL_RECIPE_SHA256:", 1)[1]
+    actual = branch.split('if (os.environ.get("CADDY_METADATA_OUTCOME")', 1)[0]
+    assert [line.strip() for line in actual.splitlines() if line.strip()] == [
+        "status = CADDY_OTEL_METADATA_SUCCESS",
+        "epoch = CADDY_OTEL_METADATA_EPOCH",
+        'selected_phase = "otel"',
+        "elif recipe_digest == CADDY_XNET064_RECIPE_SHA256:",
+        "status = CADDY_XNET064_METADATA_SUCCESS",
+        "epoch = CADDY_XNET064_METADATA_EPOCH",
+        'selected_phase = "xnet064"',
+    ]
+    assert 'qualification["recipe_sha256"] != recipe_digest' in retention
+    assert 'value.get("epoch") != epoch' in retention
+    assert "phases.get(selected_phase)" in retention
+    assert 'selected_phase + "-packages.json"' in retention
 
 
 def test_backend_test_jobs_run_permanent_npm_dependency_guards() -> None:
@@ -1646,8 +1685,8 @@ def test_node24_runtime_baseline_surfaces_stay_coherent() -> None:
     assert "24.16.0" not in public_readme
     assert frontend_package["engines"]["node"] == ">=24.0.0 <25.0.0"
     assert frontend_lock["packages"][""]["engines"]["node"] == ">=24.0.0 <25.0.0"
-    assert frontend_package["overrides"]["ws"] == "8.21.0"
-    assert frontend_lock["packages"]["node_modules/ws"]["version"] == "8.21.0"
+    assert frontend_package["overrides"]["ws"] == "8.23.0"
+    assert frontend_lock["packages"]["node_modules/ws"]["version"] == "8.23.0"
     assert devcontainer["features"]["ghcr.io/devcontainers/features/node:1"]["version"] == "24"
     contract_errors = _node24_frontend_builder_contract_errors(dockerfile)
     assert contract_errors == [], "\n".join(contract_errors)
@@ -2289,6 +2328,14 @@ def _workflow_patterns_match(value: str, patterns: list[object]) -> bool:
     return matched
 
 
+FRONTEND_GOVERNANCE_RUN = (
+    "cd ..\n"
+    "python -m pytest -q \\\n"
+    "  tests/test_ci_workflow_pr_size_governance_contract.py \\\n"
+    "  -k node24\n"
+)
+
+
 def _assert_node24_frontend_builder_workflow_contract(
     workflow: dict[str, object],
 ) -> None:
@@ -2370,12 +2417,7 @@ def _assert_node24_frontend_builder_workflow_contract(
         step_name="Run frontend builder governance guard",
     )
     assert set(step) == {"name", "run"}
-    assert step["run"] == (
-        "cd ..\n"
-        "python -m pytest -q \\\n"
-        "  tests/test_ci_workflow_pr_size_governance_contract.py \\\n"
-        "  -k node24\n"
-    )
+    assert step["run"] == FRONTEND_GOVERNANCE_RUN
 
 
 def test_node24_frontend_builder_guard_runs_for_dockerfile_changes() -> None:
@@ -2528,9 +2570,17 @@ def test_nightly_full_tests_uses_process_shards_without_xdist() -> None:
     """Nightly full coverage keeps slow tests but avoids xdist worker shutdown hangs."""
 
     workflow = _load_workflow(NIGHTLY_FULL_TESTS_WORKFLOW_PATH)
+    triggers = workflow.get("on", cast(dict[object, object], workflow).get(True))
+    assert triggers == {"schedule": [{"cron": "0 2 * * *"}], "workflow_dispatch": None}
     assert workflow["permissions"] == {"contents": "read"}
     job = workflow["jobs"]["tests"]
     assert "continue-on-error" not in job
+    assert "permissions" not in job
+    assert job["timeout-minutes"] == (
+        "${{ fromJSON(vars.NIGHTLY_FULL_TESTS_TIMEOUT_MINUTES || '180') }}"
+    )
+    matrix = _load_ci_workflow()["jobs"]["test-main"]["strategy"]["matrix"]["include"]
+    assert [row["timeout-minutes"] for row in matrix if row["python-version"] == "3.13"] == [180]
 
     checkout_step = _job_step_by_name(workflow, job_id="tests", step_name="Checkout")
     assert checkout_step["uses"] == f"actions/checkout@{CHECKOUT_V7_SHA}"
@@ -2547,7 +2597,9 @@ def test_nightly_full_tests_uses_process_shards_without_xdist() -> None:
     env = test_step["env"]
     assert isinstance(env, dict)
     assert "continue-on-error" not in test_step
+    assert "timeout-minutes" not in test_step
 
+    assert env["PYTEST_TIMEOUT"] == "300"
     assert env["BAYESIAN_PERSIST"] == "1"
     assert env["BAYESIAN_HISTORY_PATH"] == "/tmp/test_execution_history.json"
     assert env["MC_SEED"] == "2025"
@@ -2569,11 +2621,14 @@ def test_nightly_full_tests_uses_process_shards_without_xdist() -> None:
     assert "--htmlcov" in run_script
     assert "TEST_STEP_STARTED_AT=" in run_script
     assert "MAIN_TEST_COVERAGE_TIMEOUT_SECONDS=" in run_script
-    assert "TEST_STEP_FINISHED_AT=" in run_script
     assert "set +e" in run_script
-    assert "test_exit_code=$?" in run_script
-    assert "set -e" in run_script
-    assert 'exit "$test_exit_code"' in run_script
+    assert run_script.splitlines()[-5:] == [
+        "  --htmlcov",
+        "test_exit_code=$?",
+        "set -e",
+        'echo "TEST_STEP_FINISHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
+        'exit "$test_exit_code"',
+    ]
 
     assert "pytest -c pyproject.toml" not in run_script
     assert "-n auto" not in run_script
@@ -2590,6 +2645,10 @@ def test_nightly_full_tests_uses_process_shards_without_xdist() -> None:
         job_id="tests",
         step_name="Upload HTML coverage artifact",
     )
+    for upload in (coverage_upload, html_upload):
+        assert upload["if"] == "always()"
+        assert upload["uses"] == f"actions/upload-artifact@{UPLOAD_ARTIFACT_NODE24_SHA}"
+        assert "continue-on-error" not in upload
     assert coverage_upload["with"] == {"name": "coverage-xml", "path": "coverage.xml"}
     assert html_upload["with"] == {"name": "htmlcov", "path": "htmlcov"}
 
@@ -4113,9 +4172,10 @@ def test_active_sbom_action_refs_use_verified_v0_24_0_sha_and_preserve_contracts
             "!cancelled() && (needs.prometheus-owner-admission.result == 'success' ||\n"
             " (needs.prometheus-owner-admission.result == 'skipped' && inputs.prometheus_pr == '' && inputs.prometheus_binding == '' &&\n"
             "  inputs.prometheus_source == '' && inputs.prometheus_control == '' &&\n"
-            "  inputs.prometheus_module_action != 'xnet064-replay' &&\n"
+            "  inputs.prometheus_module_action != 'xnet064-replay' && inputs.prometheus_module_action != 'otel147-replay' &&\n"
             f"  github.ref != '{HISTORICAL_BOOTSTRAP_REF}' &&\n"
-            f"  github.ref != '{BOOTSTRAP_REF}')) &&\n"
+            f"  github.ref != '{BOOTSTRAP_REF}' &&\n"
+            f"  github.ref != '{OTEL_BOOTSTRAP_REF}')) &&\n"
             "github.event_name == 'workflow_dispatch' && inputs.mode == 'prometheus-source-pair' && github.repository == 'Katsiarynakavaleuskaya/PulsePlate' && github.repository_id == '1043311030'",
             None,
             None,
@@ -4125,13 +4185,13 @@ def test_active_sbom_action_refs_use_verified_v0_24_0_sha_and_preserve_contracts
     assert observed_contracts == expected_contracts
 
 
-def test_active_codeql_action_refs_use_verified_v4_37_1_sha() -> None:
+def test_active_codeql_action_refs_use_verified_v4_39_7_sha() -> None:
     """Guard every active CodeQL action ref against pin and location drift."""
 
     expected_uses_by_component = {
-        "init": f"github/codeql-action/init@{CODEQL_ACTION_V4_37_1_SHA}",
-        "analyze": f"github/codeql-action/analyze@{CODEQL_ACTION_V4_37_1_SHA}",
-        "upload-sarif": f"github/codeql-action/upload-sarif@{CODEQL_ACTION_V4_37_1_SHA}",
+        "init": f"github/codeql-action/init@{CODEQL_ACTION_V4_39_7_SHA}",
+        "analyze": f"github/codeql-action/analyze@{CODEQL_ACTION_V4_39_7_SHA}",
+        "upload-sarif": f"github/codeql-action/upload-sarif@{CODEQL_ACTION_V4_39_7_SHA}",
     }
     expected_comment_counts_by_component = {
         "init": 1,
@@ -4140,14 +4200,14 @@ def test_active_codeql_action_refs_use_verified_v4_37_1_sha() -> None:
     }
     expected_line_counts = {
         BUILD_WORKFLOW_PATH: {
-            f"uses: {expected_uses_by_component['upload-sarif']} # v4.37.1": 2,
+            f"uses: {expected_uses_by_component['upload-sarif']} # v4.39.7": 2,
         },
         CODEQL_WORKFLOW_PATH: {
-            f"uses: {expected_uses_by_component['init']} # v4.37.1": 1,
-            f"uses: {expected_uses_by_component['analyze']} # v4.37.1": 1,
+            f"uses: {expected_uses_by_component['init']} # v4.39.7": 1,
+            f"uses: {expected_uses_by_component['analyze']} # v4.39.7": 1,
         },
         TRIVY_WORKFLOW_PATH: {
-            f"uses: {expected_uses_by_component['upload-sarif']} # v4.37.1": 1,
+            f"uses: {expected_uses_by_component['upload-sarif']} # v4.39.7": 1,
         },
     }
     observed_contracts: list[tuple[str, str, object, str]] = []
@@ -4176,7 +4236,7 @@ def test_active_codeql_action_refs_use_verified_v4_37_1_sha() -> None:
             )[0]
             assert component in expected_uses_by_component
             observed_comment_counts_by_component[component] += 1
-            expected_line = f"uses: {uses} # v4.37.1"
+            expected_line = f"uses: {uses} # v4.39.7"
             assert workflow_lines[uses_key_node.start_mark.line].strip() == expected_line
             if expected_line in observed_source_line_counts:
                 observed_source_line_counts[expected_line] += 1
@@ -4924,6 +4984,8 @@ def test_contract_risk_suite_blocks_stay_in_sync_and_cover_required_targets() ->
     assert test_pr_groups["merge_governance"] == MERGE_GOVERNANCE_OWNER_TARGETS
     for groups in (test_pr_groups, test_feature_groups):
         route_targets = groups["route_contract_safety"]
+        assert "tests/test_application_ownership.py" in route_targets
+        assert "tests/test_legacy_growth_guard.py" not in route_targets
         db_targets = tuple(
             target
             for target in route_targets
@@ -6248,7 +6310,7 @@ def _assert_frontend_node24_build_and_precommit_contract(
     ]
     assert len(matching_hooks) == 1
     hook = matching_hooks[0]
-    assert hook["entry"] == 'bash -c "cd frontend && npm run test:precommit"'
+    assert hook["entry"] == "bash scripts/hooks/frontend_tests.sh"
     assert hook["language"] == "system"
     assert hook["pass_filenames"] is False
     assert hook["stages"] == ["pre-commit"]
@@ -7162,11 +7224,12 @@ def _assert_ci_lint_node24_frontend_hook_dependency_contract(
     assert lint_job["env"] == {
         "PROMETHEUS_CONSUME_SECONDS": "900",
         "PROMETHEUS_CLEANUP_SECONDS": "120",
-        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '190') }}",
+        "ALERTMANAGER_JOB_TIMEOUT_MINUTES": "${{ fromJSON(vars.CI_LINT_TIMEOUT_MINUTES || '305') }}",
         "ALERTMANAGER_CALLER_KIND": "ci-lint",
         "ALERTMANAGER_GENERIC_NATIVE_MINUTES": "${{ vars.OBS2A_NATIVE_JOB_TIMEOUT_MINUTES || '40' }}",
-        "ALERTMANAGER_LINT_CHECK_MINUTES": "${{ vars.CI_LINT_CHECKS_TIMEOUT_MINUTES || '60' }}",
+        "ALERTMANAGER_LINT_CHECK_MINUTES": "${{ vars.CI_LINT_CHECKS_TIMEOUT_MINUTES || '150' }}",
     }
+    assert lint_job["timeout-minutes"] == lint_job["env"]["ALERTMANAGER_JOB_TIMEOUT_MINUTES"]
     assert "environment" not in lint_job, "ci_lint_reader_environment"
     for forbidden_key in (
         "continue-on-error",
@@ -7178,6 +7241,8 @@ def _assert_ci_lint_node24_frontend_hook_dependency_contract(
     assert all(isinstance(step, dict) for step in lint_steps)
     health_gate = lint_steps[0]
     assert health_gate["name"] == "Enforce prerequisite results"
+    assert health_gate["timeout-minutes"] == 1
+    assert "if" not in health_gate and "continue-on-error" not in health_gate
     assert health_gate["env"] == {
         "PRIVATE_PYTHON_PROXY_HEALTH_RESULT": ("${{ needs.private_python_proxy_health.result }}")
     }
@@ -8750,14 +8815,50 @@ PAGES_FEATURES_LINT_COMMAND = (
     '"src/features/**/*.{ts,tsx}" --max-warnings=0'
 )
 PAGES_FEATURES_LINT_STEP = "Lint pages and features"
+SOURCE_LINT_COMMAND = 'eslint --config eslint.config.js "src/**/*.{ts,tsx}" --max-warnings=0'
+SOURCE_LINT_STEP = "Lint complete frontend source"
+SOURCE_LINT_PREREQUISITES: tuple[dict[str, object], ...] = (
+    {"name": "Run frontend builder governance guard", "run": FRONTEND_GOVERNANCE_RUN},
+    {"name": "Run design token pipeline checks", "run": "cd ..\nmake tokens-check\n"},
+    {
+        "name": "Generate OpenAPI JSON from backend (canonical)",
+        "env": {"APP_ENV": "test", "ENVIRONMENT": "test"},
+        "run": "cd ..\nmake openapi\n",
+    },
+    {
+        "name": "Fail if OpenAPI/types are out of sync",
+        "run": (
+            "cd ..\n"
+            "git diff --exit-code frontend/src/api/openapi.json frontend/src/api/schema.ts\n"
+        ),
+    },
+)
 # Public SHA256 integrity digests bind the tracked config/workflow, not credentials.
 # Native ESLint/npm execution supplies tool semantics; Python does not interpret JS or shell.
 FOUNDATION_CONFIG_SHA256 = (
     "33c678e5f8a86963dae24419a2d2e4f798d300c477ff7756046539edbe3c1214"  # pragma: allowlist secret
 )
 FOUNDATION_NATIVE_RUN_SHA256 = (
-    "307ed3bc8f867e79a6f8b4090dd517072096291c807da42b54717401e3743605"  # pragma: allowlist secret
+    "d861de4e7e9e10c1dffe802b02c94c9c9d15c499d5d877be324b8e1d3ba3c38d"  # pragma: allowlist secret
 )
+
+
+def _frontend_lint_events(workflow: dict[str, object]) -> dict[str, dict[str, object]]:
+    # PyYAML can resolve the unquoted "on" key as True.
+    events = workflow.get("on", cast(dict[object, object], workflow).get(True))
+    assert isinstance(events, dict)
+    return events
+
+
+def _assert_source_lint_env(scope: str, owner: dict[str, object]) -> None:
+    env = owner.get("env", {})
+    assert isinstance(env, dict)
+    forbidden = {"NODE_OPTIONS", "NODE_PATH", "PATH", "BASH_ENV", "ENV"}
+    for variable in env:
+        assert isinstance(variable, str)
+        key = variable.upper().replace("-", "_")
+        blocked = key in forbidden or key.startswith("NPM_CONFIG_")
+        assert not blocked, f"source lint {scope} environment"
 
 
 def _assert_frontend_node24_foundation_contract(
@@ -8771,6 +8872,8 @@ def _assert_frontend_node24_foundation_contract(
     assert scripts["lint:foundation"] == FOUNDATION_LINT_COMMAND
     assert scripts["lint:ui"] == UI_LINT_COMMAND
     assert scripts["lint:pages-features"] == PAGES_FEATURES_LINT_COMMAND
+    assert scripts.get("lint") == SOURCE_LINT_COMMAND, "source lint command"
+    assert not {"prelint", "postlint"}.intersection(scripts), "source lint lifecycle"
     assert dependencies["@eslint/js"] == "9.39.3"
     assert dependencies["typescript-eslint"] == "8.71.0"
     assert "type" not in package
@@ -8779,10 +8882,19 @@ def _assert_frontend_node24_foundation_contract(
     assert isinstance(workflow_defaults, dict)
     workflow_run = workflow_defaults.get("run", {})
     assert isinstance(workflow_run, dict)
-    assert "shell" not in workflow_run
-    workflow_env = workflow.get("env", {})
-    assert isinstance(workflow_env, dict)
-    assert not {"NODE_OPTIONS", "NODE_PATH"}.intersection(workflow_env)
+    assert not workflow_run, "source lint workflow defaults"
+    events = _frontend_lint_events(workflow)
+    for event in ("pull_request", "push"):
+        trigger = events[event]
+        assert isinstance(trigger, dict)
+        assert "paths-ignore" not in trigger, f"source lint {event} paths-ignore"
+        paths = trigger.get("paths")
+        assert isinstance(paths, list) and "frontend/**" in paths, f"source lint {event} paths"
+        # Admit the existing positive selector without interpreting arbitrary glob syntax.
+        following = paths[paths.index("frontend/**") + 1 :]
+        assert all(
+            isinstance(pattern, str) and not pattern.startswith("!") for pattern in following
+        ), f"source lint {event} exclusion"
     jobs = workflow["jobs"]
     assert isinstance(jobs, dict)
     job = jobs["build-and-test"]
@@ -8792,12 +8904,26 @@ def _assert_frontend_node24_foundation_contract(
         == "${{ github.event_name != 'workflow_dispatch' || inputs.caddy_action != 'xnet062-metadata' }}"
     )
     assert "continue-on-error" not in job
-    assert job["defaults"] == {"run": {"working-directory": "frontend"}}
-    job_env = job.get("env", {})
-    assert isinstance(job_env, dict)
-    assert not {"NODE_OPTIONS", "NODE_PATH"}.intersection(job_env)
+    frontend_defaults = {"run": {"working-directory": "frontend"}}
+    assert job.get("defaults") == frontend_defaults, "source lint job defaults"
+    assert "needs" not in job, "source lint job dependency"
+    _assert_source_lint_env("workflow", workflow)
+    _assert_source_lint_env("job", job)
     steps = job["steps"]
     assert isinstance(steps, list)
+    checkouts = [
+        step
+        for step in steps
+        if isinstance(step, dict)
+        and (
+            step.get("name") == "Checkout code"
+            or str(step.get("uses", "")).strip().lower().startswith("actions/checkout@")
+        )
+    ]
+    assert len(checkouts) == 1, "source lint checkout count"
+    checkout = checkouts[0]
+    expected_checkout = {"name": "Checkout code", "uses": f"actions/checkout@{CHECKOUT_V7_SHA}"}
+    assert checkout == expected_checkout, "source lint checkout fields"
     installs = [
         step
         for step in steps
@@ -8814,6 +8940,7 @@ def _assert_frontend_node24_foundation_contract(
         "uses": "./.github/actions/npm-ci-with-retry",
         "with": {"working-directory": "frontend"},
     }
+    assert steps.index(checkout) < steps.index(install), "source lint checkout order"
     native_steps = [
         step
         for step in steps
@@ -8831,42 +8958,51 @@ def _assert_frontend_node24_foundation_contract(
     assert native["env"] == {"ESLINT_CONTROL_TIMEOUT_MS": "15000"}
     assert native["name"] == FOUNDATION_NATIVE_STEP
     assert isinstance(native["run"], str)
-    assert hashlib.sha256(native["run"].encode("utf-8")).hexdigest() == FOUNDATION_NATIVE_RUN_SHA256
-    lint_steps = [
-        step
-        for step in steps
-        if isinstance(step, dict)
-        and (
-            step.get("name") == FOUNDATION_LINT_STEP or step.get("run") == "npm run lint:foundation"
-        )
-    ]
-    assert len(lint_steps) == 1
-    lint = lint_steps[0]
-    assert lint == {"name": FOUNDATION_LINT_STEP, "run": "npm run lint:foundation"}
-    ui_steps = [
-        step
-        for step in steps
-        if isinstance(step, dict)
-        and (step.get("name") == UI_LINT_STEP or step.get("run") == "npm run lint:ui")
-    ]
-    assert len(ui_steps) == 1
-    ui = ui_steps[0]
-    assert ui == {"name": UI_LINT_STEP, "run": "npm run lint:ui"}
-    page_feature_steps = [
-        step
-        for step in steps
-        if isinstance(step, dict)
-        and (
-            step.get("name") == PAGES_FEATURES_LINT_STEP
-            or step.get("run") == "npm run lint:pages-features"
-        )
-    ]
-    assert len(page_feature_steps) == 1
-    pages_features = page_feature_steps[0]
-    assert pages_features == {
-        "name": PAGES_FEATURES_LINT_STEP,
-        "run": "npm run lint:pages-features",
-    }
+    digest = hashlib.sha256(native["run"].encode("utf-8")).hexdigest()
+    assert digest == FOUNDATION_NATIVE_RUN_SHA256, "source lint native controls"
+
+    def run_step(name: str, command: str) -> dict[str, object]:
+        # A literal block adds a final newline. Recognize duplicates even under a new name,
+        # but compare the elected step with the exact reviewed form.
+        matches = [
+            step
+            for step in steps
+            if isinstance(step, dict)
+            and (step.get("name") == name or str(step.get("run", "")).strip() == command)
+        ]
+        assert len(matches) == 1, f"source lint step count {name}"
+        step = matches[0]
+        _assert_source_lint_env(name, step)
+        reviewed: dict[str, object] = {"name": name, "run": command}
+        if name == "Build frontend":
+            reviewed["env"] = {
+                "CODECOV_BUNDLE_ANALYSIS": (
+                    "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' "
+                    "&& 'true' || 'false' }}"
+                )
+            }
+        assert step == reviewed, f"source lint step fields {name}"
+        return step
+
+    lint = run_step(FOUNDATION_LINT_STEP, "npm run lint:foundation")
+    ui = run_step(UI_LINT_STEP, "npm run lint:ui")
+    pages_features = run_step(PAGES_FEATURES_LINT_STEP, "npm run lint:pages-features")
+    source = run_step(SOURCE_LINT_STEP, "npm run lint")
+    previous = steps.index(native)
+    for expected in SOURCE_LINT_PREREQUISITES:
+        label = expected["name"]
+        command = cast(str, expected["run"]).strip()
+        candidates = [
+            (i, step)
+            for i, step in enumerate(steps)
+            if isinstance(step, dict)
+            and (step.get("name") == label or str(step.get("run", "")).strip() == command)
+        ]
+        assert len(candidates) == 1, f"source lint prerequisite count {label}"
+        position, actual = candidates[0]
+        assert actual == expected, f"source lint prerequisite fields {label}"
+        assert previous < position < steps.index(lint), f"source lint prerequisite order {label}"
+        previous = position
     assert (
         steps.index(install)
         < steps.index(native)
@@ -8878,19 +9014,246 @@ def _assert_frontend_node24_foundation_contract(
         ("Run vitest suite", "npm run test -- --coverage"),
         ("Build frontend", "npm run build"),
     ):
-        consumers = [
-            step
-            for step in steps
-            if isinstance(step, dict) and (step.get("name") == name or step.get("run") == command)
-        ]
-        assert len(consumers) == 1
-        consumer = consumers[0]
-        assert consumer["name"] == name and consumer["run"] == command
-        assert not {"if", "continue-on-error", "shell", "working-directory"}.intersection(consumer)
-        consumer_env = consumer.get("env", {})
-        assert isinstance(consumer_env, dict)
-        assert not {"NODE_OPTIONS", "NODE_PATH"}.intersection(consumer_env)
+        consumer = run_step(name, command)
         assert steps.index(pages_features) < steps.index(consumer)
+        assert steps.index(source) < steps.index(consumer), f"source lint after {name}"
+    assert steps.index(source) == steps.index(pages_features) + 1, "source lint placement"
+
+
+@pytest.mark.parametrize(
+    ("mutation", "reason"),
+    (
+        ("missing_script", "command"),
+        ("narrow_glob", "command"),
+        ("implicit_config", "command"),
+        ("allow_warning", "command"),
+        ("prelint", "lifecycle"),
+        ("postlint", "lifecycle"),
+        ("missing_step", "step count"),
+        ("duplicate", "step count"),
+        ("duplicate_name", "step count"),
+        ("duplicate_command", "step count"),
+        ("name", "step fields"),
+        ("run", "step fields"),
+        ("if", "step fields"),
+        ("continue-on-error", "step fields"),
+        ("env", "Lint complete frontend source environment"),
+        ("shell", "step fields"),
+        ("working-directory", "step fields"),
+        ("job_cwd", "job defaults"),
+        ("workflow_shell", "workflow defaults"),
+        ("job_npm_config_script_shell", "job environment"),
+        ("workflow_NpM_Config_If_Present", "workflow environment"),
+        ("workflow_NODE_PATH", "workflow environment"),
+        ("job_NODE_OPTIONS", "job environment"),
+        ("job_PATH", "job environment"),
+        ("needs", "job dependency"),
+        ("pull_request_missing", "pull_request paths"),
+        ("push_missing", "push paths"),
+        ("pull_request_exclude", "pull_request exclusion"),
+        ("push_exclude", "push exclusion"),
+        ("pull_request_ignore", "pull_request paths-ignore"),
+        ("push_ignore", "push paths-ignore"),
+        ("checkout_missing", "checkout count"),
+        ("checkout_duplicate", "checkout count"),
+        ("checkout_ref", "checkout fields"),
+        ("checkout_conditional", "checkout fields"),
+        ("checkout_pin", "checkout fields"),
+        ("checkout_after_install", "checkout order"),
+        ("vitest_npm_config_script_shell", "Run vitest suite environment"),
+        ("build_NpM_Config_Script_Shell", "Build frontend environment"),
+        ("vitest_npm_config_if_present", "Run vitest suite environment"),
+        ("build_PATH", "Build frontend environment"),
+        ("before_pages_features", "placement"),
+        ("after_vitest", "after Run vitest suite"),
+        ("after_build", "after Build frontend"),
+        ("drift_before_codegen", "prerequisite order Fail if OpenAPI/types are out of sync"),
+        ("skip_index", "native controls"),
+        ("explicit_files", "native controls"),
+        ("skip_cleanup", "native controls"),
+    ),
+)
+def test_frontend_node24_source_lint_rejects_drift(mutation: str, reason: str) -> None:
+    """Mutate one input of a valid checkout and require the targeted assertion."""
+    package = json.loads(FRONTEND_PACKAGE_JSON_PATH.read_text(encoding="utf-8"))
+    workflow = _load_workflow(FRONTEND_CI_WORKFLOW_PATH)
+    config = (REPO_ROOT / "frontend/eslint.config.js").read_text(encoding="utf-8")
+    _assert_frontend_node24_foundation_contract(package, workflow, config)
+    scripts = package["scripts"]
+    job = cast(dict[str, object], cast(dict[str, object], workflow["jobs"])["build-and-test"])
+    steps = cast(list[dict[str, object]], job["steps"])
+
+    def named(name: str) -> dict[str, object]:
+        return next(step for step in steps if step.get("name") == name)
+
+    source = named(SOURCE_LINT_STEP)
+    overrides: dict[str, object] = {
+        "name": "Optional lint",
+        "run": "npm run lint --if-present",
+        "if": "false",
+        "continue-on-error": True,
+        "env": {"NODE_OPTIONS": "--no-warnings"},
+        "shell": "sh",
+        "working-directory": ".",
+    }
+    if mutation == "missing_script":
+        scripts.pop("lint")
+    elif mutation in {"prelint", "postlint"}:
+        scripts[mutation] = "echo unexpected"
+    elif mutation in {"narrow_glob", "implicit_config", "allow_warning"}:
+        old, new = {
+            "narrow_glob": ("src/**/*", "src/*"),
+            "implicit_config": ("--config eslint.config.js ", ""),
+            "allow_warning": ("--max-warnings=0", "--max-warnings=1"),
+        }[mutation]
+        scripts["lint"] = SOURCE_LINT_COMMAND.replace(old, new)
+    elif mutation == "missing_step":
+        steps.remove(source)
+    elif mutation.startswith("duplicate"):
+        duplicate = dict(source)
+        if mutation == "duplicate_name":
+            duplicate["run"] = "echo unexpected"
+        if mutation == "duplicate_command":
+            duplicate["name"] = "Additional lint"
+        steps.append(duplicate)
+    elif mutation in overrides:
+        source[mutation] = overrides[mutation]
+    elif mutation == "job_cwd":
+        job["defaults"] = {"run": {"working-directory": "."}}
+    elif mutation == "workflow_shell":
+        workflow["defaults"] = {"run": {"shell": "sh"}}
+    elif mutation.startswith(("job_", "workflow_")):
+        scope, variable = mutation.split("_", 1)
+        parent = job if scope == "job" else workflow
+        cast(dict[str, object], parent["env"])[variable] = "override"
+    elif mutation == "needs":
+        job["needs"] = "caddy-contract"
+    elif mutation.startswith(("pull_request_", "push_")):
+        event, change = mutation.rsplit("_", 1)
+        trigger = _frontend_lint_events(workflow)[event]
+        if change == "missing":
+            trigger["paths"] = ["frontend/Dockerfile.caddy-spa"]
+        elif change == "exclude":
+            cast(list[str], trigger["paths"]).append("!frontend/src/**")
+        else:
+            trigger["paths-ignore"] = ["frontend/src/**"]
+    elif mutation.startswith("checkout_"):
+        checkout = named("Checkout code")
+        if mutation == "checkout_missing":
+            steps.remove(checkout)
+        elif mutation == "checkout_duplicate":
+            steps.append({**checkout, "name": "Additional checkout"})
+        elif mutation == "checkout_ref":
+            checkout["with"] = {"ref": "main"}
+        elif mutation == "checkout_conditional":
+            checkout["if"] = "false"
+        elif mutation == "checkout_pin":
+            checkout["uses"] = "actions/checkout@v7"
+        else:
+            steps.remove(checkout)
+            steps.insert(steps.index(named("Install dependencies")) + 1, checkout)
+    elif mutation.startswith(("vitest_", "build_")):
+        target, key = mutation.split("_", 1)
+        step = named("Run vitest suite" if target == "vitest" else "Build frontend")
+        cast(dict[str, object], step.setdefault("env", {}))[key] = "override"
+    elif mutation == "before_pages_features":
+        steps.remove(source)
+        steps.insert(steps.index(named(PAGES_FEATURES_LINT_STEP)), source)
+    elif mutation in {"after_vitest", "after_build"}:
+        consumer = named("Run vitest suite" if mutation == "after_vitest" else "Build frontend")
+        steps.remove(consumer)
+        steps.insert(steps.index(source), consumer)
+    elif mutation == "drift_before_codegen":
+        drift = named("Fail if OpenAPI/types are out of sync")
+        steps.remove(drift)
+        steps.insert(steps.index(named("Generate OpenAPI JSON from backend (canonical)")), drift)
+    else:
+        native = named(FOUNDATION_NATIVE_STEP)
+        old, new = {
+            "skip_index": ("matchInventory(indexed, originalTree);", ""),
+            "explicit_files": ("engine.lintFiles([sourcePattern])", "engine.lintFiles(inventory)"),
+            "skip_cleanup": ("fs.unlinkSync(file)", "void file"),
+        }[mutation]
+        control = cast(str, native["run"])
+        assert control.count(old) == 1
+        native["run"] = control.replace(old, new)
+    with pytest.raises(AssertionError, match=f"^source lint {reason}"):
+        _assert_frontend_node24_foundation_contract(package, workflow, config)
+
+
+@pytest.mark.parametrize(
+    "name",
+    (
+        FOUNDATION_LINT_STEP,
+        UI_LINT_STEP,
+        PAGES_FEATURES_LINT_STEP,
+        SOURCE_LINT_STEP,
+        "Run vitest suite",
+        "Build frontend",
+    ),
+)
+def test_frontend_node24_source_lint_rejects_renamed_block_duplicate(name: str) -> None:
+    """An earlier duplicate run must fail even when the real step remains unchanged."""
+    package = json.loads(FRONTEND_PACKAGE_JSON_PATH.read_text(encoding="utf-8"))
+    workflow = _load_workflow(FRONTEND_CI_WORKFLOW_PATH)
+    config = (REPO_ROOT / "frontend/eslint.config.js").read_text(encoding="utf-8")
+    _assert_frontend_node24_foundation_contract(package, workflow, config)
+    job = cast(dict[str, object], cast(dict[str, object], workflow["jobs"])["build-and-test"])
+    steps = cast(list[dict[str, object]], job["steps"])
+    original = _job_step_by_name(workflow, job_id="build-and-test", step_name=name)
+    duplicate = {**original, "name": "Early duplicate", "run": f"{original['run']}\n"}
+    first_lint = _job_step_by_name(
+        workflow, job_id="build-and-test", step_name=FOUNDATION_LINT_STEP
+    )
+    steps.insert(steps.index(first_lint), duplicate)
+    with pytest.raises(AssertionError, match=f"^source lint step count {re.escape(name)}"):
+        _assert_frontend_node24_foundation_contract(package, workflow, config)
+
+
+@pytest.mark.parametrize("name", [step["name"] for step in SOURCE_LINT_PREREQUISITES])
+@pytest.mark.parametrize(
+    ("mutation", "reason"),
+    (
+        ("conditional", "fields"),
+        ("masked", "fields"),
+        ("no_op", "fields"),
+        ("env", "fields"),
+        ("renamed_duplicate", "count"),
+        ("before_native", "order"),
+    ),
+)
+def test_frontend_node24_source_lint_prerequisites(
+    name: str,
+    mutation: str,
+    reason: str,
+) -> None:
+    """Reject skipped, substituted, duplicated and misplaced prerequisites individually."""
+    package = json.loads(FRONTEND_PACKAGE_JSON_PATH.read_text(encoding="utf-8"))
+    workflow = _load_workflow(FRONTEND_CI_WORKFLOW_PATH)
+    config = (REPO_ROOT / "frontend/eslint.config.js").read_text(encoding="utf-8")
+    _assert_frontend_node24_foundation_contract(package, workflow, config)
+    job = cast(dict[str, object], cast(dict[str, object], workflow["jobs"])["build-and-test"])
+    steps = cast(list[dict[str, object]], job["steps"])
+    step = _job_step_by_name(workflow, job_id="build-and-test", step_name=name)
+    if mutation == "conditional":
+        step["if"] = "false"
+    elif mutation == "masked":
+        step["run"] = cast(str, step["run"]).rstrip() + " || true\n"
+    elif mutation == "no_op":
+        step["run"] = "echo skipped"
+    elif mutation == "env":
+        step["env"] = {"APP_ENV": "production"}
+    elif mutation == "renamed_duplicate":
+        steps.append({**step, "name": "Duplicate prerequisite"})
+    elif mutation == "before_native":
+        native = _job_step_by_name(
+            workflow, job_id="build-and-test", step_name=FOUNDATION_NATIVE_STEP
+        )
+        steps.remove(step)
+        steps.insert(steps.index(native), step)
+    diagnostic = f"source lint prerequisite {reason} {name}"
+    with pytest.raises(AssertionError, match=f"^{re.escape(diagnostic)}"):
+        _assert_frontend_node24_foundation_contract(package, workflow, config)
 
 
 def test_frontend_node24_foundation_command_and_native_controls_are_blocking() -> None:
@@ -9296,12 +9659,15 @@ def test_frontend_node24_pages_features_guard_rejects_weakened_wiring(mutation: 
                 "assert.ok(files.length > 0, `Authored ${root.name} selection must be nonempty`)",
                 "assert.ok(true)",
             ),
-            "missing_recursion": ("files.push(...enumeratePageFeature(file))", "files.push(file)"),
+            "missing_recursion": (
+                "files.push(...enumerateRegular(file, scope))",
+                "files.push(file)",
+            ),
             "unsupported_entry_accepted": (
                 "assert.ok(stat.isDirectory() || stat.isFile(),",
                 "assert.ok(true,",
             ),
-            "declarations_counted": ("!name.endsWith('.d.ts')", "true"),
+            "declarations_counted": ("!file.endsWith('.d.ts')", "true"),
             "missing_ignore_check": (
                 "assert.ok((await engine.isPathIgnored(file)) === false, "
                 "`Ignored pages/features member:",
@@ -10086,3 +10452,10 @@ def test_ios_ui_boot_rejects_empty_udid_before_any_child(monkeypatch: pytest.Mon
     with pytest.raises(SystemExit) as caught:
         exec(compile(_ios_ui_boot_python(), "<workflow-ios-ui-boot>", "exec"), {})
     assert caught.value.code == 1
+
+
+def test_route_contract_groups_run_import_semantics() -> None:
+    workflow = _load_ci_workflow()
+    for job in ("test-pr", "test-feature"):
+        targets = _contract_suite_targets_by_group(workflow, job_id=job)
+        assert "tests/test_python_import_semantics.py" in targets["route_contract_safety"]

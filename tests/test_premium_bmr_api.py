@@ -609,7 +609,7 @@ def test_unexpected_error_is_logged_and_sanitized_to_generic_500(
 @pytest.mark.parametrize(
     ("path", "headers"),
     [
-        ("/api/v1/premium/bmr", {"X-API-Key": "test_key"}),
+        ("/api/v1/pro/nutrition/bmr", {"X-API-Key": TEST_KEY_PRO}),
         ("/premium_bmr", {}),
     ],
 )
@@ -690,9 +690,9 @@ def test_bmr_routes_preserve_exact_calculation_error_contracts(
 
 def test_both_routes_preserve_the_exact_success_contract(client: TestClient) -> None:
     protected = client.post(
-        "/api/v1/premium/bmr",
+        "/api/v1/pro/nutrition/bmr",
         json=_VALID_PAYLOAD,
-        headers={"X-API-Key": "test_key"},
+        headers={"X-API-Key": TEST_KEY_PRO},
     )
     public_alias = client.post("/premium_bmr", json=_VALID_PAYLOAD)
 
@@ -838,14 +838,14 @@ def test_canonical_pro_bmr_invalid_header_does_not_fall_back_to_valid_cookie(
 
 
 def test_protected_route_retains_api_key_dependency(client: TestClient) -> None:
-    missing = client.post("/api/v1/premium/bmr", json=_VALID_PAYLOAD)
+    missing = client.post("/api/v1/pro/nutrition/bmr", json=_VALID_PAYLOAD)
     invalid = client.post(
-        "/api/v1/premium/bmr",
+        "/api/v1/pro/nutrition/bmr",
         json=_VALID_PAYLOAD,
         headers={"X-API-Key": "invalid"},
     )
 
-    assert missing.status_code == 403
+    assert missing.status_code == 401
     assert invalid.status_code == 403
 
 
@@ -855,21 +855,21 @@ def test_protected_route_auth_precedes_feature_availability(
 ) -> None:
     monkeypatch.delenv("FEATURE_PREMIUM_NUTRITION")
 
-    missing = client.post("/api/v1/premium/bmr", json=_VALID_PAYLOAD)
+    missing = client.post("/api/v1/pro/nutrition/bmr", json=_VALID_PAYLOAD)
     invalid = client.post(
-        "/api/v1/premium/bmr",
+        "/api/v1/pro/nutrition/bmr",
         json=_VALID_PAYLOAD,
         headers={"X-API-Key": "invalid"},
     )
 
-    assert missing.status_code == 403
+    assert missing.status_code == 401
     assert invalid.status_code == 403
 
 
 @pytest.mark.parametrize(
     ("path", "headers"),
     [
-        ("/api/v1/premium/bmr", {"X-API-Key": "test_key"}),
+        ("/api/v1/pro/nutrition/bmr", {"X-API-Key": TEST_KEY_PRO}),
         ("/premium_bmr", {}),
     ],
 )
@@ -905,7 +905,7 @@ def test_bmr_routes_reject_overflowing_measurements_as_schema_error(
 @pytest.mark.parametrize(
     ("path", "headers"),
     [
-        ("/api/v1/premium/bmr", {"X-API-Key": "test_key"}),
+        ("/api/v1/pro/nutrition/bmr", {"X-API-Key": TEST_KEY_PRO}),
         ("/premium_bmr", {}),
     ],
 )
@@ -936,7 +936,7 @@ def test_bmr_routes_accept_numeric_strings(
 @pytest.mark.parametrize(
     ("path", "headers"),
     [
-        ("/api/v1/premium/bmr", {"X-API-Key": "test_key"}),
+        ("/api/v1/pro/nutrition/bmr", {"X-API-Key": TEST_KEY_PRO}),
         ("/premium_bmr", {}),
     ],
 )
@@ -972,7 +972,7 @@ def test_public_alias_remains_public(client: TestClient) -> None:
 @pytest.mark.parametrize(
     ("path", "headers"),
     [
-        ("/api/v1/premium/bmr", {"X-API-Key": "test_key"}),
+        ("/api/v1/pro/nutrition/bmr", {"X-API-Key": TEST_KEY_PRO}),
         ("/premium_bmr", {}),
     ],
 )
@@ -992,18 +992,10 @@ def test_feature_disabled_returns_exact_503_on_both_routes(
 
 
 def test_static_ownership_has_no_legacy_handler_or_dynamic_wrapper_rail() -> None:
-    legacy_path = _REPO_ROOT / "legacy_app.py"
     router_path = _REPO_ROOT / "app/routers/legacy_premium_nutrition.py"
     service_path = _REPO_ROOT / "app/services/pro_nutrition_bmr.py"
     wrapper_path = _REPO_ROOT / "app/utils/nutrition_wrappers.py"
 
-    legacy_tree = ast.parse(legacy_path.read_text(encoding="utf-8"))
-    legacy_function_names = {
-        node.name
-        for node in legacy_tree.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
-    legacy_source = legacy_path.read_text(encoding="utf-8")
     router_source = router_path.read_text(encoding="utf-8")
     service_source = service_path.read_text(encoding="utf-8")
     service_tree = ast.parse(service_source)
@@ -1021,11 +1013,6 @@ def test_static_ownership_has_no_legacy_handler_or_dynamic_wrapper_rail() -> Non
         node.id for node in ast.walk(service_tree) if isinstance(node, ast.Name)
     } | {node.attr for node in ast.walk(service_tree) if isinstance(node, ast.Attribute)}
 
-    assert "api_premium_bmr" not in legacy_function_names
-    assert "premium_bmr_legacy" not in legacy_function_names
-    assert "_BASELINE_CALCULATE_ALL_BMR" not in legacy_source
-    assert "_calculate_all_bmr_wrapper" not in legacy_source
-    assert "nutrition_wrappers" not in legacy_source
     assert "legacy_app" not in router_source
     assert "calculate_bmr_response" in router_source
     assert not wrapper_path.exists()

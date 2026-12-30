@@ -1104,17 +1104,25 @@ def test_native_trivy_main_fails_closed_and_passes_bound_inputs(
         assert contexts[-1] == private == policy.parent
         assert policy.read_bytes() == active
         checks.append("dpkg")
-        return 0
+        return 28
+
+    def glibc_contract(binary: str, policy: Path, private: Path) -> int:
+        assert binary == "/usr/bin/trivy"
+        assert contexts[-1] == private == policy.parent
+        assert policy.read_bytes() == active
+        checks.append("glibc")
+        return 74
 
     monkeypatch.setattr(native_policy, "_require_version", version)
     monkeypatch.setattr(native_policy, "_run_contract", contract)
     monkeypatch.setattr(native_policy, "_run_dpkg_contract", dpkg_contract)
+    monkeypatch.setattr(native_policy, "_run_glibc_contract", glibc_contract)
     assert native_policy.main() == 0
     assert "passed: 122 cases" in capsys.readouterr().out
     assert source.read_bytes() == shared
     assert scan_copy.read_bytes() == (active if activated else shared)
     assert len(contexts) == 1 and not contexts[0].exists()
-    assert checks == ["retirement", "dpkg"]
+    assert checks == ["retirement", "dpkg", "glibc"]
 
     def reject(_binary: str, policy: Path, private: Path) -> int:
         assert contexts[-1] == private == policy.parent
@@ -1128,7 +1136,7 @@ def test_native_trivy_main_fails_closed_and_passes_bound_inputs(
     scan_copy.write_bytes(b"drift")
     assert native_policy.main() == 1
     assert "differs" in capsys.readouterr().err
-    assert checks == ["retirement", "dpkg"]
+    assert checks == ["retirement", "dpkg", "glibc"]
 
 
 def test_retired_util_linux_3184_suppression_stays_absent() -> None:
@@ -1717,21 +1725,25 @@ def test_shared_policy_keeps_the_time_bound_w8_dpkg_rule_disabled() -> None:
     assert "CVE-2026-124851" not in trivyignore
     assert "CVE-2026-150246" not in trivyignore
     assert "CVE-2026-91094" not in trivyignore
+    assert "CVE-2026-146838" not in trivyignore
     terminal = expiry_guard._CANONICAL_NEVER_IGNORE_POLICY
     assert policy.startswith(terminal)
     remaining = policy.removeprefix(terminal).splitlines()
     assert [line for line in remaining if line.startswith("# Suppression expires:")] == [
-        "# Suppression expires: 2027-01-15"
+        "# Suppression expires: 2027-02-15"
     ]
     assert [line for line in remaining if line.startswith("# Review-by:")] == [
-        "# Review-by: 2027-01-15"
+        "# Review-by: 2027-02-15"
     ]
     rule = [
         line.strip() for line in remaining if line.strip() and not line.lstrip().startswith("#")
     ]
+    assert rule.pop(0) == 'backend_scope := "disabled"  # backend-image: disabled'
+    split = rule.index("}") + 1
+    glibc, rule = rule[split:], rule[:split]
     assert rule[0] == "ignore if {" and rule[-1] == "}"
     expected_predicates = {
-        "false  # backend-image: disabled",
+        'backend_scope in {"dpkg", "dpkg-glibc"}',
         'input.VulnerabilityID == "CVE-2026-91094"',
         'input.PkgName == "dpkg"',
         'input.PkgID == "dpkg@1.21.23"',
@@ -1745,12 +1757,30 @@ def test_shared_policy_keeps_the_time_bound_w8_dpkg_rule_disabled() -> None:
         'input.Severity == "HIGH"',
         'input.Status == "fix_deferred"',
         'object.get(input, "FixedVersion", "") == ""',
-        'time.now_ns() < time.parse_rfc3339_ns("2027-01-16T00:00:00Z")',
+        'time.now_ns() < time.parse_rfc3339_ns("2027-02-16T00:00:00Z")',
     }
     assert set(rule[1:-1]) == expected_predicates
     assert len(rule[1:-1]) == len(expected_predicates)
-    assert evaluate_policy_file(POLICY_PATH, today=date(2027, 1, 15)) == []
-    expired = evaluate_policy_file(POLICY_PATH, today=date(2027, 1, 16))
+    assert glibc == [
+        "ignore if {",
+        'backend_scope == "dpkg-glibc"',
+        'input.VulnerabilityID == "CVE-2026-146838"',
+        'input.PkgName in {"libc-bin", "libc6"}',
+        'input.InstalledVersion == "2.36-9+deb12u15"',
+        'input.PkgID == concat("", [input.PkgName, "@2.36-9+deb12u15"])',
+        'input.PkgIdentifier.PURL == concat("", ["pkg:deb/debian/", input.PkgName, '
+        '"@2.36-9%2Bdeb12u15?arch=amd64&distro=debian-12.15"])',
+        'input.DataSource.ID == "debian"',
+        'input.DataSource.Name == "Debian Security Tracker"',
+        'input.DataSource.URL == "https://salsa.debian.org/security-tracker-team/security-tracker"',
+        'input.Severity == "HIGH"',
+        'input.Status == "affected"',
+        'object.get(input, "FixedVersion", "") == ""',
+        'time.now_ns() < time.parse_rfc3339_ns("2027-02-22T00:00:00Z")',
+        "}",
+    ]
+    assert evaluate_policy_file(POLICY_PATH, today=date(2027, 2, 15)) == []
+    expired = evaluate_policy_file(POLICY_PATH, today=date(2027, 2, 16))
     assert len(expired) == 2
     assert expired[0].startswith("Expired Trivy ignore policy:")
     assert expired[1].startswith("Stale Trivy suppression review date:")
@@ -1760,11 +1790,17 @@ def test_backend_policy_binds_only_the_reviewed_copy_to_one_config(tmp_path: Pat
     shared = POLICY_PATH.read_bytes()
     image_id = "sha256:" + "abcdef01" * 8
     active = native_policy.backend_policy_bytes(shared, image_id)
-    disabled = b"    false  # backend-image: disabled\n"
-    enabled = f"    true  # backend-image: {image_id}\n".encode()
+    disabled = b'backend_scope := "disabled"  # backend-image: disabled\n'
+    enabled = f'backend_scope := "dpkg"  # backend-image: {image_id}\n'.encode()
     assert shared.count(disabled) == 1
     assert active == shared.replace(disabled, enabled)
     assert native_policy.backend_policy_image_id(shared, active) == image_id
+    qualified = native_policy.backend_policy_bytes(shared, image_id, glibc=True)
+    assert qualified == active.replace(b' := "dpkg" ', b' := "dpkg-glibc" ', 1)
+    assert native_policy.backend_policy_image_id(shared, qualified) == image_id
+    assert native_policy.recover_shared_policy(qualified) == shared
+    with pytest.raises(ValueError, match="expected activation"):
+        native_policy.recover_shared_policy(qualified + enabled)
     other = "sha256:" + "b" * 64
     rebound = native_policy.backend_policy_bytes(shared, other)
     assert rebound != active and native_policy.backend_policy_image_id(shared, rebound) == other
@@ -1776,7 +1812,7 @@ def test_backend_policy_binds_only_the_reviewed_copy_to_one_config(tmp_path: Pat
     for wrong in (
         shared.replace(disabled, b""),
         shared + disabled,
-        shared.replace(b"2027-01-16", b"2027-01-17"),
+        shared.replace(b"2027-02-16", b"2027-02-17"),
         active,
     ):
         with pytest.raises(ValueError, match="differs from reviewed source"):
@@ -1967,7 +2003,16 @@ def test_dpkg_native_control_policy_selection(
     monkeypatch.setattr(native_policy, "_run_cases", capture)
     if standalone:
         monkeypatch.setattr(backport_policy, "_check_case", retired)
-        assert asyncio.run(backport_policy._run_backport_contract("trivy", scan, tmp_path)) == 151
+        glibc_calls: list[bytes] = []
+
+        def glibc_contract(binary: str, control: Path, private: Path) -> int:
+            assert binary == "trivy" and private == tmp_path
+            glibc_calls.append(control.read_bytes())
+            return 74
+
+        monkeypatch.setattr(native_policy, "_run_glibc_contract", glibc_contract)
+        assert asyncio.run(backport_policy._run_backport_contract("trivy", scan, tmp_path)) == 225
+        assert glibc_calls == [active]
         assert len(observed) == 150
     else:
         removed = tmp_path / "trivy" / "ignore-policy.rego"
@@ -1977,7 +2022,7 @@ def test_dpkg_native_control_policy_selection(
         assert native_policy._run_dpkg_contract("trivy", control, tmp_path) == 28
         assert len(observed) == 28
     exact = observed["dpkg/missing-fix"][1]
-    before = b"1800057599999999999"
+    before = b"1802735999999999999"
     clock = b"time.now_ns()"
     assert observed["dpkg/shared-visible"] == (shared.replace(clock, before), exact, 1)
     for label, (policy_bytes, _, _) in observed.items():
@@ -1990,7 +2035,7 @@ def test_dpkg_native_control_policy_selection(
     for offset, expected in ((-1, 0), (0, 1), (1, 1)):
         clock_policy, finding, count = observed[f"dpkg/clock-{offset}"]
         assert (finding, count) == (exact, expected)
-        assert clock_policy == active.replace(clock, str(1800057600000000000 + offset).encode())
+        assert clock_policy == active.replace(clock, str(1802736000000000000 + offset).encode())
     assert scan.read_bytes() == (shared if standalone else active)
 
 
@@ -2325,3 +2370,110 @@ def test_retired_caddy_v3_policy_is_absent_without_weakening_strict_policy() -> 
     assert not (REPO_ROOT / "trivy/ignore-policy-caddy-go-jose-v3.rego").exists()
     assert "CVE-2026-116587" not in _policy_text()
     assert "GHSA-mgcc-cww5-fp2q" not in _policy_text()
+
+
+def test_glibc_controls_preserve_both_cutoffs_and_other_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shared = POLICY_PATH.read_bytes()
+    image = "sha256:" + "a" * 64
+    dpkg = native_policy.backend_policy_bytes(shared, image)
+    qualified = native_policy.backend_policy_bytes(shared, image, glibc=True)
+    (tmp_path / "shared-control.rego").write_bytes(shared)
+    scan = tmp_path / "backend-control.rego"
+    scan.write_bytes(qualified)
+    feb16, feb22 = 1802736000000000000, 1803254400000000000
+    expected = [
+        (shared, feb16 - 1, True, True),
+        (dpkg, feb16 - 1, False, True),
+        (qualified, feb16 - 1, False, False),
+        (qualified, feb16, True, False),
+        (qualified, feb16 + 1, True, False),
+        (qualified, feb22 - 1, True, False),
+        (qualified, feb22, True, True),
+        (qualified, feb22 + 1, True, True),
+    ]
+    observed: list[tuple[str, dict[str, object], int | None]] = []
+
+    def capture(
+        _binary: str,
+        fixed: Path,
+        _private: Path,
+        cases: list[tuple[str, dict[str, object], int | None]],
+    ) -> int:
+        assert fixed.read_bytes() == qualified.replace(b"time.now_ns()", str(feb22 - 1).encode())
+        observed.extend(cases)
+        return len(cases)
+
+    def convert(
+        argv: list[str], private: Path, *, payload: bytes
+    ) -> subprocess.CompletedProcess[bytes]:
+        policy, tick, dpkg_visible, glibc_visible = expected.pop(0)
+        fixed = Path(argv[argv.index("--ignore-policy") + 1])
+        assert fixed.parent == private
+        assert fixed.read_bytes() == policy.replace(b"time.now_ns()", str(tick).encode())
+        report = json.loads(payload)
+        row = report["Results"][0]
+        assert len(row["Secrets"]) == 1 and row["Secrets"][0]["RuleID"] == "synthetic-fixture"
+        dpkg_row, libc_bin, libc6, unrelated = row["Vulnerabilities"]
+        assert dpkg_row["VulnerabilityID"] == "CVE-2026-91094"
+        assert unrelated["VulnerabilityID"] == "CVE-2026-85091"
+        for finding, name in ((libc_bin, "libc-bin"), (libc6, "libc6")):
+            assert finding["VulnerabilityID"] == "CVE-2026-146838"
+            assert finding["PkgName"] == name
+            assert finding["PkgID"] == name + "@2.36-9+deb12u15"
+            assert finding["PkgIdentifier"]["PURL"] == (
+                f"pkg:deb/debian/{name}@2.36-9%2Bdeb12u15?arch=amd64&distro=debian-12.15"
+            )
+        retained = [dpkg_row] if dpkg_visible else []
+        if glibc_visible:
+            retained.extend((libc_bin, libc6))
+        row["Vulnerabilities"] = [*retained, unrelated]
+        return subprocess.CompletedProcess(argv, 0, json.dumps(report).encode(), b"")
+
+    monkeypatch.setattr(native_policy, "_run_cases", capture)
+    monkeypatch.setattr(native_policy, "_invoke", convert)
+    assert native_policy._run_glibc_contract("trivy", scan, tmp_path) == 74
+    assert not expected
+    assert len({label for label, _, _ in observed}) == len(observed) == 66
+    for name in ("libc6", "libc-bin"):
+        group = {
+            label.split("/", 2)[2]: count
+            for label, _, count in observed
+            if label.startswith(f"glibc/{name}/")
+        }
+        assert {key for key, count in group.items() if count == 0} == {
+            "missing-fix",
+            "empty-fix",
+            "null-fix",
+        }
+        assert sum(count is None for count in group.values()) == 5
+        assert sum(count == 1 for count in group.values()) == 25
+        assert group["wrong-PkgID"] == group["wrong-PkgIdentifier"] == 1
+    assert scan.read_bytes() == qualified
+
+
+@pytest.mark.parametrize("fault", ["failure", "missing-secret", "missing-finding", "extra"])
+def test_glibc_mixed_report_rejects_scanner_failure_or_inventory_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    def convert(
+        argv: list[str], private: Path, *, payload: bytes
+    ) -> subprocess.CompletedProcess[bytes]:
+        report = json.loads(payload)
+        row = report["Results"][0]
+        if fault == "missing-secret":
+            row.pop("Secrets")
+        elif fault == "missing-finding":
+            row["Vulnerabilities"].pop()
+        elif fault == "extra":
+            row["Vulnerabilities"].append(row["Vulnerabilities"][0])
+        code = 1 if fault == "failure" else 0
+        return subprocess.CompletedProcess(argv, code, json.dumps(report).encode(), b"")
+
+    monkeypatch.setattr(native_policy, "_invoke", convert)
+    diagnostic = "native Trivy conversion failed" if fault == "failure" else "unexpected finding"
+    with pytest.raises(ValueError, match=diagnostic):
+        native_policy._check_glibc_mixed(
+            "trivy", tmp_path / "policy.rego", tmp_path, dpkg_visible=True, glibc_visible=True
+        )
