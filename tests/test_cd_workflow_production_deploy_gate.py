@@ -23,6 +23,7 @@ from tests.helpers.prometheus_control import (
     BOOTSTRAP_REF,
     HISTORICAL_BOOTSTRAP_REF,
     ORDINARY_BUILD_IF,
+    OTEL_BOOTSTRAP_REF,
     OWNER_DISPATCH_HOST,
     OWNER_OR_LEGACY,
     pinned_prometheus_control_bytes,
@@ -74,7 +75,13 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
             "type": "choice",
             "required": True,
             "default": "unchanged",
-            "options": ["unchanged", "xnet060-replay", "xnet062-replay", "xnet064-replay"],
+            "options": [
+                "unchanged",
+                "xnet060-replay",
+                "xnet062-replay",
+                "xnet064-replay",
+                "otel147-replay",
+            ],
         },
         **{
             key: {"description": desc, "type": "string", "required": False, "default": ""}
@@ -177,7 +184,9 @@ def test_build_workflow_keeps_only_ordinary_fail_closed_topology() -> None:
     )
     assert metadata_step["env"] == {
         "GH_TOKEN": (
-            "${{ (inputs.prometheus_module_action == 'xnet062-replay' || inputs.prometheus_module_action == 'xnet064-replay') && secrets.GITHUB_TOKEN || '' }}"
+            "${{ (inputs.prometheus_module_action == 'xnet062-replay' || "
+            "inputs.prometheus_module_action == 'xnet064-replay' || "
+            "inputs.prometheus_module_action == 'otel147-replay') && secrets.GITHUB_TOKEN || '' }}"
         ),
         "PROMETHEUS_MODULE_ACTION": "${{ inputs.prometheus_module_action }}",
     }
@@ -628,12 +637,26 @@ def test_prometheus_security_job_owns_only_pr_and_schedule_execution() -> None:
     assert scan_env == {
         "TRIVY_DB_REPOSITORY": "ghcr.io/aquasecurity/trivy-db",
         "PROMETHEUS_RUNTIME_REF": "${{ steps.prometheus-image.outputs.runtime_ref }}",
+        "PROMETHEUS_NATIVE_IMAGE_ID": "${{ steps.prometheus-image.outputs.native_image_id }}",
+        "PROMETHEUS_SCAN_CONTROL_SHA256": "${{ steps.prometheus-image.outputs.scan_control_sha256 }}",
         "TRIVY_BIN": "${{ steps.prometheus_trivy.outputs.path }}",
         "TRIVY_IGNORE_FILE": "${{ steps.prometheus_trivy_ignore.outputs.path }}",
     }
     scan_script = scan_step["run"]
     assert "/dev/null" not in scan_script
     assert '"$TRIVY_BIN" image' in scan_script
+    assert scan_script.count('"$TRIVY_BIN" image') == 1
+    full, decision = scan_script.split('"$TRIVY_BIN" convert')
+    assert "--exit-code" not in full
+    assert "--severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL" in full
+    assert "--format json" in full and '--output "$scan_dir/full.json"' in full
+    assert "--list-all-pkgs" in full and "--image-src docker" in full
+    assert "--ignore-unfixed=false" in full
+    assert '"$PROMETHEUS_NATIVE_IMAGE_ID"' in full
+    assert "--severity CRITICAL,HIGH --exit-code 1" in decision
+    assert '"$scan_dir/full.json" > "$scan_dir/decision"' in decision
+    assert '["validate_runtime_scan"](raw, os.environ["PROMETHEUS_NATIVE_IMAGE_ID"])' in decision
+    assert scan_script.count('--ignorefile "$TRIVY_IGNORE_FILE"') == 2
     for argument in (
         "--scanners vuln,secret",
         "--format table",
@@ -694,6 +717,158 @@ def test_prometheus_security_job_owns_only_pr_and_schedule_execution() -> None:
     assert "GITHUB_EVENT_NAME" in str(admission)
     assert "GITHUB_REF" in str(admission)
     assert jobs["production-gates"]["needs"] == "prometheus-image-security"
+
+
+@pytest.mark.parametrize(
+    ("fault", "status", "reason"),
+    [
+        ("none", 0, ""),
+        ("inspect-error", 22, "Prometheus_scan_inspect_HOLD"),
+        ("wrong-subject", 1, "Prometheus_scan_subject_HOLD"),
+        ("scan-error", 23, "Prometheus_trivy_image_HOLD"),
+        ("missing", 1, "Prometheus_full_report_HOLD"),
+        ("empty", 1, "Prometheus_full_report_HOLD"),
+        ("symlink", 1, "Prometheus_full_report_HOLD"),
+        ("decision-reject", 1, "Prometheus_trivy_convert_HOLD"),
+        ("decision-error", 24, "Prometheus_trivy_convert_HOLD"),
+        ("wrong-control", 1, "Prometheus_scan_control_HOLD"),
+        ("advisory", 1, "Prometheus_scan_advisory_HOLD"),
+        ("schema", 1, "Prometheus_scan_schema_HOLD"),
+        ("severity", 1, "Prometheus_scan_policy_HOLD"),
+        ("secret", 1, "Prometheus_scan_policy_HOLD"),
+        ("unknown", 1, "Prometheus_full_scan_HOLD"),
+        ("parser-error", 1, "Prometheus_full_scan_HOLD"),
+    ],
+)
+def test_prometheus_scan_requires_same_native_subject_report_and_control(
+    tmp_path: Path, fault: str, status: int, reason: str
+) -> None:
+    """Execute the actual secret-free step, including failure propagation and cleanup."""
+    workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["prometheus-image-security-pr"]["steps"]
+    script = next(
+        step["run"]
+        for step in steps
+        if step["name"] == "Scan exact Prometheus image without suppressions"
+    )
+    bash = shutil.which("bash")
+    assert bash is not None
+    work = tmp_path / "prometheus-consumer-91-1"
+    work.mkdir()
+    scan_control = work / "scan-control.py"
+    scan_control.write_text(
+        "import os, pathlib, sys\n"
+        "class QualificationError(RuntimeError): pass\n"
+        "def validate_runtime_scan(raw, image_id):\n"
+        "    assert raw == b'full raw report'\n"
+        "    assert image_id == os.environ['OBSERVED_ID']\n"
+        "    pathlib.Path('parsed').touch()\n"
+        "    print('private validator output')\n"
+        "    print('private validator detail', file=sys.stderr)\n"
+        "    codes = {'advisory': 'prometheus_runtime_scan_otel_advisory',\n"
+        "             'schema': 'prometheus_runtime_scan_subject',\n"
+        "             'unknown': 'prometheus_runtime_scan_otel_advisory_private',\n"
+        "             'severity': 'prometheus_runtime_scan_severity',\n"
+        "             'secret': 'prometheus_runtime_scan_secret'}\n"
+        "    if os.environ['FAULT'] in codes:\n"
+        "        raise QualificationError(codes[os.environ['FAULT']])\n"
+        "    if os.environ['FAULT'] == 'parser-error':\n"
+        "        raise ValueError('synthetic private detail')\n",
+        encoding="utf-8",
+    )
+    digest = hashlib.sha256(scan_control.read_bytes()).hexdigest()
+    if fault == "wrong-control":
+        scan_control.write_text(
+            "from pathlib import Path\n"
+            "Path('untrusted-loaded').touch()\n"
+            "raise ValueError('untrusted scanner ran')\n",
+            encoding="utf-8",
+        )
+    empty_ignore = tmp_path / "empty-ignore"
+    empty_ignore.touch()
+    for name in ("docker", "trivy"):
+        command = tmp_path / name
+        command.write_text(
+            f"#!{sys.executable}\n" + r"""
+import os, sys
+from pathlib import Path
+args = sys.argv[1:]
+fault = os.environ["FAULT"]
+if Path(sys.argv[0]).name == "docker":
+    assert args == ["image", "inspect", "--format", "{{.Id}}", os.environ["PROMETHEUS_RUNTIME_REF"]]
+    print("private inspect detail", file=sys.stderr)
+    if fault == "inspect-error":
+        raise SystemExit(22)
+    print(os.environ["OBSERVED_ID"])
+elif args[0] == "image":
+    assert args[-1] == os.environ["OBSERVED_ID"]
+    print("private scan output")
+    print("private scan detail", file=sys.stderr)
+    report = Path(args[args.index("--output") + 1])
+    assert not report.exists()
+    if fault == "symlink":
+        report.symlink_to(Path.cwd() / "scan-control.py")
+    elif fault != "missing":
+        report.write_bytes(b"" if fault == "empty" else b"full raw report")
+    if fault == "scan-error":
+        raise SystemExit(23)
+else:
+    assert args[0] == "convert" and Path(args[-1]).read_bytes() == b"full raw report"
+    Path("converted").touch()
+    print("private decision table")
+    print("private decision detail", file=sys.stderr)
+    if fault == "decision-reject":
+        raise SystemExit(1)
+    if fault == "decision-error":
+        raise SystemExit(24)
+""",
+            encoding="utf-8",
+        )
+        command.chmod(0o700)
+    image_id = "sha256:" + "1" * 64
+    result = subprocess.run(
+        [bash, "-c", script],
+        cwd=tmp_path,
+        env={
+            "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+            "TRIVY_BIN": str(tmp_path / "trivy"),
+            "TRIVY_IGNORE_FILE": str(empty_ignore),
+            "PROMETHEUS_RUNTIME_REF": "ghcr.io/example/prometheus@sha256:" + "2" * 64,
+            "PROMETHEUS_NATIVE_IMAGE_ID": image_id,
+            "PROMETHEUS_SCAN_CONTROL_SHA256": digest,
+            "OBSERVED_ID": "sha256:" + "3" * 64 if fault == "wrong-subject" else image_id,
+            "RUNNER_TEMP": str(tmp_path),
+            "GITHUB_RUN_ID": "91",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "FAULT": fault,
+        },
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    assert not (work / "untrusted-loaded").exists()
+    assert result.returncode == status, result.stderr
+    assert result.stderr == (f"{reason}\n".encode() if reason else b"")
+    report_digest = hashlib.sha256(b"full raw report").hexdigest()
+    accepted = f"Prometheus full scan accepted {image_id} {report_digest}\n".encode()
+    assert result.stdout == (accepted if fault == "none" else b"")
+    parsed = fault in (
+        "none",
+        "advisory",
+        "schema",
+        "severity",
+        "secret",
+        "unknown",
+        "parser-error",
+    )
+    assert (work / "converted").exists() == (
+        parsed or fault in ("decision-reject", "decision-error", "wrong-control")
+    )
+    assert (work / "parsed").exists() == parsed
+    assert not list(work.glob("full-scan.*"))
+    assert not scan_control.exists()
+    assert b"synthetic private detail" not in result.stderr
+    assert b"untrusted scanner ran" not in result.stderr
 
 
 def test_cd_has_no_prometheus_candidate_publication_carrier() -> None:
@@ -848,6 +1023,12 @@ def test_prometheus_cd_registry_credential_route_preserves_base_execution_bounda
         assert "Prometheus_control_interface_HOLD" in script
         _assert_prometheus_control_tuple(script, control["with"]["ref"], control_bytes)
     assert 'trusted["consume_image"](work, material' in consumer["run"]
+    assert "scan_control = raw" in consumer["run"]
+    assert "scanner.write(scan_control)" in consumer["run"]
+    assert '"native_image_id": result["native_image"]["Id"]' in consumer["run"]
+    assert (
+        'install -m 0600 scripts/ci/prometheus_source_image.py "$scan_control"' in consumer["run"]
+    )
     assert 'trusted["one_object"](raw).get("admission")' in consumer["run"]
     assert 'admission != result["admission"]' in consumer["run"]
     assert "Prometheus_unchanged_result_HOLD" in consumer["run"]
@@ -1177,7 +1358,7 @@ def test_am_current_Q_S_producer_have_closed_sources_and_complete_owned_budgets(
             "&& inputs.source_sha == github.sha && inputs.postgres_mode == 'disabled' "
             "&& inputs.caddy_compiler_recovery == ''"
         )
-        assert job["env"]["ALERTMANAGER_PRODUCER_PR"] == "2508"
+        assert job["env"]["ALERTMANAGER_PRODUCER_PR"] == "2507"
         assert set(job["permissions"].values()) == {"read"}
         assert "needs" not in job and "environment" not in job
         checkout, clean = job["steps"][1:3] if mode == "module-qualify" else job["steps"][:2]
@@ -1287,14 +1468,14 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
     assert bash and shutil.which("jq", path=os.defpath)
     workflow = yaml.safe_load(CD_WORKFLOW_PATH.read_bytes())
     guard = workflow["jobs"][job]["steps"][2 if mode == "module-qualify" else 1]
-    base = "81500b693bc4e7b7186829182e49712a0dc6a33a"  # pragma: allowlist secret - reviewed main
+    base = "8573a3f022db1b3599721a2cf26e9d6002ec76e3"  # pragma: allowlist secret - reviewed main
     candidate = (
-        "54dc9d25d821a70a9e667bc5f420336d9ee9b47e"  # pragma: allowlist secret - public Git SHA
+        "3b9d5c698e2da9394d2b419909b6a3235dfdc472"  # pragma: allowlist secret - public Git SHA
     )
     historical_base = "828b282673a6ecb12c64c7bbc02881f38c8d7453"  # pragma: allowlist secret - #2513
     owner = "Katsiarynakavaleuskaya"
     repo = {"id": 1043311030, "full_name": owner + "/PulsePlate"}
-    branch = "codex/caddy-retained-ordinary-consumer"
+    branch = "codex/obs2a-rolling-staging-30d"
     event = tmp_path / "dispatch.json"
     selectors = {"alertmanager_mode": mode, "postgres_mode": "disabled"}
     if mode != "module-qualify":
@@ -1311,7 +1492,7 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
         selectors.update(
             alertmanager_candidate_run="301",
             alertmanager_candidate_artifact="302",
-            alertmanager_pr="2508",
+            alertmanager_pr="2507",
         )
     stubs = r"""
     # Capture the failing command in the dispatch shell, including failed API assignments.
@@ -1319,7 +1500,7 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
     gh() {
       test "$GH_TOKEN" = synthetic
       case "$*" in
-        "api repos/$GITHUB_REPOSITORY/pulls/2508") printf '%s\n' "$PR_JSON" ;;
+        "api repos/$GITHUB_REPOSITORY/pulls/2507") printf '%s\n' "$PR_JSON" ;;
         "api repos/$GITHUB_REPOSITORY/git/commits/$EXPECTED_HEAD") printf '%s\n' "$HEAD_JSON" ;;
         "api repos/$GITHUB_REPOSITORY/compare/$EXPECTED_C...$EXPECTED_HEAD?per_page=1") printf '%s\n' "$ANCESTRY_JSON" ;;
         "api repos/$GITHUB_REPOSITORY/git/ref/heads/main") printf '%s\n' "$REF_JSON" ;;
@@ -1356,7 +1537,11 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
         "mixed": event_check,
         "other-pr": pr_check,
         "historic-pr": pr_check,
-        "historic-env": 'test "$ALERTMANAGER_PRODUCER_PR" = 2508',
+        "xnet-pr": pr_check,
+        "xnet-branch": pr_check,
+        "xnet-base": parent_check,
+        "xnet-env": 'test "$ALERTMANAGER_PRODUCER_PR" = 2507',
+        "historic-env": 'test "$ALERTMANAGER_PRODUCER_PR" = 2507',
         "historic-branch": pr_check,
         "historic-base": parent_check,
         "branch": 'test "$GITHUB_REF" = refs/heads/main',
@@ -1406,10 +1591,11 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
         topic = {
             "old-branch": "codex/dependency-alertmanager-remediation",
             "historic-branch": "codex/stabilize-main-docker-proxy-20261204",
+            "xnet-branch": "codex/caddy-retained-ordinary-consumer",
         }.get(fault, branch)
         ref = "refs/heads/" + (branch if fault == "branch" else "main")
         pr = {
-            "number": {"other-pr": 2494, "historic-pr": 2513}.get(fault, 2508),
+            "number": {"other-pr": 2494, "historic-pr": 2513, "xnet-pr": 2508}.get(fault, 2507),
             "state": "open" if fault == "main-open" else "closed",
             "merged": fault != "main-unmerged",
             "merge_commit_sha": "b" * 40 if fault == "main-later" else source,
@@ -1430,7 +1616,7 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
         }
         overrides = {
             "mixed": {"caddy_compiler_recovery": "unexpected"},
-            "publication": {"alertmanager_pr": "2513" if mode == "publish" else "2508"},
+            "publication": {"alertmanager_pr": "2513" if mode == "publish" else "2507"},
             "wrong-mode": {"alertmanager_mode": "disabled"},
             "wrong-h": {"alertmanager_candidate_source": candidate},
             "missing-h": {"alertmanager_candidate_artifact": ""},
@@ -1467,7 +1653,9 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
             env={
                 "PATH": os.defpath,
                 "GH_TOKEN": "synthetic",
-                "ALERTMANAGER_PRODUCER_PR": "2513" if fault == "historic-env" else "2508",
+                "ALERTMANAGER_PRODUCER_PR": {"historic-env": "2513", "xnet-env": "2508"}.get(
+                    fault, "2507"
+                ),
                 "EXPECTED_C": candidate,
                 "EXPECTED_HEAD": head,
                 "TREE": tree,
@@ -1503,6 +1691,7 @@ def test_alertmanager_producer_authenticates_the_native_dispatch(
                 "PARENTS": {
                     "main-parent": "b" * 40,
                     "historic-base": historical_base,
+                    "xnet-base": "81500b693bc4e7b7186829182e49712a0dc6a33a",  # pragma: allowlist secret - prior base
                     "multiple-parents": base + " " + head,
                 }.get(fault, base),
                 "API_EXIT": "1" if fault == "api-failure" else "0",
@@ -1524,19 +1713,22 @@ def test_alertmanager_publication_owns_complete_budget_without_other_job_changes
     env = {**workflow["env"], **job["env"]}
     assert (
         job["timeout-minutes"]
-        == "${{ fromJSON(vars.ALERTMANAGER_PUBLISHER_JOB_MINUTES || '240') }}"
+        == "${{ fromJSON(vars.ALERTMANAGER_PUBLISHER_JOB_MINUTES || '340') }}"
     )
     assert env["ALERTMANAGER_PUBLISHER_JOB_MINUTES"] == job["timeout-minutes"]
-    assert job["env"]["ALERTMANAGER_PRODUCER_PR"] == "2508"
+    assert job["env"]["ALERTMANAGER_PRODUCER_PR"] == "2507"
     assert job["steps"][1] == workflow["jobs"]["alertmanager-module-qualification"]["steps"][2]
     native = int(env["ALERTMANAGER_NATIVE_SECONDS"]) + int(
         env["ALERTMANAGER_NATIVE_CLEANUP_SECONDS"]
     )
+    input_seconds = int(env["ALERTMANAGER_PUBLISHER_INPUT_SECONDS"])
+    assert "ALERTMANAGER_PUBLISHER_INPUT_SECONDS" not in workflow["env"]
+    assert input_seconds > int(env["ALERTMANAGER_PREP_SECONDS"])
+    # Preparation, rebind, publication entry and the immediate pre-copy read.
     helper = (
-        int(env["ALERTMANAGER_PREP_SECONDS"])
+        4 * input_seconds
         + int(env["ALERTMANAGER_SECURITY_SECONDS"])
         + 2 * native
-        + int(env["ALERTMANAGER_PUBLISHER_REBIND_SECONDS"])
         + int(env["ALERTMANAGER_PUBLICATION_SECONDS"])
         + int(env["ALERTMANAGER_PUBLISHER_OTHER_CLEANUP_SECONDS"])
     )
@@ -1797,7 +1989,9 @@ def test_pinned_prometheus_git_read_rejects_uncertain_native_identity(
         ("refs/heads/main", "false", "a", "b", "a", 1),
         ("refs/heads/main", "true", "c", "b", "a", 1),
         ("refs/heads/Main", "true", "a", "b", "a", 1),
-        (BOOTSTRAP_REF, "false", "b", "b", "a", 0),
+        (OTEL_BOOTSTRAP_REF, "false", "b", "b", "a", 0),
+        (OTEL_BOOTSTRAP_REF, "false", "c", "b", "a", 1),
+        (BOOTSTRAP_REF, "false", "b", "b", "a", 1),
         (HISTORICAL_BOOTSTRAP_REF, "false", "b", "b", "a", 1),
         (BOOTSTRAP_REF, "false", "c", "b", "a", 1),
         ("refs/heads/unrelated", "true", "b", "b", "a", 1),

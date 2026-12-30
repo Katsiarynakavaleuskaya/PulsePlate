@@ -3,18 +3,53 @@ Hypothesis-based integration tests for Plate → Targets micros coverage.
 Focus on Fe/Ca/Mg/K micronutrient coverage and day_micros collection.
 """
 
+import os
+from collections.abc import Callable
+from importlib.util import find_spec
+
 import pytest
 from fastapi.testclient import TestClient
-from hypothesis import given, settings
-from hypothesis import strategies as st
 
-import app as app_mod
-from tests.test_helpers import skip_if_no_plate_micros
+from tests.test_plate_targets_micro_coverage import install_plate_food_lookups
+
+
+def _plate_profiles(test: Callable[..., None]) -> Callable[..., None]:
+    # Hosted ci-lite pre-commit lacks Hypothesis. Run the same assertions there
+    # without hiding a broken installation or a missing transitive dependency.
+    if (
+        os.getenv("CI") == "true"
+        and os.getenv("GITHUB_ACTIONS") == "true"
+        and os.getenv("PRE_COMMIT") == "1"
+        and find_spec("hypothesis") is None
+    ):
+        return pytest.mark.parametrize(
+            ("sex", "age", "height_cm", "weight_kg", "activity", "goal"),
+            [
+                ("female", 18, 150.0, 45.0, "sedentary", "loss"),
+                ("male", 65, 200.0, 120.0, "very_active", "gain"),
+                ("female", 65, 200.0, 45.0, "light", "maintain"),
+                ("male", 18, 150.0, 120.0, "active", "loss"),
+                ("female", 34, 168.5, 62.5, "moderate", "gain"),
+                ("male", 45, 175.5, 78.5, "moderate", "maintain"),
+            ],
+        )(test)
+
+    from hypothesis import given, settings
+    from hypothesis import strategies as st
+
+    return given(
+        sex=st.sampled_from(["male", "female"]),
+        age=st.integers(min_value=18, max_value=65),
+        height_cm=st.floats(min_value=150.0, max_value=200.0),
+        weight_kg=st.floats(min_value=45.0, max_value=120.0),
+        activity=st.sampled_from(["sedentary", "light", "moderate", "active", "very_active"]),
+        goal=st.sampled_from(["loss", "maintain", "gain"]),
+    )(settings(deadline=None)(test))
 
 
 @pytest.fixture(autouse=True)
 def _premium_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("API_KEY", "test_key")
+    install_plate_food_lookups(monkeypatch)
     monkeypatch.setenv("FEATURE_PREMIUM_NUTRITION", "true")
 
 
@@ -23,19 +58,12 @@ def _premium_env(monkeypatch: pytest.MonkeyPatch) -> None:
 class TestPlateTargetsMicrosHypothesis:
     """Hypothesis-based tests for Plate → Targets micros integration."""
 
-    def setup_method(self):
-        """Set up test environment."""
-        self.client = TestClient(app_mod.app)
+    @pytest.fixture(autouse=True)
+    def _bind_client(self, client: TestClient, pro_headers: dict[str, str]) -> None:
+        self.client = client
+        self.pro_headers = pro_headers
 
-    @given(
-        sex=st.sampled_from(["male", "female"]),
-        age=st.integers(min_value=18, max_value=65),
-        height_cm=st.floats(min_value=150.0, max_value=200.0),
-        weight_kg=st.floats(min_value=45.0, max_value=120.0),
-        activity=st.sampled_from(["sedentary", "light", "moderate", "active", "very_active"]),
-        goal=st.sampled_from(["loss", "maintain", "gain"]),
-    )
-    @settings(deadline=None)
+    @_plate_profiles
     def test_plate_targets_micros_integration_hypothesis(
         self,
         sex: str,
@@ -44,7 +72,7 @@ class TestPlateTargetsMicrosHypothesis:
         weight_kg: float,
         activity: str,
         goal: str,
-    ):
+    ) -> None:
         """Test Plate → Targets micros integration with Hypothesis."""
         base_payload = {
             "sex": sex,
@@ -57,11 +85,12 @@ class TestPlateTargetsMicrosHypothesis:
 
         # Step 1: Generate plate
         plate_resp = self.client.post(
-            "/api/v1/premium/plate",
+            "/api/v1/pro/nutrition/plate",
             json=base_payload,
-            headers={"X-API-Key": "test_key"},
+            headers=self.pro_headers,
         )
         assert plate_resp.status_code == 200
+        assert plate_resp.headers["content-type"].startswith("application/json")
         plate_data = plate_resp.json()
 
         # Step 2: Generate targets
@@ -71,11 +100,12 @@ class TestPlateTargetsMicrosHypothesis:
             "lang": "en",
         }
         targets_resp = self.client.post(
-            "/api/v1/premium/targets",
+            "/api/v1/pro/nutrition/targets",
             json=targets_payload,
-            headers={"X-API-Key": "test_key"},
+            headers=self.pro_headers,
         )
         assert targets_resp.status_code == 200
+        assert targets_resp.headers["content-type"].startswith("application/json")
         targets_data = targets_resp.json()
 
         # Step 3: Verify both have micros data
@@ -85,23 +115,13 @@ class TestPlateTargetsMicrosHypothesis:
         plate_micros = plate_data["day_micros"]
         target_micros = targets_data["priority_micros"]
 
-        # Both should have micronutrient data
-        # Plate day_micros may be empty if ingredients/recipes are not found (acceptable)
-        skip_if_no_plate_micros(plate_micros)
+        assert plate_micros["iron_mg"] == 6.0
 
         # Check for common micronutrients
         common_micros = set(plate_micros.keys()) & set(target_micros.keys())
         assert len(common_micros) > 0, "No common micronutrients between plate and targets"
 
-    @given(
-        sex=st.sampled_from(["male", "female"]),
-        age=st.integers(min_value=18, max_value=65),
-        height_cm=st.floats(min_value=150.0, max_value=200.0),
-        weight_kg=st.floats(min_value=45.0, max_value=120.0),
-        activity=st.sampled_from(["sedentary", "light", "moderate", "active", "very_active"]),
-        goal=st.sampled_from(["loss", "maintain", "gain"]),
-    )
-    @settings(deadline=None)
+    @_plate_profiles
     def test_fe_ca_mg_k_coverage_hypothesis(
         self,
         sex: str,
@@ -110,7 +130,7 @@ class TestPlateTargetsMicrosHypothesis:
         weight_kg: float,
         activity: str,
         goal: str,
-    ):
+    ) -> None:
         """Test Fe/Ca/Mg/K coverage between plate and targets with Hypothesis."""
         base_payload = {
             "sex": sex,
@@ -123,11 +143,12 @@ class TestPlateTargetsMicrosHypothesis:
 
         # Generate plate
         plate_resp = self.client.post(
-            "/api/v1/premium/plate",
+            "/api/v1/pro/nutrition/plate",
             json=base_payload,
-            headers={"X-API-Key": "test_key"},
+            headers=self.pro_headers,
         )
         assert plate_resp.status_code == 200
+        assert plate_resp.headers["content-type"].startswith("application/json")
         plate_data = plate_resp.json()
 
         # Generate targets
@@ -137,19 +158,19 @@ class TestPlateTargetsMicrosHypothesis:
             "lang": "en",
         }
         targets_resp = self.client.post(
-            "/api/v1/premium/targets",
+            "/api/v1/pro/nutrition/targets",
             json=targets_payload,
-            headers={"X-API-Key": "test_key"},
+            headers=self.pro_headers,
         )
         assert targets_resp.status_code == 200
+        assert targets_resp.headers["content-type"].startswith("application/json")
         targets_data = targets_resp.json()
 
         # Check Fe/Ca/Mg/K coverage
         plate_micros = plate_data["day_micros"]
         target_micros = targets_data["priority_micros"]
 
-        # Skip if plate_micros is empty (recipe lookup may have failed)
-        skip_if_no_plate_micros(plate_micros)
+        assert plate_micros["iron_mg"] == 6.0
 
         # Key micronutrients to check
         key_micros = ["iron", "calcium", "magnesium", "potassium"]
@@ -171,21 +192,10 @@ class TestPlateTargetsMicrosHypothesis:
                 if alias in target_micros:
                     target_value = target_micros[alias]
 
-            # If both have it, values should be reasonable
-            if plate_value is not None and target_value is not None:
-                # Values should be positive
-                assert plate_value > 0, f"{micro} plate value should be positive: {plate_value}"
-                assert target_value > 0, f"{micro} target value should be positive: {target_value}"
+            assert plate_value is not None and plate_value > 0, micro
+            assert target_value is not None and target_value > 0, micro
 
-    @given(
-        sex=st.sampled_from(["male", "female"]),
-        age=st.integers(min_value=18, max_value=65),
-        height_cm=st.floats(min_value=150.0, max_value=200.0),
-        weight_kg=st.floats(min_value=45.0, max_value=120.0),
-        activity=st.sampled_from(["sedentary", "light", "moderate", "active", "very_active"]),
-        goal=st.sampled_from(["loss", "maintain", "gain"]),
-    )
-    @settings(deadline=None)
+    @_plate_profiles
     def test_day_micros_structure_hypothesis(
         self,
         sex: str,
@@ -194,7 +204,7 @@ class TestPlateTargetsMicrosHypothesis:
         weight_kg: float,
         activity: str,
         goal: str,
-    ):
+    ) -> None:
         """Test day_micros structure and completeness with Hypothesis."""
         payload = {
             "sex": sex,
@@ -207,9 +217,10 @@ class TestPlateTargetsMicrosHypothesis:
 
         # Generate plate
         plate_resp = self.client.post(
-            "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+            "/api/v1/pro/nutrition/plate", json=payload, headers=self.pro_headers
         )
         assert plate_resp.status_code == 200
+        assert plate_resp.headers["content-type"].startswith("application/json")
         plate_data = plate_resp.json()
 
         # Check day_micros structure
@@ -218,8 +229,7 @@ class TestPlateTargetsMicrosHypothesis:
 
         # Should be a dictionary
         assert isinstance(day_micros, dict)
-        # Skip if day_micros is empty (recipe lookup may have failed)
-        skip_if_no_plate_micros(day_micros)
+        assert day_micros["iron_mg"] == 6.0
 
         # Check that values are numeric and positive
         for micro_name, micro_value in day_micros.items():
@@ -246,15 +256,7 @@ class TestPlateTargetsMicrosHypothesis:
             found_micros
         ), f"Should have at least some common micronutrients, found: {list(day_micros.keys())}"
 
-    @given(
-        sex=st.sampled_from(["male", "female"]),
-        age=st.integers(min_value=18, max_value=65),
-        height_cm=st.floats(min_value=150.0, max_value=200.0),
-        weight_kg=st.floats(min_value=45.0, max_value=120.0),
-        activity=st.sampled_from(["sedentary", "light", "moderate", "active", "very_active"]),
-        goal=st.sampled_from(["loss", "maintain", "gain"]),
-    )
-    @settings(deadline=None)
+    @_plate_profiles
     def test_plate_targets_calorie_alignment_hypothesis(
         self,
         sex: str,
@@ -263,7 +265,7 @@ class TestPlateTargetsMicrosHypothesis:
         weight_kg: float,
         activity: str,
         goal: str,
-    ):
+    ) -> None:
         """Test calorie alignment between plate and targets with Hypothesis."""
         base_payload = {
             "sex": sex,
@@ -276,11 +278,12 @@ class TestPlateTargetsMicrosHypothesis:
 
         # Generate plate
         plate_resp = self.client.post(
-            "/api/v1/premium/plate",
+            "/api/v1/pro/nutrition/plate",
             json=base_payload,
-            headers={"X-API-Key": "test_key"},
+            headers=self.pro_headers,
         )
         assert plate_resp.status_code == 200
+        assert plate_resp.headers["content-type"].startswith("application/json")
         plate_data = plate_resp.json()
 
         # Generate targets
@@ -290,11 +293,12 @@ class TestPlateTargetsMicrosHypothesis:
             "lang": "en",
         }
         targets_resp = self.client.post(
-            "/api/v1/premium/targets",
+            "/api/v1/pro/nutrition/targets",
             json=targets_payload,
-            headers={"X-API-Key": "test_key"},
+            headers=self.pro_headers,
         )
         assert targets_resp.status_code == 200
+        assert targets_resp.headers["content-type"].startswith("application/json")
         targets_data = targets_resp.json()
 
         # Check calorie alignment
@@ -316,15 +320,7 @@ class TestPlateTargetsMicrosHypothesis:
             f"(plate: {plate_kcal}, target: {target_kcal})"
         )
 
-    @given(
-        sex=st.sampled_from(["male", "female"]),
-        age=st.integers(min_value=18, max_value=65),
-        height_cm=st.floats(min_value=150.0, max_value=200.0),
-        weight_kg=st.floats(min_value=45.0, max_value=120.0),
-        activity=st.sampled_from(["sedentary", "light", "moderate", "active", "very_active"]),
-        goal=st.sampled_from(["loss", "maintain", "gain"]),
-    )
-    @settings(deadline=None)
+    @_plate_profiles
     def test_plate_targets_macro_alignment_hypothesis(
         self,
         sex: str,
@@ -333,7 +329,7 @@ class TestPlateTargetsMicrosHypothesis:
         weight_kg: float,
         activity: str,
         goal: str,
-    ):
+    ) -> None:
         """Test macro alignment between plate and targets with Hypothesis."""
         base_payload = {
             "sex": sex,
@@ -346,11 +342,12 @@ class TestPlateTargetsMicrosHypothesis:
 
         # Generate plate
         plate_resp = self.client.post(
-            "/api/v1/premium/plate",
+            "/api/v1/pro/nutrition/plate",
             json=base_payload,
-            headers={"X-API-Key": "test_key"},
+            headers=self.pro_headers,
         )
         assert plate_resp.status_code == 200
+        assert plate_resp.headers["content-type"].startswith("application/json")
         plate_data = plate_resp.json()
 
         # Generate targets
@@ -360,11 +357,12 @@ class TestPlateTargetsMicrosHypothesis:
             "lang": "en",
         }
         targets_resp = self.client.post(
-            "/api/v1/premium/targets",
+            "/api/v1/pro/nutrition/targets",
             json=targets_payload,
-            headers={"X-API-Key": "test_key"},
+            headers=self.pro_headers,
         )
         assert targets_resp.status_code == 200
+        assert targets_resp.headers["content-type"].startswith("application/json")
         targets_data = targets_resp.json()
 
         # Check macro alignment
@@ -390,7 +388,7 @@ class TestPlateTargetsMicrosHypothesis:
                     f"(plate: {plate_val}, target: {target_val})"
                 )
 
-    def test_plate_targets_micros_comprehensive_coverage(self):
+    def test_plate_targets_micros_comprehensive_coverage(self) -> None:
         """Test comprehensive micros coverage between plate and targets."""
         # Test with different profiles to ensure comprehensive coverage
         test_profiles = [
@@ -423,9 +421,10 @@ class TestPlateTargetsMicrosHypothesis:
         for profile in test_profiles:
             # Generate plate
             plate_resp = self.client.post(
-                "/api/v1/premium/plate", json=profile, headers={"X-API-Key": "test_key"}
+                "/api/v1/pro/nutrition/plate", json=profile, headers=self.pro_headers
             )
             assert plate_resp.status_code == 200
+            assert plate_resp.headers["content-type"].startswith("application/json")
             plate_data = plate_resp.json()
 
             # Generate targets
@@ -435,19 +434,19 @@ class TestPlateTargetsMicrosHypothesis:
                 "lang": "en",
             }
             targets_resp = self.client.post(
-                "/api/v1/premium/targets",
+                "/api/v1/pro/nutrition/targets",
                 json=targets_payload,
-                headers={"X-API-Key": "test_key"},
+                headers=self.pro_headers,
             )
             assert targets_resp.status_code == 200
+            assert targets_resp.headers["content-type"].startswith("application/json")
             targets_data = targets_resp.json()
 
             # Check comprehensive micros coverage
             plate_micros = plate_data["day_micros"]
             target_micros = targets_data["priority_micros"]
 
-            # Skip if plate_micros is empty (recipe lookup may have failed)
-            skip_if_no_plate_micros(plate_micros)
+            assert plate_micros["iron_mg"] == 6.0
 
             # Should have substantial micros data
             assert (

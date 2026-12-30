@@ -77,7 +77,7 @@ def _run(identity: int, revision: str) -> dict[str, Any]:
         ("historical-plan", "AM_publication_exact_upstream"),
     ],
 )
-@pytest.mark.parametrize("number", [2513, 2508])
+@pytest.mark.parametrize("number", [2513, 2508, 2507])
 def test_publication_binds_real_squash_and_same_h_inputs(
     number: int,
     monkeypatch: pytest.MonkeyPatch,
@@ -86,7 +86,20 @@ def test_publication_binds_real_squash_and_same_h_inputs(
     fault: str,
     diagnostic: str,
 ) -> None:
-    if number == 2508:
+    if number == 2507:
+        from tests.test_alertmanager_compress_admission import (
+            _otel_main_environment,
+            _select_synthetic_otel,
+        )
+
+        selected = _select_synthetic_otel(monkeypatch)
+        _otel_main_environment(monkeypatch, _H, "alertmanager-main-publication")
+        base = am._ALERT_OTEL_BASE
+        epoch = am._ALERT_OTEL_EPOCH
+        if fault == "other-base":
+            diagnostic = "AM_otel_PR2507_exact_tree_parent"
+    elif number == 2508:
+        monkeypatch.setattr(am, "_ALERT_ACCEPTED_CANDIDATE", am._ALERT_HISTORICAL_2508)
         selected = am._alertmanager_accepted_producer()
         base = am._ALERT_XNET064_BASE
         epoch = am._ALERT_XNET064_EPOCH
@@ -105,7 +118,11 @@ def test_publication_binds_real_squash_and_same_h_inputs(
     }.items():
         monkeypatch.setenv(name, value)
     pr = _merged_pr()
-    if number == 2508:
+    if number == 2507:
+        pr["number"] = number
+        pr["head"].update(ref=am._ALERT_OTEL_BRANCH, sha="f" * 40)
+        pr["base"]["sha"] = base
+    elif number == 2508:
         pr["number"] = number
         pr["head"].update(ref=am._ALERT_XNET064_BRANCH, sha=selected["source"])
         pr["base"]["sha"] = base
@@ -126,6 +143,9 @@ def test_publication_binds_real_squash_and_same_h_inputs(
         "/actions/runs/31": run,
         "/git/commits/" + _H: {"sha": _H, "parents": [{"sha": parent}]},
     }
+    if number == 2507:
+        responses["/git/commits/" + _H]["tree"] = {"sha": "d" * 40}
+        responses["/git/commits/" + "f" * 40] = {"sha": "f" * 40, "tree": {"sha": "d" * 40}}
     args = Namespace(alertmanager_pr=2494 if fault == "old-pr" else number, source_sha=_H)
     for i, kind in enumerate(("qualification", "support", "candidate"), start=1):
         responses[f"/actions/artifacts/{i}"] = {"digest": "sha256:" + str(i) * 64}
@@ -149,7 +169,11 @@ def test_publication_binds_real_squash_and_same_h_inputs(
     read = Mock(return_value={"source": _H})
     monkeypatch.setattr(am, "_alertmanager_authenticated_inputs", read)
     if fault == "historical-plan":
-        epoch = am._ALERT_COMPRESS_EPOCH if number == 2508 else am._ALERT_XNET062_METADATA_EPOCH
+        epoch = {
+            2507: am._ALERT_XNET064_EPOCH,
+            2508: am._ALERT_COMPRESS_EPOCH,
+            2513: am._ALERT_XNET062_METADATA_EPOCH,
+        }[number]
     inspected = {"root_inputs": {}, "plan": {"derivation_epoch": epoch}}
     monkeypatch.setattr(am, "_alertmanager_qualified_payload", Mock(return_value=inspected))
     monkeypatch.setattr(am, "_alertmanager_upstream_identity", Mock(return_value="0.34.2"))
@@ -175,17 +199,46 @@ def test_publication_binds_real_squash_and_same_h_inputs(
 
 
 @pytest.mark.parametrize("with_h", [False, True])
+@pytest.mark.parametrize("number", [2513, 2507])
 def test_ordinary_reader_never_reuses_2503_publication(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, selection: dict[str, Any], with_h: bool
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    selection: dict[str, Any],
+    with_h: bool,
+    number: int,
 ) -> None:
     historical = _run(45309200335, am._ALERT_PRIOR_REPAIR_MERGES[2503])
     runs = [historical, _run(31, _H)] if with_h else [historical]
+    pr = _merged_pr()
+    if number == 2507:
+        from tests.test_alertmanager_compress_admission import _select_synthetic_otel
+
+        selection = _select_synthetic_otel(monkeypatch)
+        pr["number"] = number
+        pr["head"].update(ref=am._ALERT_OTEL_BRANCH, sha="f" * 40)
+        pr["base"]["sha"] = am._ALERT_OTEL_BASE
+        # The prior H was a successful build. Its publication failed before copying.
+        runs.extend(
+            [
+                _run(50480918661, am._ALERT_OTEL_BASE),
+                dict(_run(50487486456, am._ALERT_OTEL_BASE), conclusion="failure"),
+                dict(_run(48, _H), conclusion="failure"),
+            ]
+        )
     endpoint = _REPO + "/actions/workflows/cd.yml"
     listing = endpoint + "/runs?branch=main&event=workflow_dispatch&head_sha=" + _H
     jobs = _REPO + "/actions/runs/31/attempts/1/jobs"
     api = Mock()
     api.json.side_effect = {
-        _REPO + "/pulls/2513": _merged_pr(),
+        _REPO + f"/pulls/{number}": pr,
+        _REPO
+        + "/git/commits/"
+        + _H: {
+            "sha": _H,
+            "tree": {"sha": "d" * 40},
+            "parents": [{"sha": am._ALERT_OTEL_BASE}],
+        },
+        _REPO + "/git/commits/" + "f" * 40: {"sha": "f" * 40, "tree": {"sha": "d" * 40}},
         endpoint: {"id": 30, "path": ".github/workflows/cd.yml"},
         listing + "&per_page=100&page=1": {"total_count": len(runs)},
         jobs + "?per_page=100&page=1": {"total_count": 1},
@@ -267,3 +320,54 @@ def test_cannot_relabel_previous_0342_as_new(selection: dict[str, Any], key: str
     selection["graph"][key] = deepcopy(am._ALERT_HISTORICAL_0342["graph"][key])
     with pytest.raises(ValueError, match="AM_previous_0342_not_current_subject"):
         am._alertmanager_contract_subject()
+
+
+@pytest.mark.parametrize("selected_pr", [2507, 2508])
+def test_otel_preselection_cannot_publish_or_relabel_the_incumbent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, selected_pr: int
+) -> None:
+    monkeypatch.setenv("ALERTMANAGER_PRODUCER_PR", "2507")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setenv("GITHUB_REF_PROTECTED", "true")
+    monkeypatch.setattr(am, "_ALERT_ACCEPTED_CANDIDATE", am._ALERT_HISTORICAL_2508)
+    incumbent = am._alertmanager_accepted_producer()
+    assert am._alertmanager_repair_owner(incumbent)[0] == 2508
+    api = Mock()
+    args = Namespace(alertmanager_pr=selected_pr, source_sha=_H, alertmanager_candidate_source=_H)
+    with pytest.raises(transport.QualificationError, match="AM_publication_actual_H_selectors"):
+        am._alertmanager_publish(args, api, tmp_path, tmp_path, {}, {"CLEANUP_SECONDS": 45})
+    api.json.assert_not_called()
+    api.raw.assert_not_called()
+    assert am._alertmanager_accepted_producer() == incumbent
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("GITHUB_REF", "refs/heads/codex/obs2a-rolling-staging-30d"),
+        ("GITHUB_REF_PROTECTED", "false"),
+        ("GITHUB_JOB", "alertmanager-candidate-build"),
+        ("ALERTMANAGER_PRODUCER_PR", "2508"),
+        ("GITHUB_RUN_ATTEMPT", "2"),
+        ("GITHUB_WORKFLOW_SHA", _C),
+        ("GITHUB_TRIGGERING_ACTOR", "different"),
+    ],
+)
+def test_otel_publication_requires_protected_main_before_reads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, key: str, value: str
+) -> None:
+    from tests.test_alertmanager_compress_admission import (
+        _otel_main_environment,
+        _select_synthetic_otel,
+    )
+
+    _select_synthetic_otel(monkeypatch)
+    _otel_main_environment(monkeypatch, _H, "alertmanager-main-publication")
+    monkeypatch.setenv(key, value)
+    api = Mock()
+    args = Namespace(alertmanager_pr=2507, source_sha=_H, alertmanager_candidate_source=_H)
+    with pytest.raises(transport.QualificationError, match="AM_publication_actual_H_selectors"):
+        am._alertmanager_publish(args, api, tmp_path, tmp_path, {}, {"CLEANUP_SECONDS": 45})
+    api.json.assert_not_called()
+    api.raw.assert_not_called()
+    api._capture.assert_not_called()

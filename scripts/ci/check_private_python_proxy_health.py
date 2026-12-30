@@ -817,6 +817,17 @@ def probe_project(
     """Probe one canonical Simple API project page."""
     normalized_project = normalize_project_name(project)
     url = project_page_url(index_url, normalized_project)
+    private_pillow = False
+    if normalized_project == "pillow" and expected_version and "+" in expected_version:
+        if __package__:
+            from scripts.ci import install_locked_python_requirements as installer
+        else:
+            import install_locked_python_requirements as installer
+
+        if expected_version == installer.PILLOW_PRIVATE_VERSION:
+            validate_index_url(index_url)
+            private_pillow = True
+            url = installer.PILLOW_BACKPORT_PAGE
     last_detail = ""
     attempts = max(retries, 0) + 1
     for attempt in range(1, attempts + 1):
@@ -955,6 +966,20 @@ def probe_project(
                 status=status,
                 bytes_read=len(body),
             )
+        if private_pillow:
+            try:
+                installer.admitted_pillow_links(body)
+            except (RuntimeError, ValueError):
+                return ProbeResult(
+                    project=project,
+                    normalized_project=normalized_project,
+                    project_url=url,
+                    expected_version=expected_version,
+                    ok=False,
+                    reason="pillow_backport_admission_failed",
+                    status=status,
+                    bytes_read=len(body),
+                )
         if normalized_project == "psycopg-c" and expected_version == "3.3.4":
             if __package__:
                 from scripts.ci.install_locked_python_requirements import (

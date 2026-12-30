@@ -159,7 +159,7 @@ COPY --from=psycopg-wheel-builder /output/psycopg-sdk/ /psycopg-sdk/
 FROM ${PSYCOPG_SDK_PYTHON_IMAGE} AS dev-bootstrap-inputs
 ARG PULSEPLATE_PYTHON_INDEX_URL
 COPY --from=psycopg-sdk /psycopg-sdk/ /opt/psycopg-sdk/
-COPY requirements.txt requirements-dev.txt constraints.txt /input/
+COPY requirements.txt requirements-test.txt requirements-dev.txt constraints.txt /input/
 COPY scripts/ci/install_locked_python_requirements.py scripts/ci/check_private_python_proxy_health.py /tooling/scripts/ci/
 RUN --mount=type=secret,id=pp_py_index,required=false \
     --mount=type=secret,id=pp_netrc,required=false <<'SH'
@@ -176,8 +176,9 @@ test -n "$index"
 python /tooling/scripts/ci/install_locked_python_requirements.py \
     --python-executable /usr/local/bin/python \
     --requirements-file /input/requirements.txt \
+    --test-requirements-file /input/requirements-test.txt \
     --dev-requirements-file /input/requirements-dev.txt \
-    --constraints-file /input/constraints.txt --install-dev \
+    --constraints-file /input/constraints.txt --install-test --install-dev \
     --prefetch-only --wheelhouse-dir /output/dev-wheelhouse \
     --psycopg-sdk /opt/psycopg-sdk --index-url "$index"
 SH
@@ -415,10 +416,10 @@ RUN tar -xzf /tmp/util-linux.tar.gz -C /tmp \
     && install -m 0644 libuuid/COPYING /opt/libuuid/COPYING \
     && (cd /opt/libuuid && sha256sum libuuid.so.1.3.0 > SHA256SUMS)
 
-# CVE-2026-103111: production-only PCRE2 replacement using reviewed source closure.
+# Production and staging share the reviewed PCRE2 release and its SLJIT gitlink.
 FROM sqlite-builder AS pcre2-builder
-COPY build/docker-sources/pcre2-10.49.tar.gz /tmp/pcre2.tar.gz
-COPY build/docker-sources/sljit-de0259c7aaf36aa40cba8014f3fad3edde9307f9.tar.gz /tmp/sljit.tar.gz
+COPY build/docker-sources/pcre2-10.50.tar.gz /tmp/pcre2.tar.gz
+COPY build/docker-sources/sljit-23d64b71b8f5fa51d774a01459770f7e1b68d371.tar.gz /tmp/sljit.tar.gz
 COPY scripts/ci/docker_source_artifacts.json /opt/pcre2/docker_source_artifacts.json
 RUN --network=none python - <<'PYCODE'
 from hashlib import sha3_256
@@ -427,8 +428,8 @@ from pathlib import Path
 
 manifest = json.loads(Path("/opt/pcre2/docker_source_artifacts.json").read_text())
 for name, version in (
-    ("pcre2", "10.49"),
-    ("sljit", "de0259c7aaf36aa40cba8014f3fad3edde9307f9"),
+    ("pcre2", "10.50"),
+    ("sljit", "23d64b71b8f5fa51d774a01459770f7e1b68d371"),
 ):
     records = [record for record in manifest["artifacts"] if record["name"] == name]
     if len(records) != 1 or records[0]["version"] != version:
@@ -447,11 +448,10 @@ RUN --network=none mkdir -p /tmp/pcre2-source /opt/pcre2 \
         --disable-pcre2-32 --disable-pcre2grep-libz --disable-pcre2grep-libbz2 \
         --disable-pcre2test-libreadline \
     && make -j2 libpcre2-8.la \
-    && install -m 0644 .libs/libpcre2-8.so.0.16.1 /opt/pcre2/libpcre2-8.so.0.16.1 \
+    && install -m 0644 .libs/libpcre2-8.so.0.17.0 /opt/pcre2/libpcre2-8.so.0.17.0 \
     && install -m 0644 LICENCE.md /opt/pcre2/PCRE2-LICENCE.md \
-    && install -m 0644 COPYING /opt/pcre2/PCRE2-COPYING \
     && install -m 0644 deps/sljit/LICENSE /opt/pcre2/SLJIT-LICENSE \
-    && (cd /opt/pcre2 && sha256sum libpcre2-8.so.0.16.1 > SHA256SUMS)
+    && (cd /opt/pcre2 && sha256sum libpcre2-8.so.0.17.0 > SHA256SUMS)
 
 # Stage 2: Runtime base stage
 # NOTE: Keep system package manager tools here so the development stage can install tools via apt.
@@ -532,6 +532,10 @@ RUN apt-get update \
         libc-bin \
         libc6 \
         libgnutls30 \
+        libpam-modules \
+        libpam-modules-bin \
+        libpam-runtime \
+        libpam0g \
         libpcre2-8-0 \
         libssl3 \
         libzstd1 \
@@ -543,6 +547,20 @@ RUN apt-get update \
         version="$(dpkg-query -W -f='${Version}' "${package}")" || exit 1; \
         if ! dpkg --compare-versions "${version}" ge "1:4.13.1+dfsg1-0+deb12u1"; then \
             echo "${package} ${version} is below the fixed Bookworm shadow version" >&2; \
+            exit 1; \
+        fi; \
+    done \
+    && native_arch="$(dpkg --print-architecture)" \
+    && test -n "${native_arch}" \
+    && pam_version="$(dpkg-query -W -f='${source:Version}' libpam0g)" \
+    && dpkg --validate-version "${pam_version}" \
+    && dpkg --compare-versions "${pam_version}" ge "1.5.2-6+deb12u3" \
+    && for package in libpam0g libpam-modules libpam-modules-bin libpam-runtime; do \
+        arch="${native_arch}"; \
+        if [ "${package}" = libpam-runtime ]; then arch=all; fi; \
+        row="$(dpkg-query -W -f='${Package} ${Status} ${Architecture} ${source:Package} ${source:Version} ${Version}' "${package}")" || exit 1; \
+        if [ "${row}" != "${package} install ok installed ${arch} pam ${pam_version} ${pam_version}" ]; then \
+            echo "${package} does not match the installed Bookworm PAM release" >&2; \
             exit 1; \
         fi; \
     done \
@@ -603,7 +621,7 @@ WORKDIR /app
 # Copy only necessary application files (exclude frontend, tests, docs)
 COPY --chown=pulseplate:pulseplate app/ ./app/
 COPY --chown=pulseplate:pulseplate core/ ./core/
-COPY --chown=pulseplate:pulseplate legacy_app.py main.py settings.py ./
+COPY --chown=pulseplate:pulseplate main.py settings.py ./
 # Copy root-level modules that app.py imports
 # Note: bmi_core.py is a legacy compatibility shim (no BMI math, delegates to core/bmi/*)
 COPY --chown=pulseplate:pulseplate bmi_core.py bmi_visualization.py nutrition_core.py signed_links.py bodyfat.py ./
@@ -629,7 +647,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)" || exit 1
 
-# Default command (serve ASGI via app.main:app; legacy_app.py is no longer the entrypoint;
+# Default command (serve ASGI via app.main:app;
 # ensure scripts/CI pass DATABASE_URL/API_KEY envs as needed)
 CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
@@ -681,9 +699,9 @@ COPY --from=uuid-builder /opt/libuuid/COPYING /opt/libuuid/SHA256SUMS /opt/libuu
 RUN ln -s libuuid.so.1.3.0 /usr/local/lib/libuuid.so.1 && ldconfig
 
 # Preserve retained grep/libselinux consumers with genuinely patched shared PCRE2.
-COPY --from=pcre2-builder /opt/pcre2/libpcre2-8.so.0.16.1 /usr/local/lib/libpcre2-8.so.0.16.1
-COPY --from=pcre2-builder /opt/pcre2/PCRE2-LICENCE.md /opt/pcre2/PCRE2-COPYING /opt/pcre2/SLJIT-LICENSE /opt/pcre2/SHA256SUMS /opt/pcre2/docker_source_artifacts.json /usr/local/share/doc/pulseplate-pcre2/
-RUN ln -s libpcre2-8.so.0.16.1 /usr/local/lib/libpcre2-8.so.0 && ldconfig
+COPY --from=pcre2-builder /opt/pcre2/libpcre2-8.so.0.17.0 /usr/local/lib/libpcre2-8.so.0.17.0
+COPY --from=pcre2-builder /opt/pcre2/PCRE2-LICENCE.md /opt/pcre2/SLJIT-LICENSE /opt/pcre2/SHA256SUMS /opt/pcre2/docker_source_artifacts.json /usr/local/share/doc/pulseplate-pcre2/
+RUN ln -s libpcre2-8.so.0.17.0 /usr/local/lib/libpcre2-8.so.0 && ldconfig
 
 # Remove the original package-owned native bytes after the genuine replacements exist.
 RUN dpkg --purge --force-depends --force-remove-essential \
@@ -1010,6 +1028,8 @@ SH
 RUN <<'SH'
 set -eu
 (cd /usr/local/lib && sha256sum --check /usr/local/share/doc/pulseplate-pcre2/SHA256SUMS)
+test -s /usr/local/share/doc/pulseplate-pcre2/PCRE2-LICENCE.md
+test -s /usr/local/share/doc/pulseplate-pcre2/SLJIT-LICENSE
 for interpreter in /usr/local/bin/python /opt/venv/bin/python; do
     "$interpreter" - <<'PYCODE'
 import ctypes as c
@@ -1021,7 +1041,7 @@ lib = c.CDLL("libpcre2-8.so.0")
 lib.pcre2_config_8.argtypes = [c.c_uint32, c.c_void_p]
 lib.pcre2_config_8.restype = c.c_int
 version = c.create_string_buffer(64)
-if lib.pcre2_config_8(11, version) <= 0 or not version.value.startswith(b"10.49 "):
+if lib.pcre2_config_8(11, version) <= 0 or not version.value.startswith(b"10.50 "):
     raise SystemExit("PCRE2 replacement version mismatch")
 for key in (1, 9):  # Native PCRE2_CONFIG_JIT and PCRE2_CONFIG_UNICODE.
     enabled = c.c_uint32()
@@ -1112,7 +1132,7 @@ with tempfile.TemporaryDirectory() as directory:
         if label.value is not None:
             selinux.freecon(c.cast(label, c.c_void_p))
         selinux.selabel_close(handle)
-expected = Path("/usr/local/lib/libpcre2-8.so.0.16.1").resolve()
+expected = Path("/usr/local/lib/libpcre2-8.so.0.17.0").resolve()
 loaded = {
     Path(line.rsplit(maxsplit=1)[-1]).resolve()
     for line in Path("/proc/self/maps").read_text().splitlines()
@@ -1321,8 +1341,7 @@ RUN test -f /opt/psycopg-sdk/psycopg-c-sdk.json \
     && install -d -o pulseplate -g pulseplate /app/.venv
 
 # Install development dependencies
-# Copy both requirements files as requirements-dev.txt includes requirements.txt via -r
-COPY requirements.txt requirements-dev.txt constraints.txt ./
+COPY requirements.txt requirements-test.txt requirements-dev.txt constraints.txt ./
 COPY scripts/ci/check_python_startup_hooks.py scripts/ci/install_locked_python_requirements.py /tooling/scripts/ci/
 # SECURITY NOTE: Do NOT uninstall setuptools/wheel in development stage.
 # They are required runtime dependencies of pip-tools for lockfile generation (pip-compile).
@@ -1330,10 +1349,11 @@ COPY scripts/ci/check_python_startup_hooks.py scripts/ci/install_locked_python_r
 RUN --network=none /opt/venv/bin/python /tooling/scripts/ci/install_locked_python_requirements.py \
     --python-executable /opt/venv/bin/python \
     --requirements-file requirements.txt \
+    --test-requirements-file requirements-test.txt \
     --dev-requirements-file requirements-dev.txt \
     --guard-script /tooling/scripts/ci/check_python_startup_hooks.py \
     --constraints-file constraints.txt \
-    --install-dev \
+    --install-test --install-dev \
     --psycopg-sdk /opt/psycopg-sdk \
     --wheelhouse-dir /opt/dev-wheelhouse \
     --consume-only \
@@ -1349,6 +1369,6 @@ RUN apt-get update && apt-get install -y \
 # Switch back to non-root user
 USER pulseplate
 
-# Override command for development (serve ASGI via app.main:app; legacy_app.py is no longer
-# the entrypoint; ensure scripts/CI pass DATABASE_URL/API_KEY envs as needed)
+# Override command for development (serve ASGI via app.main:app;
+# ensure scripts/CI pass DATABASE_URL/API_KEY envs as needed)
 CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]

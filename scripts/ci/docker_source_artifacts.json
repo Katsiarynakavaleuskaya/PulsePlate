@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "generated_at": "2026-10-04",
-  "review_by": "2026-12-31",
-  "reason": "Manual source review 2026-12-02. Retain util-linux libuuid, PCRE2 and its pinned SLJIT, the PostgreSQL GSS-disabled client and the Alertmanager source/UI pair. Replace SQLite with 3.54.1, zlib with signed 1.4, ncurses with signed 6.6-20261121 and OpenSSL with signed 3.5.10. See RUNBOOK_AGENT.md, December 2 source review, for per-source provenance, applicability and reassessment triggers. Prior deadlines and historical producer bindings retain their original meaning.",
+  "review_by": "2027-01-31",
+  "reason": "Manual source review 2026-12-27. Replace PCRE2 10.49 with 10.50 and select SLJIT from its signed release tree. Retain SQLite, util-linux libuuid, zlib, ncurses, OpenSSL for the reviewed TLS consumers, GSS-disabled PostgreSQL libpq and the Alertmanager source/UI pair. See RUNBOOK_AGENT.md, December 27 source review, for per-source evidence and reassessment triggers. Preserve prior deadlines and historical producer bindings.",
   "artifacts": [
     {
       "name": "sqlite-autoconf",
@@ -48,34 +48,34 @@
     },
     {
       "name": "pcre2",
-      "version": "10.49",
-      "filename": "pcre2-10.49.tar.gz",
-      "url": "https://codeload.github.com/PCRE2Project/pcre2/legacy.tar.gz/refs/tags/pcre2-10.49",
+      "version": "10.50",
+      "filename": "pcre2-10.50.tar.gz",
+      "url": "https://codeload.github.com/PCRE2Project/pcre2/legacy.tar.gz/refs/tags/pcre2-10.50",
       "sha3_256_parts": [
-        "6510970e",
-        "92ea9410",
-        "b44f85c6",
-        "06c389c3",
-        "473ba05d",
-        "2d6338f0",
-        "ce763cc4",
-        "ccaa382c"
+        "e6a39c15",
+        "d93b34de",
+        "4ad150d8",
+        "4b0d3c83",
+        "4c37abd8",
+        "db2f0120",
+        "222edcb0",
+        "8d737773"
       ]
     },
     {
       "name": "sljit",
-      "version": "de0259c7aaf36aa40cba8014f3fad3edde9307f9",
-      "filename": "sljit-de0259c7aaf36aa40cba8014f3fad3edde9307f9.tar.gz",
-      "url": "https://codeload.github.com/zherczeg/sljit/legacy.tar.gz/de0259c7aaf36aa40cba8014f3fad3edde9307f9",
+      "version": "23d64b71b8f5fa51d774a01459770f7e1b68d371",
+      "filename": "sljit-23d64b71b8f5fa51d774a01459770f7e1b68d371.tar.gz",
+      "url": "https://codeload.github.com/zherczeg/sljit/legacy.tar.gz/23d64b71b8f5fa51d774a01459770f7e1b68d371",
       "sha3_256_parts": [
-        "7ad00681",
-        "4d4d9c69",
-        "8832b145",
-        "41634b9c",
-        "c12039ba",
-        "e7b3bb54",
-        "7909fda5",
-        "1ee11a80"
+        "10dfe10a",
+        "f7623dac",
+        "0f654a34",
+        "2310f3e3",
+        "f2b231e3",
+        "475b22c4",
+        "ab099246",
+        "3dda7541"
       ]
     },
     {

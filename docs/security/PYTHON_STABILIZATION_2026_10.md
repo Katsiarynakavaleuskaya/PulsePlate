@@ -1043,6 +1043,71 @@ before locked-profile installation. Its later native-host snapshot records pip
 26.2.2 and ninety packages. This is the isolated build profile, not every
 application environment, a second CA-hash observation or a fresh audit.
 
+### December 19 reassessment of the six AM05 sites
+
+The owner authorized a correction or extension for the four
+checkpoint reader sites and the two OPS context sites in
+[PR #2507](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2507).
+There is no evidence of a timely November 23 review. This late reassessment
+supersedes the December 21 deadline only for these six comments.
+The three Alertmanager helper decisions remain separate.
+
+The coordinator chose a one-month extension and set **2027-01-04** for
+manual review by the security auditor and development operator. They must
+remove each annotation by **2027-01-21 inclusive**. The calendar guard
+rejects the removal date on January 22. It does not enforce the manual review.
+Review earlier on a change to the call, executable, caller, pin, environment,
+timeout, stream handling, failure contract, scanner finding or control result.
+No automatic renewal applies.
+
+| Site | Why the operation remains | Control to preserve |
+| --- | --- | --- |
+| `scripts/verify_premium_alias_telemetry.py:16` B404 | The synchronous reader uses the process API and its exception types independently of the asynchronous Docker observer. | Keep reader startup isolated from deployment imports. |
+| `scripts/verify_premium_alias_telemetry.py:1072` B603 | The canonical reader selects the reference before the first Compose call. | Use fixed Python arguments, a 30-second timeout and fail before Docker if reading or validation fails. The annotation closes at line 1091. |
+| `scripts/ops/notify_premium_alias_checkpoint_failure.py:11` B404 | The failure notifier uses the process API for its separate manifest check and error handling. | Keep one isolated reader before starting the notification clock. |
+| `scripts/ops/notify_premium_alias_checkpoint_failure.py:124` B603 | Every send attempt needs the same validated reference. | Keep the 10-second bound and reject invalid output before any send. The annotation closes at line 143. |
+| `scripts/ops/ops_context_report.py:11` B404 | The context report delegates commit recognition to system Git and handles its process errors. | Reading HEAD text alone cannot establish commit identity. |
+| `scripts/ops/ops_context_report.py:229` B603 | Git checks `HEAD^{commit}` with replacement objects disabled. | Keep the absolute system binary, fixed argv, cwd and environment, five-second timeout and closed input and diagnostics through line 243. Lines 244 and 245 check ASCII output, return status and SHA format. |
+
+Both manifest readers use `sys.executable -I -S`, a fixed file-relative
+helper, the selected manifest, PATH and LANG only, and closed input and
+diagnostics. They check the 512-byte limit after capture. Later Compose
+processes inherit the deployment environment with the selected reference.
+An in-process import would lose startup isolation. Changing process APIs
+alone would leave the same operation. Each exception must be removed when
+its operation retires or a verified equivalent preserves these guarantees.
+
+The reference for this reassessment is Git tree
+`b86efd92834adbba82a62ab6542f1d8a48e36d5a`. The three scripts retain
+their executable syntax. Only the six dates and PR references change.
+Both deployment scripts bind the new verifier and notifier bytes at
+`scripts/deploy.sh:165`–166 and `scripts/deploy_production.sh:1100`–1101.
+Rollback must restore those four pins and the matching scripts together.
+The previous deadlines would then apply.
+
+Run the following controls in the locked development environment.
+
+```sh
+set -- scripts/verify_premium_alias_telemetry.py scripts/ops/notify_premium_alias_checkpoint_failure.py scripts/ops/ops_context_report.py
+python -m bandit -q -f json -o "$OUT/normal.json" "$@"
+python -m bandit --ignore-nosec -q -f json -o "$OUT/exposed.json" "$@"
+```
+
+An ordinary run must return 0 with no findings. The diagnostic run must
+return 1 with exactly the six LOW findings above, each with HIGH confidence.
+Both reports must cover the same three complete files with zero scanner
+errors. Before renewal, Bandit 1.9.4 on Python 3.13.14 covered 3,163 lines.
+It reported zero ordinary findings and exactly these six diagnostic findings,
+with no scanner errors. The first inventory check exited 1 because it
+expected paths without the native `./` prefix and compared the closing lines
+of the two readers with the starts of the reported calls. Rechecking the
+original JSON against the full operation spans confirmed all six results.
+
+Check the current calendar, absolute binary rules, native Git failure paths,
+both isolated reader startups and rejected manifest cases.
+Retain the reports for the final source and verify the actual pins again
+after any subsequent change.
+
 ## Separate October 27 late dependency unit
 
 This unit retains the original seven-identity snapshot and proof above unchanged.

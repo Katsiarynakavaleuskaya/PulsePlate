@@ -81,7 +81,7 @@ def test_privacy_payload_contains_additive_control_plane_fields() -> None:
     assert "/api/v1/pro/nutrition/plate" in endpoints
     assert "/api/v1/pro/nutrition/bmr" in endpoints
     assert "/api/v1/pro/nutrition/gaps" in endpoints
-    assert "/api/v1/premium/plate" in endpoints
+    assert "/api/v1/premium/plate" not in endpoints
     assert "/api/v1/pro/fitchef/explain" in llm_processing_endpoints
     assert "/api/v1/vip/fitchef/insight" in llm_processing_endpoints
     assert "/api/v1/vip/fitchef/insight" in pseudonymous_endpoints
@@ -196,7 +196,7 @@ def test_transparency_registry_covers_core_healthish_surfaces() -> None:
     assert "/api/v1/pro/nutrition/plate" in nutrition_endpoints
     assert "/api/v1/pro/nutrition/bmr" in nutrition_endpoints
     assert "/api/v1/pro/nutrition/gaps" in nutrition_endpoints
-    assert "/api/v1/premium/plate" in nutrition_endpoints
+    assert "/api/v1/premium/plate" not in nutrition_endpoints
     fitchef_surface = registry["fitchef_structured_v1"]
     fitchef_endpoints = cast(list[str], fitchef_surface["endpoints"])
     assert fitchef_surface["analysis_kind"] == "automated AI-assisted wellness coaching structure"
