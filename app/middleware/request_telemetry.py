@@ -36,6 +36,14 @@ from app.telemetry.vault import store_capture_artifact
 
 logger = logging.getLogger(__name__)
 MAX_CAPTURED_BODY_BYTES = 16_384
+_ACCOUNT_PATHS = frozenset(
+    {
+        "/api/v1/auth/apple/start",
+        "/api/v1/auth/apple/exchange",
+        "/api/v1/auth/logout",
+        "/api/v1/account/me",
+    }
+)
 UNMATCHED_ROUTE_LABEL = "<unmatched_route>"
 KNOWN_CLIENT_PLATFORMS = {"web", "ios", "android"}
 KNOWN_TIERS = {"free", "pro", "vip"}
@@ -252,7 +260,15 @@ async def request_telemetry_middleware(request: Request, call_next: Any) -> Resp
     """Record lightweight request spans and rare encrypted capture pointers."""
 
     start = time.perf_counter()
-    cloned_request, request_preview = _clone_request_with_preview_buffer(request)
+    # ASGI servers may include the mount prefix in path. Keep account traffic
+    # metadata-only even if parsing or authentication fails before routing.
+    path = request.scope["path"].rstrip("/")
+    root_path = request.scope.get("root_path", "").rstrip("/")
+    metadata_only = path in _ACCOUNT_PATHS or path.removeprefix(root_path) in _ACCOUNT_PATHS
+    if metadata_only:
+        cloned_request, request_preview = request, bytearray()
+    else:
+        cloned_request, request_preview = _clone_request_with_preview_buffer(request)
     response: Response | None = None
     error: Exception | None = None
 
@@ -312,6 +328,10 @@ async def request_telemetry_middleware(request: Request, call_next: Any) -> Resp
             if not capture_requested and sample_decision.capture_full:
                 capture_requested = True
                 capture_reasons.append("sampled")
+
+            if metadata_only or route_template in _ACCOUNT_PATHS:
+                capture_requested = False
+                capture_reasons.clear()
 
             attributes: dict[str, Any] = {
                 "http.method": request.method.upper(),
