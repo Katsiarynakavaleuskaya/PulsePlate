@@ -740,6 +740,7 @@ def test_uncertain_commit_restarts_from_approved_bytes(
     tmp_path: Path, offline_store: pg.Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from core.food_sources import catalog_connection as tls
+    from scripts import verify_food_catalog_postgres as cli
 
     tmp_path.chmod(0o700)
     monkeypatch.setattr(tls, "ROOT", tmp_path)
@@ -759,7 +760,9 @@ def test_uncertain_commit_restarts_from_approved_bytes(
     interrupted = False
 
     @contextmanager
-    def session(role: str, schema: pg.Installation | tls.Receipt) -> Iterator[Connection]:
+    def session(
+        role: str, schema: pg.Installation | tls.Receipt, *, shared: bool = False
+    ) -> Iterator[Connection]:
         nonlocal interrupted
         assert schema == saved
         with pg._transaction(role, OFFLINE) as conn:
@@ -793,6 +796,45 @@ def test_uncertain_commit_restarts_from_approved_bytes(
     _deliver(refresh, delivery)
     pending = tls.checkpoint()
     assert pending is not None
+    tls.save_receipt(saved)
+    snapshots = Snapshots(tmp_path / "snapshots")
+    original = snapshots.publish(store, 1, "pro_control")
+    current = snapshots.publish(store, 2, "pro_control")
+    assert original != current
     tls.remember(pending.model_copy(update={"fingerprint": "f" * 64}))
     with pytest.raises(pg.RehearsalError, match="commit_unknown"):
         store.apply(delivery)
+    assert digest(store.read(1)) == original
+    assert cli.main(["verify"]) == 1
+    assert digest(snapshots.pin().catalog) == current
+    with pytest.raises(pg.RehearsalError, match="commit_unknown"):
+        snapshots.activate(store, 1, "pro_control")
+    with pytest.raises(pg.RehearsalError, match="commit_unknown"):
+        snapshots.publish(store, 1, "pro_control", expected=original)
+    assert digest(snapshots.pin().catalog) == current
+
+
+@pytest.mark.parametrize("deadline_role", ["foodpg01_writer", "foodpg01_reader"])
+def test_deadline_is_terminal_even_if_committed(
+    offline_store: pg.Store, deadline_role: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.food_sources.catalog_connection import DeadlineExceeded, Receipt
+
+    original = pg._session
+    attempted: list[str] = []
+
+    @contextmanager
+    def expire_on_exit(role: str, schema: pg.Installation | Receipt) -> Iterator[Connection]:
+        attempted.append(role)
+        with original(role, schema) as conn:
+            yield conn
+        if role == deadline_role:
+            raise DeadlineExceeded("deadline")
+
+    fixed = controls(DATA)
+    with monkeypatch.context() as patch:
+        patch.setattr(pg, "_session", expire_on_exit)
+        with pytest.raises(DeadlineExceeded, match="deadline"):
+            offline_store.apply(fixed)
+    assert attempted[-1] == deadline_role
+    assert offline_store.read(1) == candidate(fixed, None)

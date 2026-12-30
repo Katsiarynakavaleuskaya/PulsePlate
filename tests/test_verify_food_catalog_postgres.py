@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -45,6 +46,7 @@ def test_offline_replay(
     probe.assert_called_once()
     control = candidate(controls(cli._DATA), None)
     store.apply.return_value = store.read.return_value = control
+    store.publication.return_value = nullcontext(lambda: control)
     for action in ("install", "restore", "verify"):
         assert cli.main([action]) == 0
     store.apply.assert_called_once()
@@ -67,3 +69,17 @@ def test_offline_replay(
     store.read.return_value = changed
     assert cli.main(["restore"]) == 1
     assert "control_mismatch" in capsys.readouterr().out
+
+
+def test_elapsed_deadline_never_reports_verified(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A delayed signal from a blocking driver cannot turn a late result into success.
+    clock = MagicMock()
+    clock.monotonic.side_effect = [0.0, 120.0]
+    monkeypatch.setattr(cli, "time", clock)
+    monkeypatch.setattr(cli, "_run", lambda action: {"records": 16})
+    assert cli.main(["install"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["reason"] == "deadline" and report["result"] == "hold"
+    assert "records" not in report

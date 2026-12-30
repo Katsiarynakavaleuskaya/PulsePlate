@@ -234,7 +234,10 @@ matter. An untrusted host administrator can replace both endpoints.
    on `public`. As `postgres`, create schema `foodpg02_guard` containing
    only `identity(marker text PRIMARY KEY)` with one independently generated
    random 64-character lowercase hexadecimal marker. Grant all three roles
-   USAGE on that schema and SELECT on its table. Do not put the marker
+   direct USAGE on that schema and direct SELECT on its table. Only the
+   bootstrap owner issues grants. Reject extra grantees, PUBLIC privileges,
+   delegation and column grants even if effective access looks unchanged.
+   Do not put the marker
    table in the catalog backup.
 4. In a fresh private client mount at `/run/foodpg02` (0700), provide
    `ca.crt`, `marker`, `owner`, `writer` and `reader` as regular 0600
@@ -250,6 +253,8 @@ matter. An untrusted host administrator can replace both endpoints.
    binding. It disables implicit client certificates and password lookup.
    Connection, statement, lock and transaction ceilings are 5, 15, 3 and
    60 seconds respectively. The CLI sets a 120-second process alarm.
+   Treat a deadline as terminal even after a possible commit. Preserve the
+   checkpoint and inspect the generation independently before recovery.
    Keep a supervisor timeout on unattended runs. NullPool releases each
    session before the next one. It does not cap simultaneous processes.
    See the [libpq connection options](https://www.postgresql.org/docs/18/libpq-connect.html).
@@ -339,8 +344,14 @@ An omitted or skipped native case leaves that evidence unknown.
 The client writes `checkpoint.json` while holding the writer transaction
 lock, after complete staging and before COMMIT. Preserve the private
 directory across restarts and share it among cooperating test writers.
-A newer checkpoint with no matching complete generation blocks subsequent
-writes. A lost acknowledgement requires an exact comparison on a fresh
+Before checking the checkpoint, a cooperating reader takes a nonblocking
+shared advisory lock in a separate transaction on the same direct session.
+It starts the repeatable-read data snapshot only after acquisition. A busy
+writer triggers bounded retry. The lock spans reconciliation, export and
+any pointer swap until the physical connection closes. A diagnostic read
+can inspect a generation without granting publication. A checkpoint with
+no matching complete generation blocks writes, publication and activation.
+A lost acknowledgement requires an exact comparison on a fresh
 connection. The timer additionally checks the latest approved bytes and
 their replay against the previous graph. Retain the latest inbox and
 approval files across restarts. If any check fails, stop the test worker,

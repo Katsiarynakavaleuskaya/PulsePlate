@@ -20,6 +20,8 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.pool import NullPool
 
+from core.food_apis.scheduler_runtime import FOOD_UPDATE_ADVISORY_LOCK_KEY
+
 from .catalog_batch import Frozen
 
 ROOT = Path("/run/foodpg02")
@@ -27,11 +29,16 @@ OWNER = "foodpg01_owner"
 WRITER = "foodpg01_writer"
 READER = "foodpg01_reader"
 _ROLES = {OWNER: "owner", WRITER: "writer", READER: "reader"}
+_READ_ONLY = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
 _TRANSIENT_STATES = ("08006", "40001", "40P01", "53300", "55P03", "57P03")
 
 
 class RehearsalError(RuntimeError):
     """Stable diagnostics only. Never interpolate driver exceptions or inputs."""
+
+
+class DeadlineExceeded(RehearsalError):
+    """An operation deadline is terminal even when COMMIT may have succeeded."""
 
 
 class Profile(Frozen):
@@ -216,6 +223,37 @@ WHERE d.datname=current_database() AND d.datname='foodpg02'
 """
 
 
+# Effective privileges alone cannot distinguish an intended direct grant from
+# a redundant PUBLIC or third-party grant. Expand NULL to the server defaults.
+_TARGET_ACL = """
+WITH guard AS (
+  SELECT c.oid, c.relowner, c.relacl, n.nspowner, n.nspacl
+  FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+  WHERE n.nspname='foodpg02_guard' AND c.relname='identity'
+), grants AS (
+  SELECT 'database' AS scope, a.* FROM pg_database d,
+    LATERAL aclexplode(coalesce(d.datacl,acldefault('d',d.datdba))) a
+    WHERE d.datname=current_database()
+  UNION ALL
+  SELECT 'schema', a.* FROM guard g,
+    LATERAL aclexplode(coalesce(g.nspacl,acldefault('n',g.nspowner))) a
+  UNION ALL
+  SELECT 'table', a.* FROM guard g,
+    LATERAL aclexplode(coalesce(g.relacl,acldefault('r',g.relowner))) a
+  UNION ALL
+  SELECT 'column', a.* FROM guard g JOIN pg_attribute col ON col.attrelid=g.oid,
+    LATERAL aclexplode(coalesce(col.attacl,acldefault('c',g.relowner))) a
+)
+SELECT scope, grantee::regrole::text, privilege_type, grantor='postgres'::regrole, is_grantable
+FROM grants WHERE grantee<>'postgres'::regrole OR scope='column'
+"""
+_EXPECTED_ACL = {
+    (scope, role, privilege, True, False)
+    for role in _ROLES
+    for scope, privilege in (("database", "CONNECT"), ("schema", "USAGE"), ("table", "SELECT"))
+} | {("database", OWNER, "CREATE", True, False)}
+
+
 def _options(target: Profile, role: str) -> dict[str, str]:
     secret = _private(_ROLES[role]).decode("ascii").removesuffix("\n")
     if not re.fullmatch("[a-zA-Z0-9]{32,128}", secret):
@@ -244,7 +282,7 @@ def _options(target: Profile, role: str) -> dict[str, str]:
 
 
 @contextmanager
-def connect(target: Profile, role: str) -> Iterator[Connection]:
+def connect(target: Profile, role: str, *, shared: bool = False) -> Iterator[Connection]:
     """Do not leak DBAPI messages. Preserve ambiguous completion for Store.apply."""
     if target != profile() or role not in _ROLES:
         raise RehearsalError("profile_rejected")
@@ -256,10 +294,24 @@ def connect(target: Profile, role: str) -> Iterator[Connection]:
             hide_parameters=True,
         )
         try:
-            with engine.begin() as conn:
-                if role == READER:
-                    conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
-                yield conn
+            with engine.connect() as conn:
+                if shared:
+                    # Acquire in a separate transaction. A SELECT in the data transaction
+                    # would take its snapshot *before* acquiring the lock. NullPool closes
+                    # this physical session, releasing the lock even on rollback.
+                    with conn.begin():
+                        conn.execute(text(_READ_ONLY))
+                        identify(conn, target, READER)
+                        acquired = conn.scalar(
+                            text("SELECT pg_try_advisory_lock_shared(:key)"),
+                            {"key": FOOD_UPDATE_ADVISORY_LOCK_KEY},
+                        )
+                        if acquired is not True:
+                            raise RehearsalError("busy" if acquired is False else "lease_unknown")
+                with conn.begin():
+                    if role == READER:
+                        conn.execute(text(_READ_ONLY))
+                    yield conn
         finally:
             engine.dispose()
     except (OSError, UnicodeError):
@@ -298,4 +350,7 @@ def identify(conn: Connection, target: Profile, role: str) -> tuple[int, int]:
     ).one_or_none()
     if identity is None:
         raise RehearsalError("wrong_target")
+    grants = [tuple(row) for row in conn.execute(text(_TARGET_ACL))]
+    if len(grants) != len(_EXPECTED_ACL) or set(grants) != _EXPECTED_ACL:
+        raise RehearsalError("wrong_grants")
     return identity[0], identity[1]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import random
+from contextlib import nullcontext
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import create_autospec
@@ -24,7 +25,7 @@ DATA = Path(__file__).parents[2] / "data"
 
 def _store(*catalogs: Catalog) -> Store:
     store = create_autospec(Store, instance=True)
-    store.read.side_effect = lambda generation: catalogs[generation - 1]
+    store.publication.side_effect = lambda generation: nullcontext(lambda: catalogs[generation - 1])
     result: Store = store
     return result
 
@@ -182,7 +183,8 @@ def test_publication_cannot_switch_digest_between_reads(tmp_path: Path) -> None:
     assert digest(snapshots.pin().catalog) == original
     (tmp_path / digest(other)).write_text(other.model_dump_json(), encoding="utf-8")
     store = create_autospec(Store, instance=True)
-    store.read.side_effect = [second, other]
+    reads = iter((second, other))
+    store.publication.return_value = nullcontext(lambda: next(reads))
     with pytest.raises(Unavailable, match="generation_changed"):
         snapshots.publish(store, 2, "pro_control")
     assert digest(snapshots.pin().catalog) == original

@@ -20,6 +20,7 @@ from core.recipe_db_new import RecipeDB
 from core.weekly_plan_new import build_week
 
 _DATA = Path(__file__).resolve().parents[1] / "data"
+_DEADLINE_SECONDS = 120
 _ACTIONS = ("probe", "install", "restore", "verify", "offline")
 
 
@@ -73,7 +74,7 @@ def _run(action: str) -> dict[str, object]:
 
 
 def _expired(signum: int, frame: FrameType | None) -> None:
-    raise pg.RehearsalError("deadline")
+    raise tls.DeadlineExceeded("deadline")
 
 
 def main(argv: list[str]) -> int:
@@ -83,7 +84,7 @@ def main(argv: list[str]) -> int:
     action = argv[0]
     start = time.monotonic()
     previous = signal.signal(signal.SIGALRM, _expired)
-    signal.alarm(120)
+    signal.alarm(_DEADLINE_SECONDS)
     report: dict[str, object] = {"action": action, "result": "hold"}
     try:
         report.update(_run(action))
@@ -96,7 +97,10 @@ def main(argv: list[str]) -> int:
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, previous)
-    report["elapsed_ms"] = round((time.monotonic() - start) * 1000)
+    elapsed = time.monotonic() - start
+    if elapsed >= _DEADLINE_SECONDS:
+        report = {"action": action, "result": "hold", "reason": "deadline"}
+    report["elapsed_ms"] = round(elapsed * 1000)
     print(json.dumps(report, sort_keys=True))
     return int(report["result"] != "verified")
 

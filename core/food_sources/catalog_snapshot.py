@@ -163,15 +163,7 @@ class Snapshots:
             raise Unavailable("noncanonical_snapshot")
         return Pin(catalog)
 
-    def publish(
-        self, store: Store, generation: int, source: Source, *, expected: str | None = None
-    ) -> str:
-        catalog = store.read(generation)
-        if catalog.generation != generation:
-            raise Unavailable("wrong_generation")
-        fingerprint: str = digest(catalog)
-        if expected is not None and expected != fingerprint:
-            raise Unavailable("generation_changed")
+    def _export(self, catalog: Catalog, fingerprint: str) -> None:
         raw = catalog.model_dump_json().encode()
         manager = SnapshotManager(self.root)
         target = self.root / fingerprint
@@ -197,25 +189,39 @@ class Snapshots:
         if target.is_symlink() or not target.is_file():
             raise Unavailable("invalid_snapshot")
         manager.validate_snapshot(meta)
-        self.activate(store, generation, source, expected=fingerprint)
-        return fingerprint
+
+    def publish(
+        self, store: Store, generation: int, source: Source, *, expected: str | None = None
+    ) -> str:
+        return self._select(store, generation, source, expected, export=True)
 
     def activate(
         self, store: Store, generation: int, source: Source, *, expected: str | None = None
     ) -> None:
         """Also used to roll back to a prior verified generation."""
-        catalog = store.read(generation)
-        if catalog.generation != generation:
-            raise Unavailable("wrong_generation")
-        fingerprint = digest(catalog)
-        if expected is not None and expected != fingerprint:
-            raise Unavailable("generation_changed")
-        self.pin(fingerprint).planner_inputs(source)
-        with tempfile.NamedTemporaryFile(dir=self.root, delete=False) as staged:
-            try:
-                staged.write(fingerprint.encode("ascii"))
-                staged.flush()
-                os.fsync(staged.fileno())
-                os.replace(staged.name, self.root / "current")
-            finally:
-                Path(staged.name).unlink(missing_ok=True)
+        self._select(store, generation, source, expected, export=False)
+
+    def _select(
+        self, store: Store, generation: int, source: Source, expected: str | None, *, export: bool
+    ) -> str:
+        with store.publication(generation) as read:
+            catalog = read()
+            if catalog.generation != generation:
+                raise Unavailable("wrong_generation")
+            fingerprint: str = digest(catalog)
+            if expected is not None and expected != fingerprint:
+                raise Unavailable("generation_changed")
+            if export:
+                self._export(catalog, fingerprint)
+            self.pin(fingerprint).planner_inputs(source)
+            with tempfile.NamedTemporaryFile(dir=self.root, delete=False) as staged:
+                try:
+                    staged.write(fingerprint.encode("ascii"))
+                    staged.flush()
+                    os.fsync(staged.fileno())
+                    if digest(read()) != fingerprint:
+                        raise Unavailable("generation_changed")
+                    os.replace(staged.name, self.root / "current")
+                finally:
+                    Path(staged.name).unlink(missing_ok=True)
+            return fingerprint

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -80,6 +81,7 @@ def test_closed_profile(sandbox: Path, field: str, value: object) -> None:
 
 def test_private_inputs(sandbox: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     marker = sandbox / "marker"
+    valid = marker.read_bytes()
     marker.chmod(0o644)
     with pytest.raises(tls.RehearsalError, match="profile_rejected"):
         tls.profile()
@@ -87,10 +89,15 @@ def test_private_inputs(sandbox: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     marker.symlink_to(sandbox / "ca.crt")
     with pytest.raises(tls.RehearsalError, match="profile_rejected"):
         tls.profile()
+    marker.unlink()
+    marker.write_bytes(valid)
+    marker.chmod(0o600)
+    assert tls.profile().marker == "a" * 64
     sandbox.chmod(0o755)
     with pytest.raises(tls.RehearsalError, match="profile_rejected"):
         tls.profile()
     sandbox.chmod(0o700)
+    assert tls.profile().marker == "a" * 64
     monkeypatch.setattr(tls.pq, "version", lambda: 150001)
     with pytest.raises(tls.RehearsalError, match="profile_rejected"):
         tls.profile()
@@ -107,10 +114,11 @@ def connected(sandbox: Path, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     peer = MagicMock()
     peer.return_value.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 24501)
     monkeypatch.setattr(tls.socket, "fromfd", peer)
-    conn = factory.return_value.begin.return_value.__enter__.return_value
+    conn = factory.return_value.connect.return_value.__enter__.return_value
     conn.connection.driver_connection.pgconn.ssl_in_use = True
     conn.connection.driver_connection.pgconn.backend_pid = 321
     conn.execute.return_value.one_or_none.return_value = (41, 42)
+    conn.execute.return_value.__iter__.return_value = tuple(tls._EXPECTED_ACL)
     return factory
 
 
@@ -131,9 +139,9 @@ def test_direct_transport_checks(connected: MagicMock, sandbox: Path) -> None:
         assert "transaction_timeout=60s" in params["options"]
     engine = connected.return_value
     assert engine.dispose.call_count == 3
-    conn = engine.begin.return_value.__enter__.return_value
-    assert conn.execute.call_args.args[1]["readonly"] == "on"
-    assert conn.execute.call_args.args[1]["client"] == 24501
+    conn = engine.connect.return_value.__enter__.return_value
+    assert conn.execute.call_args_list[-2].args[1]["readonly"] == "on"
+    assert conn.execute.call_args_list[-2].args[1]["client"] == 24501
     conn.execute.return_value.one_or_none.side_effect = [(1, 2), (1, 3), (1, 2), None]
     for _ in range(2):
         with pytest.raises(tls.RehearsalError, match="wrong_target"):
@@ -162,11 +170,13 @@ def test_direct_transport_checks(connected: MagicMock, sandbox: Path) -> None:
 
 
 def _configure(factory: MagicMock) -> MagicMock:
-    conn: MagicMock = factory.return_value.begin.return_value.__enter__.return_value
+    conn: MagicMock = factory.return_value.connect.return_value.__enter__.return_value
 
     def execute(query: object, params: object = None) -> MagicMock:
         result = MagicMock()
-        if str(query) == pg._INSTALLATION:
+        if str(query) == tls._TARGET_ACL:
+            result.__iter__.return_value = tuple(tls._EXPECTED_ACL)
+        elif str(query) == pg._INSTALLATION:
             result.one_or_none.return_value = (101, 102, 103, 104, 105)
         else:
             result.one_or_none.return_value = (41, 42)
@@ -267,7 +277,7 @@ def test_scheduler_retries_only_known_transient_states(
     saved = pg.prepare_tls(restored=False)
     fixed = candidate(controls(Path(__file__).parents[2] / "data"), None)
     verified = MagicMock()
-    verified.read.return_value = fixed
+    verified.publication.return_value = nullcontext(lambda: fixed)
     snapshots = Snapshots(sandbox / "versions")
     fingerprint = snapshots.publish(verified, 1, "pro_control")
     refresh = Refresh(sandbox / "inbox", sandbox / "approvals", pg.Store(saved))
@@ -309,3 +319,45 @@ def test_reconciliation_identifies_damaged_prior_approval(
     assert refresh.notice.version == 1 and refresh.notice.action == "reconcile"
     store.latest_synthetic.assert_called_once()
     store.apply.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "grant",
+    [
+        ("database", "-", "CONNECT", True, False),
+        ("schema", "-", "USAGE", True, False),
+        ("table", "-", "SELECT", True, False),
+        ("column", "-", "SELECT", True, False),
+        ("table", "another_role", "SELECT", True, False),
+        ("schema", tls.READER, "USAGE", True, True),
+        ("database", tls.WRITER, "CONNECT", False, False),
+    ],
+)
+def test_target_requires_exact_direct_grants(
+    connected: MagicMock, grant: tuple[str, str, str, bool, bool]
+) -> None:
+    conn = connected.return_value.connect.return_value.__enter__.return_value
+    pg.probe()
+    valid = (grant[0], grant[1], grant[2], True, False)
+    rows = (tls._EXPECTED_ACL - {valid}) | {grant}
+    conn.execute.return_value.__iter__.return_value = tuple(rows)
+    with pytest.raises(tls.RehearsalError, match="wrong_grants"):
+        pg.probe()
+
+
+def test_shared_reader_lease_precedes_data_transaction(connected: MagicMock) -> None:
+    conn = _configure(connected)
+    saved = pg.prepare_tls(restored=False)
+    store = pg.Store(saved)
+    conn.reset_mock()
+    assert store.latest_synthetic() is None
+    operations = [str(c.args[0]) if c.args else c[0] for c in conn.mock_calls]
+    lease = operations.index("SELECT pg_try_advisory_lock_shared(:key)")
+    lock = operations.index(pg._LOCK + " IN ACCESS SHARE MODE")
+    assert operations[:lease].count("begin") == 1
+    assert operations[lease:lock].count("begin") == 1
+    assert conn.begin.return_value.__exit__.call_count == 2
+    conn.scalar.side_effect = [False, None]
+    for reason in ("busy", "lease_unknown"):
+        with pytest.raises(tls.RehearsalError, match=reason):
+            store.latest_synthetic()

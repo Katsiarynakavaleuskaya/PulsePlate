@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
+from threading import Event
 
 import pytest
 from sqlalchemy import text
@@ -95,11 +96,39 @@ def test_direct_and_restored_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyP
     refresh.approvals.mkdir()
     worker = DatabaseUpdateScheduler(install_signal_handlers=False, catalog_refresh=refresh)
     worker.update_interval = timedelta(0)
-    for delivery in (first, second):
-        _deliver(refresh, delivery)
-        assert asyncio.run(worker._run_update_check())
-        assert refresh.last_verified == delivery.version
-        assert refresh.notice is None
+    recorded = Event()
+    finish = Event()
+    record = pg._record
+
+    def pause_before_commit(receipt: tls.Receipt, catalog: Catalog) -> None:
+        record(receipt, catalog)
+        recorded.set()
+        assert finish.wait(timeout=30)
+
+    def tick() -> bool:
+        complete: bool = asyncio.run(worker._run_update_check())
+        return complete
+
+    _deliver(refresh, first)
+    contender = Refresh(refresh.directory, refresh.approvals, store)
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=1) as pool:
+        patch.setattr(pg, "_record", pause_before_commit)
+        writing = pool.submit(tick)
+        try:
+            assert recorded.wait(timeout=30)
+            assert not contender()
+            assert contender.notice is not None and contender.notice.reason == "busy"
+            assert contender.notice.action == "retry"
+            with pytest.raises(pg.RehearsalError, match="busy"):
+                snapshots.activate(store, 1, "pro_control")
+            assert snapshots.pin() == pin
+        finally:
+            finish.set()
+        assert writing.result(timeout=30)
+    assert contender() and contender.last_verified == refresh.last_verified == 1
+    _deliver(refresh, second)
+    assert asyncio.run(worker._run_update_check())
+    assert refresh.last_verified == 2 and refresh.notice is None
     assert asyncio.run(worker._run_update_check())
     assert Refresh(refresh.directory, refresh.approvals, store)()
     assert store.apply(second) == store.read(3)
@@ -131,7 +160,21 @@ def test_direct_and_restored_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyP
     with monkeypatch.context() as patch:
         patch.setattr(pg, "_session", lost_ack)
         assert store.apply(batches[2]) == store.read(4)
-    for batch in batches[3:]:
+
+    @contextmanager
+    def expired(role: str, schema: pg.Installation | tls.Receipt) -> Iterator[Connection]:
+        with original(role, schema) as conn:
+            yield conn
+        if role == tls.WRITER:
+            raise tls.DeadlineExceeded("deadline")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pg, "_session", expired)
+        with pytest.raises(tls.DeadlineExceeded, match="deadline"):
+            store.apply(batches[3])
+    checkpoint = tls.checkpoint()
+    assert checkpoint is not None and checkpoint.fingerprint == digest(store.read(5))
+    for batch in batches[4:]:
         store.apply(batch)
     scaled = store.read(12)
     assert len(scaled.visible) == 2800 and not scaled.holds
@@ -141,9 +184,31 @@ def test_direct_and_restored_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyP
             == 10157
         )
         assert conn.scalar(text("SELECT count(*) FROM foodpg01_catalog.generations")) == 12
-    snapshots.publish(store, 12, "pro_control")
-    assert pin.catalog == initial
-    snapshots.activate(store, 1, "pro_control")
+    replace = os.replace
+    swaps: list[Path] = []
+
+    def swap(source: str, destination: Path) -> None:
+        if destination == snapshots.root / "current":
+            with pytest.raises(pg.RehearsalError, match="busy"), pg._session(tls.WRITER, saved):
+                pytest.fail("writer admitted during pointer replacement")
+            swaps.append(destination)
+        replace(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", swap)
+        snapshots.publish(store, 12, "pro_control")
+        assert pin.catalog == initial
+        assert snapshots.pin().catalog == scaled
+        with monkeypatch.context() as damaged:
+            damaged.setattr(tls, "checkpoint", lambda: checkpoint)
+            assert store.read(1) == initial
+            with pytest.raises(pg.RehearsalError, match="commit_unknown"):
+                snapshots.publish(store, 1, "pro_control")
+            with pytest.raises(pg.RehearsalError, match="commit_unknown"):
+                snapshots.activate(store, 1, "pro_control")
+            assert snapshots.pin().catalog == scaled
+        snapshots.activate(store, 1, "pro_control")
+    assert len(swaps) == 2
     assert snapshots.pin() == pin
     _deliver(refresh, batches[-1])
     unapproved = refresh.directory / "synthetic-12.json"

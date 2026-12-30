@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
@@ -319,14 +319,16 @@ def _reconcile(conn: Connection, saved: tls.Receipt) -> None:
 
 
 @contextmanager
-def _session(role: str, schema: Installation | tls.Receipt) -> Iterator[Connection]:
+def _session(
+    role: str, schema: Installation | tls.Receipt, *, shared: bool = False
+) -> Iterator[Connection]:
     if isinstance(schema, Installation):
         with _transaction(role, schema) as conn:
             yield conn
         return
     if schema != tls.receipt() or role not in (_WRITER, _READER):
         raise RehearsalError("wrong_schema")
-    with tls.connect(schema.target, role) as conn:
+    with tls.connect(schema.target, role, shared=shared) as conn:
         # In REPEATABLE READ these locks must precede the first snapshot.
         conn.execute(text(_LOCK + " IN ACCESS SHARE MODE"))
         identity = tls.identify(conn, schema.target, role)
@@ -479,10 +481,24 @@ class Store:
         with _session(_READER, self.schema) as conn:
             return _load(conn, generation)
 
-    def latest_synthetic(self) -> Catalog | None:
-        with _session(_READER, self.schema) as conn:
+    @contextmanager
+    def _consistent_reader(self) -> Iterator[Connection]:
+        with _session(_READER, self.schema, shared=True) as conn:
             if isinstance(self.schema, tls.Receipt):
                 _reconcile(conn, self.schema)
+            yield conn
+
+    @contextmanager
+    def publication(self, generation: int) -> Iterator[Callable[[], Catalog]]:
+        """Keep TLS reconciliation and pointer replacement under one shared lease."""
+        if isinstance(self.schema, Installation):
+            yield lambda: self.read(generation)
+        else:
+            with self._consistent_reader() as conn:
+                yield lambda: _load(conn, generation)
+
+    def latest_synthetic(self) -> Catalog | None:
+        with self._consistent_reader() as conn:
             generation = conn.scalar(
                 text(
                     "SELECT max(generation) FROM foodpg01_catalog.generations "
@@ -536,6 +552,8 @@ class Store:
                     if isinstance(self.schema, tls.Receipt):
                         _record(self.schema, expected)
                 staged = expected
+        except tls.DeadlineExceeded:
+            raise
         except (SQLAlchemyError, RehearsalError) as exc:
             if staged is None:
                 if isinstance(exc, RehearsalError):
@@ -544,6 +562,8 @@ class Store:
 
         try:
             confirmed = self.read(expected.generation)
+        except tls.DeadlineExceeded:
+            raise
         except (SQLAlchemyError, RehearsalError, ValueError):
             raise RehearsalError("commit_unknown") from None
         if confirmed.model_dump_json() != expected.model_dump_json():
