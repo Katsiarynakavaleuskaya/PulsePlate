@@ -1,16 +1,14 @@
 """
-Realistic tests for main.py using Faker library.
+Realistic tests for main.py with fixed synthetic profiles.
 Focus on covering missing lines with realistic data scenarios.
 """
 
-from faker import Faker
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx import Response
 
 import main  # Import at module level so import errors surface during collection
 from app.middleware.api_tiers import TEST_KEY_VIP
-
-fake = Faker()
 
 
 def _get_app():
@@ -27,28 +25,27 @@ def _get_app():
 
 
 class TestAppRealisticData:
-    """Test main.py endpoints with realistic faker data"""
+    """Test main.py endpoints with fixed synthetic data"""
 
-    def setup_method(self):
+    def setup_method(self) -> None:
         """Setup for each test"""
         self.client = TestClient(_get_app())
-        # Seed faker for reproducible tests
-        Faker.seed(42)
 
-    def test_bmi_calculation_realistic_demographics(self):
+    def test_bmi_calculation_realistic_demographics(self) -> None:
         """Test BMI calculation with realistic demographic data"""
         # Generate realistic person data with controlled ranges
         person_data = {
-            "weight_kg": fake.random_int(min=50, max=100),  # kg - safe range
-            "height_m": fake.random_int(min=150, max=190) / 100,  # convert cm to m - safe range
-            "age": fake.random_int(min=18, max=80),
-            "gender": fake.random_element(["male", "female"]),
-            "lang": fake.random_element(["en", "ru", "es"]),
+            "weight_kg": 72,  # kg - safe range
+            "height_m": 1.71,
+            "age": 34,
+            "gender": "female",
+            "lang": "en",
         }
 
         # Use public BMI endpoint (without API key)
         response = self.client.post("/bmi", json=person_data)
         assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/json")
         data = response.json()
         assert "bmi" in data
         assert "category" in data
@@ -79,15 +76,15 @@ class TestAppRealisticData:
         response = self.client.post("/bmi", json=high_bmi_data)
         assert response.status_code == 200
 
-    def test_pregnancy_scenarios_realistic(self):
+    def test_pregnancy_scenarios_realistic(self) -> None:
         """Test pregnancy scenarios with realistic data"""
         pregnancy_data = {
-            "weight": fake.random_int(min=55, max=85),
-            "height": fake.random_int(min=155, max=175),
-            "age": fake.random_int(min=20, max=40),
+            "weight": 71,
+            "height": 174,
+            "age": 34,
             "sex": "F",
             "pregnant": True,
-            "lang": fake.random_element(["en", "ru", "es"]),
+            "lang": "en",
         }
 
         response = self.client.post("/bmi", json=pregnancy_data)
@@ -96,32 +93,30 @@ class TestAppRealisticData:
         # Check for pregnancy-related note
         assert "note" in data or "notes" in data or "category" in data
 
-    def test_plan_endpoint_realistic_data(self):
+    def test_plan_endpoint_realistic_data(self) -> None:
         """Test plan endpoint with realistic meal planning data"""
         plan_data = {
-            "weight": fake.random_int(min=50, max=100),
-            "height": fake.random_int(min=160, max=190),
-            "age": fake.random_int(min=25, max=55),
-            "sex": fake.random_element(["M", "F"]),
-            "activity": fake.random_element(
-                ["sedentary", "lightly_active", "moderately_active", "very_active"]
-            ),
-            "goal": fake.random_element(["maintain", "lose", "gain"]),
-            "lang": fake.random_element(["en", "ru", "es"]),
+            "weight": 71,
+            "height": 174,
+            "age": 34,
+            "sex": "F",
+            "activity": "sedentary",
+            "goal": "maintain",
+            "lang": "en",
         }
 
         response = self.client.post("/plan", json=plan_data)
         # Plan endpoint might return 200 or might have specific requirements
         assert response.status_code in [200, 400, 422]
 
-    def test_insight_endpoint_realistic_data(self):
+    def test_insight_endpoint_realistic_data(self) -> None:
         """Test insight endpoint with realistic user data"""
         insight_data = {
-            "weight": fake.random_int(min=45, max=120),
-            "height": fake.random_int(min=150, max=200),
-            "age": fake.random_int(min=18, max=70),
-            "sex": fake.random_element(["M", "F"]),
-            "lang": fake.random_element(["en", "ru", "es"]),
+            "weight": 71,
+            "height": 174,
+            "age": 34,
+            "sex": "F",
+            "lang": "en",
         }
 
         response = self.client.post(
@@ -176,17 +171,17 @@ class TestAppRealisticData:
         response = self.client.post("/bmi", json=invalid_data)
         assert response.status_code in [400, 422]
 
-    def test_localization_with_faker(self):
-        """Test localization with faker-generated locale data"""
+    def test_localization_with_fixed_profile(self) -> None:
+        """Compare locale handling with the same profile"""
         # Test different language codes
         test_languages = ["en", "ru", "es", "fr", "de"]  # Some might fallback
 
         for lang in test_languages:
             test_data = {
-                "weight": fake.random_int(min=50, max=100),
-                "height": fake.random_int(min=160, max=190),
-                "age": fake.random_int(min=25, max=55),
-                "sex": fake.random_element(["M", "F"]),
+                "weight": 71,
+                "height": 174,
+                "age": 34,
+                "sex": "F",
                 "lang": lang,
             }
 
@@ -214,14 +209,14 @@ class TestAppErrorScenarios:
     def setup_method(self):
         self.client = TestClient(_get_app())
 
-    def test_large_request_handling(self):
+    def test_large_request_handling(self) -> None:
         """Test handling of large requests"""
         # Generate large but realistic data
         large_data = {
-            "weight": fake.random_int(min=45, max=120),
-            "height": fake.random_int(min=150, max=200),
-            "age": fake.random_int(min=18, max=70),
-            "sex": fake.random_element(["M", "F"]),
+            "weight": 71,
+            "height": 174,
+            "age": 34,
+            "sex": "F",
             "lang": "en",
             # Add large additional data
             "large_field": "x" * 1000,  # Large string but not too large
@@ -289,13 +284,11 @@ class TestAppAdditionalEndpoints:
 
     def test_pro_bmr_rejects_malformed_profile(self, pro_headers: dict[str, str]) -> None:
         bmr_data = {
-            "weight": fake.random_int(min=50, max=100),
-            "height": fake.random_int(min=160, max=190),
-            "age": fake.random_int(min=25, max=55),
-            "sex": fake.random_element(["M", "F"]),
-            "activity": fake.random_element(
-                ["sedentary", "lightly_active", "moderately_active", "very_active"]
-            ),
+            "weight": 71,
+            "height": 174,
+            "age": 34,
+            "sex": "F",
+            "activity": "sedentary",
             "lang": "en",
         }
 
@@ -306,13 +299,11 @@ class TestAppAdditionalEndpoints:
 
     def test_pro_targets_rejects_malformed_profile(self, pro_headers: dict[str, str]) -> None:
         targets_data = {
-            "weight": fake.random_int(min=50, max=100),
-            "height": fake.random_int(min=160, max=190),
-            "age": fake.random_int(min=25, max=55),
-            "sex": fake.random_element(["M", "F"]),
-            "activity": fake.random_element(
-                ["sedentary", "lightly_active", "moderately_active", "very_active"]
-            ),
+            "weight": 71,
+            "height": 174,
+            "age": 34,
+            "sex": "F",
+            "activity": "sedentary",
             "lang": "en",
         }
 
@@ -383,23 +374,23 @@ class TestAppSpecialCases:
     def setup_method(self):
         self.client = TestClient(_get_app())
 
-    def test_concurrent_requests(self):
+    def test_concurrent_requests(self) -> None:
         """Test concurrent request handling"""
         import concurrent.futures
 
-        def make_request():
+        def make_request(weight: int) -> Response:
             test_data = {
-                "weight": fake.random_int(min=50, max=100),
-                "height": fake.random_int(min=160, max=190),
-                "age": fake.random_int(min=25, max=55),
-                "sex": fake.random_element(["M", "F"]),
+                "weight": weight,
+                "height": 174,
+                "age": 34,
+                "sex": "F",
                 "lang": "en",
             }
             return self.client.post("/bmi", json=test_data)
 
         # Make multiple concurrent requests
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
-            futures = [executor.submit(make_request) for _ in range(3)]
+            futures = [executor.submit(make_request, weight) for weight in (59, 71, 83)]
             results = [future.result() for future in futures]
 
         # All should succeed

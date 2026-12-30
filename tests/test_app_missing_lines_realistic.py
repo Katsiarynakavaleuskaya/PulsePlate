@@ -3,8 +3,8 @@ Target missing lines in main.py with realistic tests.
 Based on coverage analysis: 65-68, 118-119, 123-124, etc.
 """
 
-from faker import Faker
 from fastapi.testclient import TestClient
+from httpx import Response
 from unittest.mock import patch
 
 import sys
@@ -13,36 +13,34 @@ import os
 from app import app
 from app.middleware.api_tiers import TEST_KEY_VIP
 
-fake = Faker()
-
 
 class TestAppMissingLinesTargeted:
     """Target specific missing lines in main.py"""
 
     def setup_method(self) -> None:
         self.client = TestClient(app)
-        Faker.seed(42)
 
     def test_api_v1_bmi_calculate_endpoint(self) -> None:
         """Test the legacy BMI calculation endpoint that doesn't require API key"""
         test_data = {
-            "weight": fake.random_int(min=50, max=100),
-            "height": fake.random_int(min=160, max=190),
-            "age": fake.random_int(min=25, max=55),
-            "sex": fake.random_element(["M", "F"]),
+            "weight": 71,
+            "height": 174,
+            "age": 34,
+            "sex": "F",
             "lang": "en",
         }
 
         response = self.client.post("/api/v1/bmi/calculate", json=test_data)
         assert response.status_code in [200, 422]  # 422 if validation fails
         if response.status_code == 200:
+            assert response.headers["content-type"].startswith("application/json")
             data = response.json()
             assert "bmi" in data
 
     def test_insight_endpoint_with_feature_disabled(self) -> None:
         """Test insight endpoint when feature is disabled"""
         with patch.dict("os.environ", {"FEATURE_INSIGHT": "0"}):
-            test_data = {"text": fake.text(max_nb_chars=100), "lang": "en"}
+            test_data = {"text": "Ideas for a balanced breakfast.", "lang": "en"}
 
             response = self.client.post(
                 "/insight", json=test_data, headers={"X-API-Key": TEST_KEY_VIP}
@@ -127,32 +125,32 @@ class TestAppMissingLinesTargeted:
         """Test concurrent requests to different endpoints"""
         import concurrent.futures
 
-        def make_bmi_request():
+        def make_bmi_request(weight: int) -> Response:
             return self.client.post(
                 "/bmi",
                 json={
-                    "weight": fake.random_int(min=50, max=100),
-                    "height": fake.random_int(min=160, max=190),
-                    "age": fake.random_int(min=25, max=55),
-                    "sex": fake.random_element(["M", "F"]),
+                    "weight": weight,
+                    "height": 174,
+                    "age": 34,
+                    "sex": "F",
                     "lang": "en",
                 },
             )
 
-        def make_health_request():
+        def make_health_request() -> Response:
             return self.client.get("/health")
 
-        def make_insight_request():
+        def make_insight_request() -> Response:
             return self.client.post(
                 "/insight",
-                json={"text": fake.sentence(), "lang": "en"},
+                json={"text": "How can I vary my lunch?", "lang": "en"},
                 headers={"X-API-Key": TEST_KEY_VIP},
             )
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
             futures = []
-            for _ in range(3):
-                futures.append(executor.submit(make_bmi_request))
+            for weight in (59, 71, 83):
+                futures.append(executor.submit(make_bmi_request, weight))
                 futures.append(executor.submit(make_health_request))
                 futures.append(executor.submit(make_insight_request))
 
@@ -187,7 +185,7 @@ class TestAppLargePayloadsAndLimits:
 
     def test_insight_with_very_long_text(self) -> None:
         """Test insight endpoint with very long text"""
-        long_text = fake.text(max_nb_chars=5000)
+        long_text = "meal " * 1000
 
         test_data = {"text": long_text, "lang": "en"}
 
@@ -197,21 +195,19 @@ class TestAppLargePayloadsAndLimits:
     def test_plan_endpoint_with_complex_data(self) -> None:
         """Test plan endpoint with complex data"""
         complex_data = {
-            "weight": fake.random_int(min=50, max=100),
-            "height": fake.random_int(min=160, max=190),
-            "age": fake.random_int(min=25, max=55),
-            "sex": fake.random_element(["M", "F"]),
-            "activity": fake.random_element(
-                ["sedentary", "lightly_active", "moderately_active", "very_active"]
-            ),
-            "goal": fake.random_element(["maintain", "lose", "gain"]),
-            "lang": fake.random_element(["en", "ru", "es"]),
-            "dietary_restrictions": fake.words(nb=5),
-            "medical_conditions": fake.words(nb=3),
+            "weight": 71,
+            "height": 174,
+            "age": 34,
+            "sex": "F",
+            "activity": "sedentary",
+            "goal": "maintain",
+            "lang": "en",
+            "dietary_restrictions": ["milk", "eggs", "nuts", "fish", "soy"],
+            "medical_conditions": ["alpha", "beta", "gamma"],
             "preferences": {
-                "cuisine": fake.random_element(["italian", "asian", "mediterranean"]),
-                "spice_level": fake.random_element(["mild", "medium", "hot"]),
-                "cooking_time": fake.random_int(min=15, max=120),
+                "cuisine": "mediterranean",
+                "spice_level": "mild",
+                "cooking_time": 30,
             },
         }
 
@@ -315,19 +311,17 @@ class TestAppSpecificMissingBlocks:
         """Test complex BMI calculation scenarios"""
         # Test with all optional fields
         complex_bmi_data = {
-            "weight": fake.random_int(min=50, max=100),
-            "height": fake.random_int(min=160, max=190),
-            "age": fake.random_int(min=25, max=55),
-            "sex": fake.random_element(["M", "F"]),
-            "pregnant": fake.boolean(),
-            "activity": fake.random_element(
-                ["sedentary", "light", "moderate", "active", "very_active"]
-            ),
-            "goal": fake.random_element(["maintain", "lose", "gain"]),
-            "lang": fake.random_element(["en", "ru", "es"]),
-            "units": fake.random_element(["metric", "imperial"]),
-            "medical_conditions": fake.words(nb=2),
-            "dietary_restrictions": fake.words(nb=3),
+            "weight": 71,
+            "height": 174,
+            "age": 34,
+            "sex": "F",
+            "pregnant": True,
+            "activity": "sedentary",
+            "goal": "maintain",
+            "lang": "en",
+            "units": "metric",
+            "medical_conditions": ["alpha", "beta"],
+            "dietary_restrictions": ["alpha", "beta", "gamma"],
         }
 
         response = self.client.post("/bmi", json=complex_bmi_data)
