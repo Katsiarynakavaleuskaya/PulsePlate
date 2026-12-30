@@ -18,9 +18,9 @@ from pathlib import Path
 from typing import Literal
 
 from alembic.config import Config
-from alembic.script import ScriptDirectory
+from alembic.script import Script, ScriptDirectory
 import pytest
-from sqlalchemy import JSON, Column, Integer, Table, Text
+from sqlalchemy import JSON, Column, DefaultClause, Integer, Table, Text, TypeDecorator
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.dialects.postgresql.base import ischema_names
 
@@ -36,6 +36,7 @@ from core.models import FoodItem, Meal, Recipe
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ALEMBIC_INI = REPO_ROOT / "alembic.ini"
 BASE_ALEMBIC_HEAD = "202608270001"
+DRIFT_REVISION = "202608290001"
 COMPARISON_HELPER_MODULE = "core.db_alembic_comparison"
 
 DriftClassification = Literal["TRUE_MODEL_DRIFT", "TRUE_SCHEMA_DRIFT"]
@@ -171,7 +172,10 @@ def _server_default_text(model: type[object], column_name: str) -> str | None:
     assert isinstance(table, Table)
     column = table.c[column_name]
     default = column.server_default
-    return None if default is None else str(default.arg)
+    if default is None:
+        return None
+    assert isinstance(default, DefaultClause)
+    return str(default.arg)
 
 
 def _index_signature(model: type[object]) -> set[tuple[str, tuple[str, ...], bool]]:
@@ -424,8 +428,10 @@ def test_vector_fallback_bind_processor_is_package_free_and_exact() -> None:
 def test_vector_model_variant_binding_and_reflection_are_exact() -> None:
     column_type = UserKnowledge.__table__.c.embedding.type
     sqlite_type = column_type.dialect_impl(sqlite.dialect())
+    assert isinstance(sqlite_type, TypeDecorator)
     assert isinstance(sqlite_type.impl, Text)
     postgres_type = column_type.dialect_impl(postgresql.dialect())
+    assert isinstance(postgres_type, TypeDecorator)
     registered_vector_type = ischema_names.get("vector")
     assert isinstance(registered_vector_type, type)
     assert isinstance(postgres_type.impl, registered_vector_type)
@@ -498,15 +504,45 @@ def test_model_only_drift_is_closed_without_physical_schema_changes() -> None:
     assert ("ix_weekly_plans_user_date", ("user_id", "start_date"), True) in weekly_indexes
 
 
-def test_single_forward_revision_contains_only_schema_owned_operations() -> None:
-    scripts = ScriptDirectory.from_config(Config(str(ALEMBIC_INI)))
+def _drift_revision(scripts: ScriptDirectory) -> Script:
+    """Locate the historical DDL owner on the sole physical head's ancestry."""
     heads = scripts.get_heads()
-    assert len(heads) == 1
-    assert heads[0] != BASE_ALEMBIC_HEAD, "forward_revision_missing"
+    assert len(heads) == 1, "expected_single_physical_head"
+    revision = scripts.get_revision(DRIFT_REVISION)
+    # Alembic also resolves partial IDs. Only the exact owner may provide the DDL.
+    assert revision is not None and revision.revision == DRIFT_REVISION, "wrong_drift_revision"
+    assert revision.down_revision == BASE_ALEMBIC_HEAD, "wrong_drift_parent"
+    lineage = scripts.revision_map.filter_for_lineage(
+        (revision,), heads[0], include_dependencies=False
+    )
+    assert lineage == (revision,), "drift_revision_outside_physical_lineage"
+    return revision
 
-    revision = scripts.get_revision(heads[0])
-    assert revision is not None
-    assert revision.down_revision == BASE_ALEMBIC_HEAD
+
+def test_drift_revision_requires_physical_ancestry(tmp_path: Path) -> None:
+    def graph(name: str, parent: str, dependency: str | None) -> ScriptDirectory:
+        versions = tmp_path / name / "versions"
+        versions.mkdir(parents=True)
+        for revision, down, depends in (
+            (BASE_ALEMBIC_HEAD, None, None),
+            (DRIFT_REVISION, BASE_ALEMBIC_HEAD, None),
+            ("future", parent, dependency),
+        ):
+            (versions / f"{revision}.py").write_text(
+                f"revision = {revision!r}\ndown_revision = {down!r}\ndepends_on = {depends!r}\n",
+                encoding="utf-8",
+            )
+        return ScriptDirectory(str(versions.parent))
+
+    assert _drift_revision(graph("linear", DRIFT_REVISION, None)).revision == DRIFT_REVISION
+    dependency_only = graph("dependency", BASE_ALEMBIC_HEAD, DRIFT_REVISION)
+    assert dependency_only.get_heads(consider_depends_on=True) == ["future"]
+    with pytest.raises(AssertionError, match="expected_single_physical_head"):
+        _drift_revision(dependency_only)
+
+
+def test_single_forward_revision_contains_only_schema_owned_operations() -> None:
+    revision = _drift_revision(ScriptDirectory.from_config(Config(str(ALEMBIC_INI))))
     revision_path = Path(revision.path)
     assert revision_path.parent == REPO_ROOT / "alembic" / "versions"
 
@@ -605,9 +641,7 @@ def test_forward_revision_index_admission_is_exact_and_fail_closed(
     invalid_value: object,
     reason: str,
 ) -> None:
-    scripts = ScriptDirectory.from_config(Config(str(ALEMBIC_INI)))
-    revision = scripts.get_revision(scripts.get_current_head())
-    assert revision is not None
+    revision = _drift_revision(ScriptDirectory.from_config(Config(str(ALEMBIC_INI))))
     module = revision.module
     descriptor_type = getattr(module, "_IndexDescriptor")
     expected = getattr(module, "_EXPECTED_INDEXES")[0]
