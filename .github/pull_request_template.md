@@ -55,7 +55,7 @@
 
 ## Split justification
 
-<!-- Required only above the Tier 1 800 changed-LoC threshold. -->
+<!-- See docs/policy/PR_SCOPE_RULES.md for when a split justification is required. -->
 
 - Why this PR cannot be split safely:
 - Invariant or rollout constraint requiring one PR:

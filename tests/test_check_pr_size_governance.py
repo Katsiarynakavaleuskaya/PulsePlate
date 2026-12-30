@@ -747,6 +747,7 @@ _SPLIT_REASON = "## Split Justification\nThe change and its regression proof shi
     [
         (21, "operator-approved", _SPLIT_REASON),
         (30, "scope/operator-approved", "Split justification: One atomic migration.\n"),
+        (21, "operator-approved", "**Split justification:** Единая миграция.\n"),
     ],
 )
 def test_standard_exception_keeps_category_and_counts_closeout(
@@ -777,6 +778,21 @@ def test_standard_exception_keeps_category_and_counts_closeout(
         pytest.param("", TRUSTED_EMERGENCY, id="labels-only"),
         pytest.param(_OPERATOR_LINE, TRUSTED_EMERGENCY, id="missing-emergency-line"),
         pytest.param(_EMERGENCY_LINE, TRUSTED_EMERGENCY, id="missing-operator-line"),
+        pytest.param(
+            "Operator approval:\napproved\n" + _EMERGENCY_LINE,
+            TRUSTED_EMERGENCY,
+            id="wrapped-operator",
+        ),
+        pytest.param(
+            _OPERATOR_LINE + "Emergency exception:\r\napproved\r\n",
+            TRUSTED_EMERGENCY,
+            id="wrapped-emergency",
+        ),
+        pytest.param(
+            _OPERATOR_LINE + "Emergency exception: approved for no exception\n",
+            TRUSTED_EMERGENCY,
+            id="negated-suffix",
+        ),
         pytest.param(_EXCEPTION_LINES, {"scope/emergency-approved"}, id="missing-operator-label"),
         pytest.param(_EXCEPTION_LINES, {"operator-approved"}, id="missing-emergency-label"),
         pytest.param(_EXCEPTION_LINES, TRUSTED_PRIVILEGED, id="wrong-exception-label"),
@@ -818,6 +834,33 @@ def test_standard_exception_keeps_required_sections(section: str) -> None:
     [
         pytest.param("", id="absent"),
         pytest.param("## Split Justification\n", id="approvals-only"),
+        pytest.param("Split justification: Operator approval: approved\n", id="inline-approval"),
+        pytest.param(
+            "## Split Justification\n- Operator approval: approved\n", id="bullet-approval"
+        ),
+        pytest.param(
+            "## Split Justification\n* **Emergency exception:** approved for this PR.\n",
+            id="emphasized-approval",
+        ),
+        pytest.param("## Split Justification\n-\n", id="empty-dash"),
+        pytest.param("## Split Justification\n*\n", id="empty-star"),
+        pytest.param("## Split Justification\n- ...\n", id="punctuation"),
+        pytest.param("## Split Justification\nSplit justification:\n", id="empty-nested-label"),
+        pytest.param("## Split Justification\n- Follow-up PRs: #123\n", id="follow-up-only"),
+        pytest.param(
+            "Split justification: What follow-up PRs remain after this large change: none\n",
+            id="legacy-follow-up-only",
+        ),
+        pytest.param(
+            "## Split Justification\n- Why this PR cannot be split safely: **TBD**\n"
+            "- Invariant or rollout constraint requiring one PR: N/A\n- Follow-up PRs: none\n",
+            id="template-placeholders",
+        ),
+        pytest.param(
+            "Split justification: Why this PR cannot be split safely: "
+            "Operator approval: approved\n",
+            id="approval-as-template-answer",
+        ),
         pytest.param("## Split Justification\nTBD\n", id="placeholder"),
         pytest.param("Split justification:\n", id="empty-inline-before-approvals"),
         pytest.param("Split justification:\n## Notes\nDetails\n", id="empty-inline-before-heading"),
@@ -840,6 +883,29 @@ def test_standard_exception_requires_independent_split_reason(reason: str) -> No
     )
     assert code == 1, lines
     assert "Required section missing: ## Split Justification" in lines
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "Because the schema and its consumer must change together.",
+        "For compatibility the reader and writer must ship together.",
+        "- Invariant or rollout constraint requiring one PR: Единая миграция.",
+        "- Why this PR cannot be split safely: Обновляем схему и клиент вместе.",
+    ],
+)
+def test_standard_exception_preserves_reason_after_approval(reason: str) -> None:
+    code, lines = size_gate.evaluate_pr_size_policy(
+        total_changed_lines=200,
+        counted_files=21,
+        pr_body=_standard_body(
+            "## Split Justification\r\nOperator approval: approved for this PR.\r\n"
+            f"Emergency exception: approved\r\n{reason}\r\n"
+        ),
+        changed_files=[f"app/module_{i}.py" for i in range(21)],
+        trusted_approvals=TRUSTED_EMERGENCY,
+    )
+    assert code == 0, lines
 
 
 @pytest.mark.parametrize(
