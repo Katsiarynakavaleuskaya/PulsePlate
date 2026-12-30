@@ -22,7 +22,7 @@ from app.http_error_details import (
     INVALID_BMR_INPUT_DETAIL,
     PREMIUM_BMR_FEATURE_UNAVAILABLE_DETAIL,
 )
-from app.schemas.bmr import BMRRequest, BMRRequestLegacy, BMRResponse
+from app.schemas.bmr import BMRRequest, BMRResponse
 from app.middleware.api_tiers import TEST_KEY_PRO, TEST_KEY_VIP
 from app.security.web_session import WEB_SESSION_COOKIE_NAME
 from app.services import pro_nutrition_bmr as bmr_service
@@ -60,11 +60,8 @@ def _configure_bmr_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DEBUG", "true")
 
 
-def _request(
-    model: type[BMRRequest] | type[BMRRequestLegacy] = BMRRequest,
-    **overrides: Any,
-) -> BMRRequest | BMRRequestLegacy:
-    return model.model_validate({**_VALID_PAYLOAD, **overrides})
+def _request(**overrides: Any) -> BMRRequest:
+    return BMRRequest.model_validate({**_VALID_PAYLOAD, **overrides})
 
 
 def _dependencies(
@@ -100,7 +97,6 @@ def _dependencies(
     )
 
 
-@pytest.mark.parametrize("model", [BMRRequest, BMRRequestLegacy])
 @pytest.mark.parametrize(
     ("field_name", "value"),
     [
@@ -137,16 +133,14 @@ def _dependencies(
         ("bodyfat", "1e400"),
     ],
 )
-def test_bmr_request_models_reject_invalid_numeric_values(
-    model: type[BMRRequest] | type[BMRRequestLegacy],
+def test_bmr_request_model_reject_invalid_numeric_values(
     field_name: str,
     value: object,
 ) -> None:
     with pytest.raises(ValidationError):
-        model.model_validate({**_VALID_PAYLOAD, field_name: value})
+        BMRRequest.model_validate({**_VALID_PAYLOAD, field_name: value})
 
 
-@pytest.mark.parametrize("model", [BMRRequest, BMRRequestLegacy])
 @pytest.mark.parametrize(
     ("overrides", "expected"),
     [
@@ -159,12 +153,11 @@ def test_bmr_request_models_reject_invalid_numeric_values(
         ({"bodyfat": "0.000001"}, (30, 0.000001, 70.0, 175.0)),
     ],
 )
-def test_bmr_request_models_preserve_valid_boundaries_and_numeric_strings(
-    model: type[BMRRequest] | type[BMRRequestLegacy],
+def test_bmr_request_model_preserve_valid_boundaries_and_numeric_strings(
     overrides: dict[str, object],
     expected: tuple[int, float | None, float, float],
 ) -> None:
-    request = model.model_validate({**_VALID_PAYLOAD, **overrides})
+    request = BMRRequest.model_validate({**_VALID_PAYLOAD, **overrides})
 
     assert request.age == expected[0]
     assert request.bodyfat == expected[1]
@@ -172,11 +165,8 @@ def test_bmr_request_models_preserve_valid_boundaries_and_numeric_strings(
     assert request.height_cm == expected[3]
 
 
-@pytest.mark.parametrize("model", [BMRRequest, BMRRequestLegacy])
-def test_bmr_request_model_schema_matches_core_boundaries(
-    model: type[BMRRequest] | type[BMRRequestLegacy],
-) -> None:
-    properties = model.model_json_schema()["properties"]
+def test_bmr_request_model_schema_matches_core_boundaries() -> None:
+    properties = BMRRequest.model_json_schema()["properties"]
     age_schema = properties["age"]
     bodyfat_schema = properties["bodyfat"]["anyOf"][0]
 
@@ -530,7 +520,7 @@ def test_malformed_output_log_is_sanitized(
     ],
 )
 def test_result_key_contract_failures_return_generic_500(
-    bmr_request: BMRRequest | BMRRequestLegacy,
+    bmr_request: BMRRequest,
     dependencies: BMRDependencies,
 ) -> None:
     with pytest.raises(HTTPException) as exc_info:
@@ -607,13 +597,6 @@ def test_unexpected_error_is_logged_and_sanitized_to_generic_500(
 
 
 @pytest.mark.parametrize(
-    ("path", "headers"),
-    [
-        ("/api/v1/pro/nutrition/bmr", {"X-API-Key": TEST_KEY_PRO}),
-        ("/premium_bmr", {}),
-    ],
-)
-@pytest.mark.parametrize(
     ("failure_kind", "expected_status", "expected_detail"),
     [
         ("domain", 400, INVALID_BMR_INPUT_DETAIL),
@@ -623,11 +606,10 @@ def test_unexpected_error_is_logged_and_sanitized_to_generic_500(
         ("import", 503, BMR_CALCULATION_MODULE_UNAVAILABLE_DETAIL),
     ],
 )
-def test_bmr_routes_preserve_exact_calculation_error_contracts(
+def test_pro_bmr_preserves_exact_calculation_error_contracts(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
-    path: str,
-    headers: dict[str, str],
+    pro_headers: dict[str, str],
     failure_kind: str,
     expected_status: int,
     expected_detail: str,
@@ -681,27 +663,11 @@ def test_bmr_routes_preserve_exact_calculation_error_contracts(
 
     monkeypatch.setattr(bmr_service, "_resolve_dependencies", lambda: dependencies)
 
-    response = client.post(path, json=_VALID_PAYLOAD, headers=headers)
+    response = client.post("/api/v1/pro/nutrition/bmr", json=_VALID_PAYLOAD, headers=pro_headers)
 
     assert response.status_code == expected_status
     assert response.headers["content-type"].startswith("application/json")
     assert response.json() == {"detail": expected_detail}
-
-
-def test_both_routes_preserve_the_exact_success_contract(client: TestClient) -> None:
-    protected = client.post(
-        "/api/v1/pro/nutrition/bmr",
-        json=_VALID_PAYLOAD,
-        headers={"X-API-Key": TEST_KEY_PRO},
-    )
-    public_alias = client.post("/premium_bmr", json=_VALID_PAYLOAD)
-
-    assert protected.status_code == 200
-    assert public_alias.status_code == 200
-    assert protected.headers["content-type"].startswith("application/json")
-    assert public_alias.headers["content-type"].startswith("application/json")
-    assert protected.json() == _EXPECTED_RESPONSE
-    assert public_alias.json() == _EXPECTED_RESPONSE
 
 
 def test_canonical_pro_bmr_route_returns_exact_success_contract(client: TestClient) -> None:
@@ -867,13 +833,6 @@ def test_protected_route_auth_precedes_feature_availability(
 
 
 @pytest.mark.parametrize(
-    ("path", "headers"),
-    [
-        ("/api/v1/pro/nutrition/bmr", {"X-API-Key": TEST_KEY_PRO}),
-        ("/premium_bmr", {}),
-    ],
-)
-@pytest.mark.parametrize(
     ("field_name", "value"),
     [
         ("weight_kg", 10**400),
@@ -884,17 +843,16 @@ def test_protected_route_auth_precedes_feature_availability(
         ("bodyfat", "1e400"),
     ],
 )
-def test_bmr_routes_reject_overflowing_measurements_as_schema_error(
+def test_pro_bmr_rejects_overflowing_measurements_as_schema_error(
     client: TestClient,
-    path: str,
-    headers: dict[str, str],
+    pro_headers: dict[str, str],
     field_name: str,
     value: object,
 ) -> None:
     response = client.post(
-        path,
+        "/api/v1/pro/nutrition/bmr",
         json={**_VALID_PAYLOAD, field_name: value},
-        headers=headers,
+        headers=pro_headers,
     )
 
     assert response.status_code == 422
@@ -902,20 +860,12 @@ def test_bmr_routes_reject_overflowing_measurements_as_schema_error(
     assert isinstance(response.json()["detail"], list)
 
 
-@pytest.mark.parametrize(
-    ("path", "headers"),
-    [
-        ("/api/v1/pro/nutrition/bmr", {"X-API-Key": TEST_KEY_PRO}),
-        ("/premium_bmr", {}),
-    ],
-)
-def test_bmr_routes_accept_numeric_strings(
+def test_pro_bmr_accepts_numeric_strings(
     client: TestClient,
-    path: str,
-    headers: dict[str, str],
+    pro_headers: dict[str, str],
 ) -> None:
     response = client.post(
-        path,
+        "/api/v1/pro/nutrition/bmr",
         json={
             **_VALID_PAYLOAD,
             "weight_kg": "70.5",
@@ -923,7 +873,7 @@ def test_bmr_routes_accept_numeric_strings(
             "age": "30",
             "bodyfat": "15",
         },
-        headers=headers,
+        headers=pro_headers,
     )
 
     assert response.status_code == 200
@@ -933,18 +883,10 @@ def test_bmr_routes_accept_numeric_strings(
     assert set(body["bmr"]) == {"mifflin", "harris", "katch"}
 
 
-@pytest.mark.parametrize(
-    ("path", "headers"),
-    [
-        ("/api/v1/pro/nutrition/bmr", {"X-API-Key": TEST_KEY_PRO}),
-        ("/premium_bmr", {}),
-    ],
-)
-def test_bmr_routes_reject_non_finite_derived_recommendations(
+def test_pro_bmr_rejects_non_finite_derived_recommendations(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
-    path: str,
-    headers: dict[str, str],
+    pro_headers: dict[str, str],
 ) -> None:
     dependencies = _dependencies(
         bmr_results={"mifflin": 1648.8, "harris": 1701.9},
@@ -953,9 +895,9 @@ def test_bmr_routes_reject_non_finite_derived_recommendations(
     monkeypatch.setattr(bmr_service, "_resolve_dependencies", lambda: dependencies)
 
     response = client.post(
-        path,
+        "/api/v1/pro/nutrition/bmr",
         json=_VALID_PAYLOAD,
-        headers=headers,
+        headers=pro_headers,
     )
 
     assert response.status_code == 500
@@ -963,28 +905,14 @@ def test_bmr_routes_reject_non_finite_derived_recommendations(
     assert response.json() == {"detail": BMR_CALCULATION_FAILED_DETAIL}
 
 
-def test_public_alias_remains_public(client: TestClient) -> None:
-    response = client.post("/premium_bmr", json=_VALID_PAYLOAD)
-
-    assert response.status_code == 200
-
-
-@pytest.mark.parametrize(
-    ("path", "headers"),
-    [
-        ("/api/v1/pro/nutrition/bmr", {"X-API-Key": TEST_KEY_PRO}),
-        ("/premium_bmr", {}),
-    ],
-)
-def test_feature_disabled_returns_exact_503_on_both_routes(
+def test_feature_disabled_returns_exact_503_on_pro_bmr(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
-    path: str,
-    headers: dict[str, str],
+    pro_headers: dict[str, str],
 ) -> None:
     monkeypatch.delenv("FEATURE_PREMIUM_NUTRITION")
 
-    response = client.post(path, json=_VALID_PAYLOAD, headers=headers)
+    response = client.post("/api/v1/pro/nutrition/bmr", json=_VALID_PAYLOAD, headers=pro_headers)
 
     assert response.status_code == 503
     assert response.headers["content-type"].startswith("application/json")
@@ -992,7 +920,8 @@ def test_feature_disabled_returns_exact_503_on_both_routes(
 
 
 def test_static_ownership_has_no_legacy_handler_or_dynamic_wrapper_rail() -> None:
-    router_path = _REPO_ROOT / "app/routers/legacy_premium_nutrition.py"
+    assert not (_REPO_ROOT / "app/routers/legacy_premium_nutrition.py").exists()
+    router_path = _REPO_ROOT / "app/routers/pro_nutrition_contracts.py"
     service_path = _REPO_ROOT / "app/services/pro_nutrition_bmr.py"
     wrapper_path = _REPO_ROOT / "app/utils/nutrition_wrappers.py"
 

@@ -15,8 +15,8 @@ from pydantic import BaseModel, Field, field_validator
 from core.i18n import Language
 
 
-class _BMRRequestBase(BaseModel):
-    """Shared validation contract for canonical and compatibility BMR routes."""
+class BMRRequest(BaseModel):
+    """Request model for BMR calculation."""
 
     weight_kg: float = Field(..., gt=0)
     height_cm: float = Field(..., gt=0)
@@ -51,14 +51,6 @@ class _BMRRequestBase(BaseModel):
         if isinstance(value, bool):
             raise ValueError("age must be an integer between 1 and 120")
         return value
-
-
-class BMRRequest(_BMRRequestBase):
-    """Request model for BMR calculation."""
-
-
-class BMRRequestLegacy(_BMRRequestBase):
-    """Compatibility request model with the same effective safety invariants."""
 
 
 class BMRResponse(BaseModel):

@@ -1,4 +1,4 @@
-"""PRO nutrition, retired versioned routes and retained weekly compatibility contracts."""
+"""PRO nutrition, retired routes and retained weekly compatibility contracts."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.middleware.api_tiers import TEST_KEY_PRO
-from app.routers import legacy_premium_nutrition, pro_nutrition_contracts
+from app.routers import pro_nutrition_contracts
 from app.security.web_session import WEB_SESSION_COOKIE_NAME
 
 
@@ -101,12 +101,23 @@ def test_pro_nutrition_configured_header_and_web_session(
     assert rejected.json() == legacy.json()
 
 
-@pytest.mark.parametrize("endpoint", ["bmr", "targets", "plate", "gaps"])
+@pytest.mark.parametrize(
+    ("path", "endpoint"),
+    [
+        ("/api/v1/premium/bmr", "bmr"),
+        ("/api/v1/premium/targets", "targets"),
+        ("/api/v1/premium/plate", "plate"),
+        ("/api/v1/premium/gaps", "gaps"),
+        ("/premium_bmr", "bmr"),
+        ("/premium_targets", "targets"),
+    ],
+)
 def test_retired_nutrition_post_is_ordinary_404(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
     pro_headers: dict[str, str],
     vip_headers: dict[str, str],
+    path: str,
     endpoint: str,
 ) -> None:
     monkeypatch.setenv("APP_ENV", "local")
@@ -115,6 +126,7 @@ def test_retired_nutrition_post_is_ordinary_404(
     monkeypatch.setenv("SUBSCRIPTION_DB_ENABLED", "false")
     monkeypatch.setenv("SERVER_SALT", "StrongServerSaltForTests123456789!")
     monkeypatch.setenv("WEB_SESSION_TTL_SECONDS", "3600")
+    monkeypatch.setenv("FEATURE_PREMIUM_NUTRITION", "true")
     calls: list[object] = []
 
     def unexpected(request: object, **kwargs: object) -> None:
@@ -128,8 +140,6 @@ def test_retired_nutrition_post_is_ordinary_404(
         "analyze_nutrient_gaps_response",
     ):
         monkeypatch.setattr(pro_nutrition_contracts, name, unexpected)
-    monkeypatch.setattr(legacy_premium_nutrition, "calculate_bmr_response", unexpected)
-    monkeypatch.setattr(legacy_premium_nutrition, "generate_who_targets_response", unexpected)
 
     profile: dict[str, object] = {
         "sex": "female",
@@ -147,9 +157,7 @@ def test_retired_nutrition_post_is_ordinary_404(
     )
 
     def assert_missing(headers: dict[str, str]) -> None:
-        response = client.post(
-            f"/api/v1/premium/{endpoint}", headers=headers, json=payload, follow_redirects=False
-        )
+        response = client.post(path, headers=headers, json=payload, follow_redirects=False)
         assert response.status_code == 404
         assert "location" not in response.headers
         assert "www-authenticate" not in response.headers
@@ -172,6 +180,9 @@ def test_retired_nutrition_post_is_ordinary_404(
         assert_missing({})
         assert_missing({"X-API-Key": "wrong"})
         client.cookies.clear()
+    monkeypatch.setenv("FEATURE_PREMIUM_NUTRITION", "false")
+    assert_missing({})
+    assert_missing(pro_headers)
 
 
 def test_pro_targets_next_best_action(client: TestClient, pro_headers: dict[str, str]) -> None:

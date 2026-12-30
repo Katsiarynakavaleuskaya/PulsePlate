@@ -73,8 +73,6 @@ These routes remain for compatibility and migration. They must not be described 
 | Compatibility route | Method | Current tier semantics | Canonical target | Status |
 |---|---:|---|---|---|
 | `/api/v1/premium/plan/week-flexible` | POST | PRO | `/api/v1/pro/meal/weekly` | Deprecated PRO bridge |
-| `/premium_bmr` | POST | Historical public compatibility | `/api/v1/pro/nutrition/bmr` | Retained pending a separate auth and consumer-sunset decision |
-| `/premium_targets` | POST | Legacy app-client credential | `/api/v1/pro/nutrition/targets` | Retained pending a separate root-alias sunset decision |
 | `/api/v1/premium/plan/week` | POST | VIP | `/api/v1/vip/menu/weekly/plan` | Broken naming compatibility route under deprecated namespace |
 | `/api/v1/vip/weekly-plan` | POST | VIP | `/api/v1/vip/menu/weekly/plan` | Deprecated VIP alias |
 | `/insight` | POST | VIP | `/api/v1/insight` | Hidden deprecated legacy alias; owned by `app/routers/legacy_insight.py` |
@@ -85,7 +83,7 @@ These routes remain for compatibility and migration. They must not be described 
 - [LEGACY-FINAL-2B](../roadmap/BACKLOG_LEDGER.md#ledger-p2-premium-nutrition-alias-retirement) removes POST `/api/v1/premium/bmr`, `/api/v1/premium/targets`, `/api/v1/premium/plate` and `/api/v1/premium/gaps`. Each returns the ordinary FastAPI 404 without redirect or service dispatch. The corresponding PRO routes above keep their authorization and public OpenAPI contracts.
 - Web Nutrition Setup calls the canonical PRO BMR, targets and plate routes with a server session.
 - `/api/v1/premium/tdee` is not a registered runtime route. TDEE remains part of `BMRResponse` from `/api/v1/pro/nutrition/bmr`; requests to the stale standalone path receive the ordinary FastAPI 404.
-- `/premium_bmr` and `/premium_targets` are separate root-namespace compatibility decisions and are not authorized for removal by the versioned-alias telemetry window.
+- [LEGACY-FINAL-3](../architecture/LEGACY_COMPATIBILITY_SEAM.md#root-nutrition-retirement) removes POST `/premium_bmr` and POST `/premium_targets`. Each returns the ordinary JSON 404 without redirect, authentication challenge or calculation. The public BMR exception ends. The old targets key grants no PRO access. Use `/api/v1/pro/nutrition/bmr` or `/api/v1/pro/nutrition/targets` with PRO access.
 - The hidden day/week CSV test/demo aliases under `/api/v1/premium/exports/*`
   are retired, are no longer compatibility surface, and return the ordinary
   FastAPI 404. Both canonical export families remain registered behind the

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Comprehensive test coverage for main.py to reach 97% coverage target
-Focuses on main uncovered blocks: /bmi, /plan, /premium_bmr, /premium_targets endpoints
+Covers BMI, planning, and PRO nutrition calculations.
 """
 
 from unittest.mock import MagicMock, patch
@@ -196,10 +196,11 @@ class TestAppComprehensive97:
         data = response.json()
         assert data["category"] is None  # Pregnant case
 
-    def test_premium_bmr_endpoint_success(self) -> None:
-        """Test /premium_bmr endpoint success path (lines 1173-1238)"""
+    def test_pro_bmr_endpoint_success(self, pro_headers: dict[str, str]) -> None:
+        """Test PRO bmr endpoint success path."""
         response = self.client.post(
-            "/premium_bmr",
+            "/api/v1/pro/nutrition/bmr",
+            headers=pro_headers,
             json={
                 "weight_kg": 70,
                 "height_cm": 170,
@@ -222,8 +223,10 @@ class TestAppComprehensive97:
         assert data["recommended_intake"]["maintenance"] == data["tdee"]["mifflin"]
 
     @patch("core.recommendations.build_nutrition_targets")
-    def test_premium_targets_endpoint_success(self, mock_targets: MagicMock) -> None:
-        """Test /premium_targets endpoint success path (lines 1265-1339)"""
+    def test_pro_targets_endpoint_success(
+        self, mock_targets: MagicMock, pro_headers: dict[str, str]
+    ) -> None:
+        """Test PRO targets endpoint success path."""
         # Mock nutrition targets
         mock_targets_obj = MagicMock()
         mock_targets_obj.kcal_daily = 2000
@@ -245,7 +248,7 @@ class TestAppComprehensive97:
             patch("core.recommendations.validate_targets_safety", return_value=[]),
         ):
             response = self.client.post(
-                "/premium_targets",
+                "/api/v1/pro/nutrition/targets",
                 json={
                     "sex": "male",
                     "age": 30,
@@ -255,7 +258,7 @@ class TestAppComprehensive97:
                     "goal": "maintain",
                     "lang": "en",
                 },
-                headers={"X-API-Key": "test_key"},
+                headers=pro_headers,
             )
             assert response.status_code == 200
             assert response.headers["content-type"].startswith("application/json")
@@ -264,11 +267,11 @@ class TestAppComprehensive97:
             assert data["macros"]["protein_g"] == 150
             assert data["water_ml"] == 2500
 
-    def test_premium_targets_endpoint_not_available(self) -> None:
-        """Test /premium_targets when feature not available (lines 1271-1274)"""
+    def test_pro_targets_without_builder(self, pro_headers: dict[str, str]) -> None:
+        """PRO retains a bounded fallback when the builder is unavailable."""
         with patch("core.recommendations.build_nutrition_targets", None):
             response = self.client.post(
-                "/premium_targets",
+                "/api/v1/pro/nutrition/targets",
                 json={
                     "sex": "male",
                     "age": 30,
@@ -278,13 +281,20 @@ class TestAppComprehensive97:
                     "goal": "maintain",
                     "lang": "en",
                 },
-                headers={"X-API-Key": "test_key"},
+                headers=pro_headers,
             )
-            assert response.status_code == 503
+            assert response.status_code == 200
+            assert response.headers["content-type"].startswith("application/json")
+            data = response.json()
+            assert data["kcal_daily"] > 0
+            assert data["macros"]["protein_g"] == 112
+            assert data["water_ml"] == 2450
 
     @patch("core.recommendations.build_nutrition_targets")
-    def test_premium_targets_with_safety_warnings(self, mock_targets: MagicMock) -> None:
-        """Test /premium_targets with safety validation (lines 1305-1320)"""
+    def test_pro_targets_with_safety_warnings(
+        self, mock_targets: MagicMock, pro_headers: dict[str, str]
+    ) -> None:
+        """Test PRO targets with safety validation."""
         mock_targets_obj = MagicMock()
         mock_targets_obj.kcal_daily = 2000
         mock_targets_obj.macros.protein_g = 150
@@ -308,7 +318,7 @@ class TestAppComprehensive97:
                 "core.recommendations.validate_targets_safety", return_value=["Safety warning"]
             ):
                 response = self.client.post(
-                    "/premium_targets",
+                    "/api/v1/pro/nutrition/targets",
                     json={
                         "sex": "female",
                         "age": 16,
@@ -318,7 +328,7 @@ class TestAppComprehensive97:
                         "goal": "lose",
                         "lang": "en",
                     },
-                    headers={"X-API-Key": "test_key"},
+                    headers=pro_headers,
                 )
                 assert response.status_code == 200
                 assert response.headers["content-type"].startswith("application/json")
@@ -362,8 +372,8 @@ class TestAppComprehensive97:
         assert response.status_code == 200
         # Should use athlete BMI category
 
-    def test_premium_targets_import_error_handling(self) -> None:
-        """Test premium_targets safety validation import error handling (lines 1315-1320)"""
+    def test_pro_targets_import_error_handling(self, pro_headers: dict[str, str]) -> None:
+        """Keep the targets safety error sanitized."""
         with patch("core.recommendations.build_nutrition_targets") as mock_targets:
             mock_targets_obj = MagicMock()
             mock_targets_obj.kcal_daily = 2000
@@ -387,7 +397,7 @@ class TestAppComprehensive97:
                     side_effect=ImportError("validate_targets_safety not found"),
                 ):
                     response = self.client.post(
-                        "/premium_targets",
+                        "/api/v1/pro/nutrition/targets",
                         json={
                             "sex": "male",
                             "age": 30,
@@ -397,7 +407,7 @@ class TestAppComprehensive97:
                             "goal": "maintain",
                             "lang": "en",
                         },
-                        headers={"X-API-Key": "test_key"},
+                        headers=pro_headers,
                     )
                     assert response.status_code == 500
                     assert response.headers["content-type"].startswith("application/json")

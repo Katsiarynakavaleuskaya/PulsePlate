@@ -7,7 +7,6 @@ import pytest
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, WebSocket
 from fastapi.testclient import TestClient
 
-import app.main as app_main
 from app.bootstrap.route_family import (
     RouteMemberContract,
     _family_routes,
@@ -16,8 +15,8 @@ from app.bootstrap.route_family import (
     route_has_dependency_call,
     same_callable_by_module_and_qualname,
 )
-from app.routers import legacy_premium_nutrition, pro_nutrition_contracts
-from app.schemas.bmr import BMRRequest, BMRRequestLegacy, BMRResponse
+from app.routers import pro_nutrition_contracts
+from app.schemas.bmr import BMRRequest, BMRResponse
 from app.schemas.premium_contracts import (
     NutrientGapsRequest,
     NutrientGapsResponse,
@@ -326,83 +325,6 @@ def test_pro_nutrition_bmr_wrapper_delegates_to_canonical_service(
     assert captured["request"] is req
 
 
-def test_public_premium_bmr_wrapper_delegates_to_canonical_service(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    req = resolve_module("app.schemas.bmr").BMRRequestLegacy(
-        weight_kg=70,
-        height_cm=175,
-        age=35,
-        sex="male",
-        activity="moderate",
-    )
-    expected = resolve_module("app.schemas.bmr").BMRResponse(
-        bmr={"mifflin": 1650.0},
-        tdee={"mifflin": 2557.5},
-        activity_level="moderate",
-        recommended_intake={
-            "maintenance": 2557.5,
-            "weight_loss": 2046.0,
-            "weight_gain": 3069.0,
-        },
-        formulas_used=["mifflin"],
-        notes=[],
-    )
-    captured: dict[str, object] = {}
-
-    async def _fake_canonical_service(
-        received: BMRRequestLegacy,
-    ) -> BMRResponse:
-        captured["request"] = received
-        return expected
-
-    monkeypatch.setattr(
-        legacy_premium_nutrition,
-        "calculate_bmr_response",
-        _fake_canonical_service,
-    )
-
-    response = asyncio.run(legacy_premium_nutrition.premium_bmr_legacy(req))
-
-    assert response is expected
-    assert captured["request"] is req
-
-
-def test_legacy_premium_targets_wrapper_uses_canonical_service_inside_route_family_ci_suite(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    req = resolve_module("app.schemas.premium_contracts").WHOTargetsRequest(
-        sex="female",
-        age=34,
-        height_cm=168,
-        weight_kg=62,
-        activity="light",
-    )
-    expected = _who_targets_response()
-    captured: dict[str, object] = {}
-
-    def _fake_service(
-        received: WHOTargetsRequest,
-        *,
-        allow_backend_fallback: bool,
-    ) -> WHOTargetsResponse:
-        captured["request"] = received
-        captured["allow_backend_fallback"] = allow_backend_fallback
-        return expected
-
-    monkeypatch.setattr(
-        legacy_premium_nutrition,
-        "generate_who_targets_response",
-        _fake_service,
-    )
-
-    response = asyncio.run(legacy_premium_nutrition.premium_targets_legacy(req))
-
-    assert response is expected
-    assert captured["request"] is req
-    assert captured["allow_backend_fallback"] is False
-
-
 def test_pro_nutrition_targets_wrapper_uses_canonical_service_inside_route_family_ci_suite(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -471,18 +393,6 @@ def test_pro_nutrition_gaps_wrapper_uses_canonical_service_inside_route_family_c
 
     assert response is expected
     assert captured["request"] is req
-
-
-def test_legacy_premium_router_rejects_missing_api_key_symbol_inside_ci_suite(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(app_main, "_get_api_key_dynamic", None)
-
-    with pytest.raises(
-        RuntimeError,
-        match="Legacy premium nutrition API key dependency is unavailable",
-    ):
-        app_main._include_legacy_premium_nutrition_router_if_needed(FastAPI())
 
 
 def test_static_route_family_rejects_unexpected_source_route() -> None:

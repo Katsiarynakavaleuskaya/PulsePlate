@@ -604,7 +604,7 @@ def test_retired_legacy_python_bindings_are_absent_with_canonical_owners_present
         "_build_canonical_openapi": canonical_openapi._build_canonical_openapi,
         "_install_openapi_builder": canonical_openapi._install_openapi_builder,
         "BMRRequest": bmr_schemas.BMRRequest,
-        "BMRRequestLegacy": bmr_schemas.BMRRequestLegacy,
+        "BMRRequestLegacy": bmr_schemas.BMRRequest,
         "BMRResponse": bmr_schemas.BMRResponse,
         "NutrientGapsRequest": premium_contracts.NutrientGapsRequest,
         "NutrientGapsResponse": premium_contracts.NutrientGapsResponse,
@@ -913,7 +913,6 @@ def test_canonical_nutrition_contracts_remain_importable_in_fresh_process() -> N
 
         canonical_models = (
             bmr_schemas.BMRRequest,
-            bmr_schemas.BMRRequestLegacy,
             bmr_schemas.BMRResponse,
             premium_contracts.NutrientGapsRequest,
             premium_contracts.NutrientGapsResponse,
@@ -923,19 +922,18 @@ def test_canonical_nutrition_contracts_remain_importable_in_fresh_process() -> N
             premium_contracts.WHOTargetsRequest,
             premium_contracts.WHOTargetsResponse,
         )
-        assert len(canonical_models) == len(set(canonical_models)) == 10
-        assert bmr_schemas.BMRRequest is not bmr_schemas.BMRRequestLegacy
-        for request_model in (bmr_schemas.BMRRequest, bmr_schemas.BMRRequestLegacy):
-            invalid_age = {
-                "weight_kg": 70, "height_cm": 175, "age": True,
-                "sex": "male", "activity": "moderate",
-            }
-            try:
-                request_model.model_validate(invalid_age)
-            except ValidationError:
-                pass
-            else:
-                raise AssertionError("BMR boolean age accepted")
+        assert len(canonical_models) == len(set(canonical_models)) == 9
+        assert not hasattr(bmr_schemas, "BMRRequestLegacy")
+        invalid_age = {
+            "weight_kg": 70, "height_cm": 175, "age": True,
+            "sex": "male", "activity": "moderate",
+        }
+        try:
+            bmr_schemas.BMRRequest.model_validate(invalid_age)
+        except ValidationError:
+            pass
+        else:
+            raise AssertionError("BMR boolean age accepted")
         allowed_literals = {
             "Sex": {"female", "male"},
             "Activity": {"sedentary", "light", "moderate", "active", "very_active"},
@@ -962,18 +960,18 @@ def test_canonical_nutrition_contracts_remain_importable_in_fresh_process() -> N
         print("LEGACY_RETIREMENT_RESULT=" + json.dumps({
             "canonical_models": len(canonical_models),
             "languages": labels,
-            "bmr_request_classes_distinct": True,
+            "legacy_bmr_request_absent": True,
         }))
         """)
 
     assert _run_legacy_retirement_probe(scenario) == {
-        "canonical_models": 10,
+        "canonical_models": 9,
         "languages": {
             "en": "Daily calories",
             "ru": "Ккал в день",
             "es": "Calorías diarias",
         },
-        "bmr_request_classes_distinct": True,
+        "legacy_bmr_request_absent": True,
     }
 
 

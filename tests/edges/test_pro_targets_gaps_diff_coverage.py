@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from app.routers import legacy_premium_nutrition, pro_nutrition_contracts
+from app.routers import pro_nutrition_contracts
 from app.schemas.premium_contracts import (
     NutrientGapsRequest,
     NutrientGapsResponse,
@@ -28,7 +28,6 @@ from app.services import pro_nutrition_plate as plate_service
 from app.services import pro_nutrition_targets as service
 from core.nutrition_utils import alias_micros, clamp_daily_kcal, ensure_priority_micros
 
-_LEGACY_HEADER_VALUE = "targets-gaps-edge-value"
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -130,22 +129,16 @@ def test_canonical_targets_route_and_validation_envelope(
     assert invalid.json()["detail"][0]["type"] == "extra_forbidden"
 
 
-def test_pro_targets_and_gaps_and_legacy_root_execute_canonical_services(
+def test_pro_targets_and_gaps_execute_canonical_services(
     client: TestClient,
     pro_headers: dict[str, str],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("API_KEY", _LEGACY_HEADER_VALUE)
     canonical_targets = client.post(
         "/api/v1/pro/nutrition/targets",
         headers=pro_headers,
         json=_payload(),
     )
-    strict_targets = client.post(
-        "/premium_targets",
-        headers={"X-API-Key": _LEGACY_HEADER_VALUE},
-        json=_payload(),
-    )
+    strict_targets = service.generate_who_targets_response(_request(), allow_backend_fallback=False)
     gaps = client.post(
         "/api/v1/pro/nutrition/gaps",
         headers=pro_headers,
@@ -160,7 +153,8 @@ def test_pro_targets_and_gaps_and_legacy_root_execute_canonical_services(
     )
 
     assert canonical_targets.status_code == 200
-    assert strict_targets.status_code == 200
+    assert canonical_targets.headers["content-type"].startswith("application/json")
+    assert canonical_targets.json()["kcal_daily"] == strict_targets.kcal_daily
     assert gaps.status_code == 200
     assert gaps.headers["content-type"].startswith("application/json")
     gaps_payload = gaps.json()
@@ -569,7 +563,7 @@ def test_plate_alignment_uses_resolved_builder_override() -> None:
     assert aligned is True
 
 
-def test_pro_and_root_handlers_delegate_exactly_once(
+def test_pro_handlers_delegate_exactly_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     target_calls: list[tuple[WHOTargetsRequest, bool]] = []
@@ -590,11 +584,6 @@ def test_pro_and_root_handlers_delegate_exactly_once(
         return gaps_marker
 
     monkeypatch.setattr(
-        legacy_premium_nutrition,
-        "generate_who_targets_response",
-        _targets_delegate,
-    )
-    monkeypatch.setattr(
         pro_nutrition_contracts,
         "generate_who_targets_response",
         _targets_delegate,
@@ -607,14 +596,12 @@ def test_pro_and_root_handlers_delegate_exactly_once(
     request = _request()
     gaps_request = _gaps_request()
 
-    strict_result = asyncio.run(legacy_premium_nutrition.premium_targets_legacy(request))
     pro_result = asyncio.run(pro_nutrition_contracts.pro_nutrition_targets(request))
     gaps_result = asyncio.run(pro_nutrition_contracts.pro_nutrition_gaps(gaps_request))
 
-    assert strict_result is target_marker
     assert pro_result is target_marker
     assert gaps_result is gaps_marker
-    assert target_calls == [(request, False), (request, True)]
+    assert target_calls == [(request, True)]
     assert gaps_calls == [gaps_request]
 
 
@@ -678,15 +665,10 @@ def test_targets_and_gaps_runtime_owners_do_not_resolve_through_legacy_facades()
     assert {"core.recommendations", "core.targets"} <= module_scope_imports
 
     pro_router = _REPO_ROOT / "app/routers/pro_nutrition_contracts.py"
-    legacy_router = _REPO_ROOT / "app/routers/legacy_premium_nutrition.py"
-    for path, function_names in (
-        (pro_router, ("pro_nutrition_targets", "pro_nutrition_gaps")),
-        (legacy_router, ("premium_targets_legacy",)),
-    ):
-        router_tree = ast.parse(path.read_text(encoding="utf-8"))
-        _assert_no_module_scope_legacy_imports(router_tree)
-        for function_name in function_names:
-            _assert_no_legacy_or_sys_modules(_function_node(path, function_name))
+    router_tree = ast.parse(pro_router.read_text(encoding="utf-8"))
+    _assert_no_module_scope_legacy_imports(router_tree)
+    for function_name in ("pro_nutrition_targets", "pro_nutrition_gaps"):
+        _assert_no_legacy_or_sys_modules(_function_node(pro_router, function_name))
 
 
 def test_legacy_targets_gaps_schemas_and_shared_helpers_are_exact_aliases() -> None:

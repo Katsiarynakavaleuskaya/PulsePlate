@@ -16,7 +16,7 @@ from app.http_error_details import (
     INVALID_BMR_INPUT_DETAIL,
     PREMIUM_BMR_FEATURE_UNAVAILABLE_DETAIL,
 )
-from app.schemas.bmr import BMRRequest, BMRRequestLegacy
+from app.schemas.bmr import BMRRequest
 from app.services import pro_nutrition_bmr as bmr_service
 from app.services.pro_nutrition_bmr import BMRDependencies, calculate_bmr_response
 
@@ -68,7 +68,6 @@ def _dependencies(
     return BMRDependencies(_calculate_bmr, _calculate_tdee)
 
 
-@pytest.mark.parametrize("model", [BMRRequest, BMRRequestLegacy])
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -80,12 +79,11 @@ def _dependencies(
     ],
 )
 def test_bmr_schema_rejects_unsafe_edge_values(
-    model: type[BMRRequest] | type[BMRRequestLegacy],
     field: str,
     value: object,
 ) -> None:
     with pytest.raises(ValidationError):
-        model.model_validate({**_VALID_PAYLOAD, field: value})
+        BMRRequest.model_validate({**_VALID_PAYLOAD, field: value})
 
 
 def test_bmr_service_resolves_current_core_calculators_and_preserves_contract(

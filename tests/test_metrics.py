@@ -11,6 +11,7 @@ import importlib
 import os
 from pathlib import Path
 import re
+from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -1697,6 +1698,7 @@ def test_metrics_only_key_authenticates_only_metrics_route(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from app.routers import shoplist_export
     from app.security import production_invariants
 
     _configure_metrics_auth_env(monkeypatch)
@@ -1706,11 +1708,11 @@ def test_metrics_only_key_authenticates_only_metrics_route(
     monkeypatch.setenv(production_invariants.METRICS_SCRAPE_KEY_FILE_ENV, str(secret_file))
 
     metrics_response = client.get("/metrics", headers={"X-API-Key": token})
-    protected_response = client.post(
-        "/premium_targets",
-        headers={"X-API-Key": token},
-        json={},
-    )
+    with patch.object(
+        shoplist_export, "_demo_shoplist", wraps=shoplist_export._demo_shoplist
+    ) as build:
+        protected_response = client.get("/api/v1/shoplist", headers={"X-API-Key": token})
+        build.assert_not_called()
 
     assert metrics_response.status_code == 200
     assert metrics_response.headers["content-type"].startswith("text/plain")

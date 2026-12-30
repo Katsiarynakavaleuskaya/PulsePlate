@@ -1,17 +1,18 @@
-"""Exact route-level contracts for legacy targets and nutrient gaps."""
+"""Exact route-level contracts for PRO targets and nutrient gaps."""
 
 from __future__ import annotations
 
 import json
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app.middleware.api_tiers import TEST_KEY_PRO, TEST_KEY_VIP
+from app.schemas.premium_contracts import WHOTargetsRequest
 from app.security.web_session import WEB_SESSION_COOKIE_NAME
 from app.services import pro_nutrition_targets as service
 
-_STRICT_TARGETS_PATH = "/premium_targets"
 _PRO_TARGETS_PATH = "/api/v1/pro/nutrition/targets"
 _PRO_GAPS_PATH = "/api/v1/pro/nutrition/gaps"
 _AUTH_HEADER_VALUE = "targets-gaps-test-value"
@@ -184,7 +185,7 @@ def test_pro_targets_finite_measurements_still_work(client: TestClient) -> None:
     assert response.json()["kcal_daily"] > 0
 
 
-def test_targets_missing_builder_preserves_root_divergence(
+def test_targets_missing_builder_preserves_pro_fallback_and_strict_service_error(
     client: TestClient,
     pro_headers: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
@@ -192,12 +193,15 @@ def test_targets_missing_builder_preserves_root_divergence(
     monkeypatch.setattr(service.nutrition_recommendations, "build_nutrition_targets", None)
 
     canonical = client.post(_PRO_TARGETS_PATH, headers=pro_headers, json=_profile())
-    strict_legacy = client.post(_STRICT_TARGETS_PATH, headers=_headers(), json=_profile())
-
     assert canonical.status_code == 200
-    assert strict_legacy.status_code == 503
-    assert strict_legacy.headers["content-type"].startswith("application/json")
-    assert strict_legacy.json() == {"detail": service.WHO_TARGETS_UNAVAILABLE_DETAIL}
+    assert canonical.headers["content-type"].startswith("application/json")
+    assert canonical.json()["kcal_daily"] > 0
+
+    request = WHOTargetsRequest.model_validate(_profile())
+    with pytest.raises(HTTPException) as error:
+        service.generate_who_targets_response(request, allow_backend_fallback=False)
+    assert error.value.status_code == 503
+    assert error.value.detail == service.WHO_TARGETS_UNAVAILABLE_DETAIL
 
 
 @pytest.mark.parametrize(("lang", "prefix"), [("ru", "Для "), ("es", "Para ")])
@@ -449,15 +453,6 @@ def test_pro_gaps_rejects_nested_infinite_weight_before_core_calls(
         error["loc"] == ["body", "user_profile", "weight_kg"] for error in response.json()["detail"]
     )
     assert core_calls == []
-
-
-@pytest.mark.parametrize("headers", [{}, _headers("wrong-key")])
-def test_targets_root_api_key_guard_is_exact_403(
-    client: TestClient,
-    headers: dict[str, str],
-) -> None:
-    response = client.post(_STRICT_TARGETS_PATH, headers=headers, json=_profile())
-    assert response.status_code == 403
 
 
 @pytest.mark.parametrize(

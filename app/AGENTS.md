@@ -54,7 +54,7 @@ curl -fsS https://.../ready    # readiness (503 if DB down)
 - `http_request_duration_seconds{method, route, status}`: Request latency histogram
 - `http_requests_total` materializes numeric `0` children for exactly the four
   versioned `POST /api/v1/premium/{bmr,targets,plate,gaps}` aliases at
-  `status="200"`; absence is never interpreted as zero. Root aliases and
+  `status="200"`; absence is never interpreted as zero. Retired root paths and
   canonical `/api/v1/pro/nutrition/*` routes are not seeded.
 - Metric construction is transactional: build and seed every collector in one
   private staging registry, then register that registry with the global registry
@@ -460,15 +460,18 @@ Avoid `# type: ignore[no-any-return]` and prefer typed locals over `cast()`.
   `app/schemas/`, reusable helpers in `app/services/` and infrastructure in
   the relevant bootstrap modules.
 - Premium BMR orchestration belongs to `app/services/pro_nutrition_bmr.py`,
-  while formulas remain in `core/bmr.py`. Both retained BMR routes call that
-  service directly and share the request-time premium-nutrition feature gate;
+  while formulas remain in `core/bmr.py`. The PRO BMR handler calls that
+  service directly and keeps the request-time premium-nutrition feature gate.
+  The following shortcuts remain forbidden:
   `sys.modules`/facade lookup, mutable dependency registries, patch-sensitive
-  gate bypasses, synthetic success stubs, and fallback calorie values are
-  forbidden.
+  gate bypasses, synthetic success stubs, and fallback calorie values.
 - PRO nutrition direct-call ownership belongs to
   `app/services/pro_nutrition_plate.py` and
-  `app/services/pro_nutrition_targets.py`; retained HTTP aliases belong to
-  `app/routers/legacy_premium_nutrition.py`. The following ordinary
+  `app/services/pro_nutrition_targets.py`. Use
+  `app/routers/pro_nutrition_contracts.py` for PRO HTTP requests. Keep the
+  retired POST roots `/premium_bmr` and `/premium_targets` unregistered.
+  Preserve the direct targets service's strict `allow_backend_fallback=False`
+  option independently of the PRO handler's default fallback. The following ordinary
   `legacy_app.py` bindings are retired and must not be recreated:
   `_resolve_build_targets_callable`, `PlateDependencies`,
   `_compute_premium_plate`, `api_premium_plate`, `build_fallback_plate`,
@@ -487,9 +490,9 @@ Avoid `# type: ignore[no-any-return]` and prefer typed locals over `cast()`.
   service alias remains unchanged. The ten BMR/PRO nutrition model re-exports,
   four `Literal` aliases (`Activity`, `DietFlag`, `Goal`, `Sex`), and
   `build_who_targets_ui_labels` are also retired from `legacy_app.py`; direct
-  callers use `app.schemas.bmr` or `app.schemas.premium_contracts`. Both BMR
-  request classes remain distinct canonical models, while retained HTTP
-  aliases use the same response models and OpenAPI contracts. Repository
+  callers use `app.schemas.bmr` or `app.schemas.premium_contracts`. Use
+  `BMRRequest` for BMR validation. The obsolete `BMRRequestLegacy` is retired
+  with the public root. Preserve the PRO response and OpenAPI contracts. Repository
   source/runtime absence is not proof that unknown external Python importers
   do not exist.
   The seven nutrition utility projections are also retired from

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Callable
+from unittest.mock import patch
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.params import Depends as DependsParam
@@ -28,7 +29,6 @@ _DEFAULT_PROTECTED_ROUTES = frozenset(
         ("GET", "/api/v1/shoplist"),
         ("GET", "/api/v1/shoplist/export.csv"),
         ("GET", "/api/v1/shoplist/export.pdf"),
-        ("POST", "/premium_targets"),
     }
 )
 
@@ -237,13 +237,9 @@ def test_all_default_protected_routes_use_canonical_dynamic_dependency() -> None
         ), f"missing canonical API-key dependency on {method} {path}"
 
 
-def test_public_premium_bmr_exception_remains_unprotected() -> None:
-    matching = _matching_routes("POST", "/premium_bmr")
-    assert len(matching) == 1
-    assert all(
-        call is not canonical_api_key._get_api_key_dynamic
-        for call in _dependency_calls_by_identity(matching[0])
-    )
+@pytest.mark.parametrize("path", ["/premium_bmr", "/premium_targets"])
+def test_retired_root_has_no_registered_handler(path: str) -> None:
+    assert _matching_routes("POST", path) == []
 
 
 def test_dynamic_dependency_honors_app_facade_override(
@@ -349,13 +345,12 @@ def test_dynamic_dependency_signature_keeps_shared_header_contract() -> None:
     assert parameter.default.dependency is canonical_api_key.api_key_header
 
 
-def test_real_targets_root_authenticates_before_downstream(
+def test_real_shoplist_authenticates_before_downstream(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Reject invalid keys before calculation and accept the configured key on the real route."""
-    from app.routers import legacy_premium_nutrition as nutrition_router
-    from app.schemas.premium_contracts import WHOTargetsRequest, WHOTargetsResponse
+    """Reject missing or invalid keys before building the shoplist and accept the configured key."""
+    from app.routers import shoplist_export
 
     for name in (
         "APP_ENV",
@@ -373,35 +368,18 @@ def test_real_targets_root_authenticates_before_downstream(
     assert app_package.get_api_key is canonical_api_key.get_api_key
     assert canonical_api_key._get_api_key_dynamic not in app_main.app.dependency_overrides
 
-    calls: list[WHOTargetsRequest] = []
-    generate = nutrition_router.generate_who_targets_response
+    with patch.object(
+        shoplist_export, "_demo_shoplist", wraps=shoplist_export._demo_shoplist
+    ) as build:
+        for headers in ({}, {"X-API-Key": "synthetic-wrong-key"}):
+            denied = client.get("/api/v1/shoplist", headers=headers)
+            assert denied.status_code == 403
+            assert denied.headers["content-type"].startswith("application/json")
+            assert denied.json()["detail"] == "Invalid API Key"
+            build.assert_not_called()
 
-    def calculate(req: WHOTargetsRequest, *, allow_backend_fallback: bool) -> WHOTargetsResponse:
-        assert allow_backend_fallback is False
-        calls.append(req)
-        return generate(req, allow_backend_fallback=allow_backend_fallback)
-
-    monkeypatch.setattr(nutrition_router, "generate_who_targets_response", calculate)
-    payload = {
-        "weight_kg": 70.0,
-        "height_cm": 175.0,
-        "age": 30,
-        "sex": "male",
-        "activity": "sedentary",
-    }
-    denied = client.post(
-        "/premium_targets", json=payload, headers={"X-API-Key": "synthetic-wrong-key"}
-    )
-    assert denied.status_code == 403
-    assert denied.headers["content-type"].startswith("application/json")
-    assert denied.json()["detail"] == "Invalid API Key"
-    assert calls == []
-
-    accepted = client.post(
-        "/premium_targets", json=payload, headers={"X-API-Key": "synthetic-retirement-key"}
-    )
-    assert accepted.status_code == 200
-    assert accepted.headers["content-type"].startswith("application/json")
-    assert accepted.json()["kcal_daily"] > 0
-    assert len(calls) == 1
-    assert calls[0].model_dump() == WHOTargetsRequest.model_validate(payload).model_dump()
+        accepted = client.get("/api/v1/shoplist", headers={"X-API-Key": "synthetic-retirement-key"})
+        assert accepted.status_code == 200
+        assert accepted.headers["content-type"].startswith("application/json")
+        assert accepted.json()["items"]
+        build.assert_called_once_with()
