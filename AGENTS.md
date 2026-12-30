@@ -1329,7 +1329,12 @@ A repository-wide guard that runs early in CI to prevent PR bloat and mixed conc
 3. **Tiered size policy:**
 
 - Micro PR: `<=5` changed files, no split justification required.
-- Standard governance/design PR: `<=20` changed files; normal `Scope`, `Out of scope`, and `Tests` sections required; `Split Justification` required when `>15` files.
+- Standard governance/design PRs require `Scope`, `Out of scope`, and `Tests`
+  and normally allow up to 20 files. Above 15 files, include `Split Justification`.
+  For 21–30 files, also document `Operator approval: approved` and
+  `Emergency exception: approved` with both trusted GitHub labels as defined in
+  [PR Scope Rules](docs/policy/PR_SCOPE_RULES.md#standard-governance--design-pr).
+  Give the split reason separately from the approval lines.
 - Frontend vertical MVP PR: `<=30` changed files only with explicit `Operator approval: approved` plus `Frontend vertical MVP approval: approved` and `Split Justification`, backed by trusted GitHub labels; must stay one vertical user flow and must not mix frontend UI with backend/API/AI runtime unless `Frontend/backend mix approval: approved` is backed by a trusted label or an emergency exception is documented with trusted label backing.
 - Privileged CI/security/workflow PR: target `<=10` files; hard cap `<=15` unless `Operator approval: approved` plus `Privileged scope exception: approved` is documented and backed by trusted GitHub labels; cannot mix with frontend product implementation unless `Frontend/backend mix approval: approved` is backed by a trusted label or an emergency exception is documented with trusted label backing.
 - `>30` files fail closed unless explicit `Operator approval: approved` plus `Emergency exception: approved` is documented and backed by trusted GitHub labels.

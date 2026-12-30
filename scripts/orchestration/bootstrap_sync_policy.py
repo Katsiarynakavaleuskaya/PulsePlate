@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import json
 from pathlib import PurePosixPath
 import re
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 from core.evidence.fingerprints import fingerprint_payload
 from scripts.orchestration.context_pack import (

@@ -733,7 +733,202 @@ def test_standard_pr_over_20_files_fails_closed() -> None:
 
     assert exit_code == 1
     assert any("standard governance/design PR has 21 files; cap is 20" in line for line in lines)
-    assert not any("emergency exception" in line for line in lines)
+    assert any("emergency exception" in line and "both trusted labels" in line for line in lines)
+
+
+_OPERATOR_LINE = "Operator approval: approved\n"
+_EMERGENCY_LINE = "Emergency exception: approved\n"
+_EXCEPTION_LINES = _OPERATOR_LINE + _EMERGENCY_LINE
+_SPLIT_REASON = "## Split Justification\nThe change and its regression proof ship together.\n"
+
+
+@pytest.mark.parametrize(
+    ("count", "operator", "reason"),
+    [
+        (21, "operator-approved", _SPLIT_REASON),
+        (30, "scope/operator-approved", "Split justification: One atomic migration.\n"),
+        (21, "operator-approved", "**Split justification:** Единая миграция.\n"),
+    ],
+)
+def test_standard_exception_keeps_category_and_counts_closeout(
+    count: int, operator: str, reason: str
+) -> None:
+    paths = [f"app/module_{i}.py" for i in range(count - 3)]
+    paths.extend([*GENERATED_OPENAPI_PATHS, "docs/review/PR_123_FIXED_MAPPING.md"])
+    code, lines = size_gate.evaluate_pr_size_policy(
+        total_changed_lines=200,
+        counted_files=len(paths),
+        pr_body=_standard_body(reason + _EXCEPTION_LINES),
+        changed_files=paths,
+        trusted_approvals={operator, "scope/emergency-approved"},
+        regular_generated_paths=frozenset(GENERATED_OPENAPI_PATHS),
+    )
+    assert code == 0, lines
+    assert "PR scope category: standard_governance_design" in lines
+    assert f"Counted files: {count}" in lines
+    assert any("Closeout files allowed in same PR: 1" in line for line in lines)
+    assert f"has {count} files with operator-approved emergency exception" in lines[-1]
+    assert "<= 20" not in lines[-1]
+
+
+@pytest.mark.parametrize(
+    ("proof", "labels"),
+    [
+        pytest.param(_EXCEPTION_LINES, set(), id="body-only"),
+        pytest.param("", TRUSTED_EMERGENCY, id="labels-only"),
+        pytest.param(_OPERATOR_LINE, TRUSTED_EMERGENCY, id="missing-emergency-line"),
+        pytest.param(_EMERGENCY_LINE, TRUSTED_EMERGENCY, id="missing-operator-line"),
+        pytest.param(
+            "Operator approval:\napproved\n" + _EMERGENCY_LINE,
+            TRUSTED_EMERGENCY,
+            id="wrapped-operator",
+        ),
+        pytest.param(
+            _OPERATOR_LINE + "Emergency exception:\r\napproved\r\n",
+            TRUSTED_EMERGENCY,
+            id="wrapped-emergency",
+        ),
+        pytest.param(
+            _OPERATOR_LINE + "Emergency exception: approved for no exception\n",
+            TRUSTED_EMERGENCY,
+            id="negated-suffix",
+        ),
+        pytest.param(_EXCEPTION_LINES, {"scope/emergency-approved"}, id="missing-operator-label"),
+        pytest.param(_EXCEPTION_LINES, {"operator-approved"}, id="missing-emergency-label"),
+        pytest.param(_EXCEPTION_LINES, TRUSTED_PRIVILEGED, id="wrong-exception-label"),
+        pytest.param(
+            _OPERATOR_LINE + "Emergency exception: approved but not really\n",
+            TRUSTED_EMERGENCY,
+            id="ambiguous-approval",
+        ),
+    ],
+)
+def test_standard_exception_requires_both_approvals(proof: str, labels: set[str]) -> None:
+    code, lines = size_gate.evaluate_pr_size_policy(
+        total_changed_lines=200,
+        counted_files=30,
+        pr_body=_standard_body(_SPLIT_REASON + proof),
+        changed_files=[f"app/module_{i}.py" for i in range(30)],
+        trusted_approvals=labels,
+    )
+    assert code == 1, lines
+    assert any("standard governance/design PR has 30 files; cap is 20" in line for line in lines)
+
+
+@pytest.mark.parametrize("section", ["Scope", "Out of scope", "Tests"])
+def test_standard_exception_keeps_required_sections(section: str) -> None:
+    body = _standard_body(_SPLIT_REASON + _EXCEPTION_LINES).replace(f"## {section}\n", "")
+    code, lines = size_gate.evaluate_pr_size_policy(
+        total_changed_lines=200,
+        counted_files=21,
+        pr_body=body,
+        changed_files=[f"app/module_{i}.py" for i in range(21)],
+        trusted_approvals=TRUSTED_EMERGENCY,
+    )
+    assert code == 1, lines
+    assert f"Required section missing: ## {section.title()}" in lines
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        pytest.param("", id="absent"),
+        pytest.param("## Split Justification\n", id="approvals-only"),
+        pytest.param("Split justification: Operator approval: approved\n", id="inline-approval"),
+        pytest.param(
+            "## Split Justification\n- Operator approval: approved\n", id="bullet-approval"
+        ),
+        pytest.param(
+            "## Split Justification\n* **Emergency exception:** approved for this PR.\n",
+            id="emphasized-approval",
+        ),
+        pytest.param("## Split Justification\n-\n", id="empty-dash"),
+        pytest.param("## Split Justification\n*\n", id="empty-star"),
+        pytest.param("## Split Justification\n- ...\n", id="punctuation"),
+        pytest.param("## Split Justification\nSplit justification:\n", id="empty-nested-label"),
+        pytest.param("## Split Justification\n- Follow-up PRs: #123\n", id="follow-up-only"),
+        pytest.param(
+            "Split justification: What follow-up PRs remain after this large change: none\n",
+            id="legacy-follow-up-only",
+        ),
+        pytest.param(
+            "## Split Justification\n- Why this PR cannot be split safely: **TBD**\n"
+            "- Invariant or rollout constraint requiring one PR: N/A\n- Follow-up PRs: none\n",
+            id="template-placeholders",
+        ),
+        pytest.param(
+            "Split justification: Why this PR cannot be split safely: "
+            "Operator approval: approved\n",
+            id="approval-as-template-answer",
+        ),
+        pytest.param("## Split Justification\nTBD\n", id="placeholder"),
+        pytest.param("Split justification:\n", id="empty-inline-before-approvals"),
+        pytest.param("Split justification:\n## Notes\nDetails\n", id="empty-inline-before-heading"),
+        pytest.param(
+            "## Split justification\n<!-- scaffold -->\n"
+            "- Why this PR cannot be split safely:\n"
+            "- Invariant or rollout constraint requiring one PR:\n"
+            "- Follow-up PRs:\n",
+            id="unfilled-template",
+        ),
+    ],
+)
+def test_standard_exception_requires_independent_split_reason(reason: str) -> None:
+    code, lines = size_gate.evaluate_pr_size_policy(
+        total_changed_lines=200,
+        counted_files=21,
+        pr_body=_standard_body(reason + _EXCEPTION_LINES),
+        changed_files=[f"app/module_{i}.py" for i in range(21)],
+        trusted_approvals=TRUSTED_EMERGENCY,
+    )
+    assert code == 1, lines
+    assert "Required section missing: ## Split Justification" in lines
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "Because the schema and its consumer must change together.",
+        "For compatibility the reader and writer must ship together.",
+        "- Invariant or rollout constraint requiring one PR: Единая миграция.",
+        "- Why this PR cannot be split safely: Обновляем схему и клиент вместе.",
+    ],
+)
+def test_standard_exception_preserves_reason_after_approval(reason: str) -> None:
+    code, lines = size_gate.evaluate_pr_size_policy(
+        total_changed_lines=200,
+        counted_files=21,
+        pr_body=_standard_body(
+            "## Split Justification\r\nOperator approval: approved for this PR.\r\n"
+            f"Emergency exception: approved\r\n{reason}\r\n"
+        ),
+        changed_files=[f"app/module_{i}.py" for i in range(21)],
+        trusted_approvals=TRUSTED_EMERGENCY,
+    )
+    assert code == 0, lines
+
+
+@pytest.mark.parametrize(
+    ("path", "count", "expected", "signal"),
+    [
+        ("ios/App.swift", 21, 1, "frontend vertical MVP proof missing"),
+        ("scripts/ci/check.py", 21, 0, "privileged CI/security/workflow policy"),
+        ("app/extra.py", 31, 0, "OK (>30 files)"),
+    ],
+)
+def test_emergency_exception_preserves_specialized_and_oversized_policies(
+    path: str, count: int, expected: int, signal: str
+) -> None:
+    body = _standard_body(_SPLIT_REASON + _EXCEPTION_LINES) if count == 21 else _EXCEPTION_LINES
+    code, lines = size_gate.evaluate_pr_size_policy(
+        total_changed_lines=200,
+        counted_files=count,
+        pr_body=body,
+        changed_files=[path] + [f"docs/example_{i}.md" for i in range(count - 1)],
+        trusted_approvals=TRUSTED_EMERGENCY,
+    )
+    assert code == expected, lines
+    assert any(signal in line for line in lines)
 
 
 def test_frontend_mvp_pr_passes_only_with_approval_and_split_justification() -> None:

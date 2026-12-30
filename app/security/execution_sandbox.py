@@ -15,7 +15,6 @@ import subprocess  # nosec B404: subprocess is required for bounded local sandbo
 import threading
 import time
 from typing import IO
-from typing import Final
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping

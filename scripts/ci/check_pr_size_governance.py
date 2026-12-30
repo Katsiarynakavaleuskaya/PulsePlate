@@ -266,29 +266,43 @@ def _has_trusted_approval(trusted_approvals: set[str] | None, approval_key: str)
     return bool((trusted_approvals or set()) & TRUSTED_APPROVAL_LABELS[approval_key])
 
 
-def _body_has_approval_line(pr_body: str, approval_label: str) -> bool:
+def _approval_line_pattern(approval_label: str) -> re.Pattern[str]:
+    return re.compile(rf"(?im)^{re.escape(approval_label)}:\s*approved\b{APPROVED_LINE_SUFFIX_RE}")
+
+
+def _first_line_match(pattern: re.Pattern[str], body: str) -> re.Match[str] | None:
+    """Keep whitespace and optional suffixes within a single PR body line."""
+    for line in body.split("\n"):
+        if match := pattern.fullmatch(line.removesuffix("\r")):
+            return match
+    return None
+
+
+def _body_has_approval_line(
+    pr_body: str, approval_label: str, *, physical_lines: bool = False
+) -> bool:
     """Return True when the PR body records the expected approval line."""
-    normalized_body = pr_body or ""
-    match = re.search(
-        rf"(?im)^{re.escape(approval_label)}:\s*approved\b{APPROVED_LINE_SUFFIX_RE}",
-        normalized_body,
-    )
+    pattern = _approval_line_pattern(approval_label)
+    match = _first_line_match(pattern, pr_body) if physical_lines else pattern.search(pr_body or "")
     return bool(match and not NEGATED_APPROVAL_PATTERN.search(match.group(0)))
 
 
-def has_operator_approval(pr_body: str, trusted_approvals: set[str] | None = None) -> bool:
+def has_operator_approval(
+    pr_body: str, trusted_approvals: set[str] | None = None, *, physical_lines: bool = False
+) -> bool:
     """Return True when PR body proof is backed by a trusted operator label."""
-    return _body_has_approval_line(pr_body, "operator approval") and _has_trusted_approval(
-        trusted_approvals,
-        "operator",
-    )
+    return _body_has_approval_line(
+        pr_body, "operator approval", physical_lines=physical_lines
+    ) and _has_trusted_approval(trusted_approvals, "operator")
 
 
-def has_emergency_exception(pr_body: str, trusted_approvals: set[str] | None = None) -> bool:
+def has_emergency_exception(
+    pr_body: str, trusted_approvals: set[str] | None = None, *, physical_lines: bool = False
+) -> bool:
     """Return True when PR body proof is backed by trusted emergency approval."""
     return (
-        has_operator_approval(pr_body, trusted_approvals)
-        and _body_has_approval_line(pr_body, "emergency exception")
+        has_operator_approval(pr_body, trusted_approvals, physical_lines=physical_lines)
+        and _body_has_approval_line(pr_body, "emergency exception", physical_lines=physical_lines)
         and _has_trusted_approval(trusted_approvals, "emergency")
     )
 
@@ -381,11 +395,43 @@ def extract_markdown_heading_level(line: str) -> int:
     return len(stripped) - len(stripped.lstrip("#")) if stripped.startswith("#") else 0
 
 
-def has_split_justification(pr_body: str) -> bool:
+def _is_standard_split_reason(candidate: str) -> bool:
+    """Check the value of an inline reason or a line in the split section."""
+    text = normalize_split_justification_candidate(candidate.replace("*", ""))
+    field, separator, value = text.partition(":")
+    if separator and field.strip() in {
+        "why this pr cannot be split safely",
+        "what invariant, contract, or rollout constraint requires one pr",
+        "invariant or rollout constraint requiring one pr",
+    }:
+        text = normalize_split_justification_candidate(value)
+    if text.partition(":")[0].strip() in {
+        "split justification",
+        "operator approval",
+        "emergency exception",
+        "privileged scope exception",
+        "frontend/backend mix approval",
+        "frontend vertical mvp approval",
+        "follow-up prs",
+        "what follow-up prs remain after this large change",
+    }:
+        return False
+    return text not in SPLIT_JUSTIFICATION_TEMPLATE_PLACEHOLDERS and any(
+        char.isalnum() for char in text
+    )
+
+
+def has_split_justification(pr_body: str, *, standard_exception: bool = False) -> bool:
     """Return True when the PR body contains an explicit split-justification block."""
     normalized_body = re.sub(r"<!--.*?-->", "", pr_body or "", flags=re.DOTALL)
-    inline_match = SPLIT_JUSTIFICATION_INLINE_PATTERN.search(normalized_body)
+    inline_match = (
+        _first_line_match(SPLIT_JUSTIFICATION_INLINE_PATTERN, normalized_body)
+        if standard_exception
+        else SPLIT_JUSTIFICATION_INLINE_PATTERN.search(normalized_body)
+    )
     if inline_match:
+        if standard_exception:
+            return _is_standard_split_reason(inline_match.group(1))
         inline_text = normalize_split_justification_candidate(inline_match.group(1)).strip("* ")
         return (
             bool(inline_text)
@@ -407,6 +453,10 @@ def has_split_justification(pr_body: str) -> bool:
                 if heading_level and candidate_heading_level > heading_level:
                     continue
                 return False
+            if standard_exception:
+                if _is_standard_split_reason(candidate_text):
+                    return True
+                continue
             if (
                 normalize_split_justification_candidate(candidate_text)
                 in SPLIT_JUSTIFICATION_TEMPLATE_PLACEHOLDERS
@@ -569,17 +619,23 @@ def evaluate_pr_size_policy(
         )
         return 1, lines
 
-    if counted_files > STANDARD_MAX_FILES:
+    standard_exception = counted_files > STANDARD_MAX_FILES
+    if standard_exception and not has_emergency_exception(
+        pr_body, trusted_approvals, physical_lines=True
+    ):
         lines.append(
             f"PR scope governance: FAIL (standard governance/design PR has {counted_files} files; cap is {STANDARD_MAX_FILES}).",
         )
         lines.append("Category: standard_governance_design")
         lines.append(
-            "How to fix: split the PR or reclassify as an approved frontend vertical MVP when the scope is one frontend user flow.",
+            "How to fix: split the PR or document operator approval and an emergency exception "
+            "with both trusted labels and a separate Split Justification.",
         )
         return 1, lines
 
-    if counted_files > STANDARD_SPLIT_JUSTIFICATION_FILES and not has_split_justification(pr_body):
+    if counted_files > STANDARD_SPLIT_JUSTIFICATION_FILES and not has_split_justification(
+        pr_body, standard_exception=standard_exception
+    ):
         lines.append(
             f"PR scope governance: FAIL (standard governance/design PR has >{STANDARD_SPLIT_JUSTIFICATION_FILES} files without split justification).",
         )
@@ -595,9 +651,15 @@ def evaluate_pr_size_policy(
         lines.append(
             f"Closeout files allowed in same PR: {closeout_count} (counted for visibility).",
         )
-    lines.append(
-        f"PR scope governance: OK (standard governance/design PR <= {STANDARD_MAX_FILES} files)."
-    )
+    if standard_exception:
+        lines.append(
+            f"PR scope governance: OK (standard governance/design PR has {counted_files} files "
+            "with operator-approved emergency exception and split justification)."
+        )
+    else:
+        lines.append(
+            f"PR scope governance: OK (standard governance/design PR <= {STANDARD_MAX_FILES} files)."
+        )
     return 0, lines
 
 

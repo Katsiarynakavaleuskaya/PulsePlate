@@ -2625,7 +2625,7 @@ def _ocw_sources(value: object) -> list[dict[str, Any]]:
         if key in seen:
             raise ValueError("ocw_source")
         seen.add(key)
-        version, content, payload = source["version"], source["content"], source["payload"]
+        version, content, _ = source["version"], source["content"], source["payload"]
         if type(version) is not str or not version.strip():
             raise ValueError("ocw_source")
         if content is not None and type(content) is not str:
