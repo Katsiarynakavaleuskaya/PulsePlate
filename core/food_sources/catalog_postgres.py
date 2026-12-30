@@ -494,7 +494,9 @@ class Store:
         if isinstance(self.schema, Installation):
             yield lambda: self.read(generation)
         else:
-            with self._consistent_reader() as conn:
+            # Keep the checkpoint immutable even if the server releases its lock
+            # before the client observes the disconnect on transaction exit.
+            with tls.directory_lease(tls.directory()), self._consistent_reader() as conn:
                 yield lambda: _load(conn, generation)
 
     def latest_synthetic(self) -> Catalog | None:

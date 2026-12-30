@@ -797,6 +797,11 @@ def test_uncertain_commit_restarts_from_approved_bytes(
     pending = tls.checkpoint()
     assert pending is not None
     tls.save_receipt(saved)
+    with store.publication(2) as read:
+        assert read().batch_digest == digest(delivery)
+        with pytest.raises(pg.RehearsalError, match="busy"):
+            tls.remember(pending.model_copy(update={"generation": 3}))
+    assert tls.checkpoint() == pending
     snapshots = Snapshots(tmp_path / "snapshots")
     original = snapshots.publish(store, 1, "pro_control")
     current = snapshots.publish(store, 2, "pro_control")

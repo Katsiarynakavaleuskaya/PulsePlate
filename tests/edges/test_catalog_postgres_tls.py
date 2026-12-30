@@ -210,6 +210,38 @@ def test_direct_and_restored_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyP
         snapshots.activate(store, 1, "pro_control")
     assert len(swaps) == 2
     assert snapshots.pin() == pin
+
+    # Drop this client's physical session after the final SQL read. The
+    # coordinating filesystem guard must still prevent a new checkpoint.
+    active: list[Connection] = []
+    prior = tls.checkpoint()
+    assert prior is not None
+
+    @contextmanager
+    def capture(
+        role: str, schema: pg.Installation | tls.Receipt, *, shared: bool = False
+    ) -> Iterator[Connection]:
+        with original(role, schema, shared=shared) as conn:
+            assert shared and role == tls.READER
+            active.append(conn)
+            yield conn
+
+    def disconnect(source: str | Path, destination: Path) -> None:
+        if not str(source).endswith(".previous"):
+            driver = active[-1].connection.driver_connection
+            assert driver is not None
+            driver.close()
+            with pytest.raises(pg.RehearsalError, match="busy"):
+                tls.remember(checkpoint)
+        replace(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pg, "_session", capture)
+        patch.setattr(os, "replace", disconnect)
+        with pytest.raises(pg.RehearsalError, match="target_rejected|database_unavailable"):
+            snapshots.activate(store, 12, "pro_control")
+    assert len(active) == 1 and active[0].closed
+    assert tls.checkpoint() == prior and snapshots.pin() == pin
     _deliver(refresh, batches[-1])
     unapproved = refresh.directory / "synthetic-12.json"
     unapproved.write_bytes(batches[-1].model_dump_json().encode())

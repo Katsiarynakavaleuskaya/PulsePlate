@@ -347,8 +347,22 @@ directory across restarts and share it among cooperating test writers.
 Before checking the checkpoint, a cooperating reader takes a nonblocking
 shared advisory lock in a separate transaction on the same direct session.
 It starts the repeatable-read data snapshot only after acquisition. A busy
-writer triggers bounded retry. The lock spans reconciliation, export and
-any pointer swap until the physical connection closes. A diagnostic read
+writer triggers bounded retry. Keep the database lease through reconciliation,
+export and pointer replacement. Because the server may release that lease
+before the client detects a disconnect, every publisher and checkpoint
+writer must share one private local checkpoint directory with working
+nonblocking `flock` semantics. A separate lock on the snapshot directory
+keeps cooperative `current` readers and a second publisher out of a tentative
+swap. Already pinned requests can keep reading their immutable version.
+
+Keep one publisher. If transaction exit fails after a swap, the publisher
+restores the previous pointer or its prior absence only while the candidate
+inode and bytes still match. It syncs the directory after replacement and
+recovery. If recovery itself fails, stop consumers, preserve the original
+error and any private `*.previous` link, and verify the directory before
+resuming. This recovery covers observed errors in a live process. It cannot
+guarantee atomicity across a host crash, a killed process, independent filesystems
+or uncooperative writers. A diagnostic read
 can inspect a generation without granting publication. A checkpoint with
 no matching complete generation blocks writes, publication and activation.
 A lost acknowledgement requires an exact comparison on a fresh

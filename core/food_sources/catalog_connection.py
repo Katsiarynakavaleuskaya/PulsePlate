@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import os
 import re
@@ -156,9 +157,25 @@ class Checkpoint(Frozen):
     fingerprint: str = Field(pattern="^[a-f0-9]{64}$")
 
 
+@contextmanager
+def directory_lease(root: Path, *, shared: bool = False) -> Iterator[int]:
+    """Cooperating processes on one local filesystem, independent of PostgreSQL liveness."""
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        try:
+            fcntl.flock(fd, mode | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RehearsalError("busy") from None
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def remember(checkpoint: Checkpoint) -> None:
-    """Persist the expected complete graph before COMMIT, under the transaction lease."""
-    _write("checkpoint.json", checkpoint.model_dump_json().encode(), create=False)
+    """A lost reader session must not permit a checkpoint change during publication."""
+    with directory_lease(directory()):
+        _write("checkpoint.json", checkpoint.model_dump_json().encode(), create=False)
 
 
 def checkpoint() -> Checkpoint | None:
