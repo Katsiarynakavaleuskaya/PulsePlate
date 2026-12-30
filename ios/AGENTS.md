@@ -634,13 +634,18 @@ private final class FailingURLProtocol: URLProtocol { ... }
 
 ## ATS (App Transport Security) policy
 
-**Debug builds:**
+**Mac Catalyst** keeps arbitrary loads disabled in both configurations.
+Only Debug uses `MacCatalyst/Info-Debug.plist` with an HTTP exception
+for `127.0.0.1` to reach the local test server. Release uses
+`MacCatalyst/Info.plist` with no exceptions and an explicit HTTPS base URL.
+
+**iOS Debug builds:**
 
 - `NSAllowsArbitraryLoads = true` (allows HTTP for local/dev endpoints)
 - `NSAllowsLocalNetworking = true` (allows localhost/127.0.0.1)
 - Configured in `PulsePlate/Info-Debug.plist`
 
-**Release builds:**
+**iOS Release builds:**
 
 - Strict ATS: `NSAllowsArbitraryLoads = false` (HTTPS only)
 - `NSAllowsLocalNetworking = false`
